@@ -854,9 +854,8 @@ test('should say which session is not shared any more when the phone goes back t
   assert.equal(await conversation.isVisible(), false);
 });
 
-/** The list on a phone of 360 px. Each row gets what its workstation says of it: the site does not relay it yet. */
-async function listed(t: TestContext, rows: Record<string, { readonly name: string; readonly [field: string]: unknown }>) {
-  const { live, page } = await liveBrowser(t, {}, 'fr-CA', 'light', { ...PHONE, viewport: { width: 360, height: 800 } });
+/** Once the page is there again, each row has what its workstation says of it: the site does not relay it yet. */
+async function relay(page: Page, rows: Record<string, object>) {
   await page.addInitScript((told) => {
     const parse = JSON.parse;
     JSON.parse = (text, reviver) => {
@@ -866,6 +865,51 @@ async function listed(t: TestContext, rows: Record<string, { readonly name: stri
     };
   }, rows);
   await page.reload();
+}
+
+test('should show only the name of a session at work, what it does, its two views and one field around its conversation, on a phone of 360 px', async (t) => {
+  // The words of the approved drawing: the sides and the heights below are its own.
+  const turn = tape('week');
+  turn.user('Le total de la semaine est faux. Corrige-le et montre-moi le graphique.');
+  turn.words('L’export oublie le lundi. Je vérifie les données et je corrige la période.');
+  turn.tool('read', 'Read', { file_path: 'ventes.csv' }, 'jour,total');
+  turn.tool('edit', 'Edit', { file_path: 'semaine.ts', old_string: 'rows.slice(-6)', new_string: 'rows.slice(-7)' }, 'OK');
+  turn.tool('test', 'Bash', { command: 'make test-export RAPPORT=semaine' }, '3 passed');
+  turn.words('Les sept jours font 1 284 ventes. Les trois vérifications passent.');
+  turn.done();
+  const { page, conversation } = await opened(t, turn.events, async (ready) => {
+    await ready.setViewportSize({ width: 360, height: 800 });
+    await relay(ready, { 'shell-1': { summary: { activity: 'working' } } });
+  });
+  await conversation.getByText('Les trois vérifications passent.').waitFor({ timeout: 5_000 });
+  const bar = page.locator('[slot=header-actions]');
+  const [title, work, tabs] = [bar.locator('strong'), bar.getByText(fr('work.working')), bar.getByRole('group')];
+  await work.waitFor({ timeout: 5_000 });
+  await page.screenshot({ path: '/shots/phone-conversation-360.png', animations: 'disabled' });
+  const buttons = await bar.getByRole('button').evaluateAll((all) => all.map((button) => button.getAttribute('aria-label') ?? button.textContent));
+  assert.deepEqual(buttons, [fr('sessions.back'), fr('pane.conversation'), fr('pane.terminal')], 'nothing else above it');
+  assert.equal(await conversation.getByRole('textbox').getAttribute('placeholder'), 'Message à Claude');
+
+  const field = conversation.locator('st-chat-composer');
+  const sides = async (part: Locator) => {
+    const { x, y, width, height } = (await part.boundingBox())!;
+    const [left, top, right, bottom] = [x, y, x + width, y + height].map(Math.round);
+    return { left, top, right, bottom };
+  };
+  const [back, views, asked, writes, send] = await Promise.all(
+    [bar.getByRole('button').first(), tabs, conversation.locator('.st-chatMessage__bubble').first(), field, field.getByRole('button')].map(sides));
+  assert.deepEqual([views.left, views.right, asked.right, writes.left, writes.right], [12, 348, 348, 12, 348], 'the same sides from top to bottom');
+  assert.deepEqual([views.bottom <= 158, asked.top <= 174, writes.top, writes.bottom], [true, true, 728, 784], 'the conversation has the rest');
+  for (const { left, top, right, bottom } of [back, send]) assert.deepEqual([right - left, bottom - top], [44, 44]);
+  const [name, does] = [await sides(title), await sides(work)];
+  assert.deepEqual([name.left >= back.right, name.bottom <= does.top, does.bottom <= views.top], [true, true, true], 'its name, then what it does, then the views');
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 360);
+});
+
+/** The list on a phone of 360 px. */
+async function listed(t: TestContext, rows: Record<string, { readonly name: string; readonly [field: string]: unknown }>) {
+  const { live, page } = await liveBrowser(t, {}, 'fr-CA', 'light', { ...PHONE, viewport: { width: 360, height: 800 } });
+  await relay(page, rows);
   const desk = await workstation(t, live, Object.keys(rows).sort(), 'state.active', { workspaceId: 'ws-live' });
   const row = (sid: string) => page.getByRole('button', { name: rows[sid].name, exact: true });
   await row(Object.keys(rows)[0]).waitFor();
@@ -966,9 +1010,13 @@ test('should move for a session at work alone, tell red without its colour, and 
   await page.emulateMedia({ reducedMotion: 'reduce' });
   assert.deepEqual(await moving(), [], 'a person who asks for less motion sees the sign at rest');
   await row('finished').tap({ force: true });
-  await row('idle').tap();
-  assert.equal((await desk.next('term.open')).sid, 'idle');
-  await page.locator('#main-panel').getByRole('button', { name: fr('sessions.back'), exact: true }).tap();
+  await row('working').tap();
+  assert.equal((await desk.next('term.open')).sid, 'working');
+  const bar = page.locator('[slot=header-actions]');
+  await page.screenshot({ path: '/shots/phone-long-name.png', animations: 'disabled' });
+  assert.ok((await heightOf(bar.locator('strong'))).height < 30, 'the longest name keeps to its line');
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 360);
+  await bar.getByRole('button', { name: fr('sessions.back'), exact: true }).tap();
   const column = page.locator('aside');
   await column.waitFor();
   assert.ok((await heightOf(column)).end - (await heightOf(column.locator('st-chat-session-list'))).end <= 1, 'the list that comes back over a session has the whole height too');
