@@ -44,13 +44,19 @@ function open(t: TestContext) {
   list(0);
   button(f.root, work.name!).click();
   const bar = f.root.querySelector<HTMLElement>('[slot=header-actions]')!;
+  /** The buttons that a finger can reach: one that is hidden or closed is not among them. */
+  const reachable = () => [...bar.querySelectorAll('button')].filter((node) => !node.closest('[hidden]') && !node.disabled);
+  const offered = () => reachable().map((node) => node.textContent);
   return {
-    ...f, list, retry: () => waits.pop()!(),
+    ...f, list, offered, retry: () => waits.pop()!(),
     refuse: (code: string, retryable = false, ch = 2) => f.sockets.at(-1)!.emit({ t: 'err', ch, code, retryable } as never),
     said: () => bar.querySelector('[role=status]')!.textContent!.split(' · ')[0],
-    tap: (name: string) => [...bar.querySelectorAll('button')].find(({ textContent }) => textContent === name)!.click(),
+    tap(name: string) {
+      const target = reachable().find(({ textContent }) => textContent === name);
+      assert.ok(target, `${name}: not on screen, only ${offered()}`);
+      target.click();
+    },
     clock: () => { const node = bar.querySelector<HTMLElement>('[aria-hidden=true]')!; return node.hidden ? undefined : node.textContent; },
-    offered: () => [...bar.querySelectorAll('button')].filter((node) => !node.closest('[hidden]') && !node.disabled).map((node) => node.textContent),
     screen: () => f.root.querySelector<HTMLElement>('.remote-screen')!,
     sent: (type: string, index = f.sockets.length - 1) => f.sockets[index].sent.filter((record) => record.t === type),
     /** The openings asked for on this connection, in order. */
@@ -338,6 +344,7 @@ test('after a stop a session opens again on a tap only once its workstation is b
   assert.deepEqual(now(), [en('terminal.closedByStop'), false], 'and it left again');
   socket.emit(snapshotPart(7, 'desk', 'c', [work]));
   socket.emit(snapshotEnd(8, 'desk', 'c'));
+  assert.deepEqual(now(), [en('terminal.closedByStop'), true], 'the button is on screen again with it');
   assert.equal(page.asked().length, 1, 'nothing opens by itself');
   page.tap('Open again');
   const [, again] = page.asked() as { t: string; ch: number; afterSeq: number | null }[];
