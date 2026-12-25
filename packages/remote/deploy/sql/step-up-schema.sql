@@ -93,6 +93,11 @@ alter table remote.v1_control_state
 alter table remote.v1_control_state
   add column if not exists reconcile_lock smallint not null default 0;
 
+-- Display metadata only. Neither eligibility nor the generation fence reads
+-- this value. A heartbeat, permit or clean restart must not redate a stop.
+alter table remote.v1_control_state
+  add column if not exists last_stop jsonb;
+
 do $$
 begin
   if not exists (select 1 from pg_constraint where conrelid = 'remote.v1_control_state'::regclass and conname = 'v1_control_state_state_generation_check') then
