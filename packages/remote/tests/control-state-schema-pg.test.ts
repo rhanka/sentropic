@@ -3,6 +3,8 @@ import { readFileSync } from 'node:fs';
 import { after, before, test } from 'node:test';
 import pg from 'pg';
 import { createAuditReconciler } from '../src/audit/reconciler.ts';
+import { brokerAdvanceWatermarkSql, brokerCleanStopSql, brokerHeartbeatSql, brokerReleaseSql } from '../src/server/broker-generation.ts';
+import { controlStatePermitSql } from '../src/server/control-state-store.ts';
 import {
   createWitnessDatabase,
   dropWitnessDatabase,
@@ -188,6 +190,61 @@ test('the reviewed DDL applies on an empty database and replays twice', { skip }
   });
 });
 
+test('the pre-last_stop server can run and drain after the additive migration', { skip }, async () => {
+  await witness.ensureLoginRole(app);
+  await resetSchema();
+  // Start with the old, populated singleton. Roll back only the application
+  // after upgrading the schema and recording a stop with the new server.
+  await inspect(client => client.query(`alter table remote.v1_control_state drop column last_stop;
+    update remote.v1_control_state set broker_generation = 3, state_generation = 7, killed = true`));
+  await applySchema();
+  const history = { reason: 'owner-kill', at: 1_800_000_000_000 };
+  const upgraded = await inspect(client => client.query(
+    'update remote.v1_control_state set last_stop = $1 where last_stop is null and killed returning state_generation', [history]));
+  assert.deepEqual(upgraded.rows, [{ state_generation: '7' }]);
+
+  // The three changed statements from main (956133ccc4), with whitespace
+  // folded. The heartbeat, watermark, permit, drain and release SQL are unchanged.
+  const claim = `update remote.v1_control_state set broker_generation = broker_generation + 1,
+    boot_id = $1, recovery_required = recovery_required or (run_state = 'running'), run_state = 'running',
+    state_generation = state_generation + 1, heartbeat_at = clock_timestamp(), updated_at = clock_timestamp()
+    where singleton_id = true returning *`;
+  const load = `select killed, quarantined, recovery_required, overlap_observed, revoked_node_fingerprints,
+    state_generation, broker_generation, fenced_through_generation, boot_id, run_state,
+    extract(epoch from heartbeat_at) * 1000 as heartbeat_at_ms, extract(epoch from updated_at) * 1000 as updated_at_ms
+    from remote.v1_control_state where singleton_id = true`;
+  const restrict = `update remote.v1_control_state set killed = killed or $1, quarantined = quarantined or $2,
+    recovery_required = recovery_required or $3, overlap_observed = overlap_observed or $4,
+    revoked_node_fingerprints = (select coalesce(array_agg(distinct fp order by fp), '{}'::text[])
+    from unnest(remote.v1_control_state.revoked_node_fingerprints || $5::text[]) as fp),
+    state_generation = state_generation + 1, updated_at = $6::timestamptz
+    where singleton_id = true returning state_generation`;
+  await asRole(app, async client => {
+    const boot = 'rollback';
+    const claimed = (await client.query(claim, [boot])).rows[0];
+    assert.equal(claimed.broker_generation, '4');
+    assert.equal(claimed.killed, true);
+    const caller = [claimed.broker_generation, boot];
+    assert.equal((await client.query(brokerAdvanceWatermarkSql, [...caller, 4])).rowCount, 1);
+    const loaded = (await client.query(load)).rows[0];
+    assert.equal('last_stop' in loaded, false);
+    assert.equal(loaded.state_generation, '8');
+    const changed = await client.query(restrict, [false, true, false, true, ['revoked'], new Date()]);
+    assert.deepEqual(changed.rows, [{ state_generation: '9' }]);
+    const beat = (await client.query(brokerHeartbeatSql, caller)).rows[0];
+    assert.equal(beat.quarantined, true);
+    assert.deepEqual(beat.revoked_node_fingerprints, ['revoked']);
+    const permit = controlStatePermitSql('killed');
+    assert.equal((await client.query(permit, [8, ...caller, 'current', new Date()])).rowCount, 0);
+    assert.equal((await client.query(permit, [9, ...caller, 'current', new Date()])).rowCount, 1);
+    assert.equal((await client.query(brokerCleanStopSql, caller)).rowCount, 1);
+    assert.equal((await client.query(brokerReleaseSql, caller)).rowCount, 1);
+  });
+  const final = await inspect(client => client.query(
+    'select run_state, killed, quarantined, state_generation, last_stop from remote.v1_control_state'));
+  assert.deepEqual(final.rows, [{ run_state: 'clean', killed: false, quarantined: true, state_generation: '10', last_stop: history }]);
+});
+
 test('the DDL applies before remote_app exists and grants on replay', { skip }, async () => {
   // The grant blocks are guarded: a migration that runs before the application
   // role is created must still complete, and a later replay must then grant. The
@@ -229,7 +286,7 @@ test('remote.v1_control_state matches §4.3.8 column for column', { skip }, asyn
   assert.deepEqual([...found.keys()], [
     'singleton_id', 'killed', 'quarantined', 'recovery_required', 'overlap_observed',
     'revoked_node_fingerprints', 'state_generation', 'broker_generation', 'fenced_through_generation',
-    'boot_id', 'run_state', 'heartbeat_at', 'updated_at', 'reconcile_lock',
+    'boot_id', 'run_state', 'heartbeat_at', 'updated_at', 'reconcile_lock', 'last_stop',
   ], 'the r2 columns state/reason/simultaneous_custody_confirmed must be gone; reconcile_lock is the inert lock column');
 
   const expected: Array<[string, string, string]> = [
@@ -249,6 +306,7 @@ test('remote.v1_control_state matches §4.3.8 column for column', { skip }, asyn
     ['heartbeat_at', 'timestamp with time zone', 'YES'],
     ['updated_at', 'timestamp with time zone', 'NO'],
     ['reconcile_lock', 'smallint', 'NO'],
+    ['last_stop', 'jsonb', 'YES'],
   ];
   for (const [name, dataType, nullable] of expected) {
     const column = found.get(name);

@@ -12,11 +12,14 @@ export interface BrokerSocket<Frame> {
 
 export interface BrokerClock {
   now(): number;
+  /** Elapsed time excluding Linux suspend, for request budgets and comparison with CLOCK_BOOTTIME. */
+  monotonicMs?(): number;
   schedule(delayMs: number, callback: () => void): () => void;
 }
 
 export const systemClock: BrokerClock = {
   now: Date.now,
+  monotonicMs: () => performance.now(),
   schedule(delayMs, callback) {
     const timer = setTimeout(callback, Math.min(delayMs, 2_147_483_647));
     timer.unref();
@@ -191,6 +194,19 @@ export type ControlRefusalReason =
   | 'excluded'
   | 'broker-generation-unconfirmed';
 
+export interface LastStop {
+  readonly reason: 'owner-kill' | 'recovery';
+  readonly at: number;
+}
+
+export function readLastStop(value: unknown): LastStop | undefined {
+  if (!value || typeof value !== 'object' || !('reason' in value) || !('at' in value)) return;
+  const { reason, at } = value;
+  if ((reason === 'owner-kill' || reason === 'recovery') && typeof at === 'number' && Number.isSafeInteger(at) && at >= 0) {
+    return Object.freeze({ reason, at });
+  }
+}
+
 /**
  * MONDAY.md r4 §2.4 step 0 — connection state hint. Zero trust: the UI only uses
  * it to decide whether to open the popup; the server decides.
@@ -210,6 +226,9 @@ export interface ConnState {
   /** Connection level, like `hello` and `kill`: the envelope always carries `ch`. */
   ch: 0;
   mode: 'full' | 'restricted';
+  reason?: 'killed' | 'node-quarantined' | 'recovery-required' | 'broker-generation-unconfirmed' |
+    'broker-superseded' | 'broker-fence-pending' | 'audit-unavailable';
+  lastStop?: LastStop;
   controlGrant: boolean;
   grantExpiresAtMs?: number;
   control: 'active' | 'killed' | 'quarantined' | 'recovery-required';
@@ -284,7 +303,7 @@ export interface StepUpPendingFrame {
 interface Close extends ChannelAddress {
   t: 'term.close';
 }
-interface Exit extends ChannelAddress {
+interface Exit<Reason extends string = 'opt-out'> extends ChannelAddress {
   t: 'term.exit';
   code?: number;
   signal?: string;
@@ -294,7 +313,7 @@ interface Exit extends ChannelAddress {
    * UI renders it distinctly from a disconnected or unavailable workstation —
    * never as a failed local revocation.
    */
-  reason?: 'opt-out';
+  reason?: Reason;
 }
 /**
  * §4.3.4: the workstation emits `term.closed { reason: 'opt-out' }` when
@@ -316,7 +335,7 @@ interface Gap {
  * Rows 12–13: the workstation's own failure on one channel. `ch: 1` names the
  * catalogue producer, `ch >= 2` names a terminal — before `term.opened` it is a
  * locally refused open, after it a runtime failure. Never a trunk-level error:
- * the channel is freed and the browser is told, the link stays up.
+ * the workstation mapping is freed and the browser is told, the link stays up.
  */
 export interface Err {
   t: 'err';
@@ -359,10 +378,16 @@ export type BrowserMessage =
   | Output
   | InputAck
   | InputSynced
-  | ControlState
+  // Only the broker knows when a loss is the final answer to this page's sync.
+  | (ControlState & { syncEnded?: true })
   | Gap
-  | Exit
-  | { t: 'err'; ch: number; code: BrowserErrorCode; retryable: boolean };
+  // Only the broker can attest these causes. The workstation can report opt-out only.
+  | Exit<'opt-out' | 'not-opted-in' | 'stale-incarnation' | 'killed' | 'node-quarantined' |
+    'public-key-revoked' | 'restrictive-pending' | 'timebox-expired' | 'session-expired'>
+  // The old broker has fenced itself. The page resumes on a new connection.
+  | { t: 'err'; ch: number; code: 'broker-superseded'; retryable: true; resuming: true }
+  // The broker still owns this subscription and will reopen it on the same browser channel.
+  | { t: 'err'; ch: number; code: BrowserErrorCode; retryable: boolean; resuming?: true };
 export type BrowserFrame = BrowserMessage & { v: 1; s: number };
 export type TrunkRecord =
   | SxEvent

@@ -7,6 +7,7 @@ import type {
   BrowserFrame, BrowserSession, BrokerSocket, TrunkFrame, TrunkRecord,
 } from '../src/broker/protocol.ts';
 import { evaluateObserve } from '../src/broker/predicates.ts';
+import { InMemoryControlStateStore } from '../src/server/control-state-store.ts';
 import { Clock } from './fixtures/broker/scenario.ts';
 
 /**
@@ -30,6 +31,8 @@ test('MAJOR-1: evaluateObserve composes BASE with the exact opt-in decision', ()
 });
 
 interface ObserveHarness {
+  clock: Clock;
+  closed: string[];
   broker: RemoteBroker;
   conn: NonNullable<ReturnType<RemoteBroker['connectBrowser']>>;
   frames: BrowserFrame[];
@@ -38,14 +41,21 @@ interface ObserveHarness {
   setBarrier(v: boolean): void;
 }
 
-function observeHarness(options?: { authorityValid?: () => boolean }): ObserveHarness {
+function observeHarness(options?: { authorityValid?: () => boolean; audit?: BrokerAudit; v1ExpiresAtMs?: number;
+  controlState?: InMemoryControlStateStore; isGenerationConfirmed?: () => boolean; isSuperseded?: () => boolean }): ObserveHarness {
   const clock = new Clock();
   const receipts: BrokerReceipt[] = [];
   const audit = new BrokerAudit({ log: () => {}, metric: () => {}, audit: { isReady: () => true, append: async (r) => { receipts.push(r); } } });
   let barrier = true;
-  const broker = new RemoteBroker(clock, audit, {
+  const broker = new RemoteBroker(clock, options?.audit ?? audit, {
+    durableAudit: !!options?.audit,
     barrierComplete: () => barrier,
     authorityValid: options?.authorityValid,
+    isGenerationConfirmed: options?.isGenerationConfirmed,
+    isSuperseded: options?.isSuperseded,
+    v1ExpiresAtMs: options?.v1ExpiresAtMs,
+    controlState: options?.controlState,
+    pinnedKeyFingerprint: 'pinned',
   });
   const trunkFrames: TrunkFrame[] = [];
   const trunkSocket: BrokerSocket<TrunkFrame> = {
@@ -62,10 +72,11 @@ function observeHarness(options?: { authorityValid?: () => boolean }): ObserveHa
     siteSessionId: 'site-1', expiresAt: 8 * 3_600_000, meshId: 'remote-preprod', tenantId: 'sentropic', userId: 'owner-1',
   };
   const frames: BrowserFrame[] = [];
+  const closed: string[] = [];
   const socket: BrokerSocket<BrowserFrame> = {
     write: (frame) => { frames.push(frame); return true; },
     flush: () => Promise.resolve(),
-    close: () => {},
+    close: reason => { closed.push(reason); },
   };
   const conn = broker.connectBrowser(session, socket)!;
   const receive = (record: TrunkRecord, encodedBytes?: number) => trunk.receive(record, encodedBytes);
@@ -80,7 +91,7 @@ function observeHarness(options?: { authorityValid?: () => boolean }): ObserveHa
     }],
   }, 260);
   receive({ v: 1, s: 2, t: 'cat.snapshot.end', ch: 1, catSeq: 2, nodeId: 'ws-1', snapId: 's1', partCount: 1, totalRows: 1, truncatedRows: 0 }, 140);
-  return { broker, conn, frames, trunkFrames, receive, setBarrier: (v: boolean) => { barrier = v; } };
+  return { broker, conn, frames, trunkFrames, receive, clock, closed, setBarrier: (v: boolean) => { barrier = v; } };
 }
 
 function openChannel(h: ObserveHarness, ch = 2): void {
@@ -110,7 +121,7 @@ test('MAJOR-1: fresh term.open forwards carry the captured catalogue identity', 
   assert.equal(fwd.incarnation, 'inc-1');
 });
 
-test('MAJOR-1: a fenced relay closes the channel explicitly and the link survives', () => {
+test('a fenced relay pauses through further output and reopens at the last delivery on the same link', () => {
   const h = observeHarness();
   openChannel(h);
   const ch = h.trunkFrames.find((f) => f.t === 'term.open') as unknown as { ch: number } | undefined;
@@ -131,46 +142,306 @@ test('MAJOR-1: a fenced relay closes the channel explicitly and the link survive
   });
   out(1, 'a');
   assert.equal(h.frames.filter((f) => f.t === 'term.out').length, 1, 'output relays while unfenced');
-  // A fence lands between admission and the next relay (authority loss the
-  // trunk watchdog has not closed yet): the channel closes explicitly instead
-  // of relying on the next frame's sequence error to kill the link.
+  const credits = h.trunkFrames.filter(f => f.t === 'credit').length;
   h.setBarrier(false);
   out(2, 'b');
-  assert.equal(h.frames.filter((f) => f.t === 'term.out').length, 1, 'no output streams to a fenced screen');
-  assert.equal(
-    h.frames.findLast((f) => f.t === 'term.exit')?.ch, 2,
-    'the fenced subscription ends with term.exit',
-  );
-  assert.ok(
-    h.trunkFrames.some((f) => f.t === 'term.close'),
-    'the trunk mapping closes with term.close',
-  );
-  // The link itself survives: a further frame on the closed mapping is
-  // ignored, not a protocol-error drop of a healthy trunk.
-  const exits = h.frames.filter((f) => f.t === 'term.exit').length;
   out(3, 'c');
+  h.receive({ t: 'term.gap', ch: ch.ch, fromSeq: 4, toSeq: 6 });
   assert.equal(h.frames.filter((f) => f.t === 'term.out').length, 1);
-  assert.equal(h.frames.filter((f) => f.t === 'term.exit').length, exits);
-  // Once authorized again, a fresh open resumes the subscription.
+  assert.equal(h.frames.some(f => f.t === 'term.exit' || f.t === 'term.gap' || f.t === 'err'), false);
+  assert.equal(h.frames.findLast(f => f.t === 'conn.state')?.reason, 'broker-fence-pending');
+  assert.equal(h.trunkFrames.some(f => f.t === 'term.close'), false);
+  assert.equal(h.trunkFrames.filter(f => f.t === 'credit').length, credits);
   h.setBarrier(true);
-  openChannel(h, 3);
-  const rech = h.trunkFrames.filter((f) => f.t === 'term.open').at(-1) as unknown as { ch: number } | undefined;
+  h.broker.sweep();
+  h.broker.refreshConnState();
+  assert.equal(h.trunkFrames.filter(f => f.t === 'term.open').length, 1);
+  assert.equal(h.broker.needsReconfirmation(), true);
+  h.broker.reconfirmObservations();
+  assert.equal(h.frames.findLast(f => f.t === 'conn.state')?.mode, 'full');
+  const rech = h.trunkFrames.findLast(f => f.t === 'term.open');
   assert.ok(rech && rech.ch !== ch.ch, 'the reopen forwards on a new trunk channel');
+  assert.equal(rech.afterSeq, 1);
   h.receive({
     t: 'term.opened', ch: rech.ch, sid: 'sess-1', generation: 1, incarnation: 'inc-1',
     status: 'running', latestSeq: 0, gap: false, modePrefix: '', controllerEpoch: 0, holderKind: 'none',
     size: { cols: 80, rows: 24 },
   });
-  h.conn.receive({
-    t: 'credit', ch: 3, receivedThroughSeq: 0, receivedThroughBytes: 0,
-    sendLimitSeq: 8, sendLimitBytes: 131_072,
-  });
   h.receive({
     t: 'term.out', ch: rech.ch, sid: 'sess-1', incarnation: 'inc-1',
-    firstSeq: 1, lastSeq: 1, seg: 0, segLast: true, dataB64: Buffer.from('d').toString('base64'),
+    firstSeq: 2, lastSeq: 3, seg: 0, segLast: true, dataB64: Buffer.from('bc').toString('base64'),
   });
-  assert.equal(h.frames.filter((f) => f.t === 'term.out').length, 2, 'output resumes on the reopened channel');
+  assert.deepEqual(h.frames.filter(f => f.t === 'term.out').map(f => [f.ch, f.firstSeq, f.lastSeq]), [[2, 1, 1], [2, 2, 3]]);
 });
+
+for (const phase of ['forward', 'opened', 'gap'] as const) {
+  test(`a temporary refusal at ${phase} preserves the subscription and credit`, () => {
+    let checks = 0;
+    let valid = true;
+    const h = observeHarness({ authorityValid: () => valid && (phase !== 'forward' || ++checks !== 2) });
+    checks = 0; // Count only the admission and forward checks of this open.
+    openChannel(h);
+    const opened = {
+      t: 'term.opened', ch: 2, sid: 'sess-1', generation: 1, incarnation: 'inc-1',
+      status: 'running', latestSeq: 0, gap: false, modePrefix: '', controllerEpoch: 0, holderKind: 'none',
+      size: { cols: 80, rows: 24 },
+    } as const;
+    assert.equal(h.trunkFrames.filter(f => f.t === 'term.open').length, phase === 'forward' ? 0 : 1);
+    if (phase === 'gap') h.receive(opened);
+    valid = false;
+    if (phase === 'gap') h.receive({ t: 'term.gap', ch: 2, fromSeq: 1, toSeq: 7 });
+    if (phase !== 'forward') h.receive(opened);
+    h.conn.receive({ t: 'credit', ch: 2, receivedThroughSeq: 0, receivedThroughBytes: 0,
+      sendLimitSeq: 8, sendLimitBytes: 131_072 });
+    assert.equal(h.frames.some(f => f.t === 'term.exit' || f.t === 'term.gap'), false);
+    assert.deepEqual(h.frames.filter(f => f.t === 'err').map(f => [f.code, f.retryable, f.resuming]),
+      phase === 'gap' ? [] : [['broker-generation-unconfirmed', true, true]]);
+    assert.equal(h.frames.findLast(f => f.t === 'conn.state')?.mode, 'restricted');
+    assert.equal(h.trunkFrames.some(f => f.t === 'credit' && f.ch === 2), false);
+    valid = true;
+    h.broker.refreshConnState();
+    h.broker.sweep();
+    assert.equal(h.trunkFrames.filter(f => f.t === 'term.open').length, phase === 'forward' ? 0 : 1);
+    h.broker.reconfirmObservations();
+    const request = h.trunkFrames.findLast(f => f.t === 'term.open');
+    assert.ok(request);
+    assert.equal(request.afterSeq, null);
+    assert.ok(h.trunkFrames.some(f => f.t === 'credit' && f.ch === request.ch));
+    h.receive({ ...opened, ch: request.ch });
+    assert.equal(h.frames.filter(f => f.t === 'term.opened' && f.ch === 2).length, phase === 'gap' ? 2 : 1);
+  });
+}
+
+test('the first chunk can straddle a wait and replay its UTF-8 prefix only on the workstation hop', () => {
+  const h = observeHarness();
+  openChannel(h);
+  const opened = {
+    t: 'term.opened', ch: 2, sid: 'sess-1', generation: 1, incarnation: 'inc-1',
+    status: 'running', latestSeq: 37, gap: false, modePrefix: '', controllerEpoch: 0, holderKind: 'none',
+    size: { cols: 80, rows: 24 },
+  } as const;
+  h.receive(opened);
+  h.conn.receive({ t: 'credit', ch: 2, receivedThroughSeq: 0, receivedThroughBytes: 0,
+    sendLimitSeq: 2, sendLimitBytes: 16_385 });
+  const bytes = Buffer.from('a'.repeat(16_383) + 'é');
+  const send = (ch: number, seg: number) => h.receive({
+    t: 'term.out', ch, sid: 'sess-1', incarnation: 'inc-1', firstSeq: 37, lastSeq: 37, seg,
+    segLast: seg === 1, dataB64: bytes.subarray(seg * 16_384, (seg + 1) * 16_384).toString('base64'),
+  });
+  send(2, 0);
+  h.setBarrier(false);
+  send(2, 1);
+  h.setBarrier(true);
+  h.broker.reconfirmObservations();
+  const request = h.trunkFrames.findLast(f => f.t === 'term.open')!;
+  assert.deepEqual([request.afterSeq, request.receivedSegBytes], [36, 16_384]);
+  h.receive({ ...opened, ch: request.ch });
+  send(request.ch, 0);
+  send(request.ch, 1);
+  const received = h.frames.filter(f => f.t === 'term.out');
+  assert.deepEqual(received.map(f => f.seg), [0, 1]);
+  assert.deepEqual(Buffer.concat(received.map(f => Buffer.from(f.dataB64, 'base64'))), bytes);
+});
+
+test('output waits for a successful durable audit probe and resumes without another browser open', async () => {
+  let available = true;
+  const audit = new BrokerAudit({ log() {}, metric() {}, audit: {
+    isReady: () => true, async append() { if (!available) throw new Error('offline'); },
+  } });
+  const h = observeHarness({ audit });
+  openChannel(h);
+  h.receive({
+    t: 'term.opened', ch: 2, sid: 'sess-1', generation: 1, incarnation: 'inc-1',
+    status: 'running', latestSeq: 0, gap: false, modePrefix: '', controllerEpoch: 0, holderKind: 'none',
+    size: { cols: 80, rows: 24 },
+  });
+  h.conn.receive({ t: 'credit', ch: 2, receivedThroughSeq: 0, receivedThroughBytes: 0,
+    sendLimitSeq: 8, sendLimitBytes: 131_072 });
+  available = false;
+  assert.equal(await audit.recordDurable('term-ctl-intent'), false);
+  h.receive({ t: 'term.out', ch: 2, sid: 'sess-1', incarnation: 'inc-1',
+    firstSeq: 1, lastSeq: 1, seg: 0, segLast: true, dataB64: 'YQ==' });
+  assert.equal(h.frames.some(f => f.t === 'term.exit' || f.t === 'term.out' || f.t === 'err'), false);
+  assert.equal(h.frames.findLast(f => f.t === 'conn.state')?.reason, 'audit-unavailable');
+  assert.equal(await h.broker.probeAudit(), false);
+  assert.equal(h.trunkFrames.filter(f => f.t === 'term.open').length, 1);
+  available = true;
+  assert.equal(await h.broker.probeAudit(), true);
+  assert.equal(h.trunkFrames.filter(f => f.t === 'term.open').length, 1);
+  h.broker.reconfirmObservations();
+  assert.equal(h.trunkFrames.filter(f => f.t === 'term.open').length, 2);
+  assert.equal(h.trunkFrames.findLast(f => f.t === 'term.open')?.afterSeq, null);
+});
+
+test('broker-superseded drops every channel synchronously even before socket close and despite a stale positive generation', () => {
+  let superseded = false;
+  const h = observeHarness({ isSuperseded: () => superseded, isGenerationConfirmed: () => true });
+  openChannel(h);
+  openChannel(h, 3);
+  h.setBarrier(false);
+  h.receive({ t: 'term.gap', ch: 2, fromSeq: 1, toSeq: 3 });
+  assert.equal(h.broker.needsReconfirmation(), true);
+  h.setBarrier(true);
+  superseded = true;
+  h.broker.invalidateAuthorizations('superseded');
+  assert.equal(h.broker.needsReconfirmation(), false);
+  assert.deepEqual(h.closed, []);
+  assert.deepEqual(h.frames.filter(f => f.t === 'err').map(f => [f.ch, f.code, f.retryable, f.resuming]),
+    [[2, 'broker-superseded', true, true], [3, 'broker-superseded', true, true]]);
+  h.broker.reconfirmObservations();
+  h.receive({ t: 'term.out', ch: 2, sid: 'sess-1', incarnation: 'inc-1',
+    firstSeq: 1, lastSeq: 1, seg: 0, segLast: true, dataB64: 'YQ==' });
+  openChannel(h, 4);
+  assert.deepEqual(h.trunkFrames.filter(f => f.t === 'term.open').map(f => f.ch), [2, 3]);
+  assert.equal(h.frames.some(f => f.t === 'term.exit' || f.t === 'term.out' || f.t === 'term.gap'), false);
+});
+
+test('recovery-required on live output pauses immediately and only a confirmed reopen retries the cursor', async () => {
+  const controlState = new InMemoryControlStateStore();
+  const h = observeHarness({ controlState });
+  openChannel(h);
+  const opened = { t: 'term.opened', ch: 2, sid: 'sess-1', generation: 1, incarnation: 'inc-1',
+    status: 'running', latestSeq: 0, gap: false, modePrefix: '', controllerEpoch: 0, holderKind: 'none',
+    size: { cols: 80, rows: 24 } } as const;
+  h.receive(opened);
+  h.conn.receive({ t: 'credit', ch: 2, receivedThroughSeq: 0, receivedThroughBytes: 0,
+    sendLimitSeq: 8, sendLimitBytes: 131_072 });
+  const send = (ch: number, seq: number) => h.receive({ t: 'term.out', ch, sid: 'sess-1', incarnation: 'inc-1',
+    firstSeq: seq, lastSeq: seq, seg: 0, segLast: true, dataB64: 'YQ==' });
+  send(2, 1);
+  const credits = h.trunkFrames.filter(f => f.t === 'credit');
+  const { stateGeneration } = await controlState.restrict('recovery_required');
+  send(2, 2);
+  h.broker.sweep();
+  h.broker.reconfirmObservations();
+  send(2, 3);
+  assert.deepEqual(h.frames.filter(f => f.t === 'err').map(f => [f.code, f.retryable, f.resuming]),
+    [['recovery-required', true, true]]);
+  assert.deepEqual(h.trunkFrames.filter(f => f.t === 'credit'), credits);
+  assert.equal((await controlState.permit('resume-after-unclean', stateGeneration, 'pinned')).ok, true);
+  h.broker.refreshConnState();
+  send(2, 4);
+  assert.equal(h.trunkFrames.filter(f => f.t === 'term.open').length, 1);
+  h.broker.reconfirmObservations();
+  const request = h.trunkFrames.findLast(f => f.t === 'term.open')!;
+  assert.deepEqual([request.ch, request.afterSeq, request.receivedSegBytes], [3, 1, 0]);
+  h.receive({ ...opened, ch: request.ch });
+  send(request.ch, 2);
+  assert.deepEqual(h.frames.filter(f => f.t === 'term.out').map(f => f.firstSeq), [1, 2]);
+  assert.equal(h.frames.some(f => f.t === 'term.exit'), false);
+});
+
+test('a workstation cannot trigger a broker recovery retry by naming the latch', async () => {
+  const controlState = new InMemoryControlStateStore();
+  const h = observeHarness({ controlState });
+  for (const ch of [2, 3]) {
+    openChannel(h, ch);
+    h.receive({ t: 'err', ch, code: 'recovery-required', retryable: ch === 3 });
+  }
+  h.broker.reconfirmObservations();
+  assert.deepEqual(h.trunkFrames.filter(f => f.t === 'term.open').map(f => f.ch), [2, 3]);
+  assert.deepEqual(h.frames.filter(f => f.t === 'err').map(f => [f.ch, f.retryable, f.resuming]),
+    [[2, false, undefined], [3, false, undefined]]);
+
+  openChannel(h, 4);
+  const { stateGeneration } = await controlState.restrict('recovery_required');
+  h.receive({ t: 'err', ch: 4, code: 'recovery-required', retryable: false });
+  h.broker.reconfirmObservations();
+  assert.equal(h.trunkFrames.filter(f => f.t === 'term.open').length, 3);
+  assert.equal(h.frames.findLast(f => f.t === 'err')?.resuming, true);
+  assert.equal((await controlState.permit('resume-after-unclean', stateGeneration, 'pinned')).ok, true);
+  h.broker.reconfirmObservations();
+  assert.deepEqual(h.trunkFrames.filter(f => f.t === 'term.open').map(f => f.ch), [2, 3, 4, 5]);
+});
+
+for (const cause of ['session-expired', 'timebox-expired', 'restrictive-pending', 'killed', 'node-quarantined',
+  'public-key-revoked', 'not-opted-in', 'stale-incarnation', 'opt-out'] as const) {
+  test(`a held observation still closes on ${cause}`, async () => {
+    const controlState = new InMemoryControlStateStore();
+    const h = observeHarness({ controlState, v1ExpiresAtMs: cause === 'timebox-expired' ? 1_000 : undefined });
+    openChannel(h);
+    h.receive({ t: 'term.opened', ch: 2, sid: 'sess-1', generation: 1, incarnation: 'inc-1',
+      status: 'running', latestSeq: 0, gap: false, modePrefix: '', controllerEpoch: 0, holderKind: 'none',
+      size: { cols: 80, rows: 24 } });
+    h.conn.receive({ t: 'credit', ch: 2, receivedThroughSeq: 0, receivedThroughBytes: 0,
+      sendLimitSeq: 8, sendLimitBytes: 131_072 });
+    h.setBarrier(false);
+    h.receive({ t: 'term.gap', ch: 2, fromSeq: 1, toSeq: 3 });
+    assert.equal(h.broker.needsReconfirmation(), true);
+    const send = () => h.receive({ t: 'term.out', ch: 2, sid: 'sess-1', incarnation: 'inc-1',
+      firstSeq: 1, lastSeq: 1, seg: 0, segLast: true, dataB64: 'YQ==' });
+    switch (cause) {
+      case 'session-expired': case 'timebox-expired':
+        h.clock.advance(cause === 'session-expired' ? 8 * 3_600_000 : 1_000);
+        assert.deepEqual(h.closed, ['session-ended']);
+        break;
+      case 'restrictive-pending': controlState.setDbAvailable(false); send(); break;
+      case 'killed': h.broker.killAll(); break;
+      case 'node-quarantined': await controlState.restrict('quarantined'); h.broker.sweep(); break;
+      case 'public-key-revoked':
+        await controlState.restrict('recovery_required', { revokeKeyFingerprint: 'pinned' });
+        h.broker.sweep();
+        break;
+      case 'not-opted-in':
+        h.receive({ v: 1, s: 3, t: 'cat.delta', ch: 1, catSeq: 3, nodeId: 'ws-1', removes: ['sess-1'], upserts: [] }, 160);
+        break;
+      case 'stale-incarnation':
+        h.receive({ v: 1, s: 3, t: 'cat.delta', ch: 1, catSeq: 3, nodeId: 'ws-1', removes: [], upserts: [{
+          sid: 'sess-1', name: 'main', workspaceLabel: 'repo', cliHost: 'claude', workStatus: 'idle',
+          terminalHost: 'h2a', updatedAt: '2026-12-07T12:00:00.000Z', operable: true, generation: 1, incarnation: 'inc-2',
+        }] }, 280);
+        break;
+      case 'opt-out': h.receive({ t: 'term.closed', ch: 2, sid: 'sess-1', reason: cause }); break;
+    }
+    const exits = h.frames.filter(f => f.t === 'term.exit');
+    assert.deepEqual(exits, [{ v: 1, s: exits[0]?.s, t: 'term.exit', ch: 2, sid: 'sess-1', reason: cause }]);
+    h.setBarrier(true);
+    controlState.setDbAvailable(true);
+    h.broker.reconfirmObservations();
+    send();
+    assert.deepEqual(h.frames.filter(f => f.t === 'term.exit'), exits);
+    assert.equal(h.broker.needsReconfirmation(), false);
+    assert.equal(h.trunkFrames.filter(f => f.t === 'term.open').length, 1);
+    assert.equal(h.frames.some(f => f.t === 'term.out' || f.t === 'term.gap'), false);
+  });
+}
+
+for (const lost of ['generation', 'authority', 'barrier']) {
+  test(`the first output after reconfirmation rechecks ${lost} at delivery`, () => {
+    let valid = true;
+    const h = observeHarness({
+      isGenerationConfirmed: () => lost !== 'generation' || valid,
+      authorityValid: () => lost !== 'authority' || valid,
+    });
+    openChannel(h);
+    h.conn.receive({ t: 'credit', ch: 2, receivedThroughSeq: 0, receivedThroughBytes: 0,
+      sendLimitSeq: 8, sendLimitBytes: 131_072 });
+    const opened = { t: 'term.opened', ch: 2, sid: 'sess-1', generation: 1, incarnation: 'inc-1',
+      status: 'running', latestSeq: 0, gap: false, modePrefix: '', controllerEpoch: 0, holderKind: 'none',
+      size: { cols: 80, rows: 24 } } as const;
+    h.receive(opened);
+    const send = (ch: number) => h.receive({ t: 'term.out', ch, sid: 'sess-1', incarnation: 'inc-1',
+      firstSeq: 1, lastSeq: 1, seg: 0, segLast: true, dataB64: 'YQ==' });
+    h.setBarrier(false);
+    send(2);
+    h.setBarrier(true);
+    h.broker.reconfirmObservations();
+    const { ch } = h.trunkFrames.findLast(f => f.t === 'term.open')!;
+    assert.notEqual(ch, 2);
+    h.receive({ ...opened, ch });
+    const credits = h.trunkFrames.filter(f => f.t === 'credit');
+    valid = false;
+    if (lost === 'barrier') h.setBarrier(false);
+    send(ch);
+    assert.deepEqual(h.trunkFrames.filter(f => f.t === 'credit'), credits);
+    assert.equal(h.frames.some(f => f.t === 'term.out' || f.t === 'term.exit'), false);
+    assert.equal(h.broker.needsReconfirmation(), true);
+    valid = true;
+    h.setBarrier(true);
+    h.broker.reconfirmObservations();
+    assert.equal(h.trunkFrames.findLast(f => f.t === 'term.open')!.afterSeq, null);
+  });
+}
 
 test('MAJOR-1: term.opened with a rebooted incarnation is refused until opted in', () => {
   const h = observeHarness();
@@ -184,10 +455,7 @@ test('MAJOR-1: term.opened with a rebooted incarnation is refused until opted in
     status: 'running', latestSeq: 0, gap: false, modePrefix: '', controllerEpoch: 0, holderKind: 'none',
     size: { cols: 80, rows: 24 },
   });
-  assert.ok(
-    h.frames.some((f) => (f.t === 'term.exit' && f.ch === 2) || (f.t === 'err' && f.ch === 2)),
-    'the rebooted incarnation is refused',
-  );
+  assert.equal(h.frames.findLast(f => f.t === 'term.exit')?.reason, 'stale-incarnation');
   assert.equal(h.frames.filter((f) => f.t === 'term.opened').length, 0);
 });
 

@@ -1,4 +1,4 @@
-import type { SxDelivery, SxPermission } from '../../trunk/sx.js';
+import type { SxDelivery, SxPermission } from '../../trunk/index.js';
 import { SEND_ANSWERS } from './approval.js';
 import type { ClaudeSession } from './claude-session.js';
 import type { ConversationChannel } from './journal.js';

@@ -103,6 +103,9 @@
 - [ ] **Lot 4 — History on consent**
   - [x] Ask the agreement on the local terminal only; record it in the share store.
   - [x] Gate every read on it; page older messages by single-use cursor, resumed where interrupted.
+  - [x] Verify older pages against one continuous read across split lines, reordered tool results, withheld image data and scan deadlines.
+  - [x] Open verified conversations after a slow scan and retry older pages for up to three reads per request.
+  - [x] Bound unverified first-page retries to 20 reads and keep following live lines as they grow past 8 MiB.
   - [ ] Lot gate: as Lot 1.
 
 - [ ] **Lot 5 — Stop and withdrawal**
@@ -132,7 +135,7 @@
   - [x] Real-Claude check of this lot: 5 of 5.
   - [ ] Lot gate: as Lot 1.
 
-- [ ] **Lot 9 — After the trials of the session pane (0.53.0)**
+- [ ] **Lot 9 — After the trials of the session pane (0.52.0)**
   - [x] Tests: failed dials across a site installation keep ordinary retries; a lost reply still waits.
   - [x] Tests: the duplicate link wait survives a worker stop before the site replies.
   - [x] After a clean site close, a dial failing before the greeting follows ordinary delays; a lost reply waits 47 s.
@@ -160,6 +163,8 @@
   - [x] Retest UI, API and e2e: N-A, no change under `ui`, `api/src` or `e2e`.
   - [ ] Full cluster-mesh suite in the CI.
   - [x] Bump `packages/cluster-mesh` to `0.52.0` (`BRCV-EX5`).
+  - [x] CI of #1358: the phone answer reaches the trunk through its entry point; both consumer lists follow.
+  - [x] CI of #1358: the packed vectors expect the longer permission records (grant, `answers`, `words`).
   - [ ] Final gate step 1: create/update PR using `BRANCH.md` text as PR body (source of truth).
   - [ ] Final gate step 2: run/verify branch CI on that PR and resolve remaining blockers.
   - [ ] Final gate step 3: once UAT + CI are both `OK`, commit removal of `BRANCH.md`, push, and merge.

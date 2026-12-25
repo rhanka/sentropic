@@ -1,4 +1,4 @@
-import type { ConnLatch, ConnState } from '../../broker/protocol.ts';
+import { readLastStop, type ConnLatch, type ConnState } from '../../broker/protocol.ts';
 
 // r4 §2.4: the wire `conn.state` carries the latch array; the derived boolean set and the
 // compatibility summary are UI-owned (M-STP-2), like the copy maps keyed by `Loss`.
@@ -67,6 +67,8 @@ const CONTROL_SUMMARIES: ReadonlySet<string> = new Set(['active', 'killed', 'qua
 export function readConnStateHint(frame: {
   readonly t?: unknown;
   readonly mode?: unknown;
+  readonly reason?: unknown;
+  readonly lastStop?: unknown;
   readonly control?: unknown;
   readonly controlGrant?: unknown;
   readonly grantExpiresAtMs?: unknown;
@@ -92,10 +94,17 @@ export function readConnStateHint(frame: {
     (typeof grantExpiresAtMs !== 'number' || !Number.isSafeInteger(grantExpiresAtMs))) return null;
   // r4: `stateGeneration` is required but nullable — a missing field is not the wire.
   if (frame.stateGeneration !== null && !isDecimalStateGeneration(frame.stateGeneration)) return null;
+  const lastStop = readLastStop(frame.lastStop);
+  const reason = frame.reason;
+  if (reason !== undefined && reason !== 'killed' && reason !== 'node-quarantined' && reason !== 'recovery-required' &&
+      reason !== 'broker-generation-unconfirmed' && reason !== 'broker-superseded' &&
+      reason !== 'broker-fence-pending' && reason !== 'audit-unavailable') return null;
   return {
     t: 'conn.state',
     ch: 0,
     mode: frame.mode,
+    ...(reason && { reason }),
+    ...(lastStop && { lastStop }),
     control: frame.control as ControlSummary,
     controlGrant: frame.controlGrant,
     latches,

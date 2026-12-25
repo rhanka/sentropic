@@ -3,7 +3,7 @@ import type { ClaudeSession } from './claude-session.js';
 import type { TurnEvent } from './claude-turns.js';
 import type { LiveAsk } from './live-text.js';
 import { details, SEND_ANSWERS, unknown, type Details } from './approval.js';
-import type { SxPermission } from '../../trunk/sx.js';
+import type { SxPermission } from '../../trunk/index.js';
 
 const MONTH = 30 * 24 * 60 * 60 * 1000;
 // The local clocks must agree on the wait start within one second. A

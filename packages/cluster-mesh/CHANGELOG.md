@@ -1,9 +1,8 @@
 # Changelog
 
-## 0.53.0 (unreleased)
+## 0.52.0
 
 - After `/clear`, the pane hides the previous conversation's name even when Claude keeps it through the first question.
-
 - After a clean site shutdown, failed connections before the greeting follow
   ordinary retry delays. A lost authentication or activation reply still
   protects the workstation from a duplicate link for 47 seconds.
@@ -45,9 +44,9 @@
   Neither operation can recover lines the host has lost. A truncated or inconsistent page keeps the warning.
 - Taking a snapshot during a split reset marker preserves the reset.
 - A missed transcript read preserves a blank summary. Cleanup keeps files of living processes after clock changes.
-
-## 0.52.0
-
+- If slow reads prevent verification for about five seconds, the workstation reports `transcript-unavailable` so you can reopen the conversation.
+- Conversations open with partial history after a slow scan. If three reads time out, you can retry the same older page.
+- Older conversation pages preserve message order, grouped tool results and image filtering across page breaks.
 - A phone can answer a shared Claude session's pending permission request
   once. The plugin checks the request ID and choice. No keystrokes are sent.
   Answers remain disabled by default on the workstation and in the plugin.
@@ -79,6 +78,10 @@
 - A single Ctrl-C still passes while a terminal is being repaired.
 - Upgrade: an older program refuses the whole share list once a history
   agreement is recorded.
+
+## 0.48.5
+
+- Inbox notifications recover complete alias rows after leading NUL bytes, skip malformed rows and retry once on a concurrent append.
 
 ## 0.48.3
 

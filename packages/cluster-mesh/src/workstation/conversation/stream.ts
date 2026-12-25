@@ -3,7 +3,7 @@ import type { SxPermission, SxWatch } from '../../trunk/index.js';
 import { deliver } from './answers.js';
 import type { ClaudeSession } from './claude-session.js';
 import type { ClaudeTurns, TurnEvent } from './claude-turns.js';
-import { readPage } from './snapshot.js';
+import { readPage, type TranscriptPage } from './snapshot.js';
 import type { LiveReader, LiveTextFiles } from './live-files.js';
 import { History } from './history.js';
 import { Follower } from './follower.js';
@@ -24,6 +24,7 @@ export interface StreamOptions {
 }
 
 const READ_RETRIES = 3;
+const MAX_SLOW_PAGE_READS = 20; // About five seconds at 250 ms per poll, including the usual retries.
 
 /** One reader per mapping. Read at most one batch ahead of site credit. */
 export class ConversationStream {
@@ -34,7 +35,7 @@ export class ConversationStream {
   #turns: ClaudeTurns | null = null;
   #follower: Follower | null = null;
   #history: History | null = null;
-  #start?: { before: number; prefix?: number };
+  #start?: Pick<TranscriptPage, 'before' | 'prefix'>;
   #live?: LiveReader;
   #blocked: ClaudeTurns['liveStep'] = null;
   #conflicts = 0;
@@ -43,6 +44,7 @@ export class ConversationStream {
   #updating = false; // Only a scheduled poll can retry a contested share read.
   #handoffFailures = 0;
   #misses = 0;
+  #slowPage?: { ino: number; reads: number };
   #readAfterSnapshot = false;
   #openingBytes = 0;
   #lastLineAt = 0;
@@ -70,6 +72,7 @@ export class ConversationStream {
       this.#conflicts = 0;
     }
     this.#channel = channel;
+    this.#resetSlowPage();
     if (this.#session && this.#start) this.#history = new History(this.#session, this.#start, this.producer);
     return true;
   }
@@ -233,6 +236,11 @@ export class ConversationStream {
     }
   }
 
+  #resetSlowPage(): void {
+    if (this.#slowPage) this.#misses = 0;
+    this.#slowPage = undefined;
+  }
+
   async #miss(channel: ConversationChannel, error?: unknown): Promise<void> {
     if (this.#channel !== channel) return;
     const stop = sourceStop(error);
@@ -329,12 +337,18 @@ export class ConversationStream {
       // Pin the file as soon as it appears, even if this watch started before it existed.
       if (!prior?.transcript) this.#session = next;
       const replaced = prior?.transcript && prior.transcript.ino !== next.transcript.ino;
+      if (this.#slowPage && this.#slowPage.ino !== next.transcript.ino) this.#resetSlowPage();
       if (!this.#turns || replaced || (this.#resync && this.#log.needsSource)) {
         let page;
         try { page = await readPage(next.transcript, next.sessionId, undefined, undefined, undefined, next.cwd); }
         catch (error) { return await this.#miss(channel, error); }
         if (this.#channel !== channel) return;
         if (!page?.verified) {
+          if (page?.retry) {
+            const slow = this.#slowPage ??= { ino: next.transcript.ino, reads: 0 };
+            if (++slow.reads < MAX_SLOW_PAGE_READS - READ_RETRIES) return;
+            return await this.#miss(channel);
+          }
           // Complete startup rows may carry no session identity. Keep only the
           // size between bounded reads. A stalled fragment still costs a retry.
           if (!this.#turns && !replaced && page && !page.skipFragment &&
@@ -345,6 +359,7 @@ export class ConversationStream {
           }
           return await this.#miss(channel);
         }
+        this.#resetSlowPage();
         // A replacement must qualify on its own. Never reuse the old file's
         // partial line, preview, pending events or history offsets.
         if (this.#turns) {

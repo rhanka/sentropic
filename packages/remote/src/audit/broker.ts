@@ -1,8 +1,8 @@
 import type { AuditSinkPort } from '../ports/remote.ts';
 
 export type BrokerEvent =
-  | 'upgrade-refused' | 'browser-connected' | 'trunk-connected' | 'link-disconnected'
-  | 'control-granted' | 'control-refused' | 'taken-back' | 'lost-link' | 'idle-released'
+  | 'upgrade-refused' | 'browser-connected' | 'trunk-connected' | 'link-disconnected' | 'link-quiet'
+  | 'control-granted' | 'control-refused' | 'control-taken-over' | 'taken-back' | 'lost-link' | 'idle-released'
   | 'released' | 'uncertain' | 'protocol-error' | 'catalogue-omitted' | 'draining' | 'audit-unavailable'
   // Monday Option B admission, kill, quarantine, step-up & write-ahead op audit.
   | 'auth-refused' | 'timebox-expired' | 'site-kill-all' | 'duplicate-key-quarantined'
@@ -17,7 +17,7 @@ export type BrokerEvent =
   | 'term-stop-intent' | 'term-stop-outcome'
   // r3 durable lifecycle and reconciliation events (MONDAY.md §4.3.5, §4.3.9).
   | 'reconciled-no-outcome' | 'share-revoked' | 'broker-superseded'
-  | 'broker-generation-unconfirmed' | 'clean-stop' | 'recovery-required'
+  | 'broker-generation-unconfirmed' | 'clean-stop' | 'recovery-required' | 'audit-probe'
   | 'control-state-persist-failed' | 'control-recover-challenged'
   // r4 §4.3.9/§4.3.2: authority window expiry, barrier completion, clock uncertainty.
   | 'broker-authority-expired' | 'predecessor-barrier-complete' | 'clock-uncertain'
@@ -27,6 +27,11 @@ export type BrokerEvent =
   | 'catalogue-invalidated' | 'terminal-error'
   // cond5 row 16: the workstation released a live lease because its clock jumped.
   | 'clock-jump' | 'enrollment';
+
+export function isBrokerLeaseLoss(event: BrokerEvent): boolean {
+  return event === 'broker-generation-unconfirmed' || event === 'broker-authority-expired' ||
+    event === 'broker-superseded' || event === 'clock-uncertain';
+}
 
 /**
  * Strictly allowlisted metadata carried on durable audit receipts (S5).
@@ -208,13 +213,14 @@ export const maxPending = 256;
  * paths that produce outcomes. Saturation and an outcome-append failure
  * share one fence: write control is invalidated through `onSaturated`
  * exactly once per episode, and the episode ends only on a deliberate
- * health signal (`clearSaturated`, reached through `resetHealthy` on a
- * successful readiness probe) — never on a concurrent append's settle.
+ * durable probe that commits before its deadline with no intervening failure.
  */
 export class BrokerAudit {
   readonly #pending = new Set<Promise<unknown>>();
   #sinks: Sinks;
   #saturated = false;
+  #failures = 0;
+  #missingLeaseReason?: string;
 
   constructor(sinks: Sinks) {
     this.#sinks = sinks;
@@ -225,17 +231,7 @@ export class BrokerAudit {
     return this.#saturated;
   }
 
-  /**
-   * Ends a fence episode on a deliberate health signal (a successful sink
-   * readiness probe): the flag clears and `onSaturated` may fire again on
-   * the next failure/refusal. Never called on append settle — a concurrent
-   * success must not flap the episode back to healthy.
-   */
-  clearSaturated(): void {
-    this.#saturated = false;
-  }
-
-  record(event: BrokerEvent, count = 1, meta?: BrokerReceiptMeta): void {
+  record(event: BrokerEvent, count = 1, meta?: BrokerReceiptMeta): Promise<void> {
     const receipt = sanitizeReceipt(event, count, meta);
     this.#emit(receipt);
     // MAJOR-4: never shed bookkeeping. Every admitted receipt is appended,
@@ -248,12 +244,16 @@ export class BrokerAudit {
     // capacity, not saturation.
     const write = Promise.resolve().then(() => this.#sinks.audit.append(receipt))
       .catch(() => {
+        // The same outage can prevent recording the loss. Preserve its cause
+        // on the next durable probe without replaying an ambiguous INSERT.
+        if (isBrokerLeaseLoss(event)) this.#missingLeaseReason = receipt.reason;
         this.#fail();
       })
       .finally(() => {
         this.#pending.delete(write);
       });
     this.#pending.add(write);
+    return write;
   }
 
   /**
@@ -266,14 +266,18 @@ export class BrokerAudit {
     meta?: BrokerReceiptMeta,
     options: { readonly count?: number; readonly timeoutMs?: number } = {},
   ): Promise<boolean> {
-    const receipt = sanitizeReceipt(event, options.count ?? 1, meta);
+    const probe = event === 'audit-probe';
+    const receipt = sanitizeReceipt(event, options.count ?? 1, probe && this.#missingLeaseReason
+      ? { ...meta, reason: this.#missingLeaseReason } : meta);
     this.#emit(receipt);
     // MAJOR-4: bounded pending registry — at REAL capacity (before
     // admitting this write) refuse the new mutation instead of appending
     // another row or shedding. The caller fails closed (no forward) and
     // the fence fires here, at the refusal point. A just-admitted write
     // never fires the fence for its own occupancy.
-    if (this.#saturated || this.#pending.size >= maxPending) {
+    const failures = this.#failures;
+    if (this.#saturated && !probe) return false;
+    if (this.#pending.size >= maxPending) {
       this.#fail();
       return false;
     }
@@ -298,6 +302,10 @@ export class BrokerAudit {
       const committed = await Promise.race([appendTracked, timeout]);
       if (!committed) {
         this.#fail();
+      } else if (probe) {
+        if (failures !== this.#failures) return false;
+        this.#missingLeaseReason = undefined;
+        this.#saturated = false;
       }
       return committed;
     } finally {
@@ -323,6 +331,7 @@ export class BrokerAudit {
 
   /** Telemetry + fence, shared by saturation and append failures. */
   #fail(): void {
+    this.#failures++;
     this.#unavailable();
     this.#fence();
   }
