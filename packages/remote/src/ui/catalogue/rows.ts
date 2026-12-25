@@ -31,7 +31,7 @@ const STATES = {
   waiting_background: ['work.background', 'neutral', 'more'],
   paused: ['work.paused', 'neutral', 'close'], 'paused-loop': ['work.pausedLoop', 'neutral', 'pause'],
   suspended: ['work.suspended', 'neutral', 'pause'], armed: ['work.armed', 'neutral', 'loop'], idle: ['work.idle', 'neutral', 'circle'],
-  unknown: ['work.unknown', 'neutral', 'point'],
+  open: ['work.open', 'neutral', 'point'], unknown: ['work.unknown', 'neutral', 'point'],
 } as const satisfies Readonly<Record<string, readonly [MessageKey, Tone, Shape]>>;
 export type State = keyof typeof STATES;
 // The same state in the words of different workstations.

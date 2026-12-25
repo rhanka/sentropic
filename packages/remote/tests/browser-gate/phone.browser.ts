@@ -177,13 +177,17 @@ test('should open the line under the finger, also when it is the last one in sig
   assert.equal(await latest.count(), 0);
 });
 
-test('should take back its doubt about the session once it works again after a cut of the phone', async (t) => {
+test('should say nothing of the session while the phone is without a network', async (t) => {
   const session = await opened(t, weeklyReport());
-  const answer = session.page.getByText('All three checks passed.');
+  const { page } = session;
+  const answer = page.getByText('All three checks passed.');
   await answer.waitFor();
-  const doubt = session.page.getByText(fr('session.unavailable'));
-  await cut(session, () => doubt.waitFor({ timeout: 5_000 }));
-  await doubt.waitFor({ state: 'hidden', timeout: 5_000 });
+  const asked = page.waitForEvent('requestfailed', { predicate: (request) => request.url().endsWith('/auth/session'), timeout: 5_000 });
+  await cut(session, async () => {
+    await page.locator('[slot=header-actions]').getByText(fr('terminal.resuming')).waitFor({ timeout: 5_000 });
+    await asked;
+    assert.equal(await page.getByText(fr('session.unavailable')).count(), 0);
+  });
   assert.equal(await answer.isVisible(), true);
 });
 
@@ -453,7 +457,7 @@ async function retake(t: TestContext, reply: 'granted' | 'refused-held') {
   await confirmPasskey(await answer());
   await key.and(page.locator(':enabled')).waitFor({ timeout: 5_000 });
   const bar = page.locator('[slot=header-actions]');
-  await cut(session, () => bar.getByText(fr('terminal.offline')).waitFor({ timeout: 5_000 }));
+  await cut(session, () => bar.getByText(fr('terminal.resuming')).waitFor({ timeout: 5_000 }));
   desk.says.control = reply;
   const popup = page.waitForEvent('popup', { timeout: 5_000 });
   await offer('control.takeAgain').and(page.locator(':enabled')).tap({ timeout: 2_000 });
@@ -537,7 +541,7 @@ test('should keep the text of the terminal when the site tells a question that t
     await new Promise<void>((resolve) => { again = resolve; });
     await route.fulfill({ contentType: 'text/event-stream', body: 'event: stream_ready\ndata: {"data":{"resync":true}}\n\n' });
   });
-  await cut(session, () => page.locator('[slot=header-actions]').getByText(fr('terminal.offline')).waitFor({ timeout: 5_000 }));
+  await cut(session, () => page.locator('[slot=header-actions]').getByText(fr('terminal.resuming')).waitFor({ timeout: 5_000 }));
   const popup = page.waitForEvent('popup', { timeout: 5_000 });
   await send('terminal.takeSend');
   await confirmPasskey(await popup);

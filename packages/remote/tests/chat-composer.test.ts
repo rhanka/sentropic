@@ -5,7 +5,7 @@ import { STOP_MS } from '../src/ui/chat/commands.ts';
 import { LONGEST_MS, QUIET_MS } from '../src/ui/chat/feed.ts';
 import type { ChatEvent } from '../src/ui/chat/reader.ts';
 import { messages } from '../src/ui/i18n/messages.ts';
-import { address, button } from './fixtures/ui/browser.ts';
+import { address, button, opened } from './fixtures/ui/browser.ts';
 import { conversation, readOnly } from './fixtures/ui/conversation.ts';
 import { same } from './fixtures/ui/same.ts';
 import { capabilities } from './fixtures/ui/site.ts';
@@ -281,6 +281,30 @@ test('a stop that meets a text on its way says that this text kept it here', asy
   assert.equal(main().dataset.icon, 'stop');
   main().click();
   assert.deepEqual([hint(), typed()], [says('chat.stopBehind'), ['Now the month']], 'its return waits, and the stop did not leave');
+});
+
+test('while the terminal catches up a text stays and says what it waits for, a stop says that it did not leave, and nothing leaves by itself', async (t) => {
+  const { main, write, enter, grant, typed, hint, field, socket, site, wait, root } = await conversation(t, { story: weeklyReport() });
+  /** The terminal opens again after a cut. Some of its output is lost: its whole screen comes after what the person does. */
+  const repaired = async (seq: number, ask: () => void) => {
+    socket.emit({ ...opened, chatViewRef: 'v'.repeat(32), gap: true, latestSeq: seq });
+    socket.emit({ ...address, t: 'term.in.synced', epoch: 7, syncedThroughInSeq: 0, evicted: false });
+    await wait();
+    ask();
+    const said = [main().disabled, hint()];
+    socket.emit({ ...address, t: 'term.out', firstSeq: seq, lastSeq: seq, seg: 0, segLast: true, dataB64: 'eA==' });
+    await wait();
+    assert.deepEqual([typed(), field.value], [[], 'Now the month']);
+    return said;
+  };
+  button(root, says('control.take')).click();
+  grant();
+  write('Now the month');
+  assert.deepEqual(await repaired(9, enter), [true, says('chat.late')]);
+  await site.tell(working().events);
+  assert.deepEqual(await repaired(19, () => main().click()), [false, says('chat.stopLate')]);
+  main().click();
+  assert.deepEqual([typed(), hint()], [[' \x1b'], ''], 'asked for again, it goes');
 });
 
 test('a text that may have arrived is checked first, and one gesture opens the field again', async (t) => {

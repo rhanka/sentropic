@@ -179,6 +179,13 @@ pending restrictions, pinned key revocation or audit saturation. It returns
 Keep Kubernetes on `/readyz` for routing and `/livez` for liveness so the owner
 can still reach the emergency stop and passkey recovery routes.
 
+Both listeners bind before the first database request. The joint worker
+can report `listening` immediately. Until enrollment and the generation
+claim succeed, a phone with a valid owner cookie can load the shell,
+assets and read-only session probe and send a stop. New logins, data and
+reopening wait for the claim. Health probes stay available. Each retry keeps the boot ID and the
+observed predecessor. A lost reply cannot supersede its own worker.
+
 The next heartbeat starts two seconds after the previous request. Checkout
 and execution share a 1.5 second monotonic deadline. A failed attempt discards its
 connection and retries once immediately with a fresh clock sample. Only a
@@ -186,9 +193,50 @@ timely response matching the running generation and boot can renew authority.
 
 When authority expires, grants and leases end. The same running boot can
 accept fresh control after a timely heartbeat confirms its generation and boot
-ID and any failed audit writer commits a probe. A replacement waits seven
-seconds to outlive earlier authority and requires passkey recovery if the
-previous boot was still marked running. Heartbeats never remove restrictions.
+ID. The journal must commit a probe at startup and after each outage.
+A replacement waits seven seconds to outlive earlier authority, verifies
+the current row and waits for the workstation's authenticated list. An
+interrupted drain needs no action. A missing row blocks service. The site
+logs the fault and retries while an operator restores the verified row.
+Replaying the migration cannot seed an existing table.
+
+Before sending a stop, the page must store a random `orderId` (16 to 64
+base64url characters) and `revokeKey: false` locally. On reconnect it must repeat
+the same authenticated JSON `POST /api/v1/kill` before opening anything.
+A valid `Idempotency-Key` header takes precedence. If the header is missing,
+empty or invalid, the server uses a valid body `orderId`. If neither is valid,
+the server generates an ID that the page learns only from the reply.
+
+The site fences immediately and stores the ID and outcome atomically in
+`control_orders`. Only HTTP 200 with the matching ID, `ok`, `persisted` and
+`enforced` true confirms the stop after the predecessor barrier. On HTTP
+503 (`stop-pending`, `Retry-After: 2`) or a lost reply, keep the order and
+retry. A 409 `order-lifted` retires an old order without reapplying it.
+`conn.state.orderId` identifies the latest pending or current saved stop.
+It is absent after release or for a legacy stop without an ID. Treat
+`persisted: false` as pending. Connection hints never acknowledge an HTTP order.
+
+A site stop closes the workstation link silently.
+New links get retryable `handshake_busy` with `retryAfterMs: 5000` before
+`ready`. The same running client keeps its pairing and shares. After the
+owner reopens with a passkey, its next retry can serve the same session.
+An older tab can still send `revokeKey: true`. The site performs the same
+stop and records `revoke-request-ignored` with the order ID. When the site
+generates the ID, it returns `workstationAcked: false` so older tabs recognize
+the receipt. Orders with a valid client ID omit `workstationAcked`.
+Key bans remain enforceable through the mesh.
+A local workstation stop stays local.
+
+During a site stop, a renewable pairing gets HTTP 503 with `Retry-After: 5`
+on `/enrolment/v1/refresh`. Revocation and quarantine still return 403.
+Workstations 0.48.3 and 0.48.5 only retry the signed trunk handshake. Their
+worker ends at the earliest `ready.hardExpiresAt`, so that field carries the
+earliest site, pairing or refresh limit. Every socket and authority grant
+still ends by its link deadline. A passkey release records the fingerprints
+of the authenticated links cut by that stop. If their link authorization
+lapses, they can authenticate again for one link interval measured from
+the release. Reconnecting cannot extend it. The original pairing, service
+permissions, revocations, refresh deadline and site expiry still apply.
 
 When a previously verified workspace stops answering, the first missed check
 starts a ten-second grace period. Expiry releases control and pauses the open
@@ -217,16 +265,34 @@ The browser keeps an admitted terminal open on these two notifications.
 terminal channel.
 
 ```json
-{"v":1,"s":14,"t":"err","ch":2,"code":"recovery-required","retryable":true,"resuming":true}
+{"v":1,"s":14,"t":"err","ch":2,"code":"broker-generation-unconfirmed","retryable":true,"resuming":true}
 {"v":1,"s":15,"t":"err","ch":2,"code":"broker-superseded","retryable":true,"resuming":true}
 ```
 
-Clock uncertainty is audited as `clock-uncertain` and sets the same
-`recovery-required` latch. Only the owner's passkey can lift it. A superseded
+Clock uncertainty is audited as `clock-uncertain`. The native clock must
+agree with PostgreSQL time on a fresh locked heartbeat. A superseded
 broker retires the channel synchronously and closes the browser socket with
 1001. On reconnect the page waits for the same terminal and share in the
 new broker's verified list before requesting its cursor. Neither path
 restores control or retries a command.
+
+On a link that comes back, the page first waits for a `conn.state` in `full`
+mode without `killed` or `quarantined`. Only that state tells it of a stop
+that it slept through. Until then it sends no `resume` or `term.open` for its
+open terminal, even after "Try again". The site must send that state on the
+same link when a hold or a quarantine ends, or the terminal never resumes.
+
+"Stop all" gives its order a number, and the browser keeps it before it
+leaves. The page sends the same order again every two seconds, to whichever
+server answers, until a reply confirms that the site has written it. A reload
+or a new sign-in does not lose it. Until then the page opens nothing. This
+needs a server that answers with `orderId` and `enforced`: an older one never
+confirms a stop, and the page goes on asking.
+
+After two minutes without its workstation, the page tells the person to start
+Remote again there. It gives the commands only when `GET
+/api/v1/enrollment/site-connection` returns every value. Production does not
+return `enrolmentRef`, so its page gives no command.
 
 A definitive restriction ends the subscription with a reason on the exit.
 
@@ -253,7 +319,7 @@ durable `audit-probe` carries the last unwritten lease cause for that boot.
 | `superseded` | The conditional renewal matched no running row for this generation and boot. |
 
 The page receives the current restriction in `conn.state.reason`. The optional
-`conn.state.lastStop` contains `{ reason: "owner-kill" | "recovery", at: number }`.
-The time is Unix epoch milliseconds at the owner stop or when the need for
-recovery was detected. This display history survives a successful recovery.
+`conn.state.lastStop` contains `{ reason: "owner-kill", at: number }`.
+The time is Unix epoch milliseconds at the owner stop.
+This display history survives a successful owner release.
 It is absent before the first recorded stop. A temporary outage adds no stop.
