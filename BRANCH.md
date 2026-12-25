@@ -6,6 +6,7 @@
 - **Conditional Paths**: none
 
 ## Plan / Todo
+- [x] Present delivered and uncertain answers as facts and require explicit control after a refusal.
 - [x] Use one control verb and show viewing status beside the session state in the plain conversation header.
 - [x] Locate the French Write region by its translated accessible name during streaming.
 - [x] Check the translated content label after a partial Write request is reconstructed.

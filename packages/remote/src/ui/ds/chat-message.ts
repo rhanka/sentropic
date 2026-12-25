@@ -244,7 +244,7 @@ function permission(doc: Document, say: Say): Part<'permission'> {
     update(block) {
       shown = block;
       const { labels, choices } = block;
-      const here = choices.length > 0;
+      const here = choices.length > 0 || !!block.args;
       const wasFocused = node.contains(doc.activeElement);
       if (here) form ??= answerForm(doc, (value) => say('st-permission-choice', { toolCallId: shown.toolCallId, value }));
       else { form?.close(); form = undefined; }
@@ -262,7 +262,7 @@ function permission(doc: Document, say: Say): Part<'permission'> {
       const when = (there: unknown, part?: HTMLElement) => there && part ? [part] : [];
       // The line of the answer is there before its first word: a screen reader says what comes in it.
       place(node, [...when(labels.title, title), ...when(block.detail, reason), ...when(block.target, target), ...when(block.notice, notice),
-        ...when(here, form?.frame), ...when(here || block.status, status), ...when(here, form?.actions), ...when(labels.fallbackAction, button)]);
+        ...when(here, form?.frame), ...when(here || block.status, status), ...when(choices.length, form?.actions), ...when(labels.fallbackAction, button)]);
       if (wasFocused && block.status && !node.contains(doc.activeElement)) status.focus({ preventScroll: true });
     },
   };

@@ -139,6 +139,8 @@ test('one tap sends one answer, as the examples write it, and it keeps its line 
     assert.match(headers.get('Idempotency-Key')!, /^7:[\w-]{36}$/);
     await f.tell(told(receipt.page));
     assert.equal(f.said(), APPLIED);
+    assert.deepEqual(f.text('.st-chatPermission__title'), ['Ta réponse : ' + label]);
+    assert.deepEqual(f.buttons(), []);
     await f.tell(told(resolved.page));
     assert.deepEqual([f.text('.st-chatPermission'), f.buttons()], [[APPLIED], []]);
     assert.doesNotMatch(f.root.innerHTML, new RegExp([body.approvalId, body.argsDigest, 'ask:'].join('|')), 'what names the request stays out of the page');
@@ -173,8 +175,8 @@ test('each reply and receipt, in any order, ends on the same words', async (t) =
       if (page) await f.tell(told(page));
       if (bootstrap) await f.back([bootstrap]);
     }
-    assert.deepEqual([f.said(), f.buttons()], [words, ['(' + YES + ')', '(Non)', ...(words === APPLIED ? [] : [words === UNCERTAIN ? CHECK : THERE])]]);
-    await f.tap(YES);
+    assert.deepEqual([f.said(), f.buttons()], [words, words === APPLIED ? [] : words === UNCERTAIN ? [CHECK] : ['(' + YES + ')', '(Non)', THERE]]);
+    if (words === REFUSED) await f.tap(YES);
     assert.equal(f.posts().length, 1);
   });
 });
@@ -186,7 +188,7 @@ test('the buttons come back for three reasons only', async (t) => {
     f.site.next.writes.push(reply);
     await f.tap(YES);
     const said = f.said();
-    if (said !== STALE) await f.tap(YES);
+    if (said !== STALE && said !== UNCERTAIN) await f.tap(YES);
     return { ...f, first: said };
   };
   const open: string[] = [];
@@ -510,4 +512,16 @@ test('a focused decision hands focus to the remaining status when resolved', asy
   await f.tell(told(examples.answers[0].receipt.page), told(examples.answers[0].resolved.page));
   assert.equal(f.root.ownerDocument.activeElement === f.root.querySelector('.st-chatPermission__status'), true);
   assert.equal(f.said(), APPLIED);
+});
+
+test('after control is refused neither answer can request control or send an answer', async t => {
+  const f = await reading(t, cards.bash);
+  await f.tap(YES);
+  f.socket.emit({ ...address, t: 'term.ctl.state', state: 'refused-held' });
+  await f.wait();
+  const before = f.socket.sent.length;
+  for (const label of [YES, 'Non']) await f.tap(label);
+  assert.deepEqual(f.socket.sent.slice(before).filter(({ t }) => t === 'term.ctl'), []);
+  assert.deepEqual(f.posts(), []);
+  assert.deepEqual(f.buttons(), ['(' + YES + ')', '(Non)', OTHERS]);
 });

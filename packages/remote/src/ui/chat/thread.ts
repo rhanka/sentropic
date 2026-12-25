@@ -24,6 +24,7 @@ export interface Reading {
   /** What became of an answer that was given here. */
   readonly revision?: unknown;
   readonly reachable?: boolean;
+  readonly needsControl?: boolean;
   readonly detached?: readonly Permission[];
   readonly given?: (request: Permission) => Given | undefined;
 }
@@ -148,9 +149,17 @@ export function threadView(parent: HTMLElement, older: (byHand: boolean) => void
       cards.set(id, block);
       const choices = asked.options ? [{ value: 'deny', label: t(doc, 'chat.answer.none') }]
         : [{ value: 'allow-once', label: t(doc, 'chat.answer.once') }, { value: 'deny', label: t(doc, 'chat.answer.no') }];
-      return { ...shown, ...asked, choices, disabled: !open, ...(open ? {} : { chosen }),
+      if (step === 'applied' || check) {
+        const selection = [...(asked.options ?? []), ...choices].find(option => option.value === chosen)?.label;
+        const answer = typeof selection === 'string' ? selection : selection?.map(part => part.text).join('');
+        return { ...shown, args: asked.args, labels: {
+          title: answer ? t(doc, 'chat.answer.yours', { answer }) : '', fallbackAction: action,
+        } };
+      }
+      return { ...shown, ...asked, choices, disabled: !open || !!reading!.needsControl, ...(open ? {} : { chosen }),
         labels: { title, more: t(doc, 'chat.answer.more'), fallbackAction: open ? t(doc, 'chat.answer.others') : action } };
     }
+    if (step === 'applied' || check) return { ...shown, labels: { title: '', fallbackAction: action } };
     // Without a reason of the agent, it gives the name of the tool: the title says this one in plain words.
     const detail = asks && block.detail === block.tool ? '' : block.detail;
     return {
@@ -188,7 +197,7 @@ export function threadView(parent: HTMLElement, older: (byHand: boolean) => void
       // The answer that has not begun is the pulse of the agent. A silent turn is nothing to read.
       if (!blocks.length && !active && !message.gap && !ENDS.has(message.end ?? '')) return [];
       const notice = message.gap ? 'chat.gap' : undefined;
-      const from = [message.version, notice, active, agent, localeOf(doc), next.revision, next.reachable, JSON.stringify(blocks.map((block) => block.type === 'permission' ? asks(block) : 0))].join();
+      const from = [message.version, notice, active, agent, localeOf(doc), next.revision, next.needsControl, next.reachable, JSON.stringify(blocks.map((block) => block.type === 'permission' ? asks(block) : 0))].join();
       const before = drawn.get(message.key);
       const now = before?.from === from ? before : { from, message: messageOf({ ...message, blocks }, active, agent, notice) };
       kept.set(message.key, now);
