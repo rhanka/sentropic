@@ -215,3 +215,36 @@ test('a lock keeps its reason and a way out at each of its announces, and the te
   socket.emit({ ...output, ch: again.ch });
   assert.deepEqual([page.said(), page.text(), button(page.root, 'Take control').disabled], ['Viewing only', 'hello', false]);
 });
+
+test('a try made during a lock is told the same reason, and another lock its own', (t) => {
+  const page = open(t);
+  const [socket] = page.sockets;
+  socket.emit(opened);
+  // Its refusal can come just before its announce.
+  page.refuse('recovery-required', true);
+  socket.emit(site('recovery-required', '2'));
+  assert.deepEqual([page.said(), page.sent('term.close').map(({ ch }) => ch)], [en('refused.recovery-required'), [2]]);
+  page.tap('Try again');
+  socket.emit(site('recovery-required', '2'));
+  assert.deepEqual([page.said(), page.offered().includes('Try again')], [en('refused.recovery-required'), true]);
+  socket.emit(site('killed', '3'));
+  assert.equal(page.said(), en('refused.killed'));
+  socket.emit(site('quarantined', '4'));
+  assert.equal(page.said(), en('refused.node-quarantined'));
+  let count = page.asked().length;
+  // The lock is lifted, and the site still checks its place: another reason, and the same way back.
+  socket.emit(site(undefined, '5', { mode: 'restricted', reason: 'broker-generation-unconfirmed' }));
+  assert.equal(page.asked().length, ++count);
+  page.refuse('broker-generation-unconfirmed', true, page.asked().at(-1)!.ch);
+  assert.equal(page.said(), en('refused.broker-generation-unconfirmed'));
+  socket.emit(site(undefined, '5'));
+  assert.equal(page.asked().length, ++count);
+  // This page kept its link: no list tells it that the workstation left meanwhile. The first one that names the session is enough.
+  const list = (s: number, id: string) => { socket.emit(snapshotPart(s, 'desk', id, [work])); socket.emit(snapshotEnd(s + 1, 'desk', id)); };
+  page.refuse('not-available', true, page.asked().at(-1)!.ch);
+  list(3, 'b');
+  assert.equal(page.asked().length, ++count);
+  page.refuse('not-available', true, page.asked().at(-1)!.ch);
+  list(5, 'c');
+  assert.equal(page.asked().length, count, 'the next ones say nothing new');
+});

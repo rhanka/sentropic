@@ -221,6 +221,8 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   let pendingBytes = 0;
   let credit = receiveWindow(ch, send);
   let cancelOpenTimeout: (() => void) | undefined;
+  // The list named this session since the last cut or lock.
+  let listed = true;
   // The workstation is away while this page stays connected: the terminal keeps its content.
   let onHold = false;
   let cancelAway: (() => void) | undefined;
@@ -1187,7 +1189,14 @@ export function openTerminal(parent: HTMLElement, options: Options) {
 
   // The list of the workstation is back and still holds this session.
   function back() {
-    if (!onHold || disposed || ended) return;
+    if (disposed || ended) return;
+    const first = !listed;
+    listed = true;
+    if (!onHold) {
+      // A site that just started never says that the workstation was away: its first list alone tells that it came.
+      if (first) askAgain();
+      return;
+    }
     endHold();
     if (mustRequest) { request(); return; }
     if (mapped) { mend(); say(standing()); } else {
@@ -1442,6 +1451,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
       if (first) {
         fenceWrites('control.revoked');
         revoked = true;
+        listed = false;
         // Nothing of it stays, nor its place: what the site would go on with is not on screen any more.
         startOver();
         empty();
@@ -1460,7 +1470,8 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     grantRevoked() {
       if (disposed || ended) return;
       fenceWrites('control.revoked');
-      setText(status, 'control.revoked');
+      // Who has no terminal has no control to take again: the reason of that stays.
+      if (mapped) setText(status, 'control.revoked');
       refresh();
     },
     // A new conn.state hint arrived: re-evaluate the write controls (grant / lease expiry).
@@ -1475,6 +1486,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
       if (disposed || ended) return;
       if (epoch !== undefined) keptUntil = Infinity;
       refused = undefined;
+      listed = false;
       endHold();
       submission.lose();
       mapped = false;
