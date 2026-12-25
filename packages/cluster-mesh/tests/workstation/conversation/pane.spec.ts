@@ -269,3 +269,34 @@ it('keeps a genuine blank summary across a missed transcript read', async () => 
   await poll();
   expect(sent).toHaveLength(1);
 });
+
+it('drops a carried name after /clear until Claude supplies a new one', async () => {
+  const fake = fakeClaude([user('old', 'Previous question')]);
+  const sent: unknown[] = [];
+  const publisher = new SummaryPublisher(pid => findClaudeSession(pid, fake), record => { sent.push(record); return true; }, async () => true);
+  const poll = () => publisher.refresh([{ pid: fake.pid, sid: 'terminal', shareRevision: 'revision-1', env: fake.env,
+    allowed: async () => true, handoff: async send => send(() => true) }]);
+  await poll();
+  const sessionId = 'new-session';
+  const path = join(fake.path, '..', sessionId + '.jsonl');
+  fake.setSession({ sessionId });
+  writeFileSync(path, '');
+  await poll();
+  const header = JSON.stringify({ ...JSON.parse(turnEnd('empty')), sessionId }) + '\n';
+  writeFileSync(path, header);
+  await poll();
+  writeFileSync(path, header + user('first', 'New question', { sessionId }));
+  await poll();
+  fake.setSession({ sessionId, name: 'New topic' });
+  await poll();
+  fake.setSession({});
+  await poll();
+  expect(sent).toMatchObject([
+    { name: 'demo', lastLine: 'Previous question' },
+    { name: 'Claude Code', lastLine: '' },
+    { name: 'Claude Code', lastLine: '' },
+    { name: 'New question', lastLine: 'New question' },
+    { name: 'New topic', lastLine: 'New question' },
+    { name: 'demo', lastLine: 'Previous question' },
+  ]);
+});

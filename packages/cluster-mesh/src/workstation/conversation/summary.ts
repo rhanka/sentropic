@@ -100,7 +100,7 @@ export type SummaryCache = Map<string, Record<string, unknown>>;
 /** One per catalogue watch. Never wait for a summary in the projection path. */
 export class SummaryPublisher {
   readonly #previous = new Map<string, string>();
-  readonly #sessions = new Map<string, { session: ClaudeSession; cleared: boolean }>();
+  readonly #sessions = new Map<string, { session: ClaudeSession; cleared: boolean; staleName?: string }>();
   readonly #polls = new Map<string, QuietPolls>();
   readonly #measured = new Map<string, number>();
   #cursor = 0;
@@ -195,11 +195,18 @@ export class SummaryPublisher {
         }
         const cleared = !!bound && (bound.sessionId !== session.sessionId ||
           (bound.procStart === session.procStart && !!previous?.cleared));
-        const binding = { session, cleared };
+        // Claude can retain the preceding title even after the new transcript is readable.
+        let staleName: string | undefined;
+        if (bound && bound.pid === session.pid && bound.procStart === session.procStart) {
+          staleName = previous?.staleName;
+          if (bound.sessionId !== session.sessionId) staleName = bound.name ?? staleName;
+          if (session.name && session.name !== staleName) staleName = undefined;
+        }
+        const binding = { session, cleared, staleName };
         this.#sessions.set(target.sid, binding);
         const polls = this.#polls.get(target.sid) ?? new QuietPolls();
         this.#polls.set(target.sid, polls);
-        const record = await summary(session, target, polls);
+        const record = await summary(staleName ? { ...session, name: undefined } : session, target, polls);
         // Keep the cleared pane current across polls before the first new message.
         if (!record) {
           if (!cleared) return null;
