@@ -109,3 +109,96 @@ describe.skipIf(process.platform !== 'linux')('one conductor per local clone', (
     });
   }
 });
+
+describe.skipIf(process.platform !== 'linux')('delegation boundaries', () => {
+  for (const occupied of [false, true]) {
+    it(`refuses the enclosing clone when the nested seat is ${occupied ? 'occupied' : 'vacant'}`, () => {
+      const { a, b, main, copy, grantor, grant, open } = fixture();
+      const nested = join(main, 'nested');
+      renameSync(copy, nested);
+      const outer = open(a, main), control = open(grantor, main);
+      grant(a, main);
+      if (occupied) {
+        open(b, nested);
+        grant(b, nested);
+      }
+      expect(outer.delegate(nested)).toThrow(refused);
+      expect(control.delegate(nested)).toThrow(refused);
+      expect(outer.delegate(main)).not.toThrow();
+      expect(control.delegate(main)).not.toThrow();
+    });
+  }
+
+  it('allows the conductor of a distinct ancestor repository despite its other live copy', () => {
+    const { a, b, main, copy, open, grant } = fixture();
+    const nested = join(main, 'different');
+    mkdirSync(nested);
+    fixtureCommit(nested, 'another history');
+    const ancestor = open(a, main);
+    grant(a, main);
+    open(b, copy);
+    expect(ancestor.delegate(nested)).not.toThrow();
+  });
+
+  it('checks each nearer clone even after a vacant one with the same id and respects the proof directory', () => {
+    const { root, dir, main, copy, open, grant, a, b, grantor } = fixture();
+    fixtureCommit(dir, 'unrelated ancestor');
+    const nested = join(main, 'nested');
+    renameSync(copy, nested);
+    const ancestor = open(grantor, dir), outer = open(a, main), inner = open(b, nested);
+    grant(b, nested);
+    const live = [outer.row, inner.row];
+    expect(hasCloserConductor(root, live, dir, nested, grantor.instance)).toBe(true);
+    expect(ancestor.delegate(nested)).toThrow(refused);
+    const scope = { gitCommonDir: join(nested, '.git'), now: Date.now() };
+    expect(hasCloserConductor(root, live, main, nested, b.instance, scope)).toBe(false);
+    expect(hasCloserConductor(root, live, main, nested, b.instance, { ...scope, gitCommonDir: join(main, '.git') })).toBe(true);
+  });
+
+  it('blocks an ancestor when the nearer grant no longer matches a live holder', () => {
+    const { dir, root, main, a, b, grantor, open, grant } = fixture();
+    fixtureCommit(dir, 'unrelated ancestor');
+    const ancestor = open(grantor, dir), holder = open(a, main);
+    grant(a, main);
+    holder.close();
+    open(b, main);
+    expect(handleConductor(root, { workspacePath: main })).toMatchObject({ reason: 'operator-grant-binding-mismatch' });
+    expect(ancestor.delegate(main)).toThrow(refused);
+  });
+
+  it('keeps the root eligible when a second caller opens a subfolder of the same clone', async () => {
+    const { main, a, b, open, grant } = fixture();
+    const sub = join(main, 'src');
+    mkdirSync(sub);
+    const holder = open(a, main);
+    grant(a, main);
+    const reader = open(b, sub);
+    expect(holder.delegate(main)).not.toThrow();
+    expect(reader.delegate(main, sub)).toThrow(refused);
+    expect(await reader.query()).toMatchObject({ conductor: a.instance, candidates: [{ instance: a.instance }] });
+  });
+
+  for (const linked of [false, true]) {
+    it(`never elects the grantee from a ${linked ? 'linked worktree' : 'subfolder'}`, async () => {
+      const { root, dir, main, a, open, grant, grantor, workspaceId } = fixture();
+      const sub = join(main, 'src'), lane = linked ? join(dir, 'lane') : sub;
+      mkdirSync(sub);
+      if (linked) execFileSync('git', ['-C', main, 'worktree', 'add', '--quiet', '--detach', lane, 'HEAD']);
+      const holder = open(a, main);
+      grant(a, main);
+      holder.close();
+      const moved = open(a, lane);
+      expect(moved.delegate(main, lane)).toThrow(refused);
+      expect(open(grantor, lane).delegate(main, lane)).not.toThrow();
+      expect(await moved.query()).toMatchObject({ conductor: null, candidates: [] });
+      expect(handleConductor(root, { workspacePath: sub })).toMatchObject({
+        conductor: null, candidates: [], reason: 'operator-grant-binding-mismatch',
+      });
+      if (linked) {
+        expect(moved.row.workspace!.id).not.toBe(workspaceId);
+        expect(await moved.query()).toEqual(handleConductor(root, { workspaceId: moved.row.workspace!.id }));
+        expect(handleConductor(root, { workspacePath: lane })).toMatchObject(ambiguous);
+      }
+    });
+  }
+});
