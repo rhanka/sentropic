@@ -23,6 +23,8 @@ import { isOsTemporaryPath } from "../path-safety.js";
 import { WORKSPACE_OUTSIDE_STARTUP_CODE, workspaceOutsideStartupMessage } from "./workspace-scope.js";
 import { assertAgyClaudeBuildAllowed, isAgyClaudeModel, normalizeAgyEffort, resolveAgyModel, resolveLaunchModelAlias } from "../agy-claude.js";
 import { issueCallerWorkspaceAttestation, MCP_AGY_LAUNCH_BUDGET_MS } from "../onboarding-core.js";
+import { H2A_RUN_PROFILES, type H2aRunProfile } from "../../../../host-profiles/index.js";
+export { H2A_RUN_PROFILES, type H2aRunProfile };
 import { VIBE_GATE_TIMEOUT_CODE } from "../vibe-gate.js";
 
 const PRECREATE_ONBOARDING_CODES = new Set([
@@ -60,8 +62,6 @@ const HOST_MODAL_CODES = new Set([
   "cli-update-modal-blocking",
 ]);
 
-export const H2A_RUN_PROFILES = ["claude", "codex", "agy", "muse", "vibe"] as const;
-export type H2aRunProfile = (typeof H2A_RUN_PROFILES)[number];
 export const H2A_RUN_EFFORTS = ["low", "medium", "high", "xhigh"] as const;
 export type H2aRunEffort = (typeof H2A_RUN_EFFORTS)[number] | "max";
 export const H2A_RUN_GATEWAYS = ["auto", "required", "off"] as const;

@@ -107,7 +107,7 @@ export async function runStpLane(plan: SupervisorRunPlan, deps: SupervisorDeps, 
     const stalled = signal.reason === 'lane-stalled';
     progress(stalled ? 'Timed out' : 'Job failed', stalled ? 'Délai dépassé' : 'Échec du travail');
     if (stalled) return result('stalled', 'lane-stalled', 'Idle or duration limit');
-    if (job.turns && job.observed !== model) return result('failed', 'lane-model-mismatch', 'Missing or different model');
+    if (job.modelMismatch) return result('failed', 'lane-model-mismatch', 'Missing or different model');
     return result('failed', 'cli-process-failed', error instanceof Error && error.message === 'loop.allowPaid'
       ? 'Gateway requires loop.allowPaid' : job.refusal ?? 'stp could not complete the job under the requested limits');
   } finally {
