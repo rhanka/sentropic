@@ -37,6 +37,9 @@ export const messages = {
   // Until the site has written it, a restart could forget it: the page keeps it and sends it again.
   'stop.volatile': { en: 'Keep this page open until the site confirms the stop. Your browser cannot save the request.', fr: 'Garde cette page ouverte jusqu’à la confirmation de l’arrêt. Ton navigateur ne peut pas enregistrer la demande.' },
   'stop.unconfirmed': { en: 'The site did not confirm this stop request.', fr: 'Le site n’a pas confirmé cette demande d’arrêt.' },
+  'stop.expired': { en: 'The stop was not confirmed. Sessions may still be reachable.', fr: 'L’arrêt n’a pas été confirmé. Les sessions sont peut-être encore accessibles.' },
+  'stop.again': { en: 'Stop', fr: 'Arrêter' },
+  'stop.reopen': { en: 'Reopen', fr: 'Rouvrir' },
   'stop.writing': { en: 'Stopping, not recorded yet…', fr: 'Arrêt en cours, pas encore enregistré…' },
   'stop.done': { en: 'You stopped everything', fr: 'Tu as tout arrêté' },
   'stop.doneAt': { en: 'You stopped everything at {time}', fr: 'Tu as tout arrêté à {time}' },

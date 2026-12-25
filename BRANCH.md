@@ -1,3 +1,14 @@
+# Fix: Keep expired Remote stops until a decision (`feat/remote-2712-page`)
+
+## Branch Scope Boundaries
+- **Allowed Paths**: `BRANCH.md`, `packages/remote/src/ui/**`, `packages/remote/tests/**`
+- **Forbidden Paths**: `Makefile`, `docker-compose*.yml`, `.github/**`
+- **Conditional Paths**: none
+
+## Plan / Todo
+- [x] Keep expired stops, block automatic opening and reuse the number on retry.
+- [ ] Address the five page review findings.
+
 # Fix: Fingerprint Remote page assets (`fix/remote-page-revalidate`)
 
 ## Branch Scope Boundaries
