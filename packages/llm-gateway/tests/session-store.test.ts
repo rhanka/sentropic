@@ -14,6 +14,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 import { FileGatewayStateStore, sealStateEnvelope } from '../src/node/gateway-state-store.js';
+import { GatewaySessionService } from '../src/session-service.js';
 import type { StoredState } from '../src/ports/gateway-state.js';
 
 const dekFor = (seed: string): string =>
@@ -33,12 +34,43 @@ const emptyState = (): StoredState => ({
 const freshDir = (): string =>
   mkdtempSync(join(tmpdir(), 'gw-state-test-'));
 
+it('prunes expired and revoked sessions on disk while retaining sessions referenced by receipts', async () => {
+  const { rm, writeFile } = await import('node:fs/promises');
+  const dir = freshDir(), key = dekFor('prune');
+  const options = { stateDir: dir, keyring: keyringFor(key) };
+  const store = new FileGatewayStateStore(options);
+  const service = new GatewaySessionService(store);
+  const ownerScopeRef = 'owner';
+  const model = 'test-model';
+  const mint = (clientSessionRef: string) => service.acquireSession({
+    ownerScopeRef, workspaceRef: 'workspace', clientSessionRef, ttlDays: 1, models: [model],
+  });
+  try {
+    const live = await mint('live');
+    const revoked = await mint('revoked');
+    const expired = await mint('expired');
+    const audited = await mint('audited');
+    const receipt = await service.recordAttempt({ ownerScopeRef, sessionRef: audited.sessionRef, requestId: 'request', model });
+    const state = await store.load();
+    const expiresAt = '2000-01-01T00:00:00.000Z';
+    const sessions = { ...state.sessions };
+    for (const { sessionRef } of [expired, audited]) sessions[sessionRef] = { ...sessions[sessionRef]!, expiresAt };
+    await writeFile(join(dir, 'gateway-state.enc'), sealStateEnvelope(key, { ...state, sessions }));
+    await service.revokeSession({ ownerScopeRef, sessionRef: revoked.sessionRef });
+    await service.settleReceipt({ ownerScopeRef, receiptId: receipt.receiptId, outcome: 'stop' });
+    const restarted = new FileGatewayStateStore(options);
+    expect(Object.keys((await restarted.load()).sessions).sort()).toEqual([live.sessionRef, audited.sessionRef].sort());
+    expect(await new GatewaySessionService(restarted).readReceipt({ ownerScopeRef, receiptId: receipt.receiptId }))
+      .toMatchObject({ sessionRef: audited.sessionRef, settlement: 'stop' });
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
 describe('FileGatewayStateStore', () => {
   it('refuses an authenticated snapshot with invalid state namespaces', async () => {
     const { writeFile } = await import('node:fs/promises');
     for (const field of ['sessions', 'receipts', 'affinities']) {
       const dir = freshDir(); const key = dekFor('schema');
-      await writeFile(join(dir, 'gateway-state.enc'), sealStateEnvelope(key, { ...emptyState(), [field]: [] }));
+      await writeFile(join(dir, 'gateway-state.enc'), sealStateEnvelope(key, { ...emptyState(), [field]: [] }), { mode: 0o600 });
       await expect(new FileGatewayStateStore({ stateDir: dir, keyring: keyringFor(key) }).load()).rejects.toMatchObject({ code: 'CORRUPT' });
     }
   });
@@ -54,7 +86,7 @@ describe('FileGatewayStateStore', () => {
     const locked = new FileGatewayStateStore({ stateDir: dir, keyring: { getSecret: async () => null } });
     await expect(locked.load()).rejects.toMatchObject({ code: 'KEY-UNAVAILABLE' });
     const { writeFile } = await import('node:fs/promises');
-    await writeFile(join(dir, '.lock'), JSON.stringify({ pid: process.pid, token: 'live', startedAt: 0 }));
+    await writeFile(join(dir, '.lock'), JSON.stringify({ pid: process.pid, token: 'live', startedAt: Date.now() }), { mode: 0o600 });
     const store = new FileGatewayStateStore({ stateDir: dir, keyring: keyringFor(dekFor('a')) });
     await expect(store.compareAndSet(0, { ...emptyState(), revision: 1 })).rejects.toMatchObject({ code: 'CONFLICT' });
   });
@@ -112,7 +144,7 @@ describe('FileGatewayStateStore', () => {
     const { writeFileSync } = await import('node:fs');
     writeFileSync(
       join(dir2, 'gateway-state.enc'),
-      sealStateEnvelope(dekFor('f'), { ...emptyState(), schemaVersion: 99, revision: 1 }),
+      sealStateEnvelope(dekFor('f'), { ...emptyState(), schemaVersion: 99, revision: 1 }), { mode: 0o600 },
     );
     await expect(writer.load()).rejects.toMatchObject({ code: 'CORRUPT' });
   });
@@ -140,7 +172,7 @@ describe('FileGatewayStateStore', () => {
     const { writeFile } = await import('node:fs/promises');
     const dir = freshDir();
     await writeFile(join(dir, '.host-lock'), JSON.stringify({ pid: 999_999_999, token: 'dead-live', startedAt: 1 }), { mode: 0o600 });
-    await writeFile(join(dir, '.host-lock.retire-dead-live'), JSON.stringify({ pid: process.pid, token: 'live', startedAt: 1 }), { mode: 0o600 });
+    await writeFile(join(dir, '.host-lock.retire-dead-live'), JSON.stringify({ pid: process.pid, token: 'live', startedAt: Date.now() }), { mode: 0o600 });
     await expect(new FileGatewayStateStore({ stateDir: dir, keyring: keyringFor(dekFor('r')) }).claimWriter()).rejects.toMatchObject({ code: 'CONFLICT' });
   });
   it('fences stale-lock takeover so two contenders cannot both claim writer ownership', async () => {
@@ -302,4 +334,43 @@ describe('FileGatewayStateStore', () => {
       expect((await readdir(chainDir)).filter((f) => f.startsWith(`${name}.retire-`) || f.endsWith('.claim')), name).toEqual([]);
     }
   }, 30_000);
+});
+
+it('takes over earlier boots and recycled PIDs while keeping a live process identity fenced', async () => {
+  const { readFile, writeFile, rm } = await import('node:fs/promises');
+  const dir = freshDir(), path = join(dir, '.host-lock');
+  const bootId = (await readFile('/proc/sys/kernel/random/boot_id', 'utf8')).trim();
+  const stat = await readFile('/proc/self/stat', 'utf8');
+  const startTime = stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19];
+  const identity = { pid: process.pid, bootId, startTime, token: 'synthetic' };
+  const store = new FileGatewayStateStore({ stateDir: dir, keyring: keyringFor(dekFor('reuse')) });
+  try {
+    for (const stale of [{ ...identity, startTime: '0' }, { ...identity, bootId: 'earlier-boot' }]) {
+      await writeFile(path, JSON.stringify(stale), { mode: 0o600 });
+      const release = await store.claimWriter();
+      await release();
+    }
+    await writeFile(path, JSON.stringify(identity), { mode: 0o600 });
+    await expect(store.claimWriter()).rejects.toMatchObject({ code: 'CONFLICT' });
+    await writeFile(path, JSON.stringify({ pid: process.pid, token: 'legacy', startedAt: 1 }), { mode: 0o600 });
+    await expect(store.claimWriter()).rejects.toMatchObject({ code: 'CONFLICT' });
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+it('refuses service directory and state-file links without changing their targets', async () => {
+  const { chmod, link, rm, symlink, writeFile } = await import('node:fs/promises');
+  const dir = freshDir(), target = join(dir, 'target'), alias = join(dir, 'alias');
+  try {
+    const { mkdir } = await import('node:fs/promises');
+    await mkdir(target, { mode: 0o755 });
+    await symlink(target, alias);
+    const keyring = keyringFor(dekFor('links'));
+    await expect(new FileGatewayStateStore({ stateDir: alias, keyring }).claimWriter()).rejects.toMatchObject({ code: 'STORE-FAILED' });
+    expect(statSync(target).mode & 0o7777).toBe(0o755);
+    await chmod(target, 0o700);
+    const outside = join(dir, 'outside');
+    await writeFile(outside, sealStateEnvelope(dekFor('links'), emptyState()), { mode: 0o600 });
+    await link(outside, join(target, 'gateway-state.enc'));
+    await expect(new FileGatewayStateStore({ stateDir: target, keyring }).load()).rejects.toMatchObject({ code: 'STORE-FAILED' });
+  } finally { await rm(dir, { recursive: true, force: true }); }
 });
