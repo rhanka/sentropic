@@ -58,6 +58,7 @@ export type MeshTrunkDial = (
 
 export interface RemoteMeshUpgradeOptions {
   readonly origin: string;
+  readonly pending?: () => boolean;
   readonly cookieName: string;
   readonly audit: BrokerAudit;
   readonly trunk: { readonly dial: MeshTrunkDial };
@@ -268,7 +269,7 @@ export function createRemoteMeshUpgrade(options: RemoteMeshUpgradeOptions): Remo
 
   function preflightUpgrade(request: RemoteMeshUpgradeRequest, socket: RemoteMeshUpgradeSocket): boolean {
     const raw = socket.request;
-    if (!accepting) {
+    if (!accepting || (request.route === browserUpgradePath && options.pending?.())) {
       rejectUpgrade(socket.socket, '503 Service Unavailable');
       return false;
     }

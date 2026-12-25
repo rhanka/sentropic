@@ -267,6 +267,34 @@ test('nothing leaves for a card that is not there any more, nor after control wa
   });
 });
 
+/** What the terminal has to catch up, and the next record of its program. */
+const delays: Record<string, (f: Awaited<ReturnType<typeof reading>>) => number> = {
+  'the workstation refused a key'(f) {
+    button(f.root, 'Terminal').click();
+    f.surfaces[0].callbacks.key('l');
+    button(f.root, 'Conversation').click();
+    f.socket.emit({ t: 'term.in.ack', ch: 2, inSeq: 1, result: 'refused', reason: 'channel-not-ready' });
+    return 1;
+  },
+  'its whole screen comes after a cut'(f) {
+    f.socket.emit({ ...opened, chatViewRef: 'v'.repeat(32), gap: true, latestSeq: 9 });
+    f.socket.emit({ ...address, t: 'term.in.synced', epoch: 7, syncedThroughInSeq: 0, evicted: false });
+    return 9;
+  },
+};
+for (const [why, happens] of Object.entries(delays)) test(`an answer given while the terminal catches up, as ${why}, does not leave, then or later, and says what to wait for`, async (t) => {
+  const f = await reading(t, cards.bash);
+  f.take();
+  const seq = happens(f);
+  await f.wait();
+  await f.tap(YES);
+  const now = [f.said(), f.buttons()];
+  f.socket.emit({ ...address, t: 'term.out', firstSeq: seq, lastSeq: seq, seg: 0, segLast: true, dataB64: 'eA==' });
+  await f.wait(250);
+  assert.deepEqual(f.posts(), []);
+  assert.deepEqual(now, [NOTHING + ' Attends que le terminal rattrape son retard.', [YES, 'Non', OTHERS]]);
+});
+
 test('a card has its buttons only while the workstation says that it takes an answer, and with a whole handle', async (t) => {
   const { completePermissionContext, permissionResponse, ...unsaid } = able;
   const drawn = (f: Awaited<ReturnType<typeof reading>>) => f.root.querySelector('.st-chatPermission')!.outerHTML;

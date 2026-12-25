@@ -69,8 +69,9 @@ export async function joined(t: TestContext, events?: readonly ChatEvent[]) {
       sent,
       async open() {
         peer = await s.browser();
-        // This site asks for no passkey, so its hint would keep the page from typing.
-        const deliver = (frame: BrowserFrame) => frame.t !== 'conn.state' && queue.push(() => handlers.frame(frame, Buffer.byteLength(JSON.stringify(frame))));
+        // This site asks for no passkey, and its hint says that it gave none: the page would not type.
+        const said = (frame: BrowserFrame) => frame.t === 'conn.state' ? { ...frame, controlGrant: true } : frame;
+        const deliver = (frame: BrowserFrame) => queue.push(() => handlers.frame(said(frame), Buffer.byteLength(JSON.stringify(frame))));
         peer.socket.frames.forEach(deliver);
         peer.socket.write = (frame) => { peer?.socket.frames.push(frame); deliver(frame); return true; };
         handlers.open();

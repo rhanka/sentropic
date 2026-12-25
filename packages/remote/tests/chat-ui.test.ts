@@ -282,7 +282,7 @@ test('pane and session intents preserve the selection and Escape never answers a
   f.emit(approval);
   await f.paint();
   f.edit('same session');
-  button(f.root, 'Sessions').click();
+  button(f.root, 'Back to the sessions').click();
   const list = f.root.querySelector('aside')!;
   assert.equal(list.hidden, false);
   list.dispatchEvent(new f.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
@@ -358,6 +358,23 @@ test('an oversized wire envelope leaves an editable draft and explains how to re
   assert.match(f.root.textContent!, /Message too large/);
 });
 
+test('a page says that a session has a terminal only once it knows it, not while the conversation is on its way', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = browserFixture();
+  const app = mountRemote(f.root, { ...f, fetchImpl: () => new Promise(() => {}) });
+  t.after(async () => { app.dispose(); await f.window.happyDOM.close(); });
+  const [socket] = f.sockets;
+  socket.ready();
+  socket.emit(snapshotPart(1, 'desk', 'a', [work]));
+  socket.emit(snapshotEnd(2, 'desk', 'a'));
+  button(f.root, work.name!).click();
+  socket.emit({ ...opened, chatViewRef: view });
+  const said = () => f.root.querySelector('[slot=header-actions] [role=status]')!.textContent;
+  assert.equal(said(), 'Viewing only');
+  t.mock.timers.tick(5_000);
+  assert.equal(said(), 'Viewing only · Terminal only');
+});
+
 test('discovery timeout shows terminal only until a qualified live snapshot arrives', async t => {
   const f = await fixture(t);
   f.grant();
@@ -404,3 +421,46 @@ test('a cut of the workstation leaves the conversation on screen, closed to inpu
   assert.equal(conversation.hidden, false);
   assert.doesNotMatch(conversation.textContent!, /Reconnecting chat/);
 });
+
+for (const cause of ['a silence of the site', 'a quarantine that a person lifts'] as const) {
+  test(`after ${cause} the conversation comes back with its terminal, and so does what was being written`, async t => {
+    const locked = cause.includes('quarantine');
+    const f = await fixture(t);
+    f.grant();
+    f.edit('draft');
+    f.emit({ delta: 'before it' }, 'content_delta', 'told', 1);
+    await f.read();
+    const conversation = f.root.querySelector<HTMLElement>('#conversation')!;
+    assert.match(conversation.textContent!, /before it/);
+    const site = (holds: boolean, stateGeneration: string, controlGrant = false) => f.socket.emit({ t: 'conn.state', ch: 0,
+      mode: holds ? 'restricted' : 'full', control: holds && locked ? 'quarantined' : 'active', controlGrant,
+      latches: holds && locked ? ['quarantined'] : [], brokerFencePending: holds && !locked, persisted: true, stateGeneration } as never);
+    site(true, '2');
+    if (!locked) f.socket.emit({ t: 'err', ch: address.ch, code: 'broker-generation-unconfirmed', retryable: true, resuming: true });
+    await f.paint();
+    assert.equal(conversation.textContent!.includes('before it'), !locked, 'a quarantine takes it away, a silence does not');
+
+    site(false, '3');
+    f.socket.emit(snapshotPart(3, 'desk', 'b', [work]));
+    f.socket.emit(snapshotEnd(4, 'desk', 'b'));
+    const asked = f.socket.sent.filter(({ t }) => t === 'term.open').map(({ ch }) => ch);
+    assert.equal(asked.length, locked ? 2 : 1, 'the site kept the terminal during its silence alone');
+    const ch = asked.at(-1)!;
+    f.socket.emit({ ...opened, ch, chatViewRef: 'w'.repeat(32) });
+    await f.paint();
+    // The site tells its last turn again, then how it goes on.
+    f.emit({ delta: 'before it' }, 'content_delta', 'told', 1);
+    f.emit({ delta: ', and after it' }, 'content_delta', 'told', 2);
+    f.emit({ finishReason: 'stop' }, 'done', 'told', 3);
+    await f.read();
+    assert.equal(conversation.textContent!.split('before it').length, 2, 'nothing is told twice');
+    assert.match(conversation.textContent!, /before it, and after it/);
+    assert.deepEqual([f.input.value, f.input.readOnly, f.input.disabled], ['draft', false, false]);
+    button(f.root, 'Take control again').click();
+    site(false, '3', true);
+    f.socket.emit({ ...address, ch, t: 'term.ctl.state', state: 'granted', epoch: 8 });
+    button(f.root, 'Send message').click();
+    await f.paint();
+    assert.deepEqual(f.posts.map(({ headers, data }) => [headers.get('x-remote-view'), headers.get('x-remote-epoch'), data.content]), [['w'.repeat(32), '8', 'draft']]);
+  });
+}

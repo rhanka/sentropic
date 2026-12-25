@@ -111,7 +111,11 @@ export class AuditPgSink<Receipt extends EventRow> implements AuditSinkPort<Rece
   async append(receipt: Receipt): Promise<void> {
     // One parameterized INSERT per receipt. No interpolation, no RETURNING.
     try {
-      await this.#pool.query(auditInsertSql, [
+      // A stop can be submitted to both brokers, including after its
+      // commit reply was lost. The unique phase is already evidence.
+      const stop = receipt.event === 'site-kill-all' || receipt.event === 'revoke-request-ignored';
+      const sql = stop ? auditInsertSql + ' on conflict do nothing' : auditInsertSql;
+      await this.#pool.query(sql, [
         receipt.event,
         receipt.count,
         JSON.stringify(this.#serialize(receipt)),

@@ -45,7 +45,8 @@ it('answers a stale command with the attached identity and keeps code-only error
     expect(codec.decodeFrame(codec.encodeFrame(reply))).toMatchObject({ ok: true, record: reply });
   }
   node.receive(frames[0]);
-  expect(page.socket.last('err')).toMatchObject({ code: legacy.code, ch: 2 });
+  expect(page.socket.last('term.exit')).toMatchObject({ ch: 2, sid: identity.sid, reason: legacy.code });
+  expect(page.socket.all('err')).toHaveLength(0);
   expect(node.socket.closed).toBeUndefined();
   expect(frames[0]).toEqual({ ...identity, ch: 2, t: 'err', code: legacy.code, retryable: false });
 });

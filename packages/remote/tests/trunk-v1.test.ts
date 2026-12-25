@@ -384,7 +384,7 @@ test('should send kill to every active trunk, wait for bye, and disconnect it', 
   const { peer } = connected(adapter);
   peer.send(auth(challenge(peer.last('hello'))));
   peer.send(stateApplied(peer));
-  const killDone = adapter.killAll();
+  const killDone = adapter.killAll({ revokeKey: true });
   assert.equal(peer.last('kill').ch, 0);
   const kill = peer.last('kill');
   peer.send({ v: 1, t: 'bye', ch: 0, s: 3, reason: 'killed', killId: kill.killId });
