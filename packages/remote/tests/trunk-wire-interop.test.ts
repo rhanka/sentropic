@@ -197,6 +197,19 @@ function completeH2aHandshake(adapter: TrunkAdapter, peer = new WirePeer()) {
   return { peer, accepted, hello, stateBegin, stateEnd, expectedSha };
 }
 
+test('term.gap accepts only an optional boolean filled on the workstation wire', () => {
+  for (const filled of [true, false, undefined, 1, 'true', null]) {
+    const { adapter, received } = harness();
+    const { peer } = completeH2aHandshake(adapter);
+    const marker = { v: 1, t: 'term.gap', ch: 2, s: 3, sid: 'sess-1', fromSeq: 2, toSeq: 4,
+      ...(filled === undefined ? {} : { filled }) };
+    peer.send(marker);
+    const valid = filled === undefined || typeof filled === 'boolean';
+    assert.deepEqual(received.map(f => f.record), valid ? [marker] : []);
+    assert.equal(adapter.activeLinkCount(), Number(valid));
+  }
+});
+
 test('RESULTS #15: a ping without its pong 10 s later is told to the broker at once, and so is its pong', () => {
   const { adapter, clock, events, quiet } = harness();
   const { peer } = completeH2aHandshake(adapter);
