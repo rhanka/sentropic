@@ -21,10 +21,11 @@
   app keeps beside its copies: whoever is erased does not come back with a
   copy. A mark is the id, drawn, and nothing else.
 - `createStopList` says who may close the whole app, one person of a list
-  alone, and who may open it again, two different ones. It takes a new
-  sign-in for each, and never asks the base. While it is closed, `onlyKnown`
-  lets in only the adults whose first visit is over, and `letIn` says who.
-  No person is created and no device of a child is opened, whatever the call.
+  alone, and who may open it again, two different ones. It never asks the
+  base, and the app sees to it that a sign-in names nobody after a minute.
+  While the app is closed, `onlyKnown` lets in only the adults whose first
+  visit is over, and `letIn` says who. No person is created and no device
+  of a child is opened, whatever the call.
 - The base keeps the version of its tables in `user_version`: 4 now. An
   archive that knows three steps refuses such a base, and its copies.
 - No new dependency, and nothing changes for the other entries.

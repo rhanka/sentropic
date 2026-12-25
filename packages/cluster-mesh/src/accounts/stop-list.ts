@@ -1,16 +1,16 @@
 import { digest } from './rules.js';
 
 export interface StopListOptions {
-  /** The one of `createAccounts`: the opaque id of who has just signed in. It lives a minute, and that is all that says that somebody is here now. */
+  /** The one of `createAccounts`: the opaque id of who has just signed in. The app has to stop naming them after a minute: nothing here looks at a time. If it fails, nobody is here. */
   readonly signedIn: (request: Request) => Promise<string | undefined>;
   /** Whether the list of the app, a setting, has this id. It is read at each question; if that fails, it has nobody. */
   readonly isListed: (id: string) => boolean;
 }
 
 export interface StopList {
-  /** Whoever has just signed in on this device, with the id to write in the list. `undefined`: nobody. */
+  /** Whoever `signedIn` names on this device, with the id to write in the list. `undefined`: nobody. */
   here(request: Request): Promise<{ readonly id: string; readonly listed: boolean } | undefined>;
-  /** Two different people, and the list has both of them now. */
+  /** Two different people, and the list has both of them now. It looks at no sign-in: both ids come from `here`, never from a page. */
   areTwo(first: string, second: string): boolean;
 }
 
@@ -23,9 +23,11 @@ export function createStopList({ signedIn, isListed }: StopListOptions): StopLis
   const has = (id: string): boolean => { try { return typeof id === 'string' && /^[\w-]{43}$/.test(id) && isListed(id) === true; } catch { return false; } };
   return {
     async here(request) {
-      const subject = await signedIn(request);
-      const id = subject && digest(subject);
-      return id ? { id, listed: has(id) } : undefined;
+      try {
+        const subject = await signedIn(request);
+        const id = subject && digest(subject);
+        return id ? { id, listed: has(id) } : undefined;
+      } catch { return undefined; }
     },
     areTwo: (first, second) => first !== second && has(first) && has(second),
   };

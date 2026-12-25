@@ -6,7 +6,7 @@ const minute = 60_000;
 const idOfA = '4lme5a_OpYfD_nuyIPuVQghRMVwYKuMVh8w--ldjOfs';
 
 let now: number; let list: Set<string>; let people: StopList; let app: { closed: boolean; first?: { id: string; at: number } };
-/** A sign-in on a phone, and what this phone sends after it: `site-login` reads it for one minute. */
+/** A sign-in on a phone, and what this phone sends after it. The minute is the one of this made-up app, as it has to be in a real one: the list looks at no time. */
 const signIn = (subject: string) => { const until = now + minute; return () => new Request('https://games.example', { headers: { cookie: `site=${subject}; until=${until}` } }); };
 type Phone = ReturnType<typeof signIn>;
 const signedIn = async (request: Request): Promise<string | undefined> => { const [, subject, until] = /^site=(.*); until=(\d+)$/u.exec(request.headers.get('cookie') ?? '') ?? []; return Number(until) > now ? subject : undefined; };
@@ -62,7 +62,11 @@ describe('accounts: the list of those who may stop the app', () => {
     expect([await people.here(signIn('sign-in-a')()), people.areTwo(idOfA, b)]).toEqual([{ id: idOfA, listed: false }, false]); expect(await close(signIn('sign-in-a'))).toBe(false);
   });
 
-  it('should know nobody a minute after the sign-in, whatever was asked before', async () => {
+  it.each([['later', async () => { throw new Error('the sign-in server is away'); }], ['at once', () => { throw new Error('no cookie can be read'); }]])('should have nobody here when the sign-in fails %s', async (_, failing) => {
+    people = createStopList({ signedIn: failing, isListed: () => true }); expect([await people.here(signIn('sign-in-a')()), await close(signIn('sign-in-a')), app.closed]).toEqual([undefined, false, false]);
+  });
+
+  it('should have here whoever the sign-in names at this question, and keep nothing of it: how long it names them is up to the app', async () => {
     const [phone, other] = [signIn('sign-in-a'), signIn('sign-in-b')]; expect([await close(phone), await open(phone)]).toEqual([true, false]);
     now += minute; expect([await people.here(phone()), await close(phone), await open(other)]).toEqual([undefined, false, false]);
     expect(await open(signIn('sign-in-b'))).toBe(true); // the first one said so a minute ago, and still counts
