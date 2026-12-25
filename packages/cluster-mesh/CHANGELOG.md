@@ -2,6 +2,7 @@
 
 ## 0.52.0
 
+- Older conversation pages no longer repeat messages or lose tool results across page breaks.
 - A phone can answer a shared Claude session's pending permission request
   once. The plugin checks the request ID and choice. No keystrokes are sent.
   Answers remain disabled by default on the workstation and in the plugin.
