@@ -25,6 +25,7 @@ import type { ControlStateStore } from '../server/control-state-store.ts';
 import { ChatWatch } from './chat-watch.ts';
 import type { ChatSink, ChatCheckpoint } from './chat-watch.ts';
 import { BrowserCatalogue } from './catalogue.ts';
+import type { PaneSummary } from './pane-summary.ts';
 import { SummaryWatch } from './summary-watch.ts';
 import { base64Bytes, CreditLedger, inputBytes, inputRecords, ordinal, recordBytes, windowBytes, windowRecords } from './flow.ts';
 import { BrokerOperationAuthorizer, WriteAheadAuditGate } from './operation-authorizer.ts';
@@ -4295,6 +4296,27 @@ export class RemoteBroker {
     if (credit) this.#sendTrunk(link, credit);
   }
 
+  /** Display only. A finished row can retain its summary under the same
+   * checks, but remains ineligible for chat, terminal open and control. */
+  #pageSummary(browser: Browser, link: Link, row: CatalogueRow, previous?: PaneSummary): PaneSummary | undefined {
+    const { node } = link;
+    const summary = link.summaries?.get(row);
+    if (!summary || !this.#accepting || !browser.socket || node.link !== link || !link.watching || link.quiet ||
+        !link.catalogueChecked || !sameScope(browser.session, node.attachment) || node.withdrawn?.has(row.sid) ||
+        this.#isSuperseded?.() || !this.isAuditHealthy()) return;
+    const generation = normalizeGeneration(row.generation);
+    if (!generation || !row.incarnation) return;
+    if (row.operable) {
+      const identity = { generation, incarnation: row.incarnation, shareRevision: row.shareRevision };
+      if (!this.#observeOpen(browser, node.attachment, row.sid, identity).ok) return;
+    } else if (row.workStatus !== 'done' || !this.#base(browser).ok ||
+        !this.#visibleSlice(node.attachment)?.rows.includes(row)) return;
+    // No new recipient or reading during workspace grace.
+    const until = node.workspaceGrace?.get(row.sid);
+    if (until !== undefined) return until !== Infinity && this.#clock.now() < until ? previous : undefined;
+    return summary;
+  }
+
   #publish(browser: Browser): void {
     if (!browser.socket) return;
     // MAJOR-1 (§4.3.9 restricted mode): a fenced broker serves `conn.state`
@@ -4318,7 +4340,11 @@ export class RemoteBroker {
         slice = { ...slice, rows, truncatedRows: slice.truncatedRows + slice.rows.length - rows.length };
       }
       if (slice) {
-        entries.push({ nodeId: node.attachment.nodeId, revision: node.revision, slice });
+        const link = node.link;
+        const summary = link?.summaries && !slice.offline
+          ? (row: CatalogueRow, previous?: PaneSummary) => this.#pageSummary(browser, link, row, previous)
+          : undefined;
+        entries.push({ nodeId: node.attachment.nodeId, revision: node.revision, slice, summary });
         if (slice.offline) offlineNodes.add(node.attachment.nodeId);
       }
     }
