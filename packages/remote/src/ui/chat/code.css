@@ -159,13 +159,12 @@ st-chat-composer {
 st-chat-composer textarea {
   background: transparent; border: none; box-sizing: border-box; color: inherit; field-sizing: content; flex: 1 1 0; font: inherit;
   font-size: var(--remote-chat-text-size);
-  line-height: 1.4;
-  max-block-size: 9rem; min-block-size: 2.75rem; min-inline-size: 0;
-  padding: max(.625rem, (2.75rem - 1lh) / 2) var(--st-spacing-2); resize: none;
+  max-block-size: 9rem; min-block-size: 2.75rem; min-inline-size: 0; padding: .625rem var(--st-spacing-2); resize: none;
 }
 @supports (-webkit-touch-callout: none) {
   st-chat-composer textarea { font-size: 16px; }
 }
+st-chat-composer textarea:placeholder-shown { padding-block: max(.625rem, (2.75rem - 1lh) / 2); }
 st-chat-composer textarea::placeholder { color: var(--st-semantic-text-muted); opacity: 1; }
 st-chat-composer > .st-button { block-size: 2.75rem; flex: none; inline-size: 2.75rem; padding: 0; }
 st-chat-composer > .st-button > svg { block-size: 1.375rem; inline-size: 1.375rem; }
