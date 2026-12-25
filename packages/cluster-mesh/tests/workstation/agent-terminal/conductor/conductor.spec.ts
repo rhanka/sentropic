@@ -10,7 +10,7 @@ import type { Exchange, PeerMessage, Seat, Session, SessionRecord, Verdict, Work
 const SWARM = 'claude:swarm', PEER = 'codex:peer', MINUTE = 60_000;
 const settings = { name: null, coordinator: null, everyMinutes: 20, repliesPerHour: 12, repliesInARow: 1, turnsPerHour: 30, tokensPerHour: 1_000 };
 const yes: Verdict = { allow: true, space: 'closed', network: false, gitWrite: false };
-const message = (id: string, from = PEER, verified = true, text = 'hello'): PeerMessage => ({ id, from, at: 'noon', text, verified });
+const message = (id: string, from = PEER, verified = true, text = 'hello'): PeerMessage => ({ box: 'stp:me', id, from, at: 'noon', text, verified });
 
 let inbox: PeerMessage[], sent: string[], lines: string[], records: SessionRecord[], past: Exchange[], work: Work[], seat: Seat, seatFails: boolean, conductor: Conductor;
 const start = (extra: Partial<typeof settings> = {}, state = () => String(Date.now())): void => {
@@ -18,7 +18,7 @@ const start = (extra: Partial<typeof settings> = {}, state = () => String(Date.n
     state,
     settings: { ...settings, ...extra }, mask: (text) => text.replace('sk-secret', '[masked]'), screen: { line: (kind, text) => { lines.push(`${kind}: ${text}`); } },
     messages: { name: () => 'stp:me', count: async () => 0, read: async () => inbox.splice(0), sessions: async () => [], close: async () => {},
-      send: async (to, text) => { sent.push(`${to}: ${text}`); }, seat: async () => { if (seatFails) throw new Error("no answer"); return seat; } },
+      send: async (to, text) => { sent.push(`${to}: ${text}`); return 'out1'; }, seat: async () => { if (seatFails) throw new Error("no answer"); return seat; } },
   });
   conductor.serve({ folder: '/work/copy', exchanges: () => past, work: () => work, addresses: () => [{ instance: 'stp:before', since: 0 }], append: async (record) => { records.push(record); } } as Partial<Session> as Session);
 };
