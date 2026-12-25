@@ -63,8 +63,12 @@ the PTY input queue, the connection's step-up grant and the durable audit gate.
 The older `/messages/:messageId/approvals/:approvalId` address answers
 `400 invalid-request` after the origin, session and view checks, and sends
 nothing. One answer leaves per request across every view of a session
-instance. It stays held while the workstation tells the request as open, and
-ends with `approval_resolved`, the end of its turn or its expiry. The audit of an
+instance. Resolution or turn end on any tracked display releases the live
+claim across views. The site retains a hash of the consumed native request
+until its latest advertised expiry, including reoffers under new displays.
+There are 64 live claims per site session and 2,048 globally. Including
+retired IDs the bounds are 2,048 and 65,536 respectively. Capacity refuses
+new answers without evicting live claims. The audit of an
 answer records no size, decision or option. An answer leaves only on a link
 that answers its pings and that has room for the receipt; otherwise the
 site answers `503 unavailable` and keeps the request.

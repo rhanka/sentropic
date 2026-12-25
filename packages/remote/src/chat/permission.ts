@@ -48,16 +48,14 @@ export function permission(req: CommandRequest, store: CommandStore, row: Reserv
     typeof expiresAt !== 'number' || !Number.isSafeInteger(expiresAt) || entry.event.data.argsDigest !== argsDigest) {
     return refuse(409, 'incomplete-request');
   }
-  // One answer per request across every view and controller of this session instance, until the
-  // request ends: resolved, its turn done, or past the last expiry it was told with. Never by the
-  // age of the reply.
+  // Display closure frees the live slot. The native request stays fenced across views.
   const claim = store.claim(row, { messageId, displayId, requestId, until: expiresAt }, now());
   if (claim === 'taken') return refuse(409, 'already-claimed');
   if (claim === 'full') return refuse(503, 'capacity');
   const choice = answers === undefined ? {} : { answers: answers as { options: number[] }[] };
   return {
     payload: { t: 'sx.permission', requestId, argsDigest, decision, ...choice },
-    current: () => find() === item && item.requestId === requestId && item.entry === entry &&
+    current: () => store.owns(row) && find() === item && item.requestId === requestId && item.entry === entry &&
       entry.event.streamId === messageId && entry.event.data.displayId === displayId &&
       entry.event.data.toolCallId === toolCallId && entry.event.data.toolName === toolName &&
       entry.event.data.detail === detail && entry.event.data.scope === scope && entry.event.data.target === target &&

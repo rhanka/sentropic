@@ -18,7 +18,8 @@
 - [x] Preserve proof across authorized parking before or after timeout. Reject a change of producer.
 - [x] Keep unknown delivery visible independently of the replacement card after parking expires.
 - [ ] Reserve receipt credit at dispatch and check message recovery after drain.
-- [ ] Bound claims by session and keep consumed requests closed across aliases.
+- [x] Bound live claims and retired native IDs independently by session and globally. Release live slots via display aliases.
+- [ ] Verify opposite choices after resolution on one phone and a new turn with the same UUID.
 - [ ] Withdraw stale handles, publish effective deadlines and restore unanswered cards on rollback.
 - [ ] Run the focused and full Remote gates in isolation.
 

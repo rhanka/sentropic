@@ -69,17 +69,52 @@ test('an answer holds its request until the request ends, never by the age of it
   assert.equal(store.claimed(view, { messageId: 'message', displayId: 'display', requestId: 'alias', expiresAt: 900_000 }, 250_000), true);
   assert.equal(store.claim(row('c', 400_000), request('display', 'alias-c', 900_000), 400_000), 'taken');
   assert.equal(store.claimed(view, { messageId: 'message', displayId: 'display', expiresAt: 0 }, 900_000), false, 'past its expiry');
-  // Resolved, or its turn done: the answer is forgotten at once, in every view.
+  // Retirement clears the display in every view and revokes the right to dispatch.
   const d = row('d', 900_001);
   assert.equal(store.claim(d, request('display', 'alias-d', 2_000_000), 900_001), 'won');
   store.retire({ ...view, chatViewRef: 'another-view' }, 'message', 'display');
-  assert.equal(store.claimed(view, { messageId: 'message', displayId: 'display', requestId: 'alias-d', expiresAt: 0 }, 900_002), false);
+  assert.equal(store.owns(d), false);
+  assert.equal(store.claimed(view, { messageId: 'message', displayId: 'display', expiresAt: 0 }, 900_002), false);
+  assert.equal(store.claimed(view, { messageId: 'message', displayId: 'display', requestId: 'alias-d', expiresAt: 0 }, 900_002), true);
   assert.equal(store.claim(row('e', 900_002), request('other', 'alias-e', 2_000_000), 900_002), 'won');
   store.retire(view, 'message');
   assert.equal(store.claimed(view, { messageId: 'message', displayId: 'other', expiresAt: 0 }, 900_003), false);
   // Another session instance has answers of its own.
   assert.equal(store.claim(row('f', 900_003), request('display', 'alias', 2_000_000), 900_003), 'won');
   assert.equal(store.claimed({ ...view, incarnation: 'another' }, { messageId: 'message', displayId: 'display', requestId: 'alias', expiresAt: 0 }, 900_004), false);
+});
+
+for (const wholeTurn of [false, true]) test('retire a native request through its alias on ' +
+  (wholeTurn ? 'turn end' : 'resolution'), () => {
+  const store = new VolatileCommands(1);
+  const a = store.reserve(view, 'approvals', 'first', [], 0);
+  assert.ok('digest' in a);
+  assert.equal(store.claim(a, request('first', 'uuid'), 0), 'won');
+  store.complete(a, { status: 200, receipt: { approvalId: 'a', disposition: 'refused' } });
+  const alias = { messageId: 'new', displayId: 'second', requestId: 'uuid', expiresAt: 900_000 };
+  assert.equal(store.claimed(view, alias, 120_001), true);
+  store.retire(view, 'new', wholeTurn ? undefined : 'second');
+  const b = store.reserve(view, 'approvals', 'second', [], 650_000);
+  assert.ok('digest' in b);
+  assert.equal(store.claim(b, request('third', 'uuid', 900_000), 650_000), 'taken');
+  assert.equal(store.claim(b, request('first', 'another', 900_000), 650_000), 'won', 'live slot and display freed');
+});
+
+test('one controller cannot exhaust live claims after its reply rows expire', () => {
+  const store = new VolatileCommands(65);
+  function attempt(owner: string, index: number, at: number) {
+    const row = store.reserve(view, 'approvals', owner + index + ':' + at, [], at, owner);
+    assert.ok('digest' in row);
+    const result = store.claim(row, request('display-' + index, 'uuid-' + index), at);
+    store.complete(row, result === 'won' ? { status: 200, receipt: { approvalId: String(index), disposition: 'refused' } }
+      : refuse(503, 'capacity'));
+    return result;
+  }
+  for (let i = 0; i < 64; i++) assert.equal(attempt('a', i, 0), 'won');
+  assert.equal(attempt('a', 64, 120_001), 'full');
+  assert.equal(attempt('b', 0, 120_001), 'taken', 'no eviction of an unresolved claim');
+  assert.equal(attempt('b', 65, 120_001), 'won');
+  assert.equal(attempt('c', 66, 120_001), 'full');
 });
 
 test('answers fail closed when the site holds too many, and one site session holds a bounded share', () => {
