@@ -16,7 +16,7 @@
 
 ## Plan / Todo
 - [x] Preserve proof across authorized parking before or after timeout. Reject a change of producer.
-- [ ] Report uncertain delivery after a cut even if the phone must start a new channel.
+- [x] Keep unknown delivery visible independently of the replacement card after parking expires.
 - [ ] Reserve receipt credit at dispatch and check message recovery after drain.
 - [ ] Bound claims by session and keep consumed requests closed across aliases.
 - [ ] Withdraw stale handles, publish effective deadlines and restore unanswered cards on rollback.

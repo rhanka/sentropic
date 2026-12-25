@@ -116,6 +116,13 @@ export function answers(sid: string, fetcher: typeof fetch, terminal: Pick<Reach
     keep(waiting: readonly Permission[]) {
       for (const answer of cards.values()) if (answer.step === 'asking' && !isHere(answer.card, waiting)) turn(answer, 'unsent');
     },
+    /** A reread can replace the whole turn. Keep unknown delivery separate from any new card. */
+    detachedUnknown(shown: readonly Permission[]) {
+      for (const answer of cards.values()) {
+        if (answer.step === 'uncertain' && !isHere(answer.card, shown)) return true;
+      }
+      return false;
+    },
     /** Only the answer given on this very card. A request that is told again has another card, or none, and keeps no word of the one before. */
     of({ card }: Permission): Given | undefined {
       const answer = card && cards.get(card.approvalId);

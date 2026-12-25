@@ -359,6 +359,19 @@ test('after a cut the page is never offered its answer again, and a request that
     await f.tap(YES);
     await f.back([unconfirmed.lostLink.bootstrap], [but(cards.bash, { approvalId: undefined })]);
     assert.deepEqual([f.buttons(), f.posts().length], [[THERE], 1]);
+    assert.ok(f.text('[slot=status]').includes(UNCERTAIN));
+  });
+  await t.test('offline past parking: unknown stays separate from a reread without a receipt', async (t) => {
+    const f = await reading(t, cards.bash);
+    f.take();
+    await f.tap(YES);
+    await f.wait(limits.siteWaitMs + 1);
+    await f.back([], [but(cards.bash, { approvalId: undefined })]);
+    assert.ok(f.text('[slot=status]').includes(UNCERTAIN));
+    assert.deepEqual([f.said(), f.buttons(), f.posts().length], ['', [THERE], 1]);
+    await f.tell(told(receipt.page));
+    assert.equal(f.text('[slot=status]').includes(UNCERTAIN), false);
+    assert.equal(f.said(), '', 'proof never attaches to the new card');
   });
   await t.test('the conversation is told again: the card that waits comes back with a new handle, answered once', async (t) => {
     const f = await reading(t, cards.bash);
