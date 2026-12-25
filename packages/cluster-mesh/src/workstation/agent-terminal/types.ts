@@ -84,8 +84,16 @@ export type SessionBlock =
 /** `model` is the author of an assistant message. */
 export type SessionMessage = { role: 'user' | 'assistant'; content: string | readonly SessionBlock[]; model?: string };
 
-/** Who asked for a turn, when it is not the owner. */
-export type TurnOrigin = { from: 'loop' } | { from: 'messages'; messages: readonly { id: string; from: string }[] };
+export type MailKey = { box: string; from: string; id: string };
+export type SendIntent = { type: 'send-intent'; attempt: string; to: string; text: string };
+export type MailState = {
+  received: ReadonlySet<string>;
+  pending: readonly PeerMessage[];
+  displayed: ReadonlySet<string>;
+  uncertain: readonly SendIntent[];
+};
+/** Who asked for a turn, when it is not the owner. Earlier journals did not record the mailbox. */
+export type TurnOrigin = { from: 'loop' } | { from: 'messages'; messages: readonly { id: string; from: string; box?: string }[] };
 /** One message with another session, from the journal. `at` is in milliseconds. */
 export type Exchange = { way: 'in'; id: string; peer: string; at: number } | { way: 'out'; peer: string; at: number };
 
@@ -104,9 +112,13 @@ export type SessionRecord =
   | { type: 'switch'; model: string }
   | { type: 'usage'; requested: string; observed: string | null; usage: Usage; ignoredEvents: number }
   | { type: 'prompt'; turn: string; text: string; origin?: TurnOrigin }
-  /** Address under which the other sessions reach this run of a conductor. */
-  | { type: 'address'; instance: string }
-  | { type: 'sent'; to: string; text: string }
+  /** Address under which the other sessions reach this run. */
+  | { type: 'address'; instance: string; since?: number }
+  | { type: 'received'; message: PeerMessage }
+  | { type: 'displayed' | 'handled'; key: MailKey }
+  | SendIntent
+  | { type: 'sent'; attempt: string; envelopeId: string }
+  | { type: 'sent'; to: string; text: string } // Earlier journals counted dispatch before sending.
   /** One model call, for a conductor only: a line when it starts, then its tokens. */
   | ({ type: 'spent' } & Spent)
   | { type: 'reply'; model: string; content: readonly SessionBlock[] }
@@ -123,10 +135,11 @@ export interface Session {
   readonly unknownEffects: readonly { callId: string; name: string }[];
   /** Conversation rebuilt from the journal. Roles alternate and every tool call has its result. */
   history(): readonly SessionMessage[];
+  mail(): MailState;
   exchanges(): readonly Exchange[];
   /** The last hour, for a conductor: also in the other conversations of this folder. */
   work(): readonly Work[];
-  /** Addresses of the runs of this conductor, with the start of each, in milliseconds. */
+  /** Addresses of the runs of this session, with the start of each, in milliseconds. */
   addresses(): readonly { instance: string; since: number }[];
   /** Last selection or reply, null when there is none. */
   lastModel(): string | null;
@@ -211,7 +224,6 @@ export interface MemoryClient {
 }
 
 /** Shown as coming from another agent, never as the owner. `verified`: signed by a valid key of `from`, for this session. */
-export type MailKey = { box: string; from: string; id: string };
 export type PeerMessage = MailKey & { at: string; text: string; verified: boolean };
 
 /** The seat of conductor of this folder. */

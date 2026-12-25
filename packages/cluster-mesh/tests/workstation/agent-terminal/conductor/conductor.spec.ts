@@ -2,6 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { MailJournal } from '../../../../src/workstation/agent-terminal/messages/journal.js';
 import { stateOf } from '../../../../src/workstation/agent-terminal/conductor/changes.js';
 import { createReplyBudget } from '../../../../src/workstation/agent-terminal/conductor/budget.js';
 import { createConductor, type Conductor } from '../../../../src/workstation/agent-terminal/conductor/index.js';
@@ -20,7 +21,9 @@ const start = (extra: Partial<typeof settings> = {}, state = () => String(Date.n
     messages: { name: () => 'stp:me', count: async () => 0, read: async () => inbox.splice(0), sessions: async () => [], close: async () => {},
       send: async (to, text) => { sent.push(`${to}: ${text}`); return 'out1'; }, seat: async () => { if (seatFails) throw new Error("no answer"); return seat; } },
   });
-  conductor.serve({ folder: '/work/copy', exchanges: () => past, work: () => work, addresses: () => [{ instance: 'stp:before', since: 0 }], append: async (record) => { records.push(record); } } as Partial<Session> as Session);
+  const mail = new MailJournal();
+  for (const one of past) if (one.way === 'in') mail.apply({ type: 'handled', key: { box: 'stp:me', from: one.peer, id: one.id } });
+  conductor.serve({ mail: () => mail.state(), folder: '/work/copy', exchanges: () => past, work: () => work, addresses: () => [{ instance: 'stp:before', since: 0 }], append: async (record) => { mail.apply(record); records.push(record); } } as Partial<Session> as Session);
 };
 const pass = (ms: number) => vi.advanceTimersByTimeAsync(ms);
 const say = async (to: string, text = 'answer') => {
