@@ -262,6 +262,7 @@ export interface TrunkTerminalConsumer {
   onConversationWatch?(ch: number, record: TrunkConversationRecord): void;
   /** Stop readers synchronously and report when their file operations finish. */
   stopConversations?(): Promise<void>;
+  releaseAllLeases?(budgetMs: number): Promise<unknown>;
   onClose?(ch: number, reason: "peer-close" | "link"): void;
   onLinkLost?(info: { readonly linkGeneration: number; readonly reason: string; readonly at: number }): void;
   onLinkTerminated?(info: { readonly cause: TrunkLinkTerminationCause; readonly at: number }): void;
@@ -799,13 +800,16 @@ export class TrunkClient {
     if (supplied === undefined) return undefined;
     const link = this.#activeConn;
     const bound = link !== null && !link.closed ? link.authority : null;
-    if (bound === null) return supplied;
+    // Returning undefined would select the runner's fallback between dials.
+    if (bound === null) return this.#pairing?.stepUpRequired
+      ? () => ({ allowed: false, reason: "authority-expired" }) : supplied;
     const identity: RemoteRunnerAuthorityIds = {
       brokerGeneration: bound.brokerGeneration,
       bootId: bound.bootId,
       trunkId: bound.trunkId
     };
-    return (request) => !this.#terminalStopped && link && this.#activeConn === link && !this.#fenced(link)
+    return (request) => (!this.#pairing?.stepUpRequired || request.operation === "observe") &&
+      !this.#terminalStopped && link && this.#activeConn === link && !this.#fenced(link)
       ? supplied(request, identity)
       : { allowed: false, reason: "authority-expired" };
   }
@@ -1245,6 +1249,11 @@ export class TrunkClient {
           random: this.#random, now: () => this.#opts.clock.now(),
         });
       },
+      verification: pending => {
+        if (pending) void this.#opts.terminalConsumer?.releaseAllLeases?.(1000).catch(() => undefined);
+        this.#persistStatus({ state: this.#state, reason: pending ? "step-up-required" : undefined,
+          updatedAt: this.#opts.clock.now() });
+      },
       renewed: waiting => {
         if (!this.#renewalEnabled() || !this.#pairing) return;
         this.#updateLifetime(this.#pairing.workerDeadline);
@@ -1571,8 +1580,11 @@ export class TrunkClient {
       if (code === "enrolment-revoked") {
         return this.#refuseRenewal("enrolment-revoked");
       }
-      if (code === "step-up-required" || code === "enrolment-refresh-expired" ||
-          code === "enrolment-hard-expired") return this.#refuseRenewal(code);
+      if (code === "step-up-required" || code === "refused-step-up-required") {
+        if (!this.#fenceIfExpired(conn)) this.#pairing.requireVerification();
+        return;
+      }
+      if (code === "enrolment-refresh-expired" || code === "enrolment-hard-expired") return this.#refuseRenewal(code);
     }
 
     // A hard-expired notice on a bound link ends authority immediately.
@@ -1624,6 +1636,12 @@ export class TrunkClient {
 
     // A malformed or late permission consumes its sequence slot. It cannot
     // allocate a channel or close the link shared with the other terminals.
+    if (this.#pairing?.stepUpRequired && rec.ch >= 2 && (rec.t === "sx.permission" ||
+        rec.t === "term.in" || rec.t === "term.in.sync" || rec.t === "term.resize" || rec.t === "term.stop" ||
+        (rec.t === "term.ctl" && rec.action !== "release") || (rec.t === "term.open" && rec.mode === "control"))) {
+      this.#sendRecord(conn, { t: "err", ch: rec.ch, code: "refused-step-up-required", retryable: false });
+      return;
+    }
     if (rec.t === "sx.permission" && conn.phase === "ready") {
       if (rec.ch >= 2 && conn.activeChannels.has(rec.ch) && !conn.catalogueInvalid && !conn.queryWait) {
         this.#opts.terminalConsumer?.onConversationWatch?.(rec.ch, rec);
@@ -1854,6 +1872,14 @@ export class TrunkClient {
       const retryDelay = Math.max(BACKOFF_MIN_MS, err.retryAfterMs ?? 60_000);
       this.#scheduleReconnectWithDelay(retryDelay);
       return;
+    }
+    if (this.#pairing && (code === "step-up-required" || code === "refused-step-up-required" ||
+        (code === "identity-mismatch" && this.#pairing.stepUpRequired))) {
+      this.#fenceRunnerAuthority();
+      this.#state = "disconnected";
+      this.#pairing.requireVerification();
+      this.#persistStatus({ state: this.#state, reason: "step-up-required", updatedAt: this.#opts.clock.now() });
+      return this.#scheduleReconnectWithDelay(60_000);
     }
     if (code === "identity-mismatch" && this.#pairing) {
       this.#fenceRunnerAuthority();
@@ -3190,7 +3216,8 @@ export class TrunkClient {
   }
 
   #persistStatus(patch: Partial<TrunkLinkStatus>): void {
-    this.#pendingStatusPatch = { ...(this.#pendingStatusPatch ?? {}), ...patch };
+    this.#pendingStatusPatch = { ...(this.#pendingStatusPatch ?? {}), ...patch,
+      ...(!this.#terminalStopped && this.#pairing?.stepUpRequired && { reason: "step-up-required" }) };
     // Coalesce syncing into activation or failure. Even the status lock
     // can require a disk sync.
     if (this.#state === "syncing") return;

@@ -6,6 +6,7 @@ import { REMOTE_CONTROL_ENV } from '../../src/workstation/consent/env.js';
 import { readRemoteControlKillFlag, setRemoteControlKillFlag } from '../../src/workstation/local/h2a/runtime/remote-agent/service.js';
 import { disableRemoteControlServing, readRemoteControlServingState } from '../../src/workstation/local/h2a/runtime/remote-agent/serving-state.js';
 import { readRemoteControlStatus, remoteControlStatusLine } from '../../src/workstation/local/h2a/runtime/remote-agent/status.js';
+import { mintProof, SESSION } from '../remote/enrolment-testkit.js';
 import { day, hour, pairingSite, settle } from './fixtures/pairing-site.js';
 import { epoch } from './fixtures/rolling-link.js';
 
@@ -102,7 +103,6 @@ it('keeps the earlier site cutoff and treats explicit hard expiry as final', asy
 it.each([
   ['err', { code: 'enrolment-revoked', retryable: false }, 'revoked'],
   ['err', { code: 'enrolment-refresh-expired', retryable: false }, 'auth-refused'],
-  ['enrol.lifecycle', { kind: 'step-up-required' }, 'auth-refused'],
 ] as const)('heeds a live site refusal %s %j before timers can refresh it', async (type, fields, state) => {
   const link = await pairingSite();
   const socket = link.admit(day);
@@ -183,5 +183,84 @@ it.each(['replaced', 'unreadable'])('never signs after the key becomes %s betwee
     expect(link.posts()).toHaveLength(2);
     expect(link.sockets).toHaveLength(2);
   }
+  link.client.stop();
+});
+
+it('keeps observation and lease refresh during step-up, then resumes operation after actual confirmation', async () => {
+  const onRecord = vi.fn();
+  const onConversationWatch = vi.fn();
+  const link = await pairingSite({ runningVersion: 'different/1.0.0',
+    terminalConsumer: { onOpen() {}, onRecord, onConversationWatch } });
+  const ended = vi.fn();
+  link.client.watchWorkerLifetime(vi.fn(), ended);
+  const socket = link.admit(day);
+  const identity = { sid: 'demo', generation: '1', incarnation: 'a' };
+  const gate = link.client.getRunnerAuthority()!;
+  expect(gate({ ...identity, operation: 'observe' }).allowed).toBe(true);
+  expect(gate({ ...identity, operation: 'acquire' }).allowed).toBe(false);
+  expect(link.client.readLinkStatus()?.reason).toBe('step-up-required');
+  socket.receive('term.open', { ch: 2, sid: 'demo', mode: 'observe', afterSeq: null, receivedSegBytes: 0 });
+  socket.receive('x-sx-watch', { ch: 2, sid: 'demo' });
+  const acquire = { ...identity, ch: 2, action: 'acquire' };
+  socket.receive('term.ctl', acquire);
+  expect(onConversationWatch).toHaveBeenCalledOnce();
+  expect(onRecord).not.toHaveBeenCalled();
+  link.advance(59_999, false);
+  socket.receive('pong', { at: link.store.now() });
+  await link.tick();
+  expect(link.requests).toHaveLength(2);
+  await link.tick(1);
+  expect(link.requests.at(-1)?.url).toMatch(/\/status$/);
+  expect(link.posts()).toHaveLength(1);
+  expect(gate({ ...identity, operation: 'term.in' }).allowed).toBe(false);
+  link.advance(12 * hour - 60_000, false);
+  socket.receive('pong', { at: link.store.now() });
+  await link.tick();
+  const pending = (await link.lease())!;
+  expect(pending.stepUpRequired).toBe(true);
+  expect(pending.lastRefreshedAt).toBe(link.site.clock.nowIso());
+  expect(link.posts()).toHaveLength(2);
+  link.advance(1000, false);
+  const { enrolmentRef, stepUpChallengeId } = pending;
+  const proof = await mintProof(link.site, {
+    purpose: 'anomaly-step-up', targetId: enrolmentRef + ':' + stepUpChallengeId,
+  });
+  expect(await link.site.authority.confirmAnomalyStepUp({
+    enrolmentRef, session: SESSION, proof, heldAction: 'sessions.operate',
+  })).toMatchObject({ ok: true });
+  link.advance(59_000, false);
+  socket.receive('pong', { at: link.store.now() });
+  await link.tick();
+  expect(gate({ ...identity, operation: 'acquire' }).allowed).toBe(true);
+  socket.receive('term.ctl', acquire);
+  expect(onRecord).toHaveBeenCalledOnce();
+  expect(link.client.readLinkStatus()?.reason).toBeUndefined();
+  expect(ended).not.toHaveBeenCalled();
+  expect(socket.close).not.toHaveBeenCalled();
+  link.client.stop();
+});
+
+it('fences operation on a lifecycle notice and survives a refused handshake during step-up', async () => {
+  const releaseAllLeases = vi.fn(async () => undefined);
+  const link = await pairingSite({ terminalConsumer: { onOpen() {}, releaseAllLeases } });
+  const socket = link.admit(day);
+  socket.receive('enrol.lifecycle', { kind: 'step-up-required' });
+  expect(link.client.getState()).toBe('ready');
+  expect(link.client.getRunnerAuthority()!({
+    sid: 'demo', generation: '1', incarnation: 'a', operation: 'sx.permission',
+  }).allowed).toBe(false);
+  socket.peer.onClose('ws-close-1000');
+  await link.tick();
+  link.sockets[1].receive('err', { code: 'step-up-required', retryable: false });
+  expect(releaseAllLeases).toHaveBeenCalledOnce();
+  expect(link.client.getRunnerAuthority()!({
+    sid: 'demo', generation: '1', incarnation: 'a', operation: 'acquire',
+  }).allowed).toBe(false);
+  await link.tick(59_999);
+  expect(link.sockets).toHaveLength(2);
+  await link.tick(1);
+  expect(link.sockets).toHaveLength(3);
+  link.admit(day);
+  expect(link.client.readLinkStatus()?.reason).toBeUndefined();
   link.client.stop();
 });
