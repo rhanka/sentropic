@@ -3997,9 +3997,14 @@ export class RemoteBroker {
     });
     // Exclusion ends the subscription with the same cause on every page, including this one.
     if (withdrawn(record)) return this.#withdraw(link.node, [channel.sid], 'opt-out');
+    // Only the site's latch can put a terminal into recovery. A workstation
+    // error with that spelling alone must never trigger a new open.
+    const retry = record.code === 'recovery-required'
+      ? this.#controlStateStore?.snapshot().recoveryRequired
+      : temporaryRefusal(record.code) || retryableTerminalError(record);
     // The peer may already have freed this mapping. Retry after reconfirmation,
     // never in the peer's error handler or with the old lease.
-    if (temporaryRefusal(record.code) || retryableTerminalError(record)) {
+    if (retry) {
       this.#retire(channel);
       return this.#retryChannel(channel, browserErrorCode(record.code));
     }

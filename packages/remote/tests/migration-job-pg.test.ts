@@ -747,7 +747,7 @@ test('the same browser resumes read-only and needs fresh control and step-up', {
   assert.equal(next.typed(), 'a');
 });
 
-for (const fault of ['a boot clock jump during retry', 'a boot clock jump before retry', 'host sleep'] as const) {
+for (const fault of ['a boot clock jump during retry', 'a boot clock jump before retry', 'host sleep', '20 s host sleep without a DB stall'] as const) {
   test(`${fault} stays clock-uncertain until owner recovery`, { skip }, async t => {
     t.mock.timers.enable({ apis: ['setInterval'] });
     const site = await controlledSite(t);
@@ -756,11 +756,20 @@ for (const fault of ['a boot clock jump during retry', 'a boot clock jump before
     await phone.received.next('term.out');
     t.mock.timers.tick(1_000); // Establish continuity before the machine sleeps.
     const states = phone.received.all('conn.state').length;
-    if (fault === 'a boot clock jump before retry') site.jump(10_000);
-    await cut(site, async () => {
-      if (fault === 'a boot clock jump during retry') site.jump(10_000);
-      if (fault === 'host sleep') site.suspend(7_000);
-    });
+    if (fault === '20 s host sleep without a DB stall') {
+      // UTC and BOOTTIME move ahead together. No callbacks run and
+      // CLOCK_MONOTONIC does not advance while the host is asleep.
+      const awake = site.clock.now;
+      site.clock.now = () => awake() + 20_000;
+      site.suspend(20_000);
+      await site.beat();
+    } else {
+      if (fault === 'a boot clock jump before retry') site.jump(10_000);
+      await cut(site, async () => {
+        if (fault === 'a boot clock jump during retry') site.jump(10_000);
+        if (fault === 'host sleep') site.suspend(7_000);
+      });
+    }
     await eventually(async () => (await status()).brokerGenerationConfirmedAgeMs === 0, 'no returning heartbeat');
     // The socket can run before the overdue one-second sweep.
     assert.equal(await ready(), 503);
