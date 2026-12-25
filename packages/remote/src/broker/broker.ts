@@ -325,6 +325,8 @@ interface Mapping {
   ch: number;
   credit: CreditLedger;
   opened: boolean;
+  /** A reset marker can precede the next open without losing any output. */
+  missingOutput?: boolean;
   wire: Cursor;
   segment: number;
   /** The acquire sent on this channel and not answered yet. There is one at most: an answer names no request. */
@@ -1950,11 +1952,19 @@ export class RemoteBroker {
     if (record.t === 'term.opened') return this.#opened(channel, mapping, record);
     if (record.t === 'term.gap') {
       if (!this.#mayRelay(channel)) return;
+      const { fromSeq, toSeq, filled } = record;
+      if (!ordinal(fromSeq) || !ordinal(toSeq, fromSeq)) return this.#dropLink(link, 'protocol-error');
       mapping.opened = false;
-      mapping.wire = copyCursor(record.toSeq, 0);
+      // The workstation can mark the predecessor of its screen even when
+      // that record was delivered. Never rewind or erase a split prefix.
+      const { seq, bytes } = channel.delivered;
+      if (seq !== null && (toSeq < seq || (toSeq === seq && (!filled || bytes)))) return;
+      mapping.missingOutput = !filled;
+      mapping.wire = copyCursor(toSeq, 0);
       mapping.segment = 0;
-      if (this.#sendChannel(channel, { ...record, ch: channel.ch })) {
-        channel.delivered = copyCursor(record.toSeq, 0);
+      if (this.#sendChannel(channel, { t: 'term.gap', ch: channel.ch, fromSeq, toSeq,
+        ...(filled === undefined ? {} : { filled }) })) {
+        channel.delivered = copyCursor(toSeq, 0);
       }
       return;
     }
@@ -2051,7 +2061,11 @@ export class RemoteBroker {
     };
     channel.epochFloor = Math.max(channel.epochFloor, record.controllerEpoch);
     channel.pendingOpen = false;
-    const { status, latestSeq, gap, modePrefix, controllerEpoch, holderKind, size } = record;
+    const { status, latestSeq, modePrefix, controllerEpoch, holderKind, size } = record;
+    // On replay only a gap that moved the cursor can skip bytes. Output
+    // otherwise has to start at the next sequence in #output.
+    const gap = mapping.missingOutput ?? (channel.delivered.seq === null && latestSeq > 0 && record.gap);
+    mapping.missingOutput = undefined;
     channel.size = { cols: size.cols, rows: size.rows };
     mapping.opened = true;
     // A PTY gap can re-open the same allocation. A new mapping always gets a fresh reference.

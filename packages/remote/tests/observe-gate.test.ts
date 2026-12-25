@@ -241,12 +241,32 @@ test('the first chunk can straddle a wait and replay its UTF-8 prefix only on th
   h.broker.reconfirmObservations();
   const request = h.trunkFrames.findLast(f => f.t === 'term.open')!;
   assert.deepEqual([request.afterSeq, request.receivedSegBytes], [36, 16_384]);
-  h.receive({ ...opened, ch: request.ch });
+  h.receive({ t: 'term.gap', ch: request.ch, fromSeq: 36, toSeq: 36 });
+  h.receive({ ...opened, ch: request.ch, gap: true });
   send(request.ch, 0);
   send(request.ch, 1);
+  assert.equal(h.frames.some(f => f.t === 'term.gap' || (f.t === 'term.opened' && f.gap)), false);
   const received = h.frames.filter(f => f.t === 'term.out');
   assert.deepEqual(received.map(f => f.seg), [0, 1]);
   assert.deepEqual(Buffer.concat(received.map(f => Buffer.from(f.dataB64, 'base64'))), bytes);
+});
+
+test('only missing output advances a gap and the workstation’s filled flag survives', () => {
+  for (const filled of [undefined, false, true]) {
+    const h = observeHarness();
+    openChannel(h);
+    const marker = { t: 'term.gap', ch: 2, fromSeq: 1, toSeq: 7, ...(filled === undefined ? {} : { filled }) } as const;
+    h.receive(marker);
+    h.receive({ t: 'term.opened', ch: 2, sid: 'sess-1', generation: 1, incarnation: 'inc-1',
+      status: 'running', latestSeq: 8, gap: true, modePrefix: '', controllerEpoch: 0, holderKind: 'none',
+      size: { cols: 80, rows: 24 } });
+    const gap = h.frames.find(f => f.t === 'term.gap');
+    assert.deepEqual(gap, { ...marker, v: 1, s: gap?.s });
+    assert.equal(h.frames.find(f => f.t === 'term.opened')?.gap, !filled);
+    h.broker.invalidateAuthorizations('authority-expired');
+    h.broker.reconfirmObservations();
+    assert.equal(h.trunkFrames.findLast(f => f.t === 'term.open')?.afterSeq, 7);
+  }
 });
 
 test('output waits for a successful durable audit probe and resumes without another browser open', async () => {
