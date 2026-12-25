@@ -573,32 +573,71 @@ test('a repeated order after owner release cannot stop a workstation again', { s
   assert.deepEqual(desk.all('kill'), []);
 });
 
-test('a signed workstation stop is restored before admission', { skip }, async t => {
+test('signed workstation metadata cannot issue a site stop or ban a key', { skip }, async t => {
   await setup();
-  const { live, activate, beat, ready } = await timedSite(t);
+  const { live, activate, ready } = await timedSite(t);
   await activate();
-  const report = (killId: string) => workstation(t, live, [], 'err', undefined, undefined, undefined, 0,
-    { killId, revokeKey: true });
-  const desk = await report(orderId);
-  assert.deepEqual(desk.all('ready'), []);
+  await workstation(t, live, [], 'state.active', undefined, undefined, undefined, 0, { killId: orderId, revokeKey: true });
+  assert.equal(await ready(), 200);
+  assert.equal(live.controlState.receipt!(orderId), undefined);
+  assert.deepEqual(live.controlState.snapshot().revokedNodeFingerprints, []);
+});
+
+test('site stop is silent until close and the same share returns on retry after passkey release', { skip }, async t => {
+  const { live, desk, beat, ready } = await controlledSite(t);
+  const before = desk.records();
+  const request = stopOrder(live);
+  await eventually(async () => live.controlState.snapshot().killed, 'no immediate stop');
+  assert.deepEqual(desk.records(), before, 'no application frame may reach a linked workstation');
+  const reply = await request;
+  await desk.closed;
+  assert.deepEqual(desk.records(), before);
+  assert.equal(reply.status, 200);
+  const answer = await reply.json();
+  assert.equal(answer.persisted, true);
+  assert.equal(answer.orderId, orderId);
+  assert.equal('workstationAcked' in answer, false);
   assert.equal(await ready(), 503);
-  await eventually(async () => inspect(async c => (await c.query(
-    'select killed from remote.v1_control_state')).rows[0].killed), 'no restored stop');
+  assert.deepEqual(live.controlState.snapshot().revokedNodeFingerprints, []);
+  for (let i = 0; i < 2; i++) {
+    const retry = await workstation(t, live, ['s1'], 'err');
+    await retry.closed;
+    assert.deepEqual(retry.records(), [
+      { v: 1, s: 1, t: 'err', ch: 0, code: 'handshake_busy', retryable: true, retryAfterMs: 5000 },
+    ]);
+    await beat();
+  }
+  assert.notEqual((await live.request('/api/v1/reactivate', { method: 'POST', body: '{}' })).status, 200);
+  assert.equal(await ready(), 503);
+  const state = await recover(t, live, 'reactivate', beat);
+  assert.equal(state.orderId, orderId);
   await beat();
-  assert.deepEqual(live.controlState.snapshot().revokedNodeFingerprints, [], 'a report carries no owner revocation authority');
-  await recover(t, live, 'reactivate', beat);
+  const again = await workstation(t, live, ['s1']);
+  const page = await tab(t, live, 's1');
+  page.credit();
+  assert.equal((await again.opening()).mode, 'observe');
+  again.output('same terminal');
+  await page.received.next('term.out');
+  assert.equal(again.typed(), '');
+});
+
+test('removal reads the workstation bye before close and bans its key durably', { skip }, async t => {
+  const { live, desk, beat } = await controlledSite(t);
+  const reply = live.request('/api/v1/kill', { method: 'POST', body: JSON.stringify({ orderId, revokeKey: true }) });
+  const kill = await desk.next('kill');
+  assert.equal(kill.killId, orderId);
+  desk.acknowledge(kill.killId);
+  await desk.closed;
+  const response = await reply;
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).workstationAcked, true);
   await beat();
-  const released = live.controlState.snapshot().stateGeneration;
-  assert.deepEqual((await report(orderId)).all('ready'), []);
-  await beat();
-  assert.equal(live.controlState.snapshot().killed, false);
-  assert.equal(live.controlState.snapshot().stateGeneration, released);
-  await asRole(app, c => c.query(
-    'update remote.v1_control_state set revoked_node_fingerprints=array[$1]::text[], state_generation=state_generation+1',
-    [computeKeyFingerprint(live.config.publicKey)]));
-  await beat();
-  assert.equal((await report('c2Vjb25kb3JkZXJpZDEyMw')).first.code, 'public-key-revoked');
-  assert.equal(live.controlState.snapshot().killed, false);
+  const fp = computeKeyFingerprint(live.config.publicKey);
+  assert.deepEqual(live.controlState.receipt!(orderId)!.revoked, [fp]);
+  const refused = await workstation(t, live, [], 'err');
+  assert.equal(refused.first.retryable, false);
+  assert.equal(refused.first.code, 'public-key-revoked');
+  assert.deepEqual(refused.all('ready'), []);
 });
 
 test('a lost claim reply does not advance the generation twice', { skip }, async t => {

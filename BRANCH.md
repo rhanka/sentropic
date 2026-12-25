@@ -12,6 +12,7 @@
 - **Conditional Paths**: none
 
 ## Plan / Todo
+- [x] Reproduce V2's unwanted kill and signed metadata authority. Exercise the removal reply and next admission on real PostgreSQL.
 - [x] Limit signed workstation reports to a stop. Require owner authority for a permanent ban. Refuse reports by an already revoked key.
 - [x] Use the shared control store interface for optional PostgreSQL link tracking. Confirm that no screen changed.
 - [x] Bind authenticated link keys to the current broker before admission and retain stop targets across takeover until release. Pin the updated renders and check two running predecessors.

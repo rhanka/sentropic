@@ -19,6 +19,7 @@ function inbox(label: string) {
   const history: Wire[] = [];
   return {
     push: (frame: Wire) => { frames.push(frame); history.push(frame); },
+    records: () => history.slice(),
     /** Include frames skipped by a later next(), e.g. a leak just before a refusal. */
     all: (t: string) => history.filter(frame => frame.t === t),
     async next(t: string, matches: (frame: Wire) => boolean = () => true): Promise<Wire> {
@@ -37,6 +38,7 @@ export async function workstation(t: TestContext, live: LiveRuntime, sids: reado
   workspace: Wire = { workspaceId: 'ws-live' }, events?: readonly ChatEvent[], size = (_sid: string) => ({ cols: 80, rows: 24 }),
   previousEpoch = 0, clientMeta?: Wire) {
   const socket = new WebSocket(`ws://127.0.0.1:${live.publicPort}/trunk/v1`);
+  const closed = new Promise<void>(resolve => socket.once('close', () => resolve()));
   t.after(() => socket.terminate());
   const decoder = new FrameDecoder();
   const received = inbox('the workstation');
@@ -121,6 +123,8 @@ export async function workstation(t: TestContext, live: LiveRuntime, sids: reado
   const first = await received.next(expected);
   return Object.assign(received, {
     first,
+    closed,
+    acknowledge: (killId: unknown) => send({ t: 'bye', ch: 0, reason: 'killed', killId }),
     list,
     onResume(hint: typeof resumeHint) { resumeHint = hint; },
     recheck() { send({ t: 'cat.delta', ch: 1, catSeq: ++catSeq, nodeId, upserts: [], removes: [] }); },
