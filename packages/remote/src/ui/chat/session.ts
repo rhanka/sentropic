@@ -66,6 +66,9 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
     const state = feed.unseen ? 'connecting' : stateNow(!feed.messages.length);
     return { state, capabilities: feed.capabilities, requests: requestsOf(turn).length, waiting: waiting(), turn };
   }, draw, () => log.latest());
+  const take = action(parent, 'control.take', () => terminal.acquire(), 'primary');
+  take.classList.add('remote-touch');
+  take.hidden = true;
   const inspect = action(parent, 'chat.answer.open', () => answer(true), 'ghost');
   inspect.classList.add('remote-touch');
   const panel = controls(parent, actions, agent);
@@ -113,14 +116,17 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
     const requests = asking(messages);
     const answerable = eligible(requests);
     given.keep(answerable);
+    const control = terminal.snapshot();
+    const needsControl = control.epoch === undefined && answerable.some(request => given.of(request)?.step === 'unsent');
+    take.hidden = !needsControl || !control.canAcquire;
     answering = requests.length > 0 && requests.every(request => given.of(request) !== undefined);
     if (state !== 'live') actions.freeze();
     // A cut is not an answer: what is on screen stays there.
     if (state !== 'connecting' && state !== 'offline') available = state === 'live';
     say(state, !messages.length);
-    log.keep(undefined, () => log.render({ messages, agent: agent(), working: turn !== undefined, older, requests, answerable, given: given.of,
-      revision: feed.capabilities?.revision, reachable: terminal.snapshot().mapped, detached: given.detached(messages) }));
-    inspect.hidden = !terminal.snapshot().mapped || requests.length > 0 ||
+    log.keep(undefined, () => log.render({ messages, agent: agent(), working: turn !== undefined, older, requests, answerable, needsControl, given: given.of,
+      revision: feed.capabilities?.revision, reachable: control.mapped, detached: given.detached(messages) }));
+    inspect.hidden = !control.mapped || requests.length > 0 ||
       !(state === 'unavailable' || (state === 'live' && waiting() && !feed.reading));
     panel.render(state === 'closed', requests.length > 0);
     panes(available, requests.length);

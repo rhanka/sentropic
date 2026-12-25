@@ -113,7 +113,7 @@ export const messages = {
   // Cond5 row 16: the workstation's own lease clock jumped and it released the lease.
   'control.clock-jump': { en: 'Control released: the workstation clock jumped', fr: 'Contrôle rendu : l’horloge du poste a changé brusquement' },
   // Nothing tells this page that control became free: it has to ask again.
-  'control.refused-held': { en: 'Another connection holds control. Try again in a moment.', fr: 'Une autre connexion a le contrôle. Réessaie dans un moment.' },
+  'control.refused-held': { en: 'Another connection holds control.', fr: 'Une autre connexion a le contrôle.' },
   'control.refused-kept': { en: 'The site still keeps the control you had before the cut. Try again in a moment.', fr: 'Le site garde encore le contrôle que tu avais avant la coupure. Réessaie dans un moment.' },
   'control.refused-recent-human': { en: 'Someone recently used this terminal locally. Try again in a moment.', fr: 'Quelqu’un vient d’utiliser ce terminal sur place. Réessaie dans un moment.' },
 
@@ -426,6 +426,7 @@ export const messages = {
   'chat.ask.terminal': { en: 'Answer in the terminal', fr: 'Répondre dans le terminal' },
   // Answered here, with one tap
   'chat.unseen': { en: 'unseen character {code}', fr: 'caractère invisible {code}' },
+  'chat.answer.yours': { en: 'Your answer: {answer}', fr: 'Ta réponse : {answer}' },
   'chat.answer.once': { en: 'Yes, this time', fr: 'Oui, cette fois' },
   'chat.answer.no': { en: 'No', fr: 'Non' },
   'chat.answer.none': { en: 'Do not answer', fr: 'Ne pas répondre' },
