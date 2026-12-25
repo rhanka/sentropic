@@ -418,7 +418,7 @@ Each test was run on the broker before its fix and failed there, then passed wit
 # Feature: Remote page: the conversation first (`feat/remote-screen-ds-reader`, PR #1354)
 
 ## Objective
-- [ ] A person reads and answers the agent of a session as the approved screen 18 shows it, and loses neither their place nor their text.
+- [x] A person reads and answers the agent of a session as the approved screen 18 shows it, and loses neither their place nor their text.
 
 ## Scope / Guardrails
 - [x] Page and its tests only, `ENV=test-remote-ds5`, two test processes at most. No push from the lane.
@@ -437,4 +437,4 @@ Each test was run on the broker before its fix and failed there, then passed wit
 - [x] Screen 18, the head on a phone: the way back, the name, what the session does, and two tabs.
 - [x] Screen 18, the conversation of a phone: no button that it does not need, and every way out that it needs.
 - [x] Screen 18, its browser test at 360 px, with the sides and the heights of the drawing.
-- [ ] Types, unit tests and browser tests, at 360 px too.
+- [x] Types, unit tests and browser tests, at 360 px too.
