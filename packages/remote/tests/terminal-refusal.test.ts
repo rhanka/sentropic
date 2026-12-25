@@ -204,12 +204,10 @@ test('a lock keeps its reason and a way out at each of its announces, and the te
 
   // Someone lifts the lock. The workstation comes back later, and the first list already holds the session.
   socket.emit(site(undefined, '3'));
-  assert.equal(page.asked().length, 2);
-  page.refuse('not-available', true, page.asked()[1].ch);
-  assert.equal(page.said(), en('terminal.cut'), 'the workstation is not there yet');
+  assert.deepEqual([page.asked().length, page.said()], [1, en('terminal.cut')], 'before its workstation is there, the site could only refuse');
   page.list(1);
-  assert.equal(page.asked().length, 3);
-  const again = page.asked()[2] as { t: string; ch: number; afterSeq: number | null };
+  assert.equal(page.asked().length, 2);
+  const again = page.asked()[1] as { t: string; ch: number; afterSeq: number | null };
   assert.deepEqual([again.t, again.afterSeq], ['term.open', null], 'all of its output is asked for');
   socket.emit({ ...opened, ch: again.ch });
   socket.emit({ ...output, ch: again.ch });
@@ -357,43 +355,39 @@ function ended(t: TestContext, more: object) {
   return page;
 }
 
-test('each reason that closes a terminal has its own sentence, and only the workstation says that the session is over', (t) => {
-  for (const reason of ['killed', 'node-quarantined', 'public-key-revoked', 'restrictive-pending', 'timebox-expired', 'session-expired'] as const) {
-    const page = ended(t, { reason });
-    assert.deepEqual([page.said(), page.offered()[0]], [en(`ended.${reason}`), 'Back to the list']);
-  }
-  assert.equal(ended(t, { reason: 'opt-out' }).said(), en('terminal.optOut'));
-  // The record of the workstation names the life that ended. The ones that the site writes by itself never do.
+test('only the record of the workstation says that the session is over', (t) => {
+  // It names the life that ended. What the site writes by itself never does: the session can go on.
   assert.equal(ended(t, { incarnation: work.incarnation, exitCode: 0 }).said(), en('terminal.ended'));
   for (const more of [{}, { reason: 'tomorrow' }, { reason: 'toString', incarnation: work.incarnation }]) {
-    assert.equal(ended(t, more).said(), en('ended.unknown'));
-  }
-  const keys = (Object.keys(messages) as MessageKey[]).filter((key) => key.startsWith('ended.'));
-  for (const [language, over, goesOn] of [['en', /session (has )?ended/i, /may go on/], ['fr', /session (est )?terminée/i, /peut continuer/]] as const) {
-    assert.equal(new Set(keys.map((key) => messages[key][language])).size, 7);
-    for (const key of keys) {
-      assert.doesNotMatch(messages[key][language], over);
-      assert.equal(goesOn.test(messages[key][language]), key !== 'ended.public-key-revoked', key);
-    }
+    const page = ended(t, more);
+    assert.deepEqual([page.said(), page.offered()[0]], [en('refused.unknown'), 'Back to the list']);
   }
 });
 
-test('a terminal that another server of the site takes over keeps its lines and its place, and comes back by itself', (t) => {
-  const page = ended(t, { reason: 'broker-superseded' });
-  assert.deepEqual([page.said(), page.text()], [en('refused.broker-superseded') + ' ' + en('refused.again'), 'hello']);
-  page.sockets[0].handlers.close();
-  page.retry();
-  page.list(1);
-  const [again] = page.asked() as { t: string; ch: number; afterSeq?: number }[];
-  assert.deepEqual([again.t, again.afterSeq], ['resume', 1]);
-  page.sockets[1].emit({ ...opened, ch: again.ch });
-  assert.deepEqual([page.said(), page.text()], ['Viewing only', 'hello']);
-
-  const locked = ended(t, { reason: 'recovery-required' });
-  locked.sockets[0].emit(site('recovery-required', '2'));
-  assert.equal(locked.said(), en('refused.recovery-required'));
-  locked.sockets[0].emit(site(undefined, '3'));
-  assert.equal(locked.asked().length, 2);
+test('a terminal that another server of the site takes over is asked for once, when the list names it', (t) => {
+  for (const locked of [false, true]) {
+    const page = open(t);
+    page.sockets[0].emit(opened);
+    page.sockets[0].emit(output);
+    page.sockets[0].emit({ t: 'err', ch: 2, code: 'broker-superseded', retryable: true, resuming: true });
+    page.sockets[0].handlers.close();
+    page.retry();
+    const [, next] = page.sockets;
+    next.ready();
+    assert.deepEqual([page.said(), page.text()], [en('terminal.resuming'), 'hello']);
+    if (locked) {
+      next.emit(site('recovery-required', '2'));
+      assert.deepEqual([page.said(), page.text()], [en('refused.recovery-required'), '']);
+      next.emit(site(undefined, '3'));
+    }
+    assert.equal(page.asked().length, 0);
+    page.list(1);
+    const [again] = page.asked() as { t: string; ch: number; afterSeq: number | null }[];
+    // Its lines are still there, and it goes on after them. A lock takes them away: all of them are asked for.
+    assert.deepEqual([again.t, again.afterSeq], locked ? ['term.open', null] : ['resume', 1]);
+    next.emit({ ...opened, ch: again.ch });
+    assert.deepEqual([page.said(), page.asked().length], ['Viewing only', 1]);
+  }
 });
 
 test('a session that closed opens again from its row in the list, and the row of an open one asks for nothing', (t) => {

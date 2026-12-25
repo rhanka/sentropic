@@ -158,21 +158,65 @@ export const messages = {
   'sessions.unnamed': { en: 'Unnamed session', fr: 'Session sans nom' },
   // The name of last resort, « Claude, 14:51 ».
   'sessions.startedAt': { en: '{agent}, {time}', fr: '{agent}, {time}' },
-  'sessions.needsYou': { en: 'Your answer is needed', fr: 'À toi de répondre' },
+  // Those with a red sign: they wait for an answer, are blocked or go no further.
+  'sessions.needsYou': { en: 'Needs you', fr: 'Ont besoin de toi' },
   'sessions.others': { en: 'Other sessions', fr: 'Autres sessions' },
   'sessions.unread': { en: 'New activity', fr: 'Nouvelle activité' },
+  // Said before the hour at the end of a row, for a screen reader.
+  'sessions.progress': { en: 'last progress', fr: 'dernier progrès' },
+  // What is left, never what is used. A window of the quota is named in brackets: « 5 h 58 % » would read as an hour.
+  'sessions.context': { en: 'context left: {left}%', fr: 'contexte\u00a0: reste {left}\u00a0%' },
+  'sessions.quota': { en: 'quota left: {windows}', fr: 'quota\u00a0: reste {windows}' },
+  'quota.left': { en: '{left}%\u00a0({window})', fr: '{left}\u00a0%\u00a0({window})' },
+  'quota.over': { en: '0%\u00a0({window}, back {time})', fr: '0\u00a0%\u00a0({window}, retour {time})' },
+  'quota.five_hour': { en: '5\u00a0h', fr: '5\u00a0h' },
+  'quota.seven_day': { en: '7\u00a0d', fr: '7\u00a0j' },
+  'quota.spend_limit': { en: 'spending', fr: 'dépense' },
+  // Behind a gateway, the model that answered in place of the one that was asked.
+  'sessions.served': { en: 'served by {model}', fr: 'servi par {model}' },
+  'sessions.seat': { en: 'seat\u00a0{seat}', fr: 'siège\u00a0{seat}' },
+  'sessions.gateway': { en: 'gateway: {state}', fr: 'passerelle\u00a0: {state}' },
+  'gateway.off': { en: 'none', fr: 'aucune' },
+  'gateway.idle': { en: 'idle', fr: 'au repos' },
+  'gateway.active': { en: 'active', fr: 'active' },
+  'gateway.rate-limited': { en: 'limit reached', fr: 'limite atteinte' },
+  'gateway.unavailable': { en: 'unavailable', fr: 'indisponible' },
+  'gateway.unknown': { en: 'state unknown', fr: 'état inconnu' },
+  // None is said too, in fewer words: a figure that is not there is unknown. A number comes after its words, which are then
+  // right for one or many. Neither count of the jobs is a part of the other.
+  'sessions.messages': { en: 'messages waiting:\u00a0{count}', fr: 'messages en attente\u00a0:\u00a0{count}' },
+  'sessions.messagesNone': { en: 'messages:\u00a00', fr: 'messages\u00a0:\u00a00' },
+  'sessions.jobs': { en: 'open jobs:\u00a0{open}, to\u00a0check:\u00a0{attention}', fr: 'travaux ouverts\u00a0:\u00a0{open}, à\u00a0voir\u00a0:\u00a0{attention}' },
+  'sessions.jobsNone': { en: 'jobs:\u00a00', fr: 'travaux\u00a0:\u00a00' },
+  // Once under the list, for the figures that its rows show.
+  'sessions.sampled': {
+    en: 'Gateway, messages from other agents and jobs: read about every 30\u00a0s, not live.',
+    fr: 'Passerelle, messages d’autres agents et travaux\u00a0: relevés toutes les 30\u00a0s environ, pas en direct.',
+  },
+  'sessions.overlap': { en: 'An open job can also be one to check.', fr: 'Un travail ouvert peut aussi être à voir.' },
+  'sessions.seats': { en: 'On one workstation, same seat means same quota.', fr: 'Sur un même poste, même siège veut dire même quota.' },
   'sessions.requestsOne': { en: '{count} request', fr: '{count} demande' },
   'sessions.requests': { en: '{count} requests', fr: '{count} demandes' },
   'sessions.sharingOff': { en: 'Sharing off', fr: 'Partage désactivé' },
   'sessions.unavailable': { en: 'Unavailable', fr: 'Indisponible' },
   'sessions.omittedOne': { en: '{count} session omitted', fr: '{count} session omise' },
   'sessions.omitted': { en: '{count} sessions omitted', fr: '{count} sessions omises' },
-  // What a person has to know of a session. A quiet one says nothing.
+  // The names of the signs of a session, for a screen reader and under a mouse: no word of them is on the row.
+  'work.finished': { en: 'finished', fr: 'terminé' },
   'work.waiting': { en: 'waiting for your answer', fr: 'attend ta réponse' },
-  'work.working': { en: 'working', fr: 'au travail' },
-  'work.paused': { en: 'paused', fr: 'en pause' },
   'work.blocked': { en: 'blocked', fr: 'bloqué' },
-  'work.done': { en: 'done', fr: 'terminé' },
+  'work.stuck': { en: 'stuck', fr: 'n’avance plus' },
+  'work.stalled': { en: 'no recent progress', fr: 'sans progrès récent' },
+  'work.working': { en: 'working', fr: 'au travail' },
+  'work.background': { en: 'waiting for a background task', fr: 'attend une tâche de fond' },
+  'work.paused': { en: 'paused', fr: 'en pause' },
+  'work.pausedLoop': { en: 'paused, with a loop', fr: 'en pause, avec une boucle' },
+  'work.suspended': { en: 'idle, loop suspended', fr: 'au repos, boucle suspendue' },
+  'work.armed': { en: 'idle, loop armed', fr: 'au repos, boucle armée' },
+  'work.idle': { en: 'idle', fr: 'au repos' },
+  'work.unknown': { en: 'state unknown', fr: 'état inconnu' },
+  // What no sign says of a session: these words are on the row.
+  'work.done': { en: 'work done', fr: 'travail terminé' },
   'work.failed': { en: 'failed', fr: 'en échec' },
   'work.out-of-tokens': { en: 'out of tokens', fr: 'jetons épuisés' },
   'work.away': { en: 'workstation away', fr: 'poste absent' },
@@ -309,40 +353,11 @@ export const messages = {
     fr: 'Le terminal n’est pas encore revenu. Il s’ouvrira tout seul dès que le site le pourra. Tu peux aussi réessayer.',
   },
   'terminal.ended': { en: 'Session ended', fr: 'Session terminée' },
+  'terminal.keyRevoked': { en: 'The workstation key was revoked.', fr: 'La clé du poste a été révoquée.' },
+  'terminal.restrictionPending': { en: 'Remote access is blocked while the site saves a restriction.', fr: 'L’accès distant est bloqué pendant que le site enregistre une restriction.' },
+  'terminal.sessionExpired': { en: 'Your login session has expired.', fr: 'Ta session de connexion a expiré.' },
   // r4 (M7): confirmed by the broker, distinct from a disconnected workstation.
-  'terminal.optOut': {
-    en: 'Session no longer shared: the site confirms that the workstation withdrew it. Share it again there to open it.',
-    fr: 'Session retirée du partage\u00a0: le site confirme que le poste ne la partage plus. Partage-la de nouveau sur le poste pour la rouvrir.',
-  },
-  // Why the site closes a terminal: the session itself can go on, and nothing here says that it is over.
-  'ended.killed': {
-    en: 'Remote access is stopped. The session may go on at the workstation. Lift the stop at the top of this page, then open the session again from the list.',
-    fr: 'L’accès distant est arrêté. La session peut continuer sur le poste. Lève l’arrêt en haut de cette page, puis rouvre la session depuis la liste.',
-  },
-  'ended.node-quarantined': {
-    en: 'This workstation is in quarantine: two connections used the same key. The session may go on there. Check the workstation, then lift the quarantine at the top of this page.',
-    fr: 'Ce poste est en quarantaine\u00a0: deux connexions ont utilisé la même clé. La session peut continuer sur le poste. Vérifie le poste, puis lève la quarantaine en haut de cette page.',
-  },
-  'ended.public-key-revoked': {
-    en: 'The key of this workstation is revoked: the site no longer accepts it. Give it a new key, then share the session again.',
-    fr: 'La clé de ce poste est révoquée\u00a0: le site ne l’accepte plus. Donne-lui une nouvelle clé, puis partage de nouveau la session.',
-  },
-  'ended.restrictive-pending': {
-    en: 'The site is recording a restriction and closed this terminal. The session may go on at the workstation. Open it again from the list in a moment.',
-    fr: 'Le site enregistre une restriction et a fermé ce terminal. La session peut continuer sur le poste. Rouvre-la depuis la liste dans un moment.',
-  },
-  'ended.timebox-expired': {
-    en: 'The time allowed for remote access is over. The session may go on at the workstation. Ask the person who runs this site to extend it.',
-    fr: 'La durée prévue pour l’accès distant est écoulée. La session peut continuer sur le poste. Demande une prolongation à la personne qui gère ce site.',
-  },
-  'ended.session-expired': {
-    en: 'Your sign-in to this site expired. The session may go on at the workstation. Sign in again to open it.',
-    fr: 'Ta connexion à ce site a expiré. La session peut continuer sur le poste. Reconnecte-toi pour la rouvrir.',
-  },
-  'ended.unknown': {
-    en: 'The site closed this terminal, for a reason that this page does not know. The session may go on at the workstation. Go back to the list to see whether it is still there.',
-    fr: 'Le site a fermé ce terminal, pour une raison que cette page ne connaît pas. La session peut continuer sur le poste. Reviens à la liste pour voir si elle y est encore.',
-  },
+  'terminal.optOut': { en: 'Session no longer shared: the site confirms that the workstation withdrew it.', fr: 'Session retirée du partage : le site confirme que le poste ne la partage plus.' },
 
   // Why the site refuses, one sentence for each reason
   'refused.not-available': { en: 'The site cannot open this session for now.', fr: 'Le site ne peut pas ouvrir cette session pour le moment.' },
@@ -363,7 +378,6 @@ export const messages = {
   'refused.recovery-required': { en: 'The site is locked: it opens nothing. Unlock it at the top of this page.', fr: 'Le site est verrouillé\u00a0: il n’ouvre rien. Déverrouille-le en haut de cette page.' },
   'refused.audit-unavailable': { en: 'The site cannot write this in its log, so it refuses for now.', fr: 'Le site ne peut pas l’écrire dans son journal, donc il refuse pour le moment.' },
   'refused.broker-generation-unconfirmed': { en: 'The site is checking itself: it opens nothing for now.', fr: 'Le site se vérifie\u00a0: il n’ouvre rien pour le moment.' },
-  'refused.broker-superseded': { en: 'Another server of the site took over.', fr: 'Un autre serveur du site a pris le relais.' },
   'refused.protocol-error': { en: 'This page and the site no longer understand each other. Reload the page.', fr: 'Cette page et le site ne se comprennent plus. Recharge la page.' },
   'refused.unknown': { en: 'The site refused, for a reason that this page does not know.', fr: 'Le site a refusé, pour une raison que cette page ne connaît pas.' },
   // After a reason that can pass, as long as nobody has anything to do.

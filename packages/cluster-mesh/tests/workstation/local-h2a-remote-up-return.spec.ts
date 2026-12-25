@@ -6,7 +6,7 @@
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { runRemoteControlVerb } from '../../src/workstation/local/h2a/runtime/remote-agent/service.js';
 import { startRemoteUpInProcess } from '../../src/workstation/local/h2a/runtime/remote-agent/cli-up-runner.js';
 import { acquireRunnerLock } from '../../src/workstation/local/h2a/runtime/remote-agent/runner-lock.js';
@@ -19,8 +19,10 @@ let sandbox: RemoteAgentSandbox;
 let worker: number | undefined;
 beforeEach(() => {
   sandbox = createRemoteAgentSandbox();
+  vi.stubEnv('XDG_RUNTIME_DIR', sandbox.env.XDG_RUNTIME_DIR);
 });
 afterEach(() => {
+  vi.unstubAllEnvs();
   if (worker !== undefined && pidAlive(worker)) process.kill(worker, 'SIGKILL');
   worker = undefined;
   sandbox.dispose();
