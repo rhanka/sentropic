@@ -406,6 +406,7 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
 
   // Check before x-* extension handling, casts and recursive canonicalization.
   function acceptInbound(frame: Record<string, unknown>, bytes: Buffer): boolean {
+    if (frame.t === 'term.gap') return frame.filled === undefined || typeof frame.filled === 'boolean';
     if (!structured(frame.t)) return true;
     return trunkRecordDirection(frame.t) === 'node-to-app' && isSxRecord(frame) &&
       bytes.equals(trunkRecordJcsBytes(frame));
