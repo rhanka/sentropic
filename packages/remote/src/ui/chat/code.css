@@ -123,6 +123,12 @@ st-chat-code-workspace > #main-panel {
   #main-panel:has(> #terminal-panel[hidden]) > [slot=header-actions] > .st-filterBar:not(.remote-way, :has(> .remote-way:not([hidden]))) { display: none; }
 }
 #conversation, #terminal-panel { min-block-size: 0; min-inline-size: 0; overflow: auto; }
+#conversation, .remote-pane {
+  /* The same 12 px body and 11 px detail sizes used by the production chat. */
+  --remote-chat-text-size: var(--st-component-badge-fontSize, .75rem);
+  --remote-chat-detail-size: var(--st-component-badge-sm-fontSize, .6875rem);
+  font-size: var(--remote-chat-text-size);
+}
 #conversation {
   display: flex;
   flex-direction: column;
@@ -131,7 +137,7 @@ st-chat-code-workspace > #main-panel {
 }
 /* The turns scroll inside the thread: what is under them stays on screen. */
 #conversation > st-chat-thread { flex: 1 1 auto; min-block-size: 5rem; }
-#conversation > p, st-chat-composer p { color: var(--st-semantic-text-secondary); font-size: .875rem; margin: 0; }
+#conversation > p, st-chat-composer p { color: var(--st-semantic-text-secondary); font-size: var(--remote-chat-detail-size); margin: 0; }
 #conversation > p:empty { display: none; }
 /* The list of a phone lies over the conversation: a card that comes back in sight is new under the finger. */
 #main-panel[inert] > #conversation { display: none; }
@@ -148,6 +154,8 @@ st-chat-composer {
 }
 st-chat-composer textarea {
   background: transparent; border: none; box-sizing: border-box; color: inherit; field-sizing: content; flex: 1 1 0; font: inherit;
+  /* Keep iOS Safari from zooming the page when the field receives focus. */
+  font-size: 1rem;
   max-block-size: 9rem; min-block-size: 2.75rem; min-inline-size: 0; padding: .625rem var(--st-spacing-2); resize: none;
 }
 st-chat-composer textarea::placeholder { color: var(--st-semantic-text-muted); opacity: 1; }
@@ -251,7 +259,7 @@ st-chat-thread { display: block; min-inline-size: 0; }
 /* A finished session does not open any more, and its last words are still read. */
 .st-chatSessionList__item[aria-disabled]:has(> .st-chatSessionList__sign--close) { cursor: default; opacity: 1; }
 .st-chatSessionList__title, .st-chatSessionList__preview { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.st-chatSessionList__title { color: var(--st-semantic-text-primary); font-size: .875rem; font-weight: 550; grid-area: 1 / 2; }
+.st-chatSessionList__title { color: var(--st-semantic-text-primary); font-size: var(--remote-chat-text-size); font-weight: 550; grid-area: 1 / 2; }
 .st-chatSessionList__sign, .st-chatSessionList__end { align-items: center; align-self: start; display: flex; font-size: .875rem; min-block-size: 1lh; }
 /* The signs are under each other, so that the eye goes down them. Red has a ring around its dot, orange has none: the
    colour never says it alone. */
@@ -270,13 +278,13 @@ st-chat-thread { display: block; min-inline-size: 0; }
 .st-chatSessionList__unread {
   background: var(--st-semantic-action-primary); block-size: .5rem; border-radius: 50%; inline-size: .5rem; overflow: hidden; text-indent: 1rem;
 }
-.st-chatSessionList__meta { align-items: center; display: flex; flex-wrap: wrap; font-size: .75rem; gap: var(--st-spacing-1, .25rem) var(--st-spacing-3, .75rem); grid-area: 2 / 2 / auto / -1; overflow-wrap: anywhere; }
+.st-chatSessionList__meta { align-items: center; display: flex; flex-wrap: wrap; font-size: var(--remote-chat-detail-size); gap: var(--st-spacing-1, .25rem) var(--st-spacing-3, .75rem); grid-area: 2 / 2 / auto / -1; overflow-wrap: anywhere; }
 .st-chatSessionList__meta:empty, .st-chatSessionList__last:empty { display: none; }
 .st-chatSessionList__note { color: var(--st-semantic-text-primary); font-weight: 550; }
-.st-chatSessionList__agent { border: 1px solid var(--st-semantic-border-subtle); border-radius: var(--st-radius-pill, 999px); font-size: .6875rem; line-height: 1.4; padding: 0 .375rem; }
+.st-chatSessionList__agent { border: 1px solid var(--st-semantic-border-subtle); border-radius: var(--st-radius-pill, 999px); font-size: var(--remote-chat-detail-size); line-height: 1.4; padding: 0 .375rem; }
 .st-chatSessionList__model, .st-chatSessionList__served { max-inline-size: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.st-chatSessionList__last { align-items: baseline; display: flex; font-size: .8125rem; gap: var(--st-spacing-2, .5rem); grid-area: 3 / 2 / auto / -1; }
-.st-chatSessionList__time { flex: none; font-size: .75rem; margin-inline-start: auto; }
+.st-chatSessionList__last { align-items: baseline; display: flex; font-size: var(--remote-chat-detail-size); gap: var(--st-spacing-2, .5rem); grid-area: 3 / 2 / auto / -1; }
+.st-chatSessionList__time { flex: none; font-size: var(--remote-chat-detail-size); margin-inline-start: auto; }
 
 /* The thread scrolls, not the page around it. It never slides by itself: the place of the person counts. What it holds
    can be measured against its height. */
@@ -303,13 +311,13 @@ st-chat-thread > .st-chatThread {
 .st-chatMessage--code.st-chatMessage--assistant .st-chatMessage__body { flex: 1 1 auto; max-inline-size: min(48rem, 100%); }
 .st-chatMessage--code.st-chatMessage--assistant .st-chatMessage__bubble { background: transparent; border-color: transparent; padding-inline: 0; }
 .st-chatMessage--code.st-chatMessage--user .st-chatMessage__body { max-inline-size: min(42rem, 88%); }
-.st-chatThread__notice, .st-chatMessage__notice, .st-chatMessage__outcome, .st-chatToolCall__notice, .st-chatPermission__notice { color: var(--st-semantic-text-secondary); font-size: .8125rem; margin: 0; }
+.st-chatThread__notice, .st-chatMessage__notice, .st-chatMessage__outcome, .st-chatToolCall__notice, .st-chatPermission__notice { color: var(--st-semantic-text-secondary); font-size: var(--remote-chat-detail-size); margin: 0; }
 .st-chatMessage--user .st-chatMessage__bubble .st-chatMessage__notice { color: inherit; opacity: .85; }
 .st-chatMessage--failed .st-chatMessage__outcome { color: var(--st-semantic-feedback-error); }
 
 .st-chatToolCall {
   background: var(--st-semantic-surface-subtle); border: 1px solid var(--st-semantic-border-subtle); border-radius: var(--st-radius-md, .5rem);
-  color: var(--st-semantic-text-primary); font-size: .875rem; min-inline-size: 0;
+  color: var(--st-semantic-text-primary); font-size: var(--remote-chat-text-size); min-inline-size: 0;
 }
 .st-chatToolCall--failed { border-color: var(--st-semantic-feedback-error); }
 .st-chatToolCall__toggle {
@@ -322,17 +330,17 @@ st-chat-thread > .st-chatThread {
 .st-chatToolCall__chevron > svg { block-size: 1rem; inline-size: 1rem; }
 .st-chatToolCall__chevron--open { transform: rotate(90deg); }
 .st-chatToolCall__name { flex: none; font-weight: 600; max-inline-size: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.st-chatToolCall__summary { color: var(--st-semantic-text-secondary); flex: 1 1 0; font-family: var(--st-font-mono, monospace); font-size: .8125rem; min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.st-chatToolCall__summary { color: var(--st-semantic-text-secondary); flex: 1 1 0; font-family: var(--st-font-mono, monospace); font-size: var(--remote-chat-detail-size); min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .st-chatToolCall__state { flex: none; margin-inline-start: auto; }
 /* The sheet of the design system leaves the size of a dot to an inline style, which the policy of the page refuses. A dot is all
    background: without its own colours it would leave a page of forced ones. */
 .st-statusDot__dot { block-size: .5rem; forced-color-adjust: none; inline-size: .5rem; }
 .st-chatToolCall__body { border-block-start: 1px solid var(--st-semantic-border-subtle); display: grid; gap: var(--st-spacing-3, .75rem); grid-template-columns: minmax(0, 1fr); padding: var(--st-spacing-3, .75rem); }
-.st-chatToolCall__sectionLabel { color: var(--st-semantic-text-secondary); font-size: .75rem; font-weight: 600; margin: 0; }
+.st-chatToolCall__sectionLabel { color: var(--st-semantic-text-secondary); font-size: var(--remote-chat-detail-size); font-weight: 600; margin: 0; }
 .st-chatToolCall__notice { padding: var(--st-spacing-2, .5rem); }
 .st-chatCode {
   background: var(--st-semantic-surface-default); border: 1px solid var(--st-semantic-border-subtle); border-radius: var(--st-radius-small, .375rem);
-  font-family: var(--st-font-mono, monospace); font-size: .8125rem; margin: 0; max-block-size: 24rem; overflow: auto; padding: var(--st-spacing-2, .5rem);
+  font-family: var(--st-font-mono, monospace); font-size: var(--remote-chat-detail-size); margin: 0; max-block-size: 24rem; overflow: auto; padding: var(--st-spacing-2, .5rem);
 }
 #main-panel .st-chatCode { overflow-wrap: normal; white-space: pre; }
 /* A long line of a file goes on under itself, a little further in: all of it is read without a scroll sideways. */
@@ -346,8 +354,8 @@ st-chat-thread > .st-chatThread {
 .st-chatCode--lines:has(> del, > ins) > ins.st-chatCode__line::before { content: "+"; }
 .st-chatToolCall__args { display: grid; gap: var(--st-spacing-1, .25rem); grid-template-columns: minmax(0, 1fr); }
 .st-chatArgument { align-items: baseline; display: flex; flex-wrap: wrap; gap: 0 var(--st-spacing-2, .5rem); }
-.st-chatArgument__name { color: var(--st-semantic-text-secondary); font-size: .75rem; }
-.st-chatArgument__text { font-family: var(--st-font-mono, monospace); font-size: .8125rem; min-inline-size: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+.st-chatArgument__name { color: var(--st-semantic-text-secondary); font-size: var(--remote-chat-detail-size); }
+.st-chatArgument__text { font-family: var(--st-font-mono, monospace); font-size: var(--remote-chat-detail-size); min-inline-size: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
 .st-chatArgument > .st-chatCode { flex: 1 0 100%; min-inline-size: 0; }
 /* A sign that no one sees, written out. The same letters in the text have no such frame, also where the page has no colours. */
 .st-chatSign {
@@ -386,7 +394,7 @@ st-chat-thread > .st-chatThread {
 .st-chatPermission__actions { align-items: center; display: flex; gap: var(--st-spacing-2, .5rem); }
 .st-chatPermission__actions > .st-button { flex: none; min-block-size: 2.75rem; min-inline-size: 4rem; }
 .st-chatPermission__more {
-  align-items: center; color: var(--st-semantic-text-secondary); display: flex; flex: 1 1 0; font-size: .8125rem; gap: var(--st-spacing-1, .25rem);
+  align-items: center; color: var(--st-semantic-text-secondary); display: flex; flex: 1 1 0; font-size: var(--remote-chat-detail-size); gap: var(--st-spacing-1, .25rem);
   min-inline-size: 0; visibility: hidden;
 }
 .st-chatPermission__more--shown { visibility: visible; }
@@ -394,7 +402,7 @@ st-chat-thread > .st-chatThread {
 .st-chatPermission .st-button[aria-disabled] { cursor: default; }
 .st-chatPermission .st-button[aria-disabled]:not([aria-pressed]) { opacity: .5; }
 /* Once the request is over, its answer keeps one line. */
-.st-chatPermission:not([aria-label]) { border: 0; color: var(--st-semantic-text-secondary); font-size: .8125rem; padding: 0; }
+.st-chatPermission:not([aria-label]) { border: 0; color: var(--st-semantic-text-secondary); font-size: var(--remote-chat-detail-size); padding: 0; }
 
 .remote-pane [data-zone=tree] > nav { padding-block-end: .75rem; }
 
