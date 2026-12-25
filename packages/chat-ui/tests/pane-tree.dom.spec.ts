@@ -129,7 +129,7 @@ describe('PaneTree', () => {
     await fireEvent.keyDown(first, { key: 'ArrowDown' });
     expect(document.activeElement).toBe(view.container.querySelector(`[data-row="${W}"] button`));
     await fireEvent.keyDown(document.activeElement as HTMLElement, { key: 'End' });
-    expect(document.activeElement).toBe(view.container.querySelector(`[data-row=""] button`));
+    expect(document.activeElement).toBe(view.container.querySelector(`[data-row="${last}"] button`));
     await fireEvent.keyDown(document.activeElement as HTMLElement, { key: 'Home' });
     expect(document.activeElement).toBe(first);
     await fireEvent.keyDown(document.activeElement as HTMLElement, { key: 'ArrowUp' });

@@ -42,7 +42,8 @@ test('a row says its name, then its sign, what no sign says, its tool, its figur
   assert.doesNotMatch(row.textContent!, /waits for you/, 'a sign has no word next to it');
   assert.equal(row.querySelector('.st-visually-hidden')!.textContent, 'last progress ', 'nor has the hour');
   only(session('a'));
-  assert.equal(row.textContent, 'Session a');
+  assert.equal(row.querySelector('.st-chatSessionList__title')!.textContent, 'Session a');
+  assert.equal(row.querySelectorAll('[data-session-detail]:not(:empty)').length, 0);
   assert.deepEqual([row.hasAttribute('aria-describedby'), row.hasAttribute('title')], [false, false], 'nothing is named that is not there');
 });
 
@@ -50,7 +51,7 @@ test('a sign has a name and a shape: a dot in its colour, or a drawing', (t) => 
   const { list, only } = mounted(t);
   only(session('a', { status: 'waiting' }), session('b', { status: 'working' }), session('c', { status: 'rebooting' }));
   const [waiting, working, other] = ['a', 'b', 'c'].map((id) => button(list, 'Session ' + id));
-  const sign = (row: Element) => row.querySelector('[role="img"]')!;
+  const sign = (row: Element) => row.querySelector('.st-chatSessionList__sign[role="img"]')!;
   assert.deepEqual([waiting, working, other].map((row) => sign(row).getAttribute('aria-label')), ['waits for you', 'at work', 'rebooting']);
   assert.deepEqual([waiting, working, other].map((row) => row.title), ['waits for you', 'at work', 'rebooting'], 'a mouse has its name too');
   assert.ok(sign(waiting).querySelector('.st-statusDot__dot--error'));

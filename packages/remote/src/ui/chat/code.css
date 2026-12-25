@@ -100,9 +100,10 @@ st-chat-code-workspace > #main-panel {
 .remote-back > .st-tooltip__content { inset-inline: 0 auto; transform: none; }
 .remote-name { flex: 1 1 100%; line-height: 1.3; min-inline-size: 0; }
 .remote-name > strong { display: block; }
-.remote-state { font-size: var(--remote-chat-detail-size); min-block-size: 1lh; }
+.remote-state { font-size: var(--remote-chat-detail-size); min-block-size: max(1lh, 1rem); }
 .remote-state > small { font-size: inherit; }
 .remote-work { color: var(--st-semantic-text-secondary); display: flex; gap: var(--st-spacing-2); }
+.remote-work > .st-chatSessionList__sign { font-size: inherit; }
 .remote-work > :last-child::first-letter { text-transform: uppercase; }
 /* The buttons of the terminal go to another line among themselves, never away from the views. */
 #main-panel > [slot=header-actions] > .st-filterBar { flex: 1 1 0; gap: var(--st-spacing-1); }
