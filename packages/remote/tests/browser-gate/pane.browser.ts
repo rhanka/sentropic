@@ -58,6 +58,10 @@ for (const [lang, theme] of [['en', 'light'], ['fr', 'dark']] as const) {
       const rect = el.getBoundingClientRect();
       return rect.height < 44 || rect.width < 44;
     }).map(el => el.outerHTML)), []);
+    const collapse = pane.getByRole('button', { name: messages['pane.collapse'][lang] + ' ' + messages['pane.shared'][lang], exact: true });
+    await collapse.tap();
+    assert.equal(await pane.locator('[data-session-id]').count(), 0);
+    assert.equal(await page.locator('aside[slot=side-pane]').evaluate(node => node.getBoundingClientRect().bottom), 640);
     assert.equal(await page.evaluate(key => localStorage.getItem(key), storage), null);
   });
 }

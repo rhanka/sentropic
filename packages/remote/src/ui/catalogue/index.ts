@@ -182,6 +182,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     // The commands are only for what is said: beside a session, its terminal says it.
     const missing = activeRow ? active?.absent() : absence('');
     catalogue.hush(closed || resuming);
+    workspace.dataset.hasSessions = String(catalogue.available);
     empty.update(ready && !activeRow && !closed && (resuming ? !catalogue.size : catalogue.announced), missing, catalogue.available, resuming);
     if (ready && !activeRow && !closed && !resuming && !catalogue.linked && !unlinkedNotified) {
       unlinkedNotified = true;
