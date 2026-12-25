@@ -49,6 +49,7 @@ function claimedGeneration(clock: Clock): BrokerGeneration {
     }),
     start: () => {}, isConfirmed: () => true, authorityValid: () => true, barrierComplete: () => true,
     checkClockContinuity: () => true, state, markCleanStop: async () => true, stop: () => {}, close: async () => {},
+    adoptStateGeneration: () => {},
   };
 }
 
