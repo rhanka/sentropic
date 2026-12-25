@@ -108,7 +108,8 @@ node_key_file=
 # state writes on a busy host can otherwise consume the six-second authority.
 interop() {
   in_tools env TMPDIR=/work REMOTE_H2A_CLIENT_DIR=/tmp/h2a NODE_EXTRA_CA_CERTS=/run-dir/gate/ca.crt \
-    INTEROP_STRICT="${INTEROP_STRICT:-}" node --disable-warning=ExperimentalWarning tests/interop-gate/gate-driver.ts "$@"
+    INTEROP_STRICT="${INTEROP_STRICT:-}" REMOTE_INTEROP_STOP_CONTRACT="${REMOTE_INTEROP_STOP_CONTRACT-strict}" \
+    node --disable-warning=ExperimentalWarning tests/interop-gate/gate-driver.ts "$@"
 }
 if [ "$mode" = interop ]; then
   docker run --init --rm --network none -u "$(id -u):$(id -g)" --mount "type=bind,source=$REMOTE_PACKAGE_DIR,target=/pkg,readonly" \

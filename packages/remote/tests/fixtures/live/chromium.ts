@@ -1,6 +1,7 @@
 // The live runtime behind its two public hosts, for a real Chromium: the tier edge
 // in front of Remote and an identity provider on its own origin. Every host name
 // resolves to this machine or to nothing.
+import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { createServer } from 'node:https';
@@ -13,15 +14,18 @@ import { chromium } from 'playwright';
 import type { BrowserContextOptions, Page } from 'playwright';
 import type { MondayRuntimeDeps } from '../../../src/main.ts';
 import { InMemoryControlStateStore } from '../../../src/server/control-state-store.ts';
+import type { ControlStateSnapshot } from '../../../src/server/control-state-store.ts';
 import { createEdge } from '../../browser-gate/edge.ts';
-import { liveRuntime } from './runtime.ts';
+import { watchCsp } from '../../browser-gate/login-check.mjs';
+import { liveRuntime, siteKeys } from './runtime.ts';
 
 const certificates = fileURLToPath(new URL('../../browser-gate/certificates.sh', import.meta.url));
 
-// A locked state, on the row the claimed generation of the live runtime writes.
-export const locked = (latch: 'recoveryRequired' | 'killed' | 'quarantined') => new InMemoryControlStateStore({
-  initial: { brokerGeneration: 1, bootId: 'boot-test', runState: 'running', [latch]: true },
+// The row the claimed generation of the live runtime writes: without it, no passkey lifts a lock. `locked` starts with one.
+export const running = (more: Partial<ControlStateSnapshot> = {}) => new InMemoryControlStateStore({
+  initial: { brokerGeneration: 1, bootId: 'boot-test', runState: 'running', ...more },
 });
+export const locked = (latch: 'killed' | 'quarantined') => running({ [latch]: true });
 /** The wide, the tablet and the phone width, in the folder the browser target mounts. */
 export const screenshots = async (page: Page, name: string) => {
   for (const width of [1440, 768, 412]) {
@@ -50,7 +54,17 @@ export async function swipe(page: Page, from: { readonly x: number; readonly y: 
 
 export async function liveBrowser(t: TestContext, overrides: MondayRuntimeDeps = {}, locale = 'fr-CA', colorScheme: 'light' | 'dark' = 'light',
   screen: BrowserContextOptions = { viewport: { width: 1440, height: 900 } }) {
-  const live = await liveRuntime(t, { REMOTE_PUBLIC_PORT: '8080' }, undefined, overrides);
+  const keys = siteKeys();
+  const start = (cookie?: string, deps = overrides) =>
+    liveRuntime(t, { REMOTE_PUBLIC_PORT: '8080' }, undefined, deps, keys, cookie);
+  const live = await start();
+  // Keep the edge, the open page and its sealed cookie across the server replacement.
+  const restart = async (deps?: MondayRuntimeDeps) => {
+    const stopped = live.stop();
+    live.clock.advance(5_000);
+    await stopped;
+    return start(live.headers().cookie, deps);
+  };
   const origin = live.config.base.publicOrigin;
   const issuer = live.config.base.oidcIssuer;
   const hosts = { remote: new URL(origin).host, issuer: new URL(issuer).host };
@@ -84,10 +98,12 @@ export async function liveBrowser(t: TestContext, overrides: MondayRuntimeDeps =
   });
   t.after(() => browser.close());
   const context = await browser.newContext({ ignoreHTTPSErrors: true, locale, colorScheme, ...screen });
+  const violations = watchCsp(context);
+  t.after(() => assert.deepEqual(violations, [], 'CSP violations in the page or its popups'));
   const page = await context.newPage();
   const confirmPasskey = (target: Page) => target.getByRole('button', { name: 'Passkey', exact: true }).click();
   await page.goto(origin + '/');
   await confirmPasskey(page);
   await page.locator('header.st-appChrome').waitFor();
-  return { live, dropConnections, page, context, origin, provider, confirmPasskey };
+  return { live, restart, dropConnections, page, context, origin, provider, confirmPasskey };
 }
