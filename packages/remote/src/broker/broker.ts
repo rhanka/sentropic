@@ -22,6 +22,7 @@ import type {
   StepUpGatePort,
 } from '../ports/remote.ts';
 import type { ControlStateStore } from '../server/control-state-store.ts';
+import { CATALOGUE_RECORD_MAX_BYTES } from '../server/jcs-wire.ts';
 import { ChatWatch } from './chat-watch.ts';
 import type { ChatSink, ChatCheckpoint } from './chat-watch.ts';
 import { BrowserCatalogue } from './catalogue.ts';
@@ -1865,7 +1866,7 @@ export class RemoteBroker {
   #fromTrunk(link: Link, record: TrunkRecord, encodedBytes?: number): void {
     if (record.t === 'x-sx-summary') {
       if (!link.watching || link.quiet || typeof record.sid !== 'string' ||
-          (encodedBytes !== undefined && (!ordinal(encodedBytes, 1) || encodedBytes > 8192))) return;
+          (encodedBytes !== undefined && (!ordinal(encodedBytes, 1) || encodedBytes > CATALOGUE_RECORD_MAX_BYTES))) return;
       const mark = link.node.withdrawn?.get(record.sid);
       // A relisted share can be awaiting a workspace answer. Stage its
       // matching notice only, without accepting anything for an absent row.
