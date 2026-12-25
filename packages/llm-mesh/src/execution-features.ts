@@ -89,6 +89,7 @@ const TRANSPORT_EXECUTION_FEATURES: Readonly<
   muse: ['named-tool-choice', 'parallel-tool-control', 'explicit-output-ceiling',
     'strict-schema', 'reasoning-controls'],
   'mistral-vibe': ['named-tool-choice', 'parallel-tool-control', 'reasoning-controls', 'strict-schema'],
+  'mistral-key': ['named-tool-choice', 'parallel-tool-control', 'reasoning-controls', 'strict-schema'],
 };
 
 /** Mesh-known support for a transport; empty when unknown (fail closed). */

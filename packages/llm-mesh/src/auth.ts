@@ -23,6 +23,7 @@ export const accountTransportProviderIds = [
   // sign-in process) minting a long-lived API key billed against the
   // signed-in plan's Vibe Code quota. Serves the mistral provider fleet.
   'mistral-vibe',
+  'mistral-key',
 ] as const;
 
 export type AccountTransportProviderId = (typeof accountTransportProviderIds)[number];
@@ -168,6 +169,7 @@ export const executableAccountTransportProviderIds = [
   'antigravity',
   'muse',
   'mistral-vibe',
+  'mistral-key',
 ] as const satisfies readonly AccountTransportProviderId[];
 
 export const getSecretAuthMaterial = (
