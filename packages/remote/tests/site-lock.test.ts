@@ -72,6 +72,8 @@ function start() {
         /** The openings that the site asked it for: the last record that the page has. */
         asked: () => socket.all('term.open').map(({ afterSeq }) => afterSeq),
         keys: () => socket.all('term.in').length,
+        /** The program of the terminal that the site asked for ends. */
+        exits() { link.receive({ t: 'term.exit', ch: socket.last('term.open').ch, ...terminal }); },
         /** It opens the terminal that the site asked for, and its program writes. */
         writes(text: string, seq = 1) {
           const { ch } = socket.last('term.open');
@@ -287,10 +289,12 @@ test('after a stop and its lift nothing opens again by itself: the workstation s
   assert.deepEqual([p.shown().status, p.shown().text, back.asked()], [en('control.released'), 'all of it', [null]]);
 });
 
-/** The page sleeps through a stop and its lift. */
-async function slept(t: TestContext) {
+/** The page sleeps through a stop and its lift. `ended`: the program of its terminal had ended before. */
+async function slept(t: TestContext, ended = false) {
   t.mock.timers.enable({ apis: ['setTimeout'] });
-  const { site, p } = await reading(t);
+  const { site, p, before } = await reading(t);
+  if (ended) before.exits();
+  p.pump();
   p.now.cut();
   await site.stop();
   await site.lift('reactivate');
@@ -332,6 +336,19 @@ test('nor does it while the site holds, and cannot tell its last stop yet, whate
     assert.deepEqual([p.shown(), p.now.asked], [{ ...waits, open: ['Close terminal', 'Try again'] }, []]);
     button(p.root, 'Try again').click();
   }
+  site.answer();
+  site.beat();
+  ends(late);
+});
+
+test('nor does it for a session that had ended, when the person taps its row in the list before the site serves', async (t) => {
+  const { site, p, late, ends } = await slept(t, true);
+  site.silence();
+  p.retry();
+  assert.equal(p.shown().status, en('terminal.ended'));
+  p.opens();
+  late();
+  assert.deepEqual([p.shown().open, p.now.asked], [['Close terminal'], []]);
   site.answer();
   site.beat();
   ends(late);
