@@ -20,7 +20,8 @@
  */
 
 import { randomUUID } from "node:crypto";
-import { ensureDurableDirectory, replaceDurably } from "../identity/durable.js";
+import { privateJson } from "../../../remote-setting.js";
+import { ensureDurableDirectory, replaceDurably, syncDirectory } from "../identity/durable.js";
 import { join } from "node:path";
 import { resolveShareServingStatePath, type ServingDisabledReason } from "../../../../consent/stop-state.js";
 import { drainHandoffs } from "../../../../conversation/handoff.js";
@@ -57,7 +58,20 @@ export function disableRemoteControlServing(root: string, now: number = Date.now
     requiresFreshUp: true
   };
   drainHandoffs(root, "immediate");
-  writeAtomic(dir, resolveShareServingStatePath(root), state);
+  const file = resolveShareServingStatePath(root);
+  if (reason === "down") {
+    // The caller may have latched first. Down records are synced before
+    // rename. Confirm the directory even if its earlier sync failed.
+    let prior;
+    try { prior = privateJson(file); } catch { /* Replace missing or unsafe state. */ }
+    if (prior?.version === 1 && prior.serving === false && prior.reason === "down" &&
+        prior.requiresFreshUp === true && typeof prior.updatedAt === "string") {
+      syncDirectory(dir);
+      drainHandoffs(root, "immediate");
+      return { ...state, updatedAt: prior.updatedAt };
+    }
+  }
+  writeAtomic(dir, file, state);
   drainHandoffs(root, "immediate");
   return state;
 }

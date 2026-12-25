@@ -4,7 +4,7 @@ import { HISTORY_CONSENT } from '../../src/workstation/conversation/consent.js';
 import { createCatalogueProjector, type RemoteNativeInventory } from '../../src/workstation/local/h2a/runtime/remote-agent/catalogue-watch.js';
 import { verifyAutomaticShares } from '../../src/workstation/local/h2a/runtime/remote-agent/resume-shares.js';
 import { resolveExclusionsFilePath } from '../../src/workstation/local/h2a/runtime/remote-agent/exclusions.js';
-import { clearShareOptIn, readShareAllowlist, revokeAllShareOptIns, setShareOptIn } from '../../src/workstation/local/h2a/runtime/remote-agent/share-allowlist.js';
+import { clearShareOptIn, readShareAllowlist, revokeAllShareOptIns, setShareOptIn, shareStoreStamp } from '../../src/workstation/local/h2a/runtime/remote-agent/share-allowlist.js';
 import { nativeCatalogueSid } from '../../src/workstation/local/h2a/runtime/remote-agent/wire-ids.js';
 import { session } from './fixtures/auto-resume.js';
 
@@ -22,6 +22,11 @@ it('keeps a destination off when the only grant learns proof later', async () =>
   expect((await verifyAutomaticShares(reopened, { ...options, read: async () => reopened })).size).toBe(0);
   expect(clearShareOptIn(target, box).ok).toBe(true);
   expect(revokeAllShareOptIns(box).ok).toBe(true);
+  // The worker repeats the caller's withdrawal while a new opt-in is pending.
+  const expectedStoreStamp = shareStoreStamp(box);
+  expect(revokeAllShareOptIns(box, 'immediate')).toMatchObject({ ok: true, revoked: 0 });
+  expect(setShareOptIn({ ...terminal, expectedStoreStamp })).toMatchObject({ ok: false, reason: 'invalid-session' });
+  expect(readShareAllowlist(box)).toMatchObject({ file: { version: 4, entries: [], withdrawnSids: [target] } });
   expect(setShareOptIn(terminal).ok).toBe(true);
   expect(readShareAllowlist(box)).toMatchObject({ file: { withdrawnSids: [target] } });
   expect(setShareOptIn({ ...terminal, sid: target }).ok).toBe(true);

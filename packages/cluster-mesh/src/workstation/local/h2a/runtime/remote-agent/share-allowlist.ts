@@ -17,6 +17,8 @@ import { randomBytes, randomUUID } from "node:crypto";
 import {
   chmodSync,
   existsSync,
+  lstatSync,
+  lutimesSync,
   mkdirSync,
   readFileSync,
   statSync
@@ -155,7 +157,7 @@ export function resolveShareAllowlistFilePath(options: ExclusionsLocationOptions
   return join(resolveExclusionsDir(options), SHARE_ALLOWLIST_FILENAME);
 }
 
-// Writers atomically replace this file, even for an off with no existing entry.
+// Writers replace the file or advance its ctime on a repeated withdrawal.
 // Compare the snapshot under the write lock after asynchronous inventory lookup.
 export function shareStoreStamp(options: ExclusionsLocationOptions): string {
   const file = statSync(resolveShareAllowlistFilePath(options), { bigint: true, throwIfNoEntry: false });
@@ -699,6 +701,21 @@ export function canResumeShares(options: ShareAllowlistOptions): boolean {
   } catch { return false; }
 }
 
+// A detached caller may have already purged the grants. Publication synced
+// the bytes before rename and acquiring .exclusions.lock synced the directory
+// again. Advance the stamp to invalidate any opt-in still awaiting confirmation.
+function restampEmptyAllowlist(path: string): boolean {
+  try {
+    const before = lstatSync(path, { bigint: true });
+    if (!before.isFile() || before.nlink !== 1n || (before.mode & 0o7777n) !== 0o600n) return false;
+    lutimesSync(path, before.atime, new Date());
+    const after = lstatSync(path, { bigint: true });
+    return before.dev === after.dev && before.ino === after.ino && after.ctimeNs > before.ctimeNs;
+  } catch {
+    return false; // Missing file or unsupported timestamps: publish a fresh deny.
+  }
+}
+
 /** `h2a remote down` / `h2a remote kill` revoke every entry. */
 export function revokeAllShareOptIns(
   options: ShareAllowlistOptions, confirmation: "wait" | "immediate" | "start" = "wait"
@@ -717,6 +734,13 @@ export function revokeAllShareOptIns(
       // Never wait under the lock a pending sender may itself be acquiring.
       if (confirmation === "start" && !drainHandoffs(dir, "check")) {
         return { ok: false, reason: "deny-unconfirmed", message: "A previous sender is still active. Try again shortly." };
+      }
+      if (confirmation === "immediate" && current.file.entries.length === 0) {
+        drainHandoffs(dir, "immediate");
+        if (restampEmptyAllowlist(filePath)) {
+          confirmed = drainHandoffs(dir, "immediate");
+          return { ok: true, revoked: 0, entries: [] };
+        }
       }
       confirmed = atomicWriteJson0600(dir, filePath, shareFile([], current.file.withdrawnSids), () => { published = true; });
       return { ok: true, revoked: current.file.entries.length, entries: [] };
