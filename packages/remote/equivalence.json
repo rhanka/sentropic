@@ -306,6 +306,7 @@
     "tests/session-names.test.ts",
     "tests/session-rollback.test.ts",
     "tests/session-rows.test.ts",
+    "tests/site-lock.test.ts",
     "tests/step-up-auth-hono.test.ts",
     "tests/step-up-concurrent-tabs.test.ts",
     "tests/step-up-connection.test.ts",
