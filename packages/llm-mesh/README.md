@@ -474,95 +474,14 @@ usage. It preserves end users' own subscription sign-in to that binary.
 those conditions; executing the official binary alone does not establish permission
 to enroll, store or intermediate subscription credentials.
 
-## Claude official CLI execution (LOT 2 mesh bridge)
+## Direct Mistral account
 
-`ClaudeCodeRuntimeClient` implements the Anthropic client slot and accepts a
-host-provided `ClaudeCodeCliRunner`. The host executes the unmodified official
-`claude` subprocess; llm-mesh imports no process API and provides no runner,
-Messages transport, client headers, runtime refresh or automatic retry.
-
-```ts
-import { ClaudeCodeRuntimeClient, createDefaultProviderAdapters } from '@sentropic/llm-mesh';
-import type { AnthropicAdapterClient, ClaudeCodeCliRunner, ClaudeCodeCliCapabilities } from '@sentropic/llm-mesh';
-
-// Trusted host supplies these after qualifying the exact CLI and isolated runner.
-declare const runner: ClaudeCodeCliRunner;
-declare const capabilities: ClaudeCodeCliCapabilities;
-declare const directAnthropicClient: AnthropicAdapterClient;
-const adapters = createDefaultProviderAdapters({
-  anthropic: new ClaudeCodeRuntimeClient({ runner, capabilities, fallback: directAnthropicClient }),
-});
-```
-
-Only `account-transport` with provider `claude-code`, and `claude-code-account`,
-reach the runner. Other auth delegates to the supplied direct client, or is
-refused when no fallback exists. Conflicting request auth is removed; the selected
-auth remains in the context. Unresolved auth callbacks without a trusted context
-are refused. A seat failure never falls
-back to metered API authentication. The in-process input contains only access
-token, finite unexpired epoch-millisecond expiry and the actual grant scopes,
-the projected request, and an abort signal. Ordinary scopes come from
-`material.metadata.scopes`; access-only custody uses trusted
-`material.descriptor.metadata.scopes`, filling absent scopes from trusted resolution
-`descriptor.metadata.scopes`; explicit invalid scopes are never replaced.
-No refresh token, headers, account metadata or request auth reaches the runner.
-
-The versioned capability profile requires `cliVersion`, `source` and
-`qualificationRef` for protocol `claude-code-stream-json-v1`. These references are
-trusted host attestations, not verification by mesh. Default request support is
-an explicit `modelId` and one user text message. Only this baseline is expected to
-qualify with the official CLI; `history` and `tools` are expected **`not-covered`**
-unless M3 proves otherwise, with separate source/qualification references.
-**Verified (source):** the [SDK input contract](https://platform.claude.com/docs/en/agent-sdk/typescript)
-uses `SDKUserMessage` streams. “All CLI stream-json input is user-only” remains
-**unverified**: the inspected official 2.1.80 parser also accepts assistant/system
-records (spec A7). Neither fact proves history or mesh-owned tool continuation.
-The tool subset accepts JSON function
-schemas, complete call IDs/arguments and matching string results; it rejects
-incomplete histories and unsupported extras. System/developer prompts, media,
-reasoning, sampling/token limits, structured output, forced/parallel tools and
-provider overrides are refused before running. Callers using `createLlmMesh` may
-use its model-selection contract; mesh resolves it to `modelId` and removes `model`
-before delegation. Direct runtime-client calls must supply `modelId` and omit
-`model`; this client does not resolve aliases or choose a default model.
-
-The host must prove isolated credential/config files, environment allowlisting,
-tool/hook/MCP confinement, bounded parsing, cross-process serialization,
-descendant reaping/cleanup and zero child refresh. Abort and consumer early-close
-signal cancellation; the trusted host owns process termination. A final runner
-result must certify successful cleanup, followed by EOF.
-
-Production must enforce default-deny egress for the runner's **whole process tree**
-using a network namespace or equivalent: allow only qualified inference origins,
-block the OAuth token endpoint and all alternate destinations, and prevent bypass
-by descendants, proxies, direct IPs or inherited host access. Shared inference/token
-origins require enforceable endpoint separation or refusal. The M5 probe is a
-regression check, not this enforcement. Its fixture CA/DNS overrides and fake token
-endpoint are test-only; production denies those overrides and token egress.
-
-The host prefers verified tmpfs (e.g. `$XDG_RUNTIME_DIR`); otherwise it uses a
-dedicated 0700 directory, with exclusive 0600 files, `O_EXCL | O_NOFOLLOW` and
-`lstat` checks. SIGKILL/crash can bypass cleanup and leave an access-only file.
-A supervisor reaps descendants; orphan sweeps run at the next runner start **and
-host boot**, using lock/PID/start/boot identity and a configured staleness threshold
-(default five minutes, with retry for younger orphans). Live or ambiguous owners
-prevent deletion. Sweeps delete within the dedicated root without following
-symlinks or reading credential contents; tmpfs/deletion do not guarantee erasure
-from swap, dumps or storage.
-
-The projection contains the **real expiry**, never a refresh token. Writing an
-earlier timestamp cannot shorten provider validity. The host can refuse remaining
-TTL above `maxRemainingTtlMs` or below its run deadline. Running immediately after
-refresh improves freshness but usually maximizes remaining TTL and does not reduce
-exposure; it may conflict with that maximum. Cleanup cannot revoke a stolen token.
-These host requirements are **unverified implementations** until qualified in h2a.
-The precise contract,
-proposed h2a tests and fake-credential M5 counting probe are in
-[`spec/SPEC_EVOL_LLM_MESH_CLAUDE_SEAT.md`](../../spec/SPEC_EVOL_LLM_MESH_CLAUDE_SEAT.md).
-No real CLI qualification is claimed by the mesh fake-runner tests. Until the
-host supplies a qualified runner, seats remain **enrollment only** and execution
-is **`not-covered`**. The Terms of use and suspension/refused-call risks above
-apply equally when the official CLI executes requests.
+The administrative facade's `importDirectApiKey('mistral-key', key, ownerScope)`
+enrolls an owner-scoped Mistral API account. Re-enter the key to replace its
+credential. The existing keyring seals the key, and the public account record
+contains the transport and status. A trusted local gateway host can expose
+import on its authenticated Unix socket. Launch routing contracts select
+`mistral-key` explicitly for exact models on the Mistral API.
 
 ## Route quote
 
