@@ -48,6 +48,7 @@ export class ConversationJournal {
   #acks = new Map<number, number>();
   #last = 0;
   #sent = 0;
+  #replayThrough = 0;
   #revision = 0;
   #partial = false;
   readonly #positions = new Map<string, number>();
@@ -110,7 +111,7 @@ export class ConversationJournal {
     this.#producer = randomBytes(8).toString('hex');
     this.#pending.length = 0;
     this.#journal.length = this.#journalBytes = 0;
-    this.#last = this.#sent = 0;
+    this.#last = this.#sent = this.#replayThrough = 0;
     this.#positions.clear();
   }
 
@@ -122,6 +123,8 @@ export class ConversationJournal {
       const replay = this.#journal.splice(watch.afterCliSeq - first + 1);
       for (const entry of replay) this.#journalBytes -= entry.bytes;
       this.#pending.unshift(...replay);
+      // Another resume may interrupt this replay before it drains.
+      this.#replayThrough = Math.max(this.#replayThrough, this.#sent);
       this.#sent = watch.afterCliSeq;
       this.capabilities(0, this.#partial);
     }
@@ -196,11 +199,18 @@ export class ConversationJournal {
   get canSample() { return !this.pending && this.#credit(1); }
 
   reserve(turnId: string, requestId: string): boolean {
+    if (this.#sent < this.#replayThrough || this.#reserved.has(turnId)) return false;
     // Longest possible publication result, including growth of the stream cursor.
     const event = screenedEvent(turnId, 'status', { status: 'delivery',
       metadata: { requestId, disposition: 'refused', reason: 'already-answered' } });
     const bytes = this.#entry(event, Number.MAX_SAFE_INTEGER).bytes;
-    if (this.pending || this.#reserved.has(turnId) || !this.#credit(bytes)) return false;
+    // All held receipts may pass the queue before its first record leaves.
+    const shift = this.#reserved.size + 1;
+    let required = bytes;
+    for (const entry of this.#pending) {
+      required += entry.bytes + String(entry.cliSeq + shift).length - String(entry.cliSeq).length;
+    }
+    if (!this.#credit(required, this.#pending.length + 1)) return false;
     this.#reserved.set(turnId, { bytes, requestId });
     return true;
   }
@@ -208,9 +218,9 @@ export class ConversationJournal {
   get reserved() { return this.#reserved.size > 0; }
   cancelReservations() { this.#reserved.clear(); }
 
-  #credit(bytes: number): boolean {
+  #credit(bytes: number, records = 1): boolean {
     for (const held of this.#reserved.values()) bytes += held.bytes;
-    return !!this.#watch && this.#records + this.#reserved.size < this.#watch.sendLimitSeq &&
+    return !!this.#watch && this.#records + this.#reserved.size + records <= this.#watch.sendLimitSeq &&
       this.#bytes + bytes <= this.#watch.sendLimitBytes;
   }
 
