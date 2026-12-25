@@ -185,7 +185,7 @@ export function checkAuthorityRenewal(
   if (!isAbsoluteDeadlineMs(rec["authorityExpiresAtMs"])) {
     return { ok: false, reason: "generation-field-malformed" };
   }
-  // Neither the local authority nor the session hard deadline may have passed.
+  // Neither the current authority nor the session hard deadline may have passed.
   if (!Number.isFinite(serverNowMs)) {
     return { ok: false, reason: "authority-already-expired" };
   }

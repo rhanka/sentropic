@@ -190,10 +190,12 @@ test('one gesture leads from a request to the terminal, with control asked for',
   assert.equal(f.socket.sent.filter(({ t }) => t === 'term.ctl').length, 1, 'control is asked for once');
   f.socket.emit({ ...address, t: 'term.ctl.state', state: 'granted', epoch: 7 });
   assert.ok(terminal.contains(f.root.ownerDocument.activeElement), 'the person stays in front of the question');
+  moves.length = 0;
   button(f.root, 'Conversation').click();
+  assert.deepEqual(moves, ['settle'], 'the terminal knows that it leaves the screen');
   answer.click();
   assert.equal(terminal.hidden, false);
-  assert.deepEqual(moves.slice(-2), ['settle', 'end']);
+  assert.deepEqual(moves, ['settle', 'settle', 'end']);
   assert.equal(f.socket.sent.filter(({ t }) => t === 'term.ctl').length, 1, 'nor when it is there');
   assert.equal(f.posts.length, 0);
 });

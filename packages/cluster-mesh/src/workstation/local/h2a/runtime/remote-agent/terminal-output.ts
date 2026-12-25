@@ -203,6 +203,7 @@ export class TerminalOutputAssembler {
   #activeSegmented: {
     readonly seq: number;
     readonly proposals: readonly TermOutProposal[];
+    readonly screen?: true;
     nextIndex: number;
   } | null = null;
   #pausedSegmented: { readonly seq: number; readonly nextIndex: number } | null = null;
@@ -261,6 +262,16 @@ export class TerminalOutputAssembler {
     if (!chunk || chunk.seq !== this.#lastSentSeq + 1) return false;
     const rawBytes = Buffer.byteLength(chunk.data, "utf8");
     return rawBytes > this.#maxChunkBytes && this.#pendingReceivedSegBytes < rawBytes;
+  }
+
+  /** The opening screen is one logical record even when a live reader
+   * has already frozen a coalesced range beginning at this sequence. */
+  pushScreen(chunk: NativeOutputChunk): void {
+    this.#lastQueuedSeq = chunk.seq;
+    this.#activeSegmented = {
+      seq: chunk.seq, screen: true, nextIndex: 0,
+      proposals: segmentSingleChunk(chunk, this.#sid, this.#incarnation, 0, this.#maxChunkBytes)
+    };
   }
 
   pushChunks(chunks: readonly NativeOutputChunk[], nowMs: number): void {
@@ -402,6 +413,9 @@ export class TerminalOutputAssembler {
   }
 
   releaseBufferForCreditPause(): void {
+    // A screen cannot be reread from the replay buffer. Keep its bounded
+    // segments until the last one leaves, without re-encoding on every credit.
+    if (this.#activeSegmented?.screen) return;
     if (this.#activeSegmented !== null) {
       this.#pausedSegmented = {
         seq: this.#activeSegmented.seq,

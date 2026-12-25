@@ -27,12 +27,12 @@
  */
 
 import { readdirSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 import { removeLockOfEndedProcess, withLocksAsync } from "../local-files/locks.js";
 import { endedInThisBoot, me, procStartInfo, type LockIdent } from "../local-files/succession-lock.js";
 import { resolveExclusionsLockPath } from "./exclusions.js";
-import { invalidateRunnerAuthority } from "./runner-authority-store.js";
+import { retireRunnerAuthority } from "./service.js";
 import {
   clearRemoteRunnerRecord,
   killRunnerWorkerProcessGroup,
@@ -47,7 +47,7 @@ import { isRunnerLockOwnerDead, readRunnerLockOwner, removeDeadRunnerLock } from
 import { disableRemoteControlServing } from "./serving-state.js";
 import { revokeAllShareOptIns } from "./share-allowlist.js";
 import { inputLogDir } from "./terminal-input-log.js";
-import { readLinkStatusFile, writeLinkStatusFile } from "./trunk-client.js";
+import { linkStatusFilePath, readLinkStatusFile, writeLinkStatusFile } from "./trunk-client.js";
 import { remoteControlLockPath } from "./trunk-instance.js";
 
 /** §2.3: how long the socket gets to answer a `stop` before the fallback. */
@@ -191,6 +191,16 @@ export async function stopDetachedRunner(
   durable?: () => { readonly killFlagFile?: string }
 ): Promise<StopDetachedRunnerResult> {
   const outcome = await stopDetachedRunnerOrReport(options, durable);
+  // The detached worker's stderr does not reach the person who typed down.
+  const { response } = outcome;
+  if (response?.ok && response.op === "stop" &&
+      Array.isArray(response.timedOut) && response.timedOut.includes("conversation")) {
+    process.stderr.write(
+      "Sharing stopped. We could not confirm removal of private conversation files before the deadline. " +
+      "Files ending in .want, .live, .ask or .part may remain in ~/.config/sentropic/live-text " +
+      "(or $XDG_CONFIG_HOME/sentropic/live-text if configured). They can contain live text or approval requests.\n"
+    );
+  }
   if (outcome.stopped) return outcome;
   // A stop nobody confirmed still must not leave the workstation serving. The
   // authority is already retired durably (STEP 2), so the effect gate is
@@ -232,12 +242,9 @@ async function stopDetachedRunnerOrReport(
     : revokeAllShareOptIns({
         ...(options.configDir !== undefined ? { configDir: options.configDir } : {}),
         ...(options.env !== undefined ? { env: options.env } : {})
-      });
+      }, "immediate");
   if (options.commitLocalStateOnly !== true) {
-    invalidateRunnerAuthority({
-      ...(options.configDir !== undefined ? { configDir: options.configDir } : {}),
-      ...(options.env !== undefined ? { env: options.env } : {})
-    });
+    retireRunnerAuthority(options.root, options);
   }
 
   const base = {
@@ -280,7 +287,8 @@ async function stopDetachedRunnerOrReport(
       ...(options.configDir !== undefined ? { configDir: options.configDir } : {}),
       ...(options.env !== undefined ? { env: options.env } : {})
     }),
-    remoteControlLockPath(options.root)
+    remoteControlLockPath(options.root),
+    join(dirname(linkStatusFilePath(options.root)), ".lock")
   ];
   const signalled = await signalBetweenWrites(target, locks, () => {
     if (fallbackSignal === undefined) {

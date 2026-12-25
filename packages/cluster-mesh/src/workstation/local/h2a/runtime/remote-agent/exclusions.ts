@@ -21,6 +21,8 @@ import {
   writeFileSync
 } from "node:fs";
 import { join } from "node:path";
+import { drainHandoffs, WITHDRAWAL_PENDING } from "../../../../conversation/handoff.js";
+import { STORES_UNCHANGED } from "../../../../conversation/read-gate.js";
 
 import { LockTimeoutError, withLock, withLockSync } from "../local-files/locks.js";
 import { listPresenceWithDiagnostics } from "../local-files/presence.js";
@@ -121,7 +123,7 @@ function ensurePrivateDir(dir: string): void {
   }
 }
 
-function atomicWriteJson0600(dir: string, targetPath: string, payload: unknown): void {
+function atomicWriteJson0600(dir: string, targetPath: string, payload: unknown, deny = false): void {
   ensurePrivateDir(dir);
   const tmpPath = join(dir, `.tmp-${process.pid}-${randomUUID()}.json`);
   const body = `${JSON.stringify(payload, null, 2)}\n`;
@@ -132,7 +134,9 @@ function atomicWriteJson0600(dir: string, targetPath: string, payload: unknown):
     } catch {
       // mode already requested at write
     }
+    if (deny) drainHandoffs(dir, "immediate");
     renameSync(tmpPath, targetPath);
+    if (deny) drainHandoffs(dir, "immediate");
   } catch (err) {
     try {
       rmSync(tmpPath, { force: true });
@@ -152,7 +156,7 @@ function pickMostRecentTimestamp(a: string, b: string): string {
   return b >= a ? b : a;
 }
 
-function parseExclusionsFile(raw: string): StoredExclusionsFile | null {
+export function parseExclusionsFile(raw: string): StoredExclusionsFile | null {
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
@@ -298,7 +302,7 @@ export function writeCatalogueIdsIndex(
     }
     const payload: StoredCatalogueIdsFile = { version: 2, sids: normalized };
     atomicWriteJson0600(dir, filePath, payload);
-  });
+  }, { ownerMetadata: { protocol: STORES_UNCHANGED } });
 }
 
 function entryMatchesAny(entry: StoredExclusionEntry, candidates: ReadonlySet<string>): boolean {
@@ -529,8 +533,14 @@ function applyExclusionLocked(
     version: 2,
     entries: remaining
   };
-  atomicWriteJson0600(dir, filePath, nextFile);
+  atomicWriteJson0600(dir, filePath, nextFile, excluded);
   return { ok: true, sessionId: resolved.sid, excluded };
+}
+
+/** Wait outside the lock so a sender blocked on it can finish. */
+function confirmExclusion(result: ExclusionMutationResult, dir: string): ExclusionMutationResult {
+  if (!result.ok || !result.excluded || drainHandoffs(dir)) return result;
+  return { ok: false, reason: "exclusion-state-unavailable", message: WITHDRAWAL_PENDING };
 }
 
 function preflightExclusionMutation(
@@ -593,9 +603,9 @@ function mutateExclusion(
   if (!("dir" in pre)) return pre;
   try {
     ensurePrivateDir(pre.dir);
-    return withLockSync(pre.lockPath, (): ExclusionMutationResult =>
+    return confirmExclusion(withLockSync(pre.lockPath, (): ExclusionMutationResult =>
       applyExclusionLocked(target, excluded, options, pre.dir, pre.filePath, pre.nowIso)
-    );
+    ), pre.dir);
   } catch (err) {
     return exclusionMutationError(err);
   }
@@ -610,9 +620,9 @@ async function mutateExclusionAsync(
   if (!("dir" in pre)) return pre;
   try {
     ensurePrivateDir(pre.dir);
-    return await withLock(pre.lockPath, (): ExclusionMutationResult =>
+    return confirmExclusion(await withLock(pre.lockPath, (): ExclusionMutationResult =>
       applyExclusionLocked(target, excluded, options, pre.dir, pre.filePath, pre.nowIso)
-    );
+    ), pre.dir);
   } catch (err) {
     return exclusionMutationError(err);
   }
@@ -663,7 +673,8 @@ export function linkExclusionAlias(
 
   try {
     ensurePrivateDir(dir);
-    return withLockSync(lockPath, (): ExclusionReadResult => {
+    let moved = false;
+    const result = withLockSync(lockPath, (): ExclusionReadResult => {
       const current = readExclusionsUnlocked(filePath);
       if (!current.ok) return current;
       const matchSet = new Set<string>([presenceSid, nativeSid]);
@@ -689,9 +700,12 @@ export function linkExclusionAlias(
       });
       remaining.sort((a, b) => (a.sid < b.sid ? -1 : a.sid > b.sid ? 1 : 0));
       const nextFile: StoredExclusionsFile = { version: 2, entries: remaining };
-      atomicWriteJson0600(dir, filePath, nextFile);
+      atomicWriteJson0600(dir, filePath, nextFile, true);
+      moved = true;
       return { ok: true, file: nextFile };
     });
+    if (!moved || drainHandoffs(dir)) return result;
+    return { ok: false, reason: "exclusion-state-unavailable", message: WITHDRAWAL_PENDING };
   } catch (err) {
     return {
       ok: false,
@@ -727,7 +741,7 @@ export function withExclusionShareAllowed(
       }
       enqueue();
       return { allowed: true };
-    });
+    }, { ownerMetadata: { protocol: STORES_UNCHANGED } });
   } catch {
     return { allowed: false, reason: "exclusion-state-unavailable" };
   }
