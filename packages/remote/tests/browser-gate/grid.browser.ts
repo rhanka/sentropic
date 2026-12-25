@@ -190,25 +190,28 @@ test('should be at its last line when a person comes from the conversation, wher
   turn.user('Add up the totals of the week.');
   turn.words('The seven days add up to 1,284 sales.');
   turn.done();
-  const { page, frame, drawn, seen, tell, pull } = await terminal(t, PHONE, turn.events);
+  const { page, frame, drawn, seen, astray, tell, pull } = await terminal(t, PHONE, turn.events);
   await page.locator('#conversation').getByText('1,284 sales').waitFor();
   assert.equal(await frame.isVisible(), false, 'the program writes while nobody sees it');
   await tell(1, 120);
   await page.getByRole('button', { name: fr('pane.terminal'), exact: true }).tap();
   await drawn();
   assert.equal((await seen(line(120).slice(0, 24))).whole, true);
+  assert.equal(await astray(), '', 'each letter has its own cell');
   await pull({ y: 200 });
   assert.ok((await seen()).rows[0] < line(95), 'a finger goes up from there');
 });
 
-test('should give each letter its own cell, also when the conversation takes the place of the terminal before its lines are drawn', async (t) => {
+for (const [above, instant] of [[0, ''], [120, ', for an instant']] as const) test(`should give each letter its own cell under ${above} lines, also when the conversation takes the place of the terminal before it draws them${instant}`, async (t) => {
   const turn = tape('totals');
   turn.user('Add up the totals of the week.');
   turn.words('The seven days add up to 1,284 sales.');
   turn.done();
   const { page, desk, frame, rows, drawn, read, write, astray, shot } = await terminal(t, PHONE);
-  const written = ['Ready', "J'ai lu ce même dossier : « Il faut corriger la virgule »", '─'.repeat(40), '❯ Zoé, 12 % · $ 7 ?'];
-  await write(written[0]);
+  const written = [...lines(1, above), "J'ai lu ce même dossier : « Il faut corriger la virgule »", '─'.repeat(40), '❯ Zoé, 12 % · $ 7 ?'];
+  /** The last ones, when its screen has no room for all of them. */
+  const last = ['Ready', ...written].slice(-GRID.rows);
+  await write('Ready');
   // One image brings both: the conversation takes the place of the terminal, then the lines are drawn. A browser does it at times by itself.
   const image = await page.evaluateHandle(() => {
     const { requestAnimationFrame: next } = window;
@@ -216,23 +219,27 @@ test('should give each letter its own cell, also when the conversation takes the
     window.requestAnimationFrame = (draw) => waiting.push(draw);
     return { next, waiting };
   });
-  await read(written.slice(1).map((line) => '\r\n' + line).join(''));
-  await image.evaluate(({ next, waiting }) => {
+  for (let at = 0; at < written.length; at += 60) await read(written.slice(at, at + 60).map((text) => '\r\n' + text).join(''));
+  await image.evaluate(({ next, waiting }, back) => {
     window.requestAnimationFrame = next;
+    const panel = document.querySelector<HTMLElement>('#terminal-panel')!;
     new MutationObserver((_changes, observer) => {
       observer.disconnect();
       for (const draw of waiting) draw(performance.now());
-    }).observe(document.querySelector('#terminal-panel')!, { attributeFilter: ['hidden'] });
-  });
+      // Back before the browser has said that it left: the library believes that it was in sight all along.
+      if (back) [...document.querySelectorAll('button')].find(({ textContent }) => textContent === back)!.click();
+      panel.dataset.drawn = 'true';
+    }).observe(panel, { attributeFilter: ['hidden'] });
+  }, instant && fr('pane.terminal'));
   desk.share(turn.events);
-  await page.locator('#conversation').getByText('1,284 sales').waitFor({ timeout: 5_000 });
-  assert.equal(await frame.isVisible(), false);
+  await page.locator('#terminal-panel[data-drawn]').waitFor({ state: 'attached', timeout: 5_000 });
+  assert.equal(await frame.isVisible(), instant !== '');
   for (const time of ['first', 'second']) {
-    await page.getByRole('button', { name: fr('pane.terminal'), exact: true }).tap();
+    if (time === 'second' || !instant) await page.getByRole('button', { name: fr('pane.terminal'), exact: true }).tap();
     await drawn();
     await drawn();
     await shot('phone-terminal-letters');
-    assert.deepEqual([(await rows()).slice(0, written.length), await astray()], [written, ''], `the ${time} time that the person sees it`);
+    assert.deepEqual([(await rows()).slice(0, last.length), await astray()], [last, ''], `the ${time} time that the person sees it`);
     await page.getByRole('button', { name: fr('pane.conversation'), exact: true }).tap();
   }
 });
