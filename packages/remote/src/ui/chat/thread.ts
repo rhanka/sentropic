@@ -4,6 +4,8 @@ import type { MessageKey } from '../i18n/messages.ts';
 import { localeOf, t } from '../i18n/text.ts';
 import type { Given } from './answers.ts';
 import type { OlderState } from './history.ts';
+import { spotIn } from './line.ts';
+import type { Spot } from './line.ts';
 import { plain } from './model.ts';
 import type { Block, Message, Permission, Tool } from './model.ts';
 import { askedOf, requestOf } from './request.ts';
@@ -57,10 +59,13 @@ export function threadView(parent: HTMLElement, older: (byHand: boolean) => void
   const cards = new Map<string, Permission>();
   let drawn = new Map<string, { readonly from: string; readonly message: ChatMessage }>();
   let reading: Reading | undefined;
-  const number = (key: string) => {
-    if (!numbers.has(key)) numbers.set(key, 'part-' + (numbers.size + 1));
+  // The calls of the answers that have just left the screen. Another answer can tell one of them again: it is the same, and stays open.
+  let gone = new Map<string, string>();
+  const number = (key: string, former = 'part-' + (numbers.size + 1)) => {
+    if (!numbers.has(key)) numbers.set(key, former);
     return numbers.get(key)!;
   };
+  const numberOf = (message: Message, block: Block) => number(message.key + ' ' + block.key, gone.get(block.key));
   listen(thread, 'st-tool-toggle', ({ toolCallId, expanded }) => {
     if (expanded) unfolded.add(toolCallId); else { unfolded.delete(toolCallId); asked.delete(toolCallId); }
     drawn.clear();
@@ -84,7 +89,7 @@ export function threadView(parent: HTMLElement, older: (byHand: boolean) => void
   }
 
   function blockOf(message: Message, block: Block, active: boolean, agent: string): ChatBlock {
-    const id = number(message.key + ' ' + block.key);
+    const id = numberOf(message, block);
     if (block.type === 'text') return { type: 'text', id, text: block.text, ...(block.cut ? { notice: t(doc, 'chat.truncated') } : {}) };
     if (block.type === 'tool-call') return {
       type: 'tool-call', id, toolCallId: id, toolName: block.name || t(doc, 'chat.tool'), summary: subjectOf(block.args),
@@ -140,8 +145,11 @@ export function threadView(parent: HTMLElement, older: (byHand: boolean) => void
   }
 
   function render(next: Reading) {
-    reading = next;
     const { messages, agent, working, requests, answerable, given } = next;
+    const names = new Set(messages.map(({ key }) => key));
+    gone = new Map(reading?.messages.filter(({ key }) => !names.has(key)).flatMap((message) =>
+      message.blocks.filter(({ type }) => type === 'tool-call').map((block) => [block.key, numberOf(message, block)] as const)));
+    reading = next;
     const kept: typeof drawn = new Map();
     const shown = messages.flatMap((message, index) => {
       const active = working && index === messages.length - 1;
@@ -168,11 +176,25 @@ export function threadView(parent: HTMLElement, older: (byHand: boolean) => void
     });
   }
 
-  /** The text of one block on screen, to follow a place inside it when its beginning arrives. */
-  const textAt = (anchor: ThreadAnchor) => {
-    const block = [...drawn.values()].find(({ message }) => message.id === anchor.messageId)?.message.blocks.find(({ id }) => id === anchor.blockId);
-    return block?.type === 'text' ? block.text : '';
-  };
+  /** What is read at this place, in its answer. */
+  function spotAt({ messageId, blockId, character }: ThreadAnchor): (Spot & { readonly message: Message }) | undefined {
+    const message = reading?.messages.find(({ key }) => numbers.get(key) === messageId);
+    const block = message?.blocks.find((block) => numbers.get(message.key + ' ' + block.key) === blockId);
+    return message && block && { message, block, character };
+  }
+
+  /** The same place once a newer reading is drawn. It can tell this text from further back, and as a part of another answer. */
+  function followed(anchor: ThreadAnchor, spot: NonNullable<ReturnType<typeof spotAt>>): ThreadAnchor {
+    const now = spotAt(anchor)?.block;
+    if (now && (now.type !== 'text' || spot.block.type !== 'text' || now.text.startsWith(spot.block.text))) return anchor;
+    const { key, role, blocks } = spot.message;
+    const [same, others] = [true, false].map((named) => reading!.messages.filter((message) => message.role === role && (message.key === key) === named));
+    for (const message of [...same, ...others]) {
+      const found = spotIn(message.blocks, blocks, spot, message.key === key);
+      if (found) return { ...anchor, messageId: number(message.key), blockId: numberOf(message, found.block), ...(found.character === undefined ? {} : { character: found.character }) };
+    }
+    return anchor;
+  }
   return {
     render,
     /**
@@ -181,12 +203,9 @@ export function threadView(parent: HTMLElement, older: (byHand: boolean) => void
      */
     keep(place: ThreadAnchor | undefined, draw: () => void) {
       const anchor = place ?? (thread.atBottom ? null : thread.captureAnchor());
-      const text = anchor && textAt(anchor);
+      const spot = anchor && spotAt(anchor);
       draw();
-      if (!anchor) return;
-      const now = textAt(anchor);
-      const added = text && now.endsWith(text) ? now.length - text.length : 0;
-      thread.restoreAnchor(added && anchor.character !== undefined ? { ...anchor, character: anchor.character + added } : anchor);
+      if (anchor) thread.restoreAnchor(spot ? followed(anchor, spot) : anchor);
     },
     /** Where the person reads, or nothing at the end of the thread. */
     get place() { return thread.atBottom ? undefined : thread.captureAnchor() ?? undefined; },

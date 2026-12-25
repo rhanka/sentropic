@@ -1,6 +1,6 @@
 import { olderTurns } from './history.ts';
 import type { OlderState } from './history.ts';
-import { above, joined, projection } from './model.ts';
+import { above, distinct, joined, projection, tellsAgain } from './model.ts';
 import type { Message, Permission, Projection } from './model.ts';
 import { connectChat } from './reader.ts';
 import type { ChatEvent, FeedState, Fields } from './reader.ts';
@@ -49,7 +49,7 @@ export function conversationFeed({ sid, fetcher, changed, receipt }: Options) {
   let limit: ReturnType<typeof setTimeout> | undefined;
 
   // Above the live turns: the older pages of this view, and above them what was read before it.
-  let earlier: ReturnType<typeof above> = { messages: [], near: true };
+  let earlier: ReturnType<typeof above> = { messages: [], near: true, shown: [] };
   let pages: (readonly Message[])[] = [];
   let before: string | null | undefined;
   let asking: AbortController | undefined;
@@ -64,9 +64,9 @@ export function conversationFeed({ sid, fetcher, changed, receipt }: Options) {
   /** Everything above the live turns, then these ones. */
   function under(turns: readonly Message[]): Message[] {
     const read = joined([...pages, turns]);
-    // Nothing proves that what was read before goes on here.
-    if (!earlier.near && earlier.messages.length && read.length) read[0] = { ...read[0], gap: true };
-    return joined([earlier.messages, read]);
+    if (earlier.near || !earlier.messages.length || !read.length) return distinct(joined([earlier.messages, read], true));
+    // Nothing proves that what was read before goes on here. It can be the same answer: two parts, two names.
+    return distinct([...earlier.messages, { ...read[0], gap: true }, ...read.slice(1)]);
   }
   const messages = () => under(live.messages);
 
@@ -80,7 +80,7 @@ export function conversationFeed({ sid, fetcher, changed, receipt }: Options) {
 
   /** The older turns stay on screen. The next request starts again from the live conversation. */
   function keepPages() {
-    earlier = { messages: under([]), near: earlier.near || pages.length > 0 };
+    earlier = { messages: under([]), near: earlier.near || pages.length > 0, shown: messages() };
     forgetPages();
   }
 
@@ -93,12 +93,11 @@ export function conversationFeed({ sid, fetcher, changed, receipt }: Options) {
   function replace(forced: boolean) {
     if (!incoming) return;
     const shown = messages();
-    const last = shown.at(-1)?.key;
     const told = incoming.messages;
     // An empty reading never erases a conversation. It is one once the source had the time to speak.
-    if (!told.length && (last || !incoming.capabilities || !forced)) return;
-    // It has not come back yet to the last message on screen.
-    if (last && !told.some(({ key }) => key === last) && !(forced && state === 'live')) return;
+    if (!told.length && (shown.length || !incoming.capabilities || !forced)) return;
+    // It has not come back yet to the last words on screen: drawn without them, a person would lose the line that they read.
+    if (!tellsAgain(told, shown) && !(forced && state === 'live')) return;
     clearTimers();
     earlier = above(shown, told);
     forgetPages();
@@ -135,7 +134,7 @@ export function conversationFeed({ sid, fetcher, changed, receipt }: Options) {
     clearTimers();
     forgetPages();
     forgetWord();
-    earlier = { messages: [], near: true };
+    earlier = { messages: [], near: true, shown: [] };
     live = projection();
     incoming = cursor = answer = first = undefined;
     empty = false;
@@ -229,7 +228,7 @@ export function conversationFeed({ sid, fetcher, changed, receipt }: Options) {
         before = page.before;
         if (!page.messages.length) continue;
         pages = [page.messages, ...pages];
-        if (earlier.messages.length) earlier = above(earlier.messages, page.messages);
+        if (earlier.messages.length) earlier = above(earlier.shown, joined([...pages, live.messages]));
         if (!earlier.messages.length && (!covered || messages()[0].key !== top.key)) break;
       }
       asking = undefined;

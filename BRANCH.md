@@ -11,6 +11,43 @@
 - [x] O — Select active receipts across releases and stale snapshots.
 - [x] O2 — Verify HTTP retry classification across the legacy stop replay.
 
+---
+
+# Feature: Relay the pane status of each session to the page (`feat/remote-pane-relay`)
+
+## Objective
+- [x] Follow pane contract v2 and the single `waiting_human` decision of 24 December. The page reads `row.summary` on `cat.snapshot.part`.
+
+## Scope / Guardrails
+- [x] Mono-branch. Keep the workstation and screen unchanged. No deployment. Production needs owner approval.
+- [x] Use one test worker, local pinned images, no pulls, nice 19 and `ENV=test-remote-pane`. Stop below 42 GB free.
+
+## Branch Scope Boundaries
+- **Allowed Paths**: `BRANCH.md`, `packages/remote/src/broker/**`, `packages/remote/src/server/trunk-v1.ts`, `packages/remote/tests/pane-*.test.ts`, `packages/remote/tests/trunk-v1.test.ts`, `packages/remote/equivalence.json`
+- **Forbidden Paths**: `Makefile`, `docker-compose*.yml`, `.cursor/rules/**`, `.github/**`, `packages/cluster-mesh/**`, `packages/remote/src/ui/**`
+- **Conditional Paths**: `packages/remote/tests/joint-manifests.test.ts` only if a render changes.
+
+## Feedback Loop
+- [x] #1357 is in main. #1348 is still a draft at d7a2fd9e66. Use only the summary part of its design with main's current observation and workspace checks. Coordinate the shared files before merging.
+- [x] Reproduced a stale share still displaying a summary after its channel closed. Remember the refused revision across lists and redials. An old channel cannot hide a newer share. All 176 focused tests passed.
+- [x] Reproduced a lost first summary on share replacement. A reading can precede its row but only that exact, checked share can use it. Covered a mixed list with a refused workspace. All 62 focused tests passed.
+- [x] Reproduced stale live readings on a retained row before its final notice. Drop those readings at once, keeping only the fields allowed for a finished session. Covered in `pane-relay.test.ts`.
+- [x] PR #1363 round 2, B1. Omit `stalled` and `stuck` so the page and catalogue use the legacy state. Neither gets priority in the 512-row test. Drop expired quota windows at receipt and omit seats or job counts over 10,000. The trunk and broker preserve `term.gap.filled`. All 59 pane, trunk and relocation tests passed.
+
+## Plan / Todo
+- [x] **Lot 1** Validate the legacy summary and each optional pane value. Exercise the wire schema in `pane-summary.test.ts`.
+- [x] **Lot 2** Pass bounded summaries from an admitted workstation on channel zero. The schema, trunk and relocation suites passed 38/38.
+- [x] **Lot 3** Bind summaries to one watch, share and verified workspace. Test replacement, withdrawal, grace and finished rows in `pane-relay.test.ts`.
+  - [x] Keep pending readings separate from the last checked values during workspace verification.
+- [x] **Lot 4** Exercise withdrawal during a credit delay and 512 rows under pressure in `pane-relay.test.ts`. All 55 focused tests passed.
+  - [x] Recheck the share before delivery. Keep at most 32 parts, count exact bytes and prioritize sessions waiting for a person.
+- [x] **Lot 5** Both `typecheck-remote` and `lint-remote` passed. `test-remote` counted 1,651 tests, 1,518 passed, 0 failed and 133 skipped (128 PostgreSQL, 5 renders). The relocation inventory passed.
+  - [x] Check field bounds and the cluster-mesh encoder. With rendered manifests, the pane, trunk and manifest suites passed 169/169, including all six pins for Remote alone.
+  - [x] All eleven optional fields have consumers in `ui/catalogue/status.ts` and `rows.ts`. The workstation checks use fixtures, including the old three-field summary.
+- [x] **Round 2** Updated the `catalogue.ts` digest in `equivalence.json`. Typecheck and lint passed. The single-worker Remote run counted 1,655 tests with 1,522 passed, 0 failed and 133 skipped (87 database, 41 copy, 5 renders).
+
+---
+
 # Fix: Fingerprint Remote page assets (`fix/remote-page-revalidate`)
 
 ## Branch Scope Boundaries
@@ -502,3 +539,29 @@ Each test was run on the broker before its fix and failed there, then passed wit
 - [x] Play the page against a server that dies just after « Stop all », following the contract of #1364.
 - [x] Types, unit tests and browser tests, at 360 px too.
 - [ ] Lab: replay the page with the server of #1364.
+
+# Feature: Remote page: the conversation first (`feat/remote-screen-ds-reader`, PR #1354)
+
+## Objective
+- [x] A person reads and answers the agent of a session as the approved screen 18 shows it, and loses neither their place nor their text.
+
+## Scope / Guardrails
+- [x] Page and its tests only, `ENV=test-remote-ds5`, two test processes at most. No push from the lane.
+
+## Branch Scope Boundaries
+- [x] **Allowed Paths**: `BRANCH.md`, `packages/remote/src/ui/**`, `packages/remote/tests/**`, `packages/remote/README.md`, `packages/remote/equivalence.json`
+- [x] **Forbidden Paths**: `Makefile`, `docker-compose*.yml`, `.cursor/rules/**`, `.github/**`, `packages/remote/src/broker/**`, `packages/remote/src/server/**`
+
+## Plan / Todo
+- [x] Match the versioned chat stylesheet by path so the fallback composer test still disables native sizing.
+- [x] Integrate #1361 at `fe75d019e9`. A matching open restores the online listing without clearing the reader draft or lifting the input check.
+- [x] Merge `main`, then the branch of #1361: what it removed stays removed.
+- [x] Keep the text of the field when the terminal opened again while this text waited for control.
+- [x] Open the keys again after a loss only on the word of the workstation, and leave a way out when it does not come.
+- [x] Keep the line of who reads when a newer reading tells it in another answer.
+- [x] Screen 18, the sign of a session: one drawing for the list and for the head.
+- [x] Screen 18, the field: « Message à Claude », in one row, with an arrow or a square.
+- [x] Screen 18, the head on a phone: the way back, the name, what the session does, and two tabs.
+- [x] Screen 18, the conversation of a phone: no button that it does not need, and every way out that it needs.
+- [x] Screen 18, its browser test at 360 px, with the sides and the heights of the drawing.
+- [x] Types, unit tests and browser tests, at 360 px too.
