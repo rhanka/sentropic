@@ -496,6 +496,8 @@ test('should say in doubt what comes before an answer, next to the keys, and whi
   await open();
   await offer('control.checked').waitFor({ timeout: 5_000 });
   await page.getByRole('button', { name: fr('pane.conversation'), exact: true }).tap();
+  await page.screenshot({ path: '/shots/phone-doubt-conversation.png', animations: 'disabled' });
+  assert.deepEqual([await offer('control.checked').isVisible(), await offer('terminal.close').isVisible()], [true, false], 'the way out alone');
   await request.tap();
   await closed('terminal.keys.check', 'control.checked');
   desk.says.key = 'applied';
@@ -514,14 +516,18 @@ test('should say that another one has control, next to the keys, and which butto
   await open();
 });
 
-test('should offer to start over to who comes back to the page while the window of the passkey is still open', async (t) => {
-  const { page, provider, conversation, confirmPasskey } = await opened(t, weeklyReport(), short);
+for (const view of ['conversation', 'terminal']) test(`should offer to start over above the ${view} to who comes back to the page while the window of the passkey is still open`, async (t) => {
+  const { page, desk, provider, conversation, confirmPasskey } = await opened(t, weeklyReport(), short);
   // Before it is known, whoever takes control stays in the terminal, and the bar says more than the words of the passkey.
   await conversation.getByText('All three checks passed.').waitFor({ timeout: 5_000 });
   // A window that shows something else than the pages of the provider stays bound to this one, which waits for it.
   provider.cuts = false;
   const bar = page.locator('[slot=header-actions]');
-  const take = bar.getByRole('button', { name: fr('control.take'), exact: true });
+  const field = (name: MessageKey) => conversation.getByRole('button', { name: fr(name), exact: true });
+  const text = view === 'conversation' ? 'Then the month' : '';
+  if (text) await conversation.getByRole('textbox').fill(text);
+  else await bar.getByRole('button', { name: fr('pane.terminal'), exact: true }).tap();
+  const take = text ? field('terminal.takeSend') : bar.getByRole('button', { name: fr('control.take'), exact: true });
   const passkey = async () => {
     const popup = page.waitForEvent('popup', { timeout: 5_000 });
     await take.tap({ timeout: 2_000 });
@@ -530,18 +536,20 @@ test('should offer to start over to who comes back to the page while the window 
   const left = await passkey();
   await left.getByRole('button', { name: 'Passkey', exact: true }).waitFor({ timeout: 5_000 });
   await bar.getByText(fr('stepUp.pending'), { exact: true }).waitFor({ timeout: 5_000 });
-  assert.equal(await take.isDisabled(), true, 'the person is at the passkey');
+  // The person is at the passkey.
+  await (text ? field('control.requesting') : take.and(page.locator(':disabled'))).waitFor({ timeout: 2_000 });
   // What the browser of a phone says of a tab that comes to the front: here, each page always has it.
   await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange', { bubbles: true })));
   const said = bar.getByText(fr('stepUp.detached'), { exact: true });
   await said.waitFor({ timeout: 2_000 });
-  await page.screenshot({ path: '/shots/phone-passkey-back.png', animations: 'disabled' });
+  await page.screenshot({ path: `/shots/phone-passkey-back-${view}.png`, animations: 'disabled' });
   assert.deepEqual([await inSight(said), await inSight(take)], [true, true]);
   const closed = left.waitForEvent('close', { timeout: 5_000 });
   const again = await passkey();
   await closed;
   await confirmPasskey(again);
-  await bar.getByText(fr('control.granted')).waitFor({ timeout: 5_000 });
+  await (text ? conversation.getByText(fr('chat.applied')) : bar.getByText(fr('control.granted'))).waitFor({ timeout: 5_000 });
+  assert.equal(desk.typed(), text && text + '\r', 'what waited for control leaves once');
 });
 
 test('should say that a stop never left when its control does not come, and who has it', async (t) => {
@@ -960,7 +968,7 @@ test('should move for a session at work alone, tell red without its colour, and 
   await row('finished').tap({ force: true });
   await row('idle').tap();
   assert.equal((await desk.next('term.open')).sid, 'idle');
-  await page.locator('#main-panel').getByRole('button', { name: fr('sessions.title'), exact: true }).tap();
+  await page.locator('#main-panel').getByRole('button', { name: fr('sessions.back'), exact: true }).tap();
   const column = page.locator('aside');
   await column.waitFor();
   assert.ok((await heightOf(column)).end - (await heightOf(column.locator('st-chat-session-list'))).end <= 1, 'the list that comes back over a session has the whole height too');
@@ -1060,12 +1068,21 @@ async function answering(t: TestContext, ask = command('make chart DAY=a'), titl
   const request = conversation.getByRole('group', { name: title, exact: true });
   const yes = request.getByRole('button', { name: fr('chat.answer.once'), exact: true });
   const bar = page.locator('[slot=header-actions]');
+  const above = (key: MessageKey) => bar.getByRole('button', { name: fr(key), exact: true });
+  const granted = () => bar.getByText(fr('control.granted')).waitFor({ timeout: 5_000 });
+  /** Control comes from this tap, once the passkey is confirmed. */
+  const control = async (part: Locator) => {
+    const popup = page.waitForEvent('popup', { timeout: 5_000 });
+    await part.tap({ timeout: 5_000 });
+    const passkey = await popup;
+    return () => confirmPasskey(passkey);
+  };
   let [last, at] = ['save', events.length];
   const over = () => ({ type: 'status', streamId: 'report', sequence: ++at, data: { state: 'approval_resolved', displayId: last, outcome: 'cancelled' } }) as ChatEvent;
   await request.waitFor({ timeout: 5_000 });
   await page.waitForTimeout(READ_MS);
   return {
-    ...session, request, yes, sent, bar,
+    ...session, request, yes, sent, control, granted,
     answers(next: typeof reply) { reply = next; },
     /** It was answered on the workstation. */
     end() { desk.goOn([over()]); },
@@ -1076,15 +1093,15 @@ async function answering(t: TestContext, ask = command('make chart DAY=a'), titl
       desk.goOn([before, { ...events.at(-1)!, sequence: ++at, data: { ...events.at(-1)!.data, ...command('make chart DAY=' + name), displayId: name, toolCallId: name } } as ChatEvent]);
       await request.getByText('make chart DAY=' + name, { exact: true }).waitFor({ timeout: 5_000 });
     },
-    /** Control comes from this tap, once the passkey is confirmed. */
-    async control(part: Locator) {
-      const popup = page.waitForEvent('popup', { timeout: 5_000 });
-      await part.tap({ timeout: 5_000 });
-      const passkey = await popup;
-      return () => confirmPasskey(passkey);
+    /** Control without an answer: a phone gives it above the terminal. The card is then new under the finger again. `again`: the passkey is known. */
+    async take(again = false) {
+      await above('pane.terminal').tap();
+      if (again) await above('control.take').tap({ timeout: 5_000 });
+      else await (await control(above('control.take')))();
+      await granted();
+      await above('pane.conversation').tap();
+      await page.waitForTimeout(READ_MS);
     },
-    take: bar.getByRole('button', { name: fr('control.take'), exact: true }),
-    granted: () => bar.getByText(fr('control.granted')).waitFor({ timeout: 5_000 }),
     late: () => page.evaluate(() => Number(document.body.dataset.late)),
   };
 }
@@ -1112,9 +1129,8 @@ test('should take control and send one answer for a double tap, and keep its lin
 });
 
 test('should send nothing when B replaces A under the finger: pressed at 260 ms, released at 900 ms', async (t) => {
-  const { page, context, yes, sent, next, take, control, granted, late } = await answering(t);
-  await (await control(take))();
-  await granted();
+  const { page, context, yes, sent, next, take, late } = await answering(t);
+  await take();
   const finger = await context.newCDPSession(page);
   const { x, y } = await middle(yes);
   const down = () => finger.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
@@ -1164,15 +1180,13 @@ for (const step of ['the passkey', 'control']) test(`should send nothing when B 
 });
 
 test('should send nothing later when control is refused', async (t) => {
-  const { page, desk, request, yes, sent, take, control, granted } = await answering(t);
+  const { page, desk, request, yes, sent, take, control } = await answering(t);
   desk.says.control = 'refused-held';
   await (await control(yes))();
   await request.getByText(fr('chat.answer.unsent'), { exact: true }).waitFor({ timeout: 5_000 });
   await page.screenshot({ path: '/shots/phone-answer-refused.png', animations: 'disabled' });
   desk.says.control = 'granted';
-  await take.tap({ timeout: 5_000 });
-  await granted();
-  await page.waitForTimeout(READ_MS);
+  await take(true);
   assert.deepEqual(sent, []);
   await yes.tap();
   await request.getByText(fr('chat.answer.sent'), { exact: true }).waitFor({ timeout: 5_000 });

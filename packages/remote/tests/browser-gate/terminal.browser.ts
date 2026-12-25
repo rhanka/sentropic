@@ -264,8 +264,10 @@ test('should keep the buttons, and what is under them, in their place through a 
   await bar.getByRole('button', { name: fr('control.take'), exact: true }).click();
   await confirmPasskey(await popup);
   await bar.getByText(fr('control.granted')).waitFor({ timeout: 5_000 });
-  for (const width of [412, 768, 1440]) {
+  for (const [width, view] of [[412, 'conversation'], [768, 'conversation'], [412, 'terminal'], [1440, 'terminal']] as const) {
     await page.setViewportSize({ width, height: 900 });
+    // From 1200 px on both have their place.
+    if (width < 1200) await bar.getByRole('button', { name: fr(`pane.${view}`), exact: true }).click();
     // Each place where the buttons are drawn and where the bar ends, with what it says then.
     await page.evaluate(() => new Promise<void>((seen) => {
       const places = new Map<string, string>();
@@ -283,14 +285,16 @@ test('should keep the buttons, and what is under them, in their place through a 
     await context.setOffline(true);
     dropConnections();
     await bar.getByText(fr('terminal.resuming')).waitFor({ timeout: 5_000 });
-    if (width === 412) await page.screenshot({ path: '/shots/terminal-resuming-412.png', animations: 'disabled' });
+    if (width === 412) await page.screenshot({ path: `/shots/terminal-resuming-412-${view}.png`, animations: 'disabled' });
     const told = page.waitForResponse((response) => response.url().endsWith('/bootstrap') && response.ok(), { timeout: 15_000 });
     await context.setOffline(false);
     await told;
-    await bar.getByRole('button', { name: fr('control.takeAgain'), exact: true }).and(page.locator(':enabled')).waitFor({ timeout: 5_000 });
+    // Beside its conversation a phone takes control from the field alone.
+    await (width === 412 && view === 'conversation' ? page.locator('#conversation').getByRole('button', { name: fr('terminal.takeSend'), exact: true })
+      : bar.getByRole('button', { name: fr('control.takeAgain'), exact: true }).and(page.locator(':enabled'))).waitFor({ timeout: 5_000 });
     await page.locator('#conversation').getByText('All three checks passed.').waitFor({ state: 'attached', timeout: 5_000 });
-    await page.screenshot({ path: `/shots/terminal-returned-${width}.png`, animations: 'disabled' });
+    await page.screenshot({ path: `/shots/terminal-returned-${width}-${view}.png`, animations: 'disabled' });
     const places = await page.evaluate(() => [...(window as unknown as { places: Map<string, string> }).places]);
-    assert.equal(places.length, 1, `${width}: ${JSON.stringify(places)}`);
+    assert.equal(places.length, 1, `${width}, ${view}: ${JSON.stringify(places)}`);
   }
 });
