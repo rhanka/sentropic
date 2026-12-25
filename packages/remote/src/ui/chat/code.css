@@ -17,6 +17,8 @@
   .remote-brand-family, .remote-globe { display: none; }
 }
 @media (max-width: 22.499rem) { .remote-stop { inline-size: min-content; white-space: normal; } }
+/* What is said of a stop, above its card, keeps away from the side of the screen like the rest of the page. */
+.st-appShell__topChrome > p:not(:empty) { padding: var(--st-spacing-2) var(--st-spacing-4); }
 
 /* Embedded Elements adapter. Inherit the host theme and its inverse terminal. */
 st-chat-code-workspace {
