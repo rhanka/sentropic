@@ -1392,3 +1392,38 @@ test('fix A: the broker label adopts only committed generations, never an unpers
   assert.deepEqual(adopted, [stopped]);
   assert.equal(generation.state().stateGeneration, stopped);
 });
+
+test('§4 retry: a released order is lifted under a later stop, current orders need a confirmed read', async (t) => {
+  const clock = new Clock();
+  const store = new InMemoryControlStateStore({ now: clock.now });
+  const live = await liveRuntime(t, {}, undefined, { clock, controlStateStore: store });
+  const stop = async (id: string) => {
+    const reply = await live.request('/api/v1/kill', { method: 'POST', headers: { 'Idempotency-Key': id } });
+    return { status: reply.status, retryAfter: reply.headers.get('retry-after'), body: await reply.json() as Record<string, unknown> };
+  };
+  const a = 'order-aaaaaaaaaaaaaaaa';
+  const b = 'order-bbbbbbbbbbbbbbbb';
+  const c = 'order-cccccccccccccccc';
+  assert.equal((await stop(a)).status, 200);
+  const stopped = store.snapshot().stateGeneration;
+  assert.equal((await store.permit('reactivate', stopped, 'other', undefined, 'release-aaaaaaaaaaaa')).ok, true);
+  // An older site stops again without a receipt.
+  store.mergeRow({ killed: true, state_generation: stopped + 2, control_orders: {
+    [a]: store.receipt(a)!, 'release-aaaaaaaaaaaa': store.receipt('release-aaaaaaaaaaaa')! } });
+  const lifted = await stop(a);
+  assert.equal(lifted.status, 409);
+  assert.deepEqual(lifted.body, { code: 'order-lifted', orderId: a, fenced: true, persisted: false, enforced: false, ok: false,
+    stateGeneration: String(stopped + 2) });
+  assert.equal(store.snapshot().stateGeneration, stopped + 2, 'a known retired order has no effect');
+  // A release receipt is never a stop.
+  assert.equal((await stop('release-aaaaaaaaaaaa')).body.code, 'order-conflict');
+  // Two stops after the same release are both current.
+  assert.equal((await stop(b)).status, 200);
+  assert.equal((await stop(c)).status, 200);
+  assert.equal((await stop(b)).status, 200);
+  assert.equal(store.snapshot().orderId, c);
+  // Without a confirmed read, a known current order is pending, never done.
+  t.mock.method(store, 'refresh', async () => false);
+  const pending = await stop(b);
+  assert.deepEqual([pending.status, pending.retryAfter, pending.body.code, pending.body.persisted], [503, '2', 'stop-pending', false]);
+});
