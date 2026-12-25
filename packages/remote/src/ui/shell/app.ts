@@ -214,7 +214,7 @@ function mountRemoteShell(
   let connHint: ConnState | undefined;
   const stopTexts = ['stop.sent', 'stop.unconfirmed', 'stop.noAnswer', 'stop.notSent', 'stop.signedOut'] as const;
   // What the site answered to a stop, until its state says it. `link`: the connection of then.
-  let answered: { readonly stored: boolean; readonly key: boolean; readonly link: number } | undefined;
+  let answered: { readonly stored: boolean; readonly link: number } | undefined;
   let links = 0;
   let drawn = '';
   // Recovery ceremony state: one pending recovery per connection, cleared by any restrictive latch.
@@ -292,13 +292,12 @@ function mountRemoteShell(
   }
   // While the review is open, the page behind takes no key: neither the terminal nor the chat.
   let reviewing = false;
-  const killConfirm = confirmation(chrome, 'stop.confirm', 'stop.cancel', () => { void stopEverything(killConfirm.dangerChecked()); }, undefined, {
+  const killConfirm = confirmation(chrome, 'stop.confirm', 'stop.cancel', () => { void stopEverything(); }, undefined, {
     onToggle(open) {
       reviewing = open;
       workspace.inert = open;
       remote?.visibilityChanged();
     },
-    danger: { caption: 'stop.revokeKey', effect: 'stop.revokeEffect', confirm: 'stop.confirmRevoke' },
   });
   // The person was about to stop the site, and something else closes the review.
   function dropReview() {
@@ -325,7 +324,7 @@ function mountRemoteShell(
     recoveryRestart.disabled = held || !live;
   }
 
-  async function stopEverything(revokeKey: boolean): Promise<void> {
+  async function stopEverything(): Promise<void> {
     if (stopping) return;
     holdStops(true);
     killConfirm.hide();
@@ -345,7 +344,8 @@ function mountRemoteShell(
         method: 'POST',
         credentials: 'same-origin',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ revokeKey }),
+        // Never the keys: the site bans its own with them, and no passkey opens it again then.
+        body: JSON.stringify({ revokeKey: false }),
         signal: request.signal,
       });
       const result = res.ok ? readKillResult(await res.json().catch(() => null)) : null;
@@ -354,7 +354,7 @@ function mountRemoteShell(
       if (!result) { setText(status, res.status === 401 ? 'stop.signedOut' : 'stop.unconfirmed'); return; }
       // A lock lifted while the answer was read: what is on screen is newer than this answer.
       if (lifted !== liftedStops) return;
-      answered = { stored: result.persisted, key: revokeKey, link: links };
+      answered = { stored: result.persisted, link: links };
       drawCard();
     } catch {
       if (!disposed && !signedOut && !request.signal.aborted) setText(status, 'stop.unconfirmed');
@@ -410,8 +410,6 @@ function mountRemoteShell(
     if (stored) said.push(stoppedAt(doc, connHint?.latches.killed && connHint.lastStop?.reason === 'owner-kill' ? connHint.lastStop.at : undefined));
     // Cut everywhere, and not written yet. The site takes a passkey only once it is.
     else if (stored === false) said.push({ key: 'stop.writing' });
-    // The answer has no fact about the key: only the request is certain.
-    if (stored !== undefined && answered?.key) said.push({ key: 'stop.keyRequested' });
     const lifts: RecoveryOp[] = connHint?.persisted && !connHint.brokerFencePending
       ? [...(latches?.killed ? ['reactivate'] as const : []), ...(latches?.quarantined ? ['unquarantine'] as const : [])] : [];
     const waits = latches && hasRestrictiveLatch(latches) && connHint!.persisted && connHint!.brokerFencePending;

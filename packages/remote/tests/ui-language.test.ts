@@ -30,6 +30,14 @@ test('what is away is never said to come back: nothing tells the page that it wi
   }
 });
 
+test('no message asks for a new key: after a revocation, only a new installation opens the site again', () => {
+  for (const [key, message] of entries) {
+    assert.doesNotMatch(message.en, /\b(new|renew|replace)\b[^.]*\bkeys?\b|key pair/i, key);
+    assert.doesNotMatch(message.fr, /(nouvelle|renouvel\p{L}*|remplace\p{L}*)[^.]* clés?(?!\p{L})|paire de clés/iu, key);
+  }
+  assert.ok(messages['recover.key-rotation-required'].fr.endsWith('Le site restera fermé jusqu’à une nouvelle installation.'));
+});
+
 test('no message uses an internal word or a setting name', () => {
   for (const [key, message] of entries) {
     // SESSION_NAME is the place to fill in the command, not a setting.

@@ -24,11 +24,8 @@ export const messages = {
   'stop.allName': { en: 'Stop all remote control', fr: 'Tout arrêter : contrôle à distance' },
   'stop.sent': { en: 'Stop requested. Waiting for the answer…', fr: 'Arrêt demandé. En attente de la réponse…' },
   'stop.confirm': { en: 'Confirm stop all', fr: 'Confirmer l’arrêt' },
-  'stop.confirmRevoke': { en: 'Confirm stop and revoke', fr: 'Confirmer l’arrêt et la révocation' },
   'stop.cancel': { en: 'Cancel', fr: 'Annuler' },
   'stop.explain': { en: 'Cuts remote access here and asks connected workstations to cut it too. Local programs keep running. Restarting may need someone at the workstation.', fr: 'Coupe l’accès distant ici et demande aux postes connectés de le couper aussi. Les programmes du poste continuent. Pour redémarrer, il faudra peut-être aller au poste.' },
-  'stop.revokeEffect': { en: 'Only if compromised. Permanently revokes the key this site trusts, and the keys of connections active or being checked. The workstation will need a new key.', fr: 'Seulement en cas de compromission. Révoque définitivement la clé que ce site accepte, et celles des connexions actives ou en cours de vérification. Le poste aura besoin d’une nouvelle clé.' },
-  'stop.revokeKey': { en: 'Also revoke the keys. Permanent. Only if compromised.', fr: 'Révoquer aussi les clés. Définitif. Seulement en cas de compromission.' },
   'stop.signedOut': { en: 'Not stopped: your session ended. Sign in, then stop again.', fr: 'Pas arrêté : ta session a expiré. Connecte-toi, puis arrête de nouveau.' },
   'stop.unconfirmed': { en: 'Stop unconfirmed. Try again. On the workstation: h2a remote kill', fr: 'Arrêt non confirmé. Réessaie. Sur le poste : h2a remote kill' },
   'stop.noAnswer': { en: 'No answer: everything may not be stopped. Try again, or run on your workstation: h2a remote kill', fr: 'Pas de réponse\u00a0: tout n’est peut-être pas arrêté. Réessaie, ou lance sur ton poste\u00a0: h2a remote kill' },
@@ -41,10 +38,9 @@ export const messages = {
   'stop.doneOn': { en: 'You stopped everything on {day} at {time}', fr: 'Tu as tout arrêté le {day} à {time}' },
   // The stop ended the program of the workstation too, and its start clears what was shared.
   'stop.restart': { en: 'Start Remote again on your workstation, then share your sessions again.', fr: 'Relance Remote sur ton poste, puis partage de nouveau tes sessions.' },
-  'stop.keyRequested': { en: 'Key revocation requested.', fr: 'Révocation de la clé demandée.' },
 
-  // A quarantine, and the lift of a lock
-  'lock.quarantined': { en: 'Two connections used the same key. Check the workstation. If the key was revoked, replace it and have the site trust the new one before you try again.', fr: 'Deux connexions ont utilisé la même clé. Vérifie le poste. Si la clé a été révoquée, remplace-la et fais accepter la nouvelle par le site avant de réessayer.' },
+  // A quarantine, and the lift of a lock. No passkey opens a site whose key was revoked: it takes a new installation.
+  'lock.quarantined': { en: 'Two connections used the same key. Check the workstation. If the key was revoked, the site will stay closed until a new installation.', fr: 'Deux connexions ont utilisé la même clé. Vérifie le poste. Si la clé a été révoquée, le site restera fermé jusqu’à une nouvelle installation.' },
   'recover.reactivate': { en: 'Reopen with my passkey', fr: 'Rouvrir avec ma passkey' },
   'recover.unquarantine': { en: 'Leave quarantine (passkey)', fr: 'Quitter la quarantaine (passkey)' },
   'recover.now.reactivate': { en: 'Reopening.', fr: 'Réouverture.' },
@@ -60,7 +56,7 @@ export const messages = {
   'recover.restart': { en: 'Start again', fr: 'Recommencer' },
   'recover.connection-lost': { en: 'The link was cut during the check. Start again.', fr: 'La connexion a été coupée pendant la vérification. Recommence.' },
   'recover.refused-state-changed': { en: 'The site changed during the check. Start again.', fr: 'Le site a changé pendant la vérification. Recommence.' },
-  'recover.key-rotation-required': { en: 'The workstation key is revoked. Renew the key pair first.', fr: 'La clé du poste est révoquée. Renouvelle d’abord la paire de clés.' },
+  'recover.key-rotation-required': { en: 'The workstation key is revoked. The site will stay closed until a new installation.', fr: 'La clé du poste est révoquée. Le site restera fermé jusqu’à une nouvelle installation.' },
   'recover.recovery-unavailable': { en: 'Not possible for now. Try again later.', fr: 'Impossible pour le moment. Réessaie plus tard.' },
   'recover.generic': { en: 'The site refused. Try again.', fr: 'Le site a refusé. Réessaie.' },
 

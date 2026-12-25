@@ -255,7 +255,7 @@ test('should say in one card that a stop is on its way until the site has writte
   assert.deepEqual(told(root), []);
 });
 
-test('should show what the site answered to a stop until its state says it, and send revokeKey', async (t) => {
+test('should stop the site without its keys, and show what the site answered until its state says it', async (t) => {
   const h = harness({
     killResponse: { status: 200, body: { fenced: true, persisted: false, workstationAcked: false, stateGeneration: '9007199254740993' } },
   });
@@ -266,17 +266,16 @@ test('should show what the site answered to a stop until its state says it, and 
   button(root, 'Stop all').click();
   const panel = root.querySelector<HTMLElement>('[role="group"][aria-label="Confirm stop all"]')!;
   assert.equal(panel.hidden, false);
-  const checkbox = panel.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
-  assert.ok(checkbox, 'the danger checkbox for key revocation is offered');
-  checkbox.checked = true;
+  // Without its keys the site would open for no passkey, and only a new installation would bring it back.
+  assert.equal(panel.querySelector('input, label'), null, 'nothing offers to revoke the keys');
+  assert.deepEqual([...panel.children].map((node) => node.textContent), [messages['stop.explain'].en, 'Confirm stop all', 'Cancel']);
   button(root, 'Confirm stop all').click();
   await flush();
   await flush();
   const killCalls = h.calls.filter((call) => call.url === '/api/v1/kill');
-  assert.deepEqual(killCalls.map(({ body }) => body), [{ revokeKey: true }], 'the checkbox state is sent as revokeKey');
+  assert.deepEqual(killCalls.map(({ body }) => body), [{ revokeKey: false }]);
 
-  // The answer proves that the key was asked for, never that it is revoked.
-  const answer = [messages['stop.writing'].en, 'Key revocation requested.'];
+  const answer = [messages['stop.writing'].en];
   assert.deepEqual(told(root), answer);
   // Today the site says « not confirmed » for a workstation that did stop: nothing is built on it.
   assert.doesNotMatch(root.textContent!, /confirm(ed)? this|did not confirm|9007199254740993/);
@@ -289,7 +288,7 @@ test('should show what the site answered to a stop until its state says it, and 
   h.scheduler.advance(1_000);
   sockets[1].ready();
   sockets[1].emit(connState(killed));
-  assert.deepEqual(told(root), ['You stopped everything', 'Key revocation requested.', recoveryButtonLabels.reactivate]);
+  assert.deepEqual(told(root), ['You stopped everything', recoveryButtonLabels.reactivate]);
   // Lifted from another screen while this one was cut: the next connection says that nothing is stopped any more.
   sockets[1].handlers.close({ code: 1006 });
   h.scheduler.advance(1_000);
@@ -1012,39 +1011,30 @@ test('should not re-hand a handed-off recovery ticket after the ceremony times o
   assert.equal(socket.sent.filter((record: BrowserRecord) => record.t === 'term.ctl').length, 0, 'recovery never sends an acquire');
 });
 
-test('should ask before it revokes, say what it does, and carry no choice to the next review', async (t) => {
+test('should ask before it stops, and send nothing on opening, closing or an old button', async (t) => {
   const h = harness();
   const shell = await mountShell(h);
   t.after(async () => { shell.dispose(); await h.fixture.window.happyDOM.close(); });
   const { root, window, sockets: [socket] } = h.fixture;
   const stops = () => h.calls.filter((call) => call.url === '/api/v1/kill').map((call) => call.body);
   const page = root.querySelector('st-chat-code-workspace')!;
-  const revocation = messages['stop.revokeEffect'].en;
 
-  // The box starts empty, and changes the text and the button.
   button(root, 'Stop all').click();
   const stop = root.querySelector<HTMLElement>('[role="group"][aria-label="Confirm stop all"]')!;
   assert.equal(window.document.activeElement?.textContent, messages['stop.cancel'].en, 'Enter cancels');
   assert.ok(page.closest('[inert]'), 'the terminal and the chat receive no key');
-  const box = stop.querySelector('input')!;
-  assert.equal(box.checked, false);
-  assert.equal(stop.textContent!.includes(revocation), false);
-  box.checked = true;
-  box.dispatchEvent(new window.Event('change') as unknown as Event);
-  assert.ok(stop.textContent!.includes(revocation));
-  assert.equal(stop.getAttribute('aria-label'), messages['stop.confirmRevoke'].en);
   [...stop.querySelectorAll('button')].at(-1)!.click();
   assert.deepEqual([stop.hidden, page.closest('[inert]')], [true, null]);
   button(root, 'Stop all').click();
 
-  // A lost connection closes it. The next review starts from nothing, and an old button is dead.
+  // A lost connection closes it, and an old button is dead.
   const old = [...stop.querySelectorAll('button')][0];
   socket.handlers.close({ code: 1006 });
   assert.deepEqual([stop.hidden, page.closest('[inert]')], [true, null]);
   old.click();
   button(root, 'Stop all').click();
-  assert.deepEqual([box.checked, stop.getAttribute('aria-label')], [false, 'Confirm stop all']);
-  assert.deepEqual(stops(), [], 'nothing is sent on opening, changing, closing or an old button');
+  assert.equal(stop.firstElementChild!.textContent, messages['stop.explain'].en);
+  assert.deepEqual(stops(), []);
   button(root, 'Confirm stop all').click();
   await flush();
   assert.deepEqual(stops(), [{ revokeKey: false }]);
