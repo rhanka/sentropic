@@ -7,6 +7,34 @@ const digest = (value: string) => createHash('sha256').update(value).digest('hex
 const show = (tool: string, input: object) => details({ ...ask, tool, input }, '/work')?.content;
 const month = 30 * 24 * 60 * 60 * 1000;
 
+it('names the extra permissions before a plan and marks any cut in either field', () => {
+  const plan = '# Ship\n' + 'x'.repeat(4000);
+  const allowedPrompts = [{ tool: 'Bash', prompt: 'run tests' }, { tool: 'Bash', prompt: 'deploy\nnow' }];
+  const card = show('ExitPlanMode', { plan, allowedPrompts })!;
+  expect(card.detail).toContain('Bash');
+  expect(card.detail).toContain('Bash "run tests"');
+  expect(card.detail).toContain('deploy\\nnow');
+  expect(card.target).toMatch(/^# Ship\nx+…$/);
+  const many = show('ExitPlanMode', { plan, allowedPrompts: Array(500).fill(allowedPrompts[0]) })!;
+  expect(many.detail).toMatch(/^Allowed prompts.*…$/);
+  expect(Buffer.byteLength(JSON.stringify(many.detail)) - 2).toBeLessThanOrEqual(3000);
+});
+
+it('puts the scope of commands and edits ahead of long descriptions', () => {
+  const command = { command: 'ls', description: 'x'.repeat(4000), run_in_background: true,
+    dangerouslyDisableSandbox: true, timeout: 90000 };
+  expect(show('Bash', command)?.detail).toMatch(/^Outside sandbox.*background.*90000.*…$/);
+  expect(show('Edit', { file_path: 'file', replace_all: true })?.detail).toContain('Replace all');
+  expect(show('Edit', { file_path: 'file', replace_all: false })?.detail).toBe('Edit');
+  expect(show('Bash', { command: 'ls', sandbox_policy: 'none' })?.detail).toContain('sandbox_policy');
+  expect(show('mcp__demo', { command: 'ls', recursive: true })?.target).toContain('recursive');
+  expect(show('Grep', { pattern: 'x', path: 'here', glob: '*' })?.target).toContain('glob');
+  expect(show('AskUserQuestion', { questions: [{ question: 'Q', options: [{ label: 'A', grants: ['write'] }] }] })
+    ?.detail).toContain('grants');
+  expect(show('ExitPlanMode', { plan: 'Try', allowedPrompts: [{ tool: 'Bash', prompt: 'read', all: true }] })
+    ?.detail).toContain('"all":true');
+});
+
 it('requires an active, dated permission or input wait, and only sends a display record when enabled', async () => {
   for (const enabled of [false, true]) {
     const { status, at, put, kinds, last, poll, sent } = await waiting(8, enabled);

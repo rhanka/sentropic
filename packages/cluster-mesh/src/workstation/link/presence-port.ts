@@ -15,6 +15,7 @@
  * `registerPresenceReader` in PR-H2.
  */
 
+import { screened } from '../conversation/masking.js';
 import type {
   CatalogueLaunchContext,
   CataloguePresenceSession,
@@ -72,6 +73,15 @@ function cleanAllowlistedString(value: unknown, maxLen: number): string | undefi
   return cleaned.length > maxLen ? cleaned.slice(0, maxLen) : cleaned;
 }
 
+// Check the original and any words joined by stripping controls before
+// this adapter takes its own (earlier) cut of the display label.
+function cleanLabel(value: unknown, limit: number) {
+  if (typeof value !== 'string') return;
+  const safe = screened(value);
+  const label = cleanAllowlistedString(safe, safe.length);
+  if (label) return cleanAllowlistedString(label === safe ? safe : screened(label), limit);
+}
+
 let defaultReader: PresenceReader = () => ({ sessions: [] });
 
 export function registerPresenceReader(reader: PresenceReader): void {
@@ -88,7 +98,7 @@ export function listPresenceWithDiagnostics(
 export function sanitizePresenceForMirror(
   session: CataloguePresenceSession,
 ): MirroredPresenceSummary {
-  const workspaceLabel = cleanAllowlistedString(
+  const workspaceLabel = cleanLabel(
     session.workspace?.label,
     MIRROR_FIELD_PLAN.workspaceLabel,
   );
@@ -101,7 +111,7 @@ export function sanitizePresenceForMirror(
     MIRROR_FIELD_PLAN.heartbeatAt,
   );
   return {
-    name: cleanAllowlistedString(session.name, MIRROR_FIELD_PLAN.name),
+    name: cleanLabel(session.name, MIRROR_FIELD_PLAN.name),
     workspace: workspaceLabel ? { label: workspaceLabel } : undefined,
     host: cleanAllowlistedString(session.host, MIRROR_FIELD_PLAN.host),
     workStatus: cleanAllowlistedString(session.workStatus, MIRROR_FIELD_PLAN.workStatus),

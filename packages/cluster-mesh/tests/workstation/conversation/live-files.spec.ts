@@ -8,6 +8,16 @@ import { LiveTextFiles } from '../../../src/workstation/conversation/live-files.
 import { answer, fakeClaude, sample, SESSION, temporaryFolder, turnEnd, user } from './fixtures.js';
 import { Reader, start, until, wait } from './reader.js';
 
+const fault = vi.hoisted(() => ({ remove: (_path: string) => {}, move: (_to: string) => {} }));
+vi.mock('node:fs', async load => {
+  const fs = await load<typeof import('node:fs')>();
+  return { ...fs,
+    unlinkSync(path: string) { fault.remove(path); fs.unlinkSync(path); },
+    linkSync(from: string, to: string) { fault.move(to); fs.linkSync(from, to); },
+    renameSync(from: string, to: string) { fault.move(to); fs.renameSync(from, to); },
+  };
+});
+
 function setup(notices = false) {
   const root = temporaryFolder();
   const dir = join(root, 'sentropic', 'live-text');
@@ -17,6 +27,83 @@ function setup(notices = false) {
   const write = (raw: string | Buffer) => writeFileSync(file('live'), raw, { mode: 0o600 });
   return { root, dir, file, files, reader, write };
 }
+
+describe('exclusive answer files', () => {
+  const id = '67d7b090-76ea-411a-a0e4-b092c2717e6b';
+  async function offer() {
+    const { reader, file, dir } = setup(true);
+    await reader.renew();
+    writeFileSync(file('ask'), JSON.stringify({ v: 1, source: 'claude-code', session: SESSION,
+      since: 1, at: 1, asks: [] }), { mode: 0o600 });
+    const ask = await reader.readAsk();
+    const receipt = reader.publish(ask!, id, 'choice');
+    if (typeof receipt === 'string') throw new Error(receipt);
+    return { reader, dir, receipt, path: (kind: string) => file(id + '.' + kind) };
+  }
+
+  it.each(['taken', 'back'])('recovers a failed part unlink before proving %s', async winner => {
+    let failures = 0;
+    fault.remove = path => { if (path.endsWith('.part') && failures++ < 2) throw new Error('busy'); };
+    const { reader, receipt, path, dir } = await offer();
+    try {
+      expect(lstatSync(path('part')).ino).toBe(lstatSync(path('answer')).ino);
+      expect(receipt.check(false)).toBeNull();
+      if (winner === 'taken') renameSync(path('answer'), path('taken'));
+      expect(receipt.check(true)).toBe(winner);
+    } finally { fault.remove = () => {}; await reader.close(); }
+    expect(readdirSync(dir)).toEqual([]);
+  });
+
+  it('never replaces a back file created at the instant of retraction', async () => {
+    const { reader, receipt, path } = await offer();
+    fault.move = to => { if (to.endsWith('.back')) writeFileSync(to, 'other', { flag: 'wx', mode: 0o600 }); };
+    try {
+      expect(receipt.check(true)).toBe('unproved');
+      expect(readFileSync(path('back'), 'utf8')).toBe('other');
+      expect(existsSync(path('answer'))).toBe(false);
+    } finally { fault.move = () => {}; await reader.close(); }
+  });
+
+  it('honours a hook rename between linking the back file and unlinking the answer', async () => {
+    const { reader, receipt, path, dir } = await offer();
+    fault.remove = name => { if (name.endsWith('.answer')) renameSync(name, path('taken')); };
+    try { expect(receipt.check(true)).toBe('taken'); }
+    finally { fault.remove = () => {}; await reader.close(); }
+    expect(readdirSync(dir)).toEqual([]);
+  });
+
+  it.each(['busy', 'gone'])('requires proof of withdrawal when the answer unlink fails (%s)', async faultKind => {
+    const { reader, receipt, path, dir } = await offer();
+    fault.remove = name => {
+      if (!name.endsWith('.answer')) return;
+      fault.remove = () => {};
+      if (faultKind === 'gone') unlinkSync(path('answer'));
+      throw new Error(faultKind);
+    };
+    try { expect(receipt.check(true)).toBe(faultKind === 'busy' ? 'back' : 'unproved'); }
+    finally { fault.remove = () => {}; await reader.close(); }
+    expect(readdirSync(dir)).toEqual([]);
+  });
+
+  it('sweeps both expired names after an interrupted link, preserving fresh or unrelated links', async () => {
+    const { dir, reader } = setup();
+    mkdirSync(dir, { mode: 0o700, recursive: true });
+    function pair(session: string, from: string, to: string, expired = true) {
+      const prefix = join(dir, session + '.' + id + '.');
+      writeFileSync(prefix + from, 'choice', { mode: 0o600 });
+      linkSync(prefix + from, prefix + to);
+      if (expired) utimesSync(prefix + from, 1, 1);
+    }
+    pair('new-wait', 'part', 'answer', false);
+    pair('other-id', 'answer', 'unrelated');
+    const keep = readdirSync(dir);
+    for (const from of ['part', 'back']) for (const to of ['answer', 'taken']) {
+      pair(from + '-' + to, from, to);
+    }
+    try { await reader.renew(); } finally { await reader.close(); }
+    expect(readdirSync(dir)).toEqual(keep);
+  });
+});
 
 describe('one private request per followed Claude session', () => {
   it('reads a completed text and a bounded request only under the same private lease', async () => {

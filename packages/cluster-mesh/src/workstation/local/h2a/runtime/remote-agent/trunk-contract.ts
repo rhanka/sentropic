@@ -36,6 +36,7 @@
  */
 
 import { normalizeWireWorkspaceId } from "../../../../catalogue-privacy/index.js";
+import { screenedCatalogueRow } from "../../../../conversation/wire-screen.js";
 import {
   CATALOGUE_DELTA_MAX_ENTRIES,
   CATALOGUE_PART_MAX_ROWS,
@@ -274,7 +275,7 @@ export function createStaticTrunkContractProvider(
       typeof source["workspaceId"] === "string" ? source["workspaceId"] : undefined
     );
     if (workspaceId !== undefined) out["workspaceId"] = workspaceId;
-    return out;
+    return screenedCatalogueRow(out);
   }
 
   function compareWireSid(a: WireRow, b: WireRow): number {

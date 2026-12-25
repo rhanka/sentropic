@@ -35,6 +35,7 @@
  *   authorized RA-1 rows, bounded by rows-per-part and by encoded bytes.
  */
 
+import { screenedCatalogueRow } from "../conversation/wire-screen.js";
 import {
   CATALOGUE_DELTA_MAX_ENTRIES,
   CATALOGUE_PART_MAX_ROWS,
@@ -269,7 +270,7 @@ export function createStaticTrunkContractProvider(
     if (source["generation"] !== undefined) out["generation"] = source["generation"];
     if (source["incarnation"] !== undefined) out["incarnation"] = source["incarnation"];
     if (source["shareRevision"] !== undefined) out["shareRevision"] = source["shareRevision"];
-    return out;
+    return screenedCatalogueRow(out);
   }
 
   function compareWireSid(a: WireRow, b: WireRow): number {
