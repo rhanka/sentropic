@@ -61,9 +61,6 @@ export function permission(req: CommandRequest, store: CommandStore, row: Reserv
       entry.event.data.detail === detail && entry.event.data.scope === scope && entry.event.data.target === target &&
       entry.event.data.argsDigest === argsDigest && entry.event.data.expiresAt === expiresAt &&
       now() < expiresAt && now() < deadline,
-    consume: () => {
-      delete item.requestId;
-      delete item.approvalId;
-    },
+    consume: () => feed.withdraw(item),
   };
 }

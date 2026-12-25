@@ -47,6 +47,20 @@ export class ChatFeed {
   /** The request ended on the workstation: resolved, or with its turn. */
   retired?: (messageId: string, displayId?: string) => void;
   notice?: ChatEvent;
+  #offerRevision = 0;
+
+  get offerRevision() { return this.#offerRevision; }
+
+  // Coalesce changes without queuing handles. A slow or returning reader gets the current set.
+  #offersChanged() {
+    this.#offerRevision++;
+    queueMicrotask(() => this.#reader?.wake());
+  }
+
+  offers(now: number): ChatEvent {
+    const approvalIds = this.pending(now).flatMap(item => item.approvalId ? [item.approvalId] : []);
+    return { eventType: 'status', streamId: 'view:offers', sequence: 1, data: { state: 'approval_offers', approvalIds } };
+  }
 
   notify(receipt: Fields) {
     this.notice = { eventType: 'status', streamId: 'view:' + randomBytes(12).toString('hex'),
@@ -94,7 +108,10 @@ export class ChatFeed {
   pending(now: number): Pending[] {
     const rows = this.store.entries(now);
     for (const [id, pending] of this.#pending) {
-      if (!rows.includes(pending.entry) || pending.deadline <= now) this.#pending.delete(id);
+      if (!rows.includes(pending.entry) || pending.deadline <= now) {
+        if (pending.approvalId) this.#offersChanged();
+        this.#pending.delete(id);
+      }
     }
     return [...this.#pending.values()];
   }
@@ -125,11 +142,14 @@ export class ChatFeed {
     }
   }
 
+  withdraw(item: Pending) {
+    if (item.approvalId) this.#offersChanged();
+    delete item.requestId;
+    delete item.approvalId;
+  }
+
   invalidate() {
-    for (const pending of this.#pending.values()) {
-      delete pending.requestId;
-      delete pending.approvalId;
-    }
+    for (const pending of this.#pending.values()) this.withdraw(pending);
   }
 
   /** Reconsider only suppressed offers that still belong to the current qualified snapshot. */
@@ -142,6 +162,7 @@ export class ChatFeed {
       if (!this.claimed?.({ messageId: streamId, displayId: String(data.displayId),
         requestId: item.requestId, expiresAt: item.until }, now)) {
         item.approvalId = randomBytes(24).toString('base64url');
+        this.#offersChanged();
       }
     }
   }
@@ -253,15 +274,24 @@ export class ChatFeed {
         item.requestId = requestId;
         if (!answered) item.approvalId = randomBytes(24).toString('base64url');
       }
+      const previous = this.#pending.get(id);
+      if (previous) this.withdraw(previous);
       this.#pending.set(id, item);
     }
     if (state === 'approval_resolved') {
-      this.#pending.delete(String(displayId));
+      const resolved = this.#pending.get(String(displayId));
+      if (resolved?.entry.event.streamId === event.streamId) {
+        this.withdraw(resolved);
+        this.#pending.delete(String(displayId));
+      }
       this.#deadlines.delete(event.streamId + ' ' + String(displayId));
       this.retired?.(event.streamId, String(displayId));
     }
     if (event.eventType === 'done') {
-      for (const [id, item] of this.#pending) if (item.entry.event.streamId === event.streamId) this.#pending.delete(id);
+      for (const [id, item] of this.#pending) if (item.entry.event.streamId === event.streamId) {
+        this.withdraw(item);
+        this.#pending.delete(id);
+      }
       for (const [id, { turn }] of this.#deadlines) if (turn === event.streamId) this.#deadlines.delete(id);
       this.retired?.(event.streamId);
     }

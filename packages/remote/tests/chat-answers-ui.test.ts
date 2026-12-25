@@ -385,6 +385,22 @@ test('after a cut the page is never offered its answer again, and a request that
   });
 });
 
+test('a live offer update withdraws the old controls and rereads a fresh handle on rollback', async t => {
+  const f = await reading(t, cards.bash);
+  f.take();
+  await f.say({ state: 'approval_offers', approvalIds: [] });
+  assert.deepEqual(f.buttons(), [THERE]);
+  const approvalId = 'x'.repeat(32);
+  const events = [{ type: 'status', streamId: 'view:1', sequence: 1, data: able },
+    ...turnOf(but(cards.bash, { approvalId }))];
+  f.site.next.bootstrap = { events: events.map(({ type, ...row }) => ({ ...row, eventType: type })) };
+  await f.say({ state: 'approval_offers', approvalIds: [approvalId] });
+  await f.wait(1000);
+  await f.wait(QUIET_MS);
+  await f.tap(YES);
+  assert.deepEqual(f.posts().map(post => post.body.approvalId), [approvalId]);
+});
+
 test('two taps before the page draws again send one answer, and a key that is held down none', async (t) => {
   for (const control of [true, false]) await t.test(control ? 'with control' : 'before control comes', async (t) => {
     const f = await reading(t, cards.bash);
