@@ -156,6 +156,7 @@ export async function runEnrolmentCeremony(opts: RunCeremonyOptions): Promise<Ru
     nodeId: opened.nodeId,
     enrolmentRef: outcome.enrolmentRef,
     fingerprint: opened.fingerprint,
+    clientVersion: opts.clientMeta.clientVersion,
     hardExpiresAt: outcome.hardExpiresAt,
     refreshExpiresAt: outcome.refreshExpiresAt,
     enrolledAt: (opts.nowIso ?? (() => new Date().toISOString()))(),

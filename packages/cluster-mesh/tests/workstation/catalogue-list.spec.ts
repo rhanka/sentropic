@@ -1,7 +1,14 @@
+import { HISTORY_CONSENT } from '../../src/workstation/conversation/consent.js';
+import { existsSync, writeFileSync } from 'node:fs';
+import { inputLogFilePath } from '../../src/workstation/local/h2a/runtime/remote-agent/terminal-input-log.js';
+import { setRemoteControlKillFlag } from '../../src/workstation/local/h2a/runtime/remote-agent/service.js';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
-import { clearShareOptIn, nativeCatalogueSid, setSessionExcluded, setShareOptIn } from '../../src/workstation/link/index.js';
+import {
+  clearShareOptIn, nativeCatalogueSid, resolveShareAllowlistFilePath, setSessionExcluded, setShareOptIn,
+} from '../../src/workstation/link/index.js';
 import { createCatalogueProjector as link, type RemoteNativeInventory } from '../../src/workstation/link/catalogue-watch.js';
 import { createCatalogueProjector as local } from '../../src/workstation/local/h2a/runtime/remote-agent/catalogue-watch.js';
+import { holdControl } from './fixtures/held-control.js';
 import { createRemoteAgentSandbox } from './fixtures/remote-agent-sandbox.js';
 
 const native = { id: 'demo', generation: 'g1', incarnation: 'i1', status: 'running', socketPath: '/demo' } as const;
@@ -19,7 +26,10 @@ function presence() {
 
 afterEach(() => { vi.useRealTimers(); });
 
-describe.each([['link', link], ['local', local]] as const)('%s session list', (_, create) => {
+// The automatic start confirms every share again. It must keep the same list behaviour.
+const automatic: typeof local = options => local({ ...options, automatic: { selected: () => true, withheld: () => {} } });
+
+describe.each([['link', link], ['local', local], ['automatic', automatic]] as const)('%s session list', (_, create) => {
   async function watching(presences: ReturnType<typeof presence>[] = []) {
     const box = createRemoteAgentSandbox();
     vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
@@ -31,7 +41,7 @@ describe.each([['link', link], ['local', local]] as const)('%s session list', (_
     watch.onUnavailable(unavailable);
     function grant() {
       const result = setShareOptIn({ ...box, sid, hostGeneration: 'g1', incarnation: 'i1',
-        liveChat: true, historyConsent: 'unmasked-history-v1' });
+        liveChat: true, historyConsent: HISTORY_CONSENT });
       if (!result.ok) throw new Error(result.message);
       return result.entry.shareRevision;
     }
@@ -42,6 +52,73 @@ describe.each([['link', link], ['local', local]] as const)('%s session list', (_
     expect(row()).toMatchObject({ operable: true, shareRevision: revision });
     return { box, watch, emit, unavailable, read, row, revision, grant };
   }
+
+  async function controlling(leaseMs = 60_000) {
+    const { box, watch, read, revision, grant } = await watching();
+    read.mockResolvedValueOnce(good);
+    return { box, watch, read, grant, ...await holdControl(box, watch, native, revision, leaseMs) };
+  }
+
+  it('keeps the same epoch through a 20 s loss, awaiting a complete list and sync before input', async () => {
+    const { drop, held, open, watch, read, bridge, frame, key, port, sendControl } = await controlling();
+    drop();
+    bridge.onRecord!(2, key);
+    await advance(20_000);
+    expect(held()).toBe(1);
+    const dispatch = vi.fn();
+    expect(watch.withShareAllowed(sid, dispatch, frame)).toMatchObject({ allowed: false, reason: 'catalogue-stale' });
+    expect(dispatch).not.toHaveBeenCalled();
+    watch.startWatch(vi.fn());
+    await advance(250); // incomplete first poll
+    expect(held()).toBe(1);
+    await open();
+    expect(sendControl).toHaveBeenLastCalledWith(expect.objectContaining({ t: 'err', code: 'catalogue-stale' }));
+    read.mockResolvedValue(good);
+    await advance(1750);
+    await open();
+    bridge.onRecord!(2, key);
+    await advance(0);
+    expect(port.write).not.toHaveBeenCalled();
+    bridge.onRecord!(2, { ...frame, t: 'term.in.sync', epoch: 1, lastAckedInSeq: 0 });
+    await advance(0);
+    expect(sendControl).toHaveBeenLastCalledWith(expect.objectContaining({ t: 'term.in.synced', epoch: 1 }));
+    bridge.onRecord!(2, key);
+    await advance(10_000);
+    expect(port.write).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ epoch: 1 }), 'a');
+    expect(held()).toBe(1);
+  });
+
+  it.each([
+    ['grace', 30_000], ['lease', 6000], ['stale', 10_000], ['stale on return', 10_000],
+    ['withdrawal', 500], ['revision', 500], ['exit', 500], ['exit on return', 500],
+    ['incarnation', 500], ['kill', 500], ['stop', 500], ['expiry', 500],
+  ] as const)(
+    'ends control at the first applicable limit (%s)', async (cause, limit) => {
+      const { drop, held, box, bridge, port, grant, watch, read } = await controlling(cause === 'lease' ? 6000 : 60_000);
+      if (cause !== 'stale') drop();
+      if (cause === 'stale on return') watch.startWatch(vi.fn());
+      const log = inputLogFilePath(box.root, 'test', sid, 'g1', 'i1');
+      await advance(limit - 1);
+      expect(held()).toBe(1);
+      expect(existsSync(log)).toBe(true);
+      if (cause === 'withdrawal' || cause === 'revision') expect(clearShareOptIn(sid, box).ok).toBe(true);
+      if (cause === 'revision') grant();
+      if (cause === 'kill') setRemoteControlKillFlag(box.root);
+      if (cause === 'exit on return') {
+        read.mockResolvedValueOnce({ complete: true, sessions: [] });
+        watch.startWatch(vi.fn());
+      }
+      if (cause === 'stop' || cause === 'expiry') {
+        bridge.onLinkTerminated!({ cause: cause === 'stop' ? 'stopped' : 'hard-expired', at: Date.now() });
+      }
+      if (cause === 'exit' || cause === 'incarnation') {
+        const state = await port.state();
+        port.state.mockResolvedValue({ ...state, ...(cause === 'exit' ? { status: 'exited' } : { incarnation: 'i2' }) });
+      }
+      await advance(1);
+      expect(held()).toBe(0);
+      if (cause.startsWith('exit') || cause === 'incarnation') expect(existsSync(log)).toBe(false);
+    });
 
   it.each([1, 3])('keeps the open session through %i missed polls without an inoperable delta', async count => {
     const { emit, unavailable, read, row } = await watching();
@@ -62,11 +139,45 @@ describe.each([['link', link], ['local', local]] as const)('%s session list', (_
     read.mockImplementationOnce(() => new Promise(resolve => { reply = resolve; }));
     await advance(1);
     expect(row()).toMatchObject({ operable: false, state: 'unknown' });
-    expect(watch.withLiveChatAllowed(sid, revision, vi.fn()).allowed).toBe(false);
-    expect(unavailable).not.toHaveBeenCalled();
+    const send = vi.fn();
+    const stale = { allowed: false, reason: 'catalogue-stale' };
+    expect(watch.withLiveChatAllowed(sid, revision, send)).toEqual(stale);
+    expect(watch.withShareAllowed(sid, send, { shareRevision: revision })).toEqual(stale);
+    expect(await watch.resolveOpen(sid)).toEqual({ ok: false, sid, reason: 'catalogue-stale' });
+    expect(send).not.toHaveBeenCalled();
+    expect(unavailable).toHaveBeenCalledExactlyOnceWith({ sid, reason: 'catalogue-stale' });
     reply(good);
     await advance(0);
     expect(row()?.operable).toBe(true);
+    expect(watch.withShareAllowed(sid, send, { shareRevision: revision }).allowed).toBe(true);
+    expect(send).toHaveBeenCalledOnce();
+  });
+
+  it('checks age before the timer runs, even when the very first follow-up poll hangs', async () => {
+    const { watch, read, revision } = await watching();
+    read.mockImplementation(() => new Promise(() => {}));
+    await advance(2_000);
+    vi.setSystemTime(Date.now() + 8_000);
+    const send = vi.fn();
+    expect(watch.withShareAllowed(sid, send)).toEqual({ allowed: false, reason: 'catalogue-stale' });
+    expect(watch.withLiveChatAllowed(sid, revision, send)).toEqual({ allowed: false, reason: 'catalogue-stale' });
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('distinguishes expiry, a changed revision, withdrawal and a different incarnation', async () => {
+    const { watch, revision, box } = await watching();
+    await advance(10_000);
+    const send = vi.fn();
+    const gate = () => watch.withShareAllowed(sid, send, { shareRevision: revision });
+    expect(gate()).toEqual({ allowed: false, reason: 'catalogue-stale' });
+    expect(clearShareOptIn(sid, box).ok).toBe(true);
+    expect(gate()).toEqual({ allowed: false, reason: 'excluded' });
+    for (const [incarnation, reason] of [['i1', 'stale-share-revision'], ['i2', 'stale-incarnation']] as const) {
+      expect(setShareOptIn({ ...box, sid, hostGeneration: 'g1', incarnation }).ok).toBe(true);
+      expect(gate()).toEqual({ allowed: false, reason });
+      expect(watch.withLiveChatAllowed(sid, revision, send)).toEqual({ allowed: false, reason });
+    }
+    expect(send).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -74,13 +185,17 @@ describe.each([['link', link], ['local', local]] as const)('%s session list', (_
     ['explicit exit', { complete: false, sessions: [{ ...native, status: 'exited' }] }],
     ['replacement', { complete: false, sessions: [{ ...native, incarnation: 'i2' }] }],
     ['owner listing only a sibling', { complete: false, sessions: [{ ...native, id: 'sibling' }] }],
-  ] as const)('honours %s during missed polls', async (_, reply) => {
-    const { read, row, unavailable } = await watching();
+  ] as const)('honours %s during missed polls', async (reason, reply) => {
+    const { read, row, unavailable, revision } = await watching();
     await advance(2_000);
     expect(row()?.operable).toBe(true);
     read.mockResolvedValueOnce(reply);
     await advance(2_000);
-    expect(row()?.shareRevision).toBeUndefined();
+    // After an end, no conversation is left for the automatic start to confirm in a complete list.
+    const kept = create === local || (create === automatic && !reply.complete);
+    if (kept && reason !== 'replacement') {
+      expect(row()).toMatchObject({ operable: false, workStatus: 'done', shareRevision: revision });
+    } else expect(row()?.shareRevision).toBeUndefined();
     await advance(2_000);
     expect(unavailable).toHaveBeenCalledExactlyOnceWith({ sid, reason: 'exit', generation: 'g1', incarnation: 'i1' });
     expect(row()?.operable).not.toBe(true);
@@ -100,26 +215,70 @@ describe.each([['link', link], ['local', local]] as const)('%s session list', (_
     expect(row()?.operable).not.toBe(true);
   });
 
+  it('keeps the withdrawal reason after missed polls drop the owner from the private index', async () => {
+    const { box, watch, revision } = await watching();
+    const send = vi.fn();
+    function denied(reason: string) {
+      expect(watch.withShareAllowed(sid, send, { shareRevision: revision })).toEqual({ allowed: false, reason });
+      expect(watch.withLiveChatAllowed(sid, revision, send)).toEqual({ allowed: false, reason });
+    }
+    await advance(2_000);
+    expect(clearShareOptIn(sid, box).ok).toBe(true);
+    denied('excluded');
+    await advance(2_000);
+    denied('excluded');
+    await advance(2_000);
+    denied('excluded');
+    writeFileSync(resolveShareAllowlistFilePath(box), 'broken');
+    denied('share-allowlist-unavailable');
+    expect(send).not.toHaveBeenCalled();
+  });
+
   it('loses the old grant on withdrawal and cannot activate a new one on a missed poll', async () => {
-    const { box, watch, row, revision, grant, read } = await watching();
+    const { box, watch, row, revision, grant, read, unavailable } = await watching();
     await advance(2_000);
     expect(row()?.operable).toBe(true);
     expect(clearShareOptIn(sid, box).ok).toBe(true);
     await advance(2_000);
+    expect(unavailable).toHaveBeenCalledExactlyOnceWith({ sid, reason: 'excluded' });
     expect(row()?.operable).not.toBe(true);
     const next = grant();
     await advance(2_000);
     expect(row()?.operable).not.toBe(true);
     expect(row()?.shareRevision).not.toBe(next);
     const send = vi.fn();
+    const missing = { allowed: false, reason: 'not-operable' };
     for (const shareRevision of [revision, next]) {
-      expect(watch.withLiveChatAllowed(sid, shareRevision, send).allowed).toBe(false);
-      expect(watch.withShareAllowed(sid, send, { shareRevision }).allowed).toBe(false);
+      expect(watch.withLiveChatAllowed(sid, shareRevision, send)).toEqual(missing);
+      expect(watch.withShareAllowed(sid, send, { shareRevision })).toEqual(missing);
     }
     expect(send).not.toHaveBeenCalled();
     read.mockResolvedValue(good);
     await advance(2_000);
     expect(row()).toMatchObject({ operable: true, shareRevision: next });
+  });
+
+  it('closes on withdrawal even if the partial inventory still contains the session', async () => {
+    const { box, read, unavailable } = await watching();
+    read.mockResolvedValue({ complete: false, sessions: [native] });
+    await advance(2_000);
+    expect(clearShareOptIn(sid, box).ok).toBe(true);
+    await advance(2_000);
+    expect(unavailable).toHaveBeenCalledExactlyOnceWith({ sid, reason: 'excluded' });
+  });
+
+  it('does not renew a list with a partial result that still contains the session', async () => {
+    const { watch, read, row, revision, unavailable } = await watching();
+    read.mockResolvedValue({ complete: false, sessions: [native] });
+    await advance(9_999);
+    expect(row()?.operable).toBe(true);
+    await advance(1);
+    expect(row()).toMatchObject({ operable: false, state: 'unknown' });
+    expect(unavailable).toHaveBeenCalledExactlyOnceWith({ sid, reason: 'catalogue-stale' });
+    expect(watch.withShareAllowed(sid, vi.fn(), { shareRevision: revision })).toEqual({ allowed: false, reason: 'catalogue-stale' });
+    read.mockResolvedValue(good);
+    await advance(2_000);
+    expect(row()?.operable).toBe(true);
   });
 
   it.each(['sync', 'event'])('honours revocation by %s after losing the owner and its presence', async via => {
@@ -180,8 +339,8 @@ describe.each([['link', link], ['local', local]] as const)('%s session list', (_
     expect(row()).toMatchObject({ operable: false, state: 'unknown' });
     await advance(6_000);
     expect(row()).toMatchObject({ operable: false, state: 'unknown' });
-    expect(watch.withShareAllowed(sid, vi.fn(), { shareRevision: revision }).allowed).toBe(false);
-    expect(unavailable).not.toHaveBeenCalled();
+    expect(watch.withShareAllowed(sid, vi.fn(), { shareRevision: revision })).toEqual({ allowed: false, reason: 'catalogue-stale' });
+    expect(unavailable).toHaveBeenCalledExactlyOnceWith({ sid, reason: 'catalogue-stale' });
   });
 
   it.each(['sync', 'event'])('blocks a revoked instance immediately via %s while a poll hangs', async via => {

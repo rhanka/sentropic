@@ -225,7 +225,7 @@ describe('RM-E public HTTP mount (one /apps module)', () => {
       const { key, approved } = await enrolNode(fixture);
       const record = approved.enrolment;
       await doRefresh(fixture, key, record, {
-        clientMeta: { clientVersion: 'h2a/1.0.0', platform: 'linux', arch: 'x64' },
+        clientMeta: { clientVersion: 'other/1.0.0', platform: 'linux', arch: 'x64' },
       });
       const pending = await fixture.authority.store.findEnrolment(record.enrolmentRef);
       expect(pending?.stepUpRequired).toBe(true);
@@ -474,7 +474,7 @@ describe('RM-E public HTTP mount (one /apps module)', () => {
       const { key, approved } = await enrolNode(fixture);
       const record = approved.enrolment;
       await doRefresh(fixture, key, record, {
-        clientMeta: { clientVersion: 'h2a/1.0.0', platform: 'linux', arch: 'x64' },
+        clientMeta: { clientVersion: 'other/1.0.0', platform: 'linux', arch: 'x64' },
       });
       const pending = await fixture.authority.store.findEnrolment(record.enrolmentRef);
       const other = await postJson(app, '/enrolment/v1/step-up/view', {
@@ -550,4 +550,25 @@ describe('RM-E public HTTP mount (one /apps module)', () => {
       fixture.close();
     }
   });
+});
+
+it.each(['', 'example/'])('records %s0.98.12 → 1.0.0 without another verification or promoting an unconfirmed habit', async name => {
+  const fixture = await makeAuthority();
+  try {
+    const clientMeta = { ...CLIENT_META, clientVersion: name + '0.98.12' };
+    const { key, approved } = await enrolNode(fixture, { clientMeta });
+    const record = approved.enrolment;
+    fixture.clock.advanceMs(1000);
+    const upgraded = { ...clientMeta, clientVersion: name + '1.0.0' };
+    const result = await doRefresh(fixture, key, record, { clientMeta: upgraded });
+    expect(result).toMatchObject({ ok: true, value: { stepUpRequired: false } });
+    const profile = await fixture.authority.store.readHabitProfile(record);
+    expect(profile.lastObserved?.clientMeta).toEqual(upgraded);
+    expect(profile.knownFingerprints).toMatchObject([{ clientFamily: name + '0', lastSeenAt: fixture.clock.nowIso() }]);
+    expect(await doRefresh(fixture, key, record, {
+      clientMeta: { ...upgraded, clientVersion: 'different/1.0.0' },
+    })).toMatchObject({ ok: true, value: { stepUpRequired: true } });
+  } finally {
+    fixture.close();
+  }
 });

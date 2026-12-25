@@ -18,7 +18,6 @@ import {
   fsyncSync,
   mkdirSync,
   openSync,
-  readFileSync,
   renameSync,
   rmSync,
   writeSync
@@ -26,9 +25,12 @@ import {
 import { join } from "node:path";
 
 import { syncDirectory } from "../identity/durable.js";
+import { readRemoteControlKillFlag, remoteControlKillFlagFile } from "../../../../consent/stop-state.js";
+import { cancelAutomaticStart } from "../../../remote-setting.js";
+import { claudeProof, sameOwner, type FindClaude } from "./resume-shares.js";
 import { drainHandoffs, WITHDRAWAL_PENDING } from "../../../../conversation/handoff.js";
 import { clearQualifiedClockAnchor } from "./qualified-clock-anchor.js";
-import { invalidateRunnerAuthority } from "./runner-authority-store.js";
+import { invalidateRunnerAuthority, readBootMs } from "./runner-authority-store.js";
 
 import {
   isRemoteControlEnabled,
@@ -38,14 +40,17 @@ import {
   resolveRemoteControlEnabled
 } from "./flag.js";
 import { validateSessionTarget, type ExclusionsLocationOptions } from "./exclusions.js";
-import { readLinkStatusFile, writeLinkStatusFile, type TrunkLinkRefusal, type TrunkLinkStatus } from "./trunk-client.js";
+import { readLinkStatusFile, writeLinkStatusFile, RESUME_HOLD_OFF_MS, type TrunkLinkRefusal, type TrunkLinkStatus } from "./trunk-client.js";
 import { readShareAllowlist, revokeAllShareOptIns, setShareOptIn, shareStoreStamp } from "./share-allowlist.js";
-import { askConversationConsent, HISTORY_CONSENT, type ConversationAnswer } from "../../../../conversation/consent.js";
-import { isRemoteRunnerSlotLive } from "./runner-control.js";
+import { ANSWER_NOTICE, askConversationConsent, HISTORY_CONSENT, MASKING_NOTICE, type ConversationAnswer } from "../../../../conversation/consent.js";
+import { runnerMayBeRunning } from "./runner-control.js";
+import { acquireRunnerLock } from "./runner-lock.js";
+import { clearTrunkPongAnchor, obsoletePongAnchor, readTrunkPongAnchorBootMs } from "./trunk-pong-anchor.js";
 import { ownerAccessWarningLines } from "./up-runner.js";
 import { revokeAllSessionShares, revokeSessionShare } from "./share-revocation.js";
 import {
   disableRemoteControlServing,
+  withServingLock,
   readRemoteControlServingState
 } from "./serving-state.js";
 import { readRemoteControlStatus, remoteControlStatusLine, type RemoteControlStatus } from "./status.js";
@@ -56,6 +61,8 @@ import {
 } from "./catalogue-watch.js";
 import { isInternalCompanionNativeId } from "./catalogue.js";
 import { isCanonicalCatalogueSid } from "./wire-ids.js";
+
+export { readRemoteControlKillFlag, remoteControlKillFlagFile };
 
 export const REMOTE_CONTROL_VERBS = [
   "up",
@@ -98,10 +105,6 @@ export function remoteControlUnknownMessage(sub: string): string {
   return `h2a remote: unknown subcommand "${sub}" (${REMOTE_CONTROL_GROUP.join(", ")})`;
 }
 
-export function remoteControlKillFlagFile(root: string): string {
-  return join(root, "remote-control", "kill");
-}
-
 /**
  * Durably write one private JSON document: a fresh `0600` temp file, `fsync` on
  * the file, an atomic `rename` over the target, then `fsync` on the directory
@@ -135,9 +138,9 @@ function writeDurablePrivateJson(dir: string, file: string, payload: unknown): v
 
 export function setRemoteControlKillFlag(root: string): string {
   const dir = join(root, "remote-control");
-  const file = join(dir, "kill");
+  const file = remoteControlKillFlagFile(root);
   drainHandoffs(root, "immediate");
-  writeDurablePrivateJson(dir, file, { at: new Date().toISOString() });
+  withServingLock(dir, () => writeDurablePrivateJson(dir, file, { at: new Date().toISOString() }));
   drainHandoffs(root, "immediate");
   return file;
 }
@@ -150,20 +153,24 @@ export class RemoteControlKillNotDurable extends Error {
 /** Retire both parts of the native effect gate before any confirmation wait.
  * A failed removal must not prevent the other removal or closing the link. */
 export function retireRunnerAuthority(root: string, options: ExclusionsLocationOptions): boolean {
-  let cleared = true;
-  try { invalidateRunnerAuthority(options); } catch { cleared = false; }
-  try { clearQualifiedClockAnchor({ root }); } catch { cleared = false; }
-  return cleared;
+  const retired = invalidateRunnerAuthority(options);
+  return clearQualifiedClockAnchor({ root }) && retired;
+}
+
+/** Explicit down with no worker to run TrunkClient.stop(). Claim the slot
+ * so a concurrent up cannot lose its own crash guard. */
+export function clearIdleTrunkPongAnchor(root: string, options: ExclusionsLocationOptions): void {
+  if (readTrunkPongAnchorBootMs(root) === null || runnerMayBeRunning(options)) return;
+  const slot = acquireRunnerLock({ ...options, waitMs: 0 });
+  if (!slot.ok) return;
+  try {
+    if (obsoletePongAnchor(root, readBootMs(options), RESUME_HOLD_OFF_MS)) clearTrunkPongAnchor(root);
+  } finally { slot.handle.release(); }
 }
 
 /**
- * BRIEF §3 "Startup rules": a previous kill flag is cleared only by explicit
- * interactive reactivation, never automatically on startup or reconnect.
- *
- * There is therefore no `start`-visible way to remove it: `up`, a reconnect, a
- * runner restart and a fresh authority all leave the flag in place. The one
- * caller is the `reactivate` verb, which the terminal gate has already required
- * a TTY and a typed confirmation for.
+ * Only interactive, confirmed `reactivate` and the worker launched by a
+ * confirmed `up` clear this flag. Renewal and reconnect leave it in place.
  */
 export function clearRemoteControlKillFlag(root: string): { readonly cleared: boolean } {
   const file = remoteControlKillFlagFile(root);
@@ -171,17 +178,6 @@ export function clearRemoteControlKillFlag(root: string): { readonly cleared: bo
   rmSync(file, { force: true });
   syncDirectory(join(root, "remote-control"));
   return { cleared: true };
-}
-
-export function readRemoteControlKillFlag(root: string): { readonly kill: boolean; readonly at?: string } {
-  const file = remoteControlKillFlagFile(root);
-  if (!existsSync(file)) return { kill: false };
-  try {
-    const obj = JSON.parse(readFileSync(file, "utf8")) as { at?: unknown };
-    return typeof obj.at === "string" ? { kill: true, at: obj.at } : { kill: true };
-  } catch {
-    return { kill: true };
-  }
 }
 
 /** The explicit wire answer a kill may send, and only on a confirmed commit. */
@@ -244,6 +240,7 @@ export function remoteControlDurableKill(
     // Still retire the current authority and shares if persistence failed.
   }
 
+  const cancelled = cancelAutomaticStart(root, options.env ?? process.env);
   const fenced = retireRunnerAuthority(root, options);
   const revoked = revokeAllShareOptIns(options, _wiring.confirmation);
   const after = readShareAllowlist(options);
@@ -256,7 +253,7 @@ export function remoteControlDurableKill(
     };
   }
 
-  if (!fenced || !after.ok || after.file.entries.length !== 0) {
+  if (!cancelled || !fenced || !after.ok || after.file.entries.length !== 0) {
     return {
       ok: false,
       flagWritten: true,
@@ -304,15 +301,31 @@ function upLinkReport(root: string): { readonly linkEstablished: boolean; readon
     : { linkEstablished: false, notice: LINK_NOT_ESTABLISHED_NOTICE };
 }
 
-/**
- * The detached worker's refusal arrives after the `up` verb has answered. Only
- * the `connecting` this `up` wrote is settled: anything else is another
- * runner's report, or the worker's own.
- */
-export function settleFailedUpLinkStatus(root: string, reason: string): void {
-  const link = readLinkStatusFile(root);
-  if (link?.state !== "connecting" || link.reason !== "up") return;
-  writeLinkStatusFile(root, { state: "stopped", reason, updatedAt: Date.now() });
+function upWaitNotice(options: RemoteControlRunOptions): string | undefined {
+  const anchor = readTrunkPongAnchorBootMs(options.root);
+  if (anchor === null) return;
+  const now = readBootMs(options);
+  const remaining = RESUME_HOLD_OFF_MS - (now === null ? 0 : Math.max(0, now - anchor));
+  if (remaining <= 0) return;
+  const seconds = Math.ceil(remaining / 1000);
+  return `Remote will wait up to ${seconds} second${seconds === 1 ? "" : "s"} for the previous connection to close.`;
+}
+
+// The CLI calls this synchronous verb, awaits stopDetachedRunner, then
+// serializes the result and reads ok for its exit code. Sample once at
+// first use so both answers agree. An immediate reader gets a refusal
+// while the worker still owns the slot.
+function downReport(options: ExclusionsLocationOptions): RemoteControlResult {
+  let stopped: boolean | undefined;
+  const confirmed = () => stopped ??= !runnerMayBeRunning(options);
+  return {
+    verb: "down",
+    get ok() { return confirmed(); },
+    get state() { return confirmed() ? "ok" : undefined; },
+    get reason() { return confirmed() ? undefined : "stop-unconfirmed"; },
+    get message() { return confirmed() ? undefined : "Could not confirm that Remote stopped."; },
+    get agentRunning() { return confirmed() ? false : undefined; }
+  } as RemoteControlResult;
 }
 
 export type RemoteControlResult =
@@ -374,6 +387,7 @@ export interface RemoteControlRunnerStart {
 }
 
 export interface RemoteControlRunOptions {
+  readonly findConversation?: FindClaude;
   readonly root: string;
   readonly configDir?: string;
   readonly env?: Readonly<Record<string, string | undefined>>;
@@ -421,9 +435,9 @@ export type RemoteShareEnforcement = "committed" | "committed-cleanup-unconfirme
 export async function resolveNativeShareIdentity(
   session: string | undefined,
   readNativeInventory: RemoteNativeInventoryReader,
-  options: ExclusionsLocationOptions & { readonly env?: Readonly<Record<string, string | undefined>> }
+  options: ExclusionsLocationOptions & { readonly findConversation?: FindClaude }
 ): Promise<
-  | { readonly ok: true; readonly sid: string; readonly generation: string; readonly incarnation: string }
+  | { readonly ok: true; readonly sid: string; readonly generation: string; readonly incarnation: string; readonly proof?: string }
   | { readonly ok: false; readonly reason: string; readonly message: string }
 > {
   // Companions are internal: never admissible, never listed, never shared. A
@@ -458,7 +472,18 @@ export async function resolveNativeShareIdentity(
   if (owner.status !== "running") {
     return { ok: false, reason: "invalid-session", message: "invalid-session: the native session is not running" };
   }
-  return { ok: true, sid, generation: owner.generation, incarnation: owner.incarnation };
+  if (isInternalCompanionNativeId(owner.id)) {
+    return { ok: false, reason: "invalid-session", message: "Internal terminal cannot be shared." };
+  }
+  const proof = await claudeProof(owner, options.env ?? process.env, options.findConversation);
+  if (proof) {
+    const latest = await readNativeInventory({ env: options.env }).catch(() => null);
+    const owners = latest?.complete && latest.sessions.filter(row => nativeCatalogueSid(row.id) === sid);
+    if (!owners || owners.length !== 1 || !sameOwner(owner, owners[0])) {
+      return { ok: false, reason: "invalid-session", message: "The shared terminal changed during confirmation." };
+    }
+  }
+  return { ok: true, sid, generation: owner.generation, incarnation: owner.incarnation, ...(proof && { proof }) };
 }
 
 async function remoteOff(
@@ -552,16 +577,15 @@ async function remoteOn(
   }
   // An off or another confirmation during inventory lookup supersedes this request.
   const liveChat = options.liveChat === true;
-  let expectedStoreStamp: string | undefined;
-  if (liveChat) {
-    try {
-      expectedStoreStamp = shareStoreStamp(options);
-    } catch {
-      return { ok: false, verb: "on", reason: "share-allowlist-unavailable", message: "Cannot verify the current share." };
-    }
+  let expectedStoreStamp: string;
+  try {
+    expectedStoreStamp = shareStoreStamp(options);
+  } catch {
+    return { ok: false, verb: "on", reason: "share-allowlist-unavailable", message: "Cannot verify the current share." };
   }
   const readNativeInventory = options.readNativeInventory ?? defaultListNativeInventoryForRemote;
   const identity = await resolveNativeShareIdentity(options.session, readNativeInventory, {
+    findConversation: options.findConversation,
     ...(options.configDir !== undefined ? { configDir: options.configDir } : {}),
     env
   });
@@ -574,9 +598,10 @@ async function remoteOn(
     return { ok: false, verb: "on", reason: "terminal-gate", message: "h2a remote on: conversation not accepted, nothing changed" };
   }
   const opted = setShareOptIn({
+    claudeProof: identity.proof,
     liveChat,
     ...(answer === "accepted" ? { historyConsent: HISTORY_CONSENT } : {}),
-    ...(expectedStoreStamp !== undefined ? { expectedStoreStamp } : {}),
+    expectedStoreStamp,
     sid: identity.sid,
     hostGeneration: identity.generation,
     incarnation: identity.incarnation,
@@ -595,7 +620,7 @@ async function remoteOn(
     generation: identity.generation,
     incarnation: identity.incarnation,
     ...(liveChat ? { warning: [conversation
-      ? "The conversation of this session is shared: prompts, replies, tool arguments and results, already written and to come, as they are. Passwords and keys are not hidden."
+      ? "The site receives messages, replies, tool arguments and results already written and to come. " + ANSWER_NOTICE + " " + MASKING_NOTICE
       : "Prompts, replies, tool arguments and results are not sent: this agreement needs an answer on a local terminal."] } : {}),
     optedIn: true
   };
@@ -685,15 +710,12 @@ export function runRemoteControlVerb(
   if (verb === "up" || verb === "down") {
     const reason = verb === "down" ? "down" : "up";
     if (verb === "up" && (options.isAgentRunning?.() ?? false)) {
-      return { ok: true, verb, state: "ok", agentRunning: true, alreadyRunning: true, ...upLinkReport(options.root) };
+      return { ok: true, verb, state: "ok", agentRunning: true, alreadyRunning: true,
+        notice: "Remote is already running.", ...upLinkReport(options.root) };
     }
-    // Written BEFORE the start, so it can never cover what the worker reports.
-    // A runner that already holds the slot owns the file, and this `up` is about
-    // to be refused.
-    const starts = verb === "up" && (options.startRunner ?? options.startAgent) !== undefined;
-    if (starts && !isRemoteRunnerSlotLive({ ...(options.configDir !== undefined ? { configDir: options.configDir } : {}), env })) {
-      writeLinkStatusFile(options.root, { state: "connecting", reason, updatedAt: Date.now() });
-    }
+    // Only the winner publishes link status. Read the old window before
+    // the new worker arms its own pre-authentication guard.
+    const notice = verb === "up" ? upWaitNotice(options) : undefined;
     // REVUE PR #691 P0-2: `up` runs the runner, and the runner is what builds
     // the effect gate and the terminal bridge. Reporting `ok` without calling
     // it is the state the review found: a verb that starts nothing while the
@@ -704,7 +726,6 @@ export function runRemoteControlVerb(
         : undefined;
     if (started !== undefined && !started.ok) {
       const failure = started.reason ?? "agent-start-failed";
-      settleFailedUpLinkStatus(options.root, failure);
       return {
         ok: false,
         verb,
@@ -716,13 +737,21 @@ export function runRemoteControlVerb(
       };
     }
     if (verb === "down") {
-      options.stopAgent?.(reason);
+      // A service may already be starting under another XDG environment.
+      // Pin the stop at the addressed root even if no worker has published a socket yet.
+      let latched = false;
+      try { disableRemoteControlServing(options.root, Date.now(), "down"); latched = true; } catch { /* still retire grants */ }
+      const cancelled = cancelAutomaticStart(options.root, env);
+      const stoppedAgent = options.stopAgent?.(reason);
       const fenced = retireRunnerAuthority(options.root, options);
       const stopped = revokeAllSessionShares(options);
-      writeLinkStatusFile(options.root, { state: "stopped", reason, updatedAt: Date.now() });
-      if (!fenced) return { ok: false, verb, reason: "deny-unconfirmed", message: "Cannot confirm removal of runner authority." };
+      if (!runnerMayBeRunning(options, "down")) writeLinkStatusFile(options.root, { state: "stopped", reason, updatedAt: Date.now() });
+      if (!latched) return { ok: false, verb, reason: "deny-unconfirmed", message: "Could not confirm that Remote stopped. A concurrent up may still open it. Retry remote down." };
+      if (!cancelled || !fenced) return { ok: false, verb, reason: "deny-unconfirmed", message: "Cannot confirm removal of runner authority and automatic start." };
       if (!stopped.ok) return { ...stopped, verb };
-    } else if (!starts) writeLinkStatusFile(options.root, { state: "stopped", reason, updatedAt: Date.now() });
+      if (!stoppedAgent) clearIdleTrunkPongAnchor(options.root, options);
+      return downReport(options);
+    }
     // Only a start that names its process is a running agent. The detached start
     // has no pid yet: its caller adds the worker's verdict.
     return {
@@ -731,6 +760,7 @@ export function runRemoteControlVerb(
       state: "ok",
       agentRunning: started?.pid !== undefined,
       ...(started !== undefined ? upLinkReport(options.root) : {}),
+      ...(notice && { linkEstablished: false, notice }),
       // BRIEF §3: a fresh `up` tells the operator that sharing hands over their
       // access, and which production-looking variables this environment holds.
       // Names only; the values never reach this line.

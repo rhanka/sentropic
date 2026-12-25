@@ -76,17 +76,29 @@ describe('local service sources', () => {
     .map((name) => [name, readFileSync(new URL(name, sources), 'utf8')] as const);
 
   it('import only Node built-ins, their own folder and the shared lock and folder sync', () => {
-    expect(files).toHaveLength(9);
-    const importsOf = (text: string): string[] => [...text.matchAll(/(?:from|import)\s*\(?\s*'([^']+)'/g)].map((match) => match[1]!);
-    // One exception: the `memory` command loads the memory code when it runs. Inside a function, an import can only be a
-    // dynamic one, so the service and messaging start without it. The rest of cli.ts keeps the rule.
-    const command = /\nasync function runMemory\([\s\S]*?\n}\n/.exec(files.find(([name]) => name === 'cli.ts')![1])![0];
+    expect(files).toHaveLength(11);
+    const importsOf = (text: string): string[] => [...text.matchAll(/(?:from|import)\s*\(?\s*["']([^"']+)["']/g)].map((match) => match[1]!);
+    expect(importsOf('import "one"; export { x } from "two"; import("three")')).toEqual(['one', 'two', 'three']);
+    const textOf = (file: string): string => files.find(([name]) => name === file)![1];
+    // Two exceptions: the `memory` command loads the memory code when it runs, and the stop of `remote` the code of its
+    // worker. Inside a function, an import can only be a dynamic one, so the service and messaging start without it. The
+    // rest of both files keeps the rule.
+    const command = /\nasync function runMemory\([\s\S]*?\n}\n/.exec(textOf('cli.ts'))![0];
     expect(importsOf(command)).toEqual(['../../memory-host/hook/main.js', '../../memory-host/cli.js', '../../memory-host/attach/index.js']);
+    const stop = /\nexport async function disableRemoteModule\([\s\S]*?\n}\n/.exec(textOf('remote-module.ts'))![0];
+    expect(importsOf(stop)).toEqual(['runner-control', 'runner-detached']
+      .map((name) => `./h2a/runtime/remote-agent/${name}.js`));
+    // The switch of `remote` reads the stops that its worker obeys. These three files need nothing but Node built-ins.
+    const reads = ['../consent/env.js', '../consent/stop-state.js', './h2a/runtime/identity/durable.js'];
+    for (const path of reads) {
+      const imports = importsOf(readFileSync(new URL(path.replace(/\.js$/, '.ts'), sources), 'utf8'));
+      expect([path, imports.filter((name) => !/^node:(fs|path)$/.test(name))]).toEqual([path, []]);
+    }
     for (const [name, text] of files) {
-      const imports = importsOf(name === 'cli.ts' ? text.replace(command, () => '') : text);
-      const others = imports.filter((path) => !/^node:(fs|os|path|url|net|child_process)$/.test(path)
+      const imports = importsOf(text.replace(name === 'cli.ts' ? command : stop, () => ''));
+      const others = imports.filter((path) => !/^node:(fs|os|path|url|net|child_process|crypto)$/.test(path)
         && !/^\.\/[a-z-]+\.js$/.test(path) && !/^\.\.\/shared\/(locks|durable|succession-lock)\.js$/.test(path));
-      expect([name, others]).toEqual([name, []]);
+      expect([name, others]).toEqual([name, name === 'remote-setting.ts' ? reads : []]);
     }
   });
 
