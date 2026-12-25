@@ -171,6 +171,8 @@ export function createSiteLoginAdapter(options: SiteLoginAdapterOptions): SiteLo
           };
           const status = body.code ? 409 : body.persisted && body.enforced !== false ? 200 : 503;
           return new Response(JSON.stringify({ ...body, orderId, ok: status === 200,
+            // Older pages send no order ID and reject a stop receipt without this boolean.
+            ...(id === undefined && { workstationAcked: false }),
             ...(status === 503 && { code: 'stop-pending' }) }), {
             status,
             headers: {

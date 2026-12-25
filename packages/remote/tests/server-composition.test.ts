@@ -453,7 +453,7 @@ test('should bridge live trunk catalogue and terminal I/O to browser and close b
     method: 'POST', headers: { origin, cookie: validCookie }, body: JSON.stringify({ revokeKey: true }),
   });
   assert.equal(killResponse.status, 200);
-  assert.equal('workstationAcked' in await killResponse.json(), false);
+  assert.equal((await killResponse.json()).workstationAcked, false);
   await Promise.all([browser.closed, trunk.closed]);
   assert.equal(trunk.received.some(frame => frame.t === 'kill'), false);
   assert.equal(controlState.snapshot().killed, true);

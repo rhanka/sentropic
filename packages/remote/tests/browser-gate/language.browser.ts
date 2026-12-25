@@ -39,7 +39,7 @@ for (const [locale, lang, theme] of [
     assert.equal(await page.locator('#terminal-panel').isVisible(), true);
     await page.locator('#terminal-heading').getByText('Weekly report', { exact: true }).waitFor();
     await check('session');
-    // Site stop has no workstation acknowledgement. Check the receipt and the next connection.
+    // This page sends no order ID and requires a boolean for the workstation acknowledgement.
     await page.getByRole('button', { name: messages['stop.allName'][lang], exact: true }).click();
     const stopped = page.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/kill');
     await page.getByRole('button', { name: messages['stop.confirm'][lang], exact: true }).click();
@@ -47,7 +47,7 @@ for (const [locale, lang, theme] of [
     assert.equal(reply.status(), 200);
     const receipt = await reply.json();
     assert.deepEqual([receipt.fenced, receipt.persisted, receipt.enforced], [true, true, true]);
-    assert.equal('workstationAcked' in receipt, false);
+    assert.equal(receipt.workstationAcked, false);
     await page.locator('.remote-latch-banner').getByText(messages['lock.killed'][lang], { exact: true }).waitFor();
     await check('stopped');
     // The legacy checkbox still submits a site stop in either language.
@@ -58,7 +58,7 @@ for (const [locale, lang, theme] of [
     const legacy = await checked;
     assert.deepEqual(legacy.request().postDataJSON(), { revokeKey: true });
     assert.equal(legacy.status(), 200);
-    assert.equal('workstationAcked' in await legacy.json(), false);
+    assert.equal((await legacy.json()).workstationAcked, false);
     assert.deepEqual(live.controlState.snapshot().revokedNodeFingerprints, []);
     await check('legacy-stop');
   });

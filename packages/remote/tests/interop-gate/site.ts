@@ -1,5 +1,6 @@
 // The owner on the Remote site, over HTTPS through the tier edge: the sign-in of
 // the identity provider, the passkey step before control, and the kill route.
+import { randomUUID } from 'node:crypto';
 import type { Tier } from '../browser-gate/tier.ts';
 
 export interface KillAnswer { readonly fenced: boolean; readonly persisted: boolean; readonly enforced: boolean }
@@ -61,8 +62,10 @@ export async function ownerSignIn(tier: Tier): Promise<string> {
 export async function ownerKill(tier: Tier): Promise<KillAnswer> {
   const owner = session(tier);
   await owner.signIn();
+  const orderId = randomUUID();
   const response = await owner.call(new URL('/api/v1/kill', tier.origin), {
-    method: 'POST', headers: { origin: tier.origin }, body: JSON.stringify({ revokeKey: false }),
+    method: 'POST', headers: { origin: tier.origin, 'content-type': 'application/json', 'idempotency-key': orderId },
+    body: JSON.stringify({ orderId, revokeKey: false }),
   });
   if (response.status !== 200) throw new Error(`the kill route answered ${response.status}`);
   return await response.json() as KillAnswer;

@@ -221,8 +221,10 @@ New links get retryable `handshake_busy` with `retryAfterMs: 5000` before
 `ready`. The same running client keeps its pairing and shares. After the
 owner reopens with a passkey, its next retry can serve the same session.
 An older tab can still send `revokeKey: true`. The site performs the same
-stop and records `revoke-request-ignored` with the order ID. The response
-omits `workstationAcked`. Key bans remain enforceable through the mesh.
+stop and records `revoke-request-ignored` with the order ID. When the site
+generates the ID, it returns `workstationAcked: false` so older tabs recognize
+the receipt. Orders with a valid client ID omit `workstationAcked`.
+Key bans remain enforceable through the mesh.
 A local workstation stop stays local.
 
 During a site stop, a renewable pairing gets HTTP 503 with `Retry-After: 5`
