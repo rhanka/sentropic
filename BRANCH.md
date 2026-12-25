@@ -142,13 +142,14 @@ Join the session, the face and the hands of `stp` in one program, `cluster-mesh-
   - [x] `cluster-mesh-lane run --profile stp` runs one metered turn: the brief by stdin, a networkless read-only worker, an audited answer and a receipt.
   - [x] 96 tests passed in 9 specs, with fakes only.
   - [x] Mistral review: `APPROVE WITH CHANGES`; corrections done.
+  - [x] First real read-only job on Linux: one turn, 15,495 tokens, 14 s, network off. A too small ceiling was refused, a duplicate name was not started again and a stop was obeyed.
   - [ ] First real launch on Linux, checking first:
     - [ ] Supported Node (24.18) and a CLI entry that matches the installed bin name.
     - [ ] Perl with the `Socket` module; the relaunched pilot accepts its private socket only, never a file or a shell pipe.
-    - [ ] A recent enough `bwrap`, user namespaces allowed, `git` and `flock` present.
-    - [ ] A working systemd user manager, the lanes slice, `XDG_RUNTIME_DIR` and readable cgroup v2.
-    - [ ] The built layout inside the cage (`worker.js`, `engram-live`) and a compatible chat-core 0.3.x.
-    - [ ] A dedicated linked worktree on a named branch, outside the main checkout, not the home folder or a temporary directory.
+    - [x] A recent enough `bwrap`, user namespaces allowed, `git` and `flock` present.
+    - [x] A working systemd user manager, the lanes slice, `XDG_RUNTIME_DIR` and readable cgroup v2.
+    - [x] The built layout inside the cage (`worker.js`, `engram-live`) and a compatible chat-core 0.3.x.
+    - [x] A dedicated linked worktree on a named branch, outside the main checkout, not the home folder or a temporary directory.
     - [ ] Owner settings: `loop.allowPaid` only for a gateway model, provider login ready, policy file mode 0600.
     - [ ] State and gate directories usable, disk and memory floors met, pane locale chosen, `umask 077` for the brief.
     - [ ] Fail-closed paths: no Perl, wrong stdin, a caller inside the lane slice and a wrong user each refuse without a claim.
@@ -158,6 +159,10 @@ Join the session, the face and the hands of `stp` in one program, `cluster-mesh-
   - [x] Changed the separate signed grant requirement in both plans. A current seat and the owner's private list authorize these capped reviews. A key on the same account would give no independent proof of approval. A process on that account can change the list.
   - [x] The piped caller check and 19 review cases passed, including claim order, the shared ledger, receipt handling and all four stops. The peer path keeps answers quoted through compaction.
   - [ ] Confirm the two fixture corrections in the next test run. The accounting case lacked paid permission and usage. A Codex authentication case timed out with the heavier discovery probe.
+  - [x] Container trial: 428 tests passed and 1 skipped (no Perl in the image; the same test passed on the workstation). Lanes: 33 passed. Types and lint without error.
+  - [x] Five engine switches in one real conversation (Mistral and Claude).
+  - [x] Independent review: `APPROVE WITH CHANGES`.
+  - [ ] D1, open: a stop is told as a budget failure.
 - [ ] **Lot 4 — Final validation**
   - [x] Final head of `feat/stp-hands` merged (461d41f622).
   - [x] `make test-cluster-mesh ENV=test-stp-trial` on a159f7dc96: 4395 passed, 2 failed, 1 file stopped in its set-up; the 2 are corrected and pass (20 of 20 in their file).
