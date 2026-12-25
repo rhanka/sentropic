@@ -1,3 +1,4 @@
+import { MailJournal } from '../messages/journal.js';
 import { visibleLine } from '../terminal/visible.js';
 import type { Exchange, HandResult, SessionBlock, SessionMessage, SessionRecord, Work } from '../types.js';
 
@@ -22,6 +23,7 @@ export class Conversation {
   title = '';
   model: string | null = null;
   conductor = false;
+  mail = new MailJournal();
   exchanges: Exchange[] = [];
   work: Work[] = [];
   addresses: { instance: string; since: number }[] = [];
@@ -32,11 +34,15 @@ export class Conversation {
 
   apply(record: SessionRecord & { at?: string }): void {
     const at = Date.parse(record.at ?? '') || 0;
+    this.mail.apply(record, this.addresses.at(-1)?.instance);
     switch (record.type) {
       case 'open': this.conductor = record.conductor === true; break;
       case 'switch': this.model = record.model; break;
-      case 'address': this.addresses.push({ instance: record.instance, since: at }); break;
+      case 'address': this.addresses.push({ instance: record.instance, since: record.since ?? at }); break;
       case 'sent':
+        if ('attempt' in record) break;
+        // fall through
+      case 'send-intent':
         this.exchanges.push({ way: 'out', peer: record.to, at });
         this.worked(at, { sent: 1 });
         break;
@@ -89,7 +95,9 @@ export class Conversation {
 
   /** Every message, closed as if the turn ended now. */
   history(): readonly SessionMessage[] {
-    const view = Object.assign(new Conversation(), structuredClone({ ...this }));
+    const { messages, skipped, intents, outcomes } = this;
+    const view = new Conversation();
+    Object.assign(view, structuredClone({ messages, skipped, intents, outcomes }));
     view.end('The turn did not end.');
     return view.messages.filter((_, i) => !view.skipped.has(i));
   }

@@ -121,7 +121,8 @@ export function createSessionStore(options: SessionStoreOptions): SessionStore {
         try {
           for (let sent = 0; sent < line.length;) sent += writeSync(fd, line, sent);
           // Flush before effects, before returning results, and before acknowledging a switch or turn end.
-          if (['intent', 'outcome', 'switch', 'end'].includes(record.type)) fsyncSync(fd);
+          if (['intent', 'outcome', 'switch', 'end', 'address', 'received', 'displayed', 'handled', 'send-intent', 'sent'].includes(record.type)
+            || (record.type === 'prompt' && record.origin?.from === 'messages')) fsyncSync(fd);
         } catch (error) {
           broken = true;
           throw new Error('The session file cannot be written', { cause: error });
@@ -134,6 +135,7 @@ export function createSessionStore(options: SessionStoreOptions): SessionStore {
       else if (conversation.open) await append({ type: 'end', status: 'stopped', cause: 'stp stopped during it.' });
       return {
         id, folder, unknownEffects, append,
+        mail: () => conversation.mail.state(),
         exchanges: () => [...conversation.exchanges],
         work: () => [...conversation.work, ...(conductor ? workOfOthers(id) : [])].filter(({ at }) => at > Date.now() - HOUR),
         addresses: () => [...conversation.addresses],
@@ -145,7 +147,7 @@ export function createSessionStore(options: SessionStoreOptions): SessionStore {
           if (closed) return;
           closed = true;
           closeSync(fd);
-          if (!conversation.turns && !conversation.model) unlinkSync(path);
+          if (!conversation.turns && !conversation.model && !conversation.addresses.length && !conversation.exchanges.length && !conversation.mail.state().received.size) unlinkSync(path);
           await release();
         },
       };
@@ -166,8 +168,8 @@ export function createSessionStore(options: SessionStoreOptions): SessionStore {
       const row = { id, folder, updatedAt: time.toISOString(), busy: lockedByLiveProcess(path + '.lock') };
       let fd = -1;
       try {
-        const { turns, title, model, conductor } = read(fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)).conversation;
-        return turns || model ? [{ ...row, turns, title: title || '(no words of the owner yet)', model, conductor }] : [];
+        const { turns, title, model, conductor, addresses, exchanges, mail } = read(fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)).conversation;
+        return turns || model || addresses.length || exchanges.length || mail.state().received.size ? [{ ...row, turns, title: title || '(no words of the owner yet)', model, conductor }] : [];
       } catch (error) { return [{ ...row, turns: 0, title: `(${(error as Error).message})`, model: null, conductor: false }]; }
       finally { if (fd >= 0) closeSync(fd); }
     });

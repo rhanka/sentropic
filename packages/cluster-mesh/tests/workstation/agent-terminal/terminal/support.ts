@@ -1,6 +1,7 @@
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { MailJournal } from '../../../../src/workstation/agent-terminal/messages/journal.js';
 import { runTerminal, createScreen, type TerminalParts } from '../../../../src/workstation/agent-terminal/terminal/index.js';
 import type { Typed } from '../../../../src/workstation/agent-terminal/terminal/keyboard.js';
 import type { Models, Outcome, SeatRow } from '../../../../src/workstation/agent-terminal/models/index.js';
@@ -57,7 +58,8 @@ export function createDesk() {
       open: async (id) => {
         const name = id ?? `new-${opened += 1}`;
         desk.did.push(`open ${name}`);
-        return { id: name, folder, unknownEffects: id ? [{ callId: 'c', name: 'Bash' }] : [], history: () => [], lastModel: () => (id ? desk.lastModel : null), append: async () => {}, exchanges: () => [], work: () => [], addresses: () => [], close: async () => { desk.did.push(`close ${name}`); } };
+        const mail = new MailJournal();
+        return { mail: () => mail.state(), id: name, folder, unknownEffects: id ? [{ callId: 'c', name: 'Bash' }] : [], history: () => [], lastModel: () => (id ? desk.lastModel : null), append: async record => mail.apply(record), exchanges: () => [], work: () => [], addresses: () => [], close: async () => { desk.did.push(`close ${name}`); } };
       },
     },
     models, messages, branch: () => 'main', commandsMissing: async () => null,
