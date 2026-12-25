@@ -90,12 +90,12 @@ for (const theme of ['light', 'dark'] as const) {
 
     const next = page.waitForEvent('websocket', { timeout: 15_000 });
     dropConnections();
-    await page.locator('aside').getByText(fr('work.away')).waitFor({ timeout: 5_000 });
+    await page.locator('aside').getByText(fr('work.disconnected')).waitFor({ timeout: 5_000 });
     assert.equal(await said('All three checks passed.').isVisible(), true);
     assert.equal(await conversation.locator('article').count(), 4, 'a cut takes nothing off the screen');
     await shoot(page, 'cut');
     await (await next).waitForEvent('framereceived');
-    await page.locator('aside').getByText(fr('work.away')).waitFor({ state: 'detached', timeout: 5_000 });
+    await page.locator('aside').getByText(fr('work.disconnected')).waitFor({ state: 'detached', timeout: 5_000 });
     assert.equal(await conversation.locator('article').count(), 4, 'nothing is told twice');
   });
 

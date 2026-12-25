@@ -65,7 +65,7 @@ export function catalogueView(list: Elements['st-chat-session-list'], open: (nod
       const line = lineOf(row.summary?.lastLine);
       if (current || !read.has(id)) read.set(id, line);
       return {
-        id, nodeId, row, away: slice.offline, station: slice.station, named: current?.named, pending: current?.requests,
+        id, nodeId, row, away: slice.offline, stale: slice.stale, station: slice.station, named: current?.named, pending: current?.requests,
         unread: line !== '' && line !== read.get(id),
       };
     }));

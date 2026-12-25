@@ -13,6 +13,7 @@ export interface Entry {
   readonly row: SessionRow;
   /** The workstation is not connected: what it said last may be old. */
   readonly away: boolean;
+  readonly stale?: boolean;
   /** The name of the workstation, once it has given one. */
   readonly station?: string;
   /** The row that named the open session. Its name then holds, unless a person gives another one. */
@@ -80,11 +81,11 @@ export function stateOf({ row, away, pending }: Pick<Entry, 'row' | 'away' | 'pe
 export const needsYou = (entry: Entry) => STATES[stateOf(entry)][1] === 'error';
 
 /** What no sign says of a session, in words. */
-function noteOf(doc: Document, { row, away }: Entry, state: State): string {
+function noteOf(doc: Document, { row, away, stale }: Entry, state: State): string {
   if (row.excluded) return t(doc, 'sessions.sharingOff');
   if (state === 'finished') return '';
   if (!openable(row)) return t(doc, 'sessions.unavailable');
-  if (away) return t(doc, 'work.away');
+  if (away) return t(doc, stale ? 'work.disconnected' : 'work.away');
   const word = declaredOf(row);
   const key = WORDS.get(word);
   return key ? t(doc, key) : WORDS.has(word) ? '' : word;
