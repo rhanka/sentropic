@@ -6,6 +6,7 @@ import { TEXTS } from '../terminal/texts.js';
 import { visible, visibleLine } from '../terminal/visible.js';
 import type { PeerMessage, Session } from '../types.js';
 import { createReplyBudget } from './budget.js';
+import { reviews } from './reviews.js';
 import { createSendHand } from './send.js';
 import type { ConductorSettings } from './settings.js';
 import type { Conductor } from './types.js';
@@ -13,6 +14,7 @@ import type { Conductor } from './types.js';
 export type { Conductor } from './types.js';
 
 export interface ConductorOptions {
+  readonly env?: NodeJS.ProcessEnv;
   readonly settings: ConductorSettings;
   readonly messages: Messages;
   readonly screen: Pick<PlainScreen, 'line'>;
@@ -28,8 +30,10 @@ const MESSAGE_BYTES = 16 * 1024;
 const framed = ({ from, at, text }: PeerMessage): string => [`Message from ${visibleLine(from)}, ${visibleLine(at)}, signature verified:`,
   ...visible(Buffer.from(text).subarray(0, MESSAGE_BYTES).toString('utf8')).split('\n').map((line) => `| ${line}`)].join('\n');
 
-/** The part of stp that works while nobody types: the messages, a regular look, the seat. It reads and answers, nothing else. */
-export function createConductor({ settings, messages, screen, mask, state }: ConductorOptions): Conductor {
+/** The seat poll drives listed reviews independently of messages and model turns. */
+export function createConductor({ settings, messages, screen, mask, state, env = process.env }: ConductorOptions): Conductor {
+  let jobs: ReturnType<typeof reviews> | undefined;
+  const results: string[] = [];
   let session: Session | null = null, budget = createReplyBudget(settings), queue: PeerMessage[] = [];
   let reader: ReturnType<typeof delivery> | undefined, held: boolean | null = null, trouble = '';
   /** The seat was read, and this conductor holds it, perhaps under an older address. Without the seat it says nothing. */
@@ -51,7 +55,7 @@ export function createConductor({ settings, messages, screen, mask, state }: Con
     told = used;
     return used === null;
   };
-  const due = (): boolean => !paused && !busy && free && (tick || answering()) && allowed();
+  const due = (): boolean => !paused && !busy && free && (tick || answering() || !!results.length) && allowed();
   const ring = (): void => { if (due()) waker.abort(); };
 
   function plan(): void {
@@ -67,8 +71,11 @@ export function createConductor({ settings, messages, screen, mask, state }: Con
     }, every * MINUTE) : undefined;
   }
 
-  async function checkSeat(): Promise<string> {
-    const { mine, holder, until } = await messages.seat().catch((error: unknown) => { free = false; throw error; });
+  async function checkSeat(poll = false): Promise<string> {
+    const seat = await messages.seat().catch((error: unknown) => { free = false; held = null; jobs?.observe(); throw error; });
+    const { mine, holder, until } = seat;
+    if (poll) jobs?.poll(seat);
+    else jobs?.observe(seat);
     free = mine || (holder !== null && mineBefore.has(holder));
     const text = mine ? TEXTS.seatHeld(until) : TEXTS.seatNotHeld(holder && visibleLine(holder), !free);
     if (`${mine} ${holder}` !== seatSaid) screen.line('notice', text);
@@ -76,13 +83,20 @@ export function createConductor({ settings, messages, screen, mask, state }: Con
     return text;
   }
 
+  let checking = false;
   async function lookNow(): Promise<void> {
     const mine = session;
+    // A slow inbox must not postpone the seat check of a running review.
+    if (jobs && !checking && mine) {
+      checking = true;
+      void checkSeat(true).then(ring, error => screen.line('warning', TEXTS.messagesTrouble(String(error))))
+        .finally(() => { checking = false; });
+    }
     if (looking || !mine) return;
     looking = true;
     try {
       if (await reader!.poll() < 0 || session !== mine) return;
-      if (!free || queue.length > 0 || looks % SEAT_EVERY === 0) await checkSeat();
+      if (!jobs && (!free || queue.length > 0 || looks % SEAT_EVERY === 0)) await checkSeat();
       looks += 1;
       trouble = '';
     } catch (error) {
@@ -115,6 +129,8 @@ export function createConductor({ settings, messages, screen, mask, state }: Con
   return {
     hand,
     serve(next) {
+      if (settings.list?.jobs.length) jobs = reviews(settings.list, next.folder, env, screen, () => messages.seat(),
+        text => { results.push(text); ring(); });
       const past = next.exchanges();
       [session, budget, queue, seen] = [next, createReplyBudget(settings, past, next.work()), [], null];
       free = false;
@@ -133,6 +149,11 @@ export function createConductor({ settings, messages, screen, mask, state }: Con
     },
     take() {
       if (!due()) return null;
+      if (results.length) {
+        // No signed sender, reply credit or new recipient for a review.
+        waiting = [];
+        return { text: results.shift()!, origin: { from: 'messages', messages: [] } };
+      }
       if (answering()) {
         const some = queue.splice(0, AT_ONCE);
         for (const { from } of some) budget.received(from);
@@ -178,6 +199,7 @@ export function createConductor({ settings, messages, screen, mask, state }: Con
       if (minutes > 0) every = minutes;
       else if (word !== '' && word !== 'on' && word !== 'off') return TEXTS.loopUsage;
       if (word !== '') {
+        if (word === 'off') void jobs?.stop();
         [ticking, paused, tick, failures] = [word !== 'off', false, false, 0];
         plan();
       }
@@ -187,6 +209,7 @@ export function createConductor({ settings, messages, screen, mask, state }: Con
       const text = await checkSeat();
       return `${TEXTS.address(messages.name() ?? TEXTS.unknownSender, process.pid, session?.folder ?? '')}\n${text}`;
     },
-    stop() { reader?.stop(); clearInterval(timer); clearInterval(look); session = null; },
+    interrupt() { void jobs?.stop(); },
+    async stop() { reader?.stop(); clearInterval(timer); clearInterval(look); session = null; await jobs?.stop(); },
   };
 }
