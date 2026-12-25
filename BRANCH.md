@@ -1,3 +1,17 @@
+# Fix Remote recovery and stop receipts (`fix/remote-site-lot-2712-a-r-o`)
+
+## Branch Scope Boundaries
+- **Allowed Paths**: `BRANCH.md`, `packages/remote/src/main.ts`, `packages/remote/src/server/**`, `packages/remote/tests/**`, `packages/remote/equivalence.json`, `packages/remote/Makefile`
+- **Forbidden Paths**: `packages/remote/src/ui/**`, `Makefile`, `.github/**`
+- **Conditional Paths**: none
+
+## Plan / Todo
+- [x] A — Publish committed generation before the permit reload and verify first link renewal.
+- [x] R — Verify refresh refusal precedence with missing control data.
+- [x] O — Select active receipts across releases and stale snapshots.
+- [x] O2 — Verify HTTP retry classification across the legacy stop replay.
+
+---
 # Feature: Read a Claude session from Remote (`integ/cluster-mesh-0520`)
 
 ## Objective
@@ -206,6 +220,8 @@
   - [ ] Final gate step 1: create/update PR using `BRANCH.md` text as PR body (source of truth).
   - [ ] Final gate step 2: run/verify branch CI on that PR and resolve remaining blockers.
   - [ ] Final gate step 3: once UAT + CI are both `OK`, commit removal of `BRANCH.md`, push, and merge.
+
+---
 
 # Feature: Relay the pane status of each session to the page (`feat/remote-pane-relay`)
 
