@@ -163,7 +163,7 @@ test('should never redirect on repeated probe failures and redirect once when a 
   assert.equal(fixture.root.childElementCount, 0);
   assert.equal(fixture.sockets.length, 0);
 });
-test('should keep the session and not redirect when a reconnect re-probe fails transiently', async (t) => {
+test('should keep the session, and say nothing of it, when a page that was cut cannot ask the site about it', async (t) => {
   const fixture = desktopFixture();
   const { fetchImpl, calls } = scriptedSessionFetch([200, 503, 'network']);
   const shell = await bootstrapRemoteShell(fixture.root, {
@@ -176,7 +176,7 @@ test('should keep the session and not redirect when a reconnect re-probe fails t
   assert.equal(calls(), 2);
   assert.deepEqual(fixture.redirects, []);
   assert.equal(button(fixture.root, 'Sign out').hidden, false);
-  assert.match(fixture.root.textContent!, new RegExp(unavailableCopy(fixture.root).message));
+  assert.doesNotMatch(fixture.root.textContent!, new RegExp(unavailableCopy(fixture.root).message));
 });
 function scheduledTimers() {
   const timers: { delayMs: number; fn: () => void }[] = [];
@@ -184,7 +184,7 @@ function scheduledTimers() {
 }
 const ok = () => new Response(JSON.stringify(sessionOk), { status: 200 });
 const unavailable = () => new Response(null, { status: 503 });
-/** A page that is loaded, then cut. Each of its questions about the session waits for the answer that the test gives. */
+/** A page that is loaded, then refused. Each of its questions about the session waits for the answer that the test gives. */
 async function questioned(t: TestContext) {
   const fixture = desktopFixture();
   const questions: ((response: Response) => void)[] = [];
@@ -205,32 +205,33 @@ async function questioned(t: TestContext) {
     return fixture.root.textContent!.includes(unavailableCopy(fixture.root).message);
   };
   fixture.sockets[0].ready();
-  return { fixture, timers, doubted };
+  /** The site refuses this session on its last link, as it does when it cannot verify it. */
+  const refused = () => fixture.sockets.at(-1)!.handlers.close({ code: 1008 });
+  return { fixture, timers, doubted, refused, again: () => button(fixture.root, 'Reconnect').click() };
 }
 test('should take back its doubt about the session as soon as something proves that it works', async (t) => {
-  const { fixture, timers, doubted } = await questioned(t);
-  fixture.sockets[0].handlers.close();
+  const { fixture, timers, doubted, refused, again } = await questioned(t);
+  refused();
   assert.equal(await doubted(unavailable()), true);
-  timers.at(-1)!.fn();
+  again();
   fixture.sockets[1].ready();
   assert.equal(await doubted(), false, 'the site has accepted the page again');
-  fixture.sockets[1].handlers.close();
-  timers.at(-1)!.fn();
+  refused();
+  again();
   fixture.sockets[2].ready();
-  assert.equal(await doubted(unavailable()), false, 'an answer to a question of the cut comes too late');
-  fixture.sockets[2].handlers.close();
+  assert.equal(await doubted(unavailable()), false, 'an answer to the question of before comes too late');
+  refused();
   assert.equal(await doubted(unavailable()), true);
   timers.at(-1)!.fn();
-  fixture.sockets[3].handlers.close();
   assert.equal(await doubted(ok()), false, 'the site knows the session, its link is not back yet');
 });
 test('should believe the newest question about the session that has an answer, whatever comes late', async (t) => {
-  const { fixture, timers, doubted } = await questioned(t);
+  const { doubted, refused, again } = await questioned(t);
   // Each try that fails asks again, before the former question has its answer.
-  fixture.sockets[0].handlers.close();
-  for (let socket = 1; socket < 6; socket++) {
-    timers.at(-1)!.fn();
-    fixture.sockets[socket].handlers.close();
+  refused();
+  for (let time = 1; time < 6; time++) {
+    again();
+    refused();
   }
   assert.equal(await doubted(unavailable(), 1), true);
   assert.equal(await doubted(ok(), 0), true, 'it worked before this doubt');
@@ -265,25 +266,31 @@ test('should re-probe on a bounded backoff after an auth close probe fails trans
   assert.doesNotMatch(fixture.root.textContent!, new RegExp(message));
   assert.deepEqual(fixture.redirects, []);
 });
-test('should stop automatic re-probes after the bounded backoff when an auth close probe keeps failing', async (t) => {
+test('should go on asking about the session, every 30 s at most, as long as the site cannot answer', async (t) => {
   const fixture = desktopFixture();
-  const { fetchImpl, calls } = scriptedSessionFetch([200, 503, 'network', 502, 503, 503]);
+  const { fetchImpl, calls } = scriptedSessionFetch([200, ...Array.from({ length: 8 }, () => [503, 'network'] as const).flat(), 200]);
   const { timers, schedule } = scheduledTimers();
   const shell = await bootstrapRemoteShell(fixture.root, { fetchImpl, connect: fixture.connect, terminal: fixture.terminal, schedule });
   t.after(async () => { shell.dispose(); await fixture.window.happyDOM.close(); });
   fixture.sockets[0].ready();
   fixture.sockets[0].handlers.close({ code: 1008 });
   await settleProbe();
-  for (let fired = 0; fired < timers.length; fired++) {
+  const { message } = unavailableCopy(fixture.root);
+  for (let fired = 0; fired < 15; fired++) {
+    assert.match(fixture.root.textContent!, new RegExp(message));
     timers[fired].fn();
     await settleProbe();
   }
-  assert.deepEqual(timers.map((timer) => timer.delayMs), AUTH_REPROBE_DELAYS_MS);
-  assert.equal(calls(), 2 + AUTH_REPROBE_DELAYS_MS.length);
-  assert.equal(fixture.sockets.length, 1);
-  assert.deepEqual(fixture.redirects, []);
+  assert.deepEqual(timers.map((timer) => timer.delayMs), [...AUTH_REPROBE_DELAYS_MS, ...Array.from({ length: 12 }, () => 30_000)]);
   assert.equal(button(fixture.root, 'Sign out').hidden, false);
-  assert.match(fixture.root.textContent!, new RegExp(unavailableCopy(fixture.root).message));
+  // Then it answers: the page goes on by itself.
+  timers[15].fn();
+  await settleProbe();
+  assert.equal(calls(), 18);
+  assert.doesNotMatch(fixture.root.textContent!, new RegExp(message));
+  timers.at(-1)!.fn();
+  assert.equal(fixture.sockets.length, 2);
+  assert.deepEqual(fixture.redirects, []);
 });
 test('should redirect exactly once when an auth close re-probe answers 401 after a transient failure', async (t) => {
   const fixture = desktopFixture();

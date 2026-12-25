@@ -124,7 +124,7 @@ const PASSING: Partial<Readonly<Record<ExitReason, MessageKey>>> = {
 };
 /** An open the workstation leaves unanswered this long ends in a message and a retry. */
 export const OPEN_TIMEOUT_MS = 10_000;
-/** An opening that the site refuses for now is asked again by itself after each of these waits, then by the person alone. */
+/** An opening that the site refuses for now is asked again by itself after each of these waits, then after the last one again, as long as it takes. */
 export const RETRY_DELAYS_MS = [1_000, 2_000, 4_000, 8_000, 15_000, 30_000] as const;
 /** A workstation whose link broke without a word is back at most this long after. A control lasts 30 s. */
 export const AWAY_MS = 47_000;
@@ -422,7 +422,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
 
   /**
    * The site said no: why, and the one gesture that can help. What is on screen stays. For a reason that can pass, the page
-   * asks again without a word: later each time, and not for ever.
+   * asks again without a word, later each time.
    */
   function refuse({ say: reason, way }: Refusal, passes = false) {
     endWait();
@@ -436,15 +436,15 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     cancelStepUp();
     clearStepUpError();
     mapped = waiting = syncing = false;
+    const again = passes && !revoked && (way === 'retry' || way === 'take');
     // Nobody controls a terminal that did not open.
     refused = { say: reason, way: way === 'take' ? 'retry' : way };
-    const again = passes && !revoked && refused.way === 'retry' ? RETRY_DELAYS_MS[tries] : undefined;
-    setText(status, again === undefined ? reason : [reason, 'refused.again']);
+    setText(status, again ? [reason, 'refused.again'] : reason);
     if (way === 'list') settleOpen(); else {
       setText(reopen, WAYS[way]);
       reopen.hidden = false;
     }
-    if (again !== undefined) wait(again, () => { tries++; request(true); });
+    if (again) wait(RETRY_DELAYS_MS[Math.min(tries, RETRY_DELAYS_MS.length - 1)], () => { tries++; request(true); });
     refresh();
   }
 
@@ -1363,7 +1363,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
           resuming = false;
           waitForListing = false;
           settleOpen();
-          // A site that opens and refuses in turn is not asked for ever: only an opening that lasts starts the count again.
+          // A site that opens and refuses in turn is asked later each time: only an opening that lasts starts the count again.
           if (tries) wait(RETRY_DELAYS_MS.at(-1)!, () => { tries = 0; });
           if (!firstOpen && (mapped || wasResuming)) {
             syncing = epoch !== undefined;
