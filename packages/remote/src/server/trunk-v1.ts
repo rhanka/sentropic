@@ -902,7 +902,10 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
       const answer = (proven: boolean) => {
         if (link.closed || !preAuth.has(link) || link.challenge !== issued || link.query !== 'pending') return;
         link.query = 'answered';
-        const state = proven && servesAlone() !== false && !occupied(link, fingerprint) ? 'clear' : 'occupied';
+        // A gate that closed during the shared read answers `occupied`, whatever the links.
+        const { killed, quarantined } = controlState.snapshot();
+        const state = proven && servesAlone() !== false && !occupied(link, fingerprint) &&
+          !killed && !quarantined && !controlState.isKeyRevoked(fingerprint) ? 'clear' : 'occupied';
         emit(link, { t: 'link.state', ch: 0, nonce: issued.nonce, state });
       };
       const owner = servesAlone();

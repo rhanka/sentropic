@@ -481,3 +481,21 @@ test('refuses a question on another channel or with a non-canonical signature', 
     assert.equal(peer.closes, 1);
   }
 });
+
+test('a key revoked or a latch set during the shared read answers occupied', async () => {
+  for (const change of ['revoked', 'killed', 'quarantined'] as const) {
+    let release!: (held: boolean) => void;
+    const clock = new Clock();
+    const control = new InMemoryControlStateStore({ now: () => clock.now() });
+    const store = Object.assign(control, { holdsLinkAuthority: () => new Promise<boolean>((resolve) => { release = resolve; }) });
+    const { adapter } = site({ config: { clock, controlState: store } });
+    const peer = dial(adapter);
+    peer.send(query(peer));
+    await settle();
+    if (change === 'revoked') await control.restrict('quarantined', { revokeKeyFingerprint: computeKeyFingerprint(keys.publicKey) });
+    else await control.restrict(change);
+    release(true);
+    await settle();
+    assert.equal(peer.last('link.state').state, 'occupied', change);
+  }
+});
