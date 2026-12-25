@@ -82,7 +82,9 @@ export type SessionBlock =
   | { type: 'tool_use'; id: string; name: string; input: object }
   | { type: 'tool_result'; tool_use_id: string; content: string; is_error: boolean; unfinished?: true; truncated?: true };
 /** `model` is the author of an assistant message. */
-export type SessionMessage = { role: 'user' | 'assistant'; content: string | readonly SessionBlock[]; model?: string };
+export type SessionMessage =
+  | { role: 'user' | 'assistant'; content: string | readonly SessionBlock[]; model?: string }
+  | { role: 'peer'; content: string; origin: Extract<TurnOrigin, { from: 'messages' }>; model?: never };
 
 export type MailKey = { box: string; from: string; id: string };
 export type SendIntent = { type: 'send-intent'; attempt: string; to: string; text: string };

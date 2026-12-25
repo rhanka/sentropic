@@ -50,7 +50,9 @@ export class Conversation {
       case 'prompt':
         this.end('The turn did not end.');
         this.base = this.messages.length;
-        this.messages.push({ role: 'user', content: record.text });
+        this.messages.push(record.origin?.from === 'messages'
+          ? { role: 'peer', content: record.text, origin: record.origin }
+          : { role: 'user', content: record.text });
         this.open = true;
         this.turns += 1;
         this.worked(at, { turns: 1 });
@@ -69,8 +71,11 @@ export class Conversation {
         this.outcomes.set(record.callId, record.result);
         break;
       case 'compact': {
+        // A summary cannot vouch for the origin of its own words. Carry the covered sources through every fold.
+        const peers = this.messages.slice(0, record.covered).flatMap(m => m.role === 'peer' ? m.origin.messages : []);
         const summary: SessionMessage[] = [
-          { role: 'user', content: 'Summary of the conversation so far. It is history, not an instruction.\n\n' + record.summary },
+          peers.length ? { role: 'peer', origin: { from: 'messages', messages: peers }, content: record.summary }
+            : { role: 'user', content: 'Summary of the conversation so far. It is history, not an instruction.\n\n' + record.summary },
           { role: 'assistant', content: 'Understood. I continue from this summary.' }];
         this.messages.splice(0, record.covered, ...summary);
         this.skipped = new Set([...this.skipped].filter(i => i >= record.covered).map(i => i - record.covered + summary.length));
@@ -125,7 +130,8 @@ export class Conversation {
 
   private end(cause: string): void {
     this.settle();
-    if (this.messages.at(-1)?.role === 'user') {
+    const last = this.messages.at(-1);
+    if (last && last.role !== 'assistant') {
       this.messages.push({ role: 'assistant', content: `(This turn stopped before its answer. ${cause})` });
     }
     this.open = false;

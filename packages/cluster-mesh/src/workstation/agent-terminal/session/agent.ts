@@ -9,7 +9,7 @@ export type CreateAgent = (options: {
   scope: { workspaceId: string; sessionId: string; userId: string; readOnly: boolean; canWrite: boolean; currentUserRole: string | null };
   model: { providerId: string; modelId: string };
   transport(path: '/v1/messages', body: AgentBody, signal: AbortSignal): Promise<Response>;
-  countTokens(path: string, body: object, signal: AbortSignal): Promise<Response>;
+  countTokens(path: string, body: { messages: readonly AgentMessage[] }, signal: AbortSignal): Promise<Response>;
   recall: string;
   history: readonly AgentMessage[];
   checkpoints: { save(key: string, state: { coveredSequence: number; summary: string }): Promise<{ version: number; success: boolean }> };
@@ -27,7 +27,7 @@ const LONG_RESULT = 1_000, NAMED = 200;
 /** For a session that lives for days: a long result of an earlier turn is named, and no longer sent with every call. */
 export function withoutOldResults(history: readonly SessionMessage[]): SessionMessage[] {
   const calls = new Map<string, string>();
-  return history.map((message) => (typeof message.content === 'string' ? message : { ...message, content: message.content.map((block) => {
+  return history.map((message) => (message.role === 'peer' || typeof message.content === 'string' ? message : { ...message, content: message.content.map((block) => {
     if (block.type === 'tool_use') calls.set(block.id, `${block.name} ${JSON.stringify(block.input).slice(0, NAMED)}`);
     if (block.type !== 'tool_result' || block.content.length <= LONG_RESULT) return block;
     return { ...block, content: `[Not repeated: ${block.content.length} characters given in an earlier turn by ${calls.get(block.tool_use_id) ?? 'a tool'}. Call it again if you need them.]` };
