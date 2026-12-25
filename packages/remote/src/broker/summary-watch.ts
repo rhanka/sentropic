@@ -51,7 +51,7 @@ export class SummaryWatch {
   }
 
   receive(record: SummaryNotice, allowEarly = true): void {
-    const notice = readSummary(record);
+    const notice = readSummary(record, this.#clock.now());
     if (!notice) return;
     const { sid, shareRevision, summary } = notice;
     const slot = this.#slots.get(sid);

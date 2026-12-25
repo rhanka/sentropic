@@ -85,6 +85,30 @@ test('the page reads all pane fields, and a 0.52 summary replaces them without f
   for (const reader of denied) assert.deepEqual(reader.socket.all('cat.snapshot.part'), []);
 });
 
+test('the page falls back to the workstation state for unsupported stall alerts', () => {
+  const { clock, page, station } = relay();
+  const owner = page(), node = station();
+  node.list();
+  for (const [activity, state, expected] of [['stalled', 'busy', 'working'], ['stuck', 'idle', 'idle']]) {
+    node.send({ activity, state });
+    clock.advance(1000);
+    assert.deepEqual(owner.summary(), { ...legacy, state });
+    assert.equal(measured(owner.rows()[0]).activity, expected);
+  }
+});
+
+test('the broker preserves filled on a terminal gap sent to the page', () => {
+  const { page, station } = relay();
+  const owner = page(), node = station();
+  node.list();
+  owner.client.receive({ t: 'term.open', ch: 2, nodeId: attachment.nodeId, sid: row.sid,
+    mode: 'observe', afterSeq: null, receivedSegBytes: 0, cols: 80, rows: 24 });
+  const gap = { t: 'term.gap', fromSeq: 1, toSeq: 8, filled: true } as const;
+  node.link.receive({ ...gap, ch: node.socket.last('term.open').ch });
+  const { v, s, ...received } = owner.socket.last('term.gap');
+  assert.deepEqual(received, { ...gap, ch: 2 });
+});
+
 test('a retained done row keeps the last summary but cannot open a channel', () => {
   const { page, station } = relay();
   const owner = page(), node = station();
@@ -224,12 +248,13 @@ test('a page with no remaining credit cannot receive a withdrawn reading in a pe
   owner.grant();
 });
 
-test('512 rows still fit in 32 parts with priority for stuck and waiting_human, including escaped UTF-8 bytes', () => {
+test('512 rows fit in 32 parts with priority for waiting_human and none for unsupported stall alerts', () => {
   const { page, station } = relay();
   const owner = page(), node = station();
   const rows = Array.from({ length: 512 }, (_, i) => ({ ...row, sid: String(1000 + i) }));
+  const tail: Record<string, string> = { 1509: 'stalled', 1510: 'stuck', 1511: 'waiting_human' };
   for (const { sid } of rows) {
-    const activity = sid === '1511' ? 'waiting_human' : sid === '1510' ? 'stuck' : 'working';
+    const activity = tail[sid] ?? 'working';
     node.send({ sid, ...pane, activity, state: 'busy', name: '"'.repeat(80), lastLine: '🌐'.repeat(160) });
   }
   node.list(rows);
@@ -241,7 +266,8 @@ test('512 rows still fit in 32 parts with priority for stuck and waiting_human, 
   const shown = parts.flatMap(part => part.rows) as SessionRow[];
   assert.equal(shown.length, 512);
   assert.ok(shown.some(item => !item.summary));
-  assert.deepEqual(shown.slice(-2).map(item => item.summary?.activity), ['stuck', 'waiting_human']);
+  assert.deepEqual(shown.slice(-3, -1).map(item => item.summary), [undefined, undefined]);
+  assert.equal(shown.at(-1)?.summary?.activity, 'waiting_human');
 });
 
 test('the observation barrier can close between receive and publication', () => {

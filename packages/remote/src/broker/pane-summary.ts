@@ -1,16 +1,16 @@
 import type { SummaryNotice } from './protocol.ts';
 
-// The page reads these words in ui/catalogue/status.ts. The workstation alone
-// decides the activity, including when a session has stopped making progress.
+// Stall alerts stay local to the workstation. An omitted activity lets the
+// page fall back to state in ui/catalogue/status.ts.
 const STATES = ['idle', 'busy', 'waiting', 'shell', 'unknown'] as const;
-const ACTIVITIES = ['working', 'waiting_human', 'waiting_background', 'idle', 'stalled', 'stuck', 'finished', 'unknown'] as const;
+const ACTIVITIES = ['working', 'waiting_human', 'waiting_background', 'idle', 'finished', 'unknown'] as const;
 const LOOPS = ['armed', 'suspended', 'none'] as const;
 const GATEWAYS = ['off', 'idle', 'active', 'rate-limited', 'unavailable', 'unknown'] as const;
 const WINDOWS = ['five_hour', 'seven_day', 'spend_limit'] as const;
 const LATEST = 8.64e15;
 
 const word = <T extends string>(words: readonly T[], value: unknown) => words.find(w => w === value);
-const count = (value: unknown, min = 0, max = Number.MAX_SAFE_INTEGER): value is number =>
+const count = (value: unknown, min = 0, max = 10_000): value is number =>
   typeof value === 'number' && Number.isSafeInteger(value) && value >= min && value <= max;
 const object = (value: unknown): value is Record<string, unknown> =>
   !!value && typeof value === 'object' && !Array.isArray(value);
@@ -26,7 +26,7 @@ function modelId(value: unknown): string | undefined {
   return value;
 }
 
-function limits(value: unknown) {
+function limits(value: unknown, now: number) {
   if (!Array.isArray(value) || !value.length || value.length > WINDOWS.length) return;
   const result: { kind: typeof WINDOWS[number]; used: number; reset: number }[] = [];
   for (const window of value) {
@@ -37,12 +37,13 @@ function limits(value: unknown) {
         typeof used !== 'number' || !Number.isFinite(used) || used < 0 || used > 100) return;
     result.push({ kind, used, reset });
   }
-  return result;
+  const current = result.filter(window => window.reset > now);
+  return current.length ? current : undefined;
 }
 
 /** A complete replacement, including on a 0.52 workstation. Copy only display
  * fields, never a workstation object, even inside jobs or a quota window. */
-export function readSummary(record: SummaryNotice) {
+export function readSummary(record: SummaryNotice, now = Date.now()) {
   const { sid, shareRevision, name, lastLine, contextUsed, lastProgressAt, messages, jobs, seat } = record;
   const state = word(STATES, record.state);
   if (record.t !== 'x-sx-summary' || record.ch !== 0 ||
@@ -54,7 +55,7 @@ export function readSummary(record: SummaryNotice) {
   const gateway = word(GATEWAYS, record.gateway);
   const model = modelId(record.model);
   const served = modelId(record.served);
-  const quota = limits(record.quota);
+  const quota = limits(record.quota, now);
   const summary = {
     name, state, lastLine,
     ...(activity && { activity }),
