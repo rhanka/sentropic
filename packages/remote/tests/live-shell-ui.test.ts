@@ -446,11 +446,15 @@ test('should reconnect with bounded backoff, confirm Stop all, and build CSP-cle
     }));
   }
   assert.throws(() => assertNoDomHtmlSinks('el.innerHTML = x;'));
-  const refusal = 'k !== "innerHTML" && k !== "textContent" && k !== "innerText" && setters.push(k)';
+  const record = (version: string) => `/*! Compiled with Svelte ${version} */`;
+  const exclusion = 'k !== "innerHTML" && k !== "textContent" && k !== "innerText" && setters.push(k)';
+  const refusal = record('5.55.7') + exclusion;
   assertNoDomHtmlSinks(refusal);
-  assert.throws(() => assertNoDomHtmlSinks(refusal, '5.55.8'), /reviewed Svelte version/);
+  for (const other of [exclusion, record('5.55.8') + exclusion, record('5.56.8') + refusal]) {
+    assert.throws(() => assertNoDomHtmlSinks(other), /reviewed Svelte version/);
+  }
   for (const hostile of [
-    refusal + ';' + refusal, refusal + '; el.innerHTML = x;', 'k !== "innerHTML" && setters.push(k)', 'el["innerHTML"] = x',
+    refusal + ';' + exclusion, refusal + '; el.innerHTML = x;', 'k !== "innerHTML" && setters.push(k)', 'el["innerHTML"] = x',
     refusal.replace('"innerText"', '"other"'), refusal.replace('!==', '==='), refusal.replace('push(k)', 'push(other)'),
   ]) assert.throws(() => assertNoDomHtmlSinks(hostile), undefined, hostile);
 });

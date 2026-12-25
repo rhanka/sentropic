@@ -45,7 +45,8 @@
 - [x] Check split storage and sizing, isolated scroll, hostile text, drawer focus, the current draft and the reading position through both return paths.
 - [x] Keep the rail full height when every group is folded. Indent the session labels as well as the groups and distinguish the selected scope.
 - [x] Attach navigation keys to their buttons. Associate the focusable ARIA window splitter with its controlled region and expose the percentage.
-- [x] Pin the reproducible chat-ui 1.4.0 tarball at e4fed994bbf45387… and document its source. Verify its exact name and SHA-256 before extraction in every build topology.
+- [x] Pin the reproducible chat-ui 1.4.0 tarball at 6f952eb71d5c0b72… and document its source. Verify its exact name and SHA-256 before extraction in every build topology.
+- [x] Write the compiled Svelte version in the packed pane and read it from the page bundle in the DOM sink test. The hoisted workspace version no longer decides. Refuse a missing, different or second record.
 - [x] Exercise the explicit open in lock and resume tests, unmount before restoring the DOM globals, and check the seventh shell asset in an isolated build with the candidate manifest.
 - [x] Cover the pane, catalogue, image contract, login and phone in the existing suites. Verify the final commit and both 360 by 640 captures in the lane report.
 
