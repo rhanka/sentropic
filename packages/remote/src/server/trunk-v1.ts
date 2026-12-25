@@ -420,6 +420,7 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
           bytes.equals(canonicalBytes(frame))) summaries.set(frame, bytes.length);
       return true;
     }
+    if (frame.t === 'term.gap') return frame.filled === undefined || typeof frame.filled === 'boolean';
     if (!structured(frame.t)) return true;
     return trunkRecordDirection(frame.t) === 'node-to-app' && isSxRecord(frame) &&
       bytes.equals(trunkRecordJcsBytes(frame));

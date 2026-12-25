@@ -330,6 +330,8 @@ interface Gap {
   ch: number;
   fromSeq: number;
   toSeq: number;
+  /** The workstation supplies the screen and recent history with this reset. */
+  filled?: boolean;
 }
 /**
  * Rows 12–13: the workstation's own failure on one channel. `ch: 1` names the
@@ -381,7 +383,7 @@ export type BrowserMessage =
   // Only the broker knows when a loss is the final answer to this page's sync.
   | (ControlState & { syncEnded?: true })
   | Gap
-  // Only the broker can attest these causes. The workstation can report opt-out only.
+  // The broker also translates definitive workstation errors to these exit reasons.
   | Exit<'opt-out' | 'not-opted-in' | 'stale-incarnation' | 'killed' | 'node-quarantined' |
     'public-key-revoked' | 'restrictive-pending' | 'timebox-expired' | 'session-expired'>
   // The old broker has fenced itself. The page resumes on a new connection.
