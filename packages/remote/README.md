@@ -169,3 +169,80 @@ by this package's wiring.
 
 [`deploy/README.md`](deploy/README.md) is the deploy contract. The platform request
 and the rollback runbook are linked from it.
+
+## Control readiness and database outages
+
+Monitor `GET /readyz/control` on the private health listener (port 9090).
+It returns 503 during predecessor fencing, lost authority, a control latch,
+pending restrictions, pinned key revocation or audit saturation. It returns
+200 when the broker can offer control again. Use `/healthz/control` for details.
+Keep Kubernetes on `/readyz` for routing and `/livez` for liveness so the owner
+can still reach the emergency stop and passkey recovery routes.
+
+The next heartbeat starts two seconds after the previous request. Checkout
+and execution share a 1.5 second monotonic deadline. A failed attempt discards its
+connection and retries once immediately with a fresh clock sample. Only a
+timely response matching the running generation and boot can renew authority.
+
+When authority expires, grants and leases end. The same running boot can
+accept fresh control after a timely heartbeat confirms its generation and boot
+ID and any failed audit writer commits a probe. A replacement waits seven
+seconds to outlive earlier authority and requires passkey recovery if the
+previous boot was still marked running. Heartbeats never remove restrictions.
+
+When a previously verified workspace stops answering, the first missed check
+starts a ten-second grace period. Expiry releases control and pauses the open
+terminal. New opens remain blocked. The page keeps its last delivered position
+and receives a retryable error with `resuming: true`. No input is replayed.
+
+Only a heartbeat that reads the running owner and restrictions under a share
+lock can restart a held observation. A replacement workstation link must also
+provide its first verified list. An unchanged share resumes from the page's
+cursor. A missing share or explicit refusal closes the terminal immediately.
+Readiness checks, state refreshes and the periodic sweep cannot restart replay.
+
+The browser keeps an admitted terminal open on these two notifications.
+`s` is the next sequence number on that browser connection and `ch` is the
+terminal channel. The workstation protocol is unchanged.
+
+```json
+{"v":1,"s":14,"t":"err","ch":2,"code":"recovery-required","retryable":true,"resuming":true}
+{"v":1,"s":15,"t":"err","ch":2,"code":"broker-superseded","retryable":true,"resuming":true}
+```
+
+Clock uncertainty is audited as `clock-uncertain` and sets the same
+`recovery-required` latch. Only the owner's passkey can lift it. A superseded
+broker retires the channel synchronously and closes the browser socket with
+1001. On reconnect the page waits for the same terminal and share in the
+new broker's verified list before requesting its cursor. Neither path
+restores control or retries a command.
+
+A definitive restriction ends the subscription with a reason on the exit.
+
+```json
+{"v":1,"s":16,"t":"term.exit","ch":2,"sid":"s1","reason":"node-quarantined"}
+```
+
+The browser exit reasons are `killed`, `node-quarantined`, `public-key-revoked`,
+`restrictive-pending`, `timebox-expired`, `session-expired`, `not-opted-in`,
+`stale-incarnation` and `opt-out`. A missing or disabled share gives
+`not-opted-in`. An explicit workstation withdrawal gives `opt-out`.
+An ordinary program exit can still omit `reason`.
+
+Read `payload.reason` in `audit.events` for `broker-authority-expired`,
+`broker-generation-unconfirmed`, `clock-uncertain` and `broker-superseded`.
+The server also logs each cause locally. If the writer fails, the next
+durable `audit-probe` carries the last unwritten lease cause for that boot.
+
+| Reason | Meaning |
+| --- | --- |
+| `no-answer` | A connection or query failed without a usable reply. |
+| `timeout` | The renewal missed its deadline. |
+| `clock` | Clock qualification failed or the configured time limit was reached. |
+| `superseded` | The conditional renewal matched no running row for this generation and boot. |
+
+The page receives the current restriction in `conn.state.reason`. The optional
+`conn.state.lastStop` contains `{ reason: "owner-kill" | "recovery", at: number }`.
+The time is Unix epoch milliseconds at the owner stop or when the need for
+recovery was detected. This display history survives a successful recovery.
+It is absent before the first recorded stop. A temporary outage adds no stop.

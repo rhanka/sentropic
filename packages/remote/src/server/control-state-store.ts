@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { KeyObject } from 'node:crypto';
 import pg from 'pg';
+import { readLastStop, type LastStop } from '../broker/protocol.ts';
 
 /**
  * MONDAY.md r3 §4.3.8 — independent durable latches plus a monotonic
@@ -37,6 +38,7 @@ export type ControlPermitRefusal =
   | 'store-unavailable';
 
 export interface ControlStateSnapshot {
+  readonly lastStop?: LastStop;
   readonly mode: ControlMode;
   /** Monotonic, incremented by every transition. */
   readonly stateGeneration: number;
@@ -87,6 +89,8 @@ export interface RestrictResult {
 }
 
 export interface ControlStateStore {
+  /** Local restrictions have already fenced grants. Reloads can discover others. */
+  observeChanges?(listener: (source: 'local' | DurableControlRow) => void): void;
   /** Synchronous 0 ms read of the effective state (local latch OR durable latch). */
   snapshot(): ControlStateSnapshot;
   /** `active` only when no latch is set and the store is confirmed healthy. */
@@ -159,7 +163,7 @@ const latches = ['killed', 'quarantined', 'recovery_required'] as const;
 export const controlStateSelectSql =
   'select killed, quarantined, recovery_required, overlap_observed, ' +
   'revoked_node_fingerprints, state_generation, broker_generation, fenced_through_generation, ' +
-  'boot_id, run_state, ' +
+  'boot_id, run_state, last_stop, ' +
   'extract(epoch from heartbeat_at) * 1000 as heartbeat_at_ms, ' +
   'extract(epoch from updated_at) * 1000 as updated_at_ms ' +
   'from remote.v1_control_state where singleton_id = true';
@@ -179,6 +183,7 @@ export const controlStateRestrictSql =
   "revoked_node_fingerprints = (select coalesce(array_agg(distinct fp order by fp), '{}'::text[]) " +
   'from unnest(remote.v1_control_state.revoked_node_fingerprints || $5::text[]) as fp), ' +
   'state_generation = state_generation + 1, ' +
+  'last_stop = coalesce($7::jsonb, last_stop), ' +
   'updated_at = $6::timestamptz ' +
   'where singleton_id = true ' +
   'returning state_generation';
@@ -226,6 +231,7 @@ export type ControlStatePool = Pick<pg.Pool, 'query'> & {
 };
 
 export interface ControlStateRow {
+  last_stop?: unknown;
   killed: boolean;
   quarantined: boolean;
   recovery_required: boolean;
@@ -245,6 +251,7 @@ export interface ControlStateRow {
  * `RETURNING *`: every column optional so partial rows merge too.
  */
 export interface DurableControlRow {
+  readonly last_stop?: unknown;
   readonly killed?: boolean;
   readonly quarantined?: boolean;
   readonly recovery_required?: boolean;
@@ -267,6 +274,11 @@ function toNumber(value: number | string | null | undefined): number {
   return Number.isFinite(parsed) ? parsed : 0;
 }
 
+function stopFor(latch: ControlLatch, at: number): LastStop | undefined {
+  if (latch === 'quarantined') return;
+  return Object.freeze({ reason: latch === 'killed' ? 'owner-kill' : 'recovery', at });
+}
+
 function modeOf(killed: boolean, quarantined: boolean, recoveryRequired: boolean): ControlMode {
   if (killed) return 'killed';
   if (quarantined) return 'quarantined';
@@ -283,6 +295,8 @@ function latchFlag(latchesSet: Readonly<Record<ControlLatch, boolean>>, latch: C
  * implements the same transition rules without PostgreSQL.
  */
 export class InMemoryControlStateStore implements ControlStateStore {
+  #observer?: (source: 'local' | DurableControlRow) => void;
+  observeChanges(listener: (source: 'local' | DurableControlRow) => void) { this.#observer = listener; }
   readonly #latches: Record<ControlLatch, boolean> = {
     killed: false, quarantined: false, recovery_required: false,
   };
@@ -294,12 +308,14 @@ export class InMemoryControlStateStore implements ControlStateStore {
   #bootId: string | null;
   #runState: string | null;
   #updatedAtMs: number;
+  #lastStop?: LastStop;
   readonly #now: () => number;
   #dbAvailable = true;
 
   constructor(options: { readonly now?: () => number; readonly initial?: Partial<ControlStateSnapshot> } = {}) {
     this.#now = options.now ?? Date.now;
     this.#updatedAtMs = options.initial?.updatedAtMs ?? this.#now();
+    this.#lastStop = options.initial?.lastStop;
     this.#stateGeneration = options.initial?.stateGeneration ?? 0;
     this.#fencedThroughGeneration = options.initial?.fencedThroughGeneration ?? 0;
     this.#brokerGeneration = options.initial?.brokerGeneration ?? 0;
@@ -328,6 +344,7 @@ export class InMemoryControlStateStore implements ControlStateStore {
       revokedNodeFingerprints: Object.freeze([...this.#revoked].sort()),
       persisted: this.#dbAvailable,
       updatedAtMs: this.#updatedAtMs,
+      ...(this.#lastStop && { lastStop: this.#lastStop }),
       fencedThroughGeneration: this.#fencedThroughGeneration,
       brokerGeneration: this.#brokerGeneration,
       bootId: this.#bootId,
@@ -364,6 +381,7 @@ export class InMemoryControlStateStore implements ControlStateStore {
       this.#bootId = row.boot_id ?? this.#bootId;
       this.#runState = row.run_state ?? this.#runState;
       this.#updatedAtMs = toNumber(row.updated_at_ms) || this.#now();
+      this.#lastStop = readLastStop(row.last_stop) ?? this.#lastStop;
     }
     for (const fp of row.revoked_node_fingerprints ?? []) this.#revoked.add(fp);
   }
@@ -383,6 +401,8 @@ export class InMemoryControlStateStore implements ControlStateStore {
     if (options.overlapObserved) this.#overlapObserved = true;
     this.#stateGeneration += 1;
     this.#updatedAtMs = this.#now();
+    this.#lastStop = stopFor(latch, this.#updatedAtMs) ?? this.#lastStop;
+    this.#observer?.('local');
     return { fenced: true, persisted: this.#dbAvailable, stateGeneration: this.#stateGeneration };
   }
 
@@ -438,6 +458,7 @@ export interface PgControlStateStoreOptions {
 }
 
 interface Binding {
+  stop?: LastStop;
   kill: boolean;
   quarantine: boolean;
   recovery: boolean;
@@ -452,6 +473,8 @@ interface Binding {
  * background retry keeps trying until it commits.
  */
 export class PgControlStateStore implements ControlStateStore {
+  #observer?: (source: 'local' | DurableControlRow) => void;
+  observeChanges(listener: (source: 'local' | DurableControlRow) => void) { this.#observer = listener; }
   readonly #pool: ControlStatePool;
   readonly #now: () => number;
   readonly #log: (message: string) => void;
@@ -469,6 +492,7 @@ export class PgControlStateStore implements ControlStateStore {
   #bootId: string | null = null;
   #runState: 'running' | 'clean' | null = null;
   #updatedAtMs = 0;
+  #lastStop?: LastStop;
   #loaded = false;
   #dbReachable = true;
   #retryDelayMs: number;
@@ -506,6 +530,7 @@ export class PgControlStateStore implements ControlStateStore {
       revokedNodeFingerprints: Object.freeze([...this.#revoked].sort()),
       persisted: !this.pendingRestrictive(),
       updatedAtMs: this.#updatedAtMs,
+      ...(this.#lastStop && { lastStop: this.#lastStop }),
       fencedThroughGeneration: this.#fencedThroughGeneration,
       brokerGeneration: this.#brokerGeneration,
       bootId: this.#bootId,
@@ -584,6 +609,8 @@ export class PgControlStateStore implements ControlStateStore {
     this.#updatedAtMs = this.#now();
 
     const binding = this.#pending;
+    const stop = stopFor(latch, this.#updatedAtMs);
+    if (stop) binding.stop = this.#lastStop = stop;
     if (latch === 'killed') binding.kill = true;
     if (latch === 'quarantined') binding.quarantine = true;
     if (latch === 'recovery_required') binding.recovery = true;
@@ -594,6 +621,8 @@ export class PgControlStateStore implements ControlStateStore {
       if (!binding.revoked.includes(key)) binding.revoked.push(key);
     }
 
+    // A heartbeat can return while the local write is still pending.
+    this.#observer?.('local');
     const persisted = await this.#flush();
     return { fenced: true, persisted, stateGeneration: this.#stateGeneration };
   }
@@ -637,7 +666,15 @@ export class PgControlStateStore implements ControlStateStore {
       // BLOCKER-3: the single clearing path. The latch is cleared locally only
       // on a committed CAS; a later stale row can never resurrect it because
       // merges refuse latch flags older than the adopted generation.
-      this.#latches[target] = false;
+      const committed = toNumber(row.state_generation);
+      // A heartbeat may already have merged a newer restriction. Never
+      // erase it, even for the duration of the reload.
+      const restrictedAgain = target === 'killed' ? this.#pending.kill :
+        target === 'quarantined' ? this.#pending.quarantine : this.#pending.recovery;
+      if (this.#stateGeneration <= committed && !restrictedAgain) {
+        this.#latches[target] = false;
+      }
+      this.#stateGeneration = Math.max(this.#stateGeneration, committed);
       // Reload so the cleared latch and the new generation are both durable facts.
       const refreshed = await this.#read();
       if (!refreshed) return { ok: false, reason: 'store-unavailable' };
@@ -669,7 +706,10 @@ export class PgControlStateStore implements ControlStateStore {
       const result = await this.#pool.query<ControlStateRow>(controlStateSelectSql);
       this.#dbReachable = true;
       const row = result.rows[0];
-      if (row) this.#mergeRow(row);
+      if (row) {
+        this.#mergeRow(row);
+        this.#observer?.(row);
+      }
       else this.#updatedAtMs = this.#now();
       this.#loaded = true;
       return true;
@@ -704,6 +744,7 @@ export class PgControlStateStore implements ControlStateStore {
       this.#bootId = row.boot_id ?? this.#bootId;
       this.#runState = row.run_state ?? this.#runState;
       this.#updatedAtMs = toNumber(row.updated_at_ms) || this.#now();
+      this.#lastStop = pending.stop ?? readLastStop(row.last_stop) ?? this.#lastStop;
     } else {
       // Stale row: it can add nothing but fingerprints. Unpersisted local
       // transitions stay fenced regardless of what it claims.
@@ -761,6 +802,7 @@ export class PgControlStateStore implements ControlStateStore {
     // Snapshot what this statement carries: transitions issued during the
     // await are not in this snapshot and stay pending on success.
     const carried: Binding = {
+      stop: pending.stop,
       kill: pending.kill,
       quarantine: pending.quarantine,
       recovery: pending.recovery,
@@ -778,6 +820,7 @@ export class PgControlStateStore implements ControlStateStore {
         carried.overlap,
         carried.revoked,
         new Date(this.#updatedAtMs).toISOString(),
+        carried.stop ?? null,
       ]);
       const adopted = result.rows[0] !== undefined ? toNumber(result.rows[0].state_generation) : NaN;
       if (!Number.isSafeInteger(adopted)) {
@@ -791,9 +834,11 @@ export class PgControlStateStore implements ControlStateStore {
       // statement carried; a transition issued during the await keeps its own
       // flag and is retried.
       this.#stateGeneration = Math.max(this.#stateGeneration, adopted);
-      if (carried.kill) pending.kill = false;
+      this.#observer?.('local');
+      if (pending.stop === carried.stop) pending.stop = undefined;
+      if (carried.kill && pending.stop?.reason !== 'owner-kill') pending.kill = false;
       if (carried.quarantine) pending.quarantine = false;
-      if (carried.recovery) pending.recovery = false;
+      if (carried.recovery && pending.stop?.reason !== 'recovery') pending.recovery = false;
       if (carried.overlap) pending.overlap = false;
       if (carried.revoked.length > 0) {
         const carriedSet = new Set(carried.revoked);

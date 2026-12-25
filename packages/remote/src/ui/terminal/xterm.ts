@@ -26,7 +26,7 @@ export interface TerminalSurface {
   /** The size of the program on the workstation: its lines are drawn as it wrote them, whatever the size of the page. */
   hostSize?(cols: number, rows: number): void;
   setInputEnabled(enabled: boolean): void;
-  /** The frame has another size, or is in sight again: the lines go to their place. */
+  /** The frame has another size, leaves the screen, or is back on it: the lines go to their place, drawn again if they were out of sight. */
   settle?(): void;
   focus(): void;
   dispose(): void;

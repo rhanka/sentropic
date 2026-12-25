@@ -489,7 +489,8 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
     code: string,
   ): void {
     if (event !== 'auth-refused' || sampleRefusal()) audit.record(event);
-    emit(link, { t: 'err', ch: 0, code, retryable: false });
+    const retryable = code === 'broker-generation-unconfirmed' || code === 'sync-timeout';
+    emit(link, { t: 'err', ch: 0, code, retryable });
     shutdown(link, 'protocol-error', WS_POLICY_VIOLATION);
   }
 
@@ -786,6 +787,27 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
     return false;
   }
 
+  // An unavailable approval store cannot establish a final identity verdict.
+  // Use the transient authority fault understood by the workstation.
+  function lookup(link: Link, nodeId: string, ref: string, finish: (key: ApprovedKey | undefined) => void) {
+    const unavailable = () => {
+      link.checking = false;
+      if (link.closed || link.probing || link.awaitingKillBye) return;
+      if (hardExpired || clock.now() >= config.v1ExpiresAtMs) return enforceHardExpiry();
+      refuse(link, 'auth-refused', 'broker-generation-unconfirmed');
+    };
+    link.checking = true;
+    let result: ReturnType<typeof config.lookup>;
+    try { result = config.lookup(nodeId, ref); } catch { return unavailable(); }
+    const answered = (key: ApprovedKey | undefined) => {
+      link.checking = false;
+      finish(key);
+    };
+    if (result instanceof Promise) {
+      void result.then(answered, unavailable).catch(() => shutdown(link, 'protocol-error', WS_POLICY_VIOLATION));
+    } else answered(result);
+  }
+
   function receiveAuth(link: Link, record: Record<string, unknown>): void {
     const issued = link.challenge;
     link.challenge = undefined;
@@ -801,20 +823,14 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
       return refuse(link, 'auth-refused', 'authority-support-required');
     }
     const payload = buildSignedAuthPayload(config, issued, record);
-    if (!payload) return refuse(link, 'auth-refused', 'identity-mismatch');
+    if (!payload) return refuse(link, 'auth-refused', 'invalid-record');
 
-    const key = config.lookup(record.nodeId as string, record.enrolmentRef as string);
-    const finish = (approved: ApprovedKey | undefined) => {
+    lookup(link, record.nodeId as string, record.enrolmentRef as string, (approved) => {
       if (link.closed || !preAuth.has(link)) return;
       if (!approved || clock.now() >= approved.expiresAt) return refuse(link, 'auth-refused', 'identity-mismatch');
       if (clock.now() - issued.issuedAt >= NONCE_TTL_MS) return refuse(link, 'auth-refused', 'challenge-expired');
       authenticate(link, payload, sigBytes, approved);
-    };
-    if (key instanceof Promise) {
-      void key.then(finish).catch(() => {
-        if (!link.closed) refuse(link, 'auth-refused', 'identity-mismatch');
-      });
-    } else finish(key);
+    });
   }
 
   function duplicate(link: Link) {
@@ -939,8 +955,7 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
     if (link.closed || link.checking || !link.attachment || !link.approval) return;
     const { nodeId, enrolmentRef: ref } = link.attachment;
     const previous = link.approval;
-    const finish = (key: ApprovedKey | undefined) => {
-      link.checking = false;
+    lookup(link, nodeId, ref, (key) => {
       if (link.closed || link.probing || link.awaitingKillBye) return;
       if (hardExpired || clock.now() >= config.v1ExpiresAtMs) {
         enforceHardExpiry();
@@ -952,12 +967,7 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
         return refuse(link, 'auth-refused', 'public-key-revoked');
       }
       accepted?.();
-    };
-    link.checking = true;
-    const result = config.lookup(nodeId, ref);
-    if (result instanceof Promise) {
-      void result.then(finish, () => finish(undefined)).catch(() => shutdown(link, 'protocol-error', WS_POLICY_VIOLATION));
-    } else finish(result);
+    });
   }
 
   function activate(link: Link) {
@@ -1061,7 +1071,7 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
       // Review #3: arm 60 s pre-auth timeout immediately so idle sockets never lock out the workstation.
       link.cancelPreAuth = clock.schedule(NONCE_TTL_MS, () => {
         link.cancelPreAuth = undefined;
-        if (preAuth.has(link)) refuse(link, 'auth-refused', 'challenge-expired');
+        if (preAuth.has(link)) refuse(link, 'auth-refused', link.checking ? 'broker-generation-unconfirmed' : 'challenge-expired');
       });
 
       const decoder = new FrameDecoder();
@@ -1312,7 +1322,7 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
         emit(link, {
           t: 'err', ch: 0,
           code: reason === 'superseded' ? 'broker-superseded' : 'broker-generation-unconfirmed',
-          retryable: false,
+          retryable: reason !== 'superseded',
         });
         shutdown(link, 'protocol-error', WS_POLICY_VIOLATION);
       }
