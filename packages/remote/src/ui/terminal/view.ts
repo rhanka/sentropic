@@ -275,8 +275,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     if (ended) options.reopen?.();
     if (mapped || ended || disposed) return;
     if (refused?.way === 'reload') { doc.defaultView!.location.reload(); return; }
-    // Nothing can be asked on this link yet: the person gets another one.
-    if ((asleep || refused?.way === 'reconnect') && options.reconnect) {
+    if (refused?.way === 'reconnect' && options.reconnect) {
       setText(status, 'link.connecting');
       refresh();
       options.reconnect();
@@ -478,14 +477,15 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   // The window leaves right behind the open: a workstation with output to replay
   // waits for it before it answers. `quiet`: the page asks by itself, and what it says stays until the answer.
   function request(quiet = false) {
-    if (asleep) return;
     settling = undefined;
     if (!quiet) {
       refused = undefined;
       settleOpen();
       if (mustRequest && !opened) empty();
-      say(opened ? 'terminal.resuming' : 'terminal.opening');
+      say(opened || asleep ? 'terminal.resuming' : 'terminal.opening');
     }
+    // The next word of the site is the answer, also to a person who tries: nothing leaves before it serves.
+    if (asleep) { awaitOpen('terminal.resuming'); refresh(); return; }
     mustRequest = false;
     credit = receiveWindow(ch, send);
     resuming = !!opened;
@@ -1671,17 +1671,12 @@ export function openTerminal(parent: HTMLElement, options: Options) {
       keptUntil = Math.min(keptUntil, Date.now() + KEPT_MS);
       mapped = waiting = syncing = false;
       asleep = mustRequest = true;
-      refused = undefined;
       dropConnectionCeremony();
-      settleOpen();
       endHold();
       // Another server may not have the workstation yet. Only back() on a matching
       // catalogue row can request this cursor on the new connection.
       onHold = waitForListing;
-      say('terminal.resuming');
-      // The site can be long to serve, and that row may never come: the person can then ask, and hears why not.
-      awaitOpen('terminal.resuming');
-      refresh();
+      request();
     },
     disconnected() { finish('link.closed'); },
     dispose() {
