@@ -878,10 +878,15 @@ test('should show only the name of a session at work, what it does, its two view
   turn.tool('test', 'Bash', { command: 'make test-export RAPPORT=semaine' }, '3 passed');
   turn.words('Les sept jours font 1 284 ventes. Les trois vérifications passent.');
   turn.done();
-  const { page, conversation } = await opened(t, turn.events, async (ready) => {
+  const { page, desk, conversation } = await unspoken(t, async (ready) => {
     await ready.setViewportSize({ width: 360, height: 800 });
     await relay(ready, { 'shell-1': { summary: { activity: 'working' } } });
   });
+  // The page sees the first question come: nothing was said before it, and nothing keeps a place above it.
+  const [question, ...answer] = turn.events;
+  desk.share([question]);
+  await conversation.getByText('Le total de la semaine est faux.').waitFor({ timeout: 5_000 });
+  desk.goOn(answer);
   await conversation.getByText('Les trois vérifications passent.').waitFor({ timeout: 5_000 });
   const bar = page.locator('[slot=header-actions]');
   const [title, work, tabs] = [bar.locator('strong'), bar.getByText(fr('work.working')), bar.getByRole('group')];
@@ -1024,8 +1029,8 @@ test('should move for a session at work alone, tell red without its colour, and 
 });
 
 /** A session on the phone whose workstation tells no conversation. */
-async function unspoken(t: TestContext) {
-  const session = await opened(t);
+async function unspoken(t: TestContext, ready?: (page: Page) => Promise<void>) {
+  const session = await opened(t, undefined, ready);
   const { live, page, desk, conversation } = session;
   await desk.next('x-sx-watch');
   desk.output('Welcome to Claude Code');
