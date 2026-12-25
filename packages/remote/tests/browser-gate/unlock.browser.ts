@@ -4,6 +4,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { BrowserContext, Page } from 'playwright';
 import { messages } from '../../src/ui/i18n/messages.ts';
+import { fakeClaimedBrokerGeneration } from '../fixtures/broker/claimed-generation.ts';
+import { Clock } from '../fixtures/broker/scenario.ts';
 import { liveBrowser, locked, screenshots } from '../fixtures/live/chromium.ts';
 import { workstation } from '../fixtures/live/peers.ts';
 
@@ -26,8 +28,38 @@ const passkeyOf = async (page: Page, click: () => Promise<void>) => {
 const reconnection = (page: Page) => page.waitForEvent('websocket', { timeout: 15_000 }).then((socket) => socket.waitForEvent('framereceived'));
 const chromeText = (page: Page) => page.locator('.st-appShell__topChrome').innerText();
 
+test('lease loss asks for nothing and the next confirmed connection shows the sessions', async t => {
+  const clock = new Clock();
+  let confirmed = true;
+  const { live, page, context, dropConnections } = await liveBrowser(t, {
+    clock, brokerGeneration: {
+      ...fakeClaimedBrokerGeneration(clock), isConfirmed: () => confirmed, authorityValid: () => confirmed,
+    },
+  });
+  const statuses = answers(context, '/api/v1/reactivate');
+  const popups: Page[] = [];
+  page.on('popup', popup => popups.push(popup));
+  await page.getByRole('heading', { name: messages['empty.none'].fr, exact: true }).waitFor();
+  confirmed = false;
+  const held = reconnection(page);
+  dropConnections();
+  await held;
+  const card = page.locator('.remote-latch-banner');
+  await card.getByText(messages['lock.barrier'].fr, { exact: true }).waitFor();
+  assert.equal(await card.getByRole('button').count(), 0);
+  confirmed = true;
+  const back = reconnection(page);
+  dropConnections();
+  await back;
+  await workstation(t, live, ['shell-1'], 'state.active', { workspaceId: 'ws-live', name: 'Weekly report' });
+  await page.getByRole('button', { name: 'Weekly report', exact: true }).waitFor();
+  assert.equal(await card.isVisible(), false);
+  assert.deepEqual(statuses, []);
+  assert.deepEqual(popups, []);
+});
+
 for (const [latch, path] of [
-  ['recoveryRequired', '/api/v1/reactivate'], ['killed', '/api/v1/reactivate'], ['quarantined', '/api/v1/quarantine/recover'],
+  ['killed', '/api/v1/reactivate'], ['quarantined', '/api/v1/quarantine/recover'],
 ] as const) {
   test('should unlock the open page once the passkey is confirmed: ' + latch, async (t) => {
     const { page, context, confirmPasskey } = await liveBrowser(t, {
@@ -76,16 +108,16 @@ test('should give control of a session once the passkey is confirmed', async (t)
     .catch(async () => assert.fail(`no control, while waiting: ${waiting}, now: ${await status.textContent()}`));
 });
 
-test('should say to start over when the connection changes during the confirmation', async (t) => {
+test('should say to start over when the connection changes during owner reactivation', async (t) => {
   const { dropConnections, page } = await liveBrowser(t, {
-    controlStateStore: locked('recoveryRequired'),
+    controlStateStore: locked('killed'),
   });
   const card = page.locator('.remote-latch-banner');
   await card.waitFor();
   await passkeyOf(page, () => card.getByRole('button').first().click());
   const back = reconnection(page);
   dropConnections();
-  await page.getByText(`${messages['recover.now.resume-after-unclean'].fr} ${messages['recover.connection-lost'].fr}`, { exact: true }).waitFor({ timeout: 5_000 });
+  await page.getByText(`${messages['recover.now.reactivate'].fr} ${messages['recover.connection-lost'].fr}`, { exact: true }).waitFor({ timeout: 5_000 });
   // The new connection must not erase it, and offers a fresh confirmation.
   await back;
   await page.waitForTimeout(1_000);

@@ -39,25 +39,54 @@ for (const [locale, lang, theme] of [
     assert.equal(await page.locator('#terminal-panel').isVisible(), true);
     await page.locator('#terminal-heading').getByText('Weekly report', { exact: true }).waitFor();
     await check('session');
-    // The stop that was just sent: its facts, then the lock that the next connection shows.
+    // Site stop has no workstation acknowledgement. Check the receipt and the next connection.
     await page.getByRole('button', { name: messages['stop.allName'][lang], exact: true }).click();
+    const stopped = page.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/kill');
     await page.getByRole('button', { name: messages['stop.confirm'][lang], exact: true }).click();
-    await page.locator('.remote-kill-facts').getByText(messages['stop.fenced'][lang], { exact: true }).waitFor();
+    const reply = await stopped;
+    assert.equal(reply.status(), 200);
+    const receipt = await reply.json();
+    assert.deepEqual([receipt.fenced, receipt.persisted, receipt.enforced], [true, true, true]);
+    assert.equal('workstationAcked' in receipt, false);
     await page.locator('.remote-latch-banner').getByText(messages['lock.killed'][lang], { exact: true }).waitFor();
     await check('stopped');
+    // Removal still reports the workstation separately in the localized panel.
+    await page.getByRole('button', { name: messages['stop.allName'][lang], exact: true }).click();
+    await page.getByRole('checkbox', { name: messages['stop.revokeKey'][lang] }).check();
+    await page.getByRole('button', { name: messages['stop.confirmRevoke'][lang], exact: true }).click();
+    const facts = page.locator('.remote-kill-facts');
+    for (const key of ['stop.fenced', 'stop.persisted', 'stop.keyRequested'] as const) {
+      await facts.getByText(messages[key][lang], { exact: true }).waitFor();
+    }
+    await check('removed');
   });
 
-  for (const [latch, op] of [['recoveryRequired', 'resume-after-unclean'], ['killed', 'reactivate']] as const) {
-    test(`should explain a locked site in ${lang}, ${theme}: ${latch}`, async (t) => {
-      const { page } = await liveBrowser(t, { controlStateStore: locked(latch) }, locale, theme);
-      const card = page.locator('.remote-latch-banner');
-      await card.getByText(messages[`lock.${latch}`][lang], { exact: true }).waitFor();
-      assert.deepEqual(foreign(await spoken(card)), []);
-      const recover = card.getByRole('button', { name: messages[`recover.${op}`][lang], exact: true });
-      assert.equal(await recover.getAttribute('title'), messages['recover.passkey'][lang]);
-      await shoot(page, latch);
+  test(`should show the new list without a lock or passkey after restart in ${lang}, ${theme}`, async t => {
+    const { page, restart } = await liveBrowser(t, {}, locale, theme);
+    await page.getByRole('heading', { name: messages['empty.none'][lang], exact: true }).waitFor();
+    const requests: string[] = [];
+    page.on('popup', () => requests.push('popup'));
+    page.on('request', request => {
+      const path = new URL(request.url()).pathname;
+      if (path === '/auth/login' || path.startsWith('/auth/step-up/') || path === '/api/v1/reactivate') requests.push(path);
     });
-  }
+    await workstation(t, await restart(), ['shell-1'], 'state.active', { workspaceId: 'ws-live', name: 'Weekly report' });
+    await page.getByRole('button', { name: 'Weekly report', exact: true }).waitFor();
+    assert.deepEqual(requests, []);
+    assert.equal(await page.locator('.remote-latch-banner').isVisible(), false);
+    assert.deepEqual(foreign(await spoken(page.locator('body'))), []);
+    await shoot(page, 'restarted');
+  });
+
+  test(`should explain an owner stop in ${lang}, ${theme}`, async t => {
+    const { page } = await liveBrowser(t, { controlStateStore: locked('killed') }, locale, theme);
+    const card = page.locator('.remote-latch-banner');
+    await card.getByText(messages['lock.killed'][lang], { exact: true }).waitFor();
+    assert.deepEqual(foreign(await spoken(card)), []);
+    const recover = card.getByRole('button', { name: messages['recover.reactivate'][lang], exact: true });
+    assert.equal(await recover.getAttribute('title'), messages['recover.passkey'][lang]);
+    await shoot(page, 'killed');
+  });
 }
 
 test('should keep the language chosen by hand, in the passkey window too, then follow the browser again', async (t) => {
