@@ -281,7 +281,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   // Where both have their place side by side, only the terminal comes and goes.
   const toggle = action(bar, 'pane.hideTerminal', () => intent('st-pane-change', { pane: 'terminal', open: detail.hidden }));
   toggle.setAttribute('aria-controls', detail.id);
-  // The name and the state keep their height, whatever they say: the buttons under them stay under the finger.
+  // The name and the state each have their line, also while they say nothing: the buttons under them stay under the finger.
   bar.append(sessions.root, about, tabs, toolbar, toggle, empty.guide);
   workspace.addEventListener('st-pane-change', event => {
     const change = (event as CustomEvent).detail;
