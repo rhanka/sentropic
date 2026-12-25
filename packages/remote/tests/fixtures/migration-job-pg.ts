@@ -132,8 +132,10 @@ export async function recover(t: TestContext, live: LiveRuntime, op: 'reactivate
   return page.state;
 }
 
-export function migrationJobFixture(suffix: 'mjp' | 'mjh') {
-  const dbName = suffix === 'mjp' ? 'remote_migration_job_pg' : 'remote_migration_heartbeat_pg';
+const fixtureDatabases = { mjp: 'remote_migration_job_pg', mjh: 'remote_migration_heartbeat_pg', mjl: 'remote_migration_linkquery_pg' } as const;
+
+export function migrationJobFixture(suffix: keyof typeof fixtureDatabases) {
+  const dbName = fixtureDatabases[suffix];
   const writer = 'remote_audit_writer_' + suffix;
   const app = 'remote_app_' + suffix;
   const auditOwner = 'audit_owner_' + suffix;
