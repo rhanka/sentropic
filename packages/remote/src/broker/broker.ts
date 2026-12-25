@@ -484,6 +484,7 @@ function terminalRestriction(reason: string) {
   switch (reason) {
     case 'killed': case 'node-quarantined': case 'public-key-revoked':
     case 'timebox-expired': case 'session-expired': case 'restrictive-pending':
+    case 'not-opted-in': case 'stale-incarnation':
       return reason;
   }
 }
@@ -492,7 +493,7 @@ function retryableTerminalError(record: Err): boolean {
   if (terminalRestriction(record.code)) return false;
   switch (record.code) {
     case 'protocol-error': case 'broker-superseded':
-    case 'not-operable': case 'stale-incarnation': case 'excluded': case 'not-opted-in':
+    case 'not-operable': case 'excluded':
       return false;
     default:
       return record.retryable;
@@ -715,8 +716,7 @@ export class RemoteBroker {
       if (stale.link || stale.key === key || stale.attachment.nodeId !== nodeId ||
           !sameScope(stale.attachment, attachment)) continue;
       for (const channel of stale.channels) {
-        this.#sendChannel(channel, { t: 'term.exit', ch: channel.ch, sid: channel.sid });
-        this.#remove(channel);
+        this.#endObservation(channel, 'not-opted-in');
       }
       this.#readModel.removeAttachment(stale.attachment);
       this.#nodes.delete(stale.key);
@@ -839,7 +839,7 @@ export class RemoteBroker {
     this.invalidateAuthorizations('killed');
     for (const browser of [...this.#browsers.values()]) {
       try { this.#revokeStepUp?.(browser.session.siteSessionId); } catch { /* best-effort */ }
-      this.#endBrowser(browser);
+      this.#endBrowser(browser, 'killed');
     }
     this.#tickets.sweep(() => false);
     this.#schedule();
@@ -857,7 +857,7 @@ export class RemoteBroker {
         if (channel.sid !== sid) continue;
         touched = true;
         if (channel.lease) this.#release(channel, 'released');
-        this.#sendChannel(channel, { t: 'term.exit', ch: channel.ch, sid: channel.sid });
+        this.#sendChannel(channel, { t: 'term.exit', ch: channel.ch, sid: channel.sid, reason: 'opt-out' });
         this.#remove(channel);
       }
     }
@@ -880,7 +880,7 @@ export class RemoteBroker {
   /**
    * The one way a session stops being shared (the table of BRANCH.md): the workstation withdraws
    * it on one of its channels, open, opening, left behind or retired (`opt-out`), or its list
-   * names it no more (`null`: no cause is confirmed, m2). Every page of these sessions leaves
+   * names it no more (`null`: loss of opt-in without a confirmed opt-out). Every page of these sessions leaves
    * first, and their channels with no frame back: the workstation retires them itself, and a
    * frame for one it has retired cuts its link (M4, FL8). Both events take only the session's
    * own rights (FL13), even after the last page leaves. A session is withdrawn once
@@ -901,7 +901,7 @@ export class RemoteBroker {
     }
     for (const [channel, lease] of detached) {
       if (lease) this.#notifyLoss(channel, lease.epoch, 'released');
-      this.#sendChannel(channel, { t: 'term.exit', ch: channel.ch, sid: channel.sid, ...(reason ? { reason } : {}) });
+      this.#sendChannel(channel, { t: 'term.exit', ch: channel.ch, sid: channel.sid, reason: reason ?? 'not-opted-in' });
     }
     // An asynchronous workspace refusal can be the last event on this link.
     if (detached.size) this.#schedule();
@@ -1767,7 +1767,7 @@ export class RemoteBroker {
   #allowMapping(channel: Channel, observe: PredicateDecision): boolean {
     if (this.#waitForObserve(channel, observe, true)) return false;
     if (!observe.ok) {
-      if (channel.waitingForObserve) this.#endObservation(channel, observe.reason);
+      if (channel.waitingForObserve || terminalRestriction(observe.reason)) this.#endObservation(channel, observe.reason);
       else {
         const code = this.#observeErrorCode(observe);
         this.#sendChannel(channel, { t: 'err', ch: channel.ch, code, retryable: false });
@@ -1985,11 +1985,11 @@ export class RemoteBroker {
     if (!record.size || !ordinal(record.size.cols, 1) || !ordinal(record.size.rows, 1)) {
       return this.#dropLink(mapping.link, 'protocol-error');
     }
-    if (channel.identity && (!sameTerminal(channel, record) || channel.identity.shareRevision !== revision ||
+    const same = sameTerminal(channel, record);
+    if (channel.identity && (!same || channel.identity.shareRevision !== revision ||
         (record.shareRevision !== undefined && record.shareRevision !== revision))) {
       this.#forgetLease(channel, 'released', false);
-      this.#sendChannel(channel, { t: 'term.exit', ch: channel.ch, sid: channel.sid });
-      this.#remove(channel);
+      this.#endObservation(channel, same ? 'not-opted-in' : 'stale-incarnation');
       return;
     }
     // MAJOR-1: the workstation-reported identity authorizes the subscription
@@ -3776,7 +3776,12 @@ export class RemoteBroker {
     for (const node of this.#nodes.values()) this.#watch(node);
   }
 
-  #endBrowser(browser: Browser): void {
+  #endBrowser(browser: Browser, reason?: 'killed' | 'timebox-expired' | 'session-expired'): void {
+    // A local kill precedes persistence. Expiry bypasses the observation
+    // predicate entirely. Report the cause before detaching the socket.
+    if (reason) for (const channel of browser.channels.values()) {
+      this.#sendChannel(channel, { t: 'term.exit', ch: channel.ch, sid: channel.sid, reason });
+    }
     const socket = browser.socket;
     browser.socket = undefined;
     browser.controlGrant = undefined;
@@ -3841,7 +3846,7 @@ export class RemoteBroker {
     // from this timer — or from the 1 s sweep below — raced it and closed
     // the socket with 1000 and no notice.
     if (this.#v1ExpiresAtMs !== undefined && now >= this.#v1ExpiresAtMs) {
-      for (const browser of [...this.#browsers.values()]) this.#endBrowser(browser);
+      for (const browser of [...this.#browsers.values()]) this.#endBrowser(browser, 'timebox-expired');
       return;
     }
     for (const node of this.#nodes.values()) {
@@ -3877,7 +3882,7 @@ export class RemoteBroker {
     }
     for (const browser of [...this.#browsers.values()]) {
       if (browser.session.expiresAt <= now) {
-        this.#endBrowser(browser);
+        this.#endBrowser(browser, 'session-expired');
         continue;
       }
       const grantExpired = browser.controlGrant !== undefined && browser.controlGrant.expiresAtMs <= now;

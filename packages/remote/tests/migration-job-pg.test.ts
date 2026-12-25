@@ -442,10 +442,12 @@ for (const outcome of ['live link', 'redial', 'withdrawal', 'owner stop'] as con
       assert.deepEqual(desk.all('term.close'), []);
       if (outcome === 'withdrawal') {
         desk.withdraw('s1');
-        assert.equal((await phone.received.next('term.exit')).ch, 2);
+        const exit = await phone.received.next('term.exit');
+        assert.deepEqual([exit.ch, exit.reason], [2, 'not-opted-in']);
       } else if (outcome === 'owner stop') {
         stop = live.request('/api/v1/kill', { method: 'POST' });
         await eventually(async () => phone.closed(), 'owner kill must end the browser before the lock is released');
+        assert.deepEqual(phone.received.all('term.exit').map(f => [f.ch, f.reason]), [[2, 'killed']]);
         assert.equal((await desk.next('kill')).reason, 'owner-kill');
       } else if (outcome === 'redial') {
         clock.advance(2_000);
@@ -1059,7 +1061,8 @@ test('30 seconds of idle PostgreSQL silence: the first list resumes one tab and 
   assert.deepEqual(next.all('term.open'), []);
   assert.deepEqual(next.all('credit').filter(frame => frame.ch !== 1), []);
   next.list(shared);
-  assert.equal((await removed.received.next('term.exit')).ch, 2);
+  const exit = await removed.received.next('term.exit');
+  assert.deepEqual([exit.ch, exit.reason], [2, 'not-opted-in']);
   const request = await next.opening();
   assert.deepEqual([request.sid, request.afterSeq, request.receivedSegBytes], ['s1', 1, 0]);
   next.keep('s1', ['before', 'after']);
