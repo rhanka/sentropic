@@ -4,13 +4,25 @@ import { afterEach, beforeEach, expect, it } from 'vitest';
 import { userConfigFile } from '../../../../src/workstation/agent-terminal/models/config.js';
 import { isTrusted, projectInstructions } from '../../../../src/workstation/agent-terminal/terminal/trust.js';
 import type { SessionRow } from '../../../../src/workstation/agent-terminal/types.js';
-import { createDesk, row, seat } from './support.js';
+import { createDesk, row } from './support.js';
 
 let desk: ReturnType<typeof createDesk>;
 beforeEach(() => { desk = createDesk(); });
 afterEach(() => desk.remove());
 const configure = (id: string): void => { const file = userConfigFile({ HOME: desk.base }); mkdirSync(join(file, '..'), { recursive: true }); writeFileSync(file, JSON.stringify({ defaultModel: id })); };
 const saved = (id: string, busy = false): SessionRow => ({ id, folder: desk.folder, title: `about ${id}`, updatedAt: '2026-12-23T10:00:00Z', model: 'mistral-a', turns: 2, busy, conductor: false });
+
+it('imports a key through a hidden prompt and reports available models', async () => {
+  desk.typed = ['test-mistral-key'];
+  expect(await desk.run('key')).toBe(0);
+  expect(desk.prompts).toEqual(['Mistral API key (hidden, Enter to cancel) > ']);
+  expect(desk.did).toContain('import Mistral key');
+  expect(desk.out).not.toContain('test-mistral-key');
+  expect(await desk.run('key', 'accidental-argument')).toBe(2);
+  expect(desk.out).not.toContain('accidental-argument');
+  expect(await desk.run('models')).toBe(0);
+  expect(desk.out).toContain('mistral-a');
+});
 
 it('asks before it reads the instructions of a folder, once', async () => {
   writeFileSync(join(desk.folder, 'CLAUDE.md'), '# Rules\n@rules/MASTER.md\n@../outside.md\n');
@@ -43,7 +55,7 @@ it('follows no link out of the folder and reads the same text once', () => {
 it('starts with the only usable model without a question, or with the configured one', async () => {
   desk.typed = [''];
   await desk.run();
-  expect(desk.out).toContain('work | main | mistral-a | memory on | 1 message | commands: closed space');
+  expect(desk.out).toContain('work | main | mistral-a | memory on | 1 message | commands: offline bash');
   desk.rows = [row('mistral-a', 'mistral'), row('muse-a', 'muse')];
   configure('muse-a');
   desk.typed = ['', 'hello'];
@@ -75,14 +87,13 @@ it('says why the configured model is refused, offers the others, and changes not
   expect(desk.did).toEqual(['messages closed', 'gateway stopped']);
 });
 
-it('enrols several accounts in a row when none can serve, then starts', async () => {
+it('asks for the Mistral API key when no model can serve and then opens a session', async () => {
   desk.rows = [];
-  desk.seats = [seat('mistral', 'none'), seat('gemini', 'refused'), seat('codex', 'none')];
-  desk.typed = ['', '1', '2', '', '2'];
-  await desk.run();
-  expect(desk.did.slice(0, 2)).toEqual(['enrol mistral', 'enrol codex']);
-  expect(desk.out).toContain('   -  gemini             refused by the provider for this program (TOS_VIOLATION)');
-  expect(desk.out).toContain('codex-a | memory on');
+  desk.typed = ['', 'test-mistral-key', '1', '', 'hello'];
+  expect(await desk.run()).toBe(0);
+  expect(desk.did).toContain('import Mistral key');
+  expect(desk.did).toContain('mistral-a <- hello');
+  expect(desk.out).not.toContain('test-mistral-key');
 });
 
 it('offers the last session, and keeps its model', async () => {
@@ -129,7 +140,7 @@ it('says in one line that it only reads inside another agent, and gives no text 
   desk.parts = { absent: 'started inside another agent (CLAUDECODE is set)' };
   desk.typed = ['', 'hello', '/inbox'];
   await desk.run();
-  expect(desk.out).toContain('! Read and search only: started inside another agent (CLAUDECODE is set).');
+  expect(desk.out).toContain('! Offline bash and read-only tools: started inside another agent (CLAUDECODE is set).');
   expect(desk.out).toContain('| memory off | messages off |');
   expect(desk.did).toEqual(['open new-1', 'mistral-a <- hello', 'loop closed', 'close new-1', 'gateway stopped']);
 });

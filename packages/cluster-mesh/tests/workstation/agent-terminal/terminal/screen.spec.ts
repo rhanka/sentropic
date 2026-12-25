@@ -43,19 +43,33 @@ it('replaces the waiting line in place, also before the question of an approval'
 it('shows the state of the session only when it changed', () => {
   let out = '';
   const screen = createScreen({ out: { write: (text) => { out += text; } }, env: {} });
-  const status = { folder: '/home/me/sentropic', branch: 'main', model: 'm', memory: 'on', messages: 1, commands: 'closed space' } as const;
+  const status = { folder: '/home/me/sentropic', branch: 'main', model: 'm', memory: 'on', messages: 1, commands: 'offline bash' } as const;
   screen.status(status);
   screen.status(status);
-  screen.status({ ...status, branch: null, messages: null, memory: 'off', commands: 'refused' });
-  expect(out).toBe('sentropic | main | m | memory on | 1 message | commands: closed space\nsentropic | no branch | m | memory off | messages off | commands: refused\n');
+  screen.status({ ...status, branch: null, messages: null, memory: 'off' });
+  expect(out).toBe('sentropic | main | m | memory on | 1 message | commands: offline bash\nsentropic | no branch | m | memory off | messages off | commands: offline bash\n');
 });
 
 const keyboard = (terminal: boolean) => {
   const input = Object.assign(new PassThrough(), { isTTY: terminal, setRawMode: () => {} }), output = Object.assign(new PassThrough(), { isTTY: terminal, columns: 80 });
   output.resume();
   const signals = new EventEmitter();
-  return { input, signals, keys: createKeyboard({ input: input as never, output: output as never, signals: signals as never }) };
+  return { input, output, signals, keys: createKeyboard({ input: input as never, output: output as never, signals: signals as never }) };
 };
+
+it('keeps the API key out of terminal output and the ordinary prompt history', async () => {
+  const { input, output, keys } = keyboard(true);
+  let displayed = '';
+  output.on('data', (chunk) => { displayed += chunk.toString(); });
+  const secret = keys.readSecret!('Mistral API key > ');
+  input.write('synthetic-private-key\r');
+  expect(await secret).toEqual({ kind: 'line', text: 'synthetic-private-key' });
+  const next = keys.read('> ');
+  input.write('\u001b[A\r');
+  expect(await next).toEqual({ kind: 'line', text: '' });
+  expect(displayed).toContain('Mistral API key > ');
+  expect(displayed).not.toContain('synthetic-private-key');
+});
 
 it('reads a paste as one message, a line that continues, and the end', async () => {
   const { input, keys } = keyboard(true);

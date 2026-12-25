@@ -19,7 +19,10 @@ beforeEach(() => {
   turn.mockReset();
   desk = createDesk();
   desk.inbox.length = 0;
-  desk.rows = [row('claude-sonnet-5', 'anthropic')];
+  desk.rows = [row('gpt-6.2-sol', 'openai')];
+  const config = join(desk.base, '.config/sentropic/stp');
+  mkdirSync(config, { recursive: true });
+  writeFileSync(join(config, 'config.json'), JSON.stringify({ loop: { allowPaid: true } }));
   const env = { HOME: desk.base, H2A_NATIVE_PTY_SESSION: 'test' };
   store = createSessionStore({ folder: desk.folder, env });
   desk.parts = { env, store, openLoop: ({ session, model }) => ({
@@ -51,7 +54,7 @@ async function play(args: string[], ...keys: (string | number | (() => void))[])
 
 it('keeps an unticked schedule, resumes paused twice and stops durably', async () => {
   await play([], '/loop 20m first', '/loop 24h later', '/loop 4m bad', '/loop 1441m bad', '/loop 5m', '/loop');
-  expect(desk.out).toContain('Loop running · 1440 min · next 2026-12-26 10:00:00 UTC | limits per folder | turns only | 24 h · 0 turns | later');
+  expect(desk.out).toContain('Loop running · 1440 min · next 2026-12-26 10:00:00 UTC | limits per folder | 24 h · 0 turns, 0 tokens | later');
   const [{ id, turns }] = await store.list();
   expect(turns).toBe(0);
   await play(['-c'], interval * 3, '/loop 5m second', interval - 1);
@@ -117,7 +120,7 @@ it('resets the streak on success and pauses once at three consecutive failures',
 it('keeps the last allowed turn, then pauses even after a clear or restart', async () => {
   const config = join(desk.base, '.config/sentropic/stp');
   mkdirSync(config, { recursive: true });
-  writeFileSync(join(config, 'config.json'), JSON.stringify({ loop: { turnsPerDay: 1 } }));
+  writeFileSync(join(config, 'config.json'), JSON.stringify({ loop: { allowPaid: true, turnsPerDay: 1 } }));
   await play([], '/loop 5m first', interval, interval, '/clear', '/loop 5m second', interval);
   await play(['-c'], '/loop on', interval);
   expect(turn).toHaveBeenCalledTimes(1);
@@ -146,17 +149,18 @@ it.each(['deleted', 'shortened'])('requires consent after usage is %s and retain
 
 it('warns before saving a masked instruction and reports a thrown turn error', async () => {
   const secret = 'ghp_' + 'a1B2'.repeat(8);
-  turn.mockRejectedValueOnce(new Error('Engine offline'));
+  turn.mockRejectedValueOnce(new Error('Gateway offline'));
   await play([], '/help', '/loop 5m read ' + secret, interval, interval);
   expect(desk.out).toMatch(/\/loop 20m .*limits per folder/);
   expect(desk.out).toContain('masked before saving');
   expect(desk.out).not.toContain(secret);
-  expect(desk.out).toContain('Engine offline');
+  expect(desk.out).toContain('Gateway offline');
   expect(desk.out).not.toContain('could not save');
   expect(turn).toHaveBeenCalledTimes(1);
 });
 
 it('explains the default refusal for a gateway in French without starting a turn', async () => {
+  unlinkSync(join(desk.base, '.config/sentropic/stp/config.json'));
   desk.rows = [row('mistral-a', 'mistral')];
   desk.parts = { ...desk.parts, env: { ...desk.parts.env, LANG: 'fr_CA.UTF-8' } };
   await play([], '/loop 5m lire', interval);
