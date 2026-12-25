@@ -522,7 +522,7 @@ function assertServingAfter(frames: BrowserFrame[], sequence: number) {
   assert.deepEqual([state.mode, state.latches, state.brokerFencePending], ['full', [], false]);
 }
 
-test('SAT-07, SAT-09 & SAT-11: 2FA-gated recovery over the live socket, revokeKey permanence, quarantine recovery, CSWSH guards', async () => {
+test('SAT-07, SAT-09 & SAT-11: 2FA-gated recovery over the live socket, legacy stops, quarantine recovery, CSWSH guards', async () => {
   const clock = new Clock();
   clock.advance(startMs);
   const jtiStore = createFakeJtiStore(clock);
@@ -578,11 +578,10 @@ test('SAT-07, SAT-09 & SAT-11: 2FA-gated recovery over the live socket, revokeKe
         reason: 'owner-kill',
         ...(revokeKey ? { revokeKeyFingerprint: keyFingerprint } : {}),
       });
-      // §4.3.3: the answer reports fenced / persisted / workstationAcked separately.
       return {
         fenced: true,
         persisted: restricted.persisted,
-        workstationAcked: false,
+        ...(revokeKey && { workstationAcked: false }),
         stateGeneration: String(restricted.stateGeneration),
       };
     },
@@ -708,13 +707,15 @@ test('SAT-07, SAT-09 & SAT-11: 2FA-gated recovery over the live socket, revokeKe
   assert.equal(libRoute.status, 404);
   assert.equal((await libRoute.json() as { code: string }).code, 'step_up_route_disabled');
 
-  // SAT-07 part A: kill answers fenced/persisted/workstationAcked separately, then 2FA reactivate succeeds.
+  // SAT-07 part A: plain stop, then 2FA reactivation.
   const killRes = await app.fetch(new Request(origin + '/api/v1/kill', {
     method: 'POST', headers: { origin, cookie: validCookie },
   }));
   assert.equal(killRes.status, 200);
-  const killBody = await killRes.json() as { fenced: boolean; persisted: boolean; workstationAcked: boolean; stateGeneration: string | null };
+  const killBody = await killRes.json();
   assert.equal(killBody.fenced, true);
+  assert.equal('workstationAcked' in killBody, false);
+  assert.equal(auditRows.some(row => row.event === 'revoke-request-ignored'), false);
   assert.equal(typeof killBody.stateGeneration, 'string');
   assert.equal(controlState.snapshot().mode, 'killed');
 
@@ -746,21 +747,34 @@ test('SAT-07, SAT-09 & SAT-11: 2FA-gated recovery over the live socket, revokeKe
   assertServingAfter(q.ws.frames, q.chal.s);
   assert.equal(controlState.isOperational(), true);
 
-  // SAT-07 part B: kill with `{ revokeKey: true }` permanently blocks reactivation on the same key even with 2FA.
-  assert.equal((await app.fetch(new Request(origin + '/api/v1/kill', {
+  // SAT-07 part B: the old checkbox cannot prevent reactivation on the same key.
+  const legacy = await app.fetch(new Request(origin + '/api/v1/kill', {
     method: 'POST',
     headers: { origin, cookie: validCookie, 'content-type': 'application/json' },
     body: JSON.stringify({ revokeKey: true }),
-  }))).status, 200);
-  assert.equal(controlState.isKeyRevoked(keyFingerprint), true);
+  }));
+  assert.equal(legacy.status, 200);
+  const stop = await legacy.json();
+  assert.deepEqual([stop.fenced, stop.persisted, 'workstationAcked' in stop], [true, true, false]);
+  assert.equal(controlState.snapshot().killed, true);
+  assert.deepEqual(controlState.snapshot().revokedNodeFingerprints, []);
+  assert.match(stop.orderId, /^[A-Za-z0-9_-]{22}$/u);
+  assert.deepEqual(auditRows.filter(row => row.event === 'revoke-request-ignored').map(row => row.orderId), [stop.orderId]);
 
+  const reopen = await requestRecoveryChallenge('reactivate');
+  assert.equal((await executeRecovery('reactivate', reopen.ws, reopen.chal, jti3, '/api/v1/reactivate')).status, 200);
+  assertServingAfter(reopen.ws.frames, reopen.chal.s);
+  assert.equal(controlState.isOperational(), true);
+
+  // A separately recorded ban still blocks reactivation, even with a fresh proof.
+  await controlState.restrict('killed', { revokeKeyFingerprint: keyFingerprint });
   const rev = await requestRecoveryChallenge('reactivate');
-  const revBlocked = await executeRecovery('reactivate', rev.ws, rev.chal, jti3, '/api/v1/reactivate');
+  const jti4 = '11111111-2222-4333-8444-555555555554';
+  const revBlocked = await executeRecovery('reactivate', rev.ws, rev.chal, jti4, '/api/v1/reactivate');
   assert.equal(revBlocked.status, 409);
   assert.equal((await revBlocked.json() as { code: string }).code, 'key-rotation-required');
   assert.equal(controlState.isOperational(), false);
-  // No transition ever removes the fingerprint.
-  assert.equal(controlState.snapshot().revokedNodeFingerprints.includes(keyFingerprint), true);
+  assert.equal(controlState.isKeyRevoked(keyFingerprint), true);
   await broker.drain();
   clock.advance(5_000);
 });

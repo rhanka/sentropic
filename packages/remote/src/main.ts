@@ -472,8 +472,10 @@ export function createMondayRemoteRuntime(
   const auditSink = deps.auditSink ?? createAuditSink(config.base, readCredential, clock, log);
   const audit = new BrokerAudit({
     requireWriteProbe: true,
-    log: ({ event, reason }) => {
+    log: ({ event, reason, orderId }) => {
       if (isBrokerLeaseLoss(event)) log(`Remote ${event} (${reason})`);
+      // Keep the warning visible even if the audit database is down during a stop.
+      if (event === 'revoke-request-ignored') log(`Remote ${event} (order ${orderId})`);
     },
     metric: () => {},
     audit: auditSink,

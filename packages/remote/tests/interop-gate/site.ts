@@ -2,7 +2,7 @@
 // the identity provider, the passkey step before control, and the kill route.
 import type { Tier } from '../browser-gate/tier.ts';
 
-export interface KillAnswer { readonly fenced: boolean; readonly persisted: boolean; readonly workstationAcked: boolean }
+export interface KillAnswer { readonly fenced: boolean; readonly persisted: boolean; readonly enforced: boolean }
 
 /** One owner session on the site: its cookies, as a browser keeps them. */
 function session(tier: Tier) {
@@ -62,7 +62,7 @@ export async function ownerKill(tier: Tier): Promise<KillAnswer> {
   const owner = session(tier);
   await owner.signIn();
   const response = await owner.call(new URL('/api/v1/kill', tier.origin), {
-    method: 'POST', headers: { origin: tier.origin }, body: JSON.stringify({ revokeKey: true }),
+    method: 'POST', headers: { origin: tier.origin }, body: JSON.stringify({ revokeKey: false }),
   });
   if (response.status !== 200) throw new Error(`the kill route answered ${response.status}`);
   return await response.json() as KillAnswer;

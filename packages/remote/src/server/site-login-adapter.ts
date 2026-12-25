@@ -143,12 +143,12 @@ export function createSiteLoginAdapter(options: SiteLoginAdapterOptions): SiteLo
           const validOrder = (value: unknown) =>
             typeof value === 'string' && /^[A-Za-z0-9_-]{16,64}$/u.test(value) ? value : undefined;
           let id = validOrder(request.headers.get('Idempotency-Key'));
-          let revokeKey = false;
+          let revokeRequested = false;
           try {
             const text = await request.text();
             if (text.trim().length > 0) {
               const parsed = JSON.parse(text) as Record<string, unknown>;
-              revokeKey = parsed.revokeKey === true;
+              revokeRequested = parsed.revokeKey === true;
               id ??= validOrder(parsed.orderId);
             }
           } catch {
@@ -158,10 +158,16 @@ export function createSiteLoginAdapter(options: SiteLoginAdapterOptions): SiteLo
           // Older pages omit the ID. Mint it once at intake, including for
           // a malformed optional body, and use it for every database retry.
           const orderId = id ?? randomBytes(16).toString('base64url');
-          const result = await kill({ orderId, revokeKey, siteSessionId: session.siteSessionId });
-          // §4.3.3: fenced / persisted / workstationAcked reported separately.
-          const body: KillWireResult = result ?? {
-            fenced: true, persisted: false, ...(revokeKey && { workstationAcked: false }), stateGeneration: null,
+          // An old tab may still offer key removal. Always cut the site immediately.
+          const stopping = kill({ orderId, revokeKey: false, siteSessionId: session.siteSessionId });
+          if (revokeRequested) {
+            // Own outcome ID so retries cannot duplicate this event or mask the stop's outcome.
+            void options.audit.record('revoke-request-ignored', 1, {
+              orderId, opId: 'revoke:' + orderId, phase: 'outcome', outcome: 'refused',
+            });
+          }
+          const { workstationAcked: _, ...body }: KillWireResult = await stopping ?? {
+            fenced: true, persisted: false, stateGeneration: null,
           };
           const status = body.code ? 409 : body.persisted && body.enforced !== false ? 200 : 503;
           return new Response(JSON.stringify({ ...body, orderId, ok: status === 200,
