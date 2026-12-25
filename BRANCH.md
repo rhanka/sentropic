@@ -409,7 +409,7 @@ Each test was run on the broker before its fix and failed there, then passed wit
 - [x] Say nothing of a control that a cut ended, but that the last message can be uncertain.
 - [x] Say nothing of the workstation around a stop of the site: it stays paired, and comes back after the lift.
 - [x] Wait two minutes for a workstation that is gone, then say what to run on it.
-- [ ] Give the commands of a restarted workstation in their order, only when its reference is known.
+- [x] Give the commands of a restarted workstation in their order, only when its reference is known.
 - [x] Number the stop order, keep it, and send it again before any opening until the site has written it.
 - [x] Play the page against a server that dies just after « Stop all », following the contract of #1364.
 - [ ] Types, unit tests and browser tests, at 360 px too.

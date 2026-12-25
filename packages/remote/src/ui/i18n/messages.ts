@@ -122,10 +122,6 @@ export const messages = {
   'sessions.close': { en: 'Close', fr: 'Fermer' },
   // An empty list says why, and what to do next.
   'sessions.loading': { en: 'Loading your sessions…', fr: 'Chargement de tes sessions…' },
-  'sessions.noWorkstation': {
-    en: 'Your workstation is not connected. Check that it is awake and online, and that Remote is running on it.',
-    fr: 'Ton poste n’est pas connecté. Vérifie qu’il n’est pas en veille, qu’il a du réseau et que Remote y est lancé.',
-  },
   'sessions.none': {
     en: 'Your workstation is connected, but no session is shared. After a restart, they have to be shared again on the workstation.',
     fr: 'Ton poste est connecté, mais aucune session n’est partagée. Après un redémarrage, il faut les partager de nouveau sur le poste.',
@@ -219,18 +215,15 @@ export const messages = {
   },
 
   // Empty page
-  'empty.commands': {
-    en: "Run these commands in a terminal on the workstation. The agent then runs in the background. Replace 'SESSION_NAME' with the native session name.",
-    fr: "Exécute ces commandes dans un terminal sur le poste. L’agent tourne alors en arrière-plan. Remplace 'SESSION_NAME' par le nom natif de la session.",
-  },
-  'empty.loading': { en: 'Checking workstations…', fr: 'Vérification des postes…' },
-  'empty.failed': { en: 'Couldn’t check workstations. Try again.', fr: 'Impossible de vérifier les postes. Réessaie.' },
   'empty.resuming': { en: 'The site resumes by itself.', fr: 'Le site reprend seul.' },
   'empty.none': { en: 'No workstation connected.', fr: 'Aucun poste connecté.' },
-  'empty.status': { en: 'On the workstation, this command says what is missing.', fr: 'Sur le poste, cette commande dit ce qui manque.' },
-  'empty.ask': { en: 'Not enrolled yet? Ask the person who runs this site for the enrolment command.', fr: 'Pas encore inscrit ? Demande la commande d’inscription à la personne qui gère ce site.' },
-  'empty.again': { en: 'Check again', fr: 'Vérifier de nouveau' },
-  'empty.incomplete': { en: 'The answer of this site is incomplete. Try again.', fr: 'La réponse de ce site est incomplète. Réessaie.' },
+  // The program of the workstation starts empty: it is started first, then each session is shared again, then it opens here.
+  'empty.lines': { en: 'In a terminal there, in this order. Line 1 is needed only once in each terminal.', fr: 'Dans un terminal, dans cet ordre. La ligne 1 ne sert qu’une fois par terminal.' },
+  'empty.redo': { en: 'If the workstation is not back after one minute, do lines 2 and 3 again.', fr: 'Si le poste n’est pas revenu au bout d’une minute, refais les lignes 2 et 3.' },
+  'empty.shareAgain': {
+    en: 'Once the workstation is back, share each session again, with its native name instead of SESSION_NAME. Then open it here.',
+    fr: 'Une fois le poste revenu, partage de nouveau chaque session, avec son nom natif à la place de SESSION_NAME. Ouvre-la ensuite ici.',
+  },
   'empty.copy': { en: 'Copy', fr: 'Copier' },
   'empty.copied': { en: 'Commands copied', fr: 'Commandes copiées' },
   'empty.copyFailed': { en: 'Select the commands and copy them manually.', fr: 'Sélectionne les commandes et copie-les manuellement.' },
@@ -319,11 +312,9 @@ export const messages = {
     fr: 'Cette page ne peut pas utiliser la taille que le poste donne pour ce terminal : ses lignes peuvent être mélangées ici. Change la taille de sa fenêtre sur le poste, puis rouvre la session.',
   },
   'terminal.interrupted': { en: 'Terminal recovery interrupted. Reopen this session.', fr: 'Reprise du terminal interrompue. Rouvre cette session.' },
-  // Nothing says why, nor whether it comes back. The time since then follows it.
-  'terminal.cut': { en: 'Link with your workstation lost', fr: 'Liaison avec ton poste perdue' },
+  // How long the link of this page, or its site, has been away.
   'terminal.seconds': { en: 'for {count} s', fr: 'depuis {count} s' },
   'terminal.minutes': { en: 'for {count} min', fr: 'depuis {count} min' },
-  'terminal.away': { en: 'Your workstation is not connected.', fr: 'Ton poste n’est pas connecté.' },
   // The site or the link comes back by itself, whatever the cause: nobody has anything to do.
   'terminal.resuming': { en: 'Resuming…', fr: 'Reprise en cours…' },
   'terminal.ended': { en: 'Session ended', fr: 'Session terminée' },
