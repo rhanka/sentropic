@@ -11,6 +11,7 @@
 - [x] Share buttons and pane switching, and cancel control when the request is obscured.
 - [x] Fence ambiguous and invalid requests, keep selections through translation and distinguish replayed controls.
 - [x] Align the short conversation with the approved example and put reconnecting in the session row.
+- [x] Use shared light DOM chrome and menu controls, retaining the browser locale and sign-out behaviour.
 - [x] Track answer delivery independently of the current request.
 - [x] Integrate the composer, reading and terminal actions.
 - [ ] Check the phone layout and accessibility in both languages and themes.
