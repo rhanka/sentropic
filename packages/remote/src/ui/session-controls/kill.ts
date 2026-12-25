@@ -1,9 +1,12 @@
 import { isDecimalStateGeneration } from '../catalogue/conn-state.ts';
+import { hourOf } from '../catalogue/naming.ts';
 import type { MessageKey } from '../i18n/messages.ts';
+import { localeOf } from '../i18n/text.ts';
+import type { Values } from '../i18n/text.ts';
 
 // `POST /api/v1/kill` answers `200 { fenced, persisted, workstationAcked, stateGeneration }`
-// within ≤ 2 s whatever the state of PostgreSQL (§4.3.3). The three facts are reported
-// separately: local fence, confirmed persistence, workstation acknowledgement.
+// within ≤ 2 s whatever the state of PostgreSQL (§4.3.3): local fence, confirmed persistence,
+// workstation acknowledgement. The last one is not shown: today it is false for a workstation that did stop.
 export interface KillResult {
   readonly fenced: true;
   readonly persisted: boolean;
@@ -34,11 +37,15 @@ export function readKillResult(payload: unknown): KillResult | null {
   };
 }
 
-// Each fact renders on its own line, and the status line joins them: never an absolute claim.
-export function killFacts(result: KillResult): readonly MessageKey[] {
-  return [
-    'stop.fenced',
-    result.persisted ? 'stop.persisted' : 'stop.notPersisted',
-    result.workstationAcked ? 'stop.acked' : 'stop.notAcked',
-  ];
+/** When everything was stopped, as a person says it: the hour alone for today. */
+export function stoppedAt(doc: Document, at?: number, now = new Date()): { readonly key: MessageKey; readonly values?: Values } {
+  if (at === undefined) return { key: 'stop.done' };
+  const date = new Date(at);
+  const time = hourOf(doc, at, date);
+  const yesterday = new Date(now);
+  yesterday.setDate(now.getDate() - 1);
+  if (date.toDateString() === now.toDateString()) return { key: 'stop.doneAt', values: { time } };
+  if (date.toDateString() === yesterday.toDateString()) return { key: 'stop.doneYesterday', values: { time } };
+  const day = new Intl.DateTimeFormat(localeOf(doc), { day: 'numeric', month: 'long' }).format(date);
+  return { key: 'stop.doneOn', values: { day, time } };
 }

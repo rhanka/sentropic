@@ -1,5 +1,6 @@
 import type { BrowserFrame, Opened, StepUpPendingFrame } from '../../broker/protocol.ts';
 import { stepUpPendingState } from '../../broker/protocol.ts';
+import { serves } from '../catalogue/conn-state.ts';
 import type { ConnStateHint } from '../catalogue/conn-state.ts';
 import { inputBytes, inputRecords, ordinal, recordBytes } from '../../broker/flow.ts';
 import { receiveWindow } from '../catalogue/transport.ts';
@@ -17,7 +18,7 @@ import { mountOpening } from './opening.ts';
 import { mountPromptBar } from './prompt-bar.ts';
 import type { SendState } from './prompt-bar.ts';
 import { refusalOf } from './refusals.ts';
-import type { Refusal } from './refusals.ts';
+import type { Lock, Refusal } from './refusals.ts';
 import { gridOf } from './size.ts';
 import { createSubmission, records, RETURN, STOP } from './submission.ts';
 import type { Outcome } from './submission.ts';
@@ -26,7 +27,7 @@ import type { MountTerminal } from './xterm.ts';
 export interface TerminalState {
   readonly mapped: boolean;
   readonly ended: boolean;
-  /** The site said no, and why. Nothing goes on by itself. */
+  /** The site said no, and why. */
   readonly refused: boolean;
   readonly view?: string;
   readonly epoch?: number;
@@ -79,12 +80,16 @@ interface Options {
   getConnState?: () => ConnStateHint | undefined;
   /** The list says that the workstation of this terminal is not connected. */
   away?: () => boolean;
+  /** Everything was stopped, the program of the workstation too, and none has come since. */
+  halted?: () => boolean;
   /** What was written here and has not been sent. It outlives this terminal. */
   draft?: Draft;
   /** The session left the site: nothing that was written for it stays. */
   forget?(): void;
   /** Another connection to the site: this terminal opens again on it. */
   reconnect?(): void;
+  /** This terminal is over: the same session opens in another one. */
+  reopen?(): void;
   /** Where the time of a cut passes. */
   clock?: HTMLElement;
   close(): void;
@@ -108,7 +113,7 @@ const MISSED: readonly MessageKey[] = ['terminal.inputMissed', 'terminal.interru
 const CLOSED: readonly MessageKey[] = ['terminal.keys.check', 'terminal.keys.take', 'terminal.keys.wait'];
 type ExitReason = NonNullable<Extract<BrowserFrame, { t: 'term.exit' }>['reason']>;
 const EXIT_MESSAGES: Readonly<Record<ExitReason, MessageKey>> = {
-  killed: 'lock.killed',
+  killed: 'terminal.closedByStop',
   'node-quarantined': 'refused.node-quarantined',
   'public-key-revoked': 'terminal.keyRevoked',
   'restrictive-pending': 'terminal.restrictionPending',
@@ -118,8 +123,18 @@ const EXIT_MESSAGES: Readonly<Record<ExitReason, MessageKey>> = {
   'stale-incarnation': 'refused.stale-incarnation',
   'opt-out': 'terminal.optOut',
 };
+/** The ends whose cause passes while the session goes on, and what is still true of the terminal then. */
+const PASSING: Partial<Readonly<Record<ExitReason, MessageKey>>> = {
+  killed: 'terminal.closedByStop',
+  'node-quarantined': 'terminal.closedByQuarantine',
+  'restrictive-pending': 'terminal.closedBySite',
+  'timebox-expired': 'terminal.closedBySite',
+  'session-expired': 'terminal.closedBySite',
+};
 /** An open the workstation leaves unanswered this long ends in a message and a retry. */
 export const OPEN_TIMEOUT_MS = 10_000;
+/** An opening that the site refuses for now is asked again by itself after each of these waits, then after the last one again, as long as it takes. */
+export const RETRY_DELAYS_MS = [1_000, 2_000, 4_000, 8_000, 15_000, 30_000] as const;
 /** A workstation whose link broke without a word is back at most this long after. A control lasts 30 s. */
 export const AWAY_MS = 47_000;
 /** The site keeps the control of a page whose link was cut this long, and lets nobody have it. */
@@ -206,6 +221,8 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   // Until then, who holds control can be this page itself, from before a cut of its link.
   let keptUntil = 0;
   let ended = false;
+  // What to say of its end once the cause has passed. Without it, only the list opens the session again.
+  let after: MessageKey | undefined;
   let disposed = false;
   let uncertain = false;
   // Why the last control ended, unless the person gave it back.
@@ -249,6 +266,10 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   let pendingBytes = 0;
   let credit = receiveWindow(ch, send);
   let cancelOpenTimeout: (() => void) | undefined;
+  // How many times the opening was asked again by itself since something new could change the answer.
+  let tries = 0;
+  // The list named this session since the last cut, and since the site last held everything.
+  let listed = true;
   // The workstation is away while this page stays connected: the terminal keeps its content.
   let onHold = false;
   let cancelAway: (() => void) | undefined;
@@ -263,6 +284,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   // How many times the terminal was emptied: what was on its way to it before says nothing of what is there since.
   let emptied = 0;
   const reopen = action(options.toolbar ?? view, 'terminal.retry', () => {
+    if (ended) options.reopen?.();
     if ((mapped && !stuck) || ended || disposed) return;
     if (refused?.way === 'reload') { doc.defaultView!.location.reload(); return; }
     if (refused?.way === 'reconnect' && options.reconnect) {
@@ -271,6 +293,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
       options.reconnect();
       return;
     }
+    tries = 0;
     if (stuck) {
       if (!leaveOpen()) return;
       // Nothing was cut. On a new channel the workstation sends its screen at once, and control is asked for again.
@@ -281,15 +304,27 @@ export function openTerminal(parent: HTMLElement, options: Options) {
       request();
       return;
     }
-    if (refused || leaveOpen()) request();
+    endHold();
+    // Another try can be on its way: the site forgets it first.
+    if (mustRequest || leaveOpen()) request();
   }, 'primary');
   reopen.hidden = true;
   if (!options.toolbar) status.after(reopen);
 
-  function settleOpen() {
+  /** One wait at a time: for the answer to an opening, or before it is asked again. */
+  function wait(delay: number, then: () => void) {
+    endWait();
+    const timer = setTimeout(then, delay);
+    (timer as unknown as { unref?: () => void }).unref?.();
+    cancelOpenTimeout = () => clearTimeout(timer);
+  }
+  function endWait() {
     cancelOpenTimeout?.();
     cancelOpenTimeout = undefined;
-    if (shows(outputStatus, 'terminal.noAnswer')) outputStatus.textContent = '';
+  }
+
+  function settleOpen() {
+    endWait();
     if (doc.activeElement === reopen) close.focus();
     reopen.hidden = true;
     stuck = false;
@@ -355,6 +390,9 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     clock.hidden = true;
   }
 
+  /** The site holds everything for now, whatever the cause: it shows nothing more, and gives control to nobody. */
+  const paused = () => options.getConnState?.()?.mode === 'restricted';
+
   /** Says something of the control. During a cut the status speaks of the cut: `standing` says the rest on return. */
   function note(message: MessageKey) {
     if (!onHold) setText(status, message);
@@ -362,6 +400,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
 
   /** What the status says of an open terminal: « You have control » only while a key would arrive, on the output of now. */
   function standing(): MessageKey {
+    if (paused()) return 'terminal.resuming';
     if (stuck) return epoch === undefined ? watching() : 'terminal.behindKeys';
     if (epoch === undefined) return lost ?? (uncertain ? 'control.unsure' : watching());
     if (uncertain) return 'control.unsure';
@@ -401,21 +440,29 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     return true;
   }
 
-  /** Half a screen cannot be continued: it starts over on return, and the last one stays in place. */
-  function dropHalf() {
-    if (!recovery && !applying) return;
+  /** The next opening asks for all of the output. */
+  function startOver() {
     recovery = opened = undefined;
     applying = false;
     afterSeq = null;
     receivedSegBytes = 0;
   }
+  /** Half a screen cannot be continued: it starts over on return, and the last one stays in place. */
+  function dropHalf() {
+    if (recovery || applying) startOver();
+  }
 
-  /** The site said no: why, and the one gesture that can help. What is on screen stays. */
-  function refuse({ say: reason, way }: Refusal) {
-    settleOpen();
+  /**
+   * The site said no: why, and the one gesture that can help. What is on screen stays. For a reason that can pass, the page
+   * asks again without a word, later each time. While the site holds, no reason of it says more than that it resumes.
+   */
+  function refuse({ say: reason, way }: Refusal, passes = false) {
+    endWait();
+    // The button is of this refusal now, not of a repair that lasts.
+    stuck = false;
     endHold();
     mend();
-    if (!leaveOpen()) return;
+    if (!mustRequest && !leaveOpen()) return;
     dropHalf();
     submission.lose();
     stopRequest?.abort();
@@ -423,12 +470,29 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     cancelStepUp();
     clearStepUpError();
     mapped = waiting = syncing = false;
+    const again = passes && !revoked && (way === 'retry' || way === 'take');
     // Nobody controls a terminal that did not open.
-    refused = { say: reason, way: way === 'take' ? 'retry' : way };
-    setText(status, reason);
-    if (way !== 'list') setText(reopen, WAYS[way]);
-    reopen.hidden = way === 'list';
+    refused = { say: again && paused() ? 'terminal.resuming' : reason, way: way === 'take' ? 'retry' : way };
+    setText(status, again && refused.say !== 'terminal.resuming' ? [refused.say, 'refused.again'] : refused.say);
+    if (way === 'list') settleOpen(); else {
+      setText(reopen, WAYS[way]);
+      reopen.hidden = false;
+    }
+    if (again) wait(RETRY_DELAYS_MS[Math.min(tries, RETRY_DELAYS_MS.length - 1)], () => { tries++; request(true); });
     refresh();
+  }
+
+  /** Something new can change the answer of the site: what it refused is asked again at once, but not while it holds. */
+  function askAgain() {
+    if (paused()) return;
+    tries = 0;
+    if (refused?.way === 'retry' && mustRequest) request();
+  }
+
+  /** The site does not refuse any more. What was left on screen meanwhile goes, unless it is continued. */
+  function admit() {
+    if (refused && !opened) empty();
+    refused = undefined;
   }
 
   /** The terminal stays open, and its control can be asked for again. */
@@ -440,16 +504,18 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   }
 
   // The window leaves right behind the open: a workstation with output to replay
-  // waits for it before it answers.
-  function request() {
-    refused = undefined;
+  // waits for it before it answers. `quiet`: the page asks by itself, and what it says stays until the answer.
+  function request(quiet = false) {
     settling = undefined;
-    settleOpen();
-    if (mustRequest && !opened) empty();
+    if (!quiet) {
+      refused = undefined;
+      settleOpen();
+      if (mustRequest && !opened) empty();
+      say(opened ? 'terminal.resuming' : 'terminal.opening');
+    }
     mustRequest = false;
     credit = receiveWindow(ch, send);
     resuming = !!opened;
-    if (!stepUpRequest && !stepUpPrompt.isVisible()) setText(status, opened ? 'terminal.resuming' : 'terminal.opening');
     refresh();
     awaitOpen();
     if (send(opened ? {
@@ -460,18 +526,17 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     })) credit.grant();
   }
 
-  function awaitOpen() {
-    const timer = setTimeout(() => {
+  /** An opening that lasts leaves a way out. Nothing ends it here: a late answer still opens. */
+  function awaitOpen(late: MessageKey = 'terminal.noAnswer') {
+    wait(OPEN_TIMEOUT_MS, () => {
       if (mapped || ended || disposed) return;
-      // A control withdrawn meanwhile stays on screen, next to the missing answer.
-      setText(shows(status, 'control.revoked') ? outputStatus : status, 'terminal.noAnswer');
+      admit();
+      setText(status, late);
       mend();
       setText(reopen, 'terminal.retry');
       reopen.hidden = false;
       refresh();
-    }, OPEN_TIMEOUT_MS);
-    (timer as unknown as { unref?: () => void }).unref?.();
-    cancelOpenTimeout = () => clearTimeout(timer);
+    });
   }
 
   function address() {
@@ -576,10 +641,11 @@ export function openTerminal(parent: HTMLElement, options: Options) {
 
   /**
    * What closes the keys during a repair ends with what the workstation sends, and with nothing else. It can keep that for
-   * itself as long as its program writes: after this long without a step forward the page says so, and leaves a way out.
+   * itself as long as its program writes: after this long without a step forward the page says so, and leaves a way out. A
+   * site that holds says enough by itself.
    */
   function limitRepair(forward = false) {
-    const lasts = repairing() && !onHold && !ended && !disposed;
+    const lasts = repairing() && !onHold && !paused() && !ended && !disposed;
     if (lasts && (stuck || (limit && !forward))) return;
     clearTimeout(limit);
     limit = undefined;
@@ -606,7 +672,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     // With a doubt, control can be there with its typing closed: one gesture opens it again.
     const held = epoch !== undefined && !uncertain;
     // A click that starts a flow keeps the button disabled until the flow releases the popup.
-    take.disabled = !!recovery || applying || !mapped || onHold || held || waiting || syncing || ended || (!!stepUpRequest && !detached);
+    take.disabled = !!recovery || applying || !mapped || onHold || paused() || held || waiting || syncing || ended || (!!stepUpRequest && !detached);
     setText(take, takeName());
     release.disabled = epoch === undefined || waiting || ended || onHold;
     const shut = refused !== undefined || ended;
@@ -1207,6 +1273,38 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     refresh();
   }
 
+  /** The owner stopped everything: this terminal is over, and nothing opens it again by itself. */
+  function stopped() {
+    // Asked for before this page heard of the stop, it could still open.
+    if (!mustRequest) leaveOpen();
+    empty();
+    if (options.reopen) after = 'terminal.closedByStop';
+    finish('terminal.closedByStop');
+    offerAgain();
+  }
+
+  /**
+   * The cause of its end passes: the sentence that told it gives way to the button that opens the session again, while the
+   * site serves. After a stop its workstation has to be back first: until then a person starts it again there, and the list
+   * is the way back.
+   */
+  function offerAgain(linked = true) {
+    if (!after) return;
+    const hint = linked ? options.getConnState?.() : undefined;
+    const open = hint !== undefined && serves(hint);
+    const byStop = after === 'terminal.closedByStop';
+    const halted = open && options.halted?.() === true;
+    const offered = open && !halted && !(byStop && options.away?.());
+    const say = halted ? 'stop.restart' : offered || byStop ? after : undefined;
+    if (offered !== reopen.hidden && (!say || shows(status, say))) return;
+    if (say) setText(status, say);
+    if (offered) {
+      setText(reopen, 'terminal.reopen');
+      reopen.hidden = false;
+    } else settleOpen();
+    refresh();
+  }
+
   function cancelGrantExpiry() {
     grantExpiryCancel?.();
     grantExpiryCancel = undefined;
@@ -1222,9 +1320,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     const timer = setTimeout(() => {
       grantExpiryCancel = undefined;
       if (disposed || ended || epoch === undefined) return;
-      fenceWrites('control.revoked');
-      setText(status, 'control.revoked');
-      refresh();
+      withdraw();
     }, Math.min(expiresAtMs - Date.now(), 2_147_483_647));
     (timer as unknown as { unref?: () => void }).unref?.();
     grantExpiryCancel = () => clearTimeout(timer);
@@ -1246,11 +1342,20 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     clearStepUpError();
   }
 
+  /** The site withdrew control. It is said where it can be taken again: `standing` says it when the terminal is back. */
+  function withdraw() {
+    fenceWrites('control.revoked');
+    if (mapped) note(paused() ? 'terminal.resuming' : 'control.revoked');
+    refresh();
+  }
+
   // The link of the workstation dropped, not the one of this page. The site keeps the terminal
   // and opens it again by itself; until its list confirms the session, nothing can be typed.
   function hold() {
+    if (ended) offerAgain();
     if (disposed || ended) return;
     refused = undefined;
+    tries = 0;
     settleOpen();
     submission.lose();
     if (recovery || applying) {
@@ -1261,7 +1366,8 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     mapped = waiting = syncing = false;
     if (!onHold) {
       onHold = true;
-      if (!revoked) { say('terminal.cut'); count(); }
+      // A site that just started has named no workstation yet: it resumes, and its link with this one is not known to be lost.
+      if (!revoked) { say(opened && !listed ? 'terminal.resuming' : 'terminal.cut'); count(); }
       const timer = setTimeout(() => {
         if (!revoked) say('terminal.away');
         refresh();
@@ -1274,7 +1380,15 @@ export function openTerminal(parent: HTMLElement, options: Options) {
 
   // The list of the workstation is back and still holds this session.
   function back() {
-    if (!onHold || disposed || ended) return;
+    if (ended) offerAgain();
+    if (disposed || ended) return;
+    const first = !listed;
+    listed = true;
+    if (!onHold) {
+      // A site that just started never says that the workstation was away: its first list alone tells that it came.
+      if (first) askAgain();
+      return;
+    }
     endHold();
     if (mustRequest) { request(); return; }
     if (mapped) { mend(); say(standing()); } else {
@@ -1334,18 +1448,26 @@ export function openTerminal(parent: HTMLElement, options: Options) {
       markUncertain();
       refresh();
     },
-    start: request,
+    start() {
+      if (!options.away?.()) { request(); return; }
+      // The site would only keep it waiting. Its list tells when the workstation is there.
+      mustRequest = true;
+      hold();
+    },
     receive(frame: BrowserFrame) {
       if (frame.ch !== ch || disposed || ended) return;
       switch (frame.t) {
         case 'term.opened': {
           if (frame.sid !== sid || (opened && (frame.incarnation !== opened.incarnation ||
             frame.generation !== opened.generation))) return;
+          admit();
           const firstOpen = !opened;
           const wasResuming = resuming;
           resuming = false;
           waitForListing = false;
           settleOpen();
+          // A site that opens and refuses in turn is asked later each time: only an opening that lasts starts the count again.
+          if (tries) wait(RETRY_DELAYS_MS.at(-1)!, () => { tries = 0; });
           if (!firstOpen && (mapped || wasResuming)) {
             syncing = epoch !== undefined;
             settling ??= epoch;
@@ -1503,15 +1625,19 @@ export function openTerminal(parent: HTMLElement, options: Options) {
           if (frame.reason !== undefined) {
             empty();
             close.focus();
+            if (options.reopen && Object.hasOwn(PASSING, frame.reason)) after = PASSING[frame.reason];
           }
-          finish(frame.reason === undefined ? 'terminal.ended' :
+          // Only the record of the workstation names the life that ended: without it, the session can go on.
+          finish(frame.reason === undefined ? 'incarnation' in frame ? 'terminal.ended' : 'refused.unknown' :
             Object.hasOwn(EXIT_MESSAGES, frame.reason) ? EXIT_MESSAGES[frame.reason] : 'refused.unknown');
           return;
         case 'err': {
+          if (frame.code === 'killed') { stopped(); return; }
           if (frame.retryable && frame.resuming) {
+            admit();
             settleOpen();
             fenceWrites('control.lost-link');
-            if (frame.code === 'broker-superseded' || frame.code === 'recovery-required') waitForListing = true;
+            if (frame.code === 'broker-superseded') waitForListing = true;
             settling = undefined;
             mapped = false;
             resuming = !!opened;
@@ -1519,7 +1645,11 @@ export function openTerminal(parent: HTMLElement, options: Options) {
               note('refused.capacity');
               setText(reopen, 'terminal.retry');
               reopen.hidden = false;
-            } else note('terminal.resuming');
+            } else {
+              note(opened || paused() ? 'terminal.resuming' : 'terminal.opening');
+              // The site opens it by itself, and says nothing when it cannot. The page does not ask for a second one.
+              if (!onHold) awaitOpen('terminal.resuming');
+            }
             refresh();
             return;
           }
@@ -1529,46 +1659,69 @@ export function openTerminal(parent: HTMLElement, options: Options) {
             return;
           }
           const refusal = refusalOf(frame.code, frame.retryable);
-          if (refusal.way === 'take' && mapped) loseControl(refusal.say); else refuse(refusal);
+          if (refusal.way === 'take' && mapped) loseControl(refusal.say); else refuse(refusal, frame.retryable);
         }
       }
     },
-    // A restrictive transition on this connection (kill, quarantine, revocation) clears any
-    // pending ceremony and acquire challenge: recovery never restores the previous grant.
-    restrict() {
+    // A stop ends this terminal. A quarantine closes it until it is lifted, with any pending ceremony and acquire challenge:
+    // its lift never restores the previous grant. The site says it again every two seconds: only a try made meanwhile
+    // changes something.
+    restrict(lock: Lock) {
       if (disposed || ended) return;
-      refused = undefined;
-      settleOpen();
-      cancelAway?.();
-      mend();
-      fenceWrites('control.revoked');
-      revoked = true;
-      empty();
-      close.focus();
-      const recovering = waitForListing && options.getConnState?.()?.control === 'recovery-required';
-      setText(status, recovering ? 'terminal.resuming' : 'stepUp.restricted');
-      refresh();
+      if (lock === 'killed') {
+        // What only the list can open again keeps its own reason.
+        if (refused?.way !== 'list') stopped();
+        return;
+      }
+      const first = !revoked;
+      if (first) {
+        fenceWrites('control.revoked');
+        revoked = true;
+        listed = false;
+        // Nothing of it stays, nor its place: what the site would go on with is not on screen any more.
+        startOver();
+        empty();
+      }
+      const refusal = refusalOf(lock, true);
+      if (!refused || (refused.way === 'retry' && (first || refused.say !== refusal.say))) refuse(refusal);
+    },
+    /** The site serves again: it has made sure of its place, or the quarantine is over. */
+    served() {
+      if (disposed || ended) return;
+      // Its workstation comes back after it: before the list names this session, the site could only refuse.
+      if (refused?.way === 'retry' && options.away?.()) hold(); else askAgain();
     },
     // r4 (M8): controlGrant became false or the state generation changed on this connection —
     // grants, ceremonies and leases are invalidated immediately at the UI too.
     grantRevoked() {
       if (disposed || ended) return;
-      fenceWrites('control.revoked');
-      setText(status, waitForListing ? 'terminal.resuming' : 'control.revoked');
-      refresh();
+      withdraw();
     },
     // A new conn.state hint arrived: re-evaluate the write controls (grant / lease expiry).
     hintUpdated() {
+      offerAgain();
       if (disposed || ended) return;
+      const hint = options.getConnState?.();
+      // While it holds the site cuts its workstations too: what follows is still the same return.
+      if (paused()) listed = false;
+      if (revoked && hint && !hint.latches.quarantined) {
+        revoked = false;
+        // Lifted, and the site does not serve yet: all that is left to say is that it resumes.
+        if (paused() && refused?.way === 'retry') refuse({ say: 'terminal.resuming', way: 'retry' }, true);
+      }
       armGrantExpiry();
+      if (mapped && !onHold && (paused() || shows(status, 'terminal.resuming'))) say(standing());
       refresh();
     },
     hold,
     back,
     suspend() {
+      offerAgain(false);
       if (disposed || ended) return;
       if (epoch !== undefined) keptUntil = Infinity;
       refused = undefined;
+      tries = 0;
+      listed = false;
       endHold();
       submission.lose();
       mapped = false;
@@ -1584,7 +1737,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
       dropConnectionCeremony();
       stopRequest?.abort();
       if (!stepUpRequest && !stepUpPrompt.isVisible()) {
-        setText(status, 'terminal.offline');
+        setText(status, 'terminal.resuming');
         count();
       }
       refresh();
@@ -1596,11 +1749,15 @@ export function openTerminal(parent: HTMLElement, options: Options) {
       waiting = false;
       syncing = false;
       dropConnectionCeremony();
-      // A successor may still be locked. Only back() on a matching
+      // Another connection does not end a quarantine: the site says when it is over.
+      if (revoked) { refuse(refusalOf('node-quarantined', true)); return; }
+      // Another server may not have the workstation yet. Only back() on a matching
       // catalogue row can request this cursor on the new connection.
       if (waitForListing) {
         onHold = mustRequest = true;
         say('terminal.resuming');
+        // That row may never come: the person can then ask, and hears why not.
+        awaitOpen('terminal.resuming');
         refresh();
         return;
       }

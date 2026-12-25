@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import type { Page } from 'playwright';
 import { messages } from '../../src/ui/i18n/messages.ts';
 import type { MessageKey } from '../../src/ui/i18n/messages.ts';
-import { liveBrowser, screenshots } from '../fixtures/live/chromium.ts';
+import { liveBrowser, running, screenshots } from '../fixtures/live/chromium.ts';
 import { workstation } from '../fixtures/live/peers.ts';
 import { tape, weeklyReport } from '../fixtures/ui/tape.ts';
 
@@ -145,4 +145,87 @@ test('should say why a session does not open, who took control and what a cut do
   await bar.getByText('depuis 2 s').waitFor({ timeout: 5_000 });
   assert.equal(await screen.getByText('report ready').isVisible(), true, 'a cut takes nothing off the screen');
   await screenshots(page, 'terminal-cut');
+});
+
+test('should end the terminal with the general stop, and open its session again once the workstation shares it anew', async (t) => {
+  const { live, page, confirmPasskey } = await liveBrowser(t, { controlStateStore: running() });
+  const share = (sids: readonly string[], shareRevision: string) => workstation(t, live, sids, 'state.active', { workspaceId: 'ws-live', name, shareRevision });
+  const bar = page.locator('[slot=header-actions]');
+  const says = (key: MessageKey) => bar.getByText(fr(key)).waitFor({ timeout: 5_000 });
+  const press = (key: MessageKey) => page.getByRole('button', { name: fr(key), exact: true }).click();
+  const session = page.getByRole('button', { name, exact: true });
+  const screen = page.locator('#terminal-output');
+  const desk = await share(['shell-1'], '1');
+  await session.click();
+  await desk.opening();
+  desk.output('before the stop');
+  await screen.getByText('before the stop').waitFor();
+
+  // The site cuts its pages at once, and again as it answers: the passkey goes with the link that lasts.
+  const lasts = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/v1/kill')
+    .then(() => page.waitForEvent('websocket')).then((link) => link.waitForEvent('framereceived'));
+  await press('stop.allName');
+  await press('stop.confirm');
+  await says('terminal.closedByStop');
+  await lasts;
+  await page.locator('.remote-latch-banner').getByText(/^Tu as tout arrêté à \d\d:\d\d$/).waitFor({ timeout: 5_000 });
+  assert.equal(await screen.isVisible(), false);
+  await screenshots(page, 'terminal-stopped');
+  const popup = page.waitForEvent('popup', { timeout: 5_000 });
+  await press('recover.reactivate');
+  await confirmPasskey(await popup);
+  await page.getByText(fr('recover.done'), { exact: true }).waitFor({ timeout: 5_000 });
+  await says('stop.restart');
+  assert.equal(await bar.getByRole('button', { name: fr('terminal.reopen'), exact: true }).count(), 0, 'the program of the workstation stopped too');
+  await screenshots(page, 'terminal-stop-lifted');
+
+  // The person starts it again there. Its shares are gone, then this one comes back as a new one.
+  const back = await share([], '2');
+  await page.locator('aside').getByText(fr('sessions.none')).waitFor({ timeout: 5_000 });
+  back.list(['shell-1']);
+  await session.click();
+  await back.opening();
+  back.output('shared again');
+  await screen.getByText('shared again').waitFor();
+  await says('control.released');
+});
+
+test('should keep the buttons, and what is under them, in their place through a cut, its return and the conversation that follows', async (t) => {
+  const { live, page, context, dropConnections, confirmPasskey } = await liveBrowser(t);
+  const desk = await workstation(t, live, ['shell-1'], 'state.active', { workspaceId: 'ws-live', name }, weeklyReport());
+  const bar = page.locator('[slot=header-actions]');
+  await page.getByRole('button', { name, exact: true }).click();
+  await desk.opening();
+  desk.output('report ready');
+  const popup = page.waitForEvent('popup', { timeout: 5_000 });
+  await bar.getByRole('button', { name: fr('control.take'), exact: true }).click();
+  await confirmPasskey(await popup);
+  await bar.getByText(fr('control.granted')).waitFor({ timeout: 5_000 });
+  for (const width of [412, 768, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    // Each place where the buttons are drawn and where the bar ends, with what it says then.
+    await page.evaluate(() => {
+      const places = new Map<string, string>();
+      const bar = document.querySelector('[slot=header-actions]')!;
+      const look = () => {
+        const { top } = bar.querySelector('.st-filterBar')!.getBoundingClientRect();
+        places.set([top, bar.getBoundingClientRect().bottom].map(Math.round).join(), bar.querySelector('[role=status]')!.textContent!);
+        requestAnimationFrame(look);
+      };
+      look();
+      Object.assign(window, { places });
+    });
+    await context.setOffline(true);
+    dropConnections();
+    await bar.getByText(fr('terminal.resuming')).waitFor({ timeout: 5_000 });
+    if (width === 412) await page.screenshot({ path: '/shots/terminal-resuming-412.png', animations: 'disabled' });
+    const told = page.waitForResponse((response) => response.url().endsWith('/bootstrap') && response.ok(), { timeout: 15_000 });
+    await context.setOffline(false);
+    await told;
+    await bar.getByRole('button', { name: fr('control.takeAgain'), exact: true }).and(page.locator(':enabled')).waitFor({ timeout: 5_000 });
+    await page.locator('#conversation').getByText('All three checks passed.').waitFor({ state: 'attached', timeout: 5_000 });
+    await page.screenshot({ path: `/shots/terminal-returned-${width}.png`, animations: 'disabled' });
+    const places = await page.evaluate(() => [...(window as unknown as { places: Map<string, string> }).places]);
+    assert.equal(places.length, 1, `${width}: ${JSON.stringify(places)}`);
+  }
 });

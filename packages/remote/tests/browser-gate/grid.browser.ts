@@ -90,7 +90,7 @@ async function terminal(t: TestContext, screen?: BrowserContextOptions, conversa
     async cut() {
       await context.setOffline(true);
       dropConnections();
-      await bar.getByText(fr('terminal.offline')).waitFor({ timeout: 5_000 });
+      await bar.getByText(fr('terminal.resuming')).waitFor({ timeout: 5_000 });
       await context.setOffline(false);
       await desk.opening();
     },

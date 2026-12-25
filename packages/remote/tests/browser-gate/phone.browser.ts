@@ -177,13 +177,17 @@ test('should open the line under the finger, also when it is the last one in sig
   assert.equal(await latest.count(), 0);
 });
 
-test('should take back its doubt about the session once it works again after a cut of the phone', async (t) => {
+test('should say nothing of the session while the phone is without a network', async (t) => {
   const session = await opened(t, weeklyReport());
-  const answer = session.page.getByText('All three checks passed.');
+  const { page } = session;
+  const answer = page.getByText('All three checks passed.');
   await answer.waitFor();
-  const doubt = session.page.getByText(fr('session.unavailable'));
-  await cut(session, () => doubt.waitFor({ timeout: 5_000 }));
-  await doubt.waitFor({ state: 'hidden', timeout: 5_000 });
+  const asked = page.waitForEvent('requestfailed', { predicate: (request) => request.url().endsWith('/auth/session'), timeout: 5_000 });
+  await cut(session, async () => {
+    await page.locator('[slot=header-actions]').getByText(fr('terminal.resuming')).waitFor({ timeout: 5_000 });
+    await asked;
+    assert.equal(await page.getByText(fr('session.unavailable')).count(), 0);
+  });
   assert.equal(await answer.isVisible(), true);
 });
 
@@ -218,7 +222,7 @@ test('should keep the line under the eyes of who reads when the phone comes back
   // The workstation tells it again from the start, and the line that is read comes later than the ones before.
   const written = turn.events.length;
   const rest = desk.withhold(30);
-  await cut(session, () => page.locator('[slot=header-actions]').getByText(fr('terminal.offline')).waitFor({ timeout: 5_000 }));
+  await cut(session, () => page.locator('[slot=header-actions]').getByText(fr('terminal.resuming')).waitFor({ timeout: 5_000 }));
   const places: unknown[] = [];
   for (let wait = 0; wait < 10; wait++) { places.push(await placeOf(page, line(45))); await page.waitForTimeout(100); }
   assert.deepEqual(places, Array(10).fill(before), 'while the words of before come');
@@ -250,7 +254,7 @@ test('should keep the lines of a long answer that the phone does not get again, 
     const from = turn.events.length - 12;
     const told = () => turn.events.slice(from).map((event, index) => ({ ...event, streamId: name, sequence: index + 1 }));
     await cut(session, async () => {
-      await page.locator('[slot=header-actions]').getByText(fr('terminal.offline')).waitFor({ timeout: 5_000 });
+      await page.locator('[slot=header-actions]').getByText(fr('terminal.resuming')).waitFor({ timeout: 5_000 });
       desk.share(told());
     });
     goOn(5);
@@ -530,7 +534,7 @@ async function retake(t: TestContext, reply: 'granted' | 'refused-held') {
   await confirmPasskey(await answer());
   await key.and(page.locator(':enabled')).waitFor({ timeout: 5_000 });
   const bar = page.locator('[slot=header-actions]');
-  await cut(session, () => bar.getByText(fr('terminal.offline')).waitFor({ timeout: 5_000 }));
+  await cut(session, () => bar.getByText(fr('terminal.resuming')).waitFor({ timeout: 5_000 }));
   desk.says.control = reply;
   const popup = page.waitForEvent('popup', { timeout: 5_000 });
   await offer('control.takeAgain').and(page.locator(':enabled')).tap({ timeout: 2_000 });
@@ -681,7 +685,7 @@ test('should keep the text of the terminal when the site tells a question that t
     await new Promise<void>((resolve) => { again = resolve; });
     await route.fulfill({ contentType: 'text/event-stream', body: 'event: stream_ready\ndata: {"data":{"resync":true}}\n\n' });
   });
-  await cut(session, () => page.locator('[slot=header-actions]').getByText(fr('terminal.offline')).waitFor({ timeout: 5_000 }));
+  await cut(session, () => page.locator('[slot=header-actions]').getByText(fr('terminal.resuming')).waitFor({ timeout: 5_000 }));
   const popup = page.waitForEvent('popup', { timeout: 5_000 });
   await send('terminal.takeSend');
   await confirmPasskey(await popup);
