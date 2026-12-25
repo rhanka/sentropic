@@ -33,11 +33,6 @@ export const messages = {
   'stop.unconfirmed': { en: 'Stop unconfirmed. Try again. On the workstation: h2a remote kill', fr: 'Arrêt non confirmé. Réessaie. Sur le poste : h2a remote kill' },
   'stop.noAnswer': { en: 'No answer: everything may not be stopped. Try again, or run on your workstation: h2a remote kill', fr: 'Pas de réponse\u00a0: tout n’est peut-être pas arrêté. Réessaie, ou lance sur ton poste\u00a0: h2a remote kill' },
   'stop.notSent': { en: 'The stop was not sent.', fr: 'L’arrêt n’a pas été envoyé.' },
-  'stop.fenced': { en: 'Stop active on the server that answered.', fr: 'Arrêt actif sur le serveur qui a répondu.' },
-  'stop.persisted': { en: 'Stop recorded.', fr: 'Arrêt enregistré.' },
-  'stop.notPersisted': { en: 'Stop not recorded yet.', fr: 'Arrêt pas encore enregistré.' },
-  'stop.acked': { en: 'Workstation confirmed.', fr: 'Poste de travail confirmé.' },
-  'stop.notAcked': { en: 'Workstation did not confirm this request.', fr: 'Le poste n’a pas confirmé cette demande.' },
   // The site cut everything, and writes it after: until then a restart could forget it.
   'stop.writing': { en: 'Stopping, not recorded yet…', fr: 'Arrêt en cours, pas encore enregistré…' },
   'stop.done': { en: 'You stopped everything', fr: 'Tu as tout arrêté' },
@@ -47,36 +42,20 @@ export const messages = {
   // The stop ended the program of the workstation too, and its start clears what was shared.
   'stop.restart': { en: 'Start Remote again on your workstation, then share your sessions again.', fr: 'Relance Remote sur ton poste, puis partage de nouveau tes sessions.' },
   'stop.keyRequested': { en: 'Key revocation requested.', fr: 'Révocation de la clé demandée.' },
-  'lock.killed': { en: 'Remote access stopped.', fr: 'Accès distant arrêté.' },
 
   // A quarantine, and the lift of a lock
   'lock.quarantined': { en: 'Two connections used the same key. Check the workstation. If the key was revoked, replace it and have the site trust the new one before you try again.', fr: 'Deux connexions ont utilisé la même clé. Vérifie le poste. Si la clé a été révoquée, remplace-la et fais accepter la nouvelle par le site avant de réessayer.' },
-  'lock.recoveryRequired': {
-    en: 'The service restarted abruptly. A stop, a key revocation or a quarantine sent just before may not have been recorded.',
-    fr: 'Le service a redémarré brutalement. Un arrêt, une révocation de clé ou une quarantaine émis juste avant peut ne pas avoir été enregistré.',
-  },
-  'lock.notPersisted': { en: 'The stop is active on the server that answered, but not confirmed as recorded. The workstation and the other servers may not have it yet. After an abrupt restart, the site starts locked and needs a recovery.', fr: 'L’arrêt est actif sur le serveur qui a répondu, mais il n’est pas confirmé comme enregistré. Le poste et les autres serveurs ne l’ont peut-être pas encore. Après un redémarrage brutal, le site démarre verrouillé et exige une récupération.' },
-  'lock.restricted': { en: 'Restricted mode: only passkey confirmations are served on this connection.', fr: 'Mode restreint : seules les confirmations passkey sont servies sur cette connexion.' },
-  'lock.barrier': { en: 'Waiting for the previous server’s authority to expire. No recovery for now.', fr: 'Attente de l’expiration de l’autorité du serveur précédent. Aucune récupération pour le moment.' },
-  'lock.keepStopped': { en: 'Stay stopped', fr: 'Rester arrêté' },
-  'lock.keepStoppedHelp': { en: 'Adds a stop to lift later. Keys are kept.', fr: 'Ajoute un arrêt, à lever plus tard. Les clés sont gardées.' },
-  'lock.revokeKey': { en: 'Stop and revoke', fr: 'Arrêter et révoquer' },
-  'lock.revokeKeyHelp': { en: 'Only if compromised. Asks first.', fr: 'Seulement en cas de compromission. Demande d’abord.' },
   'recover.reactivate': { en: 'Reopen with my passkey', fr: 'Rouvrir avec ma passkey' },
-  'recover.resume-after-unclean': { en: 'Resume (passkey)', fr: 'Reprendre (passkey)' },
   'recover.unquarantine': { en: 'Leave quarantine (passkey)', fr: 'Quitter la quarantaine (passkey)' },
   'recover.now.reactivate': { en: 'Reopening.', fr: 'Réouverture.' },
-  'recover.now.resume-after-unclean': { en: 'Resume.', fr: 'Reprise.' },
   'recover.now.unquarantine': { en: 'Leaving quarantine.', fr: 'Sortie de quarantaine.' },
   'recover.noAnswer': { en: 'The confirmation window did not answer. Start again.', fr: 'La fenêtre de confirmation n’a pas répondu. Recommence.' },
   'recover.passkey': { en: 'Asks for a passkey confirmation', fr: 'Demande une confirmation passkey' },
   'recover.done': { en: 'Remote is open again', fr: 'Remote est rouvert' },
   'recover.cleared.killed': { en: 'Stop lifted.', fr: 'Arrêt levé.' },
   'recover.cleared.quarantined': { en: 'Quarantine lifted.', fr: 'Quarantaine levée.' },
-  'recover.cleared.recoveryRequired': { en: 'Restart lock cleared.', fr: 'Verrou de redémarrage levé.' },
   'recover.left.killed': { en: 'The stop remains.', fr: 'L’arrêt reste.' },
   'recover.left.quarantined': { en: 'Quarantine remains.', fr: 'La quarantaine reste.' },
-  'recover.left.recoveryRequired': { en: 'The restart lock remains.', fr: 'Le verrou de redémarrage reste.' },
   'recover.unconfirmed': { en: 'Result unconfirmed. Reconnect to check.', fr: 'Résultat non confirmé. Reconnecte-toi pour vérifier.' },
   'recover.restart': { en: 'Start again', fr: 'Recommencer' },
   'recover.connection-lost': { en: 'The link was cut during the check. Start again.', fr: 'La connexion a été coupée pendant la vérification. Recommence.' },
@@ -84,7 +63,6 @@ export const messages = {
   'recover.key-rotation-required': { en: 'The workstation key is revoked. Renew the key pair first.', fr: 'La clé du poste est révoquée. Renouvelle d’abord la paire de clés.' },
   'recover.recovery-unavailable': { en: 'Not possible for now. Try again later.', fr: 'Impossible pour le moment. Réessaie plus tard.' },
   'recover.generic': { en: 'The site refused. Try again.', fr: 'Le site a refusé. Réessaie.' },
-  'recover.barrier': { en: 'No recovery yet: the previous server’s authority has not expired.', fr: 'Pas encore de récupération : l’autorité du serveur précédent n’a pas expiré.' },
 
   'stepUp.connection-lost': { en: 'The connection changed during the confirmation. Take control again.', fr: 'La connexion a changé pendant la confirmation. Reprends le contrôle.' },
   'stepUp.name': { en: 'Passkey confirmation', fr: 'Confirmation passkey' },
@@ -107,7 +85,6 @@ export const messages = {
   'stepUp.channelError': { en: 'Passkey confirmation failed or was cancelled. Try again.', fr: 'Confirmation passkey échouée ou annulée. Réessaie.' },
   'stepUp.unavailable': { en: 'Passkey confirmation is unavailable in this browser.', fr: 'Confirmation passkey indisponible dans ce navigateur.' },
   'stepUp.noChallenge': { en: 'Nothing to confirm on this connection. Start again.', fr: 'Rien à confirmer sur cette connexion. Recommence.' },
-  'stepUp.restricted': { en: 'Restricted connection: passkey confirmations only.', fr: 'Connexion restreinte : confirmations passkey uniquement.' },
 
   // Windows of the passkey step
   'stepUp.blank.title': { en: 'Passkey confirmation', fr: 'Confirmation passkey' },
@@ -236,7 +213,6 @@ export const messages = {
   // The person stayed in the terminal when the conversation came.
   'pane.chatReady': { en: 'Conversation ready', fr: 'Conversation prête' },
   'pane.pending': { en: '{count} pending', fr: '{count} en attente' },
-  'empty.connect': { en: 'Connect a workstation', fr: 'Connecter un poste de travail' },
 
   // Empty page
   'empty.commands': {
@@ -245,8 +221,6 @@ export const messages = {
   },
   'empty.loading': { en: 'Checking workstations…', fr: 'Vérification des postes…' },
   'empty.failed': { en: 'Couldn’t check workstations. Try again.', fr: 'Impossible de vérifier les postes. Réessaie.' },
-  'empty.lockedButton': { en: 'The site is locked. Unlock it at the top of this page first.', fr: 'Le site est verrouillé. Déverrouille-le d’abord en haut de cette page.' },
-  'empty.lockedWaiting': { en: 'The site is locked. Wait for the message at the top of this page to clear.', fr: 'Le site est verrouillé. Attends que le message en haut de cette page disparaisse.' },
   'empty.resuming': { en: 'The site resumes by itself.', fr: 'Le site reprend seul.' },
   'empty.none': { en: 'No workstation connected.', fr: 'Aucun poste connecté.' },
   'empty.status': { en: 'On the workstation, this command says what is missing.', fr: 'Sur le poste, cette commande dit ce qui manque.' },
@@ -343,21 +317,11 @@ export const messages = {
   'terminal.interrupted': { en: 'Terminal recovery interrupted. Reopen this session.', fr: 'Reprise du terminal interrompue. Rouvre cette session.' },
   // Nothing says why, nor whether it comes back. The time since then follows it.
   'terminal.cut': { en: 'Link with your workstation lost', fr: 'Liaison avec ton poste perdue' },
-  'terminal.offline': { en: 'This page lost its link. It reconnects by itself. Typing is closed.', fr: 'Cette page a perdu sa liaison. Reconnexion automatique. Frappe fermée.' },
   'terminal.seconds': { en: 'for {count} s', fr: 'depuis {count} s' },
   'terminal.minutes': { en: 'for {count} min', fr: 'depuis {count} min' },
   'terminal.away': { en: 'Your workstation is not connected.', fr: 'Ton poste n’est pas connecté.' },
   // The site or the link comes back by itself, whatever the cause: nobody has anything to do.
   'terminal.resuming': { en: 'Resuming…', fr: 'Reprise en cours…' },
-  'terminal.waiting': { en: 'Waiting for your workstation. This terminal then resumes by itself.', fr: 'En attente de ton poste. Ce terminal reprendra ensuite tout seul.' },
-  'terminal.paused': {
-    en: 'The site is unavailable for now: this screen no longer changes, and typing is closed. It comes back by itself.',
-    fr: 'Le site est indisponible pour le moment\u00a0: l’écran ne bouge plus et la frappe est fermée. Il revient tout seul.',
-  },
-  'terminal.late': {
-    en: 'The terminal is not back yet. It opens by itself as soon as the site can. You can also try again.',
-    fr: 'Le terminal n’est pas encore revenu. Il s’ouvrira tout seul dès que le site le pourra. Tu peux aussi réessayer.',
-  },
   'terminal.ended': { en: 'Session ended', fr: 'Session terminée' },
   // Once what closed the terminal has passed: the button next to them opens the session again.
   'terminal.closedByStop': { en: 'The general stop closed this terminal.', fr: 'L’arrêt général a fermé ce terminal.' },
@@ -381,14 +345,7 @@ export const messages = {
   'refused.not-controller': { en: 'You no longer have control of this session.', fr: 'Tu n’as plus le contrôle de cette session.' },
   'refused.step-up-required': { en: 'The site asks for your passkey before it goes on.', fr: 'Le site demande ta passkey avant de continuer.' },
   'refused.timebox-expired': { en: 'This connection reached its time limit. Reconnect to go on.', fr: 'Cette connexion a atteint sa durée maximale. Reconnecte-toi pour continuer.' },
-  'refused.killed': {
-    en: 'The general stop is active: nothing opens any more. Lift it at the top of this page.',
-    fr: 'L’arrêt général est actif : plus rien ne s’ouvre. Lève-le en haut de cette page.',
-  },
   'refused.node-quarantined': { en: 'This workstation is in quarantine. Lift it at the top of this page.', fr: 'Ce poste est en quarantaine. Lève-la en haut de cette page.' },
-  'refused.recovery-required': { en: 'The site is locked: it opens nothing. Unlock it at the top of this page.', fr: 'Le site est verrouillé\u00a0: il n’ouvre rien. Déverrouille-le en haut de cette page.' },
-  'refused.audit-unavailable': { en: 'The site cannot write this in its log, so it refuses for now.', fr: 'Le site ne peut pas l’écrire dans son journal, donc il refuse pour le moment.' },
-  'refused.broker-generation-unconfirmed': { en: 'The site is checking itself: it opens nothing for now.', fr: 'Le site se vérifie\u00a0: il n’ouvre rien pour le moment.' },
   'refused.protocol-error': { en: 'This page and the site no longer understand each other. Reload the page.', fr: 'Cette page et le site ne se comprennent plus. Recharge la page.' },
   'refused.unknown': { en: 'The site refused, for a reason that this page does not know.', fr: 'Le site a refusé, pour une raison que cette page ne connaît pas.' },
   // After a reason that can pass, as long as nobody has anything to do.
