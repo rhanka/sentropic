@@ -331,8 +331,31 @@ test('recovery-required on live output pauses immediately and only a confirmed r
   assert.equal(h.frames.some(f => f.t === 'term.exit'), false);
 });
 
+test('a workstation cannot trigger a broker recovery retry by naming the latch', async () => {
+  const controlState = new InMemoryControlStateStore();
+  const h = observeHarness({ controlState });
+  for (const ch of [2, 3]) {
+    openChannel(h, ch);
+    h.receive({ t: 'err', ch, code: 'recovery-required', retryable: ch === 3 });
+  }
+  h.broker.reconfirmObservations();
+  assert.deepEqual(h.trunkFrames.filter(f => f.t === 'term.open').map(f => f.ch), [2, 3]);
+  assert.deepEqual(h.frames.filter(f => f.t === 'err').map(f => [f.ch, f.retryable, f.resuming]),
+    [[2, false, undefined], [3, false, undefined]]);
+
+  openChannel(h, 4);
+  const { stateGeneration } = await controlState.restrict('recovery_required');
+  h.receive({ t: 'err', ch: 4, code: 'recovery-required', retryable: false });
+  h.broker.reconfirmObservations();
+  assert.equal(h.trunkFrames.filter(f => f.t === 'term.open').length, 3);
+  assert.equal(h.frames.findLast(f => f.t === 'err')?.resuming, true);
+  assert.equal((await controlState.permit('resume-after-unclean', stateGeneration, 'pinned')).ok, true);
+  h.broker.reconfirmObservations();
+  assert.deepEqual(h.trunkFrames.filter(f => f.t === 'term.open').map(f => f.ch), [2, 3, 4, 5]);
+});
+
 for (const cause of ['session-expired', 'timebox-expired', 'restrictive-pending', 'killed', 'node-quarantined',
-  'public-key-revoked', 'not-opted-in', 'opt-out'] as const) {
+  'public-key-revoked', 'not-opted-in', 'stale-incarnation', 'opt-out'] as const) {
   test(`a held observation still closes on ${cause}`, async () => {
     const controlState = new InMemoryControlStateStore();
     const h = observeHarness({ controlState, v1ExpiresAtMs: cause === 'timebox-expired' ? 1_000 : undefined });
@@ -361,6 +384,12 @@ for (const cause of ['session-expired', 'timebox-expired', 'restrictive-pending'
         break;
       case 'not-opted-in':
         h.receive({ v: 1, s: 3, t: 'cat.delta', ch: 1, catSeq: 3, nodeId: 'ws-1', removes: ['sess-1'], upserts: [] }, 160);
+        break;
+      case 'stale-incarnation':
+        h.receive({ v: 1, s: 3, t: 'cat.delta', ch: 1, catSeq: 3, nodeId: 'ws-1', removes: [], upserts: [{
+          sid: 'sess-1', name: 'main', workspaceLabel: 'repo', cliHost: 'claude', workStatus: 'idle',
+          terminalHost: 'h2a', updatedAt: '2026-12-07T12:00:00.000Z', operable: true, generation: 1, incarnation: 'inc-2',
+        }] }, 280);
         break;
       case 'opt-out': h.receive({ t: 'term.closed', ch: 2, sid: 'sess-1', reason: cause }); break;
     }
