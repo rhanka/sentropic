@@ -67,6 +67,10 @@ test('R12 MIN-8: post-commit W8 frontal failure converges via recover() async ro
     for (const k of ['jwt', 'enc', 'idp']) writeFileSync(join(dir, k), `secret-${k}`);
     const qual = rehearsalFixture(dir, { candidateCommit: 'b'.repeat(40), candidateImage: candidate, operationId: 'test', namespace: 'sentropic-preprod' }, baseline);
     writeFileSync(join(dir, 'snapshot.json'), JSON.stringify(qual.snapshot));
+    // Deterministic stall ordering: the marker exists before any rollout is
+    // spawned, so the auth-idp rollout stalls in recover() regardless of the
+    // spawn order of the concurrent ui/auth-idp rollouts.
+    if (stallInRecover) writeFileSync(join(dir, 'stall-recover'), '1');
     writeFileSync(join(dir, 'kubectl'), `#!/bin/sh
 set -eu; a="$*"; printf '%s\\n' "$a" >> '${dir}/commands'
 case "$a" in
@@ -75,7 +79,7 @@ case "$a" in
   *'set image deployment/'*) kv=\${a##* }; printf '%s' "\${kv#*=}" > '${dir}/img-'"\${kv%%=*}";;
   *'rollout status deployment/ui '*) if [ ! -f '${dir}/ui-failed-once' ]; then : > '${dir}/ui-failed-once'; sleep 0.04; exit 1; fi; : > '${dir}/ready-ui';;
   *'rollout status deployment/auth-idp '*)
-    [ -f '${dir}/ui-failed-once' ] && [ '${stallInRecover ? '1' : '0'}' = '1' ] && { printf '%s' "$$" > '${dir}/stalled.pid'; sleep 5; }
+    [ -f '${dir}/stall-recover' ] && { printf '%s' "$$" > '${dir}/stalled.pid'; sleep 5; }
     sleep 0.04; : > '${dir}/ready-auth-idp';;
   *'rollout status deployment/api '*) : > '${dir}/ready-api';;
   *'delete middleware a4-verification'*) : > '${dir}/opened';;
@@ -121,9 +125,13 @@ esac`, { mode: 0o755 });
         assert.deepEqual([loadState(stateDir).step, loadState(stateDir).substate, loadState(stateDir).commitVerified], ['DONE', 'TWO_HOSTS_OPEN', true]);
         assert.doesNotMatch(readFileSync(join(dir, 'commands'), 'utf8'), /rollout undo|patch secret sentropic-api --type=json/);
       } else {
-        const t0 = performance.now();
         await assert.rejects(drive(ctx), /kubectl_failed: rollout status deployment\/auth-idp|budget_exhausted/);
-        assert.ok(performance.now() - t0 < 2_000, 'recover() async rollout must respect recoveryBudgetMs');
+        // recoveryBudgetMs starts when recover() is entered, not when drive()
+        // started: measure the recover phase in the driver's own clock (monoMs)
+        // from the recovery start it records in its state, so subprocess spawn
+        // latency before the W8 failure is not charged to the recovery budget.
+        const recoveryStart = loadState(stateDir)?.recoveryStartedMonoMs;
+        assert.ok(recoveryStart != null && monoMs() - recoveryStart < 2_000, 'recover() async rollout must respect recoveryBudgetMs');
         if (existsSync(join(dir, 'stalled.pid'))) assert.equal(alive(Number(readFileSync(join(dir, 'stalled.pid'), 'utf8'))), false);
         assert.deepEqual(readdirSync(stateDir).filter(n => n.startsWith('.t3-command-')), []);
       }
