@@ -9,6 +9,7 @@ import './language.browser.ts';
 import './open.browser.ts';
 import './grid.browser.ts';
 import './phone.browser.ts';
+import './pane.browser.ts';
 import './terminal.browser.ts';
 import './unlock.browser.ts';
 
