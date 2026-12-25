@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import type { Hono } from 'hono';
 import type { BrokerAudit } from '../audit/broker.ts';
 import type { BrowserSession } from '../broker/protocol.ts';
@@ -24,7 +25,7 @@ export interface SiteLoginAdapterOptions {
   readonly tenantId: string;
   readonly ownerUserId: string;
   readonly audit: BrokerAudit;
-  readonly kill?: (options: { readonly revokeKey: boolean; readonly siteSessionId: string }) =>
+  readonly kill?: (options: { readonly orderId: string; readonly revokeKey: boolean; readonly siteSessionId: string }) =>
     Promise<KillWireResult | void> | KillWireResult | void;
   readonly onLogout?: (siteSessionId: string) => void;
   /** Set true when control routes mount `/api/v1/kill` separately. */
@@ -37,9 +38,12 @@ export interface SiteLoginAdapterOptions {
  * a decimal string on the wire.
  */
 export interface KillWireResult {
+  readonly code?: 'order-lifted' | 'order-conflict';
   readonly fenced: boolean;
   readonly persisted: boolean;
-  readonly workstationAcked: boolean;
+  readonly enforced?: boolean;
+  /** Present only for removal, which sends a workstation kill. */
+  readonly workstationAcked?: boolean;
   readonly stateGeneration: string | null;
 }
 
@@ -136,25 +140,43 @@ export function createSiteLoginAdapter(options: SiteLoginAdapterOptions): SiteLo
             options.audit.record('upgrade-refused');
             return new Response(null, { status: 401, headers: { 'Cache-Control': 'no-store' } });
           }
-          let revokeKey = false;
+          const validOrder = (value: unknown) =>
+            typeof value === 'string' && /^[A-Za-z0-9_-]{16,64}$/u.test(value) ? value : undefined;
+          let id = validOrder(request.headers.get('Idempotency-Key'));
+          let revokeRequested = false;
           try {
             const text = await request.text();
             if (text.trim().length > 0) {
               const parsed = JSON.parse(text) as Record<string, unknown>;
-              revokeKey = parsed.revokeKey === true;
+              revokeRequested = parsed.revokeKey === true;
+              id ??= validOrder(parsed.orderId);
             }
           } catch {
             // Malformed optional body never blocks emergency kill.
           }
           // S3 / Review #5: kill runs OUTSIDE health.runMutation so outages never block it.
-          const result = await kill({ revokeKey, siteSessionId: session.siteSessionId });
-          // §4.3.3: fenced / persisted / workstationAcked reported separately.
-          const body: KillWireResult = result ?? {
-            fenced: true, persisted: false, workstationAcked: false, stateGeneration: null,
+          // Older pages omit the ID. Mint it once at intake, including for
+          // a malformed optional body, and use it for every database retry.
+          const orderId = id ?? randomBytes(16).toString('base64url');
+          // An old tab may still offer key removal. Always cut the site immediately.
+          const stopping = kill({ orderId, revokeKey: false, siteSessionId: session.siteSessionId });
+          if (revokeRequested) {
+            // Own outcome ID so retries cannot duplicate this event or mask the stop's outcome.
+            void options.audit.record('revoke-request-ignored', 1, {
+              orderId, opId: 'revoke:' + orderId, phase: 'outcome', outcome: 'refused',
+            });
+          }
+          const { workstationAcked: _, ...body }: KillWireResult = await stopping ?? {
+            fenced: true, persisted: false, stateGeneration: null,
           };
-          return new Response(JSON.stringify(body), {
-            status: 200,
+          const status = body.code ? 409 : body.persisted && body.enforced !== false ? 200 : 503;
+          return new Response(JSON.stringify({ ...body, orderId, ok: status === 200,
+            // Older pages send no order ID and reject a stop receipt without this boolean.
+            ...(id === undefined && { workstationAcked: false }),
+            ...(status === 503 && { code: 'stop-pending' }) }), {
+            status,
             headers: {
+              ...(status === 503 && { 'Retry-After': '2' }),
               'Content-Type': 'application/json; charset=utf-8',
               'Cache-Control': 'no-store',
               'X-Content-Type-Options': 'nosniff',

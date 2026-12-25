@@ -19,6 +19,7 @@ function inbox(label: string) {
   const history: Wire[] = [];
   return {
     push: (frame: Wire) => { frames.push(frame); history.push(frame); },
+    records: () => history.slice(),
     /** Include frames skipped by a later next(), e.g. a leak just before a refusal. */
     all: (t: string) => history.filter(frame => frame.t === t),
     async next(t: string, matches: (frame: Wire) => boolean = () => true): Promise<Wire> {
@@ -35,8 +36,9 @@ function inbox(label: string) {
 /** Dials the trunk, shares `sids` and, unless `says` changes, grants every acquire. With `events` it shares one conversation too. `size`: the one of a terminal when it opens. */
 export async function workstation(t: TestContext, live: LiveRuntime, sids: readonly string[] | null, expected = 'state.active',
   workspace: Wire = { workspaceId: 'ws-live' }, events?: readonly ChatEvent[], size = (_sid: string) => ({ cols: 80, rows: 24 }),
-  previousEpoch = 0) {
+  previousEpoch = 0, clientMeta?: Wire) {
   const socket = new WebSocket(`ws://127.0.0.1:${live.publicPort}/trunk/v1`);
+  const closed = new Promise<void>(resolve => socket.once('close', () => resolve()));
   t.after(() => socket.terminate());
   const decoder = new FrameDecoder();
   const received = inbox('the workstation');
@@ -88,7 +90,7 @@ export async function workstation(t: TestContext, live: LiveRuntime, sids: reado
   const answer = (frame: Wire) => {
     const { ch, sid } = frame;
     if (frame.t === 'hello') {
-      const auth = { nodeId, enrolmentRef, protocolVersions: [1, 2], clientTime: frame.serverTime };
+      const auth = { nodeId, enrolmentRef, protocolVersions: [1, 2], clientTime: frame.serverTime, ...(clientMeta && { clientMeta }) };
       const { nonce, meshId, endpoint, tenantId, serverTime } = frame;
       const signature = sign(null, canonicalBytes({ nonce, meshId, endpoint, tenantId, serverTime, ...auth }), live.privateKey);
       send({ t: 'auth', ch: 0, ...auth, signature: signature.toString('base64') });
@@ -127,6 +129,8 @@ export async function workstation(t: TestContext, live: LiveRuntime, sids: reado
   const first = await received.next(expected);
   return Object.assign(received, {
     first,
+    closed,
+    acknowledge: (killId: unknown) => send({ t: 'bye', ch: 0, reason: 'killed', killId }),
     list,
     onResume(hint: typeof resumeHint) { resumeHint = hint; },
     recheck() { send({ t: 'cat.delta', ch: 1, catSeq: ++catSeq, nodeId, upserts: [], removes: [] }); },

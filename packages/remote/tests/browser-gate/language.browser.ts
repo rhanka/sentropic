@@ -6,7 +6,6 @@ import { messages } from '../../src/ui/i18n/messages.ts';
 import { foreignTexts } from '../fixtures/ui/language.ts';
 import { liveBrowser, locked, screenshots } from '../fixtures/live/chromium.ts';
 import { workstation } from '../fixtures/live/peers.ts';
-import { numberStops } from '../fixtures/live/stops.ts';
 
 // Both themes: the page follows the browser, and its terminal reads its colours when it opens.
 for (const [locale, lang, theme] of [
@@ -23,7 +22,6 @@ for (const [locale, lang, theme] of [
 
   test(`should speak ${lang} from the first screen in a ${locale} browser, ${theme}`, async (t) => {
     const { live, page } = await liveBrowser(t, {}, locale, theme);
-    await numberStops(page);
     const check = async (screen: string) => {
       assert.deepEqual(foreign(await spoken(page.locator('body'))), [], screen);
       await shoot(page, screen);
@@ -43,11 +41,34 @@ for (const [locale, lang, theme] of [
     await check('session');
     // The stop that was just sent, then what the next connection says of it.
     await page.getByRole('button', { name: messages['stop.allName'][lang], exact: true }).click();
+    const stopped = page.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/kill');
     await page.getByRole('button', { name: messages['stop.confirm'][lang], exact: true }).click();
+    const reply = await stopped;
+    assert.equal(reply.status(), 200);
+    const receipt = await reply.json();
+    assert.deepEqual([receipt.fenced, receipt.persisted, receipt.enforced], [true, true, true]);
+    assert.equal('workstationAcked' in receipt, false);
     const card = page.locator('.remote-latch-banner');
     await card.getByText(messages['stop.doneAt'][lang].split('{')[0]).waitFor();
     await page.locator('[slot=header-actions]').getByText(messages['terminal.closedByStop'][lang]).waitFor();
     await check('stopped');
+  });
+
+  test(`should show the new list without a lock or passkey after restart in ${lang}, ${theme}`, async t => {
+    const { page, restart } = await liveBrowser(t, {}, locale, theme);
+    await page.getByRole('heading', { name: messages['empty.none'][lang], exact: true }).waitFor();
+    const requests: string[] = [];
+    page.on('popup', () => requests.push('popup'));
+    page.on('request', request => {
+      const path = new URL(request.url()).pathname;
+      if (path === '/auth/login' || path.startsWith('/auth/step-up/') || path === '/api/v1/reactivate') requests.push(path);
+    });
+    await workstation(t, await restart(), ['shell-1'], 'state.active', { workspaceId: 'ws-live', name: 'Weekly report' });
+    await page.getByRole('button', { name: 'Weekly report', exact: true }).waitFor();
+    assert.deepEqual(requests, []);
+    assert.equal(await page.locator('.remote-latch-banner').isVisible(), false);
+    assert.deepEqual(foreign(await spoken(page.locator('body'))), []);
+    await shoot(page, 'restarted');
   });
 
   for (const [latch, text, op] of [['quarantined', 'lock.quarantined', 'unquarantine'], ['killed', 'stop.done', 'reactivate']] as const) {

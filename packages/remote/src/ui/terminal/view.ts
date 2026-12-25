@@ -1491,6 +1491,8 @@ export function openTerminal(parent: HTMLElement, options: Options) {
         case 'term.opened': {
           if (frame.sid !== sid || (opened && (frame.incarnation !== opened.incarnation ||
             frame.generation !== opened.generation))) return;
+          // An open proves that the link of the workstation is live, even when a pause of the site hid its list.
+          if (!options.away?.()) listed = true;
           admit();
           const firstOpen = !opened;
           const wasResuming = resuming;
