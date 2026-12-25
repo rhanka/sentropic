@@ -7,6 +7,8 @@ import type { MessageKey } from '../i18n/messages.ts';
  */
 export type WayOut = 'retry' | 'reconnect' | 'reload' | 'list' | 'take';
 export interface Refusal { readonly say: MessageKey; readonly way: WayOut }
+/** What closes every terminal until a person lifts it at the top of the page. */
+export type Lock = Extract<BrowserErrorCode, 'killed' | 'node-quarantined' | 'recovery-required'>;
 
 /** Every reason of the site has its sentence and its way out: the type refuses a list with a hole. */
 const REFUSALS: Readonly<Record<BrowserErrorCode, Refusal>> = {

@@ -42,9 +42,11 @@ function watched(t: TestContext) {
   view.start();
   view.receive({ ...opened, v: 1, s: 1 });
   const field = f.root.querySelector<HTMLInputElement>('input[aria-label="Send line to terminal"]')!;
-  const control = (state: object) => view.receive({ ...address, v: 1, s: 2, t: 'term.ctl.state', ...state } as unknown as ControlState & { v: 1; s: number });
+  /** Where the page asked for this terminal last. */
+  const ch = () => sent.filter((record) => record.t === 'term.open' || record.t === 'resume').at(-1)!.ch;
+  const control = (state: object) => view.receive({ ...address, ch: ch(), v: 1, s: 2, t: 'term.ctl.state', ...state } as unknown as ControlState & { v: 1; s: number });
   return {
-    ...f, view, site, field, windows, control,
+    ...f, view, site, field, windows, ch, control,
     send(text: string, name = take) { field.value = text; button(f.root, name).click(); },
     asked: () => sent.filter((record) => record.t === 'term.ctl').length,
     texts: () => sent.filter((record) => record.t === 'term.in').map(({ dataB64 }) => Buffer.from(dataB64, 'base64').toString()),
@@ -120,13 +122,14 @@ const losses: readonly [string, (terminal: ReturnType<typeof watched>) => void, 
   }, 'terminal.keys.take'],
   ['the link is cut', ({ view }) => view.suspend(), 'terminal.keys.wait'],
   ['the workstation leaves during the passkey step', ({ view, control }) => { control(ticket); view.hold(); }, 'terminal.keys.wait'],
-  ['the site locks', ({ view }) => view.restrict()],
+  ['the site locks', ({ view }) => view.restrict('killed')],
 ];
 /** What was cut comes back. */
-function mend(name: string, { view }: ReturnType<typeof watched>) {
+function mend(name: string, { view, ch }: ReturnType<typeof watched>) {
   if (name.includes('link')) view.resume();
+  if (name.includes('locks')) view.served();
   view.back();
-  view.receive({ ...opened, v: 1, s: 5 });
+  view.receive({ ...opened, ch: ch(), v: 1, s: 5 });
 }
 /** The person takes control, or ends the passkey step that goes on. */
 function regain({ view, windows, control }: ReturnType<typeof watched>) {

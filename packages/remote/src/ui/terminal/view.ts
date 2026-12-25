@@ -17,7 +17,7 @@ import { mountOpening } from './opening.ts';
 import { mountPromptBar } from './prompt-bar.ts';
 import type { SendState } from './prompt-bar.ts';
 import { refusalOf } from './refusals.ts';
-import type { Refusal } from './refusals.ts';
+import type { Lock, Refusal } from './refusals.ts';
 import { gridOf } from './size.ts';
 import { createSubmission, records, RETURN, STOP } from './submission.ts';
 import type { Outcome } from './submission.ts';
@@ -26,7 +26,7 @@ import type { MountTerminal } from './xterm.ts';
 export interface TerminalState {
   readonly mapped: boolean;
   readonly ended: boolean;
-  /** The site said no, and why. Nothing goes on by itself. */
+  /** The site said no, and why. */
   readonly refused: boolean;
   readonly view?: string;
   readonly epoch?: number;
@@ -242,7 +242,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
       options.reconnect();
       return;
     }
-    if (refused || leaveOpen()) request();
+    if (mustRequest || leaveOpen()) request();
   }, 'primary');
   reopen.hidden = true;
   if (!options.toolbar) status.after(reopen);
@@ -357,13 +357,16 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     return true;
   }
 
-  /** Half a screen cannot be continued: it starts over on return, and the last one stays in place. */
-  function dropHalf() {
-    if (!recovery && !applying) return;
+  /** The next opening asks for all of the output. */
+  function startOver() {
     recovery = opened = undefined;
     applying = false;
     afterSeq = null;
     receivedSegBytes = 0;
+  }
+  /** Half a screen cannot be continued: it starts over on return, and the last one stays in place. */
+  function dropHalf() {
+    if (recovery || applying) startOver();
   }
 
   /** The site said no: why, and the one gesture that can help. What is on screen stays. */
@@ -371,7 +374,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     settleOpen();
     endHold();
     mend();
-    if (!leaveOpen()) return;
+    if (!mustRequest && !leaveOpen()) return;
     dropHalf();
     submission.lose();
     stopRequest?.abort();
@@ -385,6 +388,11 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     if (way !== 'list') setText(reopen, WAYS[way]);
     reopen.hidden = way === 'list';
     refresh();
+  }
+
+  /** Something new can change the answer of the site: what it refused is asked again at once. */
+  function askAgain() {
+    if (refused?.way === 'retry' && mustRequest) request();
   }
 
   /** The terminal stays open, and its control can be asked for again. */
@@ -1427,18 +1435,25 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     },
     // A restrictive transition on this connection (kill, quarantine, revocation) clears any
     // pending ceremony and acquire challenge: recovery never restores the previous grant.
-    restrict() {
+    // The site says its lock again every two seconds: only another one, or a try made meanwhile, changes something.
+    restrict(lock: Lock) {
       if (disposed || ended) return;
-      refused = undefined;
-      settleOpen();
-      cancelAway?.();
-      mend();
-      fenceWrites('control.revoked');
-      revoked = true;
-      empty();
-      close.focus();
-      setText(status, 'stepUp.restricted');
-      refresh();
+      const first = !revoked;
+      if (first) {
+        fenceWrites('control.revoked');
+        revoked = true;
+        // Nothing of it stays, nor its place: what the site would go on with is not on screen any more.
+        startOver();
+        empty();
+      }
+      const refusal = refusalOf(lock, true);
+      if (!refused || (refused.way === 'retry' && (first || refused.say !== refusal.say))) refuse(refusal);
+    },
+    /** The site serves again: its lock is lifted, or it has made sure of its place. */
+    served() {
+      if (disposed || ended) return;
+      revoked = false;
+      askAgain();
     },
     // r4 (M8): controlGrant became false or the state generation changed on this connection —
     // grants, ceremonies and leases are invalidated immediately at the UI too.
@@ -1483,6 +1498,8 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     resume() {
       if (disposed || ended) return;
       keptUntil = Math.min(keptUntil, Date.now() + KEPT_MS);
+      // A site that is still locked says so at once on this connection.
+      revoked = false;
       mapped = false;
       waiting = false;
       syncing = false;

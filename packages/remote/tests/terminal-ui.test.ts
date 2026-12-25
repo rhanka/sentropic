@@ -611,11 +611,11 @@ test('the wait for an answer ends with its open: closed, cut or restricted', asy
     });
     const retry = button(f.root, 'Try again');
     view.start();
-    view[end]();
+    if (end === 'restrict') view.restrict('killed'); else view[end]();
     const text = f.root.querySelector('[role="status"]')?.textContent;
     t.mock.timers.tick(OPEN_TIMEOUT_MS);
     assert.equal(f.root.querySelector('[role="status"]')?.textContent, text, end);
-    assert.equal(retry.hidden, true, end);
+    assert.equal(retry.hidden, end !== 'restrict', 'a lock leaves a way out');
     if (end !== 'dispose') view.dispose();
     await f.window.happyDOM.close();
   }
