@@ -34,7 +34,7 @@ export interface RulesOptions {
   now(): number;
 }
 
-const digest = (secret: string): string => createHash('sha256').update(secret).digest('base64url');
+export const digest = (secret: string): string => createHash('sha256').update(secret).digest('base64url');
 const token = (length: number): string => randomBytes(length).toString('base64url');
 /** What a child tries first on a phone left open: four times the same digit, or four in a row. */
 const isEasy = (code: string): boolean => /^(\d)\1+$/.test(code) || '0123456789'.includes(code) || '9876543210'.includes(code);

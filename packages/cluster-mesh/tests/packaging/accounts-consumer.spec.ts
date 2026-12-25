@@ -7,7 +7,7 @@ const FIXTURE = 'pages-consumer';
 const CONSUMER = `
 import type { IncomingMessage } from 'node:http';
 import { DatabaseSync } from 'node:sqlite';
-import { createAccounts, eraseAgain, erasedIn, withdrawAll, type Accounts, type AccountsOptions, type Base, type Contact, type Family, type Friend, type Member, type Nickname, type Person } from '@sentropic/cluster-mesh/accounts';
+import { createAccounts, createStopList, eraseAgain, erasedIn, withdrawAll, type StopList, type Accounts, type AccountsOptions, type Base, type Contact, type Family, type Friend, type Member, type Nickname, type Person } from '@sentropic/cluster-mesh/accounts';
 declare const app: Omit<AccountsOptions, 'base' | 'changed'>;
 declare const request: IncomingMessage;
 const base: Base = new DatabaseSync(':memory:');
@@ -17,7 +17,8 @@ const accounts: Accounts = createAccounts({ ...app, base, changed: () => undefin
 const who: { readonly person: string; readonly session: string } | undefined = accounts.who(request);
 const name: string | undefined = who && accounts.agreement(who.person, 'somebody');
 const live: boolean = who !== undefined && accounts.isLive(who.session);
-export const used: unknown[] = [name, live, accounts.router.fetch(new Request('https://games.example/api/games/v1/me'))];
+const stopList: StopList = createStopList({ signedIn: app.signedIn, isListed: () => false });
+export const used: unknown[] = [name, live, stopList.areTwo('one', 'two'), accounts.router.fetch(new Request('https://games.example/api/games/v1/me'))];
 export type Answers = [Person, Contact, Family, Member, Friend, Nickname];
 `;
 

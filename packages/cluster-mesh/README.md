@@ -845,6 +845,30 @@ wrong tries lock the adult until an hour has passed since the first one.
    be older than a no, so somebody who was refused since can be there too. A child
    sees nothing of it.
 
+### Who may stop the app
+
+`createStopList` is for an app that one person of a short list may close, alone,
+and that two different ones open again. It never asks the base, which can be what
+is wrong that day, and whoever is in the list needs no family.
+
+```ts
+const stopList = createStopList({ signedIn, isListed: (id) => list.has(id) }); // the same `signedIn`
+```
+
+- `await stopList.here(request)`: `{id, listed}` for whoever has just signed in, or
+  `undefined`. The session of a device lives for weeks, and does not count. The
+  `id` is the SHA-256 of the opaque id of the sign-in, 43 characters in base64url.
+  The page shows it to this person alone, who sends it to the owner for the list.
+- `stopList.areTwo(first, second)`: two different people, both in the list now. The
+  app keeps the `id` of the first one in memory, for ten minutes, and forgets it
+  at a new stop.
+- The list is a setting, read again at each question. One that cannot be read has
+  nobody. A line of another form stops the start, which names the setting only.
+- « Closed » is kept outside the base: no restart, lost volume or older copy opens
+  the app. The sign-in still answers meanwhile, and no journal has an `id`.
+- Two accounts can be one human, and Google can let somebody in without a password
+  on a phone where it is open. So the list has people of different homes.
+
 The relations are also written in the language of engram, in
 `src/accounts/families.yaml`; a test compares them with the tables.
 
