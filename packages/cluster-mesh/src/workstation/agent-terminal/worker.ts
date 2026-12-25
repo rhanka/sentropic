@@ -11,7 +11,7 @@ import { cleanOutput, maskText } from './hands/text.js';
 // by the pilot at the verified base. Never discover a gitdir from a checkout file.
 function fixedGit(covered: string[]): ClosedSpace {
   return {
-    missing: async () => null, changed: async () => null,
+    missing: async () => null,
     async run({ argv: [file, ...args], readOnly, network, gitWrite, timeoutMs }) {
       if (file !== '/usr/bin/git' || !readOnly || network || gitWrite) throw new Error('Read-only Git required');
       const result = spawnSync(file, args, { timeout: timeoutMs, killSignal: 'SIGKILL', maxBuffer: 8 << 20,
@@ -19,7 +19,7 @@ function fixedGit(covered: string[]): ClosedSpace {
           GIT_ALTERNATE_OBJECT_DIRECTORIES: '/objects', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1',
           GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0', GIT_NO_LAZY_FETCH: '1' } });
       if (result.error || result.status !== 0) throw new Error('Git read failed');
-      return { entered: true, how: 'ended', code: 0, dropped: 0, left: 0, followed: true, notes: [], covered,
+      return { entered: true, how: 'ended', code: 0, dropped: 0, left: 0, notes: [], covered,
         raw: () => result.stdout, output: maskText(cleanOutput(result.stdout.toString())) };
     },
   };

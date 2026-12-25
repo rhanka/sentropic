@@ -87,9 +87,9 @@ export async function runStp(argv: readonly string[], options: ProgramOptions = 
     const stateDir = join(base, 'sentropic', 'stp');
     // The lists of models and accounts work in any folder; a conversation needs one that stp accepts.
     const works = script || request.do === 'talk';
-    const hands = works ? createHands({ folder, canAsk, single: conducts, closedSpace: { home, env }, command: { env } }) : null, store = works ? createSessionStore({ folder, env }) : null;
+    const hands = works ? createHands({ folder, canAsk, single: conducts, closedSpace: { home, env } }) : null, store = works ? createSessionStore({ folder, env }) : null;
     const createAgent = works ? options.createAgent ?? await loadAgent() : null;
-    const models = options.models ?? createModels({ stateDir, folder, env, idleMs: gatewayIdleMs(env) });
+    const models = options.models ?? createModels({ stateDir, folder, idleMs: gatewayIdleMs(env) });
     const { settings, notices } = conductorSettings(env, conducts);
     const messages = options.parts?.messages === undefined ? createMessages({ folder, env, ...(conducts && { conductor: { name: settings.name } }) }) : options.parts.messages;
     const keyboard = options.parts?.keyboard ?? (process.stdin.isTTY && process.stdout.isTTY ? createKeyboard({ input: process.stdin, output: process.stdout }) : null);
@@ -122,9 +122,8 @@ export async function runStp(argv: readonly string[], options: ProgramOptions = 
       keyboard,
       store: store!, models, conductor, branch: () => branchOf(folder),
       memory: (provider) => createMemory({ folder, provider, env, notice: (text) => screen.line('notice', text) }),
-      commandsMissing: async () => (canAsk ? await hands!.commandsMissing() : absent ?? (conducts ? TEXTS.conductorReads : TEXTS.paneReads)),
       openLoop: ({ session, model, memory, instructions }) => loop = createLoop({
-        createAgent: createAgent!, session, model, access: models, screen, env,
+        createAgent: createAgent!, session, model, access: models, screen,
         hands: conductor ? [...hands!.hands, conductor.hand] : hands!.hands,
         ...(conductor && { brief: true, role: TEXTS.conductorRole(settings.coordinator), spent: conductor.spent, refused: conductor.callRefusal, finished: conductor.finished }),
         approver: askingOn(screen, createApprover({ canAsk })),
