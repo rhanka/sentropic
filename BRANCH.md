@@ -6,6 +6,7 @@
 - **Conditional Paths**: none
 
 ## Plan / Todo
+- [x] Check the translated content label after a partial Write request is reconstructed.
 - [x] Capture all eight phone states in French light and dark and English light at 360 × 640.
 - [x] Translate known request fields, preserve values and isolate receipts from reused handles and missing agent identities.
 - [x] Specify receipt ordering, stale gestures and thread replacement against the shared examples.
