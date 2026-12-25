@@ -89,7 +89,8 @@ function page(t: TestContext, site: ReturnType<typeof start>) {
   };
 }
 
-for (const way of ['stops, and starts again locked', 'gives its place to another server, which starts locked', 'locks while it runs']) {
+const ways = ['stops, and starts again locked', 'gives its place to another server, which starts locked', 'locks while it runs', 'puts its workstation in quarantine'];
+for (const way of ways) {
   test(`a terminal comes back by itself when its site ${way}, once a person lifts the lock and its workstation is there`, async (t) => {
     let site = start();
     const p = page(t, site);
@@ -101,7 +102,11 @@ for (const way of ['stops, and starts again locked', 'gives its place to another
     p.pump();
     assert.deepEqual([p.shown().status, p.shown().text], ['Viewing only', 'before']);
 
-    if (way.startsWith('locks')) {
+    const quarantine = way.startsWith('puts');
+    if (quarantine) {
+      await site.state.restrict('quarantined');
+      site.broker.invalidateAuthorizations('quarantined');
+    } else if (way.startsWith('locks')) {
       await site.state.restrict('recovery_required');
       site.beat();
     } else {
@@ -117,11 +122,11 @@ for (const way of ['stops, and starts again locked', 'gives its place to another
     }
     for (let time = 0; time < 4; time++) {
       p.pump();
-      assert.deepEqual(p.shown(), { status: en('refused.recovery-required'), text: '', open: ['Back to the list', 'Try again'] });
+      assert.deepEqual(p.shown(), { status: en(quarantine ? 'refused.node-quarantined' : 'refused.recovery-required'), text: '', open: ['Back to the list', 'Try again'] });
       site.beat();
     }
 
-    assert.equal((await site.state.permit('resume-after-unclean', site.state.snapshot().stateGeneration, 'key')).ok, true);
+    assert.equal((await site.state.permit(quarantine ? 'unquarantine' : 'resume-after-unclean', site.state.snapshot().stateGeneration, 'key')).ok, true);
     site.beat();
     p.pump();
     assert.equal(p.shown().status, en('terminal.cut'));
