@@ -61,7 +61,9 @@ export async function ownerSignIn(tier: Tier): Promise<string> {
 export async function ownerKill(tier: Tier): Promise<KillAnswer> {
   const owner = session(tier);
   await owner.signIn();
-  const response = await owner.call(new URL('/api/v1/kill', tier.origin), { method: 'POST', headers: { origin: tier.origin } });
+  const response = await owner.call(new URL('/api/v1/kill', tier.origin), {
+    method: 'POST', headers: { origin: tier.origin }, body: JSON.stringify({ revokeKey: true }),
+  });
   if (response.status !== 200) throw new Error(`the kill route answered ${response.status}`);
   return await response.json() as KillAnswer;
 }

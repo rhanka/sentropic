@@ -626,6 +626,7 @@ test('removal reads the workstation bye before close and bans its key durably', 
   const reply = live.request('/api/v1/kill', { method: 'POST', body: JSON.stringify({ orderId, revokeKey: true }) });
   const kill = await desk.next('kill');
   assert.equal(kill.killId, orderId);
+  desk.output('already in flight');
   desk.acknowledge(kill.killId);
   await desk.closed;
   const response = await reply;

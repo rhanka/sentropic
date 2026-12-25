@@ -627,11 +627,12 @@ export function createMondayRemoteRuntime(
       return;
     }
     if (!before.killed && snap.killed) {
-      // Deliver a newly discovered durable kill before refresh closes the link.
+      // A site stop closes silently, even when committed by another broker.
       const latest = Object.entries(source.control_orders ?? {})
         .filter(([, order]) => order.operation === 'killed')
         .sort(([, a], [, b]) => Number(b.generation) - Number(a.generation))[0];
-      void trunk.killAll({ reason: 'killed', persist: false, orderId: latest?.[0] }).catch(() => undefined);
+      void trunk.killAll({ reason: 'killed', persist: false, orderId: latest?.[0],
+        revokeKey: !!latest?.[1].revoked?.length }).catch(() => undefined);
     }
     const revoked = snap.revokedNodeFingerprints.length !== before.revokedNodeFingerprints.length;
     const added = (!before.killed && snap.killed) || (!before.quarantined && snap.quarantined);
@@ -818,10 +819,10 @@ export function createMondayRemoteRuntime(
       let workstationAcked = false;
       if (!prior) {
         void stepUpCeremony.revokeStepUpAuthorizations(siteSessionId).catch(() => undefined);
-        // Install the pending fence and send kill before ending any browser.
+        // Fence the workstation before releasing leases or ending any browser.
         const kill = trunk.killAll({ reason: 'owner-kill', orderId, revokeKey });
         server.killAll();
-        const ack = await withKillDeadline(kill, killDeadlineMs, log, () => trunk.killAckSnapshot(orderId));
+        const ack = await withKillDeadline(kill, killDeadlineMs, log, revokeKey ? () => trunk.killAckSnapshot(orderId) : undefined);
         workstationAcked = ack.ackedByWorkstation;
         host.closeBrowsers(1000);
       }
@@ -836,7 +837,7 @@ export function createMondayRemoteRuntime(
       const enforced = persisted && !superseded && brokerGeneration.barrierComplete() && !!owner &&
         (snap.bootId === null || (owner.bootId === snap.bootId && owner.brokerGeneration === snap.brokerGeneration));
       return {
-        fenced: snap.killed, persisted, enforced, workstationAcked, ...(code && { code }),
+        fenced: snap.killed, persisted, enforced, ...(revokeKey && { workstationAcked }), ...(code && { code }),
         stateGeneration: String(snap.stateGeneration),
       };
     },
