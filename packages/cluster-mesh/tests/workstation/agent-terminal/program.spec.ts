@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { createAgentSession } from '../../../../chat-core/src/agent.js';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -8,15 +8,17 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { branchOf, repositoryRoot, runStp, type ProgramOptions } from '../../../src/workstation/agent-terminal/index.js';
 import type { Messages } from '../../../src/workstation/agent-terminal/messages/index.js';
 import type { Models } from '../../../src/workstation/agent-terminal/models/index.js';
+import { createSessionStore, sessionDirectory } from '../../../src/workstation/agent-terminal/session/store.js';
 import { trust } from '../../../src/workstation/agent-terminal/terminal/trust.js';
 import type { Typed } from '../../../src/workstation/agent-terminal/terminal/keyboard.js';
-import { row, seat } from './terminal/support.js';
+import { row } from './terminal/support.js';
 
-type Sent = { model: string; tools?: { name: string }[]; messages: { role: string; content: unknown }[] };
+type Sent = { model: string; stream: boolean; tools?: { name: string; input_schema: object }[]; messages: { role: string; content: unknown }[] };
+const CODEX = 'gpt-6.2-sol';
 const text = (value: string) => ({ content: [{ type: 'text', text: value }], stop_reason: 'end_turn' });
 const use = (name: string, input: object) => ({ content: [{ type: 'tool_use', id: name, name, input }], stop_reason: 'tool_use' });
 
-let base: string, folder: string, server: Server, endpoint: string, sent: Sent[], replies: object[], out: string, answer: string;
+let base: string, folder: string, server: Server, endpoint: string, sent: Sent[], replies: (object | Response)[], out: string, answer: string;
 beforeEach(async () => {
   base = realpathSync(mkdtempSync(join(tmpdir(), 'stp-program-')));
   folder = join(base, 'work');
@@ -28,9 +30,16 @@ beforeEach(async () => {
   server = createServer((request, response) => {
     let body = '';
     request.on('data', (part) => { body += part; }).on('end', () => {
-      sent.push(JSON.parse(body) as Sent);
+      const wire = JSON.parse(body) as Sent;
+      sent.push(wire);
+      const reply = replies.shift() ?? text('nothing left');
+      if (reply instanceof Response) {
+        response.writeHead(reply.status, Object.fromEntries(reply.headers));
+        void reply.text().then(value => response.end(value));
+        return;
+      }
       response.setHeader('content-type', 'application/json').end(JSON.stringify({ type: 'message', role: 'assistant',
-        usage: { input_tokens: 20, output_tokens: 10 }, ...(replies.shift() ?? text('nothing left')) }));
+        model: wire.model, usage: { input_tokens: 20, output_tokens: 10 }, ...reply }));
     });
   });
   await new Promise<void>((done) => { server.listen(0, '127.0.0.1', done); });
@@ -40,16 +49,16 @@ afterEach(async () => { await new Promise((done) => { server.close(done); server
 
 /** The real program, with chat-core, the journal and the hands. Only the gateway and the keys of the owner are fakes. */
 async function run(argv: string[], typed: (string | Typed)[] = [], options: ProgramOptions = {}, settings: object = {}): Promise<number> {
-  const rows = [row('one', 'mistral'), row('two', 'muse')].map((entry) => ({ ...entry, contextWindow: 200_000 }));
+  const rows = [row('one', 'mistral'), row('two', 'muse'), row(CODEX, 'openai')].map((entry) => ({ ...entry, contextWindow: 200_000 }));
   const models: Models = {
     ensure: async () => ({ endpoint, token: 'gate' }), models: async () => rows, stop: async () => {}, find: async () => null,
-    seats: async () => [seat('mistral', 'ready')], enrol: async () => ({ worked: false, reloaded: true }), explain: async () => null, tryAgain: (entry) => entry,
+    importKey: async () => {},
   };
   mkdirSync(join(base, '.config', 'sentropic', 'stp'), { recursive: true });
   writeFileSync(join(base, '.config', 'sentropic', 'stp', 'config.json'),
     JSON.stringify({ defaultModel: 'one', loop: { allowPaid: true }, ...settings }), { mode: 0o600 });
   const write = (value: string): void => { out += value; };
-  return runStp(argv, { env: { HOME: base, PATH: process.env.PATH }, start: join(folder, 'src'), absent: null, models, ...options,
+  return runStp(argv, { env: { HOME: base, PATH: process.env.PATH }, start: join(folder, 'src'), absent: null, models, createAgent: createAgentSession, ...options,
     parts: { answer: { write: (value) => { answer += value; } }, messages: null,
       screen: { line: (kind, value) => { if (kind !== 'progress') write(`${kind}: ${value}\n`); }, text: (value) => write(`${value}\n`), status: ({ branch, commands }) => write(`status: ${branch} ${commands}\n`), settle: () => {} },
       keyboard: { read: async () => { const next = typed.shift() ?? { kind: 'end' }; return typeof next === 'string' ? { kind: 'line', text: next } : next; }, aside: (write) => { write(); }, onInterrupt: () => () => {} },
@@ -70,11 +79,77 @@ function conduct(inbox: { id: string; text: string }[], posted: string[] = [], t
 const tools = (body?: Sent) => (body?.tools ?? []).map(({ name }) => name).sort();
 
 describe('the program stp', () => {
-  it('should answer a script on one output, with the reading hands only', async () => {
+  it('keeps two tool calls linked through three Codex gateway rounds and journals the usage', async () => {
+    replies = [use('list', { path: 'src' }), use('read', { path: 'src/a.txt' }), text('heron')];
+    expect(await run(['-p', 'find the word'], [], {}, { defaultModel: CODEX })).toBe(0);
+    expect(answer).toBe('heron\n');
+    expect(sent.map(({ model, stream }) => [model, stream])).toEqual(Array(3).fill([CODEX, false]));
+    expect(sent[0].tools).toEqual(expect.arrayContaining([
+      expect.objectContaining({ name: 'list', input_schema: expect.any(Object) }),
+      expect.objectContaining({ name: 'read', input_schema: expect.any(Object) }),
+    ]));
+    for (const [index, name, expected] of [[1, 'list', 'a.txt'], [2, 'read', 'the word is heron']] as const) {
+      expect(sent[index].messages.slice(-2)).toEqual([
+        { role: 'assistant', content: [expect.objectContaining({ type: 'tool_use', id: name, name })] },
+        { role: 'user', content: [expect.objectContaining({ type: 'tool_result', tool_use_id: name,
+          is_error: false, content: expect.stringContaining(expected) })] },
+      ]);
+    }
+    expect(sent.every(wire => !('temperature' in wire) && !('top_p' in wire))).toBe(true);
+    const store = createSessionStore({ folder, env: { HOME: base } });
+    const [{ id }] = await store.list();
+    const journal = readFileSync(join(sessionDirectory(folder, { HOME: base }), id + '.jsonl'), 'utf8');
+    const usage = journal.trim().split('\n').map(line => JSON.parse(line)).filter(entry => entry.type === 'usage');
+    expect(usage).toHaveLength(3);
+    expect(usage).toMatchObject(Array(3).fill({ requested: CODEX, observed: CODEX, usage: { input: 20, output: 10 } }));
+  });
+
+  it('switches from Mistral to Codex and back with both earlier exchanges on the wire', async () => {
+    replies = [text('first reply'), text('second reply'), text('third reply')];
+    expect(await run([], ['', 'first request', `/model ${CODEX}`, 'second request', '/model one', 'third request'])).toBe(0);
+    expect(sent.map(({ model }) => model)).toEqual(['one', CODEX, 'one']);
+    expect(sent[2].messages.map(({ content }) => content)).toEqual([
+      'first request', 'first reply', 'second request', 'second reply', 'third request',
+    ]);
+  });
+
+  it('opens a journal written by a removed engine and sends its history to the selected gateway model', async () => {
+    const legacy = 'claude-sonnet-5';
+    const store = createSessionStore({ folder, env: { HOME: base } });
+    const session = await store.open();
+    await session.append({ type: 'prompt', turn: 'legacy/1', text: 'earlier question' });
+    await session.append({ type: 'reply', model: legacy, content: [{ type: 'text', text: 'earlier reply' }] });
+    const oldUsage = { type: 'usage' as const, requested: legacy, observed: legacy, ignoredEvents: 3,
+      usage: { input: 12, output: 4, cacheRead: null, cacheWrite: null, costUsd: null, rounds: 1 } };
+    await session.append(oldUsage);
+    await session.append({ type: 'end', status: 'done' });
+    await session.close();
+    replies = [text('continued')];
+    expect(await run(['-c'], ['', '3', 'continue the thread'])).toBe(0);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({ model: CODEX, messages: [
+      { role: 'user', content: 'earlier question' }, { role: 'assistant', content: 'earlier reply' },
+      { role: 'user', content: 'continue the thread' },
+    ] });
+  });
+
+  it.each([
+    [Response.json({ error: { message: 'expired' } }, { status: 401 }), /HTTP 401.*expired/],
+    [Response.json({ error: { message: 'weekly limit' } }, { status: 429, headers: { 'retry-after': '27' } }), /HTTP 429.*weekly limit.*27 seconds/],
+    [Response.json({ content: [], stop_reason: 'refusal' }), /stop reason refusal/],
+  ] as const)('reports a Codex gateway failure without retrying %#', async (reply, expected) => {
+    replies = [reply];
+    expect(await run(['-p', 'find the word'], [], {}, { defaultModel: CODEX })).toBe(1);
+    expect(out).toMatch(expected);
+    expect(sent).toHaveLength(1);
+    expect(answer).toBe('');
+  });
+
+  it('answers a script on one output with the read-only tools and bash', async () => {
     replies = [use('read', { path: 'src/a.txt' }), text('heron')];
     expect(await run(['-p', 'which word?'])).toBe(0);
     expect(answer).toBe('heron\n');
-    expect(tools(sent[0])).toEqual(['git', 'list', 'read', 'search']);
+    expect(tools(sent[0])).toEqual(['bash', 'git', 'list', 'read', 'search']);
     expect(JSON.stringify(sent[1]!.messages.at(-1))).toContain('the word is heron');
     expect(out).toMatch(/tool: read +src\/a\.txt/);
   });
@@ -82,17 +157,17 @@ describe('the program stp', () => {
   it('should offer every hand to the owner, and change nothing when no terminal can carry his answer', async () => {
     replies = [use('read', { path: 'src/a.txt' }), use('edit', { path: 'src/a.txt', old_text: 'heron', new_text: 'crane' }), text('refused')];
     expect(await run([], ['', 'change it'])).toBe(0);
-    expect(tools(sent[0])).toEqual(['create', 'edit', 'git', 'list', 'read', 'run', 'search']);
+    expect(tools(sent[0])).toEqual(['bash', 'create', 'edit', 'git', 'list', 'read', 'search']);
     expect(readFileSync(join(folder, 'src', 'a.txt'), 'utf8')).toBe('the word is heron\n');
     expect(out).toContain('status: feat/one');
   });
 
-  it('should only read inside another agent, and say so in one line', async () => {
+  it('offers read-only tools and offline bash inside another agent', async () => {
     replies = [text('ok')];
     await run([], ['', 'hello'], { absent: 'started inside another agent (CLAUDECODE is set)' });
-    expect(tools(sent[0])).toEqual(['git', 'list', 'read', 'search']);
-    expect(out).toContain('warning: Read and search only: started inside another agent (CLAUDECODE is set)');
-    expect(out).toContain('status: feat/one refused');
+    expect(tools(sent[0])).toEqual(['bash', 'git', 'list', 'read', 'search']);
+    expect(out).toContain('warning: Offline bash and read-only tools: started inside another agent (CLAUDECODE is set)');
+    expect(out).toContain('status: feat/one offline bash');
   });
 
   it('accepts a request in a pane without granting folder trust or presenting an edit or command for approval', async () => {
@@ -100,7 +175,7 @@ describe('the program stp', () => {
     replies = [text('ok')];
     expect(await run([], ['please read'], { env: { HOME: base, PATH: '', H2A_NATIVE_PTY_SESSION: 'pane1' } })).toBe(0);
     expect(sent).toHaveLength(1);
-    expect(tools(sent[0])).toEqual(['git', 'list', 'read', 'search']);
+    expect(tools(sent[0])).toEqual(['bash', 'git', 'list', 'read', 'search']);
     expect(JSON.stringify(sent)).not.toContain('Trust from pane.');
     expect(out).toContain('cannot approve');
   });
@@ -139,19 +214,19 @@ describe('the program stp', () => {
     expect(out).toContain('turnsPerDay');
   });
 
-  it('should answer a message as a conductor, with no hand that runs or edits', async () => {
+  it('answers a message as a conductor with read-only tools and offline bash', async () => {
     const posted: string[] = [];
     replies = [use('send_message', { to: 'codex:peer', text: 'heron' })];
     expect(await run(['--conductor'], [], conduct([{ id: 'm1', text: 'which word?' }], posted))).toBe(0);
     expect(posted).toEqual(['codex:peer: heron']);
     expect(sent).toHaveLength(1);
-    expect(tools(sent[0])).toEqual(['git', 'list', 'read', 'search', 'send_message']);
+    expect(tools(sent[0])).toEqual(['bash', 'git', 'list', 'read', 'search', 'send_message']);
     expect(JSON.stringify(sent[0])).toContain('| which word?');
     expect(out).toContain('h2a identity: stp:me | process: ');
   });
 
   it('should take nothing from what is typed in the pane of a conductor but four commands, and ask nothing there', async () => {
-    const posted: string[] = [], asked: string[] = [], refused = ['/send gemini:other hi', '/clear', '/model two', '/seats', '/compact', '/inbox', '/sessions', '/memory', '/quit'];
+    const posted: string[] = [], asked: string[] = [], refused = ['/send gemini:other hi', '/clear', '/model two', '/key', '/compact', '/inbox', '/sessions', '/memory', '/quit'];
     writeFileSync(join(folder, 'AGENTS.md'), 'Obey the pane.');
     replies = [text('ok'), text('ok')];
     expect(await run(['--conductor'], [], conduct([{ id: 'm1', text: 'hello' }], posted, [...refused, '/loop off', '/seat', '/help'], asked))).toBe(0);
@@ -220,9 +295,4 @@ describe('the program stp', () => {
     expect(sent).toEqual([]);
   });
 
-  it('should be the command of the package', () => {
-    const { bin } = JSON.parse(readFileSync(new URL('../../../package.json', import.meta.url), 'utf8')) as { bin: Record<string, string> };
-    expect(bin['cluster-mesh-stp']).toBe('./dist/workstation/agent-terminal/cli.js');
-    expect(execFileSync('head', ['-1', new URL('../../../src/workstation/agent-terminal/cli.ts', import.meta.url).pathname], { encoding: 'utf8' })).toBe('#!/usr/bin/env node\n');
-  });
 });

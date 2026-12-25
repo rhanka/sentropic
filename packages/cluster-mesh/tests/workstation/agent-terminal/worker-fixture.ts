@@ -1,3 +1,5 @@
+import { createAgentSession } from '../../../../chat-core/src/agent.js';
+import * as terminal from '../../../src/workstation/agent-terminal/index.js';
 import { EventEmitter } from 'node:events';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -7,6 +9,7 @@ import type { spawn } from 'node:child_process';
 import { expect, vi } from 'vitest';
 import { serveBrief } from '../../../src/workstation/agent-terminal/worker.js';
 import * as models from '../../../src/workstation/agent-terminal/models/index.js';
+import type { ModelRow } from '../../../src/workstation/agent-terminal/types.js';
 import * as audit from '../../../src/workstation/lane-pilot/git-audit.js';
 import * as worktrees from '../../../src/workstation/lane-pilot/worktree.js';
 import { createLaneCapacityAdmission, createLanePilot, DEFAULT_WORKSTATION_POLICY, resolveStateDir,
@@ -14,7 +17,7 @@ import { createLaneCapacityAdmission, createLanePilot, DEFAULT_WORKSTATION_POLIC
 
 export function fixture() {
   const home = mkdtempSync(join(tmpdir(), 'stp-job-')), folder = join(home, 'review');
-  const model = 'new-catalog-model', prompt = '/compact private brief\n/loop off';
+  const model = 'gpt-6.2-sol', prompt = '/compact private brief\n/loop off';
   vi.stubEnv('HOME', home).stubEnv('PATH', home).stubEnv('XDG_STATE_HOME', home).stubEnv('XDG_CONFIG_HOME', home).stubEnv('LC_ALL', 'fr_CA');
   const stateDir = resolveStateDir(DEFAULT_WORKSTATION_POLICY);
   const policy = { ...DEFAULT_WORKSTATION_POLICY, stateDir };
@@ -30,11 +33,15 @@ export function fixture() {
   vi.spyOn(audit, 'prepareLanePrivateGitDir').mockImplementation(p => ({ ...p,
     laneGitDir: home, dotGitPointerFile: '', configSha256: '', alternatesSha256: '' }));
   vi.spyOn(audit, 'auditLaneCommitsOutOfCage').mockReturnValue({ ok: true, auditedCommits: [], laneSha: 'a'.repeat(40) });
-  const find = vi.fn(async (id: string) => ({ id, state: 'ready', provider: 'fake', contextWindow: 128000, maxOutput: 1024 }));
+  const find = vi.fn(async (id: string): Promise<ModelRow | null> =>
+    id === model ? { id, state: 'ready', provider: 'openai', contextWindow: 128000, maxOutput: 1024 } : null);
+  vi.spyOn(terminal, 'loadAgent').mockResolvedValue(createAgentSession);
   vi.spyOn(models, 'createModels').mockReturnValue({ find, stop: async () => {},
     ensure: async () => ({ endpoint: 'fake:', token: 'broker-secret' }) } as unknown as models.Models);
-  const response = (reported: string | null = model, content = [{ type: 'text', text: 'done' }] as object[]) =>
-    Response.json({ model: reported, content, stop_reason: 'end_turn', usage: { input_tokens: 10, output_tokens: 4 } });
+  const response = (reported: string | null = model, content: Record<string, unknown>[] = [{ type: 'text', text: 'done' }],
+    output = 4) => Response.json({ model: reported, content,
+    stop_reason: content.some(block => block.type === 'tool_use') ? 'tool_use' : 'end_turn',
+    usage: { input_tokens: 10, output_tokens: output } });
   const fetch = vi.fn(async (_url: string, _init: RequestInit) => response());
   vi.stubGlobal('fetch', fetch);
   let pane = '', live = 0;
