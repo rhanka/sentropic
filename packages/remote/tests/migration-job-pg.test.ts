@@ -1,4 +1,4 @@
-import { exerciseEnrollment } from './fixtures/enrollment-pg.ts';
+import { exerciseEnrollment, exerciseRenewalWithoutControl } from './fixtures/enrollment-pg.ts';
 import { createIdentity, Workstation } from './interop-gate/h2a-workstation.ts';
 import { seedWorkspace } from './fixtures/identity-pg.ts';
 import { tab, workstation } from './fixtures/live/peers.ts';
@@ -2577,3 +2577,12 @@ test('first link during blocked passkey reload survives the next heartbeat', { s
   assert.equal(store.snapshot().stateGeneration, snap.stateGeneration + 2);
   assert.equal(store.snapshot().killed, true);
 });
+
+for (const denial of ['none', 'revoked', 'mesh-ban', 'corrupt-fingerprint', 'site-ban', 'lookup-throws'] as const) {
+  const outcome = denial === 'none' || denial === 'lookup-throws' ? 'a retryable 503' : '403';
+  test(denial === 'lookup-throws' ? 'a renewal lookup error is a retryable 503, never a ban'
+    : `renewal without the control row, ${denial === 'none' ? 'healthy key' : denial}: ${outcome}`, { skip }, async t => {
+    await setup();
+    await inspect(client => exerciseRenewalWithoutControl(t, client, { app: url(app), writer: url(writer) }, denial));
+  });
+}

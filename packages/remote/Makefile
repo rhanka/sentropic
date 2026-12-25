@@ -164,7 +164,7 @@ REMOTE_DB_TESTS := tests/audit-pg.test.ts tests/step-up-pg.test.ts tests/control
 # include a real 60 s database lock on top of the real lease waits.
 # Exact TAP pass total of the DB leg, pinned so a silently skipped suite
 # cannot read green. Update together with any test change.
-REMOTE_DB_EXPECTED_PASS := 132
+REMOTE_DB_EXPECTED_PASS := 138
 # Published workstation runners use the DB gate's locked dependencies. Verify
 # the release archives before unpacking either one into container scratch.
 REMOTE_WORKSTATIONS = for version in 0.48.3 0.48.5; do \

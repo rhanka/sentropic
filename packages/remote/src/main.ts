@@ -774,7 +774,9 @@ export function createMondayRemoteRuntime(
       decodeSessionKeyFile(readSecretFile(credentialFile('REMOTE_REFRESH_NONCE_KEY_REF'), readCredential),
         'REMOTE_REFRESH_NONCE_KEY_REF'),
       () => generationConfirmed() && brokerGeneration.barrierComplete() && server.isAuditHealthy() &&
-        !controlState.pendingRestrictive()) : undefined;
+        !controlState.pendingRestrictive(),
+      // Committed and pending local bans refuse even when the control row is gone.
+      fingerprint => controlState.isKeyRevoked(fingerprint)) : undefined;
   const workspaceAuthority = dbConnectionString && !deps.verifyWorkspace
     ? createWorkspaceAuthority({ connectionString: dbConnectionString, log }) : undefined;
   const trunk = createTrunkAdapter({
