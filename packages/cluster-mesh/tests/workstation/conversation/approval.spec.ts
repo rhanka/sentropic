@@ -7,6 +7,19 @@ const digest = (value: string) => createHash('sha256').update(value).digest('hex
 const show = (tool: string, input: object) => details({ ...ask, tool, input }, '/work')?.content;
 const month = 30 * 24 * 60 * 60 * 1000;
 
+it.each([
+  ['\\u202e', '\u202e'], ['\\u200b', '\u200b'], ['\\u00a0', '\u00a0'], ['\\udb40\\udd00', '\u{e0100}'],
+])('escapes %s in the full answerable target and hashes the original arguments', (escape, sign) => {
+  const prefix = 'echo ' + 'x'.repeat(3000);
+  const input = { command: prefix + sign + '!' };
+  const id = crypto.randomUUID();
+  const card = details({ ...ask, id, input }, '/work')!.exact!;
+  expect(card.requestId).toBe(id);
+  expect(card.target).toBe('{"command":"' + prefix + escape + '!"}');
+  expect(JSON.parse(card.target)).toEqual(input);
+  expect(card.argsDigest).toBe(digest(JSON.stringify(input)));
+});
+
 it('keeps indistinguishable option labels in the terminal', () => {
   const options = ['SQLite', ' SQLite '].map(label => ({ label, description: '' }));
   const input = { questions: [{ question: 'Which database?', header: 'Database', multiSelect: false, options }] };
