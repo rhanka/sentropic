@@ -7,11 +7,12 @@
 - [x] Mono-branch. No public ports, pinned local images, one worker under `nice -n 19`, `ENV=test-remote-nogesture`, stop below 42 GiB free. No deployment or merge.
 
 ## Branch Scope Boundaries
-- **Allowed Paths**: `BRANCH.md`, `packages/remote/src/main.ts`, `packages/remote/src/health/**`, `packages/remote/deploy/sql/step-up-schema.sql`, `packages/remote/src/server/**`, `packages/remote/src/ports/remote.ts`, `packages/remote/src/broker/**`, `packages/remote/src/audit/**`, `packages/remote/tests/**`, `packages/remote/README.md`, `packages/remote/Makefile`, `packages/remote/equivalence.json`
+- **Allowed Paths**: `BRANCH.md`, `apps/joint/image.mk`, `packages/remote/src/main.ts`, `packages/remote/src/health/**`, `packages/remote/deploy/sql/step-up-schema.sql`, `packages/remote/src/server/**`, `packages/remote/src/ports/remote.ts`, `packages/remote/src/broker/**`, `packages/remote/src/audit/**`, `packages/remote/tests/**`, `packages/remote/README.md`, `packages/remote/Makefile`, `packages/remote/equivalence.json`
 - **Forbidden Paths**: `Makefile`, `docker-compose*.yml`, `.github/**`, `.cursor/rules/**`, `packages/cluster-mesh/**`, `packages/remote/src/ui/**`
 - **Conditional Paths**: none
 
 ## Plan / Todo
+- [x] BRNG-EX2. Run the joint smoke suite from the same verified Remote pin as the browser. This affects test selection only. Revert the image.mk prerequisite and source selection to roll back.
 - [x] Separate the page's durable killed state from the worker's retryable refusal on a returning heartbeat. All three PostgreSQL cases passed for an external stop, quarantine and revocation.
 - [x] Keep the same boot on a late claim response, including a missing row returning between queries. Verify the real winner still fences its predecessor. Pin the two changed source digests and document the stop contract.
 - [x] Bind both listeners before database work. Refuse HTTP and browser admission except authenticated emergency stops until a successful claim. Nine real PostgreSQL cases passed, including a blocked boot and 30 seconds of refused logins.
