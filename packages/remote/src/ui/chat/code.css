@@ -17,6 +17,18 @@
   .remote-brand-family, .remote-globe { display: none; }
 }
 @media (max-width: 22.499rem) { .remote-stop { inline-size: min-content; white-space: normal; } }
+/* Container units also account for a larger default font on a narrow screen. */
+@media (max-width: 29.999rem) {
+  header.st-appChrome { container-type: inline-size; }
+  @container (width < 22rem) {
+    .remote-bar { padding-inline: 8px; gap: 4px; }
+    .remote-bar .st-appChrome__brandCopy { display: none; }
+    .remote-bar .remote-touch { min-inline-size: 44px; padding-inline: 6px; }
+    .remote-bar .remote-stop { white-space: normal; }
+    .remote-bar-end { gap: 4px; }
+  }
+  .remote-tabs > .st-contentSwitcher__option { min-inline-size: 0; white-space: normal; overflow-wrap: anywhere; padding-inline: .25rem; }
+}
 /* What is said of a stop, above its card, keeps away from the side of the screen like the rest of the page. */
 .st-appShell__topChrome > p:not(:empty) { padding: var(--st-spacing-2) var(--st-spacing-4); }
 

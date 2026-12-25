@@ -82,12 +82,12 @@ export function button(doc: Document, variant: 'primary' | 'secondary' | 'ghost'
 }
 
 export function contentSwitcher<Value extends string>(doc: Document,
-  items: readonly { value: Value; label: MessageKey; controls: string }[], change: (value: Value) => void) {
+  items: readonly { value: Value; labelKey: MessageKey; controls: string }[], change: (value: Value) => void) {
   const root = Object.assign(doc.createElement('div'), { className: 'st-contentSwitcher st-contentSwitcher--lg' });
   root.setAttribute('role', 'group');
-  const buttons = items.map(({ value, label, controls }, index) => {
+  const buttons = items.map(({ value, labelKey, controls }, index) => {
     const option = Object.assign(doc.createElement('button'), { type: 'button', className: 'st-contentSwitcher__option' });
-    setText(option, label);
+    setText(option, labelKey);
     option.setAttribute('aria-controls', controls);
     option.addEventListener('click', () => change(value));
     option.addEventListener('keydown', event => {

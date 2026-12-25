@@ -1345,6 +1345,7 @@ test('screen 19 keeps both decisions visible across sizes, themes and languages'
     assert.equal(await card.getByRole('status').count(), 1);
     for (const colorScheme of ['light', 'dark'] as const) {
       await page.emulateMedia({ colorScheme });
+      await page.waitForFunction(mode => document.documentElement.dataset.colorMode === mode, colorScheme);
       colors.add(await page.evaluate(() => getComputedStyle(document.body).backgroundColor));
       for (const [width, height] of [[360, 640], [360, 800], [412, 900], [768, 900], [1440, 900]]) {
         await page.setViewportSize({ width, height });
@@ -1366,6 +1367,7 @@ test('screen 19 keeps both decisions visible across sizes, themes and languages'
   await page.reload();
   await page.getByRole('button', { name: example.title, exact: true }).tap();
   await conversation.locator('.st-chatPermission__actions').waitFor({ timeout: 5_000 });
+  await page.screenshot({ path: '/shots/answers-large.png', animations: 'disabled' });
   assert.equal(await conversation.locator('.st-chatPermission').evaluate(node => node.scrollWidth <= node.clientWidth), true);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 360);
 });
