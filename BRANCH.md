@@ -157,11 +157,13 @@
 - [ ] **Lot 11 — Conversation masking**
   - [x] Screen previews, history, notices and labels under fresh local consent.
   - [x] Verify individual consent changes and rejected frames in `consent.spec.ts` and `masking-wire.spec.ts`.
+  - [x] Mask credentials continued on the next line and name that limit in the agreement (`masking-lines.spec.ts`).
   - [ ] Review the masking notice and raw terminal warning on the workstation.
 
 - [ ] **Lot 12 — Pairing renewal**
   - [x] Renew the pairing across sleep and outages while respecting expiry and local stops.
   - [x] Check lease changes and verification in `link-renewal.spec.ts` and `renewal-stops.spec.ts`.
+  - [x] Keep the paired h2a family across version formats, so an update asks for nothing (`renewal-protocol.spec.ts`).
   - [ ] Verify renewal and recovery with the deployed site.
 
 - [ ] **Lot 13 — Reconnection hold-off**
@@ -172,6 +174,7 @@
 - [ ] **Lot 14 — Refused start**
   - [x] Preserve the serving worker, grants and pending sends when another start fails.
   - [x] Check competing starts and stop confirmation in `refused-up.spec.ts` and `local-h2a-remote-up-return.spec.ts`.
+  - [x] Show the reason of an unexpected stop on the status line.
   - [ ] Verify the refusal and stop messages from a second terminal.
 
 - [ ] **Lot N-2 — UAT**
