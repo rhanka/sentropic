@@ -1,4 +1,4 @@
-# Feature: Read a Claude session from Remote (`integ/cluster-mesh-remote-conversation`)
+# Feature: Read a Claude session from Remote (`integ/cluster-mesh-0520`)
 
 ## Objective
 - [ ] From Remote, a person reads the conversation of a shared Claude session running on their workstation, sees what it writes and what it waits for, and opens its terminal at the present; the workstation decides what may leave.
@@ -7,7 +7,7 @@
 - [x] Scope limited to `packages/cluster-mesh`, the structured chat specification (`BRCV-EX4`), the release versions (`BRCV-EX1`) and the Remote unlock test (`BRCV-EX3`).
 - [x] No migration, no route, no new runtime dependency.
 - [x] Make-only workflow; `ENV=test-cm-conversation` as the last argument; heavy gates run in the CI.
-- [x] Isolated worktree `tmp/cm-integration`; the root workspace stays untouched.
+- [x] Join the lots in the isolated worktree `tmp/cm-join` with `ENV=test-cm-join`.
 - [x] All new text in English; no attribution trailer; no force-push; no merge to main from this session.
 - [ ] Commits of at most 150 changed lines: not met for 4 of 190 non-merge commits before this plan (largest 252), nor for the commit that replaces the inherited plan.
 
@@ -148,6 +148,31 @@
   - [x] Flush pending terminal bytes before snapshots and handle registry decoder failures.
   - [x] A stale session list withholds finished session summaries as well as live ones.
   - [ ] Lot gate: as Lot 1.
+
+- [ ] **Lot 10 — Session pane**
+  - [x] Publish verified activity, progress and account details only for eligible shares.
+  - [x] Check title changes and finished rows in `pane.spec.ts` and `pane-title.spec.ts`.
+  - [ ] Verify the pane on a phone after reconnecting.
+
+- [ ] **Lot 11 — Conversation masking**
+  - [x] Screen previews, history, notices and labels under fresh local consent.
+  - [x] Verify individual consent changes and rejected frames in `consent.spec.ts` and `masking-wire.spec.ts`.
+  - [ ] Review the masking notice and raw terminal warning on the workstation.
+
+- [ ] **Lot 12 — Pairing renewal**
+  - [x] Renew the pairing across sleep and outages while respecting expiry and local stops.
+  - [x] Check lease changes and verification in `link-renewal.spec.ts` and `renewal-stops.spec.ts`.
+  - [ ] Verify renewal and recovery with the deployed site.
+
+- [ ] **Lot 13 — Reconnection hold-off**
+  - [x] Bound the wait after reboot and preserve it across unanswered admission attempts.
+  - [x] Check the last millisecond before authentication in `link-holdoff.spec.ts` and `link-query-restart.spec.ts`.
+  - [ ] Verify a restart after a workstation reboot.
+
+- [ ] **Lot 14 — Refused start**
+  - [x] Preserve the serving worker, grants and pending sends when another start fails.
+  - [x] Check competing starts and stop confirmation in `refused-up.spec.ts` and `local-h2a-remote-up-return.spec.ts`.
+  - [ ] Verify the refusal and stop messages from a second terminal.
 
 - [ ] **Lot N-2 — UAT**
   - [ ] Phone, real Claude session: terminal at the present, with timings.

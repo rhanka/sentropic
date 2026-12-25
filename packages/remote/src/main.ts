@@ -618,7 +618,12 @@ export function createMondayRemoteRuntime(
     const before = lastDiscovered;
     const snap = controlState.snapshot();
     lastDiscovered = snap;
-    if (source === 'local') return;
+    if (source === 'local') {
+      // A background retry can commit between heartbeats. The pages that
+      // saw the local fence need its durable generation immediately.
+      if (!before.persisted && snap.persisted) server.refreshConnState();
+      return;
+    }
     if (!before.killed && snap.killed) {
       // Deliver a newly discovered durable kill before refresh closes the link.
       void trunk.killAll({ reason: 'killed', persist: false }).catch(() => undefined);

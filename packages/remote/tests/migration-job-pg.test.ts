@@ -309,6 +309,50 @@ async function take(t: TestContext, live: LiveRuntime) {
   return () => phone.type(Number(grant.epoch), ++sequence);
 }
 
+async function observingPage(t: TestContext, live: LiveRuntime) {
+  const ws = new WebSocket(`ws://127.0.0.1:${live.publicPort}/ws/v1`, { headers: live.headers() });
+  t.after(() => ws.terminate());
+  let s = 0;
+  const frames: BrowserFrame[] = [];
+  ws.on('message', data => frames.push(JSON.parse(String(data))));
+  await once(ws, 'open');
+  return {
+    frames,
+    send: (record: BrowserRecord) => ws.send(JSON.stringify({ v: 1, s: ++s, ...record })),
+    state: () => frames.findLast(f => f.t === 'conn.state'),
+  };
+}
+
+test('a committed stop reaches every waiting page before another heartbeat', { skip }, async t => {
+  await setup();
+  const { live, activate } = await timedSite(t);
+  await activate();
+  const pages = await asRole(app, async actor => {
+    await actor.query('begin');
+    await actor.query('select * from remote.v1_control_state for update');
+    const reply = await live.request('/api/v1/kill', { method: 'POST' });
+    assert.equal(reply.status, 200);
+    assert.equal((await reply.json()).persisted, false);
+    const connected = [await observingPage(t, live), await observingPage(t, live)];
+    await eventually(async () => connected.every(p => p.state()?.persisted === false), 'missing pending stop');
+    await actor.query('commit');
+    return connected;
+  });
+  await eventually(async () => !live.controlState.pendingRestrictive(), 'stop did not commit');
+  const row = await asRole(app, async actor => (await actor.query(
+    'select killed, state_generation, last_stop from remote.v1_control_state')).rows[0]);
+  assert.equal(row.killed, true);
+  // A refusal on the same socket bounds delivery without a heartbeat or a refresh.
+  for (const page of pages) {
+    page.send({ t: 'term.open', ch: 2, sid: 's1', nodeId: live.config.nodeId, mode: 'observe',
+      afterSeq: null, receivedSegBytes: 0, cols: 80, rows: 24 });
+    await eventually(async () => page.frames.some(f => f.t === 'err'), 'no refusal');
+    const confirmed = page.state()!;
+    assert.deepEqual([confirmed.persisted, confirmed.control, confirmed.stateGeneration, confirmed.lastStop],
+      [true, 'killed', String(row.state_generation), row.last_stop]);
+  }
+});
+
 async function recoveryPage(t: TestContext, live: LiveRuntime, op: 'resume-after-unclean' | 'reactivate') {
   const socket = new WebSocket(`ws://127.0.0.1:${live.publicPort}/ws/v1`, { headers: live.headers() });
   t.after(() => socket.terminate());
@@ -413,7 +457,7 @@ test('at 5900 ms the lease cuts keys, output, approvals, answers and stop until 
   assert.equal(phone.received.all('term.out').length, 1);
 });
 
-for (const outcome of ['live link', 'redial', 'withdrawal', 'owner stop'] as const) {
+for (const outcome of ['live link', 'redial', 'withdrawal', 'owner stop', 'cursor marker', 'gap flag'] as const) {
   test(`output during two failed heartbeats: ${outcome}`, { skip }, async t => {
     const { live, clock, phone, desk, ready, beat, epoch } = await controlledSite(t);
     const lines = ['before\n', 'during one\n', 'during two\n', 'after\n'];
@@ -422,6 +466,7 @@ for (const outcome of ['live link', 'redial', 'withdrawal', 'owner stop'] as con
     desk.output(lines[0]);
     await phone.received.next('term.out');
     const prefix = [[2, 1, lines[0]]];
+    if (outcome === 'cursor marker' || outcome === 'gap flag') desk.onResume(outcome);
     let stop: Promise<Response> | undefined;
     await blockHeartbeat(clock, async (actor, first) => {
       clock.advance(1_500);
@@ -470,8 +515,8 @@ for (const outcome of ['live link', 'redial', 'withdrawal', 'owner stop'] as con
       assert.deepEqual(output(), prefix);
       return;
     }
-    const next = outcome === 'live link' ? desk :
-      await workstation(t, live, ['s1'], 'state.active', undefined, undefined, undefined, epoch);
+    const next = outcome === 'redial'
+      ? await workstation(t, live, ['s1'], 'state.active', undefined, undefined, undefined, epoch) : desk;
     const request = await next.opening();
     assert.deepEqual([request.afterSeq, request.receivedSegBytes], [1, 0]);
     next.keep('s1', lines.slice(0, 3));
@@ -480,6 +525,7 @@ for (const outcome of ['live link', 'redial', 'withdrawal', 'owner stop'] as con
     await phone.received.next('term.out', frame => frame.lastSeq === 4);
     assert.deepEqual(output(), lines.map((text, i) => [2, i + 1, text]));
     for (const type of ['term.exit', 'term.gap', 'err']) assert.deepEqual(phone.received.all(type), []);
+    assert.deepEqual(phone.received.all('term.opened').map(f => f.gap), [false, false]);
   });
 }
 
@@ -684,6 +730,69 @@ test('broker-superseded reconnects the mounted terminal to its locked successor 
   assert.equal(back.typed(), '');
 });
 
+for (const shared of [true, false]) {
+  test(`a first open during silence waits for the locked heartbeat and a ${shared ? 'matching' : 'withdrawn'} share`, { skip }, async t => {
+    await setup();
+    const { live, activate, clock, ready } = await timedSite(t);
+    await activate();
+    const { tenantId, ownerUserId: userId, nodeId } = live.config;
+    await asMigration(client => seedWorkspace(client, { tenantId, userId, workspaceId: 'ws-live', name: 'Live' }));
+    const desk = await workstation(t, live, ['s1']);
+    const { send, frames } = await observingPage(t, live);
+    const credit = { t: 'credit', receivedThroughSeq: 0, receivedThroughBytes: 0, sendLimitSeq: 8, sendLimitBytes: 131_072 } as const;
+    send({ ...credit, ch: 1 });
+    await eventually(async () => frames.some(f => f.t === 'cat.snapshot.part' && f.rows.some(r => r.sid === 's1')), 'no shared row');
+    const open = { t: 'term.open', ch: 2, sid: 's1', nodeId, mode: 'control',
+      afterSeq: null, receivedSegBytes: 0, cols: 80, rows: 24 } as const;
+    const key = { t: 'term.in', ch: 2, sid: 's1', generation: 1, incarnation: 'inc-1', epoch: 1,
+      inSeq: 1, ackThrough: 0, origin: 'user', dataB64: 'YQ==' } as const;
+    const release = t.mock.method(RemoteBroker.prototype, 'reconfirmObservations');
+    await blockHeartbeat(clock, async (actor, first) => {
+      clock.advance(1_500);
+      await blockedBackend(actor, first);
+      clock.advance(1_500);
+      assert.equal(await ready(), 503);
+      send(open);
+      send({ ...credit, ch: 2 });
+      send(key);
+      await eventually(async () => frames.some(f => f.t === 'err'), 'no hold');
+      const hint = frames.find(f => f.t === 'err');
+      assert.deepEqual([hint?.code, hint?.retryable, hint?.resuming], ['broker-generation-unconfirmed', true, true]);
+      assert.equal(release.mock.callCount(), 0);
+      clock.advance(2_000);
+      await desk.next('err');
+      assert.deepEqual(desk.all('term.open'), []);
+      assert.deepEqual(desk.all('credit').filter(f => f.ch !== 1), []);
+    });
+    await eventually(async () => await ready() === 200, 'no locked renewal');
+    assert.equal(release.mock.callCount(), 1);
+    const next = await workstation(t, live, null);
+    await next.next('credit', f => f.ch === 1);
+    send(open);
+    send(key);
+    clock.advance(2_000);
+    await next.next('authority.renew');
+    assert.deepEqual(next.all('term.open'), []);
+    assert.deepEqual(next.all('credit').filter(f => f.ch !== 1), []);
+    assert.equal(frames.some(f => f.t === 'term.opened' || f.t === 'term.exit' || f.t === 'term.out'), false);
+    next.list(shared ? ['s1'] : []);
+    if (shared) {
+      const request = await next.opening();
+      assert.deepEqual([request.mode, request.afterSeq, request.receivedSegBytes], ['observe', null, 0]);
+      next.output('first');
+      await eventually(async () => frames.some(f => f.t === 'term.out'), 'no output');
+      assert.deepEqual(frames.filter(f => f.t === 'term.opened').map(f => f.ch), [2]);
+    } else {
+      await eventually(async () => frames.some(f => f.t === 'term.exit'), 'no notification of withdrawal');
+      assert.deepEqual(frames.filter(f => f.t === 'term.exit').map(f => f.reason), ['not-opted-in']);
+      assert.deepEqual(next.all('credit').filter(f => f.ch !== 1), []);
+    }
+    assert.equal(next.all('term.open').length, Number(shared));
+    assert.equal(frames.filter(f => f.t === 'term.out').length, Number(shared));
+    for (const action of ['term.in', 'term.ctl']) assert.deepEqual([...desk.all(action), ...next.all(action)], []);
+  });
+}
+
 test('a held open inside a valid lease waits for the locked heartbeat even when readiness is green', { skip }, async t => {
   const pool = new pg.Pool({ connectionString: url(app), max: 1 });
   const { live, phone, desk, clock, ready } = await controlledSite(t, pool);
@@ -717,6 +826,88 @@ test('a held open inside a valid lease waits for the locked heartbeat even when 
   } finally { release.resolve(); }
   await phone.received.next('term.opened', frame => frame.ch === 3);
   assert.equal(desk.all('term.open').length, 3);
+});
+
+test('a close write failing in the locked heartbeat leaves the next link waiting for its list', { skip }, async t => {
+  const links = t.mock.method(RemoteBroker.prototype, 'connectTrunk');
+  const { live, clock, phone, desk, beat, epoch } = await controlledSite(t);
+  const socket = links.mock.calls[0].arguments[1];
+  const write = socket.write;
+  let failed = false;
+  socket.write = frame => {
+    if (frame.t !== 'term.close') return write(frame);
+    failed = true;
+    return false;
+  };
+  await blockHeartbeat(clock, async (actor, first) => {
+    clock.advance(1_500);
+    await blockedBackend(actor, first);
+    clock.advance(1_500);
+    desk.output('withheld');
+    await phone.received.next('conn.state', f => f.reason === 'broker-generation-unconfirmed');
+  });
+  await beat(500);
+  assert.equal(failed, true);
+  const next = await workstation(t, live, null, 'state.active', undefined, undefined, undefined, epoch);
+  await next.next('credit', f => f.ch === 1);
+  await beat();
+  await next.next('authority.renew');
+  assert.deepEqual(next.all('term.open'), []);
+  assert.deepEqual(next.all('credit').filter(f => f.ch !== 1), []);
+  assert.deepEqual(phone.received.all('term.out'), []);
+  next.list(['s1']);
+  assert.equal((await next.opening()).afterSeq, null);
+  assert.equal(next.all('term.open').length, 1);
+});
+
+test('the locked heartbeat closes a session expiring before its timer runs', { skip }, async t => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const { live, clock, desk } = await controlledSite(t);
+  const connect = RemoteBroker.prototype.connectBrowser;
+  t.mock.method(RemoteBroker.prototype, 'connectBrowser', function (this: RemoteBroker, ...args: Parameters<typeof connect>) {
+    args[0] = { ...args[0], expiresAt: clock.now() + 2_001 };
+    return connect.apply(this, args);
+  });
+  const page = await observingPage(t, live);
+  desk.refuse('host-unavailable');
+  page.send({ t: 'term.open', ch: 2, sid: 's1', nodeId: live.config.nodeId, mode: 'observe',
+    afterSeq: null, receivedSegBytes: 0, cols: 80, rows: 24 });
+  await eventually(async () => page.frames.some(f => f.t === 'err' && f.resuming), 'no held open');
+  const releases = t.mock.method(RemoteBroker.prototype, 'reconfirmObservations');
+  clock.advance(2_000);
+  // PostgreSQL answers a millisecond later, ahead of the event loop's expiry timer.
+  const now = clock.now;
+  clock.now = () => now() + 1;
+  await desk.next('authority.renew');
+  assert.equal(releases.mock.callCount(), 1);
+  assert.equal((releases.mock.calls[0].this as RemoteBroker).needsReconfirmation(), false);
+  await eventually(async () => page.frames.some(f => f.t === 'term.exit'), 'no expiry at release');
+  assert.deepEqual(page.frames.filter(f => f.t === 'term.exit').map(f => f.reason), ['session-expired']);
+  assert.equal(page.frames.some(f => f.t === 'term.out'), false);
+});
+
+test('a pending restriction ends a recovery hold before PostgreSQL unlocks', { skip }, async t => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const { live, phone, beat } = await controlledSite(t);
+  await live.controlState.restrict('recovery_required');
+  await beat();
+  await phone.received.next('err', f => f.code === 'recovery-required' && f.resuming === true);
+  await asRole(app, async actor => {
+    await actor.query('begin');
+    await actor.query('select * from remote.v1_control_state for update');
+    const pending = live.controlState.restrict('recovery_required', { revokeAdditionalKeys: ['other-key'] });
+    try {
+      assert.equal(live.controlState.snapshot().persisted, false);
+      t.mock.timers.tick(1_000);
+      phone.observe(3);
+      await phone.received.next('err', f => f.ch === 3);
+      assert.deepEqual(phone.received.all('term.exit').map(f => [f.ch, f.reason]), [[2, 'restrictive-pending']]);
+      assert.deepEqual(phone.received.all('term.out'), []);
+    } finally {
+      await actor.query('commit');
+    }
+    assert.equal((await pending).persisted, true);
+  });
 });
 
 test('the same browser resumes read-only and needs fresh control and step-up', { skip }, async t => {
