@@ -56,7 +56,7 @@ test('a call whose start is not there shows what came back, and its request once
   const body = () => root.querySelector('.st-chatToolCall__body')!.textContent;
   assert.equal(body(), 'ResultFile created.', 'the end of a request says nothing to a person');
   render(joined([head, tail]));
-  assert.equal(body(), 'RequestFiledata/day.csvcontentmondaytuesdayResultFile created.');
+  assert.equal(body(), 'RequestFiledata/day.csvContentmondaytuesdayResultFile created.');
 });
 
 test('only the request of an open call is read', (t) => {
