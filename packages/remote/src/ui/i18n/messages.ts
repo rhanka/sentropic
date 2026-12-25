@@ -214,6 +214,7 @@ export const messages = {
   'work.suspended': { en: 'idle, loop suspended', fr: 'au repos, boucle suspendue' },
   'work.armed': { en: 'idle, loop armed', fr: 'au repos, boucle armée' },
   'work.idle': { en: 'idle', fr: 'au repos' },
+  'work.open': { en: 'session open', fr: 'session ouverte' },
   'work.unknown': { en: 'state unknown', fr: 'état inconnu' },
   // What no sign says of a session: these words are on the row.
   'work.done': { en: 'work done', fr: 'travail terminé' },

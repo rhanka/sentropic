@@ -53,9 +53,22 @@ test('without a measure, the state of an older workstation and the word of the a
   const sign = (workStatus: string, state?: 'busy' | 'waiting' | 'idle' | 'shell' | 'unknown') => signOf({ workStatus, summary: state && { state } });
   assert.deepEqual((['busy', 'waiting', 'idle', 'shell', 'unknown'] as const).map((state) => sign('unknown', state)), ['▶', 'red ●', '○', '·', '·']);
   assert.equal(sign('working', 'idle'), '○', 'the conversation is fresher');
-  for (const word of ['working', 'busy', 'running', 'Au travail']) assert.equal(sign(word), '▶', word);
   for (const word of ['idle', 'inactif']) assert.equal(sign(word), '○', word);
   for (const word of ['unknown', 'shell', '', 'done', 'déploiement']) assert.equal(sign(word), '·', word);
+});
+
+test('until its state is read, a session at work for its agent is only open, and any state that comes takes the place of this sign', () => {
+  // Every session says « working » from its start, also at rest or in front of a question.
+  for (const word of ['working', 'busy', 'running', 'Au travail']) {
+    for (const summary of [undefined, {}, { name: 'Revue', loop: 'armed' }, { state: 'unknown' as const }, { activity: 'compacting' }]) {
+      assert.equal(stateOf(entry('a', { workStatus: word, summary })), 'open', word + JSON.stringify(summary));
+    }
+  }
+  assert.deepEqual([signOf({ workStatus: 'working' }), needsYou(entry('a', { workStatus: 'working' }))], ['·', false]);
+  assert.deepEqual(['fr', 'en'].map((lang) => statusLabels({ documentElement: { lang } } as unknown as Document).open), ['session ouverte', 'session open']);
+  const read = (summary: SessionRow['summary'], more?: Partial<Entry>) => stateOf(entry('a', { workStatus: 'working', summary }, more));
+  assert.deepEqual([read({ activity: 'working' }), read({ state: 'busy' }), read({ activity: 'idle' }), read({ activity: 'unknown' })], ['working', 'working', 'idle', 'unknown']);
+  assert.deepEqual([read(undefined, { pending: 1 }), read(undefined, { away: true })], ['waiting', 'unknown']);
 });
 
 test('every sign has a name, in both languages, and red alone needs the person', () => {
