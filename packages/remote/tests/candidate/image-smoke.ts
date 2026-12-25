@@ -100,7 +100,7 @@ if (phase === 'startup') {
     assert.ok(bytes.byteLength > 0, path);
     if (path.startsWith('/auth/step-up/')) {
       const popup = new TextDecoder().decode(bytes);
-      assert.match(popup, /<link rel="stylesheet" href="\/assets\/entropic\.css">/);
+      assert.match(popup, /<link rel="stylesheet" href="\/assets\/entropic\.css\?v=[a-f0-9]{16}">/u);
       assert.doesNotMatch(popup, /\{\{|<style| style=/u);
     }
   }

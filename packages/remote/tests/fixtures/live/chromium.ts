@@ -1,6 +1,7 @@
 // The live runtime behind its two public hosts, for a real Chromium: the tier edge
 // in front of Remote and an identity provider on its own origin. Every host name
 // resolves to this machine or to nothing.
+import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { createServer } from 'node:https';
@@ -15,6 +16,7 @@ import type { MondayRuntimeDeps } from '../../../src/main.ts';
 import { InMemoryControlStateStore } from '../../../src/server/control-state-store.ts';
 import type { ControlStateSnapshot } from '../../../src/server/control-state-store.ts';
 import { createEdge } from '../../browser-gate/edge.ts';
+import { watchCsp } from '../../browser-gate/login-check.mjs';
 import { liveRuntime, siteKeys } from './runtime.ts';
 
 const certificates = fileURLToPath(new URL('../../browser-gate/certificates.sh', import.meta.url));
@@ -96,6 +98,8 @@ export async function liveBrowser(t: TestContext, overrides: MondayRuntimeDeps =
   });
   t.after(() => browser.close());
   const context = await browser.newContext({ ignoreHTTPSErrors: true, locale, colorScheme, ...screen });
+  const violations = watchCsp(context);
+  t.after(() => assert.deepEqual(violations, [], 'CSP violations in the page or its popups'));
   const page = await context.newPage();
   const confirmPasskey = (target: Page) => target.getByRole('button', { name: 'Passkey', exact: true }).click();
   await page.goto(origin + '/');

@@ -1,3 +1,14 @@
+# Fix: Fingerprint Remote page assets (`fix/remote-page-revalidate`)
+
+## Branch Scope Boundaries
+- **Allowed Paths**: `BRANCH.md`, `packages/remote/build.mjs`, `packages/remote/tests/**`, `packages/remote/equivalence.json`
+- **Forbidden Paths**: `packages/remote/src/**`, `Makefile`, `docker-compose*.yml`, `.github/**`, `.cursor/rules/**`
+- **Conditional Paths**: none
+
+## Plan / Todo
+- [x] Version scripts and styles in all three built pages by the first 16 hex digits of each emitted file's SHA-256. Keep the server and headers unchanged.
+- [x] Verify 14 references against served bytes, a changed bundle and a stale output. Typecheck, lint, 103 focused tests and 87 Chromium scenarios passed with zero CSP violations. A separate mobile cache check passed across `d5e4dedd48`, upgrade, rollback and upgrade.
+
 # Feature: Restarts never ask the owner anything (`fix/remote-resume-without-gesture`)
 
 ## Objective
@@ -7,11 +18,12 @@
 - [x] Mono-branch. No public ports, pinned local images, one worker under `nice -n 19`, `ENV=test-remote-nogesture`, stop below 42 GiB free. No deployment or merge.
 
 ## Branch Scope Boundaries
-- **Allowed Paths**: `BRANCH.md`, `apps/joint/image.mk`, `packages/remote/src/main.ts`, `packages/remote/src/health/**`, `packages/remote/deploy/sql/step-up-schema.sql`, `packages/remote/src/server/**`, `packages/remote/src/ports/remote.ts`, `packages/remote/src/broker/**`, `packages/remote/src/audit/**`, `packages/remote/tests/**`, `packages/remote/README.md`, `packages/remote/Makefile`, `packages/remote/equivalence.json`
+- **Allowed Paths**: `BRANCH.md`, `apps/joint/image.mk`, `packages/remote/scripts/candidate-gate.sh`, `packages/remote/src/main.ts`, `packages/remote/src/health/**`, `packages/remote/deploy/sql/step-up-schema.sql`, `packages/remote/src/server/**`, `packages/remote/src/ports/remote.ts`, `packages/remote/src/broker/**`, `packages/remote/src/audit/**`, `packages/remote/tests/**`, `packages/remote/README.md`, `packages/remote/Makefile`, `packages/remote/equivalence.json`
 - **Forbidden Paths**: `Makefile`, `docker-compose*.yml`, `.github/**`, `.cursor/rules/**`, `packages/cluster-mesh/**`, `packages/remote/src/ui/**`
 - **Conditional Paths**: none
 
 ## Plan / Todo
+- [x] Round 8, BRNG-EX3. Forward the joint image's explicit stop contract through `scripts/candidate-gate.sh` to the test driver. The candidate still requires site enforcement. Retire the legacy checks and forwarding together when the joint image moves off the exact `8562bd3f` digest.
 - [x] Round 7. Return `workstationAcked: false` only when the site generates the order ID. Check the exact stop text with both checkbox settings on the archived page, the audit entry only when checked, zero bans and a passkey return on the same key. Verify the complete numbered response stays unchanged.
 - [x] C1. Stop the site without revoking keys and audit the ignored request once per order. The archived page went from one revoked fingerprint to zero. Both HTTP calls returned 200 and the same workstation linked. PostgreSQL passed 131/131, copy 41/41, browser 14/14, mesh integrations 76/76 and both local interop stop cases.
 - [x] Reproduce the legacy checkbox ban in Chromium with the d5e4dedd48 page and PostgreSQL. Verify a passkey can reopen the site and the same workstation can link.
