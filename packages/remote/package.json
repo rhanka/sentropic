@@ -11,6 +11,7 @@
     "directory": "packages/remote"
   },
   "config": {
+    "chatUiCandidate": "1.4.0",
     "chatServerCandidate": "0.5.0",
     "clusterMeshCandidate": "0.51.0"
   },

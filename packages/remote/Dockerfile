@@ -2,16 +2,19 @@
 # build-remote-image`: the context is the repository root, restricted by
 # `Dockerfile.dockerignore`, plus the `candidates` context described below.
 
+# The page archive is separate from the production packages in the root.
+FROM scratch AS candidates
+
 # Browser shell: the committed package lock, development tools included.
 FROM ghcr.io/rhanka/base/node-dev:26@sha256:11975b72663ddc26496810c2619c41b4cdd398ec5bade50847f222264242f2dd AS build
 ENV npm_config_cache=/tmp/npm-cache
 COPY --chown=65532:65532 packages/remote/package.json packages/remote/package-lock.json packages/remote/build.mjs ./
 COPY packages/remote/src ./src
-RUN npm ci --ignore-scripts --no-audit --no-fund && node build.mjs
-
-# Placeholder the `candidates` build context replaces; without it the next stage
-# finds no archive and the build fails.
-FROM scratch AS candidates
+COPY --from=candidates /page /candidates/page
+RUN npm ci --ignore-scripts --no-audit --no-fund \
+  && mkdir -p node_modules/@sentropic/chat-ui \
+  && tar -xzf /candidates/page/sentropic-chat-ui-*.tgz -C node_modules/@sentropic/chat-ui --strip-components=1 \
+  && node build.mjs
 
 # Production dependencies. The entrypoint needs the cluster-mesh upgrade bridge,
 # which no published release exports yet, so npm resolves the archives packed from

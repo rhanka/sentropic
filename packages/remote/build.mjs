@@ -12,6 +12,12 @@ const assetDir = fileURLToPath(distAssets);
 const assetUrls = new Map();
 const require = createRequire(import.meta.url);
 
+const pagePackage = new URL('./node_modules/@sentropic/chat-ui/package.json', import.meta.url);
+const candidate = JSON.parse(await readFile(pagePackage, 'utf8'));
+if (candidate.name !== '@sentropic/chat-ui' || candidate.version !== require('./package.json').config.chatUiCandidate) {
+  throw new Error('Unexpected chat-ui page candidate');
+}
+
 let stagingSeq = 0;
 async function writeAtomic(dest, content) {
   const destPath = dest instanceof URL ? fileURLToPath(dest) : dest;
