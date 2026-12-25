@@ -1,5 +1,5 @@
 import { findProgram, STOP_GRACE_MS, type ModuleSpec } from './module-process.js';
-import { automaticStopReason, disarmRemote, readRemoteSetting, type RemoteEnvironment } from './remote-setting.js';
+import { automaticStopReason, disarmRemote, previousRemoteConfigDir, readRemoteSetting, type RemoteEnvironment } from './remote-setting.js';
 import { LocalRefusal } from './server.js';
 
 export const REMOTE_PAUSED = 20;
@@ -14,8 +14,10 @@ export async function disableRemoteModule(env: RemoteEnvironment, stopOwned?: ()
   finally { await stopOwned?.(); }
   const { runnerMayBeRunning } = await import('./h2a/runtime/remote-agent/runner-control.js');
   if (!choice) {
-    // Only the switch names the store of a worker. Without it, never report a stop while one may still run.
-    if (runnerMayBeRunning({ env })) throw new LocalRefusal('remote-stop-unconfirmed');
+    const configDir = previousRemoteConfigDir(env);
+    if (runnerMayBeRunning({ env }) || (configDir && runnerMayBeRunning({ env, configDir }))) {
+      throw new LocalRefusal('remote-stop-unconfirmed');
+    }
     return;
   }
   const { stopDetachedRunner } = await import('./h2a/runtime/remote-agent/runner-detached.js');
@@ -25,7 +27,8 @@ export async function disableRemoteModule(env: RemoteEnvironment, stopOwned?: ()
   try { disableRemoteControlServing(choice.root, Date.now(), 'down'); latched = true; }
   catch { /* A storage fault must not prevent the live stop. */ }
   const result = await stopDetachedRunner({ ...address, reason: 'down' });
-  if (choice.unconfirmed || !latched || (result.response?.ok === false && result.response.reason === 'handler-failed') ||
+  if (choice.unconfirmed || !latched || result.revokedShares === undefined ||
+      (result.response?.ok === false && result.response.reason === 'handler-failed') ||
       (!result.stopped && runnerMayBeRunning(address))) {
     throw new LocalRefusal('remote-stop-unconfirmed');
   }

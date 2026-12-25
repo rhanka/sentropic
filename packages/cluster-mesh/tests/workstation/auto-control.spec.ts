@@ -14,8 +14,8 @@ async function until(ready: () => boolean) {
   expect(ready()).toBe(true);
 }
 
-/** A confirmed share under control, then a link lost for 5 s. */
-async function suspended() {
+/** A confirmed share under control with an open terminal. */
+async function connected() {
   const { box, sid, first, before, source } = await session();
   const { automatic } = await box.prepare();
   vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
@@ -36,10 +36,15 @@ async function suspended() {
   const shared = [{ sessionId: sid, operable: true, shareRevision: before.shareRevision }];
   expect(await start()).toMatchObject(shared);
   const control = await holdControl(box, watch, first, before.shareRevision);
+  return { box, sid, first, source, automatic, list, read, find, watch, start, shared, ...control };
+}
+
+async function suspended() {
+  const control = await connected();
   control.drop();
   await advance(5_000);
   expect(control.held()).toBe(1);
-  return { box, sid, first, source, automatic, list, read, find, watch, start, shared, ...control };
+  return control;
 }
 
 it.each(['lookup error', 'partial second list'])(
@@ -82,3 +87,34 @@ it.each(['another conversation', 'a second owner', 'switch off', 'withdrawal'])(
     expect(held()).toBe(0);
     expect(port.write).not.toHaveBeenCalled();
   });
+
+it.each(['idle', 'out of credit'])('closes a terminal on conclusive refusal (%s)', async state => {
+  const { find, source, watch, sendControl, sid, port, availableOutput, bridge } = await connected();
+  if (state === 'idle') {
+    port.readOutput.mockReturnValue(new Promise(() => {}));
+    availableOutput.mockReturnValue({ records: 1, bytes: 8192 });
+    bridge.onCredit!(2, availableOutput());
+    await advance(0);
+    expect(port.readOutput).toHaveBeenCalledOnce();
+  }
+  find.mockImplementation(async pid => ({ ...source(pid), sessionId: 'other' }));
+  await advance(2_000);
+  await until(() => watch.getProjection()?.rows.length === 0);
+  expect(sendControl).toHaveBeenCalledWith(expect.objectContaining({ t: 'err', code: 'excluded' }));
+  expect(sendControl).toHaveBeenCalledWith({ t: 'term.close', sid });
+});
+
+it('complete lists with unfinished checks neither close nor renew the terminal before 10 s', async () => {
+  const { find, sendControl, sid, held } = await connected();
+  find.mockClear().mockRejectedValue(new Error('unreadable process'));
+  for (let poll = 1; poll <= 4; poll++) {
+    await advance(2_000);
+    await until(() => find.mock.calls.length >= poll);
+  }
+  await advance(1_999);
+  expect(held()).toBe(1);
+  expect(sendControl).not.toHaveBeenCalledWith({ t: 'term.close', sid });
+  await advance(1);
+  expect(sendControl).toHaveBeenCalledWith(expect.objectContaining({ t: 'err', code: 'catalogue-stale' }));
+  expect(sendControl).toHaveBeenCalledWith({ t: 'term.close', sid });
+});

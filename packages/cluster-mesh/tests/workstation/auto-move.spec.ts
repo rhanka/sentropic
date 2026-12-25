@@ -113,10 +113,10 @@ it('an exclusion or off addressed to the old ID still reaches the moved share', 
   expect(moved()).toBeUndefined();
 });
 
-it('the public link reads a moved share and closes it with an exclusion of the old ID', async () => {
+it.each([publicLink, createCatalogueProjector])('watch %# reads a moved share and closes it with an exclusion of the old ID', async projector => {
   const { box, moved, inventory, target, options, sid } = await reboot();
   await verifyAutomaticShares(inventory, options);
-  const link = publicLink({ ...box, readPresences: () => [], pollIntervalMs: 10, readNativeInventory: options.read });
+  const link = projector({ ...box, readPresences: () => [], pollIntervalMs: 10, readNativeInventory: options.read });
   const unavailable = vi.fn();
   link.onUnavailable(unavailable);
   link.startWatch(() => {});
@@ -126,8 +126,8 @@ it('the public link reads a moved share and closes it with an exclusion of the o
     expect((await link.resolveOpen(target)).ok).toBe(true);
     expect(setSessionExcluded(sid, box).ok).toBe(true);
     expect(link.withShareAllowed(target, vi.fn())).toEqual({ allowed: false, reason: 'excluded' });
-    await vi.waitFor(() => expect(row()?.excluded).toBe(true));
-    expect(unavailable).toHaveBeenCalledWith(expect.objectContaining({ sid: target, reason: 'excluded' }));
+    if (projector === publicLink) await vi.waitFor(() => expect(row()?.excluded).toBe(true));
+    await vi.waitFor(() => expect(unavailable).toHaveBeenCalledWith(expect.objectContaining({ sid: target, reason: 'excluded' })));
     expect(await link.resolveOpen(target)).toEqual({ ok: false, sid: target, reason: 'excluded' });
   } finally { link.stopWatch(); }
 });

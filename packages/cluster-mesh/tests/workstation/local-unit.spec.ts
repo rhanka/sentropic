@@ -77,7 +77,8 @@ describe('local service sources', () => {
 
   it('import only Node built-ins, their own folder and the shared lock and folder sync', () => {
     expect(files).toHaveLength(11);
-    const importsOf = (text: string): string[] => [...text.matchAll(/(?:from|import)\s*\(?\s*'([^']+)'/g)].map((match) => match[1]!);
+    const importsOf = (text: string): string[] => [...text.matchAll(/(?:from|import)\s*\(?\s*["']([^"']+)["']/g)].map((match) => match[1]!);
+    expect(importsOf('import "one"; export { x } from "two"; import("three")')).toEqual(['one', 'two', 'three']);
     const textOf = (file: string): string => files.find(([name]) => name === file)![1];
     // Two exceptions: the `memory` command loads the memory code when it runs, and the stop of `remote` the code of its
     // worker. Inside a function, an import can only be a dynamic one, so the service and messaging start without it. The

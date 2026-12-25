@@ -7,6 +7,7 @@ import { readShareOptIn } from '../../src/workstation/local/h2a/runtime/remote-a
 import type { TerminalControlPort } from '../../src/workstation/local/h2a/runtime/remote-agent/terminal-input.js';
 import { disableRemoteModule } from '../../src/workstation/local/remote-module.js';
 import { automaticStartEnabled } from '../../src/workstation/local/remote-setting.js';
+import { nativeCatalogueSid } from '../../src/workstation/local/h2a/runtime/remote-agent/wire-ids.js';
 import { shared, until } from './conversation/broker.js';
 import { SESSION, user } from './conversation/fixtures.js';
 
@@ -14,7 +15,7 @@ const { cards, answers: [{ record: tap }] } =
   JSON.parse(readFileSync(new URL('../fixtures/ANSWER-EXAMPLES.json', import.meta.url), 'utf8'));
 
 /** An automatic worker reads the share of an earlier run, and the session asks for a permission. */
-async function cameBack(returned: 'same' | 'moved' = 'same') {
+async function cameBack(returned: 'same' | 'moved' | 'renamed' = 'same') {
   let epoch = 6;
   const validate = vi.fn(async () => true);
   const release = vi.fn();
@@ -26,6 +27,7 @@ async function cameBack(returned: 'same' | 'moved' = 'same') {
   };
   const { broker, sid, native, claude, catalogue, client, runner, root, where, readNativeInventory, revision } =
     await shared(true, 'demo', () => 100_000 + Math.floor(performance.now()), undefined, port, returned);
+  if (returned === 'renamed') expect(readShareOptIn({ ...where, sid })?.priorSids).toEqual([nativeCatalogueSid('old')]);
   const at = Date.now();
   claude.append(user('u2', 'go', { promptId: 'prompt-1' }));
   claude.setSession({ status: 'waiting', statusUpdatedAt: at, waitingFor: 'permission prompt' });
@@ -81,7 +83,7 @@ async function cameBack(returned: 'same' | 'moved' = 'same') {
     refresh, events, receipts, offers, card, control, send, agree };
 }
 
-it.each(['same', 'moved'] as const)(
+it.each(['same', 'moved', 'renamed'] as const)(
   'a session back by itself is read only until a new agreement and a live control (%s terminal)', async returned => {
     const { broker, answer, taken, validate, events, receipts, card, control, send, agree } = await cameBack(returned);
     // Reading came back with the share. The card says that no answer can be given, and a tap changes nothing.
