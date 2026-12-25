@@ -126,7 +126,7 @@ const RETIRED_CHANNEL_LIMIT = 256;
  * broker's 45 000 ms pong timeout (`trunk-v1-static.ts:139-142`) plus the margin
  * its close needs to land.
  */
-const RESUME_HOLD_OFF_MS = 47_000;
+export const RESUME_HOLD_OFF_MS = 47_000;
 // Allow the full legacy hold-off and three seconds for fresh admission.
 const LEASE_HANDOVER_MS = RESUME_HOLD_OFF_MS + 3_000;
 /**
