@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { hashOntologyProfile, normalizeOntologyProfile, parseOntologyProfile, validateOntologyProfile } from '@sentropic/engram';
 import { describe, expect, it } from 'vitest';
-import { createTables } from '../src/accounts/tables.js';
+import { createTables, STEPS } from '../src/accounts/tables.js';
 
 // The relations are written once in the language of engram and once in SQL: this fails when one moves without the other.
 interface Attribute { name: string; nullable: boolean; type: { kind?: string; enumRef?: string } }
@@ -50,15 +50,25 @@ describe('accounts: the relations in the language of engram', () => {
 
   it('should keep the version of the tables in the base, change nothing twice, and refuse a base that a later version has written', () => {
     const version = (one: DatabaseSync): unknown => one.prepare('pragma user_version').get(); const own = new DatabaseSync(':memory:');
-    createTables(own); createTables(own); expect(version(own)).toEqual({ user_version: 3 });
-    own.exec('pragma user_version = 4'); expect(() => { createTables(own); }).toThrow('later version');
+    createTables(own); createTables(own); expect(version(own)).toEqual({ user_version: 4 });
+    own.exec('pragma user_version = 5'); expect(() => { createTables(own); }).toThrow('later version');
     const half = new DatabaseSync(':memory:'); half.exec('create table session (id text)'); expect(() => { createTables(half); }).toThrow(); // one part of the step fails
     expect([version(half), half.prepare('select name from sqlite_schema').all()]).toEqual([{ user_version: 0 }, [{ name: 'session' }]]);
   });
 
-  it.each([1, 2])('should give a base of version %i the very tables of a new one, so no earlier step has changed', (version) => {
+  it.each([1, 2, 3])('should give a base of version %i the very tables of a new one, so no earlier step has changed', (version) => {
     const tables = (one: DatabaseSync): unknown => [one.prepare('pragma user_version').get(), one.prepare('select name, sql from sqlite_schema order by name').all()]; const old = new DatabaseSync(':memory:');
     for (let step = 1; step <= version; step += 1) old.exec(readFileSync(new URL(`./fixtures/accounts/step-${step}.sql`, import.meta.url), 'utf8'));
     expect(old.prepare('pragma user_version').get()).toEqual({ user_version: version }); createTables(old); expect(tables(old)).toEqual(tables(base));
+  });
+
+  it('should take a full base from version 3 to 4 with the same rows, and then be refused by an archive that knows three steps', () => {
+    const archive = (one: DatabaseSync): void => { createTables(one, STEPS.slice(0, 3)); }; const old = new DatabaseSync(':memory:'); archive(old);
+    old.exec(`insert into person (id, kind, nickname, guardian, declared_at, wishes, sign_in, number, code) values
+      ('a', 'adult', '[1,7]', null, 5, '[]', 'sign-in-a', '111111111', 'salt.hash'), ('b', 'adult', '[5,6]', null, 6, '[[9,9]]', 'sign-in-b', '222222222', 'salt.hash'), ('c', 'child', '[0,10]', 'a', 7, '[]', null, null, null);
+      insert into may_play_with values ('yes', 'a', 'c', 7, 7, null, null), ('half', 'b', 'c', 8, null, 42, 9); insert into session values ('phone', 'a', 99), ('tablet', 'c', 99); insert into withdrawn values ('a', 'b'); insert into erased values ('d')`);
+    const found = (): unknown => [old.prepare('pragma user_version').get(), ...['sqlite_schema', 'person', 'may_play_with', 'session', 'withdrawn', 'erased'].map((table) => old.prepare(`select * from ${table}`).all())];
+    const [version, ...all] = found() as [unknown, ...unknown[][]]; expect([version, all.slice(1).map((rows) => rows.length)]).toEqual([{ user_version: 3 }, [3, 2, 2, 1, 1]]);
+    createTables(old); expect(found()).toEqual([{ user_version: 4 }, ...all]); expect(() => { archive(old); }).toThrow('later version'); expect(found()).toEqual([{ user_version: 4 }, ...all]);
   });
 });

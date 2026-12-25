@@ -33,6 +33,7 @@
 - [x] `BRAC-FL8` — `clarification`: whoever is erased came back with a copy, and the adult had heard 204. The app now marks each erasure outside the base, by the id alone. `erasedIn` says which marks are still to write, and `eraseAgain` applies them at each start; the table `erased` is a third step. The answer is 204 only once the mark has arrived, 202 before. Open: the base is lost while the place of the marks does not answer.
 - [x] `BRAC-FL9` — `clarification`: `createStopList` was asked by the coordinator for the stop of the games by night, in the form given to stp-games. It keeps nothing and never asks the base; the list, « closed » and the first of the two people are kept by the app.
 - [x] `BRAC-FL10` — `clarification`: `onlyKnown` and `letIn` were asked by stp-games, so that a parent can refuse or erase while the games are closed. Both run in the transaction of the sign-in: to look for the adult first left a moment where an erased person was created again. An adult without a nickname counts as a stranger: they have nothing to refuse.
+- [x] `BRAC-FL11` — `clarification`: the fourth step of the tables is empty, asked by the coordinator before the opening. Its number alone stops the archives that know three steps, and look at no mark of the least version. A base at 3 keeps every row.
 
 ## AI Flaky tests
 - [x] Not applicable: no test calls a model.

@@ -768,7 +768,8 @@ wrong tries lock the adult until an hour has passed since the first one.
    and six digits would live longer. The version of the tables is in `user_version`,
    which the app leaves alone; a base that a later version has written is refused.
    So is one that has these tables and no version, from a trial: delete it, and its
-   copies, which would take its place.
+   copies, which would take its place. Version 4 has the tables of version 3:
+   it only stops the archives before it.
 6. `withdrawAll(base)`, before `createAccounts`, each time that the base can be
    older than a no: a copy, or a file that somebody has put back. No device comes
    back, and no yes, not even inside a family. The people stay: the adults sign in,
