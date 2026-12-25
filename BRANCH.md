@@ -239,11 +239,12 @@
   - [x] Check both import quote styles, the 10 s limit on repeated unfinished checks and answers after a move to a new session ID.
   - [x] Reserve a publication and its bytes before writing a phone answer. Refuse with `not-taken` when credit runs out (`conversation/answers.spec.ts`, `conversation/credit.spec.ts`).
   - [x] Close an idle terminal on the first check after a watch restart and publish withdrawals made during the index write (`auto-move.spec.ts`).
-  - [x] Confirm a cancelled handoff after worker exit, preserve purge failures and remove both stop addresses only after confirmation. Leave later manual workers alone (`auto-module.spec.ts`).
-  - [x] Bind stop requests to the selected runner and check the slot before withdrawing access. Preserve a successor during publication, shutdown and retry (`auto-module.spec.ts`, `conversation/stop.spec.ts`).
-  - [x] Persist outstanding stop checks in both recovery files. Reconfirm the latch, purge, handoffs and authority before removing the same files under the setting lock (`auto-module.spec.ts`).
+  - [x] Confirm a cancelled handoff after worker exit, preserve purge failures and remove both stop addresses only after confirmation (`auto-module.spec.ts`).
+  - [x] Send `down` and `kill` to the listener at the address even before it publishes its record. Keep PID checks for fallback signals (`auto-module.spec.ts`, `conversation/stop.spec.ts`, `refused-up.spec.ts`).
+  - [x] Repeat the entire stop on disable and retry. Recover only the address, ignore dead owners, preserve later activations and keep the switch if saving the only copy fails (`auto-module.spec.ts`).
+  - [x] Verify worker exit, serving closure, shares, handoffs, authority and clock removal. Refuse on storage errors and never bypass the serving lock (`auto-module.spec.ts`, `link-runtime.spec.ts`).
   - [x] Recheck exclusions after the index write and clear journal reservations on attach and restart (`auto-move.spec.ts`, `conversation/credit.spec.ts`).
-  - [x] Local stop review passed 489 tests in 20 named specs and three temporary socket checks against 0.48.5, 0.51.0 and 0.52.0. No skips. The separate TypeScript check remains incomplete due to dependency errors.
+  - [x] Local stop review passed 607 tests in 28 named repository specs and 24 temporary socket tests against 0.48.5, 0.51.0, 0.52.0 and the integration worktree. No skips or longer timeouts. The separate TypeScript check reported the same 105 errors as `c97eb21426`, none in the edited files.
 
 - [ ] **Lot N-2 — UAT**
   - [ ] Phone, real Claude session: terminal at the present, with timings.

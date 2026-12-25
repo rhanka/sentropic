@@ -79,8 +79,9 @@ the service and the terminal. The host must be on the service's PATH.
 * Use `cluster-mesh disable remote` to stop Remote and cancel automatic
   starts. `h2a remote down` and a local kill also withdraw consent. Only
   interactive `up` can reopen a latched runner. Enabling again is explicit.
-  While automatic start is off, `disable remote` cannot stop a worker opened
-  by hand. It then answers `remote-stop-unconfirmed`: use `h2a remote down`.
+  Disable stops whichever worker is at the saved address, including one
+  starting by hand. If you see `remote-stop-unconfirmed`, retry the command.
+  Without a saved address, use `h2a remote down` for a manual worker.
 
 Each `remote on` can record a private fingerprint of the Claude session,
 working directory and transcript file, even before activation. After a
