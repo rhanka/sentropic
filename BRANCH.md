@@ -12,6 +12,7 @@
 - **Conditional Paths**: `packages/remote/src/ui/**` under BRNG-EX1
 
 ## Plan / Todo
+- [x] Exercise a wrong but stable UTC offset, two sequential rollouts and real audit recovery. Remove restart-only permit expectations from PostgreSQL tests.
 - [x] Require a committed audit write at start and on recovery. Keep the stop listener up during a database or audit failure.
 - [x] Send the same order number to the workstation and database. Report 503 stop-pending until saved, and refuse a lifted order without cutting a new link.
 - [x] Serialize database writes and reconcile each order by its own receipt after a timeout or retry.
