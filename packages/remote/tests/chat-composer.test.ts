@@ -47,7 +47,7 @@ test('the field says who reads it, as the list names them', async (t) => {
 });
 
 test('the field has one row until its text needs more, also where the sheet cannot do it', async (t) => {
-  const { field, write } = await conversation(t);
+  const { field, write } = await conversation(t, { old: true });
   const [LINE, rows] = [24, () => Number(field.rows)];
   Object.defineProperties(field, { clientHeight: { get: () => rows() * LINE }, scrollHeight: { get: () => field.value.split('\n').length * LINE } });
   assert.equal(rows(), 1);

@@ -9,11 +9,15 @@ import { capabilities, conversationSite, flow } from './site.ts';
 /** What a workstation says of a session today: it is read here, and written in its terminal. */
 export const readOnly = { ...capabilities, readyForInput: false, literalInput: 'unavailable' };
 
-/** The conversation of an open session, without control. `before`: what the person does there while no conversation is known yet. */
-export async function conversation(t: TestContext, { says = readOnly, story = [], phone = false, before }:
-  { says?: Fields; story?: readonly ChatEvent[]; phone?: boolean; before?: (page: ReturnType<typeof browserFixture>) => void } = {}) {
+/**
+ * The conversation of an open session, without control. `before`: what the person does there while no conversation is known yet.
+ * `old`: a browser whose sheets cannot give a field the height of its text.
+ */
+export async function conversation(t: TestContext, { says = readOnly, story = [], phone = false, old = false, before }:
+  { says?: Fields; story?: readonly ChatEvent[]; phone?: boolean; old?: boolean; before?: (page: ReturnType<typeof browserFixture>) => void } = {}) {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const f = browserFixture();
+  if (old) Object.defineProperty(f.window, 'CSS', { value: { supports: () => false } });
   if (phone) f.window.matchMedia = ((query: string) => ({ matches: query.includes('coarse'), addEventListener() {}, removeEventListener() {} })) as never;
   const site = conversationSite();
   const app = mountRemote(f.root, { ...f, fetchImpl: site.fetch, autoReconnect: true, schedule: () => () => {} });
