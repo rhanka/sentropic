@@ -110,6 +110,11 @@ export async function runStp(argv: readonly string[], options: ProgramOptions = 
       process.on(signal, act);
       release.push(() => { process.off(signal, act); });
     }
+    if (script) {
+      const interrupt = () => loop?.stop();
+      process.on('SIGINT', interrupt);
+      release.push(() => { process.off('SIGINT', interrupt); });
+    }
 
     return await runTerminal(argv, {
       version: version(), folder, env, stateDir, screen, mask: masked, answer: process.stdout, absent,
@@ -118,7 +123,7 @@ export async function runStp(argv: readonly string[], options: ProgramOptions = 
       memory: (provider) => createMemory({ folder, provider, env, notice: (text) => screen.line('notice', text) }),
       commandsMissing: async () => (canAsk ? await hands!.commandsMissing() : absent ?? TEXTS.conductorReads),
       openLoop: ({ session, model, memory, instructions }) => loop = createLoop({
-        createAgent: createAgent!, session, model, access: models, screen,
+        createAgent: createAgent!, session, model, access: models, screen, env,
         hands: conductor ? [...hands!.hands, conductor.hand] : hands!.hands,
         ...(conductor && { brief: true, role: TEXTS.conductorRole(settings.coordinator), spent: conductor.spent, refused: conductor.callRefusal, finished: conductor.finished }),
         approver: askingOn(screen, createApprover({ canAsk })),

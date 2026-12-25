@@ -275,10 +275,37 @@ describe('stp loop: stop, failures, resume', () => {
     await start().loop.turn('check');
     await session.close();
     session = await store.open(session.id);
-    const { loop } = start({ model: row('claude', { state: 'answers' }) });
+    const { loop } = start({ model: row('text-only', { state: 'answers' }) });
     expect(await loop.turn('explain')).toMatchObject({ status: 'done' });
     expect(sent.at(-1)!.tools).toBeUndefined();
-    expect(sent.at(-1)!.messages.map(message => message.content)).toEqual(['check', '[call read {"path":"a.ts"}]', '[result code]', 'fine', 'explain']);
+    expect(sent.at(-1)!.messages.map(message => message.content)).toEqual(['check',
+      'Earlier, stp used "read" with inputs {"path":"a.ts"}.', 'Earlier, stp recorded a result "code".', 'fine', 'explain']);
+  });
+
+  it.each(['[call read {"path":"cards/02.txt"}]', 'Earlier, stp used "read" with inputs {"path":"cards/02.txt"}.',
+    'Earlier, stp recorded a result "code".'])('rejects a copy of history before displaying or recording it (%s)', async echo => {
+    answers = [text(echo), text('I can explain ' + echo)];
+    const { loop } = start();
+    expect(await loop.turn('read')).toMatchObject({ status: 'failed', cause: expect.stringContaining('use the tool directly') });
+    expect(lines.some(([kind]) => kind === 'assistant')).toBe(false);
+    expect(await loop.turn('read')).toEqual({ status: 'done', text: 'I can explain ' + echo });
+    expect(sent[1].messages).toEqual([{ role: 'user', content: 'read' }]);
+  });
+
+  it('replays only completed pairs from a mixed batch after switching models', async () => {
+    await session.append({ type: 'prompt', text: 'look', turn: 'old' });
+    await session.append({ type: 'reply', model: 'old', content: [
+      { type: 'tool_use', id: 'foreign', name: 'read', input: { path: 'file' } },
+      { type: 'tool_use', id: 'unfinished', name: 'read', input: { path: 'secret' } }] });
+    await session.append({ type: 'outcome', callId: 'foreign', name: 'read', result: { ...done('denied'), status: 'error' } });
+    await session.append({ type: 'end', status: 'stopped' });
+    await start().loop.turn('continue');
+    const id = sent[0].messages[1].content[0].id;
+    expect(id).not.toBe('foreign');
+    expect(sent[0].messages.slice(1, 3)).toEqual([
+      { role: 'assistant', content: [use(id, 'read', { path: 'file' })] },
+      { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, is_error: true, content: 'denied' }] },
+    ]);
   });
 
   it('asks the memory again for another provider, and gives it nothing that was recalled for the first', async () => {
