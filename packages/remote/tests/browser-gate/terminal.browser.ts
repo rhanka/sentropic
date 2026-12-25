@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import type { Page } from 'playwright';
 import { messages } from '../../src/ui/i18n/messages.ts';
 import type { MessageKey } from '../../src/ui/i18n/messages.ts';
-import { liveBrowser, screenshots } from '../fixtures/live/chromium.ts';
+import { liveBrowser, running, screenshots } from '../fixtures/live/chromium.ts';
 import { workstation } from '../fixtures/live/peers.ts';
 import { tape, weeklyReport } from '../fixtures/ui/tape.ts';
 
@@ -104,4 +104,43 @@ test('should say why a session does not open, who took control and what a cut do
   await bar.getByText('depuis 2 s').waitFor({ timeout: 5_000 });
   assert.equal(await screen.getByText('report ready').isVisible(), true, 'a cut takes nothing off the screen');
   await screenshots(page, 'terminal-cut');
+});
+
+test('should say once the general stop is lifted that it closed the terminal, and open it again on one tap', async (t) => {
+  const { live, page, confirmPasskey } = await liveBrowser(t, { controlStateStore: running() });
+  const share = () => workstation(t, live, ['shell-1'], 'state.active', { workspaceId: 'ws-live', name });
+  const bar = page.locator('[slot=header-actions]');
+  const says = (key: MessageKey) => bar.getByText(fr(key)).waitFor({ timeout: 5_000 });
+  const press = (key: MessageKey) => page.getByRole('button', { name: fr(key), exact: true }).click();
+  const screen = page.locator('#terminal-output');
+  const desk = await share();
+  await page.getByRole('button', { name, exact: true }).click();
+  await desk.opening();
+  desk.output('before the stop');
+  await screen.getByText('before the stop').waitFor();
+
+  // The site cuts its pages at once, and again as it answers: the passkey goes with the link that lasts.
+  const lasts = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/v1/kill')
+    .then(() => page.waitForEvent('websocket')).then((link) => link.waitForEvent('framereceived'));
+  await press('stop.allName');
+  await press('stop.confirm');
+  await says('lock.killed');
+  await lasts;
+  const popup = page.waitForEvent('popup', { timeout: 5_000 });
+  await press('recover.reactivate');
+  assert.equal(await bar.getByRole('button', { name: fr('terminal.reopen'), exact: true }).count(), 0, 'not before the stop is lifted');
+  await confirmPasskey(await popup);
+  await page.getByText(fr('recover.done'), { exact: true }).waitFor({ timeout: 5_000 });
+  await says('terminal.closedByStop');
+  assert.equal(await screen.isVisible(), false);
+  await screenshots(page, 'terminal-stop-lifted');
+
+  // The workstation comes back after the tap: the page waits for it.
+  await press('terminal.reopen');
+  await says('terminal.cut');
+  const back = await share();
+  await back.opening();
+  back.output('before the stop, and after it');
+  await screen.getByText('before the stop, and after it').waitFor();
+  await says('control.released');
 });
