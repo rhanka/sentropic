@@ -261,12 +261,15 @@ test('a final refusal keeps its reason during a lock and after it, and nothing i
   }
 });
 
-test('an opening refused for now is asked again by itself, later each time, then only by the person', (t) => {
+test('an opening refused for now is asked again by itself, later each time and 30 seconds apart at most, for as long as it takes', (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const page = open(t);
   const field = page.root.querySelector<HTMLElement>('#terminal-panel form input')!;
   field.focus();
-  RETRY_DELAYS_MS.forEach((delay, tries) => {
+  assert.ok(RETRY_DELAYS_MS.every((delay, at) => !at || delay > RETRY_DELAYS_MS[at - 1]));
+  assert.equal(RETRY_DELAYS_MS.at(-1), 30_000);
+  // Ten minutes and more: an outage lasts as long as it wants.
+  [...RETRY_DELAYS_MS, ...Array<number>(20).fill(30_000)].forEach((delay, tries) => {
     page.refuse('not-available', true, page.asked().at(-1)!.ch);
     assert.deepEqual([page.said(), page.offered().includes('Try again')], [en('refused.not-available') + ' ' + en('refused.again'), true]);
     t.mock.timers.tick(delay - 1);
@@ -275,14 +278,10 @@ test('an opening refused for now is asked again by itself, later each time, then
     assert.equal(page.asked().length, tries + 2);
     assert.equal(page.said(), en('refused.not-available') + ' ' + en('refused.again'), 'nothing moves for the eyes nor for the ears');
   });
-  assert.ok(RETRY_DELAYS_MS.every((delay, at) => !at || delay > RETRY_DELAYS_MS[at - 1]));
-  page.refuse('not-available', true, page.asked().at(-1)!.ch);
-  t.mock.timers.tick(60 * 60_000);
-  assert.equal(page.asked().length, RETRY_DELAYS_MS.length + 1, 'it ends');
-  assert.deepEqual([page.said(), page.offered().includes('Try again')], [en('refused.not-available'), true]);
   assert.equal(page.window.document.activeElement, field);
 
-  // The person asks: it goes on again, and opens.
+  // The person does not wait for the next one: it goes on again from the shortest wait, and opens.
+  page.refuse('not-available', true, page.asked().at(-1)!.ch);
   page.tap('Try again');
   page.refuse('not-available', true, page.asked().at(-1)!.ch);
   t.mock.timers.tick(RETRY_DELAYS_MS[0]);

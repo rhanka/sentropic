@@ -50,9 +50,10 @@ const RECOVERY_RETRY_DEFAULT_MS = 2_000;
 // Floor for the 202 retry delay: a `retryAfterMs: 0` (or any sub-floor value) must not turn the
 // poll into an immediate re-POST hammering an endpoint whose every call is a consumption attempt.
 const RECOVERY_RETRY_FLOOR_MS = 1_000;
-// After a server auth close the catalogue waits for `resumeReconnect()`: a transient probe
-// failure re-probes on this bounded backoff, then only the manual Reconnect control re-probes.
-export const AUTH_REPROBE_DELAYS_MS: readonly number[] = [2_000, 5_000, 15_000];
+// After a server auth close the catalogue waits for `resumeReconnect()`. A site whose database is silent
+// closes its pages this way too: the page asks again after each of these waits, then after the last one
+// again, as long as it takes. Reconnect asks at once.
+export const AUTH_REPROBE_DELAYS_MS: readonly number[] = [2_000, 5_000, 15_000, 30_000];
 
 function isSessionInfo(value: unknown): value is RemoteShellSessionInfo {
   if (!value || typeof value !== 'object') return false;
@@ -251,13 +252,13 @@ function mountRemoteShell(
       if (seq < probeAnswered) return;
       probeAnswered = seq;
       if (probe.kind === 'unavailable') {
-        // The site has accepted this session again since the question left.
-        if (live) return;
-        // Transient: keep the session and never redirect. After an auth close nothing else
-        // reconnects, so re-probe on a bounded backoff; past it, manual Reconnect only.
+        // The site has accepted this session again since the question left. After a plain cut nothing puts it in doubt:
+        // the page dials again by itself, and says so.
+        if (live || !authClose) return;
+        // Transient: keep the session and never redirect. Nothing else reconnects.
         setText(status, 'session.unavailable');
-        if (authClose && seq === probeSeq && attempt < AUTH_REPROBE_DELAYS_MS.length) {
-          authReprobeCancel = schedule(AUTH_REPROBE_DELAYS_MS[attempt], () => {
+        if (seq === probeSeq) {
+          authReprobeCancel = schedule(AUTH_REPROBE_DELAYS_MS[Math.min(attempt, AUTH_REPROBE_DELAYS_MS.length - 1)], () => {
             authReprobeCancel = undefined;
             reprobeSession(true, attempt + 1);
           });
