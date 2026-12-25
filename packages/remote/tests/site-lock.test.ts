@@ -85,12 +85,12 @@ function start() {
   };
 }
 
-/** The real page. `site` is the one that answers its next link. */
+/** The real page. `now.site` is the one that answers its next link, and `now.asked` the openings that it asked for on this one. */
 function page(t: TestContext, site: ReturnType<typeof start>) {
   const f = browserFixture();
   const queue: (() => void)[] = [];
   const retries: (() => void)[] = [];
-  const now = { site, cut() {} };
+  const now = { site, cut() {}, asked: [] as string[] };
   const app = mountRemote(f.root, {
     terminal: f.terminal, autoReconnect: true, fetchImpl: async () => new Response(null, { status: 404 }),
     schedule(_delay, retry) { retries.push(retry); return () => { retries.length = 0; }; },
@@ -100,7 +100,15 @@ function page(t: TestContext, site: ReturnType<typeof start>) {
       socket.write = (frame) => { queue.push(() => handlers.frame(frame, Buffer.byteLength(JSON.stringify(frame)))); return true; };
       const link = now.site.join(socket);
       now.cut = () => { link.disconnect(); handlers.close(); };
-      return { send(record) { link.receive(record); return true; }, close: () => link.disconnect() };
+      const asked: string[] = now.asked = [];
+      return {
+        send(record) {
+          if (record.t === 'term.open' || record.t === 'resume') asked.push(record.t);
+          link.receive(record);
+          return true;
+        },
+        close: () => link.disconnect(),
+      };
     },
   });
   t.after(async () => { app.dispose(); await f.window.happyDOM.close(); });
@@ -277,4 +285,74 @@ test('after a stop and its lift nothing opens again by itself: the workstation s
   back.writes('all of it');
   p.pump();
   assert.deepEqual([p.shown().status, p.shown().text, back.asked()], [en('control.released'), 'all of it', [null]]);
+});
+
+/** The page sleeps through a stop and its lift. */
+async function slept(t: TestContext) {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { site, p } = await reading(t);
+  p.now.cut();
+  await site.stop();
+  await site.lift('reactivate');
+  site.beat();
+  // The page of the lift stays open: for it, the site reads the list of the workstation as soon as this one is back.
+  page(t, site).pump();
+  return {
+    site, p,
+    /** Every wait of the page ends before it reads what the site has said meanwhile. */
+    late() { t.mock.timers.tick(5 * 60_000); p.pump(); },
+    /** The workstation slept through both too: its program goes on, with what it shared. Then the page wakes. */
+    ends(wakes: () => void) {
+      const back = site.workstation(row);
+      wakes();
+      assert.deepEqual([p.now.asked, back.asked()], [[], []], 'the stop ended this terminal: nothing is left for it');
+      assert.deepEqual(p.shown(), { status: en('terminal.closedByStop'), text: '', open: ['Back to the list', 'Open again'] });
+      button(p.root, 'Open again').click();
+      p.pump();
+      back.writes('all of it');
+      p.pump();
+      assert.deepEqual([p.shown().status, p.shown().text, back.asked()], [en('control.released'), 'all of it', [null]]);
+    },
+  };
+}
+
+test('a page that slept through a stop and its lift asks for nothing by itself: the site tells it of the stop first', async (t) => {
+  const { p, ends } = await slept(t);
+  ends(p.retry);
+});
+
+test('nor does it while the site holds, and cannot tell its last stop yet: a tap gets another link, and asks for nothing more', async (t) => {
+  const { site, p, late, ends } = await slept(t);
+  site.silence();
+  p.retry();
+  const waits = { status: en('terminal.resuming'), text: 'before', open: ['Close terminal'] };
+  assert.deepEqual(p.shown(), waits);
+  late();
+  assert.deepEqual(p.shown(), { ...waits, open: ['Close terminal', 'Try again'] });
+  const { cut } = p.now;
+  button(p.root, 'Try again').click();
+  p.pump();
+  assert.notEqual(p.now.cut, cut, 'this link is a new one');
+  assert.deepEqual(p.shown(), waits);
+  late();
+  assert.deepEqual([p.shown().open, p.now.asked], [['Close terminal', 'Try again'], []]);
+  site.answer();
+  site.beat();
+  ends(late);
+});
+
+test('nor does it during a quarantine, or once it is lifted while the site holds', async (t) => {
+  const { site, p, late, ends } = await slept(t);
+  await site.quarantine();
+  p.retry();
+  assert.equal(p.shown().status, en('refused.node-quarantined'));
+  site.silence();
+  await site.lift('unquarantine');
+  site.beat();
+  p.pump();
+  late();
+  assert.deepEqual([p.shown().status, p.now.asked], [en('terminal.resuming'), []]);
+  site.answer();
+  site.beat();
+  ends(late);
 });

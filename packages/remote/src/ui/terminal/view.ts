@@ -261,6 +261,8 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   let cancelAway: (() => void) | undefined;
   // The site no longer knows this channel, or what it was painting is incomplete.
   let mustRequest = false;
+  // The link is back and the site does not serve on it yet: it cannot tell a stop that this page slept through.
+  let asleep = false;
   let waitForListing = false;
   let refused: Refusal | undefined;
   let cutAt: number | undefined;
@@ -273,7 +275,8 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     if (ended) options.reopen?.();
     if (mapped || ended || disposed) return;
     if (refused?.way === 'reload') { doc.defaultView!.location.reload(); return; }
-    if (refused?.way === 'reconnect' && options.reconnect) {
+    // Nothing can be asked on this link yet: the person gets another one.
+    if ((asleep || refused?.way === 'reconnect') && options.reconnect) {
       setText(status, 'link.connecting');
       refresh();
       options.reconnect();
@@ -475,6 +478,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   // The window leaves right behind the open: a workstation with output to replay
   // waits for it before it answers. `quiet`: the page asks by itself, and what it says stays until the answer.
   function request(quiet = false) {
+    if (asleep) return;
     settling = undefined;
     if (!quiet) {
       refused = undefined;
@@ -1599,11 +1603,15 @@ export function openTerminal(parent: HTMLElement, options: Options) {
       const refusal = refusalOf(lock, true);
       if (!refused || (refused.way === 'retry' && (first || refused.say !== refusal.say))) refuse(refusal);
     },
-    /** The site serves again: it has made sure of its place, or the quarantine is over. */
+    /** The site serves, for the first time on this link or again: it has made sure of its place, or the quarantine is over. */
     served() {
       if (disposed || ended) return;
+      const wakes = asleep;
+      asleep = false;
       // Its workstation comes back after it: before the list names this session, the site could only refuse.
-      if (refused?.way === 'retry' && options.away?.()) hold(); else askAgain();
+      if (refused?.way === 'retry' && options.away?.()) hold();
+      else if (wakes && !onHold) request();
+      else askAgain();
     },
     // r4 (M8): controlGrant became false or the state generation changed on this connection —
     // grants, ceremonies and leases are invalidated immediately at the UI too.
@@ -1656,26 +1664,23 @@ export function openTerminal(parent: HTMLElement, options: Options) {
       }
       refresh();
     },
+    /** The link is back, and what was asked on the former one is gone. `served` asks again: a stop is told by then. */
     resume() {
       if (disposed || ended) return;
       keptUntil = Math.min(keptUntil, Date.now() + KEPT_MS);
-      mapped = false;
-      waiting = false;
-      syncing = false;
+      mapped = waiting = syncing = false;
+      asleep = mustRequest = true;
+      refused = undefined;
       dropConnectionCeremony();
-      // Another connection does not end a quarantine: the site says when it is over.
-      if (revoked) { refuse(refusalOf('node-quarantined', true)); return; }
+      settleOpen();
+      endHold();
       // Another server may not have the workstation yet. Only back() on a matching
       // catalogue row can request this cursor on the new connection.
-      if (waitForListing) {
-        onHold = mustRequest = true;
-        say('terminal.resuming');
-        // That row may never come: the person can then ask, and hears why not.
-        awaitOpen('terminal.resuming');
-        refresh();
-        return;
-      }
-      request();
+      onHold = waitForListing;
+      say('terminal.resuming');
+      // The site can be long to serve, and that row may never come: the person can then ask, and hears why not.
+      awaitOpen('terminal.resuming');
+      refresh();
     },
     disconnected() { finish('link.closed'); },
     dispose() {

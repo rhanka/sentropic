@@ -205,7 +205,7 @@ test('a quarantine keeps its reason and a way out at each of its announces, and 
   page.retry();
   const [, socket] = page.sockets;
   socket.ready();
-  assert.deepEqual([page.said(), page.asked().length], [en('refused.node-quarantined'), 0]);
+  assert.deepEqual([page.said(), page.asked().length], [en('terminal.resuming'), 0]);
   const doc = page.window.document;
   const lift = doc.body.appendChild(doc.createElement('button'));
   lift.focus();
