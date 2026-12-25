@@ -3,7 +3,7 @@ import type { SxPermission, SxWatch } from '../../trunk/index.js';
 import { deliver } from './answers.js';
 import type { ClaudeSession } from './claude-session.js';
 import type { ClaudeTurns, TurnEvent } from './claude-turns.js';
-import { readPage } from './snapshot.js';
+import { readPage, type TranscriptPage } from './snapshot.js';
 import type { LiveReader, LiveTextFiles } from './live-files.js';
 import { History } from './history.js';
 import { Follower } from './follower.js';
@@ -34,7 +34,7 @@ export class ConversationStream {
   #turns: ClaudeTurns | null = null;
   #follower: Follower | null = null;
   #history: History | null = null;
-  #start?: { before: number; prefix?: number };
+  #start?: Pick<TranscriptPage, 'before' | 'prefix'>;
   #live?: LiveReader;
   #blocked: ClaudeTurns['liveStep'] = null;
   #conflicts = 0;
