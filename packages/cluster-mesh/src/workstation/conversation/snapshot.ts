@@ -83,8 +83,9 @@ export async function readPage(
         starts++;
       }
       if (split) return line.start > split.from;
+      if (observe) return (looking || starts < limits.turns) && inspected < limits.events;
       // Even a partial page needs the prompt and visible calls of its newest turn.
-      return looking || (starts < limits.turns && (!starts || lines.length < limits.events));
+      return starts < limits.turns && (!starts || lines.length < limits.events);
     }, MAX_SCAN_BYTES - (end === undefined ? size - boundary : 0), expired);
     if (expired() && (split || !verified)) return defer();
     if (split && scan.before !== split.from) return null;
@@ -142,7 +143,7 @@ export async function readPage(
     const index = rows.findIndex(row => row.after > first);
     const row = rows[index];
     let next: TranscriptPage['prefix'];
-    if (missingContext && newest && newest.end < boundary) {
+    if (!observe && missingContext && newest && newest.end < boundary) {
       // An ignored tail can push calls or a text marker outside the scan. Skip just that tail.
       before = newest.end;
       first = events.length;
