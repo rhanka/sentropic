@@ -11,7 +11,7 @@ import { conversation } from './fixtures/ui/conversation.ts';
 
 // The messages that the workstation, the site and this page agree on. No lane changes them alone.
 const file = readFileSync(new URL('./fixtures/ANSWER-EXAMPLES.json', import.meta.url));
-assert.equal(createHash('sha256').update(file).digest('hex'), 'f6f1277b31662d693d532c8fadcbf925c7c71a0910d6860c9a48df62c3a44358');
+assert.equal(createHash('sha256').update(file).digest('hex'), '5d6191462dfcf76951c5284ca14ceb6704f77bc404eca31d18f3264fc276a845');
 const examples = JSON.parse(String(file));
 const { cards, limits, unconfirmed } = examples;
 /** What a workstation says of itself: it takes no answer, or it does. */
@@ -176,7 +176,7 @@ test('each reply and receipt, in any order, ends on the same words', async (t) =
   });
 });
 
-test('the buttons come back for three reasons only', async (t) => {
+test('the buttons come back only after retryable site replies', async (t) => {
   const after = async (t: TestContext, reply: object | number) => {
     const f = await reading(t, cards.bash);
     f.take();
@@ -190,17 +190,29 @@ test('the buttons come back for three reasons only', async (t) => {
   for (const { name, reply, button: end } of examples.refusedBySite) await t.test(name, async (t) => {
     const f = await after(t, Response.json(reply.body, { status: reply.status }));
     if (end === 'back') open.push(reply.body.reason);
-    assert.equal(f.first.startsWith(end === 'back' ? NOTHING : REFUSED), true, f.first);
+    if (reply.status === 503 && reply.body.reason === 'unavailable') {
+      assert.equal(f.first, 'Pas envoyé. Réessaie dans un instant.');
+      assert.deepEqual(f.posts().map(({ body }) => body.approvalId), Array(2).fill(cards.bash.page.data.data.approvalId));
+    } else {
+      assert.equal(f.first.startsWith(end === 'back' ? NOTHING : REFUSED), true, f.first);
+    }
     assert.equal(f.posts().length, end === 'back' ? 2 : 1);
     assert.equal(new Set(f.posts().map(({ headers }) => headers.get('Idempotency-Key'))).size, f.posts().length, 'another tap is another answer');
   });
-  assert.deepEqual(open, ['not-controller', 'reacquire-control', 'not-ready']);
+  assert.deepEqual(open, ['not-controller', 'reacquire-control', 'not-ready', 'unavailable']);
+  await t.test('409 unavailable stays terminal', async (t) => {
+    const f = await after(t, Response.json({ reason: 'unavailable' }, { status: 409 }));
+    assert.deepEqual([f.first, f.posts().length], [REFUSED, 1]);
+  });
   for (const { name, card, receipt } of examples.refusedByWorkstation) await t.test(name, async (t) => {
     const f = await reading(t, cards[card]);
     f.take();
-    await f.tap(card === 'question' ? 'SQLite' : YES);
+    const choice = card === 'question' ? 'SQLite' : YES;
+    await f.tap(choice);
     await f.tell(told(receipt.page));
     assert.deepEqual([f.said(), f.buttons().at(-1), f.buttons().at(-2)!.startsWith('(')], [REFUSED, THERE, true]);
+    await f.tap(choice);
+    assert.equal(f.posts().length, 1);
   });
   const cut = { then: (_: unknown, fail: (error: Error) => void) => fail(new Error('cut')) };
   for (const reply of [500, 413, Response.json({}, { status: 409 }), Response.json(null, { status: 503 }), cut]) await t.test('without a reason', async (t) => {

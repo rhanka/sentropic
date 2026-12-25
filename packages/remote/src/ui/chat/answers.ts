@@ -12,11 +12,12 @@ const BACK = new Map<unknown, readonly MessageKey[]>([
 ]);
 /** The site has no such way, or cannot read what came: it passed nothing on, also when it does not say why. */
 const NO_WAY: readonly number[] = [400, 404];
-type Step = 'asking' | 'sent' | 'applied' | 'refused' | 'uncertain' | 'unsent';
+type Step = 'asking' | 'sent' | 'applied' | 'refused' | 'uncertain' | 'unsent' | 'retry';
 const SAID: Readonly<Record<Step, MessageKey>> = {
   asking: 'control.requesting', sent: 'chat.answer.sent', applied: 'chat.answer.applied', refused: 'chat.answer.refused',
-  uncertain: 'chat.answer.uncertain', unsent: 'chat.answer.unsent',
+  uncertain: 'chat.answer.uncertain', unsent: 'chat.answer.unsent', retry: 'chat.answer.retry',
 };
+const canAnswer = (step: Step) => step === 'unsent' || step === 'retry';
 type Card = NonNullable<Permission['card']>;
 /** One tap on one card. What was on screen at that moment does not change any more. */
 interface Answer {
@@ -82,7 +83,8 @@ export function answers(sid: string, fetcher: typeof fetch, terminal: Pick<Reach
     if (reply?.ok) reconcile(reply.said);
     else if (changes(answer)) {
       const reason = reply?.said.reason;
-      if (BACK.has(reason)) turn(answer, 'unsent', BACK.get(reason));
+      if (status === 503 && reason === 'unavailable') turn(answer, 'retry');
+      else if (BACK.has(reason)) turn(answer, 'unsent', BACK.get(reason));
       else turn(answer, typeof reason === 'string' || NO_WAY.includes(status) ? 'refused' : 'uncertain');
     }
     changed();
@@ -102,7 +104,7 @@ export function answers(sid: string, fetcher: typeof fetch, terminal: Pick<Reach
     reconcile,
     /** One tap. Everything after it speaks of this card, also when another one takes its place on screen. */
     choose({ card }: Permission, value: string) {
-      if (!card || !isHere(card, context().requests) || (cards.get(card.approvalId)?.step ?? 'unsent') !== 'unsent') return;
+      if (!card || !isHere(card, context().requests) || !canAnswer(cards.get(card.approvalId)?.step ?? 'unsent')) return;
       const answer: Answer = { card, value, step: 'asking', why: [] };
       cards.set(card.approvalId, answer);
       terminal.withControl(() => leave(answer), () => {
@@ -128,7 +130,7 @@ export function answers(sid: string, fetcher: typeof fetch, terminal: Pick<Reach
       const answer = card && cards.get(card.approvalId);
       if (!answer) return undefined;
       const { value, step, why } = answer;
-      return { value, said: [SAID[step], ...why], open: step === 'unsent', lost: step === 'refused' || step === 'uncertain' };
+      return { value, said: [SAID[step], ...why], open: canAnswer(step), lost: step === 'refused' || step === 'uncertain' };
     },
     dispose() {
       for (const answer of cards.values()) { clearTimeout(answer.deadline); answer.post?.abort(); }

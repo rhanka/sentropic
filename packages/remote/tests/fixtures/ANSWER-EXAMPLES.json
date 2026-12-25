@@ -352,7 +352,7 @@
       "card": "bash",
       "body": {"approvalId":"AgICAgICAgICAgICAgICAgICAgICAgIC","argsDigest":"74bb8fe3163ce3343200d08fdfd0aee617692a4bd8fa5819f6cb297af08ee03c","decision":"allow-once"},
       "reply": {"status":503,"body":{"reason":"unavailable"}},
-      "button": "terminal"
+      "button": "back"
     },
     {
       "name": "the two bits are not on",

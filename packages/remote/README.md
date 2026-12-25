@@ -80,11 +80,13 @@ the expiry the site enforces, the earlier of the first and the latest told.
 The audit of an answer records no size, decision or option. An answer or a
 message leaves only on a link that answers its pings, with room left for
 the receipt and fewer unread records than free slots; otherwise the site
-answers `503 unavailable` and keeps the request. One record that arrives
-between two reads of the page does not refuse a tap. The site cannot see
+answers `503 unavailable` and keeps the request. For an answer, the card
+becomes tappable again and prompts the reader to retry in a moment. One record
+that arrives between two reads of the page does not refuse a tap. The site cannot see
 records already in flight against the remaining credit: the workstation
 reserves the receipt's record before it writes an answer and, without room,
-refuses `not-taken` and writes nothing.
+refuses `not-taken` and writes nothing. That receipt leaves the card closed
+and directs the reader to the terminal.
 
 Send preserves whitespace and Unicode. Blank text, control characters and
 multiline input are unsupported. The HTTP body is limited to 16 KiB. Remote
