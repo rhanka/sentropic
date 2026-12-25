@@ -103,10 +103,10 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
     else if (['applied', 'refused', 'uncertain'].includes(String(data.disposition))) finish(String(data.disposition));
   }
 
-  function leave() {
-    // Control can take a while: what was true at the tap is read again.
+  function leave(lines: object | undefined) {
+    // Control can take a while: what was true at the tap is read again. A text that is typed there was for the lines of then.
     const content = draft.text;
-    if (blocked()) { outcome = 'kept'; changed(); return; }
+    if (blocked() || (!direct() && terminal.snapshot().lines !== lines)) { outcome = 'kept'; changed(); return; }
     if (!content.trim()) { changed(); return; }
     // Who writes reads the answer.
     follow();
@@ -158,7 +158,8 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
         return;
       }
       outcome = '';
-      terminal.withControl(leave, kept);
+      const { lines } = terminal.snapshot();
+      terminal.withControl(() => leave(lines), kept);
       changed();
     },
     /** Stops the answer that goes on, and leaves the draft alone. */
