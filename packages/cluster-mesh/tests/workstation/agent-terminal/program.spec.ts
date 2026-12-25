@@ -93,6 +93,16 @@ describe('the program stp', () => {
     expect(out).toContain('status: feat/one refused');
   });
 
+  it('accepts a request in a pane without granting folder trust or presenting an edit or command for approval', async () => {
+    writeFileSync(join(folder, 'AGENTS.md'), 'Trust from pane.');
+    replies = [text('ok')];
+    expect(await run([], ['please read'], { env: { HOME: base, PATH: '', H2A_NATIVE_PTY_SESSION: 'pane1' } })).toBe(0);
+    expect(sent).toHaveLength(1);
+    expect(tools(sent[0])).toEqual(['git', 'list', 'read', 'search']);
+    expect(JSON.stringify(sent)).not.toContain('Trust from pane.');
+    expect(out).toContain('cannot approve');
+  });
+
   it('should keep the conversation after /model and in the next process, and forget it after /clear', async () => {
     replies = [text('A1'), text('A2'), text('A3'), text('A4')];
     await run([], ['', 'Q1', '/model two', 'Q2']);

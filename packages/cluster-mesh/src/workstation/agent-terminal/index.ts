@@ -75,7 +75,8 @@ export async function runStp(argv: readonly string[], options: ProgramOptions = 
   const absent = options.absent === undefined ? ownerAbsent(presenceFacts()) : options.absent;
   const conducts = request.do === 'talk' && request.conductor === true;
   // Nothing asks the owner in a conductor: it gets the tools that read, and no other.
-  const canAsk = absent === null && !script && !conducts;
+  // Bytes on a shared pane can request work, but cannot authorize an edit or a command.
+  const canAsk = absent === null && !script && !conducts && !env.H2A_NATIVE_PTY_SESSION;
   let loop: Loop | null = null, leaving = false;
   const release: (() => void)[] = [];
   try {
@@ -121,7 +122,7 @@ export async function runStp(argv: readonly string[], options: ProgramOptions = 
       keyboard,
       store: store!, models, conductor, branch: () => branchOf(folder),
       memory: (provider) => createMemory({ folder, provider, env, notice: (text) => screen.line('notice', text) }),
-      commandsMissing: async () => (canAsk ? await hands!.commandsMissing() : absent ?? TEXTS.conductorReads),
+      commandsMissing: async () => (canAsk ? await hands!.commandsMissing() : absent ?? (conducts ? TEXTS.conductorReads : TEXTS.paneReads)),
       openLoop: ({ session, model, memory, instructions }) => loop = createLoop({
         createAgent: createAgent!, session, model, access: models, screen, env,
         hands: conductor ? [...hands!.hands, conductor.hand] : hands!.hands,
