@@ -682,10 +682,16 @@ test('site stop is silent until close and the same share returns on retry after 
   await desk.closed;
   assert.deepEqual(desk.records(), before);
   assert.equal(reply.status, 200);
-  const answer = await reply.json();
-  assert.equal(answer.persisted, true);
-  assert.equal(answer.orderId, orderId);
-  assert.equal('workstationAcked' in answer, false);
+  const expected = { orderId, ok: true, fenced: true, persisted: true, enforced: true,
+    stateGeneration: String(live.controlState.snapshot().stateGeneration) };
+  assert.deepEqual(await reply.json(), expected);
+  // The new page repeats the same order in both the header and the JSON body.
+  const replay = await live.request('/api/v1/kill', {
+    method: 'POST', headers: { 'Idempotency-Key': orderId, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ orderId, revokeKey: false }),
+  });
+  assert.equal(replay.status, 200);
+  assert.deepEqual(await replay.json(), expected);
   assert.equal(await ready(), 503);
   assert.deepEqual(live.controlState.snapshot().revokedNodeFingerprints, []);
   for (let i = 0; i < 2; i++) {

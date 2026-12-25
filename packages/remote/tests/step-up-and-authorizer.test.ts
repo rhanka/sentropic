@@ -714,7 +714,7 @@ test('SAT-07, SAT-09 & SAT-11: 2FA-gated recovery over the live socket, legacy s
   assert.equal(killRes.status, 200);
   const killBody = await killRes.json();
   assert.equal(killBody.fenced, true);
-  assert.equal('workstationAcked' in killBody, false);
+  assert.equal(killBody.workstationAcked, false);
   assert.equal(auditRows.some(row => row.event === 'revoke-request-ignored'), false);
   assert.equal(typeof killBody.stateGeneration, 'string');
   assert.equal(controlState.snapshot().mode, 'killed');
@@ -755,7 +755,7 @@ test('SAT-07, SAT-09 & SAT-11: 2FA-gated recovery over the live socket, legacy s
   }));
   assert.equal(legacy.status, 200);
   const stop = await legacy.json();
-  assert.deepEqual([stop.fenced, stop.persisted, 'workstationAcked' in stop], [true, true, false]);
+  assert.deepEqual([stop.fenced, stop.persisted, stop.workstationAcked], [true, true, false]);
   assert.equal(controlState.snapshot().killed, true);
   assert.deepEqual(controlState.snapshot().revokedNodeFingerprints, []);
   assert.match(stop.orderId, /^[A-Za-z0-9_-]{22}$/u);
