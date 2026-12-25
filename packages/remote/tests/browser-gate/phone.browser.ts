@@ -268,6 +268,38 @@ test('should keep the lines of a long answer that the phone does not get again, 
   await page.screenshot({ path: '/shots/phone-reader-end.png' });
 });
 
+test('should keep the line under the eyes of who reads after a missing part, when a newer reading brings this part', async (t) => {
+  const line = (day: number) => `Day ${day}: what changed, and its total.`;
+  /** These days as one answer of the workstation, under the name that it gives to it. */
+  const days = (name: string, from: number, to: number) => {
+    const turn = tape(name);
+    for (let day = from; day <= to; day++) turn.emit('content_delta', { delta: `- ${line(day)}\n` });
+    return turn.events;
+  };
+  const session = await opened(t, days('first', 1, 60));
+  const { page, desk, conversation, thread } = session;
+  const written = (day: number) => page.waitForFunction((words) => document.querySelector('#conversation')!.textContent!.includes(words), line(day), { timeout: 5_000 });
+  const again = (events: readonly ChatEvent[]) => cut(session, async () => {
+    await page.locator('[slot=header-actions]').getByText(fr('terminal.resuming')).waitFor({ timeout: 5_000 });
+    desk.share(events);
+  });
+  await written(60);
+  await again(days('end', 71, 130));
+  await written(130);
+  assert.equal(await conversation.getByText(fr('chat.gap')).count(), 1);
+  const { x, y, width, height } = (await thread.boundingBox())!;
+  await swipe(page, { x: x + width / 2, y: y + height / 3 }, { y: height / 2 });
+  await conversation.getByRole('button', { name: fr('chat.latest') }).waitFor({ timeout: 2_000 });
+  const before = (await placeOf(page, line(115)))!;
+  assert.ok(before.y > 0 && before.y < height, 'the line is on screen');
+  await again(days('whole', 50, 135));
+  await written(135);
+  assert.deepEqual(await placeOf(page, line(115)), before);
+  const words = (await conversation.textContent())!;
+  const times = Array.from({ length: 135 }, (_, day) => words.split(line(day + 1)).length - 1);
+  assert.deepEqual([times, words.includes(fr('chat.gap'))], [Array(135).fill(1), false], 'each line once, and nothing is missing');
+});
+
 test('should leave the terminal to a person who types there when its conversation is known only then', async (t) => {
   let come = () => {};
   const known = new Promise<void>((resolve) => { come = resolve; });
