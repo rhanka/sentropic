@@ -23,8 +23,7 @@ import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { closeSync, constants, lstatSync, openSync } from "node:fs";
 import { resolveMutationFlock } from "../handover/mutation.js";
-import { privateJson } from "../../../remote-setting.js";
-import { ensureDurableDirectory, replaceDurably, syncDirectory } from "../identity/durable.js";
+import { ensureDurableDirectory, replaceDurably } from "../identity/durable.js";
 import { join } from "node:path";
 import { remoteControlKillFlagFile, resolveShareServingStatePath, type ServingDisabledReason } from "../../../../consent/stop-state.js";
 import { drainHandoffs } from "../../../../conversation/handoff.js";
@@ -79,20 +78,8 @@ function writeDisabledState(root: string, dir: string, now: number, reason: Serv
     requiresFreshUp: true
   };
   drainHandoffs(root, "immediate");
-  const file = resolveShareServingStatePath(root);
-  if (reason === "down") {
-    // The caller may have latched first. Down records are synced before
-    // rename. Confirm the directory even if its earlier sync failed.
-    let prior;
-    try { prior = privateJson(file); } catch { /* Replace missing or unsafe state. */ }
-    if (prior?.version === 1 && prior.serving === false && prior.reason === "down" &&
-        prior.requiresFreshUp === true && typeof prior.updatedAt === "string") {
-      syncDirectory(dir);
-      drainHandoffs(root, "immediate");
-      return { ...state, updatedAt: prior.updatedAt };
-    }
-  }
-  writeAtomic(dir, file, state);
+  // Even a repeated down must invalidate the stamp captured by a starting worker.
+  writeAtomic(dir, resolveShareServingStatePath(root), state);
   drainHandoffs(root, "immediate");
   return state;
 }
@@ -110,7 +97,8 @@ export function stopStamp(root: string): string {
  * Clear the latch — only from a fresh interactive `up`, after the caller has
  * verified native denial. Never called from a reconnect or a startup path.
  */
-export function enableRemoteControlServing(root: string, now: number = Date.now(), pairing?: string, admit: () => boolean = () => true): StoredServingState | undefined {
+export function enableRemoteControlServing(root: string, now: number = Date.now(), pairing?: string,
+  admit: () => boolean = () => true, afterWrite?: (root: string) => void): StoredServingState | undefined {
   const dir = join(root, "remote-control");
   const state: StoredServingState = {
     version: 1,
@@ -121,6 +109,7 @@ export function enableRemoteControlServing(root: string, now: number = Date.now(
   return withServingLock(dir, () => {
     if (!admit()) return;
     writeAtomic(dir, resolveShareServingStatePath(root), state);
+    afterWrite?.(root);
     return state;
   });
 }

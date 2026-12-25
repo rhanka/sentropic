@@ -582,12 +582,8 @@ export function createRemoteUpRunner(options: RemoteUpRunnerOptions): RemoteUpRu
         const revocation = revokeAllShareOptIns(options, "start");
         if (!revocation.ok) return revocation;
         revokedOnStart = revocation.revoked;
-        const admit = () => {
-          if (stopped()) return false;
-          if (options.worker) clearRemoteControlKillFlag(options.root);
-          return true;
-        };
-        if (options.interactive && !enableRemoteControlServing(options.root, Date.now(), pairingScope(paths.enrolment), admit)) {
+        if (options.interactive && !enableRemoteControlServing(options.root, Date.now(), pairingScope(paths.enrolment),
+          () => !stopped(), options.worker ? clearRemoteControlKillFlag : undefined)) {
           return { ok: false, reason: "local-stop-changed" };
         }
       }
