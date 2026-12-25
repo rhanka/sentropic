@@ -53,11 +53,16 @@ it('serializes two real processes across both requests and reuses the committed 
   }
 }, 30_000);
 
-const storage = vi.hoisted(() => ({ type: 0x2fc12fc1 }));
-vi.mock('node:fs', async original => ({
-  ...await original<typeof import('node:fs')>(),
-  statfsSync: () => ({ type: storage.type }),
-}));
+const storage = vi.hoisted(() => ({ type: 0x2fc12fc1, machineId: 'a1'.repeat(16) }));
+vi.mock('node:fs', async original => {
+  const fs = await original<typeof import('node:fs')>();
+  return {
+    ...fs,
+    statfsSync: () => ({ type: storage.type }),
+    readFileSync: (path: string, ...rest: []) =>
+      path === '/etc/machine-id' ? storage.machineId : fs.readFileSync(path, ...rest),
+  };
+});
 
 it.each([0x2fc12fc1, 0x6969, 0x794c7630, 0x01021994, 0xf15f])(
   'requires proof of death on filesystem %i, even for an old owner', async type => {
@@ -66,6 +71,7 @@ it.each([0x2fc12fc1, 0x6969, 0x794c7630, 0x01021994, 0xf15f])(
     link.client.stop();
     const path = join(link.box.base, 'renewal.lock');
     const self = makeLockRec('a'.repeat(32));
+    expect(self).toMatchObject({ host: storage.machineId, hostKind: 'machine-id' });
     const put = (pid: number, boot = self.boot) => writeFileSync(path, JSON.stringify({
       hostname: hostname(), pid, startedAt: '2000-01-01', provenance: { ...self, pid, boot },
     }));
@@ -79,3 +85,23 @@ it.each([0x2fc12fc1, 0x6969, 0x794c7630, 0x01021994, 0xf15f])(
     put(2_147_483_647);
     await expect(take()).resolves.toBe('entered');
   });
+
+it('requires a strong owner identity even after reboot on a local filesystem', async () => {
+  storage.type = 0xef53;
+  const link = await pairingSite();
+  link.client.stop();
+  const path = join(link.box.base, 'renewal.lock');
+  const self = makeLockRec('b'.repeat(32));
+  const boot = '11111111-1111-4111-8111-111111111111';
+  expect(self.boot).not.toBe(boot);
+  const put = (hostKind: 'weak' | 'machine-id') => writeFileSync(path, JSON.stringify({
+    hostname: hostname(), pid: process.pid, startedAt: '2000-01-01', provenance: { ...self, hostKind, boot },
+  }));
+  const take = () => withLock(path, () => 'entered', { timeoutMs: 200, pollMs: 5 });
+  put('weak');
+  const original = readFileSync(path);
+  await expect(take()).rejects.toMatchObject({ name: 'LockTimeoutError' });
+  expect(readFileSync(path)).toEqual(original);
+  put('machine-id');
+  await expect(take()).resolves.toBe('entered');
+});
