@@ -217,6 +217,7 @@ export const messages = {
   // Empty page
   'empty.resuming': { en: 'The site resumes by itself.', fr: 'Le site reprend seul.' },
   'empty.none': { en: 'No workstation connected.', fr: 'Aucun poste connecté.' },
+  'empty.guide': { en: 'Commands to run on the workstation', fr: 'Commandes à lancer sur le poste' },
   // The program of the workstation starts empty: it is started first, then each session is shared again, then it opens here.
   'empty.lines': { en: 'In a terminal there, in this order. Line 1 is needed only once in each terminal.', fr: 'Dans un terminal, dans cet ordre. La ligne 1 ne sert qu’une fois par terminal.' },
   'empty.redo': { en: 'If the workstation is not back after one minute, do lines 2 and 3 again.', fr: 'Si le poste n’est pas revenu au bout d’une minute, refais les lignes 2 et 3.' },

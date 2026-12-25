@@ -68,13 +68,18 @@ st-chat-code-workspace > #main-panel {
 }
 #main-panel[data-split=true] { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
 #main-panel > [slot=header-actions] { grid-column: 1 / -1; flex-wrap: wrap; }
-#main-panel > [slot=empty] { grid-row: 1 / -1; align-self: safe center; counter-reset: remote-step; min-inline-size: 0; }
+#main-panel > [slot=empty] { grid-row: 1 / -1; align-self: safe center; min-inline-size: 0; }
 #main-panel pre, #main-panel strong { white-space: pre-wrap; overflow-wrap: anywhere; }
 /* A command stays inside its card on a phone, and all of it can be read: the panel scrolls, not the block. */
-#main-panel > [slot=empty] pre { inline-size: 100%; max-block-size: none; min-inline-size: 0; padding-inline: .875rem; }
-#main-panel > [slot=empty] code { white-space: inherit; }
-#main-panel > [slot=empty] p { text-wrap: balance; }
+#main-panel :is([slot=empty], .remote-guide) pre { inline-size: 100%; max-block-size: none; min-inline-size: 0; padding-inline: .875rem; }
+#main-panel :is([slot=empty], .remote-guide) code { white-space: inherit; }
+#main-panel :is([slot=empty], .remote-guide) p { text-wrap: balance; }
+/* Beside an open session they unfold in a part of the page that scrolls, and the screen of the session stays in sight. */
+#main-panel .remote-guide { flex: 1 0 100%; max-block-size: 50dvh; min-inline-size: 0; overflow: auto; }
+.remote-guide > summary { cursor: pointer; padding-block: .75rem; }
+.remote-guide > * + * { margin-block-start: var(--st-spacing-2); }
 /* One numbering for all the steps of the page. A number is not a part of its command: it is never selected nor copied. */
+[slot=empty], .remote-guide { counter-reset: remote-step; }
 .remote-step { counter-increment: remote-step; display: block; padding-inline-start: 1.75em; position: relative; }
 .remote-step + .remote-step { margin-block-start: .5em; }
 .remote-step::before { color: var(--st-semantic-text-secondary); content: counter(remote-step); inset-inline-start: 0; position: absolute; user-select: none; }
