@@ -120,6 +120,7 @@ export const messages = {
   // Session list and panes
   'sessions.title': { en: 'Sessions', fr: 'Sessions' },
   'sessions.close': { en: 'Close', fr: 'Fermer' },
+  'sessions.back': { en: 'Back to the sessions', fr: 'Revenir aux sessions' },
   // An empty list says why, and what to do next.
   'sessions.loading': { en: 'Loading your sessions…', fr: 'Chargement de tes sessions…' },
   'sessions.none': {
