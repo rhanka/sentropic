@@ -6,6 +6,8 @@ import {
 } from './claude-record.js';
 import { extractText, splitText, wireId, wireToolName } from './wire-text.js';
 import { LIVE_BYTES, livePiece, livePrefix, type LiveText } from './live-text.js';
+import { screened } from './masking.js';
+import { screenedEvent } from './wire-screen.js';
 
 export type TurnEvent = {
   [K in keyof SxData]: { readonly turnId: string; readonly kind: K; readonly data: SxData[K] };
@@ -94,8 +96,8 @@ export class ClaudeTurns {
     if (prior && !confirms(value, prior)) return this.#gap();
     if (!prefix) return [];
     const delta = livePiece(value.slice(sent), update.end);
-    const event = { turnId: this.#turn, kind: 'content_delta' as const, data: { delta } };
     if (!delta) return [];
+    const event = screenedEvent(this.#turn, 'content_delta', { delta });
     this.#moreText = true;
     if (!fits(event)) return [];
     const length = sent + delta.length;
@@ -106,8 +108,8 @@ export class ClaudeTurns {
 
   #gap(): TurnEvent[] {
     this.#preview = null;
-    return [{ turnId: 'view:display-gap', kind: 'status',
-      data: { status: 'gap', metadata: { reason: 'display-conflict', liveBoundary: 0 } } }];
+    return [screenedEvent('view:display-gap', 'status',
+      { status: 'gap', metadata: { reason: 'display-conflict', liveBoundary: 0 } })];
   }
 
   end(reason: FinishReason = this.#ending ?? 'unknown'): TurnEvent[] {
@@ -121,7 +123,7 @@ export class ClaudeTurns {
     this.#partial = false;
     this.#prompt = '';
     this.#lastFinished = undefined;
-    return turnId === null ? [] : [{ turnId, kind: 'done', data: { finishReason: reason } }];
+    return turnId === null ? [] : [screenedEvent(turnId, 'done', { finishReason: reason })];
   }
 
   read(line: Line): TurnEvent[] {
@@ -142,8 +144,8 @@ export class ClaudeTurns {
       const events = this.end(this.#ending ?? 'stop');
       this.#turn = id;
       this.#prompt = string(record.promptId);
-      const metadata = { messageId: id, ...extractText(prompt) };
-      return [...events, { turnId: id, kind: 'status', data: { status: 'user_message', metadata } as SxData['status'] }];
+      const metadata = { messageId: id, ...extractText(screened(prompt)) };
+      return [...events, screenedEvent(id, 'status', { status: 'user_message', metadata } as SxData['status'])];
     }
 
     // Claude can repeat the message's stop reason on the thinking row before its text.
@@ -164,7 +166,7 @@ export class ClaudeTurns {
       if (!this.#turn) {
         this.#partial = true;
         this.#prompt = string(record.promptId);
-        events.push({ turnId: id, kind: 'status', data: { status: 'started', metadata: {} } });
+        events.push(screenedEvent(id, 'status', { status: 'started', metadata: {} }));
       }
       this.#turn ??= id;
     }
@@ -176,10 +178,16 @@ export class ClaudeTurns {
     for (const block of blocks) {
       if (block.type === 'tool_use' && string(block.id)) this.#tools.set(wireId(string(block.id)), false);
     }
-    for (const block of shown) {
+    for (let i = 0; i < shown.length; i++) {
+      const block = shown[i]!;
       if (block.type === 'text') {
-        const final = visibleText(string(block.text));
-        this.#sourceTail = inlineImageTail(this.#sourceTail + final);
+        // A password may follow its label by two newlines. Treat adjacent
+        // paragraphs as one display unit, retaining original block indices.
+        const paragraphs = [visibleText(string(block.text))];
+        while (shown[i + 1]?.type === 'text') paragraphs.push(visibleText(string(shown[++i]!.text)));
+        const raw = paragraphs.join('\n\n');
+        this.#sourceTail = inlineImageTail(this.#sourceTail + raw);
+        const final = screened(raw);
         this.#lastFinished = { step: this.#preview?.step ?? this.#step, text: final.slice(0, LIVE_BYTES) };
         if (withholdText) continue;
         // A URL parser ignores newlines. Separate two innocent pieces made
@@ -202,7 +210,7 @@ export class ClaudeTurns {
           }
           this.#preview = null;
         }
-        for (const delta of splitText(text)) events.push({ turnId, kind: 'content_delta', data: { delta } });
+        for (const delta of splitText(text)) events.push(screenedEvent(turnId, 'content_delta', { delta }));
         this.#textTail = inlineImageTail((this.#textTail ?? '') + separator + final);
       } else {
         this.#textTail = null;
@@ -211,7 +219,7 @@ export class ClaudeTurns {
       }
     }
     if (record.isApiErrorMessage === true) {
-      events.push({ turnId, kind: 'error', data: { code: 'failed' } });
+      events.push(screenedEvent(turnId, 'error', { code: 'failed' }));
       this.#ending = 'error';
     } else this.#ending = FINISH.get(string(message.stop_reason)) ?? null;
     return events;
@@ -220,15 +228,15 @@ export class ClaudeTurns {
   #tool(turnId: string, block: Fields): TurnEvent[] {
     const toolCallId = wireId(string(block.id));
     this.#tools.set(toolCallId, true);
-    const input = JSON.stringify(block.input ?? {});
+    const input = screened(JSON.stringify(block.input ?? {}));
     const preview = extractText(input, 16_384);
     const [argumentsText = '', ...rest] = splitText(preview.text);
-    const events: TurnEvent[] = [{ turnId, kind: 'tool_call_start',
-      data: { toolCallId, name: wireToolName(string(block.name)), argumentsText } }];
+    const events: TurnEvent[] = [screenedEvent(turnId, 'tool_call_start',
+      { toolCallId, name: wireToolName(string(block.name)), argumentsText })];
     rest.forEach((delta, index) => {
       const cut = preview.truncated && index === rest.length - 1
         ? { truncated: true as const, originalBytes: Buffer.byteLength(input) } : {};
-      events.push({ turnId, kind: 'tool_call_delta', data: { toolCallId, delta, ...cut } });
+      events.push(screenedEvent(turnId, 'tool_call_delta', { toolCallId, delta, ...cut }));
     });
     return events;
   }
@@ -243,16 +251,16 @@ export class ClaudeTurns {
     if (!this.#turn || !visible) return [];
     this.#textTail = null;
     this.#sourceTail = '';
-    const { text: output, ...cut } = extractText(resultText(block));
-    return [{ turnId: this.#turn, kind: 'tool_call_result', data: {
+    const { text: output, ...cut } = extractText(screened(resultText(block)));
+    return [screenedEvent(this.#turn, 'tool_call_result', {
       toolCallId, output, isError: block.is_error === true, ...cut,
-    } as SxData['tool_call_result'] }];
+    } as SxData['tool_call_result'])];
   }
 
   #oversized(line: Line): TurnEvent[] {
     // Never forward any text from a fragment, including an unverified identifier.
     const cut = { truncated: true as const, originalBytes: line.bytes };
     this.#turn ??= `at:${line.start}`;
-    return [{ turnId: this.#turn, kind: 'content_delta', data: { delta: '', ...cut } }];
+    return [screenedEvent(this.#turn, 'content_delta', { delta: '', ...cut })];
   }
 }
