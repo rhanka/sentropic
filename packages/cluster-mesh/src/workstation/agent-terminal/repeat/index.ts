@@ -12,21 +12,25 @@ export function repeat(session: Session, model: () => ModelRow, screen: Screen, 
   const text = loopText(env);
   let reason: Reason | undefined = 'resume', failures = 0;
   const native = () => !!programOf(model().id, model().provider);
-  function show() {
+  let pending = !!session.schedule;
+  async function show(mode: 'check' | 'accept' | 'tick' = 'check') {
     const plan = session.schedule;
     if (!plan) return screen.line('notice', text.off);
     const budget = session.loopBudget;
-    if (!reason && !native() && !budget.allowPaid) reason = 'paid';
+    if (await budget.check(native(), mode === 'accept')) screen.line('notice', text.accepted);
+    if (mode === 'check' && reason && ['paid', 'lost', 'turnsPerHour', 'turnsPerDay', 'tokensPerHour', 'tokensPerDay'].includes(reason))
+      reason = 'ready';
+    reason = budget.reason ?? reason;
     screen.line(reason && reason !== 'resume' ? 'warning' : 'notice',
-      text.line(plan, native(), reason, budget.daily.turns ? budget.daily : undefined));
+      text.line(plan, native(), reason, reason === 'storage' ? undefined : budget.daily));
   }
 
-  async function save(plan: Schedule | null) {
+  async function save(plan: Schedule | null, accept = false) {
     reason = 'storage';
     await session.append({ type: 'schedule', plan });
     failures = 0;
     reason = undefined;
-    show();
+    await show(accept ? 'accept' : 'check');
   }
 
   async function command(rest: string) {
@@ -35,15 +39,18 @@ export function repeat(session: Session, model: () => ModelRow, screen: Screen, 
     if (rest === 'off') return plan ? save(null) : show();
     if (rest === 'on') {
       if (!plan || !reason) return show();
-      return save({ ...plan, next: Date.now() + plan.minutes * minute });
+      return save({ ...plan, next: Date.now() + plan.minutes * minute }, reason === 'lost');
     }
     const match = /^(\d{1,4})(m|h)\s+([\s\S]+)$/.exec(rest);
     const minutes = match ? Number(match[1]) * (match[2] === 'h' ? 60 : 1) : 0;
     if (!match || minutes < 5 || minutes > 1440 || !match[3].trim()) return screen.line('warning', text.usage);
-    await save({ minutes, instruction: masked(match[3].trim()), next: Date.now() + minutes * minute });
+    const instruction = masked(match[3].trim());
+    if (instruction !== match[3].trim()) screen.line('warning', text.masked);
+    await save({ minutes, instruction, next: Date.now() + minutes * minute });
   }
 
   async function read(keyboard: Keyboard) {
+    if (pending) { pending = false; await show(); }
     const plan = session.schedule;
     if (!plan || reason) return keyboard.read('> ');
     const wake = new AbortController();
@@ -62,23 +69,27 @@ export function repeat(session: Session, model: () => ModelRow, screen: Screen, 
   async function tick(poll: () => Promise<unknown>, run: (instruction: string) => Promise<TurnEnd>) {
     const plan = session.schedule;
     if (!plan || reason || plan.next > Date.now()) return;
-    await poll();
     const budget = session.loopBudget;
     try {
+      await poll();
       if (await budget.begin(native())) {
         const period = plan.minutes * minute;
         const late = Math.max(0, Date.now() - plan.next);
+        reason = 'storage';
         await session.append({ type: 'tick', next: plan.next + (1 + Math.floor(late / period)) * period });
+        reason = undefined;
         const end = await run(plan.instruction);
         failures = end.status === 'failed' ? failures + 1 : 0;
         if (failures >= 3) reason = 'failures';
-        else if (end.status === 'failed' && !budget.reason && end.cause) screen.line('error', end.cause);
+        if (end.status === 'failed' && end.cause) screen.line('error', masked(end.cause));
       }
       reason ??= budget.reason;
-    } catch { reason = 'storage'; }
-    show();
+    } catch (error) {
+      reason ??= 'error';
+      screen.line('error', masked(error instanceof Error ? error.message : String(error)));
+    }
+    await show('tick');
   }
 
-  if (session.schedule) show();
-  return { command, read, tick, modelChanged() { if (session.schedule) show(); } };
+  return { command, read, tick, modelChanged() { pending = !!session.schedule; } };
 }
