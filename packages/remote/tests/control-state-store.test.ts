@@ -23,7 +23,6 @@ function createFakeControlPool() {
   let row: ControlStateRow = {
     killed: false,
     quarantined: false,
-    recovery_required: false,
     overlap_observed: false,
     revoked_node_fingerprints: [],
     state_generation: 0,
@@ -45,14 +44,18 @@ function createFakeControlPool() {
       }
       if (sql === controlStateRestrictSql) {
         if (!tableExists) throw new Error('relation does not exist');
-        const [kill, quarantine, recovery, overlap, revoked, updatedAt] = values as [
-          boolean, boolean, boolean, boolean, string[], string,
+        const [kill, quarantine, orderId, overlap, revoked, updatedAt] = values as [
+          boolean, boolean, string, boolean, string[], string,
         ];
         row = {
           ...row,
           killed: row.killed || kill,
           quarantined: row.quarantined || quarantine,
-          recovery_required: row.recovery_required || recovery,
+          control_orders: { ...row.control_orders, [orderId]: {
+            operation: kill ? 'killed' : 'quarantined', generation: String(Number(row.state_generation) + 1),
+            outcome: 'applied', revoked,
+          } },
+          last_stop: values[6] ?? row.last_stop,
           overlap_observed: row.overlap_observed || overlap,
           // Array union: a fingerprint is only ever added, never removed.
           revoked_node_fingerprints: [...new Set([...(row.revoked_node_fingerprints ?? []), ...revoked])].sort(),
@@ -61,7 +64,7 @@ function createFakeControlPool() {
         };
         // BLOCKER-4: the shipped statement returns the durable generation and
         // the store adopts it — the fake emulates that exact shape.
-        return { rows: [{ state_generation: row.state_generation }], rowCount: 1 };
+        return { rows: [{ ...row }], rowCount: 1 };
       }
       if (sql.startsWith('update remote.v1_control_state set ') && sql.includes('= false')) {
         if (!tableExists) throw new Error('relation does not exist');
@@ -71,7 +74,7 @@ function createFakeControlPool() {
         const [expectedGeneration, callerGeneration, callerBootId, pinnedKey] = values as [
           number, number, string, string,
         ];
-        const latch = (sql.match(/set (\w+) = false/u)?.[1] ?? '') as 'killed' | 'quarantined' | 'recovery_required';
+        const latch = (sql.match(/set (\w+) = false/u)?.[1] ?? '') as 'killed' | 'quarantined';
         const keyRevoked = (row.revoked_node_fingerprints ?? []).includes(pinnedKey);
         if (Number(row.state_generation) === expectedGeneration &&
             Number(row.broker_generation) === callerGeneration &&
@@ -337,16 +340,16 @@ test('BLOCKER-4: two restrictive transitions during an outage converge and recov
   );
   assert.equal(store.snapshot().stateGeneration, gen0, 'no invented generation while down');
 
-  // The database returns: one durable increment for both transitions, and the
+  // The database returns: one durable increment per order, and the
   // snapshot adopts exactly it — the post-recovery CAS matches first try.
   fake.setDbDown(false);
   assert.equal(await store.flushPending(), true);
-  assert.equal(fake.getRow().state_generation, gen0 + 1);
-  assert.equal(store.snapshot().stateGeneration, gen0 + 1);
+  assert.equal(fake.getRow().state_generation, gen0 + 2);
+  assert.equal(store.snapshot().stateGeneration, gen0 + 2);
   assert.equal(store.pendingRestrictive(), false);
   assert.deepEqual(
-    await store.permit('reactivate', gen0 + 1, key, caller),
-    { ok: true, stateGeneration: gen0 + 2 },
+    await store.permit('reactivate', gen0 + 2, key, caller),
+    { ok: true, stateGeneration: gen0 + 3 },
     'post-recovery CAS succeeds with the snapshot generation',
   );
 });

@@ -101,6 +101,32 @@ function openChannel(h: ObserveHarness, ch = 2): void {
   });
 }
 
+test('one sweep wakes a page connected during an authority gap without another event', () => {
+  let valid = false;
+  const authorityValid = () => valid;
+  const h = observeHarness({ authorityValid, isGenerationConfirmed: authorityValid });
+  const states = () => h.frames.filter(f => f.t === 'conn.state');
+  assert.equal(states().at(-1)?.reason, 'broker-generation-unconfirmed');
+  valid = true;
+  h.broker.sweep();
+  const state = states().at(-1)!;
+  assert.deepEqual([state.mode, state.latches, state.brokerFencePending], ['full', [], false]);
+  h.broker.sweep();
+  assert.equal(states().length, 2);
+});
+
+test('a sweep keeps a held channel fenced until the page closes it', () => {
+  const h = observeHarness();
+  h.setBarrier(false);
+  openChannel(h);
+  h.setBarrier(true);
+  h.broker.sweep();
+  assert.equal(h.frames.findLast(f => f.t === 'conn.state')?.reason, 'broker-fence-pending');
+  h.conn.receive({ t: 'term.close', ch: 2, sid: 'sess-1' });
+  h.broker.sweep();
+  assert.equal(h.frames.findLast(f => f.t === 'conn.state')?.mode, 'full');
+});
+
 test('MAJOR-1: a fenced broker refuses term.open and forwards nothing', () => {
   const h = observeHarness();
   h.setBarrier(false);
@@ -322,7 +348,7 @@ test('broker-superseded drops every channel synchronously even before socket clo
   assert.equal(h.frames.some(f => f.t === 'term.exit' || f.t === 'term.out' || f.t === 'term.gap'), false);
 });
 
-test('recovery-required on live output pauses immediately and only a confirmed reopen retries the cursor', async () => {
+test('a lost barrier on live output pauses immediately and only a confirmed reopen retries the cursor', async () => {
   const controlState = new InMemoryControlStateStore();
   const h = observeHarness({ controlState });
   openChannel(h);
@@ -336,15 +362,14 @@ test('recovery-required on live output pauses immediately and only a confirmed r
     firstSeq: seq, lastSeq: seq, seg: 0, segLast: true, dataB64: 'YQ==' });
   send(2, 1);
   const credits = h.trunkFrames.filter(f => f.t === 'credit');
-  const { stateGeneration } = await controlState.restrict('recovery_required');
+  h.setBarrier(false);
   send(2, 2);
   h.broker.sweep();
   h.broker.reconfirmObservations();
   send(2, 3);
-  assert.deepEqual(h.frames.filter(f => f.t === 'err').map(f => [f.code, f.retryable, f.resuming]),
-    [['recovery-required', true, true]]);
+  assert.equal(h.broker.needsReconfirmation(), true);
   assert.deepEqual(h.trunkFrames.filter(f => f.t === 'credit'), credits);
-  assert.equal((await controlState.permit('resume-after-unclean', stateGeneration, 'pinned')).ok, true);
+  h.setBarrier(true);
   h.broker.refreshConnState();
   send(2, 4);
   assert.equal(h.trunkFrames.filter(f => f.t === 'term.open').length, 1);
@@ -380,16 +405,6 @@ test('a workstation cannot trigger a broker recovery retry by naming the latch',
   assert.deepEqual(h.trunkFrames.filter(f => f.t === 'term.open').map(f => f.ch), [2, 3]);
   assert.deepEqual(h.frames.filter(f => f.t === 'err').map(f => [f.ch, f.retryable, f.resuming]),
     [[2, false, undefined], [3, false, undefined]]);
-
-  openChannel(h, 4);
-  const { stateGeneration } = await controlState.restrict('recovery_required');
-  h.receive({ t: 'err', ch: 4, code: 'recovery-required', retryable: false });
-  h.broker.reconfirmObservations();
-  assert.equal(h.trunkFrames.filter(f => f.t === 'term.open').length, 3);
-  assert.equal(h.frames.findLast(f => f.t === 'err')?.resuming, true);
-  assert.equal((await controlState.permit('resume-after-unclean', stateGeneration, 'pinned')).ok, true);
-  h.broker.reconfirmObservations();
-  assert.deepEqual(h.trunkFrames.filter(f => f.t === 'term.open').map(f => f.ch), [2, 3, 4, 5]);
 });
 
 for (const cause of ['session-expired', 'timebox-expired', 'restrictive-pending', 'killed', 'node-quarantined',
@@ -417,7 +432,7 @@ for (const cause of ['session-expired', 'timebox-expired', 'restrictive-pending'
       case 'killed': h.broker.killAll(); break;
       case 'node-quarantined': await controlState.restrict('quarantined'); h.broker.sweep(); break;
       case 'public-key-revoked':
-        await controlState.restrict('recovery_required', { revokeKeyFingerprint: 'pinned' });
+        await controlState.restrict('killed', { revokeKeyFingerprint: 'pinned' });
         h.broker.sweep();
         break;
       case 'not-opted-in':
@@ -446,7 +461,7 @@ for (const cause of ['session-expired', 'timebox-expired', 'restrictive-pending'
 
 for (const cause of ['killed', 'node-quarantined', 'public-key-revoked', 'timebox-expired', 'session-expired',
   'restrictive-pending'] as const) {
-  test(`a recovery hold ends immediately on ${cause} without delivering a byte`, async () => {
+  test(`a lease hold ends immediately on ${cause} without delivering a byte`, async () => {
     const controlState = new InMemoryControlStateStore();
     const h = observeHarness({ controlState, v1ExpiresAtMs: cause === 'timebox-expired' ? 1_000 : undefined });
     openChannel(h);
@@ -455,9 +470,7 @@ for (const cause of ['killed', 'node-quarantined', 'public-key-revoked', 'timebo
       size: { cols: 80, rows: 24 } });
     h.conn.receive({ t: 'credit', ch: 2, receivedThroughSeq: 0, receivedThroughBytes: 0,
       sendLimitSeq: 8, sendLimitBytes: 131_072 });
-    await controlState.restrict('recovery_required');
-    h.broker.sweep();
-    assert.deepEqual(h.frames.filter(f => f.t === 'err').map(f => [f.code, f.resuming]), [['recovery-required', true]]);
+    h.broker.invalidateAuthorizations('authority-expired');
     const output = () => h.receive({ t: 'term.out', ch: 2, sid: 'sess-1', incarnation: 'inc-1',
       firstSeq: 1, lastSeq: 1, seg: 0, segLast: true, dataB64: 'YQ==' });
     output();
@@ -465,7 +478,7 @@ for (const cause of ['killed', 'node-quarantined', 'public-key-revoked', 'timebo
     switch (cause) {
       case 'killed': await controlState.restrict('killed'); break;
       case 'node-quarantined': await controlState.restrict('quarantined'); break;
-      case 'public-key-revoked': await controlState.restrict('recovery_required', { revokeKeyFingerprint: 'pinned' }); break;
+      case 'public-key-revoked': await controlState.restrict('killed', { revokeKeyFingerprint: 'pinned' }); break;
       case 'session-expired': h.clock.advance(8 * 3_600_000); break;
       case 'timebox-expired': h.clock.advance(1_000); break;
       case 'restrictive-pending': controlState.setDbAvailable(false); break;
@@ -477,21 +490,6 @@ for (const cause of ['killed', 'node-quarantined', 'public-key-revoked', 'timebo
     assert.equal(h.frames.some(f => f.t === 'term.out'), false);
   });
 }
-
-test('a retryable workstation error cannot replace or repeat a recovery hint', async () => {
-  const controlState = new InMemoryControlStateStore();
-  const h = observeHarness({ controlState });
-  openChannel(h);
-  await controlState.restrict('recovery_required');
-  h.broker.sweep();
-  h.receive({ t: 'err', ch: 2, code: 'host-unavailable', retryable: true });
-  h.broker.sweep();
-  h.broker.reconfirmObservations();
-  assert.deepEqual(h.frames.filter(f => f.t === 'err').map(f => [f.code, f.retryable, f.resuming]),
-    [['recovery-required', true, true]]);
-  assert.equal(h.broker.needsReconfirmation(), true);
-  assert.equal(h.trunkFrames.filter(f => f.t === 'term.open').length, 1);
-});
 
 for (const code of ['killed', 'node-quarantined', 'public-key-revoked', 'restrictive-pending',
   'session-expired', 'timebox-expired', 'stale-incarnation', 'not-opted-in', 'opt-out']) {

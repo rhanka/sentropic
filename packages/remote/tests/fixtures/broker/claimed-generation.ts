@@ -12,7 +12,6 @@ export function fakeClaimedBrokerGeneration(clock: Clock): BrokerGeneration {
     brokerGeneration: 1,
     bootId: 'boot-test',
     runState: 'running',
-    recoveryRequiredAtBoot: false,
     confirmedAgeMs: 0,
     superseded: false,
     stateGeneration: 1,
@@ -29,7 +28,6 @@ export function fakeClaimedBrokerGeneration(clock: Clock): BrokerGeneration {
       claim: {
         brokerGeneration: 1,
         bootId: 'boot-test',
-        recoveryRequired: false,
         killed: false,
         quarantined: false,
         revokedNodeFingerprints: [],

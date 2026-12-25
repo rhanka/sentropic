@@ -133,6 +133,7 @@ test('the name of a terminal keeps the focus while its screen is blank, and give
   view.suspend();
   same(here(), name, 'a blank screen takes no focus');
   view.resume();
+  view.served();
   opens();
   receive(kept(1, 40));
   assert.equal(here()!.id, 'terminal-output');
@@ -140,6 +141,7 @@ test('the name of a terminal keeps the focus while its screen is blank, and give
   view.suspend();
   same(here(), name, 'a cut in the middle of a loss leaves nothing on the terminal that the person reads');
   view.resume();
+  view.served();
   opens({ latestSeq: 42 });
   receive(kept(1, 42));
   assert.equal(here()!.id, 'terminal-output');
@@ -171,6 +173,21 @@ test('a workstation that does not say where the output of now begins is not wait
     assert.equal(blank(), false);
     t.mock.timers.reset();
   }
+});
+
+test('a filled screen recovers without a loss warning and a later real gap still warns', t => {
+  const { receive, opens, said, shows } = opening(t);
+  opens();
+  receive(kept(1, 40), { t: 'term.gap', ch: 2, fromSeq: 41, toSeq: 46, filled: true });
+  assert.equal(said(), '');
+  opens({ gap: true, latestSeq: 47 });
+  receive(kept(47, 47));
+  assert.equal(shows(), '47-47 ');
+  assert.equal(said(), '');
+  receive({ t: 'term.gap', ch: 2, fromSeq: 48, toSeq: 49, filled: false });
+  assert.equal(said(), en('terminal.outputLost'));
+  opens({ gap: true, latestSeq: 50 });
+  assert.equal(said(), en('terminal.outputGap'));
 });
 
 test('after a loss at its start, an opening still goes on until the output of now is there', (t) => {
@@ -247,6 +264,7 @@ test('who has control and asks to see an opening before its end types nothing th
   view.suspend();
   assert.deepEqual([blank(), far()], [false, en('terminal.pastSeen', 50)], 'nor are they the ones of now during a cut');
   view.resume();
+  view.served();
   opens();
   receive({ t: 'term.in.synced', ch: 2, sid: address.sid, epoch: 1, syncedThroughInSeq: 0, evicted: false }, kept(21, 39));
   assert.deepEqual([types(page), far()], [[], en('terminal.pastSeen', 97)]);
@@ -310,8 +328,9 @@ test('a cut gives no opening up: the rest can come after it', (t) => {
   receive(kept(1, 20));
   view.suspend();
   lasts(3 * SILENT_MS);
-  assert.deepEqual([status(), blank(), said()], [en('terminal.offline'), true, '']);
+  assert.deepEqual([status(), blank(), said()], [en('terminal.resuming'), true, '']);
   view.resume();
+  view.served();
   opens();
   lasts(SILENT_MS - 1);
   assert.deepEqual([status(), blank(), said()], [en('terminal.opening'), true, '']);
@@ -393,8 +412,9 @@ test('a cut during an opening says the cut alone, then the opening goes on from 
   lasts();
   assert.equal(far(), en('terminal.past', 50));
   view.suspend();
-  assert.deepEqual([status(), far(), blank()], [en('terminal.offline'), undefined, true]);
+  assert.deepEqual([status(), far(), blank()], [en('terminal.resuming'), undefined, true]);
   view.resume();
+  view.served();
   opens({ latestSeq: 80 });
   receive(kept(21, 60));
   assert.deepEqual([status(), blank()], [en('terminal.opening'), true], 'the program went on meanwhile');
@@ -435,8 +455,9 @@ test('a cut takes nothing off a screen that is there: what came meanwhile is wri
   assert.deepEqual(seen(), [en('control.released'), true, ''], 'a program that has written nothing is open at once');
   receive(kept(1, 1));
   view.suspend();
-  assert.deepEqual(seen(), [en('terminal.offline'), false, '1-1 ']);
+  assert.deepEqual(seen(), [en('terminal.resuming'), false, '1-1 ']);
   view.resume();
+  view.served();
   opens({ latestSeq: 9 });
   assert.deepEqual(seen(), [en('control.released'), false, '1-1 ']);
   for (let at = 2; at <= 9; at++) {
