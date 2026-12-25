@@ -225,7 +225,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   let answering = false;
   let afterSeq: number | null = null;
   let receivedSegBytes = 0;
-  let recovery: { parts: Uint8Array[]; length: number; through?: number } | undefined;
+  let recovery: { parts: Uint8Array[]; length: number; through?: number; filled?: boolean } | undefined;
   let applying = false;
   let inSeq = 0;
   let ackThrough = 0;
@@ -1285,7 +1285,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
           }
           if (frame.gap || recovery) {
             recovery ??= { parts: [], length: 0 };
-            setText(outputStatus, 'terminal.outputGap');
+            if (!recovery.filled) setText(outputStatus, 'terminal.outputGap');
             // The loss goes up to the last record: nothing is left to come before the program writes again.
             if (recovery.through !== undefined && recovery.through >= frame.latestSeq) { recovery = undefined; uncover(true); }
           }
@@ -1389,14 +1389,15 @@ export function openTerminal(parent: HTMLElement, options: Options) {
           refresh();
           return;
         case 'term.gap':
-          recovery = { parts: [], length: 0, through: frame.toSeq };
+          recovery = { parts: [], length: 0, through: frame.toSeq, filled: frame.filled };
           applying = false;
           mapped = false;
           afterSeq = frame.toSeq;
           receivedSegBytes = 0;
           cancelStepUp();
           if (epoch !== undefined) note('terminal.resuming');
-          setText(outputStatus, 'terminal.outputLost');
+          if (!frame.filled) setText(outputStatus, 'terminal.outputLost');
+          else if (shows(outputStatus, 'terminal.outputGap') || shows(outputStatus, 'terminal.outputLost')) outputStatus.textContent = '';
           surface.reset();
           emptied++;
           refresh();

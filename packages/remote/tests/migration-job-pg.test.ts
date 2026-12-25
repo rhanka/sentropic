@@ -457,7 +457,7 @@ test('at 5900 ms the lease cuts keys, output, approvals, answers and stop until 
   assert.equal(phone.received.all('term.out').length, 1);
 });
 
-for (const outcome of ['live link', 'redial', 'withdrawal', 'owner stop'] as const) {
+for (const outcome of ['live link', 'redial', 'withdrawal', 'owner stop', 'cursor marker', 'gap flag'] as const) {
   test(`output during two failed heartbeats: ${outcome}`, { skip }, async t => {
     const { live, clock, phone, desk, ready, beat, epoch } = await controlledSite(t);
     const lines = ['before\n', 'during one\n', 'during two\n', 'after\n'];
@@ -466,6 +466,7 @@ for (const outcome of ['live link', 'redial', 'withdrawal', 'owner stop'] as con
     desk.output(lines[0]);
     await phone.received.next('term.out');
     const prefix = [[2, 1, lines[0]]];
+    if (outcome === 'cursor marker' || outcome === 'gap flag') desk.onResume(outcome);
     let stop: Promise<Response> | undefined;
     await blockHeartbeat(clock, async (actor, first) => {
       clock.advance(1_500);
@@ -514,8 +515,8 @@ for (const outcome of ['live link', 'redial', 'withdrawal', 'owner stop'] as con
       assert.deepEqual(output(), prefix);
       return;
     }
-    const next = outcome === 'live link' ? desk :
-      await workstation(t, live, ['s1'], 'state.active', undefined, undefined, undefined, epoch);
+    const next = outcome === 'redial'
+      ? await workstation(t, live, ['s1'], 'state.active', undefined, undefined, undefined, epoch) : desk;
     const request = await next.opening();
     assert.deepEqual([request.afterSeq, request.receivedSegBytes], [1, 0]);
     next.keep('s1', lines.slice(0, 3));
@@ -524,6 +525,7 @@ for (const outcome of ['live link', 'redial', 'withdrawal', 'owner stop'] as con
     await phone.received.next('term.out', frame => frame.lastSeq === 4);
     assert.deepEqual(output(), lines.map((text, i) => [2, i + 1, text]));
     for (const type of ['term.exit', 'term.gap', 'err']) assert.deepEqual(phone.received.all(type), []);
+    assert.deepEqual(phone.received.all('term.opened').map(f => f.gap), [false, false]);
   });
 }
 
