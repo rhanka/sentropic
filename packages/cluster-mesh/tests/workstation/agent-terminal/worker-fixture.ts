@@ -58,18 +58,19 @@ export function fixture() {
     return child;
   });
   const rows = new Map<string, GateReservation>();
+  const takeSlot = vi.fn((index: number): { index: number; fd: number } | undefined => ({ index, fd: 1 }));
   const probes = { freeDiskBytes: () => 100 * 1024 ** 3, scopeUnits: () => [], composeProjects: () => [], capacity };
   const group = vi.fn(() => '0::/user.slice/h2a-agents.slice');
   const pilot = createLanePilot({ policy, ipcSocket: {}, expectedUid: 42, peerCredReader: () => ({ uid: 42, pid: 123, gid: 42 }),
     readCgroup: group, admissionProbes: probes, doctorDeps: { nodeVersion: '24.18.0' }, supervisorDeps: {
       spawnImpl: launch as unknown as typeof spawn, capacity, admissionProbes: probes, gateDir: home,
-      gateDeps: { memAvailableKiB: () => 1e9, psiSomeAvg10: () => 0 },
+      gateDeps: { memAvailableKiB: () => 1e9, psiSomeAvg10: () => 0, pollMs: 1 },
       gateStore: { putReservation: r => rows.set(r.id, r), dropReservation: id => rows.delete(id),
-        listReservations: () => [...rows.values()], takeSlot: index => ({ index, fd: 1 }), dropSlot() {}, readQuotaBlock: () => undefined },
+        listReservations: () => [...rows.values()], takeSlot, dropSlot() {}, readQuotaBlock: () => undefined },
     } });
   const request: HeadlessLaneRequest = { profile: 'stp', laneName: 'job', conductor: 'test', role: 'review',
     worktree: folder, authorizedRepoRoot: home, model, maxDurationMs: 5000, maxTurns: 3, maxTokens: 50000, harness: { prompt } };
-  return { folder, stateDir, pilot, request, launch, onClose, fetch, find, response, settings, group, pane: () => pane,
+  return { folder, stateDir, pilot, request, launch, onClose, fetch, find, response, settings, group, takeSlot, pane: () => pane,
     run: (changes?: Partial<HeadlessLaneRequest>) => pilot.launchHeadlessLane({ ...request, ...changes }),
     clean() {
       rmSync(home, { recursive: true, force: true });
