@@ -100,7 +100,7 @@ st-chat-code-workspace > #main-panel {
 .remote-back > .st-tooltip__content { inset-inline: 0 auto; transform: none; }
 .remote-name { flex: 1 1 100%; line-height: 1.3; min-inline-size: 0; }
 .remote-name > strong { display: block; }
-.remote-state { font-size: .875rem; min-block-size: 1lh; }
+.remote-state { font-size: var(--remote-chat-detail-size); min-block-size: 1lh; }
 .remote-state > small { font-size: inherit; }
 .remote-work { color: var(--st-semantic-text-secondary); display: flex; gap: var(--st-spacing-2); }
 .remote-work > :last-child::first-letter { text-transform: uppercase; }
@@ -123,12 +123,15 @@ st-chat-code-workspace > #main-panel {
   #main-panel:has(> #terminal-panel[hidden]) > [slot=header-actions] > .st-filterBar:not(.remote-way, :has(> .remote-way:not([hidden]))) { display: none; }
 }
 #conversation, #terminal-panel { min-block-size: 0; min-inline-size: 0; overflow: auto; }
-#conversation, .remote-pane {
+#remote-root {
   /* The same 12 px body and 11 px detail sizes used by the production chat. */
   --remote-chat-text-size: var(--st-component-badge-fontSize, .75rem);
   --remote-chat-detail-size: var(--st-component-badge-sm-fontSize, .6875rem);
-  font-size: var(--remote-chat-text-size);
 }
+#conversation, .remote-pane { font-size: var(--remote-chat-text-size); }
+.remote-name > strong, .remote-tabs > .st-contentSwitcher__option, #main-panel > [slot=header-actions] .st-button,
+.remote-bar :is(button, a), st-chat-code-workspace > aside > .st-navShell__header button { font-size: var(--remote-chat-text-size); }
+.remote-tabs > .st-contentSwitcher__option, #main-panel > [slot=header-actions] .st-button { min-block-size: 44px; min-inline-size: 44px; }
 #conversation {
   display: flex;
   flex-direction: column;
@@ -154,9 +157,11 @@ st-chat-composer {
 }
 st-chat-composer textarea {
   background: transparent; border: none; box-sizing: border-box; color: inherit; field-sizing: content; flex: 1 1 0; font: inherit;
-  /* Keep iOS Safari from zooming the page when the field receives focus. */
-  font-size: 1rem;
+  font-size: var(--remote-chat-text-size);
   max-block-size: 9rem; min-block-size: 2.75rem; min-inline-size: 0; padding: .625rem var(--st-spacing-2); resize: none;
+}
+@supports (-webkit-touch-callout: none) {
+  st-chat-composer textarea { font-size: 16px; }
 }
 st-chat-composer textarea::placeholder { color: var(--st-semantic-text-muted); opacity: 1; }
 st-chat-composer > .st-button { block-size: 2.75rem; flex: none; inline-size: 2.75rem; padding: 0; }
@@ -247,10 +252,15 @@ st-chat-thread { display: block; min-inline-size: 0; }
   min-block-size: 2.75rem; padding: var(--st-spacing-2, .5rem) var(--st-spacing-1, .25rem); position: relative; text-align: start;
 }
 .remote-pane .st-agentRow > .st-chatSessionList__item {
-  display: grid;
-  gap: .125rem var(--st-spacing-2, .5rem);
-  padding: var(--st-spacing-2, .5rem) var(--st-spacing-1, .25rem);
+  display: flex; gap: var(--st-spacing-2, .5rem); padding: 0 var(--st-spacing-1, .25rem);
 }
+.remote-pane .st-chatSessionList__title { flex: 1 1 auto; }
+.remote-pane :is(.st-chatSessionList__meta, .st-chatSessionList__last) {
+  flex: 0 2 auto; flex-wrap: nowrap; min-inline-size: 0; overflow: hidden; white-space: nowrap;
+}
+.remote-pane :is(.st-chatSessionList__sign, .st-chatSessionList__end) { align-self: center; flex: none; }
+.remote-pane .st-chatSessionList__sign { order: -1; }
+.remote-pane .st-chatSessionList__agent { flex: none; }
 /* The tap belongs to the row, also when one of its texts changes under the finger. */
 .st-chatSessionList__item > * { pointer-events: none; }
 .st-chatSessionList__item:hover:not([aria-current], [aria-disabled]) { background: var(--st-component-control-hoverBackground, var(--st-semantic-surface-subtle)); }
@@ -421,5 +431,5 @@ st-chat-thread > .st-chatThread {
     animation: more-sessions linear both;
     animation-timeline: scroll(nearest block);
   }
-  @keyframes more-sessions { 0%, 95% { opacity: 1; } 100% { opacity: 0; } }
+  @keyframes more-sessions { 0%, 95% { opacity: 1; } 98%, 100% { opacity: 0; } }
 }

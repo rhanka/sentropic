@@ -31,8 +31,10 @@ export const engineeringPane: PaneFixture = {
   ],
   decisions: [
     { ...attribution, id: 'focus', title: 'Rendre le focus au bouton', impact: 'blocking' },
+    { ...attribution, agentRef: "Menu au clavier", id: "menu", title: "Valider le raccourci du menu", impact: "awaited" },
   ],
   tracking: [
     { ...attribution, id: 'keyboard', title: 'Rejouer les tests clavier', state: 'en cours', impact: 'undetermined' },
+    { ...attribution, id: "dialog", title: "Vérifier le focus du dialogue", state: "bloqué", impact: "undetermined" },
   ],
 };
