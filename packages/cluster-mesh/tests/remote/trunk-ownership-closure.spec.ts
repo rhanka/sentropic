@@ -578,6 +578,8 @@ describe('RM-C §8 operational ownership closure', () => {
       'workstation/conversation/journal.ts -> trunk/index.ts#acceptsSxWatch,isSxRecord,SxPermission,SxWatch,TRUNK_DAY1_RECORD_MAX_BYTES,trunkRecordJcsBytes [static-import]',
       'workstation/conversation/stream.ts -> trunk/index.ts#SxPermission,SxWatch [static-import]',
       'workstation/conversation/wait-notices.ts -> trunk/index.ts#SxPermission [static-import]',
+      'workstation/conversation/wire-screen.ts -> trunk/index.ts#isSxRecord,sanitizeTrunkLabel,SxEvent [static-import]',
+      'workstation/conversation/wire-text.ts -> trunk/index.ts#SxData,SxEvent [static-import]',
       'workstation/link/node-adapter.ts -> trunk/index.ts#createTrunkLinkOwner,TrunkAttachmentScope,TrunkInboundResult,TrunkLinkCapability,TrunkLinkOwner,TrunkLinkPhase,TrunkLinkTermination,TrunkOutboundResult,TrunkTransport [static-import]',
     ]);
     // A reference that looks operational must resolve; a broken one is a hole.
