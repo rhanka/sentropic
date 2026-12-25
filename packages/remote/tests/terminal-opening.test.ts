@@ -370,9 +370,9 @@ test('a text of the conversation does not wait for the lines of a terminal that 
   }
 });
 
-test('what the conversation sends too early for the workstation closes its way as a key does, until the output of now is there or nothing more comes', (t) => {
+test('what the conversation sends too early for the workstation closes its way as a key does, until the output of now is there: when it never comes, the page leaves a way out', (t) => {
   for (const asks of ['a text', 'a stop']) for (const comes of [true, false]) {
-    const { receive, opens, view, typed, lasts } = opening(t);
+    const { receive, opens, view, typed, lasts, status, said, root } = opening(t);
     const left: string[] = [];
     const done = (outcome: string) => { left.push(outcome); };
     const send = () => asks === 'a stop' ? view.interrupt(done) : view.submit('Now the month', done);
@@ -383,7 +383,10 @@ test('what the conversation sends too early for the workstation closes its way a
     receive({ t: 'term.in.ack', ch: 2, inSeq: 1, result: 'refused', reason: 'channel-not-ready' }, kept(21, 30));
     assert.deepEqual([send(), view.snapshot().writable, left, typed().length], [false, false, ['refused'], 1], asks);
     if (comes) receive(kept(31, 40)); else lasts(SILENT_MS);
-    assert.deepEqual([send(), view.snapshot().writable, typed().length], [true, true, 2], asks);
+    assert.deepEqual([send(), view.snapshot().writable, typed().length], comes ? [true, true, 2] : [false, false, 1], asks);
+    if (!comes) {
+      assert.deepEqual([status(), said(), button(root, en('terminal.retry')).hidden], [en('terminal.behindKeys'), en('terminal.outputPartial'), false]);
+    }
     t.mock.timers.reset();
   }
 });

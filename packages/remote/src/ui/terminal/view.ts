@@ -325,7 +325,6 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     // A cut has its own words, and the rest can come after it.
     if (!mapped || onHold) { opening.goOn(); return; }
     opening.stop();
-    behind = 0;
     setText(outputStatus, 'terminal.outputPartial');
     showNow();
   }
@@ -1085,7 +1084,6 @@ export function openTerminal(parent: HTMLElement, options: Options) {
       if (!waiting || epoch !== undefined) return;
       clearPending();
       uncertain = false;
-      behind = 0;
       lost = undefined;
       keptUntil = 0;
       delivery.textContent = '';
@@ -1353,7 +1351,8 @@ export function openTerminal(parent: HTMLElement, options: Options) {
           revoked = false;
           if (!onHold) mend();
           opened = frame;
-          behind = 0;
+          // The workstation is there again: it owes nothing more than the records up to this one.
+          if (behind) behind = ordinal(frame.latestSeq) && (afterSeq ?? 0) < frame.latestSeq ? frame.latestSeq : 0;
           viewRef = typeof frame.chatViewRef === 'string' && /^[A-Za-z0-9_-]{32}$/.test(frame.chatViewRef)
             ? frame.chatViewRef : undefined;
           mapped = true;
