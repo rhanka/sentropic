@@ -7,12 +7,6 @@ import { shared, until } from './broker.js';
 import { SESSION, user } from './fixtures.js';
 import { waiting } from './poll.js';
 
-const enabled = vi.hoisted(() => ({ value: true }));
-vi.mock('../../../src/workstation/conversation/approval.js', async original => ({
-  ...await original<typeof import('../../../src/workstation/conversation/approval.js')>(),
-  get SEND_ANSWERS() { return enabled.value; },
-}));
-
 const examples = JSON.parse(readFileSync(new URL('../../fixtures/ANSWER-EXAMPLES.json', import.meta.url), 'utf8'));
 const { cards, answers } = examples;
 const metadata = (record: any) => record.payload.data.metadata;
@@ -31,8 +25,8 @@ function expectedCard(key: string) {
   return content;
 }
 
-async function showing(key = 'bash', changes = {}) {
-  const t = await waiting();
+async function showing(key = 'bash', changes = {}, answersOff = false) {
+  const t = await waiting(8, true, undefined, answersOff);
   t.channel.withLease = async (_record, publish) => { publish(); return true; };
   const example = cards[key].ask;
   const asks = key === 'tooLarge' ? [writeRequest('x')] : example.asks;
@@ -106,22 +100,17 @@ it('withdraws a changed id during one wait, even when the arguments match', asyn
   expect(t.last()).not.toHaveProperty('requestId');
 });
 
-it('constant off: no id, no bit, all refused', async () => {
-  const actual = await vi.importActual<typeof import('../../../src/workstation/conversation/approval.js')>(
-    '../../../src/workstation/conversation/approval.js');
-  expect(actual.SEND_ANSWERS).toBe(false);
-  enabled.value = false;
-  try {
-    for (const { card, record } of answers) {
-      const t = await showing(card);
-      expect(metadata(t.sent[0])).toMatchObject({ completePermissionContext: 'unavailable', permissionResponse: 'unavailable' });
-      expect(t.last()).not.toHaveProperty('requestId');
-      expect(t.last().toolName).toBe(request(card).tool);
-      await t.answer(record);
-      expect(t.last().disposition).toBe('refused');
-      expect(existsSync(t.path('answer'))).toBe(false);
-    }
-  } finally { enabled.value = true; }
+it('answers.off leaves notices readable, with neither permission capability nor a usable request ID', async () => {
+  for (const { card, record } of answers) {
+    const t = await showing(card, {}, true);
+    expect(metadata(t.sent[0])).toMatchObject({ completePermissionContext: 'unavailable', permissionResponse: 'unavailable' });
+    expect(t.last()).not.toHaveProperty('requestId');
+    expect(t.last().toolName).toBe(request(card).tool);
+    await t.answer(record);
+    expect(t.last().disposition).toBe('refused');
+    expect(existsSync(t.path('answer'))).toBe(false);
+    expect(t.closed).not.toHaveBeenCalled();
+  }
 });
 
 it('each refusedByWorkstation gives its receipt, and leaves no file behind', async () => {
@@ -243,6 +232,64 @@ it('an answer never replaces a file', async () => {
   await t.answer();
   expect(t.last()).toMatchObject({ disposition: 'refused', reason: 'already-answered' });
   expect(readFileSync(t.path('answer'), 'utf8')).toBe('first');
+});
+
+it.each(['taken', 'unproved'])('never republishes a second choice after cleanup of a %s answer', async proof => {
+  const t = await showing();
+  const decisions: string[] = [];
+  t.channel.withLease = async (_record, send) => {
+    send();
+    if (existsSync(t.path('answer'))) {
+      decisions.push(JSON.parse(readFileSync(t.path('answer'), 'utf8')).decision);
+      if (proof === 'taken') renameSync(t.path('answer'), t.path('taken'));
+      else unlinkSync(t.path('answer'));
+    }
+    return true;
+  };
+  await t.answer();
+  expect(t.last()).toMatchObject({ disposition: proof === 'taken' ? 'applied' : 'uncertain', reason: proof });
+  await t.answer(answers[1].record);
+  expect(t.last()).toEqual({ requestId: request('bash').id, disposition: 'refused', reason: 'already-answered' });
+  expect(decisions).toEqual(['allow']);
+});
+
+it.each(['before', 'after'])('stops only answers when answers.off appears %s publication', async when => {
+  const t = await showing();
+  const pause = () => writeFileSync(join(t.dir, 'answers.off'), '');
+  let published = false;
+  t.channel.withLease = async (_record, send) => {
+    if (when === 'before') pause();
+    send();
+    published = existsSync(t.path('answer'));
+    if (when === 'after') pause();
+    return true;
+  };
+  await t.answer();
+  expect(published).toBe(when === 'after');
+  expect(existsSync(t.path('answer'))).toBe(false);
+  expect(t.sent.map(metadata)).toContainEqual(expect.objectContaining({ disposition: 'refused' }));
+  expect(t.kinds()).toContain('approval_resolved');
+  // The delivery receipt and withdrawal drain together. Only the next
+  // source poll can authorize the replacement, read-only notice.
+  await t.poll();
+  expect(t.last()).toMatchObject({ toolName: 'Bash' });
+  expect(t.last()).not.toHaveProperty('requestId');
+  expect(t.closed).not.toHaveBeenCalled();
+});
+
+it.each(['grant', 'request'])('refuses a %s that expires while validating control', async why => {
+  const t = await showing();
+  let published = false;
+  t.channel.withLease = async (_record, send) => {
+    t.now.mockReturnValue(t.at + 3000);
+    send();
+    published = existsSync(t.path('answer'));
+    return true;
+  };
+  await t.answer({ ...answers[0].record, grantExpiresAtMs: t.at + (why === 'grant' ? 3000 : 60000) });
+  expect(published).toBe(false);
+  expect(t.sent.map(metadata)).toContainEqual({ requestId: request('bash').id, disposition: 'refused',
+    reason: why === 'grant' ? 'control-lost' : 'stale-request' });
 });
 
 it('taken, taken back, neither: applied, refused, uncertain', async () => {

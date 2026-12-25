@@ -7,6 +7,15 @@ const digest = (value: string) => createHash('sha256').update(value).digest('hex
 const show = (tool: string, input: object) => details({ ...ask, tool, input }, '/work')?.content;
 const month = 30 * 24 * 60 * 60 * 1000;
 
+it('keeps indistinguishable option labels in the terminal', () => {
+  const options = ['SQLite', ' SQLite '].map(label => ({ label, description: '' }));
+  const input = { questions: [{ question: 'Which database?', header: 'Database', multiSelect: false, options }] };
+  const request = { ...ask, id: crypto.randomUUID(), tool: 'AskUserQuestion', input };
+  expect(details(request, '/work')?.exact).toBeUndefined();
+  options[1]!.label = 'PostgreSQL';
+  expect(details(request, '/work')?.exact?.requestId).toBe(request.id);
+});
+
 it('names the extra permissions before a plan and marks any cut in either field', () => {
   const plan = '# Ship\n' + 'x'.repeat(4000);
   const allowedPrompts = [{ tool: 'Bash', prompt: 'run tests' }, { tool: 'Bash', prompt: 'deploy\nnow' }];
