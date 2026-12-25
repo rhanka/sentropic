@@ -27,7 +27,7 @@ export interface AccountsOptions {
   readonly path: string;
   /** How many words each of the two lists of the app has. A nickname is one place in each of them. */
   readonly words: readonly [number, number];
-  /** The opaque id of the adult who has just signed in, from the cookie of the sign-in. `undefined`: nobody. It should live a minute: the session of this module takes its place. */
+  /** The opaque id of the adult who has just signed in, from the cookie of the sign-in. `undefined`: nobody. It should live five minutes at most: the session of this module takes its place. `createStopList` needs a stricter one. */
   readonly signedIn: (request: Request) => Promise<string | undefined>;
   /** The list of the owner, kept outside the base. It is read at each question: a number that leaves it closes the whole family. */
   readonly isInvited: (number: string) => boolean;

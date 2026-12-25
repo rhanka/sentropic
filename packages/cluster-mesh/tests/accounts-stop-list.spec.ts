@@ -6,10 +6,13 @@ const minute = 60_000;
 const idOfA = '4lme5a_OpYfD_nuyIPuVQghRMVwYKuMVh8w--ldjOfs';
 
 let now: number; let list: Set<string>; let people: StopList; let app: { closed: boolean; first?: { id: string; at: number } };
-/** A sign-in on a phone, and what this phone sends after it. The minute is the one of this made-up app, as it has to be in a real one: the list looks at no time. */
-const signIn = (subject: string) => { const until = now + minute; return () => new Request('https://games.example', { headers: { cookie: `site=${subject}; until=${until}` } }); };
+/** A sign-in on a phone, `ago` before its return to the app, and what this phone sends after it. */
+const signIn = (subject: string, ago = 0) => { const [at, until] = [Math.floor((now - ago) / 1_000), now + 5 * minute]; return () => new Request('https://games.example', { headers: { cookie: `site=${subject}; at=${at}; until=${until}` } }); };
 type Phone = ReturnType<typeof signIn>;
-const signedIn = async (request: Request): Promise<string | undefined> => { const [, subject, until] = /^site=(.*); until=(\d+)$/u.exec(request.headers.get('cookie') ?? '') ?? []; return Number(until) > now ? subject : undefined; };
+/** As `site-login` in this made-up app: a session of five minutes from the return, for a parent to come in, and the time of the sign-in itself, in seconds. */
+const readSession = async (request: Request) => { const [, userId, at, until] = /^site=(.*); at=(\d+); until=(\d+)$/u.exec(request.headers.get('cookie') ?? '') ?? []; return userId && Number(until) > now ? { userId, authTime: Number(at) } : null; };
+/** The rule of the README. The list looks at no time: a real app has to write it too. */
+const signedIn = async (request: Request): Promise<string | undefined> => { const session = await readSession(request); return session && Math.abs(now / 1_000 - session.authTime) <= 60 ? session.userId : undefined; };
 const idOf = async (subject: string) => (await people.here(signIn(subject)()))!.id;
 
 /** What an app does with it, as the README says. */
@@ -68,7 +71,15 @@ describe('accounts: the list of those who may stop the app', () => {
 
   it('should have here whoever the sign-in names at this question, and keep nothing of it: how long it names them is up to the app', async () => {
     const [phone, other] = [signIn('sign-in-a'), signIn('sign-in-b')]; expect([await close(phone), await open(phone)]).toEqual([true, false]);
-    now += minute; expect([await people.here(phone()), await close(phone), await open(other)]).toEqual([undefined, false, false]);
+    now += minute + 1_000; expect([await people.here(phone()), await close(phone), await open(other)]).toEqual([undefined, false, false]);
     expect(await open(signIn('sign-in-b'))).toBe(true); // the first one said so a minute ago, and still counts
+  });
+
+  it('should neither close nor open with a sign-in of more than a minute, while its cookie still lets a parent in', async () => {
+    const phone = signIn('sign-in-a'); const late = signIn('sign-in-b', 9 * minute); // it took nine minutes to come back
+    expect([(await readSession(late()))?.userId, await people.here(late()), await close(late)]).toEqual(['sign-in-b', undefined, false]);
+    now += minute; expect(await close(phone)).toBe(true); expect(await open(signIn('sign-in-b'))).toBe(false);
+    for (const more of [1_000, 3 * minute, 58_000]) { now += more; expect([(await readSession(phone()))?.userId, await people.here(phone()), await open(phone), await close(phone)]).toEqual(['sign-in-a', undefined, false, false]); }
+    now += 1_000; expect(await readSession(phone())).toBeNull();
   });
 });

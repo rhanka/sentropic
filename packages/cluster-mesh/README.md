@@ -701,7 +701,7 @@ const accounts = createAccounts({
   base, // a `DatabaseSync` that the app has opened
   path: '/api/games/v1', // where the app mounts `accounts.router`
   words: [animals.length, traits.length],
-  signedIn: async (request) => (await login.readSession(request))?.userId, // `site-login` of auth-hono
+  signedIn: async (request) => (await login.readSession(request))?.userId, // `site-login` of auth-hono: see 2 below
   isInvited: (number) => invited.has(number), // the list of the owner
   changed: () => { lookAtTheRounds(); copyTheBase(); },
 });
@@ -754,9 +754,11 @@ wrong tries lock the adult until an hour has passed since the first one.
 
 1. Refuse every write whose `Origin` is not exactly its own, before the router.
    Pass it `cookie` and `content-type`, and give `set-cookie` back to the page.
-2. A sign-in that lives one minute, `sessionTtlSeconds: 60` for `site-login`: the
-   session of this module takes its place. The route that gives the e-mail to a
-   page stays closed.
+2. A sign-in that lives five minutes at most, `sessionTtlSeconds: 300` for
+   `site-login`: the session of this module takes its place. Once `POST /session` has
+   answered 204, the app ends the sign-in, by `POST /auth/logout`. Until then its
+   cookie lets the device in again, even after `/session/end`, and makes somebody new
+   after an erasure. The route that gives the e-mail to a page stays closed.
 3. The list of the owner outside the base: a copy that is put back then brings no
    family back. A number that leaves the list closes the whole family: its devices
    stay signed in, and no agreement holds. Look at the rounds after each change of
@@ -853,18 +855,26 @@ and that two different ones open again. It never asks the base, which can be wha
 is wrong that day, and whoever is in the list needs no family.
 
 ```ts
-const stopList = createStopList({ signedIn, isListed: (id) => list.has(id) }); // the same `signedIn`
+/** Who has signed in less than a minute ago. `authTime` is in seconds. */
+const signedInNow = async (request: Request) => {
+  const session = await login.readSession(request);
+  return session && Math.abs(Date.now() / 1_000 - session.authTime) <= 60 ? session.userId : undefined;
+};
+const stopList = createStopList({ signedIn: signedInNow, isListed: (id) => list.has(id) });
 ```
 
 - `await stopList.here(request)`: `{id, listed}` for whoever `signedIn` names, or
   `undefined`, also when it fails. The `id` is the SHA-256 of the opaque id of the
   sign-in, 43 characters in base64url. The page shows it to this person alone, who
   sends it to the owner for the list.
-- The app has to meet one condition: `signedIn` names nobody a minute after their
-  sign-in, as in 2 above. Nothing here looks at a time, and no test of this package
-  shows it. With a cookie that lives for weeks, a phone left open could stop the app,
-  or count for one of the two who open it. So the app has a test of its own, from the
-  sign-in to the stop.
+- The app has to meet one condition: this `signedIn` names nobody a minute after
+  their sign-in. The one of `createAccounts` does not meet it: it names them for as
+  long as the session of `site-login` lives, and this session begins at the return, up
+  to ten minutes after the sign-in. A phone left open could then stop the app, or
+  count for one of the two who open it. So the list has a function of its own, which
+  compares `authTime` with the clock and takes 60 s at most. Nothing here looks at a
+  time: the app has a test of its own, from the sign-in to the stop, where a cookie
+  that still lets a parent in neither stops nor opens anything after a minute.
 - `stopList.areTwo(first, second)`: two different people, both in the list now. It
   looks at no sign-in: both `id` come from `here`, never from a page. The app keeps
   the first one in memory, for ten minutes, and forgets it at a new stop.
