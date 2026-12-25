@@ -12,6 +12,7 @@ import { ShareUpdateInProgress } from './read-gate.js';
 import type { Current } from './handoff.js';
 import { ConversationJournal, type ConversationChannel } from './journal.js';
 import { waiting, WaitNotices } from './wait-notices.js';
+import { screenedEvent } from './wire-screen.js';
 
 export type CloseReason = SourceStopped['reason'] | 'transcript-unavailable' | 'closed';
 
@@ -98,8 +99,8 @@ export class ConversationStream {
       // and recover from the file, even if its gap cannot be appended either.
       this.#resync = true;
       try {
-        this.#log.append([{ turnId: 'view:journal-gap', kind: 'status',
-          data: { status: 'gap', metadata: { reason: 'journal-append-failed', liveBoundary: 0 } } }]);
+        this.#log.append([screenedEvent('view:journal-gap', 'status',
+          { status: 'gap', metadata: { reason: 'journal-append-failed', liveBoundary: 0 } })]);
       } catch { /* the producer change also resets the view */ }
       return;
     }
@@ -156,8 +157,8 @@ export class ConversationStream {
       if (controller.signal.aborted || this.#channel !== channel) return;
       this.#answer = undefined;
     }
-    this.#receipts.push({ turnId: 'view:' + randomUUID(), kind: 'status',
-      data: { status: 'delivery', metadata: { requestId, ...outcome } } });
+    this.#receipts.push(screenedEvent('view:' + randomUUID(), 'status',
+      { status: 'delivery', metadata: { requestId, ...outcome } }));
     await this.tick();
   }
 
@@ -257,8 +258,8 @@ export class ConversationStream {
     if (this.#turns && !this.#log.pending) {
       if (!await this.#permitted(channel)) return;
       // A busy handoff must leave no stale gap if the source recovers next poll.
-      const gap: TurnEvent = { turnId: 'view:transcript-gap', kind: 'status',
-        data: { status: 'gap', metadata: { reason: 'transcript-unavailable', liveBoundary: 0 } } };
+      const gap = screenedEvent('view:transcript-gap', 'status',
+        { status: 'gap', metadata: { reason: 'transcript-unavailable', liveBoundary: 0 } });
       if (this.#log.fits(gap) && !await this.#handoff(channel, current => this.#log.send(channel, current, gap))) return;
     }
     this.close('transcript-unavailable');

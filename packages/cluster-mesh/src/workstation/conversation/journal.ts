@@ -5,6 +5,7 @@ import {
 import type { TurnEvent } from './claude-turns.js';
 import type { Current, Handoff } from './handoff.js';
 import { SEND_ANSWERS } from './approval.js';
+import { screenedEvent } from './wire-screen.js';
 
 export interface ConversationChannel {
   readonly ch: number;
@@ -86,7 +87,8 @@ export class ConversationJournal {
     for (const entries of [this.#journal, this.#pending]) {
       for (const entry of entries) {
         if (!entry.missing) continue;
-        entry.record.payload.data = { delta: prefix.slice(...entry.missing) };
+        const { payload } = entry.record;
+        payload.data = screenedEvent(payload.turnId, 'content_delta', { delta: prefix.slice(...entry.missing) }).data;
         delete entry.missing;
       }
     }
@@ -139,12 +141,12 @@ export class ConversationJournal {
     this.#partial = partial;
     this.#revision++;
     const answers = SEND_ANSWERS ? 'installed-qualified' : 'unavailable';
-    this.append([{ turnId: `view:${this.#revision}`, kind: 'status', data: { status: 'capabilities', metadata: {
+    this.append([screenedEvent(`view:${this.#revision}`, 'status', { status: 'capabilities', metadata: {
       revision: this.#revision, readyForInput: false, liveBoundary: this.#last + 1 + count,
       ...(partial ? { reason: 'partial-history' } : {}),
       ptyBytes: 'unavailable', structuredDeltas: 'installed-qualified', completePermissionContext: answers,
       literalInput: 'unavailable', permissionResponse: answers,
-    } } }]);
+    } })]);
   }
 
   append(events: readonly TurnEvent[]): void {
