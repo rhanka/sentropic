@@ -13,7 +13,7 @@ function run(command, args) {
   if (result.status !== 0) throw new Error(`${command} failed (${result.status})`);
 }
 writeFileSync(join(root, 'package.json'), JSON.stringify({ private: true, type: 'module' }));
-run('node', ['/workspace/scripts/ci/locked-consumer.mjs', '/input/ui.tgz', '/input/core.tgz',
+run('node', ['/workspace/scripts/ci/locked-consumer.mjs', '/input/ui.tgz', '/input/core.tgz', '/input/contracts.tgz',
   'svelte@5.55.7', 'svelte-check@4.7.6', 'typescript@5.9.3', 'vite@7.3.8', '@sveltejs/vite-plugin-svelte@6.2.4',
   '--no-audit', '--no-fund']);
 writeFileSync(join(root, 'App.svelte'), `<script lang="ts">
@@ -49,7 +49,7 @@ for (const file of files.stdout.split('\n').filter((name) => /\.(?:[cm]?js|svelt
     throw new Error(`Visual artifact loads runtime execution code: ${file}`);
   }
 }
-const hashes = Object.fromEntries(['ui', 'core'].map((name) => [name,
+const hashes = Object.fromEntries(['ui', 'core', 'contracts'].map((name) => [name,
   createHash('sha256').update(readFileSync(`/input/${name}.tgz`)).digest('hex')]));
 writeFileSync('/reports/chat-pair.json', JSON.stringify({ status: 'passed', head: process.env.QUALIFY_HEAD_SHA, hashes, checks: ['installed public contracts', 'Svelte typecheck', 'Vite production build', 'installed payload/commands/remount/permissions', 'visual archive ownership'] }, null, 2));
 console.log(`PASS installed chat pair ${JSON.stringify(hashes)}`);
