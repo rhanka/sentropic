@@ -3,7 +3,7 @@
   "version": "0.1.1",
   "description": "Framework-free OAuth2/OIDC access-token and DPoP-proof verification core for Sentropic: verify-only primitives, pluggable key source (remote JWKS or in-process), and canonical claim types. No issuer/signing/PRM logic; no MCP scope grammar.",
   "type": "module",
-  "license": "MIT",
+  "license": "Apache-2.0",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/rhanka/sentropic.git",
@@ -18,6 +18,7 @@
     }
   },
   "files": [
+    "NOTICE",
     "dist",
     "src",
     "README.md",
