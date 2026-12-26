@@ -2,7 +2,7 @@
 
 ## 0.53.0
 
-- The default relaunch probe gives a live central about 60 seconds on an unsaturated host when pings time out.
+- The default relaunch probe gives a live central about 25 seconds on an unsaturated host when pings time out.
 - `h2a remote down` stops catalogue streaming while keeping the link open long enough to send its goodbye.
 - Keep central health probes alive through ping timeouts and retries so a relaunch can detect an unresponsive owner.
 - Remote can start again by itself after a login, a crash or an update. This is

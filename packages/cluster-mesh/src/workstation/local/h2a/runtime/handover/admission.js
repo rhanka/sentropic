@@ -83,7 +83,7 @@ function sleepMs(ms) {
 // answer at all, and a saturated host must answer its own health ping slower
 // than an idle one: the budget scales with the ratio, because a verdict of
 // "unresponsive" ends in SIGTERM -> SIGKILL of a healthy process.
-const BASE_PING_ATTEMPTS = 20;
+const BASE_PING_ATTEMPTS = 8;
 const BASE_STARTUP_GRACE_MS = 20_000;
 const PING_TIMEOUT_MS_PER_LOAD_FACTOR = 3_000;
 const PING_TIMEOUT_MS_PER_LOAD_CEILING = 15_000;
