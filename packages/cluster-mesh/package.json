@@ -1,6 +1,6 @@
 {
   "name": "@sentropic/cluster-mesh",
-  "version": "0.53.0",
+  "version": "0.55.0",
   "description": "Injectable Cluster Mesh control-plane contracts, namespace modules, and single-instance runtime.",
   "type": "module",
   "license": "MIT",
@@ -295,6 +295,10 @@
     "./trunk": {
       "types": "./dist/trunk/index.d.ts",
       "import": "./dist/trunk/index.js"
+    },
+    "./workstation/capture-launcher": {
+      "types": "./dist/workstation/local/h2a/runtime/remote-agent/capture-launcher.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/remote-agent/capture-launcher.js"
     },
     "./workstation/profile": {
       "types": "./dist/workstation/profile/index.d.ts",
@@ -1347,6 +1351,7 @@
     "scripts/install-lane-pilot.sh",
     "contracts",
     "assets/claude-live-text",
+    "assets/remote-capture",
     "assets/local",
     "assets/memory-host",
     "assets/storage",

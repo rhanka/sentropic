@@ -7,7 +7,7 @@ import type { RestoreSlice, TurnEvent } from './claude-turns.js';
 import type { Current, Handoff } from './handoff.js';
 import { SEND_ANSWERS } from './approval.js';
 import { screenedEvent } from './wire-screen.js';
-import type { Cli, Root } from './adapters/contract.js';
+import type { Binding, Cli, Root } from './adapters/contract.js';
 
 export interface ConversationChannel {
   readonly ch: number;
@@ -17,6 +17,8 @@ export interface ConversationChannel {
   readonly identity: string;
   readonly cliHost?: Cli | null;
   readonly root?: Root | null;
+  bindingAllowed?(binding: Binding): boolean;
+  captureInstalled?(binding: Binding): Promise<boolean>;
   allowed(): boolean | Promise<boolean>;
   /** Absent when the agreement of this share does not cover answers. */
   withLease?(record: SxPermission, publish: () => void): Promise<boolean>;

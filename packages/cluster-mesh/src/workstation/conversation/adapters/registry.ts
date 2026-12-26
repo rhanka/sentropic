@@ -1,21 +1,22 @@
 import { readRoot } from '../claude-session.js';
 import { adapter as claude, type ClaudeAdapter } from './claude/index.js';
 import type { Adapter, Binding, Cli, Probe, Root } from './contract.js';
+export { cliHost } from './contract.js';
 export { readRoot } from '../claude-session.js';
 
 // The cast keeps independently shipped lanes optional in a TypeScript build.
 const loaders = {
   codex: () => import('./codex/index.js' as string),
-  gemini: () => import('./gemini/index.js' as string),
-  agy: () => import('./agy/index.js' as string),
+  gemini: async () => ({ adapter: (await import(
+    '../../local/h2a/runtime/remote-agent/capture-launcher.js')).launcherAdapters.gemini }),
+  agy: async () => ({ adapter: (await import(
+    '../../local/h2a/runtime/remote-agent/capture-launcher.js')).launcherAdapters.agy }),
   vibe: () => import('./vibe/index.js' as string),
-  muse: () => import('./muse/index.js' as string),
-  opencode: () => import('./opencode/index.js' as string),
+  muse: async () => ({ adapter: (await import(
+    '../../local/h2a/runtime/remote-agent/capture-launcher.js')).launcherAdapters.muse }),
+  opencode: async () => ({ adapter: (await import(
+    '../../local/h2a/runtime/remote-agent/capture-launcher.js')).launcherAdapters.opencode }),
 } satisfies Record<Exclude<Cli, 'claude'>, () => Promise<unknown>>;
-
-export function cliHost(value: unknown): Cli | null {
-  return typeof value === 'string' && (value === 'claude' || Object.hasOwn(loaders, value)) ? value as Cli : null;
-}
 
 export function createRegistry(claudeAdapter: ClaudeAdapter = claude) {
   return async (host: Cli | null): Promise<Adapter | null> => {

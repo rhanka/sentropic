@@ -1,6 +1,11 @@
 import type { SxData, SxDelivery, SxPermission } from '../../../trunk/sx.js'
 
-export type Cli = 'claude' | 'codex' | 'gemini' | 'agy' | 'vibe' | 'muse' | 'opencode'
+const cliHosts = ['claude', 'codex', 'gemini', 'agy', 'vibe', 'muse', 'opencode'] as const
+export type Cli = typeof cliHosts[number]
+
+export function cliHost(value: unknown): Cli | null {
+  return cliHosts.find(host => host === value) ?? null
+}
 
 export type Root = { sid: string; identity: string; pid: number; start: string; uid: number }
 
