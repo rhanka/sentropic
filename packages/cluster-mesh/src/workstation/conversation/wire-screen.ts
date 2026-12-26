@@ -1,6 +1,8 @@
+import { createHash, createHmac, randomBytes } from "node:crypto";
+import type { TurnEvent } from "./claude-turns.js";
+import type { Caps, Item } from "./adapters/contract.js";
 import { isSxRecord, sanitizeTrunkLabel, type SxEvent } from '../../trunk/index.js';
-import { isTurnDelta } from './claude-turns.js';
-import { isProjection } from './wire-text.js';
+import { contentDelta, extractText, isProjection, isTurnDelta, screenedEvent, splitText, wireToolName } from './wire-text.js';
 import { screened } from './masking.js';
 export { screenedEvent } from './wire-text.js';
 
@@ -103,5 +105,117 @@ export function permitsConversation(record: RecordBody): boolean {
       return isSxRecord(wire) && wire.t === 'sx.event' && reviewed(wire);
     }
     default: return false;
+  }
+}
+
+const MAX_ITEMS = 512;
+const MAX_TEXT_BYTES = 512 * 1024;
+const field = (value: string, size: number) => extractText(screened(value), size).text.trim();
+
+/** Keep only bounded, opaque keys between polls. Each completed text item is screened in full. */
+export class AdapterProjection {
+  readonly #seen = new Set<string>();
+  readonly #turns = new Set<string>();
+  readonly #calls = new Set<string>();
+  readonly #waits = new Map<string, { turn: string; expiresAt: number }>();
+
+  constructor(readonly now: () => number, private readonly salt = randomBytes(32)) {}
+
+  fork(): AdapterProjection { return new AdapterProjection(this.now, this.salt); }
+
+  #id(value: string, scope: string): string {
+    return 'local:' + createHmac('sha256', this.salt).update(JSON.stringify([scope, value])).digest('hex').slice(0, 32);
+  }
+
+  #remember(set: Set<string>, key: string) {
+    if (set.has(key)) return false;
+    set.add(key);
+    if (set.size > 4 * MAX_ITEMS) set.delete(set.values().next().value!);
+    return true;
+  }
+
+  #resolved(id: string, outcome: 'allow' | 'deny' | 'expired' | 'cancelled'): TurnEvent[] {
+    const wait = this.#waits.get(id);
+    if (!wait) return [];
+    this.#waits.delete(id);
+    return [screenedEvent(wait.turn, 'status', { status: 'approval_resolved', metadata: { displayId: id, outcome } })];
+  }
+
+  expire(): TurnEvent[] {
+    return [...this.#waits].flatMap(([id, wait]) => wait.expiresAt <= this.now() ? this.#resolved(id, 'expired') : []);
+  }
+
+  project(items: Item[], caps: Caps, live: boolean): TurnEvent[] {
+    if (items.length > MAX_ITEMS) throw new Error('adapter page exceeds item limit');
+    let bytes = 0;
+    for (const item of items) for (const value of Object.values(item)) {
+      if (typeof value === 'string') bytes += Buffer.byteLength(value);
+      if (bytes > MAX_TEXT_BYTES) throw new Error('adapter page exceeds byte limit');
+    }
+    const events: TurnEvent[] = [];
+    for (const item of items) {
+      if (item.kind === 'gap') throw new Error('adapter reported a gap');
+      // Contract v1 does not identify which completed block confirms a prefix.
+      // Wait for the complete text before allowing it through the detector.
+      if (item.kind === 'prefix' || (!live && (item.kind === 'wait' || item.kind === 'resolved'))) continue;
+      const turn = this.#id(item.turn, 'turn');
+      const id = this.#id(item.key, turn + ':item');
+      if (!this.#remember(this.#seen, id)) continue;
+      if (item.kind === 'resolved') {
+        events.push(...this.#resolved(this.#id(item.request, turn + ':request'), item.outcome));
+        continue;
+      }
+      if (item.kind === 'result' && !this.#calls.delete(this.#id(item.call, turn + ':call'))) continue;
+      if (item.kind === 'wait' && (!caps.waits || !Number.isSafeInteger(item.expiresAt) ||
+          item.expiresAt <= this.now() || this.#waits.size >= 32)) continue;
+      if (item.kind === 'user') {
+        const { text, ...preview } = extractText(screened(item.text));
+        if (text) events.push(screenedEvent(turn, 'status', { status: 'user_message', metadata: { messageId: id, text, ...preview } }));
+        continue;
+      }
+      if (this.#remember(this.#turns, turn)) events.push(screenedEvent(turn, 'status', { status: 'started', metadata: {} }));
+      switch (item.kind) {
+        case 'text':
+          events.push(...splitText(screened(item.text)).map(delta => contentDelta(turn, delta)));
+          break;
+        case 'call': {
+          const toolCallId = this.#id(item.call, turn + ':call');
+          if (!this.#remember(this.#calls, toolCallId)) break;
+          const { text, ...preview } = extractText(screened(item.args));
+          events.push(screenedEvent(turn, 'tool_call_start', {
+            toolCallId, name: wireToolName(item.name), argumentsText: text, ...preview,
+          }));
+          break;
+        }
+        case 'result': {
+          const { text, ...preview } = extractText(screened(item.output));
+          events.push(screenedEvent(turn, 'tool_call_result', {
+            toolCallId: this.#id(item.call, turn + ':call'), output: text, isError: item.error, ...preview,
+          }));
+          break;
+        }
+        case 'wait': {
+          const displayId = this.#id(item.request, turn + ':request');
+          if (this.#waits.has(displayId)) break;
+          const detail = field(item.args, 2000) || 'Tool approval';
+          const target = field(item.target, 700) || 'Workstation';
+          this.#waits.set(displayId, { turn, expiresAt: item.expiresAt });
+          events.push(screenedEvent(turn, 'status', { status: 'approval_required', metadata: {
+            displayId, toolCallId: this.#id(item.call, turn + ':call'), toolName: wireToolName(item.name),
+            argsDigest: createHash('sha256').update(detail).digest('hex'), detail, target,
+            scope: this.#id(item.scope, turn + ':scope'), expiresAt: item.expiresAt,
+          } }));
+          break;
+        }
+        case 'end':
+          for (const [request, wait] of this.#waits) if (wait.turn === turn) events.push(...this.#resolved(request, 'cancelled'));
+          events.push(screenedEvent(turn, 'done', { finishReason: item.reason }));
+          break;
+        case 'error':
+          events.push(screenedEvent(turn, 'error', { code: 'failed' }));
+          break;
+      }
+    }
+    return events;
   }
 }

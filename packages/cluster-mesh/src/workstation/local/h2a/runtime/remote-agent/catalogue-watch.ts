@@ -38,7 +38,9 @@ import { readRemoteControlServingState } from "./serving-state.js";
 import { readShareAllowlist, UNCHECKED_SHARES, withShareGateDecision } from "./share-allowlist.js";
 import { verifyAutomaticShares } from "./resume-shares.js";
 import { isConversationAllowed } from "./conversation-consent.js";
-import { findClaudeSession, type ClaudeSession } from "../../../../conversation/claude-session.js";
+import type { ClaudeSession } from "../../../../conversation/claude-session.js";
+import { cliHost } from "../../../../conversation/adapters/registry.js";
+import type { Cli } from "../../../../conversation/adapters/contract.js";
 import { readLoops } from "../../../../conversation/pane-loops.js";
 import { preparePane, sweepPane } from "../../../../conversation/pane-file.js";
 import { FinishedRows } from "./finished-rows.js";
@@ -108,6 +110,7 @@ export type CatalogueEmitMessage = CatalogueProjection;
 export interface ResolvedOpenTarget {
   readonly pid?: number;
   readonly startedAt?: number;
+  readonly cliHost?: Cli | null;
   readonly ok: true;
   readonly sid: string;
   readonly nativeId: string;
@@ -885,7 +888,8 @@ export function createCatalogueProjector(
           latestProjection?.rows.some(item =>
           item.sessionId === sid && item.shareRevision === shareRevision && item.operable &&
           item.instanceStatus !== "revoked") === true;
-        return [{ sid, pid, shareRevision, visible,
+        return [{ sid, pid, shareRevision, visible, cliHost: cliHost(row.host),
+          identity: JSON.stringify([sid, generation, incarnation, shareRevision]),
           env: env ?? process.env,
           sampledAt: now,
           jobs: async () => {
@@ -993,8 +997,8 @@ export function createCatalogueProjector(
 
   function startWatch(emit: (message: CatalogueEmitMessage) => void, summary?: SummarySink, authorized?: () => Promise<boolean>): void {
     if (watching) return;
-    if (summary && authorized) summaries = new SummaryPublisher(options.findConversation ??
-      ((pid, prior) => findClaudeSession(pid, { env: env ?? process.env }, prior)), summary, authorized, finished.cache, bindings);
+    if (summary && authorized) summaries = new SummaryPublisher(options.findConversation,
+      summary, authorized, finished.cache, bindings);
     watching = true;
     continuity.start();
     watchCycleId += 1;
@@ -1113,6 +1117,8 @@ export function createCatalogueProjector(
     return {
       ok: true,
       sid,
+      cliHost: cliHost(latestProjection?.rows.find(row => row.sessionId === sid &&
+        row.generation === owner.generation && row.incarnation === owner.incarnation)?.host),
       nativeId: owner.id,
       pid: owner.pid, startedAt: owner.startedAt,
       socketPath: owner.socketPath,
