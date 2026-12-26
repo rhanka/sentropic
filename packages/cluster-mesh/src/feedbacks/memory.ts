@@ -4,6 +4,8 @@ import {
   FEEDBACKS_ERASED_ACTOR_REF,
   FEEDBACK_REASON_CODES,
   requireFeedbackActor,
+  requireFeedbackVersion,
+  normalizeFeedbackText,
   type FeedbackActorKind,
   type FeedbackAggregate,
   type FeedbackDecisionRecord,
@@ -20,6 +22,8 @@ import {
   buildFeedbackAggregate,
   decodeFeedbackCursor,
   decodeFeedbackReference,
+  decodeRatingCursor,
+  requireDecisionCursorId,
   encodeFeedbackCursor,
   feedbackRowKey,
   feedbackTextKey,
@@ -31,7 +35,9 @@ import type {
   FeedbackBulkOptions,
   FeedbackBulkResult,
   FeedbackDecideOptions,
+  FeedbackListingPage,
   FeedbackPut,
+  FeedbackRatingsFilter,
   FeedbacksStorage,
 } from './storage.js';
 
@@ -59,6 +65,7 @@ const exposedRating = (row: StoredRating): FeedbackRating => Object.freeze({
   stars: row.stars,
   text: row.text,
   textState: row.textState,
+  version: row.version,
   textRevision: row.textRevision,
   textChangedAt: row.textChangedAt,
   createdAt: row.createdAt,
@@ -88,7 +95,7 @@ const pageOf = <T>(
   cursor: string | null,
   toItem: (row: StoredRating) => T,
 ): FeedbackPage<T> => {
-  const position = cursor === null ? null : decodeFeedbackCursor(cursor);
+  const position = decodeRatingCursor(cursor ?? undefined);
   const ordered = [...rows].sort(byNewestFirst);
   const rest =
     position === null
@@ -118,16 +125,16 @@ export const createMemoryFeedbacksStorage = (): FeedbacksStorage => {
   const forTarget = (target: FeedbackTarget): StoredRating[] =>
     [...rows.values()].filter((row) => sameTarget(row.target, target));
 
-  const findByReference = (reference: string): StoredRating | null =>
-    [...rows.values()].find((row) => row.reference === reference) ?? null;
+  const findByReference = (reference: string, app?: string): StoredRating | null =>
+    [...rows.values()].find((row) => row.reference === reference && (app === undefined || row.target.app === app)) ?? null;
 
   const requireRatingCursor = (
     cursor: string | null,
     inScope: (row: StoredRating) => boolean,
   ): void => {
     if (cursor === null) return;
-    const position = decodeFeedbackCursor(cursor);
-    if (position === null || !isFeedbackReference(position.id)) throw new FeedbackError('invalid_cursor', 400);
+    const position = decodeRatingCursor(cursor);
+    if (!position) return;
     const anchor = findByReference(position.id);
     if (anchor === null || !inScope(anchor)) throw new FeedbackError('invalid_cursor', 400);
   };
@@ -198,7 +205,7 @@ export const createMemoryFeedbacksStorage = (): FeedbacksStorage => {
       return { ...base, status: 'invalid_entry' };
     }
     const outcome = applyDecision({
-      existing: findByReference(decoded),
+      existing: findByReference(decoded, options.app),
       verdict: entry.verdict,
       expectedRevision: entry.revision,
       actor: options.actor,
@@ -216,14 +223,15 @@ export const createMemoryFeedbacksStorage = (): FeedbacksStorage => {
       let textState: FeedbackTextState | null = existing?.textState ?? null;
       let textRevision = existing?.textRevision ?? 0;
       let textChangedAt: string | null = existing?.textChangedAt ?? null;
-      if (input.text !== undefined) {
-        if (input.text === null) {
+      const submittedText = normalizeFeedbackText(input.text);
+      if (submittedText !== undefined) {
+        if (submittedText === null) {
           if (text !== null) textRevision += 1;
           text = null;
           textState = null;
           textChangedAt = null;
-        } else if (input.text !== text) {
-          text = input.text;
+        } else if (submittedText !== text) {
+          text = submittedText;
           textState = 'received';
           textRevision += 1;
           textChangedAt = now;
@@ -236,6 +244,7 @@ export const createMemoryFeedbacksStorage = (): FeedbacksStorage => {
         target: input.target,
         accountId: input.accountId,
         stars: input.stars,
+        version: input.version === undefined ? null : requireFeedbackVersion(input.version),
         text,
         textState: text === null ? null : textState,
         textRevision,
@@ -248,7 +257,14 @@ export const createMemoryFeedbacksStorage = (): FeedbacksStorage => {
     },
 
     async withdraw(target: FeedbackTarget, accountId: string): Promise<boolean> {
-      return rows.delete(feedbackRowKey(target, accountId));
+      const key = feedbackRowKey(target, accountId);
+      const row = rows.get(key);
+      if (!row) return false;
+      rows.delete(key);
+      for (let i = decisions.length - 1; i >= 0; i -= 1) {
+        if (decisions[i]?.record.reference === row.reference) decisions.splice(i, 1);
+      }
+      return true;
     },
 
     async getOwn(target: FeedbackTarget, accountId: string): Promise<FeedbackRating | null> {
@@ -263,6 +279,41 @@ export const createMemoryFeedbacksStorage = (): FeedbacksStorage => {
 
     async aggregate(target: FeedbackTarget): Promise<FeedbackAggregate> {
       return buildFeedbackAggregate(target, forTarget(target));
+    },
+
+    async listOwn(app: string, accountId: string): Promise<readonly FeedbackRating[]> {
+      return [...rows.values()].filter((row) => row.target.app === app && row.accountId === accountId)
+        .sort(byNewestFirst).map(exposedRating);
+    },
+
+    async listAggregates(app: string, minimumCount: number): Promise<readonly FeedbackAggregate[]> {
+      const groups = new Map<string, { target: FeedbackTarget; ratings: StoredRating[] }>();
+      for (const row of rows.values()) {
+        if (row.target.app !== app) continue;
+        const key = JSON.stringify([row.target.id, row.target.kind]);
+        const group = groups.get(key);
+        if (group) group.ratings.push(row);
+        else groups.set(key, { target: row.target, ratings: [row] });
+      }
+      return [...groups.values()]
+        .filter(({ ratings }) => ratings.length >= minimumCount)
+        .map(({ target, ratings }) => buildFeedbackAggregate(target, ratings))
+        .sort((a, b) => {
+          const first = a.target.id === b.target.id ? a.target.kind : a.target.id;
+          const second = a.target.id === b.target.id ? b.target.kind : b.target.id;
+          return first < second ? -1 : first > second ? 1 : 0;
+        });
+    },
+
+    async listRatings(filter: FeedbackRatingsFilter, page): Promise<FeedbackPage<FeedbackRating>> {
+      const matches = (row: StoredRating): boolean => row.target.app === filter.app &&
+        (filter.kind === undefined || row.target.kind === filter.kind) &&
+        (filter.id === undefined || row.target.id === filter.id) &&
+        (filter.version === undefined || row.version === filter.version) &&
+        (filter.since === undefined || row.updatedAt >= filter.since) &&
+        (filter.until === undefined || row.updatedAt < filter.until);
+      if (!page.continuation) requireRatingCursor(page.cursor, (row) => row.target.app === filter.app);
+      return pageOf([...rows.values()].filter(matches), page.limit, page.cursor, exposedRating);
     },
 
     async listApproved(
@@ -299,10 +350,10 @@ export const createMemoryFeedbacksStorage = (): FeedbacksStorage => {
 
     async listWaiting(
       app: string,
-      page: { readonly limit: number; readonly cursor: string | null },
+      page: FeedbackListingPage,
     ): Promise<FeedbackPage<FeedbackWaitingText>> {
-      requireRatingCursor(page.cursor, (row) => row.target.app === app);
-      const position = page.cursor === null ? null : decodeFeedbackCursor(page.cursor);
+      if (!page.continuation) requireRatingCursor(page.cursor, (row) => row.target.app === app);
+      const position = decodeRatingCursor(page.cursor ?? undefined);
       const waiting = [...rows.values()]
         .filter((row) => row.target.app === app && row.text !== null && row.textState === 'received' && row.textChangedAt !== null)
         .sort((a, b) => {
@@ -339,6 +390,12 @@ export const createMemoryFeedbacksStorage = (): FeedbacksStorage => {
     ): Promise<FeedbackRating | null> {
       const existing = rows.get(feedbackRowKey(target, accountId)) ?? null;
       if (!existing || existing.text === null) return null;
+      if (options.expectedRevision !== undefined && options.expectedReference === undefined) {
+        throw new FeedbackError('invalid_decision', 400);
+      }
+      if (options.expectedReference !== undefined && options.expectedReference !== existing.reference) {
+        throw new FeedbackError('stale_revision', 409);
+      }
       if (!options.actor) throw new FeedbackError('invalid_decision', 400);
       return settleDecision(applyDecision({
         existing,
@@ -390,9 +447,12 @@ export const createMemoryFeedbacksStorage = (): FeedbacksStorage => {
       filter: { readonly app: string; readonly target?: FeedbackTarget; readonly reference?: string },
       page: { readonly limit: number; readonly cursor: string | null },
     ): Promise<FeedbackPage<FeedbackDecisionRecord>> {
-      const position = page.cursor === null ? null : decodeFeedbackCursor(page.cursor);
+      if (filter.reference !== undefined && !isFeedbackReference(filter.reference)) {
+        throw new FeedbackError('invalid_cursor', 400);
+      }
+      const position = decodeFeedbackCursor(page.cursor ?? undefined);
       if (position !== null) {
-        if (!/^\d+$/.test(position.id)) throw new FeedbackError('invalid_cursor', 400);
+        requireDecisionCursorId(position.id);
         const anchor = decisions.find((entry) => entry.seq === Number(position.id));
         if (!anchor || anchor.record.target.app !== filter.app) throw new FeedbackError('invalid_cursor', 400);
       }
@@ -400,7 +460,7 @@ export const createMemoryFeedbacksStorage = (): FeedbacksStorage => {
         .filter((entry) => entry.record.target.app === filter.app &&
           (filter.target === undefined || sameTarget(entry.record.target, filter.target)) &&
           (filter.reference === undefined || entry.record.reference === filter.reference))
-        .sort((a, b) => b.seq - a.seq)
+        .sort((a, b) => b.record.decidedAt.localeCompare(a.record.decidedAt) || b.seq - a.seq)
         .filter((entry) => position === null ||
           entry.record.decidedAt < position.updatedAt ||
           (entry.record.decidedAt === position.updatedAt && entry.seq < Number(position.id)));
@@ -414,17 +474,17 @@ export const createMemoryFeedbacksStorage = (): FeedbacksStorage => {
       };
     },
 
-    async eraseAccount(accountId: string): Promise<number> {
+    async eraseAccount(accountId: string, app: string): Promise<number> {
       let deleted = 0;
       for (const [key, row] of rows) {
-        if (row.accountId === accountId) {
+        if (row.accountId === accountId && row.target.app === app) {
           rows.delete(key);
           deleted += 1;
         }
       }
       for (let i = decisions.length - 1; i >= 0; i -= 1) {
         const entry = decisions[i];
-        if (!entry) continue;
+        if (!entry || entry.record.target.app !== app) continue;
         if (entry.record.accountId === accountId) {
           decisions.splice(i, 1);
         } else if (entry.record.actorRef === accountId) {

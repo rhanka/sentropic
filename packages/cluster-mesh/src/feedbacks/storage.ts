@@ -20,8 +20,10 @@ import type {
 export interface FeedbacksAuthority {
   /** The signed-in account of the caller, or null when anonymous. */
   identify(request: unknown): Promise<string | null>;
-  /** May this account rate this target? */
-  canRate(accountId: string, target: FeedbackTarget): Promise<boolean>;
+  /** Is the target in the host's catalog? Must also work for anonymous reads. */
+  targetExists(target: FeedbackTarget): Promise<boolean>;
+  /** May this account rate this target? The host may report a distinct adult eligibility failure. */
+  canRate(accountId: string, target: FeedbackTarget): Promise<boolean | 'adult_required'>;
   /** Is this account a moderator of this application? */
   isModerator(accountId: string, app: string): Promise<boolean>;
   /** May this account write a text in this application? Must be explicit: false or throw means no text. */
@@ -42,6 +44,16 @@ export interface FeedbackPut {
   readonly accountId: string;
   readonly stars: number;
   readonly text?: string | null;
+  readonly version?: string;
+}
+
+export interface FeedbackRatingsFilter {
+  readonly app: string;
+  readonly id?: string;
+  readonly kind?: string;
+  readonly version?: string;
+  readonly since?: string;
+  readonly until?: string;
 }
 
 /**
@@ -50,6 +62,8 @@ export interface FeedbackPut {
  */
 export interface FeedbackDecideOptions {
   readonly expectedRevision?: number;
+  /** Required with expectedRevision when deciding by target and account. */
+  readonly expectedReference?: string;
   readonly expectedState?: FeedbackTextState;
   readonly actor?: FeedbackDecisionActor;
   readonly reasonCode?: FeedbackReasonCode | null;
@@ -78,16 +92,31 @@ export interface FeedbackBulkResult {
 
 export interface FeedbackBulkOptions {
   readonly actor: FeedbackDecisionActor;
+  readonly app?: string;
   readonly now: string;
   /** Caller-chosen batch size bound; there is no hidden default. */
   readonly maxEntries: number;
+}
+
+/** Internal continuations can outlive an anchor withdrawn between reads. */
+export interface FeedbackListingPage {
+  readonly limit: number;
+  readonly cursor: string | null;
+  readonly continuation?: boolean;
 }
 
 export interface FeedbacksStorage {
   put(input: FeedbackPut, now: string): Promise<FeedbackRating>;
   withdraw(target: FeedbackTarget, accountId: string): Promise<boolean>;
   getOwn(target: FeedbackTarget, accountId: string): Promise<FeedbackRating | null>;
+  /** Also used by the host to export ratings from one app. */
+  listOwn(app: string, accountId: string): Promise<readonly FeedbackRating[]>;
   aggregate(target: FeedbackTarget): Promise<FeedbackAggregate>;
+  listAggregates(app: string, minimumCount: number): Promise<readonly FeedbackAggregate[]>;
+  listRatings(
+    filter: FeedbackRatingsFilter,
+    page: FeedbackListingPage,
+  ): Promise<FeedbackPage<FeedbackRating>>;
   listApproved(
     target: FeedbackTarget,
     page: { readonly limit: number; readonly cursor: string | null },
@@ -100,7 +129,7 @@ export interface FeedbacksStorage {
   /** Waiting texts of one app, oldest text change first. */
   listWaiting(
     app: string,
-    page: { readonly limit: number; readonly cursor: string | null },
+    page: FeedbackListingPage,
   ): Promise<FeedbackPage<FeedbackWaitingText>>;
   decide(
     target: FeedbackTarget,
@@ -126,8 +155,8 @@ export interface FeedbacksStorage {
     page: { readonly limit: number; readonly cursor: string | null },
   ): Promise<FeedbackPage<FeedbackDecisionRecord>>;
   /**
-   * Erases one account across every app, in one call: its ratings and the decisions about its
+   * Erases one account in the given app: its ratings and the decisions about its
    * own texts go; decisions it made about other people's texts stay, with a neutral actor.
    */
-  eraseAccount(accountId: string): Promise<number>;
+  eraseAccount(accountId: string, app: string): Promise<number>;
 }
