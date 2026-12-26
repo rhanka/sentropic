@@ -16,8 +16,12 @@ const identity = { generation: 1, incarnation: 'inc-1' };
 /** Frames in arrival order; `next` consumes up to the first match, within 5 s. */
 function inbox(label: string) {
   const frames: Wire[] = [];
+  const history: Wire[] = [];
   return {
-    push: (frame: Wire) => { frames.push(frame); },
+    push: (frame: Wire) => { frames.push(frame); history.push(frame); },
+    records: () => history.slice(),
+    /** Include frames skipped by a later next(), e.g. a leak just before a refusal. */
+    all: (t: string) => history.filter(frame => frame.t === t),
     async next(t: string, matches: (frame: Wire) => boolean = () => true): Promise<Wire> {
       for (const deadline = Date.now() + 5_000; Date.now() < deadline; await sleep(5)) {
         const at = frames.findIndex((frame) => frame.t === t && matches(frame));
@@ -30,15 +34,17 @@ function inbox(label: string) {
 }
 
 /** Dials the trunk, shares `sids` and, unless `says` changes, grants every acquire. With `events` it shares one conversation too. `size`: the one of a terminal when it opens. */
-export async function workstation(t: TestContext, live: LiveRuntime, sids: readonly string[], expected = 'state.active',
-  workspace: Wire = { workspaceId: 'ws-live' }, events?: readonly ChatEvent[], size = (_sid: string) => ({ cols: 80, rows: 24 })) {
+export async function workstation(t: TestContext, live: LiveRuntime, sids: readonly string[] | null, expected = 'state.active',
+  workspace: Wire = { workspaceId: 'ws-live' }, events?: readonly ChatEvent[], size = (_sid: string) => ({ cols: 80, rows: 24 }),
+  previousEpoch = 0, clientMeta?: Wire) {
   const socket = new WebSocket(`ws://127.0.0.1:${live.publicPort}/trunk/v1`);
+  const closed = new Promise<void>(resolve => socket.once('close', () => resolve()));
   t.after(() => socket.terminate());
   const decoder = new FrameDecoder();
   const received = inbox('the workstation');
   const { nodeId, enrollmentRef: enrolmentRef } = live.config;
   let seq = 0;
-  let epoch = 0;
+  let epoch = previousEpoch;
   let catSeq = 0;
   let screen: Wire = {};
   /** The last record of each program. This opening has brought so many to the page. */
@@ -47,21 +53,24 @@ export async function workstation(t: TestContext, live: LiveRuntime, sids: reado
   /** What each program wrote before the page came, one text for each record, and how much of it this opening has got again. */
   const kept: Record<string, readonly string[]> = {};
   let replayed = 0;
+  let resumeHint: 'cursor marker' | 'gap flag' | undefined;
   let typed = '';
   let refusal: string | undefined;
-  /** What it answers to who asks for control, and to a key. */
-  const says: { control: 'granted' | 'refused-held'; key: 'applied' | 'uncertain' } = { control: 'granted', key: 'applied' };
+  let grant = () => {};
+  /** What it answers to who asks for control, and to a key. `later`: once `grant` is called. */
+  const says: { control: 'granted' | 'refused-held' | 'later'; key: 'applied' | 'uncertain' } = { control: 'granted', key: 'applied' };
   const send = (frame: Wire) => socket.send(encodeRecord({ v: 1, s: ++seq, ...frame }, 32_768), { binary: true });
   let told = [...events ?? []];
   const teller = () => storyteller(told, (record) => send({ ...record }));
   let story = events && teller();
   let watch: Wire | undefined;
   const tell = () => { if (watch) story?.read(watch as unknown as Parameters<typeof story.read>[0]); };
-  const open = (gap: boolean) => {
+  /** `coming`: how many records it has that are still to leave. */
+  const open = (gap: boolean | { fromSeq: number; toSeq: number }, coming = 0) => {
     const sid = String(screen.sid);
     send({
-      ...screen, ...identity, t: 'term.opened', status: 'running', latestSeq: written[sid] ??= 0, gap, modePrefix: '',
-      controllerEpoch: 0, holderKind: 'none', size: size(sid),
+      ...screen, ...identity, t: 'term.opened', status: 'running', latestSeq: (written[sid] ??= 0) + coming, gap, modePrefix: '',
+      controllerEpoch: epoch, holderKind: 'none', size: size(sid),
     });
   };
   const record = (at: number, text: string, segLast = true) => {
@@ -69,10 +78,19 @@ export async function workstation(t: TestContext, live: LiveRuntime, sids: reado
     return { ch: screen.ch, count: ++brought };
   };
   const output = (text: string) => record(++written[String(screen.sid)], text);
+  /** Until the screen of its program has left again, it takes no key on this channel. A recent one takes a Ctrl-C alone. */
+  let repairs: 'recent' | 'older' | undefined;
+  const takes = (data: unknown) => !repairs || (repairs === 'recent' && data === 'Aw==');
+  const list = (shared: readonly string[]) => {
+    const rows = shared.map(id => ({ sid: id, name: 'Work in ' + id, workStatus: 'idle', cliHost: 'claude', operable: true, ...workspace, ...identity }));
+    const partCount = Math.min(rows.length, 1);
+    if (partCount) send({ t: 'cat.snapshot.part', ch: 1, catSeq: ++catSeq, nodeId, snapId: 's1', part: 0, rows });
+    send({ t: 'cat.snapshot.end', ch: 1, catSeq: ++catSeq, nodeId, snapId: 's1', partCount, totalRows: rows.length, truncatedRows: 0 });
+  };
   const answer = (frame: Wire) => {
     const { ch, sid } = frame;
     if (frame.t === 'hello') {
-      const auth = { nodeId, enrolmentRef, protocolVersions: [1, 2], clientTime: frame.serverTime };
+      const auth = { nodeId, enrolmentRef, protocolVersions: [1, 2], clientTime: frame.serverTime, ...(clientMeta && { clientMeta }) };
       const { nonce, meshId, endpoint, tenantId, serverTime } = frame;
       const signature = sign(null, canonicalBytes({ nonce, meshId, endpoint, tenantId, serverTime, ...auth }), live.privateKey);
       send({ t: 'auth', ch: 0, ...auth, signature: signature.toString('base64') });
@@ -81,36 +99,50 @@ export async function workstation(t: TestContext, live: LiveRuntime, sids: reado
     } else if (frame.t === 'ping') {
       send({ t: 'pong', ch: 0, at: frame.at, ...(frame.probeId === undefined ? {} : { probeId: frame.probeId }) });
     } else if (frame.t === 'credit' && ch === 1 && seq === 2) {
-      const rows = sids.map((id) => ({ sid: id, name: 'Work in ' + id, workStatus: 'idle', cliHost: 'claude', operable: true, ...workspace, ...identity }));
-      const partCount = Math.min(rows.length, 1);
-      if (partCount) send({ t: 'cat.snapshot.part', ch, catSeq: ++catSeq, nodeId, snapId: 's1', part: 0, rows });
-      send({ t: 'cat.snapshot.end', ch, catSeq: ++catSeq, nodeId, snapId: 's1', partCount, totalRows: rows.length, truncatedRows: 0 });
+      if (sids) list(sids);
     } else if (frame.t === 'term.open' && refusal) {
       send({ t: 'err', ch, code: refusal, retryable: true });
     } else if (frame.t === 'term.open') {
       screen = { ch, sid, incarnation: identity.incarnation };
-      brought = replayed = 0;
-      open(false);
+      repairs = undefined;
+      brought = 0;
+      replayed = Number(frame.afterSeq ?? 0);
+      if (resumeHint === 'cursor marker' && replayed > 0) {
+        const gap = { fromSeq: replayed, toSeq: replayed };
+        send({ ...screen, t: 'term.gap', ...gap });
+        open(gap);
+      } else open(resumeHint === 'gap flag');
     } else if (frame.t === 'term.ctl' && frame.action === 'acquire') {
-      send({ t: 'term.ctl.state', ch, sid, ...identity, state: says.control, ...(says.control === 'granted' ? { epoch: ++epoch } : {}) });
+      const decide = (state: string) => send({ t: 'term.ctl.state', ch, sid, ...identity, state, ...(state === 'granted' ? { epoch: ++epoch } : {}) });
+      if (says.control === 'later') grant = () => decide('granted');
+      else decide(says.control);
     } else if (frame.t === 'term.in') {
-      typed += Buffer.from(String(frame.dataB64), 'base64').toString();
-      send({ t: 'term.in.ack', ch, inSeq: frame.inSeq, result: says.key });
+      const taken = takes(frame.dataB64);
+      if (taken) typed += Buffer.from(String(frame.dataB64), 'base64').toString();
+      send({ t: 'term.in.ack', ch, inSeq: frame.inSeq, ...(taken ? { result: says.key } : { result: 'refused', reason: 'channel-not-ready' }) });
     } else if (frame.t === 'term.in.sync') send({ t: 'term.in.synced', ch, sid, epoch: frame.epoch, syncedThroughInSeq: frame.lastAckedInSeq, evicted: false });
     else if (frame.t === 'x-sx-watch') { watch = frame; tell(); }
   };
   socket.on('message', (data) => {
     for (const frame of decoder.push(new Uint8Array(data as Buffer))) { received.push(frame); answer(frame); }
   });
-  await received.next(expected);
+  const first = await received.next(expected);
   return Object.assign(received, {
+    first,
+    closed,
+    acknowledge: (killId: unknown) => send({ t: 'bye', ch: 0, reason: 'killed', killId }),
+    list,
+    onResume(hint: typeof resumeHint) { resumeHint = hint; },
+    recheck() { send({ t: 'cat.delta', ch: 1, catSeq: ++catSeq, nodeId, upserts: [], removes: [] }); },
     says,
+    grant: () => grant(),
     /** Everything that was typed in its terminals, also what `next` went past. */
     typed: () => typed,
     /** A page opens a terminal, and its program can write: the site ends the link of a workstation that writes before its first credit. */
     async opening() {
-      const { ch } = await received.next('term.open');
-      await received.next('credit', (credit) => credit.ch === ch);
+      const request = await received.next('term.open');
+      await received.next('credit', (credit) => credit.ch === request.ch);
+      return request;
     },
     /** What the program of the open terminal writes. The page has shown it once its credit is past this count, on this channel. */
     output,
@@ -131,10 +163,25 @@ export async function workstation(t: TestContext, live: LiveRuntime, sids: reado
       open(true);
       return output(rest);
     },
+    /** They are gone too, and its keys are closed. It says so with `tell`, once its program is quiet. The whole `screen` ends it. */
+    repair(records: number, kind: 'recent' | 'older') {
+      const sid = String(screen.sid);
+      repairs = kind;
+      return {
+        tell() {
+          const fromSeq = written[sid] + 1;
+          send({ t: 'term.gap', ch: screen.ch, fromSeq, toSeq: written[sid] += records });
+          open(true, 1);
+        },
+        screen(text: string) { repairs = undefined; return output(text); },
+      };
+    },
     /** The chat of the session is shared from now on, with what is already written in it. */
     share(written: readonly ChatEvent[]) { told = [...written]; story = teller(); tell(); },
     /** Its conversation goes on. */
     goOn(more: readonly ChatEvent[]) { told.push(...more); story!.tell(); },
+    /** Who reads it again from the start does not get its last events, until it goes on with them. */
+    withhold: (count: number) => told.splice(-count),
     /** It opens no terminal any more, for this reason; without one it opens them again. */
     refuse(code?: string) { refusal = code; },
     /** This session is not shared any more. */
@@ -157,13 +204,22 @@ export async function tab(t: TestContext, live: LiveRuntime, sid: string) {
   const send = (frame: Wire) => socket.send(JSON.stringify({ v: 1, s: ++seq, ...frame }));
   send({ t: 'credit', ch: 1, receivedThroughSeq: 0, receivedThroughBytes: 0, sendLimitSeq: 8, sendLimitBytes: 131_072 });
   await received.next('cat.snapshot.end');
-  send({ t: 'term.open', ch: 2, sid, nodeId: live.config.nodeId, mode: 'observe', afterSeq: null, receivedSegBytes: 0, cols: 80, rows: 24 });
-  await received.next('term.opened');
+  const observe = (ch: number) => send({ t: 'term.open', ch, sid, nodeId: live.config.nodeId,
+    mode: 'observe', afterSeq: null, receivedSegBytes: 0, cols: 80, rows: 24 });
+  observe(2);
+  const opened = await received.next('term.opened');
   const acquire = (acquireChallengeId?: unknown) => {
     send({ t: 'term.ctl', ch: 2, sid, ...identity, action: 'acquire', ...(acquireChallengeId ? { acquireChallengeId } : {}) });
   };
   return {
     received,
+    closed: () => socket.readyState === WebSocket.CLOSED,
+    opened,
+    observe,
+    credit() {
+      send({ t: 'credit', ch: 2, receivedThroughSeq: 0, receivedThroughBytes: 0, sendLimitSeq: 8, sendLimitBytes: 131_072 });
+    },
+    stop() { send({ t: 'term.stop', ch: 2, sid, ...identity, confirm: 'terminate-cli' }); },
     acquire,
     type(epoch: number, inSeq: number) {
       send({ t: 'term.in', ch: 2, sid, ...identity, epoch, inSeq, ackThrough: 0, origin: 'user', dataB64: 'YQ==' });

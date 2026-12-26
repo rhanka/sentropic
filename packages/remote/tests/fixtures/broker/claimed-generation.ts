@@ -7,15 +7,15 @@ import type { Clock } from './scenario.ts';
  * live trunk inject this claimed, barrier-complete stand-in.
  */
 export function fakeClaimedBrokerGeneration(clock: Clock): BrokerGeneration {
+  let stateGeneration = 1;
   const state = (): BrokerGenerationState => ({
     confirmed: true,
     brokerGeneration: 1,
     bootId: 'boot-test',
     runState: 'running',
-    recoveryRequiredAtBoot: false,
     confirmedAgeMs: 0,
     superseded: false,
-    stateGeneration: 1,
+    stateGeneration,
     fencedThroughGeneration: 0,
     authorityExpiresAtMs: clock.now() + 6_000,
     authorityBootDeadline: null,
@@ -24,16 +24,16 @@ export function fakeClaimedBrokerGeneration(clock: Clock): BrokerGeneration {
     clockUnqualified: false,
   });
   return {
+    adoptStateGeneration(n) { stateGeneration = Math.max(stateGeneration, n); },
     claim: async () => ({
       kind: 'claimed',
       claim: {
         brokerGeneration: 1,
         bootId: 'boot-test',
-        recoveryRequired: false,
         killed: false,
         quarantined: false,
         revokedNodeFingerprints: [],
-        stateGeneration: 1,
+        stateGeneration,
         fencedThroughGeneration: 0,
       },
     }),

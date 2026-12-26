@@ -1237,10 +1237,15 @@ export interface LocalRepoBinding {
   readonly gitCommonDir: string; readonly repoMainRoot: string; readonly targetReal: string; readonly isLinkedWorktree: boolean; readonly worktreeName: string;
 }
 /** Additive local repository binding (clone key, durable repo/worktree ids, legacy path id). */
-export function resolveLocalRepoBinding(targetPath: string, machineId: string, env: Readonly<Record<string, string | undefined>> = process.env): LocalRepoBinding | undefined {
+export function resolveLocalRepoBinding(targetPath: string, machineId: string, env: Readonly<Record<string, string | undefined>> = process.env, onFailure?: (detail: string) => void): LocalRepoBinding | undefined {
   const targetReal = machineId ? safeRealpath(targetPath) : undefined;
   if (!targetReal) return undefined;
-  const gitOut = (args: readonly string[]) => { const r = runScrubbedGitSync(targetReal, args, env); return !r.error && !r.signal && r.status === 0 ? String(r.stdout ?? "") : undefined; };
+  const gitOut = (args: readonly string[]) => {
+    const r = runScrubbedGitSync(targetReal, args, env);
+    if (!r.error && !r.signal && r.status === 0) return String(r.stdout ?? "");
+    onFailure?.(gitFailureDetail(r));
+    return undefined;
+  };
   const rev = gitOut(["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir", "--absolute-git-dir"]);
   const rootsRaw = rev ? gitOut(["rev-list", "--max-parents=0", "HEAD"]) : undefined;
   const revLines = rev ? rev.replace(/\r?\n$/, "").split(/\r?\n/) : [], [topRaw, commonRaw, gitRaw] = revLines;

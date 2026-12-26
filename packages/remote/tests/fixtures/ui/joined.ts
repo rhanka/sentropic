@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import type { TestContext } from 'node:test';
 import { Hono } from 'hono';
 import { trunkRecordJcsBytes } from '#cluster-mesh/trunk';
-import type { BrowserFrame, BrowserRecord } from '../../../src/broker/protocol.ts';
+import type { BrowserFrame, BrowserRecord, TrunkRecord } from '../../../src/broker/protocol.ts';
 import { mountChatRoutes } from '../../../src/server/chat-routes.ts';
 import { chatStream } from '../../../src/server/chat-stream.ts';
 import { mountRemote } from '../../../src/ui/catalogue/index.ts';
@@ -28,6 +28,28 @@ function chatRoutes({ service, clock }: Scenario): typeof fetch {
   return async (path, init) => app.request(String(path), { ...init, headers: { ...init?.headers, cookie, 'sec-fetch-site': 'same-origin' } });
 }
 
+/** The workstation that `s.node()` plays, whose link can also be quiet: a ping of the site waits for its pong. */
+function workstation(s: Scenario) {
+  const { socket, link } = s.dialTrunk();
+  assert.ok(link);
+  const receive = (record: TrunkRecord, bytes?: number) => link.receive(record, bytes);
+  return {
+    socket, receive,
+    catalogue() {
+      receive({ v: 1, ch: 1, s: 1, catSeq: 1, t: 'cat.snapshot.part', nodeId: attachment.nodeId, snapId: 'snapshot', part: 0,
+        rows: [{ sid: terminal.sid, operable: true, workStatus: 'working', generation: terminal.generation, incarnation: terminal.incarnation }] }, 300);
+      receive({ v: 1, ch: 1, s: 2, catSeq: 2, t: 'cat.snapshot.end', nodeId: attachment.nodeId, snapId: 'snapshot',
+        partCount: 1, totalRows: 1, truncatedRows: 0 }, 180);
+    },
+    opened(ch = socket.last('term.open').ch, epoch: number | null = null) {
+      receive({ t: 'term.opened', ch, ...terminal, status: 'running', latestSeq: 0, gap: false, modePrefix: '',
+        controllerEpoch: epoch ?? 0, holderKind: epoch === null ? 'none' : 'remote', size: { cols: 80, rows: 24 } });
+    },
+    drop: () => link.disconnect(),
+    quiet: (quiet: boolean) => link.quiet?.(quiet),
+  };
+}
+
 /**
  * The real page on the real broker; only the sockets and the workstation are played. With `events`
  * the workstation shares a conversation too, and the page reads it from the real routes.
@@ -47,8 +69,9 @@ export async function joined(t: TestContext, events?: readonly ChatEvent[]) {
       sent,
       async open() {
         peer = await s.browser();
-        // This site asks for no passkey, so its hint would keep the page from typing.
-        const deliver = (frame: BrowserFrame) => frame.t !== 'conn.state' && queue.push(() => handlers.frame(frame, Buffer.byteLength(JSON.stringify(frame))));
+        // This site asks for no passkey, and its hint says that it gave none: the page would not type.
+        const said = (frame: BrowserFrame) => frame.t === 'conn.state' ? { ...frame, controlGrant: true } : frame;
+        const deliver = (frame: BrowserFrame) => queue.push(() => handlers.frame(said(frame), Buffer.byteLength(JSON.stringify(frame))));
         peer.socket.frames.forEach(deliver);
         peer.socket.write = (frame) => { peer?.socket.frames.push(frame); deliver(frame); return true; };
         handlers.open();
@@ -101,7 +124,7 @@ export async function joined(t: TestContext, events?: readonly ChatEvent[]) {
     }
   };
 
-  const node = s.node();
+  const node = workstation(s);
   const story = share(node);
   await pages[0].open();
   node.catalogue();

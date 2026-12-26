@@ -452,6 +452,10 @@ test('the migration Job probes are executed end to end by a real-database witnes
   // column or a display-text predicate pass unnoticed, as happened before.
   const witness = new URL('./migration-job-pg.test.ts', import.meta.url);
   assert.ok(existsSync(witness), 'the real-database Job probe witness exists');
+  const heartbeat = new URL('./migration-job-heartbeat-pg.test.ts', import.meta.url);
+  assert.ok(existsSync(heartbeat), 'the real-database heartbeat witness exists');
+  const linkQuestion = new URL('./migration-job-linkquery-pg.test.ts', import.meta.url);
+  assert.ok(existsSync(linkQuestion), 'the real-database link question witness exists');
   const runner = new URL('./fixtures/migration-job-runner.ts', import.meta.url);
   assert.ok(existsSync(runner), 'the Job-script setup runner exists');
   const runnerText = readFileSync(runner, 'utf8');
@@ -492,9 +496,14 @@ test('the migration Job probes are executed end to end by a real-database witnes
     'make test-remote-db renders both tiers before extraction');
   assert.ok(makefile.includes('tests/migration-job-pg.test.ts'),
     'make test-remote-db runs the Job probe witness');
+  assert.ok(makefile.includes('tests/migration-job-heartbeat-pg.test.ts'),
+    'make test-remote-db runs the heartbeat witness');
+  assert.ok(makefile.includes('tests/migration-job-linkquery-pg.test.ts'),
+    'make test-remote-db runs the link question witness');
   assert.ok(makefile.includes('grep -q "^# pass $(REMOTE_DB_EXPECTED_PASS)$$"'),
     'an all-skipped database run cannot read green: the pass count is pinned');
-  const witnessText = readFileSync(witness, 'utf8');
+  const fixture = new URL('./fixtures/migration-job-pg.ts', import.meta.url);
+  const witnessText = readFileSync(witness, 'utf8') + '\n' + readFileSync(fixture, 'utf8');
   // The witness applies all four reviewed files in the Job's order as the
   // non-superuser migration login and executes the per-role probes plus the
   // barrier guard on real connections.

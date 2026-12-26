@@ -48,7 +48,7 @@ import {
   raiseBlockage,
   resolveBlockage
 } from "../blockage/registry.js";
-import { conductorFor } from "../governance/conductor.js";
+import { conductorFor, conductorRootForPath, uniqueConductorPath } from "../governance/conductor.js";
 import { grantConductorSeat, revokeConductorSeat } from "../governance/operator-seat-grant.js";
 import { durableWorkspaceId, resolveLocalRepoBinding, resolveLocalWorkspace, resolveLocalWorkspaceAsync } from "../identity/workspace-id.js";
 import { readTrustMachineId, safeRealpath } from "../onboarding-core.js";
@@ -1343,7 +1343,9 @@ export function handleConductor(
   }
 
   try {
-    const result = conductorFor({ root, workspaceId, workspacePath: args?.workspacePath });
+    // Keep an unverified explicit path intact for conductorFor to refuse.
+    const workspacePath = conductorRootForPath(workspaceId, args?.workspacePath) ?? args?.workspacePath;
+    const result = conductorFor({ root, workspaceId, workspacePath });
     return result as unknown as McpToolResult;
   } catch (err) {
     return safeError(err);
@@ -1397,7 +1399,8 @@ export function checkConductorClaim(
     const now = Date.now(), machineId = readTrustMachineId();
     const sessions = listPresence(root, { sweep: false, now });
     const candidates = sessions.filter((s) => s.mirroredAt === undefined && s.state !== "closed" && s.state !== "expired" && Date.parse(s.heartbeatAt) <= now && s.workspace?.path !== undefined && s.workspace?.id !== undefined && canonicalAddress(s.instance) === canonicalAddress(claimInstance) && canonicalAddress(s.workspace.id) === canonicalAddress(workspaceId) && (s.pid === undefined || (hasLivePresenceOwner(s) && (s.startTime === undefined || observeProcess(s.pid).startTime === s.startTime))));
-    const claimPath = args.workspacePath ?? (candidates.length === 1 ? candidates[0]!.workspace!.path : undefined);
+    // Keep a lone caller's actual path for Git validation and the main-root diagnostic.
+    const claimPath = args.workspacePath ?? (candidates.length === 1 ? candidates[0].workspace?.path : uniqueConductorPath(workspaceId, candidates));
     const binding = claimPath && machineId ? resolveLocalRepoBinding(claimPath, machineId, env) : undefined;
     const atRoot = binding ? candidates.filter((s) => safeRealpath(s.workspace!.path!) === binding.repoMainRoot) : candidates;
     const presence = atRoot.length === 1 ? atRoot[0]! : undefined;
@@ -1418,8 +1421,12 @@ export function checkConductorClaim(
     if (!binding || !presence || identity?.state !== "identity_ready" || identity.sessionId !== presence.sessionId || env.H2A_SESSION_CLASS !== "human")
       return { error: "trust-caller-unverified" };
     const { gitCommonDir, legacyWorkspaceId } = binding, transfer = options?.transfer;
-    if (workspaceId !== binding.workspaceId || claimInstance !== presence.instance || (!args.workspacePath && sessions.some(s =>
-      s.mirroredAt === undefined && s.workspace?.id === workspaceId && s.workspace.path !== binding.repoMainRoot))) return { error: "claim-clone-ambiguous" };
+    // A bare direct claim already selected one live main-root session of this
+    // caller. The stdio proof below must still match it. Keep transfers strict.
+    const directClaim = !release && !transfer && presence.providerTransport === "stdio" && presence.providerEvidence;
+    if (workspaceId !== binding.workspaceId || claimInstance !== presence.instance || (!directClaim && !args.workspacePath && sessions.some(s =>
+      s.mirroredAt === undefined && s.workspace && canonicalAddress(s.workspace.id) === workspaceId && s.workspace.path !== binding.repoMainRoot &&
+      conductorRootForPath(workspaceId, s.workspace.path) !== binding.repoMainRoot))) return { error: "claim-clone-ambiguous" };
     const scope = { root, workspaceId, gitCommonDir, workspacePath: binding.repoMainRoot }, canonical = safeRealpath(root)!;
     const before = conductorFor(scope);
     if (before.reason || !before.standing) return { error: before.reason ?? "claim-journal-unavailable" };
@@ -1636,7 +1643,7 @@ export function handleConductorLaunchCheck(
   }
 
   try {
-    const result = conductorLaunchCheck({ root, workspaceId, ...(idleMs !== undefined ? { idleMs } : {}) });
+    const result = conductorLaunchCheck({ root, workspaceId, workspacePath: args?.workspacePath, ...(idleMs !== undefined ? { idleMs } : {}) });
     return result as unknown as McpToolResult;
   } catch (err) {
     return safeError(err);
@@ -1661,7 +1668,7 @@ export async function handleConductorLaunchCheckAsync(
   }
 
   try {
-    const result = await conductorLaunchCheckAsync({ root, workspaceId, ...(idleMs !== undefined ? { idleMs } : {}) });
+    const result = await conductorLaunchCheckAsync({ root, workspaceId, workspacePath: args?.workspacePath, ...(idleMs !== undefined ? { idleMs } : {}) });
     return result as unknown as McpToolResult;
   } catch (err) {
     return safeError(err);
@@ -1731,6 +1738,7 @@ export function handleConductorLaunch(
   const check = conductorLaunchCheck({
     root,
     workspaceId,
+    workspacePath: args?.workspacePath,
     ...(idleMs !== undefined ? { idleMs } : {}),
     ...(deps?.runTrackActivity ? { runTrackActivity: deps.runTrackActivity } : {})
   });
@@ -2119,12 +2127,11 @@ export async function handleRemoteOffAsync(
       isInteractive: false,
       ...(session !== undefined ? { session } : {})
     });
-    if (!result.ok) {
-      return { error: result.message };
-    }
-    const sid = typeof result.sessionId === "string" ? result.sessionId : session;
+    if (!result.ok && result.reason !== "deny-unconfirmed") return { error: result.message };
+    const sid = result.ok ? result.sessionId ?? session : session;
     if (sid === undefined || sid.length === 0) return { ...result };
     const reached = await reachDetachedRunnerOff({ ...address, sid });
+    if (!result.ok) return { error: result.message };
     return { ...result, runnerRevoke: reached.runnerRevoke };
   } catch (err) {
     return safeError(err);
@@ -2150,10 +2157,9 @@ export async function handleRemoteKillAsync(
       env: address.env,
       isInteractive: false
     });
-    if (!result.ok) {
-      return { error: result.message };
-    }
+    if (!result.ok && result.reason !== "deny-unconfirmed") return { error: result.message };
     const runner = await reachDetachedRunnerStop("kill", address);
+    if (!result.ok) return { error: result.message };
     return { ...result, runner };
   } catch (err) {
     return safeError(err);

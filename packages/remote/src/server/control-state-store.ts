@@ -1,6 +1,7 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import type { KeyObject } from 'node:crypto';
 import pg from 'pg';
+import { readLastStop, type LastStop } from '../broker/protocol.ts';
 
 /**
  * MONDAY.md r3 §4.3.8 — independent durable latches plus a monotonic
@@ -9,11 +10,9 @@ import pg from 'pg';
  * r2 stored one `state` enum with no transition rule, so a recovery racing a
  * kill could overwrite it. r3 keeps one latch per ceremony:
  *
- * - restrictive transitions (`kill`, `quarantine`, `revoke key`,
- *   `mark recovery-required`) are unconditional, commutative and idempotent;
+ * - restrictive transitions (`kill`, `quarantine`, `revoke key`) are unconditional, commutative and idempotent;
  *   they are applied in memory first (0 ms) and never refused;
- * - permissive transitions (`reactivate`, `unquarantine`,
- *   `resume-after-unclean`) are a compare-and-swap on `state_generation`, clear
+ * - permissive transitions (`reactivate`, `unquarantine`) are a compare-and-swap on `state_generation`, clear
  *   exactly one latch, and refuse when a restrictive transition is still
  *   unpersisted.
  *
@@ -21,12 +20,12 @@ import pg from 'pg';
  * `revoked_node_fingerprints`.
  */
 
-export type ControlLatch = 'killed' | 'quarantined' | 'recovery_required';
+export type ControlLatch = 'killed' | 'quarantined';
 
 export type ControlMode = 'active' | ControlLatch;
 
 /** The effective control mode blocks every non-emergency operation. */
-export type RecoveryOp = 'reactivate' | 'resume-after-unclean' | 'unquarantine';
+export type RecoveryOp = 'reactivate' | 'unquarantine';
 
 export type ControlPermitRefusal =
   | 'public-key-revoked'
@@ -37,12 +36,13 @@ export type ControlPermitRefusal =
   | 'store-unavailable';
 
 export interface ControlStateSnapshot {
+  readonly lastStop?: LastStop;
+  readonly orderId?: string;
   readonly mode: ControlMode;
   /** Monotonic, incremented by every transition. */
   readonly stateGeneration: number;
   readonly killed: boolean;
   readonly quarantined: boolean;
-  readonly recoveryRequired: boolean;
   /** Two authenticated links overlapped. Not a proof of key compromise (§4.3.6). */
   readonly overlapObserved: boolean;
   readonly revokedNodeFingerprints: readonly string[];
@@ -69,7 +69,67 @@ export type Permitted =
   | { readonly ok: true; readonly stateGeneration: number }
   | { readonly ok: false; readonly reason: ControlPermitRefusal };
 
+interface OrderReceipt {
+  readonly operation: ControlLatch | RecoveryOp;
+  readonly generation: string;
+  readonly outcome: 'applied';
+  readonly revoked?: readonly string[];
+  /** `false` on a release that found no numbered stop after the previous release. Absent on older receipts. */
+  readonly attributed?: boolean;
+}
+
+const canonicalGeneration = /^(0|[1-9][0-9]{0,18})$/u;
+
+/** §4: the last applied release and the stop it leaves attributable. */
+export interface StopSelection {
+  /** Greatest generation of an applied reactivate, or 0. */
+  readonly releasedThrough: bigint;
+  /** Greatest applied stop strictly after that release, if the history is consistent. */
+  readonly orderId?: string;
+  /** `false` when a receipt has a non-canonical, duplicate or future generation. */
+  readonly consistent: boolean;
+}
+
+/**
+ * One decision for both stores. Only applied stops and releases count;
+ * quarantine, unquarantine, object order, boot numbers and wall time are
+ * ignored. A stop at or before the last release can never be displayed or
+ * acknowledged again, even while a later unnumbered stop holds the latch.
+ * `floor` is a release boundary already accepted: an older row never lowers it.
+ */
+export function selectStop(orders: Readonly<Record<string, OrderReceipt>>, rowGeneration: number,
+  floor = 0n): StopSelection {
+  let releasedThrough = floor;
+  let consistent = Number.isSafeInteger(rowGeneration) && rowGeneration >= 0;
+  const ceiling = consistent ? BigInt(rowGeneration) : 0n;
+  const seen = new Set<bigint>();
+  const stops: Array<[string, bigint]> = [];
+  for (const [id, receipt] of Object.entries(orders)) {
+    if (receipt?.outcome !== 'applied' || (receipt.operation !== 'killed' && receipt.operation !== 'reactivate')) continue;
+    if (typeof receipt.generation !== 'string' || !canonicalGeneration.test(receipt.generation)) {
+      consistent = false;
+      continue;
+    }
+    const generation = BigInt(receipt.generation);
+    if (generation > ceiling || seen.has(generation)) consistent = false;
+    seen.add(generation);
+    if (receipt.operation === 'reactivate') {
+      if (generation > releasedThrough) releasedThrough = generation;
+    } else stops.push([id, generation]);
+  }
+  let orderId: string | undefined;
+  let latest = -1n;
+  for (const [id, generation] of stops) {
+    if (generation > releasedThrough && generation <= ceiling && generation > latest) {
+      latest = generation;
+      orderId = id;
+    }
+  }
+  return { releasedThrough, consistent, ...(consistent && orderId !== undefined && { orderId }) };
+}
+
 export interface RestrictOptions {
+  readonly orderId?: string;
   readonly reason?: string;
   /** Adds a fingerprint to `revoked_node_fingerprints`; never removes one. */
   readonly revokeKeyFingerprint?: string;
@@ -87,6 +147,21 @@ export interface RestrictResult {
 }
 
 export interface ControlStateStore {
+  registerLink?(id: string, fingerprint: string, owner: ControlCaller): Promise<boolean>;
+  forgetLink?(id: string): Promise<void>;
+  /**
+   * Shared proof that no other server process can hold a workstation link:
+   * the durable row still names this caller's generation and boot, running,
+   * and the watermark shows every predecessor fenced (its authority expired,
+   * its linked keys erased), with no latch and the key not revoked, as
+   * `registerLink` requires. `false` on any doubt, including a failed read.
+   */
+  holdsLinkAuthority?(owner: ControlCaller, fingerprint: string): Promise<boolean>;
+  receipt?(orderId: string): OrderReceipt | undefined;
+  /** §4: the accepted release boundary, and whether the receipt history was consistent. */
+  stopHistory?(): { readonly releasedThrough: bigint; readonly consistent: boolean };
+  /** Local restrictions have already fenced grants. Reloads can discover others. */
+  observeChanges?(listener: (source: 'local' | DurableControlRow) => void): void;
   /** Synchronous 0 ms read of the effective state (local latch OR durable latch). */
   snapshot(): ControlStateSnapshot;
   /** `active` only when no latch is set and the store is confirmed healthy. */
@@ -118,6 +193,7 @@ export interface ControlStateStore {
     expectedStateGeneration: number,
     currentKeyFingerprint: string,
     caller?: ControlCaller,
+    orderId?: string,
   ): Promise<Permitted>;
   /**
    * Reads the durable row again, so a latch set by another broker takes effect
@@ -148,18 +224,15 @@ export function computeKeyFingerprint(publicKey: KeyObject): string {
 export const permitTarget: Readonly<Record<RecoveryOp, ControlLatch>> = Object.freeze({
   reactivate: 'killed',
   unquarantine: 'quarantined',
-  'resume-after-unclean': 'recovery_required',
 });
 
 export const controlStateSchemaCheckSql =
   "select to_regclass('remote.v1_control_state') is not null as exists";
 
-const latches = ['killed', 'quarantined', 'recovery_required'] as const;
-
 export const controlStateSelectSql =
-  'select killed, quarantined, recovery_required, overlap_observed, ' +
+  'select killed, quarantined, overlap_observed, ' +
   'revoked_node_fingerprints, state_generation, broker_generation, fenced_through_generation, ' +
-  'boot_id, run_state, ' +
+  'boot_id, run_state, last_stop, control_orders, ' +
   'extract(epoch from heartbeat_at) * 1000 as heartbeat_at_ms, ' +
   'extract(epoch from updated_at) * 1000 as updated_at_ms ' +
   'from remote.v1_control_state where singleton_id = true';
@@ -170,18 +243,27 @@ export const controlStateSelectSql =
  * BLOCKER-4: the statement returns the durable generation and the store
  * adopts it on commit — the generation is never invented locally.
  */
+// A second page or a successor may request revocation after the first
+// stop has detached every socket. Keep that set until the owner releases it.
+const revocations =
+  'array(select distinct fp from unnest($5::text[] || case when $1 and cardinality($5::text[]) > 0 ' +
+  "then array(select value from jsonb_each_text(linked_keys)) else '{}'::text[] end) as fp order by fp)";
+
 export const controlStateRestrictSql =
   'update remote.v1_control_state set ' +
   'killed = killed or $1, ' +
   'quarantined = quarantined or $2, ' +
-  'recovery_required = recovery_required or $3, ' +
+  'control_orders = control_orders || jsonb_build_object($3::text, jsonb_build_object(' +
+  "'operation', case when $1 then 'killed' else 'quarantined' end, 'generation', (state_generation + 1)::text, " +
+  "'outcome', 'applied', 'revoked', " + revocations + ")), " +
   'overlap_observed = overlap_observed or $4, ' +
   "revoked_node_fingerprints = (select coalesce(array_agg(distinct fp order by fp), '{}'::text[]) " +
-  'from unnest(remote.v1_control_state.revoked_node_fingerprints || $5::text[]) as fp), ' +
+  'from unnest(remote.v1_control_state.revoked_node_fingerprints || ' + revocations + ') as fp), ' +
   'state_generation = state_generation + 1, ' +
+  'last_stop = coalesce($7::jsonb, last_stop), ' +
   'updated_at = $6::timestamptz ' +
-  'where singleton_id = true ' +
-  'returning state_generation';
+  'where singleton_id = true and not (control_orders ? $3::text) ' +
+  'returning *';
 
 /**
  * r4 §4.3.8 permissive transition. The SQL predicate is necessary but not
@@ -205,12 +287,29 @@ export const controlStateRestrictSql =
  * authorization is restored. No operation ever removes a revoked fingerprint.
  */
 export function controlStatePermitSql(latch: ControlLatch): string {
+  // The passkey can reopen only the authenticated links the stop detached.
+  // Capture their keys before clearing linked_keys in this same CAS.
+  // A release lifts an attributable stop only if a numbered stop was applied
+  // after the previous release. An older site's unnumbered stop leaves none.
+  const generationOf = (alias: string) =>
+    `case when ${alias}.value->>'generation' ~ '^[0-9]{1,18}$' then (${alias}.value->>'generation')::bigint end`;
+  const attributed = "exists (select 1 from jsonb_each(control_orders) s where s.value->>'operation' = 'killed' " +
+    "and s.value->>'outcome' = 'applied' and " + generationOf('s') + ' > coalesce((select max(' + generationOf('r') + ') ' +
+    "from jsonb_each(control_orders) r where r.value->>'operation' = 'reactivate' and r.value->>'outcome' = 'applied'), 0))";
+  const reopen = latch === 'killed'
+    ? ", 'reopenedAt', $5::timestamptz, 'resumeKeys', case when not quarantined then " +
+      "(select jsonb_agg(distinct value) from jsonb_each_text(linked_keys)) end, 'attributed', " + attributed
+    : '';
   return 'update remote.v1_control_state set ' +
     latch + ' = false, ' +
+    (latch === 'killed' ? "linked_keys = '{}'::jsonb, " : '') +
     'state_generation = state_generation + 1, ' +
+    'control_orders = control_orders || jsonb_build_object($6::text, jsonb_build_object(' +
+    "'operation', '" + (latch === 'killed' ? 'reactivate' : 'unquarantine') + "', " +
+    "'generation', (state_generation + 1)::text, 'outcome', 'applied'" + reopen + ")), " +
     'updated_at = $5::timestamptz ' +
     'where singleton_id = true ' +
-    'and state_generation = $1 ' +
+    'and not (control_orders ? $6::text) and state_generation = $1 ' +
     'and broker_generation = $2 ' +
     'and boot_id = $3 ' +
     "and run_state = 'running' " +
@@ -226,9 +325,10 @@ export type ControlStatePool = Pick<pg.Pool, 'query'> & {
 };
 
 export interface ControlStateRow {
+  control_orders?: Record<string, OrderReceipt>;
+  last_stop?: unknown;
   killed: boolean;
   quarantined: boolean;
-  recovery_required: boolean;
   overlap_observed: boolean;
   revoked_node_fingerprints: string[] | null;
   state_generation: number | string;
@@ -245,9 +345,10 @@ export interface ControlStateRow {
  * `RETURNING *`: every column optional so partial rows merge too.
  */
 export interface DurableControlRow {
+  readonly control_orders?: Record<string, OrderReceipt>;
+  readonly last_stop?: unknown;
   readonly killed?: boolean;
   readonly quarantined?: boolean;
-  readonly recovery_required?: boolean;
   readonly overlap_observed?: boolean;
   readonly revoked_node_fingerprints?: readonly string[] | null;
   readonly state_generation?: number | string;
@@ -267,10 +368,14 @@ function toNumber(value: number | string | null | undefined): number {
   return Number.isFinite(parsed) ? parsed : 0;
 }
 
-function modeOf(killed: boolean, quarantined: boolean, recoveryRequired: boolean): ControlMode {
+function stopFor(latch: ControlLatch, at: number): LastStop | undefined {
+  if (latch === 'quarantined') return;
+  return Object.freeze({ reason: 'owner-kill', at });
+}
+
+function modeOf(killed: boolean, quarantined: boolean): ControlMode {
   if (killed) return 'killed';
   if (quarantined) return 'quarantined';
-  if (recoveryRequired) return 'recovery_required';
   return 'active';
 }
 
@@ -283,9 +388,17 @@ function latchFlag(latchesSet: Readonly<Record<ControlLatch, boolean>>, latch: C
  * implements the same transition rules without PostgreSQL.
  */
 export class InMemoryControlStateStore implements ControlStateStore {
+  #observer?: (source: 'local' | DurableControlRow) => void;
+  observeChanges(listener: (source: 'local' | DurableControlRow) => void) { this.#observer = listener; }
   readonly #latches: Record<ControlLatch, boolean> = {
-    killed: false, quarantined: false, recovery_required: false,
+    killed: false, quarantined: false,
   };
+  readonly #orders = new Map<string, OrderReceipt>();
+  #orderId?: string;
+  #releasedThrough = 0n;
+  #consistent = true;
+  receipt(id: string) { return this.#orders.get(id); }
+  stopHistory() { return { releasedThrough: this.#releasedThrough, consistent: this.#consistent }; }
   readonly #revoked = new Set<string>();
   #overlapObserved = false;
   #stateGeneration: number;
@@ -294,12 +407,15 @@ export class InMemoryControlStateStore implements ControlStateStore {
   #bootId: string | null;
   #runState: string | null;
   #updatedAtMs: number;
+  #lastStop?: LastStop;
   readonly #now: () => number;
   #dbAvailable = true;
 
   constructor(options: { readonly now?: () => number; readonly initial?: Partial<ControlStateSnapshot> } = {}) {
     this.#now = options.now ?? Date.now;
     this.#updatedAtMs = options.initial?.updatedAtMs ?? this.#now();
+    this.#lastStop = options.initial?.lastStop;
+    this.#orderId = options.initial?.orderId;
     this.#stateGeneration = options.initial?.stateGeneration ?? 0;
     this.#fencedThroughGeneration = options.initial?.fencedThroughGeneration ?? 0;
     this.#brokerGeneration = options.initial?.brokerGeneration ?? 0;
@@ -307,7 +423,6 @@ export class InMemoryControlStateStore implements ControlStateStore {
     this.#runState = options.initial?.runState ?? null;
     if (options.initial?.killed) this.#latches.killed = true;
     if (options.initial?.quarantined) this.#latches.quarantined = true;
-    if (options.initial?.recoveryRequired) this.#latches.recovery_required = true;
     if (options.initial?.overlapObserved) this.#overlapObserved = true;
     for (const fp of options.initial?.revokedNodeFingerprints ?? []) this.#revoked.add(fp);
   }
@@ -317,17 +432,19 @@ export class InMemoryControlStateStore implements ControlStateStore {
   }
 
   snapshot(): ControlStateSnapshot {
-    const { killed, quarantined, recovery_required: recoveryRequired } = this.#latches;
+    const { killed, quarantined } = this.#latches;
     return Object.freeze({
-      mode: modeOf(killed, quarantined, recoveryRequired),
+      mode: modeOf(killed, quarantined),
       stateGeneration: this.#stateGeneration,
       killed,
       quarantined,
-      recoveryRequired,
       overlapObserved: this.#overlapObserved,
       revokedNodeFingerprints: Object.freeze([...this.#revoked].sort()),
       persisted: this.#dbAvailable,
+      ...(killed && this.#orderId && { orderId: this.#orderId }),
       updatedAtMs: this.#updatedAtMs,
+      // A stop with no attributable order shows neither its order nor a time.
+      ...(this.#lastStop && (!killed || this.#orderId) && { lastStop: this.#lastStop }),
       fencedThroughGeneration: this.#fencedThroughGeneration,
       brokerGeneration: this.#brokerGeneration,
       bootId: this.#bootId,
@@ -336,8 +453,8 @@ export class InMemoryControlStateStore implements ControlStateStore {
   }
 
   isOperational(): boolean {
-    const { killed, quarantined, recovery_required: recoveryRequired } = this.#latches;
-    return !killed && !quarantined && !recoveryRequired && this.#dbAvailable;
+    const { killed, quarantined } = this.#latches;
+    return !killed && !quarantined && this.#dbAvailable;
   }
 
   isKeyRevoked(fingerprint: string): boolean {
@@ -356,7 +473,6 @@ export class InMemoryControlStateStore implements ControlStateStore {
     if (rowGen >= this.#stateGeneration) {
       this.#latches.killed = Boolean(row.killed) || this.#latches.killed;
       this.#latches.quarantined = Boolean(row.quarantined) || this.#latches.quarantined;
-      this.#latches.recovery_required = Boolean(row.recovery_required) || this.#latches.recovery_required;
       if (row.overlap_observed) this.#overlapObserved = true;
       this.#stateGeneration = rowGen;
       this.#fencedThroughGeneration = Math.max(this.#fencedThroughGeneration, toNumber(row.fenced_through_generation));
@@ -364,8 +480,20 @@ export class InMemoryControlStateStore implements ControlStateStore {
       this.#bootId = row.boot_id ?? this.#bootId;
       this.#runState = row.run_state ?? this.#runState;
       this.#updatedAtMs = toNumber(row.updated_at_ms) || this.#now();
+      this.#lastStop = readLastStop(row.last_stop) ?? this.#lastStop;
+      if (row.control_orders) {
+        for (const [id, receipt] of Object.entries(row.control_orders)) this.#orders.set(id, receipt);
+        this.#selectStop();
+      }
     }
     for (const fp of row.revoked_node_fingerprints ?? []) this.#revoked.add(fp);
+  }
+
+  #selectStop(): void {
+    const selection = selectStop(Object.fromEntries(this.#orders), this.#stateGeneration, this.#releasedThrough);
+    this.#releasedThrough = selection.releasedThrough;
+    this.#consistent = selection.consistent;
+    this.#orderId = this.#latches.killed ? selection.orderId : undefined;
   }
 
   async schemaCompatible(): Promise<boolean> {
@@ -377,12 +505,19 @@ export class InMemoryControlStateStore implements ControlStateStore {
   }
 
   async restrict(latch: ControlLatch, options: RestrictOptions = {}): Promise<RestrictResult> {
+    const id = options.orderId ?? randomBytes(16).toString('base64url');
+    if (this.#orders.has(id)) return { fenced: true, persisted: true, stateGeneration: this.#stateGeneration };
     this.#latches[latch] = true;
+    if (latch === 'killed') this.#orderId = id;
     if (options.revokeKeyFingerprint) this.#revoked.add(options.revokeKeyFingerprint);
     for (const key of options.revokeAdditionalKeys ?? []) this.#revoked.add(key);
     if (options.overlapObserved) this.#overlapObserved = true;
     this.#stateGeneration += 1;
     this.#updatedAtMs = this.#now();
+    this.#lastStop = stopFor(latch, this.#updatedAtMs) ?? this.#lastStop;
+    if (this.#dbAvailable) this.#orders.set(id, { operation: latch, generation: String(this.#stateGeneration),
+      outcome: 'applied', revoked: options.revokeKeyFingerprint ? [options.revokeKeyFingerprint] : [] });
+    this.#observer?.('local');
     return { fenced: true, persisted: this.#dbAvailable, stateGeneration: this.#stateGeneration };
   }
 
@@ -391,6 +526,7 @@ export class InMemoryControlStateStore implements ControlStateStore {
     expectedStateGeneration: number,
     currentKeyFingerprint: string,
     caller?: ControlCaller,
+    orderId: string = randomUUID(),
   ): Promise<Permitted> {
     if (this.#revoked.has(currentKeyFingerprint)) {
       return { ok: false, reason: op === 'unquarantine' ? 'key-rotation-required' : 'public-key-revoked' };
@@ -409,9 +545,17 @@ export class InMemoryControlStateStore implements ControlStateStore {
     const target = permitTarget[op];
     if (!latchFlag(this.#latches, target)) return { ok: false, reason: 'invalid-state' };
     if (this.#stateGeneration !== expectedStateGeneration) return { ok: false, reason: 'refused-state-changed' };
+    const attributed = op === 'reactivate' ? { attributed: selectStop(Object.fromEntries(this.#orders),
+      this.#stateGeneration, this.#releasedThrough).orderId !== undefined } : {};
     this.#latches[target] = false;
     this.#stateGeneration += 1;
     this.#updatedAtMs = this.#now();
+    this.#orders.set(orderId, { operation: op, generation: String(this.#stateGeneration), outcome: 'applied', ...attributed });
+    if (op === 'reactivate') {
+      this.#releasedThrough = BigInt(this.#stateGeneration);
+      this.#orderId = undefined;
+    }
+    this.#observer?.('local');
     return { ok: true, stateGeneration: this.#stateGeneration };
   }
 
@@ -429,6 +573,7 @@ export class InMemoryControlStateStore implements ControlStateStore {
 }
 
 export interface PgControlStateStoreOptions {
+  readonly onStopCommit?: (orderId: string) => void;
   readonly connectionString?: string;
   readonly pool?: ControlStatePool;
   readonly now?: () => number;
@@ -438,9 +583,8 @@ export interface PgControlStateStoreOptions {
 }
 
 interface Binding {
-  kill: boolean;
-  quarantine: boolean;
-  recovery: boolean;
+  latch: ControlLatch;
+  at: number;
   overlap: boolean;
   revoked: string[];
 }
@@ -451,16 +595,28 @@ interface Binding {
  * `pendingRestrictive()` is true, every permissive transition is refused, and a
  * background retry keeps trying until it commits.
  */
+/**
+ * The link question's shared proof. A newer claim changes the generation or the
+ * boot; a predecessor that may still hold a socket is fenced only once the
+ * watermark reaches it, after the 7 s barrier outlasted its 6 s authority.
+ */
+export const controlStateHoldsLinkAuthoritySql =
+  'select 1 from remote.v1_control_state where singleton_id and broker_generation = $1 and boot_id = $2 ' +
+  "and run_state = 'running' and fenced_through_generation >= $1 - 1 " +
+  'and not killed and not quarantined and not ($3 = any(revoked_node_fingerprints))';
+
 export class PgControlStateStore implements ControlStateStore {
+  #observer?: (source: 'local' | DurableControlRow) => void;
+  observeChanges(listener: (source: 'local' | DurableControlRow) => void) { this.#observer = listener; }
+  readonly #onStopCommit?: (orderId: string) => void;
   readonly #pool: ControlStatePool;
   readonly #now: () => number;
   readonly #log: (message: string) => void;
   readonly #retryMs: number;
   readonly #latches: Record<ControlLatch, boolean> = {
-    killed: false, quarantined: false, recovery_required: false,
+    killed: false, quarantined: false,
   };
-  /** Restrictive transitions issued here and not yet committed, as a bitmap. */
-  #pending: Binding = { kill: false, quarantine: false, recovery: false, overlap: false, revoked: [] };
+  readonly #pending = new Map<string, Binding>();
   readonly #revoked = new Set<string>();
   #overlapObserved = false;
   #stateGeneration = 0;
@@ -469,6 +625,13 @@ export class PgControlStateStore implements ControlStateStore {
   #bootId: string | null = null;
   #runState: 'running' | 'clean' | null = null;
   #updatedAtMs = 0;
+  #lastStop?: LastStop;
+  #orders: Record<string, OrderReceipt> = {};
+  #orderId?: string;
+  #releasedThrough = 0n;
+  #consistent = true;
+  receipt(id: string) { return Object.hasOwn(this.#orders, id) ? this.#orders[id] : undefined; }
+  stopHistory() { return { releasedThrough: this.#releasedThrough, consistent: this.#consistent }; }
   #loaded = false;
   #dbReachable = true;
   #retryDelayMs: number;
@@ -478,6 +641,7 @@ export class PgControlStateStore implements ControlStateStore {
   #flushInFlight: Promise<boolean> | undefined;
 
   constructor(options: PgControlStateStoreOptions) {
+    this.#onStopCommit = options.onStopCommit;
     this.#pool = options.pool ?? new pg.Pool({
       ...(options.connectionString === undefined ? {} : { connectionString: options.connectionString }),
       max: 2,
@@ -493,19 +657,26 @@ export class PgControlStateStore implements ControlStateStore {
   }
 
   snapshot(): ControlStateSnapshot {
-    const killed = this.#latches.killed;
-    const quarantined = this.#latches.quarantined;
-    const recoveryRequired = this.#latches.recovery_required;
+    const pending = [...this.#pending.values()];
+    const killed = this.#latches.killed || pending.some(order => order.latch === 'killed');
+    let orderId = killed ? this.#orderId : undefined;
+    for (const [id, order] of this.#pending) if (order.latch === 'killed') orderId = id;
+    const quarantined = this.#latches.quarantined || pending.some(order => order.latch === 'quarantined');
+    // Saved time belongs to the durable attributed stop only: never to a
+    // pending order, never to a stop the last release already lifted.
+    const pendingStop = pending.some(order => order.latch === 'killed');
+    const timed = !killed || (this.#latches.killed && this.#orderId !== undefined && !pendingStop);
     return Object.freeze({
-      mode: modeOf(killed, quarantined, recoveryRequired),
+      mode: modeOf(killed, quarantined),
       stateGeneration: this.#stateGeneration,
       killed,
       quarantined,
-      recoveryRequired,
-      overlapObserved: this.#overlapObserved,
-      revokedNodeFingerprints: Object.freeze([...this.#revoked].sort()),
+      overlapObserved: this.#overlapObserved || pending.some(order => order.overlap),
+      revokedNodeFingerprints: Object.freeze([...new Set([...this.#revoked, ...pending.flatMap(order => order.revoked)])].sort()),
       persisted: !this.pendingRestrictive(),
+      ...(orderId && { orderId }),
       updatedAtMs: this.#updatedAtMs,
+      ...(this.#lastStop && timed && { lastStop: this.#lastStop }),
       fencedThroughGeneration: this.#fencedThroughGeneration,
       brokerGeneration: this.#brokerGeneration,
       bootId: this.#bootId,
@@ -516,17 +687,42 @@ export class PgControlStateStore implements ControlStateStore {
   isOperational(): boolean {
     const killed = this.#latches.killed;
     const quarantined = this.#latches.quarantined;
-    const recoveryRequired = this.#latches.recovery_required;
-    return this.#loaded && !killed && !quarantined && !recoveryRequired && !this.pendingRestrictive();
+    return this.#loaded && !killed && !quarantined && !this.pendingRestrictive();
   }
 
   isKeyRevoked(fingerprint: string): boolean {
-    return this.#revoked.has(fingerprint);
+    return this.#revoked.has(fingerprint) || [...this.#pending.values()].some(order => order.revoked.includes(fingerprint));
   }
 
   pendingRestrictive(): boolean {
-    const pending = this.#pending;
-    return pending.kill || pending.quarantine || pending.recovery || pending.overlap || pending.revoked.length > 0;
+    return this.#pending.size > 0;
+  }
+
+  async registerLink(id: string, fingerprint: string, owner: ControlCaller): Promise<boolean> {
+    try {
+      const result = await this.#pool.query(
+        'update remote.v1_control_state set linked_keys = linked_keys || jsonb_build_object($1::text, $2::text) ' +
+        "where singleton_id and broker_generation = $3 and boot_id = $4 and run_state = 'running' " +
+        'and not killed and not quarantined and not ($2 = any(revoked_node_fingerprints))',
+        [id, fingerprint, owner.brokerGeneration, owner.bootId]);
+      return result.rowCount === 1;
+    } catch { return false; }
+  }
+
+  async holdsLinkAuthority(owner: ControlCaller, fingerprint: string): Promise<boolean> {
+    try {
+      const result = await this.#pool.query(controlStateHoldsLinkAuthoritySql, [owner.brokerGeneration, owner.bootId, fingerprint]);
+      return result.rowCount === 1;
+    } catch { return false; }
+  }
+
+  async forgetLink(id: string) {
+    if (this.snapshot().killed) return;
+    try {
+      await this.#pool.query(
+        'update remote.v1_control_state set linked_keys = linked_keys - $1::text ' +
+        'where singleton_id and not killed and boot_id = $2 and linked_keys ? $1::text', [id, this.#bootId]);
+    } catch { this.#log('Remote could not retire a link fingerprint before the next takeover'); }
   }
 
   async load(): Promise<boolean> {
@@ -572,28 +768,13 @@ export class PgControlStateStore implements ControlStateStore {
   }
 
   async restrict(latch: ControlLatch, options: RestrictOptions = {}): Promise<RestrictResult> {
-    // 0 ms local fence, before any await: the latch is effective immediately.
-    // BLOCKER-4: the generation is NOT invented here. It stays at the last
-    // durable value until the flush below commits and the `RETURNING
-    // state_generation` row is adopted — so the snapshot never advertises a
-    // generation PostgreSQL has not confirmed.
-    this.#latches[latch] = true;
-    if (latch === 'quarantined' && options.overlapObserved) this.#overlapObserved = true;
-    const fingerprint = options.revokeKeyFingerprint;
-    if (fingerprint) this.#revoked.add(fingerprint);
-    this.#updatedAtMs = this.#now();
-
-    const binding = this.#pending;
-    if (latch === 'killed') binding.kill = true;
-    if (latch === 'quarantined') binding.quarantine = true;
-    if (latch === 'recovery_required') binding.recovery = true;
-    if (latch === 'quarantined' && options.overlapObserved) binding.overlap = true;
-    if (fingerprint && !binding.revoked.includes(fingerprint)) binding.revoked.push(fingerprint);
-    for (const key of options.revokeAdditionalKeys ?? []) {
-      this.#revoked.add(key);
-      if (!binding.revoked.includes(key)) binding.revoked.push(key);
+    const id = options.orderId ?? randomBytes(16).toString('base64url');
+    if (!this.receipt(id) && !this.#pending.has(id)) {
+      const revoked = new Set(options.revokeAdditionalKeys);
+      if (options.revokeKeyFingerprint) revoked.add(options.revokeKeyFingerprint);
+      this.#pending.set(id, { latch, at: this.#now(), overlap: !!options.overlapObserved, revoked: [...revoked] });
+      this.#observer?.('local');
     }
-
     const persisted = await this.#flush();
     return { fenced: true, persisted, stateGeneration: this.#stateGeneration };
   }
@@ -603,6 +784,7 @@ export class PgControlStateStore implements ControlStateStore {
     expectedStateGeneration: number,
     currentKeyFingerprint: string,
     caller?: ControlCaller,
+    orderId: string = randomUUID(),
   ): Promise<Permitted> {
     // A recovery needs a confirmed generation, a reachable database and no
     // unpersisted restrictive transition (§4.3.8, §4.3.9). r4: without the
@@ -622,7 +804,7 @@ export class PgControlStateStore implements ControlStateStore {
           caller.brokerGeneration,
           caller.bootId,
           currentKeyFingerprint,
-          new Date(this.#now()).toISOString(),
+          new Date(this.#now()).toISOString(), orderId,
         ],
       );
       const row = result.rows[0];
@@ -637,13 +819,28 @@ export class PgControlStateStore implements ControlStateStore {
       // BLOCKER-3: the single clearing path. The latch is cleared locally only
       // on a committed CAS; a later stale row can never resurrect it because
       // merges refuse latch flags older than the adopted generation.
-      this.#latches[target] = false;
+      const committed = toNumber(row.state_generation);
+      // A heartbeat may already have merged a newer restriction. Never
+      // erase it, even for the duration of the reload.
+      if (this.#stateGeneration <= committed) {
+        this.#latches[target] = false;
+      }
+      this.#stateGeneration = Math.max(this.#stateGeneration, committed);
+      // A retry of a released order must not see a cleared latch with a stale boundary.
+      if (op === 'reactivate' && BigInt(committed) > this.#releasedThrough) this.#releasedThrough = BigInt(committed);
+      this.#observer?.('local');
       // Reload so the cleared latch and the new generation are both durable facts.
       const refreshed = await this.#read();
       if (!refreshed) return { ok: false, reason: 'store-unavailable' };
       return { ok: true, stateGeneration: toNumber(row.state_generation) };
     } catch {
-      this.#dbReachable = false;
+      // The response can be lost after COMMIT. Never repeat the release.
+      if (await this.#read()) {
+        const receipt = this.receipt(orderId);
+        if (receipt?.operation === op && Number(receipt.generation) === expectedStateGeneration + 1) {
+          return { ok: true, stateGeneration: Number(receipt.generation) };
+        }
+      }
       return { ok: false, reason: 'store-unavailable' };
     }
   }
@@ -669,8 +866,15 @@ export class PgControlStateStore implements ControlStateStore {
       const result = await this.#pool.query<ControlStateRow>(controlStateSelectSql);
       this.#dbReachable = true;
       const row = result.rows[0];
-      if (row) this.#mergeRow(row);
-      else this.#updatedAtMs = this.#now();
+      if (row) {
+        this.#mergeRow(row);
+        this.#observer?.(row);
+      }
+      else {
+        this.#loaded = false;
+        this.#log('Remote control row missing. Restore the singleton before serving data.');
+        return false;
+      }
       this.#loaded = true;
       return true;
     } catch {
@@ -679,137 +883,77 @@ export class PgControlStateStore implements ControlStateStore {
     }
   }
 
-  /**
-   * BLOCKER-3: merges a durable row with local state as a guarded union —
-   * `local || durable || pending` — applied ONLY when the row's
-   * `state_generation` is at least the accepted snapshot generation. A row
-   * read before a restrictive transition committed, but processed after that
-   * transition's flush cleared the pending bitmap, must never clear the live
-   * latch (§4.3.8 rule 1). The single clearing path is a committed
-   * `permit()` CAS, never a merge. Revoked fingerprints are additive and
-   * always unioned: no operation ever removes one.
-   */
+  // Pending orders overlay this durable snapshot until their own receipts
+  // arrive. A delayed row cannot overwrite a newer decision in either direction.
   #mergeRow(row: DurableControlRow): void {
-    const pending = this.#pending;
     const rowGen = toNumber(row.state_generation);
     if (rowGen >= this.#stateGeneration) {
-      this.#latches.killed = this.#latches.killed || Boolean(row.killed) || pending.kill;
-      this.#latches.quarantined = this.#latches.quarantined || Boolean(row.quarantined) || pending.quarantine;
-      this.#latches.recovery_required =
-        this.#latches.recovery_required || Boolean(row.recovery_required) || pending.recovery;
-      this.#overlapObserved = this.#overlapObserved || Boolean(row.overlap_observed) || pending.overlap;
+      if (row.killed !== undefined) this.#latches.killed = row.killed;
+      if (row.control_orders) {
+        this.#orders = row.control_orders;
+        // JSONB object order carries no chronology. A takeover also advances
+        // state_generation, so the current stop may predate that generation.
+        // Every accepted full row selects again: a stop that the last release
+        // lifted is never shown while a later unnumbered stop holds the latch.
+        const selection = selectStop(row.control_orders, rowGen, this.#releasedThrough);
+        this.#releasedThrough = selection.releasedThrough;
+        this.#consistent = selection.consistent;
+        this.#orderId = this.#latches.killed ? selection.orderId : undefined;
+      }
+      if (row.quarantined !== undefined) this.#latches.quarantined = row.quarantined;
+      this.#overlapObserved ||= Boolean(row.overlap_observed);
+      for (const id of this.#pending.keys()) {
+        const receipt = this.receipt(id);
+        if (!receipt) continue;
+        this.#pending.delete(id);
+        if (receipt.operation === 'killed') {
+          try { this.#onStopCommit?.(id); } catch { this.#log('Remote stop outcome audit unavailable'); }
+        }
+      }
       this.#stateGeneration = rowGen;
       this.#fencedThroughGeneration = Math.max(this.#fencedThroughGeneration, toNumber(row.fenced_through_generation));
       this.#brokerGeneration = Math.max(this.#brokerGeneration, toNumber(row.broker_generation));
       this.#bootId = row.boot_id ?? this.#bootId;
       this.#runState = row.run_state ?? this.#runState;
       this.#updatedAtMs = toNumber(row.updated_at_ms) || this.#now();
-    } else {
-      // Stale row: it can add nothing but fingerprints. Unpersisted local
-      // transitions stay fenced regardless of what it claims.
-      this.#latches.killed = this.#latches.killed || pending.kill;
-      this.#latches.quarantined = this.#latches.quarantined || pending.quarantine;
-      this.#latches.recovery_required = this.#latches.recovery_required || pending.recovery;
-      this.#overlapObserved = this.#overlapObserved || pending.overlap;
+      const stop = readLastStop(row.last_stop);
+      if (stop?.reason === 'owner-kill') this.#lastStop = stop;
     }
     for (const fp of row.revoked_node_fingerprints ?? []) this.#revoked.add(fp);
-    for (const fp of pending.revoked) this.#revoked.add(fp);
   }
 
-  /**
-   * BLOCKER-4: persists every outstanding restrictive transition and adopts
-   * the durable `state_generation` from `RETURNING` — never an invented
-   * local value. Coalesced transitions commit as one durable increment, so a
-   * double restrict during an outage advances both sides together and the
-   * post-recovery CAS matches the snapshot generation. `true` when none remain.
-   *
-   * MAJOR-10: single-flight with snapshot-and-clear. Concurrent callers share
-   * one in-flight statement; the commit clears only the bindings the statement
-   * carried, so a transition issued (or a flush that failed) during the await
-   * stays pending and is retried instead of being reported persisted.
-   * A waiter whose in-flight statement failed retries immediately rather
-   * than after the scheduled backoff; N concurrent callers during an outage
-   * therefore drive up to N serialized immediate attempts before the timer
-   * path takes over — bounded by concurrent callers, fail-closed throughout.
-   */
+  // A single writer drains distinct orders in intake order. The row lock
+  // serializes competing brokers and the SQL predicate excludes replays.
   async #flush(): Promise<boolean> {
-    for (;;) {
-      if (this.#closed) return !this.pendingRestrictive();
-      if (!this.pendingRestrictive()) return true;
-      const inFlight = this.#flushInFlight;
-      if (inFlight) {
-        try {
-          await inFlight;
-        } catch {
-          // The settlement below re-evaluates pending; a failure already
-          // scheduled its own retry.
-        }
-        continue;
-      }
-      const task = this.#flushOnce();
-      this.#flushInFlight = task;
-      try {
-        return await task;
-      } finally {
-        if (this.#flushInFlight === task) this.#flushInFlight = undefined;
-      }
-    }
+    if (this.#flushInFlight) return this.#flushInFlight;
+    this.#flushInFlight = this.#drain().finally(() => {
+      this.#flushInFlight = undefined;
+      if (this.pendingRestrictive()) this.#scheduleRetry();
+    });
+    return this.#flushInFlight;
   }
 
-  async #flushOnce(): Promise<boolean> {
-    const pending = this.#pending;
-    // Snapshot what this statement carries: transitions issued during the
-    // await are not in this snapshot and stay pending on success.
-    const carried: Binding = {
-      kill: pending.kill,
-      quarantine: pending.quarantine,
-      recovery: pending.recovery,
-      overlap: pending.overlap,
-      revoked: [...pending.revoked],
-    };
-    if (!carried.kill && !carried.quarantine && !carried.recovery && !carried.overlap && carried.revoked.length === 0) {
-      return true;
-    }
-    try {
-      const result = await this.#pool.query<{ state_generation: number | string }>(controlStateRestrictSql, [
-        carried.kill,
-        carried.quarantine,
-        carried.recovery,
-        carried.overlap,
-        carried.revoked,
-        new Date(this.#updatedAtMs).toISOString(),
-      ]);
-      const adopted = result.rows[0] !== undefined ? toNumber(result.rows[0].state_generation) : NaN;
-      if (!Number.isSafeInteger(adopted)) {
-        // The singleton row is missing: without a durable generation the
-        // transition stays pending and is retried, never invented.
+  async #drain(): Promise<boolean> {
+    for (const [id, order] of this.#pending) {
+      if (this.#closed) return false;
+      try {
+        const { rows } = await this.#pool.query<DurableControlRow>(controlStateRestrictSql, [
+          order.latch === 'killed', order.latch === 'quarantined', id, order.overlap,
+          order.revoked, new Date(order.at).toISOString(), stopFor(order.latch, order.at) ?? null,
+        ]);
+        if (rows[0]) this.#mergeRow(rows[0]);
+      } catch {
         this.#dbReachable = false;
-        this.#scheduleRetry();
-        return false;
       }
-      // Adopt the durable generation, then clear only the bindings this
-      // statement carried; a transition issued during the await keeps its own
-      // flag and is retried.
-      this.#stateGeneration = Math.max(this.#stateGeneration, adopted);
-      if (carried.kill) pending.kill = false;
-      if (carried.quarantine) pending.quarantine = false;
-      if (carried.recovery) pending.recovery = false;
-      if (carried.overlap) pending.overlap = false;
-      if (carried.revoked.length > 0) {
-        const carriedSet = new Set(carried.revoked);
-        pending.revoked = pending.revoked.filter((fp) => !carriedSet.has(fp));
-      }
+      // A zero-row update can be a retry after a lost COMMIT answer.
+      if (!this.receipt(id)) await this.#read();
+      if (!this.receipt(id)) return false;
       this.#dbReachable = true;
       this.#retryDelayMs = this.#retryMs;
       this.#clearRetry();
-      const stillPending = this.pendingRestrictive();
-      if (stillPending) this.#scheduleRetry();
-      return !stillPending;
-    } catch {
-      this.#dbReachable = false;
-      this.#scheduleRetry();
-      return false;
+      this.#observer?.('local');
     }
+    return true;
   }
 
   #scheduleRetry(): void {

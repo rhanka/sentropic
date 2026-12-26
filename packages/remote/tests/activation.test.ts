@@ -71,6 +71,15 @@ test('should derive the tier binding and default to 90 days with IP signals unav
   assert.equal(config.secretRefs.REMOTE_OIDC_CLIENT_SECRET_REF, 'preprod-oidc');
 });
 
+test('should offer the link question by default and turn it off only by on or off', () => {
+  assert.equal(readRemoteConfig(preprodConfig).trunkLinkQuery, true);
+  assert.equal(readRemoteConfig({ ...preprodConfig, REMOTE_TRUNK_LINK_QUERY: 'on' }).trunkLinkQuery, true);
+  assert.equal(readRemoteConfig({ ...preprodConfig, REMOTE_TRUNK_LINK_QUERY: 'off' }).trunkLinkQuery, false);
+  for (const value of ['', 'true', '0', 'OFF']) {
+    assert.throws(() => readRemoteConfig({ ...preprodConfig, REMOTE_TRUNK_LINK_QUERY: value }), /REMOTE_TRUNK_LINK_QUERY/);
+  }
+});
+
 test('should accept configured enrollment usages and reject invalid or observe-less lists', () => {
   for (const [value, expected] of [
     ['sessions.observe', ['sessions.observe']],
@@ -369,7 +378,7 @@ test('should fence mutations immediately and recover when authority and audit re
     // or down auth backend is a configuration problem, so it does 503.
     assert.equal(await probe('/readyz'), name === 'authority' ? 503 : 200);
     assert.equal(await probe('/healthz/control'), 200);
-    assert.equal(await probe('/startupz'), 503);
+    assert.equal(await probe('/startupz'), name === 'authority' ? 503 : 200);
     assert.equal(await probe('/livez'), 200);
     restore();
     assert.equal(await probe('/readyz'), 200);
@@ -390,7 +399,7 @@ test('should distinguish binding and schema startup checks from database and bro
   state.authorityEndpoint = expectedEndpoint;
 
   for (const [key, startupStatus] of [
-    ['schemaCompatible', 503],
+    ['schemaCompatible', 200],
     ['databaseReady', 200],
     ['accepting', 200],
   ] as const) {

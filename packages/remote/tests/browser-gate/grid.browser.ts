@@ -51,14 +51,35 @@ async function terminal(t: TestContext, screen?: BrowserContextOptions, conversa
   /** The next drawing of the page. */
   const drawn = () => page.evaluate(() => new Promise((done) => { requestAnimationFrame(() => requestAnimationFrame(done)); }));
   const bar = page.locator('[slot=header-actions]');
-  /** The page has drawn this record: it gives its place back once it is on screen. */
-  async function shown({ ch, count }: ReturnType<typeof desk.output>) {
-    await desk.next('credit', (credit) => credit.ch === ch && Number(credit.sendLimitSeq) >= count + windowRecords);
+  /** The page has read this record, and gives its place back. It draws it at its next image. */
+  const taken = ({ ch, count }: ReturnType<typeof desk.output>) =>
+    desk.next('credit', (credit) => credit.ch === ch && Number(credit.sendLimitSeq) >= count + windowRecords);
+  async function shown(record: ReturnType<typeof desk.output>) {
+    await taken(record);
     await drawn();
   }
   const write = (text: string) => shown(desk.output(text));
   return {
     page, desk, open, frame, rows, drawn, write, confirmPasskey,
+    /** What the page has read, and not drawn yet. */
+    read: (text: string) => taken(desk.output(text)),
+    /** The letters that take more or less than their own cell: all those after them on the row are out of place too. */
+    astray: () => frame.evaluate((node, cols) => {
+      const found = new Set<string>();
+      for (const row of node.querySelectorAll('.xterm-rows > div')) {
+        const cell = row.getBoundingClientRect().width / cols;
+        const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+        for (let part = walker.nextNode() as Text | null; part; part = walker.nextNode() as Text | null) {
+          for (let at = 0; at < part.length; at++) {
+            const range = document.createRange();
+            range.setStart(part, at);
+            range.setEnd(part, at + 1);
+            if (Math.abs(range.getBoundingClientRect().width / cell - 1) > 0.2) found.add(part.data[at]);
+          }
+        }
+      }
+      return [...found].join('');
+    }, size(sid).cols),
     /** The way back to the last line. */
     end: page.locator('.remote-screen-end'),
     /** The workstation has lost a part of what the program wrote: the terminal starts over with this. */
@@ -69,7 +90,7 @@ async function terminal(t: TestContext, screen?: BrowserContextOptions, conversa
     async cut() {
       await context.setOffline(true);
       dropConnections();
-      await bar.getByText(fr('terminal.offline')).waitFor({ timeout: 5_000 });
+      await bar.getByText(fr('terminal.resuming')).waitFor({ timeout: 5_000 });
       await context.setOffline(false);
       await desk.opening();
     },
@@ -169,15 +190,58 @@ test('should be at its last line when a person comes from the conversation, wher
   turn.user('Add up the totals of the week.');
   turn.words('The seven days add up to 1,284 sales.');
   turn.done();
-  const { page, frame, drawn, seen, tell, pull } = await terminal(t, PHONE, turn.events);
+  const { page, frame, drawn, seen, astray, tell, pull } = await terminal(t, PHONE, turn.events);
   await page.locator('#conversation').getByText('1,284 sales').waitFor();
   assert.equal(await frame.isVisible(), false, 'the program writes while nobody sees it');
   await tell(1, 120);
   await page.getByRole('button', { name: fr('pane.terminal'), exact: true }).tap();
   await drawn();
   assert.equal((await seen(line(120).slice(0, 24))).whole, true);
+  assert.equal(await astray(), '', 'each letter has its own cell');
   await pull({ y: 200 });
   assert.ok((await seen()).rows[0] < line(95), 'a finger goes up from there');
+});
+
+for (const [above, instant] of [[0, ''], [120, ', for an instant']] as const) test(`should give each letter its own cell under ${above} lines, also when the conversation takes the place of the terminal before it draws them${instant}`, async (t) => {
+  const turn = tape('totals');
+  turn.user('Add up the totals of the week.');
+  turn.words('The seven days add up to 1,284 sales.');
+  turn.done();
+  const { page, desk, frame, rows, drawn, read, write, astray, shot } = await terminal(t, PHONE);
+  const written = [...lines(1, above), "J'ai lu ce même dossier : « Il faut corriger la virgule »", '─'.repeat(40), '❯ Zoé, 12 % · $ 7 ?'];
+  /** The last ones, when its screen has no room for all of them. */
+  const last = ['Ready', ...written].slice(-GRID.rows);
+  await write('Ready');
+  // One image brings both: the conversation takes the place of the terminal, then the lines are drawn. A browser does it at times by itself.
+  const image = await page.evaluateHandle(() => {
+    const { requestAnimationFrame: next } = window;
+    const waiting: FrameRequestCallback[] = [];
+    window.requestAnimationFrame = (draw) => waiting.push(draw);
+    return { next, waiting };
+  });
+  for (let at = 0; at < written.length; at += 60) await read(written.slice(at, at + 60).map((text) => '\r\n' + text).join(''));
+  await image.evaluate(({ next, waiting }, back) => {
+    window.requestAnimationFrame = next;
+    const panel = document.querySelector<HTMLElement>('#terminal-panel')!;
+    new MutationObserver((_changes, observer) => {
+      observer.disconnect();
+      for (const draw of waiting) draw(performance.now());
+      // Back before the browser has said that it left: the library believes that it was in sight all along.
+      if (back) [...document.querySelectorAll('button')].find(({ textContent }) => textContent === back)!.click();
+      panel.dataset.drawn = 'true';
+    }).observe(panel, { attributeFilter: ['hidden'] });
+  }, instant && fr('pane.terminal'));
+  desk.share(turn.events);
+  await page.locator('#terminal-panel[data-drawn]').waitFor({ state: 'attached', timeout: 5_000 });
+  assert.equal(await frame.isVisible(), instant !== '');
+  for (const time of ['first', 'second']) {
+    if (time === 'second' || !instant) await page.getByRole('button', { name: fr('pane.terminal'), exact: true }).tap();
+    await drawn();
+    await drawn();
+    await shot('phone-terminal-letters');
+    assert.deepEqual([(await rows()).slice(0, last.length), await astray()], [last, ''], `the ${time} time that the person sees it`);
+    await page.getByRole('button', { name: fr('pane.conversation'), exact: true }).tap();
+  }
 });
 
 test('should keep the line that a finger went to through a cut, also when the workstation comes back with another size', async (t) => {
@@ -221,7 +285,7 @@ test('should draw each session at the size of its own terminal, one after the ot
   const sizes: Record<string, Grid> = { 'shell-1': GRID, 'shell-2': { cols: 90, rows: 60 } };
   const { page, open, rows, seen, write } = await terminal(t, PHONE, undefined, (sid) => sizes[sid]);
   for (const next of ['shell-2', 'shell-1']) {
-    await page.getByRole('button', { name: fr('sessions.title'), exact: true }).tap();
+    await page.getByRole('button', { name: fr('sessions.back'), exact: true }).tap();
     await open(next);
     await write(redraw(sizes[next]));
     assert.deepEqual(await rows(), whole(sizes[next]), next);
@@ -359,6 +423,31 @@ test('should follow the keyboard: a page up, a page down, and the column where t
   assert.ok(await frame.evaluate((node) => node.scrollLeft > 100), 'the end of the line is in sight');
 });
 
+test('should show the end of a line that a person says at once, and leave the lines where their finger has put them', async (t) => {
+  const { page, desk, frame, seen, tell, write, takeControl, pull, shot } = await terminal(t, PHONE);
+  await tell(1, 80);
+  await write('> ');
+  await takeControl();
+  await frame.tap();
+  const says = async (words: string) => {
+    await page.keyboard.insertText(words);
+    assert.equal(Buffer.from(String((await desk.next('term.in')).dataB64), 'base64').toString(), words);
+  };
+  /** What the program writes, once it rests. */
+  const draws = async (text: string) => { await write(text); await page.waitForTimeout(150); };
+  const said = 'Count the sales of each day of the week, then draw them on one chart';
+  await says(said);
+  await draws(said);
+  assert.equal((await seen('on one chart')).whole, true, 'the program has written it, and its end is in sight');
+  await shot('phone-terminal-said');
+
+  await says(' for me');
+  await pull({ x: 200 });
+  const place = await frame.evaluate((node) => node.scrollLeft);
+  await draws(' for me');
+  assert.equal(await frame.evaluate((node) => node.scrollLeft), place, 'who goes back to its beginning stays there');
+});
+
 test('should show a terminal once the output of now is there, say how far a long opening is, and show its lines to who asks', async (t) => {
   const { page, desk, open, frame, rows, seen, replay, shot } = await terminal(t, SHORT);
   const says = (key: MessageKey) => page.locator('[slot=header-actions]').getByText(fr(key));
@@ -381,6 +470,17 @@ test('should show a terminal once the output of now is there, say how far a long
   await far(50).waitFor({ timeout: 5_000 });
   const keys = page.getByRole('group', { name: fr('terminal.keys') });
   const place = await keys.boundingBox();
+  const together = await far(50).evaluate(({ firstChild }) => {
+    const text = firstChild as Text;
+    const top = (at: number) => {
+      const range = document.createRange();
+      range.setStart(text, at);
+      range.setEnd(text, at + 1);
+      return range.getBoundingClientRect().top;
+    };
+    return [...text.data.matchAll(/\s[:%]/g)].map(({ index = 0 }) => top(index + 1) === top(index - 1));
+  });
+  assert.deepEqual(together, [true, true], 'no sign goes alone to the next line');
   await shot('phone-terminal-opening');
   await replay(8);
   await far(80).waitFor({ timeout: 1_000 });
@@ -468,12 +568,13 @@ test('should take a stop and a message of the conversation while its terminal br
   day.done();
   const { page, desk, open, replay, confirmPasskey, shot } = await terminal(t, SHORT, day.events);
   desk.keep('shell-2', PAST);
-  await page.getByRole('button', { name: fr('terminal.close'), exact: true }).tap();
+  // The conversation can be there already: beside it a phone does not offer to close the terminal.
+  await page.getByRole('button', { name: fr('sessions.back'), exact: true }).tap();
   await open('shell-2');
   await replay(5);
   const conversation = page.locator('#conversation');
   const button = (name: MessageKey) => conversation.getByRole('button', { name: fr(name), exact: true });
-  const field = conversation.getByRole('textbox', { name: fr('chat.message'), exact: true });
+  const field = conversation.getByRole('textbox', { name: fr('chat.messageTo').replace('{agent}', 'Claude'), exact: true });
   let got = '';
   /** The program gets this, and nothing else came before it. */
   const gets = async (words: string) => {
@@ -526,7 +627,11 @@ test('should take no key and no text while the terminal shows nothing yet, even 
   const named = (name: string) => panel.getByRole('button', { name, exact: true });
   const doors = [named('1'), named(fr('key.enter')), named(fr('terminal.send'))];
   const doorsOpen = () => Promise.all(doors.map((door) => door.isEnabled()));
-  await panel.getByRole('textbox', { name: fr('terminal.sendLine'), exact: true }).fill('Yes');
+  const field = panel.getByRole('textbox', { name: fr('terminal.sendLine'), exact: true });
+  await field.fill('Yes');
+  await field.press('Enter');
+  const why = panel.getByText(fr('chat.late'));
+  await why.waitFor({ timeout: 1_000 });
   for (const door of doors) {
     const { x, y, width, height } = (await door.boundingBox())!;
     await page.touchscreen.tap(x + width / 2, y + height / 2);
@@ -536,7 +641,7 @@ test('should take no key and no text while the terminal shows nothing yet, even 
   assert.equal(await page.locator('[slot=header-actions]').getByText(fr('terminal.opening')).isVisible(), true);
   await replay(10);
   await frame.waitFor();
-  assert.deepEqual(await doorsOpen(), [true, true, true]);
+  assert.deepEqual([await doorsOpen(), await why.count()], [[true, true, true], 0]);
   await doors[0].tap();
   const { dataB64 } = await desk.next('term.in');
   assert.equal(Buffer.from(String(dataB64), 'base64').toString(), '1', 'the first key that leaves is the one of a person who sees the screen of now');

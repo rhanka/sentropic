@@ -453,6 +453,7 @@ export const doHandshake = async (
 /** Full happy path: open, approve with a fresh proof, poll to enrolled. */
 export const enrolNode = async (fixture: AuthorityFixture, options: {
   readonly key?: TestKey;
+  readonly clientMeta?: ClientMetaTuple;
   readonly nodeId?: string;
   readonly usages?: readonly EnrolmentUsage[];
   readonly instances?: readonly { instanceId: string; key: TestKey }[];
@@ -461,6 +462,7 @@ export const enrolNode = async (fixture: AuthorityFixture, options: {
   const key = options.key ?? makeKey();
   const opened = await openCeremony(fixture, {
     key,
+    clientMeta: options.clientMeta,
     nodeId: options.nodeId,
     usages: options.usages,
     instances: options.instances,

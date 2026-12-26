@@ -1,6 +1,7 @@
 // What the elements of `contract.ts` share while they are drawn here. TEMPORARY: this file,
 // `chat-session-list.ts`, `chat-message.ts`, `chat-thread.ts`, `elements.ts` and the last part of `../chat/code.css`
 // leave once `@sentropic/design-system-elements/chat-code` gives what the contract asks for.
+import type { ChatText } from './contract.ts';
 
 export type Win = Window & typeof globalThis;
 
@@ -23,11 +24,29 @@ export function place(parent: Node, children: readonly Node[]): void {
 /** Writes a text that grows by its end, or by its beginning: what a person selected in it stays. */
 export function write(node: HTMLElement, text: string): void {
   const before = node.textContent ?? '';
-  if (text === before) return;
-  const only = node.childNodes.length === 1 && before !== '' ? node.firstChild as Text : undefined;
+  const marked = node.firstElementChild !== null;
+  if (text === before && !marked) return;
+  const only = node.childNodes.length === 1 && before !== '' && !marked ? node.firstChild as Text : undefined;
   if (only && text.startsWith(before)) only.appendData(text.slice(before.length));
   else if (only && text.endsWith(before)) only.insertData(0, text.slice(0, -before.length));
   else node.textContent = text;
+}
+
+/** What a screen reader says of a text. */
+export const aloud = (text: ChatText) => typeof text === 'string' ? text : text.map(({ text, name }) => name ?? text).join('');
+
+/** Writes a text that can be in pieces, with a mark for each one that has a name. What is there already stays. */
+export function spell(node: HTMLElement, text: ChatText): void {
+  if (typeof text === 'string') { write(node, text); return; }
+  const doc = node.ownerDocument;
+  const pieces = text.map(({ text, name }) => {
+    if (!name) return doc.createTextNode(text);
+    const sign = make(doc, 'span', 'st-chatSign', text);
+    sign.setAttribute('role', 'img');
+    sign.setAttribute('aria-label', name);
+    return sign;
+  });
+  if (pieces.length !== node.childNodes.length || pieces.some((piece, at) => !piece.isEqualNode(node.childNodes[at]))) node.replaceChildren(...pieces);
 }
 
 /** An attribute that is there only when it says something. */

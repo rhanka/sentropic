@@ -97,7 +97,8 @@ after(async () => {
 test('should ship idempotent step-up and control-state DDL with least-privilege remote_app grants', () => {
   assert.match(schema, /create table if not exists remote\.step_up_jti/i);
   assert.match(schema, /jti uuid primary key/i);
-  assert.match(schema, /create table if not exists remote\.v1_control_state/i);
+  assert.match(schema, /if to_regclass\('remote\.v1_control_state'\) is null then\s+create table remote\.v1_control_state/i);
+  assert.match(schema, /insert into remote\.v1_control_state \(singleton_id\) values \(true\);\s+end if;/i);
   assert.match(schema, /revoke all on schema remote from public/i);
   // §3.5 D4: no table-level DELETE, so the purge function is the only deletion
   // path; §4.3.8 drops the old single-enum columns.

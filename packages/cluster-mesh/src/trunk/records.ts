@@ -172,6 +172,17 @@ const fingerprint = field(isFingerprint);
 const sid = field(isAscii(36));
 const safeInt = field(isSafeInt);
 const posInt = field(isPosInt);
+const words = field(value => typeof value === 'string' && !!value.trim() &&
+  !/[\x00-\x08\x0b-\x1f\x7f-\x9f\ud800-\udfff]/u.test(value));
+const optionIndexes = arrayOf(0, 16, field(isIntInRange(0, 63)));
+const answer = objectOf({ options: optionIndexes }, { words });
+const answers = arrayOf(1, 16, (value, path) => {
+  const failure = answer(value, path);
+  if (failure) return failure;
+  const entry = value as { options: number[]; words?: string };
+  if (!entry.options.length && !entry.words) return badField(path);
+  return new Set(entry.options).size === entry.options.length ? null : badField(path + '.options');
+});
 const bool = field((value) => typeof value === 'boolean');
 
 const asciiId = (maxBytes: number): FieldCheck => field(isAscii(maxBytes));
@@ -576,7 +587,8 @@ const RECORD_SCHEMAS: Record<string, TypeSchema> = {
   'term.gap': {
     channels: isCh2Plus,
     required: { fromSeq: posInt, toSeq: posInt },
-    invariant: (record) => ((record.toSeq as number) <= (record.fromSeq as number) ? badFieldFull('toSeq') : null),
+    optional: { filled: field(value => value === true) },
+    invariant: (record) => ((record.toSeq as number) < (record.fromSeq as number) ? badFieldFull('toSeq') : null),
   },
   'term.in': {
     channels: isCh2Plus,
@@ -678,6 +690,11 @@ const RECORD_SCHEMAS: Record<string, TypeSchema> = {
   'sx.permission': {
     channels: isCh2Plus,
     required: { sid, requestId: asciiId(64), decision: field(isEnum(...TRUNK_SX_DECISIONS)), argsDigest: hex64 },
+    optional: { epoch: posInt, grantExpiresAtMs: posInt, answers, words },
+    invariant: record => {
+      const forbidden = record.decision === 'allow' ? 'words' : 'answers';
+      return forbidden in record ? badField(forbidden) : null;
+    },
   },
 };
 

@@ -12,7 +12,7 @@ import { canonicalAddress } from "../local-files/index.js";
 import { reachGuard } from "../local-files/paths.js";
 import { listPresence } from "../local-files/presence.js";
 import { createLocalStore } from "../local-files/store.js";
-import { conductorFor } from "../governance/conductor.js";
+import { laneConductor } from "../governance/conductor.js";
 import { scanDrumbeat, type H2ADrumbeatFinding, type ScanDrumbeatOptions } from "./scan.js";
 import {
   markRelanced,
@@ -163,37 +163,38 @@ export async function drumbeatTick(
     //       a workspace is never frozen by a stuck conductor)
     // Also used by D4 CoI advisory below.
     let wTarget: string | undefined;
+    let targetPath: string | undefined;
     if (selfInstance !== undefined && guardRoot !== undefined) {
       // Resolve finding's workspace from live sessions first, then registry.
       const targetSession = (allSessions ?? []).find(
-        (s) => canonicalAddress(s.instance) === canonicalAddress(finding.instance)
+        (s) => s.mirroredAt === undefined && canonicalAddress(s.instance) === canonicalAddress(finding.instance)
       );
       if (targetSession?.workspace?.id !== undefined) {
         wTarget = targetSession.workspace.id;
+        targetPath = targetSession.workspace.path;
       } else {
         try {
           const reg = createLocalStore({ root: guardRoot }).findInstance(finding.instance);
           if (reg?.workspace?.id !== undefined) {
             wTarget = reg.workspace.id;
+            targetPath = reg.workspace.path;
           }
         } catch {
           // registry unreadable → wTarget stays undefined → ALLOW
         }
       }
 
-      if (wTarget !== undefined) {
-        const res = conductorFor({
-          root: guardRoot,
-          workspaceId: wTarget,
-          ...(options.now !== undefined ? { now: options.now } : {})
-        });
+      if (wTarget && targetPath) {
+        const conductor = laneConductor({
+          root: guardRoot, workspaceId: wTarget, workspacePath: targetPath, now: options.now
+        }, allSessions ?? []);
         if (
-          res.conductor !== null &&
-          canonicalAddress(res.conductor) !== canonicalAddress(selfInstance) &&
+          conductor !== null &&
+          canonicalAddress(conductor) !== canonicalAddress(selfInstance) &&
           finding.relanceCount === 0
         ) {
           options.log?.(
-            `drumbeat: ${finding.instance} in ${wTarget} owned by conductor ${res.conductor}; deferring relance`
+            `drumbeat: ${finding.instance} in ${wTarget} owned by conductor ${conductor}; deferring relance`
           );
           continue; // D2 suppression
         }

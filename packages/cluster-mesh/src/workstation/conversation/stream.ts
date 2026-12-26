@@ -1,0 +1,452 @@
+import { randomUUID } from 'node:crypto';
+import type { SxPermission, SxWatch } from '../../trunk/index.js';
+import { deliver } from './answers.js';
+import type { ClaudeSession } from './claude-session.js';
+import type { ClaudeTurns, TurnEvent } from './claude-turns.js';
+import { readPage, type TranscriptPage } from './snapshot.js';
+import type { LiveReader, LiveTextFiles } from './live-files.js';
+import { History } from './history.js';
+import { Follower } from './follower.js';
+import { READ_WINDOW_BYTES, sourceStop, type SourceStopped } from './transcript-file.js';
+import { ShareUpdateInProgress } from './read-gate.js';
+import type { Current } from './handoff.js';
+import { ConversationJournal, type ConversationChannel } from './journal.js';
+import { waiting, WaitNotices } from './wait-notices.js';
+import { screenedEvent } from './wire-screen.js';
+
+export type CloseReason = SourceStopped['reason'] | 'transcript-unavailable' | 'closed';
+
+export interface StreamOptions {
+  readonly liveText?: LiveTextFiles;
+  readonly sendWaitNotices?: boolean;
+  /** Fixed with the identity, which includes the share revision. */
+  readonly answers?: boolean;
+  readonly findSession: (pid: number, prior: ClaudeSession | null) => Promise<ClaudeSession | null>;
+  readonly now: () => number;
+  readonly onWithdrawn: (reason: CloseReason) => void;
+}
+
+const READ_RETRIES = 3;
+const MAX_SLOW_PAGE_READS = 20; // About five seconds at 250 ms per poll, including the usual retries.
+
+/** One reader per mapping. Read at most one batch ahead of site credit. */
+export class ConversationStream {
+  readonly #log: ConversationJournal;
+  readonly #notices?: WaitNotices;
+  #channel: ConversationChannel | null = null;
+  #session: ClaudeSession | null = null;
+  #turns: ClaudeTurns | null = null;
+  #follower: Follower | null = null;
+  #history: History | null = null;
+  #start?: Pick<TranscriptPage, 'before' | 'prefix'>;
+  #live?: LiveReader;
+  #blocked: ClaudeTurns['liveStep'] = null;
+  #conflicts = 0;
+  #deliveredProducer?: string;
+  #resync = false;
+  #updating = false; // Only a scheduled poll can retry a contested share read.
+  #handoffFailures = 0;
+  #misses = 0;
+  #slowPage?: { ino: number; reads: number };
+  #readAfterSnapshot = false;
+  #openingBytes = 0;
+  #lastLineAt = 0;
+  #running = false;
+  #closed = false;
+  #answer?: { requestId: string; controller: AbortController; done: ReturnType<typeof deliver> };
+  readonly #receipts: TurnEvent[] = [];
+  readonly #reservedReceipts: TurnEvent[] = [];
+
+  constructor(readonly identity: string, sid: string, readonly options: StreamOptions) {
+    const canAnswer = () => !!options.sendWaitNotices && !!options.answers && options.liveText?.answersEnabled() === true;
+    this.#log = new ConversationJournal(sid, canAnswer);
+    if (options.sendWaitNotices) this.#notices = new WaitNotices(canAnswer);
+  }
+
+  get producer() { return this.#log.producer; }
+  get sid() { return this.#log.sid; }
+
+  attach(channel: ConversationChannel, watch: SxWatch, resume: boolean): boolean {
+    if (this.#closed || channel.identity !== this.identity || this.#log.sid !== channel.sid) return false;
+    // A gap can rotate the journal before the new snapshot reaches the page.
+    // Match its last producer to keep the guard, without replaying the old text.
+    const rereading = this.#conflicts > 0 && watch.producer === this.#deliveredProducer && watch.producer !== this.producer;
+    if (!this.#log.attach(watch, resume && !rereading)) return false;
+    if (!resume) {
+      this.#blocked = null;
+      this.#conflicts = 0;
+    }
+    this.#channel = channel;
+    this.#resetSlowPage();
+    if (this.#session && this.#start) this.#history = new History(this.#session, this.#start, this.producer);
+    return true;
+  }
+
+  grant(watch: SxWatch): void {
+    if (this.#log.grant(watch) && !this.#misses && !this.#updating && (this.#log.writable || this.#openingReady)) {
+      void this.tick().catch(() => undefined);
+    }
+  }
+
+  get #openingReady() { return this.#readAfterSnapshot && !!this.#live && this.#log.canSample; }
+
+  #stopLive(): void {
+    void this.#live?.close();
+    this.#live = undefined;
+  }
+
+  #append(events: TurnEvent[], step: ClaudeTurns['liveStep']): void {
+    try {
+      this.#log.append(this.#notices?.before(events) ?? events);
+    } catch {
+      // The follower or preview has already advanced. Drain the old producer
+      // and recover from the file, even if its gap cannot be appended either.
+      this.#resync = true;
+      try {
+        this.#log.append([screenedEvent('view:journal-gap', 'status',
+          { status: 'gap', metadata: { reason: 'journal-append-failed', liveBoundary: 0 } })]);
+      } catch { /* the producer change also resets the view */ }
+      return;
+    }
+    if (!events.some(event => event.kind === 'status' && event.data.status === 'gap')) return;
+    this.#resync = true;
+    // A reread can still end at the original question. Never reopen the
+    // dropped answer (including its retries) under the new producer.
+    this.#blocked = step;
+    if (++this.#conflicts >= 2) this.#stopLive();
+  }
+
+  async #sample(channel: ConversationChannel, caughtUp: boolean): Promise<boolean | undefined> {
+    if (!this.options.liveText || !this.#session || this.#resync || this.#conflicts >= 2 ||
+        !await this.#permitted(channel) || this.#channel !== channel) return;
+    const live = this.#live ??= this.options.liveText.follow(this.#session.sessionId, !!this.#notices);
+    await live.renew();
+    if (!caughtUp || !this.#log.needsSource || this.#channel !== channel) return;
+    const update = await live.read();
+    if (!update || this.#channel !== channel || !this.#turns ||
+        (update.prompt === this.#blocked?.prompt && update.step === this.#blocked.step)) return;
+    const step = this.#turns.liveStep;
+    const events = this.#turns.preview(update, event => this.#log.fits(event));
+    if (events.length) this.#append(events, step);
+    // The final rename can follow .ask. Bound the wait for an old or failed
+    // text writer by the same two readings as missing permission details.
+    return this.#turns.moreText || (!update.end && this.#notices?.settling && update.prompt === this.#turns.promptId);
+  }
+
+  history(record: unknown): void {
+    const channel = this.#channel;
+    const history = this.#history;
+    if (!channel || !history || this.#misses || this.#resync) return;
+    if (history.request(record, channel) && !this.#updating) void this.tick().catch(() => undefined);
+  }
+
+  async answer(record: SxPermission): Promise<void> {
+    const channel = this.#channel;
+    if (!channel || record.sid !== channel.sid || record.ch !== channel.ch) return;
+    const { requestId } = record;
+    // The next request can be visible before we see the previous file taken.
+    while (this.#answer && this.#answer.requestId !== requestId) {
+      const prior = this.#answer;
+      await prior.done;
+      if (prior.controller.signal.aborted || this.#channel !== channel) return;
+    }
+    const turnId = 'view:' + randomUUID();
+    let reserved = false;
+    let outcome;
+    if (this.#answer) outcome = { disposition: 'refused' as const, reason: 'already-answered' };
+    else {
+      const controller = new AbortController();
+      const done = deliver(record, channel, controller.signal, this.#live, this.#notices, this.#session,
+        this.options.findSession, this.options.now, () => reserved = this.#log.reserve(turnId, requestId))
+        .catch(() => ({ disposition: 'refused' as const, reason: 'stale-request' }));
+      this.#answer = { requestId, controller, done };
+      outcome = await done;
+      if (controller.signal.aborted || this.#channel !== channel) return;
+      this.#answer = undefined;
+    }
+    (reserved ? this.#reservedReceipts : this.#receipts).push(screenedEvent(turnId, 'status',
+      { status: 'delivery', metadata: { requestId, ...outcome } }));
+    await this.tick();
+  }
+
+  detach(): void {
+    this.#answer?.controller.abort();
+    this.#answer = undefined;
+    this.#receipts.length = 0;
+    this.#reservedReceipts.length = 0;
+    this.#log.cancelReservations();
+    this.#channel = null;
+    this.#history = null;
+    this.#stopLive();
+    const length = this.#turns?.parkPreview(slice => this.#log.restorePreview(slice));
+    if (this.#resync || this.#notices?.volatile || (length && !this.#log.parkPreview(length))) {
+      // A resume cursor can precede even a resolved notice. Read the file.
+      this.#log.restart();
+      this.#turns = this.#follower = null;
+      this.#start = undefined;
+      this.#resync = false;
+    }
+    this.#notices?.restart(); // also forget an offer that never received credit
+  }
+
+  close(reason: CloseReason = 'closed'): void {
+    if (this.#closed) return;
+    this.detach();
+    this.#closed = true;
+    this.#follower = null;
+    this.#turns = null;
+    this.options.onWithdrawn(reason);
+  }
+
+  async #permitted(channel: ConversationChannel, handoff?: () => Promise<boolean>): Promise<boolean> {
+    if (this.#channel !== channel || this.#updating) return false;
+    let allowed = false;
+    try {
+      allowed = await (handoff ? handoff() : channel.allowed());
+      if (handoff && allowed) this.#handoffFailures = 0;
+    } catch (error) {
+      if (this.#channel !== channel) return false;
+      if (error instanceof ShareUpdateInProgress || handoff) {
+        this.#updating = true;
+        if (!(error instanceof ShareUpdateInProgress) && ++this.#handoffFailures > READ_RETRIES) {
+          this.close('transcript-unavailable');
+        }
+        return false;
+      }
+    }
+    if (this.#channel !== channel) return false;
+    if (!allowed) this.close('access-refused');
+    return allowed;
+  }
+
+  async #handoff(channel: ConversationChannel, send: (current: Current) => boolean): Promise<boolean> {
+    return this.#permitted(channel, async () => {
+      let sent: boolean | undefined;
+      try {
+        await channel.handoff(current => {
+          sent = this.#channel === channel && current() && send(current);
+        });
+      } catch (error) {
+        // Pin setup failed without a decision. Cleanup failure after dispatch
+        // cannot undo a send or turn a refusal into a retry.
+        if (sent === undefined) throw error;
+      }
+      return sent === true;
+    });
+  }
+
+  async #drain(channel: ConversationChannel, withdrawalsOnly = false): Promise<void> {
+    while (this.#log.writable && this.#channel === channel && (!withdrawalsOnly || this.#log.withdrawing)) {
+      if (!await this.#handoff(channel, current => {
+        const producer = this.producer;
+        if (!this.#log.send(channel, current)) return false;
+        this.#deliveredProducer = producer;
+        return true;
+      })) return;
+    }
+  }
+
+  #resetSlowPage(): void {
+    if (this.#slowPage) this.#misses = 0;
+    this.#slowPage = undefined;
+  }
+
+  async #miss(channel: ConversationChannel, error?: unknown): Promise<void> {
+    if (this.#channel !== channel) return;
+    const stop = sourceStop(error);
+    if (stop) return this.close(stop.reason);
+    this.#stopLive();
+    if (this.#notices) {
+      const end = this.#notices.end();
+      if (end.length) this.#append(end, null);
+      if (this.#log.withdrawing && await this.#permitted(channel)) await this.#drain(channel, true);
+      if (this.#channel !== channel || this.#updating) return;
+    }
+    // Only the normal poll timer retries. Grants cannot use the retry budget.
+    if (this.#misses < READ_RETRIES) { this.#misses++; return; }
+    if (this.#turns && !this.#log.pending) {
+      if (!await this.#permitted(channel)) return;
+      // A busy handoff must leave no stale gap if the source recovers next poll.
+      const gap = screenedEvent('view:transcript-gap', 'status',
+        { status: 'gap', metadata: { reason: 'transcript-unavailable', liveBoundary: 0 } });
+      if (this.#log.fits(gap) && !await this.#handoff(channel, current =>
+        !this.#log.fits(gap) || this.#log.send(channel, current, gap))) return;
+    }
+    this.close('transcript-unavailable');
+  }
+
+  #sameSession(prior: ClaudeSession | null, next: ClaudeSession): boolean {
+    if (next.status === 'ended' || next.status === 'exited') this.close('session-ended');
+    else if (prior && (prior.sessionId !== next.sessionId || prior.pid !== next.pid ||
+        prior.procStart !== next.procStart || prior.cwd !== next.cwd ||
+        (prior.transcript && next.transcript && (prior.transcript.path !== next.transcript.path ||
+          prior.transcript.dev !== next.transcript.dev)))) this.close('identity-changed');
+    return !this.#closed;
+  }
+
+  async #observe(channel: ConversationChannel, session: ClaudeSession, poll: boolean): Promise<boolean> {
+    const file = waiting(session) && this.#live ? await this.#live.readAsk() : null;
+    if (this.#channel !== channel) return false;
+    const end = this.#notices!.observe(session, file, this.#turns?.promptId ?? '', this.options.now(), poll);
+    if (end.length) this.#append(end, null);
+    if (this.#log.withdrawing) await this.#drain(channel, true);
+    return this.#channel === channel && !this.#updating;
+  }
+
+  async #offer(channel: ConversationChannel, session: ClaudeSession): Promise<void> {
+    const notices = this.#notices!;
+    // A separate turn needs two independently authorized records. Recheck
+    // after a slow file read, text delivery or the first handoff.
+    for (let i = 0; i < 2 && notices.ready; i++) {
+      if (!await this.#permitted(channel)) return;
+      let latest;
+      try { latest = await this.options.findSession(channel.pid, session); }
+      catch (error) { return this.#miss(channel, error); }
+      if (this.#channel !== channel) return;
+      if (!latest) return this.#miss(channel);
+      if (!this.#sameSession(session, latest) || latest.transcript?.ino !== session.transcript?.ino ||
+          !await this.#observe(channel, latest, false) || !this.#turns) return;
+      if (latest.statusUpdatedAt !== session.statusUpdatedAt || latest.waitingFor !== session.waitingFor) return;
+      const event = notices.next(this.#turns.turnId, this.options.now(), candidate => this.#log.encodable(candidate));
+      if (!event || !this.#log.fits(event)) return;
+      if (!await this.#handoff(channel, current => {
+        if (!this.#log.fits(event)) return true;
+        if (!notices.fresh(this.options.now())) return true; // granted, but the evidence aged out
+        if (!this.#log.send(channel, current, event)) return false;
+        notices.delivered(event);
+        this.#deliveredProducer = this.producer;
+        return true;
+      })) return;
+    }
+  }
+
+  async tick(): Promise<void> {
+    const channel = this.#channel;
+    if (this.#running || !channel) return;
+    this.#running = true;
+    if (this.#openingReady) this.#readAfterSnapshot = false;
+    this.#updating = false;
+    try {
+      if (!await this.#permitted(channel)) return;
+      // Only the poll numbers receipts. A reply cannot interrupt the final
+      // consent check between measuring and sending a provisional card.
+      while (this.#reservedReceipts.length) {
+        const event = this.#reservedReceipts[0]!;
+        if (!await this.#handoff(channel, current => {
+          if (!this.#log.send(channel, current, event)) return false;
+          this.#reservedReceipts.shift();
+          this.#deliveredProducer = this.producer;
+          return true;
+        })) return;
+      }
+      if (this.#log.canSample && this.#receipts.length) this.#append(this.#receipts.splice(0, 8), null);
+      const prior = this.#session;
+      let next: ClaudeSession | null;
+      try { next = await this.options.findSession(channel.pid, prior); }
+      catch (error) { return await this.#miss(channel, error); }
+      if (this.#channel !== channel) return;
+      if (!next) return await this.#miss(channel);
+      if (!this.#sameSession(prior, next)) return;
+      if (this.#notices && !await this.#observe(channel, next, true)) return;
+      if (!next.transcript) {
+        if (prior?.transcript) return await this.#miss(channel);
+        this.#session = next; // A new session may wait indefinitely for its first prompt.
+        this.#misses = 0;
+        return;
+      }
+      if (!await this.#permitted(channel)) return;
+      // Pin the file as soon as it appears, even if this watch started before it existed.
+      if (!prior?.transcript) this.#session = next;
+      const replaced = prior?.transcript && prior.transcript.ino !== next.transcript.ino;
+      if (this.#slowPage && this.#slowPage.ino !== next.transcript.ino) this.#resetSlowPage();
+      if (!this.#turns || replaced || (this.#resync && this.#log.needsSource)) {
+        let page;
+        try { page = await readPage(next.transcript, next.sessionId, undefined, undefined, undefined, next.cwd); }
+        catch (error) { return await this.#miss(channel, error); }
+        if (this.#channel !== channel) return;
+        if (!page?.verified) {
+          if (page?.retry) {
+            const slow = this.#slowPage ??= { ino: next.transcript.ino, reads: 0 };
+            if (++slow.reads < MAX_SLOW_PAGE_READS - READ_RETRIES) return;
+            return await this.#miss(channel);
+          }
+          // Complete startup rows may carry no session identity. Keep only the
+          // size between bounded reads. A stalled fragment still costs a retry.
+          if (!this.#turns && !replaced && page && !page.skipFragment &&
+              (page.boundary === page.fileBytes || page.fileBytes > this.#openingBytes)) {
+            this.#openingBytes = page.fileBytes;
+            this.#misses = 0;
+            return;
+          }
+          return await this.#miss(channel);
+        }
+        this.#resetSlowPage();
+        // A replacement must qualify on its own. Never reuse the old file's
+        // partial line, preview, pending events or history offsets.
+        if (this.#log.reserved) return;
+        if (this.#turns) {
+          this.#log.restart();
+          this.#notices?.restart();
+        }
+        this.#session = next;
+        this.#resync = false;
+        if (replaced) this.#stopLive();
+        this.#start = { before: page.before, prefix: page.prefix };
+        this.#history = new History(next, this.#start, this.producer);
+        this.#log.capabilities(page.events.length, page.partial);
+        this.#log.append(page.events);
+        this.#readAfterSnapshot = !this.#turns && next.status === 'busy';
+        this.#turns = page.turns;
+        this.#follower = new Follower(next.transcript, page.boundary, page.skipFragment);
+        this.#lastLineAt = this.options.now();
+      }
+      let caughtUp = false;
+      if (this.#log.needsSource && this.#follower) {
+        const held = this.#follower.fragmentBytes;
+        let result;
+        try { result = await this.#follower.poll(READ_WINDOW_BYTES, 32); }
+        catch (error) {
+          this.#resync = true;
+          return await this.#miss(channel, error);
+        }
+        if (result.state !== 'ok') {
+          if (result.state === 'cut') this.#resync = true;
+          return await this.#miss(channel);
+        }
+        if (this.#closed || !this.#turns || !this.#follower) return;
+        if (!result.lines.length && held && held === this.#follower.fragmentBytes) return await this.#miss(channel);
+        caughtUp = result.atEnd && !this.#follower.fragmentBytes;
+        // A detach during I/O must not lose lines already consumed by the follower.
+        for (const line of result.lines) {
+          const step = this.#turns.liveStep;
+          const events = await this.#turns.readAsync(line);
+          if (this.#closed || !this.#turns) return;
+          this.#append(events, step);
+          if (this.#resync) break;
+        }
+        if (result.lines.length || this.#follower.fragmentBytes) this.#lastLineAt = this.options.now();
+        else if (this.#turns.endingSoon && this.options.now() - this.#lastLineAt >= 1_500) {
+          const step = this.#turns.liveStep;
+          this.#append(this.#turns.end(), step);
+        }
+      }
+      this.#misses = 0;
+      if (caughtUp && this.#notices?.ready && this.#log.pending) await this.#drain(channel);
+      const moreText = await this.#sample(channel, caughtUp);
+      await this.#drain(channel);
+      if (caughtUp && !moreText && this.#notices?.ready && !this.#resync && !this.#log.pending) {
+        await this.#offer(channel, next);
+      }
+      const history = this.#history;
+      if (history && !this.#resync && this.#channel === channel) {
+        await history.drain(channel,
+          async () => await this.#permitted(channel) && this.#history === history && !this.#misses && !this.#resync,
+          record => this.#handoff(channel, current => channel.send(record, current) > 0));
+      }
+    } finally { this.#running = false; }
+    // The plugin can publish while the opening snapshot waits for credit.
+    // Once it drains, make one fresh, authorized reading without waiting
+    // for the next timer, even if the last grant arrived during dispatch.
+    if (this.#openingReady && this.#channel === channel && !this.#updating) await this.tick();
+  }
+}
