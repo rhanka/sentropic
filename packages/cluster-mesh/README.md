@@ -891,9 +891,9 @@ reason, 413 when it is too long, and 503 when the base or the sign-in fails.
 | `POST /devices {}` | nobody yet | `{digits, until}`: six digits to show, for ten minutes |
 | `GET /family` | adult | `Family`: the number, the people, their devices, the friends asked for, the agreements, and `again`: some of them are to give again |
 | `POST /people/me {nickname, code, declared}` | adult | ends the first visit, once the number is in the list of the owner |
-| `POST /people/child {nickname, code, declared}` | adult | `{id}`: a child, who may play with their family at once |
+| `POST /people/child {nickname, code, declared}` | adult | `{id}`: a child profile with every right off |
 | `POST /people/erase {id, code}` | adult | a child or, with their own `id`, the whole family; nothing of them stays in the base but this id, for its mark. Also in a family that the owner has closed |
-| `POST /people/forgot {}` | adult | for a forgotten code: every device of the family is out, this one too, and the family closes until the owner accepts a new number, which `GET /family` shows after a new sign-in |
+| `POST /people/forgot {}` | adult | for a forgotten code: end all family sessions and suspend the children. The owner must accept a new number before the parent can register a new code |
 | `POST /devices/attach {for, digits, code}` | adult | the device that shows these digits is now the one of this child, for 90 days |
 | `POST /devices/detach {for}` | adult | signs out every device of this person |
 | `POST /connections/digits {for}` | adult | `{digits, until}`: six digits to read to the other adult. No code: they open nothing, and the yes of this adult asks for it |
@@ -904,6 +904,21 @@ reason, 413 when it is too long, and 503 when the base or the sign-in fails.
 Whatever opens something asks the parent's code, and so does an erasure, which no
 new yes undoes. Stopping never asks it: a phone left open can only close. Five
 wrong tries lock the adult until an hour has passed since the first one.
+
+### Parental host transactions
+
+`accounts.parental` takes session IDs derived from the caller's cookie. For
+parental approval, keep the raw family and device routes private. Use the
+confirmation and device hooks to validate and consume claims, digits and
+device-bound approvals alongside the accounts writes in the same SQLite
+database. Recheck eligibility, request expiry and purpose inside the hooks.
+
+Use `useRight` for private score or star operations that must share the final
+revision check and the data operation. Record withdrawals and detachments in
+the supplied synchronous stop hooks, then acknowledge durability through the
+host's stop protocol. The host sets the child cookie from the server-only
+secret returned by `redeemDevice`, using the accounts cookie attributes and
+90-day lifetime.
 
 ### What the app owes
 
@@ -922,11 +937,10 @@ wrong tries lock the adult until an hour has passed since the first one.
    seconds: a call can fail, and a session can end by itself.
 5. One program on the base. The six digits and the wrong tries are in its memory,
    and a restart forgets them. The clock of the machine must not go back: a session
-   and six digits would live longer. The version of the tables is in `user_version`,
-   which the app leaves alone; a base that a later version has written is refused.
-   So is one that has these tables and no version, from a trial: delete it, and its
-   copies, which would take its place. Version 4 has the tables of version 3:
-   it only stops the archives before it.
+   and six digits would live longer. The accounts schema is at version 5 in
+   `user_version`. Older accounts binaries refuse this schema. The migration
+   discards old same-family agreements because those records may reflect
+   automatic consent. Agreements across families are retained.
 6. `withdrawAll(base)`, before `createAccounts`, each time that the base can be
    older than a no: a copy, or a file that somebody has put back. No device comes
    back, and no yes, not even inside a family. The people stay: the adults sign in,
@@ -944,8 +958,9 @@ wrong tries lock the adult until an hour has passed since the first one.
    still be the right one when the mark of a later no has not left. A start on a
    copy calls `withdrawAll` too, except on the last copy of an ordinary stop: a
    token beside the copies names it, and serves once.
-8. The base keeps when an adult has ticked the box, not which notice was shown: keep
-   each notice with its dates.
+8. Provide the current `noticeVersion` for `accounts.parental`. Confirmation and
+   resume keep the version and acceptance time for each child. Keep the matching
+   notice text with its dates.
 9. A mark outside the base for each erasure. Without it, a copy that is put back
    brings the person back, and an adult who has left with the whole family will not
    ask again. It is an empty file beside the copies, named by the id: 16 drawn
