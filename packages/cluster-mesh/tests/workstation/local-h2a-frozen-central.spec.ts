@@ -8,6 +8,11 @@ import {
 } from '../../src/workstation/local/h2a/runtime/handover/admission.js';
 import { launchCentral } from '../../src/workstation/local/h2a/runtime/handover/launch.js';
 
+vi.mock('node:fs', async original => ({
+  ...await original<typeof import('node:fs')>(),
+  readFileSync: (await import('./fixtures/machine-id.mjs')).readWithMachineId,
+}));
+
 const children = new Map<ChildProcess, Promise<void>>();
 // Keep the actual spawn and capture its handle even if startup throws before onSpawn.
 vi.mock('node:child_process', async importOriginal => {
@@ -24,12 +29,14 @@ vi.mock('node:child_process', async importOriginal => {
 
 const handover = new URL('../../src/workstation/local/h2a/runtime/handover/', import.meta.url);
 const fixture = `
+  import { installMachineId } from ${JSON.stringify(new URL('./fixtures/machine-id.mjs', import.meta.url).href)};
   import { randomUUID } from 'node:crypto';
   import { once } from 'node:events';
   import { createServer } from 'node:http';
   import { admitGeneration, currentIdentity, prepareAuthority } from '${handover}admission.js';
   import { checkStartupReservation, markStartupReady } from '${handover}launch.js';
   import { digest } from '${handover}wire.js';
+  installMachineId();
   const { FIXTURE_ROOT: root, FIXTURE_STATE: directory } = process.env;
   const identity = currentIdentity();
   const authority = await prepareAuthority({ directory, root, physicalPrefix: root, frame: identity });
@@ -58,7 +65,8 @@ const fixture = `
 `;
 
 const budget = { pingAttempts: 2, pingTimeoutMs: 250, pingBackoffMs: 25 };
-it.skipIf(process.platform !== 'linux').each(['stays frozen', 'resumes during probing'])(
+// Central admission requires Linux with glibc.
+it.skipIf(process.platform !== 'linux' || !process.report.getReport().header.glibcVersionRuntime).each(['stays frozen', 'resumes during probing'])(
   'runs the central relauncher when the owner %s', async scenario => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), 'frozen-central-')));
     try {

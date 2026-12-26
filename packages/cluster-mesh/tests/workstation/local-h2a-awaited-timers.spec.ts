@@ -6,10 +6,16 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { currentIdentity } from '../../src/workstation/local/h2a/runtime/handover/admission.js';
 
+vi.mock('node:fs', async original => ({
+  ...await original<typeof import('node:fs')>(),
+  readFileSync: (await import('./fixtures/machine-id.mjs')).readWithMachineId,
+}));
+
 const admission = new URL('../../src/workstation/local/h2a/runtime/handover/admission.js', import.meta.url);
+const machineIdSetup = `import { installMachineId } from ${JSON.stringify(new URL('./fixtures/machine-id.mjs', import.meta.url).href)}; installMachineId();`;
 const runNode = promisify(execFile);
 
 async function withOwner(respond: RequestListener, run: (endpoint: string, folder: string) => Promise<void>) {
@@ -29,6 +35,7 @@ async function withOwner(respond: RequestListener, run: (endpoint: string, folde
 function probeInChild(endpoint: string, folder: string, pingTimeoutMs: number) {
   const processIdentity = currentIdentity();
   return runNode(process.execPath, ['--input-type=module', '-e', `
+    ${machineIdSetup}
     import { currentIdentity, probeOwnerHealth } from ${JSON.stringify(admission.href)};
     const marker = ${JSON.stringify({ endpoint, processIdentity, generation: 'fixture', startedAt: new Date(0).toISOString() })};
     probeOwnerHealth('marker.json', { value: marker }, { frame: currentIdentity() }, {
@@ -50,6 +57,7 @@ it('reaches the ping deadline when the fetch promise has no active handles', asy
   const folder = mkdtempSync(join(tmpdir(), 'awaited-ping-'));
   try {
     const { stdout, stderr } = await runNode(process.execPath, ['--input-type=module', '-e', `
+      ${machineIdSetup}
       import { centralMcpPing } from ${JSON.stringify(admission.href)};
       globalThis.fetch = (_url, { signal }) => new Promise((_, reject) => {
         signal.addEventListener('abort', () => reject(signal.reason), { once: true });
