@@ -32,15 +32,16 @@
 # Feature: Remote one-passkey conversation (`feat/remote-one-passkey-screens`)
 
 ## Branch Scope Boundaries
-- **Allowed Paths**: `BRANCH.md`, `packages/remote/src/ui/**`, `packages/remote/tests/**`, `packages/remote/equivalence.json`
+- **Allowed Paths**: `BRANCH.md`, `packages/remote/src/ui/**`, `packages/remote/tests/**`, `packages/remote/equivalence.json`, `packages/remote/README.md`, `packages/remote/package.json`, `packages/remote/package-lock.json`, `packages/chat-ui/package.json`, `packages/chat-ui/scripts/build-pane.mjs`, `package-lock.json`
 - **Forbidden Paths**: `Makefile`, `docker-compose*.yml`, `packages/remote/src/server/**`, `packages/remote/src/broker/**`
-- **Conditional Paths**: None
+- **Conditional Paths**: Package, lock and build updates imported from `feat/remote-pane-a0` under BRA0-EX1.
 
 ## Plan / Todo
 - [x] Read the sign-in control hint and remove the routine ceremony from the screen.
 - [x] Move stop into the account menu and keep its confirmation and recovery.
 - [x] Fit the phone composer to the visual viewport and simplify chat states.
-- [ ] Prove the French phone flows and write the integration contract in the lane report.
+- [x] Verify that the French phone account menu shows the signed-in initials in both palettes.
+- [x] Prove the French phone flows on the 0.75.1 pane and write the integration contract in the lane report.
 
 ---
 
@@ -53,7 +54,7 @@
 - [x] Single branch, make only, isolated `test-remote-pane-a0`, one pinned container, two CPUs, two test processes, no exposed ports, image build or push.
 
 ## Branch Scope Boundaries
-- **Allowed Paths**: `BRANCH.md`, `packages/chat-ui/**`, `packages/remote/src/ui/**`, `packages/remote/tests/**`, `packages/remote/build.mjs`, `packages/remote/scripts/candidate-gate.sh`, `packages/remote/README.md`, `packages/remote/package.json`, `packages/remote/Makefile`, `packages/remote/Dockerfile`, `packages/remote/equivalence.json`, `Makefile`, `.github/workflows/ci.yml`, `package-lock.json`
+- **Allowed Paths**: `BRANCH.md`, `packages/chat-ui/**`, `packages/remote/src/ui/**`, `packages/remote/tests/**`, `packages/remote/build.mjs`, `packages/remote/scripts/candidate-gate.sh`, `packages/remote/README.md`, `packages/remote/package.json`, `packages/remote/package-lock.json`, `packages/remote/Makefile`, `packages/remote/Dockerfile`, `packages/remote/equivalence.json`, `Makefile`, `.github/workflows/ci.yml`, `package-lock.json`
 - **Forbidden Paths**: `docker-compose*.yml`, `.cursor/rules/**`, `packages/remote/src/broker/**`, `packages/remote/src/server/**`
 - **Conditional Paths**: root build, lock and workflow changes under BRA0-EX1 only
 
@@ -103,6 +104,8 @@
 - [x] Write the compiled Svelte version in the packed pane and read it from the page bundle in the DOM sink test. The hoisted workspace version no longer decides. Refuse a missing, different or second record.
 - [x] Exercise the explicit open in lock and resume tests, unmount before restoring the DOM globals, and check the seventh shell asset in an isolated build with the candidate manifest.
 - [x] Cover the pane, catalogue, image contract, login and phone in the existing suites. Verify the final commit and both 360 by 640 captures in the lane report.
+- [x] Lock Svelte 0.75.1 and rebuild and pin the chat-ui archive.
+- [x] Verify all eight signs in the French phone drawer.
 
 ---
 

@@ -12,7 +12,7 @@
   },
   "config": {
     "chatUiCandidate": "1.4.0",
-    "chatUiSha256": "206c3f44a9b8494b9a56a75e20807851e3c6b8dd272ab3c882783cfa69b8d68a",
+    "chatUiSha256": "d127df3fb44751e6c7314ff0dda3aaede132850aaae4137a3749d7fd57adc6e1",
     "chatServerCandidate": "0.5.0",
     "clusterMeshCandidate": "0.53.0"
   },
@@ -65,7 +65,7 @@
     "@sentropic/chat-core": "0.3.4",
     "@sentropic/design-system-elements": "0.24.1",
     "@sentropic/design-system-react": "0.38.0",
-    "@sentropic/pane-design-system-svelte": "npm:@sentropic/design-system-svelte@0.74.0",
+    "@sentropic/pane-design-system-svelte": "npm:@sentropic/design-system-svelte@0.75.1",
     "@sentropic/design-system-themes": "0.23.0",
     "@types/node": "22.19.17",
     "@types/pg": "8.23.1",

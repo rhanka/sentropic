@@ -161,7 +161,7 @@ takes only the built browser files from the build stage.
 Once the pane is published, install the exact `@sentropic/chat-ui` version in
 Remote's devDependencies and regenerate both locks. Remove the temporary archive,
 digest and extraction steps. The direct `@sentropic/pane-design-system-svelte`
-alias selects 0.74.0 for the browser while Cluster Mesh retains its optional
+alias selects 0.75.1 for the browser while Cluster Mesh retains its optional
 peer range for 0.34.
 
 ### Server packages
