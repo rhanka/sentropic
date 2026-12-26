@@ -6,7 +6,7 @@ import { S3Client } from '@aws-sdk/client-s3';
 import pg from 'pg';
 import { createGamesApp } from './games/app.ts';
 import { catalogSource } from './games/catalog.ts';
-import { createGamesData, type GamesDatabase, type GamesQuery } from './games/data.ts';
+import { createGamesData, gamesDatabaseTimeouts, type GamesDatabase, type GamesQuery } from './games/data.ts';
 import { createGamesLogin } from './games/login.ts';
 import { bucketMarks } from './games/marks.ts';
 import { gamesSettings } from './games/settings.ts';
@@ -48,6 +48,7 @@ async function run() {
       ...config.login, fetchImpl: (input, init) => fetch(input, { ...init, signal: AbortSignal.timeout(3_000) }),
     });
   } catch {
+    log('Games settings refused');
     send({ type: 'refused', reason: 'invalid Games settings' });
     process.disconnect?.();
     return;
@@ -55,12 +56,12 @@ async function run() {
 
   const pool = new pg.Pool({
     connectionString: config.dsn, max: 5, application_name: 'games',
-    connectionTimeoutMillis: 3_000, statement_timeout: 3_000, idle_in_transaction_session_timeout: 3_000,
+    ...gamesDatabaseTimeouts,
   });
   pool.on('error', () => log('Games idle database connection failed'));
   const s3 = new S3Client({ ...config.s3, maxAttempts: 1 });
   const data = createGamesData(database(pool), bucketMarks(s3, config.bucket), catalogSource(config.catalogPath), log);
-  const app = createGamesApp({ publicOrigin: config.publicOrigin, login, data, moderators: config.moderators });
+  const app = createGamesApp({ publicOrigin: config.publicOrigin, login, data, moderators: config.moderators, log });
   const requestListener = getRequestListener(app.fetch, { overrideGlobalObjects: false });
   const active = new Set<Promise<void>>();
   const server = createServer({ requestTimeout: 10_000, headersTimeout: 5_000 }, (req, res) => {

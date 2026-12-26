@@ -1,11 +1,12 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { Hono } from 'hono';
+import { Hono, type ErrorHandler } from 'hono';
 import type { SiteLoginSession } from '../../../../packages/auth-hono/src/site-login/types.ts';
 import { createFeedbacksRouter } from '../../../../packages/cluster-mesh/src/feedbacks/router.ts';
 import { createFeedbacksWriteLimiter } from '../../../../packages/cluster-mesh/src/feedbacks/limiter.ts';
+import { FEEDBACKS_GENERIC_MESSAGE } from '../../../../packages/cluster-mesh/src/feedbacks/router-guards.ts';
 import { gamesError as error, mountAccountRoutes } from './account-routes.ts';
 import { FeedbackError } from '../../../../packages/cluster-mesh/src/feedbacks/contract.ts';
-import { gamesApp, type Account, type GamesData, type GamesLogin } from './ports.ts';
+import { GamesUnavailable, gamesApp, type Account, type GamesData, type GamesLogin } from './ports.ts';
 
 const api = '/api/games/v1';
 const opinions = `${api}/feedbacks`;
@@ -20,10 +21,12 @@ export function createGamesApp(options: {
   data: GamesData;
   moderators?: ReadonlySet<string>;
   now?: () => Date;
+  log?: (message: string) => void;
 }) {
   const { data, login, publicOrigin } = options;
   const now = options.now ?? (() => new Date());
   const app = new Hono();
+  const log = options.log ?? (() => {});
   const actor = new AsyncLocalStorage<{ session: SiteLoginSession | null; account: Account | null }>();
   const limiter = createFeedbacksWriteLimiter();
   const feedbacks = createFeedbacksRouter({
@@ -47,42 +50,49 @@ export function createGamesApp(options: {
     },
   });
 
-  app.onError((cause, context) => cause instanceof FeedbackError
-    ? context.json({ code: cause.code, message: 'Games operation could not be completed' }, cause.status as 400)
-    : error(context, 'internal', 500));
+  const handleError: ErrorHandler = (cause, context) => {
+    if (cause instanceof FeedbackError) return error(context, cause.code, cause.status as 400);
+    if (cause instanceof GamesUnavailable) return error(context, 'unavailable', 503);
+    if (context.req.path === '/readyz') {
+      log('Games readiness check failed');
+      return error(context, 'unavailable', 503);
+    }
+    return error(context, 'internal', 500);
+  };
+  app.onError(handleError);
+  feedbacks.onError((cause, context) => cause instanceof FeedbackError
+    ? context.json({ code: cause.code, message: FEEDBACKS_GENERIC_MESSAGE }, cause.status as 400)
+    : handleError(cause, context));
   app.use('*', async (context, next) => {
     context.header('Cache-Control', 'no-store');
     await next();
+    // Route templates are registered by Games. Never log the URL or error object.
+    if (context.res.status === 500 || context.res.status === 502) {
+      log(`Games request failed at ${context.req.routePath}`);
+    }
   });
   app.get('/healthz', (context) => context.body(null, 200));
-  // One Games process owns the writes. Keep mark/replay and reads ordered, and cap queued requests.
-  let tail = Promise.resolve();
-  let queued = 0;
-  app.use('*', async (context, next) => {
-    if (queued >= 32) {
-      context.res = error(context, 'internal', 503);
-      return;
-    }
-    queued++;
-    const before = tail;
-    let release!: () => void;
-    tail = new Promise<void>((resolve) => { release = resolve; });
-    try {
-      await before;
-      if (context.req.raw.signal.aborted) {
-        context.res = error(context, 'internal', 503);
-        return;
-      }
-      await data.ready();
-      await next();
-    } catch {
-      context.res = error(context, 'internal', context.req.path === '/readyz' ? 503 : 500);
-    } finally {
-      queued--;
-      release();
-    }
+  app.get('/readyz', async (context) => {
+    await data.ready(false);
+    return context.body(null, 200);
   });
-  app.get('/readyz', (context) => context.body(null, 200));
+
+  // Gate anonymous traffic without trusting forwarded addresses. Account routes
+  // also apply their own per-account budgets once the session is verified.
+  const budgets = new Map(Object.entries({
+    'GET /auth/login': 120, 'GET /auth/callback': 120, 'POST /auth/logout': 120,
+    [`POST ${api}/me/age`]: 300,
+    [`GET ${api}/me/export`]: 120,
+    [`POST ${api}/me/erase`]: 120,
+    [`POST ${api}/session/end`]: 300,
+    [`GET ${opinions}/aggregates`]: 300,
+  }).map(([route, limit]) => [route, createFeedbacksWriteLimiter({ limit, now: () => now().getTime() })]));
+  app.use('*', async (context, next) => {
+    const method = context.req.method === 'HEAD' ? 'GET' : context.req.method;
+    const budget = budgets.get(`${method} ${context.req.path}`);
+    if (budget && !await budget.consume('all')) return error(context, 'rate_limited', 429);
+    return next();
+  });
 
   app.get('/auth/login', (c) => login.route(c.req.raw));
   app.get('/auth/callback', (c) => login.route(c.req.raw));
@@ -101,6 +111,7 @@ export function createGamesApp(options: {
   app.use(`${opinions}/*`, async (context, next) => {
     const call = `${context.req.method} ${context.req.path}`;
     if (publicReads.has(call)) {
+      if (call === `GET ${opinions}/aggregates`) await data.ready(false);
       await next();
       return;
     }
@@ -109,6 +120,7 @@ export function createGamesApp(options: {
       return;
     }
     const session = await login.readSession(context.req.raw);
+    if (session) await data.ready(false);
     const account = session ? await data.find(session.userId) : null;
     await actor.run({ session, account }, next);
   });

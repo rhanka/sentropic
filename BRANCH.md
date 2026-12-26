@@ -24,6 +24,13 @@
   - `packages/remote/deploy/k8s/db/games/**`
   - `.h2a/REPORT-GAMES-HOST.md`
   - `.h2a/REPORT-MERGE.md`
+  - `.h2a/REPORT-GAMES-FIX.md`
+  - `package-lock.json`, `api/package-lock.json`
+  - `packages/cluster-mesh/package.json`, `packages/cluster-mesh/CHANGELOG.md`
+  - `packages/cluster-mesh/src/memory/host-entry.ts`, `packages/cluster-mesh/src/modules/catalog.ts`
+  - `packages/cluster-mesh/tests/packaging/fixtures/selected/package*.json`
+  - `packages/cluster-mesh/tests/workstation/package-surface.spec.ts`
+  - `packages/remote/package.json`
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`, `docker-compose*.yml`, `.cursor/rules/**`, `plan/NN-BRANCH_*.md`
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
@@ -33,7 +40,9 @@
 
 ## Feedback Loop
 
-- [ ] Durable session store port is owned by the parallel site-login lane.
+- [ ] Release condition (finding 3) — integrate the durable session revocation store from auth-hono 0.19.4 (PR #1373) and verify that erase revokes every session for the account across restart and replicas. The Games person mark contains a random account ID and cannot identify an undeclared session or a session whose account row has already been deleted.
+- [x] BR04-EX1 — narrow the fake IdP input in `packages/auth-hono/tests/__fixtures__/site-login/fake-idp.ts` for the existing Joint typecheck. Test fixture only. Revert with the Joint spec inclusion if needed.
+- [ ] Resolve the unused site-login type import through the auth-hono lane and verify the standard Joint lint gate before merge.
 
 ## AI Flaky tests
 
@@ -69,5 +78,9 @@
   - [x] Rerun `apps/joint/tests/games-host.spec.ts`, `apps/joint/tests/games-data.spec.ts` and `packages/cluster-mesh/tests/feedbacks-router.spec.ts` against the merge result.
   - [ ] Verify the full Joint and cluster-mesh type checks with their standard toolchains.
   - [ ] In preprod, sign in through Google, declare adult eligibility, submit and read an opinion, export, erase and sign out.
-  - [ ] Bump cluster-mesh and align release references before publication.
+  - [x] Bump cluster-mesh and align release references before publication.
   - [ ] Verify PR CI and UAT before the branch owner's merge.
+- [ ] **Lot 5 — Games review rework**
+  - [x] Address review findings 1, 2, 4, 5, 6, 7, 8 and 10 and record validation in `.h2a/REPORT-GAMES-FIX.md`.
+  - [x] Run the focused Joint typecheck and `apps/joint/tests/games-host.spec.ts`, `apps/joint/tests/games-data.spec.ts` with one worker in `ENV=test-games-review`.
+  - [ ] Qualify the Games database restore runbook in preprod before public launch.
