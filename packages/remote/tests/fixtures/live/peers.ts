@@ -56,7 +56,7 @@ export async function workstation(t: TestContext, live: LiveRuntime, sids: reado
   let resumeHint: 'cursor marker' | 'gap flag' | undefined;
   let typed = '';
   let refusal: string | undefined;
-  let grant = () => {};
+  let replyToAcquire = (_state: 'granted' | 'refused-held') => {};
   /** What it answers to who asks for control, and to a key. `later`: once `grant` is called. */
   const says: { control: 'granted' | 'refused-held' | 'later'; key: 'applied' | 'uncertain' } = { control: 'granted', key: 'applied' };
   const send = (frame: Wire) => socket.send(encodeRecord({ v: 1, s: ++seq, ...frame }, 32_768), { binary: true });
@@ -114,7 +114,7 @@ export async function workstation(t: TestContext, live: LiveRuntime, sids: reado
       } else open(resumeHint === 'gap flag');
     } else if (frame.t === 'term.ctl' && frame.action === 'acquire') {
       const decide = (state: string) => send({ t: 'term.ctl.state', ch, sid, ...identity, state, ...(state === 'granted' ? { epoch: ++epoch } : {}) });
-      if (says.control === 'later') grant = () => decide('granted');
+      if (says.control === 'later') replyToAcquire = decide;
       else decide(says.control);
     } else if (frame.t === 'term.in') {
       const taken = takes(frame.dataB64);
@@ -135,7 +135,8 @@ export async function workstation(t: TestContext, live: LiveRuntime, sids: reado
     onResume(hint: typeof resumeHint) { resumeHint = hint; },
     recheck() { send({ t: 'cat.delta', ch: 1, catSeq: ++catSeq, nodeId, upserts: [], removes: [] }); },
     says,
-    grant: () => grant(),
+    grant: () => replyToAcquire('granted'),
+    replyToAcquire: (state: 'granted' | 'refused-held') => replyToAcquire(state),
     /** Everything that was typed in its terminals, also what `next` went past. */
     typed: () => typed,
     /** A page opens a terminal, and its program can write: the site ends the link of a workstation that writes before its first credit. */
