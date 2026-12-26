@@ -1,6 +1,6 @@
 {
   "name": "@sentropic/contracts",
-  "version": "0.3.4",
+  "version": "0.3.5",
   "description": "Transverse contracts shared across @sentropic/* packages (tenant, authz, cost, idempotency, checkpoint version, event envelope).",
   "type": "module",
   "license": "Apache-2.0",

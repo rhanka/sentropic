@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.54.1
+
+- Relicense the package under Apache-2.0 and include the release notice.
+
 ## 0.54.0
 
 - Add `/feedbacks` for app-scoped ratings and optional moderated text, with
