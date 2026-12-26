@@ -86,6 +86,12 @@ export interface StepUpJtiStore {
   markConsumed(jti: string, record?: ConsumedStepUpJtiRecord): Promise<boolean>;
 }
 
+export interface SiteSessionRevocationStore {
+  /** Retain the revocation through the absolute cookie expiry (epoch ms). */
+  revoke(siteSessionId: string, expiresAt: number): Promise<void>;
+  isRevoked(siteSessionId: string): Promise<boolean>;
+}
+
 export type StepUpProofErrorCode =
   | 'step-up-required'
   | 'step-up-target-mismatch'
@@ -136,6 +142,7 @@ export interface SiteLoginPolicy {
   /** Default 'route'; 'programmatic' disables `POST <mount>/step-up` (404 step_up_route_disabled). */
   readonly stepUpInitiation?: StepUpInitiation;
   readonly stepUpJtiStore?: StepUpJtiStore;
+  readonly sessionRevocationStore?: SiteSessionRevocationStore;
   readonly fetchImpl?: typeof fetch;
   readonly now?: () => number; // epoch ms
   readonly onLogout?: (siteSessionId: string, session: SiteLoginSession) => void | Promise<void>;
@@ -167,12 +174,11 @@ export interface PendingStepUpAuthorization extends PendingAuthorization {
 /**
  * The policy view exposed on `SiteLoginHandle.policy`: identical to
  * `ResolvedSiteLoginPolicy` minus the secrets (`clientSecret`, `sessionKey`,
- * `previousSessionKey`), so logging or serializing the handle never leaks the
- * OIDC secret or the AES key.
+ * `previousSessionKey`) and the revocation store, which may hold DB credentials.
  */
 export type PublicSiteLoginPolicy = Omit<
   ResolvedSiteLoginPolicy,
-  'clientSecret' | 'sessionKey' | 'previousSessionKey'
+  'clientSecret' | 'sessionKey' | 'previousSessionKey' | 'sessionRevocationStore'
 >;
 
 export interface SiteLoginHandle {
