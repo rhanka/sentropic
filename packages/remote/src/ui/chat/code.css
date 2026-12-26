@@ -102,6 +102,8 @@ st-chat-code-workspace > #main-panel {
 /* The head of an open session: the way back to the list, the name over what the session does, then its two views and the buttons of its
    terminal. The state always has its line: what is under it stays under the finger. */
 .remote-back { flex: none; margin-inline-start: calc(-1 * var(--st-spacing-2)); }
+/* The drawer covers this button as it opens, while the native tap highlight is still painted. */
+.remote-back > button { -webkit-tap-highlight-color: transparent; }
 .remote-back svg { block-size: 1.5rem; inline-size: 1.5rem; }
 .remote-back > .st-tooltip__content { inset-inline: 0 auto; transform: none; }
 .remote-name { flex: 1 1 100%; line-height: 1.3; min-inline-size: 0; }
