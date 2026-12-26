@@ -7,6 +7,7 @@ import { describe, expect, it } from 'vitest';
 const packageRoot = join(dirname(fileURLToPath(import.meta.url)), '..');
 const manifest = JSON.parse(readFileSync(join(packageRoot, 'package.json'), 'utf8')) as {
   version: string;
+  files: string[];
   exports: Record<string, { import: string; types: string }>;
 };
 
@@ -34,6 +35,7 @@ describe('@sentropic/auth-hono/site-login package surface', () => {
     const built = (await import(pathToFileURL(distIndex).href)) as Record<string, unknown>;
     for (const name of [
       'createSiteLogin',
+      'createPostgresSiteSessionRevocationStore',
       'resolvePolicy',
       'sanitizeReturnTo',
       'verifyExactOrigin',
@@ -45,6 +47,9 @@ describe('@sentropic/auth-hono/site-login package surface', () => {
       expect(built[name]).toBeTypeOf('function');
     }
     expect(built['PASSKEY_FRESH_ACR']).toBe('urn:sentropic:loa:passkey-fresh');
+    expect(manifest.files).toContain('assets');
+    const migration = built['siteSessionRevocationMigrationUrl'] as URL;
+    expect(readFileSync(migration, 'utf8')).toContain('CREATE TABLE IF NOT EXISTS site_session_revocations');
   });
 
   it('points every export target at a file the build emits', () => {

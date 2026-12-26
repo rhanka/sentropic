@@ -86,6 +86,12 @@ export interface StepUpJtiStore {
   markConsumed(jti: string, record?: ConsumedStepUpJtiRecord): Promise<boolean>;
 }
 
+export interface SiteSessionRevocationStore {
+  /** Retain the revocation through the absolute cookie expiry (epoch ms). */
+  revoke(siteSessionId: string, expiresAt: number): Promise<void>;
+  isRevoked(siteSessionId: string): Promise<boolean>;
+}
+
 export type StepUpProofErrorCode =
   | 'step-up-required'
   | 'step-up-target-mismatch'
@@ -136,6 +142,7 @@ export interface SiteLoginPolicy {
   /** Default 'route'; 'programmatic' disables `POST <mount>/step-up` (404 step_up_route_disabled). */
   readonly stepUpInitiation?: StepUpInitiation;
   readonly stepUpJtiStore?: StepUpJtiStore;
+  readonly sessionRevocationStore?: SiteSessionRevocationStore;
   readonly fetchImpl?: typeof fetch;
   readonly now?: () => number; // epoch ms
   readonly onLogout?: (siteSessionId: string, session: SiteLoginSession) => void | Promise<void>;
@@ -167,12 +174,11 @@ export interface PendingStepUpAuthorization extends PendingAuthorization {
 /**
  * The policy view exposed on `SiteLoginHandle.policy`: identical to
  * `ResolvedSiteLoginPolicy` minus the secrets (`clientSecret`, `sessionKey`,
- * `previousSessionKey`), so logging or serializing the handle never leaks the
- * OIDC secret or the AES key.
+ * `previousSessionKey`) and the revocation store, which may hold DB credentials.
  */
 export type PublicSiteLoginPolicy = Omit<
   ResolvedSiteLoginPolicy,
-  'clientSecret' | 'sessionKey' | 'previousSessionKey'
+  'clientSecret' | 'sessionKey' | 'previousSessionKey' | 'sessionRevocationStore'
 >;
 
 export interface SiteLoginHandle {
@@ -203,16 +209,21 @@ export interface SiteLoginHandle {
    */
   peekStepUpProof(siteSessionId: string): StepUpProof | null;
   /**
-   * True only while a consumed authorization for exactly this
-   * `(siteSessionId, binding.kind, binding.value)` is live. Never a
-   * session-wide flag: a stolen cookie on another connection is refused.
+   * Synchronously checks the live grant for this exact session and binding.
+   * Returns false for locally revoked sessions and whenever a
+   * `sessionRevocationStore` is configured. With a store, await
+   * `checkStepUpAuthorized` before each privileged operation.
    */
   isStepUpAuthorized(siteSessionId: string, binding: StepUpBinding): boolean;
   /**
-   * Drops the per-binding authorizations read by `isStepUpAuthorized`: only
-   * the given `binding` when provided, every binding of the session otherwise.
-   * The caller's own in-memory grant stays the authoritative check; consumed
-   * proofs stay single-use.
+   * Checks for a live grant for this exact session and binding and consults
+   * the revocation store when configured. Returns false if the session is
+   * revoked or if the store check fails or times out.
+   */
+  checkStepUpAuthorized(siteSessionId: string, binding: StepUpBinding): Promise<boolean>;
+  /**
+   * Drops the authorization for the given binding, or every binding of the
+   * session when omitted. Consumed proofs stay single-use.
    */
   revokeStepUpAuthorizations(siteSessionId: string, binding?: StepUpBinding): void;
   /**
