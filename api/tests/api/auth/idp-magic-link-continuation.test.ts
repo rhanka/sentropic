@@ -112,12 +112,15 @@ describe('IdP magic-link sign-in with server-side continuation', () => {
     const continuation = loginLocation.searchParams.get('continue');
     expect(continuation).toBeTruthy();
 
-    // 2. login-policy returns magicLinkSignIn=true for keynote-feedbacks, false for default client
+    // 2. login-policy returns the registered client name and magic-link policy before sign-in
     const policyRes = await idp.request(
       `http://localhost:9199/api/v1/auth/oauth/login-policy?continue=${encodeURIComponent(continuation!)}`,
     );
     expect(policyRes.status).toBe(200);
-    await expect(policyRes.json()).resolves.toEqual({ magicLinkSignIn: true });
+    await expect(policyRes.json()).resolves.toEqual({
+      magicLinkSignIn: true,
+      clientName: 'Keynote Feedbacks',
+    });
 
     // 3. Request magic link with email + sealed continue (new participant)
     const requestRes = await idp.request('http://localhost:9199/api/v1/auth/magic-link/request', {
