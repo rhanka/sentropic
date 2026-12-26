@@ -1,19 +1,31 @@
 import { TEXTS } from './texts.js';
 
+export type ApprovalMode = 'auto' | 'ask' | 'yolo';
+
 export type Request =
-  | { readonly do: 'talk'; readonly session: 'offer' | 'last' | 'choose' | { readonly id: string }; readonly conductor?: true }
+  | { readonly do: 'talk'; readonly session: 'offer' | 'last' | 'choose' | { readonly id: string }; readonly conductor?: true; readonly approval?: ApprovalMode }
   | { readonly do: 'answer'; readonly text: string }
   | { readonly do: 'models' | 'key' | 'help' | 'version' }
   | { readonly do: 'wrong'; readonly why: string };
 
 /** The command line of section 3.1 of the design. */
 export function readArguments(argv: readonly string[]): Request {
+  // Only leading flags are options here. A resume ID or print prompt may be literal flag text.
+  const [mode, ...restOfArgs] = argv;
+  if (mode === '--ask' || mode === '--yolo') {
+    const request = readArguments(restOfArgs);
+    if (request.do === 'wrong') return request;
+    if (request.do !== 'talk' || request.conductor || request.approval) {
+      return { do: 'wrong', why: 'Use either --ask or --yolo before an interactive session option.' };
+    }
+    return { ...request, approval: mode === '--ask' ? 'ask' : 'yolo' };
+  }
   const conductor = argv.indexOf('--conductor');
   const literalPrint = argv.length === 2 && (argv[0] === '-p' || argv[0] === '--print');
   if (conductor !== -1 && !literalPrint) {
     if (argv.lastIndexOf('--conductor') !== conductor) return { do: 'wrong', why: TEXTS.conductorAlone };
     const request = readArguments(argv.filter((_, index) => index !== conductor));
-    if (request.do === 'talk' && request.session !== 'choose') return { ...request, conductor: true };
+    if (request.do === 'talk' && request.session !== 'choose' && !request.approval) return { ...request, conductor: true };
     return request.do === 'wrong' ? request : { do: 'wrong', why: TEXTS.conductorAlone };
   }
   const [first, second, ...rest] = argv;

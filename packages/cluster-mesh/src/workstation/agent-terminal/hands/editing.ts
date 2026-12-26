@@ -60,7 +60,7 @@ export function createEditHand(folder: Folder, ledger: ReadLedger): Hand {
   const plans = new ShownPlans<Plan>();
   return defineHand({
     name: 'edit', verb: 'edit', asks: 'edit',
-    description: 'Replaces a text in a file that you have read. `old_text` is the exact text without the line numbers; it must be found once, or give `all`. The owner sees the change and accepts or refuses it.',
+    description: 'Replaces text in a file that you have read. `old_text` is the exact text without line numbers; it must be found once, or give `all`.',
     properties: { path: { type: 'string' }, old_text: { type: 'string' }, new_text: { type: 'string' }, all: { type: 'boolean', description: 'Replace every place.' } },
     required: ['path', 'old_text', 'new_text'],
     preview(args) {
@@ -99,7 +99,7 @@ export function createCreateHand(folder: Folder, ledger: ReadLedger): Hand {
   const plans = new ShownPlans<Plan>();
   return defineHand({
     name: 'create', verb: 'create', asks: 'edit',
-    description: 'Creates a new text file, with its folders. It never replaces a file. The owner sees the content and accepts or refuses it.',
+    description: 'Writes a new text file to disk, creating missing parent folders. It never replaces an existing file.',
     properties: { path: { type: 'string' }, content: { type: 'string' } },
     required: ['path', 'content'],
     preview(args) {
