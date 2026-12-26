@@ -10,8 +10,11 @@ import { liveRuntime } from './fixtures/live/runtime.ts';
 // Keep mutated inputs and repeated builds isolated from the other UI suites.
 function fixture(t: TestContext) {
   const root = fileURLToPath(new URL('..', import.meta.url));
-  const dir = mkdtempSync(join(root, '.asset-build-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const scratch = mkdtempSync(join(root, '.asset-build-'));
+  t.after(() => rmSync(scratch, { recursive: true, force: true }));
+  const dir = join(scratch, 'remote');
+  mkdirSync(dir);
+  cpSync(join(root, '../site-header/src'), join(scratch, 'site-header/src'), { recursive: true });
   for (const path of ['build.mjs', 'package.json', 'src']) cpSync(join(root, path), join(dir, path), { recursive: true });
   const build = () => execFileSync(process.execPath, ['build.mjs'], { cwd: dir, stdio: 'pipe' });
   return { dir, build };

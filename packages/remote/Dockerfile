@@ -10,6 +10,7 @@ FROM ghcr.io/rhanka/base/node-dev:26@sha256:11975b72663ddc26496810c2619c41b4cdd3
 ENV npm_config_cache=/tmp/npm-cache
 COPY --chown=65532:65532 packages/remote/package.json packages/remote/package-lock.json packages/remote/build.mjs ./
 COPY packages/remote/src ./src
+COPY packages/site-header/src/phone-menu.ts packages/site-header/src/phone-menu.css /site-header/src/
 COPY --from=candidates /page/sentropic-chat-ui-1.4.0.tgz /candidates/page/
 RUN npm ci --ignore-scripts --no-audit --no-fund \
   && node -p "require('./package.json').config.chatUiSha256 + '  /candidates/page/sentropic-chat-ui-1.4.0.tgz'" | sha256sum -c - \
