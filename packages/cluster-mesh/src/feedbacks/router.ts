@@ -33,6 +33,8 @@ export interface FeedbacksRouterOptions {
   readonly publicOrigin: string;
   /** Defaults to closed. */
   readonly publicTexts?: boolean;
+  /** Accept additional fields on rating writes for forward-compatible clients. */
+  readonly ignoreUnknownRatingFields?: boolean;
   /** Defaults to five ratings. */
   readonly minimumAggregateCount?: number;
   /** Host-known UTC day after which no backup contains a withdrawal. */
@@ -208,7 +210,7 @@ export const createFeedbacksRouter = (options: FeedbacksRouterOptions): Hono => 
     const accountId = await requireAccount(context);
     if (!(await limiter.consume(accountId))) throw new FeedbackError('rate_limited', 429);
     const body = await guardWrite(context);
-    assertAllowedKeys(body, ['app', 'kind', 'id', 'stars', 'text', 'version']);
+    if (!options.ignoreUnknownRatingFields) assertAllowedKeys(body, ['app', 'kind', 'id', 'stars', 'text', 'version']);
     const target = scopedTarget(body);
     await requireKnownTarget(target);
     const stars = requireFeedbackStars(body.stars);
