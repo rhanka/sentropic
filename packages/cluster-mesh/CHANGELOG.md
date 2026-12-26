@@ -2,6 +2,7 @@
 
 ## 0.53.0
 
+- Keep central health probes alive through ping timeouts and retries so a relaunch can detect an unresponsive owner.
 - Remote can start again by itself after a login, a crash or an update. This is
   off by default. Turn it on once in a local terminal with
   `h2a remote autostart --confirm autostart`. The worker then runs under the

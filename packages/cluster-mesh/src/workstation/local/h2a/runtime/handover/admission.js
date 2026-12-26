@@ -55,7 +55,6 @@ export async function centralMcpPing(endpoint, timeoutMs = DEFAULT_PING_TIMEOUT_
   const canonicalEndpoint = parseLoopbackEndpoint(endpoint);
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), timeoutMs);
-  timeout.unref?.();
   try {
     const response = await fetch(new URL(CENTRAL_PING_PATH, canonicalEndpoint), { signal: controller.signal });
     if (!response.ok) return { kind: 'ambiguous' };
@@ -75,10 +74,7 @@ export async function centralMcpPing(endpoint, timeoutMs = DEFAULT_PING_TIMEOUT_
 }
 
 function sleepMs(ms) {
-  return new Promise(resolve => {
-    const t = setTimeout(resolve, ms);
-    t.unref?.();
-  });
+  return new Promise(resolve => setTimeout(resolve, ms));
 }
 
 // Saturation multipliers on the LOAD-AVERAGE RATIO `loadavg1 / cpuCount` for

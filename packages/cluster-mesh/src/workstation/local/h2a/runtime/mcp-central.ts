@@ -181,10 +181,7 @@ async function centralToolResult(
   const shaped: CallToolResult = formatCentralToolResult(name, result);
   // Break up large tool-result serialization from boundCallToolResultAsync frame encoding.
   if (shaped.content.some((item) => item.type === "text" && typeof item.text === "string" && item.text.length > 65_536)) {
-    await new Promise<void>((resolveYield) => {
-      const t = setTimeout(resolveYield, 0);
-      t.unref?.();
-    });
+    await new Promise<void>(resolveYield => setTimeout(resolveYield, 0));
   }
   // L1 + L2: bound the final SDK frame using non-blocking persistOutputAsync
   // only when the result actually exceeds frameBudget (never wrapping callTool).
