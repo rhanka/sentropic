@@ -490,3 +490,160 @@ export class ConversationStream {
     if (this.#openingReady && this.#channel === channel && !this.#updating) await this.tick();
   }
 }
+
+interface OpenSource {
+  binding: Binding;
+  source: Source;
+  caps: Caps;
+  qualified: boolean;
+  projection: AdapterProjection;
+  cursor?: string;
+}
+
+/** New CLIs share the same journal, hop credit and withdrawal handoff as Claude. */
+class AdapterFeed {
+  #controller = new AbortController();
+  #open?: OpenSource;
+  #reason?: string;
+  #published = false;
+  #history?: PageHistory<string>;
+
+  constructor(readonly log: ConversationJournal, readonly now: () => number,
+    readonly installed: (binding: Binding) => boolean, readonly inspect?: typeof readRoot) {}
+
+  reset(): Promise<void> {
+    this.#controller.abort();
+    this.#controller = new AbortController();
+    const source = this.#open?.source;
+    this.#open = undefined;
+    this.#history = undefined;
+    this.#reason = undefined;
+    if (this.#published) this.log.restart();
+    this.#published = false;
+    return source?.close().catch(() => undefined) ?? Promise.resolve();
+  }
+
+  requestHistory(raw: unknown, channel: ConversationChannel): boolean {
+    return this.#history?.request(raw, channel) === true;
+  }
+
+  async drainHistory(channel: ConversationChannel, permitted: () => Promise<boolean>,
+    send: (record: Record<string, unknown>) => Promise<boolean>): Promise<void> {
+    const history = this.#history;
+    if (history) await history.drain(channel, async () => await permitted() && this.#history === history, send);
+  }
+
+  #unavailable(reason: string, gap = false, qualification: 'unavailable' | 'contract-only' = 'unavailable'): void {
+    if (reason === this.#reason) return;
+    if (this.#published) this.log.restart();
+    this.#published = true;
+    this.#reason = reason;
+    this.log.capabilities(0, false, qualification, reason);
+    if (gap) this.log.append([screenedEvent('view:adapter-gap', 'status',
+      { status: 'gap', metadata: { reason, liveBoundary: 0 } })]);
+  }
+
+  async tick(channel: ConversationChannel, adapter: Adapter | null, permitted: () => Promise<boolean>): Promise<void> {
+    const { root } = channel;
+    if (!adapter || !root || root.pid !== channel.pid || root.sid !== channel.sid || root.identity !== channel.identity) {
+      return this.#unavailable(adapter ? 'capture-owner-unavailable' : 'capture-unsupported');
+    }
+    const { signal } = this.#controller;
+    const prior = this.#open;
+    if (!prior && this.log.pending) return;
+    try {
+      const result = await probeRoot(adapter, root, prior?.binding ?? null, signal, this.inspect);
+      if (signal.aborted || !await permitted()) return;
+      if (result.state !== 'bound') {
+        if (prior) await this.reset();
+        if (await permitted()) this.#unavailable(`capture-${result.state}`);
+        return;
+      }
+      if (!prior) {
+        if (this.log.pending || !this.log.canSample) return;
+        const source = await adapter.open(result.binding, signal);
+        try {
+          if (signal.aborted) { await source.close(); return; }
+          const caps = source.caps();
+          if (!caps.history && !caps.follow) {
+            await source.close();
+            if (!signal.aborted) this.#unavailable('capture-unqualified');
+            return;
+          }
+          const open = this.#open = { binding: result.binding, source, caps, qualified: this.installed(result.binding),
+            projection: new AdapterProjection(this.now) };
+          if (await permitted() && !signal.aborted) {
+            if (open.qualified) await this.#initial(adapter, root, open, signal, permitted);
+            else this.#unavailable('capture-unqualified', false, 'contract-only');
+          }
+        } catch (error) {
+          if (this.#open?.source === source) {
+            this.#open = undefined;
+            await source.close();
+          } else if (!signal.aborted) await source.close();
+          throw error;
+        }
+        return;
+      }
+      const caps = prior.source.caps();
+      if (caps.history !== prior.caps.history || caps.follow !== prior.caps.follow || caps.waits !== prior.caps.waits) {
+        await this.reset();
+        if (await permitted()) this.#unavailable('capture-capabilities-changed');
+        return;
+      }
+      if (!prior.qualified) return;
+      if (prior.cursor === undefined) {
+        await this.#initial(adapter, root, prior, signal, permitted);
+        return;
+      }
+      if (this.log.pending || !this.log.canSample) return;
+      const expired = prior.projection.expire();
+      if (expired.length) this.log.append(expired);
+      if (!prior.caps.follow) return;
+      const page = await prior.source.poll(prior.cursor);
+      if (!await this.#verified(adapter, root, prior, signal, permitted)) return;
+      const events = prior.projection.project(page.items, prior.caps, true);
+      prior.cursor = page.cursor;
+      this.log.append(events);
+    } catch {
+      if (signal.aborted) return;
+      const gap = !!prior && this.#published;
+      if (this.#open) await this.reset();
+      if (await permitted()) this.#unavailable(gap ? 'capture-gap' : 'capture-unavailable', gap);
+    }
+  }
+
+  async #verified(adapter: Adapter, root: NonNullable<ConversationChannel['root']>, open: OpenSource,
+    signal: AbortSignal, permitted: () => Promise<boolean>) {
+    const result = await probeRoot(adapter, root, open.binding, signal, this.inspect);
+    if (signal.aborted || !await permitted()) return false;
+    if (result.state === 'bound') return true;
+    await this.reset();
+    if (await permitted()) this.#unavailable(`capture-${result.state}`);
+    return false;
+  }
+
+  async #initial(adapter: Adapter, root: NonNullable<ConversationChannel['root']>, open: OpenSource,
+    signal: AbortSignal, permitted: () => Promise<boolean>) {
+    const page: Page = await open.source.snapshot();
+    if (!await this.#verified(adapter, root, open, signal, permitted)) return;
+    const { caps } = open;
+    const events = open.projection.project(caps.history ? page.items : [], caps, false);
+    if (this.#published) this.log.restart();
+    this.#published = true;
+    this.#reason = undefined;
+    open.cursor = page.cursor;
+    const reason = !caps.history ? 'live-only' : !caps.follow ? 'history-only' :
+      page.partial ? 'partial-history' : undefined;
+    this.log.capabilities(events.length, page.partial, 'installed-qualified', reason);
+    this.log.append(events);
+    if (caps.history && page.before !== undefined) {
+      this.#history = new PageHistory(page.before, this.log.producer, async before => {
+        const older = await open.source.snapshot(before);
+        if (!await this.#verified(adapter, root, open, signal, permitted)) return null;
+        return { before: older.before === before ? null : older.before ?? null, partial: older.partial,
+          events: open.projection.fork().project(older.items, caps, false) };
+      });
+    }
+  }
+}
