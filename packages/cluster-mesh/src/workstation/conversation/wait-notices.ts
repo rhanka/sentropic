@@ -49,6 +49,8 @@ export class WaitNotices {
   #shown?: string;
   volatile = false;
 
+  constructor(private readonly canAnswer: () => boolean) {}
+
   get ready() { return !!this.#offer && !this.#open?.shown; }
   get settling() { return this.#wait && this.#wait.readings <= 2 && !this.#wait.shown; }
 
@@ -102,7 +104,7 @@ export class WaitNotices {
         if (signature(request) !== wait.signature) wait.ambiguous = true;
         // The transcript can still be one user message behind the session.
         if (!wait.ambiguous && (!prompt || request.prompt === prompt)) {
-          const exact = SEND_ANSWERS && file.pid === session.pid ? request.exact : undefined;
+          const exact = SEND_ANSWERS && file.pid === session.pid && this.canAnswer() ? request.exact : undefined;
           this.#offer = { content, exact, until: file.at + FRESH_MS };
         }
       }

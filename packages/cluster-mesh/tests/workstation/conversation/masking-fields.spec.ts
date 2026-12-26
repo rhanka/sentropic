@@ -4,7 +4,7 @@ import { screenedSummary } from '../../../src/workstation/conversation/wire-scre
 import { readHeading } from '../../../src/workstation/conversation/pane-title.js';
 import { wireId } from '../../../src/workstation/conversation/wire-text.js';
 import { ClaudeTurns } from '../../../src/workstation/conversation/claude-turns.js';
-import { details, SEND_ANSWERS } from '../../../src/workstation/conversation/approval.js';
+import { details } from '../../../src/workstation/conversation/approval.js';
 import { findClaudeSession } from '../../../src/workstation/conversation/claude-session.js';
 import { SummaryPublisher } from '../../../src/workstation/conversation/summary.js';
 import { aiTitle, answer, fakeClaude, sample, SESSION, toolResult, toolUse, user } from './fixtures.js';
@@ -161,16 +161,21 @@ it('screens short client flags in permission labels and never offers exact appro
 });
 
 it('screens permission arguments before labels, scope and escaped cuts', async () => {
-  const { put, poll, sent, last } = await waiting();
+  const { put, poll, sent, last, claude } = await waiting();
+  const id = '11111111-2222-4333-8444-555555555555';
   const input = { command: 'token=' + fake + ' run', description: 'password: ' + fake + ' again',
     extra: [{ secret: fake }] };
-  put({}, { input });
+  put({ pid: claude.pid }, { id, input });
   await poll();
   expect(JSON.stringify(sent).includes(fake)).toBe(false);
   expect(last()).toMatchObject({ target: 'token=[masked]', scope: 'token=[masked]' });
   expect(last().detail).toContain('password: [masked]');
-  expect(SEND_ANSWERS).toBe(false);
-  const id = '11111111-2222-4333-8444-555555555555';
+  expect(last()).not.toHaveProperty('requestId');
+  const fresh = await waiting();
+  fresh.put({ pid: fresh.claude.pid }, { id, input: { command: input.command } });
+  await fresh.poll();
+  expect(fresh.last()).toMatchObject({ toolName: 'Bash', target: 'token=[masked]' });
+  expect(fresh.last()).not.toHaveProperty('requestId');
   const request = details({ ...ask, id, input: { command: input.command } }, '/work');
   expect(request?.exact).toBeUndefined();
 });

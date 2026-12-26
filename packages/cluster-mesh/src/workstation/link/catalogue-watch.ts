@@ -536,7 +536,10 @@ export function createCatalogueProjector(
       const liveRec = knownLiveNatives.get(nativeId);
       const nSid = nativeCatalogueSid(nativeId);
       const pSid = winner ? presenceCatalogueSid(winner.session.sessionId) : undefined;
-      if (pSid) sidAliases.set(nSid, [pSid]);
+      const grant = grants.get(nSid);
+      // A share that moved here also ends with an exclusion of its former IDs.
+      const aliases = [...(pSid ? [pSid] : []), ...(grant?.priorSids ?? [])];
+      if (aliases.length) sidAliases.set(nSid, aliases);
 
       // Suppressed exited PTY: residual presence never resurrects it.
       if (exitedTombstones.has(nativeId) && !liveRec) {
@@ -544,11 +547,10 @@ export function createCatalogueProjector(
       }
 
       const excluded = exclRes.ok
-        ? isSidExcluded(exclRes.file, nSid, pSid ? [pSid] : [])
+        ? isSidExcluded(exclRes.file, nSid, aliases)
         : false;
       // Only a currently authorized entry is published, and the row carries
       // the revision the share lives under (BRIEF r4 §5).
-      const grant = grants.get(nSid);
       const prior = previous.get(nSid);
       if (liveRec && prior?.shareRevision && !excluded && shares.ok && !grant) {
         emitUnavailable({ sid: nSid, reason: "excluded" });

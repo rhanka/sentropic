@@ -7,6 +7,28 @@ const digest = (value: string) => createHash('sha256').update(value).digest('hex
 const show = (tool: string, input: object) => details({ ...ask, tool, input }, '/work')?.content;
 const month = 30 * 24 * 60 * 60 * 1000;
 
+it.each([
+  ['\\u202e', '\u202e'], ['\\u200b', '\u200b'], ['\\u00a0', '\u00a0'], ['\\udb40\\udd00', '\u{e0100}'],
+])('escapes %s in the full answerable target and hashes the original arguments', (escape, sign) => {
+  const prefix = 'echo ' + 'x'.repeat(3000);
+  const input = { command: prefix + sign + '!' };
+  const id = crypto.randomUUID();
+  const card = details({ ...ask, id, input }, '/work')!.exact!;
+  expect(card.requestId).toBe(id);
+  expect(card.target).toBe('{"command":"' + prefix + escape + '!"}');
+  expect(JSON.parse(card.target)).toEqual(input);
+  expect(card.argsDigest).toBe(digest(JSON.stringify(input)));
+});
+
+it('keeps indistinguishable option labels in the terminal', () => {
+  const options = ['SQLite', ' SQLite '].map(label => ({ label, description: '' }));
+  const input = { questions: [{ question: 'Which database?', header: 'Database', multiSelect: false, options }] };
+  const request = { ...ask, id: crypto.randomUUID(), tool: 'AskUserQuestion', input };
+  expect(details(request, '/work')?.exact).toBeUndefined();
+  options[1]!.label = 'PostgreSQL';
+  expect(details(request, '/work')?.exact?.requestId).toBe(request.id);
+});
+
 it('names the extra permissions before a plan and marks any cut in either field', () => {
   const plan = '# Ship\n' + 'x'.repeat(4000);
   const allowedPrompts = [{ tool: 'Bash', prompt: 'run tests' }, { tool: 'Bash', prompt: 'deploy\nnow' }];
