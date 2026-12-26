@@ -7,7 +7,7 @@
 - [x] Single branch, make only, isolated `test-remote-pane-a0`, one pinned container, two CPUs, two test processes, no exposed ports, image build or push.
 
 ## Branch Scope Boundaries
-- **Allowed Paths**: `BRANCH.md`, `packages/chat-ui/**`, `packages/remote/src/ui/**`, `packages/remote/tests/**`, `packages/remote/build.mjs`, `packages/remote/scripts/candidate-gate.sh`, `packages/remote/README.md`, `packages/remote/package.json`, `packages/remote/Makefile`, `packages/remote/Dockerfile`, `packages/remote/equivalence.json`, `Makefile`, `.github/workflows/ci.yml`, `package-lock.json`
+- **Allowed Paths**: `BRANCH.md`, `packages/chat-ui/**`, `packages/remote/src/ui/**`, `packages/remote/tests/**`, `packages/remote/build.mjs`, `packages/remote/scripts/candidate-gate.sh`, `packages/remote/README.md`, `packages/remote/package.json`, `packages/remote/package-lock.json`, `packages/remote/Makefile`, `packages/remote/Dockerfile`, `packages/remote/equivalence.json`, `Makefile`, `.github/workflows/ci.yml`, `package-lock.json`
 - **Forbidden Paths**: `docker-compose*.yml`, `.cursor/rules/**`, `packages/remote/src/broker/**`, `packages/remote/src/server/**`
 - **Conditional Paths**: root build, lock and workflow changes under BRA0-EX1 only
 
@@ -57,6 +57,8 @@
 - [x] Write the compiled Svelte version in the packed pane and read it from the page bundle in the DOM sink test. The hoisted workspace version no longer decides. Refuse a missing, different or second record.
 - [x] Exercise the explicit open in lock and resume tests, unmount before restoring the DOM globals, and check the seventh shell asset in an isolated build with the candidate manifest.
 - [x] Cover the pane, catalogue, image contract, login and phone in the existing suites. Verify the final commit and both 360 by 640 captures in the lane report.
+- [x] Lock Svelte 0.75.1 and rebuild and pin the chat-ui archive.
+- [ ] Verify all eight signs in the French phone drawer.
 
 ---
 
