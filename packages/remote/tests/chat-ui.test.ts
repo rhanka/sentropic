@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 import { mountRemote } from '../src/ui/catalogue/index.ts';
 import { QUIET_MS } from '../src/ui/chat/feed.ts';
-import { address, browserFixture, button, opened, snapshotEnd, snapshotPart, work } from './fixtures/ui/browser.ts';
+import { address, browserFixture, button, opened, snapshotEnd, snapshotPart, work as session } from './fixtures/ui/browser.ts';
 import { same } from './fixtures/ui/same.ts';
 
 const qualified = 'installed-qualified';
@@ -13,8 +13,9 @@ const approval = { state: 'approval_required', approvalId: 'alias', displayId: '
   toolName: 'Read', argsDigest: 'a'.repeat(64), scope: 'file', detail: 'Check contents', target: 'README',
   expiresAt: Date.now() + 60000 };
 const view = 'v'.repeat(32);
+const work = { ...session, cliHost: 'Claude' };
 
-async function fixture(t: TestContext, reply = 202, capabilities: object = caps) {
+async function fixture(t: TestContext, reply = 202, capabilities: object = caps, cliHost = work.cliHost) {
   const f = browserFixture();
   const posts: { path: string; headers: Headers; data: any }[] = [];
   let stream: ReadableStreamDefaultController<Uint8Array>;
@@ -42,7 +43,7 @@ async function fixture(t: TestContext, reply = 202, capabilities: object = caps)
   t.after(async () => { app.dispose(); await f.window.happyDOM.close(); });
   const [socket] = f.sockets;
   socket.ready();
-  socket.emit(snapshotPart(1, 'desk', 'a', [work]));
+  socket.emit(snapshotPart(1, 'desk', 'a', [{ ...work, cliHost }]));
   socket.emit(snapshotEnd(2, 'desk', 'a'));
   openConversation(f.root, work.name!).click();
   socket.emit({ ...opened, chatViewRef: view });
@@ -65,7 +66,7 @@ async function fixture(t: TestContext, reply = 202, capabilities: object = caps)
 
 test('a shared Codex row keeps its badge and explains why capture is unavailable', async t => {
   const { root, surfaces } = await fixture(t, 202, { ...caps, structuredDeltas: 'unavailable',
-    readyForInput: false, reason: 'capture-absent' });
+    readyForInput: false, reason: 'capture-absent' }, 'Codex');
   assert.equal(root.querySelector('.st-chatSessionList__agent')?.textContent, 'Codex');
   const chat = root.querySelector<HTMLElement>('#conversation')!;
   const terminal = root.querySelector<HTMLElement>('#terminal-panel')!;

@@ -52,7 +52,8 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
   const changed = () => { frame ||= win.requestAnimationFrame(draw); };
   const feed = conversationFeed({ sid, fetcher, changed, receipt: heard });
   /** The requests that wait. Of what was asked before a cut, nobody knows whether it still does. */
-  const asking = (messages: readonly Message[]) => stateNow(!messages.length) === 'live' && !feed.reading ? requestsOf(current(messages.at(-1))) : [];
+  const asking = (messages: readonly Message[]) => stateNow(!messages.length) === 'live' && !feed.reading &&
+    feed.capabilities?.reason !== 'history-only' ? requestsOf(current(messages.at(-1))) : [];
   const given = answers(sid, fetcher, terminal, () => ({
     requests: parent.closest('[hidden], [inert]') ? [] : asking(feed.messages).filter(feed.takes), revision: feed.capabilities?.revision,
   }), draw);
@@ -61,7 +62,7 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
     const turn = current(feed.messages.at(-1));
     // Nobody answers what the screen does not show yet.
     const state = feed.unseen ? 'connecting' : stateNow(!feed.messages.length);
-    return { state, capabilities: feed.capabilities, requests: requestsOf(turn).length, waiting: waiting(), turn };
+    return { agent: agent(), state, capabilities: feed.capabilities, requests: requestsOf(turn).length, waiting: waiting(), turn };
   }, draw, () => log.latest());
   const panel = controls(parent, actions, agent);
 

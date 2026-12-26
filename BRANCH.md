@@ -1,13 +1,13 @@
 # Feature: Remote CLI capture badges (`feat/remote-clis-badges`)
 
 ## Branch Scope Boundaries
-- **Allowed Paths**: `BRANCH.md`, `packages/remote/src/ui/catalogue/**`, `packages/remote/src/ui/chat/**`, `packages/remote/src/ui/i18n/**`, `packages/remote/src/ui/terminal/**`, `packages/remote/tests/chat-*.test.ts`, `packages/remote/tests/fixtures/ui/conversation.ts`, `packages/remote/tests/browser-gate/clis.browser.ts`
+- **Allowed Paths**: `BRANCH.md`, `packages/remote/src/ui/catalogue/**`, `packages/remote/src/ui/chat/**`, `packages/remote/src/ui/i18n/**`, `packages/remote/src/ui/terminal/**`, `packages/remote/equivalence.json`, `packages/remote/tests/chat-*.test.ts`, `packages/remote/tests/step-up-and-authorizer.test.ts`, `packages/remote/tests/terminal-take-send.test.ts`, `packages/remote/tests/fixtures/ui/conversation.ts`, `packages/remote/tests/browser-gate/clis.browser.ts`
 - **Forbidden Paths**: `Makefile`, `docker-compose*.yml`, `packages/cluster-mesh/**`, `packages/remote/src/server/**`, `packages/remote/src/broker/**`
 - **Conditional Paths**: Chromium witness and its UI fixture support the Remote capture gates.
 
 ## Plan / Todo
 - [x] Reuse the session badge and show one capture reason with the conversation first.
-- [ ] Keep manual workstation access, respect live readiness and preserve drafts.
+- [x] Keep manual workstation access, respect live readiness and preserve drafts.
 - [ ] Verify the mixed CLI drawer and capture states in French Chromium.
 
 ---

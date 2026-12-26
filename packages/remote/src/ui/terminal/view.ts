@@ -1224,8 +1224,9 @@ export function openTerminal(parent: HTMLElement, options: Options) {
       // The bar on top and the words above the keys have their size by now: the place of the keys is known.
       promptBar.reveal();
     },
-    /** A text of the conversation, which shows by itself what Claude asks: it does not wait for the lines of this terminal. */
-    submit: (text: string, done: (outcome: Outcome) => void) => submit(text, done, canType),
+    /** The conversation can require fresh readiness for every step, including Return. */
+    submit: (text: string, done: (outcome: Outcome) => void, stillReady?: () => boolean) =>
+      submit(text, done, stillReady ? () => canType() && stillReady() : canType),
     interrupt,
     /** Another way in may have reached the terminal: the person looks at it before anything else leaves. */
     doubt() {

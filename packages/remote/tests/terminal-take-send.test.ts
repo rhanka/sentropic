@@ -113,7 +113,7 @@ for (const direct of [false, true]) {
     const draft = { text: 'Yes' };
     const capabilities = direct ? { literalInput: 'installed-qualified', readyForInput: true, revision: 4 } : undefined;
     const chat = commands(address.sid, (path) => { posted.push(path); return new Promise(() => {}); }, view, draft,
-      () => ({ state: 'live', capabilities, requests: 0, waiting: false, turn: undefined }), () => {}, () => {});
+      () => ({ agent: 'Claude', state: 'live', capabilities, requests: 0, waiting: false, turn: undefined }), () => {}, () => {});
     t.after(() => chat.dispose());
     const opens = (latestSeq: number) => view.receive({ ...opened, chatViewRef: 'v'.repeat(32), latestSeq, v: 1, s: 3 });
     opens(0);
