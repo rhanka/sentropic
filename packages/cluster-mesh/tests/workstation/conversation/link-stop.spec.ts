@@ -1,4 +1,4 @@
-import { EventEmitter } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import { existsSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
@@ -137,6 +137,7 @@ it.each(stops)('flushes both down replies before exit after %s', async scenario 
   const cleanup = vi.spyOn(conversation, 'dispose').mockReturnValue(new Promise<void>(resolve => { cleaned = resolve; }));
   const events: string[] = [];
   const signals = new EventEmitter();
+  const socketEvents = new EventEmitter();
   const stderr = Object.assign(new EventEmitter(), { write: vi.fn() });
   // Simulate process events without replacing the control socket or the runner.
   vi.stubGlobal('process', Object.create(process, {
@@ -146,45 +147,69 @@ it.each(stops)('flushes both down replies before exit after %s', async scenario 
   }));
   const listen = control.startRemoteRunnerControlServer;
   let expire!: () => void;
+  const ready = once(signals, 'ready');
   const install = control.installRunnerWorkerLifetimeDeadline;
   const lifetime = vi.spyOn(control, 'installRunnerWorkerLifetimeDeadline').mockImplementation(options =>
-    install({ ...options, setTimeout(fn) { expire = fn; }, clearTimeout() {} }));
+    install({ ...options, setTimeout(fn) {
+      expire = fn;
+      // The CLI replaces its startup ceiling once the link is ready.
+      if (options.maxLifetimeMs !== undefined) signals.emit('ready');
+    }, clearTimeout() {} }));
   const server = vi.spyOn(control, 'startRemoteRunnerControlServer').mockImplementation(options =>
-    listen({ ...options, onAnswered(response) {
+    listen({ ...options, handle(request) {
+      const response = options.handle(request);
+      if (request.op === 'stop') socketEvents.emit('stop');
+      return response;
+    }, onAnswered(response) {
       events.push('flushed');
       options.onAnswered?.(response);
     } }));
   try {
+    vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
     const worker = runRemoteRunnerWorkerCli({ ...box, wiring: {
       connector: { open: (_, handlers) => broker.open(handlers) },
       contract: createStaticTrunkContractProvider(), catalogue, catalogueSource: catalogue, bridge: { conversation },
+      readBootMs: () => 100_000 + performance.now(),
     } });
-    await until(() => activeRemoteUpRunner()?.client?.getState() === 'ready');
+    await ready;
     const drain = vi.spyOn(activeRemoteUpRunner()!, 'drain');
     const down = () => stopDetachedRunner({ ...box, reason: 'down' });
-    const first = cause === 'down' ? down() : undefined;
-    if (finishes) setTimeout(cleaned, 1_200);
     if (cause === 'killed') broker.say({ t: 'kill', ch: 0, killId: 'stop' });
     else if (cause === 'SIGTERM') {
       signals.emit(cause, cause);
       expect.soft(signals.emit(cause, cause)).toBe(true);
     } else if (cause === 'lifetime-exceeded') expire();
-    await until(() => drain.mock.calls.length > 0);
-    if (finishes) expect(broker.of('bye')).toMatchObject([{ reason: 'killed', killId: 'stop' }]);
-    if (first) signals.emit('SIGINT', 'SIGINT');
-    const replies = await Promise.all([first ?? down(), down()]);
-    await drain.mock.results[0]!.value;
+    const firstAccepted = once(socketEvents, 'stop');
+    const first = down();
+    await firstAccepted;
+    if (cause === 'down') signals.emit('SIGINT', 'SIGINT');
+    const secondAccepted = once(socketEvents, 'stop');
+    const second = down();
+    await secondAccepted;
+
+    const deadlineMs = cause === 'killed' ? REMOTE_KILL_DRAIN_MAX_MS : REMOTE_DRAIN_MAX_MS;
+    expect(drain).toHaveBeenCalledExactlyOnceWith(cause, expect.objectContaining({ deadlineMs }));
+    expect.soft(broker.of('bye')).toMatchObject([
+      { ch: 0, ...(cause === 'killed' && { reason: 'killed', killId: 'stop' }) },
+    ]);
+    const drainSettled = vi.fn();
+    void drain.mock.results[0]!.value.then(drainSettled);
+    if (finishes) setTimeout(cleaned, 1_200);
+    await vi.advanceTimersByTimeAsync((finishes ? 1_200 : REMOTE_DRAIN_MAX_MS) - 1);
+    expect.soft(drainSettled).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(drainSettled).toHaveBeenCalledTimes(1);
+    const replies = await Promise.all([first, second]);
     if (cause === 'killed') await worker;
     // Signal and lifetime handlers exit in a finally callback after the drain.
     await new Promise(resolve => setImmediate(resolve));
-    const deadlineMs = cause === 'killed' ? REMOTE_KILL_DRAIN_MAX_MS : REMOTE_DRAIN_MAX_MS;
-    expect(drain).toHaveBeenCalledExactlyOnceWith(cause, expect.objectContaining({ deadlineMs }));
     for (const result of replies) expect.soft(result.response).toMatchObject({
       ok: true, op: 'stop', drained: finishes, ...(!finishes && { timedOut: ['conversation'] }),
     });
     expect.soft(stderr.write).toHaveBeenCalledTimes(finishes ? 0 : 2);
     expect(events).toEqual(['flushed', 'flushed', 'exit']);
   } finally {
+    vi.useRealTimers();
     lifetime.mockRestore();
     server.mockRestore();
     vi.unstubAllGlobals();
