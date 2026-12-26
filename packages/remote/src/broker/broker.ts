@@ -530,6 +530,7 @@ export class RemoteBroker {
   readonly #tickets: ReturnType<typeof createStartTicketRegistry>;
   /** Recovery challenges minted over `/ws/v1`, redeemed by the HTTP routes (§2.4). */
   readonly #recoveryChallenges = new Map<string, RecoveryChallenge>();
+  readonly #loggedOutSessions = new Map<string, number>();
   /**
    * r4 §4.3.8 M8 — monotonic process-local authorization fence. Every
    * restrictive transition, authority loss, trunk loss, clock uncertainty or
@@ -629,6 +630,7 @@ export class RemoteBroker {
     this.#expire();
     const now = this.#clock.now();
     if (!this.#accepting || !Number.isFinite(session.expiresAt) || session.expiresAt <= now) return undefined;
+    if (this.#loggedOutSessions.has(session.siteSessionId)) return undefined;
     if (this.#v1ExpiresAtMs !== undefined && now >= this.#v1ExpiresAtMs) return undefined;
     // §4.3.9 restricted mode: a set latch does NOT refuse the owner's socket —
     // it serves `conn.state` and `ctl.recover` only (§fromBrowser). The
@@ -970,7 +972,12 @@ export class RemoteBroker {
     this.#schedule();
   }
 
-  logout(siteSessionId: string): void {
+  logout(siteSessionId: string, expiresAt: number): void {
+    // An HTTP upgrade may already hold verified claims before auth revokes them.
+    if (Number.isFinite(expiresAt) && expiresAt > this.#clock.now()) {
+      const previous = this.#loggedOutSessions.get(siteSessionId) ?? 0;
+      this.#loggedOutSessions.set(siteSessionId, Math.max(previous, expiresAt));
+    }
     for (const browser of [...this.#browsers.values()]) {
       if (browser.session.siteSessionId === siteSessionId) this.#endBrowser(browser);
     }
@@ -2166,6 +2173,7 @@ export class RemoteBroker {
     const session = browser.session;
     const now = this.#clock.now();
     if (session.passkeyVerified !== true) return undefined;
+    if (this.#loggedOutSessions.has(session.siteSessionId)) return undefined;
     if (!Number.isFinite(session.expiresAt) || session.expiresAt <= now) return undefined;
     if (this.#v1ExpiresAtMs !== undefined && now >= this.#v1ExpiresAtMs) return undefined;
     const grantExpiresAtMs = Math.min(session.expiresAt, this.#v1ExpiresAtMs ?? Infinity);
@@ -2426,12 +2434,13 @@ export class RemoteBroker {
             { sid: channel.sid, generation: channel.identity?.generation ?? '', incarnation: channel.identity?.incarnation ?? '',
               shareRevision: channel.identity?.shareRevision });
       if (!shared.ok) return fail(this.#refusalReason(shared));
-      const issued = this.#issueSessionControlGrant(browser);
-      if (!issued) return fail('step-up-required');
-      attempt.grant = issued;
+      const current = this.#hasValidControlGrant(browser, channel.sid) ? browser.controlGrant : undefined;
+      const grant = current ?? this.#issueSessionControlGrant(browser);
+      if (!grant) return fail('step-up-required');
+      attempt.grant = grant;
       browser.left?.delete(channel.sid);
       // §2.4 step 0: push `conn.state` (`controlGrant: true`) so the live UI lifts its write-fence hint.
-      this.#publishConnState(browser);
+      if (!current) this.#publishConnState(browser);
     }
 
     if (!isStillLive()) return end();
@@ -2446,6 +2455,8 @@ export class RemoteBroker {
         nodeId: channel.node.attachment.nodeId,
         sid: channel.sid,
         connectionId: browser.id,
+        // The verified login token's identifier correlates the control with its site session.
+        ...(browser.session.loginJti === undefined ? {} : { jti: browser.session.loginJti }),
       });
       if (!committed) return unavailable();
     }
@@ -3667,6 +3678,9 @@ export class RemoteBroker {
   #expire(): void {
     if (!this.#accepting) return;
     const now = this.#clock.now();
+    for (const [id, expiresAt] of this.#loggedOutSessions) {
+      if (expiresAt <= now) this.#loggedOutSessions.delete(id);
+    }
     // S2 / Review #6: active hard timebox expiry closes browsers and releases all leases in <= 1 s.
     // Trunk links are not dropped here: the trunk adapter owns that single
     // close path (the `hard-expired` notice, then 1008). Dropping the link
@@ -3748,6 +3762,7 @@ export class RemoteBroker {
     let next = this.#v1ExpiresAtMs !== undefined && this.#browsers.size > 0
       ? this.#v1ExpiresAtMs
       : Infinity;
+    for (const expiresAt of this.#loggedOutSessions.values()) next = Math.min(next, expiresAt);
     for (const { link, workspaceGrace } of this.#nodes.values()) {
       for (const until of workspaceGrace?.values() ?? []) next = Math.min(next, until);
       for (const { at } of link?.retired.values() ?? []) next = Math.min(next, at ?? Infinity);

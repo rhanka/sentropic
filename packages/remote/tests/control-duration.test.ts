@@ -247,7 +247,7 @@ test('a kill, a stopped share and a logout still end the grant at once', async (
   for (const [name, end] of [
     ['kill', (h: ReturnType<typeof controlledPages>) => h.broker.killAll()],
     ['share', (h: ReturnType<typeof controlledPages>) => h.broker.revokeShare(terminal.sid)],
-    ['logout', (h: ReturnType<typeof controlledPages>) => h.broker.logout('site-1')],
+    ['logout', (h: ReturnType<typeof controlledPages>) => h.broker.logout(h.session.siteSessionId, h.session.expiresAt)],
   ] as const) {
     const h = controlledPages();
     const { node, owner } = await h.inControl();
@@ -256,7 +256,7 @@ test('a kill, a stopped share and a logout still end the grant at once', async (
     assert.equal(h.releases(node), 1, name);
     await owner.type(1);
     assert.equal(h.typed(node), 0, name);
-    const again = h.page();
+    const again = name === 'logout' ? h.page(undefined, { ...h.session, siteSessionId: 'new-sign-in' }) : h.page();
     assert.equal(again.grant(), false, name);
   }
 });

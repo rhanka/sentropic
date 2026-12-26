@@ -46,7 +46,7 @@ const interruptions: Record<string, (scene: Scene) => void> = {
   'the terminal cannot be operated': ({ h, node }) => node.changes({ upserts: [h.row(terminal, { operable: false })] }),
   'the terminal is shared anew': ({ h, node }) => node.changes({ upserts: [h.row(terminal, { shareRevision: 'revision-2' })] }),
   'the link may not be operated': ({ h }) => { h.site.mayOperate = false; },
-  logout: ({ h }) => h.broker.logout(h.session.siteSessionId),
+  logout: ({ h }) => h.broker.logout(h.session.siteSessionId, h.session.expiresAt),
   'the session ends': ({ h }) => h.clock.advance(h.session.expiresAt - h.clock.now()),
   'the session is too short for a lease': ({ h }) => h.clock.advance(h.session.expiresAt - h.clock.now() - 1_000),
   'another site takes over': ({ h }) => h.broker.closeTrunk(),
