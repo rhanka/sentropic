@@ -525,20 +525,12 @@ export const createPostgresFeedbacksStorage = (options: FeedbacksPostgresOptions
       };
     },
 
-    async eraseAccount(accountId: string): Promise<number> {
+    async eraseAccount(accountId: string, app: string): Promise<number> {
       const result = await execute({
-        text: `DELETE FROM ${table} WHERE account_id = $1`,
-        values: [accountId],
+        text: `SELECT ${options.schema}.feedbacks_erase_account($1, $2, $3) AS deleted`,
+        values: [accountId, app, FEEDBACKS_ERASED_ACTOR_REF],
       });
-      await execute({
-        text: `DELETE FROM ${decisionsTable} WHERE account_id = $1`,
-        values: [accountId],
-      });
-      await execute({
-        text: `UPDATE ${decisionsTable} SET actor_ref = $2 WHERE actor_ref = $1`,
-        values: [accountId, FEEDBACKS_ERASED_ACTOR_REF],
-      });
-      return result.rowCount ?? 0;
+      return Number(result.rows[0]?.deleted ?? 0);
     },
   });
 };
