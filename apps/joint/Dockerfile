@@ -9,6 +9,7 @@
 FROM ghcr.io/rhanka/base/node-dev:26@sha256:11975b72663ddc26496810c2619c41b4cdd398ec5bade50847f222264242f2dd AS pages
 ENV npm_config_cache=/tmp/npm-cache npm_config_ignore_scripts=true npm_config_audit=false npm_config_fund=false
 COPY --chown=65532:65532 packages/pages/package.json packages/pages/package-lock.json ./
+COPY --chown=65532:65532 packages/site-header /site-header
 RUN npm ci
 # The shell bundle imports the browser-safe assembler from server/comments.
 COPY --chown=65532:65532 packages/pages/server/comments/assemble.ts packages/pages/server/comments/validate-d12.ts ./server/comments/
