@@ -60,17 +60,12 @@ for (const [meshVersion, linkQuery] of [['0.48.5', 'on'], ['0.51.0', 'on'], ['0.
         await eventually(async () => states().length > before, 'no control answer');
         return states().at(-1)!;
       };
-      const challenge = await ask({});
+      const grant = await ask({});
       if (held) {
         // Another page still holds the terminal: it kept its control across the cut.
-        assert.equal(challenge.state, 'refused-held');
+        assert.equal(grant.state, 'refused-held');
         return { page, type: async () => {} };
       }
-      assert.equal(challenge.state, 'refused-step-up-required');
-      const start = await live.request('/auth/step-up/start', { method: 'POST', body: new URLSearchParams({ startTicket: String(challenge.startTicket) }) });
-      assert.equal(start.status, 303);
-      assert.equal((await live.request(live.provider.approve(start.headers.get('location')!, Date.now()))).status, 303);
-      const grant = await ask({ acquireChallengeId: challenge.acquireChallengeId });
       assert.equal(grant.state, 'granted', JSON.stringify(grant));
       let inSeq = 0;
       const type = async (typed: string) => {

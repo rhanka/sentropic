@@ -186,7 +186,7 @@ export function createRemoteServer<Router>(options: Options<Router>) {
     /** r4 §4.3.8/§4.3.9 M8: fence every grant, ceremony, ticket and checking reservation. */
     invalidateAuthorizations: (reason: string) => broker.invalidateAuthorizations(reason),
     killAll: () => broker.killAll(),
-    logout: (id: string) => broker.logout(id),
+    logout: (id: string, expiresAt: number) => broker.logout(id, expiresAt),
     drain: () => broker.drain(),
     /** §4.3.4 / SAT-19: `h2a remote off <sid>` — close subscriptions, revoke the lease. */
     revokeShare: (sid: string) => broker.revokeShare(sid),

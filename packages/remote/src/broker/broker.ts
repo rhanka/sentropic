@@ -4,7 +4,6 @@ import { isRemoteDecision } from '../chat/decisions.ts';
 import type { ChatCommand } from './protocol.ts';
 import type { BrokerAudit } from '../audit/broker.ts';
 import {
-  acquireIntent,
   challengeTtlMs,
   createStartTicketRegistry,
   isWellFormedTicket,
@@ -18,7 +17,6 @@ import type {
 import type {
   ConnectionControlGrant,
   RecoveryOp,
-  StepUpConsumeResult,
   StepUpGatePort,
 } from '../ports/remote.ts';
 import type { ControlStateStore } from '../server/control-state-store.ts';
@@ -51,7 +49,7 @@ import type {
   Loss, LossOrLeaseExpired, Open, Opened, Output,
   RecoverRequest, RecoveryOpWire, Resize, Resume, Stop, TrunkFrame, TrunkRecord,
 } from './protocol.ts';
-import { leaseExpiredLoss, stepUpPendingState } from './protocol.ts';
+import { leaseExpiredLoss } from './protocol.ts';
 
 /** Why the broker is not serving the full catalogue (MONDAY.md §4.3.9 restricted mode). */
 export type RestrictedReason = 'killed' | 'node-quarantined' | 'broker-generation-unconfirmed';
@@ -84,6 +82,13 @@ export interface RemoteBrokerOptions {
   readonly verifyWorkspace?: WorkspaceVerifier;
   /** Workspace of the rows that name none. Absent, those rows are refused. */
   readonly personalWorkspace?: PersonalWorkspaceResolver;
+  /**
+   * Retained for composition compatibility: its presence marks the gated
+   * (durable-audit) composition in which routine control requires the
+   * connection grant. The broker never consumes a step-up proof through it
+   * for routine acquire any more — recovery and enrolment consume proofs
+   * through their own routes, outside the broker.
+   */
   readonly stepUpGate?: StepUpGatePort;
   readonly canMutate?: () => boolean | Promise<boolean>;
   readonly durableAudit?: boolean;
@@ -203,29 +208,6 @@ interface Cursor {
   bytes: number;
 }
 
-/**
- * r4 M2 acquire ceremony record: one active record per connection, with the
- * `issued → started → checking → consumed / cancelled` state machine of §2.4.
- * `checking` is a temporary exclusive reservation, NOT consumption.
- */
-interface CeremonyRecord {
-  readonly id: string;
-  readonly targetId: string;
-  readonly expiresAtMs: number;
-  readonly startTicket: string;
-  readonly ticketExpiresAtMs: number;
-  readonly sid: string;
-  readonly generation: Generation;
-  readonly incarnation: string;
-  /** r4 §2.4: for acquire, the exact current share revision at issuance. */
-  readonly shareRevision?: string;
-  /** Captured fences at issuance; validated again before any async success applies. */
-  readonly brokerGeneration: number;
-  readonly bootId: string;
-  readonly authorizationFence: number;
-  state: CeremonyState;
-}
-
 interface Browser {
   session: BrowserSession;
   id: string;
@@ -234,15 +216,15 @@ interface Browser {
   lastConnState?: string;
   channels: Map<number, Channel>;
   catalogue: BrowserCatalogue;
-  /** S1: strictly connection-bound step-up grant, never shared across sockets. */
+  /** S1: strictly connection-bound routine grant, never shared across sockets. */
   controlGrant?: ConnectionControlGrant;
   /**
-   * The sessions that a list left since this connection last proved a passkey on them: its grant
-   * covers them no more, and only a passkey on one of them lifts it (the table of BRANCH.md, R).
+   * The sessions that a list left since this connection's grant was issued:
+   * the grant covers them no more until an explicit acquire on one of them
+   * re-issues it from the verified site session (the table of BRANCH.md, R).
+   * While a session stays withdrawn, the live-share check refuses it anyway.
    */
   left?: Set<string>;
-  /** r4 M2: at most one live ceremony record per connection. */
-  ceremony?: CeremonyRecord;
 }
 
 interface Node {
@@ -410,12 +392,6 @@ function sameScope(left: BrowserSession | CatalogueAttachment, right: BrowserSes
   return left.meshId === right.meshId && left.tenantId === right.tenantId && left.userId === right.userId;
 }
 
-/** M4 (r3): the challenge names the same terminal and the same share, a revision absent on both sides included. */
-function sameShare(ceremony: CeremonyRecord, terminal: { sid: string } & Identity): boolean {
-  return ceremony.sid === terminal.sid && ceremony.generation === terminal.generation &&
-    ceremony.incarnation === terminal.incarnation && ceremony.shareRevision === terminal.shareRevision;
-}
-
 function sameTerminal(channel: Channel, record: { sid: string; generation?: Generation | number; incarnation: string }): boolean {
   return channel.sid === record.sid && channel.identity?.generation === recordGeneration(record) &&
     channel.identity.incarnation === record.incarnation;
@@ -521,10 +497,6 @@ function mintConnectionId(): string {
   return 'conn_' + randomBytes(16).toString('base64url');
 }
 
-function mintChallengeId(): string {
-  return randomBytes(16).toString('base64url');
-}
-
 export class RemoteBroker {
   readonly #readModel = new CatalogueReadModel();
   readonly #catalogue: CatalogueTrunkServer;
@@ -558,6 +530,7 @@ export class RemoteBroker {
   readonly #tickets: ReturnType<typeof createStartTicketRegistry>;
   /** Recovery challenges minted over `/ws/v1`, redeemed by the HTTP routes (§2.4). */
   readonly #recoveryChallenges = new Map<string, RecoveryChallenge>();
+  readonly #loggedOutSessions = new Map<string, number>();
   /**
    * r4 §4.3.8 M8 — monotonic process-local authorization fence. Every
    * restrictive transition, authority loss, trunk loss, clock uncertainty or
@@ -610,7 +583,7 @@ export class RemoteBroker {
           brokerIdentity: options?.brokerIdentity,
           onAuditUnavailable: () => {
             // r4 §4.3.5 / §4.3.8 M8: the transition into audit-unavailable
-            // invalidates every grant, pending ceremony, ticket and queued
+            // invalidates every grant, ticket and queued
             // forward (and releases leases). Recovery of the audit sink never
             // restores them.
             this.invalidateAuthorizations('audit-unavailable');
@@ -657,6 +630,7 @@ export class RemoteBroker {
     this.#expire();
     const now = this.#clock.now();
     if (!this.#accepting || !Number.isFinite(session.expiresAt) || session.expiresAt <= now) return undefined;
+    if (this.#loggedOutSessions.has(session.siteSessionId)) return undefined;
     if (this.#v1ExpiresAtMs !== undefined && now >= this.#v1ExpiresAtMs) return undefined;
     // §4.3.9 restricted mode: a set latch does NOT refuse the owner's socket —
     // it serves `conn.state` and `ctl.recover` only (§fromBrowser). The
@@ -671,10 +645,9 @@ export class RemoteBroker {
       browser.session = { ...session };
       browser.catalogue = new BrowserCatalogue();
       browser.sent = 0;
-      // S1: a reconnected WebSocket fails closed to observe mode and must re-run step-up.
+      // S1: a reconnected WebSocket fails closed to observe mode. A later
+      // explicit acquire re-issues the grant from the verified site session.
       browser.controlGrant = undefined;
-      if (browser.ceremony) browser.ceremony.state = 'cancelled';
-      browser.ceremony = undefined;
     } else {
       if (this.#browsers.size >= maxBrowsers) return undefined;
       browser = {
@@ -820,7 +793,7 @@ export class RemoteBroker {
 
   /**
    * r4 §4.3.8 M8 — advance the authorization fence and invalidate every grant,
-   * pending ceremony, start ticket, queued forward and lease captured under the
+   * start ticket, queued forward and lease captured under the
    * previous fence. Called on every global restrictive transition (kill,
    * quarantine, key revocation, broker-known opt-out), authority loss, trunk
    * loss, clock uncertainty and transition into audit-unavailable.
@@ -829,10 +802,6 @@ export class RemoteBroker {
     this.#authorizationFence += 1;
     for (const browser of this.#browsers.values()) {
       browser.controlGrant = undefined;
-      if (browser.ceremony) {
-        browser.ceremony.state = 'cancelled';
-        browser.ceremony = undefined;
-      }
       this.#tickets.revokeConnection(browser.id);
       for (const channel of browser.channels.values()) {
         // Idle channels have no output frame on which to notice the cut.
@@ -855,7 +824,7 @@ export class RemoteBroker {
 
   /** Unconditional emergency kill: releases leases, clears grants, and ends browser connections (S3). */
   killAll(): void {
-    // M8: a kill invalidates every grant, pending ceremony and ticket first.
+    // M8: a kill invalidates every grant and ticket first.
     this.invalidateAuthorizations('killed');
     for (const browser of [...this.#browsers.values()]) {
       try { this.#revokeStepUp?.(browser.session.siteSessionId); } catch { /* best-effort */ }
@@ -961,9 +930,10 @@ export class RemoteBroker {
   }
 
   /**
-   * A withdrawal or workspace timeout takes only the affected sessions' rights. Their passkey
-   * steps end here. No grant covers them any more until a passkey on each, and the grants, leases
-   * and steps of every other session stay as they are: no passkey is asked again on those.
+   * A withdrawal or workspace timeout takes only the affected sessions' rights.
+   * No grant covers them any more until an explicit acquire on each re-issues
+   * one from the verified site session; the grants and leases of every other
+   * session stay as they are.
    */
   #left(sids: readonly string[]): void {
     for (const browser of this.#browsers.values()) {
@@ -975,10 +945,6 @@ export class RemoteBroker {
       // As many as the node remembers; past them, the grant goes whole rather than cover one again.
       if (left.size > maxWithdrawn) browser.controlGrant = undefined;
       browser.left = new Set([...left].slice(-maxWithdrawn));
-      if (browser.ceremony && sids.includes(browser.ceremony.sid)) {
-        browser.ceremony.state = 'cancelled';
-        browser.ceremony = undefined;
-      }
     }
     this.#tickets.sweep((intent) => intent.kind !== 'operate-acquire' || !sids.includes(intent.sid));
   }
@@ -1006,7 +972,12 @@ export class RemoteBroker {
     this.#schedule();
   }
 
-  logout(siteSessionId: string): void {
+  logout(siteSessionId: string, expiresAt: number): void {
+    // An HTTP upgrade may already hold verified claims before auth revokes them.
+    if (Number.isFinite(expiresAt) && expiresAt > this.#clock.now()) {
+      const previous = this.#loggedOutSessions.get(siteSessionId) ?? 0;
+      this.#loggedOutSessions.set(siteSessionId, Math.max(previous, expiresAt));
+    }
     for (const browser of [...this.#browsers.values()]) {
       if (browser.session.siteSessionId === siteSessionId) this.#endBrowser(browser);
     }
@@ -1086,7 +1057,8 @@ export class RemoteBroker {
       browser.controlGrant = undefined;
       return false;
     }
-    // The grant still holds for the other sessions: a session that a list left asks its own passkey.
+    // The grant still holds for the other sessions: a session that a list left
+    // is covered again only by an explicit acquire that re-issues the grant.
     return sid === undefined || !browser.left?.has(sid);
   }
 
@@ -1123,6 +1095,12 @@ export class RemoteBroker {
     const fencePending = this.brokerFencePending() || (waiting && this.isAuditHealthy());
     const reason = restricted ?? (fencePending ? 'broker-fence-pending' : !this.isAuditHealthy() ? 'audit-unavailable' : undefined);
     const grant = !reason && this.#hasValidControlGrant(browser) ? browser.controlGrant : undefined;
+    // Routine-control policy projection: the broker will issue (or renew) the
+    // connection grant from this live, server-verified passkey session at the
+    // next explicit acquire. Hint only — every request re-checks server-side.
+    const now = this.#clock.now();
+    const controlFromSiteSession = reason === undefined && browser.session.passkeyVerified === true &&
+      browser.session.expiresAt > now && (this.#v1ExpiresAtMs === undefined || now < this.#v1ExpiresAtMs);
     const snap = this.#controlStateStore?.snapshot();
     // Local fences take effect immediately. Only a committed stop may be
     // presented as an owner decision, including the final hint before close.
@@ -1141,6 +1119,7 @@ export class RemoteBroker {
       ...(reason && { reason }),
       ...(snap?.persisted && snap.lastStop && { lastStop: snap.lastStop }),
       controlGrant: grant !== undefined,
+      controlFromSiteSession,
       ...(grant ? { grantExpiresAtMs: grant.expiresAtMs } : {}),
       control,
       latches,
@@ -1622,22 +1601,13 @@ export class RemoteBroker {
   redeemStartTicket(startTicket: unknown): RedeemedTicket {
     const redeemed: RedeemedTicket =
       isWellFormedTicket(startTicket) ? this.#tickets.redeem(startTicket) : { ok: false };
-    // MINOR-1: redeeming the ticket moves the ceremony `issued` → `started`,
-    // so the wire and diagnostics show the start instead of jumping straight
-    // to the retry's `checking` reservation.
-    if (redeemed.ok && 'intent' in redeemed) {
-      const intent = redeemed.intent;
-      if (intent.kind === 'operate-acquire') {
-        for (const browser of this.#browsers.values()) {
-          const ceremony = browser.ceremony;
-          if (ceremony?.id === intent.acquireChallengeId && ceremony.state === 'issued') {
-            ceremony.state = 'started';
-          }
-        }
-      } else {
-        const challenge = this.#recoveryChallenges.get(intent.recoveryChallengeId);
-        if (challenge && challenge.state === 'issued') challenge.state = 'started';
-      }
+    // MINOR-1: redeeming the ticket moves the recovery challenge
+    // `issued` → `started`, so the wire and diagnostics show the start
+    // instead of jumping straight to the consumption reservation. Routine
+    // acquire tickets are no longer issued, so no acquire branch remains.
+    if (redeemed.ok && 'intent' in redeemed && redeemed.intent.kind !== 'operate-acquire') {
+      const challenge = this.#recoveryChallenges.get(redeemed.intent.recoveryChallengeId);
+      if (challenge && challenge.state === 'issued') challenge.state = 'started';
     }
     return redeemed;
   }
@@ -2190,43 +2160,40 @@ export class RemoteBroker {
   }
 
   /**
-   * §2.4 step 1 / r4 M2: mint the ceremony record and its single-use
-   * `startTicket` on the live socket. One live ceremony per connection: a new
-   * request replaces and cancels the previous one. The record captures the
-   * broker generation, boot identity and authorization fence at issuance.
+   * Routine control grant, issued at an explicit acquire from the
+   * server-verified passkey site session held by this connection — never
+   * from a browser claim, and never by consuming a step-up proof. The
+   * `jti` is a locally minted grant identifier only: it is not a proof JTI,
+   * is never presented to the auth library or its JTI store, and carries no
+   * authority beyond this connection until the session and v1 deadlines.
+   * Returns `undefined` (issuing nothing) when the session was not verified
+   * as a passkey sign-in or is no longer live.
    */
-  #issueAcquireCeremony(browser: Browser, terminal: TerminalTarget): CeremonyRecord {
-    if (browser.ceremony) browser.ceremony.state = 'cancelled';
-    const id = mintChallengeId();
-    const intent = acquireIntent({
-      meshId: browser.session.meshId,
-      connectionId: browser.id,
-      siteSessionId: browser.session.siteSessionId,
-      userId: browser.session.userId,
-      acquireChallengeId: id,
-      sid: terminal.sid,
-      generation: terminal.generation,
-      incarnation: terminal.incarnation,
-    });
-    const ticket = this.#tickets.issue(intent);
+  #issueSessionControlGrant(browser: Browser): ConnectionControlGrant | undefined {
+    const session = browser.session;
+    const now = this.#clock.now();
+    if (session.passkeyVerified !== true) return undefined;
+    if (this.#loggedOutSessions.has(session.siteSessionId)) return undefined;
+    if (!Number.isFinite(session.expiresAt) || session.expiresAt <= now) return undefined;
+    if (this.#v1ExpiresAtMs !== undefined && now >= this.#v1ExpiresAtMs) return undefined;
+    const grantExpiresAtMs = Math.min(session.expiresAt, this.#v1ExpiresAtMs ?? Infinity);
+    if (grantExpiresAtMs <= now) return undefined;
     const identity = this.#brokerIdentity?.();
-    const ceremony: CeremonyRecord = {
-      id,
-      targetId: intent.targetId,
-      expiresAtMs: this.#clock.now() + challengeTtlMs,
-      startTicket: ticket.startTicket,
-      ticketExpiresAtMs: ticket.ticketExpiresAtMs,
-      sid: terminal.sid,
-      generation: terminal.generation,
-      incarnation: terminal.incarnation,
-      shareRevision: terminal.shareRevision,
+    const grant: ConnectionControlGrant = {
+      jti: randomBytes(16).toString('base64url'),
+      connectionId: browser.id,
+      siteSessionId: session.siteSessionId,
+      userId: session.userId,
+      meshId: session.meshId,
+      tenantId: session.tenantId,
+      grantedAtMs: now,
+      expiresAtMs: grantExpiresAtMs,
       brokerGeneration: identity?.brokerGeneration ?? 0,
       bootId: identity?.bootId ?? '',
       authorizationFence: this.#authorizationFence,
-      state: 'issued',
     };
-    browser.ceremony = ceremony;
-    return ceremony;
+    browser.controlGrant = grant;
+    return grant;
   }
 
   #control(channel: Channel, record: Control): void {
@@ -2315,68 +2282,22 @@ export class RemoteBroker {
       this.#refuseControl(channel, 'refused-step-up-required', reason);
       return;
     }
-    // r4 §2.4 / SAT-01: a retry carrying an `acquireChallengeId` is NEVER
-    // treated as an ordinary grant-backed acquire — an unknown, consumed or
-    // cancelled challenge is refused even when this connection already holds
-    // a grant. The challenge path is therefore resolved before the
-    // grant/execute split.
-    const suppliedId = typeof record.acquireChallengeId === 'string' && record.acquireChallengeId.length > 0
-      ? record.acquireChallengeId
-      : undefined;
-    let ceremony: CeremonyRecord | undefined;
-    if (suppliedId !== undefined) {
-      const live = browser.ceremony;
-      // M4 (r3): a challenge proves the share it was given for, and no other: after a change of
-      // share and a fresh open, the page is given a new challenge, and its passkey is not spent.
-      if (!live || live.id !== suppliedId || live.state === 'consumed' || live.state === 'cancelled' ||
-          !sameShare(live, terminal)) {
-        const fresh = this.#issueAcquireCeremony(browser, terminal);
-        this.#refuseControl(
-          channel, 'refused-step-up-required',
-          live && live.id === suppliedId && live.state === 'consumed' ? 'step-up-already-consumed' : 'step-up-target-mismatch',
-          fresh,
-        );
-        return;
-      }
-      if (live.state === 'checking') {
-        // r4 M2: another attempt holds the exclusive reservation — reply
-        // pending WITHOUT consuming anything and retain the same challenge.
-        this.#sendChannel(channel, {
-          t: 'term.ctl.state', ch: channel.ch, sid: channel.sid, ...channel.identity!,
-          state: stepUpPendingState, acquireChallengeId: live.id, expiresAtMs: live.expiresAtMs,
-        } as ControlState);
-        return;
-      }
-      if (this.#clock.now() >= live.expiresAtMs) {
-        live.state = 'cancelled';
-        const fresh = this.#issueAcquireCeremony(browser, terminal);
-        this.#refuseControl(channel, 'refused-step-up-required', 'step-up-expired', fresh);
-        return;
-      }
-      // Synchronous exclusive reservation (`issued`/`started` → `checking`),
-      // before any await, so concurrent retries cannot share one challenge.
-      live.state = 'checking';
-      ceremony = live;
-    }
-
-    const needsStepUp = ceremony === undefined && this.#stepUpGate !== undefined && grant === undefined;
-    if (needsStepUp) {
-      // `acquire-init` without a proof: mint the challenge, no grant, no lease.
-      const fresh = this.#issueAcquireCeremony(browser, terminal);
-      this.#refuseControl(channel, 'refused-step-up-required', 'step-up-required', fresh);
+    // Routine control: no challenge, no proof. A legacy `acquireChallengeId`
+    // on the record is ignored (see protocol.ts) — it proves nothing either
+    // way. In a gated composition `#authorizeAcquire` issues the connection
+    // grant from the server-verified site session once the live share and
+    // health checks pass again; no step-up JTI is consumed there either.
+    // `acquire-execute`: init + a valid grant on this exact connection + a
+    // computed valid per-lease deadline. Still no existing lease required.
+    // In a gate-less composition there is no grant and the deadline is
+    // bounded by the session alone, as before.
+    const exec = evaluateAcquireExecute(init, {
+      hasGrant: true,
+      ...(leaseExpiresAtMs !== undefined ? { leaseExpiresAtMs } : {}),
+    });
+    if (!exec.ok) {
+      this.#refuseControl(channel, 'refused-step-up-required', this.#refusalReason(exec));
       return;
-    }
-    if (ceremony === undefined) {
-      // `acquire-execute`: init + a valid grant on this exact connection + a
-      // computed valid per-lease deadline. Still no existing lease required.
-      const exec = evaluateAcquireExecute(init, {
-        hasGrant: true,
-        ...(leaseExpiresAtMs !== undefined ? { leaseExpiresAtMs } : {}),
-      });
-      if (!exec.ok) {
-        this.#refuseControl(channel, 'refused-step-up-required', this.#refusalReason(exec));
-        return;
-      }
     }
 
     // The grant valid at receipt must still be the live one when the workstation is asked
@@ -2390,7 +2311,7 @@ export class RemoteBroker {
       return;
     }
     this.#schedule();
-    void this.#authorizeAcquire(channel, mapping, attempt, ceremony);
+    void this.#authorizeAcquire(channel, mapping, attempt);
   }
 
   /** The authorized request goes to the workstation, and waits for its answer. */
@@ -2455,32 +2376,21 @@ export class RemoteBroker {
     channel: Channel,
     mapping: Mapping,
     attempt: Attempt,
-    ceremony?: CeremonyRecord,
   ): Promise<void> {
     const browser = channel.browser;
     const socket = browser.socket;
-    const { siteSessionId, userId, meshId, tenantId, loginJti } = browser.session;
-    // r4 M3: stale-completion protection — the ceremony's captured fence and
-    // identity must still be current after every await, or nothing applies.
-    const ceremonyValid = () =>
-      ceremony === undefined ||
-      (browser.ceremony === ceremony && this.#authorizationFence === ceremony.authorizationFence &&
-        (ceremony.state === 'checking' || ceremony.state === 'consumed') &&
-        (this.#brokerIdentity?.()?.brokerGeneration ?? ceremony.brokerGeneration) === ceremony.brokerGeneration &&
-        (this.#brokerIdentity?.()?.bootId ?? ceremony.bootId) === ceremony.bootId &&
-        // r4 §2.4: the captured share revision must still be the current one —
-        // an off/on of the same incarnation issues a fresh revision and
-        // invalidates the ceremony captured under the old one.
-        channel.identity !== undefined && sameShare(ceremony, { sid: channel.sid, ...channel.identity }));
+    // Stale-completion protection: the attempt's fence, grant, mapping and
+    // socket captured at receipt must still be current after every await,
+    // or nothing applies. The live share is re-consulted by `#mayAcquire`
+    // below, in the same synchronous turn as the forward.
     const isStillLive = () =>
       this.#accepting && channel.attempt === attempt && attempt.fence === this.#authorizationFence &&
       channel.mapping === mapping && mapping.opened && channel.browserReady && !channel.waitingForObserve &&
       browser.socket === socket && !channel.sync &&
-      browser.channels.get(channel.ch) === channel && ceremonyValid();
+      browser.channels.get(channel.ch) === channel;
     // Every way out goes through here: the request is over, a later one is left alone.
     const end = () => {
       if (channel.attempt === attempt) channel.attempt = undefined;
-      if (ceremony?.state === 'checking') ceremony.state = 'cancelled';
     };
     // The site cannot write what it does. That failure also moves the fence, which ends the
     // request, so the page is told as long as no later request speaks for this channel.
@@ -2493,37 +2403,12 @@ export class RemoteBroker {
       this.#schedule();
     };
 
-    const pending = () => {
-      // r4 M2: proof not yet available — restore `started`, retain the SAME
-      // challenge, reply `step-up-pending`; nothing was consumed. Liveness is
-      // captured BEFORE the attempt ends, because `isStillLive` reads it.
-      const live = isStillLive();
-      if (ceremony && browser.ceremony === ceremony && ceremony.state === 'checking') ceremony.state = 'started';
-      end();
-      if (live && ceremony) {
-        this.#sendChannel(channel, {
-          t: 'term.ctl.state', ch: channel.ch, sid: channel.sid, ...channel.identity!,
-          state: stepUpPendingState, acquireChallengeId: ceremony.id, expiresAtMs: ceremony.expiresAtMs,
-        } as ControlState);
-        this.#audit.record('control-refused', 1, {
-          nodeId: channel.node.attachment.nodeId, sid: channel.sid,
-          reason: 'step-up-pending', connectionId: browser.id,
-        });
-        this.#schedule();
-      }
-    };
-
-    const fail = (reason: ControlRefusalReason, includeFreshChallenge = false) => {
+    const fail = (reason: ControlRefusalReason) => {
       // Capture liveness BEFORE the attempt ends: `isStillLive` reads it.
       const live = isStillLive();
       end();
       if (live) {
-        // M4 (r3): the new challenge is for the whole identity of the channel, share included.
-        const { generation, incarnation, shareRevision } = channel.identity!;
-        const fresh = includeFreshChallenge
-          ? this.#issueAcquireCeremony(browser, { sid: channel.sid, generation, incarnation, shareRevision })
-          : undefined;
-        this.#refuseControl(channel, 'refused-step-up-required', reason, fresh);
+        this.#refuseControl(channel, 'refused-step-up-required', reason);
         this.#schedule();
       }
     };
@@ -2534,130 +2419,28 @@ export class RemoteBroker {
       if (!healthy) return unavailable();
     }
 
-    if (ceremony && this.#stepUpGate && !this.#hasValidControlGrant(browser, channel.sid)) {
-      // r4 M2 step 3: the write-ahead `step_up.consume` intent is committed
-      // BEFORE the durable JTI consumption; a pending check records only its
-      // own metadata.
-      let consumeOpId: string | undefined;
-      if (this.#auditGate) {
-        consumeOpId = this.#auditGate.newOpId();
-        const committed = await this.#auditGate.commitIntent('step-up-consume-intent', {
-          opId: consumeOpId,
-          connectionId: browser.id,
-          nodeId: channel.node.attachment.nodeId,
-          sid: channel.sid,
-          phase: 'intent',
-        });
-        if (!committed) return unavailable();
-      }
-      // The channel and the ceremony both captured the old row. Consult the live share
-      // before spending a proof and again before giving this connection a reusable grant.
-      const shared = () => !channel.node.workspaceGrace?.has(channel.sid) &&
-        evaluateOptIn(this.#optInOf(channel.node.attachment), ceremony).ok;
-      if (!isStillLive() || !shared()) {
-        if (consumeOpId && this.#auditGate) {
-          this.#auditGate.recordOutcome('step-up-consume-outcome', {
-            opId: consumeOpId, outcome: 'refused', reason: 'revoked-during-audit-wait', connectionId: browser.id,
-          });
-        }
-        return fail('step-up-target-mismatch');
-      }
-      let result: StepUpConsumeResult;
-      try {
-        result = await this.#stepUpGate.consumeStepUpProof({
-          siteSessionId,
-          userId,
-          purpose: 'operate-acquire',
-          targetId: ceremony.targetId,
-          binding: { kind: 'connection', value: browser.id },
-          ...(meshId ? { meshId } : {}),
-          ...(tenantId ? { tenantId } : {}),
-          ...(loginJti ? { loginJti } : {}),
-        });
-      } catch {
-        result = { ok: false, reason: 'step-up-store-unavailable' };
-      }
-      if (!result.ok) {
-        if (consumeOpId && this.#auditGate) {
-          this.#auditGate.recordOutcome('step-up-consume-outcome', {
-            opId: consumeOpId,
-            outcome: result.reason === 'step-up-required' ? 'pending' : 'refused',
-            reason: result.reason === 'step-up-required' ? 'step-up-pending' : result.reason,
-            connectionId: browser.id,
-          });
-        }
-        if (!shared()) return fail('step-up-target-mismatch');
-        if (result.reason === 'step-up-required') {
-          // No matching proof yet: pending, NOT consumed — the same challenge
-          // survives polling.
-          return pending();
-        }
-        // Terminal refusal (mismatch, already consumed, expired) or an ambiguous
-        // store commit: fail closed, cancel the ceremony, require a fresh one.
-        return fail(result.reason, true);
-      }
-      // Definitive outcome: the challenge is spent exactly once.
-      if (browser.ceremony === ceremony && ceremony.state === 'checking') ceremony.state = 'consumed';
-      // MAJOR-4: close the pre-consumption intent with its own correlated
-      // outcome, so the reconciler never appends `uncertain` for a successful
-      // ceremony in the next generation.
-      if (consumeOpId && this.#auditGate) {
-        this.#auditGate.recordOutcome('step-up-consume-outcome', {
-          opId: consumeOpId,
-          outcome: 'applied',
-          jti: result.jti,
-          connectionId: browser.id,
-        });
-      }
-      // S5: durable audit of step-up consumption before activating grant.
-      if (this.#auditGate) {
-        const stepUpOpId = this.#auditGate.newOpId();
-        const committed = await this.#auditGate.commitIntent('step-up-consumed', {
-          opId: stepUpOpId,
-          jti: result.jti,
-          connectionId: browser.id,
-          nodeId: channel.node.attachment.nodeId,
-          sid: channel.sid,
-        });
-        if (!committed) return unavailable();
-        this.#auditGate.recordOutcome('step-up-consumed', {
-          opId: stepUpOpId, outcome: 'applied', jti: result.jti, connectionId: browser.id,
-        });
-      } else {
-        // BLOCKER-2: gate-less composition still stamps the claimed identity.
-        const fallbackIdentity = this.#brokerIdentity?.();
-        this.#audit.record('step-up-consumed', 1, {
-          jti: result.jti,
-          connectionId: browser.id,
-          ...(fallbackIdentity ? { brokerGeneration: fallbackIdentity.brokerGeneration, bootId: fallbackIdentity.bootId } : {}),
-        });
-      }
+    // Issue (or renew) the routine grant from the verified site session,
+    // only now that the request is still live and the share it captured is
+    // the share still published. A session that is not a live passkey
+    // sign-in issues nothing and ends here, with no challenge to redeem.
+    // `#mayAcquire` below re-checks the same share, grant and fence in the
+    // synchronous turn that forwards the acquire.
+    if (this.#stepUpGate !== undefined &&
+        !(attempt.grant && browser.controlGrant === attempt.grant && this.#hasValidControlGrant(browser, channel.sid))) {
       if (!isStillLive()) return end();
-      if (!shared()) return fail('step-up-target-mismatch');
-      // The proof only opens control: it must still hold here, after the audit
-      // waits. How long the grant then lasts is the session's bound, while each
-      // lease ends on its own idle, grace and deadline rules (spec 5.4, 8.1).
-      if (result.expiresAtMs <= this.#clock.now()) return fail('step-up-expired', true);
-      const grantExpiresAt = Math.min(browser.session.expiresAt, this.#v1ExpiresAtMs ?? Infinity);
-      const identity = this.#brokerIdentity?.();
-      browser.controlGrant = {
-        jti: result.jti,
-        connectionId: browser.id,
-        siteSessionId,
-        userId,
-        meshId,
-        tenantId,
-        grantedAtMs: this.#clock.now(),
-        expiresAtMs: grantExpiresAt,
-        brokerGeneration: identity?.brokerGeneration ?? ceremony.brokerGeneration,
-        bootId: identity?.bootId ?? ceremony.bootId,
-        authorizationFence: this.#authorizationFence,
-      };
-      // The challenge path now holds a grant: the last checks compare identity.
-      attempt.grant = browser.controlGrant;
+      const shared = channel.node.workspaceGrace?.has(channel.sid)
+        ? { ok: false as const, reason: 'not-opted-in' as const }
+        : evaluateOptIn(this.#optInOf(channel.node.attachment),
+            { sid: channel.sid, generation: channel.identity?.generation ?? '', incarnation: channel.identity?.incarnation ?? '',
+              shareRevision: channel.identity?.shareRevision });
+      if (!shared.ok) return fail(this.#refusalReason(shared));
+      const current = this.#hasValidControlGrant(browser, channel.sid) ? browser.controlGrant : undefined;
+      const grant = current ?? this.#issueSessionControlGrant(browser);
+      if (!grant) return fail('step-up-required');
+      attempt.grant = grant;
       browser.left?.delete(channel.sid);
       // §2.4 step 0: push `conn.state` (`controlGrant: true`) so the live UI lifts its write-fence hint.
-      this.#publishConnState(browser);
+      if (!current) this.#publishConnState(browser);
     }
 
     if (!isStillLive()) return end();
@@ -2672,6 +2455,8 @@ export class RemoteBroker {
         nodeId: channel.node.attachment.nodeId,
         sid: channel.sid,
         connectionId: browser.id,
+        // The verified login token's identifier correlates the control with its site session.
+        ...(browser.session.loginJti === undefined ? {} : { jti: browser.session.loginJti }),
       });
       if (!committed) return unavailable();
     }
@@ -3023,7 +2808,7 @@ export class RemoteBroker {
       if (mutate.reason !== 'payload-too-large') this.#release(channel, 'released');
       return;
     }
-    // S1: verify active connection-bound step-up grant on every term.in when gate is configured.
+    // S1: verify the active connection-bound routine grant on every term.in when gated.
     if (this.#stepUpGate !== undefined && !this.#hasValidControlGrant(browser, channel.sid)) {
       refuse('not-controller');
       this.#release(channel, 'released');
@@ -3400,7 +3185,7 @@ export class RemoteBroker {
       return;
     }
     // §4.3.7 mutate: `term.stop` also needs the explicit confirmation, and it
-    // stays a mutate — active step-up grant, active lease, durable audit.
+    // stays a mutate — active routine grant, active lease, durable audit.
     if (record.confirm !== 'terminate-cli') {
       sendErr('not-controller');
       return;
@@ -3647,7 +3432,6 @@ export class RemoteBroker {
     channel: Channel,
     state: 'refused-held' | 'refused-step-up-required',
     reason?: ControlRefusalReason,
-    challenge?: CeremonyRecord,
   ): void {
     this.#audit.record('control-refused', 1, {
       nodeId: channel.node.attachment.nodeId,
@@ -3663,16 +3447,8 @@ export class RemoteBroker {
           ...channel.identity!,
           state,
           ...(reason !== undefined ? { reason } : {}),
-          // §2.4: the challenge carries the single-use `startTicket`. There is no
-          // `stepUpTargetId` on the wire — the server derives it from the ticket.
-          ...(challenge
-            ? {
-                acquireChallengeId: challenge.id,
-                startTicket: challenge.startTicket,
-                ticketExpiresAtMs: challenge.ticketExpiresAtMs,
-                expiresAtMs: challenge.expiresAtMs,
-              }
-            : {}),
+          // No acquire challenge or start ticket is ever attached: routine
+          // control needs no ceremony, and recovery uses `ctl.recover.state`.
         }
       : { t: 'term.ctl.state', ch: channel.ch, sid: channel.sid, ...channel.identity!, state };
     this.#sendChannel(channel, frame);
@@ -3826,8 +3602,6 @@ export class RemoteBroker {
     browser.socket = undefined;
     browser.controlGrant = undefined;
     this.#tickets.revokeConnection(browser.id);
-    if (browser.ceremony) browser.ceremony.state = 'cancelled';
-    browser.ceremony = undefined;
     browser.catalogue = new BrowserCatalogue();
     socket?.close(reason);
     this.#audit.record(reason === 'protocol-error' ? reason : 'link-disconnected', 1, { connectionId: browser.id });
@@ -3851,8 +3625,6 @@ export class RemoteBroker {
     browser.socket = undefined;
     browser.controlGrant = undefined;
     this.#tickets.revokeConnection(browser.id);
-    if (browser.ceremony) browser.ceremony.state = 'cancelled';
-    browser.ceremony = undefined;
     for (const channel of [...browser.channels.values()]) this.#remove(channel);
     this.#browsers.delete(browser.id);
     socket?.close('session-ended');
@@ -3906,6 +3678,9 @@ export class RemoteBroker {
   #expire(): void {
     if (!this.#accepting) return;
     const now = this.#clock.now();
+    for (const [id, expiresAt] of this.#loggedOutSessions) {
+      if (expiresAt <= now) this.#loggedOutSessions.delete(id);
+    }
     // S2 / Review #6: active hard timebox expiry closes browsers and releases all leases in <= 1 s.
     // Trunk links are not dropped here: the trunk adapter owns that single
     // close path (the `hard-expired` notice, then 1008). Dropping the link
@@ -3987,6 +3762,7 @@ export class RemoteBroker {
     let next = this.#v1ExpiresAtMs !== undefined && this.#browsers.size > 0
       ? this.#v1ExpiresAtMs
       : Infinity;
+    for (const expiresAt of this.#loggedOutSessions.values()) next = Math.min(next, expiresAt);
     for (const { link, workspaceGrace } of this.#nodes.values()) {
       for (const until of workspaceGrace?.values() ?? []) next = Math.min(next, until);
       for (const { at } of link?.retired.values() ?? []) next = Math.min(next, at ?? Infinity);
