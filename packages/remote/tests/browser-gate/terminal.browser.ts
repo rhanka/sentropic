@@ -20,7 +20,7 @@ const wheel = async (page: Page, place: string, by: number) => {
 };
 
 test('should keep the place of who reads above, and lead back to the last line', async (t) => {
-  const { live, page, confirmPasskey } = await liveBrowser(t);
+  const { live, page } = await liveBrowser(t);
   const before = tape('before');
   before.user('List the files of the report.');
   before.words('One file for each day of the year.\n'.repeat(60));
@@ -58,9 +58,7 @@ test('should keep the place of who reads above, and lead back to the last line',
   await page.locator('.st-chatThread__newMessages').waitFor();
   const composer = page.locator('st-chat-composer');
   await composer.locator('textarea').fill('Now the month');
-  const popup = page.waitForEvent('popup', { timeout: 5_000 });
   await composer.getByRole('button').click();
-  await confirmPasskey(await popup);
   await line('last words').waitFor();
   await end.waitFor({ state: 'hidden' });
   await page.locator('.st-chatThread__newMessages').waitFor({ state: 'detached' });
@@ -73,7 +71,7 @@ test('should keep the place of who reads above, and lead back to the last line',
 });
 
 test('should leave a way out of a repair that goes nowhere: one tap, and the terminal is there with its screen of now', async (t) => {
-  const { live, page, confirmPasskey } = await liveBrowser(t);
+  const { live, page } = await liveBrowser(t);
   const desk = await workstation(t, live, ['shell-1'], 'state.active', { workspaceId: 'ws-live', name }, menuReview());
   const bar = page.locator('[slot=header-actions]');
   const offer = (key: MessageKey) => bar.getByRole('button', { name: fr(key), exact: true });
@@ -83,9 +81,7 @@ test('should leave a way out of a repair that goes nowhere: one tap, and the ter
   await desk.opening();
   desk.output(lines(20));
   await screen.getByText('line 20', { exact: true }).waitFor();
-  const popup = page.waitForEvent('popup', { timeout: 5_000 });
   await offer('control.take').click();
-  await confirmPasskey(await popup);
   await granted();
   // Some of its output is lost, its program never stops writing, and the workstation says nothing of it.
   desk.repair(400, 'recent');
@@ -114,7 +110,7 @@ test('should leave a way out of a repair that goes nowhere: one tap, and the ter
 });
 
 test('should say why a session does not open, who took control and what a cut does, each with its way out', async (t) => {
-  const { live, page, confirmPasskey } = await liveBrowser(t);
+  const { live, page } = await liveBrowser(t);
   await page.route('**/api/v1/enrollment/site-connection', (route) => route.fulfill({ json: {
     endpoint: 'wss://remote.example/trunk/v1', meshId: 'mesh-1', tenantId: 'tenant-1', enrolmentRef: 'enrolment-1',
   } }));
@@ -136,9 +132,7 @@ test('should say why a session does not open, who took control and what a cut do
   desk.output('report ready');
   await screen.getByText('report ready').waitFor();
 
-  const popup = page.waitForEvent('popup', { timeout: 5_000 });
   await offer('control.take').click();
-  await confirmPasskey(await popup);
   await says('control.granted');
   desk.takeBack();
   await says('control.taken-back');
@@ -253,15 +247,13 @@ test('should end the terminal with the general stop, and open its session again 
 });
 
 test('should keep the buttons, and what is under them, in their place through a cut, its return and the conversation that follows', async (t) => {
-  const { live, page, context, dropConnections, confirmPasskey } = await liveBrowser(t);
+  const { live, page, context, dropConnections } = await liveBrowser(t);
   const desk = await workstation(t, live, ['shell-1'], 'state.active', { workspaceId: 'ws-live', name }, menuReview());
   const bar = page.locator('[slot=header-actions]');
   await page.getByRole('button', { name: fr('pane.open') + ' ' + name, exact: true }).click();
   await desk.opening();
   desk.output('report ready');
-  const popup = page.waitForEvent('popup', { timeout: 5_000 });
   await bar.getByRole('button', { name: fr('control.take'), exact: true }).click();
-  await confirmPasskey(await popup);
   await bar.getByText(fr('control.granted')).waitFor({ timeout: 5_000 });
   for (const [width, view] of [[412, 'conversation'], [768, 'conversation'], [412, 'terminal'], [1440, 'terminal']] as const) {
     await page.setViewportSize({ width, height: 900 });
@@ -289,7 +281,7 @@ test('should keep the buttons, and what is under them, in their place through a 
     await context.setOffline(false);
     await told;
     // Beside its conversation a phone takes control from the field alone.
-    await (width === 412 && view === 'conversation' ? page.locator('#conversation').getByRole('button', { name: fr('terminal.takeSend'), exact: true })
+    await (width === 412 && view === 'conversation' ? page.locator('#conversation').getByRole('button', { name: fr('chat.send'), exact: true })
       : bar.getByRole('button', { name: fr('control.takeAgain'), exact: true }).and(page.locator(':enabled'))).waitFor({ timeout: 5_000 });
     await page.locator('#conversation').getByText('All three checks passed.').waitFor({ state: 'attached', timeout: 5_000 });
     await page.screenshot({ path: `/shots/terminal-returned-${width}-${view}.png`, animations: 'disabled' });
