@@ -100,9 +100,9 @@ test('the way back leads to the row of the session, and from there to the same p
   assert.equal(socket.sent.filter((record) => record.t === 'term.open').length, 1, 'the session is not opened again');
 });
 
-test('beside the conversation of a phone, only a doubt, a refusal and the passkey bring a button of the terminal', async (t) => {
-  const { bar, ways, write, enter, grant, tap, socket } = await head(t);
-  assert.deepEqual([ways(), bar.querySelector('.remote-step-up')!.classList.contains('remote-way')], [[], true]);
+test('beside the conversation of a phone, only a doubt or a refusal brings a button of the terminal', async (t) => {
+  const { ways, write, enter, grant, tap, socket } = await head(t);
+  assert.deepEqual(ways(), []);
   write('Now the month');
   enter();
   grant();
@@ -115,13 +115,13 @@ test('beside the conversation of a phone, only a doubt, a refusal and the passke
   assert.deepEqual(ways(), [says('refused.toList'), says('terminal.retry')]);
 });
 
-test('an agent that changed wants the control given back: its button shows until then', async (t) => {
+test('when the agent changes the toolbar stays out of the way', async (t) => {
   const { ways, site, wait, hint, tap, grant, socket } = await head(t, { says: capabilities });
   tap('control.take');
   grant();
   await site.say({ ...capabilities, revision: 5 });
   await wait();
-  assert.deepEqual([hint(), ways()], [says('chat.reacquire'), 'all']);
+  assert.deepEqual([hint(), ways()], ['', []]);
   tap('control.release');
   socket.emit({ ...address, t: 'term.ctl.state', state: 'released', epoch: 7 });
   await wait();

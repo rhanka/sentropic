@@ -193,7 +193,7 @@ for (const [way, happens] of Object.entries(ways)) {
     site.beat();
     p.pump();
     assert.deepEqual([p.shown().status, p.shown().text, back.asked(), back.keys()], [en('control.released'), 'before, and after', [1], 0]);
-    assert.ok(p.shown().open.includes('Take control'));
+    assert.equal(p.shown().open.includes('Take control'), false, 'the legacy broker has projected no site-session control');
   });
 }
 

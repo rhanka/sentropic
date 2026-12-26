@@ -15,18 +15,18 @@ const en = (key: MessageKey) => messages[key].en;
 // terminal instead, and the last one that is left out goes with the lock of a restart.
 const WAYS: Readonly<Record<Exclude<BrowserErrorCode, 'killed' | 'recovery-required'>, string | undefined>> = {
   'not-available': 'Try again', capacity: 'Try again', 'stale-incarnation': undefined, excluded: undefined, 'not-controller': 'Take control again',
-  'step-up-required': 'Confirm with your passkey', 'timebox-expired': 'Reconnect', 'node-quarantined': 'Try again',
+  'step-up-required': 'Take control again', 'timebox-expired': 'Reconnect', 'node-quarantined': 'Try again',
   'audit-unavailable': 'Try again', 'broker-generation-unconfirmed': 'Try again', 'protocol-error': 'Reload the page',
 };
 const CONTROL = ['not-controller', 'step-up-required'];
 /** The site comes back by itself from these ones: nothing else has to be said. */
 const RESUMING = ['audit-unavailable', 'broker-generation-unconfirmed'];
-const sentence = (code: string): MessageKey => RESUMING.includes(code) ? 'terminal.resuming' : `refused.${code}` as MessageKey;
+const sentence = (code: string): MessageKey => RESUMING.includes(code) ? 'terminal.resuming' : code === 'step-up-required' ? 'control.sessionUnavailable' : `refused.${code}` as MessageKey;
 const output = { ...address, t: 'term.out', firstSeq: 1, lastSeq: 1, seg: 0, segLast: true, dataB64: btoa('hello') } as const;
 
 /** What the site says of itself: every two seconds while it is locked, then once. */
 const site = (latch: 'killed' | 'quarantined' | undefined, stateGeneration: string, more: object = {}) => ({
-  t: 'conn.state', ch: 0, mode: latch ? 'restricted' : 'full', control: latch ?? 'active', controlGrant: false, latches: latch ? [latch] : [],
+  t: 'conn.state', ch: 0, mode: latch ? 'restricted' : 'full', control: latch ?? 'active', controlGrant: false, controlFromSiteSession: !latch, latches: latch ? [latch] : [],
   brokerFencePending: false, persisted: true, stateGeneration, ...more,
 }) as never;
 /** Its database is silent: it holds everything, and comes back by itself. */

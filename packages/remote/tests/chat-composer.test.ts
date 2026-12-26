@@ -18,13 +18,13 @@ const working = () => { const turn = tape('go'); turn.user('Check the menu focus
 
 test('one tap takes control and writes in the terminal, where this session is answered', async (t) => {
   const { field, main, write, hint, grant, typed, applied, site, socket, root } = await conversation(t, { story: menuReview() });
-  assert.deepEqual([field.disabled, nameOf(main()), main().disabled], [false, says('terminal.takeSend'), true], 'nothing to send yet');
+  assert.deepEqual([field.disabled, nameOf(main()), main().disabled], [false, says('chat.send'), true], 'nothing to send yet');
   const thread = root.querySelector('st-chat-thread')!;
   const ends = t.mock.method(thread, 'scrollToLatest').mock;
   write('Now the month');
   main().focus();
   main().click();
-  assert.equal(nameOf(main()), says('control.requesting'));
+  assert.equal(nameOf(main()), says('chat.sending'));
   assert.equal(socket.sent.filter((record) => record.t === 'term.ctl').length, 1);
   assert.equal(ends.callCount(), 0);
   grant();
@@ -103,7 +103,8 @@ test('nothing leaves for a session that waits for an answer, even when it starts
   grant();
   await wait();
   const kept = says('terminal.send.refused');
-  assert.deepEqual([typed(), field.value, main().disabled, hint()], [[], 'Yes', true, kept + ' ' + says('chat.waiting')]);
+  assert.deepEqual([typed(), field.value, main().disabled, hint()], [[], 'Yes', true, '']);
+  assert.match(field.closest('#conversation')!.textContent!, /Waiting for your answer/);
   list(4, 'idle');
   await wait();
   assert.deepEqual([main().disabled, hint()], [false, kept], 'it does not leave by itself later');
@@ -111,7 +112,7 @@ test('nothing leaves for a session that waits for an answer, even when it starts
   main().click();
   assert.deepEqual(typed(), [], 'a permission has come, and the screen does not show it yet');
   await wait(QUIET_MS);
-  assert.equal(hint(), kept + ' ' + says('chat.approval'));
+  assert.equal(hint(), says('chat.approval'));
   assert.deepEqual([typed(), field.value, main().dataset.icon], [[], 'Yes', 'stop']);
 });
 
@@ -224,7 +225,7 @@ test('while the agent works a square takes the place of the arrow: it stops the 
   const { main, write, enter, grant, typed, applied, site, wait, field, hint } = await conversation(t, { story: turn.events });
   const told = turn.events.length;
   write('Only the last week');
-  assert.deepEqual([main().dataset.icon, nameOf(main()), enter()], ['stop', says('chat.takeStop'), true]);
+  assert.deepEqual([main().dataset.icon, nameOf(main()), enter()], ['stop', says('chat.stop'), true]);
   main().click();
   grant();
   assert.deepEqual(typed(), [' \x1b'], 'its key, and not the text');
@@ -324,7 +325,7 @@ test('while the workstation takes no key a text stays and says what it waits for
   grant();
   socket.emit({ t: 'term.in.ack', ch: 2, inSeq: 1, result: 'refused', reason: 'channel-not-ready' });
   enter();
-  assert.deepEqual([main().disabled, hint(), typed()], [true, says('terminal.send.refused') + ' ' + says('chat.late'), ['Now the month']]);
+  assert.deepEqual([main().disabled, hint(), typed()], [true, says('chat.late'), ['Now the month']]);
   await site.tell(working().events);
   await wait();
   main().click();

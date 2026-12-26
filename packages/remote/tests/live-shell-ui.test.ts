@@ -398,6 +398,7 @@ test('should reconnect with bounded backoff, confirm Stop all, and build CSP-cle
   fixture.sockets.at(-1)!.ready();
   fixture.sockets.at(-1)!.handlers.close();
   assert.equal(delays.at(-1), 1000);
+  button(fixture.root, messages['account.menu'].en).click();
   button(fixture.root, 'Stop all').click();
   assert.equal(calls.some((call) => call.url === '/api/v1/kill'), false);
   button(fixture.root, 'Confirm stop all').click();
@@ -644,6 +645,7 @@ test('should disarm Stop all confirmation on reconnect so stale arming cannot tr
   });
   t.after(async () => { shell.dispose(); await fixture.window.happyDOM.close(); });
   fixture.sockets[0].ready();
+  button(fixture.root, messages['account.menu'].en).click();
   button(fixture.root, 'Stop all').click();
   const confirmPanel = fixture.root.querySelector<HTMLElement>('[role="group"][aria-label="Confirm stop all"]')!;
   assert.equal(confirmPanel.hidden, false);
@@ -782,7 +784,7 @@ test('AppChrome says that no workstation is there, then copies the command that 
   assert.equal(main.querySelector('h2')?.textContent, 'Sélectionner une session');
   openConversation(root, work.name!).click();
   socket.emit(opened);
-  assert.ok(button(main, 'Prendre le contrôle').classList.contains('st-button--primary'));
+  assert.ok(button(main, 'Activer la saisie').classList.contains('st-button--primary'));
   speak(root, 'en');
   assert.equal(fixture.surfaces.length, 1);
   assert.equal(fixture.surfaces[0].disposed, false);

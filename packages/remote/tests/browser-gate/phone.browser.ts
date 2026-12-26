@@ -130,7 +130,7 @@ test('should keep the place of who reads the lines of a file while it is written
   assert.ok(before.top > 200, 'the finger went down in the file');
   // What the page says by itself, above the conversation, comes meanwhile.
   answer();
-  await conversation.getByText(fr('chat.olderNone'), { exact: true }).waitFor({ timeout: 5_000 });
+  await conversation.getByRole('button', { name: fr('chat.older'), exact: true }).waitFor({ state: 'hidden', timeout: 5_000 });
   desk.goOn([{ type: 'tool_call_delta', streamId: 'days', sequence: turn.events.length + 1, data: { tool_call_id: 'w', delta: request.slice(request.indexOf('day 60') + 9) } }]);
   await frame.getByText(line(90), { exact: true }).waitFor({ state: 'attached', timeout: 5_000 });
   await page.screenshot({ path: '/shots/phone-being-written.png' });
@@ -1092,12 +1092,12 @@ test('should not ask to check the share of a session that has no message yet', a
   assert.doesNotMatch(await conversation.innerText(), /avant celui-ci|précédents/, 'nothing came before its first question');
 });
 
-test('should say that what came before cannot be read, above a long conversation that is shared late', async (t) => {
+test('should show a conversation shared late without a secondary history notice', async (t) => {
   const { page, desk, conversation } = await unspoken(t);
   // The workstation opens it with its last turn: the ones before are too long to come with it.
   desk.share(menuReview());
   await conversation.getByText('All three checks passed.').waitFor({ timeout: 5_000 });
-  await conversation.getByText(fr('chat.olderNone'), { exact: true }).waitFor({ timeout: 5_000 });
+  assert.doesNotMatch(await conversation.innerText(), /avant celui-ci/);
   await page.screenshot({ path: '/shots/phone-shared-late.png' });
 });
 
