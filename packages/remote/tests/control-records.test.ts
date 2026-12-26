@@ -33,11 +33,11 @@ test('one request at a time: a late answer never speaks for a later one', async 
   const node = h.workstation();
   const ch = owner.open(node);
   await owner.take();
-  await owner.take(owner.confirm().challenge);
+  await owner.take();
   const asked = () => node.socket.all('term.ctl').filter(({ action }) => action === 'acquire').length;
   assert.equal(asked(), 1);
   node.states(ch, 'refused-held', 7);
-  assert.equal(owner.state().state, 'refused-step-up-required', 'an epoch that is not the current one answers nothing');
+  assert.equal(owner.socket.all('term.ctl.state').length, 0, 'an epoch that is not the current one answers nothing');
   h.clock.advance(30_000);
   assert.equal(owner.state().state, 'refused-held');
   await owner.take();
@@ -139,7 +139,6 @@ test('while a new list is checked, what it withdraws counts no more', async () =
     await settle();
     const ch = owner.open(node);
     await owner.take();
-    await owner.take(owner.confirm().challenge);
     let checked = () => {};
     checking = new Promise<void>((done) => { checked = done; });
     if (change === 'removed') node.changes({ removes: [terminal.sid] });
@@ -181,10 +180,10 @@ test('a late close of a socket replaced under the same id leaves the tickets of 
   back.open(node, second, 3);
   back.send({ t: 'term.ctl', ch: 3, ...second, action: 'acquire' });
   await settle();
-  const { startTicket } = back.socket.last('term.ctl.state') as { startTicket?: string };
-  assert.ok(startTicket);
+  assert.equal(back.grant(), true, 'the new socket holds its grant');
   owner.drop();
-  assert.equal(h.broker.redeemStartTicket(startTicket).ok, true);
+  assert.equal(back.grant(), true, 'a late close of the replaced socket leaves the new one');
+  assert.equal(node.socket.all('term.ctl').filter(({ action }) => action === 'acquire').length, 1);
 });
 
 test('a drain answers the request that waits for the workstation before what was written is flushed', async () => {
@@ -193,7 +192,6 @@ test('a drain answers the request that waits for the workstation before what was
   const node = h.workstation();
   owner.open(node);
   await owner.take();
-  await owner.take(owner.confirm().challenge);
   assert.equal(node.socket.last('term.ctl').action, 'acquire');
   const { opId } = h.receipts.filter(({ event }) => event === 'term-ctl-intent').at(-1)!;
   const outcomes = () => h.receipts.filter((receipt) => receipt.opId === opId && receipt.event === 'term-ctl-outcome')
@@ -245,7 +243,6 @@ test('a share revision that goes or comes ends what the lease may do, once the l
     await settle();
     owner.open(node);
     await owner.take();
-    await owner.take(owner.confirm().challenge);
     h.granted(node, 1);
     assert.equal(owner.state().state, 'granted', `${change} ${verified}`);
     node.changes({ upserts: [h.row(terminal, { shareRevision: change === 'goes' ? undefined : 'revision-2' })] });
@@ -317,17 +314,12 @@ test('on an open channel, an exit or a withdrawal that names no session ends the
   }
 });
 
-/** A page with the passkey step done for `second`, whose next request waits for its intent to be written. */
+/** A page whose request for `second` waits for its intent to be written, grant already issued. */
 async function holding(h: ReturnType<typeof controlledPages>, node: ReturnType<ReturnType<typeof controlledPages>['workstation']>) {
   const other = h.page();
   other.open(node, second, 3);
-  const acquire = (acquireChallengeId?: string) =>
-    other.send({ t: 'term.ctl', ch: 3, ...second, action: 'acquire', ...(acquireChallengeId ? { acquireChallengeId } : {}) });
-  acquire();
-  await settle();
-  const { challenge } = other.confirm();
   const intent = h.hold('term-ctl-intent');
-  acquire(challenge);
+  other.send({ t: 'term.ctl', ch: 3, ...second, action: 'acquire' });
   await settle();
   assert.equal(other.grant(), true, 'the grant of the other page');
   return { other, intent };
@@ -377,7 +369,8 @@ test('after a close of the site, a record that ends the channel names its sessio
       node.changes({ upserts: [h.row(terminal)] });
       owner.open(node);
       await owner.take();
-      assert.equal(owner.state().state, 'refused-step-up-required');
+      h.granted(node, 2);
+      assert.equal(owner.state().state, 'granted', 'shared again, the sign-in grant takes control');
     } else assert.equal(node.socket.closed, 'protocol-error', name);
   }
 });
@@ -449,11 +442,9 @@ test('a request that the workstation never answers ends for its page only, and a
   const node = h.workstation();
   const other = h.page();
   const chB = other.open(node, second, 3);
-  const acquire = (acquireChallengeId?: string) =>
-    other.send({ t: 'term.ctl', ch: 3, ...second, action: 'acquire', ...(acquireChallengeId ? { acquireChallengeId } : {}) });
+  const acquire = () =>
+    other.send({ t: 'term.ctl', ch: 3, ...second, action: 'acquire' });
   acquire();
-  await settle();
-  acquire(other.confirm().challenge);
   await settle();
   node.receive({ t: 'term.ctl.state', ch: chB, ...second, state: 'granted', epoch: 1 });
   let inSeq = 0;
@@ -464,7 +455,6 @@ test('a request that the workstation never answers ends for its page only, and a
   };
   const chA = owner.open(node);
   await owner.take();
-  await owner.take(owner.confirm().challenge);
   const asked = () => node.socket.all('term.ctl').filter(({ ch, action }) => ch === chA && action === 'acquire').length;
   assert.equal(asked(), 1);
   assert.equal(await typedB(), 1, 'the other terminal types while the request waits');

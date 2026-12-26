@@ -51,6 +51,7 @@ function createFakeJtiStore(clock: Clock) {
 
 class MemoryProofSource implements StepUpProofSource {
   #byTarget = new Map<string, StepUpProof>();
+  reads = 0;
 
   put(proof: StepUpProof): void {
     this.#byTarget.set(proof.targetId, proof);
@@ -61,6 +62,7 @@ class MemoryProofSource implements StepUpProofSource {
   }
 
   async readProof(request: StepUpConsumeRequest): Promise<StepUpProof | null> {
+    this.reads++;
     return this.#byTarget.get(request.targetId) ?? [...this.#byTarget.values()][0] ?? null;
   }
 }
@@ -140,6 +142,7 @@ function makeBrokerHarness(options: {
     tenantId: 'sentropic',
     userId: 'owner-1',
     loginJti,
+    passkeyVerified: true,
   };
 
   function connectBrowser(customSession = session) {
@@ -170,43 +173,21 @@ function makeBrokerHarness(options: {
     return openFrame.ch;
   }
 
-  async function acquireWithStepUp(
+  async function acquireSilently(
     client: ReturnType<typeof connectBrowser>,
     trunkCh: number,
-    jti: string,
     epoch: number,
   ) {
     client.conn.receive({
       t: 'term.ctl', ch: 2, sid: 'sess-1', generation: 1, incarnation: 'inc-1', action: 'acquire',
     });
-    const chal = client.frames.findLast((f) => f.t === 'term.ctl.state' && f.state === 'refused-step-up-required');
-    assert.ok(chal && chal.t === 'term.ctl.state' && chal.state === 'refused-step-up-required' && chal.acquireChallengeId);
-    proofSource.put({
-      jti,
-      siteSessionId: session.siteSessionId,
-      userId: session.userId,
-      purpose: 'operate-acquire',
-      targetId: buildOperateAcquireTargetId('remote-preprod', client.conn.connectionId, chal.acquireChallengeId!),
-      binding: { kind: 'connection', value: client.conn.connectionId },
-      expiresAtMs: clock.now() + 300_000,
-      authorizationExpiresAtMs: session.expiresAt,
-      acr: passkeyFreshAcr,
-      amr: ['hwk', 'user', 'mfa'],
-      authTime: Math.floor(clock.now() / 1000),
-      issuedAtMs: clock.now(),
-      meshId: 'remote-preprod',
-      tenantId: 'sentropic',
-    });
-    client.conn.receive({
-      t: 'term.ctl', ch: 2, sid: 'sess-1', generation: 1, incarnation: 'inc-1',
-      action: 'acquire', acquireChallengeId: chal.acquireChallengeId,
-    });
     await new Promise((r) => setTimeout(r, 15));
+    assert.ok(trunkFrames.some((f) => f.t === 'term.ctl' && f.action === 'acquire'),
+      'the acquire is forwarded on the sign-in session alone');
     trunk.receive({
       t: 'term.ctl.state', ch: trunkCh, sid: 'sess-1', generation: 1, incarnation: 'inc-1',
       state: 'granted', epoch,
     });
-    return chal;
   }
 
   return {
@@ -214,22 +195,18 @@ function makeBrokerHarness(options: {
     proofSource, stepUpGate, controlState, auditRows, session,
     setAuditMode: (m: 'ok' | 'throw' | 'hang') => { auditMode = m; },
     getAuditUnavailableCallbacks: () => auditUnavailableCallbacks,
-    connectBrowser, openChannel, acquireWithStepUp,
+    connectBrowser, openChannel, acquireSilently,
   };
 }
 
-test('SAT-01 & SAT-03: single-use challenge & jti, loginJti reuse, auth_time/acr/amr bounds', async () => {
+test('SAT-01 & SAT-03: the proof gate still refuses bad proofs, and routine acquire consumes none', async () => {
   const h = makeBrokerHarness();
   const a = h.connectBrowser();
   const trunkCh = h.openChannel(a.conn)!;
 
-  // Request challenge once.
-  a.conn.receive({ t: 'term.ctl', ch: 2, sid: 'sess-1', generation: 1, incarnation: 'inc-1', action: 'acquire' });
-  const chal = a.frames.findLast((f) => f.t === 'term.ctl.state');
-  assert.ok(chal && chal.t === 'term.ctl.state' && chal.state === 'refused-step-up-required' && chal.acquireChallengeId);
-
-  // SAT-03: bad acr, missing hwk in amr, stale auth_time (>300s), pre-issued auth_time, and loginJti reuse all fail!
-  const targetId = buildOperateAcquireTargetId('remote-preprod', a.conn.connectionId, chal.acquireChallengeId);
+  // SAT-03 (gate level, still used by recovery): bad acr, missing hwk in
+  // amr, stale auth_time (>300s), pre-issued auth_time, loginJti reuse fail!
+  const targetId = buildOperateAcquireTargetId('remote-preprod', a.conn.connectionId, 'chal-sat01');
   const nowSec = Math.floor(h.clock.now() / 1000);
   const baseReq: StepUpConsumeRequest = {
     siteSessionId: 'site-1',
@@ -276,34 +253,22 @@ test('SAT-01 & SAT-03: single-use challenge & jti, loginJti reuse, auth_time/acr
     assert.deepEqual(res, { ok: false, reason: expectedReason }, label);
   }
 
-  // SAT-01: replaying the same acquireChallengeId succeeds once and rejects replay with step-up-already-consumed.
-  h.proofSource.clear();
-  h.proofSource.put({
-    jti: jti1,
-    siteSessionId: 'site-1',
-    userId: 'owner-1',
-    purpose: 'operate-acquire',
-    targetId,
-    binding: { kind: 'connection', value: a.conn.connectionId },
-    expiresAtMs: h.clock.now() + 300_000,
-    acr: passkeyFreshAcr,
-    amr: ['hwk', 'user', 'mfa'],
-    authTime: nowSec,
-    issuedAtMs: h.clock.now(),
-    meshId: 'remote-preprod',
-    tenantId: 'sentropic',
+  const readsAfterGate = h.proofSource.reads;
+  // Routine acquire (broker level): a legacy acquireChallengeId is ignored,
+  // the first request forwards exactly once, a concurrent second is held,
+  // and no proof is read or consumed.
+  a.conn.receive({
+    t: 'term.ctl', ch: 2, sid: 'sess-1', generation: 1, incarnation: 'inc-1',
+    action: 'acquire', acquireChallengeId: 'chal-sat01',
   });
   a.conn.receive({
     t: 'term.ctl', ch: 2, sid: 'sess-1', generation: 1, incarnation: 'inc-1',
-    action: 'acquire', acquireChallengeId: chal.acquireChallengeId,
-  });
-  // Immediate second attempt with the SAME acquireChallengeId before first finishes -> refused!
-  a.conn.receive({
-    t: 'term.ctl', ch: 2, sid: 'sess-1', generation: 1, incarnation: 'inc-1',
-    action: 'acquire', acquireChallengeId: chal.acquireChallengeId,
+    action: 'acquire', acquireChallengeId: 'chal-sat01',
   });
   await new Promise((r) => setTimeout(r, 15));
   assert.equal(h.trunkFrames.filter((f) => f.t === 'term.ctl' && f.action === 'acquire').length, 1);
+  assert.equal(h.proofSource.reads, readsAfterGate, 'routine acquire never consults the proof source');
+  assert.equal(a.frames.some((f) => f.t === 'term.ctl.state' && f.state === 'refused-step-up-required'), false);
   assert.ok(trunkCh >= 2);
   const drained = h.broker.drain();
   h.clock.advance(5_000);
@@ -317,7 +282,7 @@ test('SAT-02 & SAT-12: stolen-cookie connection isolation and release/kill vs te
   const trunkChA = h.openChannel(a.conn)!;
   h.openChannel(b.conn);
 
-  await h.acquireWithStepUp(a, trunkChA, jti1, 1);
+  await h.acquireSilently(a, trunkChA, 1);
 
   // Stolen-cookie connection B cannot type, resize, or stop.
   b.conn.receive({
@@ -361,7 +326,7 @@ test('SAT-04: active-connection and input timebox expiry (REMOTE_V1_EXPIRES_AT a
   const h1 = makeBrokerHarness();
   const a1 = h1.connectBrowser();
   const ch1 = h1.openChannel(a1.conn)!;
-  await h1.acquireWithStepUp(a1, ch1, jti1, 1);
+  await h1.acquireSilently(a1, ch1, 1);
   h1.clock.advance(8 * 3_600_000);
   assert.equal(a1.getClosed(), 'session-ended');
   assert.equal(h1.trunkFrames.filter((f) => f.t === 'term.ctl' && f.action === 'release').length, 1);
@@ -376,7 +341,7 @@ test('SAT-04: active-connection and input timebox expiry (REMOTE_V1_EXPIRES_AT a
   h2.clock.advance(v1ExpiresAtMs - startMs - 60_000);
   const a2 = h2.connectBrowser();
   const ch2 = h2.openChannel(a2.conn)!;
-  await h2.acquireWithStepUp(a2, ch2, jti2, 1);
+  await h2.acquireSilently(a2, ch2, 1);
   h2.clock.advance(60_000);
   assert.equal(a2.getClosed(), 'session-ended');
   assert.equal(h2.getTrunkClosed(), undefined, 'the broker must not close the trunk socket at hard expiry');
@@ -396,7 +361,7 @@ test('SAT-05: default-deny unshared sid, OSC 52 / terminal-reply allowlist & 10/
   });
   assert.equal(a.frames.findLast((f) => f.t === 'err' && f.ch === 3)?.code, 'not-available');
 
-  await h.acquireWithStepUp(a, trunkCh, jti1, 1);
+  await h.acquireSilently(a, trunkCh, 1);
 
   // OSC 52 and arbitrary text on origin: 'terminal-reply' are refused server-side.
   const osc52 = Buffer.from('\x1b]52;c;c2VjcmV0\x07').toString('base64');
@@ -442,7 +407,7 @@ test('SAT-06: write-ahead audit outage fails mutating ops closed, releases lease
   const h = makeBrokerHarness({ auditTimeoutMs: 30 });
   const a = h.connectBrowser();
   const trunkCh = h.openChannel(a.conn)!;
-  await h.acquireWithStepUp(a, trunkCh, jti1, 1);
+  await h.acquireSilently(a, trunkCh, 1);
 
   // 1. Healthy term.in commits correlated intent -> forwards -> outcome with zero raw secret bytes.
   const secretText = 'SUPER_SECRET_PASSWORD_12345\n';
@@ -487,23 +452,29 @@ test('SAT-06: write-ahead audit outage fails mutating ops closed, releases lease
   assert.equal(h.trunkFrames.filter((f) => f.t === 'term.ctl' && f.action === 'acquire').length, 1);
 
   // 4. Audit recovers -> r4 §4.3.5 M8: the outage TRANSITION invalidated the
-  // connection grant and audit recovery does not restore it, so a re-acquire
-  // mints a FRESH ceremony (nothing is forwarded until a new proof is consumed),
-  // then resize fails closed when audit breaks again -> release still works.
+  // connection grant and audit recovery does not restore it by itself; an
+  // explicit re-acquire re-issues it from the sign-in session and forwards.
+  // Then resize fails closed when audit breaks again -> release still works.
   h.setAuditMode('ok');
   assert.equal(await h.broker.probeAudit(), true);
   const acquireForwardsBefore = h.trunkFrames.filter((f) => f.t === 'term.ctl' && f.action === 'acquire').length;
+  const refusalsBefore = a.frames.filter((f) => f.t === 'term.ctl.state' && f.state === 'refused-step-up-required').length;
   a.conn.receive({ t: 'term.ctl', ch: 2, sid: 'sess-1', generation: 1, incarnation: 'inc-1', action: 'acquire' });
   await new Promise((r) => setTimeout(r, 15));
-  const freshChal = a.frames.findLast((f) => f.t === 'term.ctl.state' && f.state === 'refused-step-up-required');
-  assert.ok(freshChal && freshChal.t === 'term.ctl.state' && freshChal.acquireChallengeId, 'a fresh ceremony is issued');
-  assert.notEqual(freshChal.acquireChallengeId, undefined);
   assert.equal(
     h.trunkFrames.filter((f) => f.t === 'term.ctl' && f.action === 'acquire').length,
-    acquireForwardsBefore,
-    'the invalidated grant is not resurrected: zero new acquire forwarded',
+    acquireForwardsBefore + 1,
+    'the re-acquire forwards once the grant is re-issued',
   );
-  await h.acquireWithStepUp(a, trunkCh, jti2, 2);
+  assert.equal(
+    a.frames.filter((f) => f.t === 'term.ctl.state' && f.state === 'refused-step-up-required').length,
+    refusalsBefore,
+    'no new refusal: no ceremony is minted',
+  );
+  h.trunk.receive({
+    t: 'term.ctl.state', ch: trunkCh, sid: 'sess-1', generation: 1, incarnation: 'inc-1',
+    state: 'granted', epoch: 2,
+  });
   h.setAuditMode('throw');
   a.conn.receive({ t: 'term.resize', ch: 2, sid: 'sess-1', cols: 120, rows: 40 });
   await new Promise((r) => setTimeout(r, 15));
@@ -783,7 +754,7 @@ test('SAT-08 & SAT-10 (broker side): clean drain/restart drops grants to observe
   const h = makeBrokerHarness();
   const a = h.connectBrowser();
   const trunkCh = h.openChannel(a.conn)!;
-  await h.acquireWithStepUp(a, trunkCh, jti1, 1);
+  await h.acquireSilently(a, trunkCh, 1);
 
   // SAT-10 (broker side): workstation takes back control -> subsequent browser term.in on old epoch is fenced!
   h.trunk.receive({
@@ -797,19 +768,23 @@ test('SAT-08 & SAT-10 (broker side): clean drain/restart drops grants to observe
   });
   assert.equal(a.frames.findLast((f) => f.t === 'term.in.ack')?.reason, 'stale-epoch');
 
-  // SAT-08: draining broker releases leases & closes sockets; fresh broker instance starts observe-only requiring step-up.
+  // SAT-08: draining broker releases leases & closes sockets; a fresh broker
+  // instance starts with no grant issued yet (observe-only until acquire).
   await h.broker.drain();
   assert.equal(h.broker.isAccepting(), false);
   assert.equal(a.getClosed(), 'draining');
 
-  // Reconnecting to a restarted broker starts with zero grants -> requires step-up before control.
+  // Reconnecting to a restarted broker starts with zero grants issued, but
+  // the sign-in session re-issues one at the first explicit acquire.
   const hNext = makeBrokerHarness();
   const aNext = hNext.connectBrowser();
   hNext.openChannel(aNext.conn);
+  assert.equal(aNext.frames.findLast((f) => f.t === 'conn.state')?.controlGrant, false);
+  assert.equal(aNext.frames.findLast((f) => f.t === 'conn.state')?.controlFromSiteSession, true);
   aNext.conn.receive({ t: 'term.ctl', ch: 2, sid: 'sess-1', generation: 1, incarnation: 'inc-1', action: 'acquire' });
-  const nextRefusal = aNext.frames.findLast((f) => f.t === 'term.ctl.state');
-  assert.equal(nextRefusal?.t, 'term.ctl.state');
-  assert.equal(nextRefusal.state, 'refused-step-up-required');
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(aNext.frames.some((f) => f.t === 'term.ctl.state'), false, 'no refusal precedes the forward');
+  assert.equal(hNext.trunkFrames.filter((f) => f.t === 'term.ctl' && f.action === 'acquire').length, 1);
   await hNext.broker.drain();
 });
 
@@ -1364,37 +1339,14 @@ test('MAJOR-2: a workstation granted arriving after invalidation installs no lea
   const a = h.connectBrowser();
   const trunkCh = h.openChannel(a.conn)!;
 
-  // Mint the challenge and arm the matching proof.
+  // The acquire is forwarded on the sign-in session; the workstation
+  // acknowledgement is still in flight when the invalidation lands.
   a.conn.receive({ t: 'term.ctl', ch: 2, sid: 'sess-1', generation: 1, incarnation: 'inc-1', action: 'acquire' });
-  const chal = a.frames.findLast((f) => f.t === 'term.ctl.state' && f.state === 'refused-step-up-required');
-  assert.ok(chal && chal.t === 'term.ctl.state' && chal.acquireChallengeId);
-  const targetId = buildOperateAcquireTargetId('remote-preprod', a.conn.connectionId, chal.acquireChallengeId);
-  const nowSec = Math.floor(h.clock.now() / 1000);
-  h.proofSource.put({
-    jti: jti1,
-    siteSessionId: h.session.siteSessionId,
-    userId: h.session.userId,
-    purpose: 'operate-acquire',
-    targetId,
-    binding: { kind: 'connection', value: a.conn.connectionId },
-    expiresAtMs: h.clock.now() + 300_000,
-    authorizationExpiresAtMs: h.session.expiresAt,
-    acr: passkeyFreshAcr,
-    amr: ['hwk', 'user', 'mfa'],
-    authTime: nowSec,
-    issuedAtMs: h.clock.now(),
-    meshId: h.session.meshId,
-    tenantId: h.session.tenantId,
-  });
-  a.conn.receive({
-    t: 'term.ctl', ch: 2, sid: 'sess-1', generation: 1, incarnation: 'inc-1',
-    action: 'acquire', acquireChallengeId: chal.acquireChallengeId,
-  });
   await new Promise((r) => setTimeout(r, 40));
   assert.equal(h.trunkFrames.filter((f) => f.t === 'term.ctl' && f.action === 'acquire').length, 1);
 
   // An invalidation lands while the workstation acknowledgement is in flight
-  // (grant revoked, ceremony cancelled, fence advanced).
+  // (grant revoked, fence advanced).
   h.broker.invalidateAuthorizations('probe-revocation');
   h.trunk.receive({
     t: 'term.ctl.state', ch: trunkCh, sid: 'sess-1', generation: 1, incarnation: 'inc-1',
@@ -1430,108 +1382,82 @@ test('MAJOR-2: a workstation granted arriving after invalidation installs no lea
   await drained;
 });
 
-test('r4 M2 / SAT-01: polling before the callback keeps the SAME challenge pending — nothing consumed, no grant, no lease, zero forwards', async () => {
+test('r4 M2 / SAT-01: repeated acquires while one is in flight forward exactly once — nothing consumed', async () => {
   const h = makeBrokerHarness();
   const a = h.connectBrowser();
   const trunkCh = h.openChannel(a.conn)!;
 
-  // First acquire mints the challenge (acquire-init: no grant, no lease needed).
+  // The first acquire forwards at once on the sign-in session.
   a.conn.receive({ t: 'term.ctl', ch: 2, sid: 'sess-1', generation: 1, incarnation: 'inc-1', action: 'acquire' });
-  const chal = a.frames.findLast((f) => f.t === 'term.ctl.state' && f.state === 'refused-step-up-required');
-  assert.ok(chal && chal.t === 'term.ctl.state' && chal.acquireChallengeId);
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(h.trunkFrames.filter((f) => f.t === 'term.ctl' && f.action === 'acquire').length, 1);
+  assert.equal(a.frames.findLast((f) => f.t === 'conn.state')?.controlGrant, true);
+  assert.equal(h.proofSource.reads, 0);
 
-  // Poll the same challenge while no proof exists: step-up-pending, SAME id,
-  // and the challenge is NOT consumed — repeated polls behave identically.
+  // Polls while the workstation has not answered are held, never forwarded.
   for (let i = 0; i < 3; i++) {
     a.conn.receive({
-      t: 'term.ctl', ch: 2, sid: 'sess-1', generation: 1, incarnation: 'inc-1',
-      action: 'acquire', acquireChallengeId: chal.acquireChallengeId,
+      t: 'term.ctl', ch: 2, sid: 'sess-1', generation: 1, incarnation: 'inc-1', action: 'acquire',
     });
-    await new Promise((r) => setTimeout(r, 40));
-    const pending = a.frames.findLast((f) => f.t === 'term.ctl.state' && f.state === 'step-up-pending');
-    assert.ok(pending && pending.t === 'term.ctl.state',
-      'poll ' + i + ' answers step-up-pending; last frames: ' + JSON.stringify(a.frames.slice(-3)));
-    assert.equal(pending.acquireChallengeId, chal.acquireChallengeId, 'the same challenge survives polling');
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(a.frames.findLast((f) => f.t === 'term.ctl.state')?.state, 'refused-held', 'poll ' + i);
   }
-  assert.deepEqual(h.auditRows.filter(r => r.event === 'step-up-consume-outcome' && r.reason === 'step-up-pending').map(r => r.outcome),
-    ['pending', 'pending', 'pending']);
-  assert.equal(h.trunkFrames.filter((f) => f.t === 'term.ctl' && f.action === 'acquire').length, 0,
-    'no acquire is forwarded while the proof is pending');
-  assert.equal(a.frames.some((f) => f.t === 'term.ctl.state' && f.state === 'granted'), false, 'no grant appears');
+  assert.equal(h.trunkFrames.filter((f) => f.t === 'term.ctl' && f.action === 'acquire').length, 1,
+    'exactly one acquire is forwarded');
 
-  // The callback completes: exactly one consumption succeeds and one grant is installed.
-  await h.acquireWithStepUp(a, trunkCh, jti1, 1);
-  assert.equal(h.trunkFrames.filter((f) => f.t === 'term.ctl' && f.action === 'acquire').length, 1);
+  h.trunk.receive({
+    t: 'term.ctl.state', ch: trunkCh, sid: 'sess-1', generation: 1, incarnation: 'inc-1',
+    state: 'granted', epoch: 1,
+  });
   assert.equal(a.frames.findLast((f) => f.t === 'term.ctl.state' && f.state === 'granted')?.state, 'granted');
 
-  // Replaying the spent challenge is refused even though the connection now holds a grant.
+  // A legacy acquireChallengeId while holding the lease is held like any
+  // second acquire: ignored as proof, never forwarded again.
   a.conn.receive({
     t: 'term.ctl', ch: 2, sid: 'sess-1', generation: 1, incarnation: 'inc-1',
-    action: 'acquire', acquireChallengeId: chal.acquireChallengeId,
+    action: 'acquire', acquireChallengeId: 'chal-spent',
   });
   await new Promise((r) => setTimeout(r, 15));
   const replay = a.frames.findLast((f) => f.t === 'term.ctl.state');
   assert.ok(replay && replay.t === 'term.ctl.state');
-  assert.notEqual(replay.state, 'granted');
-  assert.equal(h.trunkFrames.filter((f) => f.t === 'term.ctl' && f.action === 'acquire').length, 1,
-    'the spent challenge never forwards again');
+  assert.equal(replay.state, 'refused-held');
+  assert.equal(h.trunkFrames.filter((f) => f.t === 'term.ctl' && f.action === 'acquire').length, 1);
 
   const drained = h.broker.drain();
   h.clock.advance(5_000);
   await drained;
 });
 
-test('r4 M2/M8: a proof consumption completing after the ceremony was cancelled installs no grant and forwards nothing', async () => {
+test('r4 M8: an invalidation during a forwarded acquire installs no lease, and a killed broker forwards nothing more', async () => {
   const h = makeBrokerHarness();
   const a = h.connectBrowser();
-  h.openChannel(a.conn);
+  const trunkCh = h.openChannel(a.conn)!;
 
-  // Mint the challenge, arm the matching proof, and start the consumption.
   a.conn.receive({ t: 'term.ctl', ch: 2, sid: 'sess-1', generation: 1, incarnation: 'inc-1', action: 'acquire' });
-  const chal = a.frames.findLast((f) => f.t === 'term.ctl.state' && f.state === 'refused-step-up-required');
-  assert.ok(chal && chal.t === 'term.ctl.state' && chal.acquireChallengeId);
-  const targetId = buildOperateAcquireTargetId('remote-preprod', a.conn.connectionId, chal.acquireChallengeId);
-  h.proofSource.put({
-    jti: jti1,
-    siteSessionId: h.session.siteSessionId,
-    userId: h.session.userId,
-    purpose: 'operate-acquire',
-    targetId,
-    binding: { kind: 'connection', value: a.conn.connectionId },
-    expiresAtMs: h.clock.now() + 300_000,
-    authorizationExpiresAtMs: h.session.expiresAt,
-    acr: passkeyFreshAcr,
-    amr: ['hwk', 'user', 'mfa'],
-    authTime: Math.floor(h.clock.now() / 1000),
-    issuedAtMs: h.clock.now(),
-    meshId: h.session.meshId,
-    tenantId: h.session.tenantId,
-  });
-  a.conn.receive({
-    t: 'term.ctl', ch: 2, sid: 'sess-1', generation: 1, incarnation: 'inc-1',
-    action: 'acquire', acquireChallengeId: chal.acquireChallengeId,
-  });
-  // Cancel the ceremony synchronously (M8 restrictive transition) while the
-  // consumption is still in flight.
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(h.trunkFrames.filter((f) => f.t === 'term.ctl' && f.action === 'acquire').length, 1);
+
+  // The M8 transition lands while the workstation answer is in flight; the
+  // late granted installs no lease.
   h.broker.invalidateAuthorizations('killed');
-  await new Promise((r) => setTimeout(r, 40));
+  h.trunk.receive({
+    t: 'term.ctl.state', ch: trunkCh, sid: 'sess-1', generation: 1, incarnation: 'inc-1',
+    state: 'granted', epoch: 1,
+  });
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(a.frames.some((f) => f.t === 'term.ctl.state' && f.state === 'granted'), false);
 
-  assert.equal(a.frames.some((f) => f.t === 'term.ctl.state' && f.state === 'granted'), false,
-    'a cancelled ceremony never installs a grant, even when its proof was durably consumed');
-  assert.equal(h.trunkFrames.filter((f) => f.t === 'term.ctl' && f.action === 'acquire').length, 0,
-    'nothing is forwarded after cancellation');
-
-  // The cancelled challenge is terminal: a retry is refused and mints a fresh one.
+  // Killed stays killed: a retry is refused with no challenge and no forward.
   a.conn.receive({
     t: 'term.ctl', ch: 2, sid: 'sess-1', generation: 1, incarnation: 'inc-1',
-    action: 'acquire', acquireChallengeId: chal.acquireChallengeId,
+    action: 'acquire', acquireChallengeId: 'chal-cancelled',
   });
   await new Promise((r) => setTimeout(r, 15));
   const retry = a.frames.findLast((f) => f.t === 'term.ctl.state');
   assert.ok(retry && retry.t === 'term.ctl.state');
-  assert.notEqual(retry.state, 'granted');
-  assert.notEqual(retry.acquireChallengeId, chal.acquireChallengeId,
-    'the cancelled challenge is never revived; a fresh ceremony is issued');
+  assert.deepEqual([retry.state, retry.reason], ['refused-step-up-required', 'killed']);
+  assert.equal(retry.acquireChallengeId, undefined, 'no ceremony is minted for routine control');
+  assert.equal(h.trunkFrames.filter((f) => f.t === 'term.ctl' && f.action === 'acquire').length, 1);
 
   const drained = h.broker.drain();
   h.clock.advance(5_000);
@@ -1568,7 +1494,7 @@ for (const race of ['kill', 'quarantine', 'expiry', 'takeover', 'opt-out', 'revi
       },
     };
     assert.equal(await h.broker.mutateChat(h.session, view, command), 403);
-    await h.acquireWithStepUp(client, ch, jti1, 1);
+    await h.acquireSilently(client, ch, 1);
     assert.equal(await h.broker.mutateChat(h.session, view, { ...command, epoch: 2 }), 403);
     assert.equal(await h.broker.mutateChat(h.session, view, { ...command, byteCount: 8193 }), 413);
     const pending = h.broker.mutateChat(h.session, view, command);
@@ -1616,7 +1542,7 @@ async function controlledChat() {
   const client = h.connectBrowser();
   const ch = h.openChannel(client.conn)!;
   const ref = client.frames.find(f => f.t === 'term.opened')!.chatViewRef;
-  await h.acquireWithStepUp(client, ch, jti1, 1);
+  await h.acquireSilently(client, ch, 1);
   const app = new Hono();
   const views = new ChatViews();
   const store = new VolatileCommands();
