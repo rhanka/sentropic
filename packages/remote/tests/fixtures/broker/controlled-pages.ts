@@ -1,5 +1,6 @@
-// Pages of one signed-in owner that take control through a real step-up gate.
-// The proof lives 300 s, as the auth library mints it, on the injected clock.
+// Pages of one signed-in owner that take control through a gated broker.
+// Routine control is issued from the verified passkey site session: no
+// challenge is minted and no step-up proof is consumed on acquire.
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { BrokerAudit } from '../../../src/audit/broker.ts';
@@ -10,14 +11,11 @@ import type {
   BrowserFrame, BrowserRecord, BrowserSession, ControlState, TrunkFrame, TrunkRecord,
 } from '../../../src/broker/protocol.ts';
 import type { CatalogueRow } from '../../../src/catalogue/read-model.ts';
-import { buildOperateAcquireTargetId, passkeyFreshAcr } from '../../../src/ports/remote.ts';
 import { InMemoryControlStateStore } from '../../../src/server/control-state-store.ts';
 import { createStepUpGate } from '../../../src/server/step-up.ts';
-import type { StepUpProof } from '../../../src/server/step-up.ts';
 import { attachment, b64, Clock, Socket, terminal } from './scenario.ts';
 
 export const minute = 60_000;
-export const proofMs = 5 * minute;
 const { sid } = terminal;
 export const settle = async () => { for (let i = 0; i < 20; i++) await new Promise<void>((done) => setImmediate(done)); };
 
@@ -25,16 +23,18 @@ export const settle = async () => { for (let i = 0; i < 20; i++) await new Promi
 export const second = { sid: 'sid-2', generation: 'gen-host-1', incarnation: 'host-2' };
 
 export function controlledPages(
-  options: { sessionMs?: number } & Pick<RemoteBrokerOptions, 'verifyWorkspace' | 'personalWorkspace'> = {},
+  options: { sessionMs?: number; v1ExpiresAtMs?: number } &
+    Pick<RemoteBrokerOptions, 'verifyWorkspace' | 'personalWorkspace'> = {},
 ) {
   const clock = new Clock();
   clock.advance(Date.parse('2026-12-21T12:00:00.000Z'));
   const session: BrowserSession = {
     siteSessionId: 'site-1', expiresAt: clock.now() + (options.sessionMs ?? 8 * 60 * minute),
     meshId: attachment.meshId, tenantId: attachment.tenantId, userId: attachment.userId, loginJti: randomUUID(),
+    passkeyVerified: true,
   };
-  // What the site waits for while it judges a request: its own health, each audit
-  // event that must be written first, and the passkey proof.
+  // What the site waits for while it judges a request: its own health, and
+  // each audit event that must be written first.
   const held = new Map<string, Promise<void>>();
   const wait = async (point: string) => {
     const gate = held.get(point);
@@ -50,20 +50,23 @@ export function controlledPages(
   }
   /** Changed by a test: the health of the site, and the right of the link to be operated. */
   const site = { healthy: true, mayOperate: true };
-  const proofs = new Map<string, StepUpProof>();
-  const spent = new Set<string>();
+  // A read counter proves routine acquire consumes no step-up proof: the
+  // broker must never consult this source for `term.ctl` acquire.
+  const proofReads = { count: 0 };
   const stepUpGate = createStepUpGate({
     clock,
-    proofSource: { readProof: async ({ targetId }) => { await wait('proof'); return proofs.get(targetId) ?? null; } },
-    jtiStore: { consumeOnce: async (jti) => !spent.has(jti) && Boolean(spent.add(jti)), isReady: () => true },
+    proofSource: { readProof: async () => { proofReads.count++; await wait('proof'); return null; } },
+    jtiStore: { consumeOnce: async () => true, isReady: () => true },
   });
   const receipts: BrokerReceipt[] = [];
   const audit = new BrokerAudit({ log: (receipt) => { receipts.push(receipt); }, metric() {}, audit: {
     isReady: () => true, append: async ({ event }) => { await wait(event); },
   } });
+  const controlState = new InMemoryControlStateStore({ now: clock.now });
   const broker = new RemoteBroker(clock, audit, {
-    stepUpGate, durableAudit: true, termInBatchMs: 0, controlState: new InMemoryControlStateStore({ now: clock.now }),
+    stepUpGate, durableAudit: true, termInBatchMs: 0, controlState,
     canMutate: async () => { await wait('health'); return site.healthy; },
+    ...(options.v1ExpiresAtMs === undefined ? {} : { v1ExpiresAtMs: options.v1ExpiresAtMs }),
     ...(options.verifyWorkspace ? { verifyWorkspace: options.verifyWorkspace } : {}),
     ...(options.personalWorkspace ? { personalWorkspace: options.personalWorkspace } : {}),
   });
@@ -130,24 +133,10 @@ export function controlledPages(
         node.opened(ch, undefined, shown);
         return ch;
       },
-      /** One click on « Take control ». */
-      async take(acquireChallengeId?: string) {
-        send({ t: 'term.ctl', ch: 2, ...terminal, action: 'acquire', ...(acquireChallengeId ? { acquireChallengeId } : {}) });
+      /** One click on « Take control »: no challenge, no ceremony. */
+      async take() {
+        send({ t: 'term.ctl', ch: 2, ...terminal, action: 'acquire' });
         await settle();
-      },
-      /** The passkey ceremony of the challenge the page was last given. */
-      confirm(change: Partial<StepUpProof> = {}) {
-        const challenge = (state() as { acquireChallengeId?: string }).acquireChallengeId;
-        assert.ok(challenge, 'the broker asked for a passkey');
-        const targetId = buildOperateAcquireTargetId(attachment.meshId, link.connectionId, challenge);
-        const proof: StepUpProof = {
-          jti: randomUUID(), siteSessionId: own.siteSessionId, userId: own.userId, purpose: 'operate-acquire',
-          targetId, expiresAtMs: clock.now() + proofMs, acr: passkeyFreshAcr, amr: ['hwk', 'user', 'mfa'],
-          authTime: Math.floor(clock.now() / 1000), issuedAtMs: clock.now(),
-          meshId: attachment.meshId, tenantId: attachment.tenantId, ...change,
-        };
-        proofs.set(targetId, proof);
-        return { challenge, proof };
       },
       async type(epoch: number, origin: 'user' | 'terminal-reply' = 'user', text = 'a') {
         const inSeq = (inputs.get(epoch) ?? 0) + 1;
@@ -166,22 +155,20 @@ export function controlledPages(
     return (frame as { leaseExpiresAtMs?: number }).leaseExpiresAtMs!;
   }
 
-  /** A page in control at epoch 1 after one passkey ceremony. */
+  /** A page in control at epoch 1, acquired silently from the sign-in. */
   async function inControl() {
     // The catalogue travels only while a page watches.
     const owner = page();
     const node = workstation();
     const ch = owner.open(node);
     await owner.take();
-    const { challenge, proof } = owner.confirm();
-    await owner.take(challenge);
     const deadline = granted(node, 1);
     assert.equal(owner.state().state, 'granted');
-    return { node, owner, ch, challenge, proof, deadline };
+    return { node, owner, ch, deadline };
   }
 
   const typed = (node: ReturnType<typeof workstation>) => node.socket.all('term.in').length;
   const releases = (node: ReturnType<typeof workstation>) =>
     node.socket.all('term.ctl').filter(({ action }) => action === 'release').length;
-  return { broker, clock, session, site, spent, receipts, hold, row, workstation, page, granted, inControl, typed, releases };
+  return { broker, clock, session, site, controlState, proofReads, receipts, hold, row, workstation, page, granted, inControl, typed, releases };
 }

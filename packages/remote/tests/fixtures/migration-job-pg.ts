@@ -51,10 +51,7 @@ export async function blockedBackend(actor: pg.Client, previous = 0) {
 
 export async function take(t: TestContext, live: LiveRuntime) {
   const phone = await tab(t, live, 's1');
-  const challenge = await phone.startCeremony();
-  assert.equal((await live.request(live.provider.approve(challenge.location, Date.now()))).status, 303);
-  const grant = await phone.retry(challenge.id);
-  assert.equal(grant.state, 'granted');
+  const grant = await phone.acquireGranted();
   let sequence = 0;
   return () => phone.type(Number(grant.epoch), ++sequence);
 }
@@ -321,7 +318,7 @@ export function migrationJobFixture(suffix: keyof typeof fixtureDatabases) {
   async function controlledSite(t: TestContext, pool?: BrokerGenerationPool) {
     await setup();
     const site = await timedSite(t, pool);
-    const { live, clock } = site;
+    const { live } = site;
     await site.activate();
     const { tenantId, ownerUserId: userId } = live.config;
     await asMigration(client => seedWorkspace(client, { tenantId, userId, workspaceId: 'ws-live', name: 'Live' }));
@@ -330,10 +327,7 @@ export function migrationJobFixture(suffix: keyof typeof fixtureDatabases) {
     phone.credit();
     await desk.opening();
     async function acquire() {
-      const challenge = await phone.startCeremony();
-      assert.equal((await live.request(live.provider.approve(challenge.location, clock.now()))).status, 303);
-      const grant = await phone.retry(challenge.id);
-      assert.equal(grant.state, 'granted');
+      const grant = await phone.acquireGranted();
       return Number(grant.epoch);
     }
     return { ...site, desk, phone, acquire, epoch: await acquire() };

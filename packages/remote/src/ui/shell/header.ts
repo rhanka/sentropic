@@ -1,6 +1,7 @@
+import { createPhoneMenu } from '../../../../site-header/src/phone-menu.ts';
 import { disclosure } from '../ds/controls.ts';
 import { icon } from '../ds/icons.ts';
-import { chosenLocale, localeOf, preferredLocale, rememberLocale, setLabel, setText } from '../i18n/text.ts';
+import { chosenLocale, localeOf, preferredLocale, rememberLocale, setLabel, setText, t } from '../i18n/text.ts';
 import type { Locale } from '../i18n/text.ts';
 
 export interface HeaderOptions {
@@ -21,11 +22,11 @@ const LANGUAGES = ['fr', 'en', undefined] as const;
 
 /** The first letters of the two first words of an address. */
 const initials = (email: string) => email.split('@')[0].split(/[^\p{L}\p{N}]+/u).filter(Boolean)
-  .slice(0, 2).map((word) => word[0]).join('').toUpperCase();
+  .slice(0, 2).map((word) => [...word][0]).join('').toUpperCase() || 'U';
 
 /**
  * The one bar of the site, in the order of the design system: brand, services, then all the way
- * right safety, language and identity. Remote declares no service: their place is after the brand.
+ * right language and identity. Remote declares no service: their place is after the brand.
  */
 export function siteHeader(doc: Document, options: HeaderOptions) {
   const win = doc.defaultView;
@@ -44,14 +45,6 @@ export function siteHeader(doc: Document, options: HeaderOptions) {
   brand.append(Object.assign(make('img', 'st-appChrome__brandMark'), { src: '/assets/SENT-logo-squared.svg', alt: '' }), names);
   logo.append(brand);
   const end = make('div', 'st-appHeader__actions remote-bar-end');
-
-  // Safety: an icon and its words at every width, one tap to the review, never disabled.
-  const stop = Object.assign(make('button', 'st-button st-button--sm st-button--danger st-appChrome__safety remote-touch remote-stop'), { type: 'button' });
-  const stopText = make('span');
-  setText(stopText, 'stop.all');
-  setLabel(stop, 'stop.allName');
-  stop.append(icon(doc, 'siren'), stopText);
-  stop.addEventListener('click', () => { languages.close(); account.close(); options.stop(); });
 
   const locale = make('div', 'st-appChrome__localeWrap st-appChrome__menuWrap');
   const language = Object.assign(make('button', 'st-appChrome__control st-appHeader__control remote-touch'), { type: 'button' });
@@ -90,30 +83,47 @@ export function siteHeader(doc: Document, options: HeaderOptions) {
   }
   const failure = Object.assign(make('p', 'st-field__error remote-identity-text'), { hidden: true });
   failure.setAttribute('role', 'alert');
-  const leave = Object.assign(make('button', 'st-identityMenu__item remote-touch remote-line'), { type: 'button' });
+  const item = () => Object.assign(make('button', 'st-identityMenu__item remote-touch remote-line'), { type: 'button' });
+  const stop = item();
+  const stopText = make('span');
+  setText(stopText, 'stop.all');
+  setLabel(stop, 'stop.allName');
+  stop.append(icon(doc, 'siren'), stopText);
+  stop.addEventListener('click', () => { account.close(); options.stop(); });
+  const leave = item();
   const leaveText = make('span');
   setText(leaveText, 'account.signOut');
   leave.append(icon(doc, 'signOut'), leaveText);
+  const phone = createPhoneMenu(doc);
   let leaving = false;
-  const wait = (value: boolean) => { leaving = value; leave.setAttribute('aria-busy', String(value)); };
+  let stopping = false;
+  const wait = (value: boolean) => {
+    leaving = value;
+    leave.setAttribute('aria-busy', String(value));
+    phone.panel.querySelector('button:last-child.site-phone-menu__action')?.setAttribute('aria-busy', String(value));
+  };
   leave.addEventListener('click', () => {
     if (leaving) return;
     wait(true);
     failure.hidden = true;
+    phone.setError('');
     void options.signOut().then((failed) => {
       wait(false);
       failure.hidden = !failed;
-      if (failed) setText(failure, 'account.signOutFailed');
+      if (failed) {
+        setText(failure, 'account.signOutFailed');
+        phone.setError(t(doc, 'account.signOutFailed'));
+      } else phone.close();
     });
   });
-  panel.append(who, failure, make('div', 'st-identityMenu__divider'), leave);
+  panel.append(who, failure, make('div', 'st-identityMenu__divider'), stop, leave);
   menu.append(person, panel);
   const account = disclosure(person, panel);
   identity.append(menu);
 
-  end.append(stop, locale, identity);
+  end.append(locale, identity, phone.trigger);
   bar.append(logo, end);
-  root.append(bar);
+  root.append(bar, phone.panel);
 
   function choose(choice: Locale | undefined) {
     rememberLocale(win, choice);
@@ -126,6 +136,22 @@ export function siteHeader(doc: Document, options: HeaderOptions) {
     code.textContent = now;
     setLabel(language, 'language.current', 'aria-label', { code: now });
     const chosen = chosenLocale(win);
+    phone.update({
+      accountLabel: t(doc, 'account.menu'),
+      initials: initials(options.email),
+      closeLabel: t(doc, 'account.close'),
+      languageLabel: t(doc, 'language.label'),
+      languages: ([undefined, 'fr', 'en'] as const).map((choice) => ({
+        label: t(doc, `language.${choice ?? 'browser'}`),
+        run: () => choose(choice),
+        icon: choice ? undefined : 'globe',
+        pressed: choice === chosen,
+      })),
+      actions: [
+        { label: t(doc, 'stop.remote'), run: () => options.stop(), icon: 'stop', busy: stopping },
+        { label: t(doc, 'account.signOut'), run: () => leave.click(), icon: 'logout', keepOpen: true, busy: leaving },
+      ],
+    });
     for (const { choice, line, mark } of lines) {
       line.classList.toggle('is-active', choice === chosen);
       line.setAttribute('aria-pressed', String(choice === chosen));
@@ -136,8 +162,12 @@ export function siteHeader(doc: Document, options: HeaderOptions) {
   return {
     root,
     /** One request at a time: the button stays, and a new tap shows where the last one is. */
-    busy(value: boolean) { stop.setAttribute('aria-busy', String(value)); },
+    busy(value: boolean) {
+      stopping = value;
+      stop.setAttribute('aria-busy', String(value));
+      phone.panel.querySelector('.site-phone-menu__action--separated')?.setAttribute('aria-busy', String(stopping));
+    },
     /** Closes the menus, and with them the listeners they hold on the page. */
-    dispose() { languages.close(); account.close(); },
+    dispose() { languages.close(); account.close(); phone.close(); },
   };
 }
