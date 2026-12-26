@@ -36,10 +36,12 @@ test('one request at a time: a late answer never speaks for a later one', async 
   await owner.take();
   const asked = () => node.socket.all('term.ctl').filter(({ action }) => action === 'acquire').length;
   assert.equal(asked(), 1);
+  const states = () => owner.socket.all('term.ctl.state').map(({ state }) => state);
+  assert.deepEqual(states(), ['refused-held'], 'only the duplicate acquire was refused');
   node.states(ch, 'refused-held', 7);
-  assert.equal(owner.socket.all('term.ctl.state').length, 0, 'an epoch that is not the current one answers nothing');
+  assert.deepEqual(states(), ['refused-held'], 'an epoch that is not the current one answers nothing');
   h.clock.advance(30_000);
-  assert.equal(owner.state().state, 'refused-held');
+  assert.deepEqual(states(), ['refused-held', 'refused-held'], 'the original acquire times out');
   await owner.take();
   assert.equal(asked(), 1, 'not sent while the first one has no answer');
   const seen = owner.socket.frames.length;
@@ -139,13 +141,16 @@ test('while a new list is checked, what it withdraws counts no more', async () =
     await settle();
     const ch = owner.open(node);
     await owner.take();
+    assert.equal(node.socket.last('term.ctl').action, 'acquire');
     let checked = () => {};
     checking = new Promise<void>((done) => { checked = done; });
     if (change === 'removed') node.changes({ removes: [terminal.sid] });
     else node.changes({ upserts: [h.row(terminal, change === 'inoperable' ? { operable: false } : { shareRevision: 'revision-2' })] });
     // The answer to the request asked before the change arrives during the check.
     node.receive({ t: 'term.ctl.state', ch, ...terminal, state: 'granted', epoch: 1 });
-    assert.notEqual(owner.state().state, 'granted', change);
+    assert.equal(owner.socket.all('term.ctl.state').some(({ state }) => state === 'granted'), false, change);
+    if (change === 'removed') assert.equal(owner.socket.last('term.exit').reason, 'not-opted-in');
+    else assert.equal(owner.state().state, 'refused-step-up-required', change);
     // A row that is gone closes the terminal: there is no lease to give back.
     assert.equal(h.releases(node), change === 'removed' ? 0 : 1, `${change}: the lease goes back`);
     const other = h.page();
@@ -170,20 +175,26 @@ test('an input still being recorded when its page leaves ends nothing: the lease
   }
 });
 
-test('a late close of a socket replaced under the same id leaves the tickets of the new one', async () => {
+test('a late close of a socket replaced under the same id leaves the grant and acquire of the new one', async () => {
   const h = controlledPages();
   const { node, owner } = await h.inControl();
   owner.drop();
   // Its lease keeps the connection: the page comes back under the same id.
   const back = h.page(owner.id);
   assert.equal(back.id, owner.id);
-  back.open(node, second, 3);
+  assert.equal(back.grant(), false, 'the new socket starts without a grant');
+  const ch = back.open(node, second, 3);
+  const intent = h.hold('term-ctl-intent');
   back.send({ t: 'term.ctl', ch: 3, ...second, action: 'acquire' });
   await settle();
   assert.equal(back.grant(), true, 'the new socket holds its grant');
+  const asked = () => node.socket.all('term.ctl').filter((frame) => frame.ch === ch && frame.action === 'acquire');
+  assert.equal(asked().length, 0, 'the new acquire is still waiting for audit');
   owner.drop();
-  assert.equal(back.grant(), true, 'a late close of the replaced socket leaves the new one');
-  assert.equal(node.socket.all('term.ctl').filter(({ action }) => action === 'acquire').length, 1);
+  await intent.go();
+  assert.equal(asked().length, 1, 'the new grant still authorizes forwarding');
+  node.receive({ t: 'term.ctl.state', ch, ...second, state: 'granted', epoch: 1 });
+  assert.deepEqual([back.state().state, back.state().epoch], ['granted', 1]);
 });
 
 test('a drain answers the request that waits for the workstation before what was written is flushed', async () => {
