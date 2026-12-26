@@ -8,17 +8,23 @@ export const createFeedbacksWriteLimiter = (options: {
 } = {}): FeedbacksWriteLimiter => {
   const limit = options.limit ?? FEEDBACKS_WRITE_LIMIT_PER_MINUTE;
   const now = options.now ?? Date.now;
-  const windows = new Map<string, { readonly minute: number; count: number }>();
+  const counts = new Map<string, number>();
+  let window = -Infinity;
+  let expiry: ReturnType<typeof setTimeout> | undefined;
   return Object.freeze({
     async consume(accountId: string): Promise<boolean> {
-      const minute = Math.floor(now() / 60_000);
-      const current = windows.get(accountId);
-      if (!current || current.minute !== minute) {
-        windows.set(accountId, { minute, count: 1 });
-        return true;
+      const at = now();
+      const minute = Math.floor(at / 60_000);
+      if (minute !== window) {
+        counts.clear();
+        window = minute;
+        clearTimeout(expiry);
+        expiry = setTimeout(() => counts.clear(), (minute + 1) * 60_000 - at);
+        expiry.unref();
       }
-      if (current.count >= limit) return false;
-      current.count += 1;
+      const count = counts.get(accountId) ?? 0;
+      if (count >= limit) return false;
+      counts.set(accountId, count + 1);
       return true;
     },
   });

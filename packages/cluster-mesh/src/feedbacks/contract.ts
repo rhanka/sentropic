@@ -20,6 +20,7 @@ export interface FeedbackRating {
   readonly stars: number;
   readonly text: string | null;
   readonly textState: FeedbackTextState | null;
+  readonly version: string | null;
   /** Grows at each change of the text; 0 while the row carries no text. */
   readonly textRevision: number;
   /** Date of the last text change, or null while the row carries no text. */
@@ -111,11 +112,13 @@ export type FeedbackErrorCode =
   | 'invalid_target'
   | 'invalid_rating'
   | 'invalid_text'
+  | 'invalid_version'
   | 'invalid_cursor'
   | 'invalid_decision'
   | 'stale_revision'
   | 'batch_too_large'
   | 'unauthenticated'
+  | 'adult_required'
   | 'denied'
   | 'text_not_allowed'
   | 'forbidden'
@@ -136,14 +139,24 @@ export class FeedbackError extends Error {
 }
 
 const SEGMENT_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+const TARGET_ID_PATTERN = /^[A-Za-z0-9._-]{1,128}$/;
+const VERSION_PATTERN = /^[A-Za-z0-9._-]{1,32}$/;
 
 export const isFeedbackSegment = (value: unknown): value is string =>
   typeof value === 'string' && SEGMENT_PATTERN.test(value);
 
+export const isFeedbackTargetId = (value: unknown): value is string =>
+  typeof value === 'string' && TARGET_ID_PATTERN.test(value);
+
+export const requireFeedbackVersion = (value: unknown): string => {
+  if (typeof value !== 'string' || !VERSION_PATTERN.test(value)) throw new FeedbackError('invalid_version', 400);
+  return value;
+};
+
 export const requireFeedbackTarget = (value: unknown): FeedbackTarget => {
   if (typeof value !== 'object' || value === null) throw new FeedbackError('invalid_target', 400);
   const { app, kind, id } = value as Record<string, unknown>;
-  if (!isFeedbackSegment(app) || !isFeedbackSegment(kind) || !isFeedbackSegment(id)) {
+  if (!isFeedbackSegment(app) || !isFeedbackSegment(kind) || !isFeedbackTargetId(id)) {
     throw new FeedbackError('invalid_target', 400);
   }
   return Object.freeze({ app, kind, id });
@@ -165,7 +178,7 @@ export const normalizeFeedbackText = (value: unknown): string | null | undefined
   if (value === null) return null;
   if (typeof value !== 'string') throw new FeedbackError('invalid_text', 400);
   const trimmed = value.trim();
-  if (trimmed.length === 0 || trimmed.length > FEEDBACKS_TEXT_MAX_LENGTH) {
+  if (trimmed.length === 0 || trimmed.length > FEEDBACKS_TEXT_MAX_LENGTH || trimmed.includes('\0')) {
     throw new FeedbackError('invalid_text', 400);
   }
   return trimmed;
@@ -209,7 +222,7 @@ export const requireFeedbackActor = (value: unknown): FeedbackDecisionActor => {
 export const FEEDBACKS_CONTRACT_DIGEST = createHash('sha256')
   .update(
     JSON.stringify([
-      'feedbacks-contract-v3',
+      'feedbacks-contract-v4',
       FEEDBACKS_TEXT_MAX_LENGTH,
       FEEDBACKS_WRITE_LIMIT_PER_MINUTE,
       ['received', 'approved', 'refused'],
