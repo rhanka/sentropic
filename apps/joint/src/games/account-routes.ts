@@ -23,7 +23,7 @@ export function mountAccountRoutes(app: Hono, api: string, data: GamesData, logi
   app.post(`${api}/me/age`, async (c) => {
     const session = await login.readSession(c.req.raw);
     if (!session) return gamesError(c, 'unauthenticated', 401);
-    if ((await readJsonBody(c.req)).adult !== true) return gamesError(c, 'adult_required', 403);
+    if ((await readJsonBody(c.req.raw)).adult !== true) return gamesError(c, 'adult_required', 403);
     return c.json(ageDto(await data.declare(session.userId)));
   });
 
@@ -38,7 +38,7 @@ export function mountAccountRoutes(app: Hono, api: string, data: GamesData, logi
   app.post(`${api}/me/erase`, async (c) => {
     const session = await login.readSession(c.req.raw);
     if (!session) return gamesError(c, 'unauthenticated', 401);
-    await readJsonBody(c.req);
+    await readJsonBody(c.req.raw);
     const account = await data.find(session.userId);
     if (account) await data.erase(account);
     const ended = await end(c.req.raw);
@@ -50,7 +50,7 @@ export function mountAccountRoutes(app: Hono, api: string, data: GamesData, logi
 
   app.post(`${api}/session/end`, async (c) => {
     if (!await login.readSession(c.req.raw)) return gamesError(c, 'unauthenticated', 401);
-    await readJsonBody(c.req);
+    await readJsonBody(c.req.raw);
     const ended = await end(c.req.raw);
     if (ended.status !== 303) return gamesError(c, 'internal', 500);
     const response = c.body(null, 204);

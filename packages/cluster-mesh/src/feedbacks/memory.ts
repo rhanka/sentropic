@@ -68,8 +68,8 @@ const exposedRating = (row: StoredRating): FeedbackRating => Object.freeze({
   text: row.text,
   textState: row.textState,
   version: row.version,
-  textRevision: row.textRevision,
-  textChangedAt: row.textChangedAt,
+  revision: row.revision,
+  changedAt: row.changedAt,
   createdAt: row.createdAt,
   updatedAt: row.updatedAt,
 });
@@ -160,7 +160,7 @@ export const createMemoryFeedbacksStorage = (): FeedbacksStorage => {
     if (!isReasonCode(input.reasonCode)) return { status: 'invalid_entry' };
     const selfDecision = actor.ref === existing.accountId && !(actor.kind === 'human' && actor.isModerator === true);
     if (selfDecision) return { status: 'forbidden' };
-    if (requireFeedbackRevision(input.expectedRevision) !== existing.textRevision || existing.textState !== (input.expectedState ?? 'received')) {
+    if (requireFeedbackRevision(input.expectedRevision) !== existing.revision || existing.textState !== (input.expectedState ?? 'received')) {
       return { status: 'stale_revision' };
     }
     const row: StoredRating = Object.freeze({ ...existing, textState: input.verdict, updatedAt: input.now });
@@ -171,7 +171,7 @@ export const createMemoryFeedbacksStorage = (): FeedbacksStorage => {
         target: existing.target,
         accountId: existing.accountId,
         reference: existing.reference,
-        revision: existing.textRevision,
+        revision: existing.revision,
         verdict: input.verdict,
         actorKind: actor.kind,
         actorRef: actor.ref,
@@ -221,20 +221,20 @@ export const createMemoryFeedbacksStorage = (): FeedbacksStorage => {
       const existing = rows.get(key);
       let text = existing?.text ?? null;
       let textState: FeedbackTextState | null = existing?.textState ?? null;
-      let textRevision = existing?.textRevision ?? 0;
-      let textChangedAt: string | null = existing?.textChangedAt ?? null;
+      let revision = existing?.revision ?? 0;
+      let changedAt: string | null = existing?.changedAt ?? null;
       const submittedText = normalizeFeedbackText(input.text);
       if (submittedText !== undefined) {
         if (submittedText === null) {
-          if (text !== null) textRevision += 1;
+          if (text !== null) revision += 1;
           text = null;
           textState = null;
-          textChangedAt = null;
+          changedAt = null;
         } else if (submittedText !== text) {
           text = submittedText;
           textState = 'received';
-          textRevision += 1;
-          textChangedAt = now;
+          revision += 1;
+          changedAt = now;
         } else if (textState === null) {
           textState = 'received';
         }
@@ -247,8 +247,8 @@ export const createMemoryFeedbacksStorage = (): FeedbacksStorage => {
         version: input.version === undefined ? null : requireFeedbackVersion(input.version),
         text,
         textState: text === null ? null : textState,
-        textRevision,
-        textChangedAt: text === null ? null : textChangedAt,
+        revision,
+        changedAt: text === null ? null : changedAt,
         createdAt: existing?.createdAt ?? now,
         updatedAt: now,
       });
@@ -343,8 +343,8 @@ export const createMemoryFeedbacksStorage = (): FeedbacksStorage => {
           stars: row.stars,
           text: row.text,
           textState: row.textState as FeedbackTextState,
-          revision: row.textRevision,
-          changedAt: row.textChangedAt,
+          revision: row.revision,
+          changedAt: row.changedAt,
           updatedAt: row.updatedAt,
         }),
       );
@@ -357,16 +357,16 @@ export const createMemoryFeedbacksStorage = (): FeedbacksStorage => {
       requireRatingCursor(page.cursor, (row) => row.target.app === app);
       const position = decodeRatingCursor(page.cursor ?? undefined);
       const waiting = [...rows.values()]
-        .filter((row) => row.target.app === app && row.text !== null && row.textState === 'received' && row.textChangedAt !== null)
+        .filter((row) => row.target.app === app && row.text !== null && row.textState === 'received' && row.changedAt !== null)
         .sort((a, b) => {
-          if (a.textChangedAt !== b.textChangedAt) return (a.textChangedAt as string) < (b.textChangedAt as string) ? -1 : 1;
+          if (a.changedAt !== b.changedAt) return (a.changedAt as string) < (b.changedAt as string) ? -1 : 1;
           const ka = feedbackWaitingKey(a);
           const kb = feedbackWaitingKey(b);
           return ka < kb ? -1 : ka > kb ? 1 : 0;
         })
         .filter((row) => position === null ||
-          (row.textChangedAt as string) > position.updatedAt ||
-          (row.textChangedAt === position.updatedAt && feedbackWaitingKey(row) > position.id));
+          (row.changedAt as string) > position.updatedAt ||
+          (row.changedAt === position.updatedAt && feedbackWaitingKey(row) > position.id));
       const slice = waiting.slice(0, page.limit);
       const last = slice[slice.length - 1];
       return {
@@ -374,11 +374,11 @@ export const createMemoryFeedbacksStorage = (): FeedbacksStorage => {
           reference: row.reference,
           target: row.target,
           text: row.text as string,
-          revision: row.textRevision,
-          changedAt: row.textChangedAt as string,
+          revision: row.revision,
+          changedAt: row.changedAt as string,
         })),
         nextCursor: waiting.length > page.limit && last !== undefined
-          ? encodeFeedbackCursor(last.textChangedAt as string, feedbackWaitingKey(last))
+          ? encodeFeedbackCursor(last.changedAt as string, feedbackWaitingKey(last))
           : null,
       };
     },

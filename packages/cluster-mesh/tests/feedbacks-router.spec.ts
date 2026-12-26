@@ -61,7 +61,60 @@ const writeRating = (
 
 const chessQuery = 'app=catalog&kind=game&id=chess';
 
+const chunkedRequest = (path: string, method: string, account: string, chunks: readonly Uint8Array[]) => {
+  let read = 0;
+  const cancel = vi.fn();
+  const body = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      const chunk = chunks[read++];
+      if (chunk) controller.enqueue(chunk);
+      else controller.close();
+    },
+    cancel,
+  }, { highWaterMark: 0 });
+  const init = {
+    method, headers: { 'content-type': 'application/json', ...asAccount(account) }, body, duplex: 'half',
+  };
+  return { request: new Request(`${publicOrigin}/feedbacks/${path}`, init), reads: () => read, cancel };
+};
+
 describe('feedbacks routes', () => {
+  it.each([
+    ['rating', 'PUT', 'a1'],
+    ['moderation/decision', 'POST', 'mod'],
+    ['moderation/decisions', 'POST', 'mod'],
+  ])('stops reading an oversized chunked body on %s', async (path, method, account) => {
+    const { app } = makeApp();
+    const chunk = new TextEncoder().encode('€'.repeat(1024));
+    const body = chunkedRequest(path, method, account, Array(20).fill(chunk));
+    const response = await app.request(body.request);
+    expect(response.status).toBe(413);
+    expect(body.reads()).toBe(3);
+    expect(body.cancel).toHaveBeenCalledOnce();
+  });
+
+  it.each(['moderation/decision', 'moderation/decisions'])('checks the team role before reading %s', async (path) => {
+    const { app } = makeApp();
+    const chunk = new TextEncoder().encode(' '.repeat(4096));
+    const body = chunkedRequest(path, 'POST', 'a1', Array(20).fill(chunk));
+    const response = await app.request(body.request);
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toMatchObject({ code: 'forbidden' });
+    expect(body.reads()).toBe(0);
+  });
+
+  it('accepts exactly 8,192 bytes and decodes a character split between chunks', async () => {
+    const { app } = makeApp();
+    const payload = JSON.stringify({ app: mountApp, kind: 'game', id: 'chess', stars: 4, text: '€' });
+    const encoder = new TextEncoder();
+    const split = payload.indexOf('€') + 1;
+    const bytes = encoder.encode(payload.padEnd(8190));
+    const body = chunkedRequest('rating', 'PUT', 'a1', [bytes.subarray(0, split), bytes.subarray(split)]);
+    const response = await app.request(body.request);
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toMatchObject({ text: '€' });
+  });
+
   it('lets an anonymous caller read the aggregate and approved texts only', async () => {
     const { app, storage } = makeApp();
     const rating = await storage.put(
@@ -249,7 +302,9 @@ describe('feedbacks routes', () => {
     });
     expect(decided.status).toBe(200);
     const mine = await app.request(`/feedbacks/mine?${chessQuery}`, { headers: asAccount('a1') });
-    await expect(mine.json()).resolves.toMatchObject({ text: 'Changed', textState: 'refused', textRevision: 2 });
+    await expect(mine.json()).resolves.toMatchObject({
+      text: 'Changed', textState: 'refused', revision: 2, changedAt: expect.any(String),
+    });
     const pub = await (await app.request(`/feedbacks/texts?${chessQuery}`)).text();
     expect(pub).not.toContain('Changed');
     expect(await storage.getOwn({ app: 'catalog', kind: 'game', id: 'chess' }, 'a1')).toMatchObject({ textState: 'refused' });
@@ -295,12 +350,17 @@ describe('feedbacks routes', () => {
     for (const accountId of ['a1', 'a2']) {
       await storage.put({ target, accountId, stars: 4 }, '2026-12-25T00:00:00.000Z');
     }
-    for (const route of ['aggregate', 'texts', 'mine']) {
-      const response = await app.request(`/feedbacks/${route}?${query}`, { headers });
-      expect(response.status).toBe(200);
-      expect(response.headers.get('cache-control')).toBe('no-store');
-      await expect(response.json()).resolves.toMatchObject({ items: [] });
-    }
+    const aggregate = await app.request(`/feedbacks/aggregate?${query}`);
+    expect(aggregate.status).toBe(200);
+    await expect(aggregate.json()).resolves.toEqual({ target, count: 0, average: null });
+    const texts = await app.request(`/feedbacks/texts?${query}`);
+    expect(texts.status).toBe(200);
+    await expect(texts.json()).resolves.toEqual({ items: [], nextCursor: null });
+    const mine = await app.request(`/feedbacks/mine?${query}`, { headers });
+    const noRating = await app.request(`/feedbacks/mine?${chessQuery}`, { headers });
+    expect(mine.status).toBe(404);
+    expect(mine.headers.get('cache-control')).toBe('no-store');
+    await expect(mine.json()).resolves.toEqual(await noRating.json());
     const attempts = [
       writeRating(app, 'a1', { ...target, stars: 4 }),
       app.request(`/feedbacks/rating?${query}`, { method: 'DELETE', headers }),
@@ -336,8 +396,15 @@ describe('feedbacks routes', () => {
     });
     await expect((await app.request(`/feedbacks/texts?${query}`)).json())
       .resolves.toEqual({ items: [], nextCursor: null });
+    const badLimit = await app.request(`/feedbacks/texts?${query}&limit=0`);
+    expect(badLimit.status).toBe(400);
+    await expect(badLimit.json()).resolves.toMatchObject({ code: 'invalid_limit' });
+    await expect((await app.request(`/feedbacks/aggregate?${query}`)).json())
+      .resolves.toEqual({ target, count: 0, average: null });
     await expect((await app.request(`/feedbacks/aggregates?${appQuery}`)).json()).resolves.toEqual({ items: [] });
     await writeRating(app, 'a2', { ...target, stars: 5 });
+    await expect((await app.request(`/feedbacks/aggregate?${query}`)).json())
+      .resolves.toEqual({ target, count: 2, average: 4.5 });
     await expect((await app.request(`/feedbacks/aggregates?${appQuery}`)).json())
       .resolves.toEqual({ items: [{ target, count: 2, average: 4.5 }] });
     const mine = await app.request(`/feedbacks/mine/all?${appQuery}`, { headers: author });
@@ -352,6 +419,7 @@ describe('feedbacks routes', () => {
     expect(team.headers.get('cache-control')).toBe('no-store');
     const page = await team.json();
     expect(page).toMatchObject({ items: [{ reference: rating.reference, version: '0.2.138' }], nextCursor: null });
+    expect(page.items[0]).toMatchObject({ revision: rating.revision, changedAt: rating.changedAt });
     expect(page.items[0]).not.toHaveProperty('accountId');
     const withdrawn = await app.request(`/feedbacks/rating?${query}`, { method: 'DELETE', headers: author });
     await expect(withdrawn.json()).resolves.toEqual({ withdrawn: true, backupsUntil: '2027-01-15' });

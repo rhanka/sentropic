@@ -125,7 +125,7 @@ export function createGamesData(db: GamesDatabase, marks: Marks, readCatalog: ()
         const text = normalizeFeedbackText(input.text);
         const prior = text === undefined ? null : await opinions.getOwn(input.target, input.accountId);
         if (!prior || prior.text === null || prior.text === text) return opinions.put(input, now);
-        return markThen('text', `${prior.reference}.${prior.textRevision}`, () => opinions.put(input, now));
+        return markThen('text', `${prior.reference}.${prior.revision}`, () => opinions.put(input, now));
       },
       async withdraw(target, accountId) {
         const prior = await opinions.getOwn(target, accountId);
