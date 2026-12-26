@@ -3,7 +3,7 @@
   "version": "0.53.0",
   "description": "Injectable Cluster Mesh control-plane contracts, namespace modules, and single-instance runtime.",
   "type": "module",
-  "license": "MIT",
+  "license": "Apache-2.0",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/rhanka/sentropic.git",
@@ -1338,6 +1338,7 @@
     }
   },
   "files": [
+    "NOTICE",
     "ui",
     "dist",
     "examples/memory-mcp-stdio.mjs",

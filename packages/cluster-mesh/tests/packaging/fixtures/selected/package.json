@@ -20,5 +20,6 @@
     "jose": "5.10.0",
     "pg": "8.23.1",
     "@sentropic/auth-ui": "0.9.5"
-  }
+  },
+  "license": "Apache-2.0"
 }
