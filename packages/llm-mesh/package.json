@@ -3,7 +3,7 @@
   "version": "0.38.20",
   "description": "Provider-agnostic LLM access runtime SDK for Sentropic.",
   "type": "module",
-  "license": "MIT",
+  "license": "Apache-2.0",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/rhanka/sentropic.git",
@@ -53,6 +53,7 @@
     }
   },
   "files": [
+    "NOTICE",
     "dist",
     "README.md",
     "LICENSE"
