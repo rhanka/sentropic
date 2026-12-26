@@ -370,19 +370,10 @@ export const createPostgresFeedbacksStorage = (options: FeedbacksPostgresOptions
       reference: string,
       decision: FeedbackVerdict,
       now: string,
-      options: FeedbackDecideOptions = {},
+      options: FeedbackDecideOptions & { readonly app: string },
     ): Promise<FeedbackRating | null> {
-      const existing = await selectOneByReference(reference);
-      if (!existing || existing.text === null) return null;
-      if (!options.actor) throw new FeedbackError('invalid_decision', 400);
-      return settle(await applyToRow(existing, {
-        verdict: decision,
-        expectedRevision: options.expectedRevision,
-        expectedState: options.expectedState,
-        actor: options.actor,
-        reasonCode: options.reasonCode ?? null,
-        now,
-      }));
+      if (!isFeedbackReference(reference)) return null;
+      return settle(await applyDecision(options.app, reference, decision, now, options));
     },
 
     async decideBulk(
@@ -392,6 +383,9 @@ export const createPostgresFeedbacksStorage = (options: FeedbacksPostgresOptions
       if (!Number.isInteger(options.maxEntries) || options.maxEntries < 1) throw new FeedbackError('invalid_decision', 400);
       if (entries.length > options.maxEntries) throw new FeedbackError('batch_too_large', 400);
       requireFeedbackActor(options.actor);
+      if (entries.length === 0) return [];
+      const snapshot = await execute({ text: 'SELECT pg_current_snapshot()::text AS started', values: [] });
+      const started = String(snapshot.rows[0]?.started);
       const seen = new Set<string>();
       const results: FeedbackBulkResult[] = [];
       for (const entry of entries) {
@@ -410,13 +404,11 @@ export const createPostgresFeedbacksStorage = (options: FeedbacksPostgresOptions
           results.push(Object.freeze({ ...base, status: 'invalid_entry' as const }));
           continue;
         }
-        const outcome = await applyDecisionByReference(decoded, options.app, {
-          verdict: entry.verdict,
+        const outcome = await applyDecision(options.app, decoded, entry.verdict, options.now, {
           expectedRevision: entry.revision,
           actor: options.actor,
           reasonCode: entry.reasonCode ?? null,
-          now: options.now,
-        });
+        }, undefined, undefined, started);
         results.push(Object.freeze({ ...base, status: outcome.status }));
       }
       return results;

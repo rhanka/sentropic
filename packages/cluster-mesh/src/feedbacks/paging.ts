@@ -42,6 +42,11 @@ export interface FeedbackCursorPayload {
 export const encodeFeedbackCursor = (updatedAt: string, id: string): string =>
   Buffer.from(JSON.stringify({ updatedAt, id }), 'utf8').toString('base64url');
 
+export const isFeedbackDate = (value: string): boolean => {
+  const date = new Date(value);
+  return /^(?!0000)\d{4}-/.test(value) && Number.isFinite(date.getTime()) && date.toISOString() === value;
+};
+
 export const decodeFeedbackCursor = (value: string | undefined): FeedbackCursorPayload | null => {
   if (value === undefined) return null;
   try {
@@ -58,7 +63,7 @@ export const decodeFeedbackCursor = (value: string | undefined): FeedbackCursorP
     if (typeof updatedAt !== 'string' || typeof id !== 'string' || id.length === 0 || id.length > 64 || /\s/.test(id)) {
       throw new FeedbackError('invalid_cursor', 400);
     }
-    if (!/^(?!0000)\d{4}-/.test(updatedAt) || new Date(updatedAt).toISOString() !== updatedAt ||
+    if (!isFeedbackDate(updatedAt) ||
         encodeFeedbackCursor(updatedAt, id) !== value) throw new FeedbackError('invalid_cursor', 400);
     return { updatedAt, id };
   } catch (error) {
