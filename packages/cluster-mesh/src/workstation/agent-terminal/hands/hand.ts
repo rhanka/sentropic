@@ -8,7 +8,7 @@ export const RESULT_BYTES = 64 * 1024;
 export const sha256 = (data: string | Buffer): string => createHash('sha256').update(data).digest('hex');
 
 export type Args = Readonly<Record<string, unknown>>;
-type Asked = Pick<Preview, 'target'> & Partial<Pick<Preview, 'detail' | 'diff' | 'space' | 'network' | 'gitWrite'>>;
+type Asked = Pick<Preview, 'target'> & Partial<Pick<Preview, 'detail' | 'diff' | 'asks' | 'space' | 'network' | 'gitWrite'>>;
 
 export interface HandParts {
   readonly name: string; readonly verb: string; readonly description: string;

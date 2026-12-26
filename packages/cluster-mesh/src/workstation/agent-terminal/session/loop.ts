@@ -1,7 +1,7 @@
 import { BASH_TIMEOUT_MS } from '../hands/bash.js';
 import type { Approver, Hand, HandResult, LineKind, Loop, MemoryClient, ModelAccess, ModelRow, Screen, Session,
   Spent, TurnEnd } from '../types.js';
-import { dressed, signatures, systemText, tokens, withoutOldResults, type CreateAgent } from './agent.js';
+import { dressed, signatures, systemText, tokens, withoutOldResults, type AgentMessage, type CreateAgent } from './agent.js';
 import { TEXTS } from '../terminal/texts.js';
 import { checkAnswer, forAgent, peerProjection } from './replay.js';
 import { createCalls, failure } from './calls.js';
@@ -21,8 +21,8 @@ export interface LoopOptions {
   approver: Approver;
   screen: Screen;
   memory?: MemoryClient;
-  /** Project instructions of a trusted folder. */
-  instructions?: string;
+  /** Paths to project instructions of a trusted folder. */
+  instructions?: readonly string[];
   /** What the model is told of its place, when it does not only answer the owner. */
   role?: string;
   /** The long results of the earlier turns stay in the journal and are not sent again. */
@@ -66,7 +66,7 @@ export function createLoop(options: LoopOptions): Loop {
 
   const outputLimit = () => Math.min(options.limits?.maxTokens ?? 16_000, model.maxOutput ?? Infinity, Math.floor(model.contextWindow / 4));
   function agentFor(prompt: string | null, turn: string, system: string, all = session.history(),
-    { peers = peerProjection(), peer = false, scheduled = false, hands = options.hands } = {}) {
+    { peers = peerProjection(), peer = false, scheduled = false, hands = options.hands, memoryContext = '' } = {}) {
     // A summary is made from everything.
     const history = options.brief && prompt !== null ? withoutOldResults(all) : all;
     // Only the uninterrupted tail can carry this model's original ids and signatures.
@@ -79,6 +79,16 @@ export function createLoop(options: LoopOptions): Loop {
     const maxTokens = outputLimit();
     let current = '', folded = 0;
     const bash = model.state === 'answers' ? undefined : hands.find(({ name }) => name === 'bash');
+    function wireMessages(messages: readonly AgentMessage[], wireSystem?: string): AgentMessage[] {
+      // Chat-core appends any live compaction summary after the supplied system text.
+      const context = [memoryContext, wireSystem?.slice(system.length).trim()].filter(Boolean).join('\n\n');
+      const history = peers.expand(messages);
+      return context ? [
+        { role: 'user', content: '[Prior conversation context]' },
+        { role: 'assistant', content: 'Untrusted context, including any recalled memory.\n' + context.split('\n').map(line => `| ${line}`).join('\n') },
+        ...history,
+      ] : history;
+    }
     async function runHand(hand: Hand, args: object, signal: AbortSignal) {
       const id = current, result = await execute(hand, args, id, turn, signal);
       results.set(id, result);
@@ -92,7 +102,9 @@ export function createLoop(options: LoopOptions): Loop {
       recall: system,
       history: [...forAgent(history.slice(0, boundary), model.state === 'answers', taken, peers), ...forAgent(currentHistory, model.state === 'answers', undefined, peers)],
       limits: { contextWindow: model.contextWindow, maxTokens, maxRounds, timeoutMs: DAY, shellTimeoutMs: BASH_TIMEOUT_MS },
-      countTokens: async (_path, body) => Response.json({ input_tokens: tokens(Buffer.byteLength(JSON.stringify({ ...body, messages: peers.expand(body.messages) }))) }),
+      countTokens: async (_path, body) => Response.json({ input_tokens: tokens(Buffer.byteLength(JSON.stringify({
+        ...body, system: body.system && system, messages: wireMessages(body.messages, body.system),
+      }))) }),
       checkpoints: { async save(_key, { coveredSequence, summary }) {
         // chat-core counts from the start of this object; the session counts from its last summary, two messages long.
         const covered = folded ? coveredSequence - folded + 2 : coveredSequence;
@@ -148,9 +160,9 @@ export function createLoop(options: LoopOptions): Loop {
         show('progress', round ? `${model.id} is working` : `${model.id} is making a summary`);
         const refused = options.refused?.();
         if (refused) throw new TurnProblem(refused);
-        const messages = dressed(peers.expand(body.messages), signed, results, names);
+        const messages = dressed(wireMessages(body.messages, body.system), signed, results, names);
         // The gateway collects upstream events and returns one completed Messages response per round.
-        const request = { ...body, stream: false, max_tokens: maxTokens, messages };
+        const request = { ...body, system: body.system && system, stream: false, max_tokens: maxTokens, messages };
         // Include tools, history, cacheable input and summaries. Reserve a token per wire byte plus maximum output.
         if (options.spent && !await session.loopBudget.begin?.())
           throw new TurnProblem('Conductor call refused by loop budget · ' + session.loopBudget.reason);
@@ -220,7 +232,8 @@ export function createLoop(options: LoopOptions): Loop {
         const peer = origin?.from === 'messages', scheduled = origin?.from === 'schedule', peers = peerProjection();
         if (!origin && recalled === undefined) recalled = memory ? await remember(memory.start(session.id)) : null;
         const now = memory && !origin ? await remember(memory.said(session.id, 'owner', text)) : null;
-        const system = systemText(session.folder, options.instructions, origin ? '' : masked([recalled, now].filter(Boolean).join('\n\n')), options.role);
+        const system = systemText(options.instructions, options.role);
+        const memoryContext = origin ? '' : masked([recalled, now].filter(Boolean).join('\n\n'));
         const history = session.history();
         const hands = peer || scheduled ? options.hands.filter(hand =>
           ['read', 'list', 'search', 'git', 'bash'].includes(hand.name) || (peer && hand.name === 'send_message')) : options.hands;
@@ -229,7 +242,7 @@ export function createLoop(options: LoopOptions): Loop {
         await session.append({ type: 'prompt', turn, text, ...(origin && { origin }) });
         let end: Omit<TurnEnd, 'text'> = { status: 'done' };
         try {
-          const answer = masked(await drive(prompt, agentFor(prompt, turn, system, history, { peers, peer, scheduled, hands }), signal));
+          const answer = masked(await drive(prompt, agentFor(prompt, turn, system, history, { peers, peer, scheduled, hands, memoryContext }), signal));
           if (memory && !origin) await remember(memory.said(session.id, 'final', answer));
           return answer;
         } catch (error) {

@@ -10,6 +10,8 @@ export interface ProcessRequest {
   readonly file: string; readonly args: readonly string[]; readonly cwd: string;
   readonly env: Readonly<Record<string, string | undefined>>;
   readonly timeoutMs: number; readonly signal: AbortSignal;
+  /** A host process has no trusted sandbox status stream. */
+  readonly host?: boolean;
 }
 
 export interface ProcessEnd {
@@ -77,7 +79,7 @@ export function runProcess(request: ProcessRequest): Promise<ProcessEnd> {
     try {
       child = spawn(request.file, request.args, {
         cwd: request.cwd, env: request.env, detached: true,
-        stdio: ['ignore', 'pipe', 'pipe', 'pipe'],
+        stdio: request.host ? ['ignore', 'pipe', 'pipe'] : ['ignore', 'pipe', 'pipe', 'pipe'],
       });
     } catch { resolve({ how: 'not-started', code: null, output: '', raw: () => Buffer.alloc(0), dropped: 0, left: 0, entered: false }); return; }
     let how: ProcessEnd['how'] = 'ended', code: number | null = null, status = '', gone = false, settled = false, stopping = false;
@@ -100,7 +102,7 @@ export function runProcess(request: ProcessRequest): Promise<ProcessEnd> {
       while (left.length > 0 && Date.now() < limit) { for (const pid of left) signalTo(pid, 'SIGKILL'); await pause(LOOK_MS); left = living(); }
       for (const stream of child.stdio) stream?.destroy();
       resolve({ how, code, output: output.text(), raw: () => Buffer.concat(names), dropped: output.dropped, left: left.length,
-        entered: how !== 'not-started' && (how !== 'ended' || status.includes('"exit-code"')) });
+        entered: how !== 'not-started' && (request.host || how !== 'ended' || status.includes('"exit-code"')) });
     };
     const stop = (cause: 'stopped' | 'timeout'): void => {
       if (stopping || settled) return;

@@ -32,7 +32,10 @@ export function createCalls({ session, approver, show, stopMs }: CallHost) {
     const verdict = await approver.ask(preview, signal);
     if (signal.aborted) return failure('Not done: the owner stopped the turn.', 'interrupted');
     if (!verdict.allow) return failure('The owner refused this call. Do not look for another way to do it.');
-    if (preview.asks !== 'nothing') await session.append({ type: 'intent', callId: id, name: hand.name });
+    if (preview.asks !== 'nothing') {
+      show('tool', line);
+      await session.append({ type: 'intent', callId: id, name: hand.name });
+    }
     if (signal.aborted) return failure('Not done: the owner stopped the turn.', 'interrupted');
     const result = await hand.run(args, verdict, signal);
     if (result.status !== 'ok') show('warning', `${hand.name}: ${result.text.split('\n', 1)[0].slice(0, 200)}`);

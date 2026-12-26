@@ -5,6 +5,8 @@ import type { Keyboard } from './keyboard.js';
 import type { PlainScreen } from './screen.js';
 import { TEXTS } from './texts.js';
 
+const DEFAULT_MODEL = 'mistral-5-flash';
+
 export interface ChoosingParts {
   readonly screen: PlainScreen;
   readonly models: Models;
@@ -72,7 +74,8 @@ export async function modelMenu(parts: ChoosingParts, offerToKeep: boolean): Pro
 export async function startModel(parts: ChoosingParts, wanted: string | null, configured: boolean): Promise<ModelRow | null> {
   const { screen, models, keyboard } = parts;
   const rows = await models.models();
-  const found = wanted === null ? null : rows.find(({ id }) => id === wanted) ?? await models.find(wanted);
+  const found = wanted === null ? rows.find(({ id }) => id === DEFAULT_MODEL) ?? null
+    : rows.find(({ id }) => id === wanted) ?? await models.find(wanted);
   const choice = chooseStart(wanted, found, rows);
   if (choice.kind === 'use') return choice.row;
   if (choice.refused) screen.line('warning', TEXTS.modelRefused(choice.refused.id, choice.refused.why));

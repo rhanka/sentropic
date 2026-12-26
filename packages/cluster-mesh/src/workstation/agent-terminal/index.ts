@@ -3,6 +3,7 @@ import { findPackageJSON } from 'node:module';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join } from 'node:path';
 import { satisfiesRange } from '../../modules/semver.js';
+import { findProgram } from '../local/module-process.js';
 import { createApprover, ownerAbsent, presenceFacts } from './approval/index.js';
 import { createConductor, type Conductor } from './conductor/index.js';
 import { stateOf } from './conductor/changes.js';
@@ -12,6 +13,7 @@ import { gitPlaces } from './hands/git-data.js';
 import { createHands } from './hands/index.js';
 import { createMemory } from './memory/index.js';
 import { createMessages } from './messages/index.js';
+import { createMessageHands } from './messages/hands.js';
 import { gatewayIdleMs } from './models/config.js';
 import { createModels, type Models } from './models/index.js';
 import type { CreateAgent } from './session/agent.js';
@@ -70,13 +72,19 @@ export async function loadAgent(): Promise<CreateAgent> {
 
 /** The program `stp`: joins its parts on this workstation, then gives them to the terminal. Gives the exit code. */
 export async function runStp(argv: readonly string[], options: ProgramOptions = {}): Promise<number> {
-  const env = options.env ?? process.env, request = readArguments(argv), script = request.do === 'answer';
+  const hostEnv = options.env ?? process.env, request = readArguments(argv), script = request.do === 'answer';
+  const trial = hostEnv.STP2_TRIAL_ROOT;
+  const env: NodeJS.ProcessEnv = trial && isAbsolute(trial) ? { ...hostEnv, PATH: `${join(trial, 'bin')}:${hostEnv.PATH ?? '/usr/bin:/bin'}`, XDG_CONFIG_HOME: join(trial, 'config'),
+    XDG_STATE_HOME: join(trial, 'state'), XDG_DATA_HOME: join(trial, 'data'), XDG_CACHE_HOME: join(trial, 'cache') } : hostEnv;
   const screen = options.parts?.screen ?? createScreen({ out: script ? process.stderr : process.stdout, env, mask: masked, withoutAnswer: script });
   const absent = options.absent === undefined ? ownerAbsent(presenceFacts()) : options.absent;
   const conducts = request.do === 'talk' && request.conductor === true;
-  // Nothing asks the owner in a conductor: it gets the tools that read, and no other.
-  // Bytes on a shared pane can request work, but cannot authorize an edit or a command.
-  const canAsk = absent === null && !script && !conducts && !env.H2A_NATIVE_PTY_SESSION;
+  const mode = request.do === 'talk' ? request.approval ?? 'auto' : 'ask';
+  const interactive = absent === null && request.do === 'talk' && !conducts;
+  const canAsk = interactive && env.H2A_NATIVE_PTY_SESSION === undefined;
+  // Pane input can request work within auto mode. It cannot answer an approval prompt.
+  const canAuto = interactive && mode === 'auto';
+  const canAct = canAsk || canAuto;
   let loop: Loop | null = null, leaving = false;
   const release: (() => void)[] = [];
   try {
@@ -87,11 +95,12 @@ export async function runStp(argv: readonly string[], options: ProgramOptions = 
     const stateDir = join(base, 'sentropic', 'stp');
     // The lists of models and accounts work in any folder; a conversation needs one that stp accepts.
     const works = script || request.do === 'talk';
-    const hands = works ? createHands({ folder, canAsk, single: conducts, closedSpace: { home, env } }) : null, store = works ? createSessionStore({ folder, env }) : null;
+    const hands = works ? createHands({ folder, canAct, single: conducts, closedSpace: { home, env } }) : null, store = works ? createSessionStore({ folder, env }) : null;
     const createAgent = works ? options.createAgent ?? await loadAgent() : null;
     const models = options.models ?? createModels({ stateDir, folder, idleMs: gatewayIdleMs(env) });
     const { settings, notices } = conductorSettings(env, conducts);
-    const messages = options.parts?.messages === undefined ? createMessages({ folder, env, ...(conducts && { conductor: { name: settings.name } }) }) : options.parts.messages;
+    const messages = options.parts?.messages === undefined ? createMessages({ folder, env: hostEnv, ...(conducts && { conductor: { name: settings.name } }) }) : options.parts.messages;
+    const modelMessages = canAsk && (options.parts?.messages || findProgram('h2a', hostEnv.PATH)) ? messages : null;
     const keyboard = options.parts?.keyboard ?? (process.stdin.isTTY && process.stdout.isTTY ? createKeyboard({ input: process.stdin, output: process.stdout }) : null);
     // Its lines come while the owner may be typing.
     const beside: Pick<typeof screen, 'line'> = { line: (kind, text) => { if (keyboard) keyboard.aside(() => screen.line(kind, text)); else screen.line(kind, text); } };
@@ -119,14 +128,14 @@ export async function runStp(argv: readonly string[], options: ProgramOptions = 
 
     return await runTerminal(argv, {
       version: version(), folder, env, stateDir, screen, mask: masked, answer: process.stdout, absent,
-      keyboard,
+      keyboard, sandboxedShell: canAct,
       store: store!, models, conductor, branch: () => branchOf(folder),
       memory: (provider) => createMemory({ folder, provider, env, notice: (text) => screen.line('notice', text) }),
       openLoop: ({ session, model, memory, instructions }) => loop = createLoop({
         createAgent: createAgent!, session, model, access: models, screen,
-        hands: conductor ? [...hands!.hands, conductor.hand] : hands!.hands,
+        hands: [...hands!.hands, ...(conductor ? [conductor.hand] : modelMessages ? createMessageHands(modelMessages, session, masked) : [])],
         ...(conductor && { brief: true, role: TEXTS.conductorRole(settings.coordinator), spent: conductor.spent, refused: conductor.callRefusal, finished: conductor.finished }),
-        approver: askingOn(screen, createApprover({ canAsk })),
+        approver: askingOn(screen, createApprover({ canAsk, canAuto, mode })),
         ...(memory ? { memory } : {}), ...(instructions === undefined ? {} : { instructions }) }),
       ...options.parts, messages,
     });
