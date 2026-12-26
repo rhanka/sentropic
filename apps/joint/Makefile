@@ -16,7 +16,7 @@ JOINT_PAGES_DIR ?= $(JOINT_REPO_DIR)/packages/pages
 JOINT_HEADER_DIR = $(abspath $(JOINT_PAGES_DIR)/../site-header)
 JOINT_HEADER_MOUNT_SPEC = type=bind,source=$(JOINT_HEADER_DIR),target=/site-header,readonly
 JOINT_HEADER_MOUNT = $(if $(wildcard $(JOINT_HEADER_DIR)/package.json),--mount "$(JOINT_HEADER_MOUNT_SPEC)")
-JOINT_TESTS = $(if $(SCOPE),$(patsubst apps/joint/%,%,$(SCOPE)),$(patsubst $(JOINT_DIR)/%,%,$(wildcard $(JOINT_DIR)/tests/*.test.ts)))
+JOINT_TESTS = $(if $(SCOPE),$(patsubst apps/joint/%,%,$(SCOPE)),$(patsubst $(JOINT_DIR)/%,%,$(wildcard $(JOINT_DIR)/tests/*.test.ts $(JOINT_DIR)/tests/*.spec.ts)))
 # Limits of the container, to run the suites on as little as a pod has: JOINT_LIMITS="--cpus=1.5 --memory=1g".
 JOINT_LIMITS ?=
 # How many times the memory suite fills each function; empty means the default of the suite.
@@ -39,7 +39,8 @@ JOINT_WITH_PAGES = $(filter %/pages-alone.test.ts %/remote-real.test.ts,$(JOINT_
 JOINT_WITH_REMOTE = $(filter %/remote-real.test.ts,$(JOINT_TESTS))
 # This suite occupies every processor: it runs alone, after the others.
 JOINT_MEMORY_TESTS = $(filter %/memory.test.ts,$(JOINT_TESTS))
-JOINT_OTHER_TESTS = $(filter-out %/memory.test.ts,$(JOINT_TESTS))
+JOINT_SPEC_TESTS = $(filter %.spec.ts,$(JOINT_TESTS))
+JOINT_OTHER_TESTS = $(filter-out %/memory.test.ts $(JOINT_SPEC_TESTS),$(JOINT_TESTS))
 JOINT_PRODUCT_MOUNTS = $(if $(JOINT_WITH_PAGES),-v "$(JOINT_PAGES_VOLUME):/srv/pages:ro") \
 	$(if $(JOINT_WITH_REMOTE),-v "$(JOINT_REMOTE_VOLUME):/app:ro" --tmpfs /run/remote/credentials:mode=1777)
 
@@ -65,11 +66,13 @@ joint-clean: check-joint-env
 	@docker volume rm -f $(JOINT_PAGES_VOLUME) $(JOINT_REMOTE_VOLUME) >/dev/null
 
 .PHONY: test-joint
-test-joint: joint-clean
+test-joint: $(if $(JOINT_SPEC_TESTS),test-joint-specs) $(if $(strip $(JOINT_OTHER_TESTS) $(JOINT_MEMORY_TESTS)),joint-clean)
+ifneq ($(strip $(JOINT_OTHER_TESTS) $(JOINT_MEMORY_TESTS)),)
 	@set -eu; joint() { $(MAKE) --no-print-directory -f "$(JOINT_DIR)/Makefile" "$$1" ENV=$(ENV); }; trap 'joint joint-clean' EXIT; \
 		$(if $(JOINT_WITH_PAGES),joint joint-pages-tree;) $(if $(JOINT_WITH_REMOTE),joint joint-remote-tree;) \
 		$(if $(JOINT_OTHER_TESTS),$(subst $(JOINT_NODE_IMAGE),$(JOINT_PRODUCT_MOUNTS) $(JOINT_NODE_IMAGE),$(JOINT_RUN)) --test --test-concurrency=2 $(JOINT_OTHER_TESTS);) \
 		$(if $(JOINT_MEMORY_TESTS),$(JOINT_RUN) --test $(JOINT_MEMORY_TESTS); joint test-joint-sudden-fill)
+endif
 
 # In the pod the program is process 1, which ends in its own way when it aborts.
 .PHONY: test-joint-sudden-fill
@@ -77,12 +80,25 @@ test-joint-sudden-fill: check-joint-env
 	@code=0; $(subst --init,,$(JOINT_RUN)) tests/fixtures/sudden-fill.ts >/dev/null 2>&1 || code=$$?; \
 		echo "joint: exit code after a sudden fill, as process 1: $$code"; case "$$code" in 134|139) ;; *) exit 1;; esac
 
-# TypeScript and the Node types come from Remote's committed lock: the host has none.
-JOINT_TSC = $(JOINT_CONTAINER) --entrypoint sh $(JOINT_NODE_DEV_IMAGE) -ec 'mkdir -p /tmp/apps /tmp/tools; \
-	cp /repo/packages/remote/package.json /repo/packages/remote/package-lock.json /tmp/tools; \
+# Games uses the Node dependencies in Pages' committed lock.
+JOINT_TOOLS = $(JOINT_CONTAINER) --entrypoint sh $(JOINT_NODE_DEV_IMAGE) -ec 'mkdir -p /tmp/apps /tmp/tools; \
+	cp /repo/packages/pages/package.json /repo/packages/pages/package-lock.json /tmp/tools; \
 	(cd /tmp/tools && npm_config_cache=/tmp/npm npm ci --ignore-scripts --no-audit --no-fund --loglevel=error >/dev/null); \
 	cp -R /repo/apps/joint /tmp/apps/joint; ln -s /tmp/tools/node_modules /tmp/node_modules; \
-	cd /tmp/apps/joint; node /tmp/tools/node_modules/typescript/bin/tsc -p tsconfig.json $(1)'
+	mkdir -p /tmp/packages/auth-hono /tmp/packages/cluster-mesh; \
+	cp -R /repo/packages/auth-hono/src /tmp/packages/auth-hono/; \
+	mkdir -p /tmp/packages/auth-hono/tests/__fixtures__/site-login; \
+	cp /repo/packages/auth-hono/tests/__fixtures__/site-login/fake-idp.ts /tmp/packages/auth-hono/tests/__fixtures__/site-login/; \
+	cp -R /repo/packages/cluster-mesh/src /tmp/packages/cluster-mesh/; \
+	cp /repo/packages/auth-hono/package.json /tmp/packages/auth-hono/; \
+	cp /repo/packages/cluster-mesh/package.json /tmp/packages/cluster-mesh/; \
+	cd /tmp/apps/joint; $(1)'
+JOINT_TSC = $(call JOINT_TOOLS,node /tmp/tools/node_modules/typescript/bin/tsc -p tsconfig.json $(1))
+JOINT_TEST_SPECS = $(call JOINT_TOOLS,/tmp/tools/node_modules/.bin/esbuild $(JOINT_SPEC_TESTS) --bundle --packages=external --platform=node --format=esm --out-extension:.js=.mjs --outdir=/tmp/specs; node --test --test-concurrency=1 /tmp/specs/*.spec.mjs)
+
+.PHONY: test-joint-specs
+test-joint-specs: check-joint-env
+	@$(JOINT_TEST_SPECS)
 
 .PHONY: typecheck-joint lint-joint
 typecheck-joint: check-joint-env

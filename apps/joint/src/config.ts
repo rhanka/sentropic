@@ -1,20 +1,21 @@
 import { isAbsolute } from 'node:path';
+import { gamesVariables } from './games/settings.ts';
 
-export type FunctionName = 'pages' | 'remote';
+export type FunctionName = 'pages' | 'remote' | 'games';
 type Environment = Record<string, string | undefined>;
 
-export interface FunctionConfig {
-  readonly name: FunctionName;
-  /** Directory of the installed product, loaded by the thread only. */
-  readonly root: string;
+interface FunctionSettings {
   readonly memoryMb: number;
-  /** The supervisor ends the thread above this. Always lower than its limit, which is `memoryMb`. */
+  /** Heap cut for a thread, RSS cut for a process. */
   readonly memoryCutMb: number;
-  /** Pages listens where the host says. Remote reads its two ports itself. */
-  readonly port?: number;
-  /** Everything the thread will see as `process.env`. */
+  /** Everything the function will see as `process.env`. */
   readonly env: Readonly<Record<string, string>>;
 }
+
+export type FunctionConfig = FunctionSettings & (
+  | { readonly name: 'pages' | 'remote'; readonly root: string; readonly port?: number }
+  | { readonly name: 'games'; readonly root?: never; readonly port: number }
+);
 
 export interface JointConfig {
   readonly functions: readonly FunctionConfig[];
@@ -44,11 +45,14 @@ const sharedVariables = ['HOME', 'NODE_ENV', 'TZ'];
 const hostVariables = new Set([
   'JOINT_FUNCTIONS', 'JOINT_HEALTH_PORT', 'JOINT_PAGES_ROOT', 'JOINT_PAGES_PORT', 'JOINT_PAGES_MEMORY_MB',
   'JOINT_PAGES_MEMORY_CUT_MB', 'JOINT_REMOTE_ROOT', 'JOINT_REMOTE_MEMORY_MB', 'JOINT_REMOTE_MEMORY_CUT_MB',
+  'JOINT_GAMES_PORT',
 ]);
 
 const isPages = (name: string) => pagesVariables.includes(name);
 // Remote refuses unknown REMOTE_* names and TRUSTED_PROXY_CIDRS itself: it must see them to do so.
 const isRemote = (name: string) => name.startsWith('REMOTE_') || name === 'TRUSTED_PROXY_CIDRS';
+const isGames = (name: string) => name.startsWith('GAMES_');
+const allowedGames = new Set<string>(gamesVariables);
 
 function invalid(name: string, reason: string): never {
   throw new Error(`Invalid joint configuration: ${name} ${reason}`);
@@ -80,15 +84,15 @@ function directory(env: Environment, name: string, fallback: string): string {
 
 function readFunctions(env: Environment): FunctionName[] {
   const names = (env.JOINT_FUNCTIONS ?? '').split(',').map((name) => name.trim());
-  const known = names.filter((name): name is FunctionName => name === 'pages' || name === 'remote');
+  const known = names.filter((name): name is FunctionName => name === 'pages' || name === 'remote' || name === 'games');
   if (known.length !== names.length || new Set(known).size !== known.length) {
-    invalid('JOINT_FUNCTIONS', 'must list pages, remote, or both, separated by a comma');
+    invalid('JOINT_FUNCTIONS', 'must list pages, remote, or games, separated by commas');
   }
   return known;
 }
 
 /**
- * Reads the configuration, then removes the settings of both functions from `env`:
+ * Reads the configuration, then removes function-specific settings from `env`:
  * from here on only the supervisor's memory holds them, for restarts.
  */
 export function takeJointConfig(env: Environment): JointConfig {
@@ -109,6 +113,15 @@ export function takeJointConfig(env: Environment): JointConfig {
       name: 'remote', root: directory(env, 'JOINT_REMOTE_ROOT', '/app'),
       ...memory(env, 'JOINT_REMOTE', 256), env: pick(isRemote),
     }),
+    games: () => {
+      const port = integer(env, 'JOINT_GAMES_PORT', 8082);
+      const own: Record<string, string> = { GAMES_PORT: String(port) };
+      if (env.NODE_ENV !== undefined) own.NODE_ENV = env.NODE_ENV;
+      for (const [name, value] of Object.entries(env)) {
+        if (allowedGames.has(name) && value !== undefined) own[name] = value;
+      }
+      return { name: 'games', port, memoryMb: 128, memoryCutMb: 256, env: own };
+    },
   };
   const functions = readFunctions(env).map((name) => read[name]());
   const pagesPort = functions.find(({ name }) => name === 'pages')?.port;
@@ -118,9 +131,13 @@ export function takeJointConfig(env: Environment): JointConfig {
     ? [Number(env.REMOTE_PUBLIC_PORT ?? 8080), Number(env.REMOTE_HEALTH_PORT ?? 9090)] : [];
   if (remotePorts.includes(healthPort)) invalid('JOINT_HEALTH_PORT', 'is already used by Remote');
   if (pagesPort !== undefined && remotePorts.includes(pagesPort)) invalid('JOINT_PAGES_PORT', 'is already used by Remote');
+  const gamesPort = functions.find(({ name }) => name === 'games')?.port;
+  if (gamesPort === healthPort) invalid('JOINT_GAMES_PORT', 'is already used by the joint health server');
+  if (gamesPort !== undefined && gamesPort === pagesPort) invalid('JOINT_GAMES_PORT', 'is already used by Pages');
+  if (gamesPort !== undefined && remotePorts.includes(gamesPort)) invalid('JOINT_GAMES_PORT', 'is already used by Remote');
   const unknown = Object.keys(env).filter((name) => name.startsWith('PAGES_') && !isPages(name)).sort();
   for (const name of Object.keys(env)) {
-    if (isPages(name) || isRemote(name) || unknown.includes(name)) delete env[name];
+    if (isPages(name) || isRemote(name) || isGames(name) || unknown.includes(name)) delete env[name];
   }
   return { functions, healthPort, unknown };
 }
