@@ -33,20 +33,17 @@ async function desk(t: TestContext, native = new NativeTerminal()) {
   ws.start();
   await until('the list reaches the site', () => ws.client.some(({ t: type }) => type === 'cat.snapshot.end'));
   await turn();
-  /** A page of the owner with the terminal open, and its passkey done when `ready`. */
+  /** A page of the owner with the terminal open. `ready` kept for call-site shape. */
   async function page(ready = true, previousId?: string) {
+    void ready;
     const page = h.page(previousId);
     page.send({ t: 'term.open', ch: 2, sid: terminal.sid, nodeId: ws.nodeId, mode: 'observe', afterSeq: null, receivedSegBytes: 0, cols: 80, rows: 24 });
     await until('the terminal opens', () => page.socket.all('term.opened').length > 0);
-    if (ready) {
-      await page.take();
-      assert.equal(page.state().state, 'refused-step-up-required');
-    }
     return page;
   }
   async function inControl() {
     const owner = await page();
-    await owner.take(owner.confirm().challenge);
+    await owner.take();
     await until('control', () => owner.state().state === 'granted');
     return owner;
   }
@@ -59,7 +56,7 @@ test('a person typing at the workstation: its refusal reaches the page at once, 
   const { h, native, page, states, kept } = await desk(t);
   native.recentHuman = true;
   const phone = await page();
-  await phone.take(phone.confirm().challenge);
+  await phone.take();
   await until('the refusal', () => phone.state().state === 'refused-recent-human');
   const { sid, generation, incarnation, state } = states()[0]!;
   assert.deepEqual({ sid, generation, incarnation, state }, { ...terminal, state: 'refused-recent-human' });
@@ -78,7 +75,6 @@ test('0.48.3 refusals name only the channel and session, and the site supplies t
   const phone = h.page();
   const ch = phone.open(node);
   await phone.take();
-  await phone.take(phone.confirm().challenge);
   // The old workstation asked the native host immediately, even while the previous lease was ending.
   assert.equal(node.socket.last('term.ctl').ch, ch);
   node.states(ch, 'refused-held');
@@ -109,7 +105,7 @@ test('a page of the same person takes control over the one it left behind', asyn
   const desktop = await inControl();
   desktop.drop();
   const phone = await page();
-  await phone.take(phone.confirm().challenge);
+  await phone.take();
   await until('control', () => phone.state().state === 'granted');
   assert.equal(phone.state().epoch, 2);
   await phone.type(2);
@@ -134,10 +130,10 @@ test('an unconfirmed native release gets one refusal at five seconds, and nothin
   // Native release uses a process timer, separate from the injected link and broker clock.
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const advance = async (ms: number) => { t.mock.timers.tick(ms); await pass(h, ms); };
-  await phone.take(phone.confirm().challenge);
+  await phone.take();
   await advance(4_999);
   assert.deepEqual(operations, ['release']);
-  assert.deepEqual(answers(), ['refused-step-up-required'], 'only the passkey challenge');
+  assert.deepEqual(answers(), [], 'no answer before the release settles');
   assert.equal(native.holder, 1);
   await advance(1);
   assert.deepEqual(operations, ['release', 'close']);
@@ -151,7 +147,7 @@ test('an unconfirmed native release gets one refusal at five seconds, and nothin
   assert.equal(native.holder, null);
   assert.equal(asked(), 2, 'no retry after the late release');
   assert.deepEqual(operations, ['release', 'close']);
-  assert.deepEqual(answers(), ['refused-step-up-required', 'refused-held']);
+  assert.deepEqual(answers(), ['refused-held']);
   await phone.take();
   await until('control', () => phone.state().state === 'granted');
   assert.deepEqual([asked(), phone.state().epoch, native.holder], [3, 2, 2]);
@@ -163,11 +159,11 @@ test('a page that leaves before the answer: the workstation decides for the next
   const slow = gate();
   native.before = (operation) => operation === 'acquire' ? slow.held : undefined;
   const first = await page();
-  await first.take(first.confirm().challenge);
+  await first.take();
   first.drop();
   const next = await page();
   native.before = () => {};
-  await next.take(next.confirm().challenge);
+  await next.take();
   await until('an answer', () => ['granted', 'refused-held'].includes(next.state().state));
   slow.go();
   for (let i = 0; i < 40; i++) await turn();
@@ -210,7 +206,7 @@ test('the workstation stops sharing a terminal after its last page left: the con
   const { h, ws, page, inControl, kept } = await desk(t);
   // Another page of the person took control, gave it back and left the terminal: its grant stays.
   const other = await page();
-  await other.take(other.confirm().challenge);
+  await other.take();
   await until('control', () => other.state().state === 'granted');
   other.send({ t: 'term.ctl', ch: 2, ...terminal, action: 'release', epoch: 1 });
   await until('released', () => other.state().state === 'released');
@@ -240,9 +236,7 @@ test('a page in control that comes back after a short cut keeps its terminal, an
   assert.equal(ws.client.some(({ t: type, code }) => type === 'err' && code === 'not-controller'), true, 'after the refusal');
   assert.deepEqual([back.socket.all('err'), back.socket.all('term.exit'), back.state().state], [[], [], 'released']);
   await back.take();
-  assert.equal(back.state().state, 'refused-step-up-required', 'the first press is answered');
-  await back.take(back.confirm().challenge);
-  await until('control', () => back.state().state === 'granted');
+  await until('control', () => back.state().state === 'granted', 400);
   await back.type(2);
   await until('written', () => native.written.length === 1);
   assert.deepEqual(native.written.map(({ epoch }) => epoch), [2]);
@@ -278,8 +272,8 @@ async function cutBoth(t: TestContext, reason: string) {
   const next = await page(false);
   const press = async () => {
     await next.take();
-    if (next.state().state === 'refused-step-up-required') await next.take(next.confirm().challenge);
-    await until('answered', () => next.state().state !== 'refused-step-up-required');
+    await until('answered', () => next.socket.all('term.ctl.state').some(({ state }) =>
+      ['granted', 'refused-held', 'refused-recent-human'].includes(state)));
     return next.state().state;
   };
   const typed = async () => {

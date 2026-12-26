@@ -32,7 +32,7 @@ export function createShell(siteOrigin: string, rawBase: string, mode: 'pg0' | '
         'X-Content-Type-Options': 'nosniff',
       };
       return new Response(`<!doctype html>
-<html lang="${mode === 'v0' ? 'fr' : 'en'}">
+<html lang="${mode === 'v0' ? 'fr' : 'en'}" data-st-theme="entropic">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Sentropic Pages</title>
