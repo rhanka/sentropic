@@ -805,6 +805,9 @@ export function createMondayRemoteRuntime(
     brokerIdentity,
     generationConfirmed: () => generationConfirmed() && server.isAuditHealthy(),
     clockQualified,
+    // A workstation asks whether its previous link is closed instead of waiting it out.
+    // REMOTE_TRUNK_LINK_QUERY=off turns the offer off at the next boot, same image.
+    linkQuery: config.base.trunkLinkQuery,
     // r4 §4.3.9: no trunk `ready` before the predecessor barrier completed, and
     // `ready`/`authority.renew` carry the request-anchored authority window.
     barrierComplete: () => brokerGeneration.barrierComplete(),
