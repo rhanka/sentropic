@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { expect, it, vi } from 'vitest';
 import {
-  centralMcpPing, currentIdentity, ownerLiveness, probeOwnerHealth, readMarkerObservation
+  admitGeneration, centralMcpPing, currentIdentity, ownerLiveness, prepareAuthority, probeOwnerHealth, readMarkerObservation
 } from '../../src/workstation/local/h2a/runtime/handover/admission.js';
 import { launchCentral } from '../../src/workstation/local/h2a/runtime/handover/launch.js';
 
@@ -70,7 +70,7 @@ const budget = { pingAttempts: 2, pingTimeoutMs: 250, pingBackoffMs: 25 };
 // Central admission requires Linux, Node 22 or 24, and glibc.
 const unsupported = process.platform !== 'linux' || ![22, 24].includes(Number(process.versions.node.split('.')[0])) ||
   !process.report.getReport().header.glibcVersionRuntime;
-it.skipIf(unsupported).each(['stays frozen', 'resumes during probing'])(
+it.skipIf(unsupported).each(['stays frozen', 'resumes during probing', 'has controlled silence'])(
   'runs the central relauncher when the owner %s', async scenario => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), 'frozen-central-')));
     try {
@@ -90,6 +90,67 @@ it.skipIf(unsupported).each(['stays frozen', 'resumes during probing'])(
       const owner = [...children.keys()].find(child => child.pid === initial.marker.pid)!;
       const observed = readMarkerObservation(markerPath)!;
       const authority = { frame: currentIdentity(), stateDirectory: directory };
+      if (scenario === 'has controlled silence') {
+        vi.useFakeTimers();
+        try {
+          const healthy = { kind: 'generation', generation: observed.value.generation };
+          const failed = { kind: 'ambiguous' };
+          const killProcess = vi.fn();
+          const lastPing = vi.fn(async () => healthy);
+          const probeOptions = { loadSource: () => ({ oneMinute: 1, cpuCount: 1 }), pingBackoffMs: 0 };
+          const fastStart = performance.now();
+          const fastProbe = probeOwnerHealth(markerPath, observed, authority, {
+            ...probeOptions, pingBackoffMs: 50, ping: async () => {
+              await new Promise(resolve => setTimeout(resolve, 1));
+              return performance.now() - fastStart > 60_000 ? healthy : failed;
+            },
+          }, true);
+          await vi.advanceTimersByTimeAsync(60_100);
+          expect(await fastProbe).toMatchObject({ status: 'unresponsive', silence: { silenceMs: 60_000 } });
+          for (const silence of [14_300, 45_000, 45_000, 60_000]) {
+            let elapsed = 0, unlocked = true;
+            const ping = async (_endpoint: string, timeout: number) => {
+              if (unlocked) { unlocked = false; return failed; }
+              const duration = silence === 60_000 ? timeout : Math.min(timeout, silence - elapsed);
+              await vi.advanceTimersByTimeAsync(duration);
+              elapsed += duration;
+              return elapsed === silence && silence < 60_000 ? healthy : failed;
+            };
+            await expect(launchCentral({ ...options, probeOptions: { ...probeOptions, ping }, evictionOptions: { killProcess, ping: lastPing } }))
+              .resolves.toMatchObject({ reused: true, marker: { generation: healthy.generation } });
+            expect(lastPing).toHaveBeenCalledTimes(silence === 60_000 ? 1 : 0);
+          }
+          expect(killProcess).not.toHaveBeenCalled();
+          const claim = await prepareAuthority({ directory, root, physicalPrefix: root, frame: authority.frame,
+            observe: () => killProcess.mock.calls.length ? { absent: true, visible: true } : { startTime: observed.value.processIdentity.startTime } });
+          const waitStarted = Date.now();
+          await expect(admitGeneration(claim, vi.fn(), undefined, {
+            evictUnresponsive: true, probeOptions: { ...probeOptions, ping: async (_endpoint: string, timeout: number) => {
+              await vi.advanceTimersByTimeAsync(timeout);
+              vi.setSystemTime(Date.now() + 1_000);
+              return Date.now() - waitStarted > 300_000 ? healthy : failed;
+            } },
+            evictionOptions: { ping: async () => failed, killProcess },
+          })).rejects.toThrow('owner_probe_deadline_exceeded');
+          expect(Date.now() - waitStarted).toBe(300_000);
+          expect(killProcess).not.toHaveBeenCalled();
+          let pings = 0;
+          const start = performance.now();
+          await expect(admitGeneration(claim, () => { throw new Error('ready after eviction'); }, undefined, {
+            evictUnresponsive: true, probeOptions: { ...probeOptions, ping: async (_endpoint: string, timeout: number) => {
+              // Simulate suspend after 45 active seconds. The monotonic clock stays put.
+              if (++pings === 16) vi.setSystemTime(Date.now() + 90_000);
+              await vi.advanceTimersByTimeAsync(timeout);
+              return failed;
+            } },
+            evictionOptions: { ping: async () => failed, killProcess, writeStderr: () => {} },
+          })).rejects.toThrow('ready after eviction');
+          expect(performance.now() - start).toBe(108_000);
+          expect(killProcess.mock.calls).toEqual([[owner.pid, 'SIGTERM']]);
+          expect(readFileSync(logPath, 'utf8')).toContain('silenceMs=60000 pings=37');
+        } finally { vi.useRealTimers(); }
+        return;
+      }
       const probe = () => probeOwnerHealth(markerPath, observed, authority, budget);
       expect((await probe()).status).toBe('healthy');
       const frozenAt = Date.now();
