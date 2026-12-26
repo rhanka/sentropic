@@ -239,7 +239,8 @@ export function assertBoundariesCovered(boundaries, lanes) {
     if (validation === null || validation === undefined) continue;
     if (APP_COMPONENTS.has(component.slug)) continue;
     const dir = componentDir(component);
-    const key = Object.keys(LANE_WORKSPACES).find((name) => LANE_WORKSPACES[name] === dir);
+    const key = Object.keys(LANE_WORKSPACES).find((name) => LANE_WORKSPACES[name] === dir)
+      ?? (LANE_EDGES[dir] ?? []).find((name) => validation === `validate-${name.replaceAll('_', '-')}`);
     if (key === undefined) {
       throw new Error(`unmapped validation lane for component ${component.slug}: ${validation}`);
     }

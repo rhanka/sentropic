@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
+import { computeLanes } from './ci-affected-set-lanes.mjs';
 import { classifyCompatibility } from './compatibility-classifier.mjs';
 import {
   contractTestsFor,
@@ -53,7 +54,11 @@ test('should load 47 inventoried components and their validation assignments', (
   assert.equal(boundaries.components.length, 47);
   const siteHeader = boundaries.components.find((row) => row.slug === 'site-header');
   assert.equal(siteHeader?.private, true);
-  assert.equal(siteHeader.validation, null);
+  assert.equal(siteHeader.validation, 'validate-remote');
+  const lanes = computeLanes({ workspaces: ['packages/site-header'] }, { boundaries });
+  assert.equal(lanes.pages, 'true');
+  assert.equal(lanes.remote, 'true');
+  assert.equal(lanes.global, 'false');
   assert.equal(boundaries.components.find((row) => row.slug === 'pages')?.validation, 'validate-pages');
   assert.equal(boundaries.components.find((row) => row.slug === 'remote')?.validation, 'validate-remote');
   const kinds = new Set(boundaries.components.map((row) => row.kind));
