@@ -35,17 +35,20 @@ async function fixture(beforeFetch?: (input: RequestInfo | URL) => Promise<void>
       accounts.set(userId, account);
       return account;
     },
-    erase: async (account) => {
+    erase: async (userId) => {
+      const account = accounts.get(userId);
+      if (!account) return;
       await opinions.eraseAccount(account.id, 'games');
-      for (const [userId, candidate] of accounts) {
-        if (candidate.id === account.id) accounts.delete(userId);
-      }
+      accounts.delete(userId);
     },
     hasGame: (id) => id === 'example',
     opinions: { ...opinions },
   };
   const logs: string[] = [];
-  const app = createGamesApp({ publicOrigin: origin, login, data, moderators: new Set(['owner']), log: (line) => logs.push(line) });
+  const app = createGamesApp({
+    publicOrigin: origin, login, data, moderators: new Set(['owner']), log: (line) => logs.push(line),
+    now: () => new Date(now),
+  });
   const cookieName = '__Host-games_session';
   const preauthName = `${cookieName}_preauth`;
   const call = (path: string, cookie = '', method = 'GET', body?: unknown, requestOrigin = origin) =>
@@ -192,36 +195,90 @@ it('keeps closed public text reads and sign-in available during database recover
   deepEqual(await texts.json(), { items: [], nextCursor: null });
 });
 
-it('rate limits each sign-in, account operation and aggregate route', async () => {
+it('keeps sign-in, aggregate reads and signed-in erasure available after anonymous traffic', async () => {
+  const { accounts, app, call, signIn } = await fixture();
+  for (let count = 0; count < 121; count++) {
+    equal((await app.request(`${origin}${api}/me/erase`, { method: 'POST' })).status, 403);
+    equal((await call(`${api}/me/erase`, '', 'POST', {})).status, 401);
+    equal((await call('/auth/login')).status, 302);
+    equal((await call('/auth/callback')).status, 400);
+  }
+  for (let count = 0; count < 301; count++) {
+    equal((await call(`${feedbacks}/aggregates?app=games`)).status, 200);
+  }
+  const { callback, cookie } = await signIn('alice', 'login-1');
+  equal(callback.status, 303);
+  equal((await call(`${api}/me/age`, cookie, 'POST', { adult: true })).status, 200);
+  ok(accounts.has('alice'));
+  equal((await call(`${api}/me/erase`, cookie, 'POST', {})).status, 200);
+  equal(accounts.has('alice'), false);
+});
+
+it('limits authenticated account operations per subject after the origin check', async () => {
   const { call, signIn } = await fixture();
   const { cookie } = await signIn('alice', 'login-1');
-  const other = await signIn('bob', 'login-2');
+  const sameSubject = await signIn('alice', 'login-2');
+  const other = await signIn('bob', 'login-3');
   const cases = [
     [10, `${api}/me/age`, cookie, 'POST', { adult: false }, 403],
     [5, `${api}/me/export`, cookie, 'GET', undefined, 200],
     [5, `${api}/me/erase`, cookie, 'POST', null, 400],
     [10, `${api}/session/end`, cookie, 'POST', null, 400],
-    [300, `${feedbacks}/aggregates?app=games`, '', 'GET', undefined, 200],
-    [118, '/auth/login', '', 'GET', undefined, 302],
-    [118, '/auth/callback', '', 'GET', undefined, 400],
   ] as const;
   for (const [limit, route, session, method, body, status] of cases) {
+    if (method === 'POST') {
+      for (let count = 0; count < limit; count++) {
+        equal((await call(route, session, method, body, 'https://elsewhere.example')).status, 403, route);
+      }
+    }
     for (let count = 0; count < limit; count++) equal((await call(route, session, method, body)).status, status, route);
-    equal((await call(route, session, method, body)).status, 429, route);
+    equal((await call(route, sameSubject.cookie, method, body)).status, 429, route);
   }
-  equal((await call('/auth/callback', '', 'HEAD')).status, 429);
+  equal((await call('/auth/logout', cookie, 'POST')).status, 429);
+  equal((await call('/auth/logout', other.cookie, 'POST', undefined, 'https://elsewhere.example')).status, 403);
   equal((await call(`${api}/me/export`, other.cookie)).status, 200);
+  equal((await call('/auth/logout', other.cookie, 'POST')).status, 303);
 });
 
-it('logs failed operations without logging request data or thrown error details', async () => {
+it('preserves the rating write budget after foreign-origin PUT and DELETE requests', async () => {
+  const { call, signIn } = await fixture();
+  const { cookie } = await signIn('alice', 'login-1');
+  equal((await call(`${api}/me/age`, cookie, 'POST', { adult: true })).status, 200);
+  for (let count = 0; count < 31; count++) {
+    equal((await call(`${feedbacks}/rating`, cookie, 'PUT', rating, 'https://elsewhere.example')).status, 403);
+    const query = '?app=games&kind=game&id=example';
+    equal((await call(`${feedbacks}/rating${query}`, cookie, 'DELETE', undefined, 'https://elsewhere.example')).status, 403);
+  }
+  equal((await call(`${feedbacks}/rating`, cookie, 'PUT', rating)).status, 200);
+});
+
+it('logs only the route, error type and code for thrown request failures', async () => {
   const { call, data, logs, signIn } = await fixture();
   const { cookie } = await signIn('private-subject', 'login-1');
   equal((await call(`${api}/me/age`, cookie, 'POST', { adult: true })).status, 200);
-  data.opinions.put = async () => { throw new Error('private-subject cookie=private-token body=private-text'); };
+  data.opinions.put = async () => {
+    throw Object.assign(new TypeError('private-subject cookie=private-token body=private-text'), { code: 'EIO' });
+  };
   equal((await call(`${feedbacks}/rating`, cookie, 'PUT', { ...rating, text: 'private-text' })).status, 500);
   equal(logs.length, 1);
-  match(logs[0] ?? '', /^Games request failed at .*rating$/u);
+  match(logs[0] ?? '', /^Games request failed at .*rating \(TypeError EIO\)$/u);
   ok(!logs[0]?.includes('private-'));
+});
+
+it('logs a repeated readiness failure once until readiness recovers', async () => {
+  const { call, data, logs } = await fixture();
+  let down = true;
+  data.ready = async () => {
+    if (down) throw Object.assign(new Error('private connection string'), { code: '42501' });
+  };
+  equal((await call('/readyz')).status, 503);
+  equal((await call('/readyz')).status, 503);
+  deepEqual(logs, ['Games readiness check failed (Error 42501)']);
+  down = false;
+  equal((await call('/readyz')).status, 200);
+  down = true;
+  equal((await call('/readyz')).status, 503);
+  equal(logs.length, 2);
 });
 
 it('completes sign-in with a safe redirect for a non-ASCII return target', async () => {
