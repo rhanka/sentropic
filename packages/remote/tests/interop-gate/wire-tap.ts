@@ -10,6 +10,21 @@ export class WireTap {
   readonly events: WireEvent[] = [];
   closeCode: number | undefined;
   #deliver: ((event: { readonly data: Uint8Array }) => void) | undefined;
+  #socket: WebSocket | undefined;
+
+  /** Cuts the current link under both peers: each sees its socket close. */
+  cut(): void { this.#socket?.close(); }
+
+  /** The records one peer sent on the link of the given dial, counted from 0. */
+  onLink(index: number, from: WireEvent['from']): WireRecord[] {
+    let link = -1;
+    const records: WireRecord[] = [];
+    for (const event of this.events) {
+      if (event.from === 'broker' && event.record.t === 'hello') link += 1;
+      if (link === index && event.from === from) records.push(event.record);
+    }
+    return records;
+  }
 
   last(from: WireEvent['from'], t?: string): WireRecord | undefined {
     return this.events.findLast((event) => event.from === from && (t === undefined || event.record.t === t))?.record;
@@ -29,6 +44,7 @@ export class WireTap {
   /** The `createSocket` of `createWebSocketTrunkConnector`. */
   readonly createSocket = (url: string) => {
     const socket = new WebSocket(url);
+    this.#socket = socket;
     const decoders = { broker: new FrameDecoder(), h2a: new FrameDecoder() };
     const listeners = new Map<unknown, (event: never) => void>();
     this.closeCode = undefined;
