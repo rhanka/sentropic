@@ -2,13 +2,15 @@ import { buildCaptureFacts } from "../governance/authority-native.js";
 import { projectCapture, type CaptureEvidence } from "./capture-identity.js";
 import type { CaptureActivation, LaunchTarget } from "./launch-context.js";
 import type { SelectionMetadata } from "./launch-selection.js";
+import { captureShareBinding } from "./launch-share.js";
 
 export function captureEvidence(target: LaunchTarget, selected: SelectionMetadata, activation: CaptureActivation,
   shareRevision: string): CaptureEvidence[] {
   const proof = activation.qualification;
   if (!proof) return [];
   try {
-    const { binding, bootId } = selected;
+    const { bootId } = selected;
+    const binding = captureShareBinding(selected.binding, target, shareRevision);
     const measured = buildCaptureFacts(proof.capabilities);
     const facts = measured as unknown as CaptureEvidence["launch"];
     const { hostKind, originAgentSessionId, cliVersion, cliExecutableDigest, providerDialect,

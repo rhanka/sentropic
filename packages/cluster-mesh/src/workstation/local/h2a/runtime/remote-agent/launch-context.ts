@@ -42,7 +42,9 @@ export interface CaptureActivation {
     env?: Readonly<Record<string, string>>;
   }>;
   observe(pid: number, signal: AbortSignal): Promise<MainCaptureSession | null>;
-  /** Exact native producer attestation from a kernel-authenticated peer. */
+  /** Attest the specific native hook invocation/TUI producer from a
+   * kernel-authenticated peer. Reject tool subprocesses even if they can run
+   * the staged observer from the same cwd and inherit its socket environment. */
   producer(pid: number, child: number, entry: string, signal: AbortSignal): Promise<boolean>;
   /** Pinned private client with redirects disabled. OpenCode only. */
   get?: Get;
@@ -66,13 +68,16 @@ export interface CapturePortsContext {
 }
 
 export interface RemoteCaptureContext extends CapturePortsContext {
+  /** Stable launch root. Its identity does not carry a share revision. */
   root: Root;
   target: LaunchTarget;
   cwd: string;
+  /** Supply an explicit, clean child environment. */
   env?: NodeJS.ProcessEnv;
-  /** The trusted local consent and exclusions check returns the active share revision. */
+  /** Check the trusted local grant and exclusions for this launch binding.
+   * Use captureShareBinding to compare it under the active revision. */
   authorize(binding: Binding, signal: AbortSignal): Promise<string | null>;
-  /** Admit only an authorized serving process for this binding and revision. */
+  /** Admit only an authorized serving process for this share-bound binding and revision. */
   authorizeReader(peer: PeerCredentials, binding: Binding, revision: string, signal: AbortSignal): Promise<boolean>;
   /** Trusted OS lock for registration/staging, released automatically on process exit. */
   withLock<T>(key: string, operation: () => Promise<T>): Promise<T>;

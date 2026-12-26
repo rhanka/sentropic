@@ -10,6 +10,7 @@ import { privateDirectory } from "./launch-install.js";
 import { ownerAlive, readRegistration, registrationPath, sameTarget } from "./launch-registration.js";
 import type { SelectionMetadata } from "./launch-selection.js";
 import { requestCapture } from "./launch-wire.js";
+import { captureShareBinding, captureShareRevision } from "./launch-share.js";
 
 export function createRemoteCapturePorts(context: CapturePortsContext) {
   async function locate(target: LaunchTarget, signal: AbortSignal) {
@@ -38,25 +39,29 @@ export function createRemoteCapturePorts(context: CapturePortsContext) {
     signal.throwIfAborted();
     const target = await context.targetForRoot(root).catch(() => null);
     signal.throwIfAborted();
-    const request = target && await locate(target, signal);
+    if (!target) return null;
+    const revision = captureShareRevision(target, root.identity);
+    if (!revision) return null;
+    const request = await locate(target, signal);
     if (!request) return null;
     const selected = await request({ method: "selection" }, signal) as SelectionMetadata | null;
-    if (!selected || !isDeepStrictEqual(root, selected.binding.root)) return null;
-    const { bootId, binding, owner } = selected;
+    if (!selected) return null;
+    const { bootId, owner } = selected;
+    const binding = captureShareBinding(selected.binding, target, revision);
+    if (!isDeepStrictEqual(root, binding.root)) return null;
     const { cli: tool, sourceKey } = binding;
     const verify = async (signal: AbortSignal) =>
       (await request({ method: "verify", sourceKey }, signal)) === true;
     if (tool === "gemini" || tool === "agy") return owner ? { tool, bootId, owner: {
-      ...owner,
+      ...owner, binding,
       async authorize(signal) {
-        const revision = await request({ method: "authorize", sourceKey }, signal);
-        return typeof revision === "string" ? revision : null;
+        return await request({ method: "authorize", sourceKey, revision }, signal) === revision ? revision : null;
       },
     } } : null;
     if (tool === "muse") return { tool, bootId, lease: {
       binding, verify,
       async read(options, signal) {
-        const reply = await request({ method: "muse", options, sourceKey }, signal) as Awaited<ReturnType<MuseHookLease["read"]>> | null;
+        const reply = await request({ method: "muse", options, sourceKey, revision }, signal) as Awaited<ReturnType<MuseHookLease["read"]>> | null;
         if (!reply) throw new Error("Muse capture ended");
         return reply;
       },
@@ -64,7 +69,7 @@ export function createRemoteCapturePorts(context: CapturePortsContext) {
     if (tool === "opencode") return { tool, bootId, lease: {
       binding, verify,
       async get(path, signal) {
-        const reply = await request({ method: "get", path, sourceKey }, signal) as { body: string; cursor: string | null } | null;
+        const reply = await request({ method: "get", path, sourceKey, revision }, signal) as { body: string; cursor: string | null } | null;
         if (!reply) throw new Error("OpenCode capture ended");
         return new Response(Buffer.from(reply.body, "base64"), {
           headers: reply.cursor === null ? {} : { "x-next-cursor": reply.cursor },
