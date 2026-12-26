@@ -864,6 +864,11 @@ if (typeof document !== 'undefined') {
   const mountPoint = document.getElementById('remote-root');
   if (mountPoint) {
     document.documentElement.lang = preferredLocale(window);
+    // Select the matching Entropic palette before the terminal reads its colours.
+    const scheme = window.matchMedia('(prefers-color-scheme: dark)');
+    const applyTheme = () => { document.documentElement.dataset.colorMode = scheme.matches ? 'dark' : 'light'; };
+    applyTheme();
+    scheme.addEventListener('change', applyTheme);
     void bootstrapRemoteShell(mountPoint);
   }
 }

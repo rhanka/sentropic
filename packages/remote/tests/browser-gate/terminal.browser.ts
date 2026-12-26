@@ -9,9 +9,9 @@ import { messages } from '../../src/ui/i18n/messages.ts';
 import type { MessageKey } from '../../src/ui/i18n/messages.ts';
 import { liveBrowser, running, screenshots } from '../fixtures/live/chromium.ts';
 import { workstation } from '../fixtures/live/peers.ts';
-import { tape, weeklyReport } from '../fixtures/ui/tape.ts';
+import { tape, menuReview } from '../fixtures/ui/tape.ts';
 
-const name = 'Weekly report';
+const name = 'Menu review';
 const fr = (key: MessageKey) => messages[key].fr;
 const lines = (count: number) => Array.from({ length: count }, (_, at) => '\r\nline ' + (at + 1)).join('');
 const wheel = async (page: Page, place: string, by: number) => {
@@ -25,8 +25,8 @@ test('should keep the place of who reads above, and lead back to the last line',
   before.user('List the files of the report.');
   before.words('One file for each day of the year.\n'.repeat(60));
   before.done();
-  const desk = await workstation(t, live, ['shell-1'], 'state.active', { workspaceId: 'ws-live', name }, [...before.events, ...weeklyReport()]);
-  await page.getByRole('button', { name, exact: true }).click();
+  const desk = await workstation(t, live, ['shell-1'], 'state.active', { workspaceId: 'ws-live', name }, [...before.events, ...menuReview()]);
+  await page.getByRole('button', { name: fr('pane.open') + ' ' + name, exact: true }).click();
   const line = (text: string) => page.locator('#terminal-output .xterm-rows > div').getByText(text, { exact: true });
   const end = page.locator('.remote-screen-end');
   await desk.opening();
@@ -74,12 +74,12 @@ test('should keep the place of who reads above, and lead back to the last line',
 
 test('should leave a way out of a repair that goes nowhere: one tap, and the terminal is there with its screen of now', async (t) => {
   const { live, page, confirmPasskey } = await liveBrowser(t);
-  const desk = await workstation(t, live, ['shell-1'], 'state.active', { workspaceId: 'ws-live', name }, weeklyReport());
+  const desk = await workstation(t, live, ['shell-1'], 'state.active', { workspaceId: 'ws-live', name }, menuReview());
   const bar = page.locator('[slot=header-actions]');
   const offer = (key: MessageKey) => bar.getByRole('button', { name: fr(key), exact: true });
   const screen = page.locator('#terminal-output');
   const granted = () => bar.getByText(fr('control.granted')).waitFor({ timeout: 5_000 });
-  await page.getByRole('button', { name, exact: true }).click();
+  await page.getByRole('button', { name: fr('pane.open') + ' ' + name, exact: true }).click();
   await desk.opening();
   desk.output(lines(20));
   await screen.getByText('line 20', { exact: true }).waitFor();
@@ -125,7 +125,7 @@ test('should say why a session does not open, who took control and what a cut do
   const offer = (key: MessageKey) => bar.getByRole('button', { name: fr(key), exact: true });
   const screen = page.locator('#terminal-output');
   desk.refuse('capacity');
-  await page.getByRole('button', { name, exact: true }).click();
+  await page.getByRole('button', { name: fr('pane.open') + ' ' + name, exact: true }).click();
   await says('refused.capacity');
   assert.equal(await screen.isVisible(), false, 'nothing dark when nothing opened');
   await screenshots(page, 'terminal-refused');
@@ -167,7 +167,7 @@ test('should say why a session does not open, who took control and what a cut do
 test('should send a stop again to the next server before anything opens there, when the first one dies on it', async (t) => {
   const { live, page, dropConnections } = await liveBrowser(t, { controlStateStore: running() });
   const desk = await workstation(t, live, ['shell-1'], 'state.active', { workspaceId: 'ws-live', name });
-  await page.getByRole('button', { name, exact: true }).click();
+  await page.getByRole('button', { name: fr('pane.open') + ' ' + name, exact: true }).click();
   await desk.opening();
   desk.output('before the stop');
   await page.locator('#terminal-output').getByText('before the stop').waitFor();
@@ -213,7 +213,7 @@ test('should end the terminal with the general stop, and open its session again 
   const bar = page.locator('[slot=header-actions]');
   const says = (key: MessageKey) => bar.getByText(fr(key)).waitFor({ timeout: 5_000 });
   const press = (key: MessageKey) => page.getByRole('button', { name: fr(key), exact: true }).click();
-  const session = page.getByRole('button', { name, exact: true });
+  const session = page.getByRole('button', { name: fr('pane.open') + ' ' + name, exact: true });
   const screen = page.locator('#terminal-output');
   const desk = await share(['shell-1'], '1');
   await session.click();
@@ -241,7 +241,7 @@ test('should end the terminal with the general stop, and open its session again 
 
   // The person starts it again there. Its shares are gone, then this one comes back as a new one.
   const back = await share([], '2');
-  await page.locator('aside').getByText(fr('sessions.none')).waitFor({ timeout: 5_000 });
+  await page.locator('aside[slot=side-pane]').getByText(fr('sessions.none')).waitFor({ timeout: 5_000 });
   back.list(['shell-1']);
   await session.click();
   await back.opening();
@@ -252,9 +252,9 @@ test('should end the terminal with the general stop, and open its session again 
 
 test('should keep the buttons, and what is under them, in their place through a cut, its return and the conversation that follows', async (t) => {
   const { live, page, context, dropConnections, confirmPasskey } = await liveBrowser(t);
-  const desk = await workstation(t, live, ['shell-1'], 'state.active', { workspaceId: 'ws-live', name }, weeklyReport());
+  const desk = await workstation(t, live, ['shell-1'], 'state.active', { workspaceId: 'ws-live', name }, menuReview());
   const bar = page.locator('[slot=header-actions]');
-  await page.getByRole('button', { name, exact: true }).click();
+  await page.getByRole('button', { name: fr('pane.open') + ' ' + name, exact: true }).click();
   await desk.opening();
   desk.output('report ready');
   const popup = page.waitForEvent('popup', { timeout: 5_000 });

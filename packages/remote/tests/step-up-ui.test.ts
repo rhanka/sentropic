@@ -1,3 +1,4 @@
+import { openConversation } from './fixtures/ui/browser.ts';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
@@ -207,7 +208,7 @@ function openSessionInTerminal(fixture: ReturnType<typeof browserFixture>) {
   socket.ready();
   socket.emit(snapshotPart(1, 'desk', 'snap-1', [work]));
   socket.emit(snapshotEnd(2, 'desk', 'snap-1'));
-  button(fixture.root, work.name!).click();
+  openConversation(fixture.root, work.name!).click();
   socket.emit(opened);
   return socket;
 }
@@ -822,7 +823,7 @@ test('should wire bootstrapRemoteShell with real BroadcastChannel and build CSP-
   socket.ready();
   socket.emit(snapshotPart(1, 'desk', 'snap-1', [work]));
   socket.emit(snapshotEnd(2, 'desk', 'snap-1'));
-  button(fixture.root, work.name!).click();
+  openConversation(fixture.root, work.name!).click();
   socket.emit(opened);
   button(fixture.root, 'Take control').click();
   assert.equal(popups.length, 1, 'the shell-level click opened the popup synchronously');

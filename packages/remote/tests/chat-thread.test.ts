@@ -8,7 +8,7 @@ import type { Reading } from '../src/ui/chat/thread.ts';
 import { defineElements } from '../src/ui/ds/elements.ts';
 import { browserFixture, button } from './fixtures/ui/browser.ts';
 import { same } from './fixtures/ui/same.ts';
-import { saveReport, tape, weeklyReport } from './fixtures/ui/tape.ts';
+import { saveMenuTest, tape, menuReview } from './fixtures/ui/tape.ts';
 
 function mounted(t: TestContext, older = () => {}, answer = () => {}) {
   const { root, window } = browserFixture();
@@ -24,11 +24,11 @@ function mounted(t: TestContext, older = () => {}, answer = () => {}) {
 test('a tool is one line, opens under the finger and keeps its focus while it runs', (t) => {
   const { root, render, line } = mounted(t);
   const model = projection();
-  const all = weeklyReport();
+  const all = menuReview();
   const read = (from: number, to: number) => { for (const event of all.slice(from, to)) model.apply(event); render(model.messages, { working: true }); };
   const started = all.findIndex(({ type, data }) => type === 'tool_call_start' && data.tool_call_id === 'test');
   read(0, started + 2);
-  const command = 'make test-export REPORT=weekly';
+  const command = 'make test-ui SCOPE=menu';
   const tool = line(`Bash · ${command} · running`);
   assert.doesNotMatch(root.textContent!, /"command"/, 'its arguments are not shown first');
   tool.click();
@@ -39,9 +39,9 @@ test('a tool is one line, opens under the finger and keeps its focus while it ru
   same(line(`Bash · ${command} · failed`), tool, 'the same button');
   same(root.ownerDocument.activeElement, tool);
   assert.equal(tool.getAttribute('aria-expanded'), 'true');
-  assert.match(root.textContent!, /Expected 6 points, received 7.*One test still expects six points/s);
+  assert.match(root.textContent!, /Expected the trigger to have focus.*One test still expects focus on the first item/s);
   tool.click();
-  assert.doesNotMatch(root.textContent!, /Expected 6 points/);
+  assert.doesNotMatch(root.textContent!, /Expected the trigger/);
 });
 
 test('a call whose start is not there shows what came back, and its request once it is whole', (t) => {
@@ -61,13 +61,13 @@ test('a call whose start is not there shows what came back, and its request once
 
 test('only the request of an open call is read', (t) => {
   const { element, render, line } = mounted(t);
-  const messages = turnsOf(weeklyReport());
+  const messages = turnsOf(menuReview());
   const asked = () => element.props.messages[1].blocks.filter(({ type }: any) => type === 'tool-call').map(({ args }: any) => args.length);
   render(messages);
   assert.deepEqual(asked(), [0, 0, 0, 0]);
-  line('Edit · weekly.ts · completed').click();
+  line('Edit · menu.ts · completed').click();
   assert.deepEqual(asked(), [0, 2, 0, 0]);
-  line('Edit · weekly.ts · completed').click();
+  line('Edit · menu.ts · completed').click();
   assert.deepEqual(asked(), [0, 0, 0, 0]);
 });
 
@@ -85,7 +85,7 @@ test('the line of a tool says what it is about, without the rest of its path', (
 test('nothing of the workstation names a message, and only what changes is drawn again', (t) => {
   const { root, element, render } = mounted(t);
   const model = projection();
-  for (const event of weeklyReport('0f8fad5b-d9cb-469f-a165-70867728950e')) model.apply(event);
+  for (const event of menuReview('0f8fad5b-d9cb-469f-a165-70867728950e')) model.apply(event);
   render(model.messages);
   assert.doesNotMatch(root.innerHTML, /0f8fad5b|user:|assistant:/);
   assert.deepEqual([...root.querySelectorAll('article')].map((item) => item.getAttribute('aria-label')), ['You', 'Claude']);
@@ -125,7 +125,7 @@ test('a request says what the agent waits for, and leads to the terminal', (t) =
   let answers = 0;
   const { root, element, render, line } = mounted(t, undefined, () => { answers++; });
   const said = (toolName: string, detail: string, target: string, agent = 'Claude') => {
-    const messages = turnsOf(saveReport({ toolName, detail, target }));
+    const messages = turnsOf(saveMenuTest({ toolName, detail, target }));
     render(messages, { working: true, requests: requestsIn(messages), agent });
     return [...root.querySelector('.st-chatPermission')!.children].map(({ textContent }) => textContent);
   };
@@ -157,7 +157,7 @@ function sentOf(text: string) {
 test('a request that the workstation cut says where its rest is', (t) => {
   const { root, render } = mounted(t);
   const said = (detail: string, target: string, toolName = 'ExitPlanMode') => {
-    const messages = turnsOf(saveReport({ toolName, detail, target }));
+    const messages = turnsOf(saveMenuTest({ toolName, detail, target }));
     render(messages, { working: true, requests: requestsIn(messages) });
     return [...root.querySelector('.st-chatPermission')!.children].map(({ textContent }) => textContent).slice(-2);
   };
@@ -184,7 +184,7 @@ const HIDDEN = [
 test('a request shows what an eye cannot see, and no command passes for another one', (t) => {
   const { root, render } = mounted(t);
   const said = (toolName: unknown, detail: unknown, target: unknown) => {
-    const messages = turnsOf(saveReport({ toolName, detail, target }));
+    const messages = turnsOf(saveMenuTest({ toolName, detail, target }));
     render(messages, { working: true, requests: requestsIn(messages) });
     const [, reason, code] = [...root.querySelector('.st-chatPermission')!.children];
     return [code.getAttribute('aria-label'), reason.textContent, code.textContent];
@@ -228,7 +228,7 @@ test('a request that lacks its tool, its reason or its content leads to the term
   const { root, render } = mounted(t);
   const whole = { toolName: 'Bash', detail: 'Remove the old charts', target: 'rm -r charts' };
   for (const lack of Object.keys(whole)) for (const nothing of [undefined, null, '', 7]) {
-    const messages = turnsOf(saveReport({ ...whole, [lack]: nothing }));
+    const messages = turnsOf(saveMenuTest({ ...whole, [lack]: nothing }));
     render(messages, { working: true, requests: requestsIn(messages) });
     assert.deepEqual([...root.querySelector('.st-chatPermission')!.children].map(({ textContent }) => textContent),
       ['Claude is waiting for your permission', 'The detail is in the terminal.', 'Answer in the terminal'], `${lack}: ${nothing}`);
@@ -237,14 +237,14 @@ test('a request that lacks its tool, its reason or its content leads to the term
 
 test('a request that no longer waits leaves nothing in its place', (t) => {
   const { root, render } = mounted(t);
-  const ask = saveReport().at(-1)!.data;
+  const ask = saveMenuTest().at(-1)!.data;
   const turn = tape('t');
   turn.words('Before.');
   turn.emit('status', ask);
   turn.words('After.');
   const messages = turnsOf(turn.events);
   render(messages, { working: true, requests: requestsIn(messages) });
-  assert.match(root.textContent!, /^Before\..*Create the weekly sales chart.*After\.$/s);
+  assert.match(root.textContent!, /^Before\..*Create the menu focus test.*After\.$/s);
   render(messages, { working: true });
   assert.deepEqual([...root.querySelectorAll('article p')].map(({ textContent }) => textContent), ['Before.', 'After.'], 'two sentences stay two');
   const alone = tape('alone');
@@ -258,7 +258,7 @@ test('the top of the conversation offers what comes before, or says that it cann
   let asked = 0;
   const { root, render, line } = mounted(t, () => { asked++; });
   const past = () => root.querySelector('.st-chatThread__past')!.textContent;
-  const messages = turnsOf(weeklyReport());
+  const messages = turnsOf(menuReview());
   render(messages, { older: 'offered' });
   line('Earlier messages').click();
   render(messages, { older: 'loading' });
@@ -279,7 +279,7 @@ test('the top of the conversation offers what comes before, or says that it cann
 test('the place above the first message goes with the last older page, and no line moves for it before', (t) => {
   const { root, render } = mounted(t);
   const kept = () => root.querySelector('.st-chatThread__past') !== null;
-  const turn = (id: string) => { const one = tape(id); one.user('Count the sales of ' + id + '.'); one.done(); return turnsOf(one.events); };
+  const turn = (id: string) => { const one = tape(id); one.user('Check the build logs for ' + id + '.'); one.done(); return turnsOf(one.events); };
   const [monday, friday, now] = ['monday', 'friday', 'today'].map(turn);
   render(now, { older: 'unknown' });
   render(now);
@@ -313,7 +313,7 @@ test('a reader above the end keeps the same line, also when the beginning of its
   whole.words('first half, second half');
   view.keep(undefined, () => render(turnsOf(whole.events)));
   assert.deepEqual(restored, [{ ...anchor, character: 7 + 'first half, '.length }]);
-  view.keep(undefined, () => render([...turnsOf(weeklyReport()), ...turnsOf(whole.events)]));
+  view.keep(undefined, () => render([...turnsOf(menuReview()), ...turnsOf(whole.events)]));
   assert.deepEqual(restored[1], anchor, 'also when older messages come above it');
 });
 

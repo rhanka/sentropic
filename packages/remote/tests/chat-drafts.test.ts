@@ -1,3 +1,4 @@
+import { openConversation } from './fixtures/ui/browser.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
@@ -22,7 +23,7 @@ async function page(t: TestContext) {
   const fields = () => ['st-chat-composer textarea', '#terminal-panel form input'].map((one) => f.root.querySelector<HTMLInputElement>(one)!);
   return {
     ...f, app, list, fields,
-    open(row = work) { button(f.root, row.name!).click(); return fields().map(({ value }) => value); },
+    open(row = work) { openConversation(f.root, row.name!).click(); return fields().map(({ value }) => value); },
     write(...texts: string[]) {
       fields().forEach((field, index) => { field.value = texts[index]; field.dispatchEvent(new f.window.Event('input') as unknown as Event); });
     },

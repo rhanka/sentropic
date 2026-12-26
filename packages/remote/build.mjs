@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
-import { createRequire } from 'node:module';
+import { createRequire, findPackageJSON } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 import { assertNoInlineStyle, xtermCsp } from './src/ui/terminal/xterm-csp.mjs';
@@ -11,6 +11,13 @@ const distAssets = new URL('./dist/ui/assets/', import.meta.url);
 const assetDir = fileURLToPath(distAssets);
 const assetUrls = new Map();
 const require = createRequire(import.meta.url);
+
+const pagePackage = findPackageJSON('@sentropic/chat-ui', import.meta.url);
+if (!pagePackage) throw new Error('Missing chat-ui page candidate');
+const candidate = JSON.parse(await readFile(pagePackage, 'utf8'));
+if (candidate.name !== '@sentropic/chat-ui' || candidate.version !== require('./package.json').config.chatUiCandidate) {
+  throw new Error('Unexpected chat-ui page candidate');
+}
 
 let stagingSeq = 0;
 async function writeAtomic(dest, content) {
@@ -54,12 +61,23 @@ const result = await build({
   },
   outdir: 'dist/ui/assets',
   bundle: true,
+  metafile: true,
   write: false,
   format: 'esm',
   platform: 'browser',
   target: 'es2022',
   plugins: [xtermCsp],
 });
+// The pinned pane already embeds the design system checked by build-pane.mjs.
+// Count only modules surviving tree shaking, including transitive imports from Elements.
+const pageInputs = Object.entries(result.metafile.outputs['dist/ui/assets/app.js'].inputs)
+  .filter(([, input]) => input.bytesInOutput > 0).map(([file]) => file);
+const panes = pageInputs.filter(file => file.endsWith('/chat-ui/dist/pane/pane.js'));
+const extra = pageInputs.filter(file => /\/@sentropic\/(?:pane-)?design-system-svelte\//u.test(file));
+if (panes.length !== 1 || extra.length) {
+  throw new Error('Expected one packed pane and no additional Svelte design system: ' + [...panes, ...extra].join(', '));
+}
+console.log('Page design system via', panes[0], 'additional modules:', extra.length);
 for (const file of result.outputFiles) assertNoInlineStyle(file.text);
 await Promise.all([
   // The published stylesheet is framework-neutral; no React code enters the bundle.
@@ -71,6 +89,7 @@ await Promise.all([
   writeAtomic(new URL('inter.woff2', distAssets), await readFile(require.resolve('@fontsource-variable/inter/files/inter-latin-wght-normal.woff2'))),
   ...result.outputFiles.map((file) => writeAtomic(file.path, file.contents)),
   writeAtomic(new URL('chat-code.css', distAssets), await readFile(new URL('./src/ui/chat/code.css', import.meta.url))),
+  writeAtomic(new URL('pane.css', distAssets), await readFile(require.resolve('@sentropic/chat-ui/pane.css'))),
   writeAtomic(new URL('base.css', distAssets), await readFile(new URL('./src/ui/shell/base.css', import.meta.url))),
   writeAtomic(new URL('./dist/ui/assets/xterm.css', import.meta.url), await readFile(require.resolve('@xterm/xterm/css/xterm.css'))),
 ]);

@@ -8,9 +8,9 @@ import { messages } from '../../src/ui/i18n/messages.ts';
 import type { MessageKey } from '../../src/ui/i18n/messages.ts';
 import { liveBrowser, screenshots } from '../fixtures/live/chromium.ts';
 import { workstation } from '../fixtures/live/peers.ts';
-import { pageOf, tape, weeklyReport } from '../fixtures/ui/tape.ts';
+import { pageOf, tape, menuReview } from '../fixtures/ui/tape.ts';
 
-const title = 'Weekly report';
+const title = 'Menu review';
 /** The longest name that a workstation can carry. */
 const station = 'Bureau de Zoé 🌻, au fond du couloir à gauche, côté jardin';
 const sid = '7c9e6679-7425-40de-944b-e07fc1f90ae7';
@@ -40,19 +40,19 @@ for (const theme of ['light', 'dark'] as const) {
     await page.reload();
     // The older turns: the site does not serve them yet, its answer is the one of the contract.
     const past = tape('friday');
-    past.user('Which report goes out on Friday?');
-    past.words('The weekly sales, with one chart. I need the export first.');
-    past.tool('export', 'Bash', { command: 'make export REPORT=weekly FROM=2026-01-01 TO=2026-12-31 OUTPUT=reports/weekly.csv' }, 'day,total,'.repeat(40));
+    past.user('What happens when Escape closes the menu?');
+    past.words('The menu loses keyboard focus. I need to check the event sequence.');
+    past.tool('export', 'Bash', { command: 'make test-ui SCOPE=menu-focus' }, 'keydown,Escape,'.repeat(40));
     past.done();
     await page.route('**/api/v1/chat/sessions/*/history*', (route) => route.fulfill({ json: { events: pageOf(past.events), before: null, partial: false } }));
-    await workstation(t, live, [sid], 'state.active', { workspaceId: 'ws-live', name: title }, weeklyReport());
+    await workstation(t, live, [sid], 'state.active', { workspaceId: 'ws-live', name: title }, menuReview());
     const row = page.getByRole('button', { name: title, exact: true });
     await row.waitFor();
     assert.equal(await page.locator('.remote-station').innerText(), station);
     assert.deepEqual(await overflowing(page), []);
     await shoot(page, 'list');
 
-    await row.click();
+    await page.getByRole('button', { name: fr('pane.open') + ' ' + title, exact: true }).click();
     const conversation = page.locator('#conversation');
     const said = (text: string) => conversation.getByText(text);
     await said('All three checks passed.').waitFor();
@@ -64,7 +64,7 @@ for (const theme of ['light', 'dark'] as const) {
     await shoot(page, 'turn');
 
     // The first turn is on screen: what comes before it loads by itself, once.
-    await said('Which report goes out on Friday?').waitFor();
+    await said('What happens when Escape closes the menu?').waitFor();
     assert.equal(await conversation.locator('article').count(), 4);
     await shoot(page, 'older');
     const tools = conversation.getByRole('button', { expanded: false });
@@ -90,12 +90,12 @@ for (const theme of ['light', 'dark'] as const) {
 
     const next = page.waitForEvent('websocket', { timeout: 15_000 });
     dropConnections();
-    await page.locator('aside').getByText(fr('work.away')).waitFor({ timeout: 5_000 });
+    await page.locator('aside[slot=side-pane]').getByText(fr('work.away')).waitFor({ timeout: 5_000 });
     assert.equal(await said('All three checks passed.').isVisible(), true);
     assert.equal(await conversation.locator('article').count(), 4, 'a cut takes nothing off the screen');
     await shoot(page, 'cut');
     await (await next).waitForEvent('framereceived');
-    await page.locator('aside').getByText(fr('work.away')).waitFor({ state: 'detached', timeout: 5_000 });
+    await page.locator('aside[slot=side-pane]').getByText(fr('work.away')).waitFor({ state: 'detached', timeout: 5_000 });
     assert.equal(await conversation.locator('article').count(), 4, 'nothing is told twice');
   });
 
@@ -135,7 +135,7 @@ for (const theme of ['light', 'dark'] as const) {
     await commands.last().scrollIntoViewIfNeeded();
     await page.screenshot({ path: `/shots/open-${theme}-commands-360-end.png`, animations: 'disabled' });
     await workstation(t, live, []);
-    await page.locator('aside').getByText(fr('sessions.none')).waitFor();
+    await page.locator('aside[slot=side-pane]').getByText(fr('sessions.none')).waitFor();
     assert.equal(await page.locator('.st-empty-state code').innerText(), "h2a remote on 'SESSION_NAME' --confirm on");
     await shoot(page, 'no-session');
     assert.deepEqual(await overflowing(page), []);

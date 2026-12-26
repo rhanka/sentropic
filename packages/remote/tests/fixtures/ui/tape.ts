@@ -19,30 +19,30 @@ export function tape(streamId: string) {
   };
 }
 
-/** « Weekly sales chart », the example of the Astra prototype: text, files, a failed test, its correction. */
-export function weeklyReport(streamId = 'weekly') {
+/** Keyboard menu review: source, edit, failed test and successful rerun. */
+export function menuReview(streamId = 'weekly') {
   const turn = tape(streamId);
-  turn.user('Fix the weekly total and show me the chart.');
-  turn.words('The export skips Monday. I’ll check the input and fix the date range.');
-  turn.tool('data', 'Read', { file_path: 'data/sales.csv' }, 'day,total\nmonday,142');
-  turn.tool('fix', 'Edit', { file_path: 'src/weekly.ts', old_string: 'rows.slice(-6)', new_string: 'rows.slice(-7)' }, 'OK');
-  turn.words('The seven days add up to 1,284 sales.');
-  turn.tool('test', 'Bash', { command: 'make test-export REPORT=weekly' }, 'Expected 6 points, received 7', 'failed');
-  turn.words('One test still expects six points.');
-  turn.tool('pass', 'Bash', { command: 'make test-export REPORT=weekly' }, '3 passed · 0 failed');
+  turn.user('Fix the keyboard focus when the menu closes.');
+  turn.words('The menu loses focus on Escape. I’ll check which button opened it.');
+  turn.tool('data', 'Read', { file_path: 'src/menu.ts' }, 'function closeMenu() { menu.hidden = true; }');
+  turn.tool('fix', 'Edit', { file_path: 'src/menu.ts', old_string: 'closeMenu()', new_string: 'closeMenu(); trigger.focus()' }, 'OK');
+  turn.words('The menu now restores focus to its trigger.');
+  turn.tool('test', 'Bash', { command: 'make test-ui SCOPE=menu' }, 'Expected the trigger to have focus', 'failed');
+  turn.words('One test still expects focus on the first item.');
+  turn.tool('pass', 'Bash', { command: 'make test-ui SCOPE=menu' }, '3 passed · 0 failed');
   turn.words('All three checks passed.');
   turn.done();
   return turn.events;
 }
 
-/** « Save the report », the example that waits for the person. `ask`: what its request says instead. */
-export function saveReport(ask: Fields = {}) {
+/** A regression test awaiting write approval. `ask` overrides request details. */
+export function saveMenuTest(ask: Fields = {}) {
   const turn = tape('report');
-  turn.user('Save the chart in the reports folder.');
-  turn.words('I’ve prepared the chart. I need your permission to save a new file.');
+  turn.user('Add a regression test for Escape.');
+  turn.words('I’ve prepared the test. I need your permission to write the file.');
   turn.emit('status', {
-    state: 'approval_required', displayId: 'save', toolName: 'Write', toolCallId: 'save', detail: 'Create the weekly sales chart?',
-    target: 'reports/weekly.svg', scope: 'reports/', argsDigest: 'example', expiresAt: Date.now() + 30 * 86_400_000, ...ask,
+    state: 'approval_required', displayId: 'save', toolName: 'Write', toolCallId: 'save', detail: 'Create the menu focus test?',
+    target: 'tests/menu-focus.spec.ts', scope: 'tests/', argsDigest: 'example', expiresAt: Date.now() + 30 * 86_400_000, ...ask,
   });
   return turn.events;
 }

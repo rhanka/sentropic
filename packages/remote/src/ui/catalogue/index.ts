@@ -1,7 +1,6 @@
 import type { CatalogueRow } from '../../catalogue/read-model.ts';
 import type { ConnStateHint } from './conn-state.ts';
 import type { StopIfIncarnation } from '../session-controls/view.ts';
-import { element } from '../ds/contract.ts';
 import { iconButton } from '../ds/controls.ts';
 import { defineElements } from '../ds/elements.ts';
 import { sign } from '../ds/icons.ts';
@@ -79,7 +78,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   const title = doc.createElement('h1');
   title.id = 'session-list-heading';
   title.className = 'st-panelSection__heading st-typography--h4';
-  setText(title, 'sessions.title');
+  setText(title, 'pane.title');
   const header = Object.assign(doc.createElement('div'), { className: 'st-navShell__header' });
   // Next to the title, on its line: a name that comes or goes moves nothing.
   const station = Object.assign(doc.createElement('small'), { className: 'remote-station', dir: 'auto' });
@@ -98,8 +97,8 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   const notice = Object.assign(doc.createElement('div'), { className: 'st-filterBar' });
   notice.append(status, reconnect);
   list.append(header, notice);
-  const nodes = element(list, 'st-chat-session-list');
-  nodes.className = 'st-navShell__body st-appShell__panelRegion';
+  const nodes = list.appendChild(doc.createElement('div'));
+  nodes.className = 'remote-pane';
   const empty = sessionEmptyState(doc);
   const bar = Object.assign(doc.createElement('div'), { slot: 'header-actions', className: 'st-filterBar', hidden: true });
   const caption = doc.createElement('strong');
@@ -187,6 +186,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     // The commands are only for what is said: beside a session, its terminal says it.
     const missing = activeRow ? active?.absent() : absence('');
     catalogue.hush(closed || resuming);
+    workspace.dataset.hasSessions = String(catalogue.available);
     empty.update(ready && !activeRow && !closed && (resuming ? !catalogue.size : catalogue.announced), missing, catalogue.available, resuming);
     if (ready && !activeRow && !closed && !resuming && !catalogue.linked && !unlinkedNotified) {
       unlinkedNotified = true;
@@ -306,7 +306,15 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     if (action === 'release') active?.release();
   });
   list.addEventListener('keydown', event => {
-    if (event.key === 'Escape' && drawer) { drawer = false; syncPane(); sessions.button.focus(); }
+    if (!drawer || isWide()) return;
+    if (event.key === 'Escape') { drawer = false; syncPane(); sessions.button.focus(); }
+    if (event.key !== 'Tab') return;
+    const stops = [...list.querySelectorAll<HTMLElement>('button, [tabindex]')]
+      .filter(el => el.tabIndex >= 0 && !el.matches(':disabled') && el.getClientRects().length);
+    if (doc.activeElement === (event.shiftKey ? stops[0] : stops.at(-1))) {
+      event.preventDefault();
+      (event.shiftKey ? stops.at(-1) : stops[0])?.focus();
+    }
   });
   wideQuery?.addEventListener('change', syncPane);
   win?.addEventListener('resize', syncPane);
@@ -642,6 +650,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
       doc.removeEventListener('visibilitychange', wake);
       win?.removeEventListener('online', wake);
       retireConnection();
+      catalogue.dispose();
       options.onConnectionState?.('closed');
       root.replaceChildren();
     },

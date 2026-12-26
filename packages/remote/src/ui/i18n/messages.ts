@@ -1,3 +1,14 @@
+export const paneSignLabels = {
+  en: {
+    halted: 'All work halted', blocking: 'Work partially halted', awaiting: 'Decision needed',
+    success: 'Running', neutral: 'Idle', info: 'Waiting', warning: 'Paused', error: 'Stopped or failed',
+  },
+  fr: {
+    halted: 'Tout est à l’arrêt', blocking: 'Travail partiellement à l’arrêt', awaiting: 'Décision requise',
+    success: 'En cours', neutral: 'Inactif', info: 'En attente', warning: 'En pause', error: 'Arrêt ou échec',
+  },
+} as const;
+
 // Every text a person can read or hear on a Remote screen, in both languages. `satisfies`
 // refuses a key without one of them, and `tests/ui-language.test.ts` a visible text written
 // anywhere else under `src/ui`. `{name}` marks a value.
@@ -118,6 +129,17 @@ export const messages = {
   'control.refused-recent-human': { en: 'Someone recently used this terminal locally. Try again in a moment.', fr: 'Quelqu’un vient d’utiliser ce terminal sur place. Réessaie dans un moment.' },
 
   // Session list and panes
+  'pane.title': { en: 'Portfolios', fr: 'Portefeuilles' },
+  'pane.shared': { en: 'Shared sessions', fr: 'Sessions partagées' },
+  'pane.expand': { en: 'Expand', fr: 'Développer' },
+  'pane.collapse': { en: 'Collapse', fr: 'Réduire' },
+  'pane.open': { en: 'Open conversation', fr: 'Ouvrir la conversation' },
+  'pane.resize': { en: 'Resize activity area', fr: 'Redimensionner la zone d’activité' },
+  'pane.decisions': { en: 'Decisions', fr: 'Décisions' },
+  'pane.tracking': { en: 'Tracking', fr: 'Suivi' },
+  'pane.activityTabs': { en: 'Decisions and tracking', fr: 'Décisions et suivi' },
+  'pane.decisionsUnavailable': { en: 'Decisions unavailable', fr: 'Décisions indisponibles' },
+  'pane.trackingUnavailable': { en: 'Tracking unavailable', fr: 'Suivi indisponible' },
   'sessions.title': { en: 'Sessions', fr: 'Sessions' },
   'sessions.close': { en: 'Close', fr: 'Fermer' },
   'sessions.back': { en: 'Back to the sessions', fr: 'Revenir aux sessions' },
@@ -230,7 +252,7 @@ export const messages = {
   'empty.copied': { en: 'Commands copied', fr: 'Commandes copiées' },
   'empty.copyFailed': { en: 'Select the commands and copy them manually.', fr: 'Sélectionne les commandes et copie-les manuellement.' },
   'empty.select': { en: 'Select a session', fr: 'Sélectionner une session' },
-  'empty.open': { en: 'Choose a session from the list to open it.', fr: 'Choisis une session dans la liste pour l’ouvrir.' },
+  'empty.open': { en: 'Use the chat button beside a shared session to open its conversation.', fr: 'Utilise la bulle à côté d’une session partagée pour ouvrir sa conversation.' },
   'empty.waiting': { en: 'No sessions available', fr: 'Aucune session disponible' },
   'empty.share': { en: 'On the workstation, run this command for each session, with its native name instead of SESSION_NAME.', fr: 'Sur le poste, lance cette commande pour chaque session, avec son nom natif à la place de SESSION_NAME.' },
 

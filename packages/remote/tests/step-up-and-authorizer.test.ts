@@ -1,3 +1,4 @@
+import { openConversation } from './fixtures/ui/browser.ts';
 import assert from 'node:assert/strict';
 import { generateKeyPairSync } from 'node:crypto';
 import { test } from 'node:test';
@@ -1716,7 +1717,7 @@ test('mobile UI through HTTP and the controlled broker keeps a permission on the
   socket.ready();
   socket.emit(snapshotPart(1, 'desk', 's', [{ ...work, sid }]));
   socket.emit(snapshotEnd(2, 'desk', 's'));
-  button(f.root, work.name!).click();
+  openConversation(f.root, work.name!).click();
   socket.emit({ ...opened, sid, chatViewRef: ref });
   button(f.root, 'Take control').click();
   socket.emit({ ...address, sid, t: 'term.ctl.state', state: 'granted', epoch: 1 });

@@ -24,8 +24,8 @@ const only = (stage: string[], pattern: RegExp) => stage.filter((line) => patter
 test('Remote image builds and runs on the two mandated Node 26 bases', () => {
   const all = stages();
   assert.deepEqual(all.map(([from]) => from), [
-    'FROM ' + buildBase + ' AS build',
     'FROM scratch AS candidates',
+    'FROM ' + buildBase + ' AS build',
     'FROM ' + buildBase + ' AS dependencies',
     'FROM ' + runtimeBase,
   ]);
@@ -38,10 +38,18 @@ test('Remote image builds and runs on the two mandated Node 26 bases', () => {
 });
 
 test('Remote image carries the built browser shell and production dependencies only', () => {
-  const [build, , dependencies, runtime] = stages();
+  const [, build, dependencies, runtime] = stages();
   // The shell is built from the committed lock, never copied from a host.
+  const { chatUiCandidate, chatUiSha256 } = JSON.parse(read('package.json')).config;
+  assert.equal(chatUiCandidate, '1.4.0');
+  assert.match(chatUiSha256, /^[0-9a-f]{64}$/u);
+  const page = 'sentropic-chat-ui-' + chatUiCandidate + '.tgz';
+  assert.deepEqual(only(build, /^COPY --from=/iu), [`COPY --from=candidates /page/${page} /candidates/page/`]);
   assert.deepEqual(only(build, /^RUN\b/iu), [
-    'RUN npm ci --ignore-scripts --no-audit --no-fund && node build.mjs',
+    'RUN npm ci --ignore-scripts --no-audit --no-fund ' +
+      `&& node -p "require('./package.json').config.chatUiSha256 + '  /candidates/page/${page}'" | sha256sum -c - ` +
+      '&& mkdir -p node_modules/@sentropic/chat-ui ' +
+      `&& tar -xzf /candidates/page/${page} -C node_modules/@sentropic/chat-ui --strip-components=1 && node build.mjs`,
   ]);
   assert.deepEqual(only(dependencies, /^ENV\b/iu), ['ENV npm_config_omit=dev npm_config_ignore_scripts=true npm_config_replace_registry_host=never']);
   assert.deepEqual(only(dependencies, /^RUN\b/iu), [
@@ -122,6 +130,12 @@ test('Remote package lock agrees with the manifest and pins package integrity', 
       if (name === '@sentropic/auth-hono') {
         assert.equal(version, '~0.19.2');
         assert.equal(lock.packages['node_modules/' + name].version, '0.19.2');
+      } else if (name === '@sentropic/pane-design-system-svelte') {
+        // The optional Cluster Mesh peer keeps its own 0.34 range. The page has a direct, exact alias.
+        assert.equal(version, 'npm:@sentropic/design-system-svelte@0.75.1');
+        const pane = lock.packages['node_modules/' + name];
+        assert.equal(pane.name, '@sentropic/design-system-svelte');
+        assert.equal(pane.version, '0.75.1');
       } else assert.equal(lock.packages['node_modules/' + name]?.version, version, name);
     }
   }

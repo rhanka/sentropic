@@ -1,3 +1,4 @@
+import { openConversation } from './fixtures/ui/browser.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
@@ -43,7 +44,7 @@ function open(t: TestContext) {
     f.sockets[index].emit(snapshotEnd(2, 'desk', 'a'));
   };
   list(0);
-  button(f.root, work.name!).click();
+  openConversation(f.root, work.name!).click();
   const bar = f.root.querySelector<HTMLElement>('[slot=header-actions]')!;
   /** The buttons of the terminal that a finger can reach: one that is hidden or closed is not among them. */
   const reachable = () => [...bar.querySelectorAll<HTMLButtonElement>(':scope > .st-filterBar button')].filter((node) => !node.closest('[hidden]') && !node.disabled);
@@ -322,7 +323,7 @@ test('a stop ends every terminal, and nothing opens one again by itself after it
         [en('terminal.closedByStop'), '', 'Back to the list', false], name);
     }
     const count = page.asked().length;
-    button(page.root, work.name!).click();
+    openConversation(page.root, work.name!).click();
     assert.deepEqual([page.said(), page.asked().length], [en('terminal.closedByStop'), count], name + ': its row only leads back to it');
     socket.emit(site(undefined, '3'));
     const away = name === 'one that waits for its workstation';
@@ -679,11 +680,11 @@ test('a session that closed opens again from its row in the list, and the row of
   const refused = open(t);
   refused.refuse('stale-incarnation');
   for (const page of [ended(t, { reason: 'restrictive-pending' }), refused]) {
-    button(page.root, work.name!).click();
+    openConversation(page.root, work.name!).click();
     assert.equal(page.asked().length, 2);
     page.sockets[0].emit({ ...opened, ch: page.asked()[1].ch });
     assert.equal(page.said(), 'Viewing only');
-    button(page.root, work.name!).click();
+    openConversation(page.root, work.name!).click();
     assert.equal(page.asked().length, 2);
   }
 });

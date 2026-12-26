@@ -1,3 +1,4 @@
+import { openConversation } from './fixtures/ui/browser.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
@@ -139,7 +140,7 @@ function openSession(fixture: ReturnType<typeof browserFixture>) {
   socket.ready();
   socket.emit(snapshotPart(1, 'desk', 'snap-1', [work]));
   socket.emit(snapshotEnd(2, 'desk', 'snap-1'));
-  button(fixture.root, work.name!).click();
+  openConversation(fixture.root, work.name!).click();
   socket.emit(opened);
   return socket;
 }

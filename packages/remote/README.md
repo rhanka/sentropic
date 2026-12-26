@@ -143,6 +143,29 @@ A suite that reads files above this package lives in `tests/repository` under th
 
 ## Dependencies
 
+### Browser archive provenance
+
+The `validate-remote` job in `.github/workflows/ci.yml` uses its checked-out
+commit for both the server and the page. `pack-remote-candidates` depends on
+`remote-page-candidate`, which invokes the guarded root `pack-chat-ui` build.
+It compiles the pane with Remote's standalone lock and writes
+`tmp/remote-candidates/page/sentropic-chat-ui-1.4.0.tgz`. The revision that changes the archive digest also contains the matching chat-ui sources.
+
+Remote pins the version in `config.chatUiCandidate` and the archive SHA-256 in
+`config.chatUiSha256`. Make and the Dockerfile check the digest before extraction.
+For an update, run `make pack-chat-ui PACK_DESTINATION=tmp/check-page-a ENV=test-remote-pane`
+and repeat with a second empty destination. Verify the digests agree, then
+update the pin, archive name and source revision together. The runtime image
+takes only the built browser files from the build stage.
+
+Once the pane is published, install the exact `@sentropic/chat-ui` version in
+Remote's devDependencies and regenerate both locks. Remove the temporary archive,
+digest and extraction steps. The direct `@sentropic/pane-design-system-svelte`
+alias selects 0.75.1 for the browser while Cluster Mesh retains its optional
+peer range for 0.34.
+
+### Server packages
+
 - `tests/image-contract.test.ts` requires exact pins that match registry entries in
   the package lock. `@sentropic/cluster-mesh` therefore stays on the published
   0.30.18 until 0.32.0 is published. The Remote manifest pins the required
