@@ -1,6 +1,7 @@
 import type { CatalogueRecord, CatalogueRow } from '../../catalogue/read-model.ts';
-import type { ChatSessionGroup, Elements } from '../ds/contract.ts';
-import { listen } from '../ds/contract.ts';
+import type { ChatSessionGroup } from '../ds/contract.ts';
+import { paintSession } from '../ds/chat-session-list.ts';
+import { sessionPane } from './pane.ts';
 import { localeOf, t } from '../i18n/text.ts';
 import { agentOf, lineOf, stationOf } from './naming.ts';
 import type { SessionRow } from './naming.ts';
@@ -20,7 +21,7 @@ interface Slice {
 /** The end of a list. The site does not send the name of the workstation yet: see `BRANCH.md`. */
 type Ended = Extract<CatalogueRecord, { t: 'cat.snapshot.end' }> & { readonly workstationName?: unknown };
 
-export function catalogueView(list: Elements['st-chat-session-list'], open: (nodeId: string, row: CatalogueRow) => void) {
+export function catalogueView(list: HTMLElement, open: (nodeId: string, row: CatalogueRow) => void) {
   const doc = list.ownerDocument;
   const published = new Map<string, Slice>();
   const pending = new Map<string, { id: string; part: number; rows: Map<string, CatalogueRow> }>();
@@ -51,10 +52,12 @@ export function catalogueView(list: Elements['st-chat-session-list'], open: (nod
   list.addEventListener('pointerenter', () => settle(true));
   list.addEventListener('pointerleave', () => settle(false));
   list.addEventListener('focusout', ({ relatedTarget }) => { if (moved && !list.contains(relatedTarget as Node | null)) queueMicrotask(draw); });
-  listen(list, 'st-session-select', ({ id }) => {
-    const entry = entries.find((item) => item.id === id);
-    if (entry && !closed(entry)) open(entry.nodeId, entry.row);
-  });
+  const pane = sessionPane(list, id => {
+    const entry = entries.find(item => item.id === id);
+    if (!entry || closed(entry)) return;
+    const current = published.get(entry.nodeId)?.rows.get(entry.row.sid);
+    if (current && ids.get(entry.nodeId)?.get(share(current)) === id) open(entry.nodeId, current);
+  }, paintSession);
 
   const linked = () => [...published.values()].some((slice) => !slice.offline);
 
@@ -75,7 +78,7 @@ export function catalogueView(list: Elements['st-chat-session-list'], open: (nod
     groups = held ? sessionGroups(doc, entries, omitted, groups) : free;
     const order = (all: readonly ChatSessionGroup[]) => all.flatMap(({ sessions }) => sessions.map(({ id }) => id)).join();
     moved = held && order(groups) !== order(free);
-    list.assign({
+    pane.assign({
       label: t(doc, 'sessions.title'), groups, activeId: active && idOf(active.nodeId, active.sid), controlled: true,
       statusLabels: statusLabels(doc), statusTones, statusSigns, locale: localeOf(doc),
       emptyLabel: quiet || phase === 'cut' || (phase === 'announced' && !linked()) ? '' : t(doc, phase === 'loading' ? 'sessions.loading' :
@@ -212,8 +215,9 @@ export function catalogueView(list: Elements['st-chat-session-list'], open: (nod
     get available() { return entries.some((entry) => !entry.away && openable(entry.row)); },
     row(nodeId: string, sid: string) { return published.get(nodeId)?.rows.get(sid); },
     /** This session, else the open one, else the first one. */
-    focus(nodeId?: string, sid?: string) { return list.focusSession(nodeId !== undefined && sid !== undefined ? idOf(nodeId, sid) : undefined); },
+    focus(nodeId?: string, sid?: string) { return pane.focusSession(nodeId !== undefined && sid !== undefined ? idOf(nodeId, sid) : undefined); },
     localize: draw,
+    dispose: pane.dispose,
     /** After a cut the same sessions come back: they stay, marked away. Without `preserve` nothing is kept of them. */
     clear(preserve = false) {
       if (preserve) for (const [nodeId, slice] of published) published.set(nodeId, { ...slice, offline: true, stale: true, station: '' });

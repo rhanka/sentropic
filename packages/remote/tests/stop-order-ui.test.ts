@@ -1,3 +1,4 @@
+import { openConversation } from './fixtures/ui/browser.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { messages } from '../src/ui/i18n/messages.ts';
@@ -17,7 +18,7 @@ test('should send the same stop to the next server before anything opens, when t
     const { root, window, log } = site;
     if (again === 'a browser that keeps nothing') window.localStorage.setItem = () => { throw new Error('refused'); };
     await site.load();
-    button(root, work.name!).click();
+    openConversation(root, work.name!).click();
     await settled();
     assert.deepEqual(log, ['term.open'], 'a terminal is open');
 
@@ -119,7 +120,7 @@ test('should take the word of the next server for a stop that was written before
     const site = stopSite(t);
     const { root, log } = site;
     await site.load();
-    button(root, work.name!).click();
+    openConversation(root, work.name!).click();
     await settled();
     site.fate = 'dies before it answers';
     await site.stop();

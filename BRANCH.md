@@ -2,59 +2,65 @@
 
 ## Objective
 
-- Relicense first-party Sentropic material under Apache-2.0 and carry the required notices into npm packages.
+- [ ] Relicense first-party Sentropic material, including skills, and qualify the Apache-2.0 npm release train.
 
 ## Scope / Guardrails
 
-- Work in `tmp/apache` from `origin/main`.
-- Limit changes to licensing metadata, notices, documentation, and the governance kit checksums.
-- Preserve versions, dependency resolutions, runtime behavior, and upstream material.
-- Use Make targets with `ENV` last. Keep the root dev workspace and desktop browser out of the work.
-- Keep all changes uncommitted. Publishing, container runs, installs, and scope-check are outside this task.
-- Use English for new text.
+- [x] Use the isolated worktree at `tmp/apache` and Make targets with `ENV` last.
+- [x] Keep PR 1380 in preparation. Publication requires a separate owner decision.
+- [x] Keep checks in dedicated test environments and new text in English.
 
 ## Branch Scope Boundaries (MANDATORY)
 
-- **Allowed Paths (implementation scope)**:
-  - `BRANCH.md`, `LICENSE`, `NOTICE`, `README.md`
-  - `**/package.json`, `**/package-lock.json` (first-party entries only)
-  - `packages/*/LICENSE`, `packages/*/NOTICE`, `packages/*/README.md`
-- **Forbidden Paths (must not change in this branch)**:
-  - `Makefile`, `docker-compose*.yml`, `.cursor/rules/**`, `plan/NN-BRANCH_*.md`
+- **Allowed Paths (implementation scope)**
+  - `BRANCH.md`, `LICENSE`, `NOTICE`, `README.md`, `**/package.json`, `**/package-lock.json`
+  - `packages/*/LICENSE`, `packages/*/NOTICE`, `packages/*/README.md`, `packages/*/CHANGELOG.md`
+  - `packages/cluster-mesh/src/memory/host-entry.ts`, `packages/cluster-mesh/src/modules/catalog.ts`
+  - `packages/artifacts/src/mcp-core.ts`, `packages/contracts/src/cluster-mesh-namespace.ts`, `packages/mcp-platform/src/tool-configuration.ts`, `api/src/services/mcp/cluster-registry.ts`
+  - Release version assertions and packaging fixtures under `packages/*/tests/**` and `api/tests/**`
+  - `packages/remote/Dockerfile`, `scripts/ci/consumer-boundaries.json`, `scripts/ci/consumer-locks.json`, `scripts/ci/ci-lockfile-installs.test.mjs`
+- **Forbidden Paths (must not change in this branch)**
+  - Root `Makefile`, `docker-compose*.yml`, `.cursor/rules/**`, `plan/NN-BRANCH_*.md`
   - `**/vendor/**`, `**/THIRD-PARTY-NOTICES.md`, upstream code and assets
-- **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
+- **Conditional Paths (allowed only with explicit exception)**
   - `api/drizzle/*.sql` (max 1 file), `.github/workflows/**`
-  - `docs/governance/SHA256SUMS`, `.h2a/REPORT-APACHE.md`, `.h2a/APACHE-THIRD-PARTY.md`
-- **Exception process**:
-  - Record the exception ID, reason, impact, and rollback in the Feedback Loop before editing a conditional path.
+  - `docs/governance/SHA256SUMS`, `.h2a/REPORT-APACHE.md`, `.h2a/APACHE-THIRD-PARTY.md`, `.h2a/REPORT-TRAIN.md`
+  - `packages/remote/Makefile`, `apps/joint/Makefile`
+- **Exception process**
+  - [x] Record the exception ID, reason, impact, and rollback in the Feedback Loop.
 
 ## Feedback Loop
 
-- [x] `BR01-EX1` — Refresh the two governance kit manifest hashes in `docs/governance/SHA256SUMS` to preserve delivery verification. Roll back with the kit manifest and lockfile.
-- [x] `BR01-EX2` — Write the requested report and its licensing inventory in `.h2a/`. Both are documentation. Roll back by removing both files.
-- [x] `BR01-EX3` — Preserve all versions per owner direction. Record CI consequences and the resulting release behavior. Any later release decision belongs in a separate change.
+- [x] `BR01-EX1` Refresh the governance manifest checksums. Roll back with the kit manifests.
+- [x] `BR01-EX2` Record license inventory, CI findings, and the release train under `.h2a/`. Roll back by removing the reports.
+- [x] `BR01-EX3` Accept the owner's follow-up request to prepare patch versions and qualify packages.
+- [x] `BR01-EX4` Align the Chat pair workflow archive and Remote Make pin with Chat UI. Use the Joint Dockerfile pin for both Joint gates. Roll back the Make and workflow edits with their package pins.
+- [x] Preserve the incoming development plans in the main parent `69f27f2940dbb7710400847eb20b9aa5976e21ca:BRANCH.md`. This worktree uses one active plan for PR 1380.
 
 ## AI Flaky tests
 
-- [x] AI tests are outside the licensing-only validation.
+- [x] No AI test results accepted as flaky.
 
 ## Orchestration Mode (AI-selected)
 
-- [x] **Mono-branch + cherry-pick**
-- [x] One worktree contains the coordinated license migration and static validation.
+- [x] **Mono-branch + cherry-pick** for one integrated license and release qualification cycle.
 
 ## UAT Management (in orchestration context)
 
-- [x] No web, Chrome extension, or VS Code interaction changes require UAT.
+- [x] Track product validation through the Remote and Joint qualification gates.
 
 ## Plan / Todo (lot-based)
 
-- [x] **Lot 0 — Baseline & constraints**
-  - [x] Verify the branch with Harness, audit manifests and upstream material, and declare scope exceptions.
-- [x] **Lot 1 — License and notices**
-  - [x] Use Apache's text for the root and package licenses. Add repository and npm notices.
-  - [x] Update first-party license declarations, matching lock entries, and current README wording. Preserve upstream headers.
-  - [x] Refresh the governance kit checksums for its two changed JSON files.
-- [x] **Lot 2 — Final validation**
-  - [x] Compare license bytes to Apache's text. Check manifests, lockfiles, notice inclusion, and unchanged versions.
-  - [x] Record CI findings, upstream material, and commit slices. API, UI, and E2E runtime tests are outside this static task.
+- [x] **Lot 0 — Baseline and constraints**
+  - [x] Verify the branch with Harness and read the CI package publication contract.
+  - [x] Compare all 24 package versions with the public npm registry.
+- [x] **Lot 1 — License and merge**
+  - [x] Adopt Apache-2.0, ship notices, take main's lockfile resolutions, and update first-party metadata including Site Header.
+- [ ] **Lot 2 — Version train**
+  - [x] Prepare the patch versions, first-release versions, local locks, changelogs, and release assertions.
+  - [x] Inventory the GitHub connector's consumer boundary.
+  - [ ] Pack candidates and refresh the Cluster Mesh selected lock, frozen Contracts receipt, and Remote Chat UI digest.
+- [ ] **Lot 3 — Final validation**
+  - [x] Check the Joint image pin.
+  - [ ] Complete the packed-consumer and workflow checks in a container environment with registry DNS and working Buildx.
+  - [ ] Record owner authorization before starting the publish train.
