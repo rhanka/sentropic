@@ -24,16 +24,14 @@ const open = (page: Page, sid: string, number: number) => page.send({
   t: 'term.open', ch: number, sid, nodeId: 'node', mode: 'observe', afterSeq: null, receivedSegBytes: 0, cols: 80, rows: 24,
 });
 
-/** A page in control of `shown` at epoch 1, through its own passkey step. */
+/** A page in control of `shown` at epoch 1, through its sign-in grant. */
 async function controlling(h: Harness, node: Workstation, shown: Shown, number: number, page = h.page()) {
   const ch = page.open(node, shown, number);
-  const acquire = (acquireChallengeId?: string) =>
-    page.send({ t: 'term.ctl', ch: number, ...shown, action: 'acquire', ...(acquireChallengeId ? { acquireChallengeId } : {}) });
-  /** Asks again with a new passkey, and the workstation grants `epoch`. */
+  const acquire = () =>
+    page.send({ t: 'term.ctl', ch: number, ...shown, action: 'acquire' });
+  /** Asks again on the sign-in, and the workstation grants `epoch`. */
   const regain = async (epoch: number) => {
     acquire();
-    await settle();
-    acquire(page.confirm().challenge);
     await settle();
     node.receive({ t: 'term.ctl.state', ch, ...shown, state: 'granted', epoch });
     assert.deepEqual([page.state().state, page.grant()], ['granted', true]);
@@ -42,17 +40,12 @@ async function controlling(h: Harness, node: Workstation, shown: Shown, number: 
   return { page, ch, regain };
 }
 
-/** A page with the passkey step done for `second`, whose next request waits for its intent to be written. */
+/** A page whose request for `second` waits for its intent to be written, grant already issued. */
 async function holding(h: Harness, node: Workstation) {
   const other = h.page();
   other.open(node, second, 3);
-  const acquire = (acquireChallengeId?: string) =>
-    other.send({ t: 'term.ctl', ch: 3, ...second, action: 'acquire', ...(acquireChallengeId ? { acquireChallengeId } : {}) });
-  acquire();
-  await settle();
-  const { challenge } = other.confirm();
   const intent = h.hold('term-ctl-intent');
-  acquire(challenge);
+  other.send({ t: 'term.ctl', ch: 3, ...second, action: 'acquire' });
   await settle();
   assert.equal(other.grant(), true, 'the grant of the other page');
   return { other, intent };
@@ -168,13 +161,13 @@ test('a session that leaves the list takes its grant even with no channel of it,
     // The request held is on the session still listed: it goes on.
     assert.equal(acquires(node), asked + 1, `${history}: the request on the other session goes on`);
     assert.equal(invalidated(h), 0, history);
-    // The grant covers the session that left no more: listed again, it asks a passkey.
+    // Listed again, an explicit acquire re-issues the grant for that session.
     node.changes({ upserts: [h.row(terminal)] });
     other.open(node, terminal, 5);
     other.send({ t: 'term.ctl', ch: 5, ...terminal, action: 'acquire' });
     await settle();
-    assert.deepEqual([acquires(node), held(other, 5), other.grant()], [asked + 1, 'refused-step-up-required', true],
-      `${history}: a passkey on the session that left`);
+    assert.deepEqual([acquires(node), held(other, 5), other.grant()], [asked + 2, undefined, true],
+      `${history}: the session that left is taken again on the sign-in`);
   }
 });
 
@@ -184,22 +177,19 @@ test('a request held on a session that leaves the list asks nothing, and the ses
   const page = h.page();
   const node = h.workstation();
   page.open(node, terminal, 2);
-  page.send({ t: 'term.ctl', ch: 2, ...terminal, action: 'acquire' });
-  await settle();
-  const { challenge } = page.confirm();
   const intent = h.hold('term-ctl-intent');
-  page.send({ t: 'term.ctl', ch: 2, ...terminal, action: 'acquire', acquireChallengeId: challenge });
+  page.send({ t: 'term.ctl', ch: 2, ...terminal, action: 'acquire' });
   await settle();
   const asked = acquires(node);
   node.changes({ removes: [terminal.sid] });
   await intent.go();
   assert.equal(acquires(node), asked, 'the held request asks nothing');
   assert.equal(invalidated(h), 0);
-  // The grant of the passkey holds for the session still listed: no passkey on it.
+  // The sign-in grant holds for the session still listed: no new proof on it.
   const chB = page.open(node, second, 3);
   page.send({ t: 'term.ctl', ch: 3, ...second, action: 'acquire' });
   await settle();
-  assert.equal(acquires(node), asked + 1, 'the other session is taken with no passkey');
+  assert.equal(acquires(node), asked + 1, 'the other session is taken on the sign-in grant');
   node.receive({ t: 'term.ctl.state', ch: chB, ...second, state: 'granted', epoch: 1 });
   assert.equal(page.state().state, 'granted');
 });
@@ -277,20 +267,20 @@ test('withdrawal table: a check of its workspace that passes again shares only a
   }
 });
 
-/** One page in control of `terminal` (its passkey) and of `second` (the same grant, no passkey). */
+/** One page in control of `terminal` and of `second`, both on the same sign-in grant. */
 async function both(h: Harness, node: Workstation, page: Page) {
   const a = await controlling(h, node, terminal, 2, page);
   const chB = page.open(node, second, 3);
   page.send({ t: 'term.ctl', ch: 3, ...second, action: 'acquire' });
   await settle();
   node.receive({ t: 'term.ctl.state', ch: chB, ...second, state: 'granted', epoch: 1 });
-  assert.deepEqual([held(page, 2), held(page, 3), h.spent.size], ['granted', 'granted', 1], 'one passkey for both');
+  assert.deepEqual([held(page, 2), held(page, 3), h.proofReads.count], ['granted', 'granted', 0], 'one sign-in grant for both, no proof');
   return { page, chA: a.ch, chB };
 }
 
 // r5, FL12 reversed: a session that leaves the list takes only its own grant, lease, request and
 // channels. The other session keeps its grant and lease, and no passkey is asked on it.
-test('a session that leaves the list takes only what is its own: the other keeps its grant and lease, with no passkey', async () => {
+test('a session that leaves the list takes only what is its own: the other keeps its grant and lease', async () => {
   for (const how of ['removal', 'omission', 'failed workspace check', 'excluded', 'opt-out'] as const) {
     let refusing = false;
     const h = controlledPages({
@@ -324,8 +314,8 @@ test('a session that leaves the list takes only what is its own: the other keeps
     page.send({ t: 'term.in', ch: 3, ...second, epoch: 1, inSeq: 1, ackThrough: 0, origin: 'user', dataB64: 'YQ==' });
     await settle();
     assert.equal(h.typed(node), typed + 1, `${how}: the other is still typed in`);
-    assert.equal(h.spent.size, 1, `${how}: no passkey is asked on the other`);
-    // Listed again, the session that left asks its own passkey, and its first one is spent.
+    assert.equal(h.proofReads.count, 0, `${how}: no proof is consumed on the other`);
+    // Listed again, an explicit acquire re-issues the grant for that session alone.
     refusing = false;
     node.changes({ upserts: [h.row(terminal, { workspaceId: 'w-a' })] });
     await settle();
@@ -333,10 +323,8 @@ test('a session that leaves the list takes only what is its own: the other keeps
     page.open(node, terminal, 4);
     page.send({ t: 'term.ctl', ch: 4, ...terminal, action: 'acquire' });
     await settle();
-    assert.deepEqual([acquires(node), held(page, 4)], [asked, 'refused-step-up-required'], `${how}: its grant is gone`);
-    page.send({ t: 'term.ctl', ch: 4, ...terminal, action: 'acquire', acquireChallengeId: page.confirm().challenge });
-    await settle();
-    assert.deepEqual([acquires(node), h.spent.size, held(page, 3)], [asked + 1, 2, 'granted'], `${how}: one passkey, on it only`);
+    assert.deepEqual([acquires(node), h.proofReads.count, held(page, 3)], [asked + 1, 0, 'granted'], `${how}: re-acquired on the sign-in, on it only`);
+    assert.equal(page.grant(), true);
     assert.equal(node.socket.closed, undefined, how);
   }
 });
@@ -366,15 +354,16 @@ test('a withdrawal of the whole workstation, an emergency stop and a change of i
     assert.notEqual(held(page, 2), 'granted', `${what}: no lease on the first`);
     assert.notEqual(held(page, 3), 'granted', `${what}: no lease on the second`);
     if (what === 'whole withdrawal') {
-      // Listed again, each session asks a passkey: no grant covers either.
+      // Listed again, each session is taken again on the sign-in grant.
       node.changes({ upserts: [h.row(terminal), h.row(second)] });
       for (const [shown, number] of [[terminal, 4], [second, 5]] as const) {
         page.open(node, shown, number);
         page.send({ t: 'term.ctl', ch: number, ...shown, action: 'acquire' });
         await settle();
-        assert.equal(held(page, number), 'refused-step-up-required', `${what}: ${shown.sid} asks a passkey`);
+        assert.notEqual(held(page, number), 'refused-step-up-required', `${what}: ${shown.sid} asks no passkey`);
       }
-      assert.equal(acquires(node), asked, what);
+      assert.equal(acquires(node), asked + 2, what);
+      assert.equal(page.grant(), true);
       continue;
     }
     assert.equal(page.grant(), false, `${what}: every grant goes`);
@@ -490,7 +479,8 @@ for (const when of ['credit fails', 'watch stopped']) {
       await settle();
       page.open(next);
       await page.take();
-      assert.equal(page.state().state, 'refused-step-up-required');
+      assert.equal(page.grant(), true, 'shared again, the sign-in grant takes control');
+      assert.equal(next.socket.all('term.ctl').filter(({ action }) => action === 'acquire').length, 1);
     }
   });
 }
@@ -679,7 +669,7 @@ test('repeated misses cannot extend ten seconds of control, even offline or with
   }
 });
 
-for (const point of ['click', 'step-up-consume-intent', 'proof', 'step-up-consumed', 'grant']) {
+for (const point of ['click', 'health', 'grant']) {
   test(`no new control during a workspace miss at ${point}`, async () => {
     const { h, node, owner, check } = await verifying();
     owner.open(node);
@@ -689,10 +679,8 @@ for (const point of ['click', 'step-up-consume-intent', 'proof', 'step-up-consum
       assert.equal('startTicket' in owner.state(), false);
       return;
     }
-    await owner.take();
-    const { challenge } = owner.confirm();
     const wait = h.hold(point);
-    await owner.take(challenge);
+    await owner.take();
     await check('miss');
     if (point === 'grant') {
       h.granted(node, 1);
@@ -701,7 +689,7 @@ for (const point of ['click', 'step-up-consume-intent', 'proof', 'step-up-consum
       await wait.go();
       assert.equal(owner.grant(), false);
       assert.equal(acquires(node), 0);
-      if (point === 'step-up-consume-intent') assert.equal(h.spent.size, 0);
+      assert.equal(h.proofReads.count, 0);
     }
     assert.notEqual(owner.state().state, 'granted');
   });
@@ -782,32 +770,24 @@ test('a failed catalogue cannot hide the next confirmed omission behind a failed
 });
 
 for (const how of ['withdrawal', 'removal']) {
-  test(`${how} cancels a ticket and a waiting proof only on the departing session`, async () => {
+  test(`${how} ends a waiting request only on the departing session`, async () => {
     const h = checkedPages();
     const proving = h.page();
     const node = h.workstation();
     await settle();
     const ch = proving.open(node);
-    const waiting = h.page();
-    waiting.open(node);
-    await waiting.take();
-    const ticket = (waiting.state() as { startTicket?: string }).startTicket;
-    assert.ok(ticket);
+    const health = h.hold('health');
     await proving.take();
-    const proof = h.hold('proof');
-    await proving.take(proving.confirm().challenge);
     const other = h.page();
     other.open(node, second, 3);
+    const otherHealth = h.hold('health');
     other.send({ t: 'term.ctl', ch: 3, ...second, action: 'acquire' });
     await settle();
-    const otherTicket = (other.state() as { startTicket?: string }).startTicket;
     if (how === 'withdrawal') node.receive({ t: 'err', ch, code: 'excluded', retryable: false });
     else node.changes({ removes: [terminal.sid] });
-    assert.equal(h.broker.redeemStartTicket(ticket).ok, false);
-    assert.equal(h.broker.redeemStartTicket(otherTicket).ok, true);
-    await proof.go();
+    await health.go();
     assert.deepEqual([acquires(node), proving.grant(), revoked(h, terminal.sid), h.broker.authorizationFence()], [0, false, 1, 0]);
-    other.send({ t: 'term.ctl', ch: 3, ...second, action: 'acquire', acquireChallengeId: other.confirm().challenge });
+    await otherHealth.go();
     await settle();
     assert.deepEqual([acquires(node), other.grant()], [1, true]);
   });
@@ -1159,33 +1139,22 @@ test('a slow workspace cannot delay another workspace’s refusal or supersede i
   }
 });
 
-test('a channel withdrawal before list removal preserves another session’s passkey poll and pending proof', async () => {
-  for (const when of ['between polls', 'during proof']) {
+test('a channel withdrawal before list removal preserves another session’s waiting request', async () => {
+  for (const when of ['health', 'term-ctl-intent']) {
     const h = checkedPages();
     const page = h.page();
     const node = h.workstation();
     await settle();
     const a = page.open(node);
     const b = page.open(node, second, 3);
-    const acquire = async (acquireChallengeId?: string) => {
-      page.send({ t: 'term.ctl', ch: 3, ...second, action: 'acquire', acquireChallengeId });
-      await settle();
-    };
-    await acquire();
-    const start = page.state();
-    assert.ok(start.state === 'refused-step-up-required' && start.acquireChallengeId);
-    await acquire(start.acquireChallengeId);
-    assert.equal(page.state().state, 'step-up-pending');
-    const proof = h.hold('proof');
-    const { challenge } = page.confirm();
-    assert.equal(challenge, start.acquireChallengeId);
-    if (when === 'during proof') await acquire(challenge);
+    const gate = h.hold(when);
+    page.send({ t: 'term.ctl', ch: 3, ...second, action: 'acquire' });
+    await settle();
     node.receive({ t: 'err', ch: a, code: 'excluded', retryable: false });
     h.clock.advance(400);
     node.changes({ removes: [terminal.sid] });
-    if (when === 'between polls') await acquire(challenge);
-    await proof.go();
-    assert.deepEqual([acquires(node), page.grant(), h.spent.size, revoked(h, terminal.sid)], [1, true, 1, 1], when);
+    await gate.go();
+    assert.deepEqual([acquires(node), page.grant(), h.proofReads.count, revoked(h, terminal.sid)], [1, true, 0, 1], when);
     node.receive({ t: 'term.ctl.state', ch: b, ...second, state: 'granted', epoch: 1 });
     assert.equal(held(page, 3), 'granted');
   }

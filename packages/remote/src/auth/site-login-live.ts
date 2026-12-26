@@ -7,7 +7,7 @@ import type {
 } from '@sentropic/auth-hono/site-login';
 import type { Hono } from 'hono';
 import type { BrowserSession } from '../broker/protocol.ts';
-import { remoteMounts } from '../ports/remote.ts';
+import { isPasskeyFreshAcr, remoteMounts } from '../ports/remote.ts';
 import type { StepUpConsumeRequest } from '../ports/remote.ts';
 import type { SiteLoginBackend } from '../server/site-login-adapter.ts';
 import type { StepUpCeremonyBackend } from './auth-hono-adapter.ts';
@@ -77,6 +77,14 @@ export function createSessionClaimsRegistry(): SessionClaimsRegistry {
   };
 }
 
+/**
+ * The AMR methods the library requires by default at the login callback
+ * (`@sentropic/auth-hono` site-login defaults). Remote passes no override in
+ * `buildSiteLoginPolicy`, so a sealed session carrying anything less was not
+ * opened by a verified passkey sign-in this composition accepts.
+ */
+const passkeyAmr: readonly string[] = ['hwk', 'user', 'mfa'];
+
 function toBrowserSession(session: SiteLoginSession): BrowserSession {
   return {
     siteSessionId: session.siteSessionId,
@@ -85,6 +93,12 @@ function toBrowserSession(session: SiteLoginSession): BrowserSession {
     tenantId: session.tenantId,
     userId: session.userId,
     loginJti: session.loginJti,
+    // Server-derived provenance for routine control: computed here, from the
+    // library-verified session claims only, never from a browser record.
+    // The grant it later authorizes is bound to the connection and expires
+    // with this session; it is not a step-up proof and consumes no JTI.
+    passkeyVerified: isPasskeyFreshAcr(session.acr) &&
+      passkeyAmr.every((method) => session.amr.includes(method)),
   };
 }
 

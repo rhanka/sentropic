@@ -549,7 +549,7 @@ test('a pending restriction ends a held observation before PostgreSQL unlocks', 
   });
 });
 
-test('the same browser resumes read-only and needs fresh control and step-up', { skip }, async t => {
+test('the same browser resumes read-only and needs fresh control from the sign-in', { skip }, async t => {
   const site = await controlledSite(t);
   const { live, phone, epoch, acquire } = site;
   const owner = live.controlState.snapshot();
@@ -557,6 +557,7 @@ test('the same browser resumes read-only and needs fresh control and step-up', {
   await cut(site);
   const resumed = await phone.received.next('conn.state', frame => frame.mode === 'full');
   assert.equal(resumed.controlGrant, false);
+  assert.equal(resumed.controlFromSiteSession, true);
   assert.equal(resumed.grantExpiresAtMs, undefined);
   assert.equal(live.controlState.snapshot().bootId, owner.bootId);
   assert.equal(live.controlState.snapshot().brokerGeneration, owner.brokerGeneration);
@@ -569,7 +570,7 @@ test('the same browser resumes read-only and needs fresh control and step-up', {
   assert.equal((await phone.received.next('term.in.ack')).reason, 'stale-epoch');
   assert.deepEqual(next.all('term.ctl'), []);
   assert.equal(next.typed(), '');
-  const fresh = await acquire(); // This same socket must receive refused-step-up-required first.
+  const fresh = await acquire(); // This same socket takes control again on the sign-in, no ceremony.
   assert.ok(fresh > epoch);
   assert.equal(next.all('term.ctl').length, 1);
   phone.type(fresh, 1);
