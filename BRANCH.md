@@ -13,6 +13,7 @@
   - `packages/auth-ui/**`
   - `packages/auth-hono/src/oauth/login-policy-handler.ts`
   - `packages/auth-hono/tests/oauth-login-policy.test.ts`
+  - `api/tests/api/auth/idp-magic-link-continuation.test.ts`
   - `packages/auth-hono/package.json`
   - `packages/cluster-mesh/package.json`
   - `packages/cluster-mesh/src/memory/host-entry.ts`
@@ -28,6 +29,7 @@
 
 ## Plan / Todo
 - [x] Include the verified client display name in the existing login-policy response and update its assertions.
+- [x] Assert the registered client display name in the IdP magic-link continuation integration test.
 - [x] Render the centered IdP passkey screen and retain its additional sign-in actions.
 - [x] Build the IdP web app and verify the French phone route in both themes.
 - [x] Qualify the updated auth siblings in the selected cluster-mesh consumer and widen the auth-ui peer for the new minor.
