@@ -73,6 +73,7 @@
       {presetEmail}
       {federationProviders}
       {magicLinkSignIn}
+      autoStartPasskey={Boolean(oauthContinuation) && policyReady && !magicLinkSignIn}
       {oauthContinuation}
       returnUrl={returnUrlParam}
       {registerHref}
