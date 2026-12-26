@@ -34,7 +34,7 @@
     message: $locale === 'fr'
       ? clientName ? `${clientName} demande l'accès à ton compte.` : 'Connecte-toi à ton compte Sentropic.'
       : clientName ? `${clientName} is requesting access to your account.` : 'Sign in to your Sentropic account.',
-    actionLabel: $locale === 'fr' ? 'Continuer avec une clé d’accès' : 'Continue with a passkey',
+    actionLabel: $locale === 'fr' ? 'Continuer' : 'Continue',
     optionsLabel: $locale === 'fr' ? 'Autres options' : 'Other options',
   });
 

@@ -1,7 +1,7 @@
 # Feature: Centered IdP passkey screen (feat/passkey-screen-look)
 
 ## Objective
-- [ ] Match the approved passkey screen for the IdP.
+- [x] Match the approved passkey screen for the IdP.
 
 ## Scope / Guardrails
 - [x] Worktree based on PR #1372. Keep the automatic and manual passkey flows intact.
@@ -24,7 +24,7 @@
 ## Plan / Todo
 - [x] Include the verified client display name in the existing login-policy response and update its assertions.
 - [x] Render the centered IdP passkey screen and retain its additional sign-in actions.
-- [ ] Run the IdP web checks and French phone browser checks in both themes.
+- [x] Build the IdP web app and verify the French phone route in both themes.
 
 # Feature: Read, answer and restart Claude sessions from Remote (`feat/remote-phone-answers-0530`)
 

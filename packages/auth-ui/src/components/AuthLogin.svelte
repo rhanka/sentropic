@@ -305,7 +305,6 @@
         <Button
           variant="primary"
           size="lg"
-          class="passkey-action"
           disabled={!webauthnSupported}
           onclick={handleLogin}
         >
@@ -371,11 +370,6 @@
     gap: 0.75rem;
     font-size: var(--st-font-size-lg, 1.125rem);
     font-weight: 760;
-  }
-  .passkey :global(.passkey-action) {
-    --st-component-button-primaryBackground: var(--st-semantic-text-primary);
-    --st-component-button-anatomy-states-hover-bg: var(--st-semantic-text-secondary);
-    --st-component-button-primaryText: var(--st-semantic-surface-default);
   }
   .passkey-options {
     grid-row: 3;
