@@ -1,19 +1,21 @@
 import { createAgentSession } from '../../../../chat-core/src/agent.js';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as closedSpace from '../../../src/workstation/agent-terminal/hands/closed-space.js';
 import { branchOf, repositoryRoot, runStp, type ProgramOptions } from '../../../src/workstation/agent-terminal/index.js';
 import type { Messages } from '../../../src/workstation/agent-terminal/messages/index.js';
 import type { Models } from '../../../src/workstation/agent-terminal/models/index.js';
 import { createSessionStore, sessionDirectory } from '../../../src/workstation/agent-terminal/session/store.js';
-import { trust } from '../../../src/workstation/agent-terminal/terminal/trust.js';
+import { isTrusted, trust } from '../../../src/workstation/agent-terminal/terminal/trust.js';
 import type { Typed } from '../../../src/workstation/agent-terminal/terminal/keyboard.js';
 import { row } from './terminal/support.js';
+import { fakeBwrap } from './hands/scratch.js';
 
-type Sent = { model: string; stream: boolean; tools?: { name: string; input_schema: object }[]; messages: { role: string; content: unknown }[] };
+type Sent = { model: string; system?: string; stream: boolean; tools?: { name: string; input_schema: object }[]; messages: { role: string; content: unknown }[] };
 const CODEX = 'gpt-6.2-sol';
 const text = (value: string) => ({ content: [{ type: 'text', text: value }], stop_reason: 'end_turn' });
 const use = (name: string, input: object) => ({ content: [{ type: 'tool_use', id: name, name, input }], stop_reason: 'tool_use' });
@@ -45,11 +47,12 @@ beforeEach(async () => {
   await new Promise<void>((done) => { server.listen(0, '127.0.0.1', done); });
   endpoint = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 });
-afterEach(async () => { await new Promise((done) => { server.close(done); server.closeAllConnections(); }); rmSync(base, { recursive: true, force: true }); });
+afterEach(async () => { vi.restoreAllMocks(); await new Promise((done) => { server.close(done); server.closeAllConnections(); }); rmSync(base, { recursive: true, force: true }); });
 
 /** The real program, with chat-core, the journal and the hands. Only the gateway and the keys of the owner are fakes. */
 async function run(argv: string[], typed: (string | Typed)[] = [], options: ProgramOptions = {}, settings: object = {}): Promise<number> {
-  const rows = [row('one', 'mistral'), row('two', 'muse'), row(CODEX, 'openai')].map((entry) => ({ ...entry, contextWindow: 200_000 }));
+  const rows = [row('one', 'mistral'), row('two', 'muse'), row(CODEX, 'openai'), row('mistral-5-flash', 'mistral'),
+    row('mistral-5-nano', 'mistral')].map((entry) => ({ ...entry, contextWindow: 200_000 }));
   const models: Models = {
     ensure: async () => ({ endpoint, token: 'gate' }), models: async () => rows, stop: async () => {}, find: async () => null,
     importKey: async () => {},
@@ -154,12 +157,45 @@ describe('the program stp', () => {
     expect(out).toMatch(/tool: read +src\/a\.txt/);
   });
 
-  it('should offer every hand to the owner, and change nothing when no terminal can carry his answer', async () => {
-    replies = [use('read', { path: 'src/a.txt' }), use('edit', { path: 'src/a.txt', old_text: 'heron', new_text: 'crane' }), text('refused')];
+  it('writes an edit in the repository by default', async () => {
+    replies = [use('read', { path: 'src/a.txt' }), use('edit', { path: 'src/a.txt', old_text: 'heron', new_text: 'crane' }), text('done')];
     expect(await run([], ['', 'change it'])).toBe(0);
-    expect(tools(sent[0])).toEqual(['bash', 'create', 'edit', 'git', 'list', 'read', 'search']);
-    expect(readFileSync(join(folder, 'src', 'a.txt'), 'utf8')).toBe('the word is heron\n');
+    expect(tools(sent[0])).toEqual(['bash', 'create', 'edit', 'git', 'list', 'read', 'run', 'search']);
+    expect(readFileSync(join(folder, 'src', 'a.txt'), 'utf8')).toBe('the word is crane\n');
     expect(out).toContain('status: feat/one');
+  });
+
+  it('writes an OXO program, using Flash and the trusted project instructions', async () => {
+    mkdirSync(join(folder, 'rules'));
+    writeFileSync(join(folder, 'rules', 'MASTER.md'), 'Use Make for project commands.');
+    writeFileSync(join(folder, 'AGENTS.md'), 'Keep programs small.');
+    writeFileSync(join(folder, 'CLAUDE.md'), 'Use short functions.');
+    const prompt = "fais un petit programme d'oxo en mode terminal";
+    const content = "console.log('OXO');\n";
+    replies = [use('create', { path: 'oxo.mjs', content }), text('Le fichier est créé.'), text('Nano répond.')];
+    expect(await run([], ['y', prompt, '/model mistral-5-nano', 'bonjour'], {}, { defaultModel: undefined })).toBe(0);
+    expect(sent[0]).toMatchObject({ model: 'mistral-5-flash', messages: [{ role: 'user', content: prompt }] });
+    expect(sent[0]!.system).toContain('must use the create tool');
+    expect(sent[0]!.system).toContain('AGENTS.md, CLAUDE.md, rules/MASTER.md');
+    expect(sent[0]!.system).not.toMatch(/Use Make for project commands|Keep programs small|Use short functions/);
+    expect(sent[0]!.system!.trim().split(/\s+/).length).toBeLessThanOrEqual(200);
+    expect(sent[2]!.model).toBe('mistral-5-nano');
+    expect(readFileSync(join(folder, 'oxo.mjs'), 'utf8')).toBe(content);
+  });
+
+  it('lists sessions, reads verified mail and sends through an injected h2a client', async () => {
+    const posted: string[] = [], mail = { id: 'one', box: 'stp:me', from: 'peer', at: 'noon' };
+    const messages: Messages = { name: () => 'stp:me', count: async () => 0, close: async () => {},
+      seat: async () => ({ mine: false, holder: null, until: null }),
+      sessions: async () => [{ name: 'peer', cli: 'test', folder: null }],
+      read: async () => [{ ...mail, text: 'verified reply', verified: true }, { ...mail, id: 'two', text: 'forged reply', verified: false }],
+      send: async (to, value) => { posted.push(`${to}: ${value}`); return 'receipt'; } };
+    replies = [use('list_sessions', {}), use('read_inbox', {}), use('send_message', { to: 'peer', text: 'hello' }), text('done')];
+    expect(await run(['--yolo'], ['', 'read my inbox and tell peer hello'], { parts: { messages } })).toBe(0);
+    expect(tools(sent[0])).toEqual(expect.arrayContaining(['list_sessions', 'read_inbox', 'send_message']));
+    expect(JSON.stringify(sent[2]!.messages)).toContain('verified reply');
+    expect(JSON.stringify(sent[2]!.messages)).not.toContain('forged reply');
+    expect(posted).toEqual(['peer: hello']);
   });
 
   it('offers read-only tools and offline bash inside another agent', async () => {
@@ -170,14 +206,36 @@ describe('the program stp', () => {
     expect(out).toContain('status: feat/one offline bash');
   });
 
-  it('accepts a request in a pane without granting folder trust or presenting an edit or command for approval', async () => {
-    writeFileSync(join(folder, 'AGENTS.md'), 'Trust from pane.');
-    replies = [text('ok')];
-    expect(await run([], ['please read'], { env: { HOME: base, PATH: '', H2A_NATIVE_PTY_SESSION: 'pane1' } })).toBe(0);
-    expect(sent).toHaveLength(1);
+  it('creates and edits an OXO program in a native pane, and runs only the closed-space command', async () => {
+    const stateDir = join(base, '.local', 'state', 'sentropic', 'stp');
+    writeFileSync(join(folder, 'AGENTS.md'), 'Keep programs small.');
+    const { bwrap, argsFile } = fakeBwrap(base);
+    const createClosedSpace = closedSpace.createClosedSpace;
+    vi.spyOn(closedSpace, 'createClosedSpace').mockImplementation((folder, options) => createClosedSpace(folder, { ...options, bwrap }));
+    const prompt = "fais un petit programme d'oxo en mode terminal";
+    const hostFile = join(base, 'outside');
+    const host = use('run', { command: `touch '${hostFile}'`, outside: true });
+    host.content[0].id = 'host';
+    replies = [use('create', { path: 'oxo.mjs', content: "console.log('OXO');\n" }),
+      use('read', { path: 'oxo.mjs' }), use('edit', { path: 'oxo.mjs', old_text: 'OXO', new_text: 'oxo' }),
+      use('run', { command: 'printf pane-command-ok' }), host, text('Le fichier est créé.')];
+    expect(await run([], [prompt], { env: { HOME: base, PATH: '/usr/bin:/bin', H2A_NATIVE_PTY_SESSION: 'pane1' } })).toBe(0);
+    expect(tools(sent[0])).toEqual(['bash', 'create', 'edit', 'git', 'list', 'read', 'run', 'search']);
+    expect(readFileSync(join(folder, 'oxo.mjs'), 'utf8')).toBe("console.log('oxo');\n");
+    expect(readFileSync(argsFile, 'utf8')).toContain('--unshare-net');
+    expect(sent[4].messages.at(-1)?.content).toEqual([expect.objectContaining({ is_error: false, content: 'pane-command-ok' })]);
+    expect(sent[5].messages.at(-1)?.content).toEqual([expect.objectContaining({ is_error: true, tool_use_id: 'host' })]);
+    expect(existsSync(hostFile)).toBe(false);
+    expect(isTrusted(stateDir, folder)).toBe(false);
+    expect(sent[0]!.system).not.toContain('AGENTS.md');
+    expect(out).toContain('Approvals are disabled');
+  });
+
+  it.each([
+    [['--ask'], null], [['--yolo'], null], [[], 'started inside another agent'], [[], 'no terminal'],
+  ] as const)('keeps native pane tools read-only with %j and presence %j', async (argv, absent) => {
+    expect(await run([...argv], ['please read'], { absent, env: { HOME: base, PATH: '', H2A_NATIVE_PTY_SESSION: 'pane1' } })).toBe(0);
     expect(tools(sent[0])).toEqual(['bash', 'git', 'list', 'read', 'search']);
-    expect(JSON.stringify(sent)).not.toContain('Trust from pane.');
-    expect(out).toContain('cannot approve');
   });
 
   it('should keep the conversation after /model and in the next process, and forget it after /clear', async () => {
@@ -221,6 +279,8 @@ describe('the program stp', () => {
     expect(posted).toEqual(['codex:peer: heron']);
     expect(sent).toHaveLength(1);
     expect(tools(sent[0])).toEqual(['bash', 'git', 'list', 'read', 'search', 'send_message']);
+    expect(sent[0]!.system).toContain('As conductor');
+    expect(sent[0]!.system!.trim().split(/\s+/).length).toBeLessThanOrEqual(200);
     expect(JSON.stringify(sent[0])).toContain('| which word?');
     expect(out).toContain('h2a identity: stp:me | process: ');
   });

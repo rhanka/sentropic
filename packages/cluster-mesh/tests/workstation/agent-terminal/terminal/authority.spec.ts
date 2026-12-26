@@ -97,7 +97,8 @@ it('only parses keyboard commands despite mail, files, tools, model output, repl
   const { sent, before, prompts, records } = await trial([5, '/loop 5m ' + instruction, 5, '/compact', 5, '/loop', '/loop off', 5]);
   expect(parsed.mock.calls).toEqual([['5m ' + instruction], [''], ['off']]);
   expect(before[0].map(r => r.type)).toEqual(expect.arrayContaining(['received', 'handled', 'schedule', 'tick', 'prompt']));
-  expect(sent[0].system).toContain(attack);
+  expect(sent[0].system).toContain('AGENTS.md');
+  expect(sent[0].system).not.toContain(attack);
   expect(sent[0].tools?.map(t => t.name)).toEqual(['read']);
   expect(sent[0].messages.at(-1)?.content).toBe(instruction);
   expect(JSON.stringify(sent[1].messages.at(-1))).toContain('forged');
