@@ -146,6 +146,7 @@ describe('createSiteLogin — POST /auth/logout and authorizeWebSocket', () => {
     })).status).toBe(503);
     expect((await logout()).status).toBe(503);
     expect(store.revoke).not.toHaveBeenCalled();
+    expect(logoutEvents).toHaveLength(1);
 
     store.isRevoked.mockResolvedValue(false);
     store.revoke.mockRejectedValueOnce(unavailable);
@@ -153,7 +154,7 @@ describe('createSiteLogin — POST /auth/logout and authorizeWebSocket', () => {
     expect(failed.status).toBe(503);
     await expect(failed.json()).resolves.toEqual({ code: 'session_revocation_unavailable' });
     expect(failed.headers.get('set-cookie')).toBeNull();
-    expect(logoutEvents).toHaveLength(0);
+    expect(logoutEvents).toHaveLength(1);
     expect((await logout()).status).toBe(303);
     expect(logoutEvents).toHaveLength(1);
   });
@@ -169,6 +170,32 @@ describe('createSiteLogin — POST /auth/logout and authorizeWebSocket', () => {
         }),
       ),
     ).resolves.toBeNull();
+  });
+
+  it.each(['isRevoked', 'revoke'] as const)('times out a stalled %s call and keeps the local revocation', async (method) => {
+    const pending = Promise.withResolvers<never>();
+    const started = Promise.withResolvers<void>();
+    const store = { isRevoked: vi.fn(async () => false), revoke: vi.fn(async () => {}) };
+    const { login: handle, cookie, logoutEvents } = await login(store);
+    const headers = { cookie: `__Host-remote_session=${cookie}`, origin: PUBLIC_ORIGIN };
+    store[method].mockImplementationOnce(() => {
+      started.resolve();
+      return pending.promise;
+    });
+    vi.useFakeTimers();
+    try {
+      const request = Promise.resolve(handle.router.request('/auth/logout', { headers, method: 'POST' }));
+      const response = vi.fn();
+      void request.then(response);
+      await started.promise;
+      await vi.advanceTimersByTimeAsync(2_001);
+      expect(response).toHaveBeenCalledWith(expect.objectContaining({ status: 503 }));
+      expect(logoutEvents).toHaveLength(1);
+      expect((await handle.router.request('/auth/session', { headers })).status).toBe(401);
+    } finally {
+      pending.reject(new Error('test cleanup'));
+      vi.useRealTimers();
+    }
   });
 
   it('returns the session over GET /auth/session without changing its expiry', async () => {
