@@ -283,6 +283,39 @@ Each credential is projected as a read-only file named after its key under
 `/run/remote/credentials`. The matching `*_REF` variable names the Secret, not the
 file.
 
+## Workstation link question
+
+The trunk hello offers `linkQuery: 1`. A workstation that knows it (cluster-mesh
+0.51.0 and later) asks, with a signed `link.query`, whether its previous link is
+closed before it authenticates, instead of waiting 47 s after a cut. The site
+answers `clear` only when it holds the confirmed generation and the database row
+proves that no other server process can still hold a link of that key; any doubt
+is `occupied`, and the workstation asks again. Older workstations ignore the
+offer and authenticate as before.
+
+`REMOTE_TRUNK_LINK_QUERY` turns the offer off without a new image. It is read at
+boot: `on` (the default when unset) or `off`; any other value stops the start.
+With `off` the hello is the legacy one, a question is refused, and every
+workstation takes the legacy path (it waits out the 47 s after a cut).
+
+Turn it off on one tier (the joint pod uses the same `remote` Deployment):
+
+```sh
+kubectl -n sentropic-apps-remote-prod set env deployment/remote REMOTE_TRUNK_LINK_QUERY=off
+kubectl -n sentropic-apps-remote-prod rollout status deployment/remote
+```
+
+The new pod template starts one `Recreate` rollout on the same image and
+ConfigMap. Check the result: a workstation `h2a remote status` shows `ready`
+again, and `/healthz/control` shows no latch. Turn it back on with
+`REMOTE_TRUNK_LINK_QUERY-` (unset, so the default `on`). The next apply of the
+rendered rollout file drops a value set this way; to keep it, add it to the
+Deployment env of the tier before that apply.
+
+Rollback of the feature: switch it off as above. Going back to an image without
+the answer needs nothing else: a workstation that sees no offer authenticates
+directly. No data, no schema and no owner gesture is involved.
+
 ## Probes
 
 | Path on 9090 | Meaning |

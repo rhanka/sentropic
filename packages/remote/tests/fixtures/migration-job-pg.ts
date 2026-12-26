@@ -11,7 +11,7 @@ import type { LiveRuntime } from './live/runtime.ts';
 import { brokerHeartbeatSql, type BrokerGenerationPool } from '../../src/server/broker-generation.ts';
 import type { PgControlStateStore } from '../../src/server/control-state-store.ts';
 import { WebSocket } from 'ws';
-import { once } from 'node:events';
+import { on, once } from 'node:events';
 import pg from 'pg';
 
 const superuserUrl = process.env.DATABASE_URL;
@@ -85,10 +85,26 @@ export async function recoveryPage(t: TestContext, live: LiveRuntime, op: 'react
     socket,
     state,
     async start() {
+      // Buffer frames before sending: a state update and the reply can arrive together.
+      const messages = on(socket, 'message', { signal: AbortSignal.timeout(5_000), close: ['close'] });
       socket.send(JSON.stringify({ v: 1, s: 1, t: 'ctl.recover', ch: 0, op }));
-      const challenge = await receive();
-      assert.equal(challenge.state, 'step-up-required');
-      return challenge;
+      let lastFrame = '(none)';
+      try {
+        for await (const [data] of messages) {
+          lastFrame = String(data);
+          const challenge = JSON.parse(lastFrame);
+          if (challenge.t === 'conn.state' || challenge.t === 'term.ctl.state') continue;
+          assert.equal(challenge.t, 'ctl.recover.state', lastFrame);
+          assert.equal(challenge.ch, 0, lastFrame);
+          assert.equal(challenge.op, op, lastFrame);
+          assert.equal(challenge.state, 'step-up-required', lastFrame);
+          return challenge;
+        }
+      } catch (error) {
+        if (!(error instanceof Error) || error.name !== 'AbortError') throw error;
+        assert.fail(`Timed out waiting for ctl.recover.state. Last frame: ${lastFrame}`);
+      }
+      assert.fail(`Socket closed before ctl.recover.state. Last frame: ${lastFrame}`);
     },
   };
 }
@@ -116,8 +132,10 @@ export async function recover(t: TestContext, live: LiveRuntime, op: 'reactivate
   return page.state;
 }
 
-export function migrationJobFixture(suffix: 'mjp' | 'mjh') {
-  const dbName = suffix === 'mjp' ? 'remote_migration_job_pg' : 'remote_migration_heartbeat_pg';
+const fixtureDatabases = { mjp: 'remote_migration_job_pg', mjh: 'remote_migration_heartbeat_pg', mjl: 'remote_migration_linkquery_pg' } as const;
+
+export function migrationJobFixture(suffix: keyof typeof fixtureDatabases) {
+  const dbName = fixtureDatabases[suffix];
   const writer = 'remote_audit_writer_' + suffix;
   const app = 'remote_app_' + suffix;
   const auditOwner = 'audit_owner_' + suffix;

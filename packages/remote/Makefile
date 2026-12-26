@@ -159,18 +159,19 @@ REMOTE_MANIFEST_TESTS += tests/joint-manifests.test.ts
 # Suites that read the repository outside this package. Their name does not match
 # the package test glob, so the three installation topologies never select them.
 REMOTE_REPOSITORY_TESTS := tests/repository/ci-workflow.repo-test.ts
-REMOTE_DB_TESTS := tests/audit-pg.test.ts tests/step-up-pg.test.ts tests/control-state-schema-pg.test.ts tests/migration-job-pg.test.ts tests/migration-job-heartbeat-pg.test.ts
+REMOTE_DB_TESTS := tests/audit-pg.test.ts tests/step-up-pg.test.ts tests/control-state-schema-pg.test.ts tests/migration-job-pg.test.ts tests/migration-job-heartbeat-pg.test.ts tests/migration-job-linkquery-pg.test.ts
 # Node applies the timeout to the whole file. The six server crash cases
 # include a real 60 s database lock on top of the real lease waits.
 # Exact TAP pass total of the DB leg, pinned so a silently skipped suite
 # cannot read green. Update together with any test change.
-REMOTE_DB_EXPECTED_PASS := 140
+REMOTE_DB_EXPECTED_PASS := 144
 # Published workstation runners use the DB gate's locked dependencies. Verify
 # the release archives before unpacking either one into container scratch.
-REMOTE_WORKSTATIONS = for version in 0.48.3 0.48.5; do \
+REMOTE_WORKSTATIONS = for version in 0.48.3 0.48.5 0.51.0; do \
 	case "$$version" in \
 	  0.48.3) hash=2d2586798125760199d63e9ceb78a31d911536838b6398b1124071437aceac1025c0a33357da149e5bc264f94a840d0aadb1a23020ff1ca745aba587fbdd2ed2;; \
 	  0.48.5) hash=55ad0d0554543da15fcfb7475255ef955793a35f8e24fe7bb3be3a61f666e7c92547c8a343ce19cf87b89a17b2472bb05455b2e5d52de877a0ccd9b4703a64f8;; \
+	  0.51.0) hash=d2b0633835abd86e3af7bf4f148be9dd3db181c5f028000007d1c7129478d721ab75d016861479d67824d3ce4eda09d79c35c3eb6a33295c0594bb1209e6de78;; \
 	esac; file=$$(npm pack --ignore-scripts --silent "@sentropic/cluster-mesh@$$version"); \
 	echo "$$hash  $$file" | sha512sum -c - >/dev/null; \
 	mkdir ".desk-$$version"; tar -xzf "$$file" -C ".desk-$$version"; done
