@@ -21,10 +21,10 @@ export interface FeedbackRating {
   readonly text: string | null;
   readonly textState: FeedbackTextState | null;
   readonly version: string | null;
-  /** Grows at each change of the text; 0 while the row carries no text. */
-  readonly textRevision: number;
+  /** Grows with text changes; 0 before the first text. */
+  readonly revision: number;
   /** Date of the last text change, or null while the row carries no text. */
-  readonly textChangedAt: string | null;
+  readonly changedAt: string | null;
   readonly createdAt: string;
   readonly updatedAt: string;
 }
@@ -113,6 +113,7 @@ export type FeedbackErrorCode =
   | 'invalid_rating'
   | 'invalid_text'
   | 'invalid_version'
+  | 'invalid_limit'
   | 'invalid_cursor'
   | 'invalid_decision'
   | 'stale_revision'
@@ -222,7 +223,7 @@ export const requireFeedbackActor = (value: unknown): FeedbackDecisionActor => {
 export const FEEDBACKS_CONTRACT_DIGEST = createHash('sha256')
   .update(
     JSON.stringify([
-      'feedbacks-contract-v4',
+      'feedbacks-contract-v5',
       FEEDBACKS_TEXT_MAX_LENGTH,
       FEEDBACKS_WRITE_LIMIT_PER_MINUTE,
       ['received', 'approved', 'refused'],

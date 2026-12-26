@@ -40,8 +40,8 @@ export const ratingFromRow = (row: Readonly<Record<string, unknown>>): StoredFee
       row.text_state === null || row.text_state === undefined
         ? null
         : (String(row.text_state) as FeedbackTextState),
-    textRevision: row.text_revision === null || row.text_revision === undefined ? 0 : Number(row.text_revision),
-    textChangedAt: row.text === null || row.text === undefined ? null : toIsoOrNull(row.text_changed_at),
+    revision: row.text_revision === null || row.text_revision === undefined ? 0 : Number(row.text_revision),
+    changedAt: row.text === null || row.text === undefined ? null : toIsoOrNull(row.text_changed_at),
     createdAt: toIso(row.created_at),
     updatedAt: toIso(row.updated_at),
   });
@@ -54,8 +54,8 @@ export const exposedRating = (row: StoredFeedbackRating): FeedbackRating => Obje
   version: row.version,
   text: row.text,
   textState: row.textState,
-  textRevision: row.textRevision,
-  textChangedAt: row.textChangedAt,
+  revision: row.revision,
+  changedAt: row.changedAt,
   createdAt: row.createdAt,
   updatedAt: row.updatedAt,
 });

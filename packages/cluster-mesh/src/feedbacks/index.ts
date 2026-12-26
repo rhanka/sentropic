@@ -36,16 +36,10 @@ export {
 } from './contract.js';
 export {
   buildFeedbackAggregate,
-  decodeFeedbackCursor,
   decodeFeedbackReference,
-  encodeFeedbackCursor,
   feedbackAverage,
-  feedbackRowKey,
-  feedbackTextKey,
-  feedbackWaitingKey,
   isFeedbackReference,
   requireFeedbackLimit,
-  type FeedbackCursorPayload,
 } from './paging.js';
 export type {
   FeedbackBulkEntry,

@@ -9,9 +9,9 @@ import {
 
 export const requireFeedbackLimit = (value: string | undefined): number => {
   if (value === undefined) return FEEDBACKS_PAGE_DEFAULT_LIMIT;
-  if (!/^\d+$/.test(value)) throw new FeedbackError('invalid_cursor', 400);
+  if (!/^\d+$/.test(value)) throw new FeedbackError('invalid_limit', 400);
   const limit = Number(value);
-  if (limit < 1 || limit > FEEDBACKS_PAGE_MAX_LIMIT) throw new FeedbackError('invalid_cursor', 400);
+  if (limit < 1 || limit > FEEDBACKS_PAGE_MAX_LIMIT) throw new FeedbackError('invalid_limit', 400);
   return limit;
 };
 

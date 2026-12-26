@@ -95,7 +95,7 @@ export const createFeedbacksRouter = (options: FeedbacksRouterOptions): Hono => 
   const guardWrite = async (context: Context): Promise<Record<string, unknown>> => {
     assertSameOrigin(context.req, publicOrigin);
     if (new URL(context.req.url).searchParams.size) throw new FeedbackError('invalid_target', 400);
-    return readJsonBody(context.req);
+    return readJsonBody(context.req.raw);
   };
 
   const guardApp = (requested: unknown): void => {
@@ -165,13 +165,10 @@ export const createFeedbacksRouter = (options: FeedbacksRouterOptions): Hono => 
 
   router.get('/aggregate', async (context) => {
     const target = targetFromQuery(context);
-    if (!await authority.targetExists(target)) return context.json({ items: [] });
-    const aggregate = await storage.aggregate(target);
-    return context.json({
-      target: aggregate.target,
-      count: aggregate.count,
-      average: aggregate.count >= minimumCount ? aggregate.average : null,
-    });
+    const aggregate = await authority.targetExists(target) ? await storage.aggregate(target) : null;
+    return context.json(aggregate && aggregate.count >= minimumCount
+      ? { target, count: aggregate.count, average: aggregate.average }
+      : { target, count: 0, average: null });
   });
 
   router.get('/aggregates', async (context) => {
@@ -191,8 +188,7 @@ export const createFeedbacksRouter = (options: FeedbacksRouterOptions): Hono => 
   router.get('/mine', async (context) => {
     const accountId = await requireAccount(context);
     const target = targetFromQuery(context);
-    if (!await authority.targetExists(target)) return context.json({ items: [] });
-    const own = await storage.getOwn(target, accountId);
+    const own = await authority.targetExists(target) ? await storage.getOwn(target, accountId) : null;
     if (!own) throw new FeedbackError('not_found', 404);
     return context.json(ownDto(own));
   });
@@ -274,6 +270,7 @@ export const createFeedbacksRouter = (options: FeedbacksRouterOptions): Hono => 
 
   router.post('/moderation/decision', async (context) => {
     const accountId = await requireAccount(context);
+    await requireModerator(accountId);
     const body = await guardWrite(context);
     assertAllowedKeys(body, ['reference', 'revision', 'decision', 'reasonCode', 'expectedState']);
     const reference = decodeFeedbackReference(body.reference);
@@ -282,7 +279,6 @@ export const createFeedbacksRouter = (options: FeedbacksRouterOptions): Hono => 
     const decision: FeedbackVerdict = requireFeedbackDecision(body.decision);
     const reasonCode = requireFeedbackReasonCode(body.reasonCode);
     const expectedState = body.expectedState === undefined ? undefined : requireFeedbackTextState(body.expectedState);
-    await requireModerator(accountId);
     const target = await storage.targetOfReference(reference);
     if (!target) throw new FeedbackError('not_found', 404);
     guardApp(target.app);
@@ -300,11 +296,11 @@ export const createFeedbacksRouter = (options: FeedbacksRouterOptions): Hono => 
 
   router.post('/moderation/decisions', async (context) => {
     const accountId = await requireAccount(context);
+    await requireModerator(accountId);
     const body = await guardWrite(context);
     assertAllowedKeys(body, ['entries']);
     if (!Array.isArray(body.entries)) throw new FeedbackError('invalid_decision', 400);
     if (body.entries.length > batchLimit) throw new FeedbackError('batch_too_large', 400);
-    await requireModerator(accountId);
     const entries: FeedbackBulkEntry[] = [];
     const exists = catalogCheck();
     for (const raw of body.entries) {

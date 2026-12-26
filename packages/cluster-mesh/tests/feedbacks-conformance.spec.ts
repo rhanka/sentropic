@@ -267,7 +267,7 @@ export const runFeedbacksStorageConformance = (label: string, make: () => Feedba
       await put();
       await expect(storage.decide(chess, 'a1', 'approved', two, { ...MODERATOR, expectedReference: before.reference }))
         .rejects.toMatchObject({ code: 'stale_revision' });
-      expect(await storage.getOwn(chess, 'a1')).toMatchObject({ textState: 'received', textRevision: 1 });
+      expect(await storage.getOwn(chess, 'a1')).toMatchObject({ textState: 'received', revision: 1 });
     });
 
     it('serializes simultaneous erasures after moderators review each other', async () => {
@@ -324,12 +324,12 @@ describe.skipIf(!process.env.CM_PG_URL)('feedbacks PostgreSQL integration', () =
       await client.query('BEGIN');
       await storageFor(client).put({ target: chess, accountId: MODERATOR.actor.ref, stars: 5 }, one);
       await storageFor(client).decideByReference(row.reference, 'approved', two, MODERATOR);
-      const erased = storage.eraseAccount(MODERATOR.actor.ref, chess.app);
+      const erased = Promise.allSettled([storage.eraseAccount(MODERATOR.actor.ref, chess.app)]);
       await expect.poll(async () => (await pool.query(
         'SELECT 1 FROM pg_stat_activity WHERE query LIKE $1 AND cardinality(pg_blocking_pids(pid)) > 0',
         [`%SELECT ${schema}.feedbacks_erase_account%`])).rows.length).toBe(1);
       await client.query('COMMIT');
-      expect(await erased).toBe(1);
+      expect(await erased).toEqual([{ status: 'fulfilled', value: 1 }]);
       expect(await storage.getOwn(chess, MODERATOR.actor.ref)).toBeNull();
       expect((await pool.query(`SELECT actor_ref FROM ${schema}.feedbacks_decisions`)).rows)
         .toEqual([{ actor_ref: 'erased' }]);

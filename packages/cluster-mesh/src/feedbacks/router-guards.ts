@@ -1,7 +1,7 @@
 import { FeedbackError, type FeedbackRating } from './contract.js';
 
 export const FEEDBACKS_GENERIC_MESSAGE = 'Feedbacks operation could not be completed';
-export const FEEDBACKS_MAX_BODY_CHARS = 8192;
+const MAX_BODY_BYTES = 8192;
 
 interface HeaderReader {
   header(name: string): string | undefined;
@@ -14,8 +14,8 @@ export const ownRatingDto = (row: FeedbackRating) => ({
   text: row.text,
   textState: row.textState,
   version: row.version,
-  textRevision: row.textRevision,
-  textChangedAt: row.textChangedAt,
+  revision: row.revision,
+  changedAt: row.changedAt,
   updatedAt: row.updatedAt,
 });
 
@@ -47,14 +47,31 @@ export const assertEmptyBody = async (request: Request): Promise<void> => {
 
 /** Require JSON content type, enforce the size cap, then read a JSON object body. */
 export const readJsonBody = async (
-  request: HeaderReader & { text(): Promise<string> },
+  request: Request,
 ): Promise<Record<string, unknown>> => {
-  const contentType = request.header('content-type')?.split(';', 1)[0]?.trim().toLowerCase();
+  const contentType = request.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase();
   if (contentType !== 'application/json') {
     throw new FeedbackError('invalid_content_type', 415);
   }
-  const raw = await request.text();
-  if (raw.length > FEEDBACKS_MAX_BODY_CHARS) throw new FeedbackError('invalid_text', 413);
+  const reader = request.body?.getReader();
+  let raw = '';
+  if (reader) {
+    const decoder = new TextDecoder();
+    let bytes = 0;
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        bytes += value.byteLength;
+        if (bytes > MAX_BODY_BYTES) throw new FeedbackError('invalid_text', 413);
+        raw += decoder.decode(value, { stream: true });
+      }
+      raw += decoder.decode();
+    } finally {
+      void reader.cancel().catch(() => {});
+      reader.releaseLock();
+    }
+  }
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
