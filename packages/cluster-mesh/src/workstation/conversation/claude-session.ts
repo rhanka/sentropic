@@ -12,6 +12,7 @@ import { readFile, stat, readlink } from 'node:fs/promises';
 import { localOrigin } from './pane-gateway.js';
 import { isAbsolute, join } from 'node:path';
 import { identifyFile, readRange, sourceStop, SourceStopped, withFile, type FileIdentity } from './transcript-file.js';
+import type { Root } from './adapters/contract.js';
 
 export interface ClaudeSession {
   readonly pid: number;
@@ -54,6 +55,22 @@ function processFault(error: unknown, bound: boolean): null {
 async function startTicks(proc: string, pid: number, bound: boolean): Promise<string | null> {
   const raw = await readFile(join(proc, String(pid), 'stat'), 'utf8').catch(error => processFault(error, bound));
   return raw?.slice(raw.lastIndexOf(')') + 2).split(' ')[19] ?? null;
+}
+
+/** Sample the native PTY owner without opening a CLI store. */
+export async function readRoot(sid: string, identity: string, pid: number): Promise<Root | null> {
+  if (!Number.isSafeInteger(pid) || pid <= 1) return null;
+  try {
+    const dir = join('/proc', String(pid));
+    const before = await stat(dir);
+    if (before.uid !== process.getuid?.()) return null;
+    const start = await startTicks('/proc', pid, false);
+    const after = await stat(dir);
+    return before.ino === after.ino && before.uid === after.uid && start && /^\d+$/.test(start)
+      ? { sid, identity, pid, start, uid: before.uid } : null;
+  } catch {
+    return null;
+  }
 }
 
 async function children(proc: string, pid: number): Promise<number[]> {

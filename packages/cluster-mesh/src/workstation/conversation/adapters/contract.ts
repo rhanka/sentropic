@@ -1,0 +1,58 @@
+import type { SxData, SxDelivery, SxPermission } from '../../../trunk/sx.js'
+
+export type Cli = 'claude' | 'codex' | 'gemini' | 'agy' | 'vibe' | 'muse' | 'opencode'
+
+export type Root = { sid: string; identity: string; pid: number; start: string; uid: number }
+
+export type Binding = {
+  root: Root
+  cli: Cli
+  pid: number
+  start: string
+  cwd: string
+  nativeId: string
+  sourceKey: string
+  version: string
+}
+
+export type Probe = { state: 'bound'; binding: Binding } |
+  { state: 'absent' | 'ambiguous' | 'refused' | 'ended' | 'changed' | 'unsupported' }
+
+export type Caps = {
+  history: boolean
+  follow: boolean
+  pieces: boolean
+  waits: boolean
+  context: boolean
+  reply: boolean
+  typed: boolean
+}
+
+export type Item = { key: string; turn: string } & (
+  | { kind: 'user' | 'text'; text: string }
+  | { kind: 'prefix'; attempt: string; block: string; text: string }
+  | { kind: 'call'; call: string; name: string; args: string }
+  | { kind: 'result'; call: string; output: string; error: boolean }
+  | { kind: 'wait'; request: string; call: string; name: string; args: string
+      target: string; scope: string; expiresAt: number; choices: ('allow' | 'deny')[] }
+  | { kind: 'resolved'; request: string; outcome: 'allow' | 'deny' | 'expired' | 'cancelled' }
+  | { kind: 'end'; reason: SxData['done']['finishReason'] }
+  | { kind: 'error' | 'gap' }
+)
+
+export type Page = { items: Item[]; cursor: string; before?: string; partial: boolean }
+
+export interface Adapter {
+  cli: Cli
+  probe(root: Root, prior: Binding | null, signal: AbortSignal): Promise<Probe>
+  open(binding: Binding, signal: AbortSignal): Promise<Source>
+}
+
+export interface Source {
+  caps(): Caps
+  summary(): Promise<{ title?: string; line?: string; state: 'busy' | 'idle' | 'waiting' | 'unknown' }>
+  snapshot(before?: string): Promise<Page>
+  poll(cursor: string): Promise<Page>
+  answer?(request: string, decision: SxPermission, signal: AbortSignal): Promise<SxDelivery>
+  close(): Promise<void>
+}
