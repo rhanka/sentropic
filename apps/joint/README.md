@@ -1,0 +1,29 @@
+# Joint program
+
+`JOINT_FUNCTIONS` is a comma-separated list of `pages`, `remote`, and `games`.
+The production image runs `src/main.ts` on Node 26. Remote defaults to port 8080,
+Pages to 8081, and the joint health server to 9091.
+
+## Games placeholder
+
+Add `games` to `JOINT_FUNCTIONS` to start the health-only placeholder on port
+8082. `JOINT_GAMES_PORT` overrides that port. The placeholder answers GET
+`/healthz` and `/readyz`. With `NODE_ENV=production` it reports `refused`
+unless `JOINT_GAMES_ALLOW_PLACEHOLDER=1` is set.
+
+Games runs in a separate Linux process group. The supervisor explicitly supplies
+its environment and Node flags. Its V8 old generation is limited to 128 MiB,
+and the supervisor kills its group if the leader's sampled `/proc` RSS exceeds
+256 MiB. RSS includes native allocations and Buffers. A sample can miss a
+transient peak, and descendants' RSS is outside the leader's reading.
+The process shares the pod's memory limit, filesystem and user with the host.
+
+Games appears in `/functions` with its state and RSS. Pod startup and readiness
+depend only on the selected Pages and Remote functions. The restart delays are
+1, 5, 30, and 30 seconds, then 10 minutes after the fifth consecutive failure
+and each failure thereafter. `nextRetryAt` gives the scheduled retry during
+this cooldown. A minute of continuous service resets the failure count.
+
+Shutdown allows Games 15 seconds to handle the same IPC stop message used for
+threads. The supervisor ends the entire process group on timeout or leader exit.
+The joint program's shutdown deadline is 25 seconds.
