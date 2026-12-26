@@ -1,10 +1,11 @@
-import { isChildRight, type ChildRevision, type ChildRight, type childRights } from './child-rights.js';
+import type { ChildRevision, ChildRight, ChildStatus, NoticeAcceptance, childRights } from './child-rights.js';
 import { parentalFamily } from './parental-family.js';
 import type { Nickname, Row } from './rules.js';
 
 interface Dependencies {
   rights: ReturnType<typeof childRights>;
   write<T>(action: () => T): T;
+  use<T>(action: () => T): T;
   person(id: string): Row | undefined;
   session(id: string): Row | undefined;
   children(parentId: string): readonly Row[];
@@ -27,10 +28,38 @@ export interface NoticeDecision {
   readonly noticeVersion: string;
 }
 
+export interface ParentalChild extends ChildStatus {
+  readonly nickname: Nickname;
+}
+
+export interface ParentalFamily {
+  readonly parentId: string;
+  readonly noticeVersion: string | undefined;
+  readonly children: readonly (ParentalChild & { readonly devices: number; readonly notices: readonly NoticeAcceptance[] })[];
+}
+
+type RevisionResult = ChildStatus | false | 'stale';
+
 /** Server-only hooks run synchronously in the accounts SQLite transaction.
  * Return false without writes when declining a check. A thrown error rolls back both stores' writes in this database.
  */
-export function createParentalTransactions(deps: Dependencies) {
+export interface ParentalTransactions {
+  family(session: string): ParentalFamily | undefined;
+  child(session: string): ParentalChild | undefined;
+  confirmChild(session: string, input: NoticeDecision & { readonly nickname: Nickname },
+    spend: (parentId: string, time: number) => boolean, approve: (child: ChildRevision, time: number) => undefined): ChildRevision | false;
+  acceptNotice(session: string, target: ChildRevision, input: NoticeDecision): RevisionResult;
+  approveDevice(session: string, childId: string, code: string, approve: (child: ChildRevision, time: number) => boolean): boolean;
+  redeemDevice(target: ChildRevision, spend: (child: ChildRevision, time: number) => boolean): string | false;
+  grant(session: string, target: ChildRevision, right: ChildRight, code: string, ready: (childId: string) => boolean): RevisionResult;
+  withdraw(session: string, childId: string, right: ChildRight, recordStop: (child: ChildRevision) => undefined): ChildStatus | false;
+  detach(session: string, childId: string, recordStop: (child: ChildRevision) => undefined): ChildStatus | false;
+  resume(session: string, target: ChildRevision, input: NoticeDecision, ready: (childId: string, time: number) => boolean): RevisionResult;
+  useRight<T>(session: string, target: ChildRevision, right: ChildRight,
+    operation: () => T & (T extends PromiseLike<unknown> ? never : unknown)): T | false;
+}
+
+export function createParentalTransactions(deps: Dependencies): ParentalTransactions {
   const { rights, write, now, noticeVersion } = deps;
   const { accepted, reads } = parentalFamily(deps);
   const parentIn = (session: string) => {
@@ -59,11 +88,26 @@ export function createParentalTransactions(deps: Dependencies) {
       });
     },
 
+    acceptNotice(session, target, input) {
+      return write(() => {
+        const parent = parentIn(session);
+        if (!parent || !owns(parent, target.childId)) return false;
+        const child = rights.state(target.childId)!;
+        if (child.revision !== target.revision) return 'stale' as const;
+        if (child.state !== 'active' || !currentNotice(input) || !opens(parent, input.code)) return false;
+        if (accepted(child.childId, input.noticeVersion)) return child;
+        rights.bump(child.childId);
+        const updated = rights.state(child.childId)!;
+        rights.accept(updated, input.noticeVersion, now());
+        return updated;
+      });
+    },
+
     /** The host verifies and consumes returning-device digits while persisting the approval. */
     approveDevice(session: string, childId: string, code: string, approve: (child: ChildRevision, time: number) => boolean) {
       return write(() => {
         const parent = parentIn(session);
-        const child = parent && owns(parent, childId) && rights.state(childId);
+        const child = parent && owns(parent, childId) && rights.state(childId, false);
         return !!child && child.state === 'active' && accepted(childId, noticeVersion()) && opens(parent, code)
           && approve({ childId, revision: child.revision }, now());
       });
@@ -72,7 +116,7 @@ export function createParentalTransactions(deps: Dependencies) {
     /** Returns the new server-only cookie secret after spending the waiting device's approval. */
     redeemDevice(target: ChildRevision, spend: (child: ChildRevision, time: number) => boolean) {
       return write(() => {
-        const child = rights.state(target.childId);
+        const child = rights.state(target.childId, false);
         const guardian = deps.person(target.childId)?.guardian;
         if (!child || child.revision !== target.revision || child.state !== 'active' || !guardian || deps.onlyKnown()
           || !deps.isOpen(deps.person(guardian)) || !accepted(target.childId, noticeVersion())) return false;
@@ -84,7 +128,7 @@ export function createParentalTransactions(deps: Dependencies) {
     grant(session: string, target: ChildRevision, right: ChildRight, code: string, ready: (childId: string) => boolean) {
       return write(() => {
         const parent = parentIn(session);
-        if (!parent || !owns(parent, target.childId) || !isChildRight(right)) return false;
+        if (!parent || !owns(parent, target.childId) || !rights.allows(right)) return false;
         const child = rights.state(target.childId)!;
         if (child.revision !== target.revision) return 'stale' as const;
         if (child.state !== 'active' || !accepted(child.childId, noticeVersion()) || !opens(parent, code) || !ready(child.childId)) return false;
@@ -97,7 +141,7 @@ export function createParentalTransactions(deps: Dependencies) {
     withdraw(session: string, childId: string, right: ChildRight | 'all', recordStop: (child: ChildRevision) => undefined) {
       return write(() => {
         const parent = parentIn(session);
-        if (!parent || !owns(parent, childId) || (right !== 'all' && !isChildRight(right))) return false;
+        if (!parent || !owns(parent, childId) || (right !== 'all' && !rights.allows(right))) return false;
         rights.stop(childId, right);
         if (right === 'all') deps.stopChild(childId);
         const child = rights.state(childId)!;
@@ -136,9 +180,9 @@ export function createParentalTransactions(deps: Dependencies) {
     /** Use the same write lock for the final rights check and the private data operation. */
     useRight<T>(session: string, target: ChildRevision, right: ChildRight,
       operation: () => T & (T extends PromiseLike<unknown> ? never : unknown)): T | false {
-      return write(() => {
+      return deps.use(() => {
         const actor = deps.session(session);
-        if (actor?.kind !== 'child' || actor.id !== target.childId || !actor.guardian || !isChildRight(right)) return false;
+        if (actor?.kind !== 'child' || actor.id !== target.childId || !actor.guardian || !rights.allows(right) || deps.onlyKnown()) return false;
         const child = rights.state(actor.id)!;
         if (child.revision !== target.revision || child.state !== 'active' || !child.rights[right]
           || !deps.isOpen(deps.person(actor.guardian)) || !accepted(actor.id, noticeVersion())) return false;
