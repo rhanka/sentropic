@@ -14,7 +14,7 @@ function specOf(config: FunctionConfig): FunctionSpec {
   const limits = { name, env, memoryMb, memoryCutMb };
   if (config.name === 'games') {
     return {
-      ...limits, kind: 'process', entry: new URL('./games-placeholder.ts', import.meta.url),
+      ...limits, kind: 'process', entry: new URL('../../pages/games-worker.mjs', import.meta.url),
       check: checkGames, stopGraceMs: 15_000,
     };
   }

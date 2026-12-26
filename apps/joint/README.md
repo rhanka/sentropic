@@ -4,12 +4,12 @@
 The production image runs `src/main.ts` on Node 26. Remote defaults to port 8080,
 Pages to 8081, and the joint health server to 9091.
 
-## Games placeholder
+## Games
 
-Add `games` to `JOINT_FUNCTIONS` to start the health-only placeholder on port
-8082. `JOINT_GAMES_PORT` overrides that port. The placeholder answers GET
-`/healthz` and `/readyz`. It reports `refused` in every environment unless
-`JOINT_GAMES_ALLOW_PLACEHOLDER=1` is set.
+Add `games` to `JOINT_FUNCTIONS` to run the Games API and site-login on port
+8082. `JOINT_GAMES_PORT` overrides that port. `/healthz` is independent of the
+database and erasure bucket. `/readyz` requires both, a loaded catalog and completed mark replay.
+See the Remote database runbook for role and migration order.
 
 Games runs in a separate Linux process group. The supervisor explicitly supplies
 its environment and Node flags. Its V8 old generation is limited to 128 MiB,
@@ -27,4 +27,4 @@ this cooldown. A minute of continuous service resets the failure count.
 Shutdown allows Games 15 seconds to handle the same IPC stop message used for
 threads. The supervisor ends the entire process group on timeout or leader exit,
 and before the joint program's 25-second shutdown deadline exits the host. The
-placeholder closes its connections and ends its group if the host disconnects.
+Games process closes its connections if the host disconnects.

@@ -23,16 +23,16 @@ test('JOINT_FUNCTIONS is required and accepts only known functions, once each', 
 test('Games has its own port, memory limits and explicit environment', () => {
   const config = takeJointConfig({
     ...pages, ...remote, JOINT_FUNCTIONS: 'remote,games', NODE_ENV: 'production',
-    HOME: '/tmp', NODE_OPTIONS: '--inspect', OTHER_SECRET: 'secret', GAMES_ALLOW_PLACEHOLDER: '1',
+    HOME: '/tmp', NODE_OPTIONS: '--inspect', OTHER_SECRET: 'secret', GAMES_UNKNOWN: 'ignored',
   });
   assert.deepEqual(config.functions[1], {
     name: 'games', port: 8082, memoryMb: 128, memoryCutMb: 256,
     env: { NODE_ENV: 'production', GAMES_PORT: '8082' },
   });
   const [games] = takeJointConfig({
-    JOINT_FUNCTIONS: 'games', JOINT_GAMES_PORT: '8083', JOINT_GAMES_ALLOW_PLACEHOLDER: '1',
+    JOINT_FUNCTIONS: 'games', JOINT_GAMES_PORT: '8083', GAMES_PUBLIC_ORIGIN: 'https://games.example',
   }).functions;
-  assert.deepEqual(games!.env, { GAMES_PORT: '8083', GAMES_ALLOW_PLACEHOLDER: '1' });
+  assert.deepEqual(games!.env, { GAMES_PORT: '8083', GAMES_PUBLIC_ORIGIN: 'https://games.example' });
 });
 
 test('the Games port cannot overlap an enabled function or the host health server', () => {
