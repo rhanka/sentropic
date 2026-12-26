@@ -23,7 +23,7 @@
 
 ## Plan / Todo
 - [x] Include the verified client display name in the existing login-policy response and update its assertions.
-- [ ] Render the centered IdP passkey screen and retain its additional sign-in actions.
+- [x] Render the centered IdP passkey screen and retain its additional sign-in actions.
 - [ ] Run the IdP web checks and French phone browser checks in both themes.
 
 # Feature: Read, answer and restart Claude sessions from Remote (`feat/remote-phone-answers-0530`)
