@@ -1266,7 +1266,9 @@ export class TrunkClient {
       // the worker's ordered lease releases and bye, even before socket stop.
       this.#terminalStopped = true;
       this.#cancelRenewal();
+      this.#activeAuthority = null;
       this.#clearReconnectTimer();
+      if (this.#activeConn) this.#stopWatch(this.#activeConn);
       this.#workerLifetime.onEnd("disabled");
     }
     return true;

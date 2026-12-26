@@ -1253,7 +1253,7 @@ export async function startCentralMcpServer(
   if (current && !options.handoverFrom) {
     // Site 1 (before preclaim, L3 §3.1 B-08): non-destructive health probe only;
     // never signal and never acquirePreclaim here — delegate dead/unresponsive to admitGeneration.
-    const probe = await probeOwnerHealth(markerPath, current, authority, options.probeOptions, false);
+    const probe = await probeOwnerHealth(markerPath, current, authority, options.probeOptions);
     if (probe.status === "healthy") {
       return reuseCompatibleMarker(probe.marker);
     }
@@ -1275,7 +1275,7 @@ export async function startCentralMcpServer(
       }
       const afterGrace = readMarkerObservation(markerPath);
       if (afterGrace) {
-        const recheck = await probeOwnerHealth(markerPath, afterGrace, authority, options.probeOptions, false);
+        const recheck = await probeOwnerHealth(markerPath, afterGrace, authority, options.probeOptions);
         if (recheck.status === "healthy") return reuseCompatibleMarker(recheck.marker);
         if (recheck.status === "unknown") throw new Error("owner_liveness_unknown");
       }

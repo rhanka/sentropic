@@ -119,7 +119,6 @@ export async function launchCentral({ directory, root, installation, physicalPre
   catch (error) {
     const isEaddr = error.cause?.code === 'EADDRINUSE';
     const isLiveReserved = error.message === 'startup_reserved' && hasLiveReservation();
-    if (isEaddr && !handoverFrom && Date.now() >= waitDeadline) throw new Error('central_start_in_progress', { cause: error });
     if (handoverFrom || (!isEaddr && !isLiveReserved) || Date.now() >= waitDeadline) throw error;
     if (isLiveReserved) deferReason = 'startup_reserved';
     const live = await tryReuseLiveMarker();
@@ -139,7 +138,7 @@ export async function launchCentral({ directory, root, installation, physicalPre
         throw new Error('foreign_installation_authority');
       }
       const probeStartedAt = Date.now();
-      const probe = await probeOwnerHealth(authority.domain.canonicalMarkerLocation, marker, authority, probeOptions, true);
+      const probe = await probeOwnerHealth(authority.domain.canonicalMarkerLocation, marker, authority, probeOptions);
       if (probe.status === 'healthy') return { reused: true, marker: probe.marker };
       if (probe.status === 'starting') { nextDeferReason = 'startup_reserved'; break locked; }
       if (probe.status === 'unknown') throw new Error('owner_liveness_unknown');
@@ -151,7 +150,6 @@ export async function launchCentral({ directory, root, installation, physicalPre
         // explicitly: a relauncher's stderr is not a durable record.
         const evicted = await evictUnresponsiveOwnerLocked(authority, marker, {
           probePolicy: probe.effective,
-          probeSilence: probe.silence,
           ...(probe.effective?.scaled === false ? { finalPingTimeoutMs: probe.effective.pingTimeoutMs } : {}),
           ...evictionOptions,
           logPath: evictionOptions?.logPath ?? ((typeof logPath === 'function' ? logPath() : logPath) || join(directory, 'mcp-central.log'))
@@ -162,10 +160,9 @@ export async function launchCentral({ directory, root, installation, physicalPre
         if (!evicted.evicted && evicted.reason === 'generation_changed' && evicted.marker) {
           const fresh = readMarkerObservation(authority.domain.canonicalMarkerLocation);
           if (fresh) {
-            const recheck = await probeOwnerHealth(authority.domain.canonicalMarkerLocation, fresh, authority, probeOptions, false);
+            const recheck = await probeOwnerHealth(authority.domain.canonicalMarkerLocation, fresh, authority, probeOptions);
             if (recheck.status === 'healthy') return { reused: true, marker: recheck.marker };
             if (recheck.status === 'starting') { nextDeferReason = 'startup_reserved'; break locked; }
-            if (recheck.status !== 'dead') throw new Error('central_start_in_progress');
           }
         }
       }
