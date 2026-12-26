@@ -20,6 +20,7 @@
 ## Feedback Loop
 - [x] `BRSH-EX1` — Include the private header package in the existing standalone image and test build contexts. No runtime installation. Revert the context changes to roll back with the shared imports.
 - [x] `BRSH-EX2` — Register the private header, select both consumer validations, and include the header in Joint's Pages build contexts. Revert these declarations with the shared imports.
+- [x] `BRSH-01` — Restore the Pages locale and named account control used by reader navigation and PG-0. Verify the phone comments button with a comments-enabled reader.
 
 ## Plan / Todo
 - [x] Assemble the private header and wire Pages first.
