@@ -36,10 +36,11 @@ export function recordAdapter(format: Format, ports?: RecordPorts): Adapter {
       const file = await files(path, signal);
       signal.throwIfAborted();
       if (!file) return { state: prior ? 'changed' : 'absent' } as const;
+      if (proof.owner.fileKey && file.key !== proof.owner.fileKey) return { state: 'changed' } as const;
       const sourceKey = digest(JSON.stringify([root.sid, root.identity, instance, file.key, path]));
       const current = { ...binding, root: { ...binding.root }, sourceKey };
       if (prior && !sameBinding(prior, current)) return { state: 'changed' } as const;
-      return { state: 'bound', binding: current, file } as const;
+      return { state: 'bound', binding: current, file, authorize: proof.owner.authorize } as const;
     } catch (error) {
       signal.throwIfAborted();
       if (sourceStop(error)) return { state: 'refused' } as const;
@@ -57,12 +58,16 @@ export function recordAdapter(format: Format, ports?: RecordPorts): Adapter {
       const found = await locate(binding.root, binding, signal);
       if (found.state !== 'bound') throw new SourceStopped('access-refused');
       const pinned = found.binding;
+      const revision = await found.authorize?.(signal);
+      if (found.authorize && !revision) throw new SourceStopped('access-refused');
       return recordSource(pinned, signal, format.project, async readSignal => {
         const start = await locate(pinned.root, pinned, readSignal);
         if (start.state !== 'bound') throw new SourceStopped('identity-changed');
+        if (await start.authorize?.(readSignal) !== revision) throw new SourceStopped('access-refused');
         const bytes = await start.file.read(readSignal);
         const end = await locate(pinned.root, pinned, readSignal);
         if (end.state !== 'bound') throw new SourceStopped('identity-changed');
+        if (await end.authorize?.(readSignal) !== revision) throw new SourceStopped('access-refused');
         return bytes;
       });
     },

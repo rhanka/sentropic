@@ -5,7 +5,9 @@ export type RecordOwner = {
   directory: string;
   path: string;
   instance: string;
+  fileKey?: string;
   hook: unknown;
+  authorize?(signal: AbortSignal): Promise<string | null>;
 };
 
 /** The workstation handoff authenticates the hook and freshly verifies consent,
