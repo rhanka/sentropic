@@ -4,7 +4,7 @@ import { freePort } from './fixtures/host.ts';
 import { startProgram } from './fixtures/program.ts';
 
 for (const [production, override, expected] of [
-  [false, false, 'serving'], [true, false, 'refused'], [true, true, 'serving'],
+  [false, false, 'refused'], [true, false, 'refused'], [true, true, 'serving'],
 ] as const) {
   test(`the Games placeholder is ${expected} with production=${production}, override=${override}`, async (t) => {
     const port = await freePort();
