@@ -1,7 +1,7 @@
 // Start command: node --disable-warning=ExperimentalWarning /srv/joint/src/main.ts
 import { once } from 'node:events';
 import { type FunctionConfig, type JointConfig, takeJointConfig } from './config.ts';
-import { checkPages, checkRemote, createHealthServer } from './health.ts';
+import { checkGames, checkPages, checkRemote, createHealthServer } from './health.ts';
 import type { FunctionSpec } from './protocol.ts';
 import { createSupervisor, describeError } from './supervisor.ts';
 
@@ -9,12 +9,20 @@ import { createSupervisor, describeError } from './supervisor.ts';
 const hardStopMs = 25_000;
 const log = (message: string) => { process.stderr.write(message + '\n'); };
 
-function specOf({ name, root, port, env, memoryMb, memoryCutMb }: FunctionConfig): FunctionSpec {
-  // Neither entry is loaded here: each one runs only in its own thread, when it is enabled.
+function specOf(config: FunctionConfig): FunctionSpec {
+  const { name, port, env, memoryMb, memoryCutMb } = config;
+  const limits = { name, env, memoryMb, memoryCutMb };
+  if (config.name === 'games') {
+    return {
+      ...limits, kind: 'process', entry: new URL('./games-placeholder.ts', import.meta.url),
+      check: checkGames, stopGraceMs: 15_000,
+    };
+  }
+  // Load Pages and Remote only in their respective threads.
   const own = name === 'pages'
     ? { entry: new URL('./pages-worker.ts', import.meta.url), check: checkPages, stopGraceMs: 10_000 }
     : { entry: new URL('./remote-worker.ts', import.meta.url), check: checkRemote, stopGraceMs: 15_000 };
-  return { name, env, memoryMb, memoryCutMb, data: { root, ...(port ? { port } : {}) }, ...own };
+  return { ...limits, data: { root: config.root, ...(port ? { port } : {}) }, ...own };
 }
 
 async function run({ functions, healthPort, unknown }: JointConfig) {
@@ -27,7 +35,10 @@ async function run({ functions, healthPort, unknown }: JointConfig) {
   const stop = () => {
     if (stopping) return;
     stopping = true;
-    setTimeout(() => { process.exit(1); }, hardStopMs).unref();
+    setTimeout(() => {
+      supervisor.killProcessGroups();
+      process.exit(1);
+    }, hardStopMs).unref();
     void supervisor.stop().then((clean) => { process.exit(clean ? 0 : 1); });
   };
   process.on('SIGTERM', stop);
