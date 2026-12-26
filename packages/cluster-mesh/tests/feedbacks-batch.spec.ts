@@ -9,7 +9,7 @@ const three = '2026-12-22T22:02:00.000Z';
 const four = '2026-12-22T22:03:00.000Z';
 const mod: FeedbackDecisionActor = Object.freeze({ kind: 'human', ref: 'mod-user', isModerator: true });
 const auto: FeedbackDecisionActor = Object.freeze({ kind: 'automatic', ref: 'reviewer-1' });
-const opts = (expectedRevision: number, actor: FeedbackDecisionActor = mod) => ({ expectedRevision, actor });
+const opts = (expectedRevision: number, actor: FeedbackDecisionActor = mod) => ({ app: chess.app, expectedRevision, actor });
 
 const setup = async () => {
   const storage = createMemoryFeedbacksStorage();
@@ -76,17 +76,17 @@ describe('feedbacks batch moderation (memory)', () => {
       { reference: refFirst, revision: 1, verdict: 'refused' },
       { reference: refThird, revision: 9, verdict: 'approved' },
       { reference: refSecond, revision: 1, verdict: 'refused', reasonCode: 'spam' },
-    ], { actor: auto, now: three, maxEntries: 10 });
+    ], { app: chess.app, actor: auto, now: three, maxEntries: 10 });
     expect(results.map((r) => r.status)).toEqual(['decided', 'not_found', 'duplicate', 'stale_revision', 'decided']);
     expect((await storage.getOwn(chess, 'acct-1'))?.textState).toBe('approved');
     expect((await storage.getOwn(chess, 'acct-2'))?.textState).toBe('refused');
     await expect(storage.decideBulk(
       [{ reference: refFirst as string, revision: 1, verdict: 'approved' }],
-      { actor: auto, now: four, maxEntries: 0 },
+      { app: chess.app, actor: auto, now: four, maxEntries: 0 },
     )).rejects.toMatchObject({ code: 'invalid_decision' });
     await expect(storage.decideBulk(
       [{ reference: refFirst as string, revision: 1, verdict: 'approved' }],
-      { actor: auto, now: four, maxEntries: 1 },
+      { app: chess.app, actor: auto, now: four, maxEntries: 1 },
     )).resolves.toMatchObject([{ status: 'stale_revision' }]);
   });
 
@@ -122,11 +122,11 @@ describe('feedbacks batch moderation (memory)', () => {
     const storage = await setup();
     const reference = (await storage.getOwn(chess, 'acct-1'))!.reference;
     await expect(storage.decideByReference(reference, 'approved', three, {
-      expectedRevision: 1, actor: { kind: 'human', ref: 'acct-1' },
+      app: chess.app, expectedRevision: 1, actor: { kind: 'human', ref: 'acct-1' },
     })).rejects.toMatchObject({ code: 'forbidden' });
     expect((await storage.getOwn(chess, 'acct-1'))?.textState).toBe('received');
     const own = await storage.decideByReference(reference, 'approved', three, {
-      expectedRevision: 1, actor: { kind: 'human', ref: 'acct-1', isModerator: true },
+      app: chess.app, expectedRevision: 1, actor: { kind: 'human', ref: 'acct-1', isModerator: true },
     });
     expect(own?.textState).toBe('approved');
   });
