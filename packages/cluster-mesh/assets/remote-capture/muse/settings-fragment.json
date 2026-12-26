@@ -1,0 +1,24 @@
+{
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "@SENTROPIC_CAPTURE_COMMAND@"
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "@SENTROPIC_CAPTURE_COMMAND@"
+          }
+        ]
+      }
+    ]
+  }
+}
