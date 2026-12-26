@@ -24,6 +24,7 @@ import {
   statSync
 } from "node:fs";
 import { join } from "node:path";
+import { cliHost, type Cli } from "../../../../conversation/adapters/contract.js";
 import { HISTORY_CONSENT } from "../../../../conversation/consent.js";
 import { drainHandoffs, WITHDRAWAL_PENDING } from "../../../../conversation/handoff.js";
 import { STORES_UNCHANGED } from "../../../../conversation/read-gate.js";
@@ -67,6 +68,7 @@ export interface StoredShareOptInEntry {
   /** V3. Require both this exact live-chat share and the current local terms. */
   readonly historyRevision?: string;
   readonly historyConsent?: typeof HISTORY_CONSENT;
+  readonly captureConsent?: CaptureConsent;
   /** Local continuity evidence only. Never an independent grant. */
   readonly claudeProof?: string;
   /** Former native IDs can only withdraw or exclude the moved grant. */
@@ -78,8 +80,25 @@ export function mintShareRevision(): string {
   return randomBytes(16).toString("base64url");
 }
 
+const reservedRevisions = new WeakSet<{ readonly revision: string }>();
+
+/** Pin adapter evidence to a locally minted revision before the consent prompt. */
+export function reserveShareRevision(): { readonly revision: string } {
+  const reservation = Object.freeze({ revision: mintShareRevision() });
+  reservedRevisions.add(reservation);
+  return reservation;
+}
+
+export type CaptureConsent = { readonly tool: Exclude<Cli, "claude">; readonly proof: string };
+
+function isCaptureConsent(value: unknown): value is CaptureConsent {
+  if (!value || typeof value !== "object" || Array.isArray(value) || Object.keys(value).length !== 2) return false;
+  const { tool, proof } = value as Record<string, unknown>;
+  return cliHost(tool) !== null && tool !== "claude" && validProof(proof);
+}
+
 export interface StoredShareAllowlistFile {
-  readonly version: 1 | 2 | 3 | 4;
+  readonly version: 1 | 2 | 3 | 4 | 5;
   readonly entries: readonly StoredShareOptInEntry[];
   /** A destination withdrawn before a move must stay closed on later polls. */
   readonly withdrawnSids?: readonly string[];
@@ -191,7 +210,7 @@ function isNonEmptyString(value: unknown): value is string {
 
 // Keep the v1 layout readable by terminal-only installations whenever possible.
 function shareFile(entries: readonly StoredShareOptInEntry[], withdrawnSids?: readonly string[]): StoredShareAllowlistFile {
-  const version = withdrawnSids?.length || entries.some(e => e.claudeProof) ? 4 : entries.some(e => e.historyRevision) ? 3 :
+  const version = entries.some(e => e.captureConsent) ? 5 : withdrawnSids?.length || entries.some(e => e.claudeProof) ? 4 : entries.some(e => e.historyRevision) ? 3 :
     entries.some(e => e.liveChatRevision !== undefined) ? 2 : 1;
   return { version, entries, ...(withdrawnSids?.length && { withdrawnSids }) };
 }
@@ -213,7 +232,7 @@ export function parseShareAllowlistFile(raw: string): StoredShareAllowlistFile |
     if (key !== "version" && key !== "entries" && key !== "withdrawnSids") return null;
   }
   const version = obj["version"];
-  if ((version !== 1 && version !== 2 && version !== 3 && version !== 4) || !Array.isArray(obj["entries"])) return null;
+  if ((version !== 1 && version !== 2 && version !== 3 && version !== 4 && version !== 5) || !Array.isArray(obj["entries"])) return null;
   const entries: StoredShareOptInEntry[] = [];
   for (const item of obj["entries"] as unknown[]) {
     if (!item || typeof item !== "object" || Array.isArray(item)) return null;
@@ -221,8 +240,11 @@ export function parseShareAllowlistFile(raw: string): StoredShareAllowlistFile |
     const live = version !== 1 && Object.hasOwn(rec, "liveChatRevision");
     if (live && rec["liveChatRevision"] !== rec["shareRevision"]) return null;
     const history = version >= 3 && Object.hasOwn(rec, "historyRevision");
-    const proof = version === 4 && Object.hasOwn(rec, "claudeProof") ? rec["claudeProof"] : undefined;
+    const proof = version >= 4 && Object.hasOwn(rec, "claudeProof") ? rec["claudeProof"] : undefined;
     if (proof !== undefined && !validProof(proof)) return null;
+    const capture = rec["captureConsent"];
+    if (Object.hasOwn(rec, "captureConsent") &&
+        (version !== 5 || !isCaptureConsent(capture) || !history || proof)) return null;
     const prior = rec["priorSids"];
     if (prior !== undefined && (!proof || !Array.isArray(prior) || !prior.every(isCanonicalCatalogueSid) ||
         prior.includes(rec["sid"]) || new Set(prior).size !== prior.length)) return null;
@@ -232,7 +254,7 @@ export function parseShareAllowlistFile(raw: string): StoredShareAllowlistFile |
     const agreed = history && rec["historyConsent"] === HISTORY_CONSENT;
     const keys = Object.keys(rec).filter(key =>
       !(live && key === "liveChatRevision") && !(history && key === "historyRevision") &&
-      !(version >= 3 && key === "historyConsent") && !(proof && (key === "claudeProof" || key === "priorSids"))).sort();
+      !(capture && key === "captureConsent") && !(version >= 3 && key === "historyConsent") && !(proof && (key === "claudeProof" || key === "priorSids"))).sort();
     if (keys.length !== 5) return null;
     if (
       keys[0] !== "hostGeneration" ||
@@ -257,17 +279,20 @@ export function parseShareAllowlistFile(raw: string): StoredShareAllowlistFile |
       shareRevision: rec["shareRevision"],
       ...(proof && { claudeProof: proof }),
       ...(prior && { priorSids: prior }),
+      ...(isCaptureConsent(capture) && { captureConsent: capture }),
       ...(agreed ? { historyRevision: rec["shareRevision"], historyConsent: HISTORY_CONSENT } : {}),
       ...(live ? { liveChatRevision: rec["shareRevision"] } : {})
     });
   }
+  // V5 is emitted only for stores containing a tool-pinned grant.
+  if (version === 5 && !entries.some(entry => entry.captureConsent)) return null;
   const seen = new Set<string>();
   for (const entry of entries) {
     if (seen.has(entry.sid)) return null;
     seen.add(entry.sid);
   }
   const withdrawnSids = obj["withdrawnSids"];
-  if (withdrawnSids !== undefined && (version !== 4 || !Array.isArray(withdrawnSids) ||
+  if (withdrawnSids !== undefined && (version < 4 || !Array.isArray(withdrawnSids) ||
       !withdrawnSids.every(id => isCanonicalCatalogueSid(id) && !seen.has(id)))) return null;
   return { version, entries, ...(withdrawnSids && { withdrawnSids }) };
 }
@@ -343,6 +368,8 @@ export function withShareGateDecision(
      */
     readonly shareRevision?: string;
     readonly liveChat?: true;
+    readonly captureTool?: Cli | null;
+    readonly captureCurrent?: () => boolean;
     /** Recheck freshness after waiting for the lock and verifying the share. */
     readonly catalogueStale?: () => boolean;
   },
@@ -400,10 +427,12 @@ export function withShareGateDecision(
       if (input.shareRevision !== undefined && input.shareRevision !== entry.shareRevision) {
         return { allowed: false, reason: "stale-share-revision" };
       }
-      if (input.liveChat && (!Object.hasOwn(entry, "liveChatRevision") || entry.liveChatRevision !== input.shareRevision)) {
+      if (input.liveChat && (!Object.hasOwn(entry, "liveChatRevision") || entry.liveChatRevision !== input.shareRevision ||
+          (entry.captureConsent?.tool ?? "claude") !== (input.captureTool === undefined ? "claude" : input.captureTool))) {
         return { allowed: false, reason: "share-mode-not-opt-in" };
       }
       if (input.catalogueStale?.()) return { allowed: false, reason: "catalogue-stale" };
+      if (input.captureCurrent?.() === false) return { allowed: false, reason: "share-mode-not-opt-in" };
       enqueue();
       return { allowed: true };
     }, { ownerMetadata: { protocol: STORES_UNCHANGED } });
@@ -525,6 +554,8 @@ export function setShareOptIn(
     readonly liveChat?: boolean;
     readonly historyConsent?: typeof HISTORY_CONSENT;
     readonly expectedStoreStamp?: string;
+    readonly reservation?: ReturnType<typeof reserveShareRevision>;
+    readonly captureConsent?: CaptureConsent;
     readonly claudeProof?: string;
   }
 ): ShareOptInResult {
@@ -565,12 +596,22 @@ export function setShareOptIn(
       if (input.expectedStoreStamp !== undefined && shareStoreStamp(input) !== input.expectedStoreStamp) {
         return { ok: false, reason: "invalid-session", message: "Share changed during confirmation. Confirm again." };
       }
-      const shareRevision = mintShareRevision();
+      if (input.reservation && !reservedRevisions.delete(input.reservation)) {
+        return { ok: false, reason: "invalid-session", message: "Share revision was not reserved." };
+      }
+      const shareRevision = input.reservation?.revision ?? mintShareRevision();
+      const capture = input.captureConsent;
+      if (current.file.entries.some(entry => entry.shareRevision === shareRevision) ||
+          (capture !== undefined && (!isCaptureConsent(capture) || input.claudeProof || !input.liveChat ||
+            input.historyConsent !== HISTORY_CONSENT))) {
+        return { ok: false, reason: "invalid-session", message: "Invalid conversation grant." };
+      }
       const entry: StoredShareOptInEntry = {
         sid: pre.sid,
         hostGeneration: input.hostGeneration,
         incarnation: input.incarnation,
         optedInAt: pre.nowIso,
+        ...(capture && { captureConsent: capture }),
         ...(validProof(input.claudeProof) && { claudeProof: input.claudeProof }),
         // Always fresh: re-opting an unchanged incarnation is a new share.
         shareRevision,
@@ -670,6 +711,7 @@ export function bindResumedShares(input: ShareAllowlistOptions & {
         if (isSidExcluded(exclusions.file, sid, [...prior, ...owner.aliases])) return grant;
         const same = grant.sid === sid && grant.hostGeneration === owner.generation && grant.incarnation === owner.incarnation;
         if (proof !== undefined && !validProof(proof)) return grant;
+        if (grant.captureConsent && (!same || proof)) return grant;
         if (grant.claudeProof ? grant.claudeProof !== proof : !same) return grant;
         const revision = same ? grant.shareRevision : mintShareRevision();
         if (!same) input.returned?.add(revision);

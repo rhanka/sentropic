@@ -31,14 +31,23 @@ const EXPECTED_EXPORTS = [
 ] as const;
 
 describe('cluster-mesh workstation package surface', () => {
-  it('declares version 0.53.0 and preserves the node:sqlite engines floor', () => {
-    expect(manifest.version).toBe('0.53.0');
+  it('declares version 0.55.0 and preserves the node:sqlite engines floor', () => {
+    expect(manifest.version).toBe('0.55.0');
     expect(manifest.engines?.node).toBe('>=24.15.0 <25.0.0 || >=25.9.0');
   });
 
   it('publishes the command of the local service with its unit, its plugin and its guide', () => {
     expect(manifest.bin?.['cluster-mesh']).toBe('./dist/workstation/local/cli.js');
     expect(manifest.files).toEqual(expect.arrayContaining(['assets/local', 'assets/memory-host', 'docs/memory-workstation.md']));
+  });
+
+  it('includes the capture witness entrypoints in the package file list', () => {
+    expect(manifest.files).toContain('assets/remote-capture');
+    for (const name of ['common/send.mjs', 'gemini/gemini-extension.json', 'gemini/hooks/hooks.json',
+      'gemini/hooks/capture.mjs', 'agy/hooks.json', 'agy/capture.mjs', 'muse/settings-fragment.json',
+      'muse/capture.mjs', 'opencode/tui.mjs']) {
+      expect(existsSync(new URL(`../../assets/remote-capture/${name}`, import.meta.url)), name).toBe(true);
+    }
   });
 
   it('exports every workstation subpath with dist import and types', () => {
