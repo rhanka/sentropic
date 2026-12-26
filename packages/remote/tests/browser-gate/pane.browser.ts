@@ -6,7 +6,7 @@ import { messages, paneSignLabels } from '../../src/ui/i18n/messages.ts';
 import { PHONE, liveBrowser, swipe } from '../fixtures/live/chromium.ts';
 import { workstation } from '../fixtures/live/peers.ts';
 import { tape } from '../fixtures/ui/tape.ts';
-import { engineeringPane } from './pane-fixture.ts';
+import { engineeringPane, signPane } from './pane-fixture.ts';
 
 const screen = { ...PHONE, viewport: { width: 360, height: 640 } };
 const phoneCapture = { ...PHONE, viewport: { width: 390, height: 844 } };
@@ -400,3 +400,64 @@ test('should show today’s workstation catalogue without enriching the received
   await page.evaluate(() => document.fonts.ready.then(() => undefined));
   await page.screenshot({ path: '/shots/today-workstation-fr-light.png', animations: 'disabled' });
 });
+
+for (const theme of ['light', 'dark'] as const) {
+  test(`should show all development session signs in the French drawer, ${theme}`, async t => {
+    const { page, desk } = await paneFixture(t, 'fr', theme, 'phone');
+    await page.getByRole('button', { name: messages['pane.open'].fr + ' ' + names.fr[1], exact: true }).tap();
+    assert.equal((await desk.next('term.open')).sid, shares[1]);
+    await page.locator('#conversation').getByText(/La reprise garde le curseur/).waitFor();
+    await page.getByRole('button', { name: messages['sessions.back'].fr, exact: true }).tap();
+    const target = page.locator('.remote-pane');
+    const modulePath = '/assets/portfolio-pane-signs-fixture.js';
+    const fixtureModule = fileURLToPath(import.meta.resolve('@sentropic/chat-ui/pane'));
+    await page.route('**' + modulePath, route => route.fulfill({ path: fixtureModule, contentType: 'text/javascript' }));
+
+    await page.evaluate(async ({ modulePath, fixture, signLabels }) => {
+      const { buildPaneTree, mountPortfolioPane, rowsForScope } =
+        await import(modulePath) as typeof import('@sentropic/chat-ui/pane');
+      const host = document.querySelector('.remote-pane')!;
+      const statuses = new Map((['success', 'neutral', 'info', 'warning', 'error'] as const).map((tone, index) => {
+        const { ref, tenantId, workspaceId } = fixture.agents[index + 3];
+        return [`agent:${tenantId}/${workspaceId}/${ref}`, tone] as const;
+      }));
+      const nodes = buildPaneTree(fixture, fixture.decisions, new Set(), statuses);
+      const [portfolio] = nodes;
+      const [workspace] = portfolio.children;
+      host.replaceChildren();
+      mountPortfolioPane(host, {
+        layout: 'rail', nodes, expanded: [portfolio.key, workspace.key],
+        selectedKey: workspace.key, scope: workspace.scope, scopeLabel: workspace.label,
+        activeTab: 'decisions', decisions: rowsForScope(fixture, workspace.scope, 'decisions'), tracking: [],
+        words: {
+          title: '', navigation: 'Portefeuilles', expand: 'Développer', collapse: 'Réduire',
+          open: 'Ouvrir la conversation', resize: 'Redimensionner la zone d’activité',
+          decisions: 'Décisions', tracking: 'Suivi',
+          decisionsUnavailable: 'Décisions indisponibles', trackingUnavailable: 'Suivi indisponible', signLabels,
+        },
+      });
+    }, { modulePath, fixture: signPane, signLabels: paneSignLabels.fr });
+
+    const tree = target.locator('[data-zone=tree]');
+    const activity = target.locator('[data-zone=activity]');
+    const glyphs = { halted: '●', blocking: '●', awaiting: '●', success: '▶', neutral: '○', info: '◐', warning: '■', error: '✖' };
+    for (const state of Object.keys(glyphs) as (keyof typeof glyphs)[]) {
+      const label = paneSignLabels.fr[state];
+      const sign = tree.getByRole('img', { name: label, exact: true });
+      await sign.waitFor();
+      assert.equal(await sign.getAttribute('data-sign'), state);
+      assert.equal(await sign.getAttribute('title'), label);
+      assert.equal(await sign.innerText(), glyphs[state]);
+    }
+    assert.equal(await tree.locator('[data-sign]').count(), 8);
+    assert.deepEqual(await tree.locator('[data-sign]').evaluateAll(signs => signs.filter(sign => {
+      const { top, bottom } = sign.getBoundingClientRect();
+      const tree = sign.closest('[data-zone=tree]')!.getBoundingClientRect();
+      return top < tree.top || bottom > tree.bottom;
+    }).map(sign => sign.getAttribute('data-sign'))), [], 'all signs fit in the visible drawer');
+    assert.equal(await activity.locator('[data-sign]').count(), 3);
+    assert.doesNotMatch(await target.innerText(), /\b(?:Attendue|Bloquante)\b/i);
+    await page.evaluate(() => document.fonts.ready.then(() => undefined));
+    await page.screenshot({ path: `/shots/phone-drawer-signs-fr-${theme}.png`, animations: 'disabled' });
+  });
+}
