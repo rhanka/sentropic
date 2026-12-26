@@ -35,7 +35,7 @@ export function startProcess(spec: ProcessFunction, onSignalError: (error: unkno
     detached: true,
     env: { ...spec.env },
     execArgv: [`--max-old-space-size=${spec.memoryMb}`],
-    stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+    stdio: ['ignore', 'ignore', spec.name === 'games' ? 'inherit' : 'ignore', 'ipc'],
   });
   const pid = child.pid;
   let groupEnded = false;
