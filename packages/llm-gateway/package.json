@@ -3,7 +3,7 @@
   "version": "0.26.4",
   "description": "Authenticated, pooled, metered LLM egress gateway for Sentropic (WP16 Layer B). Provider-compatible Anthropic/OpenAI wire over the @sentropic/llm-mesh account pool.",
   "type": "module",
-  "license": "MIT",
+  "license": "Apache-2.0",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/rhanka/sentropic.git",
@@ -34,6 +34,7 @@
     }
   },
   "files": [
+    "NOTICE",
     "dist",
     "README.md",
     "LICENSE"
