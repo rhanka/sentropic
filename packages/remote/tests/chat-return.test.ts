@@ -7,13 +7,13 @@ import { BACK_MS } from '../src/ui/catalogue/index.ts';
 import type { ChatEvent, Fields } from '../src/ui/chat/reader.ts';
 import { address, button } from './fixtures/ui/browser.ts';
 import { conversation } from './fixtures/ui/conversation.ts';
-import { saveReport } from './fixtures/ui/tape.ts';
+import { saveMenuTest } from './fixtures/ui/tape.ts';
 
-const asked = saveReport();
+const asked = saveMenuTest();
 /** What the workstation tells next in the turn of the request. */
 const next = (at: number, data: Fields) => ({ ...asked.at(-1)!, sequence: asked.length + at, data }) as ChatEvent;
 const over = (at: number, displayId = 'save') => next(at, { state: 'approval_resolved', displayId, outcome: 'cancelled' });
-const another = (at: number) => next(at, { ...asked.at(-1)!.data, displayId: 'other', target: 'reports/monthly.svg' });
+const another = (at: number) => next(at, { ...asked.at(-1)!.data, displayId: 'other', target: 'tests/menu-tab.spec.ts' });
 
 /** A person in front of the question, with control, on a page with room for the conversation or for the terminal. */
 async function answering(t: TestContext, by = 'Answer in the terminal') {
@@ -96,7 +96,7 @@ const elsewhere: readonly [string, (page: Page) => unknown][] = [
   ['reads above the last line', ({ surfaces }) => { Object.assign(surfaces[0], { atEnd: false }); surfaces[0].callbacks.scrolled(); }],
   ['writes in the field', ({ does }) => does('input', '#terminal-panel form input')],
   ['writes in the terminal', ({ surfaces }) => surfaces[0].callbacks.key('a')],
-  ['pastes', ({ surfaces }) => surfaces[0].callbacks.paste('make chart')],
+  ['pastes', ({ surfaces }) => surfaces[0].callbacks.paste('make focus')],
   ['interrupts the program', ({ tap }) => tap('Ctrl-C')],
   ['gives control back', ({ tap }) => tap('Release control')],
 ];
