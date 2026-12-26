@@ -1,7 +1,8 @@
-import type { ChildProcess } from 'node:child_process';
+import { execFile, type ChildProcess } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { promisify } from 'node:util';
 import { expect, it, vi } from 'vitest';
 import {
   centralMcpPing, currentIdentity, ownerLiveness, probeOwnerHealth, readMarkerObservation
@@ -28,6 +29,7 @@ vi.mock('node:child_process', async importOriginal => {
 });
 
 const handover = new URL('../../src/workstation/local/h2a/runtime/handover/', import.meta.url);
+const runNode = promisify(execFile);
 const fixture = `
   import { installMachineId } from ${JSON.stringify(new URL('./fixtures/machine-id.mjs', import.meta.url).href)};
   import { randomUUID } from 'node:crypto';
@@ -82,7 +84,6 @@ it.skipIf(unsupported).each(['stays frozen', 'resumes during probing'])(
       };
       for (const path of [environment.HOME, environment.XDG_RUNTIME_DIR]) mkdirSync(path, { mode: 0o700 });
       writeFileSync(fallbackEntry, fixture, { mode: 0o600 });
-      const signals: NodeJS.Signals[] = [];
       const options = { directory, root, physicalPrefix: root, fallbackEntry, environment, logPath,
         startupBudgetMs: 2_500, probeOptions: budget };
       const initial = await launchCentral(options);
@@ -91,33 +92,76 @@ it.skipIf(unsupported).each(['stays frozen', 'resumes during probing'])(
       const authority = { frame: currentIdentity(), stateDirectory: directory };
       const probe = () => probeOwnerHealth(markerPath, observed, authority, budget);
       expect((await probe()).status).toBe('healthy');
-      const frozenAt = performance.now();
+      const frozenAt = Date.now();
       expect(owner.kill('SIGSTOP')).toBe(true);
       const recovers = scenario === 'resumes during probing';
       if (!recovers) expect((await probe()).status).toBe('unresponsive');
-      let pings = 0;
-      const result = await launchCentral({
-        ...options,
-        probeOptions: { ...budget, ping: async (endpoint: string, timeout: number) => {
-          const reply = await centralMcpPing(endpoint, timeout);
-          // The first ping is the unlocked reuse check. Resume after the first locked attempt.
-          if (recovers && ++pings === 2) {
-            expect(reply.kind).toBe('ambiguous');
-            expect(owner.kill('SIGCONT')).toBe(true);
+      const { stdout } = await runNode(process.execPath, ['--input-type=module', '-e', `
+        import assert from 'node:assert/strict';
+        import childProcess from 'node:child_process';
+        import { syncBuiltinESMExports } from 'node:module';
+        import { installMachineId } from ${JSON.stringify(new URL('./fixtures/machine-id.mjs', import.meta.url).href)};
+        import { centralMcpPing, currentIdentity, ownerLiveness } from '${handover}admission.js';
+        installMachineId();
+        const children = new Map(), spawn = childProcess.spawn;
+        let stopping = false;
+        childProcess.spawn = (...args) => {
+          assert.ok(!stopping);
+          const child = spawn(...args);
+          children.set(child, new Promise(resolve => child.once('close', resolve)));
+          return child;
+        };
+        syncBuiltinESMExports();
+        async function cleanup() {
+          stopping = true;
+          for (const child of children.keys()) {
+            child.ref();
+            if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
           }
-          return reply;
-        } },
-        evictionOptions: {
-          sigtermWaitMs: 100,
-          killProcess(pid: number, signal: NodeJS.Signals) {
-            expect(pid).toBe(owner.pid);
-            expect(owner.kill(signal)).toBe(true);
-            signals.push(signal);
-          }
+          await Promise.all(children.values());
         }
-      });
-      const answer = await centralMcpPing(result.marker.endpoint, 800);
-      const elapsed = Math.round(performance.now() - frozenAt);
+        // Clean up detached fixtures even if an unref'd await lets Node exit early.
+        process.once('beforeExit', cleanup);
+        process.once('SIGTERM', async () => { await cleanup(); process.exit(1); });
+        const { launchCentral } = await import('${handover}launch.js');
+        const options = ${JSON.stringify(options)};
+        const owner = ${JSON.stringify({ pid: owner.pid, processIdentity: initial.marker.processIdentity })};
+        // The unlocked reuse ping has no preclaim listener to keep Node alive.
+        const fetch = globalThis.fetch;
+        if (!${recovers}) globalThis.fetch = (_url, { signal }) => {
+          globalThis.fetch = fetch;
+          return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
+        };
+        const signals = [];
+        let pings = 0;
+        const signalOwner = (pid, signal) => {
+          assert.equal(pid, owner.pid);
+          assert.equal(ownerLiveness(owner, currentIdentity()), 'alive');
+          process.kill(pid, signal);
+        };
+        launchCentral({
+          ...options,
+          probeOptions: { ...options.probeOptions, ping: async (endpoint, timeout) => {
+            const reply = await centralMcpPing(endpoint, timeout);
+            // The first ping is unlocked. Resume after the first locked attempt.
+            if (${recovers} && ++pings === 2) {
+              assert.equal(reply.kind, 'ambiguous');
+              signalOwner(owner.pid, 'SIGCONT');
+            }
+            return reply;
+          } },
+          evictionOptions: { sigtermWaitMs: 100, killProcess(pid, signal) {
+            signalOwner(pid, signal);
+            signals.push(signal);
+          } }
+        }).then(async result => {
+          const answer = await centralMcpPing(result.marker.endpoint, 800);
+          assert.deepEqual([...children.keys()].map(child => child.pid), result.reused ? [] : [result.spawnedPid]);
+          console.log(JSON.stringify({ result, answer, pings, signals, elapsed: Date.now() - ${frozenAt} }));
+        }).finally(cleanup);
+      `], { cwd: root, env: environment, timeout: 6_000 });
+      expect(stdout, 'standalone relauncher exited before producing a verdict').not.toBe('');
+      const { result, answer, pings, signals, elapsed } = JSON.parse(stdout);
       expect(answer).toEqual({ kind: 'generation', generation: result.marker.generation });
       expect(result.reused).toBe(recovers);
       if (recovers) {
@@ -133,7 +177,6 @@ it.skipIf(unsupported).each(['stays frozen', 'resumes during probing'])(
         expect(ownerLiveness(observed.value, authority.frame)).toBe('dead');
         expect(result.marker.generation).not.toBe(initial.marker.generation);
         expect(result.marker.pid).toBe(result.spawnedPid);
-        expect(children.size).toBe(2);
         expect(readFileSync(logPath, 'utf8')).toContain(`evicted unresponsive owner pid=${owner.pid} generation=${initial.marker.generation} signal=SIGKILL`);
       }
       console.info(`${scenario}: ${elapsed} ms from SIGSTOP to a verified answer`);
