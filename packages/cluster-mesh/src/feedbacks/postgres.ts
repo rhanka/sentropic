@@ -4,6 +4,7 @@ import {
   FEEDBACKS_ERASED_ACTOR_REF,
   FEEDBACK_REASON_CODES,
   requireFeedbackActor,
+  requireFeedbackRevision,
   requireFeedbackVersion,
   normalizeFeedbackText,
   type FeedbackAggregate,
@@ -69,7 +70,7 @@ const isReasonCode = (value: unknown): boolean =>
 
 /**
  * PostgreSQL adapter. One upsert enforces one rating per account and target.
- * Install 001-ratings.sql and 002-version-and-withdrawal.sql in order before use.
+ * Install 001-ratings.sql before use.
  */
 export const createPostgresFeedbacksStorage = (options: FeedbacksPostgresOptions): FeedbacksStorage => {
   if (!/^[a-z_][a-z0-9_]{0,62}$/.test(options.schema)) throw new Error('feedbacks: invalid schema');
@@ -84,19 +85,13 @@ export const createPostgresFeedbacksStorage = (options: FeedbacksPostgresOptions
     toItem: (row: FeedbackRating) => T,
   ): Promise<FeedbackPage<T>> => {
     const position = decodeRatingCursor(page.cursor ?? undefined);
-    if (position !== null) {
-      const anchor = await execute({
-        text: `SELECT 1 FROM ${table} WHERE rating_id = $1 AND app = $2 AND target_kind = $3 AND target_id = $4`,
-        values: [position.id, target.app, target.kind, target.id],
-      });
-      if (anchor.rows.length === 0) throw new FeedbackError('invalid_cursor', 400);
-    }
+    const order = 'updated_at DESC, rating_id ASC';
     const result = await execute({
-      text:
+      text: listing(
         `SELECT ${RATING_COLUMNS} FROM ${table}` +
         ' WHERE app = $1 AND target_kind = $2 AND target_id = $3 AND text_state = $4 AND text IS NOT NULL' +
         ' AND ($5::timestamptz IS NULL OR updated_at < $5 OR (updated_at = $5 AND rating_id > $6::uuid))' +
-        ' ORDER BY updated_at DESC, rating_id ASC LIMIT $7',
+        ` ORDER BY ${order} LIMIT $7`, '$6', order, ' AND target_kind = $2 AND target_id = $3'),
       values: [
         target.app,
         target.kind,
@@ -107,7 +102,7 @@ export const createPostgresFeedbacksStorage = (options: FeedbacksPostgresOptions
         page.limit + 1,
       ],
     });
-    const rows = result.rows.map(toRating);
+    const rows = listingRows(result.rows).map(toRating);
     const items = rows.slice(0, page.limit);
     const last = items[items.length - 1];
     return {
@@ -129,13 +124,15 @@ export const createPostgresFeedbacksStorage = (options: FeedbacksPostgresOptions
     return result.rows[0] ? toRating(result.rows[0]) : null;
   };
 
-  const selectOneByReference = async (reference: string, app?: string): Promise<StoredFeedbackRating | null> => {
-    if (!isFeedbackReference(reference)) return null;
-    const result = await execute({
-      text: `SELECT ${RATING_COLUMNS} FROM ${table} WHERE rating_id = $1::uuid AND ($2::text IS NULL OR app = $2)`,
-      values: [reference, app ?? null],
-    });
-    return result.rows[0] ? toRating(result.rows[0]) : null;
+  // Keep cursor validation and the page on the same snapshot, even for an empty page.
+  const listing = (query: string, anchor: string, order: string, target = '') =>
+    `SELECT page.*, anchor.valid FROM (SELECT (${anchor}::uuid IS NULL OR EXISTS (` +
+    `SELECT 1 FROM ${table} WHERE rating_id = ${anchor} AND app = $1${target})) AS valid) anchor` +
+    ` LEFT JOIN LATERAL (${query}) page ON anchor.valid ORDER BY ${order}`;
+
+  const listingRows = (rows: readonly Readonly<Record<string, unknown>>[]) => {
+    if (rows[0]?.valid === false) throw new FeedbackError('invalid_cursor', 400);
+    return rows.filter((row) => row.rating_id !== null);
   };
 
   const settle = (outcome: ApplyOutcome): FeedbackRating | null => {
@@ -150,53 +147,22 @@ export const createPostgresFeedbacksStorage = (options: FeedbacksPostgresOptions
     | { readonly status: 'decided'; readonly row: FeedbackRating }
     | { readonly status: 'stale_revision' | 'not_found' | 'invalid_entry' | 'forbidden' };
 
-  const applyToRow = async (existing: StoredFeedbackRating, input: {
-    readonly verdict: FeedbackVerdict;
-    readonly expectedRevision?: number;
-    readonly expectedState?: FeedbackTextState;
-    readonly actor: FeedbackDecideOptions['actor'];
-    readonly reasonCode?: unknown;
-    readonly now: string;
-  }): Promise<ApplyOutcome> => {
+  const applyDecision = async (
+    app: string, reference: string | null, verdict: FeedbackVerdict, now: string, input: FeedbackDecideOptions,
+    target?: FeedbackTarget, account?: string, started?: string,
+  ): Promise<ApplyOutcome> => {
     const actor = requireFeedbackActor(input.actor);
     if (!isReasonCode(input.reasonCode)) return { status: 'invalid_entry' };
-    if (actor.ref === existing.accountId && !(actor.kind === 'human' && actor.isModerator === true)) {
-      return { status: 'forbidden' };
-    }
-    const expectedState = input.expectedState ?? (input.expectedRevision !== undefined ? 'received' : existing.textState);
-    if (input.expectedRevision !== undefined && input.expectedRevision !== existing.textRevision) {
-      return { status: 'stale_revision' };
-    }
-    if (existing.textState !== expectedState) return { status: 'stale_revision' };
-    const revision = input.expectedRevision ?? existing.textRevision;
     const result = await execute({
-      text:
-        `WITH updated AS (UPDATE ${table} SET text_state = $2, updated_at = $3` +
-        ' WHERE rating_id = $1 AND text IS NOT NULL' +
-        ' AND text_revision = $4 AND text_state = $5' +
-        ` RETURNING ${RATING_COLUMNS}), logged AS (` +
-        `INSERT INTO ${decisionsTable} (app, target_kind, target_id, account_id, rating_id, revision, verdict, actor_kind, actor_ref, reason_code, decided_at)` +
-        ' SELECT app, target_kind, target_id, account_id, rating_id, text_revision, text_state, $6, $7, $8, updated_at FROM updated' +
-        ') SELECT * FROM updated',
-      values: [existing.reference, input.verdict, input.now, revision, expectedState, actor.kind, actor.ref,
-        (input.reasonCode as string | null | undefined) ?? null],
+      text: `SELECT status, (rating).* FROM ${options.schema}.feedbacks_decide(` +
+        '$1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, coalesce($14::pg_snapshot, pg_current_snapshot()))',
+      values: [app, reference, target?.kind ?? null, target?.id ?? null, account ?? null, requireFeedbackRevision(input.expectedRevision),
+        input.expectedState ?? 'received', verdict, now, actor.kind, actor.ref, actor.isModerator === true,
+        input.reasonCode ?? null, started ?? null],
     });
-    const updated = result.rows[0] ? toRating(result.rows[0]) : null;
-    if (!updated) return { status: 'stale_revision' };
-    return { status: 'decided', row: exposedRating(updated) };
-  };
-
-  const applyDecisionByReference = async (reference: string, app: string | undefined, input: {
-    readonly verdict: FeedbackVerdict;
-    readonly expectedRevision?: number;
-    readonly expectedState?: FeedbackTextState;
-    readonly actor: FeedbackDecideOptions['actor'];
-    readonly reasonCode?: unknown;
-    readonly now: string;
-  }): Promise<ApplyOutcome> => {
-    const existing = await selectOneByReference(reference, app);
-    if (!existing || existing.text === null || existing.textState === null) return { status: 'not_found' };
-    return applyToRow(existing, input);
+    const row = result.rows[0];
+    return row?.status === 'decided' ? { status: 'decided', row: exposedRating(toRating(row)) }
+      : { status: (row?.status ?? 'not_found') as Exclude<ApplyOutcome['status'], 'decided'> };
   };
 
   return Object.freeze<FeedbacksStorage>({
@@ -207,7 +173,8 @@ export const createPostgresFeedbacksStorage = (options: FeedbacksPostgresOptions
       const result = await execute({
         text:
           `INSERT INTO ${table} (app, target_kind, target_id, account_id, stars, text, text_state, text_revision, text_changed_at, created_at, updated_at, rating_id, version)` +
-          ' VALUES ($1, $2, $3, $4, $5, $6, $7, $10, $11, $8, $8, $12, $13)' +
+          ' SELECT $1, $2, $3, $4, $5, $6, $7, $10, $11, $8, $8, $12, $13' +
+          ` WHERE ${options.schema}.feedbacks_lock($1, pg_current_snapshot())` +
           ' ON CONFLICT (app, target_kind, target_id, account_id) DO UPDATE SET' +
           ' stars = EXCLUDED.stars,' +
           ' version = EXCLUDED.version,' +
@@ -244,7 +211,7 @@ export const createPostgresFeedbacksStorage = (options: FeedbacksPostgresOptions
         ],
       });
       const row = result.rows[0];
-      if (!row) throw new Error('feedbacks put returned no row');
+      if (!row) throw new FeedbackError('forbidden', 403);
       return exposedRating(toRating(row));
     },
 
@@ -309,24 +276,23 @@ export const createPostgresFeedbacksStorage = (options: FeedbacksPostgresOptions
 
     async listRatings(filter: FeedbackRatingsFilter, page): Promise<FeedbackPage<FeedbackRating>> {
       const position = decodeRatingCursor(page.cursor ?? undefined);
-      if (position && !page.continuation && !await selectOneByReference(position.id, filter.app)) {
-        throw new FeedbackError('invalid_cursor', 400);
-      }
+      const order = 'updated_at DESC, rating_id ASC';
       const result = await execute({
-        text: `SELECT ${RATING_COLUMNS} FROM ${table} WHERE app = $1` +
+        text: listing(`SELECT ${RATING_COLUMNS} FROM ${table} WHERE app = $1` +
           ' AND ($2::text IS NULL OR target_id = $2) AND ($3::text IS NULL OR version = $3)' +
           ' AND ($4::timestamptz IS NULL OR updated_at >= $4) AND ($5::timestamptz IS NULL OR updated_at < $5)' +
           ' AND ($6::timestamptz IS NULL OR updated_at < $6 OR (updated_at = $6 AND rating_id > $7::uuid))' +
           ' AND ($9::text IS NULL OR target_kind = $9)' +
-          ' ORDER BY updated_at DESC, rating_id ASC LIMIT $8',
+          ` ORDER BY ${order} LIMIT $8`, '$7', order),
         values: [filter.app, filter.id ?? null, filter.version ?? null, filter.since ?? null, filter.until ?? null,
           position?.updatedAt ?? null, position?.id ?? null, page.limit + 1, filter.kind ?? null],
       });
-      const items = result.rows.slice(0, page.limit).map((row) => exposedRating(toRating(row)));
+      const rows = listingRows(result.rows);
+      const items = rows.slice(0, page.limit).map((row) => exposedRating(toRating(row)));
       const last = items[items.length - 1];
       return {
         items,
-        nextCursor: result.rows.length > page.limit && last ? encodeFeedbackCursor(last.updatedAt, last.reference) : null,
+        nextCursor: rows.length > page.limit && last ? encodeFeedbackCursor(last.updatedAt, last.reference) : null,
       };
     },
 
@@ -363,22 +329,16 @@ export const createPostgresFeedbacksStorage = (options: FeedbacksPostgresOptions
       page: FeedbackListingPage,
     ): Promise<FeedbackPage<FeedbackWaitingText>> {
       const position = decodeRatingCursor(page.cursor ?? undefined);
-      if (position && !page.continuation) {
-        const anchor = await execute({
-          text: `SELECT 1 FROM ${table} WHERE rating_id = $1 AND app = $2`,
-          values: [position.id, app],
-        });
-        if (anchor.rows.length === 0) throw new FeedbackError('invalid_cursor', 400);
-      }
+      const order = 'text_changed_at ASC, rating_id ASC';
       const result = await execute({
-        text:
+        text: listing(
           `SELECT ${RATING_COLUMNS} FROM ${table}` +
           " WHERE app = $1 AND text_state = 'received' AND text IS NOT NULL AND text_changed_at IS NOT NULL" +
           ' AND ($2::timestamptz IS NULL OR ROW(text_changed_at, rating_id) > ROW($2, $3::uuid))' +
-          ' ORDER BY text_changed_at ASC, rating_id ASC LIMIT $4',
+          ` ORDER BY ${order} LIMIT $4`, '$3', order),
         values: [app, position?.updatedAt ?? null, position?.id ?? null, page.limit + 1],
       });
-      const rows = result.rows.map(toRating);
+      const rows = listingRows(result.rows).map(toRating);
       const items = rows.slice(0, page.limit);
       const last = items[items.length - 1];
       return {
@@ -401,25 +361,9 @@ export const createPostgresFeedbacksStorage = (options: FeedbacksPostgresOptions
       accountId: string,
       decision: FeedbackVerdict,
       now: string,
-      options: FeedbackDecideOptions = {},
+      options: FeedbackDecideOptions,
     ): Promise<FeedbackRating | null> {
-      const existing = await selectOne(target, accountId);
-      if (!existing || existing.text === null) return null;
-      if (options.expectedRevision !== undefined && options.expectedReference === undefined) {
-        throw new FeedbackError('invalid_decision', 400);
-      }
-      if (options.expectedReference !== undefined && options.expectedReference !== existing.reference) {
-        throw new FeedbackError('stale_revision', 409);
-      }
-      if (!options.actor) throw new FeedbackError('invalid_decision', 400);
-      return settle(await applyToRow(existing, {
-        verdict: decision,
-        expectedRevision: options.expectedRevision,
-        expectedState: options.expectedState,
-        actor: options.actor,
-        reasonCode: options.reasonCode ?? null,
-        now,
-      }));
+      return settle(await applyDecision(target.app, options.expectedReference ?? null, decision, now, options, target, accountId));
     },
 
     async decideByReference(
