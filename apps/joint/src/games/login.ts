@@ -15,6 +15,7 @@ export function createGamesLogin(
     requiredAcr: 'urn:sentropic:loa:bearer', requiredAmr: ['pwd'], requireAllowlist: false,
     sessionTtlSeconds: 7 * 24 * 60 * 60, stepUpInitiation: 'programmatic',
   });
+  login.router.onError(() => new Response(null, { status: 500 }));
 
   const readSession: GamesLogin['readSession'] = async (request) => {
     const session = await login.readSession(request);
@@ -28,7 +29,7 @@ export function createGamesLogin(
       if (url.pathname === '/auth/login') {
         const paths = url.searchParams.getAll('return_to');
         const path = paths[0] ?? '';
-        if (paths.length !== 1 || !path.startsWith('/') || /[%\\\s]|\/\/|(?:^|\/)\.{1,2}(?:[/?#]|$)/u.test(path)) {
+        if (paths.length !== 1 || !path.startsWith('/') || /[^\x21-\x7e]|[%\\]|\/\/|(?:^|\/)\.{1,2}(?:[/?#]|$)/u.test(path)) {
           url.searchParams.set('return_to', '/');
           request = new Request(url, request);
         }
