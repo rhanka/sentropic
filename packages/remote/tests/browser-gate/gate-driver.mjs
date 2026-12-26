@@ -21,7 +21,7 @@ const control = 'http://127.0.0.1:7443/';
 const artifacts = join(process.env.REMOTE_JOB_RUN_DIR, 'gate');
 const shells = {
   main: { sid: 'gate-shell', name: 'Gate shell', workspace: 'Gate Workspace' },
-  grant: { sid: 'gate-grant-shell', name: 'Gate grant shell', workspace: 'Grant Workspace' },
+  grant: { sid: 'gate-grant-shell', name: 'Gate shell', workspace: 'Grant Workspace' },
 };
 
 // Verified UI copy (src/ui/i18n/messages.ts).
@@ -69,6 +69,9 @@ assert.notEqual(origin, issuerOrigin);
 // ---------------------------------------------------------------------------
 
 const statusOf = (page) => page.locator('#terminal-panel > section p[role="status"]').first();
+const workspaceHeading = (page, shell) => page.getByRole('button', { name: shell.workspace, exact: true });
+const workspaceSessions = (page, shell) => workspaceHeading(page, shell).locator('..').getByRole('list');
+const sessionRow = (page, shell) => workspaceSessions(page, shell).getByRole('button', { name: shell.name, exact: true });
 
 async function waitStatus(page, expected, timeout) {
   const values = [expected].flat();
@@ -82,7 +85,7 @@ async function waitStatus(page, expected, timeout) {
 
 async function openTerminal(page, shell) {
   await page.goto(`${origin}/`, { waitUntil: 'domcontentloaded' });
-  await page.getByRole('button', { name: 'Open conversation ' + shell.name, exact: true }).click();
+  await workspaceSessions(page, shell).getByRole('button', { name: 'Open conversation ' + shell.name, exact: true }).click();
   await waitStatus(page, copy.released, 30_000);
   await assertNoInput(page, shell);
 }
@@ -244,20 +247,23 @@ async function signIn(page) {
   assert.equal(new URL(page.url()).origin, issuerOrigin, 'sign-in happens on the provider origin');
   await checkLogin(browser, page.url(), artifacts);
   await page.getByRole('button', { name: 'Sign in with passkey' }).click();
-  await page.getByRole('button', { name: shells.main.name, exact: true }).waitFor({ timeout: 30_000 });
+  await sessionRow(page, shells.main).waitFor({ timeout: 30_000 });
   assert.equal(page.url(), `${origin}/`);
   assert.equal(await page.locator('.st-appShell--workspace').count(), 1);
   assert.equal(await page.locator('.remote-signin, .remote-cta').count(), 0);
-  // The label comes from cm_identity: the workstation only sends the workspace id. A row shows it
-  // because the sessions are in two workspaces.
-  for (const { name, workspace } of Object.values(shells)) {
-    const label = page.getByRole('button', { name, exact: true }).getByText(workspace, { exact: true });
-    assert.equal(await label.isVisible(), true, `the row of ${name} names ${workspace}`);
+  // The workstation sends workspace IDs. The labels from cm_identity distinguish the same-named rows.
+  for (const shell of Object.values(shells)) {
+    assert.equal(await workspaceHeading(page, shell).isVisible(), true, `${shell.workspace} is visible`);
+    assert.equal(await sessionRow(page, shell).isVisible(), true, `${shell.name} is listed under ${shell.workspace}`);
   }
+  const sameNamedRows = page.getByRole('button', { name: shells.main.name, exact: true });
+  assert.equal(await sameNamedRows.count(), 2);
   // With one workspace alone, the row still shows its session, the state and the tool; a name that tells nothing apart stays out.
-  const [row, other] = [shells.main, shells.grant].map(({ name }) => page.getByRole('button', { name, exact: true }));
+  const row = sessionRow(page, shells.main);
+  const other = sessionRow(page, shells.grant);
   await gate({ workspace: 'ws-gate' });
   await other.waitFor({ state: 'detached', timeout: 5_000 });
+  assert.equal(await sameNamedRows.count(), 1);
   for (const text of [shells.main.name, 'gate-host']) {
     assert.equal(await row.getByText(text, { exact: true }).isVisible(), true, `the only row shows ${text}`);
   }
