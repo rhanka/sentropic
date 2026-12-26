@@ -4,7 +4,8 @@ import { dirname, isAbsolute } from 'node:path';
 
 export async function send(tool, witness) {
   const path = process.env.SENTROPIC_CAPTURE_SOCKET;
-  if (!path || !isAbsolute(path)) return;
+  const generation = process.env.SENTROPIC_CAPTURE_GENERATION;
+  if (!path || !generation || !isAbsolute(path)) return;
   const directory = dirname(path);
   try {
     const [parent, endpoint, canonical] = await Promise.all([lstat(directory), lstat(path), realpath(directory)]);
@@ -12,15 +13,28 @@ export async function send(tool, witness) {
     if (canonical !== directory || !parent.isDirectory() || parent.uid !== uid || (parent.mode & 0o077) ||
         !endpoint.isSocket() || endpoint.uid !== uid || (endpoint.mode & 0o077)) return;
   } catch { return; }
-  const frame = JSON.stringify({ v: 1, tool, pid: process.pid, witness }) + '\n';
-  if (Buffer.byteLength(frame) > 65536) return;
   return new Promise(resolve => {
     const socket = createConnection({ path });
     const finish = () => { socket.destroy(); resolve(); };
-    const timer = setTimeout(finish, 250);
+    const timer = setTimeout(finish, 750);
     socket.once('close', () => { clearTimeout(timer); resolve(); });
     socket.once('error', finish);
-    socket.once('connect', () => socket.end(frame));
+    let hello = '';
+    socket.setEncoding('utf8');
+    socket.on('data', chunk => {
+      hello += chunk;
+      if (hello.length > 256) return finish();
+      if (!hello.endsWith('\n')) return;
+      try {
+        const challenge = JSON.parse(hello);
+        if (challenge.v !== 2 || challenge.generation !== generation ||
+            !/^[a-f0-9-]{36}$/.test(challenge.challenge)) return finish();
+        const frame = JSON.stringify({ v: 2, generation, challenge: challenge.challenge, tool, witness }) + '\n';
+        if (Buffer.byteLength(frame) > 65536) return finish();
+        socket.removeAllListeners('data');
+        socket.write(frame);
+      } catch { finish(); }
+    });
   });
 }
 
