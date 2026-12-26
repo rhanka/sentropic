@@ -35,7 +35,10 @@ async function run({ functions, healthPort, unknown }: JointConfig) {
   const stop = () => {
     if (stopping) return;
     stopping = true;
-    setTimeout(() => { process.exit(1); }, hardStopMs).unref();
+    setTimeout(() => {
+      supervisor.killProcessGroups();
+      process.exit(1);
+    }, hardStopMs).unref();
     void supervisor.stop().then((clean) => { process.exit(clean ? 0 : 1); });
   };
   process.on('SIGTERM', stop);

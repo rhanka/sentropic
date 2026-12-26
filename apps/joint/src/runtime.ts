@@ -1,5 +1,5 @@
 import { fork } from 'node:child_process';
-import { readFile } from 'node:fs/promises';
+import { readdir, readFile } from 'node:fs/promises';
 import { Worker } from 'node:worker_threads';
 import type { FromThread, ProcessFunction, ThreadFunction, ToThread } from './protocol.ts';
 
@@ -54,10 +54,23 @@ export function startProcess(spec: ProcessFunction, onSignalError: (error: unkno
   }
   return {
     async measure() {
-      const status = await readFile(`/proc/${pid}/status`, 'utf8');
-      const kib = /^VmRSS:\s+(\d+) kB$/mu.exec(status)?.[1];
-      if (kib === undefined) throw new Error('Resident memory is missing from process status');
-      return Number(kib) / 1024;
+      let totalKiB = 0;
+      for (const entry of await readdir('/proc')) {
+        if (!/^\d+$/u.test(entry)) continue;
+        try {
+          const stat = await readFile(`/proc/${entry}/stat`, 'utf8');
+          // The name in parentheses can itself contain spaces and closing parentheses.
+          const [, , group] = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
+          if (Number(group) !== pid) continue;
+          const status = await readFile(`/proc/${entry}/status`, 'utf8');
+          // VmRSS is already in KiB. Processes without an address space have no VmRSS.
+          totalKiB += Number(/^VmRSS:\s+(\d+) kB$/mu.exec(status)?.[1] ?? 0);
+        } catch (error) {
+          const { code } = error as NodeJS.ErrnoException;
+          if (code !== 'ENOENT' && code !== 'ESRCH') throw error;
+        }
+      }
+      return totalKiB / 1024;
     },
     onStart: (listener: () => void) => child.once('spawn', listener),
     onMessage: (listener: (message: FromThread) => void) => child.on('message', (message) => {
