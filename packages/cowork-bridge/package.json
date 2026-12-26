@@ -3,7 +3,7 @@
   "version": "0.2.0",
   "description": "Portable client bridge for Sentropic Cowork: client core, transport-agnostic auth and local-tool protocol/permission contracts. Reuses @sentropic/chat-core/runtime for SSE.",
   "type": "module",
-  "license": "MIT",
+  "license": "Apache-2.0",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/rhanka/sentropic.git",
@@ -39,6 +39,7 @@
     }
   },
   "files": [
+    "NOTICE",
     "dist",
     "src",
     "README.md",
