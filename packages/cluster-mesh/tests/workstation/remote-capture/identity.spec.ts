@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type { Cli } from '../../../src/workstation/conversation/adapters/contract.js';
 import { projectCapture, type CaptureEvidence } from '../../../src/workstation/local/h2a/runtime/remote-agent/capture-identity.js';
+import { captureEvidence } from '../../../src/workstation/local/h2a/runtime/remote-agent/launch-evidence.js';
+import type { CaptureActivation } from '../../../src/workstation/local/h2a/runtime/remote-agent/launch-context.js';
 
 function capture(cli: Cli) {
   const target = { ok: true as const, sid: 'fixture', cliHost: cli, nativeId: 'pty', socketPath: '/fixture.sock',
@@ -45,4 +47,26 @@ describe('per-tool capture evidence', () => {
       expect(projectCapture(target, 'share', { ...evidence, observed: { ...evidence.observed, ownerStart: '160' } }, 99)).toBeNull();
     },
   );
+});
+
+it('joins live selection and matrix while keeping fixture claims contract-only', () => {
+  const { target, evidence } = capture('opencode');
+  const digest = 'a'.repeat(64);
+  const measured = evidence.capabilities as { bits: Record<string, object> };
+  const capabilities = {
+    ...measured, pluginIdentity: 'observer', pluginVersion: '1', pluginDigest: digest,
+    bits: Object.fromEntries(Object.entries(measured.bits).map(([key, value]) => [key, { ...value, pluginDigest: digest }])),
+  };
+  const activation: CaptureActivation = {
+    provenance: 'fixture', executable: { path: '/fixture', version: '1', digest: evidence.launch.cliExecutableDigest },
+    assetDigest: digest, node: '/fixture/node', overlay: async () => ({}), observe: async () => null, producer: async () => false,
+    qualification: { capabilities, receipts: evidence.receipts, dialect: 'native', pluginIdentity: 'observer', pluginVersion: '1' },
+  };
+  const selected = { bootId: evidence.observed.bootId, binding: evidence.binding!, originAgentSessionId: 'origin' };
+  const [joined] = captureEvidence(target, selected, activation, 'share');
+  expect(joined?.receipts).toEqual({});
+  expect(projectCapture(target, 'share', joined!, 99)?.structuredDeltas).toBe('contract-only');
+  expect(projectCapture({ ...target, incarnation: 'other' }, 'share', joined!, 99)).toBeNull();
+  expect(captureEvidence(target, { ...selected, originAgentSessionId: 'other' }, activation, 'share')).toEqual([]);
+  expect(captureEvidence(target, selected, { ...activation, qualification: undefined }, 'share')).toEqual([]);
 });
