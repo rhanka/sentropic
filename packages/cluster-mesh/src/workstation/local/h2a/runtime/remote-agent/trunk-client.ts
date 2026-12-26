@@ -1259,6 +1259,19 @@ export class TrunkClient {
       updatedAt: this.#opts.clock.now() });
   }
 
+  #drainDownThroughWorker(): boolean {
+    if (!this.#workerLifetime) return false;
+    if (!this.#terminalStopped) {
+      // The durable down already fences local effects. Keep the transport for
+      // the worker's ordered lease releases and bye, even before socket stop.
+      this.#terminalStopped = true;
+      this.#cancelRenewal();
+      this.#clearReconnectTimer();
+      this.#workerLifetime.onEnd("disabled");
+    }
+    return true;
+  }
+
   #renewalEnabled(): boolean {
     if (this.#terminalStopped) return false;
     const env = this.#resolveEnv();
@@ -1266,8 +1279,9 @@ export class TrunkClient {
       this.#handleTerminalCause(this.#activeConn, "killed", "killed");
       return false;
     }
-    if (!isRemoteControlEnabled(env) || this.#opts.automatic?.selected() === false ||
-        !readRemoteControlServingState(this.#opts.root).serving) {
+    const serving = readRemoteControlServingState(this.#opts.root);
+    if (!isRemoteControlEnabled(env) || this.#opts.automatic?.selected() === false || !serving.serving) {
+      if (serving.reason === "down" && this.#drainDownThroughWorker()) return false;
       this.#handleTerminalCause(this.#activeConn, "disabled", "remote-control-disabled");
       return false;
     }
@@ -2920,6 +2934,7 @@ export class TrunkClient {
           return;
         }
         if (!isRemoteControlEnabled(env) || this.#opts.automatic?.selected() === false) {
+          if (readRemoteControlServingState(this.#opts.root).reason === "down" && this.#drainDownThroughWorker()) return;
           this.#terminalStopped = true;
           this.#clearReconnectTimer();
           this.#teardownConnection(conn, "remote-control-disabled", { notifyLoss: false });
