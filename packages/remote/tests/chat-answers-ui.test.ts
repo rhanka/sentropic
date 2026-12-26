@@ -18,7 +18,7 @@ const { cards, limits, unconfirmed } = examples;
 const [never, able] = [examples.capabilities.off, examples.capabilities.on].map(({ page }: any) => page.data.data);
 
 const YES = 'Oui, cette fois';
-const OTHERS = 'Autres choix dans le terminal';
+const OTHERS = 'Voir les autres choix du poste';
 const THERE = 'Répondre dans le terminal';
 const NOTHING = 'Rien n’est parti.';
 const SENT = 'Envoyé…';
@@ -60,7 +60,7 @@ async function reading(t: TestContext, ...story: any[]) {
     buttons: () => [...f.root.querySelectorAll('.st-chatPermission button')].map((node) => node.getAttribute('aria-disabled') ? `(${node.textContent})` : node.textContent),
     said: () => text('.st-chatPermission__status').join(' + '),
     posts: () => f.site.asked('answers'),
-    take() { button(f.root, 'Prendre le contrôle').click(); f.grant(); },
+    take() { button(f.root, 'Activer la saisie').click(); f.grant(); },
     pass(ms: number) { now += ms; },
     /** A finger comes down and up on one button, once the card is no longer new. */
     async tap(name: string) {
@@ -177,18 +177,24 @@ test('each reply and receipt, in any order, ends on the same words', async (t) =
 });
 
 test('the buttons come back for three reasons only', async (t) => {
-  const after = async (t: TestContext, reply: object | number) => {
+  const after = async (t: TestContext, reply: object | number, reacquire: boolean) => {
     const f = await reading(t, cards.bash);
     f.take();
     f.site.next.writes.push(reply);
     await f.tap(YES);
     const said = f.said();
     await f.tap(YES);
+    if (reacquire) {
+      assert.equal(f.posts().length, 1, 'a fresh epoch is required');
+      f.socket.emit({ ...address, t: 'term.ctl.state', state: 'released', epoch: 7 });
+      f.socket.emit({ ...address, t: 'term.ctl.state', state: 'granted', epoch: 8 });
+      await f.wait();
+    }
     return { ...f, first: said };
   };
   const open: string[] = [];
   for (const { name, reply, button: end } of examples.refusedBySite) await t.test(name, async (t) => {
-    const f = await after(t, Response.json(reply.body, { status: reply.status }));
+    const f = await after(t, Response.json(reply.body, { status: reply.status }), reply.body.reason === 'reacquire-control');
     if (end === 'back') open.push(reply.body.reason);
     assert.equal(f.first.startsWith(end === 'back' ? NOTHING : REFUSED), true, f.first);
     assert.equal(f.posts().length, end === 'back' ? 2 : 1);
