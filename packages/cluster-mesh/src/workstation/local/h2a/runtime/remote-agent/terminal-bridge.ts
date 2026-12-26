@@ -27,6 +27,8 @@ import type {
   TerminalLeaseReleaseReport
 } from "./terminal-input.js";
 import type { ConversationModule } from "../../../../conversation/index.js";
+import { readRoot } from "../../../../conversation/adapters/registry.js";
+import type { Cli, Root } from "../../../../conversation/adapters/contract.js";
 import { boundedTerminalPaint, type HistoryPage, type ScreenFrame } from "../../../../terminal/screen-shadow.js";
 import type { StoredShareOptInEntry } from "./share-allowlist.js";
 import type { ShareRevocationController } from "./share-revocation.js";
@@ -300,6 +302,8 @@ interface ChannelState {
   readInFlight: boolean;
   capture?: { threadId: string; originAgentSessionId: string };
   pid?: number;
+  cliHost?: Cli | null;
+  conversationRoot?: Root | null;
   startedAt?: number;
   nativeId?: string;
   socketPath?: string;
@@ -1081,6 +1085,13 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
 
     chState.pid = rawState.pid;
     chState.startedAt = rawState.startedAt;
+    chState.cliHost = resolved.cliHost;
+    if (conversation && resolved.cliHost && resolved.cliHost !== "claude" && chState.open.shareRevision &&
+        isSafePosInt(rawState.pid) && resolved.pid === rawState.pid && resolved.startedAt === rawState.startedAt) {
+      const identity = JSON.stringify([chState.sid, resolved.generation, resolved.incarnation, chState.open.shareRevision]);
+      chState.conversationRoot = await readRoot(chState.sid, identity, rawState.pid);
+      if (chState.closed) return;
+    }
     const { afterSeq, receivedSegBytes } = chState.open;
     // A gap for screen K gives the peer K-1 before any segment arrives. Even
     // with zero prefix bytes that cursor is indistinguishable from applied
@@ -1356,12 +1367,14 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
       const chState = channels.get(ch);
       const shareRevision = chState?.open.shareRevision;
       if (disposed || !conversation || !catalogue.conversationHandoff || !chState?.openedSent || chState.closed || !shareRevision ||
-          !chState.generation || !chState.incarnation || !isSafePosInt(chState.pid)) return;
+          !chState.generation || !chState.incarnation || (chState.cliHost === "claude" && !isSafePosInt(chState.pid))) return;
       const { generation, incarnation } = chState;
       conversation.watch({
         ch,
         sid: chState.sid,
-        pid: chState.pid,
+        pid: chState.pid ?? 0,
+        cliHost: chState.cliHost,
+        root: chState.conversationRoot,
         identity: JSON.stringify([chState.sid, chState.generation, chState.incarnation, shareRevision]),
         withLease: !catalogue.answersAllowed?.(shareRevision) ? undefined : async (answer, publish) => {
           const { epoch, grantExpiresAtMs, decision } = answer;
