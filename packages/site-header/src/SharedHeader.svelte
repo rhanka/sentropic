@@ -2,7 +2,7 @@
   import { createPhoneMenu } from './phone-menu.ts';
   import { tick } from 'svelte';
   import { Globe, LogIn, LogOut, Power, User } from '@lucide/svelte';
-  import { Avatar, Header, Menu, MenuPopover, MenuTriggerButton, type MenuItem } from '@sentropic/design-system-svelte';
+  import { Header, Menu, MenuPopover, MenuTriggerButton, type MenuItem } from '@sentropic/design-system-svelte';
   import type { HeaderLocale, SharedHeaderProps } from './SharedHeader.svelte.js';
 
   let {
@@ -27,10 +27,10 @@
 
   $effect(() => {
     if (!phoneHost || !phone) return;
+    phone.panel.ariaDescription = accountName ? namedAccountLabel : null;
     phone.update({
       accountLabel,
-      initials: accountName?.split('@')[0].split(/[^\p{L}\p{N}]+/u)
-        .filter(Boolean).slice(0, 2).map(word => word[0]).join('').toUpperCase() ?? '',
+      initials,
       closeLabel: t('Fermer', 'Close'),
       languageLabel: t('Langue', 'Language'),
       languages: languages.map(item => ({
@@ -55,6 +55,11 @@
   const accountLabel = $derived(accountName
     ? t('Mon compte (connecté)', 'My account (signed in)')
     : t('Mon compte (anonyme)', 'My account (signed out)'));
+  const namedAccountLabel = $derived(accountName
+    ? t(`Compte de ${accountName}`, `Account for ${accountName}`)
+    : accountLabel);
+  const initials = $derived(accountName?.split('@')[0].split(/[^\p{L}\p{N}]+/u)
+    .filter(Boolean).slice(0, 2).map(word => word[0]).join('').toUpperCase() ?? '');
   const accountItems = $derived<MenuItem[]>(accountName
     ? [
         ...(onStop ? [{ value: 'stop', label: t('Couper Remote', 'Stop Remote'), icon: Power,
@@ -134,10 +139,10 @@
   </div>
   <div class="site-header-popover">
     <span class="trigger" bind:this={accountTrigger}>
-      <MenuTriggerButton aria-label={accountLabel} title={accountLabel} variant="secondary" expanded={accountOpen}
+      <MenuTriggerButton aria-label={namedAccountLabel} title={namedAccountLabel} variant="ghost" expanded={accountOpen}
         onclick={() => { localeOpen = false; accountOpen = !accountOpen; }}
         onkeydown={(event) => focusMenu(event, 'account')}>
-        {#if accountName}<Avatar name={accountName} size="sm" shape="circle" aria-hidden="true" />
+        {#if initials}<span class="account-initials" aria-hidden="true">{initials}</span>
         {:else}<User size={16} strokeWidth={2.1} aria-hidden="true" />{/if}
       </MenuTriggerButton>
     </span>
@@ -182,6 +187,7 @@
   .site-brand-copy { display: grid; gap: 0.08rem; line-height: 1; }
   .site-brand-copy strong { font-size: 1rem; font-weight: 760; }
   .site-brand-copy span { color: var(--st-semantic-text-secondary); font-size: 0.75rem; font-weight: 650; }
+  .account-initials { font-size: 1rem; font-weight: 750; }
   .site-header-error {
     position: absolute;
     inset-inline-end: 1rem;

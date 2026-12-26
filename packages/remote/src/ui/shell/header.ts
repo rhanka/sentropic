@@ -22,7 +22,7 @@ const LANGUAGES = ['fr', 'en', undefined] as const;
 
 /** The first letters of the two first words of an address. */
 const initials = (email: string) => email.split('@')[0].split(/[^\p{L}\p{N}]+/u).filter(Boolean)
-  .slice(0, 2).map((word) => word[0]).join('').toUpperCase();
+  .slice(0, 2).map((word) => [...word][0]).join('').toUpperCase() || 'U';
 
 /**
  * The one bar of the site, in the order of the design system: brand, services, then all the way

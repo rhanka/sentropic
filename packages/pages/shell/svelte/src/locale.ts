@@ -11,13 +11,12 @@ function browserLocale(): Locale {
 }
 
 const saved = localStorage.getItem('locale');
-const preference = writable<Locale | undefined>(saved === 'fr' || saved === 'en' ? saved : undefined);
+const preference = writable<Locale | undefined>(saved === 'browser' ? undefined : saved === 'en' ? 'en' : 'fr');
 export const languagePreference = { subscribe: preference.subscribe };
 export const locale = derived(languagePreference, (current) => current ?? browserLocale());
 export const translate = derived(locale, (current) => (fr: string, en: string) => current === 'fr' ? fr : en);
 
 export function setLocale(next?: Locale) {
   preference.set(next);
-  if (next) localStorage.setItem('locale', next);
-  else localStorage.removeItem('locale');
+  localStorage.setItem('locale', next ?? 'browser');
 }

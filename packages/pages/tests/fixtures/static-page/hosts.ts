@@ -1,3 +1,4 @@
+import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -305,9 +306,18 @@ export async function startPagesFixture(t: TestContext) {
     site, pageOrigin, rawOrigin: shell.rawOrigin, releases,
     get stagedWrites() { return stagedWrites; },
     get publishCalls() { return publishCalls; },
-    async signIn(page: Page, actor: Actor) {
+    async signIn(page: Page, actor: Actor, { mobile = false } = {}) {
       await page.goto(`${site}/auth/login?actor=${actor}`);
-      await page.getByRole('button', { name: 'Compte de ' + users[actor].displayName }).waitFor();
+      const accountName = 'Compte de ' + users[actor].displayName;
+      if (!mobile) {
+        await page.getByRole('button', { name: accountName }).waitFor();
+        return;
+      }
+      await page.getByRole('button', { name: 'Mon compte (connecté)', exact: true }).click();
+      const menu = page.getByRole('dialog', { name: 'Menu', exact: true });
+      await menu.getByRole('button', { name: 'Se déconnecter', exact: true }).waitFor();
+      assert.equal(await menu.getAttribute('aria-description'), accountName);
+      await menu.getByRole('button', { name: 'Fermer', exact: true }).click();
     },
     status(origin: string, path: string) {
       return new Promise<number | undefined>((resolve, reject) => {
