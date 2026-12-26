@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { createPostgresFeedbacksStorage, type FeedbacksPgExecutor } from '../../../../packages/cluster-mesh/src/feedbacks/postgres.ts';
 import { FeedbackError, normalizeFeedbackText } from '../../../../packages/cluster-mesh/src/feedbacks/contract.ts';
+import { gamesErrorDetails } from './error-details.ts';
 import { GamesUnavailable, gamesApp, type Account, type GamesData } from './ports.ts';
 import type { Marks } from './marks.ts';
 
@@ -22,8 +23,9 @@ type MarkKind = 'person' | 'opinion' | 'text';
 const markKey = /^adults\/(person|opinion|text)\/([a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})(?:\.([1-9][0-9]{0,9}))?$/u;
 const feedbacks = (query: GamesQuery) =>
   createPostgresFeedbacksStorage({ schema: 'games', executor: { execute: ({ text, values }) => query(text, values) } });
+const writeQueueLimit = 32;
 
-export function createGamesData(db: GamesDatabase, marks: Marks, readCatalog: () => Promise<CatalogUpdate | null>,
+export function createGamesData(db: GamesDatabase, marks: Marks, readCatalog: (epoch: string) => Promise<CatalogUpdate | null>,
   log: (message: string) => void): GamesData {
   const opinions = feedbacks(db.query);
   let epoch: string | undefined;
@@ -79,7 +81,7 @@ export function createGamesData(db: GamesDatabase, marks: Marks, readCatalog: ()
     } catch (error) {
       // A timed-out PUT may have reached the bucket. Recover just this key.
       pendingMark = mark;
-      log('Games marked write failed');
+      log(`Games marked write failed (${gamesErrorDetails(error)})`);
       throw error;
     }
   }
@@ -99,7 +101,9 @@ export function createGamesData(db: GamesDatabase, marks: Marks, readCatalog: ()
   }
 
   async function recover(expectedEpoch: string) {
-    if (replay) {
+    const fullReplay = replay;
+    if (fullReplay) {
+      log('Games erasure replay started');
       for await (const key of marks.list(replayAfter)) {
         await applyMark(key, expectedEpoch);
         replayAfter = key;
@@ -110,36 +114,41 @@ export function createGamesData(db: GamesDatabase, marks: Marks, readCatalog: ()
     }
     if (pendingMark && (pendingMark.stored || await marks.has(pendingMark.key))) await applyMark(pendingMark.key);
     if ((await databaseState()).epoch !== expectedEpoch) throw new GamesUnavailable();
-    if (replay) {
+    if (fullReplay) {
       await db.query('UPDATE games.restore_epoch SET replay_epoch = NULL, replay_after = NULL WHERE replay_epoch = $1', [expectedEpoch]);
+      log('Games erasure replay completed');
     }
     replay = false;
     replayAfter = undefined;
     pendingMark = undefined;
   }
 
-  async function refreshCatalog() {
+  async function refreshCatalog(expectedEpoch: string) {
     if (!catalog) {
       const stored = await db.query('SELECT ids FROM games.catalog WHERE singleton');
+      if (epoch !== expectedEpoch) throw new GamesUnavailable();
       if (stored.rows[0]) catalog = new Set(stored.rows[0].ids as string[]);
     }
     let incoming: CatalogUpdate | null;
     try {
-      incoming = await readCatalog();
+      incoming = await readCatalog(expectedEpoch);
       if (incoming && catalog) {
         const next = new Set(incoming.ids);
         if ([...catalog].some((id) => !next.has(id))) throw new Error('Non-monotonic Games catalog');
       }
-    } catch {
-      if (!rejectedCatalog) log('Games catalog update rejected');
+    } catch (error) {
+      if (epoch !== expectedEpoch) throw new GamesUnavailable();
+      if (!rejectedCatalog) log(`Games catalog update rejected (${gamesErrorDetails(error)})`);
       rejectedCatalog = true;
       if (!catalog) throw new Error('Games catalog unavailable');
       return;
     }
+    if (epoch !== expectedEpoch) throw new GamesUnavailable();
     rejectedCatalog = false;
     if (incoming) {
       await db.query(`INSERT INTO games.catalog (singleton, ids) VALUES (true, $1::jsonb)
         ON CONFLICT (singleton) DO UPDATE SET ids = EXCLUDED.ids`, [JSON.stringify(incoming.ids)]);
+      if (epoch !== expectedEpoch) throw new GamesUnavailable();
       catalog = new Set(incoming.ids);
       incoming.accept();
     }
@@ -148,10 +157,7 @@ export function createGamesData(db: GamesDatabase, marks: Marks, readCatalog: ()
 
   async function ready(waitForRecovery = true) {
     if (recovery && !waitForRecovery) throw new GamesUnavailable();
-    if (recovery) {
-      await recovery;
-      return;
-    }
+    if (recovery) await recovery;
     const { epoch: current, after } = await databaseState();
     if (!recovery && current !== epoch) {
       epoch = current;
@@ -166,7 +172,7 @@ export function createGamesData(db: GamesDatabase, marks: Marks, readCatalog: ()
       if (!waitForRecovery && Date.now() < retryAfter) throw new GamesUnavailable();
       recovery = recover(current).catch((error: unknown) => {
         retryAfter = Date.now() + 2_000;
-        log('Games erasure recovery failed');
+        log(`Games erasure recovery failed (${gamesErrorDetails(error)})`);
         throw error;
       }).finally(() => { recovery = undefined; });
       // Requests can fail fast while recovery runs independently.
@@ -178,16 +184,16 @@ export function createGamesData(db: GamesDatabase, marks: Marks, readCatalog: ()
     }
     const now = Date.now();
     if (!probe && (now >= nextProbe || !catalog)) {
-      probe = marks.check().then(refreshCatalog).then(() => {
-        nextProbe = now + 2_000;
+      probe = marks.check().then(() => refreshCatalog(current)).then(() => {
+        if (epoch === current) nextProbe = now + 2_000;
       }).finally(() => { probe = undefined; });
     }
     await probe;
-    if (replay || pendingMark || current !== epoch) throw new GamesUnavailable();
+    if (replay || pendingMark || current !== epoch || !catalog) throw new GamesUnavailable();
   }
 
-  async function write<T>(work: () => Promise<T>): Promise<T> {
-    if (queued >= 32) throw new GamesUnavailable();
+  async function write<T>(work: () => Promise<T>, limit = writeQueueLimit): Promise<T> {
+    if (queued >= limit) throw new GamesUnavailable();
     queued++;
     const before = writeTail;
     let release!: () => void;
@@ -209,23 +215,29 @@ export function createGamesData(db: GamesDatabase, marks: Marks, readCatalog: ()
     if (!result.rows[0]) throw new FeedbackError('adult_required', 403);
   }
 
+  async function find(userId: string): Promise<Account | null> {
+    const result = await db.query('SELECT id, age FROM games.adults WHERE subject = $1', [userId]);
+    const row = result.rows[0];
+    if (!row) return null;
+    if (typeof row.id !== 'string' || (row.age !== 'declared' && row.age !== 'verified')) {
+      throw new Error('Invalid Games account');
+    }
+    return { id: row.id, age: row.age };
+  }
+
   return {
     ready,
-    async find(userId) {
-      const result = await db.query('SELECT id, age FROM games.adults WHERE subject = $1', [userId]);
-      const row = result.rows[0];
-      if (!row) return null;
-      if (typeof row.id !== 'string' || (row.age !== 'declared' && row.age !== 'verified')) {
-        throw new Error('Invalid Games account');
-      }
-      return { id: row.id, age: row.age };
-    },
+    find,
     declare: (userId) => write(async () => {
       const result = await db.query(`INSERT INTO games.adults (subject, id, age) VALUES ($1, $2, 'declared')
         ON CONFLICT (subject) DO UPDATE SET subject = EXCLUDED.subject RETURNING id, age`, [userId, randomUUID()]);
       return result.rows[0] as Account;
     }),
-    erase: (account) => write(() => markThen('person', account.id, (query) => erasePerson(query, account.id))),
+    // Reserve one extra slot for erasure when ordinary writes fill the queue.
+    erase: (userId) => write(async () => {
+      const account = await find(userId);
+      if (account) await markThen('person', account.id, (query) => erasePerson(query, account.id));
+    }, writeQueueLimit + 1),
     hasGame: (id) => catalog?.has(id) ?? false,
     opinions: {
       ...opinions,
