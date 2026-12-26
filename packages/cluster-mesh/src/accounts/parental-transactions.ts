@@ -21,7 +21,7 @@ interface Dependencies {
   now(): number;
 }
 
-interface NoticeDecision {
+export interface NoticeDecision {
   readonly code: string;
   readonly guardian: boolean;
   readonly noticeVersion: string;
