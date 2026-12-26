@@ -24,7 +24,7 @@ export const feedbackTextKey = (row: FeedbackRating): string => row.reference;
 /** Total-order tiebreak of the waiting list: its random reference, unique per row. */
 export const feedbackWaitingKey = (row: FeedbackRating): string => row.reference;
 
-const FEEDBACK_REFERENCE_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const FEEDBACK_REFERENCE_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 /** A rating reference is the random identifier of one row; nothing else is a reference. */
 export const isFeedbackReference = (value: unknown): value is string =>
@@ -58,10 +58,23 @@ export const decodeFeedbackCursor = (value: string | undefined): FeedbackCursorP
     if (typeof updatedAt !== 'string' || typeof id !== 'string' || id.length === 0 || id.length > 64 || /\s/.test(id)) {
       throw new FeedbackError('invalid_cursor', 400);
     }
-    if (Number.isNaN(Date.parse(updatedAt))) throw new FeedbackError('invalid_cursor', 400);
+    if (!/^(?!0000)\d{4}-/.test(updatedAt) || new Date(updatedAt).toISOString() !== updatedAt ||
+        encodeFeedbackCursor(updatedAt, id) !== value) throw new FeedbackError('invalid_cursor', 400);
     return { updatedAt, id };
   } catch (error) {
     if (error instanceof FeedbackError) throw error;
+    throw new FeedbackError('invalid_cursor', 400);
+  }
+};
+
+export const decodeRatingCursor = (value: string | undefined): FeedbackCursorPayload | null => {
+  const position = decodeFeedbackCursor(value);
+  if (position && !isFeedbackReference(position.id)) throw new FeedbackError('invalid_cursor', 400);
+  return position;
+};
+
+export const requireDecisionCursorId = (id: string): void => {
+  if (!/^[1-9]\d{0,18}$/.test(id) || BigInt(id) > 9223372036854775807n) {
     throw new FeedbackError('invalid_cursor', 400);
   }
 };
