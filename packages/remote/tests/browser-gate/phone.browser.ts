@@ -887,7 +887,10 @@ test('should show only the name of a session at work, what it does, its two view
   const [back, views, asked, writes, send] = await Promise.all(
     [bar.getByRole('button').first(), tabs, conversation.locator('.st-chatMessage__bubble').first(), field, field.getByRole('button')].map(sides));
   assert.deepEqual([views.left, views.right, asked.right, writes.left, writes.right], [12, 348, 348, 12, 348], 'the same sides from top to bottom');
-  assert.deepEqual([views.bottom <= 158, asked.top <= 174, writes.top, writes.bottom], [true, true, 728, 784], 'the conversation has the rest');
+  const chrome = await sides(page.locator('header.st-appChrome'));
+  assert.deepEqual([chrome.top, chrome.bottom], [0, 65], 'the shared 64 px header and its border');
+  assert.deepEqual([views.bottom - chrome.bottom <= 100, asked.top - chrome.bottom <= 116, writes.top, writes.bottom],
+    [true, true, 728, 784], 'the session header keeps its budget and the composer stays at the bottom');
   for (const { left, top, right, bottom } of [back, send]) assert.deepEqual([right - left, bottom - top], [44, 44]);
   const [name, does] = [await sides(title), await sides(work)];
   assert.deepEqual([name.left >= back.right, name.bottom <= does.top, does.bottom <= views.top], [true, true, true], 'its name, then what it does, then the views');
