@@ -17,6 +17,8 @@
   .remote-brand-family, .remote-globe { display: none; }
 }
 @media (max-width: 22.499rem) { .remote-stop { inline-size: min-content; white-space: normal; } }
+/* What is said of a stop, above its card, keeps away from the side of the screen like the rest of the page. */
+.st-appShell__topChrome > p:not(:empty) { padding: var(--st-spacing-2) var(--st-spacing-4); }
 
 /* Embedded Elements adapter. Inherit the host theme and its inverse terminal. */
 st-chat-code-workspace {
@@ -43,6 +45,10 @@ st-chat-code-workspace {
 st-chat-code-workspace > * { min-inline-size: 0; min-block-size: 0; overflow: auto; }
 /* No name of the list makes it wider than its place. */
 st-chat-code-workspace > aside { grid-template-columns: minmax(0, 1fr); }
+/* The list has the whole height of its column. The design system cuts it under 64rem, where its own panels are stacked. */
+#remote-root st-chat-code-workspace > aside > .st-appShell__panelRegion { max-block-size: none; }
+/* A list that has nothing to say leaves no empty band above the card that speaks for it. */
+#remote-root st-chat-code-workspace > aside > st-chat-session-list:has(> :empty) { display: none; }
 @media (max-width: 47.999rem) {
   .st-appShell__body > st-chat-code-workspace { grid-template-columns: minmax(0, 1fr); }
 }
@@ -67,10 +73,49 @@ st-chat-code-workspace > #main-panel {
 #main-panel > [slot=empty] { grid-row: 1 / -1; align-self: safe center; min-inline-size: 0; }
 #main-panel pre, #main-panel strong { white-space: pre-wrap; overflow-wrap: anywhere; }
 /* A command stays inside its card on a phone, and all of it can be read: the panel scrolls, not the block. */
-#main-panel > [slot=empty] pre { inline-size: 100%; max-block-size: none; min-inline-size: 0; padding-inline: .875rem; }
-#main-panel > [slot=empty] code { white-space: inherit; }
-#main-panel > [slot=header-actions] strong { flex: 1 1 12rem; }
-#main-panel > [slot=header-actions] > div { display: flex; flex-wrap: wrap; gap: var(--st-spacing-1); }
+#main-panel :is([slot=empty], .remote-guide) pre { inline-size: 100%; max-block-size: none; min-inline-size: 0; padding-inline: .875rem; }
+#main-panel :is([slot=empty], .remote-guide) code { white-space: inherit; }
+#main-panel :is([slot=empty], .remote-guide) p { text-wrap: balance; }
+.remote-command { display: block; padding-inline-start: 2ch; text-indent: -2ch; }
+.remote-option { white-space: nowrap; }
+/* Beside an open session they unfold in a part of the page that scrolls, and the screen of the session stays in sight. */
+#main-panel .remote-guide { flex: 1 0 100%; max-block-size: 50dvh; min-inline-size: 0; overflow: auto; }
+.remote-guide > summary { cursor: pointer; padding-block: .75rem; }
+.remote-guide > * + * { margin-block-start: var(--st-spacing-2); }
+/* One numbering for all the steps of the page. A number is not a part of its command: it is never selected nor copied. */
+[slot=empty], .remote-guide { counter-reset: remote-step; }
+.remote-step { counter-increment: remote-step; display: block; padding-inline-start: 1.75em; position: relative; }
+.remote-step + .remote-step { margin-block-start: .5em; }
+.remote-step::before { color: var(--st-semantic-text-secondary); content: counter(remote-step); inset-inline-start: 0; position: absolute; user-select: none; }
+/* The head of an open session: the way back to the list, the name over what the session does, then its two views and the buttons of its
+   terminal. The state always has its line: what is under it stays under the finger. */
+.remote-back { flex: none; margin-inline-start: calc(-1 * var(--st-spacing-2)); }
+.remote-back svg { block-size: 1.5rem; inline-size: 1.5rem; }
+.remote-back > .st-tooltip__content { inset-inline: 0 auto; transform: none; }
+.remote-name { flex: 1 1 100%; line-height: 1.3; min-inline-size: 0; }
+.remote-name > strong { display: block; }
+.remote-state { font-size: .875rem; min-block-size: 1lh; }
+.remote-state > small { font-size: inherit; }
+.remote-work { color: var(--st-semantic-text-secondary); display: flex; gap: var(--st-spacing-2); }
+.remote-work > :last-child::first-letter { text-transform: uppercase; }
+/* The buttons of the terminal go to another line among themselves, never away from the views. */
+#main-panel > [slot=header-actions] > .st-filterBar { flex: 1 1 0; gap: var(--st-spacing-1); }
+@media (min-width: 48rem) { #main-panel > [slot=header-actions] > .st-filterBar { padding-block: var(--st-spacing-2); } }
+@media (min-width: 75rem) {
+  .remote-name { flex-basis: 12rem; }
+  #main-panel > [slot=header-actions] > .st-filterBar { flex: 0 1 auto; padding-block: 0; }
+}
+@media (max-width: 47.999rem) {
+  #main-panel:not(:has(> [slot=header-actions][hidden])) { gap: var(--st-spacing-2); padding-block-start: var(--st-spacing-1); }
+  #main-panel > [slot=header-actions] { align-items: center; gap: var(--st-spacing-1); }
+  .remote-name { flex-basis: 0; }
+  #main-panel .remote-name > strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .remote-tabs { flex: 1 0 100%; }
+  .remote-tabs > .st-contentSwitcher__option { flex: 1 1 0; }
+  /* Beside the conversation the field takes control by itself. Only the ways out that nothing else gives stay above it. */
+  #main-panel:has(> #terminal-panel[hidden]) > [slot=header-actions] > .st-filterBar:not(.remote-way) > :not(.remote-way),
+  #main-panel:has(> #terminal-panel[hidden]) > [slot=header-actions] > .st-filterBar:not(.remote-way, :has(> .remote-way:not([hidden]))) { display: none; }
+}
 #conversation, #terminal-panel { min-block-size: 0; min-inline-size: 0; overflow: auto; }
 #conversation {
   display: flex;
@@ -82,27 +127,34 @@ st-chat-code-workspace > #main-panel {
 #conversation > st-chat-thread { flex: 1 1 auto; min-block-size: 5rem; }
 #conversation > p, st-chat-composer p { color: var(--st-semantic-text-secondary); font-size: .875rem; margin: 0; }
 #conversation > p:empty { display: none; }
-/* The field grows with its text, then scrolls. A button that has words goes under it when the place is short. */
+/* The list of a phone lies over the conversation: a card that comes back in sight is new under the finger. */
+#main-panel[inert] > #conversation { display: none; }
+/* The field grows with its text, then scrolls. Its button stays beside the last line. What the page says of them goes under both. */
 st-chat-composer {
   align-items: end;
-  border: 1px solid color-mix(in srgb, currentColor 18%, transparent);
-  border-radius: var(--st-radius-md, .5rem);
+  border: 1px solid var(--st-semantic-border-strong);
+  border-radius: var(--st-radius-lg, .5rem);
   display: flex;
   flex: none;
   flex-wrap: wrap;
   gap: var(--st-spacing-2);
-  padding: var(--st-spacing-2);
+  padding: .3125rem;
 }
 st-chat-composer textarea {
-  background: transparent; border: none; box-sizing: border-box; color: inherit; field-sizing: content; flex: 1000 1 12rem; font: inherit;
-  max-block-size: 9rem; min-block-size: 2.75rem; min-inline-size: 0; padding: .625rem var(--st-spacing-1); resize: none;
+  background: transparent; border: none; box-sizing: border-box; color: inherit; field-sizing: content; flex: 1 1 0; font: inherit;
+  max-block-size: 9rem; min-block-size: 2.75rem; min-inline-size: 0; padding: .625rem var(--st-spacing-2); resize: none;
 }
-st-chat-composer button { align-items: center; display: inline-flex; flex: 1 0 auto; gap: var(--st-spacing-2); justify-content: center; }
-st-chat-composer button:has(> [hidden]) { flex: none; }
-st-chat-composer button > svg { block-size: 1.25rem; flex: none; inline-size: 1.25rem; }
-st-chat-composer button[data-icon=stop] > svg { fill: currentColor; }
-st-chat-composer p { flex: 1 0 100%; }
+st-chat-composer textarea::placeholder { color: var(--st-semantic-text-muted); opacity: 1; }
+st-chat-composer > .st-button { block-size: 2.75rem; flex: none; inline-size: 2.75rem; padding: 0; }
+st-chat-composer > .st-button > svg { block-size: 1.375rem; inline-size: 1.375rem; }
+st-chat-composer > [data-icon=stop] > svg { fill: currentColor; }
+st-chat-composer p { flex: 1 0 100%; padding: 0 var(--st-spacing-2) var(--st-spacing-1); }
+/* It has no place while it says nothing, and stays there for a screen reader. */
+st-chat-composer p:empty { padding: 0; position: absolute; }
 @media (max-width: 47.999rem) {
+  /* The turns and the field have the same sides as the views above them. */
+  #conversation { padding-block-end: max(var(--st-spacing-1), env(safe-area-inset-bottom)); }
+  #conversation .st-chatThread { padding-inline: 0; }
   st-chat-code-workspace > #main-panel { grid-area: 1 / 1; }
   st-chat-code-workspace > aside { grid-area: 1 / 1; z-index: 1; background: var(--st-semantic-surface-default); }
   st-chat-code-workspace > aside:not([hidden]) + #main-panel:has([slot=empty]:not([hidden])) {
@@ -110,6 +162,10 @@ st-chat-composer p { flex: 1 0 100%; }
   }
   st-chat-code-workspace:has([slot=empty]:not([hidden])) { grid-template-rows: auto minmax(0, 1fr); }
   st-chat-code-workspace:has([slot=empty]:not([hidden])) > aside { max-block-size: 48dvh; }
+  /* While a session can be opened, the card under the list only says so: the list takes the place that it leaves. */
+  st-chat-code-workspace:has([slot=empty]:not([hidden])):has(.st-chatSessionList__item:not([aria-disabled])) > aside {
+    max-block-size: max(48dvh, 100dvh - 16rem);
+  }
 }
 #remote-root st-chat-code-workspace > aside.st-appShell__navigationPanel {
   inline-size: 100%;
@@ -175,19 +231,20 @@ st-chat-composer textarea:focus { outline: none; }
    design system publishes both. A line is at least 44 px high, and its text never pushes the page. */
 st-chat-session-list, st-chat-thread { display: block; min-inline-size: 0; }
 
-.st-chatSessionList { display: grid; gap: var(--st-spacing-4, 1rem); padding: var(--st-spacing-3, .75rem); }
+.st-chatSessionList { display: grid; gap: var(--st-spacing-4, 1rem); padding-block: var(--st-spacing-3, .75rem); }
 .st-chatSessionList__group { display: grid; gap: var(--st-spacing-1, .25rem); }
 .st-chatSessionList__groupHeading {
   color: var(--st-semantic-text-secondary); font-size: .75rem; font-weight: 650; margin: 0; padding: 0 var(--st-spacing-2, .5rem);
 }
 .st-chatSessionList__list { display: grid; gap: .125rem; list-style: none; margin: 0; padding: 0; }
-.st-chatSessionList__empty, .st-chatSessionList__omitted {
+.st-chatSessionList__empty, .st-chatSessionList__omitted, .st-chatSessionList__legend {
   color: var(--st-semantic-text-secondary); font-size: .875rem; margin: 0; padding: var(--st-spacing-2, .5rem);
 }
+.st-chatSessionList__legend { font-size: .75rem; }
 .st-chatSessionList__item {
   align-items: center; background: transparent; border-radius: var(--st-radius-small, .375rem);
   color: var(--st-component-sideNav-itemText, var(--st-semantic-text-secondary)); cursor: pointer; display: grid;
-  gap: .125rem var(--st-spacing-2, .5rem); grid-template-columns: minmax(0, 1fr) auto auto; inline-size: 100%;
+  gap: .125rem var(--st-spacing-2, .5rem); grid-template-columns: auto minmax(0, 1fr) auto; inline-size: 100%;
   min-block-size: 2.75rem; padding: var(--st-spacing-2, .5rem) var(--st-spacing-3, .75rem); position: relative; text-align: start;
 }
 /* The tap belongs to the row, also when one of its texts changes under the finger. */
@@ -195,6 +252,8 @@ st-chat-session-list, st-chat-thread { display: block; min-inline-size: 0; }
 .st-chatSessionList__item:hover:not([aria-current], [aria-disabled]) { background: var(--st-component-control-hoverBackground, var(--st-semantic-surface-subtle)); }
 .st-chatSessionList__item:focus-visible { outline: 2px solid var(--st-semantic-border-interactive); outline-offset: -2px; }
 .st-chatSessionList__item[aria-disabled] { cursor: not-allowed; opacity: .55; }
+/* A finished session does not open any more, and its last words are still read. */
+.st-chatSessionList__item[aria-disabled]:has(> .st-chatSessionList__sign--close) { cursor: default; opacity: 1; }
 .st-chatSessionList__item--active {
   background: var(--st-component-sideNav-activeBackground, var(--st-semantic-surface-subtle));
   color: var(--st-component-sideNav-activeText, var(--st-semantic-text-primary));
@@ -204,16 +263,32 @@ st-chat-session-list, st-chat-thread { display: block; min-inline-size: 0; }
   inset-block: var(--st-spacing-2, .5rem); inset-inline-start: 0; position: absolute;
 }
 .st-chatSessionList__title, .st-chatSessionList__preview { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.st-chatSessionList__title { color: var(--st-semantic-text-primary); font-size: .875rem; font-weight: 550; grid-area: 1 / 1; }
-.st-chatSessionList__pending { grid-area: 1 / 2; }
-.st-chatSessionList__unread {
-  background: var(--st-semantic-action-primary); block-size: .5rem; border-radius: 50%; grid-area: 1 / 3; inline-size: .5rem;
-  overflow: hidden; text-indent: 1rem; white-space: nowrap;
+.st-chatSessionList__title { color: var(--st-semantic-text-primary); font-size: .875rem; font-weight: 550; grid-area: 1 / 2; }
+.st-chatSessionList__sign, .st-chatSessionList__end { align-items: center; align-self: start; display: flex; font-size: .875rem; min-block-size: 1lh; }
+/* The signs are under each other, so that the eye goes down them. Red has a ring around its dot, orange has none: the
+   colour never says it alone. */
+.st-chatSessionList__sign { grid-area: 1 / 1; inline-size: 1rem; justify-content: center; }
+.st-chatSessionList__sign > svg { block-size: 1rem; inline-size: 1rem; }
+.st-chatSessionList__sign--info { color: var(--st-semantic-feedback-info); }
+.st-chatSessionList__sign--pause > svg { stroke-width: 3; }
+.st-chatSessionList__sign--play > svg { fill: currentColor; }
+.st-chatSessionList__sign > .st-statusDot__dot--error { outline: 1.5px solid currentColor; outline-offset: 2px; }
+@media (prefers-reduced-motion: no-preference) {
+  .st-chatSessionList__sign--play > svg { animation: st-chatSessionList-play 2s ease-in-out infinite; }
 }
-.st-chatSessionList__meta { align-items: center; display: flex; flex-wrap: wrap; font-size: .75rem; gap: var(--st-spacing-1, .25rem) var(--st-spacing-2, .5rem); grid-area: 2 / 1 / auto / -1; }
-.st-chatSessionList__meta:empty { display: none; }
+@keyframes st-chatSessionList-play { 50% { opacity: .35; } }
+.st-chatSessionList__end { gap: var(--st-spacing-2, .5rem); grid-area: 1 / 3; white-space: nowrap; }
+.st-chatSessionList__end:empty { display: none; }
+.st-chatSessionList__unread {
+  background: var(--st-semantic-action-primary); block-size: .5rem; border-radius: 50%; inline-size: .5rem; overflow: hidden; text-indent: 1rem;
+}
+.st-chatSessionList__meta { align-items: center; display: flex; flex-wrap: wrap; font-size: .75rem; gap: var(--st-spacing-1, .25rem) var(--st-spacing-3, .75rem); grid-area: 2 / 2 / auto / -1; overflow-wrap: anywhere; }
+.st-chatSessionList__meta:empty, .st-chatSessionList__last:empty { display: none; }
+.st-chatSessionList__note { color: var(--st-semantic-text-primary); font-weight: 550; }
 .st-chatSessionList__agent { border: 1px solid var(--st-semantic-border-subtle); border-radius: var(--st-radius-pill, 999px); font-size: .6875rem; line-height: 1.4; padding: 0 .375rem; }
-.st-chatSessionList__preview { font-size: .8125rem; grid-area: 3 / 1 / auto / -1; }
+.st-chatSessionList__model, .st-chatSessionList__served { max-inline-size: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.st-chatSessionList__last { align-items: baseline; display: flex; font-size: .8125rem; gap: var(--st-spacing-2, .5rem); grid-area: 3 / 2 / auto / -1; }
+.st-chatSessionList__time { flex: none; font-size: .75rem; margin-inline-start: auto; }
 
 /* The thread scrolls, not the page around it. It never slides by itself: the place of the person counts. What it holds
    can be measured against its height. */
@@ -240,7 +315,7 @@ st-chat-thread > .st-chatThread {
 .st-chatMessage--code.st-chatMessage--assistant .st-chatMessage__body { flex: 1 1 auto; max-inline-size: min(48rem, 100%); }
 .st-chatMessage--code.st-chatMessage--assistant .st-chatMessage__bubble { background: transparent; border-color: transparent; padding-inline: 0; }
 .st-chatMessage--code.st-chatMessage--user .st-chatMessage__body { max-inline-size: min(42rem, 88%); }
-.st-chatThread__notice, .st-chatMessage__notice, .st-chatMessage__outcome, .st-chatToolCall__notice { color: var(--st-semantic-text-secondary); font-size: .8125rem; margin: 0; }
+.st-chatThread__notice, .st-chatMessage__notice, .st-chatMessage__outcome, .st-chatToolCall__notice, .st-chatPermission__notice { color: var(--st-semantic-text-secondary); font-size: .8125rem; margin: 0; }
 .st-chatMessage--user .st-chatMessage__bubble .st-chatMessage__notice { color: inherit; opacity: .85; }
 .st-chatMessage--failed .st-chatMessage__outcome { color: var(--st-semantic-feedback-error); }
 
@@ -261,8 +336,9 @@ st-chat-thread > .st-chatThread {
 .st-chatToolCall__name { flex: none; font-weight: 600; max-inline-size: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .st-chatToolCall__summary { color: var(--st-semantic-text-secondary); flex: 1 1 0; font-family: var(--st-font-mono, monospace); font-size: .8125rem; min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .st-chatToolCall__state { flex: none; margin-inline-start: auto; }
-/* The sheet of the design system leaves the size of a dot to an inline style, which the policy of the page refuses. */
-.st-statusDot__dot { block-size: .5rem; inline-size: .5rem; }
+/* The sheet of the design system leaves the size of a dot to an inline style, which the policy of the page refuses. A dot is all
+   background: without its own colours it would leave a page of forced ones. */
+.st-statusDot__dot { block-size: .5rem; forced-color-adjust: none; inline-size: .5rem; }
 .st-chatToolCall__body { border-block-start: 1px solid var(--st-semantic-border-subtle); display: grid; gap: var(--st-spacing-3, .75rem); grid-template-columns: minmax(0, 1fr); padding: var(--st-spacing-3, .75rem); }
 .st-chatToolCall__sectionLabel { color: var(--st-semantic-text-secondary); font-size: .75rem; font-weight: 600; margin: 0; }
 .st-chatToolCall__notice { padding: var(--st-spacing-2, .5rem); }
@@ -285,6 +361,11 @@ st-chat-thread > .st-chatThread {
 .st-chatArgument__name { color: var(--st-semantic-text-secondary); font-size: .75rem; }
 .st-chatArgument__text { font-family: var(--st-font-mono, monospace); font-size: .8125rem; min-inline-size: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
 .st-chatArgument > .st-chatCode { flex: 1 0 100%; min-inline-size: 0; }
+/* A sign that no one sees, written out. The same letters in the text have no such frame, also where the page has no colours. */
+.st-chatSign {
+  background: color-mix(in srgb, var(--st-semantic-feedback-warning) 20%, transparent); border: 1px solid currentColor; border-radius: .25em;
+  font-family: var(--st-font-mono, monospace); font-size: .85em; margin-inline: 1px; padding-inline: .2em; white-space: nowrap;
+}
 
 .st-chatPermission {
   border: 1px solid var(--st-semantic-feedback-warning); border-radius: var(--st-radius-md, .5rem); display: grid; font-size: .875rem;
@@ -295,7 +376,34 @@ st-chat-thread > .st-chatThread {
 /* Both texts can be long. They share the height of the thread with the title and the button, which stay in sight with
    them, and each one scrolls by itself. */
 .st-chatPermission { --remote-ask: max(10rem, 100cqb - 10rem); }
+.st-chatPermission:has(> .st-chatPermission__notice) { --remote-ask: max(10rem, 100cqb - 12rem); }
 .st-chatPermission__reason { max-block-size: calc(.4 * var(--remote-ask)); overflow: auto; white-space: pre-wrap; }
 #main-panel .st-chatPermission__target { max-block-size: calc(.6 * var(--remote-ask)); overflow-wrap: anywhere; white-space: pre-wrap; }
 .st-chatPermission__fallbackAction { justify-self: start; min-block-size: 2.75rem; }
 @media (max-width: 47.999rem) { .st-chatPermission__fallbackAction { justify-self: stretch; } }
+
+/* A card that is answered here. The whole request scrolls in one frame: what became of the answer and the buttons stay in
+   reach under it, and none of them moves while a finger is on it. */
+.st-chatPermission:has(> .st-chatPermission__actions) { --remote-ask: max(8rem, 100cqb - 15rem); }
+.st-chatPermission__request {
+  background: var(--st-semantic-surface-default); border: 1px solid var(--st-semantic-border-subtle); border-radius: var(--st-radius-small, .375rem);
+  display: grid; gap: var(--st-spacing-2, .5rem); grid-template-columns: minmax(0, 1fr); max-block-size: var(--remote-ask); overflow: auto; padding: var(--st-spacing-2, .5rem);
+}
+.st-chatPermission__request:focus-visible { outline: 2px solid var(--st-semantic-border-interactive); outline-offset: -2px; }
+#main-panel .st-chatPermission__request .st-chatCode { border: 0; max-block-size: none; overflow: visible; padding: 0; }
+.st-chatPermission__request > .st-button { justify-content: start; min-block-size: 2.75rem; overflow-wrap: anywhere; text-align: start; white-space: pre-wrap; }
+.st-chatPermission__request > p { color: var(--st-semantic-text-secondary); margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+/* Its last pixel: once it is in sight, all the rest was. */
+.st-chatPermission__end { block-size: 1px; }
+.st-chatPermission__actions { align-items: center; display: flex; gap: var(--st-spacing-2, .5rem); }
+.st-chatPermission__actions > .st-button { flex: none; min-block-size: 2.75rem; min-inline-size: 4rem; }
+.st-chatPermission__more {
+  align-items: center; color: var(--st-semantic-text-secondary); display: flex; flex: 1 1 0; font-size: .8125rem; gap: var(--st-spacing-1, .25rem);
+  min-inline-size: 0; visibility: hidden;
+}
+.st-chatPermission__more--shown { visibility: visible; }
+.st-chatPermission__more > svg { block-size: 1rem; flex: none; inline-size: 1rem; }
+.st-chatPermission .st-button[aria-disabled] { cursor: default; }
+.st-chatPermission .st-button[aria-disabled]:not([aria-pressed]) { opacity: .5; }
+/* Once the request is over, its answer keeps one line. */
+.st-chatPermission:not([aria-label]) { border: 0; color: var(--st-semantic-text-secondary); font-size: .8125rem; padding: 0; }

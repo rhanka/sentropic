@@ -24,6 +24,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, wri
 import { randomUUID } from "node:crypto";
 import { hostname } from "node:os";
 import { dirname, join } from "node:path";
+import { bootRecordPath, clearBootRecord } from "../../../../link/boot-record.js";
 
 import {
   isAbsoluteDeadlineMs,
@@ -110,8 +111,8 @@ export function readBootMs(options: RunnerAuthorityStoreOptions): number | null 
   }
 }
 
-export function resolveRunnerAuthorityPath(options: ExclusionsLocationOptions = {}): string {
-  return join(resolveExclusionsDir(options), RUNNER_AUTHORITY_FILENAME);
+export function resolveRunnerAuthorityPath(options: ExclusionsLocationOptions = {}, access: "read" | "write" = "read"): string {
+  return bootRecordPath(join(resolveExclusionsDir(options), RUNNER_AUTHORITY_FILENAME), access, options.env);
 }
 
 /**
@@ -250,7 +251,7 @@ export function publishRunnerAuthority(
     return { state: "invalid", reason: "authority-invalid" };
   }
   try {
-    writeRecord(resolveRunnerAuthorityPath(input), record);
+    writeRecord(resolveRunnerAuthorityPath(input, "write"), record);
   } catch {
     return { state: "invalid", reason: "authority-unavailable" };
   }
@@ -344,8 +345,8 @@ export function isRunnerAuthorityCurrent(
  * means a crash between the fence and its announcement cannot leave a readable
  * grant behind.
  */
-export function invalidateRunnerAuthority(options: RunnerAuthorityStoreOptions = {}): void {
-  rmSync(resolveRunnerAuthorityPath(options), { force: true });
+export function invalidateRunnerAuthority(options: RunnerAuthorityStoreOptions = {}): boolean {
+  return clearBootRecord(join(resolveExclusionsDir(options), RUNNER_AUTHORITY_FILENAME), options.env);
 }
 
 /** Host identity of this machine, for the status line only. */

@@ -192,7 +192,7 @@ function readSafely(source: ClockSource): number | null {
  */
 export function createLeaseDeadlineClock(options: LeaseDeadlineClockOptions): LeaseDeadlineClock {
   let lastValidEstimate = options.readyServerTimeMs;
-  let lastBoot = Number.NEGATIVE_INFINITY;
+  let lastBoot = options.bootWhenAuthWasSentMs;
   let baseline: { wall: number; mono: number; boot: number } | null = null;
   let invalidReason: string | null = null;
   let jumps = 0;
@@ -273,7 +273,7 @@ export function createLeaseDeadlineClock(options: LeaseDeadlineClockOptions): Le
     if (anchor === undefined) return { state: "refused", reason: "clock-unqualified" };
     // The bound was projected from the anchor; the reading judged is the one
     // held NOW. A source that cannot be read is uncertainty, which refuses.
-    const bootNow = readSafely(options.bootNow);
+    const bootNow = readBoot();
     if (bootNow === null) return { state: "refused", reason: "clock-invalid" };
     return checkQualifiedClock(anchor, deadlineUtcMs, bootDeadlineFor(deadlineUtcMs) ?? undefined, bootNow);
   }
@@ -290,7 +290,7 @@ export function createLeaseDeadlineClock(options: LeaseDeadlineClockOptions): Le
       if (invalidReason !== null) return false;
       // A reading that succeeds once proves nothing: an unreadable source at
       // the moment of the decision is uncertainty, and uncertainty fails closed.
-      if (readSafely(options.bootNow) === null) return false;
+      if (readBoot() === null) return false;
       return readSafely(options.monoNow) !== null;
     },
     /**
