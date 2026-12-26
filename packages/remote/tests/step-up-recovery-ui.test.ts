@@ -277,6 +277,7 @@ test('should stop the site without its keys, and show what the site answered unt
   t.after(async () => { shell.dispose(); await h.fixture.window.happyDOM.close(); });
   const { root, sockets } = h.fixture;
 
+  button(root, messages['account.menu'].en).click();
   button(root, 'Stop all').click();
   const panel = root.querySelector<HTMLElement>('[role="group"][aria-label="Confirm stop all"]')!;
   assert.equal(panel.hidden, false);
@@ -323,6 +324,7 @@ test('should go on with a stop whose answer confirms nothing', async (t) => {
   t.after(async () => { shell.dispose(); await h.fixture.window.happyDOM.close(); });
   const { root, sockets: [socket] } = h.fixture;
 
+  button(root, messages['account.menu'].en).click();
   button(root, 'Stop all').click();
   button(root, 'Confirm stop all').click();
   await flush();
@@ -332,6 +334,7 @@ test('should go on with a stop whose answer confirms nothing', async (t) => {
   assert.deepEqual(told(root), writing, 'nothing is said to be stopped');
   assert.ok(root.textContent!.includes(messages['stop.noAnswer'].en));
   // A tap does not wait for the next try, and it is still the same stop.
+  button(root, messages['account.menu'].en).click();
   button(root, 'Stop all').click();
   await flush();
   assert.deepEqual(stopsOf(h).map(({ key }) => key), [orderId, orderId]);
@@ -350,6 +353,7 @@ test('should stop again after a stop and a recovery, without a reload', async (t
   const { root, sockets: [socket] } = h.fixture;
   const stops = () => h.calls.filter((call) => call.url === '/api/v1/kill').length;
   const stop = async () => {
+    button(root, messages['account.menu'].en).click();
     button(root, 'Stop all').click();
     button(root, 'Confirm stop all').click();
     assert.equal(held(button(root, 'Stop all')), true, 'one request at a time');
@@ -393,6 +397,7 @@ test('should send one stop at a time, and lift nothing, until its answer is read
   const lift = button(root, recoveryButtonLabels.reactivate);
 
   const stopAll = button(root, 'Stop all');
+  button(root, messages['account.menu'].en).click();
   stopAll.click();
   // The events are sent to the nodes themselves: a disabled button is not the only guard.
   press(button(root, 'Confirm stop all'));
@@ -418,6 +423,7 @@ test('should send one stop at a time, and lift nothing, until its answer is read
   await flush();
   assert.equal(held(stopAll), false);
   assert.equal(button(root, recoveryButtonLabels.reactivate).disabled, false);
+  button(root, messages['account.menu'].en).click();
   stopAll.click();
   button(root, 'Confirm stop all').click();
   await flush();
@@ -453,6 +459,7 @@ test('should send a stop again when it never answers, and say that everything ma
     socket.emit(connState(quarantined));
     const [why, lift] = told(root);
     const waits = [messages['stop.writing'].en, why];
+    button(root, messages['account.menu'].en).click();
     button(root, 'Stop all').click();
     button(root, 'Confirm stop all').click();
     await flush();
@@ -487,6 +494,7 @@ test('should drop the text of a silent stop with the lock, and never the stop it
   const { root, sockets: [socket] } = h.fixture;
   const doubt = () => root.textContent!.includes(messages['stop.noAnswer'].en);
   socket.emit(connState(killed));
+  button(root, messages['account.menu'].en).click();
   button(root, 'Stop all').click();
   button(root, 'Confirm stop all').click();
   await flush();
@@ -728,6 +736,7 @@ test('should name the action being confirmed, and say when its window never answ
   const { root, sockets: [socket] } = h.fixture;
   const notice = () => root.querySelector('.st-alert__message')!.textContent!;
   socket.emit(connState(quarantined));
+  button(root, messages['account.menu'].en).click();
   button(root, 'Stop all').click();
   button(root, recoveryButtonLabels.unquarantine).click();
   assert.equal(root.querySelector<HTMLElement>('[role="group"][aria-label="Confirm stop all"]')!.hidden, true, 'another choice closes the review');
@@ -772,6 +781,7 @@ test('should say that a reviewed stop was not sent when a recovery takes its pla
 
   // The connection turns out to be dead: neither the recovery nor the stop has left.
   socket.emit(connState(quarantined));
+  button(root, messages['account.menu'].en).click();
   button(root, 'Stop all').click();
   assert.equal(root.textContent!.includes(unsent), false);
   socket.send = () => false;
@@ -781,6 +791,7 @@ test('should say that a reviewed stop was not sent when a recovery takes its pla
   assert.ok(root.textContent!.includes(unsent));
   assert.equal(stops(), 0);
 
+  button(root, messages['account.menu'].en).click();
   button(root, 'Stop all').click();
   button(root, 'Confirm stop all').click();
   assert.equal(root.textContent!.includes(unsent), false, 'this one is sent');
@@ -1037,12 +1048,14 @@ test('should ask before it stops, and send nothing on opening, closing or an old
   const { root, window, sockets: [socket] } = h.fixture;
   const page = root.querySelector('st-chat-code-workspace')!;
 
+  button(root, messages['account.menu'].en).click();
   button(root, 'Stop all').click();
   const stop = root.querySelector<HTMLElement>('[role="group"][aria-label="Confirm stop all"]')!;
   assert.equal(window.document.activeElement?.textContent, messages['stop.cancel'].en, 'Enter cancels');
   assert.ok(page.closest('[inert]'), 'the terminal and the chat receive no key');
   [...stop.querySelectorAll('button')].at(-1)!.click();
   assert.deepEqual([stop.hidden, page.closest('[inert]')], [true, null]);
+  button(root, messages['account.menu'].en).click();
   button(root, 'Stop all').click();
 
   // A lost connection closes it, and an old button is dead.
@@ -1050,6 +1063,7 @@ test('should ask before it stops, and send nothing on opening, closing or an old
   socket.handlers.close({ code: 1006 });
   assert.deepEqual([stop.hidden, page.closest('[inert]')], [true, null]);
   old.click();
+  button(root, messages['account.menu'].en).click();
   button(root, 'Stop all').click();
   assert.equal(stop.firstElementChild!.textContent, messages['stop.explain'].en);
   assert.deepEqual(stopsOf(h), []);

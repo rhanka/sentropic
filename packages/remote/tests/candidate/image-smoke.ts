@@ -74,6 +74,10 @@ async function provesServing(): Promise<Control> {
 }
 
 if (phase === 'startup') {
+  const paths = readFileSync(join(run, 'image-paths'), 'utf8').split('\n').map(path => path.replace(/^\.?\//u, ''));
+  assert.ok(paths.includes('app/dist/ui/assets/app.js'), 'the inspected filesystem contains the built page');
+  assert.deepEqual(paths.filter(path => /(?:^|\/)(?:candidates\/page|@sentropic\/chat-ui|sentropic-chat-ui-[^/]+\.tgz)(?:\/|$)/u.test(path)),
+    [], 'the page candidate and its package must stay out of the runtime');
   const state = await provesServing();
   const index = await fetch(app + '/', { redirect: 'manual' });
   assert.equal(index.status, 302);
