@@ -9,6 +9,7 @@ import { epoch, identity } from './rolling-link.js';
 // The simulated proxy may acknowledge a close while the origin still has a link.
 // Time can pass with no timer callbacks, including across a worker replacement.
 export function querySite(options: {
+  automatic?: { selected(): boolean; bootDeadline: number };
   box?: ReturnType<typeof createRemoteAgentSandbox>;
   enrolment?: Record<keyof typeof FAKE_ENROLMENT, string>;
   skew?: number;
@@ -93,6 +94,7 @@ export function querySite(options: {
     timers.clear();
     const client = new TrunkClient({
       ...box, clock, connector, contract, random: () => 0.5, nodeKeyOptions: keyOptions, clientVersion: options.clientVersion,
+      automatic: options.automatic,
       authorityStore: store, enrolment: { ...enrolment, nodeId: box.nodeId },
       terminalConsumer: options.terminalConsumer, runnerAuthority: () => ({ allowed: true }),
       catalogue: createEmptyCatalogueSource(), qualifiedClockSources: { bootTimeMs: boot, utcMs: now, utcErrorBoundMs: () => 10 },
@@ -101,5 +103,5 @@ export function querySite(options: {
     return client;
   }
   const client = start();
-  return { client, sockets, advance, store, keyOptions, box, start, contract };
+  return { client, sockets, advance, store, keyOptions, box, start, contract, connector, clock };
 }

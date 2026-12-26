@@ -5,7 +5,7 @@ import { fields, string, visibleTool, type Fields } from './claude-record.js';
 import { extractText, wireToolName } from './wire-text.js';
 import { HIDDEN, screened } from './masking.js';
 
-export const SEND_ANSWERS = false;
+export const SEND_ANSWERS = true;
 export type Details = Pick<SxApproval, 'toolName' | 'target' | 'detail' | 'scope' | 'argsDigest' | 'requestId'>;
 type Description = { prompt: string; id?: string; content: Details; exact?: Details; options?: number };
 
@@ -14,9 +14,13 @@ const identifier = /^[\x21\x23-\x5b\x5d-\x7e]{1,64}$/;
 const keys = new Set(['prompt', 'agent', 'tool', 'input', 'id']);
 const invisible = /[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\p{Zl}\p{Zp}\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]/gu;
 
-function literal(value: string, keepLines = false): string {
-  const escaped = screened(value).replace(invisible, char => keepLines && char === '\n' ? char :
+function escapeInvisible(value: string, keepLines = false): string {
+  return value.replace(invisible, char => keepLines && char === '\n' ? char :
     char.split('').map(unit => '\\u' + unit.charCodeAt(0).toString(16).padStart(4, '0')).join(''));
+}
+
+function literal(value: string, keepLines = false): string {
+  const escaped = escapeInvisible(screened(value), keepLines);
   const piece = extractText(escaped, 3000);
   if (!piece.truncated) return piece.text;
   // Reserve the encoded bytes of the mark and never cut a visible escape.
@@ -145,7 +149,8 @@ export function details(value: unknown, cwd: string): Description | null {
   if (!/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(id) || options === null) {
     return { prompt, content, id };
   }
-  return { prompt, content, id, options, exact: { ...content, requestId: id, target: json, detail: summary } };
+  // The page parses the full JSON before marking invisible characters. Only the notice may be shortened.
+  return { prompt, content, id, options, exact: { ...content, requestId: id, target: escapeInvisible(json), detail: summary } };
 }
 
 const nonblank = (value: unknown) => !!string(value).trim();
@@ -179,7 +184,7 @@ function allowedInput(tool: string, data: Fields): number | null {
       for (const option of q.options.map(fields)) {
         if (!only(option, 'label', 'description') || !nonblank(option.label) ||
             typeof option.description !== 'string') return null;
-        labels.add(string(option.label));
+        labels.add(string(option.label).trim());
       }
       return labels.size === q.options.length ? labels.size : null;
     }
