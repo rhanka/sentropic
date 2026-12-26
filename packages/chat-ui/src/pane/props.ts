@@ -40,6 +40,8 @@ export type PortfolioPaneProps = {
   onToggle?: (key: string, expanded: boolean) => void;
   onSelect?: (key: string) => void;
   onOpenConversation?: (key: string) => void;
+  /** Open an available conversation when its row is activated, after selecting its scope. */
+  openOnActivate?: boolean;
   /** Inspected scope and its display label. */
   scope: PaneScope | null;
   scopeLabel: string;

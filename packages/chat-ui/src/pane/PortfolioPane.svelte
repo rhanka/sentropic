@@ -5,7 +5,7 @@
   import { PANE_SPLIT_MAX, PANE_SPLIT_MIN, PANE_SPLIT_STEP, clampSplit, loadSplit, saveSplit, splitFromPointer } from './split.js';
   import type { PortfolioPaneProps } from './props.js';
   let { layout, drawerOpen = true, onDrawerClose, nodes, expanded = [], selectedKey = null, onToggle, onSelect,
-    onOpenConversation, scope, scopeLabel, activeTab, decisions, tracking, sourceState = 'ready',
+    onOpenConversation, openOnActivate, scope, scopeLabel, activeTab, decisions, tracking, sourceState = 'ready',
     words, emptyLabel, legend, omittedLabel, onTabChange, onAnswer, onOpenDossier, onRetry }: PortfolioPaneProps = $props();
   const title = $derived(words?.title ?? 'Portfolios');
   const label = $derived(words?.navigation ?? 'Portfolio pane');
@@ -54,7 +54,7 @@
 {#snippet tree()}
   <div data-zone="tree" class="paneTree">
     {#if !nodes.length && emptyLabel}<p>{emptyLabel}</p>{/if}
-    <PaneTree {words} {nodes} {expanded} {selectedKey} {onToggle} {onSelect} {onOpenConversation} />
+    <PaneTree {words} {nodes} {expanded} {selectedKey} {onToggle} {onSelect} {onOpenConversation} {openOnActivate} />
     {#if omittedLabel}<p>{omittedLabel}</p>{/if}
     {#if legend}<p class="st-chatSessionList__legend">{legend}</p>{/if}
   </div>

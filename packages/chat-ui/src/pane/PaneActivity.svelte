@@ -4,7 +4,7 @@
   import type { ActiveTab, PaneRow, PaneScope } from './types.js';
   /**
    * Pane read model (DESIGN state section). `loading` and `partial` are pane-owned
-   * chrome: DS ScopePanel 0.56.0 only accepts `ready | unavailable` (F7 DS gap,
+   * chrome: DS ScopePanel only accepts `ready | unavailable` (F7 DS gap,
    * recorded in the PR #1104 body), so this component maps loading/partial onto
    * `ready` and announces the coverage itself. While `loading`, the panel content
    * is cleared (no stale rows, no live answer actions) and the region is marked
@@ -28,7 +28,7 @@
     .filter((r) => r.impact === 'blocking' || r.impact === 'awaited')
     .map((r) => ({ id: r.id, title: r.title, severity: (r.impact === 'blocking' ? 'blocking' : 'awaiting') as 'blocking' | 'awaiting' })));
   // F7: undetermined rows are still listed (readable dossier, no answer action).
-  // DS ScopeDecision 0.56.0 has no undetermined severity, so they render here.
+  // DS ScopeDecision has no undetermined severity, so they render here.
   const unqualified = $derived(decisions.filter((r) => r.impact !== 'blocking' && r.impact !== 'awaited'));
   const tracks = $derived(tracking.map((r) => ({ id: r.id, title: r.title, state: r.state ?? (words ? "" : "open") })));
   // Owner 01/12: done/cancelled tracking hides by default under an expandable
