@@ -9,6 +9,7 @@
 - [x] Reuse the session badge and show one capture reason with the conversation first.
 - [x] Keep manual workstation access, respect live readiness and preserve drafts.
 - [x] Verify the mixed CLI drawer and capture states in French Chromium.
+- [x] Keep typed sends gated when a catalogue delta drops the CLI identity and verify the painted row signs.
 
 ---
 
