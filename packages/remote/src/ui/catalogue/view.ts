@@ -1,135 +1,121 @@
 import type { CatalogueRecord, CatalogueRow } from '../../catalogue/read-model.ts';
-import { action } from '../session-controls/view.ts';
+import type { ChatSessionGroup, Elements } from '../ds/contract.ts';
+import { listen } from '../ds/contract.ts';
+import { localeOf, t } from '../i18n/text.ts';
+import { agentOf, lineOf, stationOf } from './naming.ts';
+import type { SessionRow } from './naming.ts';
+import { closed, legendOf, nameOf, needsYou, openable, sessionGroups, stateOf, statusLabels, statusSigns, statusTones } from './rows.ts';
+import type { Entry } from './rows.ts';
 
-export function catalogueView(parent: HTMLElement, open: (nodeId: string, row: CatalogueRow) => void) {
-  const document = parent.ownerDocument;
-  const published = new Map<string, { section: HTMLElement; buttons: Map<string, HTMLButtonElement>; rows: Map<string, CatalogueRow>; omitted: number }>();
+interface Slice {
+  readonly rows: ReadonlyMap<string, SessionRow>;
+  readonly omitted: number;
+  /** Its workstation is not connected: these are the last rows it gave. */
+  readonly offline: boolean;
+  /** Read before a cut of this page: the site did not speak of this workstation since. */
+  readonly stale?: boolean;
+  /** The name that a person chose for it. Empty until it comes, and again as soon as its link is lost. */
+  readonly station: string;
+}
+/** The end of a list. The site does not send the name of the workstation yet: see `BRANCH.md`. */
+type Ended = Extract<CatalogueRecord, { t: 'cat.snapshot.end' }> & { readonly workstationName?: unknown };
+
+export function catalogueView(list: Elements['st-chat-session-list'], open: (nodeId: string, row: CatalogueRow) => void) {
+  const doc = list.ownerDocument;
+  const published = new Map<string, Slice>();
   const pending = new Map<string, { id: string; part: number; rows: Map<string, CatalogueRow> }>();
-  let activeTarget: { nodeId: string; sid: string } | undefined;
   let seq = 0;
   let nextId = 0;
-  const targets = new Map<string, { nodeId: string; row: CatalogueRow }>();
-  const groups = new Map<string, { id: string; label: string; sessions: object[] }>();
-  parent.addEventListener('st-session-select', event => {
-    const selection = targets.get((event as CustomEvent).detail?.id);
-    if (selection) open(selection.nodeId, selection.row);
+  // Between two connections the page says why by itself. Then the site has to name the workstations it knows.
+  let phase: 'cut' | 'loading' | 'announced' = 'cut';
+  // Sessions were on screen before a cut, and none of them came back.
+  let lost = false;
+  // The page says why by itself.
+  let quiet = false;
+  // Our numbers, kept through a cut: a row keeps its place, its focus and what was read of it. They
+  // change with the share: an old tap never reaches another process behind the same identifier.
+  const ids = new Map<string, Map<string, string>>();
+  const read = new Map<string, string>();
+  let entries: Entry[] = [];
+  let groups: ChatSessionGroup[] = [];
+  let active: { readonly nodeId: string; readonly sid: string; row: SessionRow; named: SessionRow; requests: number } | undefined;
+
+  const share = (row: SessionRow) => JSON.stringify([row.sid, row.generation, row.incarnation, row.shareRevision]);
+  const isActive = (nodeId: string, sid: string) => active?.nodeId === nodeId && active.sid === sid;
+  const idOf = (nodeId: string, sid: string) => entries.find((entry) => entry.nodeId === nodeId && entry.row.sid === sid)?.id;
+
+  // A row under a finger or with the focus does not move.
+  let under = false;
+  let moved = false;
+  const settle = (inside: boolean) => { under = inside; if (!inside && moved) draw(); };
+  list.addEventListener('pointerenter', () => settle(true));
+  list.addEventListener('pointerleave', () => settle(false));
+  list.addEventListener('focusout', ({ relatedTarget }) => { if (moved && !list.contains(relatedTarget as Node | null)) queueMicrotask(draw); });
+  listen(list, 'st-session-select', ({ id }) => {
+    const entry = entries.find((item) => item.id === id);
+    if (entry && !closed(entry)) open(entry.nodeId, entry.row);
   });
 
-  function publish(nodeId: string, rows: Map<string, CatalogueRow>, omitted: number) {
-    const section = document.createElement('section');
-    const fr = document.documentElement.lang === 'fr';
-    const group = { id: groups.get(nodeId)?.id ?? 'group-' + ++nextId, label: nodeId, sessions: [] as object[] };
-    const previousIds = new Map<string, string>();
-    for (const [id, entry] of targets) {
-      if (entry.nodeId !== nodeId) continue;
-      if (entry.row === rows.get(entry.row.sid)) previousIds.set(entry.row.sid, id);
-      targets.delete(id);
-    }
-    const buttons = new Map<string, HTMLButtonElement>();
-    section.className = 'st-navSection';
-    const header = Object.assign(document.createElement('div'), { className: 'st-navSection__header' });
-    const label = Object.assign(document.createElement('h2'), {
-      className: 'st-overline st-navItem__title', textContent: nodeId, title: nodeId,
-    });
-    const count = Object.assign(document.createElement('span'), {
-      className: 'st-navSection__count st-badge st-badge--neutral', textContent: String(rows.size),
-    });
-    header.append(label, count);
-    section.append(header);
-    if (rows.size) {
-      const hasWorkspaces = [...rows.values()].some((row) => typeof row.workspaceId === 'string' && row.workspaceId.length > 0);
-      // The site gives this id, without a name, to sessions that name no workspace.
-      const isPersonal = (row: CatalogueRow) => !row.workspaceName && row.workspaceId?.startsWith('personal:') === true;
-      const renderRow = (list: HTMLElement, row: CatalogueRow) => {
-        const item = Object.assign(document.createElement('li'), { className: 'st-navItem st-navItem--depth0' });
-        const name = row.name || (fr ? 'Session sans nom' : 'Unnamed session');
-        const enabled = row.operable && !row.excluded && row.instanceStatus !== 'revoked';
-        const id = previousIds.get(row.sid) ?? 'session-' + ++nextId;
-        if (enabled) targets.set(id, { nodeId, row });
-        const target = enabled ? action(item, name, () => {
-          target.dispatchEvent(new document.defaultView!.CustomEvent('st-session-select', {
-            detail: { id }, bubbles: true, composed: true,
-          }));
-        }) : document.createElement('div');
-        target.className = 'st-selectableRow st-selectableRow--accentBar';
-        if (enabled) {
-          buttons.set(row.sid, target as HTMLButtonElement);
-          target.setAttribute('aria-label', name);
-          target.setAttribute('aria-controls', 'terminal-panel');
-          if (activeTarget?.nodeId === nodeId && activeTarget.sid === row.sid) {
-            target.setAttribute('aria-current', 'true');
-            target.classList.add('st-selectableRow--selected');
-          }
-        } else {
-          target.classList.add('st-selectableRow--disabled');
-          item.append(target);
-        }
-        const content = Object.assign(document.createElement('span'), { className: 'st-selectableRow__content' });
-        const wsCaption = row.workspaceName ?? row.workspaceLabel;
-        const caption = [row.cliHost, hasWorkspaces && !isPersonal(row) ? undefined : wsCaption, enabled ? undefined : row.workStatus].filter(Boolean).join(' · ');
-        const state = enabled ? row.workStatus : row.excluded ? (fr ? 'Partage désactivé' : 'Sharing off') : fr ? 'Terminal indisponible' : 'Terminal unavailable';
-        group.sessions.push({ id, title: name, agent: row.cliHost, status: state, disabled: !enabled });
-        const tone = enabled && /^(working|running|busy|active|au travail)$/i.test(state) ? 'info' : 'neutral';
-        content.append(
-          Object.assign(document.createElement('span'), { className: 'st-navItem__title', textContent: name }),
-          Object.assign(document.createElement('span'), { className: 'st-navItem__caption st-selectableRow__caption', textContent: caption }),
-        );
-        const badge = Object.assign(document.createElement('span'), { className: 'st-badge st-badge--' + tone, textContent: state });
-        target.title = [name, wsCaption, caption, state].filter(Boolean).join(' · ');
-        target.setAttribute('aria-description', [wsCaption, caption, state].filter(Boolean).join(' · '));
-        target.replaceChildren(content, badge);
-        list.append(item);
+  const linked = () => [...published.values()].some((slice) => !slice.offline);
+
+  function draw() {
+    entries = [...published].flatMap(([nodeId, slice]) => [...slice.rows.values()].map((row): Entry => {
+      const id = ids.get(nodeId)!.get(share(row))!;
+      const current = isActive(nodeId, row.sid) ? active : undefined;
+      const line = lineOf(row.summary?.lastLine);
+      if (current || !read.has(id)) read.set(id, line);
+      return {
+        id, nodeId, row, away: slice.offline, station: slice.station, named: current?.named, pending: current?.requests,
+        unread: line !== '' && line !== read.get(id),
       };
-      if (hasWorkspaces) {
-        const groups = new Map<string, { label: string; items: CatalogueRow[] }>();
-        for (const row of rows.values()) {
-          const id = row.workspaceId || '_unscoped';
-          const label = isPersonal(row) ? (fr ? 'Personnel' : 'Personal') : row.workspaceName ?? row.workspaceLabel ?? (fr ? 'Espace inconnu' : 'Unknown workspace');
-          const group = groups.get(id) ?? { label, items: [] };
-          group.items.push(row);
-          groups.set(id, group);
-        }
-        for (const [workspaceId, group] of groups) {
-          const sub = Object.assign(document.createElement('div'), { className: 'st-navGroup' });
-          sub.dataset.workspaceId = workspaceId;
-          const subHeader = Object.assign(document.createElement('div'), { className: 'st-navSection__header' });
-          subHeader.append(
-            Object.assign(document.createElement('h3'), { className: 'st-navItem__caption', textContent: group.label, title: group.label }),
-            Object.assign(document.createElement('span'), { className: 'st-navSection__count st-badge st-badge--neutral', textContent: String(group.items.length) }),
-          );
-          const list = document.createElement('ul');
-          list.className = 'st-selectableList';
-          list.setAttribute('aria-label', group.label);
-          for (const row of group.items) renderRow(list, row);
-          sub.append(subHeader, list);
-          section.append(sub);
-        }
-      } else {
-        const list = document.createElement('ul');
-        list.className = 'st-selectableList';
-        list.setAttribute('aria-label', nodeId);
-        for (const row of rows.values()) renderRow(list, row);
-        section.append(list);
+    }));
+    const omitted = [...published.values()].reduce((sum, slice) => sum + slice.omitted, 0);
+    const held = under || list === doc.activeElement || list.contains(doc.activeElement);
+    const free = sessionGroups(doc, entries, omitted);
+    groups = held ? sessionGroups(doc, entries, omitted, groups) : free;
+    const order = (all: readonly ChatSessionGroup[]) => all.flatMap(({ sessions }) => sessions.map(({ id }) => id)).join();
+    moved = held && order(groups) !== order(free);
+    list.assign({
+      label: t(doc, 'sessions.title'), groups, activeId: active && idOf(active.nodeId, active.sid), controlled: true,
+      statusLabels: statusLabels(doc), statusTones, statusSigns, locale: localeOf(doc),
+      emptyLabel: quiet || phase === 'cut' || (phase === 'announced' && !linked()) ? '' : t(doc, phase === 'loading' ? 'sessions.loading' :
+        lost ? ['sessions.lost', 'sessions.none'] : 'sessions.none'),
+      legend: legendOf(doc, entries),
+      labels: {
+        unread: t(doc, 'sessions.unread'), progress: t(doc, 'sessions.progress'),
+        pending: (count) => t(doc, count === 1 ? 'sessions.requestsOne' : 'sessions.requests', { count }),
+        omitted: (count) => t(doc, count === 1 ? 'sessions.omittedOne' : 'sessions.omitted', { count }),
+      },
+    });
+  }
+
+  function forget(nodeId: string) {
+    for (const id of ids.get(nodeId)?.values() ?? []) read.delete(id);
+    ids.delete(nodeId);
+    published.delete(nodeId);
+  }
+
+  function publish(nodeId: string, slice: Slice) {
+    phase = 'announced';
+    const last = published.get(nodeId);
+    // Without its workstation the site has no list to give: the last one stays, marked away.
+    if (slice.offline && !slice.rows.size && last) slice = { ...last, offline: true, stale: false, station: '' };
+    else if (!slice.offline) {
+      for (const [id, known] of published) {
+        if (id !== nodeId && !known.stale) continue;
+        if (known.offline && known.rows.size) lost = true;
+        if (id !== nodeId) forget(id);
       }
-    } else {
-      section.append(document.createTextNode(fr ? 'Aucune session' : 'No sessions'));
+      if (slice.rows.size) lost = false;
     }
-    if (omitted) {
-      const note = document.createElement('p');
-      note.textContent = omitted + (fr
-        ? omitted === 1 ? ' session omise' : ' sessions omises'
-        : omitted === 1 ? ' session omitted' : ' sessions omitted');
-      section.append(note);
-    }
-    groups.set(nodeId, group);
-    const activeId = [...targets].find(([, t]) => t.nodeId === activeTarget?.nodeId && t.row.sid === activeTarget.sid)?.[0];
-    Object.assign(parent, { groups: [...groups.values()], activeId, controlled: true, locale: fr ? 'fr' : 'en' });
-    const previous = published.get(nodeId);
-    const focused = previous && [...previous.buttons].find(([, button]) => button === document.activeElement)?.[0];
-    if (previous) previous.section.replaceWith(section);
-    else parent.append(section);
-    published.set(nodeId, { section, rows, omitted, buttons });
-    if (focused) buttons.get(focused)?.focus({ preventScroll: true });
+    const before = ids.get(nodeId);
+    const now = new Map([...slice.rows.values()].map((row) => [share(row), before?.get(share(row)) ?? 'row-' + ++nextId]));
+    const kept = new Set(now.values());
+    for (const id of before?.values() ?? []) if (!kept.has(id)) read.delete(id);
+    ids.set(nodeId, now);
+    published.set(nodeId, slice);
+    if (active?.nodeId === nodeId) active.row = slice.rows.get(active.sid) ?? active.row;
+    draw();
   }
 
   return {
@@ -157,7 +143,9 @@ export function catalogueView(parent: HTMLElement, open: (nodeId: string, row: C
           if (record.partCount !== (stage?.part ?? 0) || (stage && stage.id !== record.snapId) ||
               record.totalRows !== rows.size || !Number.isSafeInteger(record.truncatedRows) || record.truncatedRows < 0) return false;
           pending.delete(nodeId);
-          publish(nodeId, rows, record.truncatedRows);
+          publish(nodeId, {
+            rows, omitted: record.truncatedRows, offline: record.offline === true, station: stationOf((record as Ended).workstationName, nodeId),
+          });
           return true;
         }
         case 'cat.delta': {
@@ -170,36 +158,76 @@ export function catalogueView(parent: HTMLElement, open: (nodeId: string, row: C
             rows.set(row.sid, row);
           }
           if (rows.size > 512) return false;
-          publish(nodeId, rows, slice.omitted);
+          publish(nodeId, { ...slice, rows });
           return true;
         }
       }
     },
-    setActive(next?: { nodeId: string; sid: string }) {
-      const prev = activeTarget;
-      activeTarget = next;
-      for (const id of new Set([prev?.nodeId, next?.nodeId])) {
-        if (!id) continue;
-        const slice = published.get(id);
-        if (slice) publish(id, slice.rows, slice.omitted);
-      }
+    setActive(target?: { readonly nodeId: string; readonly row: CatalogueRow }) {
+      active = target && { nodeId: target.nodeId, sid: target.row.sid, row: target.row, named: target.row, requests: 0 };
+      draw();
     },
-    get linked() { return published.size > 0; },
-    get available() { return [...published.values()].some((slice) => slice.buttons.size > 0); },
+    /** The requests that the open conversation shows. */
+    setRequests(count: number) {
+      if (!active || active.requests === count) return;
+      active.requests = count;
+      draw();
+    },
+    /** The open session, as the list names it, also while its workstation is away. */
+    current() {
+      if (!active) return undefined;
+      const { nodeId, row, requests } = active;
+      return { title: nameOf(doc, active), agent: agentOf(row), state: stateOf({ row, away: published.get(nodeId)?.offline !== false, pending: requests }) };
+    },
+    /** The other sessions that wait for an answer. */
+    get waiting() { return entries.filter((entry) => needsYou(entry) && !isActive(entry.nodeId, entry.row.sid)).length; },
+    get linked() { return linked(); },
+    /** Whether the site has said what it knows: until then, an empty list means nothing. */
+    get announced() { return phase === 'announced'; },
+    /** An empty list says nothing while the page says why. */
+    hush(on: boolean) {
+      if (quiet === on) return;
+      quiet = on;
+      draw();
+    },
+    /** A connection opens. */
+    load() {
+      phase = 'loading';
+      draw();
+    },
+    /** The site had time to speak: what it did not name is not there. */
+    settle() {
+      if (phase !== 'loading') return;
+      phase = 'announced';
+      draw();
+    },
+    /** The name of the only workstation. Among several, each row carries its own. */
+    get station() {
+      const [one, other] = published.values();
+      return one && !other ? one.station : '';
+    },
+    /** The rows on screen, those of an absent workstation included. */
+    get size() { return entries.length; },
+    away(nodeId: string) { return published.get(nodeId)?.offline !== false; },
+    get available() { return entries.some((entry) => !entry.away && openable(entry.row)); },
     row(nodeId: string, sid: string) { return published.get(nodeId)?.rows.get(sid); },
-    button(nodeId: string, sid: string) { return published.get(nodeId)?.buttons.get(sid); },
-    localize() {
-      for (const [id, slice] of published) publish(id, slice.rows, slice.omitted);
-    },
-    clear(preserveActive = false) {
-      if (!preserveActive) activeTarget = undefined;
-      targets.clear();
-      groups.clear();
-      Object.assign(parent, { groups: [], activeId: undefined });
-      published.clear();
+    /** This session, else the open one, else the first one. */
+    focus(nodeId?: string, sid?: string) { return list.focusSession(nodeId !== undefined && sid !== undefined ? idOf(nodeId, sid) : undefined); },
+    localize: draw,
+    /** After a cut the same sessions come back: they stay, marked away. Without `preserve` nothing is kept of them. */
+    clear(preserve = false) {
+      if (preserve) for (const [nodeId, slice] of published) published.set(nodeId, { ...slice, offline: true, stale: true, station: '' });
+      else {
+        active = undefined;
+        ids.clear();
+        read.clear();
+        published.clear();
+        lost = false;
+      }
       pending.clear();
+      phase = 'cut';
       seq = 0;
-      parent.replaceChildren();
+      draw();
     },
   };
 }

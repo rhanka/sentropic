@@ -19,13 +19,15 @@
  * runner-wide latch, not a per-session record.
  */
 
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { resolveShareServingStatePath, type ServingDisabledReason } from "../../../../consent/stop-state.js";
+import { drainHandoffs } from "../../../../conversation/handoff.js";
 
-export const SERVING_STATE_FILENAME = "serving.json" as const;
-
-/** Why the latch exists. `undefined` is the never-latched state. */
-export type ServingDisabledReason = "revocation-ack-unconfirmed";
+export {
+  readRemoteControlServingState, resolveShareServingStatePath, SERVING_STATE_FILENAME,
+  type ServingDisabledReason, type ServingStateRead
+} from "../../../../consent/stop-state.js";
 
 export interface StoredServingState {
   readonly version: 1;
@@ -34,16 +36,6 @@ export interface StoredServingState {
   readonly updatedAt: string;
   /** A latched state can only be cleared by a fresh interactive `up`. */
   readonly requiresFreshUp?: boolean;
-}
-
-export interface ServingStateRead {
-  readonly serving: boolean;
-  readonly reason?: ServingDisabledReason;
-  readonly requiresFreshUp: boolean;
-}
-
-export function resolveShareServingStatePath(root: string): string {
-  return join(root, "remote-control", SERVING_STATE_FILENAME);
 }
 
 function writeAtomic(dir: string, file: string, payload: unknown): void {
@@ -62,36 +54,6 @@ function writeAtomic(dir: string, file: string, payload: unknown): void {
   }
 }
 
-/**
- * Read the latch without trusting a stale positive cache: a missing file is a
- * serving runner (nothing has latched it), but a file that cannot be read is
- * NOT: an unreadable latch refuses serving, exactly like an unreadable store.
- */
-export function readRemoteControlServingState(root: string): ServingStateRead {
-  const file = resolveShareServingStatePath(root);
-  if (!existsSync(file)) return { serving: true, requiresFreshUp: false };
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(readFileSync(file, "utf8"));
-  } catch {
-    // Unreadable latch: refuse rather than assume the safe value is `true`.
-    return { serving: false, reason: "revocation-ack-unconfirmed", requiresFreshUp: true };
-  }
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    return { serving: false, reason: "revocation-ack-unconfirmed", requiresFreshUp: true };
-  }
-  const rec = parsed as Record<string, unknown>;
-  if (rec["version"] !== 1 || typeof rec["serving"] !== "boolean") {
-    return { serving: false, reason: "revocation-ack-unconfirmed", requiresFreshUp: true };
-  }
-  if (rec["serving"] === true) return { serving: true, requiresFreshUp: false };
-  return {
-    serving: false,
-    reason: "revocation-ack-unconfirmed",
-    requiresFreshUp: true
-  };
-}
-
 /** Latch the runner closed after a revocation whose cleanup was not confirmed. */
 export function disableRemoteControlServing(root: string, now: number = Date.now()): StoredServingState {
   const dir = join(root, "remote-control");
@@ -102,7 +64,9 @@ export function disableRemoteControlServing(root: string, now: number = Date.now
     updatedAt: new Date(now).toISOString(),
     requiresFreshUp: true
   };
+  drainHandoffs(root, "immediate");
   writeAtomic(dir, resolveShareServingStatePath(root), state);
+  drainHandoffs(root, "immediate");
   return state;
 }
 

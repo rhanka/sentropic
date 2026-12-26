@@ -7,6 +7,7 @@ import { generateKeyPairSync, sign } from 'node:crypto';
 import { resolve } from 'node:path';
 import type { TestContext } from 'node:test';
 import type pg from 'pg';
+import { computeKeyFingerprint } from '../../src/server/control-state-store.ts';
 import { createEnrollmentStore } from '../../src/server/enrollment-store.ts';
 import { canonicalBytes } from '../../src/server/jcs-wire.ts';
 import { liveRuntime } from './live/runtime.ts';
@@ -152,6 +153,17 @@ export async function exerciseEnrollment(t: TestContext, db: pg.Client, database
     clientMeta: { clientVersion: '1.0', platform: 'linux', arch: 'x64' } };
   assert.equal((await postNode('refresh', signRefreshRequest(renewal, laptop.privateKey))).status, 401);
   const signedRenewal = signRefreshRequest(renewal, key.privateKey);
+  await db.query('update remote.v1_control_state set killed=true, revoked_node_fingerprints=array[$1]::text[]',
+    [computeKeyFingerprint(key.publicKey)]);
+  assert.equal((await postNode('refresh', signedRenewal)).status, 403);
+  await db.query("update remote.v1_control_state set revoked_node_fingerprints='{}', quarantined=true");
+  assert.equal((await postNode('refresh', signedRenewal)).status, 403);
+  await db.query("update remote.v1_control_state set quarantined=false, killed=true");
+  const held = await postNode('refresh', signedRenewal);
+  assert.equal(held.status, 503);
+  assert.equal(held.headers.get('retry-after'), '5');
+  assert.deepEqual(await held.json(), { code: 'refresh-unavailable', retryable: true, retryAfterSec: 5 });
+  await db.query("update remote.v1_control_state set killed=false");
   const renewed = parseRefreshOutcome(await (await postNode('refresh', signedRenewal)).json());
   assert.ok(renewed);
   assert.equal(renewed.hardExpiresAt, approved.hardExpiresAt);
@@ -161,6 +173,11 @@ export async function exerciseEnrollment(t: TestContext, db: pg.Client, database
   await workstation(t, peer('er_unknown'), [], 'err');
   await workstation(t, live, []);
   const active = await workstation(t, peer(approved.enrolmentRef), []);
+  const [ready] = active.all('ready');
+  const hard = Math.min(config.v1ExpiresAtMs, Date.parse(renewed.hardExpiresAt), Date.parse(renewed.refreshExpiresAt));
+  assert.ok(Date.parse(renewed.linkAuthExpiresAt) < hard);
+  assert.equal(Date.parse(ready.hardExpiresAt), hard, 'a renewable link deadline cannot end the worker');
+  assert.ok(ready.authorityExpiresAtMs <= Date.parse(renewed.linkAuthExpiresAt));
   const sql = 'update remote.cme_enrolments set accepted_services=$1 where node_id=$2';
   await db.query(sql, [['pages'], nodeId]);
   assert.equal(await status(statusRequest('status-00000000002')), 'unknown');
@@ -212,9 +229,90 @@ export async function exerciseEnrollment(t: TestContext, db: pg.Client, database
   assert.equal((await probe('/startupz')).status, 200);
   await db.query('alter table remote.cme_enrolments rename accepted_services to missing');
   try {
-    assert.equal((await probe('/startupz')).status, 503);
+    assert.equal((await probe('/startupz')).status, 200);
+    assert.equal((await (await probe('/healthz/control')).json()).pg, false);
     assert.equal((await probe('/readyz')).status, 200, 'emergency controls remain reachable');
   } finally {
     await db.query('alter table remote.cme_enrolments rename missing to accepted_services');
   }
+}
+
+export type RenewalDenial = 'none' | 'revoked' | 'mesh-ban' | 'corrupt-fingerprint' | 'site-ban' | 'lookup-throws';
+
+/**
+ * §2 matrix. A signed renewal of the site's pinned enrolment, minted while the
+ * site is healthy, then the control singleton is removed (except for the
+ * thrown lookup) and one independent denial applied. A denial gives 403, a
+ * healthy key the retryable 503, and neither consumes the nonce nor extends
+ * the link. The healthy request succeeds once the saved row is restored.
+ */
+export async function exerciseRenewalWithoutControl(t: TestContext, db: pg.Client,
+  database: { app: string; writer: string }, denial: RenewalDenial) {
+  const live = await liveRuntime(t, { REMOTE_UI_DIST_DIR: resolve('src/ui/shell') }, database);
+  const { config, publicPort, clock } = live;
+  const { meshId, endpoint } = config.base;
+  const postNode = (path: string, body: unknown) => fetch('http://127.0.0.1:' + publicPort + '/enrolment/v1/' + path, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+  });
+  const binding = { meshId, endpoint, tenantId: config.tenantId, nodeId: config.nodeId, enrolmentRef: config.enrollmentRef };
+  // The first workstation dial initializes the enrolment store and its seed.
+  await workstation(t, live, []);
+  const lease = parseRefreshChallengeOutcome(await (await postNode('refresh/challenge', binding)).json());
+  assert.ok(lease);
+  const signed = signRefreshRequest({ ...binding, clientTime: new Date(clock.now()).toISOString(), refreshNonce: lease.refreshNonce,
+    clientMeta: { clientVersion: '1.0', platform: 'linux', arch: 'x64' } }, live.privateKey);
+  const facts = async () => ({
+    enrolment: (await db.query('select link_auth_expires_at, last_refreshed_at from remote.cme_enrolments where enrolment_ref=$1',
+      [config.enrollmentRef])).rows,
+    nonces: Number((await db.query('select count(*) from remote.cme_consumed_refresh_nonces')).rows[0].count),
+  });
+  const before = await facts();
+  const [saved] = (await db.query('select to_jsonb(c) as row from remote.v1_control_state c')).rows;
+  assert.ok(saved);
+  if (denial !== 'lookup-throws') await db.query('delete from remote.v1_control_state');
+  const fp = computeKeyFingerprint(config.publicKey);
+  if (denial === 'revoked') await db.query("update remote.cme_enrolments set status='revoked' where enrolment_ref=$1", [config.enrollmentRef]);
+  if (denial === 'mesh-ban') {
+    const [row] = (await db.query('select public_key, fingerprint from remote.cme_enrolments where enrolment_ref=$1', [config.enrollmentRef])).rows;
+    await db.query('insert into remote.cme_revoked_public_keys (public_key, fingerprint, revoked_at, reason) values ($1,$2,$3,$4)',
+      [Buffer.from(row.public_key, 'base64').toString('base64url'), row.fingerprint, new Date(clock.now()).toISOString(), 'owner']);
+  }
+  if (denial === 'corrupt-fingerprint') {
+    await db.query("update remote.cme_enrolments set fingerprint='corrupt' where enrolment_ref=$1", [config.enrollmentRef]);
+  }
+  // A ban this process merged earlier survives the loss of the row.
+  if (denial === 'site-ban') live.controlState.mergeRow?.({ revoked_node_fingerprints: [fp] });
+  if (denial === 'lookup-throws') await db.query('alter table remote.cme_enrolments rename accepted_services to missing');
+  try {
+    const reply = await postNode('refresh', signed);
+    if (denial === 'none' || denial === 'lookup-throws') {
+      assert.equal(reply.status, 503);
+      assert.equal(reply.headers.get('retry-after'), '5');
+      assert.deepEqual(await reply.json(), { code: 'refresh-unavailable', retryable: true, retryAfterSec: 5 });
+    } else {
+      assert.equal(reply.status, 403);
+      assert.deepEqual(await reply.json(), { code: 'refresh-refused' });
+    }
+  } finally {
+    if (denial === 'lookup-throws') await db.query('alter table remote.cme_enrolments rename missing to accepted_services');
+  }
+  assert.deepEqual(await facts(), before, 'a refusal neither consumes the nonce nor extends the link');
+  if (denial === 'revoked') {
+    const reader = createEnrollmentStore(config, database.app, { isReady: () => true, append: async () => {} }, clock.now, () => {});
+    try {
+      assert.equal(await reader.lookup(config.nodeId, config.enrollmentRef), undefined);
+    } finally {
+      await reader.close();
+    }
+  }
+  if (denial !== 'none') return;
+  await db.query('insert into remote.v1_control_state select * from jsonb_populate_record(null::remote.v1_control_state, $1)', [saved.row]);
+  const renewed = await postNode('refresh', signed);
+  assert.equal(renewed.status, 200);
+  assert.ok(parseRefreshOutcome(await renewed.json()));
+  const spent = await facts();
+  assert.equal(spent.nonces, before.nonces + 1);
+  // The replay is refused and changes nothing.
+  assert.ok([401, 403].includes((await postNode('refresh', signed)).status), 'the restored request is spent once');
+  assert.deepEqual(await facts(), spent);
 }

@@ -48,7 +48,7 @@ export async function checkRemote(target: CheckTarget, timeoutMs = checkTimeoutM
   return { state: serving ? 'serving' : 'unavailable', ready };
 }
 
-export function createHealthServer(supervisor: Pick<Supervisor, 'started' | 'ready' | 'status'>): Server {
+export function createHealthServer(supervisor: Pick<Supervisor, 'started' | 'ready' | 'status' | 'heap'>): Server {
   return createServer((req, res) => {
     const send = (status: number, body?: unknown) => {
       res.writeHead(status, { 'Cache-Control': 'no-store', 'Content-Type': 'application/json; charset=utf-8' });
@@ -60,6 +60,7 @@ export function createHealthServer(supervisor: Pick<Supervisor, 'started' | 'rea
       case '/startupz': send(supervisor.started() ? 200 : 503); return;
       case '/readyz': send(supervisor.ready() ? 200 : 503); return;
       case '/functions': send(200, { functions: supervisor.status() }); return;
+      case '/heap': send(200, { functions: supervisor.heap() }); return;
       default: send(404);
     }
   });

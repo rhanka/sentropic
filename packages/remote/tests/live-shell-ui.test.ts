@@ -2,18 +2,47 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { test } from 'node:test';
+import type { TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { GONE_MS } from '../src/ui/catalogue/absence.ts';
 import { mountRemote } from '../src/ui/catalogue/index.ts';
+import { restartCommands, shellQuoted } from '../src/ui/catalogue/empty.ts';
+import type { SiteConnection } from '../src/ui/catalogue/empty.ts';
 import type { ConnectionState } from '../src/ui/catalogue/index.ts';
-import { AUTH_REPROBE_DELAYS_MS, bootstrapRemoteShell, sessionUnavailableCopy } from '../src/ui/shell/app.ts';
+import { messages } from '../src/ui/i18n/messages.ts';
+import { AUTH_REPROBE_DELAYS_MS, bootstrapRemoteShell } from '../src/ui/shell/app.ts';
 import type { RemoteShellSessionInfo } from '../src/ui/shell/app.ts';
+import { RETURN_PAUSE_MS } from '../src/ui/terminal/submission.ts';
 import {
-  address, assertCspCleanHtml, assertNoDomHtmlSinks, browserFixture, button, opened, snapshotEnd, snapshotPart, work,
+  address, assertCspCleanHtml, assertNoDomHtmlSinks, browserFixture, button, opened, snapshotEnd, snapshotPart, speak, work,
 } from './fixtures/ui/browser.ts';
+import { same } from './fixtures/ui/same.ts';
+import { flow } from './fixtures/ui/site.ts';
 
 const sessionOk: RemoteShellSessionInfo = {
   userId: 'owner-1', email: 'owner@sent-tech.ca', tenantId: 'sentropic', expiresAt: 1_900_000_000_000,
 };
+
+const siteConnection: SiteConnection = {
+  endpoint: 'wss://remote.example/trunk/v1',
+  meshId: 'site-test',
+  tenantId: 'tenant-test',
+  enrolmentRef: 'enrol-test',
+};
+const restartText = [
+  "export H2A_REMOTE_MESH_ID='site-test'",
+  "export H2A_REMOTE_TENANT_ID='tenant-test'",
+  "export H2A_REMOTE_ENDPOINT='wss://remote.example/trunk/v1'",
+  "export H2A_REMOTE_ENROLMENT_REF='enrol-test'",
+  'h2a remote down',
+  'h2a remote up --confirm up',
+].join('\n');
+
+/** What the site says of itself: it serves, unless a lock or `more` says the contrary. */
+const connState = (latches: readonly ('killed' | 'quarantined')[], more: object = {}) => ({
+  t: 'conn.state', ch: 0, mode: latches.length ? 'restricted' : 'full', control: latches[0] ?? 'active', controlGrant: false, latches,
+  brokerFencePending: false, persisted: true, stateGeneration: null, ...more,
+}) as never;
 
 function makeFetch(responses: Record<string, { status: number; body?: unknown }>) {
   const calls: { url: string; method: string; credentials?: RequestCredentials }[] = [];
@@ -22,7 +51,9 @@ function makeFetch(responses: Record<string, { status: number; body?: unknown }>
     const method = (init?.method ?? 'GET').toUpperCase();
     calls.push({ url, method, credentials: init?.credentials });
     const match = responses[`${method} ${url}`] ?? { status: 404 };
-    return new Response(match.body === undefined ? null : JSON.stringify(match.body), {
+    // An answer to a stop names the one it answers.
+    const orderId = new Headers(init?.headers).get('idempotency-key') ?? undefined;
+    return new Response(match.body === undefined ? null : JSON.stringify({ ...match.body as object, orderId }), {
       status: match.status, headers: { 'content-type': 'application/json' },
     });
   }) as typeof fetch;
@@ -63,7 +94,8 @@ function scriptedSessionFetch(outcomes: (number | 'network' | 'malformed')[]) {
 }
 const settleProbe = () => new Promise((resolve) => setTimeout(resolve, 0));
 function unavailableCopy(root: HTMLElement) {
-  return sessionUnavailableCopy[root.ownerDocument.documentElement.lang === 'en' ? 'en' : 'fr'];
+  const lang = root.ownerDocument.documentElement.lang === 'fr' ? 'fr' : 'en';
+  return { message: messages['session.unavailable'][lang], retry: messages['session.retry'][lang] };
 }
 test('should redirect exactly once per page load even if a second probe also answers 401', async (t) => {
   const fixture = desktopFixture();
@@ -86,7 +118,7 @@ test('should show an inert retry message without redirecting on 503 and network 
     assert.deepEqual(fixture.redirects, []);
     assert.equal(fixture.sockets.length, 0);
     assert.equal(fixture.root.querySelector('[role="alert"]')!.textContent, copy.message);
-    assert.equal(fixture.root.querySelector('[style]'), null);
+    same(fixture.root.querySelector('[style]'), null);
 
     const retry = button(fixture.root, copy.retry);
     retry.click();
@@ -95,13 +127,14 @@ test('should show an inert retry message without redirecting on 503 and network 
     assert.equal(calls(), 2);
     assert.deepEqual(fixture.redirects, []);
     assert.equal(fixture.root.querySelector('[role="alert"]')!.textContent, copy.message);
-    assert.equal(fixture.window.document.activeElement, button(fixture.root, copy.retry));
+    same(fixture.root.ownerDocument.activeElement, button(fixture.root, copy.retry));
 
     button(fixture.root, copy.retry).click();
     await settleProbe();
     assert.equal(calls(), 3);
     assert.deepEqual(fixture.redirects, []);
-    assert.equal(fixture.root.querySelector('[role="alert"]'), null);
+    // The account menu keeps the place of its own alert, out of sight until a sign-out fails.
+    assert.equal(fixture.root.querySelectorAll('[role="alert"]:not([hidden])').length, 0);
     assert.equal(button(fixture.root, 'Sign out').hidden, false);
     assert.equal(fixture.sockets.length, 1);
   }
@@ -127,7 +160,7 @@ test('should never redirect on repeated probe failures and redirect once when a 
   assert.equal(fixture.root.childElementCount, 0);
   assert.equal(fixture.sockets.length, 0);
 });
-test('should keep the session and not redirect when a reconnect re-probe fails transiently', async (t) => {
+test('should keep the session, and say nothing of it, when a page that was cut cannot ask the site about it', async (t) => {
   const fixture = desktopFixture();
   const { fetchImpl, calls } = scriptedSessionFetch([200, 503, 'network']);
   const shell = await bootstrapRemoteShell(fixture.root, {
@@ -140,12 +173,70 @@ test('should keep the session and not redirect when a reconnect re-probe fails t
   assert.equal(calls(), 2);
   assert.deepEqual(fixture.redirects, []);
   assert.equal(button(fixture.root, 'Sign out').hidden, false);
-  assert.match(fixture.root.textContent!, new RegExp(unavailableCopy(fixture.root).message));
+  assert.doesNotMatch(fixture.root.textContent!, new RegExp(unavailableCopy(fixture.root).message));
 });
 function scheduledTimers() {
   const timers: { delayMs: number; fn: () => void }[] = [];
   return { timers, schedule(delayMs: number, fn: () => void) { timers.push({ delayMs, fn }); return () => {}; } };
 }
+const ok = () => new Response(JSON.stringify(sessionOk), { status: 200 });
+const unavailable = () => new Response(null, { status: 503 });
+/** A page that is loaded, then refused. Each of its questions about the session waits for the answer that the test gives. */
+async function questioned(t: TestContext) {
+  const fixture = desktopFixture();
+  const questions: ((response: Response) => void)[] = [];
+  let loaded = false;
+  const fetchImpl = (async (url: string) => {
+    if (url !== '/auth/session') return new Response(null, { status: 404 });
+    if (loaded) return new Promise<Response>((resolve) => { questions.push(resolve); });
+    loaded = true;
+    return ok();
+  }) as unknown as typeof fetch;
+  const { timers, schedule } = scheduledTimers();
+  const shell = await bootstrapRemoteShell(fixture.root, { fetchImpl, connect: fixture.connect, terminal: fixture.terminal, schedule });
+  t.after(async () => { shell.dispose(); await fixture.window.happyDOM.close(); });
+  /** Whether the page doubts the session, after this answer to its last question, or to an older one. */
+  const doubted = async (answer?: Response, question = questions.length - 1) => {
+    if (answer) questions[question](answer);
+    await flow();
+    return fixture.root.textContent!.includes(unavailableCopy(fixture.root).message);
+  };
+  fixture.sockets[0].ready();
+  /** The site refuses this session on its last link, as it does when it cannot verify it. */
+  const refused = () => fixture.sockets.at(-1)!.handlers.close({ code: 1008 });
+  return { fixture, timers, doubted, refused, again: () => button(fixture.root, 'Reconnect').click() };
+}
+test('should take back its doubt about the session as soon as something proves that it works', async (t) => {
+  const { fixture, timers, doubted, refused, again } = await questioned(t);
+  refused();
+  assert.equal(await doubted(unavailable()), true);
+  again();
+  fixture.sockets[1].ready();
+  assert.equal(await doubted(), false, 'the site has accepted the page again');
+  refused();
+  again();
+  fixture.sockets[2].ready();
+  assert.equal(await doubted(unavailable()), false, 'an answer to the question of before comes too late');
+  refused();
+  assert.equal(await doubted(unavailable()), true);
+  timers.at(-1)!.fn();
+  assert.equal(await doubted(ok()), false, 'the site knows the session, its link is not back yet');
+});
+test('should believe the newest question about the session that has an answer, whatever comes late', async (t) => {
+  const { doubted, refused, again } = await questioned(t);
+  // Each try that fails asks again, before the former question has its answer.
+  refused();
+  for (let time = 1; time < 6; time++) {
+    again();
+    refused();
+  }
+  assert.equal(await doubted(unavailable(), 1), true);
+  assert.equal(await doubted(ok(), 0), true, 'it worked before this doubt');
+  assert.equal(await doubted(ok(), 3), false, 'it works since');
+  assert.equal(await doubted(unavailable(), 2), false, 'it did not work before');
+  assert.equal(await doubted(unavailable(), 4), true);
+  assert.equal(await doubted(ok(), 5), false);
+});
 test('should re-probe on a bounded backoff after an auth close probe fails transiently and resume on 200', async (t) => {
   const fixture = desktopFixture();
   const { fetchImpl, calls } = scriptedSessionFetch([200, 503, 'network', 200]);
@@ -172,25 +263,31 @@ test('should re-probe on a bounded backoff after an auth close probe fails trans
   assert.doesNotMatch(fixture.root.textContent!, new RegExp(message));
   assert.deepEqual(fixture.redirects, []);
 });
-test('should stop automatic re-probes after the bounded backoff when an auth close probe keeps failing', async (t) => {
+test('should go on asking about the session, every 30 s at most, as long as the site cannot answer', async (t) => {
   const fixture = desktopFixture();
-  const { fetchImpl, calls } = scriptedSessionFetch([200, 503, 'network', 502, 503, 503]);
+  const { fetchImpl, calls } = scriptedSessionFetch([200, ...Array.from({ length: 8 }, () => [503, 'network'] as const).flat(), 200]);
   const { timers, schedule } = scheduledTimers();
   const shell = await bootstrapRemoteShell(fixture.root, { fetchImpl, connect: fixture.connect, terminal: fixture.terminal, schedule });
   t.after(async () => { shell.dispose(); await fixture.window.happyDOM.close(); });
   fixture.sockets[0].ready();
   fixture.sockets[0].handlers.close({ code: 1008 });
   await settleProbe();
-  for (let fired = 0; fired < timers.length; fired++) {
+  const { message } = unavailableCopy(fixture.root);
+  for (let fired = 0; fired < 15; fired++) {
+    assert.match(fixture.root.textContent!, new RegExp(message));
     timers[fired].fn();
     await settleProbe();
   }
-  assert.deepEqual(timers.map((timer) => timer.delayMs), AUTH_REPROBE_DELAYS_MS);
-  assert.equal(calls(), 2 + AUTH_REPROBE_DELAYS_MS.length);
-  assert.equal(fixture.sockets.length, 1);
-  assert.deepEqual(fixture.redirects, []);
+  assert.deepEqual(timers.map((timer) => timer.delayMs), [...AUTH_REPROBE_DELAYS_MS, ...Array.from({ length: 12 }, () => 30_000)]);
   assert.equal(button(fixture.root, 'Sign out').hidden, false);
-  assert.match(fixture.root.textContent!, new RegExp(unavailableCopy(fixture.root).message));
+  // Then it answers: the page goes on by itself.
+  timers[15].fn();
+  await settleProbe();
+  assert.equal(calls(), 18);
+  assert.doesNotMatch(fixture.root.textContent!, new RegExp(message));
+  timers.at(-1)!.fn();
+  assert.equal(fixture.sockets.length, 2);
+  assert.deepEqual(fixture.redirects, []);
 });
 test('should redirect exactly once when an auth close re-probe answers 401 after a transient failure', async (t) => {
   const fixture = desktopFixture();
@@ -219,7 +316,9 @@ test('should keep split-pane open on desktop, update cat.delta badges in-place, 
   desktop.sockets[0].emit(snapshotPart(1, 'desk', 's1', [row]));
   desktop.sockets[0].emit(snapshotEnd(2, 'desk', 's1'));
   assert.match(desktop.root.textContent!, /sentropic/);
-  assert.match(desktop.root.textContent!, /claude.*au travail/s);
+  const sign = () => button(desktop.root, row.name!).querySelector('[role="img"]')!.getAttribute('aria-label');
+  assert.match(desktop.root.textContent!, /Build review.*Claude/s);
+  assert.equal(sign(), 'session open');
   button(desktop.root, row.name!).click();
   desktop.sockets[0].emit(opened);
   const list = desktop.root.querySelector<HTMLElement>('aside[aria-labelledby=session-list-heading]')!;
@@ -227,7 +326,7 @@ test('should keep split-pane open on desktop, update cat.delta badges in-place, 
   assert.equal(desktop.root.querySelector<HTMLElement>('#terminal-panel')!.hidden, false);
   assert.ok(desktop.root.querySelector('[aria-current="true"]'));
   desktop.sockets[0].emit({ t: 'cat.delta', ch: 1, catSeq: 3, nodeId: 'desk', upserts: [{ ...row, workStatus: 'idle' }], removes: [] });
-  assert.match(list.textContent!, /claude.*idle/s);
+  assert.equal(sign(), 'idle');
   assert.equal(desktop.surfaces[0].disposed, false);
   assert.ok(desktop.root.querySelector('[aria-label="Terminal output"]'));
   const mobile = browserFixture();
@@ -241,7 +340,7 @@ test('should keep split-pane open on desktop, update cat.delta badges in-place, 
   button(mobile.root, 'Close terminal').click();
   assert.equal(mobile.root.querySelector<HTMLElement>('aside[aria-labelledby=session-list-heading]')!.hidden, false);
 });
-test('should fence quick-prompt bar by control lease and send UTF-8 line with CR', async (t) => {
+test('should fence quick-prompt bar by control lease and send a UTF-8 line, then its return', async (t) => {
   const fixture = desktopFixture();
   const { fetchImpl } = makeFetch({ 'GET /auth/session': { status: 200, body: sessionOk } });
   const shell = await bootstrapRemoteShell(fixture.root, { fetchImpl, connect: fixture.connect, terminal: fixture.terminal });
@@ -252,29 +351,38 @@ test('should fence quick-prompt bar by control lease and send UTF-8 line with CR
   button(fixture.root, work.name!).click();
   fixture.sockets[0].emit(opened);
   const input = fixture.root.querySelector<HTMLInputElement>('input[aria-label="Send line to terminal"]')!;
-  assert.equal(input.disabled, true);
-  for (const label of ['Send', '1', '2', '3', 'Esc', 'Tab', '↑', '↓', 'Ctrl-C', 'Enter']) assert.equal(button(fixture.root, label).disabled, true);
+  const keys = ['1', '2', '3', 'Esc', 'Tab', '↑', '↓', 'Ctrl-C', 'Enter'];
+  const off = (...labels: string[]) => labels.map((label) => button(fixture.root, label).disabled);
+  const send = input.form!.querySelector('button')!;
+  assert.deepEqual([input.disabled, send.textContent, send.disabled], [false, 'Take control and send', false], 'a text can be written before control');
+  assert.ok(off(...keys).every(Boolean));
   button(fixture.root, 'Take control').click();
   fixture.sockets[0].emit({ ...address, t: 'term.ctl.state', state: 'granted', epoch: 1 });
-  assert.equal(input.disabled, false);
+  assert.ok(!off('Send', ...keys).some(Boolean));
   input.value = 'yes';
   input.form!.dispatchEvent(new fixture.window.Event('submit', { bubbles: true, cancelable: true }));
   const inputs = () => fixture.sockets[0].sent.filter((record) => record.t === 'term.in');
   assert.equal(inputs()[0].origin, 'user');
-  assert.equal(inputs()[0].dataB64, btoa('yes\r'));
+  assert.equal(inputs()[0].dataB64, btoa('yes'));
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  fixture.sockets[0].emit({ t: 'term.in.ack', ch: 2, inSeq: 1, result: 'applied' });
+  t.mock.timers.tick(RETURN_PAUSE_MS);
+  assert.equal(inputs()[1].dataB64, btoa('\r'));
+  fixture.sockets[0].emit({ t: 'term.in.ack', ch: 2, inSeq: 2, result: 'applied' });
   assert.equal(input.value, '');
   button(fixture.root, '1').click();
-  assert.equal(inputs()[1].dataB64, btoa('1'));
-  fixture.sockets[0].emit({ t: 'term.in.ack', ch: 2, inSeq: 1, result: 'uncertain' });
-  assert.equal(input.disabled, true);
+  assert.equal(inputs()[2].dataB64, btoa('1'));
+  fixture.sockets[0].emit({ t: 'term.in.ack', ch: 2, inSeq: 3, result: 'uncertain' });
+  assert.ok(off('Send', ...keys).every(Boolean));
   fixture.sockets[0].emit({ ...address, t: 'term.ctl.state', state: 'taken-back', epoch: 1 });
-  assert.equal(input.disabled, true);
+  assert.deepEqual([send.textContent, send.disabled], ['Send', true], 'the person looks at the terminal first');
+  assert.ok(off(...keys).every(Boolean));
 });
 test('should reconnect with bounded backoff, confirm Stop all, and build CSP-clean bundle', async (t) => {
   const fixture = desktopFixture();
   const { fetchImpl, calls } = makeFetch({
     'GET /auth/session': { status: 200, body: sessionOk },
-    'POST /api/v1/kill': { status: 200, body: { fenced: true, persisted: true, workstationAcked: true, stateGeneration: '12' } },
+    'POST /api/v1/kill': { status: 200, body: { ok: true, fenced: true, persisted: true, enforced: true, stateGeneration: '12' } },
   });
   const delays: number[] = [];
   const callbacks: (() => void)[] = [];
@@ -285,23 +393,16 @@ test('should reconnect with bounded backoff, confirm Stop all, and build CSP-cle
   t.after(async () => { shell.dispose(); await fixture.window.happyDOM.close(); });
   fixture.sockets[0].ready();
   for (let i = 0; i < 6; i++) { fixture.sockets.at(-1)!.handlers.close(); callbacks.at(-1)!(); }
-  assert.deepEqual(delays, [1000, 2000, 4000, 8000, 15000, 15000]);
+  assert.deepEqual(delays, [1000, 2000, 4000, 4000, 4000, 4000]);
   fixture.sockets.at(-1)!.ready();
   fixture.sockets.at(-1)!.handlers.close();
   assert.equal(delays.at(-1), 1000);
-  button(fixture.root, 'Stop all remote control').click();
+  button(fixture.root, 'Stop all').click();
   assert.equal(calls.some((call) => call.url === '/api/v1/kill'), false);
   button(fixture.root, 'Confirm stop all').click();
   await new Promise((resolve) => setTimeout(resolve, 0));
   assert.ok(calls.some((call) => call.method === 'POST' && call.url === '/api/v1/kill' && call.credentials === 'same-origin'));
-  // The status line is derived from the three stop facts, not an absolute claim.
-  assert.match(fixture.root.textContent!, /Arrêt actif sur ce broker\. Arrêt enregistré\. Poste de travail confirmé\./);
-  // The three kill facts render as separate lines, with the generation as a decimal string.
-  const facts = [...fixture.root.querySelectorAll<HTMLElement>('.remote-kill-facts p')].map((p) => p.textContent);
-  assert.ok(facts.includes('Arrêt actif sur ce broker.'));
-  assert.ok(facts.includes('Arrêt enregistré.'));
-  assert.ok(facts.includes('Poste de travail confirmé.'));
-  assert.ok(facts.some((line) => line === "Génération d'état : 12"));
+  assert.match(fixture.root.querySelector('.remote-latch-banner')!.textContent!, /^You stopped everything/);
   assert.equal(fixture.window.localStorage.length + fixture.window.sessionStorage.length, 0);
   const result = spawnSync(process.execPath, [fileURLToPath(new URL('../build.mjs', import.meta.url))], { encoding: 'utf8' });
   assert.equal(result.status, 0, result.stderr);
@@ -367,13 +468,15 @@ test('should keep open terminal across reconnect, send resume from last seq and 
   const input = fixture.root.querySelector<HTMLInputElement>('input[aria-label="Send line to terminal"]')!;
   fixture.surfaces[0].callbacks.key('a');
   first.emit({ t: 'term.in.ack', ch: 2, inSeq: 1, result: 'applied' });
-  assert.equal(input.disabled, false);
+  const closed = () => ['Send', 'Esc'].map((label) => button(fixture.root, label).disabled);
+  assert.deepEqual(closed(), [false, false]);
+  input.value = 'written before the cut';
 
   first.handlers.close();
   assert.equal(fixture.surfaces.length, 1);
   assert.equal(fixture.surfaces[0].disposed, false);
   assert.ok(fixture.root.querySelector('#terminal-panel > section'));
-  assert.equal(input.disabled, true);
+  assert.deepEqual(closed(), [true, true]);
 
   callbacks.at(-1)!();
   assert.equal(fixture.sockets.length, 2);
@@ -381,6 +484,7 @@ test('should keep open terminal across reconnect, send resume from last seq and 
   assert.equal(fixture.surfaces[0].disposed, false);
   const second = fixture.sockets[1];
   second.ready();
+  second.serves();
   assert.deepEqual(second.sent.find((record) => record.t === 'resume'), {
     t: 'resume', ch: 2, nodeId: 'desk', sid: work.sid,
     generation: address.generation, incarnation: address.incarnation,
@@ -392,9 +496,11 @@ test('should keep open terminal across reconnect, send resume from last seq and 
   second.emit({ ...opened, controllerEpoch: 1, holderKind: 'remote', latestSeq: 3 });
   assert.ok(second.sent.some((record) => record.t === 'credit' && record.ch === 2));
   assert.match(fixture.root.textContent!, /Checking input delivery/);
-  assert.equal(input.disabled, true);
+  assert.equal(button(fixture.root, 'Esc').disabled, true);
   second.emit({ ...address, t: 'term.in.synced', epoch: 1, syncedThroughInSeq: 1, evicted: false });
-  assert.equal(input.disabled, false);
+  assert.deepEqual(closed(), [false, false]);
+  assert.equal(input.value, 'written before the cut');
+  assert.deepEqual(second.sent.filter((record) => record.t === 'term.in'), [], 'it waits for the person');
   second.emit({ ...address, t: 'term.out', firstSeq: 3, lastSeq: 3, seg: 1, segLast: true, dataB64: btoa('ld!') });
   assert.equal(fixture.surfaces[0].chunks.map((bytes) => new TextDecoder().decode(bytes)).join(''), 'hello world!');
 });
@@ -417,9 +523,10 @@ test('should end terminal and not schedule reconnect on socket close when autoRe
   socket.handlers.close();
   assert.equal(scheduled, 0);
   assert.equal(states.at(-1), 'closed');
-  assert.match(fixture.root.textContent!, /Connection closed/);
+  assert.match(fixture.root.textContent!, /Disconnected/);
   assert.equal(button(fixture.root, 'Reconnect').hidden, false);
-  assert.equal(fixture.root.querySelector<HTMLInputElement>('input[aria-label="Send line to terminal"]')!.disabled, true);
+  assert.equal(fixture.root.querySelector<HTMLInputElement>('input[aria-label="Send line to terminal"]')!.readOnly, true);
+  assert.equal(button(fixture.root, 'Send').disabled, true);
 });
 test('should re-probe /auth/session on every reconnect and redirect to login when session is gone', async (t) => {
   const fixture = desktopFixture();
@@ -463,7 +570,7 @@ test('should re-probe /auth/session on every reconnect and redirect to login whe
   assert.equal(cancelled, true);
   assert.equal(fixture.surfaces[0].disposed, true);
   assert.deepEqual(fixture.redirects, ['/auth/login']);
-  assert.doesNotMatch(fixture.root.textContent!, /Stop all remote control|Sign out/);
+  assert.doesNotMatch(fixture.root.textContent!, /Stop all|Sign out/);
   assert.equal(fixture.sockets.length, 2);
 });
 test('should re-probe /auth/session immediately on server auth close codes and fail closed', async (t) => {
@@ -517,7 +624,7 @@ test('should disarm Stop all confirmation on reconnect so stale arming cannot tr
   const fixture = desktopFixture();
   const { fetchImpl, calls } = makeFetch({
     'GET /auth/session': { status: 200, body: sessionOk },
-    'POST /api/v1/kill': { status: 200, body: { fenced: true, persisted: true, workstationAcked: false, stateGeneration: '9' } },
+    'POST /api/v1/kill': { status: 200, body: { ok: true, fenced: true, persisted: true, enforced: true, stateGeneration: '9' } },
   });
   const shell = await bootstrapRemoteShell(fixture.root, {
     fetchImpl, connect: fixture.connect, terminal: fixture.terminal,
@@ -525,13 +632,13 @@ test('should disarm Stop all confirmation on reconnect so stale arming cannot tr
   });
   t.after(async () => { shell.dispose(); await fixture.window.happyDOM.close(); });
   fixture.sockets[0].ready();
-  button(fixture.root, 'Stop all remote control').click();
+  button(fixture.root, 'Stop all').click();
   const confirmPanel = fixture.root.querySelector<HTMLElement>('[role="group"][aria-label="Confirm stop all"]')!;
   assert.equal(confirmPanel.hidden, false);
 
   fixture.sockets[0].handlers.close();
   assert.equal(confirmPanel.hidden, true);
-  assert.equal(button(fixture.root, 'Stop all remote control').disabled, false);
+  assert.equal(button(fixture.root, 'Stop all').disabled, false);
   button(fixture.root, 'Confirm stop all').click();
   await new Promise((resolve) => setTimeout(resolve, 0));
   assert.equal(calls.some((call) => call.url === '/api/v1/kill'), false);
@@ -556,20 +663,20 @@ test('should keep session mounted on failed Sign out and return to sign-in only 
   t.after(async () => { shell.dispose(); await fixture.window.happyDOM.close(); });
   fixture.sockets[0].ready();
 
-  // HTTP 500 -> keep session mounted and report French error.
+  // HTTP 500 -> keep session mounted and report the error.
   button(fixture.root, 'Sign out').click();
   await new Promise((resolve) => setTimeout(resolve, 0));
   assert.deepEqual(fixture.redirects, []);
-  assert.equal(button(fixture.root, 'Sign out').disabled, false);
-  assert.match(fixture.root.textContent!, /Échec de la déconnexion/);
+  assert.equal(button(fixture.root, 'Sign out').getAttribute('aria-busy'), 'false');
+  assert.match(fixture.root.textContent!, /Sign-out failed/);
 
-  // Network rejection -> keep session mounted and report French error.
+  // Network rejection -> keep session mounted and report the error.
   logoutMode = 'reject';
   button(fixture.root, 'Sign out').click();
   await new Promise((resolve) => setTimeout(resolve, 0));
   assert.deepEqual(fixture.redirects, []);
-  assert.equal(button(fixture.root, 'Sign out').disabled, false);
-  assert.match(fixture.root.textContent!, /Échec de la déconnexion/);
+  assert.equal(button(fixture.root, 'Sign out').getAttribute('aria-busy'), 'false');
+  assert.match(fixture.root.textContent!, /Sign-out failed/);
 
   // HTTP 204 -> dispose remote and redirect to login.
   logoutMode = '200';
@@ -612,81 +719,212 @@ test('should drive split-pane visibility from matchMedia(min-width: 48rem) rathe
   assert.equal(listeners.size, 0);
 });
 
-test('AppChrome switches the setup instructions and copies each confirmed workstation command separately without reconnecting', async (t) => {
+test('AppChrome says that no workstation is there, then copies the command that shares a session, in both languages and without reconnecting', async (t) => {
   const fixture = browserFixture();
   const { root, window } = fixture;
-  const { fetchImpl } = makeFetch({ 'GET /auth/session': { status: 200, body: sessionOk } });
+  const { fetchImpl } = makeFetch({
+    'GET /auth/session': { status: 200, body: sessionOk },
+    'GET /api/v1/enrollment/site-connection': { status: 200, body: siteConnection },
+  });
   const shell = await bootstrapRemoteShell(root, { fetchImpl, connect: fixture.connect, terminal: fixture.terminal });
   t.after(async () => { shell.dispose(); await window.happyDOM.close(); });
   const header = root.querySelector<HTMLElement>('.st-appShell--workspace header.st-appChrome')!;
   assert.match(header.textContent!, /SentropicRemote/);
-  assert.match(header.textContent!, /owner@sent-tech.ca/);
-  const menu = header.querySelector<HTMLButtonElement>('button[aria-controls="account-actions"]')!;
-  assert.equal(menu.getAttribute('aria-expanded'), 'false');
-  menu.click();
-  assert.equal(menu.getAttribute('aria-expanded'), 'true');
-  for (const label of ['Stop all remote control', 'Sign out']) {
-    assert.ok(button(header, label).classList.contains('st-button'));
-  }
-  menu.click();
+  const account = header.querySelector<HTMLElement>('#account-actions')!;
+  assert.equal(account.hidden, true);
+  button(header, 'Account').click();
+  assert.equal(account.hidden, false);
+  assert.match(account.textContent!, /owner@sent-tech\.ca.*Sign out/);
+  button(header, 'Account').click();
   assert.ok(root.querySelector('aside.st-appShell__navigationPanel.st-navShell'));
   const main = root.querySelector<HTMLElement>('main#main-panel.st-appShell__main')!;
-  assert.equal(main.querySelector('code'), null);
+  same(main.querySelector('code'), null);
   const [socket] = fixture.sockets;
   socket.ready();
-  const commands = 'h2a cluster enroll\n/h2a:rc';
-  assert.equal(main.querySelector('.st-codeSnippet code')?.textContent, commands);
-  assert.equal(main.querySelector('.st-empty-state__title')?.textContent, 'Connect a workstation');
+  await settleProbe();
+  await settleProbe();
+  same(main.querySelector('code'), null);
+  assert.equal(main.querySelector('.st-empty-state__title')?.textContent, 'No workstation connected.');
   assert.doesNotMatch(root.textContent!, /Waiting for sessions/);
-  const select = header.querySelector('select')!;
-  select.value = 'fr';
-  select.dispatchEvent(new window.Event('change'));
+  speak(root, 'fr');
   assert.equal(window.document.documentElement.lang, 'fr');
-  assert.equal(main.querySelector('h2')?.textContent, 'Connecter un poste de travail');
+  assert.equal(main.querySelector('h2')?.textContent, 'Aucun poste connecté.');
+  assert.equal(main.querySelector('.st-empty-state__message')?.textContent, messages['workstation.gone'].fr);
+  socket.emit({ ...snapshotEnd(1, 'studio', 'a'), partCount: 0, totalRows: 0 });
+  const command = "h2a remote on 'SESSION_NAME' --confirm on";
+  assert.equal(main.querySelector('.st-codeSnippet code')?.textContent, command);
+  assert.match(main.querySelector('.st-empty-state__message')?.textContent!, /nom natif/);
+  assert.equal(main.querySelector('h2')?.textContent, 'Aucune session disponible');
   const copied: string[] = [];
   window.navigator.clipboard.writeText = async (value) => { copied.push(value); };
-  button(main, 'Copier les commandes').click();
+  button(main, 'Copier').click();
   await Promise.resolve();
-  assert.deepEqual(copied, [commands]);
+  assert.deepEqual(copied, [command]);
   assert.equal(main.querySelector('[role=status]')?.textContent, 'Commandes copiées');
   window.navigator.clipboard.writeText = async () => { throw new Error('denied'); };
-  button(main, 'Copier les commandes').click();
+  button(main, 'Copier').click();
   await Promise.resolve();
   assert.match(main.querySelector('[role=status]')!.textContent!, /manuellement/);
   assert.equal(fixture.sockets.length, 1);
-  socket.emit({ ...snapshotEnd(1, 'studio', 'a'), partCount: 0, totalRows: 0 });
-  assert.equal(main.querySelector('code'), null);
-  assert.equal(main.querySelector('h2')?.textContent, 'Aucune session disponible');
   socket.emit({ t: 'cat.delta', ch: 1, catSeq: 2, nodeId: 'studio', upserts: [work], removes: [] });
   assert.equal(main.querySelector('h2')?.textContent, 'Sélectionner une session');
   button(root, work.name!).click();
   socket.emit(opened);
   assert.ok(button(main, 'Prendre le contrôle').classList.contains('st-button--primary'));
-  select.value = 'en';
-  select.dispatchEvent(new window.Event('change'));
+  speak(root, 'en');
   assert.equal(fixture.surfaces.length, 1);
   assert.equal(fixture.surfaces[0].disposed, false);
   assert.equal(button(main, 'Take control').disabled, false);
   assert.equal(socket.sent.filter((frame) => frame.t === 'term.open').length, 1);
 });
 
-test('should display and copy the pinned enrollment command returned by the authenticated site', async (t) => {
-  const fixture = desktopFixture();
-  const pinned = 'h2a cluster enroll --preprod preprod-1 --profile https://remote.example/enrolment/v1/profile --sha256 ' + 'a'.repeat(64);
-  const { fetchImpl } = makeFetch({
-    'GET /auth/session': { status: 200, body: sessionOk },
-    'GET /api/v1/enrollment/command': { status: 200, body: { command: pinned } },
-  });
-  const shell = await bootstrapRemoteShell(fixture.root, { fetchImpl, connect: fixture.connect, terminal: fixture.terminal });
-  t.after(async () => { shell.dispose(); await fixture.window.happyDOM.close(); });
+test('should build the commands of a workstation that is late from the values that the site gives, and none without all of them', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1_000_000 });
+  const { enrolmentRef, ...production } = siteConnection;
+  for (const [answer, commands] of [
+    [{ status: 200, body: siteConnection }, restartText],
+    // Production sends no enrolment reference (src/server/enrollment-routes.ts).
+    [{ status: 200, body: production }, undefined],
+    [{ status: 200, body: { ...siteConnection, meshId: 7 } }, undefined],
+    [{ status: 404 }, undefined],
+    [undefined, undefined],
+  ] as const) {
+    const fixture = desktopFixture();
+    const { fetchImpl } = makeFetch({
+      'GET /auth/session': { status: 200, body: sessionOk },
+      ...(answer && { 'GET /api/v1/enrollment/site-connection': answer }),
+    });
+    const site: typeof fetch = async (input, init) => {
+      if (!answer && String(input).includes('site-connection')) throw new TypeError('Failed to fetch');
+      return fetchImpl(input, init);
+    };
+    const shell = await bootstrapRemoteShell(fixture.root, { fetchImpl: site, connect: fixture.connect, terminal: fixture.terminal });
+    t.after(async () => { shell.dispose(); await fixture.window.happyDOM.close(); });
+    const panel = fixture.root.querySelector<HTMLElement>('.st-empty-state')!;
+    const shown = () => [panel.querySelector('.st-empty-state__message')!.textContent, panel.querySelector('pre')?.textContent];
+    fixture.sockets[0].ready();
+    await flow();
+    assert.deepEqual(shown(), [messages['workstation.gone'].en, undefined]);
+    t.mock.timers.tick(GONE_MS);
+    assert.deepEqual(shown(), [messages['workstation.late'].en, commands]);
+    if (!commands) for (const value of ['H2A_', enrolmentRef, ...Object.values(production)]) assert.equal(panel.outerHTML.includes(value!), false, value);
+  }
+});
+
+test('should quote a site value so it cannot break out of the shell quotes', () => {
+  assert.equal(shellQuoted("a'b$(touch pwned)`id`"), "'a'\\''b$(touch pwned)`id`'");
+  assert.equal(shellQuoted('plain-value_1'), "'plain-value_1'");
+  assert.equal(restartCommands({ ...siteConnection, meshId: "x'; rm -rf ~; echo '" })?.join('\n'),
+    restartText.replace("'site-test'", "'x'\\''; rm -rf ~; echo '\\'''"));
+});
+
+test('should refuse a site value with control characters, and give no command when one is missing', () => {
+  assert.equal(shellQuoted('line\nbreak'), undefined);
+  assert.equal(shellQuoted('tab\tvalue'), undefined);
+  assert.equal(shellQuoted('a\u202eb'), undefined);
+  assert.equal(shellQuoted('a\u0085b'), undefined);
+  assert.equal(shellQuoted('a\u2028b'), undefined);
+  assert.equal(shellQuoted(''), undefined);
+  assert.equal(shellQuoted(undefined), undefined);
+  assert.equal(restartCommands(), undefined);
+  for (const key of ['endpoint', 'meshId', 'tenantId', 'enrolmentRef']) {
+    for (const value of [undefined, '', 'x\nbad']) assert.equal(restartCommands({ ...siteConnection, [key]: value }), undefined, key);
+  }
+});
+
+test('should request the site connection again at the next connection', async (t) => {
+  const fixture = browserFixture();
+  let calls = 0;
+  const app = mountRemote(fixture.root, { ...fixture, onUnlinked: () => { calls++; } });
+  t.after(async () => { app.dispose(); await fixture.window.happyDOM.close(); });
   fixture.sockets[0].ready();
-  await settleProbe();
-  await settleProbe();
-  const expected = pinned + '\n/h2a:rc';
-  assert.equal(fixture.root.querySelector('.st-codeSnippet code')?.textContent, expected);
-  const copied: string[] = [];
-  fixture.window.navigator.clipboard.writeText = async (value) => { copied.push(value); };
-  button(fixture.root, 'Copy commands').click();
-  await Promise.resolve();
-  assert.deepEqual(copied, [expected]);
+  assert.equal(calls, 1);
+  app.switchTenant();
+  fixture.sockets[1].ready();
+  assert.equal(calls, 2);
+});
+
+test('an empty page says that the site resumes while it holds, and leaves a lock to the card at the top of the page', async (t) => {
+  const fixture = browserFixture();
+  const app = mountRemote(fixture.root, fixture);
+  t.after(async () => { app.dispose(); await fixture.window.happyDOM.close(); });
+  const [socket] = fixture.sockets;
+  socket.ready();
+  app.setSiteConnection(siteConnection);
+  const panel = fixture.root.querySelector<HTMLElement>('.st-empty-state')!;
+  const list = () => [...fixture.root.querySelectorAll('aside [role=status], st-chat-session-list')].map((node) => node.textContent).join('');
+  /** The title and the words of the panel, then its command. */
+  const shown = () => panel.hidden ? [] : [...panel.querySelectorAll('h2, .st-empty-state__content p, code')].map((node) => node.textContent);
+  const free = shown();
+  assert.deepEqual(free, [messages['empty.none'].en, messages['workstation.gone'].en]);
+
+  // A silent database, an audit that does not write, and a lock that this page has never heard of: nobody has to do anything.
+  for (const more of [{ reason: 'broker-generation-unconfirmed', brokerFencePending: true }, { reason: 'audit-unavailable' }, { control: 'held', latches: ['held'] }]) {
+    socket.emit(connState([], { mode: 'restricted', ...more }));
+    assert.deepEqual([shown(), list()], [['Resuming…', 'The site resumes by itself.'], '']);
+  }
+  fixture.window.document.documentElement.lang = 'fr';
+  app.localize();
+  assert.deepEqual([shown(), list()], [['Reprise en cours…', 'Le site reprend seul.'], '']);
+  fixture.window.document.documentElement.lang = 'en';
+  app.localize();
+  socket.emit(connState([]));
+  assert.deepEqual(shown(), free);
+
+  // The card at the top of the page speaks alone of a lock.
+  for (const latch of ['quarantined', 'killed'] as const) {
+    socket.emit(connState([latch]));
+    assert.deepEqual([shown(), list()], [[], ''], latch);
+    socket.emit(connState([]));
+    assert.deepEqual(shown(), free, latch);
+  }
+  // The workstation is back, and shares nothing yet.
+  socket.emit({ ...snapshotEnd(1, 'desk', 'a'), partCount: 0, totalRows: 0 });
+  assert.deepEqual([shown()[0], shown()[2]], ['No sessions available', "h2a remote on 'SESSION_NAME' --confirm on"]);
+});
+
+test('the sessions on screen stay while the site holds or is stopped, and the line above them says what is true', async (t) => {
+  const fixture = browserFixture();
+  const app = mountRemote(fixture.root, fixture);
+  t.after(async () => { app.dispose(); await fixture.window.happyDOM.close(); });
+  const { root, sockets: [socket] } = fixture;
+  socket.ready();
+  socket.emit(snapshotPart(1, 'studio', 'a', [work]));
+  socket.emit(snapshotEnd(2, 'studio', 'a'));
+  const now = () => [root.querySelector('aside [role=status]')!.textContent, root.querySelector<HTMLElement>('.st-empty-state')!.hidden,
+    root.querySelector('aside')!.textContent!.includes(work.name!)];
+  assert.deepEqual(now(), ['', false, true]);
+  socket.emit(connState([], { mode: 'restricted', reason: 'broker-generation-unconfirmed', brokerFencePending: true }));
+  for (const [lang, words] of [['fr', 'Reprise en cours…'], ['en', 'Resuming…']] as const) {
+    fixture.window.document.documentElement.lang = lang;
+    app.localize();
+    assert.deepEqual(now(), [words, true, true]);
+    assert.doesNotMatch(root.textContent!, /lock|server|passkey|verrou|serveur/i);
+  }
+  socket.emit(connState([]));
+  assert.deepEqual(now(), ['', false, true]);
+  // The card says a stop. Its lift gives no session back: the workstation comes after it.
+  socket.emit(connState(['killed']));
+  assert.deepEqual(now(), ['', true, true]);
+  socket.emit({ ...snapshotEnd(3, 'studio', 'cut'), partCount: 0, totalRows: 0, offline: true });
+  socket.emit(connState([]));
+  assert.deepEqual([now(), root.querySelector('.st-empty-state p')!.textContent], [['', false, true], messages['workstation.gone'].en]);
+  socket.emit(snapshotPart(4, 'studio', 'b', [work]));
+  socket.emit(snapshotEnd(5, 'studio', 'b'));
+  assert.deepEqual(now(), ['', false, true]);
+});
+
+test('should grant the catalogue credit again when a restricted connection becomes full', async (t) => {
+  const fixture = browserFixture();
+  const app = mountRemote(fixture.root, fixture);
+  t.after(async () => { app.dispose(); await fixture.window.happyDOM.close(); });
+  fixture.sockets[0].ready();
+  const credits = () => fixture.sockets[0].sent.filter(r => r.t === 'credit' && r.ch === 1).length;
+  assert.equal(credits(), 1);
+  fixture.sockets[0].emit(connState([]));
+  assert.equal(credits(), 1, 'a first full hint grants nothing extra');
+  fixture.sockets[0].emit(connState([], { mode: 'restricted', brokerFencePending: true }));
+  assert.equal(credits(), 1);
+  fixture.sockets[0].emit(connState([]));
+  assert.equal(credits(), 2, 'the return of the site grants the catalogue credit again');
 });

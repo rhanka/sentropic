@@ -1,4 +1,4 @@
-import { stepUpPages } from './labels.ts';
+import { preferredLocale, setText, t } from '../i18n/text.ts';
 import { STEP_UP_CHANNEL_NAME_R3, STEP_UP_DONE_MESSAGE } from './port.ts';
 import type { StepUpBroadcastChannel, StepUpDoneMessage } from './port.ts';
 
@@ -40,13 +40,15 @@ export function announceStepUpDone(options: StepUpDoneOptions = {}): StepUpDoneM
     }
   }
   if (options.statusElement) {
-    const lang = options.statusElement.ownerDocument?.documentElement.lang;
-    options.statusElement.textContent = stepUpPages[lang === 'en' ? 'en' : 'fr'].done.status;
+    setText(options.statusElement, 'stepUp.done.status');
   }
   (options.closeWindow ?? defaultCloseWindow)();
   return message;
 }
 
 if (typeof document !== 'undefined' && document.getElementById('step-up-done')) {
+  document.documentElement.lang = preferredLocale(window);
+  setText(document.querySelector('h1')!, 'stepUp.done.title');
+  document.title = `${t(document, 'stepUp.done.title')} — Sentropic Remote`;
   announceStepUpDone({ statusElement: document.getElementById('step-up-done-status') });
 }

@@ -22,14 +22,19 @@ from ${identitySchema}.cm_workspaces w, ${identitySchema}.cm_tenants t,
  * Verifies a catalogue workspace against the Cluster Mesh identity stores, in
  * process. The workspace must belong to the caller's tenant, the tenant must be
  * active, the tenant membership approved, and the user must hold a workspace
- * role. Every miss or error refuses the workspace, and nothing is cached.
+ * role. Missing or malformed evidence refuses access. A failed query has no answer.
  */
 export function createClusterMeshWorkspaceVerifier(
   client: PostgresStoreClient, onError: () => void = () => {},
 ): WorkspaceVerifier {
-  const stores = createPostgresIdentityStores(client, { schema: identitySchema });
+  const unavailable = new Error('Workspace query unavailable');
+  const stores = createPostgresIdentityStores({
+    async query(text, values) {
+      try { return await client.query(text, values); } catch { throw unavailable; }
+    },
+  }, { schema: identitySchema });
   const boundary = createTenantBoundaryPortV1(stores);
-  return async ({ userId, tenantId, workspaceId }): Promise<VerifiedWorkspace | null> => {
+  return async ({ userId, tenantId, workspaceId }): Promise<VerifiedWorkspace | null | undefined> => {
     if (!userId || !tenantId || !workspaceId) return null;
     try {
       const workspace = await stores.workspaces.findWorkspace(workspaceId);
@@ -41,9 +46,9 @@ export function createClusterMeshWorkspaceVerifier(
       // The frozen schema has no name column: the label comes from the aliases.
       const name = [...workspace.aliases, workspace.repoIdentity ?? ''].find((label) => label.trim());
       return { workspaceId, name: name?.trim() ?? workspaceId };
-    } catch {
+    } catch (error) {
       onError();
-      return null;
+      return error === unavailable ? undefined : null;
     }
   };
 }

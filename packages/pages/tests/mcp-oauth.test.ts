@@ -286,7 +286,7 @@ async function startRouteServer(t: TestContext, route: ReturnType<typeof createP
       const request = body.length && req.method !== 'GET' && req.method !== 'HEAD'
         ? new Request(`http://127.0.0.1${req.url}`, { method: req.method, headers, body })
         : new Request(`http://127.0.0.1${req.url}`, { method: req.method, headers });
-      const response = await route(request, async () => JSON.parse(body.toString('utf8')));
+      const response = await route(request, async (take) => take(JSON.parse(body.toString('utf8')), () => {}));
       if (!response) {
         res.writeHead(404, { 'Content-Type': 'application/json' }).end(JSON.stringify({ code: 'not_found' }));
         return;
@@ -352,7 +352,7 @@ test('unauthenticated MCP calls are challenged with the resource metadata URL', 
   const route = createPagesArtifactRoutes(stubHost([]), false, false, mcp);
   const response = await route(new Request(RESOURCE, { method: 'POST',
     headers: { 'Content-Type': 'application/json' } }),
-  async () => ({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }));
+  async (take) => take({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }, () => {}));
   assert.equal(response?.status, 401);
   const challenge = response?.headers.get('www-authenticate') ?? '';
   assert.match(challenge, /^Bearer /);
@@ -443,7 +443,7 @@ test('tokens with no exp, no sub or another alg are refused with a 401 challenge
   const route = createPagesArtifactRoutes(stubHost([]), false, false, mcp);
   const post = (token: string) => route(new Request(RESOURCE, { method: 'POST',
     headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' } }),
-  async () => ({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }));
+  async (take) => take({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }, () => {}));
   const expectChallenge = (response: Response | undefined) => {
     assert.equal(response?.status, 401);
     const challenge = response?.headers.get('www-authenticate') ?? '';
@@ -467,7 +467,7 @@ test('tokens with no exp, no sub or another alg are refused with a 401 challenge
     .setAudience(RESOURCE).setIssuedAt().setExpirationTime('5m').sign(hsSecret);
   const hsResponse = await hsRoute(new Request(RESOURCE, { method: 'POST',
     headers: { Authorization: `Bearer ${hsToken}`, 'Content-Type': 'application/json' } }),
-  async () => ({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }));
+  async (take) => take({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }, () => {}));
   expectChallenge(hsResponse);
 });
 

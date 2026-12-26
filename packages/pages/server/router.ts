@@ -21,7 +21,7 @@ import { ZIP_LIMITS } from './adapters/zip.ts';
 import { createBodyAdmission, type BodyAdmission, jsonExcess, largeBodyBytes, maxInlineBytes, maxJsonValues, maxTextBytes } from './body-admission.ts';
 import type { PagesComments } from './comments/comments.ts';
 import type { McpAuth } from '@sentropic/mcp-auth';
-import { createPagesArtifactRoutes, pagesMcpPath, type PagesArtifactHost } from './v1/artifact-routes.ts';
+import { createPagesArtifactRoutes, pagesMcpPath, type PagesArtifactHost, type ReadJson } from './v1/artifact-routes.ts';
 import type { createPagesReader, ReaderGrantResult } from './v1/reader.ts';
 import type { createPagesSharing } from './v1/sharing.ts';
 import type { openPagesArtifacts } from './v1/artifacts.ts';
@@ -216,11 +216,15 @@ const jsonAdvice = {
     'Send large data files with a signed upload (artifacts_create_upload) or with the publication form.',
 };
 
-async function json(req: IncomingMessage, limit = jsonLimit, claim?: () => void, measured?: (bytes: number) => void): Promise<Record<string, unknown>> {
+/** The bytes of a JSON body that JSON.parse may read. */
+async function jsonBody(req: IncomingMessage, limit = jsonLimit, claim?: () => void) {
   const bytes = await body(req, limit, claim);
-  measured?.(bytes.length);
   const excess = jsonExcess(bytes);
   if (excess) throw new RequestError(413, excess, { message: jsonAdvice[excess] });
+  return bytes;
+}
+
+function parseJson(bytes: Buffer) {
   try {
     const value: unknown = JSON.parse(bytes.toString('utf8'));
     if (value && typeof value === 'object' && !Array.isArray(value)) return value as Record<string, unknown>;
@@ -228,6 +232,21 @@ async function json(req: IncomingMessage, limit = jsonLimit, claim?: () => void,
     // Malformed JSON and a body of the wrong shape have the same response.
   }
   throw new RequestError(400, 'invalid_json');
+}
+
+const json = async (req: IncomingMessage) => parseJson(await jsonBody(req));
+
+/** Reads the JSON of a request that may wait in line: until its turn it keeps its bytes, not the objects they make. */
+function jsonReader(req: IncomingMessage, limit: number, claim: () => void) {
+  let size = 0;
+  let kept: Buffer | undefined;
+  const read: ReadJson = async (take) => {
+    const bytes = kept ?? await jsonBody(req, limit, claim);
+    size = bytes.length;
+    kept = undefined;
+    return take(parseJson(bytes), () => { kept = bytes; });
+  };
+  return { read, size: () => size };
 }
 
 function query({ target, origin }: Route) {
@@ -960,9 +979,8 @@ export function createSiteRouter(options: SiteOptions) {
       }
     }
     if (artifactsRoute) {
-      let size = 0;
-      const read = () => json(route.req, publishBodyLimit(path) ?? jsonLimit, claimFor(route.req), (bytes) => { size = bytes; });
-      const result = await artifactsRoute(webRequest(route), read, turnFor(route.req, () => size));
+      const { read, size } = jsonReader(route.req, publishBodyLimit(path) ?? jsonLimit, claimFor(route.req));
+      const result = await artifactsRoute(webRequest(route), read, turnFor(route.req, size));
       if (result) return result;
     }
     if (isComments && !comments.enabled) return notFound();

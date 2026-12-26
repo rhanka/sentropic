@@ -71,7 +71,8 @@ import { tryGetH2aEntrypointPath } from "../../inject-ports.js";
 import { syncDirectory } from "../identity/durable.js";
 import type { ExclusionsLocationOptions } from "./exclusions.js";
 import { resolveNodeKeyDir, type NodeKeyOptions } from "./keyring.js";
-import { readRunnerLockOwner, resolveRunnerLockPath } from "./runner-lock.js";
+import { isRunnerLockOwnerDead, readRunnerLockOwner, resolveRunnerLockPath } from "./runner-lock.js";
+import type { RemoteDrainReport } from "./up-runner.js";
 import { writableSocketRuntimePath } from "../scoped-temp.mjs";
 
 export const REMOTE_RUNNER_RECORD_FILENAME = "remote-runner.json" as const;
@@ -319,7 +320,7 @@ export function clearRemoteRunnerRecord(
   runnerId?: string
 ): void {
   const current = readRemoteRunnerRecord(options);
-  if (current !== null && runnerId !== undefined && current.runnerId !== runnerId) return;
+  if (runnerId !== undefined && current?.runnerId !== runnerId) return;
   const path = remoteRunnerRecordPath(options);
   try {
     rmSync(path, { force: true });
@@ -384,32 +385,19 @@ export function isRemoteRunnerSlotLive(options: RemoteRunnerRecordOptions = {}):
   }
 }
 
-/**
- * Run `act` only when no live runner owns the slot; otherwise refuse
- * `runner-lock-held` WITHOUT touching anything, which is the addendum's
- * wording and the reason `up` (a refused claim must not strip the shares of
- * the runner that is serving) needs it too.
- */
-export function cooperateRemoteRunnerSlot(
-  options: RemoteRunnerRecordOptions,
-  act: () => void
-): { readonly ok: true } | { readonly ok: false; readonly reason: "runner-lock-held"; readonly message: string } {
-  if (isRemoteRunnerSlotLive(options)) {
-    const owner = readRunnerLockOwner({
-      ...(options.configDir !== undefined ? { configDir: options.configDir } : {}),
-      ...(options.env !== undefined ? { env: options.env } : {})
-    });
-    return {
-      ok: false,
-      reason: "runner-lock-held",
-      message:
-        `runner-lock-held: a local runner already owns ${resolveRunnerLockPath({ configDir: addressConfigDir(options), env: options.env ?? process.env })}` +
-        (owner !== null ? ` (pid ${owner.pid} on ${owner.hostname})` : "") +
-        "; run `h2a remote down` first"
-    };
+// A missing address cannot prove a stop while the slot is held. A surviving
+// address alone warrants caution, never a signal.
+export function runnerMayBeRunning(options: RemoteRunnerRecordOptions): boolean {
+  if (existsSync(resolveRunnerLockPath(options))) return !isRunnerLockOwnerDead(options);
+  if (!existsSync(remoteRunnerRecordPath(options))) return false;
+  const record = readRemoteRunnerRecord(options);
+  if (!record) return true;
+  try {
+    process.kill(record.pid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code !== "ESRCH";
   }
-  act();
-  return { ok: true };
 }
 
 /** The `{ op }` documents the control socket carries. No secrets, no shares. */
@@ -419,7 +407,18 @@ export type RemoteRunnerControlRequest =
   | { readonly op: "revoke-session"; readonly sid: string; readonly shareRevision?: string };
 
 export type RemoteRunnerControlResponse =
-  | { readonly ok: true; readonly op: string; readonly running: boolean; readonly runnerId?: string; readonly pid?: number; readonly state?: string; readonly ack?: boolean }
+  | {
+      readonly ok: true;
+      readonly op: string;
+      readonly running: boolean;
+      readonly runnerId?: string;
+      readonly pid?: number;
+      readonly state?: string;
+      readonly ack?: boolean;
+      /** On stop, ok confirms shutdown. Older workers omit the cleanup result. */
+      readonly drained?: boolean;
+      readonly timedOut?: RemoteDrainReport["timedOut"];
+    }
   | { readonly ok: false; readonly op: string; readonly reason: string; readonly message?: string };
 
 /** One request/response document per connection, newline-terminated JSON. */

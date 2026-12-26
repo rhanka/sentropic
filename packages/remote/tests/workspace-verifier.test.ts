@@ -71,7 +71,7 @@ test('a membership removed between two calls is refused by the second one', asyn
   assert.equal(await check(input), null);
 });
 
-test('a database failure refuses the workspace, fails the probe and never logs its detail', async () => {
+test('a database failure returns no answer, fails the probe and never logs its detail', async () => {
   const logs: string[] = [];
   let ended = 0;
   const authority = createWorkspaceAuthority({
@@ -81,7 +81,7 @@ test('a database failure refuses the workspace, fails the probe and never logs i
       end: async () => { ended += 1; },
     },
   });
-  assert.equal(await authority.verify(input), null);
+  assert.equal(await authority.verify(input), undefined);
   assert.equal(await authority.schemaCompatible(), false);
   assert.ok(logs.length > 0);
   assert.doesNotMatch(logs.join('\n'), /postgres:|secret/u);

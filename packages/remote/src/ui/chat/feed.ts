@@ -1,0 +1,258 @@
+import { olderTurns } from './history.ts';
+import type { OlderState } from './history.ts';
+import { above, distinct, joined, projection, tellsAgain } from './model.ts';
+import type { Message, Permission, Projection } from './model.ts';
+import { connectChat } from './reader.ts';
+import type { ChatEvent, FeedState, Fields } from './reader.ts';
+
+export const QUALIFIED = 'installed-qualified';
+/** A new reading replaces the one on screen in one drawing, once nothing more comes for this long. */
+export const QUIET_MS = 150;
+const FIRST_MS = 1000;
+export const LONGEST_MS = 3000;
+/** Another view can follow the one that the site closes. Until then nothing is erased. */
+export const CLOSED_MS = 3000;
+/** The older pages that one gesture can ask for, when the first ones are already on screen. */
+const PAGES = 8;
+/** The workstation says the place of the last event that was written before it began to tell. The first place is its own word. */
+const beganWithOneQuestion = (source: Fields | undefined) => typeof source?.liveBoundary === 'number' && source.liveBoundary <= 2;
+
+interface Options {
+  readonly sid: string;
+  readonly fetcher: typeof fetch;
+  /** What to draw is not the same any more. */
+  changed(): void;
+  /** Each status and each receipt, once. */
+  receipt(data: Fields): void;
+}
+
+/**
+ * The conversation of one session, through every cut. What is on screen stays there: after a conflict
+ * or a long absence the site tells the last turns again, and they take the place of the former ones at
+ * once, under the older turns that are already read.
+ */
+export function conversationFeed({ sid, fetcher, changed, receipt }: Options) {
+  let state: FeedState = 'connecting';
+  let view: string | undefined;
+  // What was told to this view: the word of the workstation on itself, and the handles of its requests. Nothing that was told to a
+  // former one counts: another program can be there by now, and the site forgot these handles.
+  let word: Fields | undefined;
+  let handles = new Set<unknown>();
+  let cursor: string | undefined;
+  let stop: (() => string | undefined) | undefined;
+  let closing: ReturnType<typeof setTimeout> | undefined;
+
+  let live = projection();
+  // The reading that will replace `live`. Nothing of it is on screen yet.
+  let incoming: Projection | undefined;
+  let quiet: ReturnType<typeof setTimeout> | undefined;
+  let limit: ReturnType<typeof setTimeout> | undefined;
+
+  // Above the live turns: the older pages of this view, and above them what was read before it.
+  let earlier: ReturnType<typeof above> = { messages: [], near: true, shown: [] };
+  let pages: (readonly Message[])[] = [];
+  let before: string | null | undefined;
+  let asking: AbortController | undefined;
+  // The person knows of the request: they made it, or older turns were on offer.
+  let shown = false;
+  let answer: 'failed' | 'refused' | undefined;
+  // There was no conversation to read here. When one comes with a single question already written, nothing was said
+  // before it: `first`. With more than that, the person has only shared it late.
+  let empty = false;
+  let first: string | undefined;
+
+  /** Everything above the live turns, then these ones. */
+  function under(turns: readonly Message[]): Message[] {
+    const read = joined([...pages, turns]);
+    if (earlier.near || !earlier.messages.length || !read.length) return distinct(joined([earlier.messages, read], true));
+    // Nothing proves that what was read before goes on here. It can be the same answer: two parts, two names.
+    return distinct([...earlier.messages, { ...read[0], gap: true }, ...read.slice(1)]);
+  }
+  const messages = () => under(live.messages);
+
+  /** What a cut leaves unanswered did not come. That stays said, with the way to ask again, and so does what the site cannot give. */
+  function forgetPages() {
+    if (asking) answer = 'failed';
+    asking?.abort();
+    asking = before = undefined;
+    pages = [];
+  }
+
+  /** The older turns stay on screen. The next request starts again from the live conversation. */
+  function keepPages() {
+    earlier = { messages: under([]), near: earlier.near || pages.length > 0, shown: messages() };
+    forgetPages();
+  }
+
+  function clearTimers() {
+    clearTimeout(quiet);
+    clearTimeout(limit);
+    limit = undefined;
+  }
+
+  function replace(forced: boolean) {
+    if (!incoming) return;
+    const shown = messages();
+    const told = incoming.messages;
+    // An empty reading never erases a conversation. It is one once the source had the time to speak.
+    if (!told.length && (shown.length || !incoming.capabilities || !forced)) return;
+    // It has not come back yet to the last words on screen: drawn without them, a person would lose the line that they read.
+    if (!tellsAgain(told, shown) && !(forced && state === 'live')) return;
+    clearTimers();
+    earlier = above(shown, told);
+    forgetPages();
+    if (empty && !told[0]?.gap && beganWithOneQuestion(incoming.capabilities)) first = told[0]?.key;
+    empty = false;
+    live = incoming;
+    incoming = undefined;
+    changed();
+  }
+
+  function settle() {
+    clearTimeout(quiet);
+    quiet = setTimeout(() => replace(false), QUIET_MS);
+    limit ??= setTimeout(() => { limit = undefined; replace(true); }, messages().length ? LONGEST_MS : FIRST_MS);
+  }
+
+  function apply(event: ChatEvent) {
+    const { state, approvalId } = event.type === 'status' ? event.data : {};
+    if (state === 'capabilities') word = event.data;
+    if (state === 'approval_required') handles.add(approvalId);
+    // What was told to a former view, and is told again to this one, counts from now on.
+    if (!(incoming ?? live).apply(event)) { if (state) changed(); return; }
+    if (event.type === 'status') receipt(event.data);
+    if (incoming) settle(); else changed();
+  }
+
+  function forgetWord() {
+    word = undefined;
+    handles = new Set();
+  }
+
+  function erase() {
+    clearTimeout(closing);
+    clearTimers();
+    forgetPages();
+    forgetWord();
+    earlier = { messages: [], near: true, shown: [] };
+    live = projection();
+    incoming = cursor = answer = first = undefined;
+    empty = false;
+  }
+
+  function halt() {
+    clearTimeout(closing);
+    const last = stop?.();
+    stop = undefined;
+    return last;
+  }
+
+  const consumer = {
+    state(value: FeedState) {
+      clearTimeout(closing);
+      if (value === 'closed') closing = setTimeout(() => { erase(); state = 'closed'; changed(); }, CLOSED_MS);
+      state = value === 'closed' ? 'offline' : value;
+      empty ||= value === 'unavailable' && !messages().length;
+      changed();
+    },
+    start({ continued, truncated, events }: { readonly continued: boolean; readonly truncated: boolean; readonly events: readonly ChatEvent[] }) {
+      forgetWord();
+      keepPages();
+      if (!continued) {
+        // The same turns told again, and nothing else: the thread does not move.
+        if (live.continues(events)) { clearTimers(); incoming = undefined; } else incoming = projection(truncated && events.length > 0);
+      }
+      for (const event of events) apply(event);
+      if (incoming) settle();
+    },
+    apply,
+    receipt,
+  };
+
+  const older = (): OlderState => {
+    const [top] = messages();
+    if (!top || top.key === first) return 'none';
+    if (answer === 'refused') return 'refused';
+    if (state !== 'live' || incoming || before === null) return 'none';
+    if (asking && shown) return 'loading';
+    return answer ?? (before === undefined ? 'unknown' : 'offered');
+  };
+
+  return {
+    /** Another view of the same session, or none while there is no link: the page keeps its place. */
+    open(next: string | undefined) {
+      if (next === view) return;
+      cursor = halt() ?? cursor;
+      view = next;
+      forgetWord();
+      if (view) stop = connectChat(fetcher, sid, view, consumer, cursor);
+      else { state = 'offline'; changed(); }
+    },
+    /** Nothing of the conversation stays in the page. */
+    close() {
+      halt();
+      erase();
+      view = undefined;
+      state = 'closed';
+      changed();
+    },
+    dispose() { halt(); erase(); },
+    /** Nobody spoke of a conversation for long enough: there is none yet. */
+    silence() { empty ||= !messages().length; },
+    /** Asks for older turns, until one shows at the top. Without a gesture nothing says so before the answer. */
+    async askOlder(byHand = true) {
+      const offer = older();
+      if (!view || !['unknown', 'offered', 'failed'].includes(offer)) return;
+      shown = byHand || offer !== 'unknown';
+      if (asking) { changed(); return; }
+      const request = asking = new AbortController();
+      const [top] = messages();
+      const covered = earlier.messages.length > 0;
+      let restarted = false;
+      answer = undefined;
+      changed();
+      for (let count = 0; count < PAGES && before !== null; count++) {
+        const page = await olderTurns(fetcher, sid, view, before, request.signal);
+        if (asking !== request) return;
+        if (page.kind === 'restart' && !restarted) {
+          restarted = true;
+          asking = undefined;
+          keepPages();
+          asking = request;
+          continue;
+        }
+        if (page.kind !== 'page') {
+          answer = page.kind === 'none' ? 'refused' : 'failed';
+          break;
+        }
+        before = page.before;
+        if (!page.messages.length) continue;
+        pages = [page.messages, ...pages];
+        if (earlier.messages.length) earlier = above(earlier.shown, joined([...pages, live.messages]));
+        if (!earlier.messages.length && (!covered || messages()[0].key !== top.key)) break;
+      }
+      asking = undefined;
+      changed();
+    },
+    get messages() { return messages(); },
+    /** The last message that came, also when it is not on screen yet. */
+    get last() { return (incoming?.messages.length ? incoming : live).messages.at(-1); },
+    get older() { return older(); },
+    get capabilities() { return (incoming ?? live).capabilities; },
+    /** Whether this request can be answered here: the workstation shows its requests whole and takes the answers, and the site has this handle. */
+    takes: ({ card }: Permission) => card !== undefined && handles.has(card.approvalId) &&
+      word?.completePermissionContext === QUALIFIED && word.permissionResponse === QUALIFIED,
+    /** The last turns are on their way: they show in one drawing. */
+    get reading() { return incoming !== undefined; },
+    /** The same, for a few seconds at most: a source that tells nothing more keeps nobody waiting. */
+    get coming() { return limit !== undefined; },
+    /** Some of them have come, and the screen does not show them yet. */
+    get unseen() { return incoming !== undefined && incoming.messages.length > 0; },
+    /** Before the first word of the source, `connecting`. */
+    get state(): FeedState {
+      const { capabilities } = this;
+      return state !== 'live' ? state : !capabilities ? 'connecting' : capabilities.structuredDeltas === QUALIFIED ? 'live' : 'unavailable';
+    },
+  };
+}
+export type ConversationFeed = ReturnType<typeof conversationFeed>;

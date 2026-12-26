@@ -10,7 +10,7 @@ export interface RemoteHealthChecks {
   };
   database: { schemaCompatible: Check; isReady: Check };
   audit: Pick<AuditSinkPort<unknown>, 'isReady'>;
-  broker: { isAccepting: Check; /** §4.3.9: `true` once this broker was superseded. */ isSuperseded?: Check };
+  broker: { isAccepting: Check; isSuperseded?: Check; isControlReady?: Check };
 }
 
 /**
@@ -89,6 +89,7 @@ export function createRemoteHealth(
   }
 
   return {
+    schemaCompatible: () => checks.database.schemaCompatible(),
     async probe(request: Request): Promise<Response | undefined> {
       if (request.method !== 'GET') return undefined;
       const pathname = new URL(request.url).pathname;
@@ -110,10 +111,17 @@ export function createRemoteHealth(
           healthy = true;
           break;
         case '/startupz':
-          healthy = await startupReady();
+          // A failed journal or database must never restart the only
+          // listener that can receive a stop. Data still needs both.
+          healthy = await allHealthy(() => checks.authority.bindingCompatible(binding), checks.authority.isReady);
           break;
         case '/readyz':
           healthy = await servingReady();
+          break;
+        case '/readyz/control':
+          // Alert on a fenced data plane without routing the single pod out
+          // of the Service that also carries owner recovery.
+          healthy = await allHealthy(servingReady, checks.broker.isControlReady ?? (() => false));
           break;
         default:
           return undefined;

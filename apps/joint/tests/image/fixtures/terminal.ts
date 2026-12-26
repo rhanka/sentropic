@@ -35,7 +35,7 @@ export async function watchTerminal(t: TestContext) {
   t.after(() => { hosts.close(); for (const socket of sockets) socket.destroy(); });
   // The broker refuses the workstation until its own start is complete.
   const dial = () => dialWorkstation({ tier, record, ca: read('ca.crt'), privateKey: createPrivateKey(read('workstation.pem')),
-    sessions: [{ sid: 'gate-clock', name: 'Gate clock' }], refusesAcquire: () => true,
+    sessions: () => [{ sid: 'gate-clock', name: 'Gate clock', workspaceId: 'ws-gate' }], refusesAcquire: () => true,
     shell: ['/usr/bin/node', '-e', clock] });
   for (let attempt = 1; !await dial().then(() => true, () => false); attempt += 1) {
     assert.ok(attempt < 60, `the workstation never reached Remote: ${lost.at(-1)}`);

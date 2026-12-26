@@ -8,15 +8,16 @@ import { preprodConfig } from './fixtures/config/activation.ts';
 import { generateKeyPairSync, randomBytes } from 'node:crypto';
 import { BrokerAudit, type BrokerReceipt } from '../src/audit/broker.ts';
 import { RemoteBroker, type RemoteBrokerOptions } from '../src/broker/broker.ts';
-import type { BrowserFrame, BrowserSession, BrokerSocket, TrunkFrame } from '../src/broker/protocol.ts';
+import type { BrowserFrame, BrowserRecord, BrowserSession, BrokerSocket, TrunkFrame } from '../src/broker/protocol.ts';
+import { receiveWindow } from '../src/ui/catalogue/transport.ts';
 import { CatalogueReadModel } from '../src/catalogue/read-model.ts';
 import { createClusterMeshWorkspaceVerifier } from '../src/server/workspace-verifier.ts';
 import { mountRemote } from '../src/ui/catalogue/index.ts';
-import { Clock } from './fixtures/broker/scenario.ts';
+import { Clock, controlled, scenario } from './fixtures/broker/scenario.ts';
 import { identityClient, identityTables } from './fixtures/identity-client.ts';
 import { liveRuntime } from './fixtures/live/runtime.ts';
 import { tab, workstation } from './fixtures/live/peers.ts';
-import { browserFixture, snapshotEnd, snapshotPart } from './fixtures/ui/browser.ts';
+import { browserFixture, button, snapshotEnd, snapshotPart } from './fixtures/ui/browser.ts';
 
 test('CatalogueReadModel copies workspaceId and ignores workstation workspaceName', () => {
   const model = new CatalogueReadModel();
@@ -87,7 +88,7 @@ test('broker verifies row workspaceId, omits unauthorized rows, audits refusals 
   assert.equal(frames.some((f) => f.t === 'err' && f.ch === 2 && f.code === 'not-available'), true);
 });
 
-test('catalogue UI groups sessions across multiple verified Sentropic workspaces', async (t) => {
+test('the list names the verified workspace of each session when there are several', async (t) => {
   const fixture = browserFixture();
   const app = mountRemote(fixture.root, fixture);
   t.after(async () => { app.dispose(); await fixture.window.happyDOM.close(); });
@@ -100,13 +101,10 @@ test('catalogue UI groups sessions across multiple verified Sentropic workspaces
   ];
   socket.emit(snapshotPart(1, 'studio', 'snap-1', rows));
   socket.emit({ ...snapshotEnd(2, 'studio', 'snap-1'), totalRows: 3 });
-  const groups = [...fixture.root.querySelectorAll<HTMLElement>('.st-navGroup')];
-  assert.equal(groups.length, 2);
-  assert.equal(groups[0].dataset.workspaceId, 'ws-alpha');
-  assert.equal(groups[1].dataset.workspaceId, 'ws-beta');
-  assert.match(groups[0].textContent!, /Alpha Workspace2API fix.*UI polish/s);
-  assert.match(groups[1].textContent!, /Beta Workspace1Docs pass/s);
-  assert.doesNotMatch(fixture.root.textContent!, /spoof-alpha/);
+  for (const [name, workspace] of [['API fix', 'Alpha Workspace'], ['UI polish', 'Alpha Workspace'], ['Docs pass', 'Beta Workspace']]) {
+    assert.ok(button(fixture.root, name).textContent!.endsWith(workspace), name);
+  }
+  assert.doesNotMatch(fixture.root.innerHTML, /spoof-alpha|ws-alpha|ws-beta/);
 });
 
 test('createRemoteServer forwards verifyWorkspace to RemoteBroker and fails closed when verifier rejects', async () => {
@@ -198,28 +196,25 @@ test('a runtime without a workspace authority shows no session', async (t) => {
   await assert.rejects(tab(t, live, 's1'), /not-available/u);
 });
 
-test('catalogue UI groups personal sessions and keeps their repository label', async (t) => {
+test('the list names a personal session by its repository, never by the person', async (t) => {
   const fixture = browserFixture();
   const app = mountRemote(fixture.root, fixture);
   t.after(async () => { app.dispose(); await fixture.window.happyDOM.close(); });
   const [socket] = fixture.sockets;
   socket.ready();
-  const row = { operable: true, workStatus: 'idle', cliHost: 'Claude' };
-  const personal = { ...row, workspaceId: 'personal:owner-1' };
+  const idle = { operable: true, workStatus: 'idle', cliHost: 'Claude' };
+  const personal = { ...idle, workspaceId: 'personal:owner-1' };
   socket.emit(snapshotPart(1, 'studio', 'a', [
     { ...personal, sid: 's1', name: 'First', workspaceLabel: 'repo-a' },
     { ...personal, sid: 's2', name: 'Second', workspaceLabel: 'repo-b' },
-    { ...row, sid: 's3', name: 'Third', workspaceId: 'ws-1', workspaceName: 'Core API', workspaceLabel: 'spoof' },
+    { ...idle, sid: 's3', name: 'Third', workspaceId: 'ws-1', workspaceName: 'Core API', workspaceLabel: 'spoof' },
   ]));
   socket.emit({ ...snapshotEnd(2, 'studio', 'a'), totalRows: 3 });
-  const groups = () => [...fixture.root.querySelectorAll<HTMLElement>('.st-navGroup')].map((node) => node.textContent!);
-  assert.equal(groups().length, 2);
-  assert.match(groups()[0], /^Personal2First.*repo-a.*Second.*repo-b/su);
-  assert.match(groups()[1], /^Core API1Third/u);
-  assert.doesNotMatch(fixture.root.textContent!, /spoof|owner-1/u);
-  fixture.window.document.documentElement.lang = 'fr';
+  const row = (name: string) => button(fixture.root, name).textContent!;
+  assert.deepEqual(['First', 'Second', 'Third'].map(row), ['FirstClauderepo-a', 'SecondClauderepo-b', 'ThirdClaudeCore API']);
+  assert.doesNotMatch(fixture.root.innerHTML, /spoof|owner-1|personal/u);
   socket.emit({ t: 'cat.delta', ch: 1, catSeq: 3, nodeId: 'studio', upserts: [{ ...personal, sid: 's1', name: 'First' }], removes: [] });
-  assert.match(groups()[0], /^Personnel2/u);
+  assert.equal(row('First'), 'FirstClaude');
 });
 
 /** What the owner's browser receives for `rows`, and how a direct open of each one ends. */
@@ -311,4 +306,34 @@ test('a store that never answers refuses the workspace after 2 s, and a late ans
     await settle();
   });
   assert.deepEqual([result.rows.length, result.opens, result.refusedOpens, result.omitted], [0, 0, 2, 2]);
+});
+
+test('broker marks the catalogue snapshot of a dropped node as offline', { timeout: 2_000 }, async (t) => {
+  const s = scenario(t);
+  const { browser, node } = await controlled(s);
+  // The page side of the catalogue credit: `receiveWindow` counts the wire
+  // bytes of each frame it consumes and acknowledges them to the broker.
+  const page = receiveWindow(1, (record: BrowserRecord) => { browser.send(record); return true; });
+  page.grant();
+  node.drop();
+  const end = browser.socket.last('cat.snapshot.end');
+  assert.equal(end.totalRows, 0);
+  assert.equal(end.offline, true);
+  for (const frame of [...browser.socket.frames]) {
+    if (frame.t === 'cat.snapshot.part' || frame.t === 'cat.snapshot.end' || frame.t === 'cat.delta') {
+      page.consumed(Buffer.byteLength(JSON.stringify(frame)));
+    }
+  }
+  assert.equal(browser.socket.closed, undefined);
+});
+
+test('broker does not mark a node offline while its link is up and its catalogue failed', { timeout: 2_000 }, async (t) => {
+  const s = scenario(t);
+  const { browser, node } = await controlled(s);
+  browser.credit(1);
+  node.receive({ t: 'err', ch: 1, code: 'catalogue-too-large', retryable: false });
+  assert.equal(node.socket.closed, undefined);
+  const end = browser.socket.last('cat.snapshot.end');
+  assert.equal(end.totalRows, 0);
+  assert.equal(end.offline, undefined);
 });

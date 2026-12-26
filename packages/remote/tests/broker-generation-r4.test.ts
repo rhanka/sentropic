@@ -4,7 +4,7 @@ import {
   brokerAdvanceWatermarkSql,
   brokerAuthBootCapMs,
   brokerAuthGuardMs,
-  brokerClaimSql,
+  brokerClaimSql, predecessorSql,
   brokerHeartbeatSql,
   brokerLeaseTtlMs,
   createBrokerGeneration,
@@ -56,10 +56,11 @@ function createPool() {
     query: (async (sql: string, values: unknown[] = []) => {
       queries.push({ sql, values });
       if (fail) throw new Error('pg down');
+      if (sql === predecessorSql) return { rows: [{ broker_generation: row.broker_generation }] };
       if (sql === brokerClaimSql) {
         row.broker_generation += 1;
         row.boot_id = values[0] as string;
-        row.recovery_required = row.recovery_required || row.run_state === 'running';
+        row.recovery_required = false;
         row.run_state = 'running';
         row.state_generation += 1;
         return { rows: [{ ...row }], rowCount: 1 };
@@ -134,13 +135,95 @@ test('r4 §4.3.9 M3: a delayed heartbeat response cannot renew authority from it
   await new Promise((r) => setTimeout(r, 10));
   clock.advance(10_000);
   qc.set(sample(11_000, startMs + 16_000, 100));
+  fake.setFail(true); // No fresh confirmation from the retry, only the held answer.
   fake.releaseHeartbeat();
   await new Promise((r) => setTimeout(r, 10));
-  // The late response cannot extend authority to its receipt time: the window
-  // stays anchored at the request sample and is already expired.
-  assert.equal(gen.state().authorityExpiresAtMs, requestAnchored, 'never re-anchored at receipt time');
-  assert.ok(gen.state().authorityExpiresAtMs! < startMs + 16_000);
+  // Retire the expired window even if the response beats the watchdog.
+  assert.equal(gen.state().authorityExpiresAtMs, null, 'never re-anchored at receipt time');
   assert.equal(gen.authorityValid(), false, 'the expired window is not valid');
+  assert.equal(gen.isConfirmed(), false, 'a stale response cannot reopen the site');
+  await gen.close();
+});
+
+test('the heartbeat budget expires on monotonic time even if UTC steps back before the timer fires', async () => {
+  const clock = new Clock();
+  clock.advance(startMs);
+  let elapsed = 0;
+  const fake = createPool();
+  const gen = createBrokerGeneration({
+    pool: fake.pool, clock: Object.assign(clock, { monotonicMs: () => elapsed }),
+    qualifiedClock: { sample: () => sample(elapsed, clock.now()) }, v1ExpiresAtMs,
+  });
+  await gen.claim();
+  gen.start();
+  fake.holdNextHeartbeat();
+  elapsed = 2_000;
+  clock.advance(2_000);
+  await new Promise(r => setImmediate(r));
+  // The overdue socket callback wins the event loop race with the timer.
+  elapsed += 1_500;
+  clock.advance(-500);
+  fake.setFail(true);
+  fake.releaseHeartbeat();
+  await new Promise(r => setImmediate(r));
+  assert.equal(fake.queries.filter(q => q.sql === brokerHeartbeatSql).length, 2);
+  assert.equal(gen.isConfirmed(), false);
+  await gen.close();
+});
+
+test('a query-only renewal can update status but cannot reconfirm held observations', async () => {
+  const clock = new Clock();
+  clock.advance(startMs);
+  const fake = createPool();
+  const rows: boolean[][] = [];
+  const gen = createBrokerGeneration({
+    pool: fake.pool, clock, qualifiedClock: { sample: () => sample(clock.now() - startMs, clock.now()) },
+    hooks: {
+      onGenerationLost() {}, onSuperseded() {}, needsReconfirmation: () => true,
+      onHeartbeatRow: (_row, locked, restored) => rows.push([locked, restored]),
+    },
+  });
+  await gen.claim();
+  gen.start();
+  fake.setFail(true);
+  clock.advance(2_000);
+  await new Promise(r => setImmediate(r));
+  assert.equal(gen.isConfirmed(), false);
+  fake.setFail(false);
+  clock.advance(2_000);
+  await new Promise(r => setImmediate(r));
+  assert.deepEqual(rows.at(-1), [false, true]);
+  await gen.close();
+});
+
+test('two full heartbeat attempts fit even after a slow renewal at maximum clock uncertainty', async () => {
+  const clock = new Clock();
+  clock.advance(startMs);
+  const fake = createPool();
+  const gen = createBrokerGeneration({
+    pool: fake.pool, clock, qualifiedClock: { sample: () => sample(clock.now() - startMs, clock.now(), 250) },
+  });
+  await gen.claim();
+  gen.start();
+  const tick = async (ms: number) => { clock.advance(ms); await new Promise(r => setImmediate(r)); };
+  const requests = () => fake.queries.filter(q => q.sql === brokerHeartbeatSql);
+  fake.holdNextHeartbeat();
+  await tick(2_000);
+  await tick(1_499);
+  fake.releaseHeartbeat();
+  await tick(0);
+  assert.equal(gen.state().authorityBootDeadline, 2_000 + brokerAuthBootCapMs);
+  fake.holdNextHeartbeat();
+  await tick(501);
+  assert.equal(requests().length, 2, 'the next request starts two seconds after the last request');
+  await tick(1_500);
+  assert.equal(requests().length, 3);
+  assert.deepEqual(requests()[2].values, requests()[1].values);
+  await tick(1_499);
+  assert.equal(gen.authorityValid(), true, 'the old window still holds through the second attempt');
+  fake.releaseHeartbeat();
+  await tick(0);
+  assert.equal(gen.state().authorityBootDeadline, 5_500 + brokerAuthBootCapMs);
   await gen.close();
 });
 
@@ -302,7 +385,7 @@ test('R2 fix2 B1: authority clamped to the timebox reports hardExpiry in the bou
   clock.advance(400);
   await new Promise((r) => setTimeout(r, 10));
   assert.equal(clock.now(), v1 - 100, 'the tick fires inside [v1-100, v1), not past v1');
-  assert.deepEqual(infos, [{ hardExpiry: true }]);
+  assert.deepEqual(infos, [{ hardExpiry: true, reason: 'clock' }]);
   clock.advance(3_000);
   await new Promise((r) => setTimeout(r, 10));
   assert.equal(infos.length, 1, 'announced exactly once');
@@ -341,7 +424,7 @@ test('R2 fix3 m1-r2: a heartbeat inside the bound window does not re-confirm cla
   // The watchdog then announces hard expiry exactly once.
   clock.advance(1_500);
   await new Promise((r) => setTimeout(r, 10));
-  assert.deepEqual(infos, [{ hardExpiry: true }]);
+  assert.deepEqual(infos, [{ hardExpiry: true, reason: 'clock' }]);
   clock.advance(3_000);
   await new Promise((r) => setTimeout(r, 10));
   assert.equal(infos.length, 1, 'announced exactly once, never re-confirmed');
@@ -449,5 +532,30 @@ test('MAJOR-8: a held claim anchors the predecessor barrier at receipt, not at t
   await tick(1_600);
   assert.ok(fake.queries.some((q) => q.sql === brokerAdvanceWatermarkSql), 'watermark advanced after the receipt-anchored barrier');
   assert.equal(gen.barrierComplete(), true);
+  await gen.close();
+});
+
+test('generation adoption changes only the label and cannot renew expired authority', async () => {
+  const clock = new Clock();
+  const fake = createPool();
+  let rows = 0;
+  const gen = createBrokerGeneration({ pool: fake.pool, clock,
+    hooks: { onHeartbeatRow: () => rows++, onGenerationLost() {}, onSuperseded() {} } });
+  await gen.claim();
+  rows = 0; // Claim itself publishes a row.
+  const before = gen.state();
+  for (const n of [2, 2, 1]) gen.adoptStateGeneration(n);
+  assert.deepEqual(gen.state(), { ...before, stateGeneration: 2 });
+  assert.equal(rows, 0);
+  gen.start();
+  clock.advance(2000);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(rows, 1);
+  assert.equal(gen.state().stateGeneration, 2);
+  gen.stop();
+  clock.advance(7000);
+  assert.equal(gen.authorityValid(), false);
+  gen.adoptStateGeneration(3);
+  assert.equal(gen.authorityValid(), false);
   await gen.close();
 });

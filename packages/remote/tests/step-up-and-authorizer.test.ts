@@ -491,7 +491,7 @@ test('SAT-06: write-ahead audit outage fails mutating ops closed, releases lease
   // mints a FRESH ceremony (nothing is forwarded until a new proof is consumed),
   // then resize fails closed when audit breaks again -> release still works.
   h.setAuditMode('ok');
-  h.broker.resetAuditHealthy();
+  assert.equal(await h.broker.probeAudit(), true);
   const acquireForwardsBefore = h.trunkFrames.filter((f) => f.t === 'term.ctl' && f.action === 'acquire').length;
   a.conn.receive({ t: 'term.ctl', ch: 2, sid: 'sess-1', generation: 1, incarnation: 'inc-1', action: 'acquire' });
   await new Promise((r) => setTimeout(r, 15));
@@ -507,7 +507,8 @@ test('SAT-06: write-ahead audit outage fails mutating ops closed, releases lease
   h.setAuditMode('throw');
   a.conn.receive({ t: 'term.resize', ch: 2, sid: 'sess-1', cols: 120, rows: 40 });
   await new Promise((r) => setTimeout(r, 15));
-  assert.equal(a.frames.findLast((f) => f.t === 'err')?.code, 'audit-unavailable');
+  const denied = a.frames.findLast((f) => f.t === 'err');
+  assert.deepEqual([denied?.code, denied?.retryable, denied?.resuming], ['audit-unavailable', true, true]);
   assert.equal(h.trunkFrames.filter((f) => f.t === 'term.resize').length, 0);
 
   const drained = h.broker.drain();
@@ -515,7 +516,13 @@ test('SAT-06: write-ahead audit outage fails mutating ops closed, releases lease
   await drained;
 });
 
-test('SAT-07, SAT-09 & SAT-11: 2FA-gated recovery over the live socket, revokeKey permanence, quarantine recovery, CSWSH guards', async () => {
+function assertServingAfter(frames: BrowserFrame[], sequence: number) {
+  const state = frames.findLast(f => f.t === 'conn.state');
+  assert.ok(state && state.s > sequence, 'the challenged socket received a new conn.state');
+  assert.deepEqual([state.mode, state.latches, state.brokerFencePending], ['full', [], false]);
+}
+
+test('SAT-07, SAT-09 & SAT-11: 2FA-gated recovery over the live socket, legacy stops, quarantine recovery, CSWSH guards', async () => {
   const clock = new Clock();
   clock.advance(startMs);
   const jtiStore = createFakeJtiStore(clock);
@@ -571,11 +578,10 @@ test('SAT-07, SAT-09 & SAT-11: 2FA-gated recovery over the live socket, revokeKe
         reason: 'owner-kill',
         ...(revokeKey ? { revokeKeyFingerprint: keyFingerprint } : {}),
       });
-      // §4.3.3: the answer reports fenced / persisted / workstationAcked separately.
       return {
         fenced: true,
         persisted: restricted.persisted,
-        workstationAcked: false,
+        ...(revokeKey && { workstationAcked: false }),
         stateGeneration: String(restricted.stateGeneration),
       };
     },
@@ -628,7 +634,7 @@ test('SAT-07, SAT-09 & SAT-11: 2FA-gated recovery over the live socket, revokeKe
   }
 
   /** §2.4 frozen recovery contract: challenge over the live socket, execute over HTTP. */
-  async function requestRecoveryChallenge(op: 'reactivate' | 'resume-after-unclean' | 'unquarantine') {
+  async function requestRecoveryChallenge(op: 'reactivate' | 'unquarantine') {
     const ws = connectWs();
     ws.conn.receive({ t: 'ctl.recover', ch: 0, op });
     const chal = ws.frames.findLast((f) => f.t === 'ctl.recover.state');
@@ -701,19 +707,22 @@ test('SAT-07, SAT-09 & SAT-11: 2FA-gated recovery over the live socket, revokeKe
   assert.equal(libRoute.status, 404);
   assert.equal((await libRoute.json() as { code: string }).code, 'step_up_route_disabled');
 
-  // SAT-07 part A: kill answers fenced/persisted/workstationAcked separately, then 2FA reactivate succeeds.
+  // SAT-07 part A: plain stop, then 2FA reactivation.
   const killRes = await app.fetch(new Request(origin + '/api/v1/kill', {
     method: 'POST', headers: { origin, cookie: validCookie },
   }));
   assert.equal(killRes.status, 200);
-  const killBody = await killRes.json() as { fenced: boolean; persisted: boolean; workstationAcked: boolean; stateGeneration: string | null };
+  const killBody = await killRes.json();
   assert.equal(killBody.fenced, true);
+  assert.equal(killBody.workstationAcked, false);
+  assert.equal(auditRows.some(row => row.event === 'revoke-request-ignored'), false);
   assert.equal(typeof killBody.stateGeneration, 'string');
   assert.equal(controlState.snapshot().mode, 'killed');
 
   const react = await requestRecoveryChallenge('reactivate');
   const reactivateOk = await executeRecovery('reactivate', react.ws, react.chal, jti1, '/api/v1/reactivate');
   assert.equal(reactivateOk.status, 200);
+  assertServingAfter(react.ws.frames, react.chal.s);
   assert.equal(controlState.isOperational(), true);
 
   // SAT-09 part A: an unquarantine challenge cannot be executed via /api/v1/reactivate...
@@ -735,23 +744,37 @@ test('SAT-07, SAT-09 & SAT-11: 2FA-gated recovery over the live socket, revokeKe
   const q = await requestRecoveryChallenge('unquarantine');
   const qRecoverOk = await executeRecovery('unquarantine', q.ws, q.chal, jti2, '/api/v1/quarantine/recover');
   assert.equal(qRecoverOk.status, 200);
+  assertServingAfter(q.ws.frames, q.chal.s);
   assert.equal(controlState.isOperational(), true);
 
-  // SAT-07 part B: kill with `{ revokeKey: true }` permanently blocks reactivation on the same key even with 2FA.
-  assert.equal((await app.fetch(new Request(origin + '/api/v1/kill', {
+  // SAT-07 part B: the old checkbox cannot prevent reactivation on the same key.
+  const legacy = await app.fetch(new Request(origin + '/api/v1/kill', {
     method: 'POST',
     headers: { origin, cookie: validCookie, 'content-type': 'application/json' },
     body: JSON.stringify({ revokeKey: true }),
-  }))).status, 200);
-  assert.equal(controlState.isKeyRevoked(keyFingerprint), true);
+  }));
+  assert.equal(legacy.status, 200);
+  const stop = await legacy.json();
+  assert.deepEqual([stop.fenced, stop.persisted, stop.workstationAcked], [true, true, false]);
+  assert.equal(controlState.snapshot().killed, true);
+  assert.deepEqual(controlState.snapshot().revokedNodeFingerprints, []);
+  assert.match(stop.orderId, /^[A-Za-z0-9_-]{22}$/u);
+  assert.deepEqual(auditRows.filter(row => row.event === 'revoke-request-ignored').map(row => row.orderId), [stop.orderId]);
 
+  const reopen = await requestRecoveryChallenge('reactivate');
+  assert.equal((await executeRecovery('reactivate', reopen.ws, reopen.chal, jti3, '/api/v1/reactivate')).status, 200);
+  assertServingAfter(reopen.ws.frames, reopen.chal.s);
+  assert.equal(controlState.isOperational(), true);
+
+  // A separately recorded ban still blocks reactivation, even with a fresh proof.
+  await controlState.restrict('killed', { revokeKeyFingerprint: keyFingerprint });
   const rev = await requestRecoveryChallenge('reactivate');
-  const revBlocked = await executeRecovery('reactivate', rev.ws, rev.chal, jti3, '/api/v1/reactivate');
+  const jti4 = '11111111-2222-4333-8444-555555555554';
+  const revBlocked = await executeRecovery('reactivate', rev.ws, rev.chal, jti4, '/api/v1/reactivate');
   assert.equal(revBlocked.status, 409);
   assert.equal((await revBlocked.json() as { code: string }).code, 'key-rotation-required');
   assert.equal(controlState.isOperational(), false);
-  // No transition ever removes the fingerprint.
-  assert.equal(controlState.snapshot().revokedNodeFingerprints.includes(keyFingerprint), true);
+  assert.equal(controlState.isKeyRevoked(keyFingerprint), true);
   await broker.drain();
   clock.advance(5_000);
 });
@@ -816,8 +839,8 @@ test('r4 §2.4 frozen recovery HTTP contract: challenge refused before the barri
     isGenerationConfirmed: () => true,
     barrierComplete: () => barrier,
   });
-  // An unclean predecessor left the durable recovery-required latch set.
-  await controlState.restrict('recovery_required', { reason: 'unclean-boot' });
+  // Reactivation follows a stop ordered by the owner.
+  await controlState.restrict('killed', { reason: 'owner-kill' });
 
   const app = new Hono();
   const siteLogin = createSiteLoginAdapter({
@@ -893,8 +916,16 @@ test('r4 §2.4 frozen recovery HTTP contract: challenge refused before the barri
     return { conn, frames };
   }
 
-  function mint(op: 'resume-after-unclean') {
+  function mint(op: 'reactivate') {
     const ws = connectWs();
+    const state = ws.frames.find(f => f.t === 'conn.state');
+    const { updatedAtMs } = controlState.snapshot();
+    const code = 'killed';
+    assert.equal(state?.reason, code);
+    assert.deepEqual(state?.lastStop, { reason: 'owner-kill', at: updatedAtMs });
+    ws.conn.receive({ t: 'term.open', ch: 2, sid: 's1', nodeId: 'node', mode: 'observe', afterSeq: null,
+      receivedSegBytes: 0, cols: 80, rows: 24 });
+    assert.deepEqual(ws.frames.at(-1), { v: 1, s: 2, t: 'err', ch: 2, code, retryable: false });
     ws.conn.receive({ t: 'ctl.recover', ch: 0, op });
     const chal = ws.frames.findLast((f) => f.t === 'ctl.recover.state');
     assert.ok(chal && chal.t === 'ctl.recover.state' && chal.state === 'step-up-required' && chal.recoveryChallengeId);
@@ -911,7 +942,7 @@ test('r4 §2.4 frozen recovery HTTP contract: challenge refused before the barri
   // issued at all — recovery answers refused/recovery-unavailable.
   barrier = false;
   const earlyWs = connectWs();
-  earlyWs.conn.receive({ t: 'ctl.recover', ch: 0, op: 'resume-after-unclean' });
+  earlyWs.conn.receive({ t: 'ctl.recover', ch: 0, op: 'reactivate' });
   const early = earlyWs.frames.findLast((f) => f.t === 'ctl.recover.state');
   assert.ok(early && early.t === 'ctl.recover.state');
   assert.equal(early.state, 'refused');
@@ -920,7 +951,7 @@ test('r4 §2.4 frozen recovery HTTP contract: challenge refused before the barri
   // Mint a challenge with the barrier complete, then fence again before execution:
   // the route re-evaluates recover-init and answers 503 without spending anything.
   barrier = true;
-  const c1 = mint('resume-after-unclean');
+  const c1 = mint('reactivate');
   barrier = false;
   const fenced = await post('/api/v1/reactivate', c1.chal.recoveryChallengeId!);
   assert.equal(fenced.status, 503);
@@ -937,13 +968,14 @@ test('r4 §2.4 frozen recovery HTTP contract: challenge refused before the barri
   const pending2 = await post('/api/v1/reactivate', c1.chal.recoveryChallengeId!);
   assert.equal(pending2.status, 202, 'the retained challenge answers pending again, still unconsumed');
 
+  assert.deepEqual(auditRows.filter(r => r.event === 'step-up-consume-outcome' && r.reason === 'step-up-pending').map(r => r.outcome), ['pending', 'pending']);
   // Matching proof: 200 with { control, latches, stateGeneration } — decimal string.
   proofSource.put({
     jti: jti1,
     siteSessionId: 'site-1',
     userId: 'owner-1',
     purpose: 'anomaly-step-up',
-    targetId: buildRecoveryTargetId('remote-preprod', 'resume-after-unclean', c1.ws.conn.connectionId, c1.chal.recoveryChallengeId!, c1.chal.stateGeneration!),
+    targetId: buildRecoveryTargetId('remote-preprod', 'reactivate', c1.ws.conn.connectionId, c1.chal.recoveryChallengeId!, c1.chal.stateGeneration!),
     binding: { kind: 'connection', value: c1.ws.conn.connectionId },
     expiresAtMs: clock.now() + 300_000,
     acr: passkeyFreshAcr,
@@ -959,7 +991,7 @@ test('r4 §2.4 frozen recovery HTTP contract: challenge refused before the barri
   assert.equal(okBody.control, 'active');
   assert.deepEqual(okBody.latches, []);
   assert.equal(typeof okBody.stateGeneration, 'string', 'stateGeneration is a decimal string, never a JSON number');
-  assert.equal(controlState.snapshot().recoveryRequired, false, 'the targeted latch is cleared');
+  assert.equal(controlState.snapshot().killed, false, 'the targeted latch is cleared');
   // BLOCKER-2: the recovery intent and its outcome carry the claimed generation and boot identity.
   const reactivateIntent = auditRows.find((r) => r.event === 'site-reactivate' && r.phase === 'intent');
   assert.equal(reactivateIntent?.brokerGeneration, '1', 'MINOR-3: decimal text in the payload');
@@ -972,15 +1004,15 @@ test('r4 §2.4 frozen recovery HTTP contract: challenge refused before the barri
 
   // Stale state: a fresh challenge is captured, then a kill lands before execution.
   // The proof is spent, the answer is 409 refused-state-changed, and the kill stands.
-  await controlState.restrict('recovery_required', { reason: 'unclean-boot-2' });
-  const c2 = mint('resume-after-unclean');
+  await controlState.restrict('killed', { reason: 'owner-kill' });
+  const c2 = mint('reactivate');
   proofSource.clear();
   proofSource.put({
     jti: jti2,
     siteSessionId: 'site-1',
     userId: 'owner-1',
     purpose: 'anomaly-step-up',
-    targetId: buildRecoveryTargetId('remote-preprod', 'resume-after-unclean', c2.ws.conn.connectionId, c2.chal.recoveryChallengeId!, c2.chal.stateGeneration!),
+    targetId: buildRecoveryTargetId('remote-preprod', 'reactivate', c2.ws.conn.connectionId, c2.chal.recoveryChallengeId!, c2.chal.stateGeneration!),
     binding: { kind: 'connection', value: c2.ws.conn.connectionId },
     expiresAtMs: clock.now() + 300_000,
     acr: passkeyFreshAcr,
@@ -1003,7 +1035,7 @@ test('r4 §2.4 frozen recovery HTTP contract: challenge refused before the barri
       headers: { origin, cookie: validCookie, 'content-type': 'application/json', ...headers },
       body: JSON.stringify({ startTicket }),
     }));
-  const c3 = mint('resume-after-unclean');
+  const c3 = mint('reactivate');
   const crossSite = await postStart(c3.chal.startTicket, { 'sec-fetch-site': 'cross-site' });
   assert.equal(crossSite.status, 400, 'cross-site fetch metadata refuses the start');
   // The cross-site refusal happens before the burn: the same ticket starts same-origin.
@@ -1014,7 +1046,7 @@ test('r4 §2.4 frozen recovery HTTP contract: challenge refused before the barri
 
   // MAJOR-5: a concurrent execution holding the challenge answers 202 pending,
   // not 403 — the double-click race stays retryable.
-  const c4 = mint('resume-after-unclean');
+  const c4 = mint('reactivate');
   assert.ok(broker.reserveRecoveryChallenge(c4.chal.recoveryChallengeId!));
   const raced = await post('/api/v1/reactivate', c4.chal.recoveryChallengeId!);
   assert.equal(raced.status, 202);
@@ -1025,14 +1057,14 @@ test('r4 §2.4 frozen recovery HTTP contract: challenge refused before the barri
   // The proof consumption is held mid-flight so the fence moves after the
   // reserve succeeded; the step-7 recheck then fires even though the snapshot
   // generation still matches.
-  const c5 = mint('resume-after-unclean');
+  const c5 = mint('reactivate');
   const jti4 = '44444444-4444-4444-8444-555555555554';
   proofSource.put({
     jti: jti4,
     siteSessionId: 'site-1',
     userId: 'owner-1',
     purpose: 'anomaly-step-up',
-    targetId: buildRecoveryTargetId('remote-preprod', 'resume-after-unclean', c5.ws.conn.connectionId, c5.chal.recoveryChallengeId!, c5.chal.stateGeneration!),
+    targetId: buildRecoveryTargetId('remote-preprod', 'reactivate', c5.ws.conn.connectionId, c5.chal.recoveryChallengeId!, c5.chal.stateGeneration!),
     binding: { kind: 'connection', value: c5.ws.conn.connectionId },
     expiresAtMs: clock.now() + 300_000,
     acr: passkeyFreshAcr,
@@ -1166,7 +1198,7 @@ function makeFrozenHarness(overrides: {
     return { conn, frames };
   }
 
-  function mint(op: 'resume-after-unclean' | 'reactivate') {
+  function mint(op: 'reactivate') {
     const ws = connectWs();
     ws.conn.receive({ t: 'ctl.recover', ch: 0, op });
     const chal = ws.frames.findLast((f) => f.t === 'ctl.recover.state');
@@ -1191,7 +1223,7 @@ function makeFrozenHarness(overrides: {
       siteSessionId: 'site-1',
       userId: 'owner-1',
       purpose: 'anomaly-step-up',
-      targetId: buildRecoveryTargetId('remote-preprod', 'resume-after-unclean', ws.conn.connectionId, chal.recoveryChallengeId!, chal.stateGeneration!),
+      targetId: buildRecoveryTargetId('remote-preprod', 'reactivate', ws.conn.connectionId, chal.recoveryChallengeId!, chal.stateGeneration!),
       binding: { kind: 'connection', value: ws.conn.connectionId },
       expiresAtMs: clock.now() + 300_000,
       acr: passkeyFreshAcr,
@@ -1209,7 +1241,7 @@ function makeFrozenHarness(overrides: {
 
 test('MAJOR-5: every execution refusal maps onto the frozen recovery codes', async () => {
   const h = makeFrozenHarness();
-  await h.controlState.restrict('recovery_required', { reason: 'unclean-boot' });
+  await h.controlState.restrict('killed', { reason: 'owner-kill' });
   const jtiA = 'aaaaaaaa-1111-4333-8444-5555555555aa';
   const jtiB = 'bbbbbbbb-2222-4333-8444-5555555555bb';
 
@@ -1228,7 +1260,7 @@ test('MAJOR-5: every execution refusal maps onto the frozen recovery codes', asy
   assert.equal((await unknown.json() as { code: string }).code, 'refused-state-changed');
 
   // Matching proof executes 200; replaying the spent challenge is 409, not 403.
-  const c1 = h.mint('resume-after-unclean');
+  const c1 = h.mint('reactivate');
   h.putProof(jtiA, c1.ws, c1.chal);
   assert.equal((await h.post('/api/v1/reactivate', c1.chal.recoveryChallengeId!)).status, 200);
   const replay = await h.post('/api/v1/reactivate', c1.chal.recoveryChallengeId!);
@@ -1236,8 +1268,8 @@ test('MAJOR-5: every execution refusal maps onto the frozen recovery codes', asy
   assert.equal((await replay.json() as { code: string }).code, 'refused-state-changed');
 
   // A definitive gate refusal (stale proof) is 409, never a raw 403 code.
-  await h.controlState.restrict('recovery_required', { reason: 'unclean-boot-2' });
-  const c2 = h.mint('resume-after-unclean');
+  await h.controlState.restrict('killed', { reason: 'owner-kill' });
+  const c2 = h.mint('reactivate');
   h.putProof(jtiB, c2.ws, c2.chal, { authTime: Math.floor(h.clock.now() / 1000) - 3_600 });
   const expired = await h.post('/api/v1/reactivate', c2.chal.recoveryChallengeId!);
   assert.equal(expired.status, 409);
@@ -1247,12 +1279,11 @@ test('MAJOR-5: every execution refusal maps onto the frozen recovery codes', asy
   h.clock.advance(5_000);
 });
 
-test('MAJOR-5: a fence move during the CAS persists recovery_required and republishes conn.state', async () => {
+test('MAJOR-5: a fence move during the CAS republishes the committed state without adding a latch', async () => {
   const h = makeFrozenHarness();
-  await h.controlState.restrict('recovery_required', { reason: 'unclean-boot' });
-  const c = h.mint('resume-after-unclean');
+  await h.controlState.restrict('killed', { reason: 'owner-kill' });
+  const c = h.mint('reactivate');
   h.putProof(jti1, c.ws, c.chal);
-  const seenBefore = c.ws.frames.length;
   // Move the authorization fence while the CAS is in flight: step 7 passed,
   // but step 9 must see the move.
   const origPermit = h.controlState.permit.bind(h.controlState);
@@ -1262,14 +1293,10 @@ test('MAJOR-5: a fence move during the CAS persists recovery_required and republ
     return pending;
   }) as typeof origPermit;
   const res = await h.post('/api/v1/reactivate', c.chal.recoveryChallengeId!);
-  assert.equal(res.status, 409);
-  assert.equal((await res.json() as { code: string }).code, 'refused-state-changed');
-  // §4.3.8 rule 7: the fence loss fences locally and persists
-  // `recovery_required` — recovery succeeded in the database while the owner
-  // was told it was refused is the failure this prevents.
-  assert.equal(h.controlState.snapshot().recoveryRequired, true);
-  const republished = c.ws.frames.slice(seenBefore).filter((f) => f.t === 'conn.state');
-  assert.ok(republished.length > 0, 'conn.state is republished after the fence move');
+  assert.equal(res.status, 200);
+  assert.equal((await res.json() as { control: string }).control, 'active');
+  assert.equal(h.controlState.snapshot().mode, 'active');
+  assertServingAfter(c.ws.frames, c.chal.s);
   await h.broker.drain();
   h.clock.advance(5_000);
 });
@@ -1277,8 +1304,8 @@ test('MAJOR-5: a fence move during the CAS persists recovery_required and republ
 test('MAJOR-5: execution rechecks AUTHORITY — unqualified clock or invalid authority refuse 503', async () => {
   for (const overrides of [{ clockQualified: () => false }, { authorityValid: () => false }]) {
     const h = makeFrozenHarness(overrides);
-    await h.controlState.restrict('recovery_required', { reason: 'unclean-boot' });
-    const c = h.mint('resume-after-unclean');
+    await h.controlState.restrict('killed', { reason: 'owner-kill' });
+    const c = h.mint('reactivate');
     h.putProof(jti1, c.ws, c.chal);
     // Challenge issuance evaluates AUTHORITY in full; the execution route
     // re-checks the same terms after every await instead of only the flag.
@@ -1375,12 +1402,13 @@ test('MAJOR-2: a workstation granted arriving after invalidation installs no lea
   });
   await new Promise((r) => setTimeout(r, 15));
 
-  // No lease, no fake "in control": the browser answers with a loss state and
-  // the workstation epoch is released for the next legitimate acquire.
+  // No lease, no fake "in control": the browser, which has no epoch yet, is answered with one
+  // refusal that names none, and the workstation epoch is released for the next legitimate acquire.
   assert.equal(a.frames.some((f) => f.t === 'term.ctl.state' && f.state === 'granted'), false);
   const loss = a.frames.findLast((f) => f.t === 'term.ctl.state');
   assert.ok(loss && loss.t === 'term.ctl.state');
-  assert.equal(loss.state, 'released');
+  const { reason, epoch } = loss as { reason?: string; epoch?: number };
+  assert.deepEqual([loss.state, reason, epoch], ['refused-step-up-required', 'step-up-required', undefined]);
   const release = h.trunkFrames.findLast((f) => f.t === 'term.ctl' && f.action === 'release');
   assert.ok(release && release.t === 'term.ctl');
   assert.equal(release.epoch, 1);
@@ -1425,6 +1453,8 @@ test('r4 M2 / SAT-01: polling before the callback keeps the SAME challenge pendi
       'poll ' + i + ' answers step-up-pending; last frames: ' + JSON.stringify(a.frames.slice(-3)));
     assert.equal(pending.acquireChallengeId, chal.acquireChallengeId, 'the same challenge survives polling');
   }
+  assert.deepEqual(h.auditRows.filter(r => r.event === 'step-up-consume-outcome' && r.reason === 'step-up-pending').map(r => r.outcome),
+    ['pending', 'pending', 'pending']);
   assert.equal(h.trunkFrames.filter((f) => f.t === 'term.ctl' && f.action === 'acquire').length, 0,
     'no acquire is forwarded while the proof is pending');
   assert.equal(a.frames.some((f) => f.t === 'term.ctl.state' && f.state === 'granted'), false, 'no grant appears');
@@ -1668,6 +1698,7 @@ test('HTTP to the controlled trunk and back through native delivery, SSE, bootst
 });
 
 import { mountRemote } from '../src/ui/catalogue/index.ts';
+import { QUIET_MS } from '../src/ui/chat/feed.ts';
 import { address, browserFixture, button, opened, snapshotEnd, snapshotPart, work } from './fixtures/ui/browser.ts';
 
 test('mobile UI through HTTP and the controlled broker keeps a permission on the workstation', async t => {
@@ -1713,18 +1744,20 @@ test('mobile UI through HTTP and the controlled broker keeps a permission on the
   assert.equal(input.value, text);
   status('a', 1, 'user_message', { inputId: writes[0].inputId, text, messageId: 'u' });
   for (const event of nodeToApp.slice(2, 6)) emit(event);
+  // The first turns show together, after a moment of quiet.
+  await new Promise(resolve => setTimeout(resolve, QUIET_MS + 20));
   await paint();
   assert.equal(input.value, '');
-  assert.equal(f.root.querySelector('[data-author=user] p')?.textContent, text);
-  assert.equal(f.root.querySelector('[data-author=assistant] p')?.textContent, 'é🌐');
-  assert.equal(f.root.querySelector('st-chat-terminal-output')?.textContent, 'ok');
+  assert.equal(f.root.querySelector('[data-role=user] p')?.textContent, text);
+  assert.equal(f.root.querySelector('[data-role=assistant] p')?.textContent, 'é🌐');
+  f.root.querySelector<HTMLButtonElement>('st-chat-thread button[aria-expanded]')!.click();
+  assert.equal([...f.root.querySelectorAll('st-chat-thread pre')].at(-1)?.textContent, 'ok', 'the result of the tool opens under its line');
   const metadata = { displayId: 'card', requestId: 'native', argsDigest: 'a'.repeat(64), toolCallId: 'c',
     toolName: 'edit', target: 'README', detail: 'Update documentation', scope: 'file', expiresAt: Date.now() + 60000 };
   status('a', 6, 'approval_required', metadata);
   await paint();
-  const card = f.root.querySelector('st-chat-permission-request')!;
-  assert.equal(card.querySelectorAll('button').length, 0);
-  assert.match(card.textContent!, /Answer on the workstation/);
+  const card = f.root.querySelector('.st-chatPermission')!;
+  assert.deepEqual([...card.querySelectorAll('button')].map(({ textContent }) => textContent), ['Answer in the terminal']);
   card.dispatchEvent(new f.window.CustomEvent('st-permission-choice', {
     bubbles: true, detail: { approvalId: 'any', toolCallId: 'c', value: 'allow' },
   }));
@@ -1732,7 +1765,7 @@ test('mobile UI through HTTP and the controlled broker keeps a permission on the
   assert.equal(h.trunkFrames.some(frame => frame.t === 'sx.permission'), false);
   status('a', 7, 'approval_resolved', { displayId: 'card', outcome: 'deny' });
   await paint();
-  assert.match(card.textContent!, /Resolved on the workstation/);
+  assert.ok(!f.root.querySelector('.st-chatPermission'), 'the request goes once it is answered, and says nothing of the decision');
   assert.equal(f.surfaces.length, 1);
   assert.deepEqual(h.auditRows.filter(r => r.event.startsWith('sx-')).map(r => r.outcome), [undefined, 'applied']);
 });

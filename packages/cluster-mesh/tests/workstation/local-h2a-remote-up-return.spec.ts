@@ -6,10 +6,14 @@
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { runRemoteControlVerb } from '../../src/workstation/local/h2a/runtime/remote-agent/service.js';
 import { startRemoteUpInProcess } from '../../src/workstation/local/h2a/runtime/remote-agent/cli-up-runner.js';
 import { acquireRunnerLock } from '../../src/workstation/local/h2a/runtime/remote-agent/runner-lock.js';
+import { nativeCatalogueSid } from '../../src/workstation/local/h2a/runtime/remote-agent/catalogue.js';
+import { readRemoteRunnerRecord, sendRemoteRunnerControl } from '../../src/workstation/local/h2a/runtime/remote-agent/runner-control.js';
+import { stopDetachedRunner } from '../../src/workstation/local/h2a/runtime/remote-agent/runner-detached.js';
+import { readShareAllowlist, setShareOptIn, shareStoreStamp } from '../../src/workstation/local/h2a/runtime/remote-agent/share-allowlist.js';
 import { readLinkStatusFile, writeLinkStatusFile } from '../../src/workstation/local/h2a/runtime/remote-agent/trunk-client.js';
 import { emitRemoteAgent } from './fixtures/emit-remote-agent.js';
 import { pidAlive, remoteAgentProcesses } from './fixtures/remote-agent-processes.js';
@@ -19,8 +23,10 @@ let sandbox: RemoteAgentSandbox;
 let worker: number | undefined;
 beforeEach(() => {
   sandbox = createRemoteAgentSandbox();
+  vi.stubEnv('XDG_RUNTIME_DIR', sandbox.env.XDG_RUNTIME_DIR);
 });
 afterEach(() => {
+  vi.unstubAllEnvs();
   if (worker !== undefined && pidAlive(worker)) process.kill(worker, 'SIGKILL');
   worker = undefined;
   sandbox.dispose();
@@ -36,6 +42,46 @@ describe('the real `up` and its detached worker', () => {
     dist = emitRemoteAgent(distRoot);
   }, 120_000);
   afterAll(() => rmSync(distRoot, { recursive: true, force: true }));
+
+  it('keeps the shares and socket of a running worker through a refusal, then stops it', async () => {
+    const cli = remoteAgentProcesses(sandbox, dist);
+    const share = () => setShareOptIn({ ...sandbox, sid: nativeCatalogueSid('demo'), hostGeneration: 'g', incarnation: 'i' });
+    expect(share().ok).toBe(true);
+    const first = await cli.up();
+    worker = JSON.parse(first.stdout).started.pid;
+    expect(first.code).toBe(0);
+    expect(readShareAllowlist(sandbox)).toMatchObject({ file: { entries: [] } });
+    expect(share().ok).toBe(true);
+    const stamp = shareStoreStamp(sandbox);
+    const record = readRemoteRunnerRecord(sandbox);
+    const again = await cli.up();
+    expect(again.code).toBe(1);
+    expect.soft(JSON.parse(again.stdout).started).toMatchObject({
+      ok: false, reason: 'runner-lock-held', message: 'Remote is already running.',
+    });
+    expect.soft(shareStoreStamp(sandbox)).toBe(stamp);
+    expect.soft(readRemoteRunnerRecord(sandbox)).toEqual(record);
+    expect.soft(await sendRemoteRunnerControl({ ...sandbox, timeoutMs: 1000 }, { op: 'status' }))
+      .toMatchObject({ ok: true, running: true, pid: worker });
+    const result = runRemoteControlVerb('down', { ...sandbox, stopAgent: () => false });
+    expect(await stopDetachedRunner({ ...sandbox, reason: 'down' })).toMatchObject({ stopped: true, via: 'socket' });
+    expect(result.ok).toBe(true);
+    await expect.poll(() => pidAlive(worker!)).toBe(false);
+  }, 40_000);
+
+  it('leaves exactly one addressable worker after two simultaneous starts', async () => {
+    const cli = remoteAgentProcesses(sandbox, dist);
+    const runs = await Promise.all([cli.up(), cli.up()]);
+    const winners = runs.filter(run => run.code === 0).map(run => JSON.parse(run.stdout).started.pid);
+    try {
+      expect(runs.map(run => run.code).sort()).toEqual([0, 1]);
+      expect(readRemoteRunnerRecord(sandbox)?.pid).toBe(winners[0]);
+      expect(await stopDetachedRunner({ ...sandbox, reason: 'down' })).toMatchObject({ stopped: true, via: 'socket' });
+      await expect.poll(() => pidAlive(winners[0])).toBe(false);
+    } finally {
+      for (const pid of winners) if (pidAlive(pid)) process.kill(pid, 'SIGKILL');
+    }
+  }, 40_000);
 
   it('returns, says the link is not established, and leaves the worker running', async () => {
     const run = await remoteAgentProcesses(sandbox, dist).up();
@@ -69,7 +115,7 @@ describe('the real `up` and its detached worker', () => {
     expect(report.started).toMatchObject({ ok: false, message: expect.stringMatching(/refusing work under \/tmp/) });
     expect(report).toMatchObject({ agentRunning: false, linkEstablished: false });
     expect(report.notice).not.toMatch(/agent is running/);
-    expect(readLinkStatusFile(sandbox.root)).toMatchObject({ state: 'stopped', reason: report.started.reason });
+    expect(readLinkStatusFile(sandbox.root)).toBeUndefined();
   }, 40_000);
 });
 
@@ -80,9 +126,9 @@ describe('what `up` announces and records', () => {
       isInteractive: true, confirm: 'up', startRunner,
     });
 
-  it('records `connecting`, not `stopped`, while the worker dials', () => {
+  it('leaves publication of connecting to the worker that wins the slot', () => {
     expect(up(() => ({ ok: true }))).toMatchObject({ ok: true, linkEstablished: false });
-    expect(readLinkStatusFile(sandbox.root)).toMatchObject({ state: 'connecting', reason: 'up' });
+    expect(readLinkStatusFile(sandbox.root)).toBeUndefined();
   });
 
   it('says the agent runs only when the start names its process', () => {
@@ -112,12 +158,16 @@ describe('what `up` announces and records', () => {
       ok: true, alreadyRunning: true, linkEstablished: false, notice: expect.stringMatching(/NOT established yet/),
     });
     writeLinkStatusFile(sandbox.root, { state: 'ready', updatedAt: 2 });
-    expect(runRemoteControlVerb('up', options)).toMatchObject({ ok: true, linkEstablished: true });
+    expect(runRemoteControlVerb('up', options)).toMatchObject({
+      ok: true, linkEstablished: true, notice: 'Remote is already running.',
+    });
   });
 
-  it('a start that fails does not stay `connecting`', async () => {
+  it('neither a synchronous nor a detached refusal settles another start', async () => {
+    const prior = { state: 'connecting', reason: 'up', updatedAt: 1 } as const;
+    writeLinkStatusFile(sandbox.root, prior);
     expect(up(() => ({ ok: false, reason: 'fixture-refused' }))).toMatchObject({ ok: false });
-    expect(readLinkStatusFile(sandbox.root)).toMatchObject({ state: 'stopped', reason: 'fixture-refused' });
+    expect(readLinkStatusFile(sandbox.root)).toEqual(prior);
     // The worker's refusal arrives after the verb has answered.
     up(() => ({ ok: true }));
     const started = await startRemoteUpInProcess({
@@ -125,7 +175,7 @@ describe('what `up` announces and records', () => {
       runnerWorkerEntry: join(sandbox.base, 'absent.mjs'),
     });
     expect(started).toMatchObject({ ok: false, reason: 'worker-exited' });
-    expect(readLinkStatusFile(sandbox.root)).toMatchObject({ state: 'stopped', reason: 'worker-exited' });
+    expect(readLinkStatusFile(sandbox.root)).toEqual(prior);
   });
 
   it('leaves the status of a runner that already holds the slot alone', () => {

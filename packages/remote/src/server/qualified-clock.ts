@@ -30,6 +30,8 @@ export const clockRateGuard = 0.002;
 export const clockReadGuardMs = 20;
 
 export interface QualifiedClockPort {
+  /** Native UTC requires independent evidence within this request window. */
+  synchronized?(request: QualifiedClockSample, databaseTime: unknown): boolean;
   /**
    * One qualified sample, or `null` when qualification fails (read error,
    * non-finite values, lost sync qualification, bound above `MAX_UTC_ERROR_MS`).
@@ -126,6 +128,13 @@ export function createLinuxQualifiedClock(options: LinuxQualifiedClockOptions = 
   const readBootMs = options.readBootMs ?? readProcUptimeBootMs;
   const now = options.now ?? Date.now;
   return {
+    synchronized(request, databaseTime) {
+      const receipt = this.sample();
+      // A continuous local clock can still be minutes wrong after a step.
+      // heartbeat_at is written by clock_timestamp() in this exact renewal.
+      return receipt !== null && samplesContinuous(request, receipt) && databaseTime instanceof Date &&
+        databaseTime.getTime() >= utcLower(request) && databaseTime.getTime() <= utcUpper(receipt);
+    },
     sample() {
       const bootTimeMs = readBootMs();
       const utcMs = now();

@@ -1,5 +1,102 @@
 # Changelog
 
+## 0.52.0
+
+- A second `up` in the same CLI process now returns `ok: false` with
+  `runner-lock-held` and “Remote is already running.” It previously returned
+  `ok: true` with `already-running` and the process ID. The service still
+  returns success when its own `isAgentRunning` check detects a running agent.
+- Remote masks recognized secrets on the workstation before sharing a
+  conversation. The local consent prompt warns that values continued on the
+  next line can still escape detection. Terminal output remains raw.
+- A password option or quoted Authorization header can now leave the rest
+  of a continued command readable. Masking also catches a line break inside
+  a URL password, just before `@`, or in an incomplete `ghp_` token.
+- Live and paged answer text must come from the conversation reader.
+  Passing raw text to the generic event helper no longer authorizes sending it.
+- The short status line shows the reason after `stopped`, for example
+  `link=stopped:enrolment-hard-expired`. An ordinary `down` still shows `link=stopped`.
+- After `/clear`, the pane hides the previous conversation's name even when Claude keeps it through the first question.
+- After a clean site shutdown, failed connections before the greeting follow
+  ordinary retry delays. A lost authentication or activation reply still
+  protects the workstation from a duplicate link for 47 seconds.
+- The session summary (`x-sx-summary`) carries what a screen needs to show a
+  shared Claude session at a glance. Every new field is optional: an absent
+  field means unknown, never zero.
+  - `activity`: `working`, `waiting_human`, `waiting_background`, `idle`,
+    `finished` or `unknown`.
+  - `loop`: `armed`, `suspended` or `none`.
+  - `lastProgressAt`: last reliable progress, to the minute.
+  - `model`: the verified Claude model. `contextUsed`: percent of the context
+    used.
+  - `quota`: up to three windows (`five_hour`, `seven_day`, `spend_limit`), each
+    with the percent used and the reset time.
+  - `gateway`: `off`, `active`, `idle`, `rate-limited`, `unknown` or
+    `unavailable`. `served`: the model served, when it differs and the gateway
+    is idle.
+  - `messages`: number of h2a messages waiting.
+  - `jobs`: `open` and `attention` counts of delegated jobs.
+  - `seat`: rank of the configuration directory on this workstation.
+- A session that uses a gateway, an API key, an external token or an external
+  provider sends no `quota` and no `seat`.
+- A finished row that stays in the list keeps its name, last line, model and
+  last progress time. Its other pane fields are cleared.
+- After ten seconds without a complete session list, the workstation withholds
+  finished session summaries as well as live ones until a fresh list arrives.
+- Messages, gateway and jobs are sampled every 30 seconds, measured between
+  starts, so a screen can lag a little more. A message file edited in place,
+  with no file added or removed, can go unnoticed.
+- `jobs` needs a host that provides `readTempAuditRegistryAsync` (see
+  `registryWorker` in the local h2a entry point). Without it the field is omitted
+  and one warning is logged. Pending and failed CLI jobs are counted for the
+  parent their registry row declares: writers on the workstation are trusted for
+  this.
+- After Escape the pane follows Claude’s session status and keeps an armed loop.
+  A session change clears the previous name and text while the new transcript loads.
+- A terminal return carries `filled: true` on `term.gap` when it restores what a fresh open provides,
+  the host screen and the last 1,000 lines the host still has (all if fewer).
+  Neither operation can recover lines the host has lost. A truncated or inconsistent page keeps the warning.
+- Taking a snapshot during a split reset marker preserves the reset.
+- A missed transcript read preserves a blank summary. Cleanup keeps files of living processes after clock changes.
+- If slow reads prevent verification for about five seconds, the workstation reports `transcript-unavailable` so you can reopen the conversation.
+- Conversations open with partial history after a slow scan. If three reads time out, you can retry the same older page.
+- Older conversation pages preserve message order, grouped tool results and image filtering across page breaks.
+- A phone can answer a shared Claude session's pending permission request
+  once. The plugin checks the request ID and choice. No keystrokes are sent.
+  Answers remain disabled by default on the workstation and in the plugin.
+- After ten seconds without a confirmed session list, the workstation closes
+  the terminal with the retryable error `catalogue-stale`. Try again once
+  the list is current. Withdrawing a share closes access immediately with
+  `excluded`. Terminal and chat requests keep that reason across missed polls.
+- The workstation reconnects automatically when the site finishes recovery
+  or confirms its broker generation, even if an older site marked the refusal
+  as final. Remote input stays blocked until the new link is active.
+
+## 0.51.0
+
+- Remote reads the conversation of a shared Claude session: live text (through
+  the plugin in `assets/claude-live-text`), older messages after an agreement
+  typed on the workstation terminal, stop and withdrawal. The conversation is
+  sent as written: passwords and keys are not hidden.
+- Notices of what Claude waits for are sent to the page.
+- A terminal opens at the present: the screen of now with the last lines above,
+  then live output. Without a screen from the host, the kept output is sent.
+- The link recovers after a sleep or a network change, and admits the
+  workstation without disk writes during synchronisation.
+- A shared session stays in the list through missed reads. After ten seconds
+  without confirmation it shows `unknown` and cannot be used; a withdrawal or an
+  exit still applies at once.
+- A terminal reader that falls behind gets the screen of now when the host can
+  give it, and the kept output otherwise. Keys typed during the repair are
+  refused.
+- A single Ctrl-C still passes while a terminal is being repaired.
+- Upgrade: an older program refuses the whole share list once a history
+  agreement is recorded.
+
+## 0.48.5
+
+- Inbox notifications recover complete alias rows after leading NUL bytes, skip malformed rows and retry once on a concurrent append.
+
 ## 0.48.3
 
 - The package now ships `dist/package.json`, written by the build:

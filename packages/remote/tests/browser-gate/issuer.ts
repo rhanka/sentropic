@@ -52,6 +52,8 @@ export function createIssuer(tier: Tier, record: RecordEvent, assetOrigin = 'htt
       'content-type': 'text/html; charset=utf-8',
       'cache-control': 'no-store',
       'content-security-policy': `default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; connect-src 'self'; form-action 'self' ${tier.origin}; frame-ancestors 'none'`,
+      // As the real provider (apps/auth-idp/idp-app.ts): it cuts the popup from its opener.
+      'cross-origin-opener-policy': 'same-origin',
       'referrer-policy': 'no-referrer',
     }).end(login.replaceAll('{{id}}', id));
   }

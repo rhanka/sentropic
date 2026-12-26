@@ -26,6 +26,12 @@ export async function functions() {
     [name, [state, restarts, lastRestart].filter((word) => word !== undefined).join(' ')]));
 }
 
+/** The heap of Pages as the program reads it every 50 ms, garbage included, and the bound that ends its thread. */
+export async function pagesHeap() {
+  const response = await fetch(`http://127.0.0.1:${ports.health}/heap`, { signal: AbortSignal.timeout(5_000) });
+  return (await response.json() as { functions: { pages: { usedMb: number; peakMb: number; cutMb: number } } }).functions.pages;
+}
+
 async function startStorage(t: TestContext) {
   const objects = new Map<string, Buffer>();
   const server = createServer(async (req, res) => {
