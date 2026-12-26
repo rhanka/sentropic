@@ -1,12 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { createApprover, openOwnerTerminal, ownerAbsent, parentsOf, type OwnerTerminal } from '../../../../src/workstation/agent-terminal/approval/index.js';
 import type { Preview } from '../../../../src/workstation/agent-terminal/types.js';
+import type { ApprovalMode } from '../../../../src/workstation/agent-terminal/terminal/arguments.js';
 
 const edit: Preview = { hand: 'edit', verb: 'edit', target: 'a.ts', detail: '+1 -1', diff: '-a\n+b', asks: 'edit', space: 'closed', network: false, gitWrite: false, turn: 't1' };
 const reading: Preview = { hand: 'read', verb: 'read', target: 'a.ts', asks: 'nothing', space: 'closed', network: false, gitWrite: false };
 
 /** `answers` are typed after each question; `early` is typed before it. */
-const owner = (answers: (string | null)[], early: string[] = []) => {
+const owner = (answers: (string | null)[], early: string[] = [], mode: ApprovalMode = 'ask') => {
   const seen = { text: '', questions: 0, open: 0, mostOpen: 0 };
   const openTerminal = (): OwnerTerminal => {
     let waiting = [...early];
@@ -19,16 +20,37 @@ const owner = (answers: (string | null)[], early: string[] = []) => {
       close: () => { seen.open -= 1; },
     };
   };
-  const approver = createApprover({ canAsk: true, openTerminal });
+  const approver = createApprover({ canAsk: true, openTerminal, mode });
   return { seen, ask: (preview: Preview, signal = new AbortController().signal) => approver.ask(preview, signal) };
 };
 
 describe('stp approval', () => {
+  it.each(['auto', 'ask', 'yolo'] as const)('applies %s to writes, sandbox commands, and host commands', async (mode) => {
+    const { ask, seen } = owner(mode === 'ask' ? ['a', 'y', 'n'] : ['n'], [], mode);
+    const closed = { ...reading, asks: 'command' } as const;
+    const host = { ...closed, asks: 'external', space: 'host', network: true, gitWrite: true, turn: edit.turn } as const;
+    expect((await ask(edit)).allow).toBe(true);
+    expect((await ask(closed)).allow).toBe(true);
+    expect((await ask({ ...closed, space: 'host' })).allow).toBe(false);
+    expect((await ask(host)).allow).toBe(mode === 'yolo');
+    expect(seen.questions).toBe(mode === 'ask' ? 3 : mode === 'auto' ? 1 : 0);
+  });
   it('lets a reading pass without a question, and nothing that hides behind one', async () => {
     const { ask, seen } = owner([]);
     expect(await ask(reading)).toEqual({ allow: true, space: 'closed', network: false, gitWrite: false });
     for (const more of [{ network: true }, { gitWrite: true }, { diff: '+a' }]) expect((await ask({ ...reading, ...more })).allow).toBe(false);
     expect(seen.questions).toBe(0);
+  });
+
+  it('grants only closed-space work in auto mode when approvals cannot be answered', async () => {
+    let opened = 0;
+    const { ask } = createApprover({ canAsk: false, canAuto: true, mode: 'auto', openTerminal: () => { opened += 1; throw new Error('no approvals'); } });
+    const command = { ...reading, asks: 'command' } as const, signal = new AbortController().signal;
+    expect((await ask(edit, signal)).allow).toBe(true);
+    expect((await ask(command, signal)).allow).toBe(true);
+    for (const extra of [{ network: true }, { gitWrite: true }, { space: 'host' }, { asks: 'external' }] as const)
+      expect((await ask({ ...command, ...extra }, signal)).allow).toBe(false);
+    expect(opened).toBe(0);
   });
 
   it('accepts one edit, refuses it, or accepts all edits of this turn only', async () => {
@@ -77,13 +99,13 @@ describe('stp approval', () => {
     expect((await nobody.ask(edit, signal)).allow).toBe(false);
     expect((await nobody.ask(reading, signal)).allow).toBe(true);
     expect(opened).toBe(0);
-    const broken = createApprover({ canAsk: true, openTerminal: () => { throw new Error('no /dev/tty'); } });
+    const broken = createApprover({ canAsk: true, mode: 'ask', openTerminal: () => { throw new Error('no /dev/tty'); } });
     expect((await broken.ask(edit, signal)).allow).toBe(false);
     expect((await owner(['y']).ask({ ...edit, refusal: 'too long' })).allow).toBe(false);
   });
 
   it('refuses after a stop, even when a yes arrives with it', async () => {
-    const stop = new AbortController(), approver = createApprover({ canAsk: true, openTerminal: () => ({
+    const stop = new AbortController(), approver = createApprover({ canAsk: true, mode: 'ask', openTerminal: () => ({
       write: () => undefined, forget: () => undefined, close: () => undefined, async readLine() { stop.abort(); return 'y'; } }) });
     expect((await approver.ask(edit, stop.signal)).allow).toBe(false);
     expect((await owner(['y']).ask(edit, AbortSignal.abort())).allow).toBe(false);
@@ -123,7 +145,7 @@ describe('stp approval: is the owner there', () => {
     expect(ownerAbsent({ ...here, outputIsTerminal: false })).toBe('no terminal');
     expect(ownerAbsent({ ...here, env: { CLAUDECODE: '1' } })).toContain('CLAUDECODE is set');
     expect(ownerAbsent({ ...here, parents: ['bash', 'node', 'codex'] })).toContain('another agent (codex)');
-    expect(ownerAbsent({ ...here, env: { H2A_SESSION_CLASS: 'shell' } })).toBeNull();
+    expect(ownerAbsent({ ...here, env: { H2A_SESSION_CLASS: 'shell', H2A_NATIVE_PTY_SESSION: 'pane' } })).toBeNull();
     expect(parentsOf().length).toBeGreaterThan(0);
   });
 });

@@ -4,8 +4,8 @@ import { dirname, join, relative, sep } from 'node:path';
 import type { Keyboard } from './keyboard.js';
 import { TEXTS } from './texts.js';
 
-const FILES = ['AGENTS.md', 'CLAUDE.md'] as const;
-const FILE_LIMIT = 64 * 1024, TOTAL_LIMIT = 128 * 1024, DEPTH = 4, LISTED = 1000;
+const FILES = ['AGENTS.md', 'CLAUDE.md', 'rules/MASTER.md'] as const;
+const FILE_LIMIT = 64 * 1024, LISTED = 1000;
 
 const listFile = (stateDir: string): string => join(stateDir, 'trusted-folders.json');
 function readList(stateDir: string): readonly string[] {
@@ -32,36 +32,18 @@ export async function trustedFolder(stateDir: string, root: string, keyboard: Ke
   return true;
 }
 
-/** A text file of the repository. Null for a link that leaves it, and for anything that is not a Markdown file. */
-function readInside(root: string, path: string): string | null {
+/** Lists the eligible Markdown files without reading their contents. */
+export function projectInstructions(root: string): readonly string[] {
+  return FILES.filter(name => instructionExists(root, join(root, name)));
+}
+
+function instructionExists(root: string, path: string): boolean {
   let fd: number | undefined;
   try {
     const real = realpathSync(path), inside = relative(root, real);
-    if (!real.endsWith('.md') || inside.startsWith('..') || inside.split(sep).includes('.git')) return null;
+    if (!real.endsWith('.md') || inside.startsWith('..') || inside.split(sep).includes('.git')) return false;
     fd = openSync(real, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     const stat = fstatSync(fd);
-    return stat.isFile() && stat.size <= FILE_LIMIT ? readFileSync(fd, 'utf8') : null;
-  } catch { return null; } finally { if (fd !== undefined) closeSync(fd); }
-}
-
-/**
- * `AGENTS.md` and `CLAUDE.md` of a trusted folder, with the files that they name on a line `@path`. A file outside the
- * repository is never read. `left` names what was not read, for the owner.
- */
-export function projectInstructions(root: string): { readonly text: string | null; readonly read: readonly string[]; readonly left: readonly string[] } {
-  const texts = new Map<string, string>(), left: string[] = [];
-  let size = 0;
-  const visit = (path: string, depth: number): void => {
-    const name = relative(root, path);
-    if (texts.has(name)) return;
-    const text = readInside(root, path);
-    if (text === null || size + text.length > TOTAL_LIMIT || depth > DEPTH) { left.push(name); return; }
-    size += text.length;
-    texts.set(name, text);
-    for (const [, named] of text.matchAll(/^@([\w./-]+\.md)\s*$/gm)) visit(join(dirname(path), named!), depth + 1);
-  };
-  for (const name of FILES) if (readInside(root, join(root, name)) !== null) visit(join(root, name), 0);
-  // The two names can lead to the same text.
-  const unique = [...texts].filter(([, text], index, all) => all.findIndex(([, other]) => other === text) === index);
-  return { text: unique.length > 0 ? unique.map(([name, text]) => `--- ${name}\n${text.trim()}`).join('\n\n') : null, read: unique.map(([name]) => name), left };
+    return stat.isFile() && stat.size <= FILE_LIMIT;
+  } catch { return false; } finally { if (fd !== undefined) closeSync(fd); }
 }

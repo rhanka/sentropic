@@ -4,6 +4,8 @@ import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { DEFAULT_WORKSTATION_POLICY } from '../../../../src/workstation/lane-pilot/policy.js';
 import { createClosedSpace, type ClosedSpaceOptions } from '../../../../src/workstation/agent-terminal/hands/closed-space.js';
+import { createCommandHand } from '../../../../src/workstation/agent-terminal/hands/command.js';
+import { createApprover } from '../../../../src/workstation/agent-terminal/approval/index.js';
 import { openFolder } from '../../../../src/workstation/agent-terminal/hands/folder.js';
 import { gitPlaces, gitSettings, readOnlyGitSettings } from '../../../../src/workstation/agent-terminal/hands/git-data.js';
 import { createHands } from '../../../../src/workstation/agent-terminal/hands/index.js';
@@ -36,6 +38,22 @@ const deciding = (args: readonly string[], path: string): string => String(mount
 }).at(-1));
 
 describe('stp hands: what the closed space opens', () => {
+  it('runs in the sandbox by default and requires a separate grant for a host command', async () => {
+    const { base, root, space } = setup(GIT);
+    const hand = createCommandHand(root, space, '/usr/bin:/bin');
+    const command = "printf '%s' sample", signal = never();
+    const approver = createApprover({ canAsk: true, openTerminal: () => { throw new Error('no terminal'); } });
+    const closed = await approver.ask(await hand.preview({ command }), signal);
+    expect(await hand.run({ command }, closed, signal)).toMatchObject({ status: 'ok', text: 'sample' });
+    expect(readFileSync(join(base, 'bwrap-args'), 'utf8')).toContain('--unshare-net');
+    const host = { command, outside: true };
+    expect(await hand.run(host, closed, signal)).toMatchObject({ status: 'error' });
+    const preview = await hand.preview(host);
+    expect((await approver.ask(preview, signal)).allow).toBe(false);
+    const granted = await createApprover({ canAsk: true, mode: 'yolo' }).ask(preview, signal);
+    expect(await hand.run(host, granted, signal)).toMatchObject({ status: 'ok', text: 'sample' });
+  });
+
   it('opens one writable folder, without network, with an empty home and its own processes', async () => {
     const { run, root, home } = setup({ ...GIT, 'a.txt': '' }), { args, end } = await run();
     for (const option of ['--unshare-net', '--unshare-pid', '--unshare-ipc', '--unshare-user', '--disable-userns', '--new-session', '--die-with-parent']) expect(args).toContain(option);
@@ -203,7 +221,7 @@ describe('stp hands: what the closed space opens', () => {
 
   it('registers bash and only prepares the Git closed space on demand', async () => {
     const { base, root, home } = scratch(), { bwrap, argsFile } = fakeBwrap(base);
-    const session = createHands({ folder: root, canAsk: true, closedSpace: { bwrap, home, env: { PATH: process.env['PATH'], HOME: home }, policy: DEFAULT_WORKSTATION_POLICY } });
+    const session = createHands({ folder: root, canAct: true, closedSpace: { bwrap, home, env: { PATH: process.env['PATH'], HOME: home }, policy: DEFAULT_WORKSTATION_POLICY } });
     expect(session.hands.map(({ name }) => name)).toEqual(expect.arrayContaining(['bash', 'git']));
     expect(existsSync(argsFile)).toBe(false);
   });

@@ -23,6 +23,7 @@ export interface TerminalParts {
   readonly keyboard: Keyboard | null;
   /** Why the owner is not known to be here, for example inside another agent. stp then only reads and searches. */
   readonly absent: string | null;
+  readonly sandboxedShell?: boolean;
   readonly store: SessionStore;
   readonly models: Models;
   /** `provider` gives the provider of the present model. */
@@ -30,6 +31,6 @@ export interface TerminalParts {
   readonly messages: Messages | null;
   /** For `--conductor` only. It needs the messages. */
   readonly conductor?: Conductor | null;
-  readonly openLoop: (options: { session: Session; model: ModelRow; memory: Memory | null; instructions?: string }) => Loop;
+  readonly openLoop: (options: { session: Session; model: ModelRow; memory: Memory | null; instructions?: readonly string[] }) => Loop;
   readonly branch: () => string | null;
 }
