@@ -11,10 +11,11 @@ export const createFeedbacksWriteLimiter = (options: {
   const counts = new Map<string, number>();
   let window = -Infinity;
   let expiry: ReturnType<typeof setTimeout> | undefined;
-  const expire = (at: number): void => {
+  const expire = (at: number, minimumDelay = 0): void => {
     const remaining = (window + 1) * 60_000 - at;
     if (Math.floor(at / 60_000) === window) {
-      expiry = setTimeout(() => expire(now()), remaining);
+      // An early tick can see a stalled clock. Back off without resetting the quota.
+      expiry = setTimeout(() => expire(now(), 1_000), Math.max(remaining, minimumDelay));
       expiry.unref?.();
     } else {
       counts.clear();

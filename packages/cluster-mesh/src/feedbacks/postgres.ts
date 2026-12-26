@@ -23,6 +23,7 @@ import {
   decodeFeedbackReference,
   decodeRatingCursor,
   requireDecisionCursorId,
+  requireFeedbackDate,
   encodeFeedbackCursor,
   feedbackAverage,
   feedbackTextKey,
@@ -217,10 +218,12 @@ export const createPostgresFeedbacksStorage = (options: FeedbacksPostgresOptions
 
     async withdraw(target: FeedbackTarget, accountId: string): Promise<boolean> {
       const result = await execute({
-        text: `DELETE FROM ${table} WHERE app = $1 AND target_kind = $2 AND target_id = $3 AND account_id = $4`,
+        text: `SELECT ${options.schema}.feedbacks_withdraw($1, $2, $3, $4, pg_current_snapshot()) AS withdrawn`,
         values: [target.app, target.kind, target.id, accountId],
       });
-      return (result.rowCount ?? 0) > 0;
+      const withdrawn = result.rows[0]?.withdrawn;
+      if (withdrawn === null) throw new FeedbackError('forbidden', 403);
+      return withdrawn === true;
     },
 
     async getOwn(target: FeedbackTarget, accountId: string): Promise<FeedbackRating | null> {
@@ -275,6 +278,8 @@ export const createPostgresFeedbacksStorage = (options: FeedbacksPostgresOptions
     },
 
     async listRatings(filter: FeedbackRatingsFilter, page): Promise<FeedbackPage<FeedbackRating>> {
+      const since = requireFeedbackDate(filter.since);
+      const until = requireFeedbackDate(filter.until);
       const position = decodeRatingCursor(page.cursor ?? undefined);
       const order = 'updated_at DESC, rating_id ASC';
       const result = await execute({
@@ -284,7 +289,7 @@ export const createPostgresFeedbacksStorage = (options: FeedbacksPostgresOptions
           ' AND ($6::timestamptz IS NULL OR updated_at < $6 OR (updated_at = $6 AND rating_id > $7::uuid))' +
           ' AND ($9::text IS NULL OR target_kind = $9)' +
           ` ORDER BY ${order} LIMIT $8`, '$7', order),
-        values: [filter.app, filter.id ?? null, filter.version ?? null, filter.since ?? null, filter.until ?? null,
+        values: [filter.app, filter.id ?? null, filter.version ?? null, since ?? null, until ?? null,
           position?.updatedAt ?? null, position?.id ?? null, page.limit + 1, filter.kind ?? null],
       });
       const rows = listingRows(result.rows);

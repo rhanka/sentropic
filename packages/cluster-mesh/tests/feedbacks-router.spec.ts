@@ -365,10 +365,14 @@ it('keeps counts when the expiry timer fires before the injected minute ends', a
   vi.useFakeTimers();
   try {
     let at = 59_999;
-    const limiter = createFeedbacksWriteLimiter({ limit: 1, now: () => at });
+    const now = vi.fn(() => at);
+    const limiter = createFeedbacksWriteLimiter({ limit: 1, now });
     expect(await limiter.consume('a1')).toBe(true);
     vi.advanceTimersByTime(1);
     expect(await limiter.consume('a1')).toBe(false);
+    now.mockClear();
+    vi.advanceTimersByTime(999);
+    expect(now.mock.calls).toHaveLength(0);
     limiter.forget('a1');
     expect(await limiter.consume('a1')).toBe(true);
     at++;

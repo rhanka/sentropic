@@ -47,6 +47,11 @@ export const isFeedbackDate = (value: string): boolean => {
   return /^(?!0000)\d{4}-/.test(value) && Number.isFinite(date.getTime()) && date.toISOString() === value;
 };
 
+export const requireFeedbackDate = (value: string | undefined): string | undefined => {
+  if (value === undefined || (typeof value === 'string' && isFeedbackDate(value))) return value;
+  throw new FeedbackError('invalid_target', 400);
+};
+
 export const decodeFeedbackCursor = (value: string | undefined): FeedbackCursorPayload | null => {
   if (value === undefined) return null;
   try {

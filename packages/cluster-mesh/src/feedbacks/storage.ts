@@ -52,7 +52,9 @@ export interface FeedbackRatingsFilter {
   readonly id?: string;
   readonly kind?: string;
   readonly version?: string;
+  /** Inclusive UTC ISO 8601 timestamp with milliseconds (years 0001–9999). */
   readonly since?: string;
+  /** Exclusive UTC ISO 8601 timestamp with milliseconds (years 0001–9999). */
   readonly until?: string;
 }
 
