@@ -14,6 +14,11 @@
   - `packages/auth-hono/src/oauth/login-policy-handler.ts`
   - `packages/auth-hono/tests/oauth-login-policy.test.ts`
   - `packages/auth-hono/package.json`
+  - `packages/cluster-mesh/package.json`
+  - `packages/cluster-mesh/src/memory/host-entry.ts`
+  - `packages/cluster-mesh/tests/packaging/fixtures/selected/package*.json`
+  - `packages/cluster-mesh/tests/workstation/package-surface.spec.ts`
+  - `packages/remote/package.json`
   - `package-lock.json`
   - `api/package-lock.json`
 - **Forbidden Paths**:
@@ -25,6 +30,7 @@
 - [x] Include the verified client display name in the existing login-policy response and update its assertions.
 - [x] Render the centered IdP passkey screen and retain its additional sign-in actions.
 - [x] Build the IdP web app and verify the French phone route in both themes.
+- [x] Qualify the updated auth siblings in the selected cluster-mesh consumer and widen the auth-ui peer for the new minor.
 
 # Feature: Read, answer and restart Claude sessions from Remote (`feat/remote-phone-answers-0530`)
 
