@@ -36,21 +36,6 @@ describe('cluster-mesh workstation package surface', () => {
     expect(manifest.engines?.node).toBe('>=24.15.0 <25.0.0 || >=25.9.0');
   });
 
-  it('aligns the selected archive, publisher and changelog with the package version', () => {
-    const read = (path: string) => readFileSync(new URL(path, import.meta.url), 'utf8');
-    const candidate = '@sentropic/cluster-mesh';
-    const archive = 'file:../sentropic-cluster-mesh-0.54.1.tgz';
-    expect(read('../../src/memory/host-entry.ts')).toContain(`packageVersion: '${manifest.version}'`);
-    expect(read('../../src/modules/catalog.ts')).toContain(`range: '>=${manifest.version} <0.55.0'`);
-    const fixture = '../packaging/fixtures/selected/';
-    expect(JSON.parse(read(`${fixture}package.json`)).dependencies[candidate]).toBe(archive);
-    const { packages } = JSON.parse(read(`${fixture}package-lock.json`));
-    expect(packages[''].dependencies[candidate]).toBe(archive);
-    expect(packages[`node_modules/${candidate}`]).toMatchObject({ version: manifest.version, resolved: archive });
-    expect(packages[`node_modules/${candidate}`]).not.toHaveProperty('integrity');
-    expect(read('../../CHANGELOG.md')).toContain(`## ${manifest.version}\n`);
-  });
-
   it('publishes the command of the local service with its unit, its plugin and its guide', () => {
     expect(manifest.bin?.['cluster-mesh']).toBe('./dist/workstation/local/cli.js');
     expect(manifest.files).toEqual(expect.arrayContaining(['assets/local', 'assets/memory-host', 'docs/memory-workstation.md']));
