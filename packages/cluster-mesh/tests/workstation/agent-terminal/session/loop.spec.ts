@@ -137,10 +137,10 @@ describe('stp loop: ordinary turns', () => {
 
   it('reads two files in two rounds, then answers', async () => {
     answers = [ask({ type: 'text', text: 'I look.' }, use('a')), ask(use('b', 'read', { path: 'b.ts' })), text('It is fine.')];
-    const { loop } = start({ instructions: 'Use make.' });
+    const { loop } = start({ instructions: ['AGENTS.md'] });
     expect(await loop.turn('check')).toEqual({ status: 'done', text: 'It is fine.' });
     expect(sent.map(body => [body.model, body.max_tokens, body.tools?.length])).toEqual(Array(3).fill(['m1', 16_000, 1]));
-    expect(sent[0].system).toContain('Use make.');
+    expect(sent[0].system).toContain('AGENTS.md');
     expect(sent[2].messages.slice(-2)).toEqual([{ role: 'assistant', content: [use('b', 'read', { path: 'b.ts' })] },
       { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'b', is_error: false, content: 'code' }] }]);
     expect(lines.filter(([kind]) => kind !== 'progress')).toEqual([['assistant', 'I look.'], ['tool', 'read     a.ts'],
@@ -219,11 +219,12 @@ describe('stp loop: ordinary turns', () => {
     const secret = 'ghp_' + 'a1B2'.repeat(8), kept: string[] = [];
     answers = [ask(use('a')), text(`it is ${secret}`)];
     const { loop } = start({ hands: [hand('read', 'nothing', async () => done(`${secret} ${'é'.repeat(900)}`))],
-      memory: { start: async () => 'you like tea', said: async (_, who, value) => { kept.push(`${who}: ${value}`); return null; } } });
+      memory: { start: async () => 'you like tea '.repeat(250), said: async (_, who, value) => { kept.push(`${who}: ${value}`); return null; } } });
     expect((await loop.turn(`look at ${secret}`)).text).toBe('it is [masked]');
     expect(JSON.stringify([sent, lines])).not.toContain(secret);
     expect(Buffer.byteLength(sent[1].messages.at(-1)!.content[0].content)).toBeLessThanOrEqual(1000);
-    expect(sent[0].system).toContain('you like tea');
+    expect(sent[0].system).not.toContain('you like tea');
+    expect(sent[0].messages[1]).toMatchObject({ role: 'assistant', content: expect.stringContaining('| you like tea') });
     expect(kept).toEqual(['owner: look at [masked]', 'final: it is [masked]']);
   });
 });
@@ -408,8 +409,8 @@ describe('stp loop: stop, failures, resume', () => {
     loop.useModel(row('far', { provider }));
     await loop.turn('three');
     expect(starts).toEqual(['fake', 'other']);
-    expect(sent.map(({ system }) => /recalled for (\w+)/.exec(system!)?.[1])).toEqual(['fake', 'fake', 'other']);
-    expect(sent[2]!.system).not.toContain('recalled for fake');
+    expect(sent.map(({ messages }) => /recalled for (\w+)/.exec(messages[1].content)?.[1])).toEqual(['fake', 'fake', 'other']);
+    expect(JSON.stringify(sent[2])).not.toContain('recalled for fake');
   });
 
   it.each([
@@ -465,6 +466,8 @@ describe('stp loop: stop, failures, resume', () => {
     loop.useModel(row('small', { contextWindow: 40_000 }));
     answers = [text('short again'), text('ok')];
     expect(await loop.turn('go')).toMatchObject({ status: 'done', text: 'ok' });
+    expect(sent.at(-1)?.system).not.toContain('short again');
+    expect(sent.at(-1)?.messages[1]).toMatchObject({ role: 'assistant', content: expect.stringContaining('| short again') });
     await session.close();
     session = await store.open(session.id);
     expect(session.history()[0].content).toContain('short again');

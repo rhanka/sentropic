@@ -24,7 +24,7 @@ it('imports a key through a hidden prompt and reports available models', async (
   expect(desk.out).toContain('mistral-a');
 });
 
-it('asks before it reads the instructions of a folder, once', async () => {
+it('asks once before it lists a folder’s instruction paths', async () => {
   writeFileSync(join(desk.folder, 'CLAUDE.md'), '# Rules\n@rules/MASTER.md\n@../outside.md\n');
   mkdirSync(join(desk.folder, 'rules'));
   writeFileSync(join(desk.folder, 'rules', 'MASTER.md'), 'Use make.');
@@ -35,21 +35,22 @@ it('asks before it reads the instructions of a folder, once', async () => {
   expect(isTrusted(desk.stateDir, desk.folder)).toBe(false);
   desk.typed = ['y'];
   await desk.run();
-  expect(desk.instructions).toContain('Use make.');
-  expect(desk.instructions).not.toContain('SECRET');
-  expect(desk.out).toContain('Not read (missing, too long, or outside the folder): ../outside.md');
+  expect(desk.instructions).toEqual(['CLAUDE.md', 'rules/MASTER.md']);
+  expect(desk.out).toContain('Trusted project instructions: CLAUDE.md, rules/MASTER.md');
   desk.prompts = [];
+  desk.parts = { env: { HOME: desk.base, H2A_NATIVE_PTY_SESSION: 'pane' } };
   await desk.run();
   expect(desk.prompts).toEqual(['> ']);
+  expect(desk.instructions).toEqual(['CLAUDE.md', 'rules/MASTER.md']);
 });
 
-it('follows no link out of the folder and reads the same text once', () => {
+it('lists only eligible instruction paths inside the repository', () => {
   writeFileSync(join(desk.base, 'outside.md'), 'SECRET');
   symlinkSync(join(desk.base, 'outside.md'), join(desk.folder, 'AGENTS.md'));
-  expect(projectInstructions(desk.folder).text).toBeNull();
+  expect(projectInstructions(desk.folder)).toEqual([]);
   writeFileSync(join(desk.folder, 'CLAUDE.md'), 'same');
   symlinkSync('CLAUDE.md', join(desk.folder, 'COPY.md'));
-  expect(projectInstructions(desk.folder).read).toEqual(['CLAUDE.md']);
+  expect(projectInstructions(desk.folder)).toEqual(['CLAUDE.md']);
 });
 
 it('starts with the only usable model without a question, or with the configured one', async () => {
