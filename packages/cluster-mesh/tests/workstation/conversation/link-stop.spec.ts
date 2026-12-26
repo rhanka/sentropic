@@ -4,6 +4,8 @@ import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { createCatalogueProjector } from '../../../src/workstation/local/h2a/runtime/remote-agent/catalogue-watch.js';
 import { activeRemoteUpRunner } from '../../../src/workstation/local/h2a/runtime/remote-agent/cli-up-runner.js';
+import type { QualifiedClockSampleResult } from '../../../src/workstation/local/h2a/runtime/remote-agent/qualified-clock.js';
+import * as nativeClock from '../../../src/workstation/local/h2a/runtime/remote-agent/qualified-native-clock.js';
 import * as control from '../../../src/workstation/local/h2a/runtime/remote-agent/runner-control.js';
 import { stopDetachedRunner } from '../../../src/workstation/local/h2a/runtime/remote-agent/runner-detached.js';
 import { runRemoteRunnerWorkerCli, startRemoteRunnerWorker } from '../../../src/workstation/local/h2a/runtime/remote-agent/runner-worker.js';
@@ -164,6 +166,10 @@ it.each(stops)('flushes both down replies before exit after %s', async scenario 
       events.push('flushed');
       options.onAnswered?.(response);
     } }));
+  let finishSample!: (sample: QualifiedClockSampleResult) => void;
+  const pendingSample = new Promise<QualifiedClockSampleResult>(resolve => { finishSample = resolve; });
+  const sample = vi.fn(() => pendingSample);
+  const sampler = vi.spyOn(nativeClock, 'createChronyClockSampler').mockReturnValue({ sample });
   try {
     vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
     const worker = runRemoteRunnerWorkerCli({ ...box, wiring: {
@@ -172,6 +178,7 @@ it.each(stops)('flushes both down replies before exit after %s', async scenario 
       readBootMs: () => 100_000 + performance.now(),
     } });
     await ready;
+    expect.soft(sample).toHaveBeenCalledExactlyOnceWith({ fresh: true });
     const drain = vi.spyOn(activeRemoteUpRunner()!, 'drain');
     const down = () => stopDetachedRunner({ ...box, reason: 'down' });
     if (cause === 'killed') broker.say({ t: 'kill', ch: 0, killId: 'stop' });
@@ -181,6 +188,8 @@ it.each(stops)('flushes both down replies before exit after %s', async scenario 
     } else if (cause === 'lifetime-exceeded') expire();
     const firstAccepted = once(socketEvents, 'stop');
     const first = down();
+    // Down latches synchronously. Finish the pending sample before the socket handler runs.
+    finishSample({ ok: false, reason: 'clock-unqualified' });
     await firstAccepted;
     if (cause === 'down') signals.emit('SIGINT', 'SIGINT');
     const secondAccepted = once(socketEvents, 'stop');
@@ -212,6 +221,7 @@ it.each(stops)('flushes both down replies before exit after %s', async scenario 
     vi.useRealTimers();
     lifetime.mockRestore();
     server.mockRestore();
+    sampler.mockRestore();
     vi.unstubAllGlobals();
     cleanup.mockRestore();
     await conversation.dispose();
