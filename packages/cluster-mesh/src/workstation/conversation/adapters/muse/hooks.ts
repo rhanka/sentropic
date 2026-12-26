@@ -21,28 +21,40 @@ export interface MuseHookLease extends CaptureLease {
     signal: AbortSignal): Promise<{ high: number; frames: MuseHookFrame[] }>;
 }
 
+export function screenMuseText(raw: string): string {
+  const safe = Buffer.byteLength(raw) <= MAX_TEXT_BYTES ? screened(raw) : '';
+  return safe && Buffer.byteLength(safe) <= MAX_TEXT_BYTES ? safe : raw ? '[hidden: message too large]' : '';
+}
+
 function hook(lease: CaptureLease, frame: MuseHookFrame) {
   const payload = frame.payload as Record<string, unknown> | null;
   if (!Number.isSafeInteger(frame.turn) || frame.turn < 1 || !payload ||
       payload.session_id !== lease.binding.nativeId || payload.cwd !== lease.binding.cwd ||
       payload.agent_id || payload.agent_type) throw new Error('Invalid Muse hook identity');
   const event = payload.hook_event_name;
+  if (event === 'CaptureGap') return { event } as const;
   if (event !== 'UserPromptSubmit' && event !== 'Stop') throw new Error('Unexpected Muse hook');
   const raw = event === 'UserPromptSubmit' ? payload.prompt : payload.last_assistant_message;
   if (typeof raw !== 'string') throw new Error('Incomplete Muse hook');
-  const safe = Buffer.byteLength(raw) <= MAX_TEXT_BYTES ? screened(raw) : '';
-  const text = safe && Buffer.byteLength(safe) <= MAX_TEXT_BYTES ? safe : raw ? '[hidden: message too large]' : '';
-  return { event, text };
+  return { event, text: screenMuseText(raw) } as const;
 }
 
 export function project(lease: CaptureLease, frame: MuseHookFrame): Item[] {
-  const { event, text } = hook(lease, frame);
+  const record = hook(lease, frame);
   const key = String(frame.sequence);
   const turn = String(frame.turn);
-  const message: Item = { key, turn, kind: event === 'UserPromptSubmit' ? 'user' : 'text', text };
-  return event === 'Stop'
+  if (record.event === 'CaptureGap') return [
+    { key, turn, kind: 'text', text: '[hidden: Muse hook too large]' },
+    { key: `${key}:stop`, turn, kind: 'end', reason: 'unknown' },
+  ];
+  const message: Item = { key, turn, kind: record.event === 'UserPromptSubmit' ? 'user' : 'text', text: record.text };
+  return record.event === 'Stop'
     ? [message, { key: `${key}:stop`, turn, kind: 'end', reason: 'unknown' }]
     : [message];
+}
+
+export function isCaptureGap(frame: MuseHookFrame): boolean {
+  return (frame.payload as { hook_event_name?: unknown } | null)?.hook_event_name === 'CaptureGap';
 }
 
 /** Retain completed hooks for the lifetime of an authenticated launcher.
@@ -72,11 +84,12 @@ export function createMuseHookSpool(owner: CaptureLease) {
       if (!Number.isSafeInteger(frame.sequence) || frame.sequence !== high + index + 1) {
         throw new Error('Muse hook sequence changed');
       }
-      const { event, text } = hook(lease, frame);
+      const record = hook(lease, frame);
       const { nativeId, cwd } = lease.binding;
       return { sequence: frame.sequence, turn: frame.turn, payload: {
-        session_id: nativeId, cwd, hook_event_name: event,
-        ...(event === 'UserPromptSubmit' ? { prompt: text } : { last_assistant_message: text }),
+        session_id: nativeId, cwd, hook_event_name: record.event,
+        ...(record.event === 'CaptureGap' ? {} :
+          record.event === 'UserPromptSubmit' ? { prompt: record.text } : { last_assistant_message: record.text }),
       } };
     });
     if (closed) throw new Error('Muse hook spool unavailable');

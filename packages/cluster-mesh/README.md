@@ -73,17 +73,25 @@ conversation keeps the existing grant. When capture is unavailable, the session 
 | CLI | Required native session |
 | --- | --- |
 | Claude Code | Already running in the native terminal with a verified Claude session. |
-| Codex | Already running on Linux with a unique foreground Codex process holding its rollout open for append. |
-| Vibe | Already running on Linux with the supported private app-server lease and unified store. |
+| Codex | Contract only in 0.55.0. The Linux reader needs a unique foreground Codex process holding its rollout open for append. h2a must supply installed evidence for structured chat. |
+| Vibe | Contract only in 0.55.0. The Linux reader needs the supported private app-server lease and unified store. h2a must supply installed evidence for structured chat. |
 | Gemini | Start with the packaged extension through a trusted launcher, or use a launcher that already witnesses the same running selection. |
 | Antigravity | Start with the packaged hooks and an attested TUI selection. A shared-server hook alone cannot prove ownership. |
 | Muse | Start with the packaged observers and a launcher-owned hook spool. Capture covers the spool's lifetime. |
 | OpenCode | Start with the packaged TUI plugin and a paired, authenticated read-only server transport. The current TUI route must agree with the server session. |
 
-The latter four depend on the host's trusted capture handoff. Cluster Mesh consumes it through
-the existing h2a runtime loader. The packaged assets describe activation for the launcher.
-Fixture results do not confer installed qualifications. 0.55.0 writes version 5 of the share
-list when a non-Claude conversation is approved. Update the service and its readers together.
+Gemini, Antigravity, Muse and OpenCode depend on h2a's trusted capture handoff.
+Use the [launcher contract](assets/remote-capture/README.md) to wire launch, consent and serving.
+The packaged observers require installed evidence for structured chat, and fixture evidence
+stays contract-only. 0.55.0 writes version 5 of the share list when a non-Claude conversation
+is approved. Update the service and its readers together.
+
+Codex and Vibe can pass the local selection check while the serving gate still reports
+`capture-unqualified`. Cluster Mesh does not produce their installed evidence. h2a needs an
+evidence provider that resolves the current local grant for the exact native target. The
+current `evidence(target)` callback receives no share revision. The host integration and
+release qualification for these readers are pending. Vibe pages can also exceed the
+wire limit when a single tool result is large.
 
 ## Starting Remote at login
 

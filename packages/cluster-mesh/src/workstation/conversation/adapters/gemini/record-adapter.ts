@@ -1,6 +1,6 @@
 import { SourceStopped, sourceStop } from '../../transcript-file.js';
 import type { Adapter, Binding, Root } from '../contract.js';
-import { digest, nativeFiles, within, type RecordFiles } from './record-input.js';
+import { nativeFiles, recordSourceKey, within, type RecordFiles } from './record-input.js';
 import type { RecordOwner, RecordOwnerPort } from './record-owner.js';
 import { recordSource, type ProjectRecords } from './record-source.js';
 
@@ -37,7 +37,7 @@ export function recordAdapter(format: Format, ports?: RecordPorts): Adapter {
       signal.throwIfAborted();
       if (!file) return { state: prior ? 'changed' : 'absent' } as const;
       if (proof.owner.fileKey && file.key !== proof.owner.fileKey) return { state: 'changed' } as const;
-      const sourceKey = digest(JSON.stringify([root.sid, root.identity, instance, file.key, path]));
+      const sourceKey = recordSourceKey(root.sid, instance, file.key, path);
       const current = { ...binding, root: { ...binding.root }, sourceKey };
       if (prior && !sameBinding(prior, current)) return { state: 'changed' } as const;
       return { state: 'bound', binding: current, file, authorize: proof.owner.authorize } as const;

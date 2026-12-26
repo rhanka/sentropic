@@ -17,8 +17,11 @@
 
 - **Allowed Paths (implementation scope)**:
   - `BRANCH.md`, `.h2a/REPORT-CORE.md`, `.h2a/REPORT-MERGE-MAIN.md`
+  - `.h2a/REPORT-CAPTURE-FIX.md`, `packages/cluster-mesh/README.md`
+  - `packages/cluster-mesh/assets/remote-capture/**`, `packages/cluster-mesh/tests/workstation/remote-capture/**`
   - `packages/cluster-mesh/src/workstation/conversation/**`
   - `packages/cluster-mesh/src/workstation/local/h2a/runtime/remote-agent/{catalogue-watch,terminal-bridge}.ts`
+  - `packages/cluster-mesh/src/workstation/local/h2a/runtime/remote-agent/{capture-launcher,conversation-consent,launch-*}.ts`
   - `packages/cluster-mesh/tests/workstation/conversation/**`
   - `packages/remote/src/ui/{chat/session.ts,catalogue/index.ts,i18n/messages.ts}` for capability status text
   - `packages/remote/tests/chat-ui.test.ts`
@@ -36,6 +39,7 @@
 - [x] `BRCAP-EX3` — Launcher lots cover remote-agent launch modules, packaged observers, the named workstation specs and `.h2a/REPORT-LAUNCHER.md`. Revert the launcher lots together to restore the injected capture ports alone.
 - [x] `BRCAP-EX4` — `.github/workflows/ci.yml`: the two Node source checks stage `packages/cluster-mesh/assets`, which the launcher specs read. Impact: two copy lines. Rollback: revert them.
 - [x] `BRCAP-EX5` — Apply the 0.55.0 release exception to the feedbacks merge. Keep the contracts 0.3.4 requirement and admit feedbacks through the 0.55 release line. Restore main's 0.54.0 release metadata and module ranges together to roll back.
+- [x] `BRCAP-EX6` — Cover the capture review fixes in the launcher, consent and catalogue, with synthetic workstation specs and the public h2a handoff contract. Roll back the capture review changes together to restore the original launcher and serving behavior.
 
 - [x] Adapter folders for Codex, Gemini, Antigravity, Vibe, Muse and OpenCode belong to the parallel lanes.
 - [ ] Qualify new CLI versions with installed evidence before advertising installed structured capture.
@@ -69,3 +73,8 @@
   - [x] Pass the focused cluster-mesh typecheck, `tests/modules/registry.spec.ts` and `tests/workstation/package-surface.spec.ts`.
   - [x] Pass the Remote chat-ui check and the isolated workstation conversation rerun. Record the feedbacks results in `.h2a/REPORT-MERGE-MAIN.md`.
   - [ ] Open two different CLI shares, check their badges and feeds, and verify an unbound share still reaches its own terminal.
+- [ ] **Lot 3 — Capture review**
+  - [x] Cover consent and catalogue serving in `remote-capture/launcher.spec.ts`.
+  - [x] Cover witness lifetime, producer authorization, unrelated hooks and oversized Muse events in `remote-capture/launch-selection.spec.ts`.
+  - [ ] Run cluster-mesh typecheck and the focused workstation specs in `ENV=test-capture-rework`.
+  - [x] Document the h2a launcher contract and record deferred product choices in `.h2a/REPORT-CAPTURE-FIX.md`.

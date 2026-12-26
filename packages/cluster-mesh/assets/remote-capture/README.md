@@ -17,16 +17,61 @@ one bounded witness per invocation and leave native approvals alone.
   pinned, read-only GET transport to the matching local server selected by that
   launch. Keep the server private and check the live route before and after reads.
 
-Preserve unrelated hook groups and remove only these entries on deactivation.
-Use `launchRemoteCapture(context, argv)` from
-`@sentropic/cluster-mesh/workstation/capture-launcher`. Activation requires a
-version-qualified child-only plan and independently observed main selection.
-The host supplies kernel peer credentials, an OS lock and local authorization.
-The launcher checks the live foreground process and compares the challenged
-witness against the independent selection.
+## h2a launcher contract
 
-Install the callbacks from `createRemoteCapturePorts(context)` in the local
-runtime for consent and serving. Both processes use the same private runtime
-directory and target identity. The evidence callback uses per-bit test receipts
-for the exact installed tuple. The launcher returns unavailable in the absence
-of a qualified activation plan.
+Import `launchRemoteCapture`, `createRemoteCapturePorts`, `captureShareBinding`
+and `captureBindingProof` from `@sentropic/cluster-mesh/workstation/capture-launcher`.
+Call `launchRemoteCapture(context, [tool, '--', ...nativeArgs])` for a known
+native terminal. Use a stable launch root and the exact native target, including
+SID, host generation, incarnation, native ID, CLI host, socket path, PID and
+start time. Supply the same canonical, owner-only runtime directory to the
+launcher and the consent and serving processes. `targetForRoot` resolves the
+current native target for the supplied root from trusted local inventory.
+
+- `activation` supplies the pinned executable and interpreter, the digest of
+  the complete observer tree, and a version-qualified child-only overlay.
+  Preserve unrelated hook groups. Supply an explicit clean `env` and restrict
+  the overlay to the CLI's activation variables and arguments. The launcher
+  inherits its own environment when `env` is absent.
+- Supply kernel-backed Unix peer credentials and an OS lock that releases when
+  its owner exits. `observe` independently verifies the live main selection.
+  `producer` must attest the actual native invocation and reject tool
+  subprocesses, even when they inherit the socket variables and execute the
+  staged observer from the same directory. Return no activation for versions
+  where h2a cannot establish that distinction. OpenCode also requires the
+  authenticated TUI child to be the peer and a pinned private GET client with
+  redirect following disabled before issuing the request.
+- Install `readRemoteCaptureSelection` and `readRemoteCaptureEvidence` from
+  `createRemoteCapturePorts(context)` on the local h2a runtime. Selection is a
+  metadata probe and can run before consent. The root sent by consent and
+  serving has identity `JSON.stringify([sid, generation, incarnation, shareRevision])`.
+  The launcher registers before that revision exists. The port checks the
+  terminal process and target tuple, then binds the selection to the requested
+  share identity. The selection source key stays stable while the verified
+  process, main conversation and transcript or route remain current.
+- `authorize` receives the launch binding. Resolve the active local grant and
+  exclusions for that target, and use `captureShareBinding(binding, target, revision)`
+  to bind it to the current revision. Compare `captureBindingProof(sharedBinding, target)`
+  with the grant's capture proof. Return the authorized revision or `null`.
+  `authorizeReader` receives the share-bound binding and
+  revision and must verify the serving peer. Content RPCs require both checks
+  and the exact requested revision. The evidence port binds its result to the
+  authorized revision and uses independent, current receipts for each capability
+  bit claimed as installed-qualified. Synthetic fixtures qualify no installations.
+- Gemini, Antigravity and Muse keep the witnessed selection across idle periods
+  while the independent live checks agree. OpenCode also needs its current TUI
+  heartbeat. Muse retains completed turns in memory for the grant. It shows a
+  size marker for oversized text and a partial-history marker for a hook that
+  exceeds transport bounds on an already bound and authorized selection.
+- `unavailable` means the native CLI was not started. A second launch for the
+  same active target throws. Use `deactivateRemoteCapture` to retire capture
+  without ending the native CLI. The host owns CLI process supervision when the
+  launcher dies.
+
+The trust boundary for selection metadata and deactivation is the workstation
+UID. These RPCs do not check a serving credential. Per-operation isolation for
+same-UID tool processes requires a host authorization policy beyond this
+contract. The asset digest comes from qualified host metadata. It is the
+hex SHA-256 of the JSON array of `[relativePath, hexSha256OfFile]` pairs for the
+unmodified tree, visiting each directory's entries in lexicographic order and
+recursing at each directory entry. A public digest helper is pending.
