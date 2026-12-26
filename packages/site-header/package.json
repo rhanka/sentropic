@@ -1,0 +1,13 @@
+{
+  "name": "@sentropic/site-header",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./src/SharedHeader.svelte.d.ts",
+      "svelte": "./src/SharedHeader.svelte",
+      "default": "./src/SharedHeader.svelte"
+    }
+  }
+}
