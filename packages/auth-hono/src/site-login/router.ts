@@ -13,6 +13,7 @@ import {
 } from './crypto.js';
 import { sanitizeReturnTo, verifyExactOrigin } from './origin-guard.js';
 import { createOidcClient, type OidcClient } from './oidc-client.js';
+import { createMemorySiteSessionRevocationStore } from './revocation-store.js';
 import type {
   BeginStepUpInput,
   ConsumedStepUpJtiRecord,
@@ -52,6 +53,14 @@ const jsonResponse = (body: unknown, status: number, headers: Record<string, str
 
 const errorResponse = (code: string, status: number, headers: Record<string, string> = {}): Response =>
   jsonResponse({ code }, status, headers);
+
+class SessionRevocationStoreError extends Error {}
+
+const sessionReadError = (error: unknown, headers?: Record<string, string>): Response => {
+  if (error instanceof DuplicateCookieError) return errorResponse('duplicate_cookie', 400, headers);
+  if (error instanceof SessionRevocationStoreError) return errorResponse('session_revocation_unavailable', 503, headers);
+  throw error;
+};
 
 const cookieDeletion = (name: string): string =>
   `${name}=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0`;
@@ -181,12 +190,7 @@ export const createSiteLogin = (input: SiteLoginPolicy): SiteLoginHandle => {
   const authorizations = new Map<string, StepUpAuthorization>();
   /** Immutable 8 h cap carried over from login, used to clamp authorizations. */
   const sessionExpiryOf = new Map<string, number>();
-  /**
-   * Sessions revoked by `POST /auth/logout`, keyed by `siteSessionId` with the
-   * session's own `expiresAt`. A replayed cookie value stays sealed and valid,
-   * so logout must refuse it server-side, not only clear the browser cookie.
-   */
-  const revokedSessions = new Map<string, number>();
+  const revocations = policy.sessionRevocationStore ?? createMemorySiteSessionRevocationStore(policy.now);
 
   const nowSeconds = (): number => Math.floor(policy.now() / 1000);
   const openSealed = <T>(value: string | null, typ: SealedCookieType): Promise<T | null> =>
@@ -256,13 +260,12 @@ export const createSiteLogin = (input: SiteLoginPolicy): SiteLoginHandle => {
     ) {
       return null;
     }
-    const revokedUntil = revokedSessions.get(session.siteSessionId);
-    if (revokedUntil !== undefined) {
-      if (revokedUntil > policy.now()) return null;
-      // The session is expired anyway; drop the tombstone.
-      revokedSessions.delete(session.siteSessionId);
+    try {
+      if (await revocations.isRevoked(session.siteSessionId)) return null;
+    } catch {
+      throw new SessionRevocationStoreError();
     }
-    return session;
+    return session.expiresAt > policy.now() ? session : null;
   };
 
   /** Shared IdP claim gate for both the login and the step-up callbacks. */
@@ -523,6 +526,7 @@ export const createSiteLogin = (input: SiteLoginPolicy): SiteLoginHandle => {
         ? await finishLogin(pending, query['code'])
         : await finishStepUp(request, pending, query['code']);
     } catch (error) {
+      if (error instanceof SessionRevocationStoreError) return sessionReadError(error, clearPreauth);
       const code = error instanceof Error && 'code' in error ? String((error as { code: unknown }).code) : 'token_exchange_failed';
       return errorResponse(code, 502, clearPreauth);
     }
@@ -533,8 +537,7 @@ export const createSiteLogin = (input: SiteLoginPolicy): SiteLoginHandle => {
     try {
       session = await readSessionOrThrow(c.req.raw);
     } catch (error) {
-      if (error instanceof DuplicateCookieError) return errorResponse('duplicate_cookie', 400);
-      throw error;
+      return sessionReadError(error);
     }
     if (!session) return errorResponse('unauthenticated', 401);
     return jsonResponse(session, 200);
@@ -550,14 +553,16 @@ export const createSiteLogin = (input: SiteLoginPolicy): SiteLoginHandle => {
     try {
       session = await readSessionOrThrow(request);
     } catch (error) {
-      if (error instanceof DuplicateCookieError) return errorResponse('duplicate_cookie', 400);
-      throw error;
+      return sessionReadError(error);
     }
     if (!session) return errorResponse('unauthenticated', 401);
 
-    // Fail closed: local revocation and state cleanup run before the
-    // `onLogout` hook, so a throwing hook can never leave the session valid.
-    revokedSessions.set(session.siteSessionId, session.expiresAt);
+    try {
+      await revocations.revoke(session.siteSessionId, session.expiresAt);
+    } catch {
+      // Keep the cookie available for a retry.
+      return errorResponse('session_revocation_unavailable', 503);
+    }
     clearStepUpState(session.siteSessionId);
     const headers = {
       'cache-control': 'no-store',
@@ -590,8 +595,7 @@ export const createSiteLogin = (input: SiteLoginPolicy): SiteLoginHandle => {
     try {
       session = await readSessionOrThrow(request);
     } catch (error) {
-      if (error instanceof DuplicateCookieError) return errorResponse('duplicate_cookie', 400);
-      throw error;
+      return sessionReadError(error);
     }
     if (!session) return errorResponse('unauthenticated', 401);
 
@@ -645,7 +649,7 @@ export const createSiteLogin = (input: SiteLoginPolicy): SiteLoginHandle => {
 
   /**
    * The handle exposes a redacted policy view: `clientSecret`, `sessionKey`
-   * and `previousSessionKey` are not reachable from `handle.policy` or from
+   * and `previousSessionKey` plus the revocation store are not reachable from `handle.policy` or from
    * any JSON-serializable object built from the handle.
    */
   const publicPolicy: PublicSiteLoginPolicy = (() => {
@@ -653,6 +657,7 @@ export const createSiteLogin = (input: SiteLoginPolicy): SiteLoginHandle => {
     delete copy['clientSecret'];
     delete copy['sessionKey'];
     delete copy['previousSessionKey'];
+    delete copy['sessionRevocationStore'];
     return copy as PublicSiteLoginPolicy;
   })();
 
@@ -669,6 +674,11 @@ export const createSiteLogin = (input: SiteLoginPolicy): SiteLoginHandle => {
       }),
     consumeStepUpProof: async (input) => {
       if (!isValidBinding(input.binding)) return { code: 'step-up-required', ok: false };
+      try {
+        if (await revocations.isRevoked(input.siteSessionId)) return { code: 'step-up-required', ok: false };
+      } catch {
+        return { code: 'step-up-store-unavailable', ok: false };
+      }
       pruneConsumedRecords();
 
       // The live proof is selected FIRST: consumption is decided by THAT
