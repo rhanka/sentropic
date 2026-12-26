@@ -4,7 +4,7 @@
   "private": true,
   "description": "Sentropic Pages product: publication, reader shell and artifacts v1 serving (M1 mechanical relocation from sentropic-apps apps/pages).",
   "type": "module",
-  "license": "MIT",
+  "license": "Apache-2.0",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/rhanka/sentropic.git",

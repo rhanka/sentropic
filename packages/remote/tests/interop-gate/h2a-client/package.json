@@ -4,5 +4,6 @@
   "version": "0.0.0",
   "dependencies": {
     "@sentropic/h2a": "0.98.13-rc.6"
-  }
+  },
+  "license": "Apache-2.0"
 }

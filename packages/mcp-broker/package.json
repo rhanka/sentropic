@@ -4,7 +4,7 @@
   "private": true,
   "description": "Plan-bound MCP provider broker with the frozen memory contract entry: McpProviderBroker dispatches against the immutable compiled registry plan with a verified host invocation context per call (MCP-L5 Lot 1). Memory contracts under ./memory. No in-memory identity manufacturing.",
   "type": "module",
-  "license": "MIT",
+  "license": "Apache-2.0",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/rhanka/sentropic.git",

@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "description": "Pure provider-agnostic mount for @sentropic/mcp-platform connector adapters with injected deny-by-default host ports.",
   "type": "module",
-  "license": "MIT",
+  "license": "Apache-2.0",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/rhanka/sentropic.git",
@@ -23,6 +23,7 @@
   },
   "sideEffects": false,
   "files": [
+    "NOTICE",
     "dist",
     "README.md",
     "LICENSE"

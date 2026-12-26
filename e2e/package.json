@@ -11,7 +11,8 @@
   },
   "devDependencies": {
     "@playwright/test": "^1.60.0"
-  }
+  },
+  "license": "Apache-2.0"
 }
 
 

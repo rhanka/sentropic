@@ -257,3 +257,7 @@ flowchart TB
 - **BR-07 / BR-07b**: prepare npm publication and move the workflow runtime toward a standalone building block comparable in spirit to LangGraph or Temporal, but adapted to this project.
 
 The important point is that each extraction must remain connected to concrete usage. Sentropic is not trying to accumulate abstractions for their own sake: every building block is first tested in a real application, then made reusable.
+
+## License
+
+Sentropic is licensed under [Apache-2.0](LICENSE). See [NOTICE](NOTICE) for copyright information. Vendored material retains its upstream terms.

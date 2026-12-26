@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "description": "BR-39m A0-bis — minimal SvelteKit static front that serves the IdP login/register/magic-link/consent screens at the IdP origin, mounting the published @sentropic/auth-ui components wired same-origin to /api/v1/auth. PLACEHOLDER directory under fork F5 (auth-idp naming not yet user-validated).",
-  "license": "MIT",
+  "license": "Apache-2.0",
   "scripts": {
     "dev": "vite dev",
     "build": "svelte-kit sync && vite build",

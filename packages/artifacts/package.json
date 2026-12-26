@@ -3,7 +3,7 @@
   "version": "0.2.36",
   "description": "Generic configurable artifacts MCP and artifact service: StorageScope/Artifact/Binding/Release model, canonical manifests, object authorization, idempotent intents (spec-v8 §9).",
   "type": "module",
-  "license": "MIT",
+  "license": "Apache-2.0",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/rhanka/sentropic.git",
@@ -253,6 +253,7 @@
     }
   },
   "files": [
+    "NOTICE",
     "dist",
     "l0-freeze",
     "src/contracts.ts",

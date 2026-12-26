@@ -4,7 +4,7 @@
   "description": "BR-72 Wave-1 read-only connector adapter proof for Gmail — synthetic-fixture AppConnectorProviderAdapter implementation against @sentropic/mcp-platform contracts (SPEC_STUDY_UNIVERSAL_CONNECTOR_ACCOUNT_BROKER §7). Benchmark proof only, NOT the production connector, plus a Wave-2 EXPERIMENTAL write surface gated by @sentropic/mcp-platform's mutation-gate.",
   "type": "module",
   "private": true,
-  "license": "MIT",
+  "license": "Apache-2.0",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {

@@ -124,4 +124,4 @@ import { MCP_SCOPES, ALL_MCP_SCOPES, isMcpScope } from '@sentropic/mcp-auth';
 
 ## License
 
-MIT
+Apache-2.0. See [LICENSE](LICENSE).

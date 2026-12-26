@@ -3,7 +3,7 @@
   "version": "0.5.0",
   "description": "Collaborative annotation (comments/threads) over messages, canvas, artifacts, fields and records: CommentStore port + in-memory adapter + transport-agnostic wire events + thread summaries.",
   "type": "module",
-  "license": "MIT",
+  "license": "Apache-2.0",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/rhanka/sentropic.git",
@@ -30,6 +30,7 @@
     }
   },
   "files": [
+    "NOTICE",
     "dist",
     "spec/plain-v1.txt",
     "README.md",

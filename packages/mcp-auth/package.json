@@ -3,7 +3,7 @@
   "version": "0.2.3",
   "description": "Framework-agnostic MCP resource-server kit for Sentropic: RFC 9728 Protected Resource Metadata, MCP-profile audience-bound access-token validation (DPoP, tenant hook), and RFC 6750 WWW-Authenticate challenge semantics. Fetch-style core + optional Hono adapter. Consumes @sentropic/oauth-verify; owns the MCP scope grammar.",
   "type": "module",
-  "license": "MIT",
+  "license": "Apache-2.0",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/rhanka/sentropic.git",
@@ -29,6 +29,7 @@
     }
   },
   "files": [
+    "NOTICE",
     "dist",
     "src",
     "README.md",

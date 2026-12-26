@@ -4,7 +4,7 @@
   "private": true,
   "description": "BR-72 read-only connector adapter proof for Google Calendar against the @sentropic/mcp-platform AppConnectorProviderAdapter contract. Synthetic fixtures only; NOT the production connector (production connector residence is an architect D4 decision, deferred).",
   "type": "module",
-  "license": "MIT",
+  "license": "Apache-2.0",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/rhanka/sentropic.git",
