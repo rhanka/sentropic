@@ -1,3 +1,4 @@
+import { openConversation } from './browser.ts';
 import assert from 'node:assert/strict';
 import type { TestContext } from 'node:test';
 import { Hono } from 'hono';
@@ -129,7 +130,7 @@ export async function joined(t: TestContext, events?: readonly ChatEvent[]) {
   await pages[0].open();
   node.catalogue();
   pump();
-  button(f.root, 'Unnamed session').click();
+  openConversation(f.root, 'Unnamed session').click();
   pump();
   node.opened();
   output(node, 1, 'before the cut');

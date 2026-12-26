@@ -68,6 +68,7 @@ function createFakePgPool(clockNow: () => number = () => Date.now()) {
 
 class FakeProofSource implements StepUpProofSource {
   #proofs = new Map<string, StepUpProof>();
+  reads = 0;
 
   put(siteSessionId: string, proof: StepUpProof): void {
     this.#proofs.set(siteSessionId, proof);
@@ -78,6 +79,7 @@ class FakeProofSource implements StepUpProofSource {
   }
 
   async readProof(request: StepUpConsumeRequest): Promise<StepUpProof | null> {
+    this.reads++;
     return this.#proofs.get(request.siteSessionId) ?? null;
   }
 }
@@ -285,7 +287,7 @@ test('should consume a bound step-up proof once and refuse replays, mismatches, 
   assert.deepEqual(await unavailable.consumeStepUpProof(req), { ok: false, reason: 'step-up-required' });
 });
 
-test('should bind step-up strictly to connectionId and isolate concurrent sockets sharing the same cookie (S1 / SAT-02)', async () => {
+test('should bind the routine grant strictly to connectionId and isolate concurrent sockets sharing the same cookie (S1 / SAT-02)', async () => {
   const clock = new Clock();
   clock.advance(1_700_000_000_000);
   const pg = createFakePgPool(() => clock.now());
@@ -328,6 +330,7 @@ test('should bind step-up strictly to connectionId and isolate concurrent socket
     tenantId: 'sentropic',
     userId: 'owner-1',
     loginJti,
+    passkeyVerified: true,
   };
 
   const framesA: BrowserFrame[] = [];
@@ -386,56 +389,25 @@ test('should bind step-up strictly to connectionId and isolate concurrent socket
 
   const flushAsync = () => new Promise((resolve) => setTimeout(resolve, 15));
 
-  // 1. First acquire on A without challenge mints connectionId_A-bound acquireChallengeId + stepUpTargetId.
+  // 1. First acquire on A: the grant is issued from the verified session and
+  // the acquire is forwarded at once — no challenge, no proof consulted.
   browserA.receive({
     t: 'term.ctl', ch: 2, sid: 'sess-1', generation: 1, incarnation: 'inc-1', action: 'acquire',
-  });
-  const chalFrame = framesA.findLast((f) => f.t === 'term.ctl.state');
-  assert.equal(chalFrame?.t, 'term.ctl.state');
-  assert.equal(chalFrame.state, 'refused-step-up-required');
-  assert.equal(chalFrame.reason, 'step-up-required');
-  assert.ok(chalFrame.acquireChallengeId);
-  // r3 §2.4: no `stepUpTargetId` on the wire; the challenge carries the
-  // single-use `startTicket`, and the targetId is derived server-side only.
-  assert.equal(chalFrame.stepUpTargetId, undefined);
-  assert.match(String(chalFrame.startTicket), /^[A-Za-z0-9_-]{22}$/u);
-  const targetA2 = buildOperateAcquireTargetId('remote-preprod', browserA.connectionId, chalFrame.acquireChallengeId!);
-  assert.equal(trunkFrames.filter((f) => f.t === 'term.ctl').length, 0);
-
-  // 2. Owner completes step-up for connectionId_A and retries with acquireChallengeId.
-  proofSource.put('site-1', {
-    jti: jtiA,
-    siteSessionId: 'site-1',
-    userId: 'owner-1',
-    purpose: 'operate-acquire',
-    targetId: targetA2,
-    binding: { kind: 'connection', value: browserA.connectionId },
-    acr: passkeyFreshAcr,
-    amr: ['hwk', 'user', 'mfa'],
-    authTime: Math.floor(clock.now() / 1000),
-    meshId: 'remote-preprod',
-    tenantId: 'sentropic',
-    expiresAtMs: clock.now() + 300_000,
-    authorizationExpiresAtMs: session.expiresAt,
-  });
-  browserA.receive({
-    t: 'term.ctl', ch: 2, sid: 'sess-1', generation: 1, incarnation: 'inc-1',
-    action: 'acquire', acquireChallengeId: chalFrame.acquireChallengeId,
   });
   await flushAsync();
   const forwardedCtl = trunkFrames.findLast((f) => f.t === 'term.ctl' && f.action === 'acquire');
   assert.ok(forwardedCtl);
-  // acquireChallengeId must be stripped on the trunk hop!
   assert.equal('acquireChallengeId' in forwardedCtl, false);
   // §4.3.2 / §7 item 8: the forwarded acquire carries the per-lease deadline.
   assert.equal(typeof forwardedCtl.leaseExpiresAtMs, 'number');
+  assert.equal(framesA.some((f) => f.t === 'term.ctl.state'), false, 'no refusal precedes the forward');
+  assert.equal(proofSource.reads, 0, 'no step-up proof is consulted for routine control');
   trunk.receive({
     t: 'term.ctl.state', ch: trunkChA, sid: 'sess-1', generation: 1, incarnation: 'inc-1',
     state: 'granted', epoch: 1,
   });
 
-  // 3. Release on A and re-acquire on SAME connection A: ZERO second step-up ceremony needed!
-  proofSource.clear('site-1');
+  // 2. Release on A and re-acquire on SAME connection A: the grant stands.
   browserA.receive({
     t: 'term.ctl', ch: 2, sid: 'sess-1', generation: 1, incarnation: 'inc-1', action: 'release', epoch: 1,
   });
@@ -452,29 +424,32 @@ test('should bind step-up strictly to connectionId and isolate concurrent socket
     t: 'term.ctl', ch: 2, sid: 'sess-1', generation: 1, incarnation: 'inc-1', action: 'release', epoch: 2,
   });
 
-  // 4. Stolen-cookie connection B (exact same siteSessionId!) gets refused-step-up-required — NOT granted!
+  // 3. Connection B with the same site session gets its OWN connection grant
+  // at its explicit acquire; A's frames and lease never leak into B.
+  assert.equal(framesB.filter((f) => f.t === 'conn.state').at(-1)?.controlGrant, false);
   browserB.receive({
     t: 'term.ctl', ch: 2, sid: 'sess-1', generation: 1, incarnation: 'inc-1', action: 'acquire',
   });
   await flushAsync();
-  const refusalB = framesB.findLast((f) => f.t === 'term.ctl.state');
-  assert.equal(refusalB?.t, 'term.ctl.state');
-  assert.equal(refusalB.state, 'refused-step-up-required');
-  assert.equal(refusalB.reason, 'step-up-required');
-  assert.equal(trunkFrames.filter((f) => f.t === 'term.ctl' && f.action === 'acquire').length, 2);
-
-  // 5. Connection B trying to replay A's acquireChallengeId fails step-up-target-mismatch!
+  assert.equal(trunkFrames.filter((f) => f.t === 'term.ctl' && f.action === 'acquire').length, 3);
+  trunk.receive({
+    t: 'term.ctl.state', ch: trunkChB, sid: 'sess-1', generation: 1, incarnation: 'inc-1',
+    state: 'granted', epoch: 3,
+  });
+  browserA.disconnect();
   browserB.receive({
-    t: 'term.ctl', ch: 2, sid: 'sess-1', generation: 1, incarnation: 'inc-1',
-    action: 'acquire', acquireChallengeId: chalFrame.acquireChallengeId,
+    t: 'term.in', ch: 2, sid: 'sess-1', generation: 1, incarnation: 'inc-1',
+    epoch: 3, inSeq: 1, ackThrough: 0, origin: 'user', dataB64: 'YQ==',
   });
   await flushAsync();
-  const refusalB2 = framesB.findLast((f) => f.t === 'term.ctl.state');
-  assert.equal(refusalB2?.t, 'term.ctl.state');
-  assert.equal(refusalB2.reason, 'step-up-target-mismatch');
+  await flushAsync();
+  assert.equal(trunkFrames.findLast((f) => f.t === 'term.in')?.ch, trunkChB, 'B keeps typing after A leaves');
 
-  // 6. Durable step-up-consumed and correlated term-ctl intent/outcome audit rows exist.
-  assert.ok(auditRows.some((r) => r.event === 'step-up-consumed' && r.jti === jtiA && r.connectionId === browserA.connectionId));
+  // 4. No proof was consumed anywhere: the JTI store stays empty and no
+  // step-up audit row exists. The gate itself is unchanged for recovery.
+  assert.equal(proofSource.reads, 0);
+  assert.equal(pg.table.size, 0);
+  assert.equal(auditRows.some((r) => r.event === 'step-up-consumed'), false);
   const ctlIntent = auditRows.find((r) => r.event === 'term-ctl-intent' && r.phase === 'intent');
   const ctlOutcome = auditRows.find((r) => r.event === 'term-ctl-outcome' && r.phase === 'outcome' && r.opId === ctlIntent?.opId);
   assert.ok(ctlIntent?.opId);
