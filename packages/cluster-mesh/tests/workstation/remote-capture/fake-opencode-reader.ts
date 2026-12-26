@@ -5,7 +5,7 @@ export const fakeOpenCodeReader = `
   const socket = createConnection(process.argv[1]);
   const lines = createInterface({ input: socket });
   lines.once('line', challenge => {
-    const request = { ...JSON.parse(challenge), method: 'get', path: '/session/ses_first', sourceKey: process.argv[2] };
+    const request = { ...JSON.parse(challenge), method: 'get', path: '/session/ses_first', sourceKey: process.argv[2], revision: 'share' };
     socket.write(JSON.stringify(request) + '\\n');
     lines.once('line', reply => {
       const body = JSON.parse(Buffer.from(JSON.parse(reply).body, 'base64'));
