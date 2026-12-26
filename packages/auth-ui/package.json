@@ -3,7 +3,7 @@
   "version": "0.9.5",
   "description": "Reusable Svelte authentication UI contracts and browser passkey helpers for Sentropic-compatible apps.",
   "type": "module",
-  "license": "MIT",
+  "license": "Apache-2.0",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/rhanka/sentropic.git",
@@ -89,6 +89,7 @@
     }
   },
   "files": [
+    "NOTICE",
     "dist",
     "src",
     "README.md",
