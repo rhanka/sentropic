@@ -1458,10 +1458,17 @@ test('screen 19 shows each answer state at 360 × 640', async (t) => {
           const [takeBox, cardBox] = [await take.boundingBox(), await conversation.locator('.st-chatPermission').boundingBox()];
           assert.ok(takeBox && cardBox && takeBox.y < cardBox.y, 'take control comes before the request card');
           const tabs = await page.locator('.remote-tabs').boundingBox();
-          const ownerBubble = await conversation.locator('.st-chatMessage--user .st-chatMessage__bubble').boundingBox();
-          assert.ok(tabs && ownerBubble);
+          const ownerBubble = conversation.locator('.st-chatMessage--user .st-chatMessage__bubble');
+          const visibleTop = await ownerBubble.evaluate(node => new Promise<number | null>(resolve => {
+            const observer = new IntersectionObserver(([{ intersectionRect }]) => {
+              observer.disconnect();
+              resolve(intersectionRect.height > 0 ? intersectionRect.top : null);
+            });
+            observer.observe(node);
+          }));
+          assert.ok(tabs && visibleTop !== null);
           const above = takeBox.y - (tabs.y + tabs.height);
-          const below = ownerBubble.y - (takeBox.y + takeBox.height);
+          const below = visibleTop - (takeBox.y + takeBox.height);
           const conversationGap = await conversation.evaluate(node => parseFloat(getComputedStyle(node).rowGap));
           assert.ok(above > conversationGap && Math.abs(above - below) <= 1,
             `take control has matching clearance above and below (above: ${above}, below: ${below})`);
