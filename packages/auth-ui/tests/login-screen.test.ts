@@ -54,6 +54,17 @@ const compileClient = async (): Promise<Mounted> => {
         },
       },
       {
+        // The WebAuthn ceremony is stubbed per test through a global hook: the real
+        // @simplewebauthn/browser would call navigator.credentials.get under jsdom.
+        name: 'stub-simplewebauthn-browser',
+        setup(builder) {
+          builder.onResolve({ filter: /^@simplewebauthn\/browser$/ }, ({ path }) => ({ path, namespace: 'stub-webauthn' }));
+          const contents = `export const startAuthentication = (input) => globalThis.__authUiTestStartAuthentication(input);
+export const startRegistration = (input) => globalThis.__authUiTestStartRegistration(input);`;
+          builder.onLoad({ filter: /.*/, namespace: 'stub-webauthn' }, () => ({ contents, loader: 'js' }));
+        },
+      },
+      {
         name: 'svelte-client',
         setup(builder) {
           builder.onLoad({ filter: /\.svelte$/ }, async ({ path }) => ({
@@ -78,7 +89,20 @@ const compileClient = async (): Promise<Mounted> => {
   const mod = await import(
     /* @vite-ignore */ `data:text/javascript;base64,${Buffer.from(output.outputFiles[0].text).toString('base64')}`
   );
+  const testGlobals = globalThis as Record<string, unknown>;
+  testGlobals.__authUiTestStartAuthentication = () => Promise.reject(new Error('startAuthentication stub not set by test'));
+  testGlobals.__authUiTestStartRegistration = () => Promise.reject(new Error('startRegistration stub not set by test'));
   return { mount: mod.mountLogin, mountVerify: mod.mountVerify, flush: mod.flush };
+};
+
+const setWebAuthnCeremony = (startAuthentication: (input: unknown) => Promise<unknown>) => {
+  (globalThis as Record<string, unknown>).__authUiTestStartAuthentication = startAuthentication;
+};
+
+const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+const clearAutoStartMarkers = () => {
+  (globalThis as unknown as { window: Window }).window.sessionStorage.clear();
 };
 
 beforeAll(async () => {
@@ -163,6 +187,191 @@ describe('AuthLogin design-system login screen', () => {
     screen.dispatchEvent(new CustomEvent('st-lost-device', { bubbles: true, composed: true, cancelable: true }));
     client.flush();
     expect(target.textContent).toContain("Perte d'appareil");
+  });
+});
+
+describe('AuthLogin autoStartPasskey', () => {
+  const session = { user: { id: 'user-1', email: 'user@example.com' } };
+
+  it('should not start the passkey ceremony on mount by default', async () => {
+    clearAutoStartMarkers();
+    const startAuthentication = vi.fn().mockResolvedValue({ id: 'credential-auto' });
+    setWebAuthnCeremony(startAuthentication);
+    const createPasskeyAuthenticationOptions = vi.fn().mockResolvedValue({
+      ok: true,
+      value: { options: { challenge: 'challenge-1' } },
+    });
+    const verifyPasskeyAuthentication = vi.fn().mockResolvedValue({ ok: true, value: session });
+
+    client.mount({
+      transport: { createPasskeyAuthenticationOptions, verifyPasskeyAuthentication },
+      labels: createFrenchAuthUiLabels(),
+      oauthContinuation: 'continue-auto-default-off',
+      onLoggedIn: () => undefined,
+    });
+    await tick();
+
+    expect(createPasskeyAuthenticationOptions).not.toHaveBeenCalled();
+    expect(startAuthentication).not.toHaveBeenCalled();
+    expect(verifyPasskeyAuthentication).not.toHaveBeenCalled();
+  });
+
+  it('should run options, ceremony and verify once on mount when autoStartPasskey is set', async () => {
+    clearAutoStartMarkers();
+    const credential = { id: 'credential-auto' };
+    const startAuthentication = vi.fn().mockResolvedValue(credential);
+    setWebAuthnCeremony(startAuthentication);
+    const createPasskeyAuthenticationOptions = vi.fn().mockResolvedValue({
+      ok: true,
+      value: { options: { challenge: 'challenge-1' } },
+    });
+    const verifyPasskeyAuthentication = vi.fn().mockResolvedValue({ ok: true, value: session });
+    const onLoggedIn = vi.fn();
+
+    client.mount({
+      transport: { createPasskeyAuthenticationOptions, verifyPasskeyAuthentication },
+      labels: createFrenchAuthUiLabels(),
+      autoStartPasskey: true,
+      oauthContinuation: 'continue-auto-success',
+      onLoggedIn,
+    });
+
+    await vi.waitFor(() => {
+      client.flush();
+      expect(onLoggedIn).toHaveBeenCalledWith(session);
+    });
+    await tick();
+    client.flush();
+
+    expect(createPasskeyAuthenticationOptions).toHaveBeenCalledTimes(1);
+    expect(createPasskeyAuthenticationOptions).toHaveBeenCalledWith({});
+    expect(startAuthentication).toHaveBeenCalledTimes(1);
+    expect(startAuthentication).toHaveBeenCalledWith({ optionsJSON: { challenge: 'challenge-1' } });
+    expect(verifyPasskeyAuthentication).toHaveBeenCalledTimes(1);
+    expect(verifyPasskeyAuthentication).toHaveBeenCalledWith({ credential });
+  });
+
+  it('should keep the passkey button after a cancelled automatic attempt and relaunch it on tap', async () => {
+    clearAutoStartMarkers();
+    const credential = { id: 'credential-auto' };
+    const cancelled = new Error('The user cancelled the operation');
+    cancelled.name = 'NotAllowedError';
+    const startAuthentication = vi.fn().mockRejectedValueOnce(cancelled).mockResolvedValue(credential);
+    setWebAuthnCeremony(startAuthentication);
+    const createPasskeyAuthenticationOptions = vi.fn().mockResolvedValue({
+      ok: true,
+      value: { options: { challenge: 'challenge-1' } },
+    });
+    const verifyPasskeyAuthentication = vi.fn().mockResolvedValue({ ok: true, value: session });
+    const onLoggedIn = vi.fn();
+    const labels = createFrenchAuthUiLabels();
+
+    const target = client.mount({
+      transport: { createPasskeyAuthenticationOptions, verifyPasskeyAuthentication },
+      labels,
+      autoStartPasskey: true,
+      oauthContinuation: 'continue-auto-cancel',
+      onLoggedIn,
+    });
+    const screen = target.querySelector('st-login-screen') as HTMLElement & Record<string, unknown>;
+
+    await vi.waitFor(() => {
+      client.flush();
+      expect(screen.error).toBe(labels.passkeyCancelled);
+    });
+
+    expect(createPasskeyAuthenticationOptions).toHaveBeenCalledTimes(1);
+    expect(verifyPasskeyAuthentication).not.toHaveBeenCalled();
+    expect(onLoggedIn).not.toHaveBeenCalled();
+    expect(target.querySelector('st-login-screen')).not.toBeNull();
+    expect(screen.disabled).toBe(false);
+
+    screen.dispatchEvent(new CustomEvent('st-passkey', { bubbles: true, composed: true, cancelable: true }));
+    await vi.waitFor(() => {
+      client.flush();
+      expect(onLoggedIn).toHaveBeenCalledWith(session);
+    });
+
+    expect(createPasskeyAuthenticationOptions).toHaveBeenCalledTimes(2);
+    expect(startAuthentication).toHaveBeenCalledTimes(2);
+    expect(verifyPasskeyAuthentication).toHaveBeenCalledTimes(1);
+    expect(verifyPasskeyAuthentication).toHaveBeenCalledWith({ credential });
+  });
+
+  it('should not auto-start in magicLinkSignIn mode', async () => {
+    clearAutoStartMarkers();
+    const startAuthentication = vi.fn().mockResolvedValue({ id: 'credential-auto' });
+    setWebAuthnCeremony(startAuthentication);
+    const createPasskeyAuthenticationOptions = vi.fn().mockResolvedValue({
+      ok: true,
+      value: { options: { challenge: 'challenge-1' } },
+    });
+    const labels = createFrenchAuthUiLabels();
+
+    const target = client.mount({
+      transport: { createPasskeyAuthenticationOptions },
+      labels,
+      magicLinkSignIn: true,
+      autoStartPasskey: true,
+      oauthContinuation: 'continue-auto-magic',
+      onLoggedIn: () => undefined,
+    });
+    await tick();
+    client.flush();
+
+    expect(createPasskeyAuthenticationOptions).not.toHaveBeenCalled();
+    expect(target.querySelector('st-login-screen')).toBeNull();
+    expect(target.textContent).toContain(labels.magicLinkLoginTitle);
+  });
+
+  it('should auto-start at most once per continuation per tab and again for a new continuation', async () => {
+    clearAutoStartMarkers();
+    const createPasskeyAuthenticationOptions = vi.fn().mockResolvedValue({
+      ok: false,
+      error: { code: 'network_error', message: 'Service indisponible' },
+    });
+    const transport = { createPasskeyAuthenticationOptions };
+    const labels = createFrenchAuthUiLabels();
+    const mountAuto = (oauthContinuation: string) =>
+      client.mount({
+        transport,
+        labels,
+        autoStartPasskey: true,
+        oauthContinuation,
+        onLoggedIn: () => undefined,
+      });
+
+    mountAuto('continue-loop-a');
+    await vi.waitFor(() => {
+      client.flush();
+      expect(createPasskeyAuthenticationOptions).toHaveBeenCalledTimes(1);
+    });
+
+    // Redirect back to login with the same sealed continuation: no second automatic attempt.
+    mountAuto('continue-loop-a');
+    await tick();
+    client.flush();
+    expect(createPasskeyAuthenticationOptions).toHaveBeenCalledTimes(1);
+
+    // A new continuation is a new flow and gets its own automatic attempt.
+    mountAuto('continue-loop-b');
+    await vi.waitFor(() => {
+      client.flush();
+      expect(createPasskeyAuthenticationOptions).toHaveBeenCalledTimes(2);
+    });
+  });
+});
+
+describe('IdP login page auto-start wiring', () => {
+  it('should pass autoStartPasskey only with a continuation, a ready policy and magic-link off', async () => {
+    // apps/auth-idp/web has no unit harness; this pins the wiring condition from the
+    // existing auth-ui suite so the condition cannot drift silently.
+    const page = await readFile(
+      join(root, '../../apps/auth-idp/web/src/routes/auth/login/+page.svelte'),
+      'utf8',
+    );
+
+    expect(page).toContain('autoStartPasskey={Boolean(oauthContinuation) && policyReady && !magicLinkSignIn}');
   });
 });
 
