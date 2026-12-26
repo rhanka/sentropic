@@ -1,6 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
-import type { SiteLoginHandle, SiteLoginSession } from '../src/site-login/index.js';
+import type { SiteLoginHandle, SiteLoginSession, SiteSessionRevocationStore } from '../src/site-login/index.js';
 import { createSiteLogin } from '../src/site-login/index.js';
 
 import { ACR, PUBLIC_ORIGIN, createFakeIdp, readSetCookie } from './__fixtures__/site-login/fake-idp.js';
@@ -14,20 +14,21 @@ interface LoggedIn {
   readonly setup: Awaited<ReturnType<typeof boot>>;
 }
 
-const boot = async () => {
+const boot = async (sessionRevocationStore?: SiteSessionRevocationStore) => {
   const idp = await createFakeIdp();
   const clock = createTestClock();
   const logoutEvents: Array<{ siteSessionId: string; session: SiteLoginSession }> = [];
   const login = createSiteLogin(
     createTestPolicy(idp, clock, {
       onLogout: (siteSessionId, session) => void logoutEvents.push({ session, siteSessionId }),
+      sessionRevocationStore,
     }),
   );
   return { clock, idp, login, logoutEvents };
 };
 
-const login = async (): Promise<LoggedIn> => {
-  const setup = await boot();
+const login = async (store?: SiteSessionRevocationStore): Promise<LoggedIn> => {
+  const setup = await boot(store);
   const start = await setup.login.router.request('/auth/login');
   const pending = await setup.login.readPendingAuthorization(start);
   const preauth = readSetCookie(start, '__Host-remote_session_preauth') ?? '';
@@ -104,6 +105,57 @@ describe('createSiteLogin — POST /auth/logout and authorizeWebSocket', () => {
     });
 
     expect(response.status).toBe(405);
+  });
+
+  it('refuses a copied cookie on another router after the logout is persisted', async () => {
+    const revoked = new Set<string>();
+    const store = {
+      isRevoked: vi.fn(async (id: string) => revoked.has(id)),
+      revoke: vi.fn(async (id: string, _expiry: number) => { revoked.add(id); }),
+    };
+    const { login: handle, cookie, session, setup } = await login(store);
+    const headers = { cookie: `__Host-remote_session=${cookie}`, origin: PUBLIC_ORIGIN };
+    const request = new Request(`${PUBLIC_ORIGIN}/ws/v1`, { headers });
+    const policy = createTestPolicy(setup.idp, setup.clock, { sessionRevocationStore: store });
+    const peer = createSiteLogin(policy);
+    await expect(peer.authorizeWebSocket(request)).resolves.toEqual(session);
+
+    expect((await handle.router.request('/auth/logout', { headers, method: 'POST' })).status).toBe(303);
+    expect(store.revoke).toHaveBeenCalledExactlyOnceWith(session.siteSessionId, session.expiresAt);
+    await expect(peer.authorizeWebSocket(request)).resolves.toBeNull();
+    const restarted = createSiteLogin(policy);
+    await expect(restarted.readSession(request)).resolves.toBeNull();
+    expect((await restarted.router.request('/auth/session', { headers })).status).toBe(401);
+    expect(restarted.policy).not.toHaveProperty('sessionRevocationStore');
+  });
+
+  it('refuses session checks on a read error and lets the browser retry a failed logout', async () => {
+    const store = { isRevoked: vi.fn(async () => false), revoke: vi.fn(async () => {}) };
+    const { login: handle, cookie, logoutEvents } = await login(store);
+    const headers = { cookie: `__Host-remote_session=${cookie}`, origin: PUBLIC_ORIGIN };
+    const request = new Request(`${PUBLIC_ORIGIN}/ws/v1`, { headers });
+    const logout = () => handle.router.request('/auth/logout', { headers, method: 'POST' });
+    const unavailable = new Error('database unavailable');
+    store.isRevoked.mockRejectedValue(unavailable);
+
+    await expect(handle.readSession(request)).resolves.toBeNull();
+    await expect(handle.authorizeWebSocket(request)).resolves.toBeNull();
+    expect((await handle.router.request('/auth/session', { headers })).status).toBe(503);
+    expect((await handle.beginStepUp(request, {
+      purpose: 'operate-acquire', targetId: 'target', returnTo: '/',
+    })).status).toBe(503);
+    expect((await logout()).status).toBe(503);
+    expect(store.revoke).not.toHaveBeenCalled();
+
+    store.isRevoked.mockResolvedValue(false);
+    store.revoke.mockRejectedValueOnce(unavailable);
+    const failed = await logout();
+    expect(failed.status).toBe(503);
+    await expect(failed.json()).resolves.toEqual({ code: 'session_revocation_unavailable' });
+    expect(failed.headers.get('set-cookie')).toBeNull();
+    expect(logoutEvents).toHaveLength(0);
+    expect((await logout()).status).toBe(303);
+    expect(logoutEvents).toHaveLength(1);
   });
 
   it('refuses an expired session on the WebSocket upgrade', async () => {
