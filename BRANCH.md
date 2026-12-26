@@ -16,6 +16,7 @@
   - `BRANCH.md`
   - `.h2a/REPORT-PARENTAL-A.md`
   - `.h2a/REPORT-MERGE-MAIN.md`
+  - `.h2a/REPORT-MERGE-MAIN-2.md`
   - `.h2a/REPORT-PARENTAL-FIX.md`
   - `packages/cluster-mesh/src/accounts/**`
   - `packages/cluster-mesh/tests/accounts-*.spec.ts`
@@ -50,6 +51,7 @@
 - [x] `BRGP-FL1` — The earlier index-lock failure is historical. The reviewed merge resolution is present in `c793677a40`, and this review pass leaves its changes unstaged.
 - [x] `BRGP-FL2` — The SQLite restore case passed on default container storage in 800 ms during the review run.
 - [ ] `BRGP-FL3` — `deferred`: The games host owner and privacy reviewer must settle the product and retention choices in `.h2a/REPORT-PARENTAL-FIX.md` before launch.
+- [x] `BRGP-EX3` — Apply the release alignment paths from `BRGP-EX1` to the PR #1374 merge. Keep auth-hono 0.19.6 and qualify feedbacks 0.54.1 through the 0.55 release line. Roll back the merge-specific pins, range and assertions together.
 
 ## AI Flaky tests
 
@@ -97,6 +99,12 @@
   - [x] Pass `make typecheck-cluster-mesh ENV=test-games-parental-review` with the registry network override recorded in the report.
   - [x] Pass `make test-cluster-mesh SCOPE=tests/accounts- ENV=test-games-parental-review` for `accounts-rights.spec.ts`, `accounts-attacks.spec.ts`, `accounts-calls.spec.ts`, `accounts-model.spec.ts` and `accounts-stop-list.spec.ts` with the registry network override recorded in the report.
   - [x] Pass `accounts-consumer.spec.ts` against the packed candidate through `make -f packages/cluster-mesh/packaging.mk test-lazy-package ENV=test-games-parental-review` with the registry network override recorded in the report.
+
+- [x] **Lot D — Integrate Games host from PR #1374**
+  - [x] Preserve the Games host and feedbacks write option alongside the parental accounts release.
+  - [x] Keep cluster-mesh 0.55.0 and auth-hono 0.19.6 aligned across the candidate and locks.
+  - [x] Run focused cluster-mesh and Joint type and spec checks in `ENV=test-games-parental-merge2`.
+  - [x] Record the merge and validation outcomes in `.h2a/REPORT-MERGE-MAIN-2.md`.
 
 <details>
 <summary>History carried from main (69f27f2940)</summary>

@@ -139,7 +139,7 @@ export const PROVIDER_CATALOG: Readonly<Record<ClusterMeshProviderModuleId, Prov
     requiredMembers: ['createCommentsModule', 'createCommentsPostgresStorage'], namespace: '/comments', meshCoherence: false,
     authPeers: [{ packageName: '@sentropic/comments', subpath: '.', range: COMMENTS_RANGE, requiredMembers: ['createAnnotationRevision', 'validateCapacityDescriptor', 'hashRecord'] }] },
   feedbacks: { id: 'feedbacks', owner: 'feedbacks', packageName: '@sentropic/cluster-mesh', subpath: './feedbacks',
-    range: '>=0.54.0 <0.56.0',
+    range: '>=0.54.1 <0.56.0',
     requiredMembers: ['createFeedbacksRouter', 'createMemoryFeedbacksStorage', 'createPostgresFeedbacksStorage'],
     namespace: '/feedbacks', meshCoherence: false, authPeers: [] },
   notifications: { id: 'notifications', owner: 'notifications', packageName: '@sentropic/cluster-mesh', subpath: './notifications',

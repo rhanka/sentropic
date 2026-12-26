@@ -36,6 +36,13 @@ describe('cluster-mesh workstation package surface', () => {
     expect(manifest.engines?.node).toBe('>=24.15.0 <25.0.0 || >=25.9.0');
   });
 
+  it.each(['accounts', 'feedbacks'])('publishes the %s entry with its types', (entry) => {
+    expect(manifest.exports[`./${entry}`]).toEqual({
+      types: `./dist/${entry}/index.d.ts`,
+      import: `./dist/${entry}/index.js`,
+    });
+  });
+
   it('publishes the command of the local service with its unit, its plugin and its guide', () => {
     expect(manifest.bin?.['cluster-mesh']).toBe('./dist/workstation/local/cli.js');
     expect(manifest.files).toEqual(expect.arrayContaining(['assets/local', 'assets/memory-host', 'docs/memory-workstation.md']));

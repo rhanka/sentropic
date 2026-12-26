@@ -31,6 +31,7 @@ describe('module registry', () => {
     ['0.17.0', true],
     ['0.18.0', true],
     ['0.19.0', true],
+    ['0.19.6', true],
     ['0.19.9', true],
     ['0.20.0', false],
   ] as const)('should enforce the qualified auth-hono boundary for %s (%s)', async (version, admitted) => {
@@ -119,7 +120,8 @@ describe('module registry', () => {
 
   it.each([
     ['0.53.0', false],
-    ['0.54.0', true],
+    ['0.54.0', false],
+    ['0.54.1', true],
     ['0.55.0', true],
     ['0.56.0', false],
   ] as const)('should enforce the qualified feedbacks boundary for %s (%s)', async (version, admitted) => {
