@@ -25,7 +25,7 @@ describe('PaneActivity', () => {
     expect(view.container.querySelector('section[aria-label="Workspace opendb"]')).not.toBeNull();
     expect(screen.getByText('Choose A')).not.toBeNull();
     expect(screen.getByText('Mull U')).not.toBeNull();
-    expect(screen.queryByLabelText('Répondre à « Mull U »')).toBeNull();
+    expect(screen.queryByRole("button", { name: "Répondre à « Mull U »" })).toBeNull();
     await fireEvent.click(screen.getByLabelText('Répondre à « Choose A »'));
     expect(onAnswer).toHaveBeenCalledWith('d1');
     await fireEvent.click(screen.getByLabelText('Ouvrir le dossier « Force B »'));
@@ -66,7 +66,7 @@ describe('PaneActivity', () => {
     const onAnswer = vi.fn(); const onOpenDossier = vi.fn();
     render(PaneActivity, { scope, scopeLabel: 'opendb', activeTab: 'decisions', decisions, tracking, onTabChange: vi.fn(), onAnswer, onOpenDossier });
     expect(screen.getByText('Mull U')).not.toBeNull();
-    expect(screen.queryByLabelText('Répondre à « Mull U »')).toBeNull();
+    expect(screen.queryByRole("button", { name: "Répondre à « Mull U »" })).toBeNull();
     await fireEvent.click(screen.getByLabelText('Ouvrir le dossier « Mull U »'));
     expect(onOpenDossier).toHaveBeenCalledWith('dU');
     expect(onAnswer).not.toHaveBeenCalled();
@@ -109,4 +109,20 @@ describe('PaneActivity', () => {
     expect(view.container.querySelector('[aria-busy="true"]')).toBeNull();
     expect(screen.getByText('Choose A')).not.toBeNull();
   });
+});
+
+it('never infers a complete empty result, an open state, or a missing action', async () => {
+  const words = { title: "", navigation: "", resize: "", expand: "", collapse: "", open: "",
+    decisions: "Décisions", tracking: "Suivi", decisionsUnavailable: "Indisponible", trackingUnavailable: "Indisponible" };
+  const base = { words, scope, scopeLabel: "opendb", decisions: [decisions[2]], tracking: [{ ...tracking[0], state: undefined }] };
+  const view = render(PaneActivity, { ...base, activeTab: 'decisions', sourceState: 'partial' });
+  expect(screen.queryByRole("heading", { name: "Aucune décision" })).toBeNull();
+  expect(screen.queryByRole("button", { name: /Dossier/i })).toBeNull();
+  expect(screen.queryByText('Réessayer')).toBeNull();
+  await view.rerender({ ...base, activeTab: 'tracking', sourceState: 'ready' });
+  expect(screen.queryByText('open')).toBeNull();
+  expect(screen.getByText('Track T')).not.toBeNull();
+  await view.rerender({ ...base, activeTab: 'tracking', sourceState: 'unavailable' });
+  expect(screen.queryByText('Track T')).toBeNull();
+  expect(screen.getAllByRole('tab')).toHaveLength(2);
 });

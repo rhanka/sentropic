@@ -1,3 +1,14 @@
+export const paneSignLabels = {
+  en: {
+    halted: 'All work halted', blocking: 'Work partially halted', awaiting: 'Decision needed',
+    success: 'Running', neutral: 'Idle', info: 'Waiting', warning: 'Paused', error: 'Stopped or failed',
+  },
+  fr: {
+    halted: 'Tout est à l’arrêt', blocking: 'Travail partiellement à l’arrêt', awaiting: 'Décision requise',
+    success: 'En cours', neutral: 'Inactif', info: 'En attente', warning: 'En pause', error: 'Arrêt ou échec',
+  },
+} as const;
+
 // Every text a person can read or hear on a Remote screen, in both languages. `satisfies`
 // refuses a key without one of them, and `tests/ui-language.test.ts` a visible text written
 // anywhere else under `src/ui`. `{name}` marks a value.
@@ -94,18 +105,18 @@ export const messages = {
   'stepUp.page.expired': { en: 'Confirmation timed out. Close this window and try again from the Remote tab.', fr: 'Délai de confirmation dépassé. Ferme cette fenêtre et réessaie depuis l’onglet Remote.' },
 
   // Control of a terminal, named after the states of the broker
-  'control.take': { en: 'Take control', fr: 'Prendre le contrôle' },
-  'control.takeAgain': { en: 'Take control again', fr: 'Reprendre le contrôle' },
+  'control.take': { en: 'Take control', fr: 'Activer la saisie' },
+  'control.takeAgain': { en: 'Take control again', fr: 'Réactiver la saisie' },
   'control.checked': { en: 'I checked, resume', fr: 'J’ai vérifié, reprendre' },
-  'control.confirm': { en: 'Confirm with your passkey', fr: 'Confirmer avec ta passkey' },
   'control.release': { en: 'Release control', fr: 'Rendre le contrôle' },
   'control.requesting': { en: 'Requesting control…', fr: 'Demande de contrôle…' },
   'control.releasing': { en: 'Releasing control…', fr: 'Libération du contrôle…' },
-  'control.revoked': { en: 'Control revoked on this connection. Take control again with your passkey.', fr: 'Contrôle révoqué sur cette connexion. Reprends-le avec ta passkey.' },
+  'control.revoked': { en: 'Control revoked on this connection.', fr: 'Le contrôle a pris fin sur cette connexion.' },
+  'control.sessionUnavailable': { en: 'This connection cannot send a message right now.', fr: 'Cette connexion ne peut pas envoyer de message pour le moment.' },
   'control.granted': { en: 'You have control', fr: 'Tu as le contrôle' },
   // The one thing to say after a cut: something left, and nothing says that it arrived. Typing is closed until the person has looked.
   'control.unsure': { en: 'Check that your last message arrived.', fr: 'Vérifie que ton dernier message est bien arrivé.' },
-  'control.released': { en: 'Viewing only', fr: 'Lecture seule' },
+  'control.released': { en: 'Viewing only', fr: 'Saisie inactive' },
   'control.taken-back': { en: 'Control taken back on the workstation', fr: 'Contrôle repris sur le poste' },
   'control.idle-released': { en: 'Control released after inactivity', fr: 'Contrôle rendu après inactivité' },
   // §4.3.2: the broker ended the lease at its deadline.
@@ -118,6 +129,17 @@ export const messages = {
   'control.refused-recent-human': { en: 'Someone recently used this terminal locally. Try again in a moment.', fr: 'Quelqu’un vient d’utiliser ce terminal sur place. Réessaie dans un moment.' },
 
   // Session list and panes
+  'pane.title': { en: 'Portfolios', fr: 'Portefeuilles' },
+  'pane.shared': { en: 'Shared sessions', fr: 'Sessions partagées' },
+  'pane.expand': { en: 'Expand', fr: 'Développer' },
+  'pane.collapse': { en: 'Collapse', fr: 'Réduire' },
+  'pane.open': { en: 'Open conversation', fr: 'Ouvrir la conversation' },
+  'pane.resize': { en: 'Resize activity area', fr: 'Redimensionner la zone d’activité' },
+  'pane.decisions': { en: 'Decisions', fr: 'Décisions' },
+  'pane.tracking': { en: 'Tracking', fr: 'Suivi' },
+  'pane.activityTabs': { en: 'Decisions and tracking', fr: 'Décisions et suivi' },
+  'pane.decisionsUnavailable': { en: 'Decisions unavailable', fr: 'Décisions indisponibles' },
+  'pane.trackingUnavailable': { en: 'Tracking unavailable', fr: 'Suivi indisponible' },
   'sessions.title': { en: 'Sessions', fr: 'Sessions' },
   'sessions.close': { en: 'Close', fr: 'Fermer' },
   'sessions.back': { en: 'Back to the sessions', fr: 'Revenir aux sessions' },
@@ -230,7 +252,7 @@ export const messages = {
   'empty.copied': { en: 'Commands copied', fr: 'Commandes copiées' },
   'empty.copyFailed': { en: 'Select the commands and copy them manually.', fr: 'Sélectionne les commandes et copie-les manuellement.' },
   'empty.select': { en: 'Select a session', fr: 'Sélectionner une session' },
-  'empty.open': { en: 'Choose a session from the list to open it.', fr: 'Choisis une session dans la liste pour l’ouvrir.' },
+  'empty.open': { en: 'Use the chat button beside a shared session to open its conversation.', fr: 'Utilise la bulle à côté d’une session partagée pour ouvrir sa conversation.' },
   'empty.waiting': { en: 'No sessions available', fr: 'Aucune session disponible' },
   'empty.share': { en: 'On the workstation, run this command for each session, with its native name instead of SESSION_NAME.', fr: 'Sur le poste, lance cette commande pour chaque session, avec son nom natif à la place de SESSION_NAME.' },
 
@@ -387,7 +409,6 @@ export const messages = {
   'chat.older': { en: 'Earlier messages', fr: 'Messages précédents' },
   'chat.olderLoading': { en: 'Loading earlier messages…', fr: 'Chargement des messages précédents…' },
   'chat.olderFailed': { en: 'Earlier messages did not load. Try again', fr: 'Messages précédents non chargés. Réessayer' },
-  'chat.olderNone': { en: 'If there are messages before this one, they cannot be read here.', fr: 'S’il y a des messages avant celui-ci, ils ne peuvent pas être lus ici.' },
   'chat.gap': { en: 'Messages are missing here.', fr: 'Des messages manquent ici.' },
   'chat.you': { en: 'You', fr: 'Toi' },
   'chat.assistant': { en: 'Assistant', fr: 'Assistant' },
@@ -420,7 +441,7 @@ export const messages = {
   'chat.answer.no': { en: 'No', fr: 'Non' },
   'chat.answer.none': { en: 'Do not answer', fr: 'Ne pas répondre' },
   'chat.answer.more': { en: 'More below', fr: 'Suite plus bas' },
-  'chat.answer.others': { en: 'Other choices in the terminal', fr: 'Autres choix dans le terminal' },
+  'chat.answer.others': { en: 'Open other choices on the workstation', fr: 'Voir les autres choix du poste' },
   'chat.answer.sent': { en: 'Sent…', fr: 'Envoyé…' },
   'chat.answer.applied': { en: 'Answer handed to {agent}.', fr: 'Réponse remise à {agent}.' },
   'chat.answer.refused': { en: 'This answer was not taken. Answer in the terminal.', fr: 'Cette réponse n’a pas été prise. Réponds au terminal.' },
@@ -434,8 +455,9 @@ export const messages = {
     fr: 'Pas encore de conversation ici. Elle s’ouvre dès qu’un message arrive, si le chat est partagé sur le poste.',
   },
   'chat.feed.closed': { en: 'Conversation closed.', fr: 'Conversation fermée.' },
-  'chat.feed.live': { en: 'Waiting for the next message', fr: 'En attente du prochain message' },
-  'chat.reacquire': { en: 'Release and take control again after an agent change.', fr: 'Relâche puis reprends le contrôle après le changement d’agent.' },
+  'chat.feed.live': { en: 'No messages yet', fr: 'Aucun message pour le moment' },
+  'chat.feed.waiting': { en: 'Waiting for your answer', fr: 'En attente de ta réponse' },
+  'chat.reacquire': { en: 'The agent changed. Try again.', fr: 'L’agent a changé. Réessaie.' },
   'chat.unavailable': { en: 'Chat unavailable. Use the terminal.', fr: 'Chat indisponible. Utilise le terminal.' },
   'chat.cut': { en: 'The link is cut. Your text stays here.', fr: 'Liaison coupée. Ton texte reste ici.' },
   'chat.approval': { en: 'A permission is pending.', fr: 'Une autorisation est en attente.' },
@@ -443,6 +465,7 @@ export const messages = {
   'chat.busy': { en: 'Waiting for the agent to accept input.', fr: 'En attente que l’agent accepte ta saisie.' },
   'chat.late': { en: 'Wait for the terminal to catch up.', fr: 'Attends que le terminal rattrape son retard.' },
   'chat.pending': { en: 'Waiting for workstation confirmation…', fr: 'En attente de confirmation du poste…' },
+  'chat.sending': { en: 'Sending…', fr: 'Envoi…' },
   'chat.oversize': { en: 'Message too large for the connection. Shorten it and retry.', fr: 'Message trop long pour la connexion. Raccourcis-le puis réessaie.' },
   'chat.refused': { en: 'Request refused. Check control and try again.', fr: 'Demande refusée. Vérifie le contrôle et réessaie.' },
   'chat.uncertain': { en: 'Delivery unknown. Check the workstation before continuing.', fr: 'Résultat inconnu. Vérifie le poste avant de continuer.' },

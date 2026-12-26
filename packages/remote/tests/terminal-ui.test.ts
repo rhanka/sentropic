@@ -1,3 +1,4 @@
+import { openConversation } from './fixtures/ui/browser.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
@@ -19,8 +20,12 @@ import {
 /** What the library looks for around it, for the time of a test. */
 function around(t: TestContext, window: ReturnType<typeof browserFixture>['window']) {
   for (const [name, value] of Object.entries({ window, document: window.document, ResizeObserver: window.ResizeObserver })) {
+    const prior = Object.getOwnPropertyDescriptor(globalThis, name);
     Object.defineProperty(globalThis, name, { configurable: true, value });
-    t.after(() => { Reflect.deleteProperty(globalThis, name); });
+    t.after(() => {
+      if (prior) Object.defineProperty(globalThis, name, prior);
+      else Reflect.deleteProperty(globalThis, name);
+    });
   }
 }
 
@@ -47,7 +52,7 @@ test('should replay output, guard paste and stop, and fence input loss at 390 px
   socket.ready();
   socket.emit(snapshotPart(1, 'desk', 'a', [work]));
   socket.emit(snapshotEnd(2, 'desk', 'a'));
-  button(fixture.root, work.name!).click();
+  openConversation(fixture.root, work.name!).click();
   assert.deepEqual(socket.sent.find((record) => record.t === 'term.open'), {
     t: 'term.open', ch: 2, nodeId: 'desk', sid: work.sid, mode: 'observe',
     afterSeq: null, receivedSegBytes: 0, cols: 42, rows: 18,
@@ -195,13 +200,15 @@ test('should emit each keystroke and IME commit once and intercept native paste'
 /** A session that the test opens as often as it wants, on the terminal that the page is given. */
 function openings(t: TestContext, terminal: MountTerminal) {
   const f = browserFixture();
+  // Unmount against the same document Svelte used to register its delegated listeners.
+  let app: ReturnType<typeof mountRemote> | undefined;
+  t.after(async () => { app?.dispose(); await f.window.happyDOM.close(); });
   around(t, f.window);
-  const app = mountRemote(f.root, { ...f, terminal, autoReconnect: true });
-  t.after(async () => { app.dispose(); await f.window.happyDOM.close(); });
+  app = mountRemote(f.root, { ...f, terminal, autoReconnect: true });
   f.sockets[0].ready();
   f.sockets[0].emit(snapshotPart(1, 'desk', 'a', [work]));
   f.sockets[0].emit(snapshotEnd(2, 'desk', 'a'));
-  button(f.root, work.name!).click();
+  openConversation(f.root, work.name!).click();
   return {
     root: f.root,
     emit: (...[frame]: Parameters<typeof f.sockets[0]['emit']>) => f.sockets.at(-1)!.emit(frame),
@@ -289,7 +296,7 @@ test('should wait for input reconciliation after a remap and never send pending 
   socket.ready();
   socket.emit(snapshotPart(1, 'desk', 'a', [work]));
   socket.emit(snapshotEnd(2, 'desk', 'a'));
-  button(fixture.root, work.name!).click();
+  openConversation(fixture.root, work.name!).click();
   socket.emit(opened);
   button(fixture.root, 'Take control').click();
   socket.emit({ ...address, t: 'term.ctl.state', state: 'granted', epoch: 1 });
@@ -326,7 +333,7 @@ test('should guard disabled key-bar chips and focus terminal only when pane is v
   mobile.sockets[0].ready();
   mobile.sockets[0].emit(snapshotPart(1, 'desk', 'm', [work]));
   mobile.sockets[0].emit(snapshotEnd(2, 'desk', 'm'));
-  button(mobile.root, work.name!).click();
+  openConversation(mobile.root, work.name!).click();
   mobile.sockets[0].emit(opened);
 
   // Synthetic click on a disabled chip must be ignored by the handler.
@@ -357,7 +364,7 @@ test('should guard disabled key-bar chips and focus terminal only when pane is v
   desktop.sockets[0].ready();
   desktop.sockets[0].emit(snapshotPart(1, 'desk', 'd', [work]));
   desktop.sockets[0].emit(snapshotEnd(2, 'desk', 'd'));
-  button(desktop.root, work.name!).click();
+  openConversation(desktop.root, work.name!).click();
   desktop.sockets[0].emit(opened);
   button(desktop.root, 'Take control').click();
   desktop.sockets[0].emit({ ...address, t: 'term.ctl.state', state: 'granted', epoch: 1 });
@@ -389,7 +396,7 @@ test('should render a broker-confirmed opt-out separately from a workstation dis
   socket.ready();
   socket.emit(snapshotPart(1, 'desk', 'o', [work]));
   socket.emit(snapshotEnd(2, 'desk', 'o'));
-  button(fixture.root, work.name!).click();
+  openConversation(fixture.root, work.name!).click();
   socket.emit(opened);
   button(fixture.root, 'Take control').click();
   socket.emit({ ...address, t: 'term.ctl.state', state: 'granted', epoch: 1 });
@@ -408,7 +415,7 @@ test('should render a broker-confirmed opt-out separately from a workstation dis
   other.sockets[0].ready();
   other.sockets[0].emit(snapshotPart(1, 'desk', 'p', [work]));
   other.sockets[0].emit(snapshotEnd(2, 'desk', 'p'));
-  button(other.root, work.name!).click();
+  openConversation(other.root, work.name!).click();
   other.sockets[0].emit(opened);
   other.sockets[0].emit({ t: 'term.exit', ch: 2, sid: work.sid, incarnation: work.incarnation } as never);
   assert.match(other.root.textContent!, /Session ended/);
@@ -453,7 +460,7 @@ test('gap recovery credits fragments but paints only a complete host screen with
   socket.ready();
   socket.emit(snapshotPart(1, 'desk', 'a', [work]));
   socket.emit(snapshotEnd(2, 'desk', 'a'));
-  button(f.root, work.name!).click();
+  openConversation(f.root, work.name!).click();
   const [surface] = f.surfaces;
   const gap = { ch: 2, t: 'term.gap', fromSeq: 41, toSeq: 94 } as const;
   const first = { ...address, t: 'term.out', firstSeq: 95, lastSeq: 95, seg: 0,
@@ -492,7 +499,7 @@ test('should name every way the broker ends control, and give the control back t
     socket.ready();
     socket.emit(snapshotPart(1, 'desk', 'o', [work]));
     socket.emit(snapshotEnd(2, 'desk', 'o'));
-    button(f.root, work.name!).click();
+    openConversation(f.root, work.name!).click();
     socket.emit(opened);
     button(f.root, 'Take control').click();
     socket.emit({ ...address, t: 'term.ctl.state', state: 'granted', epoch: 1 });
@@ -552,7 +559,7 @@ test('an open grants its window at once, survives a cut and offers a retry when 
   };
   const text = () => f.root.querySelector('#terminal-panel [role="status"]')!.textContent;
   list(0);
-  button(f.root, work.name!).click();
+  openConversation(f.root, work.name!).click();
   assert.deepEqual(channel(0), ['term.open', 'credit']);
   f.sockets[0].handlers.close();
   assert.equal(text(), messages['terminal.resuming'].en);

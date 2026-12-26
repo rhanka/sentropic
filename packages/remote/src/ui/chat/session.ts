@@ -92,8 +92,10 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
 
   /** What the page says above the turns: nothing while they come. */
   function say(state: FeedState, empty: boolean) {
+    banner.toggleAttribute('data-empty', empty);
     // A refusal has its own sentence at the top of the page, and nothing is on its way any more.
     if ((state === 'live' && !empty) || terminal.snapshot().refused) banner.textContent = '';
+    else if (state === 'live' && waiting()) setText(banner, 'chat.feed.waiting');
     else if (state === 'live' && feed.reading) setText(banner, 'chat.feed.connecting');
     else setText(banner, `chat.feed.${state === 'connecting' && !empty ? 'offline' : state}`);
   }
@@ -112,7 +114,7 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
     if (state !== 'connecting' && state !== 'offline') available = state === 'live';
     say(state, !messages.length);
     log.keep(undefined, () => log.render({ messages, agent: agent(), working: turn !== undefined, older, requests, answerable, given: given.of }));
-    panel.render(state === 'closed');
+    panel.render(state === 'closed', !messages.length && banner.textContent !== '');
     panes(available, requests.length);
     clearTimeout(expiry);
     const next = Math.min(...requests.map(({ expiresAt }) => expiresAt));
@@ -143,8 +145,6 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
       const cut = available && (feed.state === 'connecting' || feed.state === 'offline');
       return { shown: asked(feed.messages.at(-1)), all: asked(feed.last), coming: feed.coming, cut };
     },
-    /** Only giving control back opens the field again. */
-    get reacquires() { return actions.blocked() === 'reacquire'; },
     /** The page knows that this session has no conversation. One that is on its way is not missing. */
     get none() { return stateNow(!feed.messages.length) === 'unavailable'; },
     /** The page knows that nothing waits for the person. A cut says nothing of it. */
