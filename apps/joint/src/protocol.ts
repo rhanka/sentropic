@@ -25,39 +25,47 @@ export interface CheckResult {
   readonly ready: boolean;
 }
 
-export interface FunctionSpec {
+interface FunctionOptions {
   readonly name: string;
   readonly entry: URL;
-  readonly data: ThreadData;
   readonly env: Readonly<Record<string, string>>;
   readonly memoryMb: number;
-  /** The supervisor ends the thread above this. Always lower than its limit, which is `memoryMb`. */
+  /** The supervisor ends the function above this heap (thread) or RSS (process) reading. */
   readonly memoryCutMb: number;
   readonly stopGraceMs: number;
   /** `undefined` means that nothing answered. A refusal is still an answer. */
   readonly check: (target: CheckTarget) => Promise<CheckResult | undefined>;
 }
 
-/** `failure`: the thread ended by itself. In the other cases the supervisor ended it. */
+export type ProcessFunction = FunctionOptions & { readonly kind: 'process'; readonly data?: never };
+export type ThreadFunction = FunctionOptions & { readonly kind?: 'thread'; readonly data: ThreadData };
+export type FunctionSpec = ProcessFunction | ThreadFunction;
+
+/** `failure`: the function ended by itself. In the other cases the supervisor ended it. */
 export type RestartCause = 'failure' | 'memory' | 'silence' | 'start';
 
 export interface FunctionStatus {
   readonly state: FunctionState;
   readonly ready: boolean;
   readonly restarts: number;
-  /** Why the thread was last started again. Absent while it never was. */
+  /** Why the function was last started again. Absent while it never was. */
   readonly lastRestart?: RestartCause;
+  /** UTC timestamp of the next attempt after repeated Games failures. */
+  readonly nextRetryAt?: string;
+  readonly rss?: MemoryStatus;
 }
 
-/** The heap of a function, garbage included: its last reading, and the highest one since the program started. */
-export interface HeapStatus {
+/** Last reading and peak since the joint program started, in MiB. */
+export interface MemoryStatus {
   readonly usedMb: number;
   readonly peakMb: number;
-  /** Above this, the supervisor ends the thread. */
+  /** Above this, the supervisor ends the function. */
   readonly cutMb: number;
 }
 
-/** A thread that dies says nothing more: the supervisor sees its exit. */
+export type HeapStatus = MemoryStatus;
+
+/** An entry that dies says nothing more: the supervisor sees its exit. */
 export type FromThread =
   | { readonly type: 'listening'; readonly target: CheckTarget }
   /** The product refuses its configuration. `reason` never holds a value. */

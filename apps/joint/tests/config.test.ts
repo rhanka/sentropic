@@ -9,7 +9,7 @@ const remote = { REMOTE_TENANT_ID: 'tenant-value', REMOTE_SESSION_KEY_REF: 'remo
 const pages = { PUBLIC_URL: 'https://pages.sent-tech.ca', DATABASE_URL: 'postgres://pages-secret', PAGES_ARTIFACTS: 'on' };
 
 test('JOINT_FUNCTIONS is required and accepts only known functions, once each', () => {
-  for (const value of [undefined, '', ' ', 'page', 'pages,', 'pages,pages', 'pages,remote,other', 'PAGES']) {
+  for (const value of [undefined, '', ' ', 'page', 'pages,', 'pages,pages', 'games,games', 'pages,remote,other', 'PAGES']) {
     assert.throws(() => takeJointConfig({ JOINT_FUNCTIONS: value }), /JOINT_FUNCTIONS/u, String(value));
   }
   const names = (value: string) => takeJointConfig({ JOINT_FUNCTIONS: value }).functions.map(({ name }) => name);
@@ -17,6 +17,30 @@ test('JOINT_FUNCTIONS is required and accepts only known functions, once each', 
   assert.deepEqual(names('remote'), ['remote']);
   assert.deepEqual(names('pages,remote'), ['pages', 'remote']);
   assert.deepEqual(names('remote, pages'), ['remote', 'pages']);
+  assert.deepEqual(names('pages,remote,games'), ['pages', 'remote', 'games']);
+});
+
+test('Games has its own port, memory limits and explicit environment', () => {
+  const config = takeJointConfig({
+    ...pages, ...remote, JOINT_FUNCTIONS: 'remote,games', NODE_ENV: 'production',
+    HOME: '/tmp', NODE_OPTIONS: '--inspect', OTHER_SECRET: 'secret', GAMES_UNKNOWN: 'ignored',
+  });
+  assert.deepEqual(config.functions[1], {
+    name: 'games', port: 8082, memoryMb: 128, memoryCutMb: 256,
+    env: { NODE_ENV: 'production', GAMES_PORT: '8082' },
+  });
+  const [games] = takeJointConfig({
+    JOINT_FUNCTIONS: 'games', JOINT_GAMES_PORT: '8083', GAMES_PUBLIC_ORIGIN: 'https://games.example',
+  }).functions;
+  assert.deepEqual(games!.env, { GAMES_PORT: '8083', GAMES_PUBLIC_ORIGIN: 'https://games.example' });
+});
+
+test('the Games port cannot overlap an enabled function or the host health server', () => {
+  const read = (extra: NodeJS.ProcessEnv) => takeJointConfig({ JOINT_FUNCTIONS: 'pages,remote,games', ...extra });
+  for (const extra of [{ JOINT_HEALTH_PORT: '8082' }, { JOINT_PAGES_PORT: '8082' }, { REMOTE_PUBLIC_PORT: '8082' }]) {
+    assert.throws(() => read(extra), /JOINT_GAMES_PORT is already used/u);
+  }
+  assert.doesNotThrow(() => read({ JOINT_FUNCTIONS: 'remote', JOINT_HEALTH_PORT: '8082' }));
 });
 
 test('each thread receives only its own settings', () => {

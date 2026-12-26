@@ -74,11 +74,16 @@ test-joint-sudden-fill: check-joint-env
 	@code=0; $(subst --init,,$(JOINT_RUN)) tests/fixtures/sudden-fill.ts >/dev/null 2>&1 || code=$$?; \
 		echo "joint: exit code after a sudden fill, as process 1: $$code"; case "$$code" in 134|139) ;; *) exit 1;; esac
 
-# TypeScript and the Node types come from Remote's committed lock: the host has none.
+# Games uses the Node dependencies in Pages' committed lock.
 JOINT_TSC = $(JOINT_CONTAINER) --entrypoint sh $(JOINT_NODE_DEV_IMAGE) -ec 'mkdir -p /tmp/apps /tmp/tools; \
-	cp /repo/packages/remote/package.json /repo/packages/remote/package-lock.json /tmp/tools; \
+	cp /repo/packages/pages/package.json /repo/packages/pages/package-lock.json /tmp/tools; \
 	(cd /tmp/tools && npm_config_cache=/tmp/npm npm ci --ignore-scripts --no-audit --no-fund --loglevel=error >/dev/null); \
 	cp -R /repo/apps/joint /tmp/apps/joint; ln -s /tmp/tools/node_modules /tmp/node_modules; \
+	mkdir -p /tmp/packages/auth-hono /tmp/packages/cluster-mesh; \
+	cp -R /repo/packages/auth-hono/src /tmp/packages/auth-hono/; \
+	cp -R /repo/packages/cluster-mesh/src /tmp/packages/cluster-mesh/; \
+	cp /repo/packages/auth-hono/package.json /tmp/packages/auth-hono/; \
+	cp /repo/packages/cluster-mesh/package.json /tmp/packages/cluster-mesh/; \
 	cd /tmp/apps/joint; node /tmp/tools/node_modules/typescript/bin/tsc -p tsconfig.json $(1)'
 
 .PHONY: typecheck-joint lint-joint
