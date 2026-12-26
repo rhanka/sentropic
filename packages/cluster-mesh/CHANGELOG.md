@@ -1,8 +1,12 @@
 # Changelog
 
-## 0.54.1
+## 0.54.2
 
 - Relicense the package under Apache-2.0 and include the release notice.
+
+## 0.54.1
+
+- Allow feedbacks hosts to opt in to ignoring unknown fields on rating writes.
 
 ## 0.54.0
 

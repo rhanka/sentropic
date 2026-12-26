@@ -13,12 +13,12 @@
 ## Branch Scope Boundaries (MANDATORY)
 
 - **Allowed Paths (implementation scope)**
-  - `BRANCH.md`, `LICENSE`, `NOTICE`, `README.md`, `**/package.json`, `**/package-lock.json`
+  - `BRANCH.md`, `LICENSE`, `NOTICE`, `README.md`, `package.json`, `package-lock.json`, `**/package.json`, `**/package-lock.json`
   - `packages/*/LICENSE`, `packages/*/NOTICE`, `packages/*/README.md`, `packages/*/CHANGELOG.md`
   - `packages/cluster-mesh/src/memory/host-entry.ts`, `packages/cluster-mesh/src/modules/catalog.ts`
   - `packages/artifacts/src/mcp-core.ts`, `packages/contracts/src/cluster-mesh-namespace.ts`, `packages/mcp-platform/src/tool-configuration.ts`, `api/src/services/mcp/cluster-registry.ts`
   - Release version assertions and packaging fixtures under `packages/*/tests/**` and `api/tests/**`
-  - `packages/remote/Dockerfile`, `scripts/ci/consumer-boundaries.json`, `scripts/ci/consumer-locks.json`, `scripts/ci/ci-lockfile-installs.test.mjs`
+  - `packages/remote/Dockerfile`, `scripts/ci/consumer-boundaries.json`, `scripts/ci/consumer-contracts.test.mjs`, `scripts/ci/consumer-locks.json`, `scripts/ci/ci-lockfile-installs.test.mjs`
 - **Forbidden Paths (must not change in this branch)**
   - Root `Makefile`, `docker-compose*.yml`, `.cursor/rules/**`, `plan/NN-BRANCH_*.md`
   - `**/vendor/**`, `**/THIRD-PARTY-NOTICES.md`, upstream code and assets
@@ -35,7 +35,7 @@
 - [x] `BR01-EX2` Record license inventory, CI findings, and the release train under `.h2a/`. Roll back by removing the reports.
 - [x] `BR01-EX3` Accept the owner's follow-up request to prepare patch versions and qualify packages.
 - [x] `BR01-EX4` Align the Chat pair workflow archive and Remote Make pin with Chat UI. Use the Joint Dockerfile pin for both Joint gates. Roll back the Make and workflow edits with their package pins.
-- [x] Preserve the incoming development plans in the main parent `69f27f2940dbb7710400847eb20b9aa5976e21ca:BRANCH.md`. This worktree uses one active plan for PR 1380.
+- [x] Preserve the incoming development plans in the main parents `69f27f2940dbb7710400847eb20b9aa5976e21ca:BRANCH.md` and `d4d57fe37fde6675faebcb2e5fc65f08c1ab393b:BRANCH.md`. This worktree uses one active plan for PR 1380.
 
 ## AI Flaky tests
 
@@ -56,10 +56,10 @@
   - [x] Compare all 24 package versions with the public npm registry.
 - [x] **Lot 1 — License and merge**
   - [x] Adopt Apache-2.0, ship notices, take main's lockfile resolutions, and update first-party metadata including Site Header.
-- [ ] **Lot 2 — Version train**
+- [x] **Lot 2 — Version train**
   - [x] Prepare the patch versions, first-release versions, local locks, changelogs, and release assertions.
   - [x] Inventory the GitHub connector's consumer boundary.
-  - [ ] Pack candidates and refresh the Cluster Mesh selected lock, frozen Contracts receipt, and Remote Chat UI digest.
+  - [x] Pack candidates and refresh the Cluster Mesh selected lock, frozen Contracts receipt, and Remote Chat UI digest.
 - [ ] **Lot 3 — Final validation**
   - [x] Check the Joint image pin.
   - [ ] Complete the packed-consumer and workflow checks in a container environment with registry DNS and working Buildx.
