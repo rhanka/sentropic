@@ -8,7 +8,7 @@ export type GamesData = {
   ready(waitForRecovery?: boolean): Promise<void>;
   find(userId: string): Promise<Account | null>;
   declare(userId: string): Promise<Account>;
-  erase(account: Account): Promise<void>;
+  erase(userId: string): Promise<void>;
   hasGame(id: string): boolean;
   opinions: FeedbacksStorage;
 };
