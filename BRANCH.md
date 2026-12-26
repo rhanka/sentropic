@@ -28,6 +28,9 @@
 - [x] **Exception process**
   - Record reason, impact and rollback in the feedback loop before expanding the scope.
 
+- [x] `BRCAP-EX1` — Share lot: extend the listed remote-agent files and add the capture launcher and owner verifier. The local consent and native owner checks run before conversation reads or publication. Revert the Share lot together to restore the prior grant format.
+- [x] `BRCAP-EX2` — Integration lot: include cluster-mesh assets, package surfaces, versions, consumer fixture pins, locks and the Remote protocol text. Revert the package changes together to restore the 0.53.0 candidate.
+
 ## Feedback Loop
 
 - [x] Adapter folders for Codex, Gemini, Antigravity, Vibe, Muse and OpenCode belong to the parallel lanes.
