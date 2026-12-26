@@ -31,6 +31,7 @@
 - [x] `BRCAP-EX1` — Share lot: extend the listed remote-agent files and add the capture launcher and owner verifier. The local consent and native owner checks run before conversation reads or publication. Revert the Share lot together to restore the prior grant format.
 - [x] `BRCAP-EX2` — Integration lot: include cluster-mesh assets, package surfaces, versions, consumer fixture pins, locks and the Remote protocol text. Revert the package changes together to restore the 0.53.0 candidate.
 - [x] `BRCAP-EX3` — Launcher lots cover remote-agent launch modules, packaged observers, the named workstation specs and `.h2a/REPORT-LAUNCHER.md`. Revert the launcher lots together to restore the injected capture ports alone.
+- [x] `BRCAP-EX4` — `.github/workflows/ci.yml`: the two Node source checks stage `packages/cluster-mesh/assets`, which the launcher specs read. Impact: two copy lines. Rollback: revert them.
 
 ## Feedback Loop
 
