@@ -17,6 +17,14 @@ const fixture: PaneFixture = {
 const P = 'portfolio:p-open'; const W = 'workspace:t1/w-opendb'; const A = 'agent:t1/w-opendb/agent-a'; const B = 'agent:t1/w-opendb/agent-b';
 
 describe('PaneTree', () => {
+  it('bubbles a halted delegate ahead of blocking and awaited decisions', () => {
+    const decisions = [...fixture.decisions, { ...fixture.decisions[1], id: 'dHalted', impact: 'halted' as const }];
+    const portfolio = buildPaneTree(fixture, decisions).find(node => node.key === P)!;
+    const conductor = portfolio.children[0].children.find(node => node.key === A)!;
+    expect(conductor.own).toBe('awaiting');
+    expect(conductor.decision).toBe('halted');
+  });
+
   it('selects a non-leaf without expanding it, then shows compact AgentRow rows', async () => {
     const onSelect = vi.fn(); const onToggle = vi.fn();
     const nodes = buildPaneTree(fixture, undefined, new Set([B]));

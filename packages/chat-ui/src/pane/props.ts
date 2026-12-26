@@ -1,4 +1,4 @@
-import type { PaneTreeNode } from './tree.js';
+import type { PaneAgentStatus, PaneSignal, PaneTreeNode } from './tree.js';
 import type { ActiveTab, PaneRow, PaneScope } from './types.js';
 
 export type PortfolioPaneLayout = 'rail' | 'drawer' | 'fullscreen';
@@ -18,6 +18,7 @@ export type PaneWords = {
   expand: string; collapse: string; open: string;
   decisions: string; tracking: string; activityTabs?: string;
   decisionsUnavailable: string; trackingUnavailable: string;
+  signLabels?: Partial<Record<NonNullable<PaneSignal> | PaneAgentStatus, string>>;
 };
 
 export type PortfolioPaneProps = {

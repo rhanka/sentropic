@@ -1,7 +1,8 @@
 import { mountPortfolioPane } from '@sentropic/chat-ui/pane';
 import type { PaneItem, PaneWords } from '@sentropic/chat-ui/pane';
 import type { ChatSession, SessionListProperties } from '../ds/contract.ts';
-import { t } from '../i18n/text.ts';
+import { paneSignLabels } from '../i18n/messages.ts';
+import { localeOf, t } from '../i18n/text.ts';
 
 function words(doc: Document): PaneWords {
   return {
@@ -9,6 +10,7 @@ function words(doc: Document): PaneWords {
     open: t(doc, 'pane.open'), resize: t(doc, 'pane.resize'), decisions: t(doc, 'pane.decisions'), tracking: t(doc, 'pane.tracking'),
     activityTabs: t(doc, 'pane.activityTabs'),
     decisionsUnavailable: t(doc, 'pane.decisionsUnavailable'), trackingUnavailable: t(doc, 'pane.trackingUnavailable'),
+    signLabels: paneSignLabels[localeOf(doc)],
   };
 }
 
