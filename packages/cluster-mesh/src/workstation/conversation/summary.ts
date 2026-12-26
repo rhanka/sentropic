@@ -8,17 +8,22 @@ import { freshPlugin, pane, type Loop, type PaneFacts } from './pane.js';
 import { MessageCounter } from './pane-messages.js';
 import { GatewaySample } from './pane-gateway.js';
 import { sourceStop } from './transcript-file.js';
-import type { ClaudeSession } from './claude-session.js';
+import { findClaudeSession, type ClaudeSession } from './claude-session.js';
 import { readPage } from './snapshot.js';
 import { wellFormed } from './wire-text.js';
 import { screenedSummary } from './wire-screen.js';
 import { screened } from './masking.js';
 import type { Current, Handoff } from './handoff.js';
+import { createClaudeAdapter } from './adapters/claude/index.js';
+import { createRegistry, isClaudeAdapter, probeRoot, readRoot } from './adapters/registry.js';
+import type { Adapter, Cli, Source } from './adapters/contract.js';
 
 export interface SummaryTarget {
   readonly sid: string;
   readonly shareRevision: string;
   readonly pid: number;
+  readonly cliHost?: Cli | null;
+  readonly identity?: string;
   readonly native?: { id: string; startedAt?: number };
   readonly finished?: boolean;
   readonly env?: NodeJS.ProcessEnv;
@@ -33,6 +38,10 @@ export interface SummaryTarget {
 
 export type SummarySink = (record: Record<string, unknown>, current: Current) => boolean;
 const states = new Set(['idle', 'busy', 'waiting', 'shell']);
+const toolNames: Record<Cli, string> = {
+  claude: 'Claude Code', codex: 'Codex', gemini: 'Gemini', agy: 'Antigravity',
+  vibe: 'Vibe', muse: 'Muse', opencode: 'OpenCode',
+};
 
 function label(text: string, max: number, ids: string[]): string {
   let value = wellFormed(text).replace(/[\p{Cc}\p{Cf}]/gu, ' ').replace(/\s+/gu, ' ').trim();
@@ -138,15 +147,17 @@ export class SummaryPublisher {
   #cursor = 0;
   readonly #busy = new Set<string>();
   readonly #samples = new Map<string, { key: string; messages: MessageCounter; gateway: GatewaySample }>();
+  readonly #controller = new AbortController();
   #stopped = false;
 
-  constructor(readonly find: (pid: number, prior?: ClaudeSession) => Promise<ClaudeSession | null>, readonly send: SummarySink,
+  constructor(readonly find: ((pid: number, prior?: ClaudeSession) => Promise<ClaudeSession | null>) | undefined, readonly send: SummarySink,
     readonly authorized: () => Promise<boolean>, readonly cache: SummaryCache = new Map(), sessions: SummaryBindings = new Map()) {
     this.#sessions = sessions;
   }
 
   stop(): void {
     this.#stopped = true;
+    this.#controller.abort();
     this.#previous.clear();
     this.#samples.clear();
   }
@@ -198,7 +209,8 @@ export class SummaryPublisher {
       // A rename can change during the transcript read or a slow inbox sample.
       const bound = this.#sessions.get(target.sid)?.session;
       if (bound?.nameSource === 'user' && this.#samples.has(target.sid)) {
-        const current = await this.find(target.pid, bound);
+        const adapter = await this.adapter(target);
+        const current = isClaudeAdapter(adapter) && await adapter.lookup(target.pid, bound);
         if (!current || !sameSource(bound, current) || current.nameSource !== 'user' ||
             (current.name && screened(current.name)) !== bound.name) return;
       }
@@ -213,12 +225,48 @@ export class SummaryPublisher {
     finally { this.#busy.delete(target.sid); }
   }
 
+  private adapter(target: SummaryTarget) {
+    const claude = createClaudeAdapter((pid, prior) => this.find ? this.find(pid, prior ?? undefined) :
+      findClaudeSession(pid, { env: target.env ?? process.env }, prior));
+    return createRegistry(claude)(target.cliHost === undefined && this.find ? 'claude' : target.cliHost ?? null);
+  }
+
+  private async nativeSummary(target: SummaryTarget, adapter: Adapter) {
+    this.#sessions.delete(target.sid);
+    this.clearSample(target.sid);
+    const { identity, sid, pid, shareRevision } = target;
+    if (!identity) return null;
+    const { signal } = this.#controller;
+    const base = { t: 'x-sx-summary', ch: 0, sid, shareRevision, state: 'unknown', name: toolNames[adapter.cli], lastLine: '' };
+    const root = await readRoot(sid, identity, pid);
+    if (!root) return base;
+    const result = await probeRoot(adapter, root, null, signal);
+    if (result.state !== 'bound') return base;
+    if (this.#stopped || !await target.allowed()) return null;
+    let source: Source | undefined;
+    try {
+      source = await adapter.open(result.binding, signal);
+      const data = await source.summary();
+      if ((await probeRoot(adapter, root, result.binding, signal)).state !== 'bound') return base;
+      const ids = [sid, shareRevision, result.binding.nativeId];
+      return { ...base, state: data.state, name: label(screened(data.title ?? ''), 80, ids) || base.name,
+        lastLine: label(screened(data.line ?? ''), 160, ids) };
+    } catch {
+      return base;
+    } finally {
+      await source?.close().catch(() => undefined);
+    }
+  }
+
   private async read(target: SummaryTarget): Promise<Record<string, unknown> | null> {
     const cached = this.cache.get(target.sid);
     const prior = cached?.shareRevision === target.shareRevision ? cached : undefined;
     let finished = !!target.finished;
     if (!target.finished) {
-      const session = await this.find(target.pid).catch(() => null);
+      const adapter = await this.adapter(target);
+      if (this.#stopped || target.visible?.() === false) return null;
+      if (adapter && !isClaudeAdapter(adapter)) return this.nativeSummary(target, adapter);
+      const session = isClaudeAdapter(adapter) ? await adapter.lookup(target.pid, null).catch(() => null) : null;
       // A lookup that outlived its terminal must not restore a discarded binding.
       if (this.#stopped || target.visible?.() === false) return null;
       if (session) {
@@ -261,8 +309,8 @@ export class SummaryPublisher {
       } else if (prior) {
         // Only the bound lookup can distinguish a lost process from a missed read.
         const bound = this.#sessions.get(target.sid)?.session;
-        if (bound) {
-          try { await this.find(target.pid, bound); }
+        if (bound && isClaudeAdapter(adapter)) {
+          try { await adapter.lookup(target.pid, bound); }
           catch (error) { finished = sourceStop(error)?.reason === 'session-ended'; }
         }
       }
