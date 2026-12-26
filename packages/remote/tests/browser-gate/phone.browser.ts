@@ -216,7 +216,7 @@ test('should keep the line under the eyes of who reads when the phone comes back
   const { page, desk, conversation, thread } = session;
   await page.waitForFunction((words) => document.querySelector('#conversation')!.textContent!.includes(words), line(60), { timeout: 5_000 });
   const { x, y, width, height } = (await thread.boundingBox())!;
-  await swipe(page, { x: x + width / 2, y: y + height / 3 }, { y: height / 2 });
+  await swipe(page, { x: x + width / 2, y: y + height / 3 }, { y: 180 });
   await conversation.getByRole('button', { name: fr('chat.latest') }).waitFor({ timeout: 2_000 });
   const before = (await placeOf(page, line(45)))!;
   assert.ok(before.y > 0 && before.y < height, 'the line is on screen');
@@ -246,7 +246,7 @@ test('should keep the lines of a long answer that the phone does not get again, 
   const written = () => page.waitForFunction((words) => document.querySelector('#conversation')!.textContent!.includes(words), line(last), { timeout: 5_000 });
   await written();
   const { x, y, width, height } = (await thread.boundingBox())!;
-  await swipe(page, { x: x + width / 2, y: y + height / 3 }, { y: height / 2 });
+  await swipe(page, { x: x + width / 2, y: y + height / 3 }, { y: 180 });
   await conversation.getByRole('button', { name: fr('chat.latest') }).waitFor({ timeout: 2_000 });
   const before = (await placeOf(page, line(45)))!;
   assert.ok(before.y > 0 && before.y < height, 'the line is on screen');
@@ -289,7 +289,7 @@ test('should keep the line under the eyes of who reads after a missing part, whe
   await written(130);
   assert.equal(await conversation.getByText(fr('chat.gap')).count(), 1);
   const { x, y, width, height } = (await thread.boundingBox())!;
-  await swipe(page, { x: x + width / 2, y: y + height / 3 }, { y: height / 2 });
+  await swipe(page, { x: x + width / 2, y: y + height / 3 }, { y: 180 });
   await conversation.getByRole('button', { name: fr('chat.latest') }).waitFor({ timeout: 2_000 });
   const before = (await placeOf(page, line(115)))!;
   assert.ok(before.y > 0 && before.y < height, 'the line is on screen');
@@ -329,7 +329,7 @@ test('should leave the terminal to a person who types there when its conversatio
 
 // The site of this repository has no route for older messages: in both tests, its own 404 answers.
 for (const [length, lines] of [['that fits on the screen', 1], ['that scrolls', 60]] as const) {
-  test('should say by itself, once, what cannot be read above a conversation ' + length, async (t) => {
+  test('should announce once what cannot be read above a conversation ' + length, async (t) => {
     const before = tape('before');
     before.user('List the files of the report.');
     before.words('One file for each day of the year.\n'.repeat(lines));
@@ -343,11 +343,10 @@ for (const [length, lines] of [['that fits on the screen', 1], ['that scrolls', 
     const first = page.getByText('List the files of the report.');
     const reading = await first.boundingBox();
     open();
-    const said = conversation.getByText('ne peuvent pas être lus ici');
-    await said.waitFor({ timeout: 5_000 });
-    const place = (await said.boundingBox())!;
+    const said = conversation.getByRole('status').filter({ hasText: fr('chat.olderUnavailable') });
+    await said.waitFor({ state: 'attached', timeout: 5_000 });
     await page.screenshot({ path: `/shots/phone-older-${lines}.png` });
-    assert.ok(place.y >= y && place.y + place.height <= y + height, 'under the eyes of who is at the top');
+    assert.equal(await said.evaluate((node) => node.getBoundingClientRect().height), 1);
     assert.deepEqual(await first.boundingBox(), reading, 'and no line moves when it comes');
     assert.equal(await said.count(), 1);
     assert.equal(await conversation.getByRole('button', { name: /[Mm]essages précédents/ }).count(), 0, 'no button that can only fail');
