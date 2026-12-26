@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { Alert, Button, Input, Typography } from '@sentropic/design-system-svelte';
+  import { Alert, Button, Input, Link, Typography } from '@sentropic/design-system-svelte';
+  import type { PasskeyPresentation } from './AuthLogin.svelte.js';
   import {
     createAuthUiError,
     createDefaultAuthUiLabels,
@@ -51,6 +52,7 @@
      * and no further automatic attempt is made. Defaults to false.
      */
     autoStartPasskey?: boolean;
+    passkeyPresentation?: PasskeyPresentation;
     /** Sealed OAuth `continue` parameter from the current login page, forwarded to magic-link request. */
     oauthContinuation?: string;
     /** Relative `returnUrl` parameter from the current login page, forwarded when no `continue` is set. */
@@ -71,6 +73,7 @@
     federationProviders = [],
     magicLinkSignIn = false,
     autoStartPasskey = false,
+    passkeyPresentation,
     oauthContinuation,
     returnUrl,
     registerHref = '/auth/register',
@@ -246,7 +249,7 @@
   });
 </script>
 
-<div class="auth-ui-login">
+<div class:auth-ui-login={magicLinkSignIn || showLostDevice || !passkeyPresentation}>
   {#if magicLinkSignIn}
     <header class="auth-ui-header">
       <Typography variant="h2" align="center">{resolvedLabels.magicLinkLoginTitle}</Typography>
@@ -291,6 +294,38 @@
         </Button>
       </form>
     {/if}
+  {:else if passkeyPresentation && !showLostDevice}
+    <main class="passkey">
+      <div class="passkey-content">
+        <div class="passkey-brand">
+          <img src={passkeyPresentation.logoSrc} alt="" width="32" height="32" />
+          <span>Sentropic</span>
+        </div>
+        <Typography variant="body" align="center">{passkeyPresentation.message}</Typography>
+        <Button
+          variant="primary"
+          size="lg"
+          class="passkey-action"
+          disabled={!webauthnSupported}
+          onclick={handleLogin}
+        >
+          {loading ? resolvedLabels.loginButtonLoading : passkeyPresentation.actionLabel}
+        </Button>
+        {#if error}<Alert tone="error" title={error} />{/if}
+      </div>
+      <details class="passkey-options">
+        <summary>{passkeyPresentation.optionsLabel}</summary>
+        <div class="auth-ui-section">
+          <Button variant="ghost" onclick={handleLostDevice}>{resolvedLabels.loginLostDevice}</Button>
+          <Link href={registerHref} variant="standalone">{resolvedLabels.loginNoAccount}</Link>
+          {#each federationProviders as provider (provider.id)}
+            <Link href={provider.startHref} variant="standalone">
+              {resolvedLabels.federationContinueWith.replace('{label}', provider.label)}
+            </Link>
+          {/each}
+        </div>
+      </details>
+    </main>
   {:else if !showLostDevice}
     <section aria-label={resolvedLabels.loginTitle}>
       <st-login-screen bind:this={loginScreen} data-testid="auth-ui-login-screen"></st-login-screen>
@@ -313,6 +348,55 @@
 </div>
 
 <style>
+  .passkey {
+    background: var(--st-semantic-surface-default);
+    color: var(--st-semantic-text-primary);
+    display: grid;
+    grid-template-rows: 1fr auto 1fr;
+    justify-items: center;
+    min-height: 100svh;
+    box-sizing: border-box;
+    padding: var(--st-spacing-6, 1.5rem);
+  }
+  .passkey-content {
+    grid-row: 2;
+    display: grid;
+    gap: var(--st-spacing-6, 1.5rem);
+    justify-items: center;
+    max-width: 100%;
+  }
+  .passkey-brand {
+    align-items: center;
+    display: inline-flex;
+    gap: 0.75rem;
+    font-size: var(--st-font-size-lg, 1.125rem);
+    font-weight: 760;
+  }
+  .passkey :global(.passkey-action) {
+    --st-component-button-primaryBackground: var(--st-semantic-text-primary);
+    --st-component-button-anatomy-states-hover-bg: var(--st-semantic-text-secondary);
+    --st-component-button-primaryText: var(--st-semantic-surface-default);
+  }
+  .passkey-options {
+    grid-row: 3;
+    align-self: end;
+    text-align: center;
+    color: var(--st-semantic-text-secondary);
+    font-size: var(--st-font-size-sm, 0.875rem);
+  }
+  .passkey-options summary {
+    cursor: pointer;
+    padding: var(--st-spacing-3, 0.75rem);
+  }
+  @media (prefers-color-scheme: dark) {
+    .passkey {
+      /* Sent Tech dark tokens for hosts using a light-only ThemeProvider. */
+      color-scheme: dark;
+      --st-semantic-surface-default: oklch(15% 0.012 250);
+      --st-semantic-text-primary: oklch(96% 0.005 250);
+      --st-semantic-text-secondary: oklch(78% 0.012 250);
+    }
+  }
   .auth-ui-login {
     display: flex;
     flex-direction: column;

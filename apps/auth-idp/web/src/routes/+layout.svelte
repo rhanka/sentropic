@@ -15,20 +15,28 @@
 
 <ThemeProvider theme={entropicTheme}>
   {#snippet children()}
-    <div class="min-h-screen bg-gray-50">
+    <div class="idp-shell min-h-screen bg-gray-50">
       <!-- Full DS top bar (the assembled design-system.sent-tech.ca chrome): real branded
            SENT logo mark + wordmark + built-in language selector, consistent with the main
            app's canonical header. `logoSrc` renders the DS brand-zone mark (the same
            /SENT-logo-squared.svg asset the main app ships); the mark stays decorative
            (default empty alt) since the brand link is already labelled "Sentropic Auth". -->
-      <AppChrome
-        brandName="Sentropic"
-        productName="Auth"
-        logoSrc="/SENT-logo-squared.svg"
-        locale={$locale}
-        onLocaleChange={setLocale}
-      />
+      <div class="idp-chrome">
+        <AppChrome
+          brandName="Sentropic"
+          productName="Auth"
+          logoSrc="/SENT-logo-squared.svg"
+          locale={$locale}
+          onLocaleChange={setLocale}
+        />
+      </div>
       {@render pageChildren()}
     </div>
   {/snippet}
 </ThemeProvider>
+
+<style>
+  .idp-shell:has(> :global(.idp-passkey-page)) .idp-chrome {
+    display: none;
+  }
+</style>
