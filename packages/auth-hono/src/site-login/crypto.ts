@@ -12,7 +12,7 @@ const PREFIX = 'v1';
  */
 export type SealedCookieType = 'session' | 'preauth' | 'stepup';
 
-const aadFor = (typ: SealedCookieType): Uint8Array =>
+const aadFor = (typ: SealedCookieType) =>
   new TextEncoder().encode(`@sentropic/auth-hono/site-login:${typ}`);
 
 export class SealedCookieError extends Error {
@@ -22,11 +22,11 @@ export class SealedCookieError extends Error {
   }
 }
 
-const randomBytes = (length: number): Uint8Array => crypto.getRandomValues(new Uint8Array(length));
+const randomBytes = (length: number) => crypto.getRandomValues(new Uint8Array(length));
 
 const toBase64url = (bytes: Uint8Array): string => base64urlEncode(bytes);
 
-export const fromBase64url = (value: string): Uint8Array => {
+export const fromBase64url = (value: string) => {
   const normalized = value.replaceAll('-', '+').replaceAll('_', '/');
   const padded = normalized.padEnd(normalized.length + ((4 - (normalized.length % 4)) % 4), '=');
   const binary = atob(padded);
@@ -36,7 +36,8 @@ export const fromBase64url = (value: string): Uint8Array => {
 };
 
 const importKey = (key: Uint8Array): Promise<CryptoKey> =>
-  crypto.subtle.importKey('raw', key, { length: 256, name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
+  // Keep the existing key view and let Web Crypto validate its backing buffer.
+  crypto.subtle.importKey('raw', key as BufferSource, { length: 256, name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
 
 /**
  * Browser cookie value of a `__Host-` cookie, sealed with AES-256-GCM. The
@@ -103,8 +104,11 @@ export const deriveSiteSessionId = async (jti: string): Promise<string> =>
 export const timingSafeEqualStrings = (left: string, right: string): boolean => constantTimeEqual(left, right);
 
 export class DuplicateCookieError extends Error {
-  constructor(readonly cookieName: string) {
+  readonly cookieName: string;
+
+  constructor(cookieName: string) {
     super(`Duplicate ${cookieName} cookie.`);
+    this.cookieName = cookieName;
     this.name = 'DuplicateCookieError';
   }
 }
