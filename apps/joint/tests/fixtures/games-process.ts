@@ -13,8 +13,12 @@ if (MODE === 'loop') {
 if (DESCENDANT_PORT) {
   // This process deliberately remains alive if its parent leaves.
   const descendant = spawn(process.execPath, ['-e', `
-    require('node:http').createServer((req, res) => res.end('descendant'))
-      .listen(${Number(DESCENDANT_PORT)}, '127.0.0.1');
+    const buffers = [];
+    require('node:http').createServer((req, res) => {
+      res.end('descendant', () => {
+        if (req.url === '/fill') buffers.push(Buffer.alloc(96 * 1024 * 1024, 0xab));
+      });
+    }).listen(${Number(DESCENDANT_PORT)}, '127.0.0.1');
   `], { env: {}, stdio: 'ignore' });
   descendant.unref();
 }
@@ -29,8 +33,7 @@ const server = createServer((req, res) => {
       res.end(JSON.stringify({ env: process.env, args: process.execArgv, pid: process.pid }));
       return;
     case '/fill':
-      buffers.push(Buffer.alloc(96 * 1024 * 1024, 0xab));
-      res.end();
+      res.end(() => { buffers.push(Buffer.alloc(96 * 1024 * 1024, 0xab)); });
       return;
     case '/crash':
       res.end(() => process.exit(1));

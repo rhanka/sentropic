@@ -60,9 +60,9 @@ function supervise(spec: FunctionSpec, timings: Timings, log: Log) {
     log(`joint: ${spec.name} ${next}`);
   }
 
-  /** A stop under way has its own time limit. */
   function cut(current: Runtime, cause: RestartCause, why: string) {
-    if (running !== current || stopping || final() || cutFor) return;
+    const processMemoryCut = kind === 'process' && cause === 'memory';
+    if (running !== current || cutFor || (!processMemoryCut && (stopping || final()))) return;
     log(`joint: ${spec.name} ${why}, its ${kind} is ended`);
     cutFor = cause;
     current.terminate();
@@ -119,7 +119,7 @@ function supervise(spec: FunctionSpec, timings: Timings, log: Log) {
 
   async function watchMemory(current: Runtime) {
     let reported = false;
-    const watching = () => running === current && !stopping && !final() && !cutFor;
+    const watching = () => running === current && !cutFor && (kind === 'process' || (!stopping && !final()));
     while (watching()) {
       try {
         const usedMb = await current.measure();
@@ -187,6 +187,7 @@ function supervise(spec: FunctionSpec, timings: Timings, log: Log) {
 
   return {
     launch,
+    killProcessGroup() { if (kind === 'process') running?.terminate(); },
     settled: () => settled,
     status: (): FunctionStatus => ({
       state, ready, restarts, ...(lastRestart ? { lastRestart } : {}),
@@ -225,6 +226,7 @@ export function createSupervisor(specs: readonly FunctionSpec[], { timings, log 
   let stopped: Promise<boolean> | undefined;
   return {
     start() { for (const { supervised } of functions) supervised.launch(); },
+    killProcessGroups() { for (const { supervised } of functions) supervised.killProcessGroup(); },
     /** Every core function has started, refused, or failed once. */
     started: () => core.every(({ supervised }) => supervised.settled()),
     ready: () => stopped === undefined && core.some(({ supervised }) => supervised.status().ready),
