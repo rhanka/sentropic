@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
-import type { SxQualification } from '../../trunk/sx.js';
 import {
-  acceptsSxWatch, isSxRecord, type SxPermission, type SxWatch, TRUNK_DAY1_RECORD_MAX_BYTES, trunkRecordJcsBytes,
+  acceptsSxWatch, isSxRecord, type SxPermission, type SxQualification, type SxWatch,
+  TRUNK_DAY1_RECORD_MAX_BYTES, trunkRecordJcsBytes,
 } from '../../trunk/index.js';
 import type { RestoreSlice, TurnEvent } from './claude-turns.js';
 import type { Current, Handoff } from './handoff.js';
