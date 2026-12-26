@@ -138,7 +138,7 @@ pack-remote-candidates: check-remote-env remote-page-candidate
 .PHONY: test-remote-packed
 test-remote-packed: pack-remote-candidates
 	@$(REMOTE_REPO_RUN) $(REMOTE_HEADER_MOUNT) -e npm_config_replace_registry_host=never --mount "type=bind,source=$(REMOTE_CANDIDATES_DIR),target=/candidates,readonly" $(REMOTE_NODE_IMAGE) sh -ec ' \
-		pkg=/repo/packages/remote; mkdir /work/pkg; tar -C "$pkg" --exclude=./node_modules -cf - . | tar -C /work/pkg -xf -; cd /work/pkg; \
+		pkg=/repo/packages/remote; mkdir /work/pkg; tar -C "$$pkg" --exclude=./node_modules -cf - . | tar -C /work/pkg -xf -; cd /work/pkg; \
 		node /repo/scripts/ci/locked-consumer.mjs --loglevel=error /candidates/*.tgz; \
 		node scripts/verify-packed-consumer.mjs /work/pkg /candidates/*.tgz; \
 		$(REMOTE_PAGE); npm run build; node_modules/.bin/tsc -p tsconfig.packed.json; \
