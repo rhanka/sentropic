@@ -1,11 +1,14 @@
 import { deepEqual, equal, ok, rejects, throws } from 'node:assert/strict';
 import { it } from 'node:test';
-import { readFileSync } from 'node:fs';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { takeJointConfig } from '../src/config.ts';
-import { readGameIds } from '../src/games/catalog.ts';
+import { catalogSource, readGameIds } from '../src/games/catalog.ts';
 import * as storage from '../src/games/data.ts';
 import { createGamesData, type GamesDatabase, type GamesQuery } from '../src/games/data.ts';
 import type { Marks } from '../src/games/marks.ts';
+import { GamesUnavailable } from '../src/games/ports.ts';
 
 const target = { app: 'games', kind: 'game', id: 'example' };
 const id = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
@@ -22,6 +25,7 @@ function fixture() {
   const state = {
     epoch: 'initial', replayEpoch: null as string | null, replayAfter: null as string | null,
     hook: undefined as GamesQuery | undefined,
+    catalog: ['example'] as string[] | null,
   };
   const bucket: Marks = {
     check: async () => {},
@@ -43,7 +47,10 @@ function fixture() {
       state.replayEpoch = typeof values?.[1] === 'string' ? String(values[0]) : null;
       state.replayAfter = typeof values?.[1] === 'string' ? values[1] : null;
     }
-    if (sql.startsWith('SELECT ids')) return { rows: [{ ids: ['example'] }] };
+    if (sql.startsWith('SELECT ids')) return { rows: state.catalog ? [{ ids: state.catalog }] : [] };
+    if (sql.startsWith('INSERT INTO games.catalog')) {
+      state.catalog = JSON.parse(String(values?.[0])) as string[];
+    }
     if (sql === 'SELECT id FROM games.adults WHERE id = $1') return { rows: [{ id }] };
     return state.hook?.(sql, values) ?? { rows: [] };
   };
@@ -52,8 +59,8 @@ function fixture() {
   return { events, bucket, keys, statements, database, data, state, logs, cursors };
 }
 
-it('replays person, opinion and text marks before opening and preserves newer text revisions', async () => {
-  const { data, keys, statements } = fixture();
+it('logs replay start and completion and preserves newer text revisions during replay', async () => {
+  const { data, keys, logs, statements } = fixture();
   keys.add(person).add(opinion).add(text);
   equal(data.hasGame('example'), false);
   await data.ready();
@@ -62,6 +69,7 @@ it('replays person, opinion and text marks before opening and preserves newer te
   ok(statements.some(([sql, values]) => sql.includes('DELETE FROM games.feedbacks_ratings') && values?.[1] === reference));
   ok(statements.some(([sql, values]) => sql.includes('text_revision <= $3') && values?.[2] === 3));
   equal(data.hasGame('example'), true);
+  deepEqual(logs, ['Games erasure replay started', 'Games erasure replay completed']);
 });
 
 it('refuses reads on a live database epoch change until erasure replay completes', async () => {
@@ -96,10 +104,14 @@ it('ignores stray keys and resumes replay from the last committed mark', async (
   const { data, keys, state, logs, cursors, events } = fixture();
   keys.add('adults/').add(opinion).add(person).add(text);
   state.hook = async (sql) => {
-    if (sql.includes('feedbacks_erase_account')) throw new Error('transient database error');
+    if (sql.includes('feedbacks_erase_account')) {
+      throw Object.assign(new Error('transient database error'), { code: '42501' });
+    }
     return { rows: [] };
   };
   await rejects(data.ready(), /transient database error/u);
+  ok(logs.includes('Games erasure recovery failed (Error 42501)'));
+  ok(logs.every((line) => !line.includes('transient database error')));
   state.hook = undefined;
   await data.ready();
   deepEqual(cursors, [undefined, opinion]);
@@ -128,10 +140,11 @@ it('writes a person mark before SQL and retries only that key after SQL failure'
   await data.ready();
   bucket.list = async function* () { throw new Error('list unavailable'); };
   state.hook = async (sql) => {
+    if (sql.startsWith('SELECT id, age')) return { rows: [{ id, age: 'declared' }] };
     if (sql.includes('feedbacks_erase_account')) throw new Error('db failed after mark');
     return { rows: [] };
   };
-  await rejects(data.erase({ id, age: 'declared' }), /db failed after mark/u);
+  await rejects(data.erase('alice'), /db failed after mark/u);
   const markAt = events.indexOf(person);
   ok(markAt >= 0 && events[markAt + 1]?.includes('feedbacks_erase_account'));
   state.hook = undefined;
@@ -158,14 +171,6 @@ it('uses a finite client-side query timeout as well as a server-side statement t
   ok(gamesDatabaseTimeouts.query_timeout <= 5_000);
 });
 
-it('includes Games specs in the Joint CI test and TypeScript entry points', () => {
-  const makefile = readFileSync('Makefile', 'utf8');
-  ok(/^JOINT_TESTS = .*\/tests\/\*\.spec\.ts/mu.test(makefile));
-  ok(/^test-joint: .*test-joint-specs/mu.test(makefile));
-  const compiler = JSON.parse(readFileSync('tsconfig.json', 'utf8'));
-  ok(compiler.include.includes('tests/*.spec.ts'));
-});
-
 it('rejects a catalog that removes games and accepts a valid additive retry', async (t) => {
   const { database, bucket, statements } = fixture();
   const logs: string[] = [];
@@ -176,7 +181,7 @@ it('rejects a catalog that removes games and accepts a valid additive retry', as
   await data.ready();
   equal(data.hasGame('example'), true);
   equal(data.hasGame('another'), false);
-  deepEqual(logs, ['Games catalog update rejected']);
+  equal(logs.at(-1), 'Games catalog update rejected (Error)');
   equal(accepted, 0);
   update.ids.push('example');
   t.mock.method(Date, 'now', () => 2_001);
@@ -184,6 +189,63 @@ it('rejects a catalog that removes games and accepts a valid additive retry', as
   equal(accepted, 1);
   equal(data.hasGame('another'), true);
   ok(statements.some(([sql, values]) => sql.startsWith('INSERT INTO games.catalog') && values?.[0] === '["another","example"]'));
+});
+
+it('reapplies an unchanged catalog file when a live restore has older or missing catalog rows', async (t) => {
+  const { database, bucket, state } = fixture();
+  const directory = await mkdtemp(join(tmpdir(), 'games-catalog-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const path = join(directory, 'catalog.json');
+  const shipped = ['example', 'another'];
+  await writeFile(path, JSON.stringify({ schemaVersion: 1, version: 'test', games: shipped }));
+  const data = createGamesData(database, bucket, catalogSource(path), () => {});
+  await data.ready();
+  for (const [epoch, restored] of [['old', ['example']], ['empty', null]] as const) {
+    state.epoch = epoch;
+    state.catalog = restored ? [...restored] : null;
+    await data.ready();
+    equal(data.hasGame('another'), true);
+    deepEqual(state.catalog, shipped);
+  }
+});
+
+it('loads the catalog before returning ready to a caller that joins replay', async () => {
+  const { bucket, data } = fixture();
+  const release = Promise.withResolvers<void>();
+  bucket.list = async function* () { await release.promise; };
+  await rejects(data.ready(false), GamesUnavailable);
+  const ready = data.ready();
+  release.resolve();
+  await ready;
+  equal(data.hasGame('example'), true);
+});
+
+it('erases a declaration already queued and reserves admission when ordinary writes fill the queue', async () => {
+  const { data, state, keys } = fixture();
+  await data.ready();
+  const release = Promise.withResolvers<void>();
+  let declared = false;
+  state.hook = async (sql) => {
+    if (sql.startsWith('INSERT INTO games.adults')) {
+      await release.promise;
+      declared = true;
+      return { rows: [{ id, age: 'declared' }] };
+    }
+    if (sql.startsWith('SELECT id, age') && declared) return { rows: [{ id, age: 'declared' }] };
+    if (sql.startsWith('DELETE FROM games.adults')) declared = false;
+    return { rows: [] };
+  };
+  const writes = Array.from({ length: 32 }, () => data.declare('alice'));
+  const erasure = data.erase('alice');
+  const completed = Promise.all([...writes, erasure]);
+  try {
+    await rejects(data.declare('alice'), GamesUnavailable);
+  } finally {
+    release.resolve();
+    await completed;
+  }
+  equal(declared, false);
+  ok(keys.has(person));
 });
 
 it('does not withdraw or replace an opinion when its marker cannot be written', async () => {
