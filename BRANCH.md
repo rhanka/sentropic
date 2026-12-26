@@ -9,6 +9,7 @@
 - [x] Read the sign-in control hint and remove the routine ceremony from the screen.
 - [x] Move stop into the account menu and keep its confirmation and recovery.
 - [x] Fit the phone composer to the visual viewport and simplify chat states.
+- [x] Verify that the French phone account menu shows the signed-in initials in both palettes.
 - [ ] Prove the French phone flows and write the integration contract in the lane report.
 
 ---

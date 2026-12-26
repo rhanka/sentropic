@@ -143,7 +143,11 @@ for (const theme of ['light', 'dark'] as const) {
 
     const stop = page.getByRole('button', { name: fr('stop.allName'), exact: true });
     assert.equal(await stop.count(), 0);
-    await page.getByRole('button', { name: fr('account.menu'), exact: true }).tap();
+    const account = page.getByRole('button', { name: fr('account.menu'), exact: true });
+    const avatar = account.locator('.st-identityMenu__avatar');
+    assert.equal(await avatar.isVisible(), true);
+    assert.equal(await avatar.innerText(), 'CM');
+    await account.tap();
     assert.equal(await page.getByRole('button', { name: fr('account.signOut'), exact: true }).isVisible(), true);
     await takeShot('account');
     await stop.tap();
