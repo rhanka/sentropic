@@ -14,11 +14,13 @@ export const paneSignLabels = {
 // anywhere else under `src/ui`. `{name}` marks a value.
 export const messages = {
   // Header and connection
+  'language.label': { en: 'Language', fr: 'Langue' },
   'language.current': { en: 'Language: {code}', fr: 'Langue : {code}' },
   // Each language names itself, so that a person who reads only one of them finds it.
   'language.fr': { en: 'Français', fr: 'Français' },
   'language.en': { en: 'English', fr: 'English' },
   'language.browser': { en: 'Browser language', fr: 'Langue du navigateur' },
+  'account.close': { en: 'Close', fr: 'Fermer' },
   'account.menu': { en: 'Account', fr: 'Compte' },
   'account.signOut': { en: 'Sign out', fr: 'Se déconnecter' },
   'account.signOutFailed': { en: 'Sign-out failed. Try again.', fr: 'Échec de la déconnexion. Réessaie.' },
@@ -31,6 +33,7 @@ export const messages = {
   'link.reconnect': { en: 'Reconnect', fr: 'Reconnecter' },
 
   // Stop everything
+  'stop.remote': { en: 'Stop Remote', fr: 'Couper Remote' },
   'stop.all': { en: 'Stop all', fr: 'Tout arrêter' },
   'stop.allName': { en: 'Stop all remote control', fr: 'Tout arrêter : contrôle à distance' },
   'stop.confirm': { en: 'Confirm stop all', fr: 'Confirmer l’arrêt' },

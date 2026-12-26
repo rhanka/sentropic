@@ -11,12 +11,15 @@
   - `packages/site-header/**`
   - `packages/pages/**`
   - `packages/remote/**`
+- **Conditional Paths**:
+  - `scripts/ci/consumer-boundaries.json`, `scripts/ci/ci-affected-set-lanes.mjs`, `scripts/ci/consumer-contracts.test.mjs`, `apps/joint/Dockerfile`, `apps/joint/Dockerfile.dockerignore`, `apps/joint/Makefile` under BRSH-EX2.
 - **Forbidden Paths**:
   - `docker-compose*.yml`
   - `.cursor/rules/**`
 
 ## Feedback Loop
 - [x] `BRSH-EX1` — Include the private header package in the existing standalone image and test build contexts. No runtime installation. Revert the context changes to roll back with the shared imports.
+- [x] `BRSH-EX2` — Register the private header, select both consumer validations, and include the header in Joint's Pages build contexts. Revert these declarations with the shared imports.
 
 ## Plan / Todo
 - [x] Assemble the private header and wire Pages first.
