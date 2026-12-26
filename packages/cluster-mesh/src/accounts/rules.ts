@@ -1,7 +1,7 @@
 import { createHash, randomBytes, randomInt, scryptSync, timingSafeEqual } from 'node:crypto';
-import { childRights } from './child-rights.js';
+import { childRights, type ChildRight, type ChildState } from './child-rights.js';
 import { createParentalTransactions } from './parental-transactions.js';
-import { createTables, inOneGo, type Base } from './tables.js';
+import { createTables, erasureIds, inOneGo, type Base } from './tables.js';
 
 const minute = 60_000;
 const day = 1_440 * minute;
@@ -17,15 +17,15 @@ export interface Contact extends Person { readonly state: 'yes' | 'waiting' }
 /** For the adult who answers. `confirm`: the other adult has said yes, and reads two digits to type here. `read`: these two digits are to read to the other adult. */
 export interface Friend extends Person { readonly state: 'yes' | 'confirm' | 'read'; readonly back?: number }
 /** `withdrawn`: the people whose agreement with this one was ended by `withdrawAll`, until a new one or a no. */
-export interface Member extends Person { readonly devices: number; readonly wishes: readonly Nickname[]; readonly friends: readonly Friend[]; readonly withdrawn: readonly Person[] }
+export interface Member extends Person { readonly state?: ChildState; readonly devices: number; readonly wishes: readonly Nickname[]; readonly friends: readonly Friend[]; readonly withdrawn: readonly Person[] }
 /** `ready`: the first visit is over. `locked`: too many wrong tries, for an hour. `again`: somebody of this family still has an agreement to give again, or to refuse. */
 export interface Family { readonly number: string; readonly invited: boolean; readonly ready: boolean; readonly locked: boolean; readonly again: boolean; readonly people: readonly Member[] }
 
-export interface Row { readonly id: string; readonly kind: 'adult' | 'child'; readonly nickname: string | null; readonly guardian: string | null; readonly wishes: string; readonly number: string | null; readonly code: string | null }
+export interface Row { readonly id: string; readonly kind: 'adult' | 'child'; readonly nickname: string | null; readonly guardian: string | null; readonly wishes: string; readonly number: string | null; readonly code: string | null; readonly sign_in: string | null }
 interface Line { readonly id: string; readonly a: string; readonly b: string; readonly yes_a: number | null; readonly yes_b: number | null; readonly back: number | null; readonly until: number | null }
 type Value = string | number | null;
 /** What six digits stand for: a device that shows them, by the digest of its cookie, or the person for whom an adult has asked for them. */
-interface Waiting { readonly use: 'device' | 'friend'; readonly of: string; readonly until: number; readonly revision?: number }
+interface Waiting { readonly use: 'device' | 'friend'; readonly of: string; readonly until: number; readonly revision?: number; readonly number?: string | null }
 
 export interface RulesOptions {
   readonly base: Base;
@@ -35,9 +35,12 @@ export interface RulesOptions {
   onlyKnown(): boolean;
   letIn(person: string): void;
   changed(): void;
+  onErase(ids: readonly string[]): void;
+  onRecovery(ids: readonly string[]): void;
   log(message: string): void;
   now(): number;
   noticeVersion(): string | undefined;
+  readonly configuredRights: readonly ChildRight[];
 }
 
 export const digest = (secret: string): string => createHash('sha256').update(secret).digest('base64url');
@@ -53,9 +56,9 @@ export const shown = ({ id, nickname, kind }: Row): Person | undefined => (nickn
  * The rules of the families, each act in one turn. Who acts comes from a session, never from what a page says. Whatever opens something asks the parent's
  * code, for a phone left open is not a parent, and so does erasing, which no new yes undoes. Stopping never does. A refusal never says why.
  */
-export function createRules({ base, words, isInvited, onlyKnown, letIn, changed, log, now, noticeVersion }: RulesOptions) {
+export function createRules({ base, words, isInvited, onlyKnown, letIn, changed, onErase, onRecovery, log, now, noticeVersion, configuredRights }: RulesOptions) {
   createTables(base);
-  const rights = childRights(base);
+  const rights = childRights(base, configuredRights);
   const get = <T>(sql: string) => { const statement = base.prepare(sql); return (...values: Value[]): T | undefined => statement.get(...values) as T | undefined; };
   const all = <T>(sql: string) => { const statement = base.prepare(sql); return (...values: Value[]): T[] => statement.all(...values) as T[]; };
   const run = (sql: string) => { const statement = base.prepare(sql); return (...values: Value[]): number => Number(statement.run(...values).changes); };
@@ -78,8 +81,8 @@ export function createRules({ base, words, isInvited, onlyKnown, letIn, changed,
   const dropSession = run('delete from session where id = ?');
   const dropSessions = run('delete from session where person = ?');
   const dropFamilySessions = twice(run('delete from session where person in (select id from person where id = ? or guardian = ?)'));
-  const dropChildLines = twice(run('delete from may_play_with where a = ? or b = ?'));
-  const dropChildWithdrawn = twice(run('delete from withdrawn where a = ? or b = ?'));
+  const dropLines = twice(run('delete from may_play_with where a = ? or b = ?'));
+  const dropWithdrawnLines = twice(run('delete from withdrawn where a = ? or b = ?'));
   const lineOf = get<Line>('select * from may_play_with where a = ? and b = ?');
   const linesOf = twice(all<Line>('select * from may_play_with where a = ? or b = ? order by max(yes_a, yes_b), id'));
   const addLine = run('insert into may_play_with (id, a, b, yes_a, yes_b, back, until) values (?, ?, ?, ?, ?, ?, ?)');
@@ -91,6 +94,8 @@ export function createRules({ base, words, isInvited, onlyKnown, letIn, changed,
   const dropOldSessions = run('delete from session where until <= ?');
   const dropOldLines = run('delete from may_play_with where until <= ?');
   const dropStrangers = run('delete from person where nickname is null and id not in (select person from session)');
+  const totalChanges = get<{ count: number }>('select total_changes() as count');
+  const notify = () => { try { changed(); } catch { log('changed failed'); } };
 
   /** What is over leaves the base with each write. Then the app is told: if that fails, what an adult has just said still holds, for the app also looks by itself. After `false` nothing was written, and nothing follows. */
   const write = <T>(act: () => T): T => {
@@ -99,7 +104,17 @@ export function createRules({ base, words, isInvited, onlyKnown, letIn, changed,
       if (said !== false) { dropOldSessions(now()); dropOldLines(now()); dropStrangers(); }
       return said;
     });
-    if (done !== false) try { changed(); } catch { log('changed failed'); }
+    if (done !== false) notify();
+    return done;
+  };
+
+  const use = <T>(act: () => T): T => {
+    const { done, dirty } = inOneGo(base, () => {
+      const before = totalChanges()!.count;
+      const done = act();
+      return { done, dirty: totalChanges()!.count !== before };
+    });
+    if (dirty) notify();
     return done;
   };
 
@@ -115,7 +130,7 @@ export function createRules({ base, words, isInvited, onlyKnown, letIn, changed,
   const adultFor = (id: string): Row | undefined => { const person = personOf(id); return person?.guardian ? personOf(person.guardian) : person; };
   const answers = (adult: Row, id: string): boolean => adultFor(id)?.id === adult.id;
   const isOpen = (adult: Row | undefined): boolean => Boolean(adult?.code && adult.number && isInvited(adult.number));
-  const active = (id: string): boolean => rights.state(id)?.state !== 'suspended';
+  const active = (id: string): boolean => rights.state(id, false)?.state !== 'suspended';
   const areOpen = (one: string, two: string): boolean => active(one) && active(two) && isOpen(adultFor(one)) && isOpen(adultFor(two));
   const isNickname = (value: unknown): value is Nickname =>
     Array.isArray(value) && value.length === 2 && value.every((place, at) => Number.isInteger(place) && place >= 0 && place < words[at]!);
@@ -147,7 +162,9 @@ export function createRules({ base, words, isInvited, onlyKnown, letIn, changed,
     let digits: string;
     do digits = String(randomInt(1_000_000)).padStart(6, '0'); while (waiting.has(digits));
     const until = now() + limits.digits;
-    waiting.set(digits, { use, of, until, revision: use === 'friend' ? rights.state(of)?.revision : undefined });
+    waiting.set(digits, use === 'friend'
+      ? { use, of, until, revision: rights.state(of, false)?.revision, number: adultFor(of)?.number }
+      : { use, of, until });
     return { digits, until };
   };
   /** The right digits, but too late or for somebody who does not fit, are not a wrong try and are not used up. */
@@ -155,7 +172,7 @@ export function createRules({ base, words, isInvited, onlyKnown, letIn, changed,
     const found = typeof digits === 'string' ? waiting.get(digits) : undefined;
     if (found?.use !== use) return wrong(adult);
     if (found.until <= now() || fits?.(found.of) === false) return undefined;
-    if (use === 'friend' && found.revision !== rights.state(found.of)?.revision) return undefined;
+    if (use === 'friend' && (found.number !== adultFor(found.of)?.number || found.revision !== rights.state(found.of, false)?.revision)) return undefined;
     waiting.delete(digits as string);
     return found;
   };
@@ -183,22 +200,23 @@ export function createRules({ base, words, isInvited, onlyKnown, letIn, changed,
   };
   const stopChild = (id: string): void => {
     dropSessions(id);
-    dropChildLines(id);
-    dropChildWithdrawn(id);
+    dropLines(id);
+    dropWithdrawnLines(id);
   };
   const children = (id: string): Row[] => familyOf(id).filter((member) => member.kind === 'child');
+  const detachDevices = (id: string): boolean => {
+    const dropped = dropSessions(id);
+    rights.bump(id);
+    return dropped > 0 || personOf(id)?.kind === 'child';
+  };
   const parental = createParentalTransactions({
-    rights, write, now, noticeVersion, onlyKnown, knowsCode, isNickname, isOpen, children, newChild, stopChild,
+    rights, write, use, now, noticeVersion, onlyKnown, knowsCode, isNickname, isOpen, children, newChild, stopChild, detachDevices,
     person: personOf,
     session: (id) => {
       const found = sessionOf(id, now());
       return found && personOf(found.person);
     },
     devices: (id) => devicesOf(id, now()).length,
-    detachDevices: (id) => {
-      dropSessions(id);
-      rights.bump(id);
-    },
     openDevice: (id, time) => {
       const secret = token(32);
       addSession(digest(secret), id, time + limits.child);
@@ -241,21 +259,34 @@ export function createRules({ base, words, isInvited, onlyKnown, letIn, changed,
       return write(() => setAdult(JSON.stringify(nickname), `${salt}.${scryptSync(code, salt, 32).toString('base64url')}`, now(), adult.id)) === 1;
     },
     /** A forgotten code: every device is out, and the family closes until the owner says yes to a new number. */
-    forget: (adult: Row): boolean => adult.code !== null && write(() => {
-      for (const child of children(adult.id)) {
-        rights.stop(child.id, 'all');
-        stopChild(child.id);
-      }
-      dropFamilySessions(adult.id);
-      return setNumber(newNumber(), adult.id);
-    }) === 1,
+    forget(adult: Row, subject: string | undefined): boolean {
+      if (!subject || adult.sign_in !== digest(subject) || adult.code === null) return false;
+      const reset = write(() => {
+        const family = familyOf(adult.id);
+        onRecovery(family.map(({ id }) => id));
+        for (const { id, kind } of family) {
+          if (kind === 'child') rights.revoke(id);
+          dropLines(id);
+          dropWithdrawnLines(id);
+        }
+        dropFamilySessions(adult.id);
+        return setNumber(newNumber(), adult.id) === 1;
+      });
+      if (reset) tries.delete(adult.id);
+      return reset;
+    },
     /** Membership creates a profile with every right off. */
     addChild(adult: Row, code: unknown, nickname: unknown): { id: string } | undefined {
       if (onlyKnown() || !isNickname(nickname) || !isParent(adult, code)) return undefined;
       return { id: write(() => newChild(adult, nickname, now())).childId };
     },
     /** A child, or the adult with their whole family: nothing of them stays in the base but this id, until the app has marked it outside. Also for a family that the owner has closed. */
-    erase: (adult: Row, code: unknown, id: string): boolean => answers(adult, id) && knowsCode(adult, code) && write(() => { noteErased(id); return dropPerson(id); }) === 1,
+    erase: (adult: Row, code: unknown, id: string): boolean => answers(adult, id) && knowsCode(adult, code) && write(() => {
+      const ids = erasureIds(base, [id]);
+      onErase(ids);
+      for (const erased of ids) noteErased(erased);
+      return dropPerson(id) === 1;
+    }),
 
     /** On the device of a child: a secret for its cookie, and six digits to show. */
     showDevice(before: string | undefined): { secret: string; digits: string; until: number } | undefined {
@@ -270,7 +301,7 @@ export function createRules({ base, words, isInvited, onlyKnown, letIn, changed,
       return found !== undefined && write(() => addSession(found.of, child, now() + limits.child)) === 1;
     },
     /** All the devices of this child, or all those of the adult. */
-    detach: (adult: Row, id: string): boolean => answers(adult, id) && write(() => dropSessions(id)) > 0,
+    detach: (adult: Row, id: string): boolean => answers(adult, id) && write(() => detachDevices(id)),
 
     /** Six digits that this adult reads to the other one, for themselves or for one child. Without the code: they open nothing, and the yes of this adult asks for it at the end. */
     giveDigits: (adult: Row, who: string) => (isOpen(adult) && active(who) && answers(adult, who) ? give('friend', who) : undefined),
@@ -327,7 +358,8 @@ export function createRules({ base, words, isInvited, onlyKnown, letIn, changed,
       const members = familyOf(adult.id).flatMap((row): Member[] => {
         const person = shown(row);
         const withdrawn = withdrawnOf(row.id).filter(({ a, b }) => areOpen(a, b)).flatMap(({ a, b }) => shown(personOf(a === row.id ? b : a)!) ?? []);
-        return person ? [{ ...person, devices: devicesOf(row.id, now()).length, wishes: JSON.parse(row.wishes) as Nickname[], friends: linesOf(row.id).flatMap((line) => friend(line, row.id)), withdrawn }] : [];
+        const state = rights.state(row.id, false)?.state;
+        return person ? [{ ...person, ...(state && { state }), devices: devicesOf(row.id, now()).length, wishes: JSON.parse(row.wishes) as Nickname[], friends: linesOf(row.id).flatMap((line) => friend(line, row.id)), withdrawn }] : [];
       });
       return { number: adult.number!, invited: isInvited(adult.number!), ready: adult.code !== null, locked: isLocked(adult), again: members.some((member) => member.withdrawn.length > 0), people: members };
     },
