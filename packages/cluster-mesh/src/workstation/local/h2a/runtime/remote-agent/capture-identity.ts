@@ -79,6 +79,10 @@ export function projectCapture(target: ResolvedOpenTarget, shareRevision: string
   for (const key of bits) {
     const bit = (facts.bits as Record<Bit, Record<string, unknown>>)[key];
     if (bit.state === "installed-qualified") {
+      if (key === "literalInput" && ["gemini", "agy", "muse", "opencode"].includes(launch.hostKind)) {
+        projection[key] = "unavailable";
+        continue;
+      }
       const proof = receipts[key];
       if (!proof || !Number.isSafeInteger(proof.expiresAt) || !(now < proof.expiresAt) ||
           !bit.receiptDigest || bit.receiptDigest !== proof.receiptDigest || bit.producerRef !== proof.producerRef ||

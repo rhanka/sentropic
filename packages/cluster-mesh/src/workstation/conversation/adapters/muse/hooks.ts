@@ -65,23 +65,28 @@ export function createMuseHookSpool(owner: CaptureLease) {
       return { high, frames: structuredClone(range) };
     },
   };
-  return {
-    lease,
-    async publish(frame: MuseHookFrame, signal: AbortSignal) {
-      if (!(await lease.verify(signal))) throw new Error('Muse hook spool unavailable');
-      signal.throwIfAborted();
-      if (!Number.isSafeInteger(frame.sequence) || frame.sequence !== high + 1) {
+  async function publishBatch(batch: readonly MuseHookFrame[], signal: AbortSignal) {
+    if (!(await lease.verify(signal))) throw new Error('Muse hook spool unavailable');
+    signal.throwIfAborted();
+    const records = batch.map((frame, index) => {
+      if (!Number.isSafeInteger(frame.sequence) || frame.sequence !== high + index + 1) {
         throw new Error('Muse hook sequence changed');
       }
       const { event, text } = hook(lease, frame);
       const { nativeId, cwd } = lease.binding;
-      frames.push({ sequence: frame.sequence, turn: frame.turn, payload: {
+      return { sequence: frame.sequence, turn: frame.turn, payload: {
         session_id: nativeId, cwd, hook_event_name: event,
         ...(event === 'UserPromptSubmit' ? { prompt: text } : { last_assistant_message: text }),
-      } });
-      high = frame.sequence;
-      if (frames.length > RETAINED_FRAMES) frames.shift();
-    },
+      } };
+    });
+    if (closed) throw new Error('Muse hook spool unavailable');
+    frames.push(...records);
+    high += records.length;
+    frames.splice(0, Math.max(0, frames.length - RETAINED_FRAMES));
+  }
+  return {
+    lease, publishBatch,
+    publish: (frame: MuseHookFrame, signal: AbortSignal) => publishBatch([frame], signal),
     close() { closed = true; frames.length = 0; },
   };
 }

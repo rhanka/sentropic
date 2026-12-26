@@ -10,6 +10,10 @@ import { createMuseAdapter, type MuseHookLease } from "../../../../conversation/
 import { createOpenCodeAdapter, type OpenCodeServerLease } from "../../../../conversation/adapters/opencode/index.js";
 
 export { createVerifiedCaptureLauncher, type ReadCaptureSelection } from "./capture-owner.js";
+export { launchRemoteCapture } from "./launch-entry.js";
+export { createRemoteCapturePorts } from "./launch-ports.js";
+export type { CaptureActivation, CapturePortsContext, CaptureTool, LaunchTarget, MainCaptureSession,
+  RemoteCaptureContext, RemoteCaptureResult } from "./launch-context.js";
 export { createMuseHookSpool } from "../../../../conversation/adapters/muse/index.js";
 
 /** Implemented by the injected local h2a runtime. Resolve an already managed
