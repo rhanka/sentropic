@@ -8,7 +8,7 @@ import type {
 } from './contract.js';
 
 export const RATING_COLUMNS =
-  'app, target_kind, target_id, account_id, rating_id, stars, text, text_state, text_revision, text_changed_at, created_at, updated_at';
+  'app, target_kind, target_id, account_id, rating_id, stars, text, text_state, text_revision, text_changed_at, created_at, updated_at, version';
 
 export const DECISION_COLUMNS =
   'app, target_kind, target_id, account_id, rating_id, revision, verdict, actor_kind, actor_ref, reason_code, decided_at';
@@ -34,6 +34,7 @@ export const ratingFromRow = (row: Readonly<Record<string, unknown>>): StoredFee
     }),
     accountId: String(row.account_id),
     stars: Number(row.stars),
+    version: row.version == null ? null : String(row.version),
     text: row.text === null || row.text === undefined ? null : String(row.text),
     textState:
       row.text_state === null || row.text_state === undefined
@@ -50,6 +51,7 @@ export const exposedRating = (row: StoredFeedbackRating): FeedbackRating => Obje
   reference: row.reference,
   target: row.target,
   stars: row.stars,
+  version: row.version,
   text: row.text,
   textState: row.textState,
   textRevision: row.textRevision,
