@@ -57,15 +57,18 @@ export const resolveOAuthAuthorizeContinuationUrl = (continuation: string): stri
 
 export const fetchOAuthLoginPolicy = async (
   continuation: string,
-): Promise<{ magicLinkSignIn: boolean }> => {
+): Promise<{ magicLinkSignIn: boolean; clientName?: string }> => {
   try {
     const params = new URLSearchParams({ continue: continuation });
     const response = await apiFetchResponse(`${IDP_OAUTH_PATH}/login-policy?${params.toString()}`, {
       method: 'GET',
     });
     if (!response.ok) return { magicLinkSignIn: false };
-    const data = (await response.json()) as { magicLinkSignIn?: unknown };
-    return { magicLinkSignIn: data?.magicLinkSignIn === true };
+    const data = (await response.json()) as { magicLinkSignIn?: unknown; clientName?: unknown };
+    return {
+      magicLinkSignIn: data?.magicLinkSignIn === true,
+      clientName: typeof data?.clientName === 'string' ? data.clientName.trim() : undefined,
+    };
   } catch {
     return { magicLinkSignIn: false };
   }

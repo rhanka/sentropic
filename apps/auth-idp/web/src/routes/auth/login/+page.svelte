@@ -28,6 +28,15 @@
 
   let policyReady = $state(!oauthContinuation);
   let magicLinkSignIn = $state(false);
+  let clientName = $state('');
+  const passkeyPresentation = $derived({
+    logoSrc: '/SENT-logo-squared.svg',
+    message: $locale === 'fr'
+      ? clientName ? `${clientName} demande l'accès à ton compte.` : 'Connecte-toi à ton compte Sentropic.'
+      : clientName ? `${clientName} is requesting access to your account.` : 'Sign in to your Sentropic account.',
+    actionLabel: $locale === 'fr' ? 'Continuer' : 'Continue',
+    optionsLabel: $locale === 'fr' ? 'Autres options' : 'Other options',
+  });
 
   // BR-39e Lot 6 (D17) — social federation. One button per provider configured on the server
   // (`GET /api/v1/auth/federation/providers`); none when no provider is configured. Each button
@@ -42,6 +51,7 @@
     if (!oauthContinuation) return;
     const policy = await fetchOAuthLoginPolicy(oauthContinuation);
     magicLinkSignIn = policy.magicLinkSignIn;
+    clientName = policy.clientName ?? '';
     policyReady = true;
   });
 
@@ -61,7 +71,7 @@
   }
 </script>
 
-<div class="flex items-center justify-center px-4 pb-16 pt-6">
+<div class={magicLinkSignIn ? 'flex items-center justify-center px-4 pb-16 pt-6' : 'idp-passkey-page'}>
   {#if !policyReady}
     <div class="py-12 text-center" role="status">
       <Typography variant="body-sm" tone="muted">{labels.loading}</Typography>
@@ -74,6 +84,7 @@
       {federationProviders}
       {magicLinkSignIn}
       autoStartPasskey={Boolean(oauthContinuation) && policyReady && !magicLinkSignIn}
+      {passkeyPresentation}
       {oauthContinuation}
       returnUrl={returnUrlParam}
       {registerHref}
