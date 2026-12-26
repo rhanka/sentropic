@@ -190,6 +190,7 @@ test('should send a stop again to the next server before anything opens there, w
     dropConnections();
     await route.abort();
   });
+  await page.getByRole('button', { name: fr('account.menu'), exact: true }).click();
   await page.getByRole('button', { name: fr('stop.allName'), exact: true }).click();
   await page.getByRole('button', { name: fr('stop.confirm'), exact: true }).click();
   await listed;
@@ -224,6 +225,7 @@ test('should end the terminal with the general stop, and open its session again 
   // The site cuts its pages at once, and again as it answers: the passkey goes with the link that lasts.
   const lasts = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/v1/kill')
     .then(() => page.waitForEvent('websocket')).then((link) => link.waitForEvent('framereceived'));
+  await press('account.menu');
   await press('stop.allName');
   await press('stop.confirm');
   await says('terminal.closedByStop');

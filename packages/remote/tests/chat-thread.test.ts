@@ -254,7 +254,7 @@ test('a request that no longer waits leaves nothing in its place', (t) => {
   same(root.querySelector('article'), null, 'a turn that only asked is nothing to read');
 });
 
-test('the top of the conversation offers what comes before, or says that it cannot be read', (t) => {
+test('the top of the conversation offers earlier messages when available', (t) => {
   let asked = 0;
   const { root, render, line } = mounted(t, () => { asked++; });
   const past = () => root.querySelector('.st-chatThread__past')!.textContent;
@@ -270,7 +270,7 @@ test('the top of the conversation offers what comes before, or says that it cann
   render(messages, { older: 'unknown' });
   assert.equal(past(), '', 'nothing is offered before the site says that something came before');
   render(messages, { older: 'refused' });
-  assert.equal(past(), 'If there are messages before this one, they cannot be read here.');
+  assert.equal(past(), '', 'unavailable history leaves the conversation on its own');
   same(root.querySelector('button:not([aria-expanded])'), null);
   render([{ ...messages[0], gap: true }, messages[1]]);
   assert.match(root.querySelector('article')!.textContent!, /^Messages are missing here/);
