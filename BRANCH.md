@@ -1,3 +1,18 @@
+# Feature: Remote one-passkey conversation (`feat/remote-one-passkey-screens`)
+
+## Branch Scope Boundaries
+- **Allowed Paths**: `BRANCH.md`, `packages/remote/src/ui/**`, `packages/remote/tests/**`, `packages/remote/equivalence.json`
+- **Forbidden Paths**: `Makefile`, `docker-compose*.yml`, `packages/remote/src/server/**`, `packages/remote/src/broker/**`
+- **Conditional Paths**: None
+
+## Plan / Todo
+- [x] Read the sign-in control hint and remove the routine ceremony from the screen.
+- [x] Move stop into the account menu and keep its confirmation and recovery.
+- [x] Fit the phone composer to the visual viewport and simplify chat states.
+- [ ] Prove the French phone flows and write the integration contract in the lane report.
+
+---
+
 # Feature: Remote shared sessions in PortfolioPane (`feat/remote-pane-a0`)
 
 ## Objective

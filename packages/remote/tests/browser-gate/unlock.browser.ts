@@ -41,6 +41,7 @@ test('a fresh phone visit with the owner cookie can send a stop before the datab
   phone.setDefaultTimeout(3_000);
   await phone.setViewportSize({ width: 412, height: 900 });
   assert.equal((await phone.goto(origin + '/'))?.status(), 200);
+  await phone.getByRole('button', { name: messages['account.menu'].fr, exact: true }).click();
   await phone.getByRole('button', { name: messages['stop.allName'].fr, exact: true }).click();
   const stop = phone.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/kill');
   await phone.getByRole('button', { name: messages['stop.confirm'].fr, exact: true }).click();
