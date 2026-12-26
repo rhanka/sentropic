@@ -2,6 +2,7 @@ import { mkdir, rename, stat, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
+import { createMuseAdapter } from '../../../src/workstation/conversation/adapters/muse/index.js';
 import { createGeminiAdapter } from '../../../src/workstation/conversation/adapters/gemini/index.js';
 import { createAgyAdapter } from '../../../src/workstation/conversation/adapters/agy/index.js';
 import { spawnCapture } from '../../../src/workstation/local/h2a/runtime/remote-agent/launch-process.js';
@@ -23,7 +24,10 @@ const fixture = async (tool: Parameters<typeof launchFixture>[0]) => {
   fixtures.push(box);
   return box;
 };
-afterEach(async () => { await Promise.all(fixtures.splice(0).map(box => box.dispose())); });
+afterEach(async () => {
+  vi.restoreAllMocks();
+  await Promise.all(fixtures.splice(0).map(box => box.dispose()));
+});
 
 it.each(['gemini', 'agy'] as const)('binds %s only to an independently selected pinned main transcript', async tool => {
   const box = await fixture(tool);
@@ -48,6 +52,10 @@ it.each(['gemini', 'agy'] as const)('binds %s only to an independently selected 
   await box.witness(event);
   const selected = await box.selection();
   expect(selected).toMatchObject({ tool, owner: { path, fileKey: `${dev}:${ino}` } });
+  if (tool === 'agy') {
+    await box.witness({ ...event, rootConversationId: 'another-root' });
+    expect(await box.selection()).toMatchObject({ tool: 'agy' });
+  }
   const adapter = (tool === 'gemini' ? createGeminiAdapter : createAgyAdapter)({
     async owner() {
       const current = await box.selection();
@@ -56,6 +64,8 @@ it.each(['gemini', 'agy'] as const)('binds %s only to an independently selected 
   });
   const probe = await adapter.probe(box.root, null, box.signal);
   if (probe.state !== 'bound') throw new Error('Fixture probe failed');
+  vi.spyOn(performance, 'now').mockReturnValue(performance.now() + 31_000);
+  expect(await adapter.probe(box.root, probe.binding, box.signal)).toEqual(probe);
   await expect(adapter.open(probe.binding, box.signal)).rejects.toThrow();
   box.state.revision = 'share';
   const source = await adapter.open(probe.binding, box.signal);
@@ -93,6 +103,141 @@ it('discards pre-consent Muse text, publishes a pair and invalidates its lease o
   expect(await selected.lease.verify(box.signal)).toBe(false);
 });
 
+async function muse() {
+  const box = await fixture('muse');
+  const hook = { session_id: 'muse-session', cwd: box.directory };
+  box.state.main = { id: hook.session_id, cwd: box.directory, main: true };
+  box.state.revision = 'share';
+  await box.start();
+  const prompt = (text: string, options?: Parameters<typeof box.witness>[1]) =>
+    box.witness({ ...hook, hook_event_name: 'UserPromptSubmit', prompt: text }, options);
+  const stop = (text: string, extra: object = {}) =>
+    box.witness({ ...hook, hook_event_name: 'Stop', last_assistant_message: text, ...extra });
+  const lease = async () => {
+    const selected = await box.selection();
+    if (selected?.tool !== 'muse') throw new Error('Expected Muse selection');
+    return selected.lease;
+  };
+  return { box, hook, prompt, stop, lease };
+}
+
+it('keeps the same Muse grant and completes a turn after 30 seconds without a hook', async () => {
+  const { box, prompt, stop, lease } = await muse();
+  const clock = vi.spyOn(performance, 'now').mockReturnValue(0);
+  await prompt('long-running turn');
+  const before = await lease();
+  clock.mockReturnValue(31_000);
+  expect(await before.verify(box.signal)).toBe(true);
+  await stop('completed');
+  expect((await lease()).binding).toEqual(before.binding);
+  expect(await before.read({ limit: 32 }, box.signal)).toMatchObject({ high: 2, frames: [
+    { payload: { prompt: 'long-running turn' } }, { payload: { last_assistant_message: 'completed' } },
+  ] });
+});
+
+it('finishes an accepted Muse witness when the observer disconnects during observation', async () => {
+  const { box, hook, prompt, stop, lease } = await muse();
+  await prompt('initial');
+  const before = await lease();
+  let entered!: () => void;
+  const observing = new Promise<void>(resolve => { entered = resolve; });
+  let resume!: () => void;
+  const delayed = new Promise<void>(resolve => { resume = resolve; });
+  let witnessSignal: AbortSignal | undefined;
+  box.activation.producer.mockImplementationOnce(async (pid, child, _entry, signal) => {
+    witnessSignal = signal;
+    return pid === child;
+  });
+  box.activation.observe.mockImplementation(async (_pid, signal) => {
+    if (signal === witnessSignal) {
+      witnessSignal = undefined;
+      entered();
+      await delayed;
+    }
+    return box.state.main;
+  });
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    const disconnect = observing.then(() => vi.advanceTimersByTimeAsync(2_000));
+    await box.witness({ ...hook, hook_event_name: 'UserPromptSubmit', prompt: 'slow hook' }, { disconnect });
+  } finally {
+    vi.useRealTimers();
+    resume();
+  }
+  await stop('completed');
+  expect(await before.read({ limit: 32 }, box.signal)).toMatchObject({ high: 2, frames: [
+    { payload: { prompt: 'slow hook' } }, { payload: { last_assistant_message: 'completed' } },
+  ] });
+});
+
+it('requires attestation beyond ancestry and preserves Muse capture when a tool subprocess cannot be attested', async () => {
+  const { box, prompt, stop, lease } = await muse();
+  await prompt('native prompt');
+  const before = await lease();
+  const subprocess = box.child + 1;
+  await prompt('forged prompt', { peer: subprocess });
+  expect(box.activation.producer).toHaveBeenCalledWith(subprocess, box.child, expect.any(String), expect.any(AbortSignal));
+  box.activation.producer.mockRejectedValueOnce(new Error('Tool subprocess lacks native provenance'));
+  await prompt('unverifiable prompt', { peer: subprocess });
+  await stop('native reply');
+  expect(await before.read({ limit: 32 }, box.signal)).toMatchObject({ high: 2, frames: [
+    { payload: { prompt: 'native prompt' } }, { payload: { last_assistant_message: 'native reply' } },
+  ] });
+});
+
+it('ignores an attested Muse subagent Stop without resetting the main turn', async () => {
+  const { box, prompt, stop, lease } = await muse();
+  await prompt('main prompt');
+  const before = await lease();
+  await stop('subagent reply', { agent_id: 'worker' });
+  await stop('main reply');
+  expect(await before.read({ limit: 32 }, box.signal)).toMatchObject({ high: 2, frames: [
+    { payload: { prompt: 'main prompt' } }, { payload: { last_assistant_message: 'main reply' } },
+  ] });
+});
+
+it('shows Muse content and a gap when the prompt or packaged observer input exceeds its limit', async () => {
+  const { box, hook, prompt, stop, lease } = await muse();
+  await prompt('x'.repeat(13 * 1024));
+  const selected = await lease();
+  await stop('reply to a large prompt');
+  const adapter = createMuseAdapter();
+  const detach = adapter.attach(selected);
+  try {
+    const source = await adapter.adapter.open(selected.binding, box.signal);
+    try {
+      const page = await source.snapshot();
+      expect(page.items).toMatchObject([
+        { kind: 'user', text: '[hidden: message too large]' },
+        { kind: 'text', text: 'reply to a large prompt' }, { kind: 'end' },
+      ]);
+      await prompt('next question');
+      const entry = box.activation.overlay.mock.calls[0]![0].entry;
+      const script = `
+        import { Readable } from 'node:stream';
+        const event = { ...JSON.parse(process.argv[2]), hook_event_name: 'Stop', last_assistant_message: 'x'.repeat(70 * 1024) };
+        Object.defineProperty(process, 'stdin', { value: Readable.from([Buffer.from(JSON.stringify(event))]) });
+        await import(process.argv[1]);
+      `;
+      box.state.peer = box.child;
+      try {
+        const child = spawnCapture(process.execPath, ['--input-type=module', '-e', script, entry, JSON.stringify(hook)],
+          { env: box.spawn.mock.calls[0]![2].env, stdio: 'ignore' });
+        expect(await child.done).toEqual({ code: 0, signal: null });
+      } finally { box.state.peer = process.pid; }
+      const lost = await source.poll(page.cursor);
+      expect(lost).toMatchObject({ partial: true, items: [
+        { kind: 'text', text: '[hidden: Muse hook too large]' }, { kind: 'end' },
+      ] });
+      await prompt('following prompt');
+      await stop('following reply');
+      expect(await source.poll(lost.cursor)).toMatchObject({ partial: false, items: [
+        { kind: 'user', text: 'following prompt' }, { kind: 'text', text: 'following reply' }, { kind: 'end' },
+      ] });
+    } finally { await source.close(); }
+  } finally { detach(); }
+});
+
 it('confines OpenCode reads, fences route switches, and deactivates without ending the child', async () => {
   const box = await fixture('opencode');
   const another = await fixture('opencode');
@@ -109,6 +254,10 @@ it('confines OpenCode reads, fences route switches, and deactivates without endi
   expect(await box.selection()).toMatchObject({ lease: { binding: { nativeId: 'ses_first' } } });
   expect(box.activation.get).not.toHaveBeenCalled();
   box.state.revision = 'share';
+  const stale = await box.ports.readRemoteCaptureSelection({ ...box.root,
+    identity: JSON.stringify([box.target.sid, box.target.generation, box.target.incarnation, 'stale']) }, box.signal);
+  if (stale?.tool !== 'opencode') throw new Error('Fixture selection failed');
+  await expect(stale.lease.get('/session/ses_first', box.signal)).rejects.toThrow();
   box.state.reader = false;
   await expect(selected.lease.get('/session/ses_first', box.signal)).rejects.toThrow();
   box.state.reader = true;
