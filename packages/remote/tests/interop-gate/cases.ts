@@ -90,7 +90,8 @@ export function stopContract(name = 'strict') {
   throw new Error(`Unknown REMOTE_INTEROP_STOP_CONTRACT: ${name}`);
 }
 
-const stop = stopContract(process.env.REMOTE_INTEROP_STOP_CONTRACT);
+const contractName = process.env.REMOTE_INTEROP_STOP_CONTRACT;
+const stop = stopContract(contractName);
 
 async function ownerStop(context: Context, workstation: Workstation): Promise<void> {
   const answer = await ownerKill(context.tier);
@@ -281,9 +282,9 @@ async function resumeGeneration(context: Context): Promise<void> {
   }
 }
 
-// A person drives the terminal from a signed-in page: the sign-in alone
-// opens control, every key reaches the terminal once it is confirmed, and
-// none after the release. The checks read the terminal itself, below h2a.
+// A person drives the terminal from a signed-in page. Every key reaches the
+// terminal once control is granted, and none after release. The checks read
+// the terminal itself, below h2a.
 async function controlsInput(context: Context): Promise<void> {
   const workstation = await serve(context, { terminal: 'available', clockErrorMs: 100 });
   const { tap, terminal } = workstation;
@@ -321,13 +322,30 @@ async function controlsInput(context: Context): Promise<void> {
     };
     const input = () => [tap.count('broker', 'term.in'), tap.count('h2a', 'term.in.ack'), terminal.writes.length];
 
-    const granted = await control({ action: 'acquire' });
-    assert.equal(granted.state, 'granted', `on the sign-in alone: ${granted.state ?? granted.code} ${granted.reason ?? ''}, h2a answered ${tap.last('h2a', 'err')?.code}`);
+    const legacy = contractName === 'legacy-8562bd3f';
+    let granted = await control({ action: 'acquire' });
+    if (legacy) {
+      const asked = granted;
+      assert.deepEqual([asked.state, asked.reason], ['refused-step-up-required', 'step-up-required']);
+      const retry = { action: 'acquire', acquireChallengeId: asked.acquireChallengeId };
+      assert.equal((await control(retry)).state, 'step-up-pending', 'control without the passkey step');
+      assert.equal(await key(1, 1, 0, 'x'), 'refused stale-epoch', 'typing without control');
+      await processed();
+      assert.deepEqual([tap.count('broker', 'term.ctl'), tap.count('h2a', 'term.ctl.state'), terminal.acquired], [0, 0, 0]);
+      assert.deepEqual(input(), [0, 0, 0], 'h2a received input before the passkey step');
+
+      await owner.stepUp(asked.startTicket as string);
+      granted = await control(retry);
+    }
+    const grantStage = legacy ? 'after the passkey step' : 'on the sign-in alone';
+    assert.equal(granted.state, 'granted', `${grantStage}: ${granted.state ?? granted.code} ${granted.reason ?? ''}, h2a answered ${tap.last('h2a', 'err')?.code}`);
     assert.equal(typeof granted.epoch, 'number');
     assert.deepEqual([terminal.held, terminal.acquired, terminal.writes], [true, 1, []]);
-    assert.equal(await key(999, 1, 0, 'x'), 'refused stale-epoch', 'typing under a foreign epoch');
-    await processed();
-    assert.deepEqual(input(), [0, 0, 0], 'h2a received input under a foreign epoch');
+    if (!legacy) {
+      assert.equal(await key(999, 1, 0, 'x'), 'refused stale-epoch', 'typing under a foreign epoch');
+      await processed();
+      assert.deepEqual(input(), [0, 0, 0], 'h2a received input under a foreign epoch');
+    }
 
     // The page sends one record per key and does not wait for the previous answer.
     const line = 'echo "déjà vu" | wc -c';
