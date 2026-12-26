@@ -47,13 +47,32 @@ export const assertEmptyBody = async (request: Request): Promise<void> => {
 
 /** Require JSON content type, enforce the size cap, then read a JSON object body. */
 export const readJsonBody = async (
-  request: HeaderReader & { text(): Promise<string> },
+  request: HeaderReader & { raw: Request },
 ): Promise<Record<string, unknown>> => {
   const contentType = request.header('content-type')?.split(';', 1)[0]?.trim().toLowerCase();
   if (contentType !== 'application/json') {
     throw new FeedbackError('invalid_content_type', 415);
   }
-  const raw = await request.text();
+  const reader = request.raw.body?.getReader();
+  const decoder = new TextDecoder();
+  let raw = '';
+  try {
+    if (reader) {
+      for (;;) {
+        const chunk = await reader.read();
+        if (chunk.done) break;
+        if (chunk.value.byteLength > FEEDBACKS_MAX_BODY_CHARS * 3) throw new FeedbackError('invalid_text', 413);
+        raw += decoder.decode(chunk.value, { stream: true });
+        if (raw.length > FEEDBACKS_MAX_BODY_CHARS) throw new FeedbackError('invalid_text', 413);
+      }
+    }
+    raw += decoder.decode();
+  } finally {
+    if (reader) {
+      void reader.cancel().catch(() => {});
+      reader.releaseLock();
+    }
+  }
   if (raw.length > FEEDBACKS_MAX_BODY_CHARS) throw new FeedbackError('invalid_text', 413);
   let parsed: unknown;
   try {
