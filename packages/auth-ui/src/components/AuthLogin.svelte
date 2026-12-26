@@ -43,6 +43,14 @@
      * primary flow instead of WebAuthn or 6-digit-code registration.
      */
     magicLinkSignIn?: boolean;
+    /**
+     * Opt-in: start the passkey ceremony once on mount (WebAuthn supported and
+     * `magicLinkSignIn` false) instead of waiting for a tap on the passkey button.
+     * At most one automatic attempt per OAuth continuation per tab (sessionStorage
+     * marker); on failure or cancellation the screen and its button stay available
+     * and no further automatic attempt is made. Defaults to false.
+     */
+    autoStartPasskey?: boolean;
     /** Sealed OAuth `continue` parameter from the current login page, forwarded to magic-link request. */
     oauthContinuation?: string;
     /** Relative `returnUrl` parameter from the current login page, forwarded when no `continue` is set. */
@@ -62,6 +70,7 @@
     presetEmail,
     federationProviders = [],
     magicLinkSignIn = false,
+    autoStartPasskey = false,
     oauthContinuation,
     returnUrl,
     registerHref = '/auth/register',
@@ -77,10 +86,32 @@
   let email = $state(presetEmail ?? '');
   let magicLinkSent = $state(false);
 
+  // Loop guard for the automatic attempt: one marker per OAuth continuation per tab.
+  // The authorize resume path reuses the same sealed `continue` token when it sends the
+  // browser back to login, so a second arrival with the same continuation finds the
+  // marker and stays on the manual screen instead of retrying automatically. The
+  // marker is claimed before the ceremony starts and is never cleared by this
+  // component; a manual tap on the passkey button is unaffected.
+  function claimAutoStartAttempt(): boolean {
+    try {
+      const storage = window.sessionStorage;
+      const key = `auth-ui:autoStartPasskey:${oauthContinuation || returnUrl || ''}`;
+      if (storage.getItem(key)) return false;
+      storage.setItem(key, '1');
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   onMount(() => {
     webauthnSupported = isWebAuthnSupported();
     if (!magicLinkSignIn && !webauthnSupported) {
       error = resolvedLabels.loginUnsupportedBrowser;
+      return;
+    }
+    if (autoStartPasskey && !magicLinkSignIn && webauthnSupported && claimAutoStartAttempt()) {
+      void handleLogin();
     }
   });
 
