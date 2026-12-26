@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { createPhoneMenu } from './phone-menu.ts';
   import { tick } from 'svelte';
   import { Globe, LogIn, LogOut, Power, User } from '@lucide/svelte';
   import { Avatar, Header, Menu, MenuPopover, MenuTriggerButton, type MenuItem } from '@sentropic/design-system-svelte';
@@ -6,8 +7,44 @@
 
   let {
     product, logoSrc, brandHref = '/', accountName, accountError, locale, languagePreference,
-    onLocaleChange, onSignIn, onSignOut, onStop, stopPending, services,
+    onLocaleChange, onSignIn, onSignOut, onStop, stopPending, services, onShare,
   }: SharedHeaderProps = $props();
+
+  let phoneHost = $state<HTMLElement>();
+  let phone = $state.raw<ReturnType<typeof createPhoneMenu>>();
+
+  $effect(() => {
+    if (!phoneHost) return;
+    const menu = createPhoneMenu(phoneHost.ownerDocument);
+    phone = menu;
+    phoneHost.append(menu.trigger, menu.panel);
+    return () => {
+      menu.close();
+      menu.trigger.remove();
+      menu.panel.remove();
+    };
+  });
+
+  $effect(() => {
+    if (!phoneHost || !phone) return;
+    phone.update({
+      accountLabel,
+      initials: accountName?.split('@')[0].split(/[^\p{L}\p{N}]+/u)
+        .filter(Boolean).slice(0, 2).map(word => word[0]).join('').toUpperCase() ?? '',
+      closeLabel: t('Fermer', 'Close'),
+      languageLabel: t('Langue', 'Language'),
+      languages: languages.map(item => ({
+        label: item.label,
+        pressed: item.selected,
+        icon: item.value === 'browser' ? 'globe' : undefined,
+        run: () => onLocaleChange(item.value === 'browser' ? undefined : item.value as HeaderLocale),
+      })),
+      share: onShare ? { label: t('Partager', 'Share'), icon: 'share', run: onShare } : undefined,
+      actions: accountName
+        ? [{ label: t('Se déconnecter', 'Sign out'), icon: 'logout', disabled: signingOut, run: () => pickAccount('logout') }]
+        : [{ label: t('Se connecter', 'Sign in'), icon: 'login', run: onSignIn }],
+    });
+  });
 
   let localeTrigger = $state<HTMLElement | null>(null);
   let accountTrigger = $state<HTMLElement | null>(null);
@@ -109,6 +146,7 @@
         onselect={pickAccount} />
     </MenuPopover>
   </div>
+  <div class="site-phone-host" bind:this={phoneHost}></div>
 {/snippet}
 
 <Header class="site-header" label={t('En-tête Sentropic ', 'Sentropic header: ') + product} logo={brand}
@@ -140,6 +178,7 @@
     text-decoration: none;
   }
   .site-brand img { flex: none; object-fit: contain; }
+  :global([data-color-mode=dark]) .site-brand img { filter: brightness(2.8); }
   .site-brand-copy { display: grid; gap: 0.08rem; line-height: 1; }
   .site-brand-copy strong { font-size: 1rem; font-weight: 760; }
   .site-brand-copy span { color: var(--st-semantic-text-secondary); font-size: 0.75rem; font-weight: 650; }
@@ -151,7 +190,10 @@
     color: var(--st-semantic-text-primary);
     background: var(--st-semantic-surface-raised);
   }
+  .site-phone-host { display: none; }
   @media (max-width: 640px) {
+    .site-phone-host { display: block; }
+    .site-header-popover { display: none; }
     :global(.st-header.site-header) { height: 4rem; min-height: 4rem; padding: 0 1rem; position: static; }
   }
   @media (max-width: 360px) {

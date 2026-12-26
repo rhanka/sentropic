@@ -281,7 +281,7 @@ async function openCommentsProbe(t: TestContext, options: {
 }) {
   const browser = await chromium.launch(await browserOptions(t));
   t.after(() => browser.close());
-  const page = await browser.newPage(options.viewport ? { viewport: options.viewport } : {});
+  const page = await browser.newPage({ locale: 'fr-CA', viewport: options.viewport });
   if (options.viewport) await page.setViewportSize(options.viewport);
   page.setDefaultTimeout(8000);
   const shell = createShell(site, rawBase, 'v0');
@@ -489,15 +489,16 @@ test('the shared header keeps comments accessible on phone and desktop', { timeo
   await page.locator('button.st-review-pin').first().waitFor({ timeout: 30_000 });
   const button = page.getByRole('button', { name: 'Commentaires, 1 fil ouvert', exact: true });
   const language = page.getByRole('button', { name: 'Changer la langue' });
+  const account = page.getByRole('button', { name: 'Mon compte (connecté)', exact: true });
   for (const width of [360, 414, 600, 820, 1440]) {
     await page.setViewportSize({ width, height: 640 });
     const buttonBox = await button.boundingBox();
-    const languageBox = await language.boundingBox();
+    const languageBox = await (width <= 640 ? account : language).boundingBox();
     const bar = await page.getByRole('banner').boundingBox();
     assert.ok(buttonBox && languageBox && bar);
     assert.equal(bar.height, width <= 640 ? 64 : 80);
     assert.ok(buttonBox.x < languageBox.x);
-    assert.ok(Math.abs(buttonBox.height - languageBox.height) <= 1);
+    if (width > 640) assert.ok(Math.abs(buttonBox.height - languageBox.height) <= 1);
     assert.equal((await button.textContent())?.trim(), '1');
     assert.equal(await page.getByText(title, { exact: true }).isVisible(), true);
   }
@@ -687,13 +688,22 @@ test('the header comments entry shows a plain name when no client will list for 
   assert.equal(await mismatched.locator('.comments-button .st-badge').count(), 0);
 });
 
-test('the shared header keeps Share next to Comments on phone and desktop', { timeout: 120_000 }, async (t) => {
+test('the header opens sharing from the phone menu and desktop toolbar', { timeout: 120_000 }, async (t) => {
   const title = 'A fairly long published page title for the header';
   const { page } = await openCommentsProbe(t, {
     anchor: 'aid', lifecycle: 'open', viewport: { width: 360, height: 640 }, pageTitle: title, canShare: true });
   const share = page.getByRole('button', { name: 'Partager', exact: true });
-  await share.waitFor({ timeout: 15_000 });
-  for (const width of [360, 414, 600, 820, 1440]) {
+  const account = page.getByRole('button', { name: 'Mon compte (connecté)', exact: true });
+  const menu = page.getByRole('dialog', { name: 'Menu', exact: true });
+  for (const width of [360, 414, 600]) {
+    await page.setViewportSize({ width, height: 640 });
+    assert.equal(await share.count(), 0);
+    await account.click();
+    await menu.getByRole('button', { name: 'Partager', exact: true }).waitFor();
+    await page.keyboard.press('Escape');
+    assert.equal(await account.evaluate(element => element === document.activeElement), true);
+  }
+  for (const width of [820, 1440]) {
     await page.setViewportSize({ width, height: 640 });
     const comments = await page.getByRole('button', { name: /Commentaires/ }).boundingBox();
     const sharing = await share.boundingBox();
@@ -704,11 +714,13 @@ test('the shared header keeps Share next to Comments on phone and desktop', { ti
   }
   for (const width of [360, 1440]) {
     await page.setViewportSize({ width, height: 640 });
+    if (width === 360) await account.click();
     await share.click();
     const dialog = page.getByRole('dialog', { name: `Partager « ${title} »` });
     await dialog.getByRole('button', { name: 'Fermer', exact: true }).click();
     await dialog.waitFor({ state: 'hidden', timeout: 15_000 });
-    assert.equal(await share.evaluate(element => element === document.activeElement), true);
+    const trigger = width === 360 ? account : share;
+    assert.equal(await trigger.evaluate(element => element === document.activeElement), true);
   }
 });
 
@@ -784,7 +796,7 @@ async function openPagesHomeProbe(t: TestContext, options: {
 }) {
   const browser = await chromium.launch(await browserOptions(t));
   t.after(() => browser.close());
-  const page = await browser.newPage(options.viewport ? { viewport: options.viewport } : {});
+  const page = await browser.newPage({ locale: 'fr-CA', viewport: options.viewport });
   if (options.viewport) await page.setViewportSize(options.viewport);
   page.setDefaultTimeout(8000);
   const shell = createShell(site, rawBase, 'v0');

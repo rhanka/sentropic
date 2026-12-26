@@ -16,6 +16,7 @@ export interface SharedHeaderProps {
   onStop?: () => void;
   stopPending?: boolean;
   services?: Snippet;
+  onShare?: () => void;
 }
 
 declare const SharedHeader: Component<SharedHeaderProps>;

@@ -21,7 +21,7 @@
 ## Plan / Todo
 - [x] Assemble the private header and wire Pages first.
 - [x] Merge the completed Remote screen branch and mount the shared phone menu.
-- [ ] Verify phone captures in French with both color schemes.
+- [x] Verify phone captures in French with both color schemes.
 
 ---
 
