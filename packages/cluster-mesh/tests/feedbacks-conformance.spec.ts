@@ -20,6 +20,14 @@ const MODERATOR = { app: chess.app, expectedRevision: 1, actor: { kind: 'human',
  */
 export const runFeedbacksStorageConformance = (label: string, make: () => FeedbacksStorage): void => {
   describe(`feedbacks storage conformance (${label})`, () => {
+    it.each(['since', 'until'])('rejects noncanonical %s at the storage boundary', async (bound) => {
+      const storage = make();
+      for (const value of ['0000-01-01T00:00:00.000Z', '2026-12-22T22:00:00Z', '2026-12-22T23:00:00.000+01:00']) {
+        await expect(storage.listRatings({ app: chess.app, [bound]: value }, { limit: 1, cursor: null }))
+          .rejects.toMatchObject({ code: 'invalid_target', status: 400 });
+      }
+    });
+
     it('keeps one rating per account and target and aggregates ratings only', async () => {
       const storage = make();
       await storage.put({ target: chess, accountId: 'a1', stars: 5 }, one);
@@ -341,19 +349,19 @@ describe.skipIf(!process.env.CM_PG_URL)('feedbacks PostgreSQL integration', () =
     try {
       await client.query('BEGIN');
       expect(await storageFor(client).eraseAccount(accountId, chess.app)).toBe(0);
-      const pending = Promise.allSettled([put(chess), decide(), storage.decideBulk(
+      const pending = Promise.allSettled([put(chess), decide(), storage.withdraw(chess, 'a1'), storage.decideBulk(
         [{ reference, revision: 1, verdict: 'approved' }],
         { app: chess.app, actor: MODERATOR.actor, now: two, maxEntries: 1 },
       )]);
       await expect.poll(async () => (await pool.query(
         "SELECT 1 FROM pg_stat_activity WHERE query LIKE $1 AND wait_event = 'advisory'",
-        [`%${schema}.feedbacks_%`])).rows.length).toBe(3);
+        [`%${schema}.feedbacks_%`])).rows.length).toBe(4);
       const other = await put(otherApp);
       expect(other.target.app).toBe(otherApp.app);
       expect(await storage.eraseAccount(accountId, otherApp.app)).toBe(1);
       await client.query('COMMIT');
-      const [opinion, decision, batch] = await pending;
-      expect([opinion, decision]).toMatchObject(Array(2).fill({ status: 'rejected', reason: { code: 'forbidden' } }));
+      const [opinion, decision, withdrawal, batch] = await pending;
+      expect([opinion, decision, withdrawal]).toMatchObject(Array(3).fill({ status: 'rejected', reason: { code: 'forbidden' } }));
       expect(batch).toMatchObject({ status: 'fulfilled', value: [{ status: 'forbidden' }] });
       expect(await storage.getOwn(chess, accountId)).toBeNull();
       expect((await storage.listDecisions({ app: chess.app }, { limit: 1, cursor: null })).items).toEqual([]);

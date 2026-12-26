@@ -122,6 +122,19 @@ BEGIN
 END;
 $$;
 
+CREATE FUNCTION __FEEDBACKS_SCHEMA__.feedbacks_withdraw(
+  application text, kind text, target text, account text, started pg_snapshot
+) RETURNS boolean LANGUAGE plpgsql AS $$
+BEGIN
+  IF NOT __FEEDBACKS_SCHEMA__.feedbacks_lock(application, started) THEN
+    RETURN NULL; -- The starting snapshot predates an erasure.
+  END IF;
+  DELETE FROM __FEEDBACKS_SCHEMA__.feedbacks_ratings
+    WHERE app = application AND target_kind = kind AND target_id = target AND account_id = account;
+  RETURN FOUND;
+END;
+$$;
+
 CREATE FUNCTION __FEEDBACKS_SCHEMA__.feedbacks_erase_account(account text, application text, erased_actor text)
 RETURNS integer LANGUAGE plpgsql AS $$
 DECLARE deleted integer;

@@ -25,6 +25,7 @@ import {
   decodeFeedbackReference,
   decodeRatingCursor,
   requireDecisionCursorId,
+  requireFeedbackDate,
   encodeFeedbackCursor,
   feedbackRowKey,
   feedbackTextKey,
@@ -305,12 +306,14 @@ export const createMemoryFeedbacksStorage = (): FeedbacksStorage => {
     },
 
     async listRatings(filter: FeedbackRatingsFilter, page): Promise<FeedbackPage<FeedbackRating>> {
+      const since = requireFeedbackDate(filter.since);
+      const until = requireFeedbackDate(filter.until);
       const matches = (row: StoredRating): boolean => row.target.app === filter.app &&
         (filter.kind === undefined || row.target.kind === filter.kind) &&
         (filter.id === undefined || row.target.id === filter.id) &&
         (filter.version === undefined || row.version === filter.version) &&
-        (filter.since === undefined || row.updatedAt >= filter.since) &&
-        (filter.until === undefined || row.updatedAt < filter.until);
+        (since === undefined || row.updatedAt >= since) &&
+        (until === undefined || row.updatedAt < until);
       requireRatingCursor(page.cursor, (row) => row.target.app === filter.app);
       return pageOf([...rows.values()].filter(matches), page.limit, page.cursor, exposedRating);
     },

@@ -1,5 +1,4 @@
 import { FeedbackError, type FeedbackRating } from './contract.js';
-import { isFeedbackDate } from './paging.js';
 
 export const FEEDBACKS_GENERIC_MESSAGE = 'Feedbacks operation could not be completed';
 export const FEEDBACKS_MAX_BODY_CHARS = 8192;
@@ -79,9 +78,4 @@ export const readJsonBody = async (
     }
   }
   return parsed as Record<string, unknown>;
-};
-
-export const requireFeedbackDate = (value: string | undefined): string | undefined => {
-  if (value === undefined || isFeedbackDate(value)) return value;
-  throw new FeedbackError('invalid_target', 400);
 };

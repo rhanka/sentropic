@@ -117,10 +117,27 @@ describe('feedbacks PostgreSQL adapter', () => {
     expect(statements).toHaveLength(1);
   });
 
-  it('reports withdrawal from the deleted row count', async () => {
-    const gone = recording([], 0);
+  it('reports a missing rating when withdrawal deletes nothing', async () => {
+    const gone = recording([{ withdrawn: false }]);
     const storage = createPostgresFeedbacksStorage({ executor: gone.executor, schema: 'feedbacks' });
     expect(await storage.withdraw(target, 'a1')).toBe(false);
     expect(gone.statements[0]?.values).toEqual(['stp-games', 'game', 'chess', 'a1']);
+  });
+
+  it('uses the app-scoped withdrawal function with the starting snapshot', async () => {
+    const { executor, statements } = recording([{ withdrawn: true }]);
+    const storage = createPostgresFeedbacksStorage({ executor, schema: 'feedbacks' });
+    expect(await storage.withdraw(target, 'a1')).toBe(true);
+    expect(statements.map(({ text }) => text)).toEqual([
+      'SELECT feedbacks.feedbacks_withdraw($1, $2, $3, $4, pg_current_snapshot()) AS withdrawn',
+    ]);
+  });
+
+  it.each(['since', 'until'])('rejects a noncanonical %s before sending SQL', async (bound) => {
+    const { executor, statements } = recording();
+    const storage = createPostgresFeedbacksStorage({ executor, schema: 'feedbacks' });
+    await expect(storage.listRatings({ app: target.app, [bound]: '0000-01-01T00:00:00.000Z' }, { limit: 1, cursor: null }))
+      .rejects.toMatchObject({ code: 'invalid_target', status: 400 });
+    expect(statements).toHaveLength(0);
   });
 });

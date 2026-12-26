@@ -14,7 +14,7 @@ import {
   type FeedbackTarget,
   type FeedbackVerdict,
 } from './contract.js';
-import { decodeRatingCursor, decodeFeedbackReference, requireFeedbackLimit } from './paging.js';
+import { decodeRatingCursor, decodeFeedbackReference, requireFeedbackDate, requireFeedbackLimit } from './paging.js';
 import {
   assertAllowedKeys,
   assertSameOrigin,
@@ -22,7 +22,6 @@ import {
   FEEDBACKS_GENERIC_MESSAGE as GENERIC_MESSAGE,
   ownRatingDto as ownDto,
   readJsonBody,
-  requireFeedbackDate,
 } from './router-guards.js';
 import type { FeedbackBulkEntry, FeedbacksAuthority, FeedbacksStorage, FeedbacksWriteLimiter } from './storage.js';
 import { createFeedbacksWriteLimiter } from './limiter.js';
