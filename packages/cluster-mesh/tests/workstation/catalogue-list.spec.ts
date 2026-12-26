@@ -1,9 +1,6 @@
 import { HISTORY_CONSENT } from '../../src/workstation/conversation/consent.js';
 import { existsSync, writeFileSync } from 'node:fs';
-import { createLeaseDeadlineClock } from '../../src/workstation/local/h2a/runtime/remote-agent/lease-deadline.js';
-import type { NativeObserverSessionState } from '../../src/workstation/local/h2a/runtime/remote-agent/terminal-bridge.js';
 import { inputLogFilePath } from '../../src/workstation/local/h2a/runtime/remote-agent/terminal-input-log.js';
-import { createRemoteUpNativeEffects } from '../../src/workstation/local/h2a/runtime/remote-agent/up-native-effects.js';
 import { setRemoteControlKillFlag } from '../../src/workstation/local/h2a/runtime/remote-agent/service.js';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import {
@@ -11,6 +8,7 @@ import {
 } from '../../src/workstation/link/index.js';
 import { createCatalogueProjector as link, type RemoteNativeInventory } from '../../src/workstation/link/catalogue-watch.js';
 import { createCatalogueProjector as local } from '../../src/workstation/local/h2a/runtime/remote-agent/catalogue-watch.js';
+import { holdControl } from './fixtures/held-control.js';
 import { createRemoteAgentSandbox } from './fixtures/remote-agent-sandbox.js';
 
 const native = { id: 'demo', generation: 'g1', incarnation: 'i1', status: 'running', socketPath: '/demo' } as const;
@@ -28,7 +26,10 @@ function presence() {
 
 afterEach(() => { vi.useRealTimers(); });
 
-describe.each([['link', link], ['local', local]] as const)('%s session list', (_, create) => {
+// The automatic start confirms every share again. It must keep the same list behaviour.
+const automatic: typeof local = options => local({ ...options, automatic: { selected: () => true, withheld: () => {} } });
+
+describe.each([['link', link], ['local', local], ['automatic', automatic]] as const)('%s session list', (_, create) => {
   async function watching(presences: ReturnType<typeof presence>[] = []) {
     const box = createRemoteAgentSandbox();
     vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
@@ -54,45 +55,12 @@ describe.each([['link', link], ['local', local]] as const)('%s session list', (_
 
   async function controlling(leaseMs = 60_000) {
     const { box, watch, read, revision, grant } = await watching();
-    const state = { ...native, cols: 80, rows: 24, latestSeq: 0, controlled: true, controllerEpoch: 1,
-      holderKind: 'remote' as const, exit: null, stopSignal: null };
-    const port = { state: vi.fn(async (): Promise<NativeObserverSessionState> => state), write: vi.fn(),
-      release: vi.fn(async () => ({ ...state, controllerEpoch: 2 })), close: vi.fn(), resize: vi.fn(), stopIfIncarnation: vi.fn(), readOutput: vi.fn(),
-      attachObserver: async () => ({ ...state, role: 'observer' }),
-      acquire: async (id: string, controllerId: string) => ({ granted: true as const,
-        lease: { ...native, id, controllerId, role: 'controller' as const, epoch: 1 } }) };
-    const now = Date.now();
-    const deadlineClock = createLeaseDeadlineClock({ bootNow: Date.now, wallNow: Date.now, monoNow: Date.now,
-      readyServerTimeMs: now, bootWhenAuthWasSentMs: now, monoWhenAuthWasSentMs: now });
-    const effects = createRemoteUpNativeEffects({ ...box, scope: 'test', catalogue: watch,
-      bridge: { connectNativeClient: async () => port }, input: { connectControlPort: async () => port, deadlineClock },
-      readRunnerAuthority: () => () => ({ allowed: true }) });
-    onTestFinished(() => effects.dispose());
-    const { bridge, heldLeaseCount: held } = effects;
-    const frame = { v: 1, s: 1, ch: 2, sid, generation: 'g1', incarnation: 'i1', shareRevision: revision } as const;
-    const sendControl = vi.fn(() => true);
-    async function open() {
-      bridge.onOpen({ ...frame, t: 'term.open', mode: 'observe', afterSeq: null, receivedSegBytes: 0 },
-        { ch: 2, linkGeneration: 1, sendControl, availableOutput: () => ({ records: 0, bytes: 0 }),
-          authorized: async () => true, trySendOutput: vi.fn(), sendMeasured: vi.fn(), close: vi.fn() });
-      await advance(0);
-    }
     read.mockResolvedValueOnce(good);
-    await open();
-    bridge.onRecord!(2, { ...frame, t: 'term.ctl', action: 'acquire', leaseExpiresAtMs: now + leaseMs });
-    await advance(0);
-    expect(held()).toBe(1);
-    function drop() {
-      watch.stopWatch();
-      bridge.onClose!(2, 'link');
-      bridge.onLinkLost!({ linkGeneration: 1, at: Date.now(), reason: 'transport-error' });
-    }
-    return { box, watch, read, grant, port, held, bridge, frame, open, drop, sendControl };
+    return { box, watch, read, grant, ...await holdControl(box, watch, native, revision, leaseMs) };
   }
 
   it('keeps the same epoch through a 20 s loss, awaiting a complete list and sync before input', async () => {
-    const { drop, held, open, watch, read, bridge, frame, port, sendControl } = await controlling();
-    const key = { ...frame, t: 'term.in', epoch: 1, inSeq: 1, ackThrough: 0, origin: 'user', dataB64: 'YQ==' } as const;
+    const { drop, held, open, watch, read, bridge, frame, key, port, sendControl } = await controlling();
     drop();
     bridge.onRecord!(2, key);
     await advance(20_000);
@@ -223,7 +191,9 @@ describe.each([['link', link], ['local', local]] as const)('%s session list', (_
     expect(row()?.operable).toBe(true);
     read.mockResolvedValueOnce(reply);
     await advance(2_000);
-    if (create === local && reason !== 'replacement') {
+    // After an end, no conversation is left for the automatic start to confirm in a complete list.
+    const kept = create === local || (create === automatic && !reply.complete);
+    if (kept && reason !== 'replacement') {
       expect(row()).toMatchObject({ operable: false, workStatus: 'done', shareRevision: revision });
     } else expect(row()?.shareRevision).toBeUndefined();
     await advance(2_000);

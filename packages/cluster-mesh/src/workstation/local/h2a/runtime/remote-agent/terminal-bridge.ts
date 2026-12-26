@@ -140,7 +140,7 @@ export interface TerminalBridgeOptions {
   readonly catalogue: Pick<
     CatalogueProjector,
     "resolveOpen" | "withShareAllowed" | "onUnavailable"
-  > & Partial<Pick<CatalogueProjector, "withLiveChatAllowed" | "conversationAllowed" | "conversationHandoff">>;
+  > & Partial<Pick<CatalogueProjector, "withLiveChatAllowed" | "conversationAllowed" | "conversationHandoff" | "answersAllowed">>;
   readonly clock?: TerminalBridgeClock;
   readonly rangeIndex?: CoalescedRangeIndex;
   readonly connectNativeClient?: (
@@ -1363,7 +1363,7 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
         sid: chState.sid,
         pid: chState.pid,
         identity: JSON.stringify([chState.sid, chState.generation, chState.incarnation, shareRevision]),
-        withLease: async (answer, publish) => {
+        withLease: !catalogue.answersAllowed?.(shareRevision) ? undefined : async (answer, publish) => {
           const { epoch, grantExpiresAtMs, decision } = answer;
           if (!input || !epoch || !grantExpiresAtMs || disposed || chState.closed || channels.get(ch) !== chState) return false;
           return input.withChatLease(ch, {

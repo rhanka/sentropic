@@ -14,7 +14,7 @@
     "chatUiCandidate": "1.4.0",
     "chatUiSha256": "afb0c6d203522caa64934713a6ee010397ede1433c84ce8a351f4ea584602fa2",
     "chatServerCandidate": "0.5.0",
-    "clusterMeshCandidate": "0.52.0"
+    "clusterMeshCandidate": "0.53.0"
   },
   "imports": {
     "#chat-server": {
