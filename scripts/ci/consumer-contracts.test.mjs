@@ -50,8 +50,8 @@ test('should require manifest validation and identical installed tuples for depl
   }
 });
 
-test('should load 48 inventoried components and their validation assignments', () => {
-  assert.equal(boundaries.components.length, 48);
+test('should load 47 inventoried components and their validation assignments', () => {
+  assert.equal(boundaries.components.length, 47);
   const siteHeader = boundaries.components.find((row) => row.slug === 'site-header');
   assert.equal(siteHeader?.private, true);
   assert.equal(siteHeader.validation, 'validate-remote');
@@ -61,9 +61,6 @@ test('should load 48 inventoried components and their validation assignments', (
   assert.equal(lanes.global, 'false');
   assert.equal(boundaries.components.find((row) => row.slug === 'pages')?.validation, 'validate-pages');
   assert.equal(boundaries.components.find((row) => row.slug === 'remote')?.validation, 'validate-remote');
-  const githubConnector = boundaries.components.find((row) => row.slug === 'mcp-connector-github');
-  assert.equal(githubConnector?.private, true);
-  assert.equal(githubConnector.validation, null);
   const kinds = new Set(boundaries.components.map((row) => row.kind));
   assert.deepEqual([...kinds].sort(), ['app', 'library']);
   const missing = boundaries.components.filter((row) => row.validation === null).map((row) => row.slug);
