@@ -322,8 +322,8 @@ export const createPostgresFeedbacksStorage = (options: FeedbacksPostgresOptions
           stars: row.stars,
           text: row.text,
           textState: row.textState as FeedbackTextState,
-          revision: row.textRevision,
-          changedAt: row.textChangedAt,
+          revision: row.revision,
+          changedAt: row.changedAt,
           updatedAt: row.updatedAt,
         }),
       );
@@ -351,12 +351,12 @@ export const createPostgresFeedbacksStorage = (options: FeedbacksPostgresOptions
           reference: row.reference,
           target: row.target,
           text: row.text as string,
-          revision: row.textRevision,
-          changedAt: row.textChangedAt ?? row.updatedAt,
+          revision: row.revision,
+          changedAt: row.changedAt ?? row.updatedAt,
         })),
         nextCursor:
           rows.length > page.limit && last !== undefined
-            ? encodeFeedbackCursor(last.textChangedAt ?? last.updatedAt, last.reference)
+            ? encodeFeedbackCursor(last.changedAt ?? last.updatedAt, last.reference)
             : null,
       };
     },
