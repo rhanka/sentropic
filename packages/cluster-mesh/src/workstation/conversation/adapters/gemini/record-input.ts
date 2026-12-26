@@ -13,6 +13,10 @@ export function digest(data: string | Uint8Array): string {
   return createHash('sha256').update(data).digest('base64url');
 }
 
+export function recordSourceKey(sid: string, instance: string, fileKey: string, path: string): string {
+  return digest(JSON.stringify([sid, instance, fileKey, path]));
+}
+
 export function within(directory: string, file: string): boolean {
   if (!isAbsolute(directory) || !isAbsolute(file)) return false;
   const path = relative(directory, file);

@@ -29,8 +29,12 @@ export async function send(tool, witness) {
         const challenge = JSON.parse(hello);
         if (challenge.v !== 2 || challenge.generation !== generation ||
             !/^[a-f0-9-]{36}$/.test(challenge.challenge)) return finish();
-        const frame = JSON.stringify({ v: 2, generation, challenge: challenge.challenge, tool, witness }) + '\n';
-        if (Buffer.byteLength(frame) > 65536) return finish();
+        const message = { v: 2, generation, challenge: challenge.challenge, tool, witness };
+        let frame = JSON.stringify(message) + '\n';
+        if (Buffer.byteLength(frame) > 65536) {
+          if (tool !== 'muse') return finish();
+          frame = JSON.stringify({ ...message, witness: { capture_gap: true } }) + '\n';
+        }
         socket.removeAllListeners('data');
         socket.write(frame);
       } catch { finish(); }
@@ -45,7 +49,10 @@ export async function forward(tool, fields) {
     let size = 0;
     for await (const chunk of process.stdin) {
       size += chunk.length;
-      if (size > 65536) return;
+      if (size > 65536) {
+        if (tool === 'muse') await send(tool, { capture_gap: true });
+        return;
+      }
       chunks.push(chunk);
     }
     const event = JSON.parse(Buffer.concat(chunks).toString('utf8'));
