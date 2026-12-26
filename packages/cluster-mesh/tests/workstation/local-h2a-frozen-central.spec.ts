@@ -99,17 +99,20 @@ it.skipIf(unsupported).each(['stays frozen', 'resumes during probing', 'uses the
             probeOptions: { loadSource: () => ({ oneMinute: 1, cpuCount: 1 }), pingBackoffMs: 0,
               ping: async (_endpoint: string, timeout: number) => {
                 if (++calls === 1) return failed; // Unlocked reuse check.
+                if (recovers && elapsed + timeout >= 20_000) {
+                  elapsed = 20_000;
+                  return { kind: 'generation', generation: initial.marker.generation };
+                }
                 elapsed += timeout;
-                return recovers && elapsed >= 45_000
-                  ? { kind: 'generation', generation: initial.marker.generation } : failed;
+                return failed;
               } },
             evictionOptions: { ping: async () => failed, killProcess(pid, signal) {
               expect(pid).toBe(owner.pid);
               owner.kill(signal);
             } },
           });
-          expect(elapsed).toBe(recovers ? 45_000 : 60_000);
           expect(replacement.reused).toBe(recovers);
+          expect(elapsed).toBe(recovers ? 20_000 : 24_000);
           expect(replacement.marker.generation === initial.marker.generation).toBe(recovers);
         }
         return;
