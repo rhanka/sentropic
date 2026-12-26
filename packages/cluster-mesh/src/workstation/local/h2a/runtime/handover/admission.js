@@ -77,12 +77,13 @@ function sleepMs(ms) {
   return new Promise(resolve => setTimeout(resolve, ms));
 }
 
-// Scale individual ping budgets on a saturated host.
-const SILENCE_MS = 60_000;
-const MAX_SILENCE_PROBE_MS = 300_000;
-const PING_CLOCK_INTERVAL_MS = 100;
-const PING_CLOCK_TOLERANCE_MS = 500;
-const BASE_PING_ATTEMPTS = 4;
+// Saturation multipliers on the LOAD-AVERAGE RATIO `loadavg1 / cpuCount` for
+// the unresponsive verdict. A live owner is declared unresponsive only after
+// `pingTimeoutMs * pingAttempts + pingBackoffMs * (pingAttempts - 1)` with no
+// answer at all, and a saturated host must answer its own health ping slower
+// than an idle one: the budget scales with the ratio, because a verdict of
+// "unresponsive" ends in SIGTERM -> SIGKILL of a healthy process.
+const BASE_PING_ATTEMPTS = 20;
 const BASE_STARTUP_GRACE_MS = 20_000;
 const PING_TIMEOUT_MS_PER_LOAD_FACTOR = 3_000;
 const PING_TIMEOUT_MS_PER_LOAD_CEILING = 15_000;
@@ -165,37 +166,20 @@ export function resolvePingPolicy(options = {}) {
   };
 }
 
-// performance.now() measures ping time. Wall time detects suspend on systems
-// where the monotonic clock stops, and the heartbeat detects a stalled relauncher.
-function samplePingClock(last) {
-  const tick = performance.now(), wall = Date.now();
-  if (!last) return { tick, wall, gaps: 0 };
-  const elapsed = tick - last.tick;
-  const gap = elapsed > PING_CLOCK_TOLERANCE_MS ||
-    Math.abs(wall - last.wall - elapsed) > PING_CLOCK_TOLERANCE_MS;
-  return { tick, wall, gaps: last.gaps + Number(gap) };
-}
-
-function watchPingClock(last = samplePingClock()) {
-  const sample = () => (last = samplePingClock(last));
-  const timer = setInterval(sample, PING_CLOCK_INTERVAL_MS);
-  timer.unref?.();
-  return { sample, close: () => clearInterval(timer) };
-}
-
 /**
  * Probe health of an observed marker owner without sending any signal.
  * Combines `/proc` liveness with bounded loopback HTTP pings whose budget
- * scales with the machine load. Only the preclaim holder confirms silence.
+ * scales with the machine load (see `resolvePingPolicy`).
  */
-export async function probeOwnerHealth(markerPath, observedMarker, authority, options = {}, confirmSilence = false) {
+export async function probeOwnerHealth(markerPath, observedMarker, authority, options = {}) {
   const {
     ping = centralMcpPing,
     now = () => Date.now()
   } = options;
   const policy = resolvePingPolicy(options);
   const { pingTimeoutMs, pingAttempts, pingBackoffMs, startupGraceMs } = policy;
-  // The probe's own duration must never age a young owner past startup grace.
+  // The grace window is judged at the instant the probe starts: the probe's own
+  // ping budget must never age a young owner past it.
   const probedAtMs = now();
   const marker = observedMarker.value;
   const liveness = ownerLiveness(marker, authority.frame, authority.observe);
@@ -203,30 +187,10 @@ export async function probeOwnerHealth(markerPath, observedMarker, authority, op
   if (liveness === 'unknown') return { status: 'unknown', marker, effective: policy };
 
   const expectedRoot = authority.domain?.canonicalRoot;
-  const pinned = !policy.scaled || (Number.isSafeInteger(options.pingAttempts) && options.pingAttempts > 0);
-  const requireSilence = confirmSilence && !pinned;
-  const minimumPings = confirmSilence || pinned ? pingAttempts : 1;
-  const clock = watchPingClock();
-  const first = clock.sample();
-  let silenceSince, silenceMs = 0, pings = 0, last = first, refused = false;
-  const elapsed = ({ tick }) => silenceSince === undefined ? 0 : tick - silenceSince;
-  const remaining = ({ tick, wall }) => requireSilence
-    ? MAX_SILENCE_PROBE_MS - Math.max(tick - first.tick, wall - first.wall) : Infinity;
-  const delay = (ms, sample) => requireSilence
-    ? Math.max(1, Math.ceil(Math.min(ms, remaining(sample), SILENCE_MS - elapsed(sample)))) : ms;
-  try {
-  for (;;) {
-    const started = clock.sample();
-    if (remaining(started) <= 0) throw new Error('owner_probe_deadline_exceeded');
-    if (started.gaps !== last.gaps) silenceSince = undefined;
-    if (requireSilence && pings >= minimumPings && elapsed(started) >= SILENCE_MS) {
-      silenceMs = elapsed(started);
-      last = started;
-      break;
-    }
+  for (let attempt = 0; attempt < pingAttempts; attempt++) {
     let result;
     try {
-      result = await ping(marker.endpoint, delay(pingTimeoutMs, started));
+      result = await ping(marker.endpoint, pingTimeoutMs);
     } catch {
       result = { kind: 'ambiguous' };
     }
@@ -248,38 +212,27 @@ export async function probeOwnerHealth(markerPath, observedMarker, authority, op
         }
       } catch { /* ignore transient marker read failure */ }
     }
-    const finished = clock.sample();
-    if (remaining(finished) <= 0) throw new Error('owner_probe_deadline_exceeded');
-    refused = result.kind === 'dead';
-    if (refused || finished.gaps !== started.gaps) silenceSince = undefined;
-    else silenceSince ??= started.tick;
-    silenceMs = elapsed(finished);
-    last = finished;
-    pings++;
-    if (pings >= minimumPings) {
-      if (ownerIsStarting()) return { status: 'starting', marker, effective: policy };
-      if (!requireSilence || refused || silenceMs >= SILENCE_MS) break;
+    if (attempt + 1 < pingAttempts && pingBackoffMs > 0) {
+      await sleepMs(pingBackoffMs);
     }
-    if (requireSilence) {
-      const current = ownerLiveness(marker, authority.frame, authority.observe);
-      if (current !== 'alive') return { status: current, marker, effective: policy };
+  }
+
+  // Startup grace check: never kill a starting central within startupGraceMs or
+  // covered by an active STARTING startup-reservation.json.
+  const startedAtMs = Date.parse(marker.startedAt);
+  if (Number.isFinite(startedAtMs) && probedAtMs - startedAtMs < startupGraceMs) {
+    return { status: 'starting', marker, effective: policy };
+  }
+  const stateDir = authority.stateDirectory ?? marker.stateDirectory ?? dirname(markerPath);
+  try {
+    const slot = readState(join(stateDir, 'startup-reservation.json'), 'startupReservation')?.value;
+    if (slot && slot.state === 'STARTING' && slot.candidateIdentity?.pid === marker.pid) {
+      const slotLiveness = ownerLiveness({ processIdentity: slot.candidateIdentity }, authority.frame, authority.observe);
+      if (slotLiveness === 'alive') return { status: 'starting', marker, effective: policy };
     }
-    if (pingBackoffMs > 0) await sleepMs(delay(pingBackoffMs, finished));
-  }
-  } finally { clock.close(); }
+  } catch { /* ignore absent/unreadable reservation */ }
 
-  return { status: 'unresponsive', marker, effective: policy, silence: { silenceMs, pings, last, requireSilence, refused } };
-
-  function ownerIsStarting() {
-    const startedAtMs = Date.parse(marker.startedAt);
-    if (Number.isFinite(startedAtMs) && probedAtMs - startedAtMs < startupGraceMs) return true;
-    const stateDir = authority.stateDirectory ?? marker.stateDirectory ?? dirname(markerPath);
-    try {
-      const slot = readState(join(stateDir, 'startup-reservation.json'), 'startupReservation')?.value;
-      return slot?.state === 'STARTING' && slot.candidateIdentity?.pid === marker.pid &&
-        ownerLiveness({ processIdentity: slot.candidateIdentity }, authority.frame, authority.observe) === 'alive';
-    } catch { return false; }
-  }
+  return { status: 'unresponsive', marker, effective: policy };
 }
 
 function defaultCentralLogPath(authority) {
@@ -332,8 +285,6 @@ export async function evictUnresponsiveOwnerLocked(authority, oldMarker, options
   const policy = options.loadSource
     ? resolvePingPolicy(options)
     : (options.probePolicy ?? resolvePingPolicy(options));
-  const silence = options.probeSilence;
-  const evidence = silence && { silenceMs: Math.floor(silence.silenceMs), pings: silence.pings };
   const finalTimeoutMs = boundedInt(finalPingTimeoutMs, DEFAULT_FINAL_PING_TIMEOUT_MS, 1, MAX_FINAL_PING_TIMEOUT_MS);
   const boundedSigtermWaitMs = boundedInt(sigtermWaitMs, 1_000, 1, MAX_SIGTERM_WAIT_MS);
   const boundedSigkillWaitMs = boundedInt(sigkillWaitMs, 500, 1, MAX_SIGKILL_WAIT_MS);
@@ -367,13 +318,9 @@ export async function evictUnresponsiveOwnerLocked(authority, oldMarker, options
   }
 
   // 3. Final bounded confirmation ping for live owners before guards/SIGTERM.
-  let finalSample;
   if (initialLiveness === 'alive') {
-    const clock = silence && watchPingClock(silence.last);
-    let refused = false;
     try {
       const finalPing = await ping(freshMarker.value.endpoint, finalTimeoutMs);
-      refused = finalPing.kind === 'dead';
       if (finalPing.kind === 'generation') {
         if (finalPing.generation === freshMarker.value.generation) {
           return { evicted: false, reason: 'healthy', marker: freshMarker.value };
@@ -389,14 +336,6 @@ export async function evictUnresponsiveOwnerLocked(authority, oldMarker, options
         }
       }
     } catch { /* proceed to eviction checks */ }
-    finally {
-      finalSample = clock?.sample();
-      clock?.close();
-    }
-    if (evidence) evidence.pings++;
-    if (silence?.requireSilence && !refused && (silence.refused || finalSample.gaps !== silence.last.gaps)) {
-      throw new Error('owner_probe_interrupted');
-    }
     const afterPing = readMarkerObservation(path);
     if (!afterPing) return { evicted: false, reason: 'marker_absent' };
     if (afterPing.value.generation !== freshMarker.value.generation) {
@@ -435,9 +374,6 @@ export async function evictUnresponsiveOwnerLocked(authority, oldMarker, options
   const currentLiveness = ownerLiveness(currentMarker.value, authority.frame, authority.observe);
   if (currentLiveness === 'unknown') throw new Error('owner_liveness_unknown');
   if (currentLiveness === 'dead') return retireDeadOwnerLocked(authority, currentMarker, policy, { logPath, writeStderr });
-  if (silence?.requireSilence && samplePingClock(finalSample).gaps !== finalSample.gaps) {
-    throw new Error('owner_probe_interrupted');
-  }
 
   // 5. Bounded SIGTERM -> SIGKILL escalation of the process re-proven alive above.
   // The signal that actually ended the owner is what the log must name.
@@ -477,7 +413,6 @@ export async function evictUnresponsiveOwnerLocked(authority, oldMarker, options
     policy,
     verb: 'evicted unresponsive owner',
     signal,
-    evidence,
     logPath,
     writeStderr
   });
@@ -505,7 +440,7 @@ function retireDeadOwnerLocked(authority, marker, policy, { logPath, writeStderr
 }
 
 /** Shared tail of an eviction: drop the marker, close the control, report once. */
-function retireOwnerLocked(authority, marker, { policy, verb, signal = 'none', evidence, logPath, writeStderr = (line) => process.stderr.write(line), reason }) {
+function retireOwnerLocked(authority, marker, { policy, verb, signal = 'none', logPath, writeStderr = (line) => process.stderr.write(line), reason }) {
   const path = authority.domain.canonicalMarkerLocation;
   const stateDir = authority.stateDirectory ?? marker.value?.stateDirectory ?? dirname(path);
   const controlPath = join(stateDir, 'component-control.json');
@@ -525,9 +460,8 @@ function retireOwnerLocked(authority, marker, { policy, verb, signal = 'none', e
       latestControl
     );
   }
-  const measured = evidence ? ` silenceMs=${evidence.silenceMs} pings=${evidence.pings}` : '';
   const evictionLine =
-    `h2a central: ${verb} pid=${pid} generation=${generation} signal=${signal} ${describeLoadPolicy(policy)}${measured}\n`;
+    `h2a central: ${verb} pid=${pid} generation=${generation} signal=${signal} ${describeLoadPolicy(policy)}\n`;
   recordEvictionLog(logPath, evictionLine);
   writeStderr(evictionLine);
   return { evicted: true, pid, generation, signal, ...(reason ? { reason } : {}) };
@@ -700,7 +634,7 @@ export async function admitGeneration(authority, ready, afterPublish = (_publica
     if (old && !swap) {
       if (old.value.prefixId && old.value.prefixId !== authority.domain.prefixId) throw new Error('foreign_installation_authority');
       if (options?.evictUnresponsive) {
-        const probe = await probeOwnerHealth(path, old, authority, options.probeOptions, true);
+        const probe = await probeOwnerHealth(path, old, authority, options.probeOptions);
         if (probe.status === 'healthy') throw new Error('owner_alive');
         if (probe.status === 'starting') throw new Error('startup_reserved');
         if (probe.status === 'unknown') throw new Error('owner_liveness_unknown');
@@ -712,7 +646,6 @@ export async function admitGeneration(authority, ready, afterPublish = (_publica
           // became load-aware. Explicit eviction options always win.
           const evicted = await evictUnresponsiveOwnerLocked(authority, old, {
             probePolicy: probe.effective,
-            probeSilence: probe.silence,
             ...(probe.effective?.scaled === false ? { finalPingTimeoutMs: probe.effective.pingTimeoutMs } : {}),
             ...options.evictionOptions
           });
@@ -721,7 +654,7 @@ export async function admitGeneration(authority, ready, afterPublish = (_publica
             if (evicted.reason === 'generation_changed') {
               const latest = readMarkerObservation(path);
               if (latest) {
-                const recheck = await probeOwnerHealth(path, latest, authority, options.probeOptions, false);
+                const recheck = await probeOwnerHealth(path, latest, authority, options.probeOptions);
                 if (recheck.status === 'healthy') throw new Error('owner_alive');
                 if (recheck.status === 'starting') throw new Error('startup_reserved');
                 if (recheck.status === 'unknown') throw new Error('owner_liveness_unknown');

@@ -354,10 +354,7 @@ export async function bridgeCentralMcpStdio(options) {
   const ensureReplacement = async () => {
     if (relaunch.attempts >= MAX_DEAD_OWNER_RELAUNCH_ATTEMPTS) throw new Error('dead_owner_relaunch_exhausted');
     relaunch.attempts++;
-    try { await ensure(); } catch (error) {
-      if (error?.message === 'central_start_in_progress') relaunch.attempts--;
-      throw error;
-    }
+    await ensure();
   };
   const connect = () => {
     if (!connecting) healthySince = undefined;

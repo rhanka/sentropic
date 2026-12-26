@@ -132,7 +132,9 @@ it.each(stops)('flushes both down replies before exit after %s', async scenario 
   const finishes = scenario === 'killed with cleanup at 1200 ms';
   const cause = finishes ? 'killed' : scenario;
   const box = createRemoteAgentSandbox();
-  const catalogue = createCatalogueProjector(box);
+  const catalogue = createCatalogueProjector({
+    ...box, readNativeInventory: async () => ({ complete: true, sessions: [] }),
+  });
   const broker = new Broker();
   const conversation = start(fakeClaude(idle));
   let cleaned!: () => void;
@@ -179,7 +181,17 @@ it.each(stops)('flushes both down replies before exit after %s', async scenario 
     } });
     await ready;
     expect.soft(sample).toHaveBeenCalledExactlyOnceWith({ fresh: true });
-    const drain = vi.spyOn(activeRemoteUpRunner()!, 'drain');
+    const runner = activeRemoteUpRunner()!;
+    const originalDrain = runner.drain;
+    const drain = vi.spyOn(runner, 'drain');
+    if (cause === 'down') {
+      broker.say({ t: 'watch.start', ch: 1 });
+      await vi.waitFor(() => expect(catalogue.getProjection()).not.toBeNull());
+      drain.mockImplementationOnce((...args) => {
+        expect.soft(catalogue.getProjection()).toBeNull();
+        return originalDrain.apply(runner, args);
+      });
+    }
     const down = () => stopDetachedRunner({ ...box, reason: 'down' });
     if (cause === 'killed') broker.say({ t: 'kill', ch: 0, killId: 'stop' });
     else if (cause === 'SIGTERM') {
