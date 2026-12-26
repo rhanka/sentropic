@@ -22,6 +22,7 @@ import { readShareAllowlist } from "./share-allowlist.js";
 import { readLinkStatusFile, type TrunkLinkRefusal, type TrunkLinkStatus } from "./trunk-client.js";
 import { readRemoteControlKillFlag, type RemoteShareEnforcement } from "./service.js";
 import { isRemoteControlKilledByEnv } from "./flag.js";
+import { automaticStartEnabled } from "../../../remote-setting.js";
 import { productionEnvironmentVariableNames } from "./up-runner.js";
 import type { ExclusionsLocationOptions } from "./exclusions.js";
 
@@ -81,6 +82,8 @@ export interface RemoteStatusShare {
 }
 
 export interface RemoteControlStatus {
+  readonly automaticStart?: boolean;
+  readonly allowlistUnavailable?: boolean;
   readonly runner: RemoteStatusRunner;
   readonly link: TrunkLinkStatus | null;
   /** What the owner must do for the link to open; `null` when nothing is asked. */
@@ -136,9 +139,7 @@ export function readRemoteControlStatus(options: RemoteControlStatusOptions): Re
   const allowlist = readShareAllowlist(scope);
   const serving = readRemoteControlServingState(options.root);
 
-  // A store that cannot be read is reported as "no share visible", never as
-  // "nothing is shared": the enforcement state above carries the doubt, and a
-  // reader must not conclude the workstation is clean from an unreadable file.
+  // The serving latch and the readability of the grant file are independent.
   const shares: RemoteStatusShare[] = allowlist.ok
     ? allowlist.file.entries.map((entry) => ({
         sid: entry.sid,
@@ -150,6 +151,8 @@ export function readRemoteControlStatus(options: RemoteControlStatusOptions): Re
     : [];
 
   return {
+    automaticStart: automaticStartEnabled(env, options.root),
+    ...(!allowlist.ok && { allowlistUnavailable: true }),
     runner: {
       owned: lockOwner !== null,
       owner: lockOwner,
@@ -166,7 +169,7 @@ export function readRemoteControlStatus(options: RemoteControlStatusOptions): Re
       byFile: flag.kill,
       ...(flag.at !== undefined ? { at: flag.at } : {})
     },
-    enforcement: serving.serving ? "committed" : "committed-cleanup-unconfirmed",
+    enforcement: serving.serving || serving.reason === "down" ? "committed" : "committed-cleanup-unconfirmed",
     serving: {
       serving: serving.serving,
       reason: serving.reason ?? null,
@@ -203,9 +206,19 @@ export function remoteControlStatusLine(status: RemoteControlStatus): string {
       : status.link.clockQualified
         ? `clock=qualified:${status.link.utcErrorBoundMs ?? 0}ms`
         : `clock=unqualified:${status.link.clockRefusalReason ?? "unknown"}`;
-  const shares = `shares=${status.shares.length}`;
+  const verified = status.link?.state === "ready" && status.link.clockQualified === true;
+  const withheld = status.shares.length === 0 ? 0 : verified ? status.link?.withheldShares : undefined;
+  const prefix = status.automaticStart ? "autostart=on " : "";
+  const explanation = status.link?.noNative ? "No native terminal is running, so these sessions stay private." :
+    "Sharing requires a verified native terminal and permission.";
+  const shares = status.allowlistUnavailable
+    ? prefix + "shares=unknown (Cannot read the share list. Sharing is blocked.)"
+    : !status.automaticStart ? `shares=${status.shares.length}`
+    : prefix + `grants=${status.shares.length}` + (withheld === undefined ? " (waiting for verification)" :
+      withheld ? ` not-shared=${withheld} (${explanation})` : "");
   const kill = status.kill.killed ? "kill=set" : "kill=clear";
-  const enforcement = status.enforcement === "committed" ? "enforcement=committed" : "enforcement=cleanup-unconfirmed";
+  const enforcement = status.allowlistUnavailable ? "enforcement=unknown" :
+    status.enforcement === "committed" ? "enforcement=committed" : "enforcement=cleanup-unconfirmed";
   // P2-1: a latched runner is the one state where the line must carry the way
   // out, not just the state -- otherwise the operator is told "cleanup
   // unconfirmed" and left to guess what clears it.

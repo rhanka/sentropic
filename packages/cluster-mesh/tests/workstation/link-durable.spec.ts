@@ -325,10 +325,12 @@ it.each([75, 6500])('scans past a %i ms revocation sync even when timers run bef
   expect(open).toHaveBeenCalledTimes(1);
 });
 
-it('does not acknowledge a kill if the share denial cannot be synced after the flag', async () => {
+// A list already empty on disk denies every share. The kill has no other denial to sync.
+it.each([true, false])('acknowledges a kill only if no share denial fails to sync after the flag (one share=%s)', async shared => {
   const { box, store, send, sent } = await rollingLink();
   const shares = resolveShareAllowlistFilePath(store);
-  expect(revokeAllShareOptIns(store).ok).toBe(true);
+  const share = { ...store, sid: nativeCatalogueSid('demo'), hostGeneration: 'g', incarnation: 'i' };
+  expect((shared ? setShareOptIn(share) : revokeAllShareOptIns(store)).ok).toBe(true);
   const seen: boolean[] = [];
   io.sync.mockImplementation(path => {
     if (path.startsWith(join(shares, '..', '.tmp-'))) {
@@ -338,10 +340,10 @@ it('does not acknowledge a kill if the share denial cannot be synced after the f
   });
   send('kill', { killId: 'stop' });
   rmSync(box.env.XDG_RUNTIME_DIR!, { recursive: true });
-  expect(sent).toEqual([]);
-  expect(seen).toEqual([true]);
+  expect(sent).toEqual(shared ? [] : ['bye']);
+  expect(seen).toEqual(shared ? [true] : []);
   expect(readRemoteControlKillFlag(box.root).kill).toBe(true);
-  expect(JSON.parse(readFileSync(shares, 'utf8')).entries).toEqual([]);
+  expect(JSON.parse(readFileSync(shares, 'utf8')).entries).toHaveLength(shared ? 1 : 0);
 });
 
 it('syncs revocations before publication and preserves the higher revision on old writes', async () => {

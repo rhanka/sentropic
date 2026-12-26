@@ -3,10 +3,12 @@ import { fileURLToPath } from "node:url";
 import { inspectTempUsage } from "../temp-usage.js";
 import { createDiagnosticWriter } from "./diagnostic-log.js";
 import { currentIdentity, observeProcess } from "../handover/admission.js";
+import { conductorRootForPath } from "../governance/conductor.js";
 import { authorizeMcpVibeDelegation, liveWorkspaceSessions, preflightMcpRunAuthorization } from "../governance/vibe-delegation.js";
 import { handleDriveConsent, CONSENT_TOOLS } from "../drive/consent-tools.js";
 import { resolve } from 'node:path';
 import { createLocalStore, type LocalStore } from "../local-files/store.js";
+import { canonicalAddress } from "../local-files/paths.js";
 import { hasSubcontractorJournal } from "../subcontractors/grants.js";
 import type { SubcontractorOptions } from "../subcontractors/service.js";
 
@@ -98,7 +100,7 @@ import {
 
 import { appendJsonlPrivate, h2aTrustAuditPath } from "../onboarding-core.js";
 import { randomUUID } from "node:crypto";
-import { H2A_SESSION_DEFAULT_HEARTBEAT_INTERVAL_MS } from "../../session.js";
+import { H2A_SESSION_DEFAULT_HEARTBEAT_INTERVAL_MS, isSessionExpired } from "../../session.js";
 import {
   executeH2aRunWithAsyncSpawn,
   createH2aRunLauncher,
@@ -742,6 +744,17 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
     return { signer, sessionId: status.sessionId, generation: status.attemptId };
   }
 
+  function conductorQueryArgs(args: Record<string, unknown> | undefined) {
+    if (typeof args?.workspaceId !== "string" || args.workspacePath !== undefined) return args;
+    const caller = quarantineCaller();
+    if (!caller) return args;
+    const session = sessions.list().find(s => s.sessionId === caller.sessionId && s.instance === caller.signer.instance);
+    if (!session?.workspace?.path || session.mirroredAt !== undefined || isSessionExpired(session) ||
+        canonicalAddress(session.workspace.id) !== canonicalAddress(args.workspaceId)) return args;
+    const workspacePath = conductorRootForPath(session.workspace.id, session.workspace.path);
+    return workspacePath ? { ...args, workspacePath } : args;
+  }
+
   function callIdentityQuarantine(args: Record<string, unknown> = {}): McpToolResult | McpErrorResult {
     const { apply, slots } = args;
     if (Object.keys(args).some(key => key !== "apply" && key !== "slots") ||
@@ -948,7 +961,7 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
           { run: args => callToolUnfenced("h2a_run", args, context), signal: context?.signal,
             ...options.agentSwitch, store, provider, transport }, options.focusEnv, quarantineCaller));
       case "h2a_conductor":
-        return handleConductor(store.paths.root, args as never);
+        return handleConductor(store.paths.root, conductorQueryArgs(args) as never);
       case "h2a_conductor_claim":
         return handleConductorClaim(store.paths.root, args as never, {
           identity: identityStatus(), provider, transport,
@@ -1117,7 +1130,7 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
         // `h2a_conductor` is IDENTITY_INDEPENDENT_TOOLS, so needsActivation() is always
         // false and guardIdentity() always passes: only the fenced path's retry() is owed.
         options.identity?.retry();
-        return guardIdentity(name, args) ?? handleConductorAsync(store.paths.root, args as never);
+        return guardIdentity(name, args) ?? handleConductorAsync(store.paths.root, conductorQueryArgs(args) as never);
       });
     }
     if (needsActivation(name, args)) {
@@ -1148,7 +1161,7 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
       if (name === "h2a_session_close") {
         return withoutLockOwnership(() => handleSessionCloseAsync(sessions, args as never));
       }
-      if (name === "h2a_conductor") return handleConductorAsync(store.paths.root, args as never);
+      if (name === "h2a_conductor") return handleConductorAsync(store.paths.root, conductorQueryArgs(args) as never);
       if (name === "h2a_conductor_claim") return handleConductorClaimAsync(store.paths.root, args as never,
         { identity: identityStatus(), env: options.focusEnv, provider, transport });
       if (name === "h2a_conductor_release") return handleConductorReleaseAsync(store.paths.root, args as never);
