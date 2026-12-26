@@ -18,15 +18,15 @@ one bounded witness per invocation and leave native approvals alone.
   launch. Keep the server private and check the live route before and after reads.
 
 Preserve unrelated hook groups and remove only these entries on deactivation.
-The h2a runtime loader supplies `readRemoteCaptureSelection(root, signal)`
-to Cluster Mesh. This callback is trusted workstation code. It authenticates the
-producer, verifies the foreground CLI and active main selection, pins the boot,
-executable, cwd, transport or confined transcript and refuses ambiguous ownership.
-Issue no selection when the authenticated producer expires, switches or ends.
-The same launch must be reachable from the consent command and the serving worker.
-Bind each receiver to the launched process. A payload's PID, path or session ID
-is only a witness to compare against the independently verified selection.
+Use `launchRemoteCapture(context, argv)` from
+`@sentropic/cluster-mesh/workstation/capture-launcher`. Activation requires a
+version-qualified child-only plan and independently observed main selection.
+The host supplies kernel peer credentials, an OS lock and local authorization.
+The launcher checks the live foreground process and compares the challenged
+witness against the independent selection.
 
-The runtime also provides `readRemoteCaptureEvidence(target)` for installed
-capabilities. Supply the observed binding and each bit's own current receipt.
-This is separate from the selection callback and also applies to Codex and Vibe.
+Install the callbacks from `createRemoteCapturePorts(context)` in the local
+runtime for consent and serving. Both processes use the same private runtime
+directory and target identity. The evidence callback uses per-bit test receipts
+for the exact installed tuple. The launcher returns unavailable in the absence
+of a qualified activation plan.
