@@ -19,10 +19,103 @@
 - [x] `BRSH-EX1` — Include the private header package in the existing standalone image and test build contexts. No runtime installation. Revert the context changes to roll back with the shared imports.
 
 ## Plan / Todo
-- [ ] Assemble the private header and wire Pages first.
+- [x] Assemble the private header and wire Pages first.
 - [ ] Merge the completed Remote screen branch, then mount the same header.
 - [ ] Verify phone captures in French with both color schemes.
 
+---
+
+# Feature: Remote one-passkey conversation (`feat/remote-one-passkey-screens`)
+
+## Branch Scope Boundaries
+- **Allowed Paths**: `BRANCH.md`, `packages/remote/src/ui/**`, `packages/remote/tests/**`, `packages/remote/equivalence.json`
+- **Forbidden Paths**: `Makefile`, `docker-compose*.yml`, `packages/remote/src/server/**`, `packages/remote/src/broker/**`
+- **Conditional Paths**: None
+
+## Plan / Todo
+- [x] Read the sign-in control hint and remove the routine ceremony from the screen.
+- [x] Move stop into the account menu and keep its confirmation and recovery.
+- [x] Fit the phone composer to the visual viewport and simplify chat states.
+- [ ] Prove the French phone flows and write the integration contract in the lane report.
+
+---
+
+# Feature: Remote shared sessions in PortfolioPane (`feat/remote-pane-a0`)
+
+## Objective
+- [x] Start from `proof/pane-a0` at `7470522651`. Remove the proof entry, browser fixture, data and private build recipe. No new wire data, role or portfolio.
+
+## Scope / Guardrails
+- [x] Single branch, make only, isolated `test-remote-pane-a0`, one pinned container, two CPUs, two test processes, no exposed ports, image build or push.
+
+## Branch Scope Boundaries
+- **Allowed Paths**: `BRANCH.md`, `packages/chat-ui/**`, `packages/remote/src/ui/**`, `packages/remote/tests/**`, `packages/remote/build.mjs`, `packages/remote/scripts/candidate-gate.sh`, `packages/remote/README.md`, `packages/remote/package.json`, `packages/remote/Makefile`, `packages/remote/Dockerfile`, `packages/remote/equivalence.json`, `Makefile`, `.github/workflows/ci.yml`, `package-lock.json`
+- **Forbidden Paths**: `docker-compose*.yml`, `.cursor/rules/**`, `packages/remote/src/broker/**`, `packages/remote/src/server/**`
+- **Conditional Paths**: root build, lock and workflow changes under BRA0-EX1 only
+
+## Feedback Loop
+- [x] BRA0-EX1. The published archive needs a compiled pane and external CSS. Build them with locked peers, align the version in the root lock and qualify the correct archive in CI. Revert the build and qualification changes with the export.
+
+## Plan / Todo
+- [x] Render pane rows and activity with the published AgentRow and ScopePanel.
+- [x] Keep app row activation select-only and explicitly opt Remote into opening available conversations.
+- [x] Enforce the pane selection treatment with a computed-style browser regression.
+- [x] Keep hierarchy rows inside their containers and give the folded-children counter a trailing gutter at 390 px.
+- [x] Match the 12 px production chat text and 11 px details. Keep 16 px in the composer on iOS Safari.
+- [x] Capture the engineering portfolio, workspaces and delegations at 390 px and desktop in French light and dark. Capture the shared catalogue separately.
+- [x] Merge `main` with the reader screen of #1354. The new head leads back to the pane, and its tests open a session with the explicit action.
+- [x] Distinguish automatic status motion from the scroll cue and assert that the cue disappears at the last row.
+- [x] Register the two component-scoped disclosure classes and pin the updated catalogue assertion.
+- [x] Translate the title and the activity labels, show list overflow, check the last row after a swipe and capture both locales and palettes. Reject a second design system in the page.
+- [x] Open activity at 30% by default, allow resizing from 20% to 50%, and verify the single design system in the compiled pane.
+- [x] Build chat-ui 1.4.0 with the locked DOM peers and verify the Svelte version, source, runtime count and property exclusion. Registry version 1.3.0.
+- [x] Qualify design-system-svelte 0.74.0 alongside the existing peer range. Use a direct npm alias in private Remote to avoid the optional Cluster Mesh 0.34 peer conflict.
+- [x] Retire the proof recipe after the guarded pack passed on the real chat-ui target.
+- [x] Use the standalone lock for the published pane build. Check the alias identity and exact version in the image contract.
+- [x] Keep the UI archive in candidates/page and check its version in standalone, workspace, packed and image builds. The server tools use only server dependencies.
+- [x] Compare literal row keys and save activity height only after keyboard or pointer adjustment. Test keyboard focus and untouched storage.
+- [x] BRA0-EX2. Inventory the real image filesystem at smoke time to catch page dependencies. Revert the inventory with its smoke assertion. Independently reject Svelte version drift in the DOM sink test.
+- [x] Expose display-only groups and page labels without requiring a portfolio. Fit the rail to its host and keep one title.
+- [x] Indent groups and share one row style with and without roles. Gate the separate open target by session capability.
+- [x] Separate tab coverage from empty results, hide absent actions and unknown states. Keep keyboard tab navigation.
+- [x] Reserve two lines for decision titles and full touch targets for actions. Test unknown, partial and unavailable activity.
+- [x] Project approved labels under workstation headings with opaque local keys. Only a published workspace ID within one workstation can group shares. Both activity sources stay unavailable.
+- [x] Keep group names independent of severity and preserve answer focus on updates with the same scope key.
+- [x] Keep the answered ID with its original scope until the row leaves. Reset only on a scope or tab change.
+- [x] Reuse the existing session signs, descriptions, unread marks and measurements inside the pane selection button.
+- [x] Mount the packed pane in the controlled workspace. Opening resolves a fresh binding from the published catalogue. Unmount with the page.
+- [x] Exercise the explicit open action in the catalogue, shell, drafts and step-up fixtures, including removed and replaced bindings.
+- [x] Drive the same open action for terminal, stop, language and recovery cases.
+- [x] Keep the Svelte document stable across DOM fixtures. Check workstation isolation, missing IDs, selection, preserved row focus and current annotations.
+- [x] Give usable phone sessions the full viewport below the toolbar. Keep the recovery guide when needed, contain drawer keyboard focus and check the explicit action in Chromium.
+- [x] Register the pane API and stylesheet in reference validation. Align the two version assertions and record the scoped CSS hooks.
+- [x] Enable both Entropic palettes with the published 0.23 stylesheet used by Svelte 0.74. Select the browser palette before mounting.
+- [x] Open and select a session on row activation. Keep group actions in the drawer, retain the scope and activity tab on return, and center the composer prompt at the existing production size.
+- [x] Replace the proof browser with the authenticated 360 by 640 session screen. Check touch targets, language, geometry and activity coverage. Adapt the candidate driver.
+- [x] Check split storage and sizing, isolated scroll, hostile text, drawer focus, the current draft and the reading position through both return paths.
+- [x] Keep the rail full height when every group is folded. Indent the session labels as well as the groups and distinguish the selected scope.
+- [x] Attach navigation keys to their buttons. Associate the focusable ARIA window splitter with its controlled region and expose the percentage.
+- [x] Pin the reproducible chat-ui 1.4.0 tarball at 6f952eb71d5c0b72… and document its source. Verify its exact name and SHA-256 before extraction in every build topology.
+- [x] Write the compiled Svelte version in the packed pane and read it from the page bundle in the DOM sink test. The hoisted workspace version no longer decides. Refuse a missing, different or second record.
+- [x] Exercise the explicit open in lock and resume tests, unmount before restoring the DOM globals, and check the seventh shell asset in an isolated build with the candidate manifest.
+- [x] Cover the pane, catalogue, image contract, login and phone in the existing suites. Verify the final commit and both 360 by 640 captures in the lane report.
+
+---
+
+# Fix Remote recovery and stop receipts (`fix/remote-site-lot-2712-a-r-o`)
+
+## Branch Scope Boundaries
+- **Allowed Paths**: `BRANCH.md`, `packages/remote/src/main.ts`, `packages/remote/src/server/**`, `packages/remote/tests/**`, `packages/remote/equivalence.json`, `packages/remote/Makefile`
+- **Forbidden Paths**: `packages/remote/src/ui/**`, `Makefile`, `.github/**`
+- **Conditional Paths**: none
+
+## Plan / Todo
+- [x] A — Publish committed generation before the permit reload and verify first link renewal.
+- [x] R — Verify refresh refusal precedence with missing control data.
+- [x] O — Select active receipts across releases and stale snapshots.
+- [x] O2 — Verify HTTP retry classification across the legacy stop replay.
+
+---
 # Feature: Read, answer and restart Claude sessions from Remote (`feat/remote-phone-answers-0530`)
 
 ## Objective

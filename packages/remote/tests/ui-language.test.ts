@@ -1,3 +1,4 @@
+import { openConversation } from './fixtures/ui/browser.ts';
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { test } from 'node:test';
@@ -204,6 +205,7 @@ test('a screen never mixes the two languages, before and after a change of langu
   }
   state([], { mode: 'full' });
   oneLanguage('a stop that is lifted');
+  button(root, messages['account.menu'].fr).click();
   button(root, messages['stop.all'].fr).click();
   button(root, messages['stop.confirm'].fr).click();
   oneLanguage('stopping');
@@ -214,12 +216,12 @@ test('a screen never mixes the two languages, before and after a change of langu
   socket.emit(snapshotPart(1, 'desk', 's1', [work]));
   socket.emit(snapshotEnd(2, 'desk', 's1'));
   oneLanguage('sessions');
-  button(root, work.name!).click();
+  openConversation(root, work.name!).click();
   socket.emit(opened);
   oneLanguage('terminal');
   socket.emit(snapshotPart(3, 'desk', 's2', [{ ...work, sid: 'session-2', name: '' }]));
   socket.emit(snapshotEnd(4, 'desk', 's2'));
-  button(root, messages['sessions.unnamed'].fr).click();
+  openConversation(root, messages['sessions.unnamed'].fr).click();
   oneLanguage('session without a name');
   assert.equal(root.querySelector('#terminal-heading')!.textContent, messages['sessions.unnamed'].fr);
   assert.equal(root.querySelector('st-chat-thread [role=log]')!.getAttribute('aria-label'), messages['pane.conversation'].fr);

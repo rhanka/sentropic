@@ -25,7 +25,7 @@ const initials = (email: string) => email.split('@')[0].split(/[^\p{L}\p{N}]+/u)
 
 /**
  * The one bar of the site, in the order of the design system: brand, services, then all the way
- * right safety, language and identity. Remote declares no service: their place is after the brand.
+ * right language and identity. Remote declares no service: their place is after the brand.
  */
 export function siteHeader(doc: Document, options: HeaderOptions) {
   const win = doc.defaultView;
@@ -44,14 +44,6 @@ export function siteHeader(doc: Document, options: HeaderOptions) {
   brand.append(Object.assign(make('img', 'st-appChrome__brandMark'), { src: '/assets/SENT-logo-squared.svg', alt: '' }), names);
   logo.append(brand);
   const end = make('div', 'st-appHeader__actions remote-bar-end');
-
-  // Safety: an icon and its words at every width, one tap to the review, never disabled.
-  const stop = Object.assign(make('button', 'st-button st-button--sm st-button--danger st-appChrome__safety remote-touch remote-stop'), { type: 'button' });
-  const stopText = make('span');
-  setText(stopText, 'stop.all');
-  setLabel(stop, 'stop.allName');
-  stop.append(icon(doc, 'siren'), stopText);
-  stop.addEventListener('click', () => { languages.close(); account.close(); options.stop(); });
 
   const locale = make('div', 'st-appChrome__localeWrap st-appChrome__menuWrap');
   const language = Object.assign(make('button', 'st-appChrome__control st-appHeader__control remote-touch'), { type: 'button' });
@@ -90,7 +82,14 @@ export function siteHeader(doc: Document, options: HeaderOptions) {
   }
   const failure = Object.assign(make('p', 'st-field__error remote-identity-text'), { hidden: true });
   failure.setAttribute('role', 'alert');
-  const leave = Object.assign(make('button', 'st-identityMenu__item remote-touch remote-line'), { type: 'button' });
+  const item = () => Object.assign(make('button', 'st-identityMenu__item remote-touch remote-line'), { type: 'button' });
+  const stop = item();
+  const stopText = make('span');
+  setText(stopText, 'stop.all');
+  setLabel(stop, 'stop.allName');
+  stop.append(icon(doc, 'siren'), stopText);
+  stop.addEventListener('click', () => { account.close(); options.stop(); });
+  const leave = item();
   const leaveText = make('span');
   setText(leaveText, 'account.signOut');
   leave.append(icon(doc, 'signOut'), leaveText);
@@ -106,12 +105,12 @@ export function siteHeader(doc: Document, options: HeaderOptions) {
       if (failed) setText(failure, 'account.signOutFailed');
     });
   });
-  panel.append(who, failure, make('div', 'st-identityMenu__divider'), leave);
+  panel.append(who, failure, make('div', 'st-identityMenu__divider'), stop, leave);
   menu.append(person, panel);
   const account = disclosure(person, panel);
   identity.append(menu);
 
-  end.append(stop, locale, identity);
+  end.append(locale, identity);
   bar.append(logo, end);
   root.append(bar);
 

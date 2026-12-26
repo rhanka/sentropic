@@ -168,7 +168,6 @@ export function threadView(parent: HTMLElement, older: (byHand: boolean) => void
     thread.assign({
       label: t(doc, 'pane.conversation'), messages: shown, loadingOlder: next.older === 'loading',
       hasOlder: next.older === 'unknown' ? undefined : !['none', 'refused'].includes(next.older),
-      olderNotice: next.older === 'refused' ? t(doc, 'chat.olderNone') : '',
       labels: {
         latest: t(doc, 'chat.latest'), newActivity: t(doc, 'chat.new'), loadingOlder: t(doc, 'chat.olderLoading'),
         older: t(doc, next.older === 'failed' ? 'chat.olderFailed' : 'chat.older'),
