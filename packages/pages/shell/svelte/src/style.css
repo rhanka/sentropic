@@ -265,3 +265,7 @@ main.reader .reader-error a {
   .workspace-header { grid-column: 1 / -1; }
   .panel.st-card { padding: var(--st-spacing-6); }
 }
+
+@media (max-width: 640px) {
+  .site-header .share-button { display: none; }
+}

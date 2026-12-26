@@ -21,12 +21,6 @@ const { metafile } = await build({
     setup(builder) {
       builder.onLoad({ filter: /\.svelte$/ }, async ({ path }) => {
         let source = await readFile(path, 'utf8');
-        if (path.endsWith('/@sentropic/design-system-svelte/dist/ThemeProvider.svelte')) {
-          // Keep the provider's theme scope. The pinned theme's published CSS is in shell.css.
-          const runtimeStyles = /  let css = \$derived\([^\n]+\);\r?\n<\/script>\s*<svelte:head>[\s\S]*?<\/svelte:head>/;
-          if (!runtimeStyles.test(source)) throw new Error('Recheck ThemeProvider stylesheet handling after updating the design system.');
-          source = source.replace(runtimeStyles, '</script>').replace('compileTheme, ', '');
-        }
         if (path.endsWith('/@sentropic/design-system-svelte/dist/Combobox.svelte')) {
           // The pinned component only supports local substring filtering and plain labels.
           const adaptations = [
@@ -65,7 +59,7 @@ const componentImports = Object.keys(metafile.outputs['dist/shell.js'].inputs)
 await build({
   absWorkingDir: app,
   stdin: {
-    contents: [...componentImports, '@import "./shell/svelte/src/style.css";'].join('\n'),
+    contents: [...componentImports, '@import "../site-header/src/phone-menu.css";', '@import "./shell/svelte/src/style.css";'].join('\n'),
     loader: 'css',
     resolveDir: app,
   },

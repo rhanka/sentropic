@@ -1,8 +1,7 @@
 <script lang="ts">
-  import { Alert, Badge, IconButton, Modal, OverflowMenu, ThemeProvider } from '@sentropic/design-system-svelte';
+  import { Alert, Badge, IconButton, Modal, OverflowMenu } from '@sentropic/design-system-svelte';
   import { Link2, MessageSquare } from '@lucide/svelte';
   import SharedHeader from '@sentropic/site-header';
-  import { entropicTheme } from '@sentropic/design-system-themes';
   import type { ReaderGate } from '../../../core/src/ports/pages.ts';
   import { artifactId, artifactPublication, loginUrl, logout, pageError, pages, siteLogin, type SiteAccount } from './api.ts';
   import { languagePreference, locale, setLocale, translate } from './locale.ts';
@@ -134,47 +133,44 @@
   {/if}
 {/snippet}
 
-<ThemeProvider theme={entropicTheme}>
-  {#snippet children()}
-    <div class="app-surface" class:reader-surface={reader}>
-      {#if !standalone}
-        <div class="page-chrome">
-          <SharedHeader product="Pages" logoSrc="/SENT-logo-squared.svg"
-            accountName={account ? account.displayName || account.email : undefined}
-            locale={$locale} languagePreference={$languagePreference} onLocaleChange={setLocale}
-            onSignIn={() => location.assign(loginUrl())} onSignOut={signOut}
-            services={reader && (gate?.commentsEnabled || canShareAction) ? services : undefined} />
-          {#if page}
-            <div class="page-tools">
-              <span class="page-title" title={page.title}>{page.title}</span>
-              <OverflowMenu items={actions} dense triggerLabel={$translate('Actions de la page', 'Page actions')} />
-            </div>
-          {/if}
+<div class="app-surface" class:reader-surface={reader}>
+  {#if !standalone}
+    <div class="page-chrome">
+      <SharedHeader product="Pages" logoSrc="/SENT-logo-squared.svg"
+        accountName={account ? account.displayName || account.email : undefined}
+        locale={$locale} languagePreference={$languagePreference} onLocaleChange={setLocale}
+        onSignIn={() => location.assign(loginUrl())} onSignOut={signOut}
+        onShare={reader && canShareAction ? () => { sharingOpen = true; } : undefined}
+        services={reader && (gate?.commentsEnabled || canShareAction) ? services : undefined} />
+      {#if page}
+        <div class="page-tools">
+          <span class="page-title" title={page.title}>{page.title}</span>
+          <OverflowMenu items={actions} dense triggerLabel={$translate('Actions de la page', 'Page actions')} />
         </div>
-      {/if}
-
-      {#if error || copyStatus}
-        <div class="header-feedback">
-          {#if error}<Alert tone="error" title={error} />{:else}<Alert tone="success" title={copyStatus} />{/if}
-        </div>
-      {/if}
-
-      {#if reader}<Reader bind:gate bind:panelOpen={commentsOpen} bind:openThreadCount={openCommentCount} {accountReady} onLegacyAccount={(current) => { account = current; }} />{:else}<Upload {accountReady} />{/if}
-
-      {#if sharingOpen && managedArtifactId && page && gate?.owner}
-        <Sharing pageId={managedArtifactId} title={page.title} author={page.author} owner={gate.owner}
-          moderation={!!account?.artifacts && !gate.owner.isYou} onclose={() => { sharingOpen = false; }} />
-      {/if}
-      {#if versionOpen && managedArtifactId && page && gate?.owner?.isYou && account?.artifacts}
-        <ArtifactPublication pageId={managedArtifactId} pageTitle={page.title} readOnly={account.readOnly}
-          browserUpload={account.browserUpload} onclose={() => { versionOpen = false; }}
-          onpublished={() => location.assign('/p/' + managedArtifactId)} />
-      {:else if versionOpen && managedArtifactId && page && gate?.owner?.isYou && !account?.readOnly}
-        <Modal open title={$translate('Publier une nouvelle version', 'Publish a new version')}
-          closeLabel={$translate('Fermer', 'Close')} dismissible={!versionBusy} onclose={() => { if (!versionBusy) versionOpen = false; }}>
-          <PublishVersion pageId={managedArtifactId} pageTitle={page.title} bind:busy={versionBusy} onpublished={() => location.reload()} />
-        </Modal>
       {/if}
     </div>
-  {/snippet}
-</ThemeProvider>
+  {/if}
+
+  {#if error || copyStatus}
+    <div class="header-feedback">
+      {#if error}<Alert tone="error" title={error} />{:else}<Alert tone="success" title={copyStatus} />{/if}
+    </div>
+  {/if}
+
+  {#if reader}<Reader bind:gate bind:panelOpen={commentsOpen} bind:openThreadCount={openCommentCount} {accountReady} onLegacyAccount={(current) => { account = current; }} />{:else}<Upload {accountReady} />{/if}
+
+  {#if sharingOpen && managedArtifactId && page && gate?.owner}
+    <Sharing pageId={managedArtifactId} title={page.title} author={page.author} owner={gate.owner}
+      moderation={!!account?.artifacts && !gate.owner.isYou} onclose={() => { sharingOpen = false; }} />
+  {/if}
+  {#if versionOpen && managedArtifactId && page && gate?.owner?.isYou && account?.artifacts}
+    <ArtifactPublication pageId={managedArtifactId} pageTitle={page.title} readOnly={account.readOnly}
+      browserUpload={account.browserUpload} onclose={() => { versionOpen = false; }}
+      onpublished={() => location.assign('/p/' + managedArtifactId)} />
+  {:else if versionOpen && managedArtifactId && page && gate?.owner?.isYou && !account?.readOnly}
+    <Modal open title={$translate('Publier une nouvelle version', 'Publish a new version')}
+      closeLabel={$translate('Fermer', 'Close')} dismissible={!versionBusy} onclose={() => { if (!versionBusy) versionOpen = false; }}>
+      <PublishVersion pageId={managedArtifactId} pageTitle={page.title} bind:busy={versionBusy} onpublished={() => location.reload()} />
+    </Modal>
+  {/if}
+</div>
