@@ -16,7 +16,7 @@ JOINT_PAGES_DIR ?= $(JOINT_REPO_DIR)/packages/pages
 JOINT_HEADER_DIR = $(abspath $(JOINT_PAGES_DIR)/../site-header)
 JOINT_HEADER_MOUNT_SPEC = type=bind,source=$(JOINT_HEADER_DIR),target=/site-header,readonly
 JOINT_HEADER_MOUNT = $(if $(wildcard $(JOINT_HEADER_DIR)/package.json),--mount "$(JOINT_HEADER_MOUNT_SPEC)")
-JOINT_TESTS = $(if $(SCOPE),$(patsubst apps/joint/%,%,$(SCOPE)),$(patsubst $(JOINT_DIR)/%,%,$(wildcard $(JOINT_DIR)/tests/*.test.ts)))
+JOINT_TESTS = $(if $(SCOPE),$(patsubst apps/joint/%,%,$(SCOPE)),$(patsubst $(JOINT_DIR)/%,%,$(wildcard $(JOINT_DIR)/tests/*.test.ts $(JOINT_DIR)/tests/*.spec.ts)))
 # Limits of the container, to run the suites on as little as a pod has: JOINT_LIMITS="--cpus=1.5 --memory=1g".
 JOINT_LIMITS ?=
 # How many times the memory suite fills each function; empty means the default of the suite.
