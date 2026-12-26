@@ -346,8 +346,8 @@ for (const theme of ['light', 'dark'] as const) for (const device of ['phone', '
     }, { modulePath, fixture: engineeringPane, signLabels: paneSignLabels.fr });
 
     const conductor = target.locator('[data-row="agent:dev/sent-tech-design-system/Menu au clavier"] > .line')
-      .locator('.st-agentRow[data-decision="blocking"]');
-    assert.equal(await conductor.count(), 1);
+      .locator('.st-agentRow');
+    assert.equal(await conductor.getAttribute('data-decision'), 'blocking');
     const capture = async (state: string) => {
       await page.mouse.move(0, 0);
       await page.evaluate(() => document.fonts.ready.then(() => undefined));
@@ -357,6 +357,23 @@ for (const theme of ['light', 'dark'] as const) for (const device of ['phone', '
     await capture('folded');
     await target.getByRole('button', { name: 'Développer Menu au clavier', exact: true }).click();
     await target.locator("[data-decision=awaiting]").waitFor();
+    if (device === 'phone') {
+      const tree = target.locator('[data-zone=tree]');
+      assert.deepEqual(await tree.locator('[data-row], .st-agentRow, .st-agentRow > button:visible').evaluateAll(rows => rows.flatMap(row => {
+        const { left, right } = row.getBoundingClientRect();
+        const parent = row.parentElement!.getBoundingClientRect();
+        return left < parent.left - 0.5 || right > parent.right + 0.5
+          ? [{ row: row.closest('[data-row]')?.getAttribute('data-row'), left, right, parentLeft: parent.left, parentRight: parent.right }]
+          : [];
+      })), [], 'rows fit their containers');
+
+      const counter = conductor.locator('.st-agentRow__count');
+      assert.equal(await counter.innerText(), '3');
+      const [treeBox, counterBox] = await Promise.all([tree.boundingBox(), counter.boundingBox()]);
+      assert.ok(treeBox && counterBox);
+      assert.ok(treeBox.x + treeBox.width - counterBox.x - counterBox.width >= 11.5,
+        'the child counter clears the drawer edge by at least 12 px');
+    }
     await target.getByRole('button', { name: 'Relecture du menu', exact: true }).click();
     assert.equal(await target.getByRole('button', { name: 'Relecture du menu', exact: true }).getAttribute('aria-current'), 'true');
     await target.getByText('Rendre le focus au bouton').waitFor();

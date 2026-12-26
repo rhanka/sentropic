@@ -171,6 +171,7 @@
   </li>
 {/snippet}
 <style>
+  nav:has(.remote) { padding-inline-end: var(--st-spacing-3, .75rem); }
   nav:has(.remote) ul { list-style: none; padding: 0; margin: 0; }
   nav:has(.remote) .remote > ul { padding-inline-start: .625rem; }
   .remote > button {
