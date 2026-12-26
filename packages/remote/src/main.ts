@@ -839,9 +839,9 @@ export function createMondayRemoteRuntime(
     tenantId: config.tenantId,
     ownerUserId: config.ownerUserId,
     audit,
-    onLogout: (siteSessionId) => {
+    onLogout: (siteSessionId, expiresAt) => {
       liveAuth?.forgetSession(siteSessionId);
-      server.logout(siteSessionId);
+      server.logout(siteSessionId, expiresAt);
     },
     kill: async ({ orderId, revokeKey, siteSessionId }): Promise<KillWireResult> => {
       const prior = controlState.receipt?.(orderId);

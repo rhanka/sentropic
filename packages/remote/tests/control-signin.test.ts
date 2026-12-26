@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { BrowserFrame } from '../src/broker/protocol.ts';
-import { controlledPages, minute, settle } from './fixtures/broker/controlled-pages.ts';
+import { controlledPages, minute, second, settle } from './fixtures/broker/controlled-pages.ts';
+import { Socket, terminal } from './fixtures/broker/scenario.ts';
 
 // Contract B acceptance (CONTRACT-B.md §7), broker side: routine control
 // (send, stop the turn, answer a card) follows the server-verified passkey
@@ -50,6 +51,35 @@ test('the grant expires at the earlier of the site session and the v1 deadline',
   assert.equal(owner.socket.last('conn.state').grantExpiresAtMs, v1, 'the v1 deadline wins when earlier');
 });
 
+test('the write-ahead control intent identifies the site login that authorized it', async () => {
+  const h = controlledPages();
+  const { owner } = await h.inControl();
+  const intent = h.receipts.find(({ event }) => event === 'term-ctl-intent');
+  assert.ok(intent?.opId);
+  assert.equal(intent.connectionId, owner.id);
+  assert.equal(intent.jti, h.session.loginJti);
+});
+
+test('concurrent acquires on two terminals share the connection grant', async () => {
+  const h = controlledPages();
+  const owner = h.page();
+  const node = h.workstation();
+  owner.open(node);
+  owner.open(node, second, 3);
+  const firstIntent = h.hold('term-ctl-intent');
+  const firstAcquire = owner.take();
+  owner.send({ t: 'term.ctl', ch: 3, ...second, action: 'acquire' });
+  await firstAcquire;
+  await firstIntent.go();
+  const acquires = node.socket.all('term.ctl').filter(({ action }) => action === 'acquire');
+  assert.deepEqual(acquires.map(({ sid }) => sid).sort(), [terminal.sid, second.sid].sort());
+  for (const { ch, sid } of acquires) {
+    const identity = sid === second.sid ? second : terminal;
+    node.receive({ t: 'term.ctl.state', ch, ...identity, state: 'granted', epoch: 1 });
+  }
+  assert.deepEqual(owner.socket.all('term.ctl.state').map(({ state }) => state), ['granted', 'granted']);
+});
+
 test('a session the server did not verify as a passkey sign-in is refused, with no challenge', async () => {
   const h = controlledPages();
   const stranger = h.page(undefined, { ...h.session, passkeyVerified: false });
@@ -69,13 +99,26 @@ test('after sign-out the connection is ended and nothing more is forwarded', asy
   const h = controlledPages();
   const { node, owner } = await h.inControl();
   const before = node.socket.all('term.ctl').filter(({ action }) => action === 'acquire').length;
-  h.broker.logout(h.session.siteSessionId);
+  h.broker.logout(h.session.siteSessionId, h.session.expiresAt);
   assert.equal(owner.socket.closed, 'session-ended');
   await owner.take();
   await settle();
   assert.equal(node.socket.all('term.ctl').filter(({ action }) => action === 'acquire').length, before);
   await owner.type(1);
   assert.equal(h.typed(node), 0);
+});
+
+test('logout refuses an already authorized upgrade even with no browser registered yet', () => {
+  const h = controlledPages();
+  h.broker.logout(h.session.siteSessionId, h.session.expiresAt);
+  const connect = (session = h.session) => h.broker.connectBrowser(session, new Socket<BrowserFrame>());
+  assert.equal(connect(), undefined);
+  assert.ok(connect({ ...h.session, siteSessionId: 'another-sign-in' }));
+  h.clock.advance(h.session.expiresAt - h.clock.now() - 1);
+  assert.equal(connect(), undefined);
+  h.clock.advance(1);
+  assert.equal(connect(), undefined, 'the original upgrade has now expired');
+  assert.ok(connect({ ...h.session, expiresAt: h.clock.now() + minute }), 'the logout entry has expired');
 });
 
 test('after the site session expires the connection ends and a fresh connect is refused', async () => {
