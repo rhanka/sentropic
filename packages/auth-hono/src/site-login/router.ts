@@ -26,7 +26,6 @@ import type {
   StepUpAuthorization,
   StepUpBinding,
   StepUpProof,
-  StepUpProofErrorCode,
   StepUpPurpose,
 } from './types.js';
 

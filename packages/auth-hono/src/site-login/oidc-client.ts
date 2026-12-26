@@ -20,11 +20,11 @@ export interface VerifiedIdToken {
 }
 
 export class OidcError extends Error {
-  constructor(
-    readonly code: string,
-    message: string,
-  ) {
+  readonly code: string;
+
+  constructor(code: string, message: string) {
     super(message);
+    this.code = code;
     this.name = 'OidcError';
   }
 }
