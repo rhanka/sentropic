@@ -12,9 +12,9 @@ import { REST_MS } from '../../src/ui/ds/chat-thread.ts';
 import { PHONE, liveBrowser, swipe } from '../fixtures/live/chromium.ts';
 import { workstation } from '../fixtures/live/peers.ts';
 import { capabilities } from '../fixtures/ui/site.ts';
-import { pageOf, saveReport, tape, weeklyReport } from '../fixtures/ui/tape.ts';
+import { menuReview, menuSession, pageOf, saveMenuTest, tape } from '../fixtures/ui/tape.ts';
 
-const name = 'Weekly report';
+const name = 'Menu review';
 const fr = (key: MessageKey) => messages[key].fr;
 
 /** The session of `events` opened with a tap. `ready` comes before it, once the page is there. */
@@ -67,20 +67,20 @@ const shows = (page: Page, text: string) => page.evaluate((words) => {
 }, text);
 
 test('should show the lines of a change and of a written file, and the whole path of each request', async (t) => {
-  const folder = '/home/zoe/projects/weekly-report/packages/charts/src/components/legend/';
-  const before = ['const days = rows.slice(-6);', "const title = 'The six days before the one that the person has chosen';", 'return draw(days, title);'];
-  const after = ['const days = rows.slice(-7);', "const title = 'The seven days that end with the one that the person has chosen';", 'return draw(days, title);'];
-  const written = ['# Legend', '', 'It shows "seven" days, and the name of each one in the language of the person who reads.', '\tnpm run legend'];
+  const folder = '/home/zoe/projects/design-system/packages/components/src/primitives/menu/';
+  const before = ['closeMenu();', "const message = 'The menu is closed but focus stays on the hidden item';", 'return announce(message);'];
+  const after = ['closeMenu(); trigger.focus();', "const message = 'The menu is closed and focus is back on its trigger';", 'return announce(message);'];
+  const written = ['# Menu focus', '', 'Press "Escape" to close the menu and return focus to the button that opened it.', '\tmake test-ui SCOPE=menu'];
   const turn = tape('changes');
-  turn.user('Show seven days in the legend.');
-  turn.tool('edit', 'Edit', { replace_all: false, file_path: folder + 'legend-of-the-week.ts', old_string: before.join('\n'), new_string: after.join('\n') }, 'File updated.');
+  turn.user('Restore focus after Escape and document the keyboard behavior.');
+  turn.tool('edit', 'Edit', { replace_all: false, file_path: folder + 'restore-focus-on-close.ts', old_string: before.join('\n'), new_string: after.join('\n') }, 'File updated.');
   turn.tool('write', 'Write', { file_path: folder + 'README.md', content: written.join('\n') }, 'File created.');
-  turn.tool('read', 'Read', { file_path: folder + 'legend.css', offset: 10, limit: 5 }, '10→.legend');
+  turn.tool('read', 'Read', { file_path: folder + 'menu.css', offset: 10, limit: 5 }, '10→.menu-trigger');
   turn.done();
   const { page, conversation, call, open } = await opened(t, turn.events);
 
   await open('Edit');
-  assert.equal(await shows(page, folder + 'legend-of-the-week.ts'), true, 'the whole path of the changed file');
+  assert.equal(await shows(page, folder + 'restore-focus-on-close.ts'), true, 'the whole path of the changed file');
   assert.deepEqual(await call('Edit').getByRole('deletion').allInnerTexts(), before.slice(0, 2), 'the old lines');
   assert.deepEqual(await call('Edit').getByRole('insertion').allInnerTexts(), after.slice(0, 2), 'the new lines');
   for (const line of [...before, ...after]) assert.equal(await shows(page, line), true, line);
@@ -94,7 +94,7 @@ test('should show the lines of a change and of a written file, and the whole pat
   await open('Write');
 
   await open('Read');
-  assert.equal(await shows(page, folder + 'legend.css'), true, 'the whole path of the file that was read');
+  assert.equal(await shows(page, folder + 'menu.css'), true, 'the whole path of the file that was read');
   await open('Edit');
   await open('Write');
   assert.doesNotMatch(await conversation.innerText(), /\\n|\{"|"(?:file_path|old_string|new_string|content)"/, 'nothing that only a program reads');
@@ -102,22 +102,22 @@ test('should show the lines of a change and of a written file, and the whole pat
 
 test('should write out what an eye cannot see in a call, on its line and in what it asks for', async (t) => {
   const turn = tape('hidden');
-  turn.user('Remove the old chart.');
-  turn.tool('clean', 'Bash', { command: 'rm \u202egvs.dlo\u202c # chart', description: 'Remove\u200b the chart' }, 'done');
+  turn.user('Remove the old menu test.');
+  turn.tool('clean', 'Bash', { command: 'rm \u202etset.dlo\u202c # menu', description: 'Remove\u200b the menu' }, 'done');
   turn.done();
   const { page, conversation } = await opened(t, turn.events);
-  const command = 'rm \\u202egvs.dlo\\u202c # chart';
+  const command = 'rm \\u202etset.dlo\\u202c # menu';
   await conversation.getByRole('button', { name: ['Bash', command, fr('chat.tool.completed')].join(' · '), exact: true }).tap({ timeout: 5_000 });
-  for (const text of [command, 'Remove\\u200b the chart']) assert.equal(await shows(page, text), true, text);
+  for (const text of [command, 'Remove\\u200b the menu']) assert.equal(await shows(page, text), true, text);
   await page.screenshot({ path: '/shots/phone-unseen.png' });
 });
 
 test('should keep the place of who reads the lines of a file while it is written', async (t) => {
-  const line = (day: number) => `day ${day}: the total of its sales`;
-  const request = JSON.stringify({ file_path: 'data/days.txt', content: Array.from({ length: 90 }, (_, at) => line(at + 1)).join('\n') });
-  const turn = tape('days');
-  turn.user('Write one line for each day.');
-  turn.emit('tool_call_start', { tool_call_id: 'w', name: 'Write', args: request.slice(0, request.indexOf('day 60') + 9) });
+  const line = (check: number) => `check ${check}: the menu focus result`;
+  const request = JSON.stringify({ file_path: 'tests/focus-results.txt', content: Array.from({ length: 90 }, (_, at) => line(at + 1)).join('\n') });
+  const turn = tape('checks');
+  turn.user('Write one line for each focus check.');
+  turn.emit('tool_call_start', { tool_call_id: 'w', name: 'Write', args: request.slice(0, request.indexOf('check 60') + 11) });
   const { open: answer, hold } = past();
   const { page, desk, conversation, thread, call, open } = await opened(t, turn.events, hold);
   await open('Write');
@@ -131,7 +131,7 @@ test('should keep the place of who reads the lines of a file while it is written
   // What the page says by itself, above the conversation, comes meanwhile.
   answer();
   await conversation.getByText(fr('chat.olderNone'), { exact: true }).waitFor({ timeout: 5_000 });
-  desk.goOn([{ type: 'tool_call_delta', streamId: 'days', sequence: turn.events.length + 1, data: { tool_call_id: 'w', delta: request.slice(request.indexOf('day 60') + 9) } }]);
+  desk.goOn([{ type: 'tool_call_delta', streamId: 'checks', sequence: turn.events.length + 1, data: { tool_call_id: 'w', delta: request.slice(request.indexOf('check 60') + 11) } }]);
   await frame.getByText(line(90), { exact: true }).waitFor({ state: 'attached', timeout: 5_000 });
   await page.screenshot({ path: '/shots/phone-being-written.png' });
   assert.deepEqual(await place(), before, 'the same line, at the same place');
@@ -141,11 +141,11 @@ test('should keep the place of who reads the lines of a file while it is written
 
 test('should open the line under the finger, also when it is the last one in sight', async (t) => {
   const turn = tape('files');
-  turn.user('Read each file of the report.');
-  for (let at = 1; at <= 40; at++) turn.tool('file-' + at, 'Read', { file_path: `data/day-${at}.csv` }, 'day,total');
+  turn.user('Read the trace from each menu focus check.');
+  for (let at = 1; at <= 40; at++) turn.tool('file-' + at, 'Read', { file_path: `traces/focus-${at}.log` }, 'event,target');
   turn.done();
   const { page, conversation, thread, call } = await opened(t, turn.events);
-  const line = (at: number) => conversation.getByRole('button', { name: `Read · day-${at}.csv` });
+  const line = (at: number) => conversation.getByRole('button', { name: `Read · focus-${at}.log` });
   const latest = conversation.getByRole('button', { name: fr('chat.latest') });
   await line(40).waitFor();
   const { x, y, width, height } = (await thread.boundingBox())!;
@@ -179,7 +179,7 @@ test('should open the line under the finger, also when it is the last one in sig
 });
 
 test('should say nothing of the session while the phone is without a network', async (t) => {
-  const session = await opened(t, weeklyReport());
+  const session = await opened(t, menuReview());
   const { page } = session;
   const answer = page.getByText('All three checks passed.');
   await answer.waitFor();
@@ -207,9 +207,9 @@ const placeOf = (page: Page, text: string) => page.evaluate((words) => {
 }, text);
 
 test('should keep the line under the eyes of who reads when the phone comes back while Claude still writes', async (t) => {
-  const line = (day: number) => `Day ${day}: what changed, and its total.`;
+  const line = (day: number) => `Run ${day}: focus restored after Escape.`;
   const turn = tape('days');
-  turn.user('Say what changed on each day.');
+  turn.user('Summarize each menu focus check.');
   const days = (from: number, to: number) => { for (let day = from; day <= to; day++) turn.emit('content_delta', { delta: `- ${line(day)}\n` }); };
   days(1, 60);
   const session = await opened(t, turn.events);
@@ -235,9 +235,9 @@ test('should keep the line under the eyes of who reads when the phone comes back
 });
 
 test('should keep the lines of a long answer that the phone does not get again, and the one under the eyes of who reads', async (t) => {
-  const line = (day: number) => `Day ${day}: what changed, and its total.`;
+  const line = (day: number) => `Run ${day}: focus restored after Escape.`;
   const turn = tape('days');
-  turn.user('Say what changed on each day.');
+  turn.user('Summarize each menu focus check.');
   let last = 0;
   const goOn = (days: number) => { for (const end = last + days; last < end;) turn.emit('content_delta', { delta: `- ${line(++last)}\n` }); };
   goOn(60);
@@ -270,8 +270,8 @@ test('should keep the lines of a long answer that the phone does not get again, 
 });
 
 test('should keep the line under the eyes of who reads after a missing part, when a newer reading brings this part', async (t) => {
-  const line = (day: number) => `Day ${day}: what changed, and its total.`;
-  /** These days as one answer of the workstation, under the name that it gives to it. */
+  const line = (day: number) => `Run ${day}: focus restored after Escape.`;
+  /** These checks as one answer of the workstation, under the name that it gives to it. */
   const days = (name: string, from: number, to: number) => {
     const turn = tape(name);
     for (let day = from; day <= to; day++) turn.emit('content_delta', { delta: `- ${line(day)}\n` });
@@ -305,7 +305,7 @@ test('should keep the line under the eyes of who reads after a missing part, whe
 test('should leave the terminal to a person who types there when its conversation is known only then', async (t) => {
   let come = () => {};
   const known = new Promise<void>((resolve) => { come = resolve; });
-  const { page, desk, conversation, confirmPasskey } = await opened(t, weeklyReport(),
+  const { page, desk, conversation, confirmPasskey } = await opened(t, menuReview(),
     (ready) => ready.route('**/bootstrap*', async (route) => { await known; await route.continue(); }));
   const popup = page.waitForEvent('popup', { timeout: 5_000 });
   await page.getByRole('button', { name: fr('control.take'), exact: true }).tap();
@@ -317,12 +317,12 @@ test('should leave the terminal to a person who types there when its conversatio
   await page.keyboard.type('make ');
   come();
   await conversation.getByText('All three checks passed.').waitFor({ state: 'attached', timeout: 5_000 });
-  await page.keyboard.type('chart');
+  await page.keyboard.type('test-ui');
   await page.screenshot({ path: '/shots/phone-conversation-ready.png', animations: 'disabled' });
   assert.deepEqual([await terminal.isVisible(), await conversation.isVisible()], [true, false], 'the terminal is not taken away');
   assert.equal(await bar.getByText(fr('pane.chatReady')).isVisible(), true, 'and the page says that the conversation is there');
-  while (desk.typed().length < 'make chart'.length) await desk.next('term.in');
-  assert.equal(desk.typed(), 'make chart');
+  while (desk.typed().length < 'make test-ui'.length) await desk.next('term.in');
+  assert.equal(desk.typed(), 'make test-ui');
   await page.getByRole('button', { name: fr('pane.conversation'), exact: true }).tap();
   await conversation.getByText('All three checks passed.').waitFor({ timeout: 2_000 });
 });
@@ -331,16 +331,16 @@ test('should leave the terminal to a person who types there when its conversatio
 for (const [length, lines] of [['that fits on the screen', 1], ['that scrolls', 60]] as const) {
   test('should say by itself, once, what cannot be read above a conversation ' + length, async (t) => {
     const before = tape('before');
-    before.user('List the files of the report.');
-    before.words('One file for each day of the year.\n'.repeat(lines));
+    before.user('List the menu test files.');
+    before.words('One trace for each menu focus check.\n'.repeat(lines));
     before.done();
     const { open, hold } = past();
     const { page, conversation, thread } = await opened(t, [...before.events, ...tape('short').events], hold);
-    await page.getByText('One file for each day of the year.').waitFor();
+    await page.getByText('One trace for each menu focus check.').waitFor();
     const { x, y, width, height } = (await thread.boundingBox())!;
     const above = () => thread.evaluate((node) => node.scrollTop);
     for (let gesture = 0; gesture < 8 && await above() > 0; gesture++) await swipe(page, { x: x + width / 2, y: y + 20 }, { y: height - 60 });
-    const first = page.getByText('List the files of the report.');
+    const first = page.getByText('List the menu test files.');
     const reading = await first.boundingBox();
     open();
     const said = conversation.getByText('ne peuvent pas être lus ici');
@@ -356,9 +356,9 @@ for (const [length, lines] of [['that fits on the screen', 1], ['that scrolls', 
 
 /** The end of what Claude asks: the workstation never says how it was answered. */
 const answeredThere = (events: readonly ChatEvent[]) =>
-  ({ type: 'status', streamId: 'report', sequence: events.length + 1, data: { state: 'approval_resolved', displayId: 'save', outcome: 'cancelled' } }) as ChatEvent;
+  ({ type: 'status', streamId: 'menu-approval', sequence: events.length + 1, data: { state: 'approval_resolved', displayId: 'save', outcome: 'cancelled' } }) as ChatEvent;
 const ASKS = 'Claude demande ton accord';
-const QUESTION = 'Do you want to create weekly.svg?\r\n> 1. Yes\r\n  2. Yes, for this whole session\r\n  3. No, and tell Claude what to do';
+const QUESTION = 'Do you want to create menu-focus.spec.ts?\r\n> 1. Yes\r\n  2. Yes, for this whole session\r\n  3. No, and tell Claude what to do';
 const written = (page: Page, words: string) => page.locator('.xterm-rows > div', { hasText: words });
 /** What the bars of a browser leave of the screen of a phone. */
 const short = (page: Page) => page.setViewportSize({ width: PHONE.viewport.width, height: 740 });
@@ -380,14 +380,14 @@ const deaf = (page: Page) => page.evaluate(() => {
 });
 
 test('should say what Claude asks, lead to the terminal with control in one tap, and leave nothing once it is answered', async (t) => {
-  const events = saveReport();
+  const events = saveMenuTest();
   const { page, desk, conversation, confirmPasskey } = await opened(t, events, async (ready) => { await short(ready); await deaf(ready); });
   const request = conversation.getByRole('group', { name: ASKS, exact: true });
   await request.waitFor({ timeout: 5_000 });
-  assert.deepEqual((await request.innerText()).split(/\n+/), [ASKS, 'Create the weekly sales chart?', 'reports/weekly.svg', 'Répondre dans le terminal']);
+  assert.deepEqual((await request.innerText()).split(/\n+/), [ASKS, 'Create the menu focus test?', 'tests/menu-focus.spec.ts', 'Répondre dans le terminal']);
   await page.screenshot({ path: '/shots/phone-request.png', animations: 'disabled' });
 
-  desk.output('Saving the chart.\r\n'.repeat(30) + QUESTION);
+  desk.output('Writing the menu focus test.\r\n'.repeat(30) + QUESTION);
   const popup = page.waitForEvent('popup', { timeout: 5_000 });
   await request.getByRole('button').tap();
   await page.locator('#terminal-output').waitFor({ timeout: 2_000 });
@@ -409,15 +409,15 @@ test('should say what Claude asks, lead to the terminal with control in one tap,
   await page.screenshot({ path: '/shots/phone-request-answered.png', animations: 'disabled' });
   assert.equal(await page.locator('#terminal-output').isVisible(), false, 'the conversation is back by itself');
   assert.equal(await request.count(), 0);
-  assert.doesNotMatch(await conversation.innerText(), /Décision|annulée|reports\/weekly\.svg/, 'nothing stays in its place');
+  assert.doesNotMatch(await conversation.innerText(), /Décision|annulée|tests\/menu-focus\.spec\.ts/, 'nothing stays in its place');
   assert.equal(await conversation.getByRole('textbox').evaluate((node) => node === document.activeElement), false, 'nor opens the keyboard');
 });
 
 test('should lead to the question also from the lines that a person went to above it', async (t) => {
-  const { page, desk, conversation } = await opened(t, saveReport(), short);
+  const { page, desk, conversation } = await opened(t, saveMenuTest(), short);
   const answer = conversation.getByRole('group', { name: ASKS, exact: true }).getByRole('button');
   await answer.waitFor({ timeout: 5_000 });
-  desk.output('Saving the chart.\r\n'.repeat(120) + QUESTION);
+  desk.output('Writing the menu focus test.\r\n'.repeat(120) + QUESTION);
   await page.getByRole('button', { name: fr('pane.terminal'), exact: true }).tap();
   await written(page, '1. Yes').waitFor({ timeout: 2_000 });
   const screen = page.locator('#terminal-output');
@@ -435,11 +435,11 @@ test('should lead to the question also from the lines that a person went to abov
 
 /** A request on a short phone, and its question in the terminal. */
 async function asking(t: TestContext) {
-  const session = await opened(t, saveReport(), short);
+  const session = await opened(t, saveMenuTest(), short);
   const { page, desk, conversation } = session;
   const request = conversation.getByRole('group', { name: ASKS, exact: true }).getByRole('button');
   await request.waitFor({ timeout: 5_000 });
-  desk.output('Saving the chart.\r\n'.repeat(30) + QUESTION);
+  desk.output('Writing the menu focus test.\r\n'.repeat(30) + QUESTION);
   const key = page.getByRole('button', { name: '1', exact: true });
   const offer = (name: MessageKey) => page.locator('[slot=header-actions]').getByRole('button', { name: fr(name), exact: true });
   return {
@@ -482,7 +482,7 @@ test('should leave the person in the terminal when their finger moved its lines 
   await desk.next('term.in');
   const screen = page.locator('#terminal-output');
   const { x, y, width } = (await screen.boundingBox())!;
-  desk.goOn([answeredThere(saveReport())]);
+  desk.goOn([answeredThere(saveMenuTest())]);
   await swipe(page, { x: x + 0.8 * width, y: y + 60 }, { x: -160 });
   // Longer than the page waits before it goes back by itself.
   await page.waitForTimeout(1_500);
@@ -519,14 +519,14 @@ test('should say that another one has control, next to the keys, and which butto
 });
 
 for (const view of ['conversation', 'terminal']) test(`should offer to start over above the ${view} to who comes back to the page while the window of the passkey is still open`, async (t) => {
-  const { page, desk, provider, conversation, confirmPasskey } = await opened(t, weeklyReport(), short);
+  const { page, desk, provider, conversation, confirmPasskey } = await opened(t, menuReview(), short);
   // Before it is known, whoever takes control stays in the terminal, and the bar says more than the words of the passkey.
   await conversation.getByText('All three checks passed.').waitFor({ timeout: 5_000 });
   // A window that shows something else than the pages of the provider stays bound to this one, which waits for it.
   provider.cuts = false;
   const bar = page.locator('[slot=header-actions]');
   const field = (name: MessageKey) => conversation.getByRole('button', { name: fr(name), exact: true });
-  const text = view === 'conversation' ? 'Then the month' : '';
+  const text = view === 'conversation' ? 'Then check Tab' : '';
   if (text) await conversation.getByRole('textbox').fill(text);
   else await bar.getByRole('button', { name: fr('pane.terminal'), exact: true }).tap();
   const take = text ? field('terminal.takeSend') : bar.getByRole('button', { name: fr('control.take'), exact: true });
@@ -556,7 +556,7 @@ for (const view of ['conversation', 'terminal']) test(`should offer to start ove
 
 test('should say that a stop never left when its control does not come, and who has it', async (t) => {
   const turn = tape('go');
-  turn.user('Count the sales.');
+  turn.user('Check the menu focus.');
   turn.words('I am reading the file.');
   const { page, desk, conversation, confirmPasskey } = await opened(t, turn.events, short);
   desk.says.control = 'refused-held';
@@ -678,11 +678,11 @@ test('should lose the Ctrl-C alone, and say so, when an older workstation refuse
 });
 
 test('should keep the text of the terminal when a question comes before control, and say so', async (t) => {
-  const events = saveReport();
+  const events = saveMenuTest();
   const { page, desk, confirmPasskey } = await opened(t, events.slice(0, -1), short);
   await page.getByRole('button', { name: fr('pane.terminal'), exact: true }).tap();
-  desk.output('Saving the chart.\r\n'.repeat(30));
-  await written(page, 'Saving the chart.').first().waitFor({ timeout: 2_000 });
+  desk.output('Writing the menu focus test.\r\n'.repeat(30));
+  await written(page, 'Writing the menu focus test.').first().waitFor({ timeout: 2_000 });
   const panel = page.locator('#terminal-panel');
   const field = panel.getByRole('textbox', { name: fr('terminal.sendLine'), exact: true });
   await field.fill('Then send it to the team');
@@ -705,7 +705,7 @@ test('should keep the text of the terminal when a question comes before control,
 });
 
 test('should keep the text of the terminal when the site tells a question that the screen does not show yet', async (t) => {
-  const session = await opened(t, weeklyReport(), short);
+  const session = await opened(t, menuReview(), short);
   const { page, desk, conversation, confirmPasskey } = session;
   await conversation.getByText('All three checks passed.').waitFor({ timeout: 5_000 });
   await page.getByRole('button', { name: fr('pane.terminal'), exact: true }).tap();
@@ -720,7 +720,7 @@ test('should keep the text of the terminal when the site tells a question that t
     { streamId: 'view:1', eventType: 'status', sequence: 1, data: capabilities },
     ...stories.flatMap((story) => pageOf(story).map((event, at) => ({ ...event, sequence: at + 1 }))),
   ] });
-  const tellings = [said(saveReport()), said(weeklyReport(), saveReport())];
+  const tellings = [said(saveMenuTest()), said(menuReview(), saveMenuTest())];
   let again = () => {};
   await page.route('**/bootstrap*', (route) => route.fulfill({ json: tellings.shift() }));
   await page.route('**/stream*', async (route) => {
@@ -737,7 +737,7 @@ test('should keep the text of the terminal when the site tells a question that t
   assert.deepEqual([desk.count('term.in'), await field.inputValue()], [0, 'Then send it to the team']);
   assert.equal(await inSight(kept), true);
   again();
-  await conversation.getByText('Save the chart in the reports folder.').waitFor({ state: 'attached', timeout: 5_000 });
+  await conversation.getByText('Add a regression test for Escape.').waitFor({ state: 'attached', timeout: 5_000 });
   await send('terminal.send');
   const { dataB64 } = await desk.next('term.in');
   assert.equal(Buffer.from(String(dataB64), 'base64').toString(), 'Then send it to the team', 'the page shows the question now');
@@ -746,13 +746,13 @@ test('should keep the text of the terminal when the site tells a question that t
 test('should keep the answer to a long request in reach, and all of its text', async (t) => {
   // As long as the workstation sends them.
   const long = (text: string) => text.repeat(150).slice(0, 2_990) + ' LAST WORD';
-  const [command, detail] = [long('make chart DAY=1 && '), long('Draw one chart for each day. ')];
-  const { page, conversation } = await opened(t, saveReport({ toolName: 'Bash', target: command, detail }), short);
+  const [command, detail] = [long('make test-ui SCOPE=menu-1 && '), long('Check focus after closing the menu. ')];
+  const { page, conversation } = await opened(t, saveMenuTest({ toolName: 'Bash', target: command, detail }), short);
   const request = conversation.getByRole('group', { name: ASKS, exact: true });
   await request.waitFor({ timeout: 5_000 });
   await page.screenshot({ path: '/shots/phone-request-long.png', animations: 'disabled' });
   assert.equal(await inSight(request), true, 'from its title to its button');
-  for (const [text, part] of [[detail, request.getByText('Draw one chart')], [command, request.locator('pre')]] as const) {
+  for (const [text, part] of [[detail, request.getByText('Check focus')], [command, request.locator('pre')]] as const) {
     assert.equal(await part.textContent(), text);
     const { x, y, width, height } = (await part.boundingBox())!;
     await swipe(page, { x: x + width / 2, y: y + height - 10 }, { y: 20 - height });
@@ -763,8 +763,8 @@ test('should keep the answer to a long request in reach, and all of its text', a
 
 test('should say where the rest of a plan is, next to the way there, when the workstation cuts it', async (t) => {
   // Of a plan it sends 3,000 bytes, then the name of the tool in place of a reason.
-  const plan = Array.from({ length: 99 }, (_, at) => `${at + 1}. Draw the chart of day ${at + 1}.`).join('\n').slice(0, 2_850) + '…';
-  const { page, conversation } = await opened(t, saveReport({ toolName: 'ExitPlanMode', detail: 'ExitPlanMode', target: plan }), short);
+  const plan = Array.from({ length: 99 }, (_, at) => `${at + 1}. Run menu focus check ${at + 1}.`).join('\n').slice(0, 2_850) + '…';
+  const { page, conversation } = await opened(t, saveMenuTest({ toolName: 'ExitPlanMode', detail: 'ExitPlanMode', target: plan }), short);
   const request = conversation.getByRole('group', { name: fr('chat.ask.plan').replace('{agent}', 'Claude'), exact: true });
   await request.waitFor({ timeout: 5_000 });
   await page.screenshot({ path: '/shots/phone-plan-cut.png', animations: 'disabled' });
@@ -775,7 +775,7 @@ test('should say where the rest of a plan is, next to the way there, when the wo
 });
 
 test('should show no request while the link is cut: nobody knows whether it still waits', async (t) => {
-  const events = saveReport();
+  const events = saveMenuTest();
   const session = await opened(t, events);
   const { page, desk, conversation } = session;
   const request = conversation.getByRole('group', { name: ASKS, exact: true });
@@ -793,7 +793,7 @@ test('should show no request while the link is cut: nobody knows whether it stil
 });
 
 test('should offer no older messages when nothing came before', async (t) => {
-  const { page, conversation } = await opened(t, weeklyReport(), async (ready) => {
+  const { page, conversation } = await opened(t, menuReview(), async (ready) => {
     await ready.route('**/api/v1/chat/sessions/*/history*', (route) => route.fulfill({ json: { events: [], before: null, partial: false } }));
     await ready.evaluate(() => {
       Object.assign(window, { offered: 0 });
@@ -813,10 +813,10 @@ test('should offer no older messages when nothing came before', async (t) => {
 
 test('should show that older messages did not come, also after a cut, and load them on a tap', async (t) => {
   const friday = tape('friday');
-  friday.user('Which report goes out on Friday?');
-  friday.words('The weekly sales, with one chart.');
+  friday.user('What happens when Escape closes the menu?');
+  friday.words('The menu closes and loses keyboard focus.');
   friday.done();
-  const [question, ...answer] = weeklyReport();
+  const [question, ...answer] = menuReview();
   let down = true;
   const { open, answered } = past();
   const session = await opened(t, [question], (page) => page.route('**/api/v1/chat/sessions/*/history*', async (route) => {
@@ -824,7 +824,7 @@ test('should show that older messages did not come, also after a cut, and load t
     await route.fulfill(down ? { status: 503 } : { json: { events: pageOf(friday.events), before: null, partial: false } });
   }));
   const { page, thread, conversation, desk } = session;
-  const asked = conversation.getByText('Fix the weekly total and show me the chart.');
+  const asked = conversation.getByText('Fix the keyboard focus when the menu closes.');
   await asked.waitFor();
   const reading = await asked.boundingBox();
   open();
@@ -837,7 +837,7 @@ test('should show that older messages did not come, also after a cut, and load t
   await again.waitFor({ timeout: 5_000 });
   down = false;
   await again.tap();
-  await conversation.getByText('Which report goes out on Friday?').waitFor({ timeout: 5_000 });
+  await conversation.getByText('What happens when Escape closes the menu?').waitFor({ timeout: 5_000 });
   assert.equal(await conversation.getByRole('button', { name: /[Mm]essages précédents/ }).count(), 0, 'its first message is on screen');
   const empty = await thread.evaluate((log) => {
     log.scrollTop = 0;
@@ -848,7 +848,7 @@ test('should show that older messages did not come, also after a cut, and load t
 });
 
 test('should say which session is not shared any more when the phone goes back to the list', async (t) => {
-  const { page, desk, conversation } = await opened(t, weeklyReport(), short);
+  const { page, desk, conversation } = await opened(t, menuReview(), short);
   await conversation.getByText('All three checks passed.').waitFor({ timeout: 5_000 });
   desk.withdraw('shell-1');
   await page.getByText(fr('sessions.gone').replace('{name}', name), { exact: true }).waitFor({ timeout: 5_000 });
@@ -871,13 +871,13 @@ async function relay(page: Page, rows: Record<string, object>) {
 
 test('should show only the name of a session at work, what it does, its two views and one field around its conversation, on a phone of 360 px', async (t) => {
   // The words of the approved drawing: the sides and the heights below are its own.
-  const turn = tape('week');
-  turn.user('Le total de la semaine est faux. Corrige-le et montre-moi le graphique.');
-  turn.words('L’export oublie le lundi. Je vérifie les données et je corrige la période.');
-  turn.tool('read', 'Read', { file_path: 'ventes.csv' }, 'jour,total');
-  turn.tool('edit', 'Edit', { file_path: 'semaine.ts', old_string: 'rows.slice(-6)', new_string: 'rows.slice(-7)' }, 'OK');
-  turn.tool('test', 'Bash', { command: 'make test-export RAPPORT=semaine' }, '3 passed');
-  turn.words('Les sept jours font 1 284 ventes. Les trois vérifications passent.');
+  const turn = tape('menu');
+  turn.user('Le menu perd le focus après Échap. Peux-tu vérifier la navigation au clavier ?');
+  turn.words('Le menu se ferme mais le focus ne revient pas au bouton.');
+  turn.tool('read', 'Read', { file_path: 'src/menu.ts' }, 'function closeMenu() { menu.hidden = true; }');
+  turn.tool('edit', 'Edit', { file_path: 'src/menu.ts', old_string: 'closeMenu()', new_string: 'closeMenu(); trigger.focus()' }, 'OK');
+  turn.tool('test', 'Bash', { command: 'make test-ui SCOPE=menu' }, '3 passed');
+  turn.words('Le focus revient sur le bouton d’ouverture. Les trois vérifications passent.');
   turn.done();
   const { page, desk, conversation } = await unspoken(t, async (ready) => {
     await ready.setViewportSize({ width: 360, height: 800 });
@@ -886,7 +886,7 @@ test('should show only the name of a session at work, what it does, its two view
   // The page sees the first question come: nothing was said before it, and nothing keeps a place above it.
   const [question, ...answer] = turn.events;
   desk.share([question]);
-  await conversation.getByText('Le total de la semaine est faux.').waitFor({ timeout: 5_000 });
+  await conversation.getByText('Le menu perd le focus après Échap.').waitFor({ timeout: 5_000 });
   desk.goOn(answer);
   await conversation.getByText('Les trois vérifications passent.').waitFor({ timeout: 5_000 });
   const bar = page.locator('[slot=header-actions]');
@@ -914,7 +914,7 @@ test('should show only the name of a session at work, what it does, its two view
 });
 
 test('should give the field the rows of its text in a browser that gives it none, also when it comes back in sight', async (t) => {
-  const { page, conversation } = await opened(t, weeklyReport(), async (ready) => {
+  const { page, conversation } = await opened(t, menuReview(), async (ready) => {
     await ready.addInitScript(() => {
       const { supports } = CSS;
       CSS.supports = (...asked: string[]) => asked[0] !== 'field-sizing' && supports.apply(CSS, asked as [string]);
@@ -956,7 +956,7 @@ const session = (named: string, activity: string, more: object = {}) => ({
   name: named,
   summary: {
     activity, model: 'claude-opus-5-6', contextUsed: 38, quota: windows, seat: 47, messages: 2, gateway: 'off', jobs: { open: 3, attention: 2 },
-    lastProgressAt: now, lastLine: 'Le total compte maintenant les sept jours, et le graphique le montre.', ...more,
+    lastProgressAt: now, lastLine: 'Le focus revient maintenant au bouton d’ouverture après Échap.', ...more,
   },
 });
 /** Behind a gateway: neither quota nor seat, and another model can answer. */
@@ -967,7 +967,7 @@ const sessions = {
   stuck: session('Relire le contrat', 'stuck', { ...routed, gateway: 'rate-limited' }),
   stalled: session('Mettre à jour les exemples', 'stalled', routed),
   // The longest texts that a row can hold.
-  working: session('Rapport hebdomadaire des ventes de la région, avec le graphique des sept jours', 'working', {
+  working: session('Navigation clavier du menu, retour au bouton après fermeture par la touche Échap', 'working', {
     model: 'a-provider/' + 'm'.repeat(53), quota: ['five_hour', 'seven_day', 'spend_limit'].map((kind) => ({ kind, used: 100, reset: now + 3 * DAY })),
     seat: Number.MAX_SAFE_INTEGER, gateway: 'rate-limited', messages: 4096, jobs: { open: Number.MAX_SAFE_INTEGER, attention: Number.MAX_SAFE_INTEGER },
   }),
@@ -976,7 +976,7 @@ const sessions = {
   armed: session('Relève du matin', 'idle', { loop: 'armed', messages: 0, jobs: { open: 0, attention: 0 } }),
   idle: { name: 'Nouvelle session', summary: { activity: 'idle', loop: 'none' } },
   unknown: { name: 'Session d’un ancien poste', workStatus: 'unknown' },
-  finished: { ...session('Corriger le total', 'finished'), operable: false, workStatus: 'done' },
+  finished: { ...session('Rétablir le focus', 'finished'), operable: false, workStatus: 'done' },
 };
 
 /** What a screen reader says of a row after its name. */
@@ -1074,9 +1074,9 @@ test('should not ask to check the share of a session that has no message yet', a
   assert.doesNotMatch(await page.locator('body').innerText(), /[Vv]érifie/);
   const asked: string[] = [];
   page.on('request', (request) => { if (request.url().includes('/history')) asked.push(request.url()); });
-  const [question, ...answer] = weeklyReport();
+  const [question, ...answer] = menuReview();
   desk.share([question]);
-  await conversation.getByText('Fix the weekly total and show me the chart.').waitFor({ timeout: 5_000 });
+  await conversation.getByText('Fix the keyboard focus when the menu closes.').waitFor({ timeout: 5_000 });
   await page.waitForTimeout(REST_MS + 500);
   assert.deepEqual(asked, [], 'the page knows that nothing came before, and asks nobody');
   desk.goOn(answer);
@@ -1088,7 +1088,7 @@ test('should not ask to check the share of a session that has no message yet', a
 test('should say that what came before cannot be read, above a long conversation that is shared late', async (t) => {
   const { page, desk, conversation } = await unspoken(t);
   // The workstation opens it with its last turn: the ones before are too long to come with it.
-  desk.share(weeklyReport());
+  desk.share(menuReview());
   await conversation.getByText('All three checks passed.').waitFor({ timeout: 5_000 });
   await conversation.getByText(fr('chat.olderNone'), { exact: true }).waitFor({ timeout: 5_000 });
   await page.screenshot({ path: '/shots/phone-shared-late.png' });
@@ -1104,8 +1104,8 @@ const READ_MS = 1_000;
  * A request on a short phone whose site takes an answer. The workstation and the site of these tests take none yet: here the first
  * one says that it does, each request has a handle, and what the page sends is kept in `sent`.
  */
-async function answering(t: TestContext, ask = command('make chart DAY=a'), title = ASKS, example?: { title: string; prompt: string; reply: string }) {
-  const events = saveReport(ask, example);
+async function answering(t: TestContext, ask = command('make test-ui SCOPE=menu-a'), title = ASKS, example?: { title: string; prompt: string; reply: string }) {
+  const events = saveMenuTest(ask, example);
   const sent: { readonly approvalId: string; readonly argsDigest: string; readonly decision: string }[] = [];
   let reply = { status: 202, disposition: 'pending' };
   const session = await opened(t, events, async (page) => {
@@ -1158,7 +1158,7 @@ async function answering(t: TestContext, ask = command('make chart DAY=a'), titl
     return () => confirmPasskey(passkey);
   };
   let [last, at] = ['save', events.length];
-  const over = () => ({ type: 'status', streamId: 'report', sequence: ++at, data: { state: 'approval_resolved', displayId: last, outcome: 'cancelled' } }) as ChatEvent;
+  const over = () => ({ type: 'status', streamId: 'menu-approval', sequence: ++at, data: { state: 'approval_resolved', displayId: last, outcome: 'cancelled' } }) as ChatEvent;
   await request.waitFor({ timeout: 5_000 });
   await page.waitForTimeout(READ_MS);
   return {
@@ -1170,8 +1170,8 @@ async function answering(t: TestContext, ask = command('make chart DAY=a'), titl
     async next(name: string, more: object = {}) {
       const before = over();
       last = name;
-      desk.goOn([before, { ...events.at(-1)!, sequence: ++at, data: { ...events.at(-1)!.data, ...command('make chart DAY=' + name), displayId: name, toolCallId: name, ...more } } as ChatEvent]);
-      await request.getByText('make chart DAY=' + name, { exact: true }).waitFor({ timeout: 5_000 });
+      desk.goOn([before, { ...events.at(-1)!, sequence: ++at, data: { ...events.at(-1)!.data, ...command('make test-ui SCOPE=menu-' + name), displayId: name, toolCallId: name, ...more } } as ChatEvent]);
+      await request.getByText('make test-ui SCOPE=menu-' + name, { exact: true }).waitFor({ timeout: 5_000 });
     },
     /** Control without an answer: a phone gives it above the terminal. The card is then new under the finger again. `again`: the passkey is known. */
     async take(again = false) {
@@ -1289,7 +1289,7 @@ test('should send nothing when the key typed first: the card goes', async (t) =>
 });
 
 test('should say that a long request goes on, next to its answer, until its end was seen', async (t) => {
-  const { page, request, yes } = await answering(t, command('make chart DAY=1 && '.repeat(200) + 'echo LAST'));
+  const { page, request, yes } = await answering(t, command('make test-ui SCOPE=menu-1 && '.repeat(200) + 'echo LAST'));
   const more = request.getByText(fr('chat.answer.more'), { exact: true });
   const frame = request.getByRole('group', { name: 'Bash', exact: true }).first();
   await more.waitFor({ timeout: 5_000 });
@@ -1319,7 +1319,7 @@ test('should answer a question with one tap on an option, as the place that it h
 });
 
 test('should draw a sign that no one sees apart from the same letters typed in the command', async (t) => {
-  const { page, request } = await answering(t, command('rm -r "week 50\u00a0" # not "week 50\\u00a0"\r\nls\u3164-a \u202e# olleh'));
+  const { page, request } = await answering(t, command('rm -r "menu cache\u00a0" # not "menu cache\\u00a0"\r\nls\u3164-a \u202e# olleh'));
   const signs = request.getByRole('img');
   assert.deepEqual(await signs.evaluateAll((all) => all.map((sign) => sign.textContent + ' = ' + sign.getAttribute('aria-label'))),
     ['\\u00a0 = caractère invisible U+00A0', '\\r = caractère invisible U+000D', '\\u3164 = caractère invisible U+3164', '\\u202e = caractère invisible U+202E']);
@@ -1328,40 +1328,46 @@ test('should draw a sign that no one sees apart from the same letters typed in t
   assert.equal(await signs.first().evaluate((sign) => getComputedStyle(sign).borderInlineStartStyle), 'solid', 'a frame, which no letter has');
 });
 
-test('screen 19 keeps both decisions visible across sizes, themes and languages', async (t) => {
-  const example = { title: 'Rapport des ventes', prompt: 'Range le graphique dans le dossier des rapports.',
-    reply: 'Le graphique est prêt. J’ai besoin de ton accord pour lancer la commande.' };
-  const target = JSON.stringify({ command: 'cp semaine.svg rapports/', description: 'Copie le graphique dans les rapports' });
-  const { page, conversation } = await answering(t, { toolName: 'Bash', target, detail: 'Copie le graphique dans les rapports' }, ASKS, example);
+const phoneThemes = { fr: ['light', 'dark'], en: ['light'] } as const;
+const screen19Command = 'make test-ui SCOPE=menu';
+const screen19Request = ({ description }: { description: string }) => ({
+  toolName: 'Bash', target: JSON.stringify({ command: screen19Command, description }), detail: description,
+});
+
+async function chooseLanguage(page: Page, locale: 'fr' | 'en') {
+  await page.locator('.st-appChrome__localeWrap > button').tap();
+  await page.locator('#language-choices [lang=' + locale + ']').tap();
+  await page.waitForFunction(lang => document.documentElement.lang === lang, locale);
+}
+
+for (const locale of ['fr', 'en'] as const) test('screen 19 keeps both decisions visible across sizes and themes (' + locale + ')', async (t) => {
+  const example = menuSession[locale];
+  const { page, conversation } = await answering(t, screen19Request(example), ASKS, example);
   const colors = new Set<string>();
-  for (const locale of ['fr', 'en'] as const) {
-    if (locale === 'en') {
-      await page.locator('.st-appChrome__localeWrap > button').tap();
-      await page.locator('#language-choices [lang=en]').tap();
-    }
-    const card = conversation.locator('.st-chatPermission');
-    const choices = card.locator('.st-chatPermission__actions button');
-    const names = [messages['chat.answer.once'][locale], messages['chat.answer.no'][locale]];
-    await card.getByRole('button', { name: names[0] }).waitFor({ timeout: 5_000 });
-    assert.deepEqual(await choices.allTextContents(), names);
-    assert.equal(await conversation.getByRole('textbox').count(), 0);
-    assert.equal(await card.getByRole('status').count(), 1);
-    for (const colorScheme of ['light', 'dark'] as const) {
-      await page.emulateMedia({ colorScheme });
-      await page.waitForFunction(mode => document.documentElement.dataset.colorMode === mode, colorScheme);
-      colors.add(await page.evaluate(() => getComputedStyle(document.body).backgroundColor));
-      for (const [width, height] of [[360, 640], [360, 800], [412, 900], [768, 900], [1440, 900]]) {
-        await page.setViewportSize({ width, height });
-        await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
-        await page.screenshot({ path: `/shots/answers-${locale}-${width}x${height}-${colorScheme}.png`, animations: 'disabled' });
-        assert.equal(await inSight(card), true, [locale, colorScheme, width, height].join(' '));
-        assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
-        const [left, right] = await choices.evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().toJSON()));
-        assert.deepEqual([left.height, right.height, right.x - left.right, left.width], [48, 48, 8, right.width]);
-        if (width === 360) assert.deepEqual([left.x, right.right], [12, 348]);
-      }
+  if (locale === 'en') await chooseLanguage(page, locale);
+  const card = conversation.locator('.st-chatPermission');
+  const choices = card.locator('.st-chatPermission__actions button');
+  const names = [messages['chat.answer.once'][locale], messages['chat.answer.no'][locale]];
+  await card.getByRole('button', { name: names[0] }).waitFor({ timeout: 5_000 });
+  assert.deepEqual(await choices.allTextContents(), names);
+  assert.equal(await conversation.getByRole('textbox').count(), 0);
+  assert.equal(await card.getByRole('status').count(), 1);
+  for (const colorScheme of ['light', 'dark'] as const) {
+    await page.emulateMedia({ colorScheme });
+    await page.waitForFunction(mode => document.documentElement.dataset.colorMode === mode, colorScheme);
+    colors.add(await page.evaluate(() => getComputedStyle(document.body).backgroundColor));
+    for (const [width, height] of [[360, 640], [360, 800], [412, 900], [768, 900], [1440, 900]]) {
+      await page.setViewportSize({ width, height });
+      await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+      await page.screenshot({ path: `/shots/answers-${locale}-${width}x${height}-${colorScheme}.png`, animations: 'disabled' });
+      assert.equal(await inSight(card), true, [locale, colorScheme, width, height].join(' '));
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
+      const [left, right] = await choices.evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().toJSON()));
+      assert.deepEqual([left.height, right.height, right.x - left.right, left.width], [48, 48, 8, right.width]);
+      if (width === 360) assert.deepEqual([left.x, right.right], [12, 348]);
     }
   }
+
   assert.equal(colors.size, 2);
   await page.setViewportSize({ width: 360, height: 640 });
   const css = readFileSync(new URL('../../src/ui/chat/code.css', import.meta.url), 'utf8');
@@ -1370,7 +1376,7 @@ test('screen 19 keeps both decisions visible across sizes, themes and languages'
   await page.reload();
   await page.getByRole('button', { name: example.title, exact: true }).tap();
   await conversation.locator('.st-chatPermission__actions').waitFor({ timeout: 5_000 });
-  await page.screenshot({ path: '/shots/answers-large.png', animations: 'disabled' });
+  await page.screenshot({ path: '/shots/answers-large-' + locale + '.png', animations: 'disabled' });
   assert.equal(await conversation.locator('.st-chatPermission').evaluate(node => node.scrollWidth <= node.clientWidth), true);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 360);
 });
@@ -1396,22 +1402,15 @@ test('screen 19 exposes a keyboard refusal and its receipt in the accessibility 
   assert.equal(await status.evaluate(node => document.activeElement === node), true);
 });
 
-test('screen 19 shows each answer state at 360 × 640', async (t) => {
-  const example = { title: 'Rapport des ventes', prompt: 'Range le graphique dans le dossier des rapports.',
-    reply: 'Le graphique est prêt. J’ai besoin de ton accord pour lancer la commande.' };
-  const target = JSON.stringify({ command: 'cp semaine.svg rapports/', description: 'Copie le graphique dans les rapports' });
+for (const locale of ['fr', 'en'] as const) test('screen 19 shows each answer state at 360 × 640 (' + locale + ')', async (t) => {
+  const example = menuSession[locale];
   async function phone(t: TestContext) {
-    const session = await answering(t, { toolName: 'Bash', target, detail: 'Bash' }, ASKS, example);
+    const session = await answering(t, screen19Request(example), ASKS, example);
     const { page, conversation } = session;
     await page.setViewportSize({ width: 360, height: 640 });
-    async function language(locale: string) {
-      await page.locator('.st-appChrome__localeWrap > button').tap();
-      await page.locator('#language-choices [lang=' + locale + ']').tap();
-      await page.waitForFunction(lang => document.documentElement.lang === lang, locale);
-    }
     async function capture(state: string, key?: MessageKey) {
-      for (const [locale, colorScheme] of [['fr', 'light'], ['fr', 'dark'], ['en', 'light']] as const) {
-        if (locale === 'en') await language(locale);
+      if (locale === 'en') await chooseLanguage(page, locale);
+      for (const colorScheme of phoneThemes[locale]) {
         await page.emulateMedia({ colorScheme });
         await page.waitForFunction(mode => document.documentElement.dataset.colorMode === mode, colorScheme);
         const text = key ? conversation.getByText(messages[key][locale].replace('{agent}', 'Claude'), { exact: true })
@@ -1483,13 +1482,13 @@ test('screen 19 shows each answer state at 360 × 640', async (t) => {
         }
         if (state === 'waiting') {
           const fields = conversation.locator('.st-chatPermission .st-chatArgument');
-          assert.deepEqual(await fields.allTextContents(), [(locale === 'fr' ? 'Commande' : 'Command') + 'cp semaine.svg rapports/',
-            'DescriptionCopie le graphique dans les rapports']);
+          assert.deepEqual(await fields.allTextContents(), [(locale === 'fr' ? 'Commande' : 'Command') + screen19Command,
+            'Description' + example.description]);
         }
         assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 360);
         await page.screenshot({ path: '/shots/' + state + '-' + locale + '-' + colorScheme + '.png', animations: 'disabled' });
       }
-      await language('fr');
+      if (locale === 'en') await chooseLanguage(page, 'fr');
     }
     return { ...session, capture };
   }
@@ -1536,29 +1535,28 @@ test('screen 19 shows each answer state at 360 × 640', async (t) => {
   });
 });
 
-test('plain conversation at 360 × 640', async t => {
-  const events = saveReport({}, { prompt: 'Range le graphique dans le dossier des rapports.', reply: 'Le graphique est prêt.' });
+for (const locale of ['fr', 'en'] as const) test('plain conversation at 360 × 640 (' + locale + ')', async t => {
+  const example = menuSession[locale];
+  const events = saveMenuTest({}, { prompt: example.prompt, reply: example.plainReply });
   const { page, conversation } = await opened(t, events.slice(0, -1),
-    page => page.setViewportSize({ width: 360, height: 640 }), 'Rapport des ventes', 'idle');
+    page => page.setViewportSize({ width: 360, height: 640 }), example.title, 'idle');
   await conversation.getByRole('textbox').waitFor();
-  await conversation.getByText('Le graphique est prêt.').waitFor();
+  await conversation.getByText(example.plainReply, { exact: true }).waitFor();
   assert.equal(await conversation.locator('.st-chatMessage__pulse').count(), 0, 'no typing dot stays under the text');
   assert.equal(await conversation.getByRole('textbox').isDisabled(), true, 'at rest in viewing only, the field is inactive');
   const main = conversation.locator('st-chat-composer button');
   assert.deepEqual([await main.evaluate(node => node.dataset.icon), await main.isDisabled()], ['send', true], 'an arrow, never a square, when idle');
-  for (const [lang, colorScheme] of [['fr', 'light'], ['fr', 'dark'], ['en', 'light']] as const) {
-    if (lang === 'en') {
-      await page.locator('.st-appChrome__localeWrap > button').tap();
-      await page.locator('#language-choices [lang=en]').tap();
-    }
+  if (locale === 'en') await chooseLanguage(page, locale);
+  for (const colorScheme of phoneThemes[locale]) {
     await page.emulateMedia({ colorScheme });
     await page.waitForFunction(mode => document.documentElement.dataset.colorMode === mode, colorScheme);
-    await page.screenshot({ path: '/shots/plain-' + lang + '-' + colorScheme + '.png', animations: 'disabled' });
+    await page.screenshot({ path: '/shots/plain-' + locale + '-' + colorScheme + '.png', animations: 'disabled' });
   }
+  if (locale === 'fr') await chooseLanguage(page, 'en');
   const bar = page.locator('[slot=header-actions]');
   assert.equal(await bar.count(), 1);
   assert.equal(await bar.locator('.remote-back').isVisible(), true);
-  assert.equal(await bar.locator('.remote-name strong').innerText(), 'Rapport des ventes');
+  assert.equal(await bar.locator('.remote-name strong').innerText(), example.title);
   assert.equal(await bar.locator('.remote-work').isVisible(), true);
   const viewing = bar.getByText('Viewing only', { exact: true });
   assert.ok((await viewing.boundingBox())!.width > 40);
@@ -1578,7 +1576,7 @@ test('control actions use the same verb in both languages', () => {
 });
 
 for (const size of [100, 150]) test('terminal send fits at 360px with text at ' + size + '%', async t => {
-  const { page } = await opened(t, saveReport().slice(0, -1), async page => {
+  const { page } = await opened(t, saveMenuTest().slice(0, -1), async page => {
     await page.setViewportSize({ width: 360, height: 640 });
     const css = readFileSync(new URL('../../src/ui/chat/code.css', import.meta.url), 'utf8');
     await page.route(url => url.pathname === '/assets/chat-code.css', route =>

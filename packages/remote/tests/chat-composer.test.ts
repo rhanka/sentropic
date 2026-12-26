@@ -9,29 +9,29 @@ import { address, button, opened, work } from './fixtures/ui/browser.ts';
 import { conversation, readOnly } from './fixtures/ui/conversation.ts';
 import { same } from './fixtures/ui/same.ts';
 import { capabilities } from './fixtures/ui/site.ts';
-import { saveReport, tape, weeklyReport } from './fixtures/ui/tape.ts';
+import { saveMenuTest, tape, menuReview } from './fixtures/ui/tape.ts';
 
 const says = (key: keyof typeof messages) => messages[key].en;
 const nameOf = (node: Element) => node.getAttribute('aria-label');
 /** A turn that goes on. */
-const working = () => { const turn = tape('go'); turn.user('Count the sales.'); turn.words('I am reading the file.'); return turn; };
+const working = () => { const turn = tape('go'); turn.user('Check the menu focus.'); turn.words('I am reading the file.'); return turn; };
 
 test('one tap takes control and writes in the terminal, where this session is answered', async (t) => {
-  const { field, main, write, hint, grant, typed, applied, site, socket, root } = await conversation(t, { story: weeklyReport() });
+  const { field, main, write, hint, grant, typed, applied, site, socket, root } = await conversation(t, { story: menuReview() });
   assert.deepEqual([field.disabled, nameOf(main()), main().disabled], [false, says('terminal.takeSend'), true], 'nothing to send yet');
   const thread = root.querySelector('st-chat-thread')!;
   const ends = t.mock.method(thread, 'scrollToLatest').mock;
-  write('Now the month');
+  write('Now check Tab');
   main().focus();
   main().click();
   assert.equal(nameOf(main()), says('control.requesting'));
   assert.equal(socket.sent.filter((record) => record.t === 'term.ctl').length, 1);
   assert.equal(ends.callCount(), 0);
   grant();
-  assert.deepEqual([typed(), field.value, ends.callCount()], [['Now the month'], 'Now the month', 1], 'who writes reads the answer');
+  assert.deepEqual([typed(), field.value, ends.callCount()], [['Now check Tab'], 'Now check Tab', 1], 'who writes reads the answer');
   await applied(1);
   await applied(2);
-  assert.deepEqual([typed(), field.value, hint()], [['Now the month', '\r'], '', says('chat.applied')]);
+  assert.deepEqual([typed(), field.value, hint()], [['Now check Tab', '\r'], '', says('chat.applied')]);
   assert.equal(root.ownerDocument.activeElement?.tagName, 'TEXTAREA', 'the next text can be written');
   assert.deepEqual(site.asked('messages'), []);
   same(button(root, 'Send message'), main());
@@ -107,7 +107,7 @@ test('nothing leaves for a session that waits for an answer, even when it starts
   list(4, 'idle');
   await wait();
   assert.deepEqual([field.disabled, main().disabled, hint()], [false, false, kept], 'the draft stays ready while control is held');
-  await site.tell(saveReport());
+  await site.tell(saveMenuTest());
   main().click();
   assert.deepEqual(typed(), [], 'a permission has come, and the screen does not show it yet');
   await wait(QUIET_MS);
@@ -117,14 +117,14 @@ test('nothing leaves for a session that waits for an answer, even when it starts
 
 test('viewing an idle session disables the composer even while its last turn has no ending', async t => {
   const { main, field, write, list, wait } = await conversation(t, { story: working().events });
-  write('Count the next month.');
+  write('Check focus after Tab.');
   assert.deepEqual([field.disabled, main().dataset.icon], [false, 'stop']);
   list(3, 'idle');
   await wait();
   assert.deepEqual([field.disabled, main().dataset.icon, main().disabled], [true, 'send', true]);
   list(4, 'working');
   await wait();
-  assert.deepEqual([field.disabled, field.value], [false, 'Count the next month.']);
+  assert.deepEqual([field.disabled, field.value], [false, 'Check focus after Tab.']);
 });
 
 /** A text in the field of the terminal: its tap has asked for control. */
@@ -142,16 +142,16 @@ async function line(t: TestContext, story: readonly ChatEvent[] = []) {
 }
 /** The first request has its answer, and another one comes. */
 function another(displayId = 'other'): ChatEvent[] {
-  const asked = saveReport();
+  const asked = saveMenuTest();
   const { data, ...row } = asked.at(-1)!;
-  return [{ state: 'approval_resolved', displayId: data.displayId, outcome: 'allow' }, { ...data, displayId, target: 'reports/monthly.svg', expiresAt: Number(data.expiresAt) + 1 }]
+  return [{ state: 'approval_resolved', displayId: data.displayId, outcome: 'allow' }, { ...data, displayId, target: 'tests/menu-tab.spec.ts', expiresAt: Number(data.expiresAt) + 1 }]
     .map((said, at) => ({ ...row, sequence: asked.length + 1 + at, data: said }) as ChatEvent);
 }
 const questions: readonly [string, (page: Awaited<ReturnType<typeof line>>) => unknown, (readonly ChatEvent[])?][] = [
   ['the list tells', ({ list }) => list(3, 'waiting')],
-  ['the screen does not show yet', ({ site }) => site.tell(saveReport())],
-  ['takes the place of the one that was there', ({ site }) => site.tell(another()), saveReport()],
-  ['bears the name of the one that was there', ({ site }) => site.tell(another('save')), saveReport()],
+  ['the screen does not show yet', ({ site }) => site.tell(saveMenuTest())],
+  ['takes the place of the one that was there', ({ site }) => site.tell(another()), saveMenuTest()],
+  ['bears the name of the one that was there', ({ site }) => site.tell(another('save')), saveMenuTest()],
 ];
 for (const [name, ask, story] of questions) {
   test(`a text that waits for control never answers a question that ${name}: it stays, and the page says so`, async (t) => {
@@ -175,25 +175,25 @@ async function again({ site, wait }: Awaited<ReturnType<typeof line>>, turns: re
 }
 
 test('with control, a text of the terminal answers no question that the screen does not show yet', async (t) => {
-  const page = await line(t, weeklyReport());
+  const page = await line(t, menuReview());
   const { grant, applied, input, tap, beside, typed, wait } = page;
   grant();
   await applied(1);
   await applied(2);
-  input.value = 'Then the month';
-  await again(page, [...weeklyReport(), ...saveReport()]);
+  input.value = 'Then check Tab';
+  await again(page, [...menuReview(), ...saveMenuTest()]);
   tap();
-  assert.deepEqual([typed().slice(2), input.value, beside()], [[], 'Then the month', says('terminal.send.asked')]);
+  assert.deepEqual([typed().slice(2), input.value, beside()], [[], 'Then check Tab', says('terminal.send.asked')]);
   tap();
   assert.equal(typed().length, 2, 'a second tap has seen no more of it');
   await wait(QUIET_MS);
   tap();
-  assert.deepEqual([typed().slice(2), beside()], [['Then the month'], '']);
+  assert.deepEqual([typed().slice(2), beside()], [['Then check Tab'], '']);
 });
 
 test('a text of the terminal stays while the conversation is told again: a question can be on its way', async (t) => {
-  for (const turns of [weeklyReport(), []]) {
-    const page = await line(t, weeklyReport());
+  for (const turns of [menuReview(), []]) {
+    const page = await line(t, menuReview());
     const { grant, input, tap, beside, typed, wait, site } = page;
     await again(page);
     grant();
@@ -208,7 +208,7 @@ test('a text of the terminal stays while the conversation is told again: a quest
 });
 
 test('a text that waited for control stays when the conversation is cut meanwhile, and the next tap sends it', async (t) => {
-  const { grant, input, tap, beside, typed, site } = await line(t, weeklyReport());
+  const { grant, input, tap, beside, typed, site } = await line(t, menuReview());
   await site.cut();
   grant();
   assert.deepEqual([typed(), input.value, beside()], [[], 'In the other folder', says('terminal.send.unread')], 'nobody told the page of a question');
@@ -217,7 +217,7 @@ test('a text that waited for control stays when the conversation is cut meanwhil
 });
 
 test('a text leaves with control when it answers the question that was already there', async (t) => {
-  const { list, grant, typed } = await line(t, saveReport());
+  const { list, grant, typed } = await line(t, saveMenuTest());
   list(3, 'waiting');
   grant();
   assert.deepEqual(typed(), ['In the other folder'], 'the list tells the same question, later');
@@ -235,7 +235,7 @@ test('while the agent works a square takes the place of the arrow: it stops the 
   const turn = working();
   const { main, write, enter, grant, typed, applied, site, wait, field, hint } = await conversation(t, { story: turn.events });
   const told = turn.events.length;
-  write('Only the last week');
+  write('Only the Escape case');
   assert.deepEqual([main().dataset.icon, nameOf(main()), enter()], ['stop', says('chat.takeStop'), true]);
   main().click();
   grant();
@@ -248,7 +248,7 @@ test('while the agent works a square takes the place of the arrow: it stops the 
   await site.tell(turn.events.slice(told));
   await wait(STOP_MS);
   assert.deepEqual([main().dataset.icon, main().getAttribute('aria-label'), main().disabled], ['send', says('chat.send'), false]);
-  assert.deepEqual([field.value, hint(), typed().length], ['Only the last week', '', 2]);
+  assert.deepEqual([field.value, hint(), typed().length], ['Only the Escape case', '', 2]);
 });
 
 test('a text that waits for control says that it stays when another gesture takes its place', async (t) => {
@@ -297,7 +297,7 @@ test('a stop without effect says so, and gives the field back', async (t) => {
 const givenUp: Readonly<Record<string, (page: Awaited<ReturnType<typeof conversation>>) => void | Promise<void>>> = {
   'somebody else has control': ({ socket }) => socket.emit({ ...address, t: 'term.ctl.state', state: 'refused-held' }),
   'the person goes and answers Claude': async ({ root, site, wait }) => {
-    await site.tell(saveReport());
+    await site.tell(saveMenuTest());
     await wait();
     button(root, says('chat.ask.terminal')).click();
   },
@@ -317,26 +317,26 @@ for (const [why, happens] of Object.entries(givenUp)) test(`a stop says that it 
 });
 
 test('a stop that meets a text on its way says that this text kept it here', async (t) => {
-  const { main, write, grant, typed, hint, site, wait } = await conversation(t, { story: weeklyReport() });
-  write('Now the month');
+  const { main, write, grant, typed, hint, site, wait } = await conversation(t, { story: menuReview() });
+  write('Now check Tab');
   main().click();
   grant();
   await site.tell(working().events);
   await wait();
   assert.equal(main().dataset.icon, 'stop');
   main().click();
-  assert.deepEqual([hint(), typed()], [says('chat.stopBehind'), ['Now the month']], 'its return waits, and the stop did not leave');
+  assert.deepEqual([hint(), typed()], [says('chat.stopBehind'), ['Now check Tab']], 'its return waits, and the stop did not leave');
 });
 
 test('while the workstation takes no key a text stays and says what it waits for, a stop says that it did not leave, and nothing leaves by itself', async (t) => {
-  const { main, write, enter, grant, typed, hint, field, socket, site, wait } = await conversation(t, { story: weeklyReport() });
+  const { main, write, enter, grant, typed, hint, field, socket, site, wait } = await conversation(t, { story: menuReview() });
   const out = (seq: number) => ({ ...address, t: 'term.out', firstSeq: seq, lastSeq: seq, seg: 0, segLast: true, dataB64: 'eA==' }) as const;
-  write('Now the month');
+  write('Now check Tab');
   main().click();
   grant();
   socket.emit({ t: 'term.in.ack', ch: 2, inSeq: 1, result: 'refused', reason: 'channel-not-ready' });
   enter();
-  assert.deepEqual([main().disabled, hint(), typed()], [true, says('terminal.send.refused') + ' ' + says('chat.late'), ['Now the month']]);
+  assert.deepEqual([main().disabled, hint(), typed()], [true, says('terminal.send.refused') + ' ' + says('chat.late'), ['Now check Tab']]);
   await site.tell(working().events);
   await wait();
   main().click();
@@ -346,13 +346,13 @@ test('while the workstation takes no key a text stays and says what it waits for
   socket.emit({ t: 'term.gap', ch: 2, fromSeq: 8, toSeq: 8 });
   socket.emit({ ...opened, chatViewRef: 'v'.repeat(32), gap: true, latestSeq: 9 });
   socket.emit(out(9));
-  assert.deepEqual([typed().length, field.value], [1, 'Now the month']);
+  assert.deepEqual([typed().length, field.value], [1, 'Now check Tab']);
   main().click();
   assert.deepEqual([typed().slice(1), hint()], [[' \x1b'], ''], 'asked for again, it goes');
 });
 
 test('while the whole screen comes after a cut a text stays and says what it waits for, a stop says that it did not leave, and nothing leaves by itself', async (t) => {
-  const { main, write, enter, grant, typed, hint, field, socket, site, wait, root } = await conversation(t, { story: weeklyReport() });
+  const { main, write, enter, grant, typed, hint, field, socket, site, wait, root } = await conversation(t, { story: menuReview() });
   /** The terminal opens again after a cut. Some of its output is lost: its whole screen comes after what the person does. */
   const repaired = async (seq: number, ask: () => void) => {
     socket.emit({ ...opened, chatViewRef: 'v'.repeat(32), gap: true, latestSeq: seq });
@@ -362,12 +362,12 @@ test('while the whole screen comes after a cut a text stays and says what it wai
     const said = [main().disabled, hint()];
     socket.emit({ ...address, t: 'term.out', firstSeq: seq, lastSeq: seq, seg: 0, segLast: true, dataB64: 'eA==' });
     await wait();
-    assert.deepEqual([typed(), field.value], [[], 'Now the month']);
+    assert.deepEqual([typed(), field.value], [[], 'Now check Tab']);
     return said;
   };
   button(root, says('control.take')).click();
   grant();
-  write('Now the month');
+  write('Now check Tab');
   assert.deepEqual(await repaired(9, enter), [true, says('chat.late')]);
   await site.tell(working().events);
   assert.deepEqual(await repaired(19, () => main().click()), [false, says('chat.stopLate')]);
@@ -376,25 +376,25 @@ test('while the whole screen comes after a cut a text stays and says what it wai
 });
 
 test('a text that may have arrived is checked first, and one gesture opens the field again', async (t) => {
-  const { main, write, hint, grant, socket, typed, applied, field, root, wait } = await conversation(t, { story: weeklyReport() });
-  write('Now the month');
+  const { main, write, hint, grant, socket, typed, applied, field, root, wait } = await conversation(t, { story: menuReview() });
+  write('Now check Tab');
   main().click();
   grant();
   socket.emit({ t: 'term.in.ack', ch: 2, inSeq: 1, result: 'uncertain' });
   await wait();
-  assert.deepEqual([hint(), main().disabled, field.value], [says('terminal.send.uncertain'), true, 'Now the month']);
+  assert.deepEqual([hint(), main().disabled, field.value], [says('terminal.send.uncertain'), true, 'Now check Tab']);
   assert.equal(root.textContent!.includes(says('control.granted')), false);
   button(root, says('control.checked')).click();
   await wait();
-  assert.deepEqual([hint(), main().disabled, field.value, typed().length], ['', false, 'Now the month', 1], 'nothing leaves by itself');
+  assert.deepEqual([hint(), main().disabled, field.value, typed().length], ['', false, 'Now check Tab', 1], 'nothing leaves by itself');
   main().click();
   await applied(2);
   await applied(3);
-  assert.deepEqual([typed().slice(1), field.value], [['Now the month', '\r'], '']);
+  assert.deepEqual([typed().slice(1), field.value], [['Now check Tab', '\r'], '']);
 });
 
 test('a cut says so, and the text can still be written', async (t) => {
-  const { main, write, hint, socket, field, wait, grant, typed } = await conversation(t, { story: weeklyReport() });
+  const { main, write, hint, socket, field, wait, grant, typed } = await conversation(t, { story: menuReview() });
   write('Before');
   main().click();
   socket.handlers.close();

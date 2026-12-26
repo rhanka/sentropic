@@ -6,7 +6,7 @@ import { same, sameAll } from './fixtures/ui/same.ts';
 test('a comparison of two nodes still fails, names them and prints nothing else of the page', (t) => {
   const { root, window } = browserFixture();
   t.after(() => window.happyDOM.close());
-  root.innerHTML = '<button aria-label="Close">x</button><p>Weekly report</p><p>Weekly report</p>';
+  root.innerHTML = '<button aria-label="Close">x</button><p>Menu review</p><p>Menu review</p>';
   const [button, first, second] = root.children;
   const says = (run: () => void) => {
     try { run(); } catch (error) { return (error as Error).message; }
@@ -14,7 +14,7 @@ test('a comparison of two nodes still fails, names them and prints nothing else 
   };
   same(first, first);
   same(root.querySelector('img'), null);
-  assert.equal(says(() => same(first, null)), 'the same node: <p> Weekly report, expected null');
+  assert.equal(says(() => same(first, null)), 'the same node: <p> Menu review, expected null');
   assert.equal(says(() => same(null, button, 'the way out')), 'the way out: null, expected <button> Close');
   assert.equal(says(() => same(undefined, null)), 'the same node: undefined, expected null');
   assert.match(says(() => same(first, second)), /^the same node/, 'the same words are not the same node');

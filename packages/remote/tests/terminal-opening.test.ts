@@ -377,10 +377,10 @@ test('a text of the conversation does not wait for the lines of a terminal that 
     const { receive, opens, blank, view, typed, applied } = opening(t, 40, undefined, { questions: () => ({ shown: [], all, coming: false, cut: false }) });
     const left: string[] = [];
     opens();
-    view.withControl(() => { view.submit('Now the month', (outcome) => left.push(outcome)); }, () => left.push('dropped'));
+    view.withControl(() => { view.submit('Now check Tab', (outcome) => left.push(outcome)); }, () => left.push('dropped'));
     assert.equal(view.snapshot().send, 'asking');
     receive(granted);
-    assert.deepEqual([blank(), view.snapshot().writable, left, typed()], [true, true, [], ['Now the month']]);
+    assert.deepEqual([blank(), view.snapshot().writable, left, typed()], [true, true, [], ['Now check Tab']]);
     if (asks) all.push('Do you want to save it?');
     applied(1);
     if (!asks) applied(2);
@@ -394,7 +394,7 @@ test('what the conversation sends too early for the workstation closes its way a
     const { receive, opens, view, typed, lasts, status, said, root } = opening(t);
     const left: string[] = [];
     const done = (outcome: string) => { left.push(outcome); };
-    const send = () => asks === 'a stop' ? view.interrupt(done) : view.submit('Now the month', done);
+    const send = () => asks === 'a stop' ? view.interrupt(done) : view.submit('Now check Tab', done);
     opens();
     view.acquire();
     receive(granted, kept(1, 20));

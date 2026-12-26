@@ -9,9 +9,9 @@ import { messages } from '../../src/ui/i18n/messages.ts';
 import type { MessageKey } from '../../src/ui/i18n/messages.ts';
 import { liveBrowser, running, screenshots } from '../fixtures/live/chromium.ts';
 import { workstation } from '../fixtures/live/peers.ts';
-import { tape, weeklyReport } from '../fixtures/ui/tape.ts';
+import { tape, menuReview } from '../fixtures/ui/tape.ts';
 
-const name = 'Weekly report';
+const name = 'Menu review';
 const fr = (key: MessageKey) => messages[key].fr;
 const lines = (count: number) => Array.from({ length: count }, (_, at) => '\r\nline ' + (at + 1)).join('');
 const wheel = async (page: Page, place: string, by: number) => {
@@ -22,10 +22,10 @@ const wheel = async (page: Page, place: string, by: number) => {
 test('should keep the place of who reads above, and lead back to the last line', async (t) => {
   const { live, page, confirmPasskey } = await liveBrowser(t);
   const before = tape('before');
-  before.user('List the files of the report.');
-  before.words('One file for each day of the year.\n'.repeat(60));
+  before.user('List the menu test files.');
+  before.words('One trace for each menu focus check.\n'.repeat(60));
   before.done();
-  const desk = await workstation(t, live, ['shell-1'], 'state.active', { workspaceId: 'ws-live', name }, [...before.events, ...weeklyReport()]);
+  const desk = await workstation(t, live, ['shell-1'], 'state.active', { workspaceId: 'ws-live', name }, [...before.events, ...menuReview()]);
   await page.getByRole('button', { name, exact: true }).click();
   const line = (text: string) => page.locator('#terminal-output .xterm-rows > div').getByText(text, { exact: true });
   const end = page.locator('.remote-screen-end');
@@ -57,7 +57,7 @@ test('should keep the place of who reads above, and lead back to the last line',
   await end.waitFor();
   await page.locator('.st-chatThread__newMessages').waitFor();
   const composer = page.locator('st-chat-composer');
-  await composer.locator('textarea').fill('Now the month');
+  await composer.locator('textarea').fill('Now check Tab');
   const popup = page.waitForEvent('popup', { timeout: 5_000 });
   await composer.getByRole('button').click();
   await confirmPasskey(await popup);
@@ -67,14 +67,14 @@ test('should keep the place of who reads above, and lead back to the last line',
   assert.equal(await answer.isVisible(), true);
   await composer.locator('p').getByText(fr('chat.applied')).waitFor();
   assert.equal(await composer.locator('textarea').inputValue(), '');
-  await page.keyboard.type('And the year');
-  assert.equal(await composer.locator('textarea').inputValue(), 'And the year', 'the next text can be written');
+  await page.keyboard.type('And Shift-Tab');
+  assert.equal(await composer.locator('textarea').inputValue(), 'And Shift-Tab', 'the next text can be written');
   await screenshots(page, 'terminal-sent');
 });
 
 test('should leave a way out of a repair that goes nowhere: one tap, and the terminal is there with its screen of now', async (t) => {
   const { live, page, confirmPasskey } = await liveBrowser(t);
-  const desk = await workstation(t, live, ['shell-1'], 'state.active', { workspaceId: 'ws-live', name }, weeklyReport());
+  const desk = await workstation(t, live, ['shell-1'], 'state.active', { workspaceId: 'ws-live', name }, menuReview());
   const bar = page.locator('[slot=header-actions]');
   const offer = (key: MessageKey) => bar.getByRole('button', { name: fr(key), exact: true });
   const screen = page.locator('#terminal-output');
@@ -133,8 +133,8 @@ test('should say why a session does not open, who took control and what a cut do
   await offer('terminal.retry').click();
   await says('control.released');
   assert.equal(await screen.isVisible(), false, 'nor before something is written');
-  desk.output('report ready');
-  await screen.getByText('report ready').waitFor();
+  desk.output('menu tests ready');
+  await screen.getByText('menu tests ready').waitFor();
 
   const popup = page.waitForEvent('popup', { timeout: 5_000 });
   await offer('control.take').click();
@@ -148,11 +148,11 @@ test('should say why a session does not open, who took control and what a cut do
   await page.clock.install();
   desk.drop();
   await says('workstation.gone');
-  assert.equal(await screen.getByText('report ready').isVisible(), true, 'a cut takes nothing off the screen');
+  assert.equal(await screen.getByText('menu tests ready').isVisible(), true, 'a cut takes nothing off the screen');
   await screenshots(page, 'terminal-cut');
   await page.clock.fastForward(GONE_MS);
   await says('workstation.late');
-  assert.equal(await screen.getByText('report ready').isVisible(), true);
+  assert.equal(await screen.getByText('menu tests ready').isVisible(), true);
   await screenshots(page, 'terminal-late');
   await bar.getByText(fr('empty.guide')).click();
   assert.match(await bar.locator('pre').first().innerText(), /'enrolment-1'\s+h2a remote down\s+h2a remote up --confirm up$/);
@@ -252,11 +252,11 @@ test('should end the terminal with the general stop, and open its session again 
 
 test('should keep the buttons, and what is under them, in their place through a cut, its return and the conversation that follows', async (t) => {
   const { live, page, context, dropConnections, confirmPasskey } = await liveBrowser(t);
-  const desk = await workstation(t, live, ['shell-1'], 'state.active', { workspaceId: 'ws-live', name }, weeklyReport());
+  const desk = await workstation(t, live, ['shell-1'], 'state.active', { workspaceId: 'ws-live', name }, menuReview());
   const bar = page.locator('[slot=header-actions]');
   await page.getByRole('button', { name, exact: true }).click();
   await desk.opening();
-  desk.output('report ready');
+  desk.output('menu tests ready');
   const popup = page.waitForEvent('popup', { timeout: 5_000 });
   await bar.getByRole('button', { name: fr('control.take'), exact: true }).click();
   await confirmPasskey(await popup);

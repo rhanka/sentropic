@@ -106,7 +106,7 @@ test('the way back leads to the row of the session, and from there to the same p
 test('beside the conversation of a phone, only a doubt, a refusal and the passkey bring a button of the terminal', async (t) => {
   const { bar, ways, write, enter, grant, tap, socket } = await head(t);
   assert.deepEqual([ways(), bar.querySelector('.remote-step-up')!.classList.contains('remote-way')], [[], true]);
-  write('Now the month');
+  write('Now check Tab');
   enter();
   grant();
   assert.deepEqual(ways(), []);

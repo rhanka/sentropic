@@ -19,33 +19,50 @@ export function tape(streamId: string) {
   };
 }
 
-/** « Weekly sales chart », the example of the Astra prototype: text, files, a failed test, its correction. */
-export function weeklyReport(streamId = 'weekly') {
+/** Keyboard menu review: source, edit, failed test and successful rerun. */
+export function menuReview(streamId = 'menu-focus') {
   const turn = tape(streamId);
-  turn.user('Fix the weekly total and show me the chart.');
-  turn.words('The export skips Monday. I’ll check the input and fix the date range.');
-  turn.tool('data', 'Read', { file_path: 'data/sales.csv' }, 'day,total\nmonday,142');
-  turn.tool('fix', 'Edit', { file_path: 'src/weekly.ts', old_string: 'rows.slice(-6)', new_string: 'rows.slice(-7)' }, 'OK');
-  turn.words('The seven days add up to 1,284 sales.');
-  turn.tool('test', 'Bash', { command: 'make test-export REPORT=weekly' }, 'Expected 6 points, received 7', 'failed');
-  turn.words('One test still expects six points.');
-  turn.tool('pass', 'Bash', { command: 'make test-export REPORT=weekly' }, '3 passed · 0 failed');
+  turn.user('Fix the keyboard focus when the menu closes.');
+  turn.words('The menu loses focus on Escape. I’ll check which button opened it.');
+  turn.tool('data', 'Read', { file_path: 'src/menu.ts' }, 'function closeMenu() { menu.hidden = true; }');
+  turn.tool('fix', 'Edit', { file_path: 'src/menu.ts', old_string: 'closeMenu()', new_string: 'closeMenu(); trigger.focus()' }, 'OK');
+  turn.words('The menu now restores focus to its trigger.');
+  turn.tool('test', 'Bash', { command: 'make test-ui SCOPE=menu' }, 'Expected the trigger to have focus', 'failed');
+  turn.words('One test still expects focus on the first item.');
+  turn.tool('pass', 'Bash', { command: 'make test-ui SCOPE=menu' }, '3 passed · 0 failed');
   turn.words('All three checks passed.');
   turn.done();
   return turn.events;
 }
 
-/** « Save the report », the example that waits for the person. `ask`: what its request says instead. */
-export function saveReport(ask: Fields = {}, example?: { prompt: string; reply: string }) {
-  const turn = tape('report');
-  turn.user(example?.prompt ?? 'Save the chart in the reports folder.');
-  turn.words(example?.reply ?? 'I’ve prepared the chart. I need your permission to save a new file.');
+/** A regression test awaiting write approval. `ask` overrides request details. */
+export function saveMenuTest(ask: Fields = {}, example?: { prompt: string; reply: string }) {
+  const turn = tape('menu-approval');
+  turn.user(example?.prompt ?? 'Add a regression test for Escape.');
+  turn.words(example?.reply ?? 'I’ve prepared the test. I need your permission to write the file.');
   turn.emit('status', {
-    state: 'approval_required', displayId: 'save', toolName: 'Write', toolCallId: 'save', detail: 'Create the weekly sales chart?',
-    target: 'reports/weekly.svg', scope: 'reports/', argsDigest: 'example', expiresAt: Date.now() + 30 * 86_400_000, ...ask,
+    state: 'approval_required', displayId: 'save', toolName: 'Write', toolCallId: 'save', detail: 'Create the menu focus test?',
+    target: 'tests/menu-focus.spec.ts', scope: 'tests/', argsDigest: 'example', expiresAt: Date.now() + 30 * 86_400_000, ...ask,
   });
   return turn.events;
 }
+
+export const menuSession = {
+  fr: {
+    title: 'Focus du menu',
+    prompt: 'Vérifie que le focus revient au bouton après Échap.',
+    reply: 'Le focus revient au bouton. Je peux lancer le test de régression.',
+    plainReply: 'Le focus revient au bouton après Échap.',
+    description: 'Exécuter le test de régression du menu',
+  },
+  en: {
+    title: 'Menu focus',
+    prompt: 'Check that Escape returns focus to the menu button.',
+    reply: 'Focus returns to the button. I can run the regression test.',
+    plainReply: 'Escape returns focus to the menu button.',
+    description: 'Run the Escape key regression test for the menu',
+  },
+};
 
 /** The same events in the shape of an older page: no `sequence`, no date. */
 export const pageOf = (events: readonly ChatEvent[]) =>

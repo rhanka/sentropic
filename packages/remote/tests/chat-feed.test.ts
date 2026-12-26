@@ -19,16 +19,16 @@ const turn = (id: string, words = 'Say ' + id): ChatEvent[] => {
 };
 const turns = (...ids: string[]) => ids.flatMap((id) => turn(id));
 
-/** A turn that is too long for one reading: a call after each tenth day. */
+/** A turn that is too long for one reading: a call after each tenth run. */
 const long = tape('long');
-long.user('Check each day');
+long.user('Check each focus run');
 for (let day = 1; day <= 60; day++) {
-  long.words(`On day ${day} the total was right.\n\n`);
-  if (day % 10 === 0) long.tool('sum' + day, 'Read', { file_path: day + '.csv' }, 'ok');
+  long.words(`On run ${day} the focus was right.\n\n`);
+  if (day % 10 === 0) long.tool('trace' + day, 'Read', { file_path: day + '.log' }, 'ok');
 }
-/** Its events up to this day. */
-const upTo = (day: number) => long.events.findIndex(({ data }, at) => data.delta === `${day + 1} ` && long.events[at - 1].data.delta === 'day ') - 2;
-/** What a reading tells of it, from the first word of this day on. The workstation can give it another name: it has not read its question. */
+/** Its events up to this run. */
+const upTo = (day: number) => long.events.findIndex(({ data }, at) => data.delta === `${day + 1} ` && long.events[at - 1].data.delta === 'run ') - 2;
+/** What a reading tells of it, from the first word of this run on. The workstation can give it another name: it has not read its question. */
 const part = (from: number, to: number, streamId = 'long') => long.events.slice(upTo(from - 1), upTo(to)).map((event, index) => ({ ...event, streamId, sequence: index + 1 }));
 const answerOf = (events: readonly ChatEvent[]) => readable(turnsOf(events).at(-1)!);
 const readable = ({ blocks }: Message) => blocks.map((block) => block.type === 'text' ? block.text : block.type === 'tool-call' ? `${block.name} ${block.status}` : block.type);
@@ -240,7 +240,7 @@ test('older pages that are asked for again after a cut take no word away, and te
   for (const [from, top] of [[32, 32], [28, 28], [31, 28]]) {
     site.next.pages = [{ events: pageOf(part(from, 32, 'from-' + from)), before: place(from), partial: false }, 504];
     await feed.askOlder();
-    assert.deepEqual(feed.messages.map((message) => [message.gap === true, ...readable(message)]), [[false, ...answerOf(part(top, 40))]], 'from day ' + from);
+    assert.deepEqual(feed.messages.map((message) => [message.gap === true, ...readable(message)]), [[false, ...answerOf(part(top, 40))]], 'from run ' + from);
     site.next.bootstrap = { continued: true, events: [] };
     feed.open('after-' + from);
     await flow();
@@ -257,7 +257,7 @@ test('the text that follows a request keeps its name once the request is over, a
       one.emit('status', { state: 'approval_required', displayId: 'x', toolName: 'Bash', detail: 'Bash', target: 'ls', scope: 'ls', expiresAt: 1 });
       one.emit('status', { state: 'approval_resolved', displayId: 'x', outcome: 'cancelled' });
     }
-    one.emit('tool_call_result', { tool_call_id: 'c', result: { status: 'completed', output: 'days.csv' } });
+    one.emit('tool_call_result', { tool_call_id: 'c', result: { status: 'completed', output: 'menu-focus.log' } });
     one.words('There is one file.');
     return one.events;
   };

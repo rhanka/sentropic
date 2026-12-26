@@ -5,7 +5,7 @@ import { mountRemote } from '../src/ui/catalogue/index.ts';
 import { browserFixture, button, opened, snapshotEnd, snapshotPart, work } from './fixtures/ui/browser.ts';
 import { conversationSite, flow } from './fixtures/ui/site.ts';
 
-const other = { ...work, sid: 'session-2', name: 'Weekly report' };
+const other = { ...work, sid: 'session-2', name: 'Menu review' };
 
 /** Two shared sessions, and the two fields of the one that is open. */
 async function page(t: TestContext) {
@@ -32,12 +32,12 @@ async function page(t: TestContext) {
 test('a text that was not sent waits in its session, whatever the person opens meanwhile', async (t) => {
   const { open, write, root, window } = await page(t);
   assert.deepEqual(open(), ['', '']);
-  write('Now the month\nby week', 'git status');
+  write('Check the menu\nwith Shift-Tab', 'git status');
   assert.deepEqual(open(other), ['', ''], 'a text belongs to the session it was written for');
   write('Send it on Friday', '');
-  assert.deepEqual(open(), ['Now the month\nby week', 'git status']);
+  assert.deepEqual(open(), ['Check the menu\nwith Shift-Tab', 'git status']);
   button(root, 'Close terminal').click();
-  assert.deepEqual(open(), ['Now the month\nby week', 'git status']);
+  assert.deepEqual(open(), ['Check the menu\nwith Shift-Tab', 'git status']);
   assert.deepEqual(open(other), ['Send it on Friday', '']);
   assert.equal(window.localStorage.length + window.sessionStorage.length, 0, 'the memory of the page alone holds it');
 });

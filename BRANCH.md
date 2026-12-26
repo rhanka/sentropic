@@ -14,6 +14,7 @@
 - [x] Locate the French Write region by its translated accessible name during streaming.
 - [x] Check the translated content label after a partial Write request is reconstructed.
 - [x] Capture all eight phone states in French light and dark and English light at 360 × 640.
+- [x] Use a menu-focus development session in the Remote fixtures and in both languages of the Screen 19 captures.
 - [x] Translate known request fields, preserve values and isolate receipts from reused handles and missing agent identities.
 - [x] Specify receipt ordering, stale gestures and thread replacement against the shared examples.
 - [x] Fit answer controls, restore focus and use the Elements theme for dark mode.
