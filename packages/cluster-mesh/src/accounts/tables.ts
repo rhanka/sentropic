@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
+import type { ChildRevision } from './child-rights.js';
 
 /** The SQLite base of the app, which opens it, copies it and closes it. */
 export type Base = Pick<DatabaseSync, 'exec' | 'prepare'>;
@@ -80,7 +81,38 @@ export const STEPS = [`
   delete from withdrawn where exists (
     select 1 from person a, person b where a.id = withdrawn.a and b.id = withdrawn.b
       and coalesce(a.guardian, a.id) = coalesce(b.guardian, b.id)
-  )`];
+  )`, `
+  drop trigger child_rights_on_insert;
+  alter table child_notice rename to child_notice_v5;
+  alter table child_rights rename to child_rights_v5;
+  create table child_rights (
+    child text primary key not null references person (id) on delete cascade,
+    revision integer not null default 1 check (revision > 0),
+    suspended integer not null default 0 check (suspended in (0, 1))
+  ) strict;
+  create table child_notice (
+    child text not null references child_rights (child) on delete cascade,
+    revision integer not null check (revision > 0),
+    version text not null check (length(version) > 0),
+    accepted_at integer not null,
+    primary key (child, revision)
+  ) strict;
+  create table child_grant (
+    child text not null references child_rights (child) on delete cascade,
+    right text not null check (length(right) > 0 and right <> 'all'),
+    granted_at integer not null,
+    primary key (child, right)
+  ) strict;
+  insert into child_rights select child, revision, suspended from child_rights_v5;
+  insert into child_notice select child, revision, version, accepted_at from child_notice_v5;
+  insert into child_grant select child, 'scores', scores_at from child_rights_v5 where scores_at is not null;
+  insert into child_grant select child, 'stars', stars_at from child_rights_v5 where stars_at is not null;
+  drop table child_notice_v5;
+  drop table child_rights_v5;
+  create trigger child_rights_on_insert after insert on person when new.kind = 'child'
+  begin
+    insert into child_rights (child) values (new.id);
+  end`];
 
 /** All or nothing. */
 export function inOneGo<T>(base: Base, act: () => T): T {
@@ -104,13 +136,25 @@ export function createTables(base: Base, steps: readonly string[] = STEPS): void
 }
 
 /** For a base that can be older than a no, a copy that is put back for instance: no device and no yes comes back with it. The people stay, and `withdrawn` keeps who agreed, only to ask them again. */
-export function withdrawAll(base: Base): void {
+export function withdrawAll(base: Base, suspensions: readonly ChildRevision[] = []): void {
+  if (!suspensions.every(({ childId, revision }) => isId.test(childId) && Number.isSafeInteger(revision) && revision > 0 && revision < Number.MAX_SAFE_INTEGER)) {
+    throw new Error('Accounts: invalid suspension mark');
+  }
   createTables(base);
-  inOneGo(base, () => base.exec(`
-    insert or ignore into withdrawn select a, b from may_play_with where yes_a is not null and yes_b is not null;
-    delete from session;
-    update child_rights set revision = revision + 1, scores_at = null, stars_at = null;
-    delete from may_play_with`));
+  inOneGo(base, () => {
+    base.exec(`
+      insert or ignore into withdrawn select a, b from may_play_with where yes_a is not null and yes_b is not null;
+      delete from session;
+      update child_rights set revision = revision + 1;
+      delete from child_grant;
+      delete from may_play_with`);
+    const suspend = base.prepare('update child_rights set suspended = 1, revision = max(revision, ?) where child = ?');
+    const dropWithdrawn = base.prepare('delete from withdrawn where a = ? or b = ?');
+    for (const { childId, revision } of suspensions) {
+      suspend.run(revision + 1, childId);
+      dropWithdrawn.run(childId, childId);
+    }
+  });
 }
 
 /** The ids of those who were erased here, and that `eraseAgain` has not had yet: the app still has to mark them outside the base. */
@@ -122,14 +166,28 @@ export function erasedIn(base: Base): string[] {
 /** An id as `createAccounts` draws it. The marks are read outside the base, where anything can be. */
 const isId = /^[\w-]{16}$/;
 
+/** Includes children that SQLite will delete with a marked guardian. */
+export function erasureIds(base: Base, ids: readonly string[]): string[] {
+  const children = base.prepare('select id from person where guardian = ?');
+  const affected = new Set(ids);
+  for (const id of ids) {
+    for (const row of children.all(id)) affected.add(row.id as string);
+  }
+  return [...affected];
+}
+
 /**
  * For the ids that are marked outside the base, and for no other. Whoever has come back with a copy goes again, an adult with their whole family, and the base keeps the id no longer.
  * Twice, or for somebody who is not here, it changes nothing. If one id has another form, all are refused and nothing changes either. Whether a mark is a true one is not known here.
  */
-export function eraseAgain(base: Base, ids: readonly string[]): void {
+export function eraseAgain(base: Base, ids: readonly string[], onErase?: (ids: readonly string[]) => undefined): void {
   if (!ids.every((id) => isId.test(id))) throw new Error('Accounts: this is not the id of a person');
   createTables(base);
   const dropPerson = base.prepare('delete from person where id = ?');
   const dropErased = base.prepare('delete from erased where id = ?');
-  inOneGo(base, () => { for (const id of ids) { dropPerson.run(id); dropErased.run(id); } });
+  inOneGo(base, () => {
+    const affected = erasureIds(base, ids);
+    if (affected.length) onErase?.(affected);
+    for (const id of affected) { dropPerson.run(id); dropErased.run(id); }
+  });
 }
