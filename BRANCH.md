@@ -12,7 +12,7 @@
   - `packages/pages/**`
   - `packages/remote/**`
 - **Conditional Paths**:
-  - `scripts/ci/consumer-boundaries.json`, `scripts/ci/ci-affected-set-lanes.mjs`, `apps/joint/Dockerfile`, `apps/joint/Dockerfile.dockerignore`, `apps/joint/Makefile` under BRSH-EX2.
+  - `scripts/ci/consumer-boundaries.json`, `scripts/ci/ci-affected-set-lanes.mjs`, `scripts/ci/consumer-contracts.test.mjs`, `apps/joint/Dockerfile`, `apps/joint/Dockerfile.dockerignore`, `apps/joint/Makefile` under BRSH-EX2.
 - **Forbidden Paths**:
   - `docker-compose*.yml`
   - `.cursor/rules/**`

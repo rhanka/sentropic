@@ -49,8 +49,11 @@ test('should require manifest validation and identical installed tuples for depl
   }
 });
 
-test('should load 46 inventoried components with owning validations', () => {
-  assert.equal(boundaries.components.length, 46);
+test('should load 47 inventoried components and their validation assignments', () => {
+  assert.equal(boundaries.components.length, 47);
+  const siteHeader = boundaries.components.find((row) => row.slug === 'site-header');
+  assert.equal(siteHeader?.private, true);
+  assert.equal(siteHeader.validation, null);
   assert.equal(boundaries.components.find((row) => row.slug === 'pages')?.validation, 'validate-pages');
   assert.equal(boundaries.components.find((row) => row.slug === 'remote')?.validation, 'validate-remote');
   const kinds = new Set(boundaries.components.map((row) => row.kind));
