@@ -51,7 +51,36 @@ export const STEPS = [`
   ) strict`, `
   create table erased (
     id text primary key not null
-  ) strict`, ''];
+  ) strict`, '', `
+  create table child_rights (
+    child text primary key not null references person (id) on delete cascade,
+    revision integer not null default 1 check (revision > 0),
+    suspended integer not null default 0 check (suspended in (0, 1)),
+    scores_at integer,
+    stars_at integer,
+    check (suspended = 0 or (scores_at is null and stars_at is null))
+  ) strict;
+  create table child_notice (
+    child text not null references child_rights (child) on delete cascade,
+    revision integer not null check (revision > 0),
+    version text not null check (length(version) > 0),
+    accepted_at integer not null,
+    primary key (child, revision)
+  ) strict;
+  insert into child_rights (child) select id from person where kind = 'child';
+  create trigger child_rights_on_insert after insert on person when new.kind = 'child'
+  begin
+    insert into child_rights (child) values (new.id);
+  end;
+  -- V4 did not distinguish explicit same-family play from automatic consent.
+  delete from may_play_with where exists (
+    select 1 from person a, person b where a.id = may_play_with.a and b.id = may_play_with.b
+      and coalesce(a.guardian, a.id) = coalesce(b.guardian, b.id)
+  );
+  delete from withdrawn where exists (
+    select 1 from person a, person b where a.id = withdrawn.a and b.id = withdrawn.b
+      and coalesce(a.guardian, a.id) = coalesce(b.guardian, b.id)
+  )`];
 
 /** All or nothing. */
 export function inOneGo<T>(base: Base, act: () => T): T {
@@ -80,6 +109,7 @@ export function withdrawAll(base: Base): void {
   inOneGo(base, () => base.exec(`
     insert or ignore into withdrawn select a, b from may_play_with where yes_a is not null and yes_b is not null;
     delete from session;
+    update child_rights set revision = revision + 1, scores_at = null, stars_at = null;
     delete from may_play_with`));
 }
 

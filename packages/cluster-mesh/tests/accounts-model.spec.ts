@@ -50,8 +50,8 @@ describe('accounts: the relations in the language of engram', () => {
 
   it('should keep the version of the tables in the base, change nothing twice, and refuse a base that a later version has written', () => {
     const version = (one: DatabaseSync): unknown => one.prepare('pragma user_version').get(); const own = new DatabaseSync(':memory:');
-    createTables(own); createTables(own); expect(version(own)).toEqual({ user_version: 4 });
-    own.exec('pragma user_version = 5'); expect(() => { createTables(own); }).toThrow('later version');
+    createTables(own); createTables(own); expect(version(own)).toEqual({ user_version: 5 });
+    own.exec('pragma user_version = 6'); expect(() => { createTables(own); }).toThrow('later version');
     const half = new DatabaseSync(':memory:'); half.exec('create table session (id text)'); expect(() => { createTables(half); }).toThrow(); // one part of the step fails
     expect([version(half), half.prepare('select name from sqlite_schema').all()]).toEqual([{ user_version: 0 }, [{ name: 'session' }]]);
   });
@@ -69,6 +69,28 @@ describe('accounts: the relations in the language of engram', () => {
       insert into may_play_with values ('yes', 'a', 'c', 7, 7, null, null), ('half', 'b', 'c', 8, null, 42, 9); insert into session values ('phone', 'a', 99), ('tablet', 'c', 99); insert into withdrawn values ('a', 'b'); insert into erased values ('d')`);
     const found = (): unknown => [old.prepare('pragma user_version').get(), ...['sqlite_schema', 'person', 'may_play_with', 'session', 'withdrawn', 'erased'].map((table) => old.prepare(`select * from ${table}`).all())];
     const [version, ...all] = found() as [unknown, ...unknown[][]]; expect([version, all.slice(1).map((rows) => rows.length)]).toEqual([{ user_version: 3 }, [3, 2, 2, 1, 1]]);
-    createTables(old); expect(found()).toEqual([{ user_version: 4 }, ...all]); expect(() => { archive(old); }).toThrow('later version'); expect(found()).toEqual([{ user_version: 4 }, ...all]);
+    createTables(old, STEPS.slice(0, 4)); expect(found()).toEqual([{ user_version: 4 }, ...all]); expect(() => { archive(old); }).toThrow('later version');
+  });
+
+  it('should migrate v4 children without grants and remove old automatic play consent', () => {
+    const old = new DatabaseSync(':memory:');
+    createTables(old, STEPS.slice(0, 4));
+    old.exec(`insert into person (id, kind, nickname, guardian, declared_at, wishes, sign_in, number) values
+      ('a', 'adult', '[1,7]', null, 5, '[]', 'sign-in-a', '111111111'),
+      ('b', 'adult', '[5,6]', null, 6, '[]', 'sign-in-b', '222222222'),
+      ('c', 'child', '[0,10]', 'a', 7, '[]', null, null);
+      insert into may_play_with values ('family', 'a', 'c', 7, 7, null, null), ('explicit', 'b', 'c', 8, 9, null, null);
+      insert into withdrawn values ('a', 'c')`);
+    createTables(old);
+    expect(old.prepare('select * from child_rights').all()).toEqual([
+      { child: 'c', revision: 1, suspended: 0, scores_at: null, stars_at: null },
+    ]);
+    expect(old.prepare('select * from child_notice').all()).toEqual([]);
+    expect(old.prepare('select id from may_play_with').all()).toEqual([{ id: 'explicit' }]);
+    expect(old.prepare('select * from withdrawn').all()).toEqual([]);
+    expect(() => old.exec("insert into child_notice values ('a', 1, '1', 10)")).toThrow('FOREIGN KEY');
+    old.exec("insert into child_notice values ('c', 1, '1', 10); delete from person where id = 'a'");
+    expect(old.prepare('select * from child_rights').all()).toEqual([]);
+    expect(old.prepare('select * from child_notice').all()).toEqual([]);
   });
 });
