@@ -117,17 +117,25 @@ for (const [latch, path] of [['killed', '/api/v1/reactivate'], ['quarantined', '
   });
 }
 
-test('should give control of a session once the passkey is confirmed', async (t) => {
-  const { live, page, confirmPasskey } = await liveBrowser(t);
-  await workstation(t, live, ['shell-1'], 'state.active', { workspaceId: 'ws-live', name: 'Menu review' });
+test('should take control from the signed-in session only when the workstation grants it', async (t) => {
+  const { live, page } = await liveBrowser(t);
+  const desk = await workstation(t, live, ['shell-1'], 'state.active', { workspaceId: 'ws-live', name: 'Menu review' });
+  desk.says.control = 'later';
   await page.getByRole('button', { name: messages['pane.open'].fr + ' Menu review', exact: true }).click();
-  const status = page.locator('#terminal-panel > section p[role="status"]').first();
-  const take = page.getByRole('button', { name: 'Prendre le contrôle', exact: true });
-  const popup = await passkeyOf(page, () => take.click());
-  const waiting = await status.textContent();
-  await confirmPasskey(popup);
-  await page.getByRole('button', { name: 'Rendre le contrôle', exact: true }).waitFor({ timeout: 5_000 })
-    .catch(async () => assert.fail(`no control, while waiting: ${waiting}, now: ${await status.textContent()}`));
+  const popups: Page[] = [];
+  page.on('popup', (popup) => popups.push(popup));
+  assert.equal(desk.count('term.ctl'), 0);
+  await page.getByRole('button', { name: fr('control.take'), exact: true }).click();
+  await desk.next('term.ctl', ({ action }) => action === 'acquire');
+  const key = page.getByRole('button', { name: 'Tab', exact: true });
+  assert.equal(await key.isDisabled(), true);
+  assert.equal(desk.count('term.in'), 0);
+  desk.grant();
+  await page.getByRole('button', { name: fr('control.release'), exact: true }).waitFor({ timeout: 5_000 });
+  await key.click();
+  await desk.next('term.in');
+  assert.equal(desk.typed(), '\t');
+  assert.deepEqual(popups, []);
 });
 
 test('should say to start over when the connection changes during owner reactivation', async (t) => {
@@ -149,18 +157,23 @@ test('should say to start over when the connection changes during owner reactiva
   assert.match(await chromeText(page), /Vérification de ta passkey/);
 });
 
-test('should ask to take control again when the connection changes during the confirmation', async (t) => {
+test('should require a fresh request when the connection changes before the control grant', async (t) => {
   const { live, dropConnections, page } = await liveBrowser(t, {}, 'en-US');
-  await workstation(t, live, ['shell-1'], 'state.active', { workspaceId: 'ws-live', name: 'Menu review' });
+  const desk = await workstation(t, live, ['shell-1'], 'state.active', { workspaceId: 'ws-live', name: 'Menu review' });
+  desk.says.control = 'later';
   await page.getByRole('button', { name: messages['pane.open'].en + ' Menu review', exact: true }).click();
-  await passkeyOf(page, () => page.getByRole('button', { name: 'Take control', exact: true }).click());
+  const take = page.getByRole('button', { name: 'Take control', exact: true });
+  await take.click();
+  await desk.next('term.ctl', ({ action }) => action === 'acquire');
   const back = reconnection(page);
   dropConnections();
-  // One visible place says the state of the session, the bar: a hidden status is not found by its role.
-  const message = page.getByRole('status').filter({ hasText: 'The connection changed during the confirmation. Take control again.' });
-  await message.waitFor({ timeout: 5_000 });
   await back;
-  await page.waitForTimeout(1_000);
-  assert.equal(await message.isVisible(), true, 'the new connection does not erase it');
-  assert.equal(await page.getByRole('button', { name: 'Take control', exact: true }).isEnabled(), true);
+  await take.and(page.locator(':enabled')).waitFor({ timeout: 5_000 });
+  const key = page.getByRole('button', { name: 'Tab', exact: true });
+  assert.equal(await key.isDisabled(), true);
+  assert.equal(desk.all('term.ctl').filter(({ action }) => action === 'acquire').length, 1);
+  assert.equal(desk.count('term.in'), 0);
+  desk.says.control = 'granted';
+  await take.click();
+  await key.and(page.locator(':enabled')).waitFor({ timeout: 5_000 });
 });

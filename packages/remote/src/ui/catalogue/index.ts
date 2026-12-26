@@ -205,25 +205,23 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     list.hidden = Boolean(active) && !isWide() && !drawer;
     bar.hidden = !active;
     const dual = isWide() && (win?.innerWidth ?? 0) >= 1200;
-    const chatFirst = hint?.controlFromSiteSession === true && serves(hint) && !chat?.none;
-    const current = pane ?? (available || chatFirst ? 'conversation' : 'terminal');
+    const current = pane ?? (available ? 'conversation' : 'terminal');
     conversation.hidden = !active || (!dual && current === 'terminal');
-    detail.hidden = !active || (current === 'conversation' && (chatFirst || !dual || pane !== undefined));
+    detail.hidden = !active || (current === 'conversation' && (!dual || pane !== undefined));
     mainPanel.dataset.split = String(!detail.hidden && !conversation.hidden);
     mainPanel.inert = drawer && !isWide();
     sessions.root.hidden = isWide();
     dismiss.hidden = !drawer || isWide();
-    tabs.hidden = dual || chatFirst;
+    tabs.hidden = dual;
+    toggle.hidden = !dual;
     const session = catalogue.current();
     const state = active?.snapshot();
-    const needsTerminal = state?.unsure || (available && session?.state === 'waiting' && !pending);
-    toggle.hidden = chatFirst ? detail.hidden && !needsTerminal : !dual;
+    const quietChat = detail.hidden && available && hint?.controlFromSiteSession === true && serves(hint);
     for (const { view, tab } of views) {
       tab.setAttribute('aria-pressed', String(view === current));
       tab.classList.toggle('st-contentSwitcher__option--selected', view === current);
     }
-    setText(toggle, chatFirst ? (detail.hidden ? 'chat.ask.terminal' : 'pane.conversation') :
-      detail.hidden ? 'pane.terminal' : 'pane.hideTerminal');
+    setText(toggle, detail.hidden ? 'pane.terminal' : 'pane.hideTerminal');
     // Above the conversation, what the session does, as long as its terminal says nothing but who has control.
     const doing = detail.hidden && state?.resting && session?.state !== 'unknown' ? session?.state : undefined;
     const label = doing ? statusLabels(doc)[doing] : '';
@@ -231,13 +229,12 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     if (work.textContent !== label) {
       work.replaceChildren(...doing ? [sign(doc, statusTones[doing], statusSigns[doing]), Object.assign(doc.createElement('span'), { textContent: label })] : []);
     }
-    feedback.classList.toggle('st-visually-hidden', doing !== undefined && !chatFirst);
+    feedback.classList.toggle('st-visually-hidden', doing !== undefined && !quietChat);
     // Beside its conversation a phone shows only the ways out of this bar. Here they are all of its buttons.
     const terminalOnly = state?.mapped && conversation.hidden && chat?.none;
     const came = kept && available && conversation.hidden;
-    const words = [(!chatFirst || !available || !detail.hidden || state?.ended || state?.refused) && state?.status,
-      terminalOnly && t(doc, 'pane.terminalOnly'), came && t(doc, 'pane.chatReady'),
-      (!chatFirst || !detail.hidden) && pending && t(doc, 'pane.pending', { count: pending })].filter(Boolean).join(' · ');
+    const words = [(!quietChat || !state?.resting) && state?.status, terminalOnly && t(doc, 'pane.terminalOnly'),
+      came && t(doc, 'pane.chatReady'), !quietChat && pending && t(doc, 'pane.pending', { count: pending })].filter(Boolean).join(' · ');
     if (feedback.textContent !== words) feedback.textContent = words;
     caption.textContent = caption.title = session?.title ?? '';
     active?.renamed();
@@ -297,7 +294,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     } else if (change.pane === 'terminal' || change.pane === 'conversation') {
       const show = change.pane === 'terminal' ? change.open : !change.open;
       kept = false;
-      const opensBesideChat = lastConnState?.controlFromSiteSession !== true && isWide() && (win?.innerWidth ?? 0) >= 1200;
+      const opensBesideChat = isWide() && (win?.innerWidth ?? 0) >= 1200;
       pane = show ? opensBesideChat ? undefined : 'terminal' : 'conversation';
       syncPane();
     }
@@ -367,9 +364,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
         intent('st-session-action', { id: (workspace as HTMLElement & { activeId?: string }).activeId, action });
       },
       focusChat() {
-        if (conversation.hidden || !available || !chat) return false;
-        chat.focus();
-        return true;
+        if (!conversation.hidden && available) chat?.focus();
       },
       questions: () => chat?.questions,
       acted(answer) {

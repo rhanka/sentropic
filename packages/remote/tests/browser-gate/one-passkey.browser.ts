@@ -111,7 +111,8 @@ for (const theme of ['light', 'dark'] as const) {
     await page.getByRole('button', { name: fr('pane.open') + ' ' + title, exact: true }).tap();
     const conversation = page.locator('#conversation');
     await conversation.getByText('La reprise garde le curseur du terminal. J’ai ajouté un test qui coupe le broker et vérifie que la sortie reprend au bon endroit.', { exact: true }).waitFor();
-    assert.equal(await page.getByRole('button', { name: fr('pane.terminal'), exact: true }).count(), 0);
+    assert.equal(await page.locator('#terminal-panel').isVisible(), false, 'the conversation opens first');
+    assert.equal(await page.getByRole('button', { name: fr('control.take'), exact: true }).isVisible(), false);
     assert.doesNotMatch(await conversation.innerText(), /Lecture seule|S’il y a des messages avant/);
     const input = conversation.getByRole('textbox');
     const send = conversation.getByRole('button', { name: fr('chat.send'), exact: true });
