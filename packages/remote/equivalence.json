@@ -158,6 +158,7 @@
     "tests/activation.test.ts",
     "tests/asset-fingerprints.test.ts",
     "tests/browser-gate/certificates.sh",
+    "tests/browser-gate/clis.browser.ts",
     "tests/browser-gate/edge.ts",
     "tests/browser-gate/gate-driver.mjs",
     "tests/browser-gate/gate-server.ts",

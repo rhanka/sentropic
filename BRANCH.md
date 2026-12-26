@@ -8,7 +8,7 @@
 ## Plan / Todo
 - [x] Reuse the session badge and show one capture reason with the conversation first.
 - [x] Keep manual workstation access, respect live readiness and preserve drafts.
-- [ ] Verify the mixed CLI drawer and capture states in French Chromium.
+- [x] Verify the mixed CLI drawer and capture states in French Chromium.
 
 ---
 
