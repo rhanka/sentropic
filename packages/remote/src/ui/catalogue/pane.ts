@@ -38,6 +38,7 @@ export function sessionPane(host: HTMLElement, open: (key: string) => void,
     onSelect(key) { selected = key; pane.update(selection()); },
     onTabChange(activeTab) { pane.update({ activeTab }); },
     onOpenConversation: open,
+    openOnActivate: true,
   });
   function focusSession(id?: string) {
     const buttons = Array.from(host.querySelectorAll<HTMLButtonElement>('[data-session-id]:not([aria-disabled])'));

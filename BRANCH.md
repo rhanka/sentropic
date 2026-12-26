@@ -16,6 +16,7 @@
 
 ## Plan / Todo
 - [x] Render pane rows and activity with the published AgentRow and ScopePanel.
+- [x] Keep app row activation select-only and explicitly opt Remote into opening available conversations.
 - [x] Enforce the pane selection treatment with a computed-style browser regression.
 - [x] Match the 12 px production chat text and 11 px details. Keep 16 px in the composer on iOS Safari.
 - [x] Capture the engineering portfolio, workspaces and delegations at 390 px and desktop in French light and dark. Capture the shared catalogue separately.

@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import PortfolioPane from '../src/pane/PortfolioPane.svelte';
+import type { PaneItem } from '../src/pane/props.js';
 import type { PaneRow } from '../src/pane/types.js';
 
 const PKG_ROOT = resolve(__dirname, '..');
@@ -47,6 +48,42 @@ function expectCleanInlineStyles(root: HTMLElement, tree: HTMLElement, activity:
 }
 
 describe('PortfolioPane', () => {
+  const agent: PaneItem = {
+    ...nodes[0], key: 'agent-a', kind: 'agent', label: 'Agent A', role: 'builder',
+  };
+
+  it('selects the agent scope on row activation by default', async () => {
+    const onSelect = vi.fn();
+    const onOpenConversation = vi.fn();
+    render(PortfolioPane, { ...base, layout: 'rail', nodes: [agent], onSelect, onOpenConversation });
+
+    await fireEvent.click(screen.getByText(agent.label));
+    expect(onSelect.mock.calls).toEqual([[agent.key]]);
+    expect(onOpenConversation).not.toHaveBeenCalled();
+
+    await fireEvent.click(screen.getByRole('button', { name: /conversation/i }));
+    expect(onOpenConversation.mock.calls).toEqual([[agent.key]]);
+    expect(onSelect.mock.calls).toEqual([[agent.key]]);
+  });
+
+  it('selects the session scope before opening when row activation opts in', async () => {
+    const actions: string[] = [];
+    const session = { ...agent, role: null, renderSession: vi.fn() };
+    render(PortfolioPane, {
+      ...base, layout: 'rail', nodes: [session], openOnActivate: true,
+      words: {
+        title: 'Sessions', navigation: 'Sessions', expand: 'Expand', collapse: 'Collapse',
+        open: 'Open', resize: 'Resize', decisions: 'Decisions', tracking: 'Tracking',
+        decisionsUnavailable: 'Decisions unavailable', trackingUnavailable: 'Tracking unavailable',
+      },
+      onSelect: key => actions.push(`select ${key}`),
+      onOpenConversation: key => actions.push(`open ${key}`),
+    });
+
+    await fireEvent.click(screen.getByRole('button', { name: session.label }));
+    expect(actions).toEqual([`select ${session.key}`, `open ${session.key}`]);
+  });
+
   // Harness limit (probed 01/12): this jsdom pipeline injects zero stylesheets
   // (document.styleSheets is empty) and computes no layout, so no px assertion is
   // possible here. These tests pin the stylesheet hooks instead: pane-owned classes,

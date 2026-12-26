@@ -14,13 +14,18 @@
     onToggle?: (key: string, expanded: boolean) => void;
     onSelect?: (key: string) => void;
     onOpenConversation?: (key: string) => void;
+    openOnActivate?: boolean;
   };
-  let { nodes, words, expanded = [], selectedKey = null, onToggle, onSelect, onOpenConversation }: Props = $props();
+  let { nodes, words, expanded = [], selectedKey = null, onToggle, onSelect, onOpenConversation, openOnActivate = false }: Props = $props();
   let nav: HTMLElement | undefined = $state();
   const open = (key: string): boolean => expanded.includes(key);
   function activateAgent(node: PaneItem): void {
     onSelect?.(node.key);
-    if (node.canOpen !== false) onOpenConversation?.(node.key);
+    if (openOnActivate && node.canOpen !== false) onOpenConversation?.(node.key);
+  }
+  function openConversation(node: PaneItem): void {
+    if (openOnActivate) onSelect?.(node.key);
+    onOpenConversation?.(node.key);
   }
   function toggle(key: string): void {
     if (open(key)) pendingFocus = key;
@@ -125,7 +130,7 @@
     {:else if node.children.length === 0 || open(node.key) ? node.own === 'awaiting' : node.decision === 'awaiting'}<Badge tone="warning">Attendue</Badge>{/if}
     {#if node.pinned}<span role="img" aria-label={`Pinned ${node.label}`}><Pin size={12} aria-hidden="true" /></span>{/if}
   </button>
-  {#if onOpenConversation && node.canOpen !== false}<button type="button" aria-label={(words?.open ?? 'Ouvrir la conversation') + ' ' + node.label} onclick={() => activateAgent(node)}><MessageCircle size={14} aria-hidden="true" /></button>{/if}
+  {#if onOpenConversation && node.canOpen !== false}<button type="button" aria-label={(words?.open ?? 'Ouvrir la conversation') + ' ' + node.label} onclick={() => openConversation(node)}><MessageCircle size={14} aria-hidden="true" /></button>{/if}
 {/snippet}
 
 {#snippet row(node: PaneItem)}
@@ -137,11 +142,11 @@
         childCount={node.childCount} decision={open(node.key) || !node.children.length ? node.own : node.decision} pinned={node.pinned} expanded={open(node.key)}
         selected={selectedKey === node.key} onActivate={() => activateAgent(node)}
         onToggle={show => { if (!show) pendingFocus = node.key; onToggle?.(node.key, show); }}
-        onOpenConversation={node.canOpen !== false && onOpenConversation ? () => activateAgent(node) : undefined}
+        onOpenConversation={node.canOpen !== false && onOpenConversation ? () => openConversation(node) : undefined}
         openConversationLabel={(words?.open ?? "Ouvrir la conversation") + " " + node.label} />
     </div>
     {:else if node.kind === 'agent' && node.role !== null}
-      <AgentRow name={node.label} role={node.role} status={node.status ?? 'neutral'} childCount={node.childCount} decision={node.children.length === 0 || open(node.key) ? node.own : node.decision} pinned={node.pinned} expanded={open(node.key)} selected={selectedKey === node.key} onToggle={(next) => { if (!next) pendingFocus = node.key; onToggle?.(node.key, next); }} onActivate={() => activateAgent(node)} onOpenConversation={node.canOpen !== false && onOpenConversation ? () => activateAgent(node) : undefined} />
+      <AgentRow name={node.label} role={node.role} status={node.status ?? 'neutral'} childCount={node.childCount} decision={node.children.length === 0 || open(node.key) ? node.own : node.decision} pinned={node.pinned} expanded={open(node.key)} selected={selectedKey === node.key} onToggle={(next) => { if (!next) pendingFocus = node.key; onToggle?.(node.key, next); }} onActivate={() => activateAgent(node)} onOpenConversation={node.canOpen !== false && onOpenConversation ? () => openConversation(node) : undefined} />
     {:else if node.kind === 'agent'}
       {@render agentFallback(node)}
     {:else}
