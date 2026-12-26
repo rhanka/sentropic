@@ -4,7 +4,7 @@ import { delimiter, isAbsolute, join } from 'node:path';
 import { isLocalCode } from './frame.js';
 import { LocalRefusal } from './server.js';
 
-export type LocalModuleName = 'memory' | 'messaging';
+export type LocalModuleName = 'memory' | 'messaging' | 'remote';
 /**
  * off: not started. starting: alive, not proven yet. restarting: waits before the next try.
  * paused: its operator stopped it. standby: the same program already runs outside this service.
@@ -29,7 +29,9 @@ export interface ModuleSpec {
   /** The same, for a module stopped while it opens with calls that it accepted. 46 s by default. */
   readonly openingGraceMs?: number;
   /** Absent: always restart. A rejection means restart too. */
-  readonly afterExit?: (signal: AbortSignal) => Promise<ExitDecision>;
+  readonly afterExit?: (signal: AbortSignal, reason?: string) => Promise<ExitDecision>;
+  /** Recheck durable stops even when a retry was already scheduled. */
+  readonly pauseReason?: () => string | undefined;
 }
 
 export interface LocalModuleStatus {
@@ -200,6 +202,8 @@ export class ModuleProcess {
   }
 
   private launch(): void {
+    const pause = this.spec.pauseReason?.();
+    if (pause) return this.move('paused', pause);
     const { serving } = this.spec;
     // A try from standby stays in standby until it proves itself: the other program usually still runs.
     if (this.state !== 'standby') this.move('starting');
@@ -239,7 +243,7 @@ export class ModuleProcess {
     if (this.spec.afterExit) {
       const asking = this.asking = new AbortController();
       if (this.state === 'serving') this.move('restarting', reason);
-      decision = await this.spec.afterExit(asking.signal).catch(() => 'restart' as const);
+      decision = await this.spec.afterExit(asking.signal, reason).catch(() => 'restart' as const);
       if (this.asking !== asking) return;
       this.asking = undefined;
     }

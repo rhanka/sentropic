@@ -43,6 +43,15 @@ describe('the real `up` and its detached worker', () => {
   }, 120_000);
   afterAll(() => rmSync(distRoot, { recursive: true, force: true }));
 
+  it('cancels a spawned worker when down repeats before socket bind', async () => {
+    expect(runRemoteControlVerb('down', sandbox).ok).toBe(true);
+    const run = await remoteAgentProcesses(sandbox, dist).up({ workerEnv: { FIXTURE_DOWN_BEFORE_BIND: '1' } });
+    const started = JSON.parse(run.stdout).started;
+    worker = started.pid;
+    expect(started).toMatchObject({ ok: false, reason: 'local-stop-changed' });
+    expect(readRemoteRunnerRecord(sandbox)).toBeNull();
+  });
+
   it('keeps the shares and socket of a running worker through a refusal, then stops it', async () => {
     const cli = remoteAgentProcesses(sandbox, dist);
     const share = () => setShareOptIn({ ...sandbox, sid: nativeCatalogueSid('demo'), hostGeneration: 'g', incarnation: 'i' });

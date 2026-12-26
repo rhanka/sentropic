@@ -1,9 +1,11 @@
-import { EventEmitter } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import { existsSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { createCatalogueProjector } from '../../../src/workstation/local/h2a/runtime/remote-agent/catalogue-watch.js';
 import { activeRemoteUpRunner } from '../../../src/workstation/local/h2a/runtime/remote-agent/cli-up-runner.js';
+import type { QualifiedClockSampleResult } from '../../../src/workstation/local/h2a/runtime/remote-agent/qualified-clock.js';
+import * as nativeClock from '../../../src/workstation/local/h2a/runtime/remote-agent/qualified-native-clock.js';
 import * as control from '../../../src/workstation/local/h2a/runtime/remote-agent/runner-control.js';
 import { stopDetachedRunner } from '../../../src/workstation/local/h2a/runtime/remote-agent/runner-detached.js';
 import { runRemoteRunnerWorkerCli, startRemoteRunnerWorker } from '../../../src/workstation/local/h2a/runtime/remote-agent/runner-worker.js';
@@ -130,13 +132,16 @@ it.each(stops)('flushes both down replies before exit after %s', async scenario 
   const finishes = scenario === 'killed with cleanup at 1200 ms';
   const cause = finishes ? 'killed' : scenario;
   const box = createRemoteAgentSandbox();
-  const catalogue = createCatalogueProjector(box);
+  const catalogue = createCatalogueProjector({
+    ...box, readNativeInventory: async () => ({ complete: true, sessions: [] }),
+  });
   const broker = new Broker();
   const conversation = start(fakeClaude(idle));
   let cleaned!: () => void;
   const cleanup = vi.spyOn(conversation, 'dispose').mockReturnValue(new Promise<void>(resolve => { cleaned = resolve; }));
   const events: string[] = [];
   const signals = new EventEmitter();
+  const socketEvents = new EventEmitter();
   const stderr = Object.assign(new EventEmitter(), { write: vi.fn() });
   // Simulate process events without replacing the control socket or the runner.
   vi.stubGlobal('process', Object.create(process, {
@@ -146,47 +151,89 @@ it.each(stops)('flushes both down replies before exit after %s', async scenario 
   }));
   const listen = control.startRemoteRunnerControlServer;
   let expire!: () => void;
+  const ready = once(signals, 'ready');
   const install = control.installRunnerWorkerLifetimeDeadline;
   const lifetime = vi.spyOn(control, 'installRunnerWorkerLifetimeDeadline').mockImplementation(options =>
-    install({ ...options, setTimeout(fn) { expire = fn; }, clearTimeout() {} }));
+    install({ ...options, setTimeout(fn) {
+      expire = fn;
+      // The CLI replaces its startup ceiling once the link is ready.
+      if (options.maxLifetimeMs !== undefined) signals.emit('ready');
+    }, clearTimeout() {} }));
   const server = vi.spyOn(control, 'startRemoteRunnerControlServer').mockImplementation(options =>
-    listen({ ...options, onAnswered(response) {
+    listen({ ...options, handle(request) {
+      const response = options.handle(request);
+      if (request.op === 'stop') socketEvents.emit('stop');
+      return response;
+    }, onAnswered(response) {
       events.push('flushed');
       options.onAnswered?.(response);
     } }));
+  let finishSample!: (sample: QualifiedClockSampleResult) => void;
+  const pendingSample = new Promise<QualifiedClockSampleResult>(resolve => { finishSample = resolve; });
+  const sample = vi.fn(() => pendingSample);
+  const sampler = vi.spyOn(nativeClock, 'createChronyClockSampler').mockReturnValue({ sample });
   try {
+    vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
     const worker = runRemoteRunnerWorkerCli({ ...box, wiring: {
       connector: { open: (_, handlers) => broker.open(handlers) },
       contract: createStaticTrunkContractProvider(), catalogue, catalogueSource: catalogue, bridge: { conversation },
+      readBootMs: () => 100_000 + performance.now(),
     } });
-    await until(() => activeRemoteUpRunner()?.client?.getState() === 'ready');
-    const drain = vi.spyOn(activeRemoteUpRunner()!, 'drain');
+    await ready;
+    expect.soft(sample).toHaveBeenCalledExactlyOnceWith({ fresh: true });
+    const runner = activeRemoteUpRunner()!;
+    const originalDrain = runner.drain;
+    const drain = vi.spyOn(runner, 'drain');
+    if (cause === 'down') {
+      broker.say({ t: 'watch.start', ch: 1 });
+      await vi.waitFor(() => expect(catalogue.getProjection()).not.toBeNull());
+      drain.mockImplementationOnce((...args) => {
+        expect.soft(catalogue.getProjection()).toBeNull();
+        return originalDrain.apply(runner, args);
+      });
+    }
     const down = () => stopDetachedRunner({ ...box, reason: 'down' });
-    const first = cause === 'down' ? down() : undefined;
-    if (finishes) setTimeout(cleaned, 1_200);
     if (cause === 'killed') broker.say({ t: 'kill', ch: 0, killId: 'stop' });
     else if (cause === 'SIGTERM') {
       signals.emit(cause, cause);
       expect.soft(signals.emit(cause, cause)).toBe(true);
     } else if (cause === 'lifetime-exceeded') expire();
-    await until(() => drain.mock.calls.length > 0);
-    if (finishes) expect(broker.of('bye')).toMatchObject([{ reason: 'killed', killId: 'stop' }]);
-    if (first) signals.emit('SIGINT', 'SIGINT');
-    const replies = await Promise.all([first ?? down(), down()]);
-    await drain.mock.results[0]!.value;
+    const firstAccepted = once(socketEvents, 'stop');
+    const first = down();
+    // Down latches synchronously. Finish the pending sample before the socket handler runs.
+    finishSample({ ok: false, reason: 'clock-unqualified' });
+    await firstAccepted;
+    if (cause === 'down') signals.emit('SIGINT', 'SIGINT');
+    const secondAccepted = once(socketEvents, 'stop');
+    const second = down();
+    await secondAccepted;
+
+    const deadlineMs = cause === 'killed' ? REMOTE_KILL_DRAIN_MAX_MS : REMOTE_DRAIN_MAX_MS;
+    expect(drain).toHaveBeenCalledExactlyOnceWith(cause, expect.objectContaining({ deadlineMs }));
+    expect.soft(broker.of('bye')).toMatchObject([
+      { ch: 0, ...(cause === 'killed' && { reason: 'killed', killId: 'stop' }) },
+    ]);
+    const drainSettled = vi.fn();
+    void drain.mock.results[0]!.value.then(drainSettled);
+    if (finishes) setTimeout(cleaned, 1_200);
+    await vi.advanceTimersByTimeAsync((finishes ? 1_200 : REMOTE_DRAIN_MAX_MS) - 1);
+    expect.soft(drainSettled).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(drainSettled).toHaveBeenCalledTimes(1);
+    const replies = await Promise.all([first, second]);
     if (cause === 'killed') await worker;
     // Signal and lifetime handlers exit in a finally callback after the drain.
     await new Promise(resolve => setImmediate(resolve));
-    const deadlineMs = cause === 'killed' ? REMOTE_KILL_DRAIN_MAX_MS : REMOTE_DRAIN_MAX_MS;
-    expect(drain).toHaveBeenCalledExactlyOnceWith(cause, expect.objectContaining({ deadlineMs }));
     for (const result of replies) expect.soft(result.response).toMatchObject({
       ok: true, op: 'stop', drained: finishes, ...(!finishes && { timedOut: ['conversation'] }),
     });
     expect.soft(stderr.write).toHaveBeenCalledTimes(finishes ? 0 : 2);
     expect(events).toEqual(['flushed', 'flushed', 'exit']);
   } finally {
+    vi.useRealTimers();
     lifetime.mockRestore();
     server.mockRestore();
+    sampler.mockRestore();
     vi.unstubAllGlobals();
     cleanup.mockRestore();
     await conversation.dispose();
@@ -257,8 +304,9 @@ it('resumes the same producer on clear and closes it synchronously on local off'
   expect(runner!.revokeSession(sid)).toEqual([]);
   claude.append(user('next', 'back'));
   watch(last.producer, last.cliSeq);
-  await until(() => broker.of('sx.event').length === 5);
-  expect(broker.of('sx.event').at(-1)).toMatchObject({ producer: last.producer, cliSeq: last.cliSeq + 1 });
+  // Two events follow: the capabilities again, then the message. Both can arrive between two looks.
+  await until(() => broker.of('sx.event').length > 4);
+  expect(broker.of('sx.event')[4]).toMatchObject({ producer: last.producer, cliSeq: last.cliSeq + 1 });
   privateFiles(claude.env.HOME);
   expect(clearShareOptIn(sid, where).ok).toBe(true);
   expect(runner!.revokeSession(sid)).toEqual([2]);

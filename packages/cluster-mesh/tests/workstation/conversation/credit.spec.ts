@@ -153,3 +153,70 @@ describe('flow control and independent readers', () => {
     expect(slow.text).toBe('onetwo');
   });
 });
+
+it.each(['attach', 'restart'])('drops receipt reservations on journal %s', action => {
+  const sid = 'native:demo';
+  const journal = new ConversationJournal(sid);
+  const watch = { v: 1, t: 'x-sx-watch', ch: 2, s: 1, sid, producer: null, afterCliSeq: 0,
+    receivedThroughSeq: 0, receivedThroughBytes: 0, sendLimitSeq: 2, sendLimitBytes: 8192 } as const;
+  expect(journal.attach(watch, false)).toBe(true);
+  expect(journal.reserve('view:a', 'a')).toBe(true);
+  if (action === 'restart') journal.restart();
+  else expect(journal.attach({ ...watch, sendLimitBytes: 100 }, false)).toBe(true);
+  expect(journal.reserved).toBe(false);
+});
+
+it('counts both held and queued bytes up to the last byte of a receipt', () => {
+  const sid = 'native:demo';
+  const journal = new ConversationJournal(sid);
+  const max = Number.MAX_SAFE_INTEGER;
+  const size = (cliSeq: number, kind: string, turnId: string, data: unknown) =>
+    Buffer.byteLength(JSON.stringify({ v: 1, t: 'sx.event', sid, producer: journal.producer,
+      ch: max, s: max, cliSeq, kind, payload: { turnId, sequence: 1, data } }));
+  const done = { finishReason: 'stop' } as const;
+  const receipt = size(max, 'status', 'view:a', { status: 'delivery',
+    metadata: { requestId: 'a', disposition: 'refused', reason: 'already-answered' } });
+  const bytes = size(3, 'done', 'ordinary', done) + 2 * receipt;
+  const watch = { v: 1, t: 'x-sx-watch', ch: 2, s: 1, sid, producer: null, afterCliSeq: 0,
+    receivedThroughSeq: 0, receivedThroughBytes: 0, sendLimitSeq: 3, sendLimitBytes: bytes - 1 } as const;
+  expect(journal.attach(watch, false)).toBe(true);
+  journal.append([{ turnId: 'ordinary', kind: 'done', data: done }]);
+  expect(journal.reserve('view:a', 'a')).toBe(true);
+  expect(journal.reserve('view:b', 'b')).toBe(false);
+  expect(journal.grant({ ...watch, s: 2, sendLimitBytes: bytes })).toBe(true);
+  expect(journal.reserve('view:b', 'b')).toBe(true);
+});
+
+it('accounts for two independent receipts, including byte credit, cancellation and exact consumption', () => {
+  const sid = 'native:demo';
+  const journal = new ConversationJournal(sid);
+  const watch = { v: 1, t: 'x-sx-watch', ch: 2, s: 1, sid, producer: null, afterCliSeq: 0,
+    receivedThroughSeq: 0, receivedThroughBytes: 0, sendLimitSeq: 2, sendLimitBytes: 8192 } as const;
+  const sent: unknown[] = [];
+  const channel = { ch: 2, sid, identity: sid, pid: 42, allowed: () => true,
+    send(record: Record<string, unknown>) { sent.push(record.cliSeq); return Buffer.byteLength(JSON.stringify(record)); },
+    handoff: async () => {} };
+  const receipt = (id: string) => ({ turnId: 'view:' + id, kind: 'status',
+    data: { status: 'delivery', metadata: { requestId: id, disposition: 'applied', reason: 'taken' } } } as const);
+  expect(journal.attach({ ...watch, sendLimitBytes: 100 }, false)).toBe(true);
+  expect(journal.reserve('view:a', 'a')).toBe(false);
+  expect(journal.attach(watch, false)).toBe(true);
+  expect(journal.reserve('view:a', 'a')).toBe(true);
+  expect(journal.reserve('view:a', 'a')).toBe(false);
+  expect(journal.reserve('view:b', 'b')).toBe(true);
+  expect(journal.reserve('view:c', 'c')).toBe(false);
+  journal.cancelReservations();
+  expect(journal.canSample).toBe(true);
+  for (const id of ['a', 'b']) expect(journal.reserve('view:' + id, id)).toBe(true);
+  journal.append([{ turnId: 'ordinary', kind: 'done', data: { finishReason: 'stop' } }]);
+  expect(journal.writable).toBe(false);
+  expect(journal.send(channel, () => true)).toBe(false);
+  expect(journal.send(channel, () => true, receipt('b'))).toBe(true);
+  expect(journal.send(channel, () => true, receipt('b'))).toBe(false);
+  expect(journal.send(channel, () => true, receipt('a'))).toBe(true);
+  expect(journal.reserved).toBe(false);
+  expect(sent).toEqual([1, 2]);
+  expect(journal.grant({ ...watch, s: 2, sendLimitSeq: 3 })).toBe(true);
+  expect(journal.send(channel, () => true)).toBe(true);
+  expect(sent).toEqual([1, 2, 3]);
+});
