@@ -496,6 +496,7 @@ interface OpenSource {
   source: Source;
   caps: Caps;
   qualified: boolean;
+  checkInstalled?: () => Promise<boolean>;
   projection: AdapterProjection;
   cursor?: string;
 }
@@ -554,9 +555,16 @@ class AdapterFeed {
     try {
       const result = await probeRoot(adapter, root, prior?.binding ?? null, signal, this.inspect);
       if (signal.aborted || !await permitted()) return;
-      if (result.state !== 'bound') {
+      if (result.state !== 'bound' || channel.bindingAllowed?.(result.binding) === false) {
         if (prior) await this.reset();
-        if (await permitted()) this.#unavailable(`capture-${result.state}`);
+        if (await permitted()) this.#unavailable(result.state === 'bound' ? 'capture-refused' : `capture-${result.state}`);
+        return;
+      }
+      const qualified = channel.captureInstalled ? await channel.captureInstalled(result.binding) : this.installed(result.binding);
+      if (signal.aborted || !await permitted()) return;
+      if (prior && prior.qualified !== qualified) {
+        await this.reset();
+        if (!qualified && await permitted()) this.#unavailable('capture-unqualified', false, 'contract-only');
         return;
       }
       if (!prior) {
@@ -570,7 +578,9 @@ class AdapterFeed {
             if (!signal.aborted) this.#unavailable('capture-unqualified');
             return;
           }
-          const open = this.#open = { binding: result.binding, source, caps, qualified: this.installed(result.binding),
+          const binding = result.binding;
+          const open = this.#open = { binding, source, caps, qualified,
+            checkInstalled: channel.captureInstalled && (() => channel.captureInstalled!(binding)),
             projection: new AdapterProjection(this.now) };
           if (await permitted() && !signal.aborted) {
             if (open.qualified) await this.#initial(adapter, root, open, signal, permitted);
@@ -616,10 +626,14 @@ class AdapterFeed {
   async #verified(adapter: Adapter, root: NonNullable<ConversationChannel['root']>, open: OpenSource,
     signal: AbortSignal, permitted: () => Promise<boolean>) {
     const result = await probeRoot(adapter, root, open.binding, signal, this.inspect);
+    const qualified = result.state === 'bound' && await open.checkInstalled?.() !== false;
     if (signal.aborted || !await permitted()) return false;
-    if (result.state === 'bound') return true;
+    if (qualified) return true;
     await this.reset();
-    if (await permitted()) this.#unavailable(`capture-${result.state}`);
+    if (await permitted()) {
+      if (result.state === 'bound') this.#unavailable('capture-unqualified', false, 'contract-only');
+      else this.#unavailable(`capture-${result.state}`);
+    }
     return false;
   }
 

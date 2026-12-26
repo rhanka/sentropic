@@ -1,3 +1,4 @@
+import type { Cli } from './adapters/contract.js';
 import { openPosixControllingTty } from '../consent/tty-posix.js';
 import { runConsentPrompt, type ConsentTtyPort } from '../consent/tty-prompt.js';
 
@@ -25,7 +26,8 @@ export type ConversationAnswer = 'accepted' | 'refused' | 'no-terminal';
 /** One question, on the local terminal only. Nothing else can answer it. */
 export async function askConversationConsent(
   session: string,
-  openTty: () => ConsentTtyPort = openPosixControllingTty
+  openTty: () => ConsentTtyPort = openPosixControllingTty,
+  tool: Cli = 'claude'
 ): Promise<ConversationAnswer> {
   let tty: ConsentTtyPort;
   try {
@@ -34,7 +36,9 @@ export async function askConversationConsent(
     return 'no-terminal';
   }
   const outcome = await runConsentPrompt(tty, {
-    sessionLabel: session, source: 'human-rc-line', statement: CONVERSATION_TERMS_TEXT
+    sessionLabel: session, source: 'human-rc-line',
+    statement: tool === 'claude' ? CONVERSATION_TERMS_TEXT :
+      `Share this ${tool} conversation only.\n${CONVERSATION_TERMS_TEXT.replace(ANSWER_NOTICE, 'Permission requests must be handled in the terminal.')}`
   });
   return outcome.approved ? 'accepted' : 'refused';
 }

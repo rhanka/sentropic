@@ -16,7 +16,7 @@ import { screened } from './masking.js';
 import type { Current, Handoff } from './handoff.js';
 import { createClaudeAdapter } from './adapters/claude/index.js';
 import { createRegistry, isClaudeAdapter, probeRoot, readRoot } from './adapters/registry.js';
-import type { Adapter, Cli, Source } from './adapters/contract.js';
+import type { Adapter, Binding as AdapterBinding, Cli, Source } from './adapters/contract.js';
 
 export interface SummaryTarget {
   readonly sid: string;
@@ -32,6 +32,8 @@ export interface SummaryTarget {
   readonly waiting?: (counter: MessageCounter) => Promise<number | undefined>;
   readonly jobs?: () => Promise<{ open: number; attention: number } | undefined>;
   readonly visible?: Current;
+  readonly bindingAllowed?: (binding: AdapterBinding) => boolean;
+  readonly captureInstalled?: (binding: AdapterBinding) => Promise<boolean>;
   readonly allowed: () => Promise<boolean>;
   readonly handoff: Handoff;
 }
@@ -241,13 +243,15 @@ export class SummaryPublisher {
     const root = await readRoot(sid, identity, pid);
     if (!root) return base;
     const result = await probeRoot(adapter, root, null, signal);
-    if (result.state !== 'bound') return base;
+    if (result.state !== 'bound' || target.bindingAllowed?.(result.binding) === false ||
+        await target.captureInstalled?.(result.binding) === false) return base;
     if (this.#stopped || !await target.allowed()) return null;
     let source: Source | undefined;
     try {
       source = await adapter.open(result.binding, signal);
       const data = await source.summary();
-      if ((await probeRoot(adapter, root, result.binding, signal)).state !== 'bound') return base;
+      if ((await probeRoot(adapter, root, result.binding, signal)).state !== 'bound' ||
+          await target.captureInstalled?.(result.binding) === false) return base;
       const ids = [sid, shareRevision, result.binding.nativeId];
       return { ...base, state: data.state, name: label(screened(data.title ?? ''), 80, ids) || base.name,
         lastLine: label(screened(data.line ?? ''), 160, ids) };
