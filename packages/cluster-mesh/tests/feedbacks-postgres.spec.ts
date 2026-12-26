@@ -73,19 +73,17 @@ describe('feedbacks PostgreSQL adapter', () => {
   });
 
   it('decides only rows that carry a text, at the read revision, and logs the decision', async () => {
-    const { statements, executor } = recording([ratingRow]);
+    const { statements, executor } = recording([{ ...ratingRow, status: 'decided' }]);
     const storage = createPostgresFeedbacksStorage({ executor, schema: 'feedbacks' });
     await storage.decide(target, 'a1', 'refused', now, {
       expectedRevision: 1, expectedReference: ratingRow.rating_id, actor: { kind: 'automatic', ref: 'reviewer-1' }, reasonCode: 'spam',
     });
-    const update = statements.find((s) => s.text.startsWith('WITH updated'));
-    expect(update?.text).toContain('rating_id = $1');
-    expect(update?.text).toContain('text IS NOT NULL');
-    expect(update?.text).toContain('text_revision =');
-    expect(update?.text).toContain('INSERT INTO feedbacks.feedbacks_decisions');
-    expect(update?.text).toContain('FROM updated');
-    expect(update?.values).toEqual(['11111111-2222-4333-8444-555555555555', 'refused', now, 1, 'received', 'automatic', 'reviewer-1', 'spam']);
-    expect(statements).toHaveLength(2);
+    expect(statements).toHaveLength(1);
+    expect(statements[0]?.text).toContain('feedbacks.feedbacks_decide(');
+    expect(statements[0]?.values).toEqual([
+      target.app, ratingRow.rating_id, target.kind, target.id, 'a1', 1, 'received',
+      'refused', now, 'automatic', 'reviewer-1', false, 'spam', null,
+    ]);
   });
 
   it('lists waiting texts oldest first for one app', async () => {
@@ -102,19 +100,12 @@ describe('feedbacks PostgreSQL adapter', () => {
   });
 
   it('refuses a foreign or tampered cursor instead of answering another app data', async () => {
-    const statements: Statement[] = [];
-    const executor: FeedbacksPgExecutor = {
-      async execute(statement) {
-        statements.push(statement);
-        return statement.text.startsWith('SELECT 1') ? { rows: [] } : { rows: [ratingRow] };
-      },
-    };
+    const { statements, executor } = recording([{ valid: false, rating_id: null }]);
     const storage = createPostgresFeedbacksStorage({ executor, schema: 'feedbacks' });
     const cursor = encodeFeedbackCursor(now, '11111111-2222-4333-8444-555555555555');
     await expect(storage.listApproved(target, { limit: 2, cursor })).rejects.toMatchObject({ code: 'invalid_cursor' });
     expect(statements).toHaveLength(1);
-    expect(statements[0]?.text).toContain('rating_id = $1');
-    expect(statements[0]?.values).toEqual(['11111111-2222-4333-8444-555555555555', 'stp-games', 'game', 'chess']);
+    expect(statements[0]?.text).toContain('rating_id = $6 AND app = $1 AND target_kind = $2 AND target_id = $3');
   });
 
   it('erases the author rows and neutralises the erased actor instead of deleting the decision', async () => {

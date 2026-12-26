@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { Hono } from 'hono';
 import { createFeedbacksWriteLimiter } from '../src/feedbacks/limiter.js';
 import { createMemoryFeedbacksStorage } from '../src/feedbacks/memory.js';
@@ -69,7 +69,7 @@ describe('feedbacks routes', () => {
       '2026-12-22T22:00:00.000Z',
     );
     await storage.decideByReference(rating.reference, 'approved', '2026-12-22T22:00:00.000Z', {
-      expectedRevision: 1, actor: { kind: 'human', ref: 'mod', isModerator: true },
+      app: mountApp, expectedRevision: 1, actor: { kind: 'human', ref: 'mod', isModerator: true },
     });
 
     const aggregate = await app.request(`/feedbacks/aggregate?${chessQuery}`);
@@ -313,7 +313,7 @@ describe('feedbacks routes', () => {
     const team = await app.request(`/feedbacks/moderation/ratings?app=${mountApp}&id=unknown&limit=1`, {
       headers: asAccount('mod'),
     });
-    await expect(team.json()).resolves.toEqual({ items: [], nextCursor: null });
+    await expect(team.json()).resolves.toMatchObject({ items: [{ target }], nextCursor: expect.any(String) });
   });
 
   it('serves the app-wide routes with version filters and the configured public gates', async () => {
@@ -332,7 +332,7 @@ describe('feedbacks routes', () => {
     const rating = await (await writeRating(app, 'a1', write, { host: 'internal.example.test' })).json();
     expect(rating).toMatchObject({ version: '0.2.138' });
     await storage.decideByReference(rating.reference, 'approved', rating.updatedAt, {
-      expectedRevision: 1, actor: { kind: 'human', ref: 'mod', isModerator: true },
+      app: mountApp, expectedRevision: 1, actor: { kind: 'human', ref: 'mod', isModerator: true },
     });
     await expect((await app.request(`/feedbacks/texts?${query}`)).json())
       .resolves.toEqual({ items: [], nextCursor: null });
@@ -342,7 +342,11 @@ describe('feedbacks routes', () => {
       .resolves.toEqual({ items: [{ target, count: 2, average: 4.5 }] });
     const mine = await app.request(`/feedbacks/mine/all?${appQuery}`, { headers: author });
     await expect(mine.json()).resolves.toMatchObject({ items: [{ reference: rating.reference, version: '0.2.138' }] });
-    const teamPath = `/feedbacks/moderation/ratings?${appQuery}&id=example&version=0.2.138`;
+    const teamPath = `/feedbacks/moderation/ratings?${appQuery}&version=0.2.138`;
+    for (const date of ['0000-01-01T00:00:00.000Z', '+275760-09-13T00:00:00.000Z', '2026-12-25T00:00:00Z']) {
+      const response = await app.request(`${teamPath}&since=${encodeURIComponent(date)}`, { headers: moderator });
+      expect(response.status).toBe(400);
+    }
     expect((await app.request(teamPath, { headers: author })).status).toBe(403);
     const team = await app.request(teamPath, { headers: moderator });
     expect(team.headers.get('cache-control')).toBe('no-store');
@@ -355,4 +359,23 @@ describe('feedbacks routes', () => {
     expect(missing.status).toBe(404);
     expect(missing.headers.get('cache-control')).toBe('no-store');
   });
+});
+
+it('keeps counts when the expiry timer fires before the injected minute ends', async () => {
+  vi.useFakeTimers();
+  try {
+    let at = 59_999;
+    const limiter = createFeedbacksWriteLimiter({ limit: 1, now: () => at });
+    expect(await limiter.consume('a1')).toBe(true);
+    vi.advanceTimersByTime(1);
+    expect(await limiter.consume('a1')).toBe(false);
+    limiter.forget('a1');
+    expect(await limiter.consume('a1')).toBe(true);
+    at++;
+    vi.advanceTimersByTime(1);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(await limiter.consume('a1')).toBe(true);
+  } finally {
+    vi.useRealTimers();
+  }
 });
