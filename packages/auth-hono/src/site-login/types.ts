@@ -209,16 +209,21 @@ export interface SiteLoginHandle {
    */
   peekStepUpProof(siteSessionId: string): StepUpProof | null;
   /**
-   * True only while a consumed authorization for exactly this
-   * `(siteSessionId, binding.kind, binding.value)` is live. Never a
-   * session-wide flag: a stolen cookie on another connection is refused.
+   * Synchronously checks the live grant for this exact session and binding.
+   * Returns false for locally revoked sessions and whenever a
+   * `sessionRevocationStore` is configured. With a store, await
+   * `checkStepUpAuthorized` before each privileged operation.
    */
   isStepUpAuthorized(siteSessionId: string, binding: StepUpBinding): boolean;
   /**
-   * Drops the per-binding authorizations read by `isStepUpAuthorized`: only
-   * the given `binding` when provided, every binding of the session otherwise.
-   * The caller's own in-memory grant stays the authoritative check; consumed
-   * proofs stay single-use.
+   * Checks for a live grant for this exact session and binding and consults
+   * the revocation store when configured. Returns false if the session is
+   * revoked or if the store check fails or times out.
+   */
+  checkStepUpAuthorized(siteSessionId: string, binding: StepUpBinding): Promise<boolean>;
+  /**
+   * Drops the authorization for the given binding, or every binding of the
+   * session when omitted. Consumed proofs stay single-use.
    */
   revokeStepUpAuthorizations(siteSessionId: string, binding?: StepUpBinding): void;
   /**
