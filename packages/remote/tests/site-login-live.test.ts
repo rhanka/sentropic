@@ -84,6 +84,19 @@ test('BLOCKER-5: the live auth stack builds on the real library, redacts secrets
   assert.equal(anonymous.status, 401);
 });
 
+test('a sealed session without the passkey acr/amr is not marked verified', async () => {
+  const live = createLiveAuth(buildSiteLoginPolicy(policyInput()));
+  const loginJti = randomUUID();
+  const cookie = await sealCookie({
+    acr: 'password', amr: ['user'], authTime: Math.floor(nowMs / 1000),
+    expiresAt: nowMs + 8 * 60 * 60_000, issuedAt: nowMs, loginJti,
+    meshId: 'remote-preprod', site: 'remote', siteSessionId: 'sess-live-weak',
+    tenantId: 'sentropic', userId: 'owner-sub',
+  }, sessionKey, 'session');
+  const session = await live.backend.authorizeWebSocket(sessionRequest(cookie));
+  assert.equal(session?.passkeyVerified, false, 'no passkey acr/amr, no routine-control provenance');
+});
+
 test('BLOCKER-5: a real sealed session authorizes the socket and pending proofs stay non-consuming', async () => {
   const live = createLiveAuth(buildSiteLoginPolicy(policyInput()));
   const { cookie, loginJti } = await sealedSessionCookie();
@@ -94,6 +107,7 @@ test('BLOCKER-5: a real sealed session authorizes the socket and pending proofs 
   assert.equal(session?.meshId, 'remote-preprod');
   assert.equal(session?.tenantId, 'sentropic');
   assert.equal(session?.loginJti, loginJti);
+  assert.equal(session?.passkeyVerified, true, 'a passkey-fresh hwk/user/mfa session is marked server-side');
 
   // No proof minted yet: pending, and polling burns nothing.
   const request = {

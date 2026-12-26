@@ -11,6 +11,8 @@
     "directory": "packages/remote"
   },
   "config": {
+    "chatUiCandidate": "1.4.0",
+    "chatUiSha256": "d127df3fb44751e6c7314ff0dda3aaede132850aaae4137a3749d7fd57adc6e1",
     "chatServerCandidate": "0.5.0",
     "clusterMeshCandidate": "0.53.0"
   },
@@ -59,16 +61,19 @@
   },
   "devDependencies": {
     "@fontsource-variable/inter": "5.2.8",
+    "@lucide/svelte": "0.562.0",
     "@sentropic/chat-core": "0.3.4",
     "@sentropic/design-system-elements": "0.24.1",
     "@sentropic/design-system-react": "0.38.0",
-    "@sentropic/design-system-themes": "0.11.0",
+    "@sentropic/pane-design-system-svelte": "npm:@sentropic/design-system-svelte@0.75.1",
+    "@sentropic/design-system-themes": "0.23.0",
     "@types/node": "22.19.17",
     "@types/pg": "8.23.1",
     "@types/ws": "8.18.2",
     "esbuild": "0.28.1",
     "happy-dom": "21.0.4",
     "playwright": "1.66.0",
+    "svelte": "5.55.7",
     "typescript": "5.9.3",
     "yaml": "2.9.1"
   }

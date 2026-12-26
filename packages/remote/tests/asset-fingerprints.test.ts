@@ -10,9 +10,12 @@ import { liveRuntime } from './fixtures/live/runtime.ts';
 // Keep mutated inputs and repeated builds isolated from the other UI suites.
 function fixture(t: TestContext) {
   const root = fileURLToPath(new URL('..', import.meta.url));
-  const dir = mkdtempSync(join(root, '.asset-build-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  for (const path of ['build.mjs', 'src']) cpSync(join(root, path), join(dir, path), { recursive: true });
+  const scratch = mkdtempSync(join(root, '.asset-build-'));
+  t.after(() => rmSync(scratch, { recursive: true, force: true }));
+  const dir = join(scratch, 'remote');
+  mkdirSync(dir);
+  cpSync(join(root, '../site-header/src'), join(scratch, 'site-header/src'), { recursive: true });
+  for (const path of ['build.mjs', 'package.json', 'src']) cpSync(join(root, path), join(dir, path), { recursive: true });
   const build = () => execFileSync(process.execPath, ['build.mjs'], { cwd: dir, stdio: 'pipe' });
   return { dir, build };
 }
@@ -21,12 +24,13 @@ test('should fingerprint every asset in the shell and both passkey pages with it
   const { dir, build } = fixture(t);
   build();
   const { request } = await liveRuntime(t, { REMOTE_UI_DIST_DIR: join(dir, 'dist/ui') });
-  for (const [path, count] of [['/', 6], ['/auth/step-up/blank', 4], ['/auth/step-up/done', 4]] as const) {
+  for (const [path, count] of [['/', 7], ['/auth/step-up/blank', 4], ['/auth/step-up/done', 4]] as const) {
     const page = await request(path);
     assert.equal(page.status, 200, path);
     assert.equal(page.headers.get('cache-control'), 'no-store');
     const refs = (await page.text()).match(/\/assets\/[^"'\s<>]*/gu) ?? [];
     assert.equal(refs.length, count, path);
+    assert.equal(refs.some(ref => ref.startsWith('/assets/pane.css?v=')), path === '/');
     for (const ref of refs) {
       assert.match(ref, /^\/assets\/[\w.-]+\?v=[a-f0-9]{16}$/u, path);
       const asset = await request(ref);
@@ -56,4 +60,22 @@ test('should reject an asset left in dist but not written by this build', (t) =>
   writeFileSync(join(dir, 'dist/ui/assets/stale.js'), 'export {};');
   appendFileSync(join(dir, 'src/ui/step-up/done.html'), '<script src="/assets/stale.js"></script>');
   assert.throws(build, /\/assets\/stale\.js/u);
+});
+
+test('should reject a pane version different from the checked archive', t => {
+  const { dir, build } = fixture(t);
+  const manifest = join(dir, 'package.json');
+  const local = JSON.parse(readFileSync(manifest, 'utf8'));
+  local.config.chatUiCandidate = '0.0.0';
+  writeFileSync(manifest, JSON.stringify(local));
+  assert.throws(build, /Unexpected chat-ui page candidate/u);
+});
+
+test('should reject a second design system alongside the compiled pane', t => {
+  const { dir, build } = fixture(t);
+  const second = join(dir, 'node_modules/@sentropic/design-system-svelte');
+  mkdirSync(second, { recursive: true });
+  writeFileSync(join(second, 'index.js'), 'console.info("second design system");');
+  appendFileSync(join(dir, 'src/ui/shell/app.ts'), '\nimport "@sentropic/design-system-svelte";\n');
+  assert.throws(build, /no additional Svelte design system/u);
 });

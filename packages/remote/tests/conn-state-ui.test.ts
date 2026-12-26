@@ -37,6 +37,15 @@ test('should keep only the stop reason and epoch time, independently of a tempor
   }
 });
 
+test('a sign-in policy is distinct from an issued grant and cannot override a local stop', () => {
+  for (const controlFromSiteSession of [undefined, false, 'true', true]) {
+    const hint = readConnStateHint(connStateFrame([], { mode: 'full', controlFromSiteSession }))!;
+    assert.equal(hint.controlFromSiteSession, controlFromSiteSession === true);
+    assert.equal(hint.controlGrant, false);
+    assert.equal(stoppedHere(hint).controlFromSiteSession, false);
+  }
+});
+
 test('should read a stop from the latches or from their summary, whatever else the site names', () => {
   for (const [names, control, killed, quarantined] of [
     [['killed'], 'killed', true, false],

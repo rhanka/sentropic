@@ -41,7 +41,8 @@ test('a fresh phone visit with the owner cookie can send a stop before the datab
   phone.setDefaultTimeout(3_000);
   await phone.setViewportSize({ width: 412, height: 900 });
   assert.equal((await phone.goto(origin + '/'))?.status(), 200);
-  await phone.getByRole('button', { name: messages['stop.allName'].fr, exact: true }).click();
+  await phone.getByRole('button', { name: messages['account.menu'].fr, exact: true }).click();
+  await phone.getByRole('button', { name: messages['stop.remote'].fr, exact: true }).click();
   const stop = phone.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/kill');
   await phone.getByRole('button', { name: messages['stop.confirm'].fr, exact: true }).click();
   const reply = await stop;
@@ -74,8 +75,8 @@ test('lease loss asks for nothing and the next confirmed connection shows the se
   const back = reconnection(page);
   dropConnections();
   await back;
-  await workstation(t, live, ['shell-1'], 'state.active', { workspaceId: 'ws-live', name: 'Weekly report' });
-  await page.getByRole('button', { name: 'Weekly report', exact: true }).waitFor();
+  await workstation(t, live, ['shell-1'], 'state.active', { workspaceId: 'ws-live', name: 'Menu review' });
+  await page.getByRole('button', { name: 'Menu review', exact: true }).waitFor();
   assert.equal(await card.isVisible(), false);
   assert.deepEqual(statuses, []);
   assert.deepEqual(popups, []);
@@ -118,8 +119,8 @@ for (const [latch, path] of [['killed', '/api/v1/reactivate'], ['quarantined', '
 
 test('should give control of a session once the passkey is confirmed', async (t) => {
   const { live, page, confirmPasskey } = await liveBrowser(t);
-  await workstation(t, live, ['shell-1'], 'state.active', { workspaceId: 'ws-live', name: 'Weekly report' });
-  await page.getByRole('button', { name: 'Weekly report', exact: true }).click();
+  await workstation(t, live, ['shell-1'], 'state.active', { workspaceId: 'ws-live', name: 'Menu review' });
+  await page.getByRole('button', { name: messages['pane.open'].fr + ' Menu review', exact: true }).click();
   const status = page.locator('#terminal-panel > section p[role="status"]').first();
   const take = page.getByRole('button', { name: 'Prendre le contrôle', exact: true });
   const popup = await passkeyOf(page, () => take.click());
@@ -150,8 +151,8 @@ test('should say to start over when the connection changes during owner reactiva
 
 test('should ask to take control again when the connection changes during the confirmation', async (t) => {
   const { live, dropConnections, page } = await liveBrowser(t, {}, 'en-US');
-  await workstation(t, live, ['shell-1'], 'state.active', { workspaceId: 'ws-live', name: 'Weekly report' });
-  await page.getByRole('button', { name: 'Weekly report', exact: true }).click();
+  await workstation(t, live, ['shell-1'], 'state.active', { workspaceId: 'ws-live', name: 'Menu review' });
+  await page.getByRole('button', { name: messages['pane.open'].en + ' Menu review', exact: true }).click();
   await passkeyOf(page, () => page.getByRole('button', { name: 'Take control', exact: true }).click());
   const back = reconnection(page);
   dropConnections();

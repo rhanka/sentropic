@@ -12,9 +12,9 @@ import { REST_MS } from '../../src/ui/ds/chat-thread.ts';
 import { PHONE, liveBrowser, swipe } from '../fixtures/live/chromium.ts';
 import { workstation } from '../fixtures/live/peers.ts';
 import { capabilities } from '../fixtures/ui/site.ts';
-import { pageOf, saveReport, tape, weeklyReport } from '../fixtures/ui/tape.ts';
+import { pageOf, saveMenuTest, tape, menuReview } from '../fixtures/ui/tape.ts';
 
-const name = 'Weekly report';
+const name = 'Menu review';
 const fr = (key: MessageKey) => messages[key].fr;
 
 /** The session of `events` opened with a tap. `ready` comes before it, once the page is there. */
@@ -23,7 +23,7 @@ async function opened(t: TestContext, events?: readonly ChatEvent[], ready: (pag
   const { live, page } = browser;
   await ready(page);
   const desk = await workstation(t, live, ['shell-1'], 'state.active', { workspaceId: 'ws-live', name }, events);
-  await page.getByRole('button', { name, exact: true }).tap();
+  await page.getByRole('button', { name: fr('pane.open') + ' ' + name, exact: true }).tap();
   const conversation = page.locator('#conversation');
   const thread = conversation.getByRole('log');
   const call = (tool: string) => conversation.locator('.st-chatToolCall', { has: page.getByText(tool, { exact: true }) });
@@ -113,7 +113,7 @@ test('should write out what an eye cannot see in a call, on its line and in what
 });
 
 test('should keep the place of who reads the lines of a file while it is written', async (t) => {
-  const line = (day: number) => `day ${day}: the total of its sales`;
+  const line = (day: number) => `day ${day}: the focus test result`;
   const request = JSON.stringify({ file_path: 'data/days.txt', content: Array.from({ length: 90 }, (_, at) => line(at + 1)).join('\n') });
   const turn = tape('days');
   turn.user('Write one line for each day.');
@@ -130,7 +130,7 @@ test('should keep the place of who reads the lines of a file while it is written
   assert.ok(before.top > 200, 'the finger went down in the file');
   // What the page says by itself, above the conversation, comes meanwhile.
   answer();
-  await conversation.getByText(fr('chat.olderNone'), { exact: true }).waitFor({ timeout: 5_000 });
+  await conversation.getByRole('button', { name: fr('chat.older'), exact: true }).waitFor({ state: 'hidden', timeout: 5_000 });
   desk.goOn([{ type: 'tool_call_delta', streamId: 'days', sequence: turn.events.length + 1, data: { tool_call_id: 'w', delta: request.slice(request.indexOf('day 60') + 9) } }]);
   await frame.getByText(line(90), { exact: true }).waitFor({ state: 'attached', timeout: 5_000 });
   await page.screenshot({ path: '/shots/phone-being-written.png' });
@@ -179,7 +179,7 @@ test('should open the line under the finger, also when it is the last one in sig
 });
 
 test('should say nothing of the session while the phone is without a network', async (t) => {
-  const session = await opened(t, weeklyReport());
+  const session = await opened(t, menuReview());
   const { page } = session;
   const answer = page.getByText('All three checks passed.');
   await answer.waitFor();
@@ -305,7 +305,7 @@ test('should keep the line under the eyes of who reads after a missing part, whe
 test('should leave the terminal to a person who types there when its conversation is known only then', async (t) => {
   let come = () => {};
   const known = new Promise<void>((resolve) => { come = resolve; });
-  const { page, desk, conversation, confirmPasskey } = await opened(t, weeklyReport(),
+  const { page, desk, conversation, confirmPasskey } = await opened(t, menuReview(),
     (ready) => ready.route('**/bootstrap*', async (route) => { await known; await route.continue(); }));
   const popup = page.waitForEvent('popup', { timeout: 5_000 });
   await page.getByRole('button', { name: fr('control.take'), exact: true }).tap();
@@ -358,7 +358,7 @@ for (const [length, lines] of [['that fits on the screen', 1], ['that scrolls', 
 const answeredThere = (events: readonly ChatEvent[]) =>
   ({ type: 'status', streamId: 'report', sequence: events.length + 1, data: { state: 'approval_resolved', displayId: 'save', outcome: 'cancelled' } }) as ChatEvent;
 const ASKS = 'Claude attend ton autorisation';
-const QUESTION = 'Do you want to create weekly.svg?\r\n> 1. Yes\r\n  2. Yes, for this whole session\r\n  3. No, and tell Claude what to do';
+const QUESTION = 'Do you want to create menu-focus.spec.ts?\r\n> 1. Yes\r\n  2. Yes, for this whole session\r\n  3. No, and tell Claude what to do';
 const written = (page: Page, words: string) => page.locator('.xterm-rows > div', { hasText: words });
 /** What the bars of a browser leave of the screen of a phone. */
 const short = (page: Page) => page.setViewportSize({ width: PHONE.viewport.width, height: 740 });
@@ -380,14 +380,14 @@ const deaf = (page: Page) => page.evaluate(() => {
 });
 
 test('should say what Claude asks, lead to the terminal with control in one tap, and leave nothing once it is answered', async (t) => {
-  const events = saveReport();
+  const events = saveMenuTest();
   const { page, desk, conversation, confirmPasskey } = await opened(t, events, async (ready) => { await short(ready); await deaf(ready); });
   const request = conversation.getByRole('group', { name: ASKS, exact: true });
   await request.waitFor({ timeout: 5_000 });
-  assert.deepEqual((await request.innerText()).split(/\n+/), [ASKS, 'Create the weekly sales chart?', 'reports/weekly.svg', 'Répondre dans le terminal']);
+  assert.deepEqual((await request.innerText()).split(/\n+/), [ASKS, 'Create the menu focus test?', 'tests/menu-focus.spec.ts', 'Répondre dans le terminal']);
   await page.screenshot({ path: '/shots/phone-request.png', animations: 'disabled' });
 
-  desk.output('Saving the chart.\r\n'.repeat(30) + QUESTION);
+  desk.output('Writing the menu focus test.\r\n'.repeat(30) + QUESTION);
   const popup = page.waitForEvent('popup', { timeout: 5_000 });
   await request.getByRole('button').tap();
   await page.locator('#terminal-output').waitFor({ timeout: 2_000 });
@@ -409,15 +409,15 @@ test('should say what Claude asks, lead to the terminal with control in one tap,
   await page.screenshot({ path: '/shots/phone-request-answered.png', animations: 'disabled' });
   assert.equal(await page.locator('#terminal-output').isVisible(), false, 'the conversation is back by itself');
   assert.equal(await request.count(), 0);
-  assert.doesNotMatch(await conversation.innerText(), /Décision|annulée|reports\/weekly\.svg/, 'nothing stays in its place');
+  assert.doesNotMatch(await conversation.innerText(), /Décision|annulée|tests\/menu-focus\.spec\.ts/, 'nothing stays in its place');
   assert.equal(await conversation.getByRole('textbox').evaluate((node) => node === document.activeElement), false, 'nor opens the keyboard');
 });
 
 test('should lead to the question also from the lines that a person went to above it', async (t) => {
-  const { page, desk, conversation } = await opened(t, saveReport(), short);
+  const { page, desk, conversation } = await opened(t, saveMenuTest(), short);
   const answer = conversation.getByRole('group', { name: ASKS, exact: true }).getByRole('button');
   await answer.waitFor({ timeout: 5_000 });
-  desk.output('Saving the chart.\r\n'.repeat(120) + QUESTION);
+  desk.output('Writing the menu focus test.\r\n'.repeat(120) + QUESTION);
   await page.getByRole('button', { name: fr('pane.terminal'), exact: true }).tap();
   await written(page, '1. Yes').waitFor({ timeout: 2_000 });
   const screen = page.locator('#terminal-output');
@@ -435,11 +435,11 @@ test('should lead to the question also from the lines that a person went to abov
 
 /** A request on a short phone, and its question in the terminal. */
 async function asking(t: TestContext) {
-  const session = await opened(t, saveReport(), short);
+  const session = await opened(t, saveMenuTest(), short);
   const { page, desk, conversation } = session;
   const request = conversation.getByRole('group', { name: ASKS, exact: true }).getByRole('button');
   await request.waitFor({ timeout: 5_000 });
-  desk.output('Saving the chart.\r\n'.repeat(30) + QUESTION);
+  desk.output('Writing the menu focus test.\r\n'.repeat(30) + QUESTION);
   const key = page.getByRole('button', { name: '1', exact: true });
   const offer = (name: MessageKey) => page.locator('[slot=header-actions]').getByRole('button', { name: fr(name), exact: true });
   return {
@@ -482,7 +482,7 @@ test('should leave the person in the terminal when their finger moved its lines 
   await desk.next('term.in');
   const screen = page.locator('#terminal-output');
   const { x, y, width } = (await screen.boundingBox())!;
-  desk.goOn([answeredThere(saveReport())]);
+  desk.goOn([answeredThere(saveMenuTest())]);
   await swipe(page, { x: x + 0.8 * width, y: y + 60 }, { x: -160 });
   // Longer than the page waits before it goes back by itself.
   await page.waitForTimeout(1_500);
@@ -519,7 +519,7 @@ test('should say that another one has control, next to the keys, and which butto
 });
 
 for (const view of ['conversation', 'terminal']) test(`should offer to start over above the ${view} to who comes back to the page while the window of the passkey is still open`, async (t) => {
-  const { page, desk, provider, conversation, confirmPasskey } = await opened(t, weeklyReport(), short);
+  const { page, desk, provider, conversation, confirmPasskey } = await opened(t, menuReview(), short);
   // Before it is known, whoever takes control stays in the terminal, and the bar says more than the words of the passkey.
   await conversation.getByText('All three checks passed.').waitFor({ timeout: 5_000 });
   // A window that shows something else than the pages of the provider stays bound to this one, which waits for it.
@@ -556,7 +556,7 @@ for (const view of ['conversation', 'terminal']) test(`should offer to start ove
 
 test('should say that a stop never left when its control does not come, and who has it', async (t) => {
   const turn = tape('go');
-  turn.user('Count the sales.');
+  turn.user('Check the menu focus.');
   turn.words('I am reading the file.');
   const { page, desk, conversation, confirmPasskey } = await opened(t, turn.events, short);
   desk.says.control = 'refused-held';
@@ -678,11 +678,11 @@ test('should lose the Ctrl-C alone, and say so, when an older workstation refuse
 });
 
 test('should keep the text of the terminal when a question comes before control, and say so', async (t) => {
-  const events = saveReport();
+  const events = saveMenuTest();
   const { page, desk, confirmPasskey } = await opened(t, events.slice(0, -1), short);
   await page.getByRole('button', { name: fr('pane.terminal'), exact: true }).tap();
-  desk.output('Saving the chart.\r\n'.repeat(30));
-  await written(page, 'Saving the chart.').first().waitFor({ timeout: 2_000 });
+  desk.output('Writing the menu focus test.\r\n'.repeat(30));
+  await written(page, 'Writing the menu focus test.').first().waitFor({ timeout: 2_000 });
   const panel = page.locator('#terminal-panel');
   const field = panel.getByRole('textbox', { name: fr('terminal.sendLine'), exact: true });
   await field.fill('Then send it to the team');
@@ -705,7 +705,7 @@ test('should keep the text of the terminal when a question comes before control,
 });
 
 test('should keep the text of the terminal when the site tells a question that the screen does not show yet', async (t) => {
-  const session = await opened(t, weeklyReport(), short);
+  const session = await opened(t, menuReview(), short);
   const { page, desk, conversation, confirmPasskey } = session;
   await conversation.getByText('All three checks passed.').waitFor({ timeout: 5_000 });
   await page.getByRole('button', { name: fr('pane.terminal'), exact: true }).tap();
@@ -720,7 +720,7 @@ test('should keep the text of the terminal when the site tells a question that t
     { streamId: 'view:1', eventType: 'status', sequence: 1, data: capabilities },
     ...stories.flatMap((story) => pageOf(story).map((event, at) => ({ ...event, sequence: at + 1 }))),
   ] });
-  const tellings = [said(saveReport()), said(weeklyReport(), saveReport())];
+  const tellings = [said(saveMenuTest()), said(menuReview(), saveMenuTest())];
   let again = () => {};
   await page.route('**/bootstrap*', (route) => route.fulfill({ json: tellings.shift() }));
   await page.route('**/stream*', async (route) => {
@@ -737,7 +737,7 @@ test('should keep the text of the terminal when the site tells a question that t
   assert.deepEqual([desk.count('term.in'), await field.inputValue()], [0, 'Then send it to the team']);
   assert.equal(await inSight(kept), true);
   again();
-  await conversation.getByText('Save the chart in the reports folder.').waitFor({ state: 'attached', timeout: 5_000 });
+  await conversation.getByText('Add a regression test for Escape.').waitFor({ state: 'attached', timeout: 5_000 });
   await send('terminal.send');
   const { dataB64 } = await desk.next('term.in');
   assert.equal(Buffer.from(String(dataB64), 'base64').toString(), 'Then send it to the team', 'the page shows the question now');
@@ -747,7 +747,7 @@ test('should keep the answer to a long request in reach, and all of its text', a
   // As long as the workstation sends them.
   const long = (text: string) => text.repeat(150).slice(0, 2_990) + ' LAST WORD';
   const [command, detail] = [long('make chart DAY=1 && '), long('Draw one chart for each day. ')];
-  const { page, conversation } = await opened(t, saveReport({ toolName: 'Bash', target: command, detail }), short);
+  const { page, conversation } = await opened(t, saveMenuTest({ toolName: 'Bash', target: command, detail }), short);
   const request = conversation.getByRole('group', { name: ASKS, exact: true });
   await request.waitFor({ timeout: 5_000 });
   await page.screenshot({ path: '/shots/phone-request-long.png', animations: 'disabled' });
@@ -764,7 +764,7 @@ test('should keep the answer to a long request in reach, and all of its text', a
 test('should say where the rest of a plan is, next to the way there, when the workstation cuts it', async (t) => {
   // Of a plan it sends 3,000 bytes, then the name of the tool in place of a reason.
   const plan = Array.from({ length: 99 }, (_, at) => `${at + 1}. Draw the chart of day ${at + 1}.`).join('\n').slice(0, 2_850) + '…';
-  const { page, conversation } = await opened(t, saveReport({ toolName: 'ExitPlanMode', detail: 'ExitPlanMode', target: plan }), short);
+  const { page, conversation } = await opened(t, saveMenuTest({ toolName: 'ExitPlanMode', detail: 'ExitPlanMode', target: plan }), short);
   const request = conversation.getByRole('group', { name: fr('chat.ask.plan').replace('{agent}', 'Claude'), exact: true });
   await request.waitFor({ timeout: 5_000 });
   await page.screenshot({ path: '/shots/phone-plan-cut.png', animations: 'disabled' });
@@ -775,7 +775,7 @@ test('should say where the rest of a plan is, next to the way there, when the wo
 });
 
 test('should show no request while the link is cut: nobody knows whether it still waits', async (t) => {
-  const events = saveReport();
+  const events = saveMenuTest();
   const session = await opened(t, events);
   const { page, desk, conversation } = session;
   const request = conversation.getByRole('group', { name: ASKS, exact: true });
@@ -793,7 +793,7 @@ test('should show no request while the link is cut: nobody knows whether it stil
 });
 
 test('should offer no older messages when nothing came before', async (t) => {
-  const { page, conversation } = await opened(t, weeklyReport(), async (ready) => {
+  const { page, conversation } = await opened(t, menuReview(), async (ready) => {
     await ready.route('**/api/v1/chat/sessions/*/history*', (route) => route.fulfill({ json: { events: [], before: null, partial: false } }));
     await ready.evaluate(() => {
       Object.assign(window, { offered: 0 });
@@ -813,10 +813,10 @@ test('should offer no older messages when nothing came before', async (t) => {
 
 test('should show that older messages did not come, also after a cut, and load them on a tap', async (t) => {
   const friday = tape('friday');
-  friday.user('Which report goes out on Friday?');
-  friday.words('The weekly sales, with one chart.');
+  friday.user('What happens when Escape closes the menu?');
+  friday.words('The menu loses keyboard focus.');
   friday.done();
-  const [question, ...answer] = weeklyReport();
+  const [question, ...answer] = menuReview();
   let down = true;
   const { open, answered } = past();
   const session = await opened(t, [question], (page) => page.route('**/api/v1/chat/sessions/*/history*', async (route) => {
@@ -824,7 +824,7 @@ test('should show that older messages did not come, also after a cut, and load t
     await route.fulfill(down ? { status: 503 } : { json: { events: pageOf(friday.events), before: null, partial: false } });
   }));
   const { page, thread, conversation, desk } = session;
-  const asked = conversation.getByText('Fix the weekly total and show me the chart.');
+  const asked = conversation.getByText('Fix the keyboard focus when the menu closes.');
   await asked.waitFor();
   const reading = await asked.boundingBox();
   open();
@@ -837,7 +837,7 @@ test('should show that older messages did not come, also after a cut, and load t
   await again.waitFor({ timeout: 5_000 });
   down = false;
   await again.tap();
-  await conversation.getByText('Which report goes out on Friday?').waitFor({ timeout: 5_000 });
+  await conversation.getByText('What happens when Escape closes the menu?').waitFor({ timeout: 5_000 });
   assert.equal(await conversation.getByRole('button', { name: /[Mm]essages précédents/ }).count(), 0, 'its first message is on screen');
   const empty = await thread.evaluate((log) => {
     log.scrollTop = 0;
@@ -848,7 +848,7 @@ test('should show that older messages did not come, also after a cut, and load t
 });
 
 test('should say which session is not shared any more when the phone goes back to the list', async (t) => {
-  const { page, desk, conversation } = await opened(t, weeklyReport(), short);
+  const { page, desk, conversation } = await opened(t, menuReview(), short);
   await conversation.getByText('All three checks passed.').waitFor({ timeout: 5_000 });
   desk.withdraw('shell-1');
   await page.getByText(fr('sessions.gone').replace('{name}', name), { exact: true }).waitFor({ timeout: 5_000 });
@@ -872,12 +872,12 @@ async function relay(page: Page, rows: Record<string, object>) {
 test('should show only the name of a session at work, what it does, its two views and one field around its conversation, on a phone of 360 px', async (t) => {
   // The words of the approved drawing: the sides and the heights below are its own.
   const turn = tape('week');
-  turn.user('Le total de la semaine est faux. Corrige-le et montre-moi le graphique.');
-  turn.words('L’export oublie le lundi. Je vérifie les données et je corrige la période.');
-  turn.tool('read', 'Read', { file_path: 'ventes.csv' }, 'jour,total');
-  turn.tool('edit', 'Edit', { file_path: 'semaine.ts', old_string: 'rows.slice(-6)', new_string: 'rows.slice(-7)' }, 'OK');
-  turn.tool('test', 'Bash', { command: 'make test-export RAPPORT=semaine' }, '3 passed');
-  turn.words('Les sept jours font 1 284 ventes. Les trois vérifications passent.');
+  turn.user('Le menu perd le focus après Échap. Peux-tu vérifier la navigation au clavier ?');
+  turn.words('Le menu se ferme mais le focus ne revient pas au bouton.');
+  turn.tool('read', 'Read', { file_path: 'menu-focus.log' }, 'event,target');
+  turn.tool('edit', 'Edit', { file_path: 'src/menu.ts', old_string: 'closeMenu()', new_string: 'closeMenu(); trigger.focus()' }, 'OK');
+  turn.tool('test', 'Bash', { command: 'make test-ui SCOPE=menu' }, '3 passed');
+  turn.words('Le focus revient sur le bouton d’ouverture. Les trois vérifications passent.');
   turn.done();
   const { page, desk, conversation } = await unspoken(t, async (ready) => {
     await ready.setViewportSize({ width: 360, height: 800 });
@@ -886,7 +886,7 @@ test('should show only the name of a session at work, what it does, its two view
   // The page sees the first question come: nothing was said before it, and nothing keeps a place above it.
   const [question, ...answer] = turn.events;
   desk.share([question]);
-  await conversation.getByText('Le total de la semaine est faux.').waitFor({ timeout: 5_000 });
+  await conversation.getByText('Le menu perd le focus après Échap.').waitFor({ timeout: 5_000 });
   desk.goOn(answer);
   await conversation.getByText('Les trois vérifications passent.').waitFor({ timeout: 5_000 });
   const bar = page.locator('[slot=header-actions]');
@@ -914,7 +914,7 @@ test('should show only the name of a session at work, what it does, its two view
 });
 
 test('should give the field the rows of its text in a browser that gives it none, also when it comes back in sight', async (t) => {
-  const { page, conversation } = await opened(t, weeklyReport(), async (ready) => {
+  const { page, conversation } = await opened(t, menuReview(), async (ready) => {
     await ready.addInitScript(() => {
       const { supports } = CSS;
       CSS.supports = (...asked: string[]) => asked[0] !== 'field-sizing' && supports.apply(CSS, asked as [string]);
@@ -930,12 +930,12 @@ test('should give the field the rows of its text in a browser that gives it none
   }));
   const heights = [];
   for (const text of ['', 'one\ntwo\nthree', 'a line\n'.repeat(9), 'one']) { await field.fill(text); heights.push(await height()); }
-  assert.deepEqual(heights, [44, 92, 140, 44], 'one row, three, five at most, then one');
+  assert.deepEqual(heights, [44, 74, 110, 44], 'one row, three, five at most, then one');
   const view = (key: MessageKey) => page.getByRole('button', { name: fr(key), exact: true }).tap();
   await view('pane.terminal');
   await field.evaluate((node: HTMLTextAreaElement) => { node.value = 'one\ntwo'; node.dispatchEvent(new Event('input')); });
   await view('pane.conversation');
-  assert.equal(await height(), 68, 'a text that came while the terminal was on screen');
+  assert.equal(await height(), 56, 'a text that came while the terminal was on screen');
 });
 
 /** The list on a phone of 360 px. */
@@ -967,7 +967,7 @@ const sessions = {
   stuck: session('Relire le contrat', 'stuck', { ...routed, gateway: 'rate-limited' }),
   stalled: session('Mettre à jour les exemples', 'stalled', routed),
   // The longest texts that a row can hold.
-  working: session('Rapport hebdomadaire des ventes de la région, avec le graphique des sept jours', 'working', {
+  working: session('Terminal non rouvert après reprise, avec vérification sur mobile', 'working', {
     model: 'a-provider/' + 'm'.repeat(53), quota: ['five_hour', 'seven_day', 'spend_limit'].map((kind) => ({ kind, used: 100, reset: now + 3 * DAY })),
     seat: Number.MAX_SAFE_INTEGER, gateway: 'rate-limited', messages: 4096, jobs: { open: Number.MAX_SAFE_INTEGER, attention: Number.MAX_SAFE_INTEGER },
   }),
@@ -987,11 +987,11 @@ async function described(page: Page) {
 }
 const heightOf = async (part: Locator) => { const { y, height } = (await part.boundingBox())!; return { height, end: y + height }; };
 
-test('should show whole what each session does, its means and what waits around it, on a phone of 360 px and in a narrow column', async (t) => {
+test('should keep one line per session while exposing all details on a phone and in a narrow column', async (t) => {
   const { page, row } = await listed(t, sessions);
-  const column = page.locator('aside');
-  const card = page.getByText(fr('empty.open'), { exact: true });
-  assert.ok((await heightOf(column)).height > 800 / 2 && await inSight(card), 'the list has the place that the card under it leaves');
+  const column = page.locator('aside[slot=side-pane]');
+  assert.ok((await heightOf(column)).height > 700, 'the rail fills the phone below the toolbar');
+  assert.equal(await page.getByText(fr('empty.open'), { exact: true }).isVisible(), false);
   for (const sid of ['waiting', 'idle', 'working']) {
     await row(sid).scrollIntoViewIfNeeded();
     await page.screenshot({ path: `/shots/phone-status-${sid}.png`, animations: 'disabled' });
@@ -1011,20 +1011,22 @@ test('should show whole what each session does, its means and what waits around 
   const legend = page.locator('.st-chatSessionList__legend');
   for (const width of [360, 768]) {
     await page.setViewportSize({ width, height: 900 });
-    const drawn = await page.locator('aside li > button').evaluateAll((items) => items.map((item) => {
+    const drawn = await page.locator('button[data-session-id]').evaluateAll((items) => items.map((item) => {
       const edge = item.getBoundingClientRect();
-      const parts = [...item.querySelectorAll<HTMLElement>('span:not(.st-visually-hidden)')].filter((node) => node.checkVisibility()).map((node) => ({ node, box: node.getBoundingClientRect() }));
-      const whole = '.st-chatSessionList__served, .st-chatSessionList__fact, .st-chatSessionList__time';
+      const parts = [...item.children].filter(node => node.checkVisibility()).map(node => node.getBoundingClientRect());
+      const sign = item.querySelector('.st-chatSessionList__sign')!.getBoundingClientRect();
       return {
-        name: item.getAttribute('aria-label')!, height: edge.height, sign: parts[0].box.left - edge.left,
-        out: parts.filter(({ box }) => box.left < edge.left || box.right > edge.right || box.bottom > edge.bottom).map(({ node }) => node.className),
-        cut: parts.filter(({ node }) => node.matches(whole) && node.scrollWidth > node.clientWidth + 1).map(({ node }) => node.textContent),
+        name: item.getAttribute('aria-label')!, height: edge.height, sign: sign.left - edge.left,
+        outside: parts.some(box => box.left < edge.left || box.right > edge.right || box.bottom > edge.bottom),
+        splitLine: parts.some(box => Math.abs(box.top + box.height / 2 - (edge.top + edge.height / 2)) > 1),
       };
     }));
     t.diagnostic(`${width} px: ${drawn.map(({ name, height }) => `${name.slice(0, 12)} ${Math.round(height)}`).join(', ')}`);
-    for (const { name, height, sign, out, cut } of drawn) assert.deepEqual({ out, cut, high: height >= 44, sign }, { out: [], cut: [], high: true, sign: drawn[0].sign }, name);
+    for (const { name, height, sign, outside, splitLine } of drawn) {
+      assert.deepEqual({ outside, splitLine, height, sign }, { outside: false, splitLine: false, height: 44, sign: drawn[0].sign }, name);
+    }
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
-    assert.ok((await heightOf(column)).end - (await heightOf(column.locator('st-chat-session-list'))).end <= 1, 'the list has the whole height of its column');
+    assert.ok((await heightOf(column)).end - (await heightOf(column.locator('.remote-pane'))).end <= 1, 'the list has the whole height of its column');
     await legend.scrollIntoViewIfNeeded();
     assert.equal(await inSight(legend), true, 'what these figures are is said under the last row');
     await page.screenshot({ path: `/shots/phone-status-${width}.png`, animations: 'disabled' });
@@ -1034,24 +1036,29 @@ test('should show whole what each session does, its means and what waits around 
 
 test('should move for a session at work alone, tell red without its colour, and open no session that is finished', async (t) => {
   const { page, desk, row } = await listed(t, sessions);
-  const ring = (sid: string) => row(sid).locator('.st-statusDot__dot').evaluate((node) => getComputedStyle(node).outlineStyle);
+  const ring = (sid: string) => row(sid).locator('.st-chatSessionList__sign .st-statusDot__dot').evaluate((node) => getComputedStyle(node).outlineStyle);
   assert.deepEqual([await ring('waiting'), await ring('stuck'), await ring('stalled')], ['solid', 'solid', 'none']);
-  const moving = () => page.locator('aside').evaluate((list) => list.getAnimations({ subtree: true })
+  const moving = () => page.locator('aside[slot=side-pane]').evaluate((list) => list.getAnimations({ subtree: true })
+    // The overflow shadow follows the finger. Only automatic motion should stop under reduced motion.
+    .filter(animation => animation.timeline === document.timeline)
     .map(({ effect }) => (effect as KeyframeEffect).target!.closest('button')!.getAttribute('aria-label')));
   assert.deepEqual(await moving(), [sessions.working.name]);
   await page.emulateMedia({ reducedMotion: 'reduce' });
   assert.deepEqual(await moving(), [], 'a person who asks for less motion sees the sign at rest');
   await row('finished').tap({ force: true });
+  await row('idle').tap();
+  assert.equal((await desk.next('term.open')).sid, 'idle');
+  const bar = page.locator('[slot=header-actions]');
+  await bar.getByRole('button', { name: fr('sessions.back'), exact: true }).tap();
   await row('working').tap();
   assert.equal((await desk.next('term.open')).sid, 'working');
-  const bar = page.locator('[slot=header-actions]');
   await page.screenshot({ path: '/shots/phone-long-name.png', animations: 'disabled' });
   assert.ok((await heightOf(bar.locator('strong'))).height < 30, 'the longest name keeps to its line');
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 360);
   await bar.getByRole('button', { name: fr('sessions.back'), exact: true }).tap();
-  const column = page.locator('aside');
+  const column = page.locator('aside[slot=side-pane]');
   await column.waitFor();
-  assert.ok((await heightOf(column)).end - (await heightOf(column.locator('st-chat-session-list'))).end <= 1, 'the list that comes back over a session has the whole height too');
+  assert.ok((await heightOf(column)).end - (await heightOf(column.locator('.remote-pane'))).end <= 1, 'the list that comes back over a session has the whole height too');
 });
 
 /** A session on the phone whose workstation tells no conversation. */
@@ -1074,9 +1081,9 @@ test('should not ask to check the share of a session that has no message yet', a
   assert.doesNotMatch(await page.locator('body').innerText(), /[Vv]érifie/);
   const asked: string[] = [];
   page.on('request', (request) => { if (request.url().includes('/history')) asked.push(request.url()); });
-  const [question, ...answer] = weeklyReport();
+  const [question, ...answer] = menuReview();
   desk.share([question]);
-  await conversation.getByText('Fix the weekly total and show me the chart.').waitFor({ timeout: 5_000 });
+  await conversation.getByText('Fix the keyboard focus when the menu closes.').waitFor({ timeout: 5_000 });
   await page.waitForTimeout(REST_MS + 500);
   assert.deepEqual(asked, [], 'the page knows that nothing came before, and asks nobody');
   desk.goOn(answer);
@@ -1085,12 +1092,12 @@ test('should not ask to check the share of a session that has no message yet', a
   assert.doesNotMatch(await conversation.innerText(), /avant celui-ci|précédents/, 'nothing came before its first question');
 });
 
-test('should say that what came before cannot be read, above a long conversation that is shared late', async (t) => {
+test('should show a conversation shared late without a secondary history notice', async (t) => {
   const { page, desk, conversation } = await unspoken(t);
   // The workstation opens it with its last turn: the ones before are too long to come with it.
-  desk.share(weeklyReport());
+  desk.share(menuReview());
   await conversation.getByText('All three checks passed.').waitFor({ timeout: 5_000 });
-  await conversation.getByText(fr('chat.olderNone'), { exact: true }).waitFor({ timeout: 5_000 });
+  assert.doesNotMatch(await conversation.innerText(), /avant celui-ci/);
   await page.screenshot({ path: '/shots/phone-shared-late.png' });
 });
 
@@ -1105,7 +1112,7 @@ const READ_MS = 1_000;
  * one says that it does, each request has a handle, and what the page sends is kept in `sent`.
  */
 async function answering(t: TestContext, ask = command('make chart DAY=a'), title = ASKS) {
-  const events = saveReport(ask);
+  const events = saveMenuTest(ask);
   const sent: { readonly approvalId: string; readonly argsDigest: string; readonly decision: string }[] = [];
   let reply = { status: 202, disposition: 'pending' };
   const session = await opened(t, events, async (page) => {

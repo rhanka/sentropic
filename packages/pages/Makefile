@@ -22,7 +22,7 @@ PAGES_DB_DOCKER_TESTS := pinned postgres boots, answers and is cleaned up|ledger
 PAGES_TEST_APPARMOR ?=
 # Same layout as the root test-pages: tests read ../../../Makefile.
 PAGES_DB_SUITE = set -eu; mkdir -p /tmp/ws/packages; cp /repo/Makefile /tmp/ws/Makefile; cp -a /work /tmp/ws/packages/pages; \
-	cd /tmp/ws/packages/pages; rm -rf dist; npm ci --no-audit --no-fund; \
+	cp -a /site-header /tmp/ws/packages/site-header; cd /tmp/ws/packages/pages; rm -rf dist; npm ci --no-audit --no-fund; \
 	npm run build; exec node scripts/run-pages-tests.mjs --concurrency 1 --scope "$$SCOPE"
 
 .PHONY: check-pages-db-env test-pages-db
@@ -60,7 +60,7 @@ test-pages-db: check-pages-db-env ## Run the Pages suites against a throwaway Po
 	{ docker run --rm --name "$$suite" --network "container:$$pg" $(if $(PAGES_TEST_APPARMOR),--security-opt apparmor=unconfined) \
 		-u "$$(id -u):$$(id -g)" --memory 6g --memory-swap 6g --pids-limit 4096 \
 		-e HOME=/tmp -e npm_config_cache=/tmp/npm-cache -e SCOPE="$(SCOPE)" -e DATABASE_URL=postgres://pages:pages@127.0.0.1:5432/pages \
-		-v "$(PAGES_PACKAGE_DIR):/work:ro" -v "$(PAGES_ROOT_MAKEFILE):/repo/Makefile:ro" $(PAGES_NODE_IMAGE) sh -lc '$(PAGES_DB_SUITE)' & \
+		-v "$(PAGES_PACKAGE_DIR):/work:ro" -v "$(PAGES_PACKAGE_DIR)/../site-header:/site-header:ro" -v "$(PAGES_ROOT_MAKEFILE):/repo/Makefile:ro" $(PAGES_NODE_IMAGE) sh -lc '$(PAGES_DB_SUITE)' & \
 		echo $$! > "$$state.client"; wait $$!; } 2>&1 | tee "$$log" || status=$$?; \
 	if [ "$$(cat "$$state.lost")" = late ]; then echo "The suite was still running after $(PAGES_DB_LIMIT) s and was stopped: look for a test that hangs." >&2; exit 1; fi; \
 	if [ -s "$$state.lost" ] || ! alive; then echo 'PostgreSQL disappeared during the run. This is not a test result: run the gate again.' >&2; exit 1; fi; \

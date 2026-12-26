@@ -1,11 +1,22 @@
 import { derived, writable } from 'svelte/store';
 
-type Locale = 'fr' | 'en';
+import type { HeaderLocale as Locale } from '@sentropic/site-header';
 
-export const locale = writable<Locale>(localStorage.getItem('locale') === 'en' ? 'en' : 'fr');
+function browserLocale(): Locale {
+  for (const language of navigator.languages) {
+    const primary = language.toLowerCase().split('-')[0];
+    if (primary === 'fr' || primary === 'en') return primary;
+  }
+  return 'fr';
+}
+
+const saved = localStorage.getItem('locale');
+const preference = writable<Locale | undefined>(saved === 'browser' ? undefined : saved === 'en' ? 'en' : 'fr');
+export const languagePreference = { subscribe: preference.subscribe };
+export const locale = derived(languagePreference, (current) => current ?? browserLocale());
 export const translate = derived(locale, (current) => (fr: string, en: string) => current === 'fr' ? fr : en);
 
-export function setLocale(next: Locale) {
-  locale.set(next);
-  localStorage.setItem('locale', next);
+export function setLocale(next?: Locale) {
+  preference.set(next);
+  localStorage.setItem('locale', next ?? 'browser');
 }

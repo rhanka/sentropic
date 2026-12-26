@@ -130,7 +130,7 @@ function createHarness(): Harness {
     tenantId: 'sentropic',
     ownerUserId,
     audit,
-    onLogout: (id) => { server.logout(id); },
+    onLogout: (id, expiresAt) => { server.logout(id, expiresAt); },
     kill: async ({ revokeKey, orderId }) => {
       server.killAll();
       const ack = await trunk.killAll({ revokeKey, orderId });

@@ -1,7 +1,7 @@
 import type { ChatSession, ChatSessionGroup, Shape, Tone } from '../ds/contract.ts';
 import type { MessageKey } from '../i18n/messages.ts';
 import { t } from '../i18n/text.ts';
-import { agentOf, hourOf, lineOf, readable, startOf, titleOf, workspaceOf } from './naming.ts';
+import { agentOf, hourOf, lineOf, readable, startOf, titleOf } from './naming.ts';
 import type { SessionRow } from './naming.ts';
 import { measured } from './status.ts';
 import type { Measured } from './status.ts';
@@ -131,16 +131,15 @@ export function nameOf(doc: Document, { row, named }: Pick<Entry, 'row' | 'named
  */
 export function sessionGroups(doc: Document, entries: readonly Entry[], omitted: number, held: readonly ChatSessionGroup[] = []): ChatSessionGroup[] {
   const titles = entries.map((entry) => nameOf(doc, entry));
-  const several = new Set(entries.map(({ row }) => workspaceOf(row)).filter(Boolean)).size > 1;
   const stations = new Set(entries.map(({ nodeId }) => nodeId)).size > 1;
   const places = new Map(held.flatMap((group) => group.sessions.map(({ id }, index) => [id, { group: group.id, index }] as const)));
   const groups = { 'needs-you': [] as ChatSession[], others: [] as ChatSession[] };
   entries.forEach((entry, index) => {
     const { id, row, away, station, unread, pending } = entry;
     const title = titles[index];
-    const workspace = workspaceOf(row);
+    const workspace = readable(row.workspaceName, row.workspaceId);
     // A workstation is named only among others, and only once it has given its name: its identifier is never one.
-    const detail = [stations && station, several && workspace !== title && workspace,
+    const detail = [stations && station,
       titles.indexOf(title) !== titles.lastIndexOf(title) && startOf(doc, row)].filter(Boolean).join(' · ');
     const place = places.get(id)?.group ?? (needsYou(entry) ? 'needs-you' : 'others');
     const status = stateOf(entry);
@@ -148,6 +147,9 @@ export function sessionGroups(doc: Document, entries: readonly Entry[], omitted:
     const known = away ? undefined : measured(row);
     const figures = figuresOf(entry);
     groups[place as keyof typeof groups].push({
+      stationId: entry.nodeId, stationName: station,
+      // A repository label is specific to this share, even when a personal workspace ID is shared.
+      workspaceId: workspace ? row.workspaceId : undefined, workspaceName: workspace || readable(row.workspaceLabel, row.workspaceId),
       id, title, agent: agentOf(row) || undefined, status, note: noteOf(doc, entry, status) || undefined, disabled: closed(entry),
       model: known?.model, served: figures.served && t(doc, 'sessions.served', { model: figures.served }),
       detail: detail || undefined, facts: factsOf(doc, figures),

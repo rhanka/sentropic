@@ -100,7 +100,7 @@ test('PG-0 publishes and reads ordinary HTML and Focus at mobile widths', { time
   const page = await reader.newPage();
   const [loginResponse] = await Promise.all([
     page.waitForResponse((response) => new URL(response.url()).pathname === '/auth/login'),
-    hosts.signIn(page, 'commenter'),
+    hosts.signIn(page, 'commenter', { mobile: true }),
   ]);
   await assertHandoffCookie(loginResponse, '__Host-pages_preauth');
 

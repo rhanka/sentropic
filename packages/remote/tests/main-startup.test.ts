@@ -487,6 +487,7 @@ test('should keep recovery reachable and notify the page when the audit probe co
               meshId: 'remote-preprod',
               tenantId: 'sentropic',
               userId: 'owner-sub',
+              passkeyVerified: true,
             }
           : null,
     },
@@ -587,7 +588,7 @@ test('should keep recovery reachable and notify the page when the audit probe co
   const sendTrunk = trunk.send;
   const waitTrunk = trunk.wait;
 
-  // Connect browser, open terminal, acquire control with step-up.
+  // Connect browser, open terminal, acquire control from the sign-in session.
   const browserWs = new WebSocket(`ws://127.0.0.1:${ports.publicPort}/ws/v1`, { headers: { origin, cookie } });
   t.after(() => browserWs.terminate());
   const browserReceived: Record<string, unknown>[] = [];
@@ -636,26 +637,6 @@ test('should keep recovery reachable and notify the page when the audit probe co
   await waitBrowser((r) => r.t === 'term.opened');
 
   sendBrowser({ t: 'term.ctl', ch: 2, sid: 'sess-1', generation: 1, incarnation: 'inc-1', action: 'acquire' });
-  const chal = await waitBrowser((r) => r.t === 'term.ctl.state' && r.state === 'refused-step-up-required');
-  armedProof = {
-    jti: '11111111-2222-4333-8444-555555555599',
-    siteSessionId: 'site-1',
-    userId: 'owner-sub',
-    purpose: 'operate-acquire',
-    expiresAtMs: clock.now() + 300_000,
-    authorizationExpiresAtMs: clock.now() + 3_600_000,
-    // SAT-03: the exact fresh-passkey ACR plus hwk/user/mfa AMR are mandatory.
-    acr: passkeyFreshAcr,
-    amr: ['hwk', 'user', 'mfa'],
-    authTime: Math.floor(clock.now() / 1000),
-    issuedAtMs: clock.now(),
-    meshId: 'remote-preprod',
-    tenantId: 'sentropic',
-  };
-  sendBrowser({
-    t: 'term.ctl', ch: 2, sid: 'sess-1', generation: 1, incarnation: 'inc-1',
-    action: 'acquire', acquireChallengeId: chal.acquireChallengeId,
-  });
   await waitTrunk((r) => r.t === 'term.ctl' && r.action === 'acquire');
   sendTrunk({ t: 'term.ctl.state', ch: trunkCh, sid: 'sess-1', generation: 1, incarnation: 'inc-1', state: 'granted', epoch: 1 });
   await waitBrowser((r) => r.t === "term.ctl.state" && r.state === "granted");
@@ -694,11 +675,11 @@ test('should keep recovery reachable and notify the page when the audit probe co
     r.t === 'conn.state' && r.mode === 'full');
   assert.equal(reopened.controlGrant, false);
   // r4 §4.3.5 / §4.3.8 M8: the transition into audit-unavailable invalidated the
-  // connection grant, and audit recovery does NOT restore it. The saturation
-  // fence also closed the trunk link and unmapped the browser channel, so the
-  // workstation reconnects (the re-admitted link re-opens the terminal
-  // mapping) before the re-acquire mints a FRESH ceremony (new challenge) and
-  // forwards nothing to the trunk.
+  // connection grant, and audit recovery does NOT restore it by itself. The
+  // saturation fence also closed the trunk link and unmapped the browser
+  // channel, so the workstation reconnects (the re-admitted link re-opens
+  // the terminal mapping) before an explicit re-acquire re-issues the grant
+  // from the still-live sign-in session and forwards it to the trunk.
   const trunk2 = await openTrunk();
   const reopen = await trunk2.wait((r) => r.t === 'term.open');
   trunk2.send({
@@ -708,16 +689,15 @@ test('should keep recovery reachable and notify the page when the audit probe co
   await waitBrowser((r) => r.t === 'term.opened' && browserReceived.filter((x) => x.t === 'term.opened').length >= 2);
 
   sendBrowser({ t: 'term.ctl', ch: 2, sid: 'sess-1', generation: 1, incarnation: 'inc-1', action: 'acquire' });
-  const fresh = await waitBrowser((r) =>
-    r.t === 'term.ctl.state' && r.state === 'refused-step-up-required' &&
-    typeof r.acquireChallengeId === 'string' && r.acquireChallengeId !== chal.acquireChallengeId);
-  assert.ok(fresh.acquireChallengeId, 'a fresh ceremony is issued, the spent grant is not resurrected');
-  await new Promise((resolve) => setTimeout(resolve, 50));
+  await trunk2.wait((r) => r.t === 'term.ctl' && r.action === 'acquire');
   assert.equal(
     trunk2.received.filter((r) => r.t === 'term.ctl' && r.action === 'acquire').length,
-    0,
-    'zero new acquire forwarded after the audit-unavailable transition',
+    1,
+    'the re-acquire is forwarded only after audit recovery re-issues the grant',
   );
+  const reGranted = await waitBrowser((r) => r.t === 'conn.state' && r.controlGrant === true &&
+    browserReceived.indexOf(r) >= beforeProbe);
+  assert.equal(reGranted.controlFromSiteSession, true);
 });
 
 test('r4 §3.5 D6: /healthz/control carries the full r4 control-plane fields (decimal-string generations) and the clean-stop marker is forbidden while a restriction is unpersisted', async (t) => {

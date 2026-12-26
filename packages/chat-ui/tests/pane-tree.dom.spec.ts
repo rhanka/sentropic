@@ -17,6 +17,14 @@ const fixture: PaneFixture = {
 const P = 'portfolio:p-open'; const W = 'workspace:t1/w-opendb'; const A = 'agent:t1/w-opendb/agent-a'; const B = 'agent:t1/w-opendb/agent-b';
 
 describe('PaneTree', () => {
+  it('bubbles a halted delegate ahead of blocking and awaited decisions', () => {
+    const decisions = [...fixture.decisions, { ...fixture.decisions[1], id: 'dHalted', impact: 'halted' as const }];
+    const portfolio = buildPaneTree(fixture, decisions).find(node => node.key === P)!;
+    const conductor = portfolio.children[0].children.find(node => node.key === A)!;
+    expect(conductor.own).toBe('awaiting');
+    expect(conductor.decision).toBe('halted');
+  });
+
   it('selects a non-leaf without expanding it, then shows compact AgentRow rows', async () => {
     const onSelect = vi.fn(); const onToggle = vi.fn();
     const nodes = buildPaneTree(fixture, undefined, new Set([B]));
@@ -100,8 +108,8 @@ describe('PaneTree', () => {
     expect(longRow).not.toBeNull();
     // The pane emits no placeholder role text: the unknown role renders
     // with a discreet status tint instead of the word « agent ».
-    expect(longRow?.querySelector('.st-agentRow__role')).toBeNull();
-    expect(longRow?.textContent).not.toContain('agent');
+    expect(longRow?.querySelector(".st-agentRow__role")).toBeNull();
+    expect(longRow?.textContent).not.toContain("agent");
     expect(longRow?.querySelector('.st-statusDot')).not.toBeNull();
     // Resolved roles still render through the DS pair.
     const rowA = view.container.querySelector(`[data-row="${A}"] .st-agentRow`);
@@ -150,4 +158,15 @@ describe('PaneTree', () => {
     await waitFor(() => expect(document.activeElement).not.toBe(document.body));
     expect(view.container.querySelector(`[data-row="${A}"]`)?.contains(document.activeElement)).toBe(true);
   });
+});
+
+it('moves to a literal row key even when it contains CSS syntax', async () => {
+  const nodes = buildPaneTree(fixture);
+  nodes[1].key = '"] button, [data-row="\\\\';
+  const view = render(PaneTree, { nodes });
+  const [first, second] = view.container.querySelectorAll('[data-row]');
+  const start = first.querySelector('button')!;
+  start.focus();
+  await fireEvent.keyDown(start, { key: 'End' });
+  expect(document.activeElement).toBe(second.querySelector("button"));
 });

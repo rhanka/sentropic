@@ -1,4 +1,4 @@
-import type { BrowserFrame, Opened, StepUpPendingFrame } from '../../broker/protocol.ts';
+import type { BrowserFrame, BrowserRecord, Opened } from '../../broker/protocol.ts';
 import { stepUpPendingState } from '../../broker/protocol.ts';
 import type { Absence } from '../catalogue/absence.ts';
 import { serves } from '../catalogue/conn-state.ts';
@@ -10,9 +10,6 @@ import type { Draft } from '../chat/drafts.ts';
 import { icon } from '../ds/icons.ts';
 import { action, confirmation } from '../session-controls/view.ts';
 import type { StopIfIncarnation } from '../session-controls/view.ts';
-import { classifyStepUpRefusal, readStepUpChallenge, readStepUpPending } from '../step-up/port.ts';
-import type { StepUpCeremony, StepUpChallenge, StepUpClientPort, StepUpErrorCode, StepUpFlowOutcome } from '../step-up/port.ts';
-import { createStepUpPrompt } from '../step-up/prompt.ts';
 import type { MessageKey } from '../i18n/messages.ts';
 import { localizeTexts, setLabel, setText, shows } from '../i18n/text.ts';
 import { mountOpening } from './opening.ts';
@@ -78,7 +75,6 @@ interface Options {
   /** The person answered the program with a key, or did anything else in this terminal. */
   acted?(answer: boolean): void;
   stopIfIncarnation?: StopIfIncarnation;
-  stepUp?: StepUpClientPort;
   /** r3 hint (`conn.state`): decides whether the click must open the popup. Display hint only. */
   getConnState?: () => ConnStateHint | undefined;
   /** The list says that the workstation of this terminal is not connected. */
@@ -156,7 +152,7 @@ function encode(bytes: Uint8Array): string {
 }
 
 export function openTerminal(parent: HTMLElement, options: Options) {
-  const { nodeId, sid, send, stopIfIncarnation, stepUp } = options;
+  const { nodeId, sid, send, stopIfIncarnation } = options;
   let ch = options.ch;
   const doc = parent.ownerDocument;
   const view = doc.createElement('section');
@@ -244,15 +240,10 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   let writeFenced = false;
   let paste: Uint8Array | undefined;
   let stopRequest: AbortController | undefined;
-  let stepUpRequest: AbortController | undefined;
-  // Single-use challenge answered by the first acquire on THIS browser connection; cleared on every drop.
-  let challenge: StepUpChallenge | undefined;
-  // The ceremony opened synchronously by the current click; only the popup ever sees the ticket.
-  let ceremony: StepUpCeremony | undefined;
-  // Its popup reads as closed after the handoff: the retries go on, and « Take control » starts over.
-  let detached = false;
   // What one tap asked for, to do once control is there: taking control and sending is one gesture.
   let wish: { run(): void; dropped(): void } | undefined;
+  let renewingEpoch: number | undefined;
+  let controlTimer: ReturnType<typeof setTimeout> | undefined;
   // The person came to answer what the program asks, and no key could arrive since.
   let answering = false;
   let afterSeq: number | null = null;
@@ -430,7 +421,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
 
   function takeName(): MessageKey {
     if (uncertain) return 'control.checked';
-    return lost === 'refused.step-up-required' ? 'control.confirm' : lost ? 'control.takeAgain' : 'control.take';
+    return lost ? 'control.takeAgain' : 'control.take';
   }
 
   function endHold() {
@@ -479,9 +470,6 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     dropHalf();
     submission.lose();
     stopRequest?.abort();
-    challenge = undefined;
-    cancelStepUp();
-    clearStepUpError();
     mapped = waiting = syncing = false;
     const again = passes && !revoked && (way === 'retry' || way === 'take');
     // Nobody controls a terminal that did not open.
@@ -567,6 +555,12 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     return hint.grantExpiresAtMs !== undefined && Date.now() >= hint.grantExpiresAtMs;
   }
 
+  // This hint comes from the server. The acquire itself still goes through the broker.
+  function canAsk() {
+    const hint = options.getConnState?.();
+    return !hint || (serves(hint) && (hint.controlFromSiteSession === true || hint.controlGrant));
+  }
+
   function inControl() {
     return !onHold && epoch !== undefined && !waiting && !syncing && !uncertain && !ended && !disposed && !writeFenced && !grantHintOff();
   }
@@ -602,14 +596,13 @@ export function openTerminal(parent: HTMLElement, options: Options) {
 
   /** A request for control goes on: it waits for the site, for the workstation or for the passkey of the person. */
   function acquiring() {
-    return mapped && !onHold && (waiting || stepUpRequest !== undefined || (epoch !== undefined && !uncertain) ||
-      (stepUpPrompt.isVisible() && challenge?.startTicket !== undefined));
+    return mapped && !onHold && (waiting || (epoch !== undefined && !uncertain));
   }
 
   function sendState(): SendState {
     if (ended || disposed) return 'over';
     if (submission.active) return 'sending';
-    if (wish && !detached) return 'asking';
+    if (wish) return 'asking';
     if (canType() || catchingUp()) return 'send';
     return !uncertain && !revoked && (!take.disabled || acquiring()) ? 'take' : 'off';
   }
@@ -618,18 +611,24 @@ export function openTerminal(parent: HTMLElement, options: Options) {
    * Runs now, or as soon as control is there. A refusal, a cut or a change of mind drops it, and so does a repair: at its
    * end the screen says something else, that nobody has seen yet.
    */
-  function withControl(run: () => void, dropped: () => void) {
+  function withControl(run: () => void, dropped: () => void, afterEpoch?: number) {
     // Each gesture has its own words.
     answering = false;
-    if (canType()) { run(); return; }
+    const held = canType();
+    const fresh = held && afterEpoch !== undefined && epoch === afterEpoch;
+    if (held && !fresh) { run(); return; }
+    if (fresh && !canAsk()) { dropped(); return; }
     const free = snapshot().canAcquire;
-    if (uncertain || catchingUp() || (!free && !acquiring())) { dropped(); return; }
+    if (uncertain || catchingUp() || (!fresh && !free && !acquiring())) { dropped(); return; }
     const before = wish;
     wish = { run, dropped };
     delivery.textContent = '';
     // Another gesture takes the place of the one that waited, and what it waited for does not leave.
     if (before && before.dropped !== dropped) before.dropped();
-    if (free) acquire();
+    if (fresh) {
+      renewingEpoch = epoch;
+      releaseControl();
+    } else if (free) acquire();
     else refresh();
   }
 
@@ -687,7 +686,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     // With a doubt, control can be there with its typing closed: one gesture opens it again.
     const held = epoch !== undefined && !uncertain;
     // A click that starts a flow keeps the button disabled until the flow releases the popup.
-    take.disabled = !!recovery || applying || !mapped || onHold || paused() || held || waiting || syncing || ended || (!!stepUpRequest && !detached);
+    take.disabled = !!recovery || applying || !mapped || onHold || paused() || held || waiting || syncing || ended || !canAsk();
     setText(take, takeName());
     release.disabled = epoch === undefined || waiting || ended || onHold;
     const shut = refused !== undefined || ended;
@@ -724,106 +723,6 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     end.classList.toggle('st-button--primary', news);
     end.classList.toggle('st-button--secondary', !news);
     setText(endName, news ? 'terminal.newOutput' : 'terminal.toEnd');
-  }
-
-  function clearStepUpError() {
-    delete status.dataset.stepUpError;
-  }
-
-  function cancelStepUp() {
-    const activeStepUp = stepUpRequest;
-    stepUpRequest = undefined;
-    ceremony = undefined;
-    detached = false;
-    activeStepUp?.abort();
-    stepUpPrompt.hide();
-  }
-
-  // A challenge dies with the connection that asked for it: say so, until a new gesture.
-  function dropConnectionCeremony() {
-    const interrupted = stepUpRequest !== undefined || challenge !== undefined ||
-      status.dataset.stepUpError === 'connection-lost';
-    challenge = undefined;
-    cancelStepUp();
-    clearStepUpError();
-    if (!interrupted) return;
-    status.dataset.stepUpError = 'connection-lost';
-    setText(status, 'stepUp.connection-lost');
-    stepUpPrompt.setBusy(true);
-    stepUpPrompt.show('stepUp.connection-lost');
-  }
-
-  // r4 §2.4 step 3 retry: the held `acquireChallengeId` is sent on every retry — the frozen
-  // consumption wire — so the broker treats it as the reservation/consumption attempt for the
-  // held challenge, never as a fresh initiation. A retry never initiates: without a held
-  // challenge there is nothing to retry. The initial acquire stays bare.
-  function retryAcquire() {
-    const target = address();
-    if (!target || !mapped || onHold || epoch !== undefined || ended || disposed) return;
-    // r4 §2.4: one in-flight retry per pending challenge — a timer or wake tick while a
-    // retry is still unanswered sends nothing; the broker reply re-arms the chain.
-    if (waiting) return;
-    const held = challenge?.acquireChallengeId;
-    if (!held) return;
-    waiting = true;
-    if (!detached) setText(status, 'stepUp.pending');
-    refresh();
-    send({ ...target, t: 'term.ctl', action: 'acquire', acquireChallengeId: held });
-  }
-
-  // Opens the blank popup synchronously inside the caller's click, before any await.
-  function startCeremony(): StepUpCeremony | undefined {
-    if (!stepUp) return undefined;
-    const request = new AbortController();
-    stepUpRequest = request;
-    const active = stepUp.openCeremony(request.signal, {
-      onRetry: retryAcquire,
-      onDetached() {
-        if (stepUpRequest !== request || epoch !== undefined) return;
-        detached = true;
-        setText(status, 'stepUp.detached');
-        refresh();
-      },
-    });
-    ceremony = active;
-    void active.done().then((outcome) => onCeremonyDone(request, active, outcome));
-    return active;
-  }
-
-  function onCeremonyDone(request: AbortController, finished: StepUpCeremony, outcome: StepUpFlowOutcome) {
-    if (stepUpRequest === request) stepUpRequest = undefined;
-    if (disposed || ended || request.signal.aborted) return;
-    if (outcome.status === 'completed') {
-      // The wake-up already re-sent the acquire via onRetry; nothing else to do here.
-      stepUpPrompt.hide();
-      refresh();
-      return;
-    }
-    if (outcome.status === 'cancelled') {
-      challenge = undefined;
-      stepUpPrompt.hide();
-      if (!ended && epoch === undefined) setText(status, watching());
-      refresh();
-      return;
-    }
-    // failed / timeout / popup-closed: a fresh « Take control » mints a new ticket, and
-    // the fallback gesture can re-hand the held one — but only when it was never posted.
-    // A handed-off ticket may already be spent by the popup's POST, an expired ticket or
-    // challenge is dead by definition: drop the held challenge so « Continuer la
-    // vérification » stays disabled until a fresh acquire mints a new ticket.
-    if (finished.handedOff || outcome.status === 'timeout' ||
-      (outcome.status === 'failed' && outcome.reason === 'ticket-expired')) {
-      // The dropped challenge can never be answered late (spent or expired by definition),
-      // so stop waiting for it: only a fresh gesture starts a new ceremony afterwards.
-      challenge = undefined;
-      waiting = false;
-    }
-    const message = stepUpOutcomeMessage(outcome);
-    status.dataset.stepUpError = outcome.status === 'failed' ? outcome.reason : outcome.status;
-    setText(status, message);
-    stepUpPrompt.show(message);
-    stepUpPrompt.setBusy(!challenge?.startTicket);
-    refresh();
   }
 
   function dropPaste() {
@@ -945,15 +844,8 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   function acquire() {
     if (!opened || !snapshot().canAcquire) return;
     if (epoch !== undefined) { trust(); return; }
-    cancelStepUp();
-    clearStepUpError();
-    challenge = undefined;
     waiting = true;
     setText(status, 'control.requesting');
-    // r3: the blank popup opens synchronously inside this gesture, before any await and
-    // before the acquire leaves the tab — the ticket arrives afterwards on the live socket.
-    // A stale hint that says the grant is held is the only reason not to open it.
-    if (stepUp && options.getConnState?.()?.controlGrant !== true) startCeremony();
     refresh();
     if (settling === undefined) ask();
   }
@@ -962,9 +854,24 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     settling = undefined;
     ask();
   }
+  function requestControl(frame: BrowserRecord, unavailable: () => void) {
+    clearTimeout(controlTimer);
+    controlTimer = setTimeout(unavailable, OPEN_TIMEOUT_MS);
+    (controlTimer as unknown as { unref?: () => void }).unref?.();
+    if (!send(frame)) {
+      clearTimeout(controlTimer);
+      unavailable();
+    }
+  }
   function ask() {
     const target = address();
-    if (target && waiting && epoch === undefined) send({ ...target, t: 'term.ctl', action: 'acquire' });
+    if (!target || !waiting || epoch !== undefined) return;
+    requestControl({ ...target, t: 'term.ctl', action: 'acquire' }, () => {
+      if (ch !== target.ch || !waiting || epoch !== undefined || disposed || ended) return;
+      waiting = false;
+      note('control.sessionUnavailable');
+      refresh();
+    });
   }
   /** The person has looked at the terminal, and control is still there: typing opens again. Nothing is sent again. */
   function trust() {
@@ -992,12 +899,21 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   function releaseControl(byHand = false) {
     const target = address();
     if (!target || epoch === undefined || waiting) return;
+    const previous = epoch;
     waiting = true;
     leaving = byHand;
     if (byHand) elsewhere();
     note('control.releasing');
     refresh();
-    send({ ...target, t: 'term.ctl', action: 'release', epoch });
+    const frame = { ...target, t: 'term.ctl', action: 'release', epoch: previous } as const;
+    if (renewingEpoch !== previous) { send(frame); return; }
+    requestControl(frame, () => {
+      if (ch !== target.ch || renewingEpoch !== previous || !waiting || disposed || ended) return;
+      // Without a release reply the old lease must not be used for the queued gesture.
+      fenceWrites('control.sessionUnavailable');
+      note('control.sessionUnavailable');
+      refresh();
+    });
   }
 
   const stop = action(controls, 'terminal.stop', () => {
@@ -1048,89 +964,6 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     surface.focus();
   }, () => { paste = undefined; surface.focus(); });
   const stopPrompt = confirmation(view, 'terminal.stopConfirm', 'terminal.stopCancel', () => { void confirmStop(); });
-  const stepUpPrompt = createStepUpPrompt(
-    options.toolbar ?? view,
-    () => { void confirmStepUp(); },
-    () => {
-      cancelStepUp();
-      clearStepUpError();
-      challenge = undefined;
-      if (!ended && epoch === undefined) setText(status, watching());
-      refresh();
-      take.focus();
-    },
-  );
-
-  function stepUpOutcomeMessage(
-    outcome: Exclude<StepUpFlowOutcome, { readonly status: 'completed' | 'cancelled' }>,
-  ): MessageKey {
-    switch (outcome.status) {
-      case 'popup-closed': return 'stepUp.popupClosed';
-      case 'timeout': return 'stepUp.timeout';
-      case 'failed':
-        switch (outcome.reason) {
-          case 'popup-blocked': return 'stepUp.popupBlocked';
-          case 'handoff-failed': return 'stepUp.handoffFailed';
-          case 'ticket-expired': return 'stepUp.ticketExpired';
-          case 'channel-error': return 'stepUp.channelError';
-          case 'unavailable': return 'stepUp.unavailable';
-          case 'missing-challenge': return 'stepUp.noChallenge';
-        }
-    }
-  }
-
-  // True while a ceremony of ours has already handed its ticket to an open popup.
-  function ceremonyStarted(): boolean {
-    return stepUpRequest !== undefined && ceremony !== undefined && ceremony.started;
-  }
-
-  function handleStepUpRefusal(code: StepUpErrorCode) {
-    status.dataset.stepUpError = code;
-    setText(status, `stepUp.${code}`);
-    if (code === 'step-up-required' || code === 'step-up-expired') {
-      if (ceremonyStarted()) {
-        // The popup already holds this connection's ticket; nothing to offer again.
-        stepUpPrompt.hide();
-      } else {
-        // No ticket is on any popup: drop the blank ceremony and offer the second gesture
-        // (« Continuer la vérification »). Disabled until a fresh acquire mints a ticket.
-        cancelStepUp();
-        stepUpPrompt.show(`stepUp.${code}`);
-        stepUpPrompt.setBusy(!challenge?.startTicket);
-      }
-    } else {
-      if (!ceremonyStarted()) cancelStepUp();
-      stepUpPrompt.hide();
-    }
-    refresh();
-  }
-
-  // The second explicit gesture: opens the blank popup synchronously inside this click and
-  // hands it the held ticket. Never called without a live challenge.
-  function confirmStepUp() {
-    if (disposed || ended || !mapped || epoch !== undefined || waiting) return;
-    const current = challenge;
-    if (!stepUp) {
-      status.dataset.stepUpError = 'unavailable';
-      setText(status, 'stepUp.unavailable');
-      stepUpPrompt.setError('stepUp.unavailable');
-      return;
-    }
-    if (!current?.startTicket) {
-      status.dataset.stepUpError = 'no-challenge';
-      setText(status, 'stepUp.noChallenge');
-      stepUpPrompt.setError('stepUp.noChallenge');
-      return;
-    }
-    cancelStepUp();
-    clearStepUpError();
-    setText(status, 'stepUp.inProgress');
-    stepUpPrompt.setBusy(true);
-    const active = startCeremony();
-    refresh();
-    if (active?.popup) active.start(current.startTicket, current.ticketExpiresAtMs, current.expiresAtMs);
-  }
-
   async function confirmStop() {
     const target = address();
     if (!target || !stopIfIncarnation || stop.disabled) return;
@@ -1167,6 +1000,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
 
   function control(frame: Extract<BrowserFrame, { t: 'term.ctl.state' }>) {
     if (!opened || frame.sid !== sid || frame.incarnation !== opened.incarnation || frame.generation !== opened.generation) return;
+    let renew = false;
     if (frame.state === 'granted') {
       if (!waiting || epoch !== undefined) return;
       clearPending();
@@ -1180,14 +1014,12 @@ export function openTerminal(parent: HTMLElement, options: Options) {
       if (!opening.going) uncover(true);
       // A fresh acquire-execute granted a new epoch: the M8 write fence lifts with it.
       writeFenced = false;
-      challenge = undefined;
-      // The grant may have arrived on a stale hint: the popup opened by the click is not needed.
-      cancelStepUp();
-      clearStepUpError();
       armGrantExpiry();
     } else if (frame.epoch !== undefined) {
       if (frame.syncEnded) settled(frame.epoch);
       if (epoch !== frame.epoch) return;
+      renew = renewingEpoch === frame.epoch && frame.state === 'released' && wish !== undefined && canAsk();
+      renewingEpoch = undefined;
       clearPending();
       epoch = undefined;
       syncing = false;
@@ -1195,81 +1027,19 @@ export function openTerminal(parent: HTMLElement, options: Options) {
       if (frame.state !== 'released') keptUntil = 0;
       if (leaving) uncertain = leaving = false;
       stopRequest?.abort();
-    } else if (frame.state === stepUpPendingState) {
-      // r4 (M2): non-terminal, but only when the frame names the held challenge and is
-      // unexpired. The same challenge and ceremony are preserved — no popup is reopened, no
-      // ticket is re-handed, nothing is consumed or discarded. A pending for an unknown or
-      // expired challenge fails closed while a challenge is held: it is dropped and only an
-      // explicit fresh gesture starts a new ceremony. Otherwise (nothing outstanding, or no
-      // held challenge at all) the frame is ignored.
-      // The pending state is wire-only (`stepUpPendingState`): the runtime frame is a
-      // `StepUpPendingFrame`; readStepUpPending re-validates its fields from the wire.
-      const pending = readStepUpPending(frame as unknown as StepUpPendingFrame);
-      const held = challenge?.acquireChallengeId;
-      const namesHeld = pending !== null && held !== undefined && pending.acquireChallengeId === held;
-      const live = pending !== null && pending.expiresAtMs > Date.now();
-      if (!namesHeld || !live) {
-        // Fail closed whenever this connection is waiting for a proof or holds a
-        // challenge this frame contradicts — including an unnamed or unparseable
-        // pending with nothing held (MINOR-3: no more stuck "Requesting control…").
-        // Only an explicit fresh gesture starts a new ceremony afterwards.
-        if (waiting || held !== undefined) {
-          cancelStepUp();
-          challenge = undefined;
-          waiting = false;
-          const message = pending !== null && namesHeld
-            ? 'stepUp.acquire-challenge-expired'
-            : 'stepUp.noChallenge';
-          status.dataset.stepUpError = pending !== null && namesHeld ? 'acquire-challenge-expired' : 'no-challenge';
-          setText(status, message);
-          stepUpPrompt.show(message);
-          stepUpPrompt.setBusy(true);
-          refresh();
-        }
-        return;
-      }
-      if (!waiting || epoch !== undefined) return;
-      waiting = false;
-      clearStepUpError();
-      if (!detached) setText(status, 'stepUp.pending');
-      refresh();
-      ceremony?.pending();
-      return;
     } else if (!waiting || epoch !== undefined) {
       return;
-    } else {
-      const stepUpCode = classifyStepUpRefusal(frame);
-      if (stepUpCode) {
-        waiting = false;
-        const issued = frame.state === 'refused-step-up-required' ? readStepUpChallenge(frame) : null;
-        if (issued) {
-          challenge = issued;
-          if (ceremony && ceremony.popup && !ceremony.started) {
-            // The popup opened synchronously on the take-control click; the ticket arrives now:
-            // hand it over once. A polling refusal while it is already started must not re-hand it.
-            ceremony.start(issued.startTicket, issued.ticketExpiresAtMs, issued.expiresAtMs);
-          }
-        } else {
-          // A refusal that mints no ticket consumes the held challenge and settles the
-          // ceremony (terminal refusal): only a fresh explicit gesture starts a new one.
-          challenge = undefined;
-          cancelStepUp();
-        }
-        handleStepUpRefusal(stepUpCode);
-        return;
-      }
-      // This answer is final: no ticket will come, so the passkey step and its window close now.
-      challenge = undefined;
-      clearStepUpError();
-      cancelStepUp();
     }
-    waiting = false;
+    clearTimeout(controlTimer);
+    waiting = renew;
     const refused = frame.state !== 'granted' && frame.epoch === undefined;
-    note(!refused ? standing() : frame.state === 'refused-step-up-required' ? 'stepUp.step-up-required' :
-      frame.state === 'refused-held' && Date.now() < keptUntil ? 'control.refused-kept' : `control.${frame.state}`);
+    if (!refused) note(standing());
+    else if (frame.state === 'refused-step-up-required' || frame.state === stepUpPendingState) note('control.sessionUnavailable');
+    else note(frame.state === 'refused-held' && Date.now() < keptUntil ? 'control.refused-kept' : `control.${frame.state}`);
     // Who took control by sending stays in the field.
     const stays = wish !== undefined;
     refresh();
+    if (renew) ask();
     if (frame.state === 'granted' && !stays) focusInput();
   }
 
@@ -1279,12 +1049,11 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     // Nothing more of an opening comes: what came is all that there is to see.
     if (opening.stop()) uncover(true);
     settleOpen();
+    clearTimeout(controlTimer);
     endHold();
     mend();
     cancelGrantExpiry();
     clearPending();
-    challenge = undefined;
-    cancelStepUp();
     setText(status, message);
     stopRequest?.abort();
     refresh();
@@ -1344,14 +1113,13 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   function fenceWrites(reason: MessageKey) {
     if (epoch !== undefined) lost = reason;
     cancelGrantExpiry();
+    clearTimeout(controlTimer);
     waiting = false;
+    renewingEpoch = undefined;
     clearPending();
     syncing = false;
     epoch = undefined;
     writeFenced = true;
-    challenge = undefined;
-    cancelStepUp();
-    clearStepUpError();
   }
 
   /** The site withdrew control. It is said where it can be taken again: `standing` says it when the terminal is back. */
@@ -1430,7 +1198,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   }
 
   function say(message: MessageKey) {
-    if (!stepUpRequest && !stepUpPrompt.isVisible()) setText(status, message);
+    setText(status, message);
   }
 
   return {
@@ -1505,7 +1273,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
             syncing = epoch !== undefined;
             settling ??= epoch;
             if (syncing) note('terminal.inputChecking');
-            if (epoch === undefined) waiting = false;
+            if (epoch === undefined && frame.chatViewRef !== viewRef) waiting = false;
           }
           revoked = false;
           if (!onHold) mend();
@@ -1533,7 +1301,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
           sizeStatus.hidden = !!grid;
           if (grid) surface.hostSize?.(grid.cols, grid.rows);
           else setText(sizeStatus, 'terminal.sizeUnusable');
-          if (epoch === undefined && !waiting && !stepUpRequest && !stepUpPrompt.isVisible()) {
+          if (epoch === undefined && !waiting) {
             note(standing());
           }
           refresh();
@@ -1642,7 +1410,6 @@ export function openTerminal(parent: HTMLElement, options: Options) {
           mapped = false;
           afterSeq = frame.toSeq;
           receivedSegBytes = 0;
-          cancelStepUp();
           if (epoch !== undefined) note('terminal.resuming');
           if (!frame.filled) setText(outputStatus, 'terminal.outputLost');
           else if (shows(outputStatus, 'terminal.outputGap') || shows(outputStatus, 'terminal.outputLost')) outputStatus.textContent = '';
@@ -1698,7 +1465,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
         }
       }
     },
-    // A stop ends this terminal. A quarantine closes it until it is lifted, with any pending ceremony and acquire challenge:
+    // A stop ends this terminal. A quarantine closes it until it is lifted, with any pending acquire:
     // its lift never restores the previous grant. The site says it again every two seconds: only a try made meanwhile
     // changes something.
     restrict(lock: Lock) {
@@ -1765,9 +1532,11 @@ export function openTerminal(parent: HTMLElement, options: Options) {
       endHold();
       submission.lose();
       // The site forgets every channel of a link that is gone.
+      clearTimeout(controlTimer);
       mustRequest = true;
       mapped = false;
       waiting = false;
+      renewingEpoch = undefined;
       syncing = false;
       if (recovery || applying) {
         dropHalf();
@@ -1776,12 +1545,9 @@ export function openTerminal(parent: HTMLElement, options: Options) {
       }
       settleOpen();
       credit = receiveWindow(ch, () => false);
-      dropConnectionCeremony();
       stopRequest?.abort();
-      if (!stepUpRequest && !stepUpPrompt.isVisible()) {
-        setText(status, 'terminal.resuming');
-        count();
-      }
+      setText(status, 'terminal.resuming');
+      count();
       refresh();
     },
     /** The link is back, and what was asked on the former one is gone. `served` asks again: a stop is told by then. */
@@ -1790,7 +1556,6 @@ export function openTerminal(parent: HTMLElement, options: Options) {
       keptUntil = Math.min(keptUntil, Date.now() + KEPT_MS);
       mapped = waiting = syncing = false;
       asleep = mustRequest = true;
-      dropConnectionCeremony();
       endHold();
       // Another server may not have the workstation yet. Only back() on a matching
       // catalogue row can request this cursor on the new connection.
@@ -1800,6 +1565,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     disconnected() { finish('link.closed'); },
     dispose() {
       disposed = true;
+      clearTimeout(controlTimer);
       for (const listener of listeners) listener(snapshot());
       listeners.clear();
       settleOpen();
@@ -1807,10 +1573,8 @@ export function openTerminal(parent: HTMLElement, options: Options) {
       mend();
       opening.stop();
       cancelGrantExpiry();
-      challenge = undefined;
       dropPaste();
       stopPrompt.hide();
-      cancelStepUp();
       stopRequest?.abort();
       submission.lose();
       promptBar.dispose();

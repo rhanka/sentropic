@@ -34,6 +34,14 @@ export interface BrowserSession {
   readonly tenantId: string;
   readonly userId: string;
   readonly loginJti?: string;
+  /**
+   * Server-derived provenance of this session: `true` only when the session
+   * adapter (see `auth/site-login-live.ts`) verified a passkey sign-in for
+   * it. Never copied from a wire record — a browser claim naming this field
+   * proves nothing. Absent or `false` means the broker must not issue a
+   * routine control grant from this session in a gated composition.
+   */
+  readonly passkeyVerified?: boolean;
 }
 
 interface ChannelAddress {
@@ -143,6 +151,13 @@ interface InputSynced extends ChannelAddress {
 export type Control = BrowserTerminalAddress & { t: 'term.ctl' } & (
   | {
       action: 'acquire';
+      /**
+       * Legacy routine step-up field. The broker no longer issues acquire
+       * challenges and ignores any value sent here: a routine acquire is
+       * authorized from the server-verified site session alone. Retained on
+       * the type only so a page that still sends it decodes; new pages must
+       * not send it.
+       */
       acquireChallengeId?: string;
       /** Forwarded per-lease deadline in server time (MONDAY.md §4.3.2). */
       leaseExpiresAtMs?: number;
@@ -219,6 +234,14 @@ export function readLastStop(value: unknown): LastStop | undefined {
  * predecessor fencing even when no durable latch is set (`brokerFencePending`).
  * `recoveryAvailable` is a UI hint only; every request is independently
  * authorized.
+ *
+ * `controlFromSiteSession` projects the routine-control policy: `true` when
+ * this connection's server-verified passkey site session is live, so an
+ * explicit acquire (send, stop the turn, answer a card) is granted by the
+ * broker without any routine step-up popup. It is a hint only — the broker
+ * re-checks the session, expiry, share and lease on every request.
+ * `controlGrant` keeps its narrower meaning: a connection grant has already
+ * been issued on this connection (at its first successful acquire).
  */
 export type ConnLatch = 'killed' | 'quarantined' | 'recovery-required';
 export interface ConnState {
@@ -230,6 +253,13 @@ export interface ConnState {
     'broker-superseded' | 'broker-fence-pending' | 'audit-unavailable';
   lastStop?: LastStop;
   controlGrant: boolean;
+  /**
+   * Routine-control policy projected by the broker: `true` when the
+   * server-verified passkey site session of this connection is live and a
+   * routine acquire needs no step-up popup. Absent on frames from an older
+   * broker; pages must treat anything but `true` as no such policy.
+   */
+  controlFromSiteSession?: boolean;
   grantExpiresAtMs?: number;
   control: 'active' | 'killed' | 'quarantined' | 'recovery-required';
   latches: readonly ConnLatch[];
@@ -275,6 +305,13 @@ export type ControlState = TerminalAddress & { t: 'term.ctl.state' } & (
   { state: Loss; epoch: number } |
   { state: 'refused-recent-human' | 'refused-held'; reason?: ControlRefusalReason; epoch?: never } |
   {
+    /**
+     * Generic acquire-refusal carrier. The broker no longer issues routine
+     * acquire challenges: `acquireChallengeId`/`startTicket` below are never
+     * sent for routine control (send, stop the turn, answer a card) and are
+     * retained on the type only so an older page still parses the frame.
+     * Recovery challenges travel on `ctl.recover.state`, unchanged.
+     */
     state: 'refused-step-up-required';
     reason?: ControlRefusalReason;
     acquireChallengeId?: string;
@@ -292,6 +329,10 @@ export type ControlState = TerminalAddress & { t: 'term.ctl.state' } & (
  * wire; `src/ui` (owned by the UI lane, M-STP-2) keys its copy map by
  * `ControlState['state']`, so the broker emits this value through the
  * `stepUpPending` helper below and the UI lane adds its own string.
+ *
+ * Routine acquire no longer enters this state — there is no proof left to
+ * poll for. The export stays for the recovery-adjacent page code that
+ * recognizes the wire value; the broker does not emit it for `term.ctl`.
  */
 export const stepUpPendingState = 'step-up-pending' as unknown as ControlState['state'];
 export interface StepUpPendingFrame {
