@@ -71,6 +71,15 @@ test('should derive the tier binding and default to 90 days with IP signals unav
   assert.equal(config.secretRefs.REMOTE_OIDC_CLIENT_SECRET_REF, 'preprod-oidc');
 });
 
+test('should offer the link question by default and turn it off only by on or off', () => {
+  assert.equal(readRemoteConfig(preprodConfig).trunkLinkQuery, true);
+  assert.equal(readRemoteConfig({ ...preprodConfig, REMOTE_TRUNK_LINK_QUERY: 'on' }).trunkLinkQuery, true);
+  assert.equal(readRemoteConfig({ ...preprodConfig, REMOTE_TRUNK_LINK_QUERY: 'off' }).trunkLinkQuery, false);
+  for (const value of ['', 'true', '0', 'OFF']) {
+    assert.throws(() => readRemoteConfig({ ...preprodConfig, REMOTE_TRUNK_LINK_QUERY: value }), /REMOTE_TRUNK_LINK_QUERY/);
+  }
+});
+
 test('should accept configured enrollment usages and reject invalid or observe-less lists', () => {
   for (const [value, expected] of [
     ['sessions.observe', ['sessions.observe']],
