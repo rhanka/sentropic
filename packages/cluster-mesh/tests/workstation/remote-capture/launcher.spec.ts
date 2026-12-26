@@ -1,23 +1,38 @@
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { afterAll, afterEach, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { createRegistry, readRoot } from '../../../src/workstation/conversation/adapters/registry.js';
 import type { Binding } from '../../../src/workstation/conversation/adapters/contract.js';
-import { createVerifiedCaptureLauncher, type RemoteCaptureLauncher } from '../../../src/workstation/local/h2a/runtime/remote-agent/capture-launcher.js';
+import { ConversationStream } from '../../../src/workstation/conversation/stream.js';
+import { captureBindingProof, captureShareBinding, createVerifiedCaptureLauncher, type RemoteCaptureLauncher } from '../../../src/workstation/local/h2a/runtime/remote-agent/capture-launcher.js';
 import { isConversationAllowed } from '../../../src/workstation/local/h2a/runtime/remote-agent/conversation-consent.js';
+import { createCatalogueProjector } from '../../../src/workstation/local/h2a/runtime/remote-agent/catalogue-watch.js';
+import type { CaptureActivation } from '../../../src/workstation/local/h2a/runtime/remote-agent/launch-context.js';
 import { runRemoteControlVerbAsync } from '../../../src/workstation/local/h2a/runtime/remote-agent/service.js';
 import { readShareOptIn } from '../../../src/workstation/local/h2a/runtime/remote-agent/share-allowlist.js';
 import { nativeCatalogueSid } from '../../../src/workstation/local/h2a/runtime/remote-agent/wire-ids.js';
 import { createRemoteAgentSandbox } from '../fixtures/remote-agent-sandbox.js';
+import { launchFixture } from './launch-fixture.js';
 
-const host = vi.hoisted(() => ({ launcher: undefined as RemoteCaptureLauncher | undefined }));
+const host = vi.hoisted(() => ({
+  launcher: undefined as RemoteCaptureLauncher | undefined,
+  ports: undefined as Awaited<ReturnType<typeof launchFixture>>['ports'] | undefined,
+  start: '',
+}));
 vi.mock('../../../src/workstation/local/h2a/inject-ports.js', async importOriginal => ({
   ...await importOriginal<object>(),
-  loadH2aRuntime: async () => ({ remoteCaptureLauncher: host.launcher }),
+  loadH2aRuntime: async () => ({ remoteCaptureLauncher: host.launcher, ...host.ports }),
+}));
+vi.mock('../../../src/workstation/local/h2a/runtime/remote-agent/launch-process.js', async importOriginal => ({
+  ...await importOriginal<object>(),
+  processStamp: async () => ({ uid: process.getuid!(), start: host.start, tty: 1, state: 'S', group: 1, foreground: 1 }),
+  executableMatches: async () => true,
+  descends: async () => true,
 }));
 const box = createRemoteAgentSandbox();
 afterEach(() => {
   host.launcher = undefined;
+  host.ports = undefined;
 });
 afterAll(() => box.dispose());
 
@@ -26,6 +41,124 @@ const session = 'fixture-terminal';
 const sid = nativeCatalogueSid(session);
 const nativeId = '12345678-1234-1234-1234-123456789abc';
 const where = { root: box.root, configDir: box.configDir, env: box.env };
+
+it('shares a pre-existing launcher selection through real consent, catalogue evidence and serving', async () => {
+  const local = createRemoteAgentSandbox();
+  onTestFinished(() => local.dispose());
+  const owner = { id: session, generation: 'g1', incarnation: 'i1', pid: process.pid, startedAt: 123,
+    status: 'running' as const, socketPath: '/fixture.sock', cliHost: 'muse' as const };
+  const launchRoot = (await readRoot(sid, 'before-any-share', owner.pid))!;
+  host.start = launchRoot.start;
+  const capture = await launchFixture('muse', { root: launchRoot, child: owner.pid,
+    target: { ...owner, ok: true, sid, nativeId: owner.id } });
+  onTestFinished(() => capture.dispose());
+  host.ports = capture.ports;
+  capture.state.main = { id: 'muse-main', cwd: capture.directory, main: true, originAgentSessionId: 'fixture-origin' };
+  const qualification: NonNullable<CaptureActivation['qualification']> = {
+    dialect: 'native', pluginIdentity: 'observer', pluginVersion: '1', receipts: {},
+    capabilities: undefined,
+  };
+  const digest = 'a'.repeat(64);
+  const bit = { state: 'contract-only', producerRef: 'fixture', cliVersion: capture.activation.executable.version,
+    dialect: 'native', executableDigest: capture.activation.executable.digest, pluginDigest: capture.activation.assetDigest,
+    receiptDigest: null, sourceGap: null };
+  qualification.capabilities = {
+    format: 'h2a.session-capture/1', kind: 'capabilities', hostKind: 'muse', originAgentSessionId: 'fixture-origin',
+    cliVersion: bit.cliVersion, cliExecutableDigest: bit.executableDigest, providerDialect: 'native',
+    pluginIdentity: qualification.pluginIdentity, pluginVersion: qualification.pluginVersion, pluginDigest: bit.pluginDigest,
+    matrixDigest: digest, capabilityRevision: 1, matrixSource: 'H2A_HOST_HOOK_CAPABILITIES',
+    convergenceManifestDigest: null, providerTupleDigest: digest, rc0CapabilitiesDigest: digest,
+    declaredLosses: [], pointOrdering: [], sourceRef: { sourceGeneration: 1, sourceSessionId: 'muse-main', streamIncarnation: 'fixture' },
+    columns: ['typed-message', 'typed-tool-call', 'typed-tool-result', 'permission-request', 'permission-response',
+      'literal-input', 'pty-fallback', 'sub-agent-call-attribution'].map(column =>
+      ({ column, state: 'gap', cliVersion: bit.cliVersion, dialect: 'native', receiptDigest: null, sourceGap: null })),
+    bits: { ptyBytes: bit, structuredDeltas: { ...bit, state: 'installed-qualified', receiptDigest: digest },
+      completePermissionContext: bit, literalInput: bit, permissionResponse: bit },
+  };
+  qualification.receipts.structuredDeltas = { producerRef: bit.producerRef, receiptDigest: digest, expiresAt: Date.now() + 60_000 };
+  Object.assign(capture.activation, { qualification, provenance: 'installed' });
+  capture.context.authorize = async binding => {
+    const grant = readShareOptIn({ ...local, sid });
+    if (grant?.captureConsent?.tool !== binding.cli) return null;
+    const shared = captureShareBinding(binding, capture.target, grant.shareRevision);
+    return grant.captureConsent.proof === captureBindingProof(shared, capture.target) ? grant.shareRevision : null;
+  };
+  await capture.start();
+  const hook = { session_id: capture.state.main.id, cwd: capture.directory };
+  await capture.witness({ ...hook, hook_event_name: 'UserPromptSubmit', prompt: 'private before consent' });
+  const readNativeInventory = async () => ({ complete: true, sessions: [owner] });
+  const askConversation = vi.fn(async () => 'accepted' as const);
+  expect(await runRemoteControlVerbAsync('on', { ...local, session, confirm: 'on', liveChat: true,
+    isInteractive: true, readNativeInventory, askConversation })).toMatchObject({ ok: true });
+  expect(askConversation).toHaveBeenCalledWith(session, 'muse');
+  const grant = readShareOptIn({ ...local, sid })!;
+  expect(grant.captureConsent?.tool).toBe('muse');
+  const { shareRevision } = grant;
+  const identity = JSON.stringify([sid, owner.generation, owner.incarnation, shareRevision]);
+  const servingRoot = { ...launchRoot, identity };
+  const adapter = (await createRegistry()('muse'))!;
+  const probe = await adapter.probe(servingRoot, null, signal);
+  if (probe.state !== 'bound') throw new Error('Serving probe failed');
+  const catalogue = createCatalogueProjector({ ...local, readPresences: () => [], readNativeInventory });
+  onTestFinished(() => catalogue.stopWatch());
+  catalogue.startWatch(() => {});
+  await expect.poll(() => catalogue.getProjection()?.rows[0]?.shareRevision).toBe(shareRevision);
+  expect(await catalogue.conversationAllowed(sid, shareRevision, owner.generation, owner.incarnation)).toBe(true);
+  expect(await catalogue.captureInstalled(sid, shareRevision, probe.binding)).toBe(true);
+  expect(await catalogue.captureInstalled(sid, 'another-revision', probe.binding)).toBe(false);
+  expect(await capture.ports.readRemoteCaptureSelection({ ...servingRoot,
+    identity: JSON.stringify([sid, owner.generation, 'other-incarnation', shareRevision]) }, signal)).toBeNull();
+
+  await capture.witness({ ...hook, hook_event_name: 'UserPromptSubmit', prompt: 'shared prompt' });
+  await capture.witness({ ...hook, hook_event_name: 'Stop', last_assistant_message: 'shared reply' });
+  const allowed = () => catalogue.conversationAllowed(sid, shareRevision, owner.generation, owner.incarnation);
+  const stream = new ConversationStream(identity, sid, { cliHost: 'muse', now: Date.now, onWithdrawn: vi.fn() });
+  onTestFinished(() => stream.close());
+  const send = vi.fn((record: Record<string, unknown>) => Buffer.byteLength(JSON.stringify(record)));
+  expect(stream.attach({
+    ch: 2, sid, pid: owner.pid, cliHost: 'muse', identity, root: servingRoot, allowed,
+    bindingAllowed: binding => catalogue.captureBindingAllowed(sid, shareRevision, binding),
+    captureInstalled: binding => catalogue.captureInstalled(sid, shareRevision, binding),
+    handoff: catalogue.conversationHandoff(sid, shareRevision, owner.generation, owner.incarnation, allowed), send,
+  }, { v: 1, t: 'x-sx-watch', s: 1, ch: 2, sid, producer: null, afterCliSeq: 0,
+    receivedThroughSeq: 0, receivedThroughBytes: 0, sendLimitSeq: 8, sendLimitBytes: 131_072 }, false)).toBe(true);
+  await stream.tick();
+  const records = JSON.stringify(send.mock.calls);
+  expect(records).toContain('installed-qualified');
+  expect(records).toContain('shared prompt');
+  expect(records).toContain('shared reply');
+  expect(records).not.toContain('private before consent');
+});
+
+it('serves live chat for a proven Claude grant with an anonymous native row and no presence', async () => {
+  const local = createRemoteAgentSandbox();
+  onTestFinished(() => local.dispose());
+  const owner = { id: session, generation: 'g1', incarnation: 'i1', pid: process.pid, startedAt: 123,
+    status: 'running' as const, socketPath: '/fixture.sock' };
+  const path = join(local.base, 'synthetic-claude.jsonl');
+  writeFileSync(path, '', { mode: 0o600 });
+  const { dev, ino } = statSync(path);
+  const findConversation = vi.fn(async (pid: number) => ({
+    pid, procStart: '42', sessionId: 'synthetic-claude', cwd: local.root, transcript: { path, dev, ino }, status: 'idle',
+  }));
+  const readNativeInventory = async () => ({ complete: true, sessions: [owner] });
+  const askConversation = vi.fn(async () => 'accepted' as const);
+  expect(await runRemoteControlVerbAsync('on', { ...local, session, confirm: 'on', liveChat: true,
+    isInteractive: true, readNativeInventory, askConversation, findConversation })).toMatchObject({ ok: true });
+  expect(askConversation).toHaveBeenCalledWith(session, 'claude');
+  const { shareRevision } = readShareOptIn({ ...local, sid })!;
+  const catalogue = createCatalogueProjector({ ...local, readPresences: () => [], readNativeInventory, findConversation });
+  onTestFinished(() => catalogue.stopWatch());
+  catalogue.startWatch(() => {});
+  await expect.poll(() => catalogue.getProjection()?.rows[0]?.shareRevision).toBe(shareRevision);
+  expect(await catalogue.resolveOpen(sid)).toMatchObject({ ok: true, cliHost: 'claude' });
+  const send = vi.fn();
+  expect(catalogue.withLiveChatAllowed(sid, shareRevision, send)).toMatchObject({ allowed: true });
+  expect(send).toHaveBeenCalledOnce();
+  expect(await catalogue.conversationAllowed(sid, shareRevision, owner.generation, owner.incarnation)).toBe(true);
+  findConversation.mockResolvedValue({ ...await findConversation(owner.pid), sessionId: 'a-different-conversation' });
+  expect(await catalogue.conversationAllowed(sid, shareRevision, owner.generation, owner.incarnation)).toBe(false);
+});
 
 it.each(['gemini', 'agy', 'muse', 'opencode'] as const)('binds %s only through its own launcher port', async cli => {
   const root = (await readRoot(sid, 'fixture', process.pid))!;
