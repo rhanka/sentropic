@@ -73,6 +73,11 @@ for (const [subpath, entry] of Object.entries(pkg.exports)) {
   }
 }
 
+// The pane for a page without Svelte is compiled at pack time (scripts/build-pane.mjs). A Svelte
+// bundler keeps the components through the "svelte" condition, with the runtime it already has.
+pkg.exports['./pane'].import = './dist/pane/pane.js';
+pkg.exports['./pane.css'] = './dist/pane/pane.css';
+
 // Rewrite files: remove "src" from the files array (only dist goes into the tarball)
 if (Array.isArray(pkg.files)) {
   pkg.files = pkg.files.filter(f => f !== 'src');

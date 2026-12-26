@@ -180,7 +180,7 @@ function makeSat16Harness() {
     append: async (receipt: BrokerReceipt) => {
       auditRows.push(receipt);
       // Hold only the term.in intent commit until the test releases it; every
-      // other receipt (step-up, ctl, losses) commits immediately.
+      // other receipt (ctl, losses) commits immediately.
       if (receipt.event === 'term-in-intent') {
         intentHeld = new Promise<void>((resolve) => { releaseIntent = resolve; });
         await intentHeld;
@@ -200,7 +200,7 @@ function makeSat16Harness() {
   const frames: BrowserFrame[] = [];
   const session: BrowserSession = {
     siteSessionId: 'site-1', expiresAt: startMs + 8 * 3_600_000,
-    meshId: 'remote-preprod', tenantId: 'sentropic', userId: 'owner-1', loginJti,
+    meshId: 'remote-preprod', tenantId: 'sentropic', userId: 'owner-1', loginJti, passkeyVerified: true,
   };
   const conn = broker.connectBrowser(session, {
     write: (f) => { frames.push(f); return true; }, flush: () => Promise.resolve(), close: () => {},
@@ -229,17 +229,9 @@ function makeSat16Harness() {
 
 async function acquireGranted(h: ReturnType<typeof makeSat16Harness>) {
   h.conn.receive({ t: 'term.ctl', ch: 2, sid: 'sess-1', generation: 1, incarnation: 'inc-1', action: 'acquire' });
-  const chal = h.frames.findLast((f) => f.t === 'term.ctl.state');
-  assert.ok(chal && chal.t === 'term.ctl.state' && chal.acquireChallengeId);
-  const targetId = buildOperateAcquireTargetId('remote-preprod', h.conn.connectionId, chal.acquireChallengeId);
-  h.proofs.set(targetId, {
-    jti: '11111111-2222-4333-8444-555555555551', siteSessionId: 'site-1', userId: 'owner-1',
-    purpose: 'operate-acquire', targetId, binding: { kind: 'connection', value: h.conn.connectionId },
-    expiresAtMs: h.clock.now() + 300_000, acr: passkeyFreshAcr, amr: ['hwk', 'user', 'mfa'],
-    authTime: Math.floor(h.clock.now() / 1000), meshId: 'remote-preprod', tenantId: 'sentropic',
-  });
-  h.conn.receive({ t: 'term.ctl', ch: 2, sid: 'sess-1', generation: 1, incarnation: 'inc-1', action: 'acquire', acquireChallengeId: chal.acquireChallengeId });
   await new Promise((r) => setTimeout(r, 20));
+  assert.equal(h.frames.some((f) => f.t === 'term.ctl.state' && f.state === 'refused-step-up-required'), false,
+    'no challenge precedes the forwarded acquire');
   const trunkCh = h.trunkFrames.findLast((f) => f.t === 'term.open')!.ch;
   h.trunk.receive({ t: 'term.ctl.state', ch: trunkCh, sid: 'sess-1', generation: 1, incarnation: 'inc-1', state: 'granted', epoch: 1 });
   return trunkCh;
@@ -360,7 +352,7 @@ function makeLateRefusalHarness(heldEvent: 'term-ctl-intent' | 'term-resize-inte
   const frames: BrowserFrame[] = [];
   const session: BrowserSession = {
     siteSessionId: 'site-1', expiresAt: startMs + 8 * 3_600_000,
-    meshId: 'remote-preprod', tenantId: 'sentropic', userId: 'owner-1', loginJti,
+    meshId: 'remote-preprod', tenantId: 'sentropic', userId: 'owner-1', loginJti, passkeyVerified: true,
   };
   const conn = broker.connectBrowser(session, {
     write: (f) => { frames.push(f); return true; }, flush: () => Promise.resolve(), close: () => {},
@@ -411,8 +403,8 @@ test('MAJOR-4: a resize torn down during the audit wait records refused/revoked-
 test('MAJOR-4: an acquire torn down during the audit wait records refused/revoked-during-audit-wait', async () => {
   const h = makeLateRefusalHarness('term-ctl-intent', 1);
   await acquireGranted(h as unknown as ReturnType<typeof makeSat16Harness>);
-  // Release and re-acquire: the second acquire holds a grant, so it goes
-  // straight to the term-ctl-intent commit (the held second intent).
+  // Release and re-acquire: the connection already holds its grant, so the
+  // second acquire goes straight to the held second term-ctl intent.
   const trunkCh = h.trunkFrames.findLast((f) => f.t === 'term.open')!.ch;
   h.conn.receive({ t: 'term.ctl', ch: 2, sid: 'sess-1', generation: 1, incarnation: 'inc-1', action: 'release', epoch: 1 });
   h.trunk.receive({ t: 'term.ctl.state', ch: trunkCh, sid: 'sess-1', generation: 1, incarnation: 'inc-1', state: 'released' });
