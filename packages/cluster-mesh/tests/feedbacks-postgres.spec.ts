@@ -8,9 +8,8 @@ interface Statement {
 }
 
 /**
- * SQL-shape proof with a recording executor. The full conformance suite
- * (feedbacks-conformance.spec.ts) runs against this adapter unchanged when a
- * host injects a real PostgreSQL executor; that run belongs to CI with a database.
+ * SQL-shape proof with a recording executor. The shared conformance suite
+ * uses real PostgreSQL when CM_PG_URL is supplied.
  */
 const recording = (rows: readonly Record<string, unknown>[] = [], rowCount = 1) => {
   const statements: Statement[] = [];
@@ -77,17 +76,16 @@ describe('feedbacks PostgreSQL adapter', () => {
     const { statements, executor } = recording([ratingRow]);
     const storage = createPostgresFeedbacksStorage({ executor, schema: 'feedbacks' });
     await storage.decide(target, 'a1', 'refused', now, {
-      expectedRevision: 1, actor: { kind: 'automatic', ref: 'reviewer-1' }, reasonCode: 'spam',
+      expectedRevision: 1, expectedReference: ratingRow.rating_id, actor: { kind: 'automatic', ref: 'reviewer-1' }, reasonCode: 'spam',
     });
-    const update = statements.find((s) => s.text.startsWith('UPDATE'));
+    const update = statements.find((s) => s.text.startsWith('WITH updated'));
     expect(update?.text).toContain('rating_id = $1');
     expect(update?.text).toContain('text IS NOT NULL');
     expect(update?.text).toContain('text_revision =');
-    expect(update?.values).toEqual(['11111111-2222-4333-8444-555555555555', 'refused', now, 1, 'received']);
-    const insert = statements.find((s) => s.text.startsWith('INSERT'));
-    expect(insert?.text).toContain('feedbacks.feedbacks_decisions');
-    expect(insert?.text).toContain('rating_id');
-    expect(insert?.values).toEqual(['stp-games', 'game', 'chess', 'a1', '11111111-2222-4333-8444-555555555555', 1, 'refused', 'automatic', 'reviewer-1', 'spam', now]);
+    expect(update?.text).toContain('INSERT INTO feedbacks.feedbacks_decisions');
+    expect(update?.text).toContain('FROM updated');
+    expect(update?.values).toEqual(['11111111-2222-4333-8444-555555555555', 'refused', now, 1, 'received', 'automatic', 'reviewer-1', 'spam']);
+    expect(statements).toHaveLength(2);
   });
 
   it('lists waiting texts oldest first for one app', async () => {
@@ -120,14 +118,12 @@ describe('feedbacks PostgreSQL adapter', () => {
   });
 
   it('erases the author rows and neutralises the erased actor instead of deleting the decision', async () => {
-    const { statements, executor } = recording([], 3);
+    const { statements, executor } = recording([{ deleted: 3 }]);
     const storage = createPostgresFeedbacksStorage({ executor, schema: 'feedbacks' });
-    expect(await storage.eraseAccount('a1')).toBe(3);
-    expect(statements[0]?.text).toBe('DELETE FROM feedbacks.feedbacks_ratings WHERE account_id = $1');
-    expect(statements[1]?.text).toContain('DELETE FROM feedbacks.feedbacks_decisions WHERE account_id = $1');
-    expect(statements[2]?.text).toContain('UPDATE feedbacks.feedbacks_decisions SET actor_ref = $2 WHERE actor_ref = $1');
-    expect(statements[2]?.values).toEqual(['a1', 'erased']);
-    expect(statements).toHaveLength(3);
+    expect(await storage.eraseAccount('a1', target.app)).toBe(3);
+    expect(statements[0]?.text).toContain('feedbacks.feedbacks_erase_account($1, $2, $3)');
+    expect(statements[0]?.values).toEqual(['a1', target.app, 'erased']);
+    expect(statements).toHaveLength(1);
   });
 
   it('reports withdrawal from the deleted row count', async () => {

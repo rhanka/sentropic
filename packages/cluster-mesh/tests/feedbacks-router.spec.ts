@@ -286,4 +286,73 @@ describe('feedbacks routes', () => {
     expect(body).not.toContain('FeedbackError');
     expect(body).not.toContain('at ');
   });
+
+  it('returns empty reads and denies rating writes and withdrawal for unknown targets', async () => {
+    const { app, storage } = makeApp();
+    const target = { app: mountApp, kind: 'item', id: 'unknown' };
+    const query = new URLSearchParams(target);
+    const headers = asAccount('a1');
+    for (const accountId of ['a1', 'a2']) {
+      await storage.put({ target, accountId, stars: 4 }, '2026-12-25T00:00:00.000Z');
+    }
+    for (const route of ['aggregate', 'texts', 'mine']) {
+      const response = await app.request(`/feedbacks/${route}?${query}`, { headers });
+      expect(response.status).toBe(200);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      await expect(response.json()).resolves.toMatchObject({ items: [] });
+    }
+    const attempts = [
+      writeRating(app, 'a1', { ...target, stars: 4 }),
+      app.request(`/feedbacks/rating?${query}`, { method: 'DELETE', headers }),
+    ];
+    for (const response of await Promise.all(attempts)) {
+      expect(response.status).toBe(403);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      await expect(response.json()).resolves.toMatchObject({ code: 'denied' });
+    }
+    const team = await app.request(`/feedbacks/moderation/ratings?app=${mountApp}&id=unknown&limit=1`, {
+      headers: asAccount('mod'),
+    });
+    await expect(team.json()).resolves.toEqual({ items: [], nextCursor: null });
+  });
+
+  it('serves the app-wide routes with version filters and the configured public gates', async () => {
+    const { app, storage } = makeApp(undefined, {
+      publicTexts: false, minimumAggregateCount: 2, backupsUntil: () => '2027-01-15',
+    });
+    const target = { app: mountApp, kind: 'item', id: 'example' };
+    const query = new URLSearchParams(target);
+    const appQuery = `app=${mountApp}`;
+    const author = asAccount('a1');
+    const moderator = asAccount('mod');
+    const write = { ...target, stars: 4, text: 'Example', version: '0.2.138' };
+    await expect((await writeRating(app, 'ineligible', write)).json()).resolves.toMatchObject({ code: 'adult_required' });
+    await expect((await writeRating(app, 'a1', { ...write, version: 'bad/version' })).json())
+      .resolves.toMatchObject({ code: 'invalid_version' });
+    const rating = await (await writeRating(app, 'a1', write, { host: 'internal.example.test' })).json();
+    expect(rating).toMatchObject({ version: '0.2.138' });
+    await storage.decideByReference(rating.reference, 'approved', rating.updatedAt, {
+      expectedRevision: 1, actor: { kind: 'human', ref: 'mod', isModerator: true },
+    });
+    await expect((await app.request(`/feedbacks/texts?${query}`)).json())
+      .resolves.toEqual({ items: [], nextCursor: null });
+    await expect((await app.request(`/feedbacks/aggregates?${appQuery}`)).json()).resolves.toEqual({ items: [] });
+    await writeRating(app, 'a2', { ...target, stars: 5 });
+    await expect((await app.request(`/feedbacks/aggregates?${appQuery}`)).json())
+      .resolves.toEqual({ items: [{ target, count: 2, average: 4.5 }] });
+    const mine = await app.request(`/feedbacks/mine/all?${appQuery}`, { headers: author });
+    await expect(mine.json()).resolves.toMatchObject({ items: [{ reference: rating.reference, version: '0.2.138' }] });
+    const teamPath = `/feedbacks/moderation/ratings?${appQuery}&id=example&version=0.2.138`;
+    expect((await app.request(teamPath, { headers: author })).status).toBe(403);
+    const team = await app.request(teamPath, { headers: moderator });
+    expect(team.headers.get('cache-control')).toBe('no-store');
+    const page = await team.json();
+    expect(page).toMatchObject({ items: [{ reference: rating.reference, version: '0.2.138' }], nextCursor: null });
+    expect(page.items[0]).not.toHaveProperty('accountId');
+    const withdrawn = await app.request(`/feedbacks/rating?${query}`, { method: 'DELETE', headers: author });
+    await expect(withdrawn.json()).resolves.toEqual({ withdrawn: true, backupsUntil: '2027-01-15' });
+    const missing = await app.request('/feedbacks/unknown');
+    expect(missing.status).toBe(404);
+    expect(missing.headers.get('cache-control')).toBe('no-store');
+  });
 });
