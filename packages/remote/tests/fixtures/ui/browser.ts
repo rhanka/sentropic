@@ -35,6 +35,15 @@ class SocketFixture implements BrowserTransport {
 
 export function browserFixture() {
   const window = new Window({ url: 'https://remote.example/', ...mobileViewport });
+  // One stable realm per test process. Svelte delegates to the document it saw at mount, even when
+  // several fixtures are alive at once. Each fixture still owns its own root, storage and sockets.
+  if (!globalThis.document) {
+    const realm = new Window({ url: 'https://remote.example/' });
+    for (const key of ['window', 'document', 'Node', 'Text', 'Comment', 'Element', 'HTMLElement', 'HTMLMediaElement',
+      'SVGElement', 'DocumentFragment', 'MutationObserver', 'CustomEvent'] as const) {
+      Object.defineProperty(globalThis, key, { configurable: true, writable: true, value: realm[key] });
+    }
+  }
   const root = window.document.createElement('main');
   window.document.body.append(root);
   const sockets: SocketFixture[] = [];
@@ -70,6 +79,12 @@ export function button(root: HTMLElement, label: string): HTMLButtonElement {
   const element = [...root.querySelectorAll('button')].find((item) => [item.getAttribute('aria-label'), item.textContent].includes(label));
   if (!element) throw new Error('Missing button ' + label);
   return element;
+}
+
+/** The separate control on a live session, in the language the page is showing. */
+export function openConversation(root: HTMLElement, label: string): HTMLButtonElement {
+  const action = root.ownerDocument.documentElement.lang.startsWith('fr') ? 'Ouvrir la conversation' : 'Open conversation';
+  return button(root, action + ' ' + label);
 }
 
 /** Chooses a language in the header, as a person does. */
@@ -146,6 +161,19 @@ export async function assertCspCleanHtml(
   }
 }
 
+// The one place that may say the word: Svelte 5.55.7, src/internal/client/dom/elements/attributes.js, get_setters.
+// It lists the properties that a spread may never write, and writes nothing. Another shape or a second place fails.
+const svelteRefusal = /(?<![\w$.])([\w$]+) !== "innerHTML" && \1 !== "textContent" && \1 !== "innerText" && setters\.push\(\1\)/gu;
+
+// The version is the one that build-pane.mjs of chat-ui writes in the bundle. The installed Svelte can be another one.
+// esbuild gathers the legal comments of the packages at the end, with (* *) as their marks.
+const svelteRecord = /[/(]\*! Compiled with Svelte (\S+) \*[/)]/gu;
+
 export function assertNoDomHtmlSinks(bundleJs: string): void {
-  assert.doesNotMatch(bundleJs, /\b(?:innerHTML|outerHTML|insertAdjacentHTML|document\.write)\b/);
+  if (bundleJs.match(svelteRefusal)) {
+    assert.deepEqual([...bundleJs.matchAll(svelteRecord)].map(([, version]) => version), ['5.55.7'],
+      'only the reviewed Svelte version may carry the exclusion');
+  }
+  assert.ok((bundleJs.match(svelteRefusal) ?? []).length <= 1, 'one Svelte runtime at most');
+  assert.doesNotMatch(bundleJs.replace(svelteRefusal, ''), /\b(?:innerHTML|outerHTML|insertAdjacentHTML|document\.write)\b/);
 }

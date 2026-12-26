@@ -4,13 +4,13 @@ import type { TestContext } from 'node:test';
 import { siteHeader } from '../src/ui/shell/header.ts';
 import { browserFixture, button, speak } from './fixtures/ui/browser.ts';
 
-function mount(t: TestContext, options: { organisation?: string; signOut?: () => Promise<boolean> } = {}) {
+function mount(t: TestContext, options: { email?: string; organisation?: string; signOut?: () => Promise<boolean> } = {}) {
   const { root, window } = browserFixture();
   t.after(() => window.happyDOM.close());
   const calls: string[] = [];
   window.document.documentElement.lang = 'en';
   const header = siteHeader(root.ownerDocument, {
-    email: 'marie.curie@example.org', organisation: options.organisation,
+    email: options.email ?? 'marie.curie@example.org', organisation: options.organisation,
     stop() { calls.push('stop'); },
     localize() { calls.push('localize'); },
     signOut: options.signOut ?? (async () => { calls.push('signOut'); return false; }),
@@ -23,14 +23,14 @@ function mount(t: TestContext, options: { organisation?: string; signOut?: () =>
   return { calls, header, opener, panel, root, send, window };
 }
 
-test('the bar is one row: the brand on the left, then safety, language and the person on the right', (t) => {
+test('the bar is one row: the brand on the left, then language and the person on the right', (t) => {
   const { header: { root } } = mount(t);
   assert.equal(root.querySelectorAll('.st-appHeader__bar').length, 1);
   const [left, right] = root.querySelector('.st-appHeader__bar')!.children;
-  const seen = (part: Element) => [...part.querySelectorAll('a, button')].filter((node) => !node.closest('[hidden]'));
+  const seen = (part: Element) => [...part.querySelectorAll('a, button')].filter((node) => !node.closest('[hidden], .site-phone-trigger'));
   assert.deepEqual(seen(left).map((node) => node.getAttribute('aria-label')), ['Sentropic Remote']);
-  assert.deepEqual(seen(right).map((node) => node.getAttribute('aria-label')), ['Stop all remote control', 'Language: EN', 'Account']);
-  assert.deepEqual(seen(right).map((node) => node.textContent), ['Stop all', 'EN', 'MC'], 'the stop keeps its words, and the address stays in the menu');
+  assert.deepEqual(seen(right).map((node) => node.getAttribute('aria-label')), ['Language: EN', 'Account']);
+  assert.deepEqual(seen(right).map((node) => node.textContent), ['EN', 'MC']);
   assert.ok(seen(right).every((node) => node.classList.contains('remote-touch')));
 });
 
@@ -48,6 +48,11 @@ test('a language is chosen in the bar, and given back to the browser', (t) => {
   assert.deepEqual([documentElement.lang, window.localStorage.getItem('locale'), opener('language-choices').textContent], ['en', null, 'EN']);
   assert.deepEqual(calls, ['localize', 'localize']);
   header.dispose();
+});
+
+test('an account without an email uses the design system’s default initial', (t) => {
+  const { opener } = mount(t, { email: '' });
+  assert.equal(opener('account-actions').textContent, 'U');
 });
 
 test('a menu closes with Escape or a touch elsewhere, and gives the focus back', (t) => {
@@ -85,10 +90,13 @@ test('a sign-out that fails says so in the menu, and can be tried again', async 
 });
 
 test('the stop is never disabled: while one is sent, it leads to its progress', (t) => {
-  const { calls, header, root } = mount(t);
+  const { calls, header, opener, panel, root } = mount(t);
+  assert.equal(panel('account-actions').hidden, true);
   const stop = button(root, 'Stop all');
+  opener('account-actions').click();
   stop.click();
   header.busy(true);
+  opener('account-actions').click();
   stop.click();
   assert.deepEqual([calls, stop.disabled, stop.getAttribute('aria-busy')], [['stop', 'stop'], false, 'true']);
   header.busy(false);

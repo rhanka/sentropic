@@ -9,22 +9,22 @@ import { address, button, opened, work } from './fixtures/ui/browser.ts';
 import { conversation, readOnly } from './fixtures/ui/conversation.ts';
 import { same } from './fixtures/ui/same.ts';
 import { capabilities } from './fixtures/ui/site.ts';
-import { saveReport, tape, weeklyReport } from './fixtures/ui/tape.ts';
+import { saveMenuTest, tape, menuReview } from './fixtures/ui/tape.ts';
 
 const says = (key: keyof typeof messages) => messages[key].en;
 const nameOf = (node: Element) => node.getAttribute('aria-label');
 /** A turn that goes on. */
-const working = () => { const turn = tape('go'); turn.user('Count the sales.'); turn.words('I am reading the file.'); return turn; };
+const working = () => { const turn = tape('go'); turn.user('Check the menu focus.'); turn.words('I am reading the file.'); return turn; };
 
 test('one tap takes control and writes in the terminal, where this session is answered', async (t) => {
-  const { field, main, write, hint, grant, typed, applied, site, socket, root } = await conversation(t, { story: weeklyReport() });
-  assert.deepEqual([field.disabled, nameOf(main()), main().disabled], [false, says('terminal.takeSend'), true], 'nothing to send yet');
+  const { field, main, write, hint, grant, typed, applied, site, socket, root } = await conversation(t, { story: menuReview() });
+  assert.deepEqual([field.disabled, nameOf(main()), main().disabled], [false, says('chat.send'), true], 'nothing to send yet');
   const thread = root.querySelector('st-chat-thread')!;
   const ends = t.mock.method(thread, 'scrollToLatest').mock;
   write('Now the month');
   main().focus();
   main().click();
-  assert.equal(nameOf(main()), says('control.requesting'));
+  assert.equal(nameOf(main()), says('chat.sending'));
   assert.equal(socket.sent.filter((record) => record.t === 'term.ctl').length, 1);
   assert.equal(ends.callCount(), 0);
   grant();
@@ -103,15 +103,16 @@ test('nothing leaves for a session that waits for an answer, even when it starts
   grant();
   await wait();
   const kept = says('terminal.send.refused');
-  assert.deepEqual([typed(), field.value, main().disabled, hint()], [[], 'Yes', true, kept + ' ' + says('chat.waiting')]);
+  assert.deepEqual([typed(), field.value, main().disabled, hint()], [[], 'Yes', true, '']);
+  assert.match(field.closest('#conversation')!.textContent!, /Waiting for your answer/);
   list(4, 'idle');
   await wait();
   assert.deepEqual([main().disabled, hint()], [false, kept], 'it does not leave by itself later');
-  await site.tell(saveReport());
+  await site.tell(saveMenuTest());
   main().click();
   assert.deepEqual(typed(), [], 'a permission has come, and the screen does not show it yet');
   await wait(QUIET_MS);
-  assert.equal(hint(), kept + ' ' + says('chat.approval'));
+  assert.equal(hint(), says('chat.approval'));
   assert.deepEqual([typed(), field.value, main().dataset.icon], [[], 'Yes', 'stop']);
 });
 
@@ -130,16 +131,16 @@ async function line(t: TestContext, story: readonly ChatEvent[] = []) {
 }
 /** The first request has its answer, and another one comes. */
 function another(displayId = 'other'): ChatEvent[] {
-  const asked = saveReport();
+  const asked = saveMenuTest();
   const { data, ...row } = asked.at(-1)!;
   return [{ state: 'approval_resolved', displayId: data.displayId, outcome: 'allow' }, { ...data, displayId, target: 'reports/monthly.svg', expiresAt: Number(data.expiresAt) + 1 }]
     .map((said, at) => ({ ...row, sequence: asked.length + 1 + at, data: said }) as ChatEvent);
 }
 const questions: readonly [string, (page: Awaited<ReturnType<typeof line>>) => unknown, (readonly ChatEvent[])?][] = [
   ['the list tells', ({ list }) => list(3, 'waiting')],
-  ['the screen does not show yet', ({ site }) => site.tell(saveReport())],
-  ['takes the place of the one that was there', ({ site }) => site.tell(another()), saveReport()],
-  ['bears the name of the one that was there', ({ site }) => site.tell(another('save')), saveReport()],
+  ['the screen does not show yet', ({ site }) => site.tell(saveMenuTest())],
+  ['takes the place of the one that was there', ({ site }) => site.tell(another()), saveMenuTest()],
+  ['bears the name of the one that was there', ({ site }) => site.tell(another('save')), saveMenuTest()],
 ];
 for (const [name, ask, story] of questions) {
   test(`a text that waits for control never answers a question that ${name}: it stays, and the page says so`, async (t) => {
@@ -163,13 +164,13 @@ async function again({ site, wait }: Awaited<ReturnType<typeof line>>, turns: re
 }
 
 test('with control, a text of the terminal answers no question that the screen does not show yet', async (t) => {
-  const page = await line(t, weeklyReport());
+  const page = await line(t, menuReview());
   const { grant, applied, input, tap, beside, typed, wait } = page;
   grant();
   await applied(1);
   await applied(2);
   input.value = 'Then the month';
-  await again(page, [...weeklyReport(), ...saveReport()]);
+  await again(page, [...menuReview(), ...saveMenuTest()]);
   tap();
   assert.deepEqual([typed().slice(2), input.value, beside()], [[], 'Then the month', says('terminal.send.asked')]);
   tap();
@@ -180,8 +181,8 @@ test('with control, a text of the terminal answers no question that the screen d
 });
 
 test('a text of the terminal stays while the conversation is told again: a question can be on its way', async (t) => {
-  for (const turns of [weeklyReport(), []]) {
-    const page = await line(t, weeklyReport());
+  for (const turns of [menuReview(), []]) {
+    const page = await line(t, menuReview());
     const { grant, input, tap, beside, typed, wait, site } = page;
     await again(page);
     grant();
@@ -196,7 +197,7 @@ test('a text of the terminal stays while the conversation is told again: a quest
 });
 
 test('a text that waited for control stays when the conversation is cut meanwhile, and the next tap sends it', async (t) => {
-  const { grant, input, tap, beside, typed, site } = await line(t, weeklyReport());
+  const { grant, input, tap, beside, typed, site } = await line(t, menuReview());
   await site.cut();
   grant();
   assert.deepEqual([typed(), input.value, beside()], [[], 'In the other folder', says('terminal.send.unread')], 'nobody told the page of a question');
@@ -205,7 +206,7 @@ test('a text that waited for control stays when the conversation is cut meanwhil
 });
 
 test('a text leaves with control when it answers the question that was already there', async (t) => {
-  const { list, grant, typed } = await line(t, saveReport());
+  const { list, grant, typed } = await line(t, saveMenuTest());
   list(3, 'waiting');
   grant();
   assert.deepEqual(typed(), ['In the other folder'], 'the list tells the same question, later');
@@ -224,7 +225,7 @@ test('while the agent works a square takes the place of the arrow: it stops the 
   const { main, write, enter, grant, typed, applied, site, wait, field, hint } = await conversation(t, { story: turn.events });
   const told = turn.events.length;
   write('Only the last week');
-  assert.deepEqual([main().dataset.icon, nameOf(main()), enter()], ['stop', says('chat.takeStop'), true]);
+  assert.deepEqual([main().dataset.icon, nameOf(main()), enter()], ['stop', says('chat.stop'), true]);
   main().click();
   grant();
   assert.deepEqual(typed(), [' \x1b'], 'its key, and not the text');
@@ -285,7 +286,7 @@ test('a stop without effect says so, and gives the field back', async (t) => {
 const givenUp: Readonly<Record<string, (page: Awaited<ReturnType<typeof conversation>>) => void | Promise<void>>> = {
   'somebody else has control': ({ socket }) => socket.emit({ ...address, t: 'term.ctl.state', state: 'refused-held' }),
   'the person goes and answers Claude': async ({ root, site, wait }) => {
-    await site.tell(saveReport());
+    await site.tell(saveMenuTest());
     await wait();
     button(root, says('chat.ask.terminal')).click();
   },
@@ -305,7 +306,7 @@ for (const [why, happens] of Object.entries(givenUp)) test(`a stop says that it 
 });
 
 test('a stop that meets a text on its way says that this text kept it here', async (t) => {
-  const { main, write, grant, typed, hint, site, wait } = await conversation(t, { story: weeklyReport() });
+  const { main, write, grant, typed, hint, site, wait } = await conversation(t, { story: menuReview() });
   write('Now the month');
   main().click();
   grant();
@@ -317,14 +318,14 @@ test('a stop that meets a text on its way says that this text kept it here', asy
 });
 
 test('while the workstation takes no key a text stays and says what it waits for, a stop says that it did not leave, and nothing leaves by itself', async (t) => {
-  const { main, write, enter, grant, typed, hint, field, socket, site, wait } = await conversation(t, { story: weeklyReport() });
+  const { main, write, enter, grant, typed, hint, field, socket, site, wait } = await conversation(t, { story: menuReview() });
   const out = (seq: number) => ({ ...address, t: 'term.out', firstSeq: seq, lastSeq: seq, seg: 0, segLast: true, dataB64: 'eA==' }) as const;
   write('Now the month');
   main().click();
   grant();
   socket.emit({ t: 'term.in.ack', ch: 2, inSeq: 1, result: 'refused', reason: 'channel-not-ready' });
   enter();
-  assert.deepEqual([main().disabled, hint(), typed()], [true, says('terminal.send.refused') + ' ' + says('chat.late'), ['Now the month']]);
+  assert.deepEqual([main().disabled, hint(), typed()], [true, says('chat.late'), ['Now the month']]);
   await site.tell(working().events);
   await wait();
   main().click();
@@ -340,7 +341,7 @@ test('while the workstation takes no key a text stays and says what it waits for
 });
 
 test('while the whole screen comes after a cut a text stays and says what it waits for, a stop says that it did not leave, and nothing leaves by itself', async (t) => {
-  const { main, write, enter, grant, typed, hint, field, socket, site, wait, root } = await conversation(t, { story: weeklyReport() });
+  const { main, write, enter, grant, typed, hint, field, socket, site, wait, root } = await conversation(t, { story: menuReview() });
   /** The terminal opens again after a cut. Some of its output is lost: its whole screen comes after what the person does. */
   const repaired = async (seq: number, ask: () => void) => {
     socket.emit({ ...opened, chatViewRef: 'v'.repeat(32), gap: true, latestSeq: seq });
@@ -364,7 +365,7 @@ test('while the whole screen comes after a cut a text stays and says what it wai
 });
 
 test('a text that may have arrived is checked first, and one gesture opens the field again', async (t) => {
-  const { main, write, hint, grant, socket, typed, applied, field, root, wait } = await conversation(t, { story: weeklyReport() });
+  const { main, write, hint, grant, socket, typed, applied, field, root, wait } = await conversation(t, { story: menuReview() });
   write('Now the month');
   main().click();
   grant();
@@ -382,7 +383,7 @@ test('a text that may have arrived is checked first, and one gesture opens the f
 });
 
 test('a cut says so, and the text can still be written', async (t) => {
-  const { main, write, hint, socket, field, wait, grant, typed } = await conversation(t, { story: weeklyReport() });
+  const { main, write, hint, socket, field, wait, grant, typed } = await conversation(t, { story: menuReview() });
   write('Before');
   main().click();
   socket.handlers.close();

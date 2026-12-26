@@ -13,6 +13,9 @@ JOINT_DIR := $(abspath $(dir $(lastword $(MAKEFILE_LIST))))
 JOINT_REPO_DIR := $(abspath $(JOINT_DIR)/../..)
 # Pages may come from another checkout, to try a version that is not merged yet.
 JOINT_PAGES_DIR ?= $(JOINT_REPO_DIR)/packages/pages
+JOINT_HEADER_DIR = $(abspath $(JOINT_PAGES_DIR)/../site-header)
+JOINT_HEADER_MOUNT_SPEC = type=bind,source=$(JOINT_HEADER_DIR),target=/site-header,readonly
+JOINT_HEADER_MOUNT = $(if $(wildcard $(JOINT_HEADER_DIR)/package.json),--mount "$(JOINT_HEADER_MOUNT_SPEC)")
 JOINT_TESTS = $(if $(SCOPE),$(patsubst apps/joint/%,%,$(SCOPE)),$(patsubst $(JOINT_DIR)/%,%,$(wildcard $(JOINT_DIR)/tests/*.test.ts)))
 # Limits of the container, to run the suites on as little as a pod has: JOINT_LIMITS="--cpus=1.5 --memory=1g".
 JOINT_LIMITS ?=
@@ -44,9 +47,10 @@ JOINT_PRODUCT_MOUNTS = $(if $(JOINT_WITH_PAGES),-v "$(JOINT_PAGES_VOLUME):/srv/p
 .PHONY: joint-pages-tree joint-remote-tree joint-clean
 joint-pages-tree: check-joint-env
 	@docker run --rm --init -i -u 0 -e HOME=/tmp -e npm_config_cache=/tmp/npm --entrypoint sh \
-		--mount "type=bind,source=$(JOINT_PAGES_DIR),target=/pages,readonly" \
+		--mount "type=bind,source=$(JOINT_PAGES_DIR),target=/pages,readonly" $(JOINT_HEADER_MOUNT) \
 		-v "$(JOINT_PAGES_VOLUME):/srv/pages" $(JOINT_NODE_DEV_IMAGE) -ec '\
-		mkdir /build; cd /build; tar -C /pages --exclude=./node_modules --exclude=./dist --exclude=./tests -cf - . | tar -xf -; \
+		mkdir -p /build/pages; cd /build/pages; tar -C /pages --exclude=./node_modules --exclude=./dist --exclude=./tests -cf - . | tar -xf -; \
+		if [ -d /site-header ]; then cp -a /site-header /build/site-header; fi; \
 		for tree in . server/comments; do if [ -f "$$tree/package-lock.json" ]; then echo "joint: installing Pages ($$tree)"; \
 			(cd "$$tree" && npm ci --ignore-scripts --no-audit --no-fund --no-update-notifier --loglevel=error >/dev/null); fi; done; \
 		echo "joint: building Pages"; npm run build >/tmp/build.log 2>&1 || { cat /tmp/build.log; exit 1; }; \

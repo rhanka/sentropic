@@ -20,7 +20,7 @@ const REFUSALS: Readonly<Record<Exclude<BrowserErrorCode, 'killed' | 'recovery-r
   'stale-incarnation': { say: 'refused.stale-incarnation', way: 'list' },
   excluded: { say: 'refused.excluded', way: 'list' },
   'not-controller': { say: 'refused.not-controller', way: 'take' },
-  'step-up-required': { say: 'refused.step-up-required', way: 'take' },
+  'step-up-required': { say: 'control.sessionUnavailable', way: 'take' },
   'timebox-expired': { say: 'refused.timebox-expired', way: 'reconnect' },
   'node-quarantined': { say: 'refused.node-quarantined', way: 'retry' },
   'audit-unavailable': { say: 'terminal.resuming', way: 'retry' },

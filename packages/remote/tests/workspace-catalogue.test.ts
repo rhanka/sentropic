@@ -19,6 +19,9 @@ import { liveRuntime } from './fixtures/live/runtime.ts';
 import { tab, workstation } from './fixtures/live/peers.ts';
 import { browserFixture, button, snapshotEnd, snapshotPart } from './fixtures/ui/browser.ts';
 
+const workspaceHeading = (root: HTMLElement, label: string) =>
+  [...root.querySelectorAll<HTMLButtonElement>('button.group')].find(button => button.textContent?.trim() === label);
+
 test('CatalogueReadModel copies workspaceId and ignores workstation workspaceName', () => {
   const model = new CatalogueReadModel();
   let link!: ReturnType<Parameters<Parameters<CatalogueReadModel['installTrunk']>[0]['install']>[0]['onAdmitted']>;
@@ -88,7 +91,7 @@ test('broker verifies row workspaceId, omits unauthorized rows, audits refusals 
   assert.equal(frames.some((f) => f.t === 'err' && f.ch === 2 && f.code === 'not-available'), true);
 });
 
-test('the list names the verified workspace of each session when there are several', async (t) => {
+test('the list groups sessions under their verified workspace heading', async (t) => {
   const fixture = browserFixture();
   const app = mountRemote(fixture.root, fixture);
   t.after(async () => { app.dispose(); await fixture.window.happyDOM.close(); });
@@ -102,7 +105,10 @@ test('the list names the verified workspace of each session when there are sever
   socket.emit(snapshotPart(1, 'studio', 'snap-1', rows));
   socket.emit({ ...snapshotEnd(2, 'studio', 'snap-1'), totalRows: 3 });
   for (const [name, workspace] of [['API fix', 'Alpha Workspace'], ['UI polish', 'Alpha Workspace'], ['Docs pass', 'Beta Workspace']]) {
-    assert.ok(button(fixture.root, name).textContent!.endsWith(workspace), name);
+    const heading = workspaceHeading(fixture.root, workspace);
+    assert.ok(heading, workspace);
+    const row = button(heading.closest<HTMLElement>('li[data-row]')!, name);
+    assert.ok(!row.textContent!.includes(workspace), name);
   }
   assert.doesNotMatch(fixture.root.innerHTML, /spoof-alpha|ws-alpha|ws-beta/);
 });
@@ -210,10 +216,19 @@ test('the list names a personal session by its repository, never by the person',
     { ...idle, sid: 's3', name: 'Third', workspaceId: 'ws-1', workspaceName: 'Core API', workspaceLabel: 'spoof' },
   ]));
   socket.emit({ ...snapshotEnd(2, 'studio', 'a'), totalRows: 3 });
-  const row = (name: string) => button(fixture.root, name).textContent!;
-  assert.deepEqual(['First', 'Second', 'Third'].map(row), ['FirstClauderepo-a', 'SecondClauderepo-b', 'ThirdClaudeCore API']);
+  const row = (name: string) => Array.from(button(fixture.root, name)
+    .querySelectorAll('.st-chatSessionList__title, .st-chatSessionList__meta'))
+    .map(element => element.textContent).join('');
+  for (const [name, workspace] of [['First', 'repo-a'], ['Second', 'repo-b'], ['Third', 'Core API']]) {
+    const heading = workspaceHeading(fixture.root, workspace);
+    assert.ok(heading, workspace);
+    assert.ok(button(heading.closest<HTMLElement>('li[data-row]')!, name));
+  }
+  assert.deepEqual(['First', 'Second', 'Third'].map(row), ['FirstClaude', 'SecondClaude', 'ThirdClaude']);
   assert.doesNotMatch(fixture.root.innerHTML, /spoof|owner-1|personal/u);
   socket.emit({ t: 'cat.delta', ch: 1, catSeq: 3, nodeId: 'studio', upserts: [{ ...personal, sid: 's1', name: 'First' }], removes: [] });
+  assert.equal(workspaceHeading(fixture.root, 'repo-a'), undefined);
+  assert.ok(workspaceHeading(fixture.root, 'repo-b'));
   assert.equal(row('First'), 'FirstClaude');
 });
 

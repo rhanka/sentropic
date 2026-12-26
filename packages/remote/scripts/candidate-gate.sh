@@ -142,6 +142,8 @@ case "$mode" in
 image)
   smoke() { in_tools node --disable-warning=ExperimentalWarning tests/candidate/image-smoke.ts "$1"; }
   start_app "$credentials"
+  # The smoke runs in the tools container. Inspect the actual runtime filesystem, without its mounts.
+  docker export "$app" | tar -tf - > "$run/image-paths"
   smoke startup
   stop_app
   docker start "$app" >/dev/null

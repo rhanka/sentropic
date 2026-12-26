@@ -1976,6 +1976,11 @@ typecheck-chat-ui: ## Run @sentropic/chat-ui type checks
 build-chat-ui: ## Build @sentropic/chat-ui preprocessed dist via svelte-package (BR-PKG-EX1)
 	@docker run --rm -u "$$(id -u):$$(id -g)" -v "$(CURDIR):/workspace" -w /workspace/packages/chat-ui $(LLM_MESH_NODE_IMAGE) sh -lc 'rm -rf dist'
 	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -v "$(CURDIR):/workspace" -w /workspace/packages/chat-ui $(LLM_MESH_NODE_IMAGE) sh -lc 'set -eu; tool_dir="$$(mktemp -d)"; npm_config_cache=/tmp/npm-cache node /workspace/scripts/ci/locked-tools.mjs --prefix "$$tool_dir" --no-save --no-audit --no-fund "@sveltejs/package@2.3.9" "svelte-preprocess@6.0.3" svelte@5.55.7 typescript@5.4.5 @types/node "@sentropic/chat-core@0.3.0" >/dev/null; mkdir -p node_modules/@sveltejs; ln -sfn "$$tool_dir/node_modules/svelte" node_modules/svelte; ln -sfn "$$tool_dir/node_modules/@sveltejs/package" node_modules/@sveltejs/package; ln -sfn "$$tool_dir/node_modules/svelte-preprocess" node_modules/svelte-preprocess; mkdir -p node_modules/@sentropic; ln -sfn "$$tool_dir/node_modules/@sentropic/chat-core" node_modules/@sentropic/chat-core; mkdir -p "$$tool_dir/node_modules/@sentropic"; ln -sfn /workspace/packages/chat-ui "$$tool_dir/node_modules/@sentropic/chat-ui"; trap "cp /tmp/svelte.config.orig.js svelte.config.js; rm -rf node_modules" EXIT; cp svelte.config.js /tmp/svelte.config.orig.js; printf "import sveltePreprocess from '\''svelte-preprocess'\'';\nexport default { preprocess: sveltePreprocess({ typescript: true }) };\n" > svelte.config.js; "$$tool_dir/node_modules/.bin/svelte-package" -i src -o dist; find dist -name "*.svelte" -exec sed -i "s/<script lang=\"ts\">/<script>/g; s/<script lang=.ts.>/<script>/g" {} +'
+	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -e npm_config_cache=/tmp/npm-cache \
+		-v "$(CURDIR):/workspace" -w /workspace/packages/chat-ui $(LLM_MESH_NODE_IMAGE) sh -ec '\
+		tools="$$HOME/chat-ui-pane"; mkdir -p "$$tools"; cp ../remote/package.json ../remote/package-lock.json "$$tools/"; \
+		npm ci --prefix "$$tools" --ignore-scripts --no-audit --no-fund >/dev/null; \
+		node scripts/build-pane.mjs "$$tools/node_modules" "$$tools/node_modules/@sentropic/pane-design-system-svelte" dist/pane'
 
 # BR-PKG-EX1 (Makefile exception): pack-chat-ui transiently rewrites package.json to dist-form,
 # runs the guarded real pack (BRCI-EX1), then restores the src-form package.json.
@@ -2308,23 +2313,23 @@ PAGES_NODE_IMAGE ?= node:22.22.1-alpine3.23@sha256:8094c002d08262dba12645a3b4a15
 # packages/pages/scripts/run-pages-tests.mjs (M1c harness folded into PR03);
 # PAGES_TEST_CHROMIUM only injects a path already visible in the container.
 PAGES_CHROMIUM_ENV = $(if $(PAGES_TEST_CHROMIUM),-e PAGES_TEST_CHROMIUM="$(PAGES_TEST_CHROMIUM)")
-PAGES_INSTALL = rm -rf /tmp/pages-app; cp -a /work /tmp/pages-app; rm -rf /tmp/pages-app/dist; cd /tmp/pages-app; npm ci --no-audit --no-fund
+PAGES_HEADER_MOUNT = -v "$(CURDIR)/packages/site-header:/site-header:ro"
 # Test layout keeps the packages/pages sibling shape: comments-dependencies
 # reads ../../../Makefile (the mounted root Makefile) to prove that no gate
 # installs a second comments tree.
-PAGES_TEST_INSTALL = mkdir -p /tmp/ws/packages; cp -a /work /tmp/ws/packages/pages; rm -rf /tmp/ws/packages/pages/dist; cd /tmp/ws/packages/pages; npm ci --no-audit --no-fund
+PAGES_TEST_INSTALL = mkdir -p /tmp/ws/packages; cp -a /work /tmp/ws/packages/pages; cp -a /site-header /tmp/ws/packages/site-header; rm -rf /tmp/ws/packages/pages/dist; cd /tmp/ws/packages/pages; npm ci --no-audit --no-fund
 
 .PHONY: build-pages
 build-pages: ## Build @sentropic/pages shell bundle (standalone lock, container scratch copy; ENV inert, no compose stack)
-	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -e npm_config_cache=/tmp/npm-cache -v "$(CURDIR)/packages/pages:/work" $(PAGES_NODE_IMAGE) sh -lc 'set -eu; $(PAGES_INSTALL); npm run build; rm -rf /work/dist; cp -a dist /work/dist'
+	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -e npm_config_cache=/tmp/npm-cache -v "$(CURDIR)/packages/pages:/work" $(PAGES_HEADER_MOUNT) $(PAGES_NODE_IMAGE) sh -lc 'set -eu; $(PAGES_TEST_INSTALL); npm run build; rm -rf /work/dist; cp -a dist /work/dist'
 
 .PHONY: typecheck-pages
 typecheck-pages: ## Run @sentropic/pages svelte-check type checks (standalone lock, container scratch copy; ENV inert, no compose stack)
-	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -e npm_config_cache=/tmp/npm-cache -v "$(CURDIR)/packages/pages:/work" $(PAGES_NODE_IMAGE) sh -lc 'set -eu; $(PAGES_INSTALL); npm run typecheck'
+	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -e npm_config_cache=/tmp/npm-cache -v "$(CURDIR)/packages/pages:/work" $(PAGES_HEADER_MOUNT) $(PAGES_NODE_IMAGE) sh -lc 'set -eu; $(PAGES_TEST_INSTALL); npm run typecheck'
 
 .PHONY: lint-pages
 lint-pages: ## Lint @sentropic/pages with warnings as errors (standalone lock, container scratch copy; ENV inert, no compose stack)
-	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -e npm_config_cache=/tmp/npm-cache -v "$(CURDIR)/packages/pages:/work" $(PAGES_NODE_IMAGE) sh -lc 'set -eu; $(PAGES_INSTALL); ./node_modules/.bin/svelte-check --tsconfig ./tsconfig.json --fail-on-warnings'
+	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -e npm_config_cache=/tmp/npm-cache -v "$(CURDIR)/packages/pages:/work" $(PAGES_HEADER_MOUNT) $(PAGES_NODE_IMAGE) sh -lc 'set -eu; $(PAGES_TEST_INSTALL); ./node_modules/.bin/svelte-check --tsconfig ./tsconfig.json --fail-on-warnings'
 
 # AppArmor confinement is the default: the test container runs under the
 # host's default profile (no --security-opt). LOCAL OPT-IN ONLY: on hosts
@@ -2340,7 +2345,7 @@ PAGES_APPARMOR_OPT = $(if $(filter unconfined,$(PAGES_TEST_APPARMOR)),--security
 test-pages: ## Run @sentropic/pages node --test suites (standalone lock; DB suites self-skip without DATABASE_URL; SCOPE=<test files> narrows; PAGES_TEST_APPARMOR=unconfined local-only AppArmor opt-in, off by default; ENV inert, no compose stack)
 	@test -z "$(PAGES_TEST_APPARMOR)" || test "$(PAGES_TEST_APPARMOR)" = unconfined || { echo "PAGES_TEST_APPARMOR must be empty or 'unconfined' (got '$(PAGES_TEST_APPARMOR)')"; exit 1; }
 	@test -z "$${CI:-}" || test -z "$(PAGES_TEST_APPARMOR)" || { echo "PAGES_TEST_APPARMOR is a local-only opt-in; CI always runs confined"; exit 1; }
-	@docker run --rm $(PAGES_APPARMOR_OPT) -u "$$(id -u):$$(id -g)" -e HOME=/tmp -e npm_config_cache=/tmp/npm-cache $(PAGES_CHROMIUM_ENV) -v "$(CURDIR)/packages/pages:/work" -v "$(CURDIR)/Makefile:/repo/Makefile:ro" $(PAGES_NODE_IMAGE) sh -lc 'set -eu; $(PAGES_TEST_INSTALL); cp /repo/Makefile /tmp/ws/Makefile; npm run build; scope="$(SCOPE)"; if [ -n "$$scope" ]; then node scripts/run-pages-tests.mjs --scope "$$scope"; else node scripts/run-pages-tests.mjs; fi'
+	@docker run --rm $(PAGES_APPARMOR_OPT) -u "$$(id -u):$$(id -g)" -e HOME=/tmp -e npm_config_cache=/tmp/npm-cache $(PAGES_CHROMIUM_ENV) -v "$(CURDIR)/packages/pages:/work" $(PAGES_HEADER_MOUNT) -v "$(CURDIR)/Makefile:/repo/Makefile:ro" $(PAGES_NODE_IMAGE) sh -lc 'set -eu; $(PAGES_TEST_INSTALL); cp /repo/Makefile /tmp/ws/Makefile; npm run build; scope="$(SCOPE)"; if [ -n "$$scope" ]; then node scripts/run-pages-tests.mjs --scope "$$scope"; else node scripts/run-pages-tests.mjs; fi'
 
 .PHONY: lock-pages
 lock-pages: ## Update @sentropic/pages standalone lockfile (forbidden in CI; ENV inert, no compose stack)

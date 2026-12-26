@@ -1,9 +1,11 @@
+import { openConversation } from './fixtures/ui/browser.ts';
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 import { mountRemote } from '../src/ui/catalogue/index.ts';
 import { QUIET_MS } from '../src/ui/chat/feed.ts';
 import { address, browserFixture, button, opened, snapshotEnd, snapshotPart, work } from './fixtures/ui/browser.ts';
 import { same } from './fixtures/ui/same.ts';
+import { OPEN_TIMEOUT_MS } from '../src/ui/terminal/view.ts';
 
 const qualified = 'installed-qualified';
 const caps = { state: 'capabilities', revision: 4, readyForInput: true, structuredDeltas: qualified,
@@ -43,7 +45,7 @@ async function fixture(t: TestContext, reply = 202) {
   socket.ready();
   socket.emit(snapshotPart(1, 'desk', 'a', [work]));
   socket.emit(snapshotEnd(2, 'desk', 'a'));
-  button(f.root, work.name!).click();
+  openConversation(f.root, work.name!).click();
   socket.emit({ ...opened, chatViewRef: view });
   const paint = () => new Promise<void>(resolve => setImmediate(() => f.window.requestAnimationFrame(() => resolve())));
   /** The first turns show together, after a moment of quiet. */
@@ -70,7 +72,7 @@ test('mobile chat keeps literal drafts through panes and only clears on the nati
   edit(message);
   const sources: string[] = [];
   root.addEventListener('st-submit', event => sources.push((event as CustomEvent).detail.source));
-  assert.equal(send.getAttribute('aria-label'), 'Take control and send');
+  assert.equal(send.getAttribute('aria-label'), 'Send message');
   assert.ok(!send.disabled);
   grant();
   same(button(root, 'Send message'), send);
@@ -227,7 +229,7 @@ test('a request of a session that was closed leads nowhere, also not in the next
   await f.read();
   const answer = f.card()!.querySelector('button')!;
   f.socket.emit({ t: 'cat.delta', ch: 1, catSeq: 3, nodeId: 'desk', upserts: [{ ...work, sid: 'session-2', name: 'Another work' }], removes: [] });
-  button(f.root, 'Another work').click();
+  openConversation(f.root, 'Another work').click();
   f.socket.emit({ ...opened, ch: 3, sid: 'session-2' });
   assert.equal(button(f.root, 'Take control').disabled, false);
   answer.click();
@@ -336,15 +338,59 @@ test('changing the source revision fences a held controller until a fresh grant'
   f.emit({ ...caps, revision: 5 });
   await f.paint();
   const send = button(f.root, 'Send message');
-  assert.equal(send.disabled, true);
-  assert.match(f.root.textContent!, /Release and take control again/);
-  button(f.root, 'Release control').click();
-  f.socket.emit({ ...address, t: 'term.ctl.state', state: 'released', epoch: 7 });
-  button(f.root, 'Take control').click();
-  f.socket.emit({ ...address, t: 'term.ctl.state', state: 'granted', epoch: 8 });
   assert.equal(send.disabled, false);
+  send.click();
+  assert.equal(f.socket.sent.filter(record => record.t === 'term.ctl').at(-1)?.action, 'release');
   assert.equal(f.posts.length, 0);
+  f.socket.emit({ ...address, t: 'term.ctl.state', state: 'released', epoch: 7 });
+  assert.equal(f.socket.sent.filter(record => record.t === 'term.ctl').at(-1)?.action, 'acquire');
+  f.socket.emit({ ...address, t: 'term.ctl.state', state: 'granted', epoch: 8 });
+  await f.paint();
+  assert.deepEqual(f.posts.map(({ headers }) => headers.get('x-remote-epoch')), ['8']);
 });
+
+test('should keep an editable draft when control renewal receives no release reply', async t => {
+  const f = await fixture(t);
+  f.grant();
+  const draft = 'retry after renewal';
+  f.edit(draft);
+  f.emit({ ...caps, revision: 5 });
+  await f.paint();
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const send = button(f.root, 'Send message');
+  send.click();
+  assert.deepEqual(f.socket.sent.filter(frame => frame.t === 'term.ctl').at(-1),
+    { ...address, t: 'term.ctl', action: 'release', epoch: 7 });
+  t.mock.timers.tick(OPEN_TIMEOUT_MS - 1);
+  assert.equal(send.getAttribute('aria-label'), 'Sending…');
+  t.mock.timers.tick(1);
+  t.mock.timers.reset();
+  assert.equal(send.getAttribute('aria-label'), 'Send message');
+  assert.equal(send.disabled, false);
+  assert.equal(f.input.readOnly, false);
+  assert.equal(f.input.value, draft);
+  assert.equal(f.posts.length, 0);
+
+  f.socket.emit({ ...address, t: 'term.ctl.state', state: 'released', epoch: 7 });
+  assert.equal(f.socket.sent.filter(frame => frame.t === 'term.ctl').at(-1)?.action, 'release');
+  send.click();
+  assert.equal(f.socket.sent.filter(frame => frame.t === 'term.ctl').at(-1)?.action, 'acquire');
+  f.socket.emit({ ...address, t: 'term.ctl.state', state: 'granted', epoch: 8 });
+  assert.deepEqual(f.posts.map(({ headers }) => headers.get('x-remote-epoch')), ['8']);
+});
+
+for (const latch of ['killed', 'quarantined'] as const) {
+  test(`should show the terminal tab when ${latch} overrides chat-first mode`, async t => {
+    const f = await fixture(t);
+    const hint = { t: 'conn.state', ch: 0, mode: 'full', control: 'active', controlFromSiteSession: true,
+      controlGrant: true, brokerFencePending: false, persisted: true, stateGeneration: '1' } as const;
+    f.socket.emit({ ...hint, latches: [] });
+    const tabs = button(f.root, 'Terminal').parentElement!;
+    assert.equal(tabs.hidden, true);
+    f.socket.emit({ ...hint, latches: [latch] });
+    assert.equal(tabs.hidden, false);
+  });
+}
 
 test('an oversized wire envelope leaves an editable draft and explains how to retry', async t => {
   const f = await fixture(t, 413);
@@ -367,7 +413,7 @@ test('a page says that a session has a terminal only once it knows it, not while
   socket.ready();
   socket.emit(snapshotPart(1, 'desk', 'a', [work]));
   socket.emit(snapshotEnd(2, 'desk', 'a'));
-  button(f.root, work.name!).click();
+  openConversation(f.root, work.name!).click();
   socket.emit({ ...opened, chatViewRef: view });
   const said = () => f.root.querySelector('[slot=header-actions] [role=status]')!.textContent;
   assert.equal(said(), 'Viewing only');
@@ -456,8 +502,8 @@ for (const cause of ['a silence of the site', 'a quarantine that a person lifts'
     assert.equal(conversation.textContent!.split('before it').length, 2, 'nothing is told twice');
     assert.match(conversation.textContent!, /before it, and after it/);
     assert.deepEqual([f.input.value, f.input.readOnly, f.input.disabled], ['draft', false, false]);
-    button(f.root, 'Take control again').click();
     site(false, '3', true);
+    button(f.root, 'Take control again').click();
     f.socket.emit({ ...address, ch, t: 'term.ctl.state', state: 'granted', epoch: 8 });
     button(f.root, 'Send message').click();
     await f.paint();

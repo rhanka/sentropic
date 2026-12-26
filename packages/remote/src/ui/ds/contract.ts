@@ -1,5 +1,5 @@
 // The elements of `@sentropic/design-system-elements/chat-code` as this page uses them. No published
-// version gives the lines marked « ask » yet: `elements.ts` draws both elements here until one does.
+// version gives the lines marked « ask » yet: `elements.ts` draws the thread here until one does.
 // An element says nothing by itself: every word comes from the page, in the one language of the page.
 
 export type Tone = 'neutral' | 'info' | 'success' | 'warning' | 'error';
@@ -8,6 +8,11 @@ export type Shape = 'dot' | 'close' | 'play' | 'more' | 'pause' | 'loop' | 'circ
 type Words = Readonly<Record<string, string>>;
 
 export interface ChatSession {
+  /** Grouping keys stay in memory. Labels alone never prove membership. */
+  readonly stationId?: string;
+  readonly stationName?: string;
+  readonly workspaceId?: string;
+  readonly workspaceName?: string;
   readonly id: string;
   readonly title: string;
   readonly agent?: string;
@@ -57,12 +62,6 @@ export interface SessionListProperties {
   /** Ask. */
   readonly labels: { readonly unread: string; readonly progress: string; pending(count: number): string; omitted(count: number): string };
 }
-/** Ask: the focus follows its row, also when the row goes to another group. */
-export interface SessionListMethods {
-  /** Ask: this row, else the open one, else the first one. False when there is none. */
-  focusSession(id?: string): boolean;
-}
-
 /**
  * Ask: a text that a person judges before an answer. It is in pieces when it holds signs that no one sees: each of them is written out in
  * a piece with a `name`. The element draws it on a mark, and a screen reader says its name: the same letters, typed, never look or sound like it.
@@ -162,7 +161,6 @@ export interface ThreadMethods {
 
 /** The `detail` of each event. The last one is asked for. */
 export interface ElementEvents {
-  'st-session-select': { readonly id: string };
   'st-tool-toggle': { readonly toolCallId: string; readonly expanded: boolean };
   /** One tap on a choice of a card in sight. A press that came too early, or that began elsewhere, sends nothing. */
   'st-permission-choice': { readonly toolCallId: string; readonly value: string };
@@ -175,7 +173,6 @@ export interface ElementEvents {
 /** `assign` sets several properties with one drawing. */
 type Drawn<Properties, Methods> = HTMLElement & Methods & { assign(values: Partial<Properties>): void };
 export interface Elements {
-  'st-chat-session-list': Drawn<SessionListProperties, SessionListMethods>;
   'st-chat-thread': Drawn<ThreadProperties, ThreadMethods>;
 }
 

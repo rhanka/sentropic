@@ -1,13 +1,12 @@
 import type { CatalogueRow } from '../../catalogue/read-model.ts';
 import type { ConnStateHint } from './conn-state.ts';
 import type { StopIfIncarnation } from '../session-controls/view.ts';
-import { element } from '../ds/contract.ts';
 import { iconButton } from '../ds/controls.ts';
 import { defineElements } from '../ds/elements.ts';
 import { sign } from '../ds/icons.ts';
 import { localeOf, localizeTexts, setText, t } from '../i18n/text.ts';
 import { action } from '../session-controls/view.ts';
-import type { RecoveryChallenge, StepUpClientPort } from '../step-up/port.ts';
+import type { RecoveryChallenge } from '../step-up/port.ts';
 import { readRecoveryChallenge } from '../step-up/port.ts';
 import { openTerminal } from '../terminal/view.ts';
 import { createXterm } from '../terminal/xterm.ts';
@@ -48,7 +47,6 @@ export interface RemoteOptions {
   connect?: ConnectBrowser;
   terminal?: MountTerminal;
   stopIfIncarnation?: StopIfIncarnation;
-  stepUp?: StepUpClientPort;
   autoReconnect?: boolean;
   schedule?: (delayMs: number, callback: () => void) => () => void;
   onConnectionState?: (state: ConnectionState, detail?: ConnectionStateDetail) => void;
@@ -79,7 +77,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   const title = doc.createElement('h1');
   title.id = 'session-list-heading';
   title.className = 'st-panelSection__heading st-typography--h4';
-  setText(title, 'sessions.title');
+  setText(title, 'pane.title');
   const header = Object.assign(doc.createElement('div'), { className: 'st-navShell__header' });
   // Next to the title, on its line: a name that comes or goes moves nothing.
   const station = Object.assign(doc.createElement('small'), { className: 'remote-station', dir: 'auto' });
@@ -98,8 +96,8 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   const notice = Object.assign(doc.createElement('div'), { className: 'st-filterBar' });
   notice.append(status, reconnect);
   list.append(header, notice);
-  const nodes = element(list, 'st-chat-session-list');
-  nodes.className = 'st-navShell__body st-appShell__panelRegion';
+  const nodes = list.appendChild(doc.createElement('div'));
+  nodes.className = 'remote-pane';
   const empty = sessionEmptyState(doc);
   const bar = Object.assign(doc.createElement('div'), { slot: 'header-actions', className: 'st-filterBar', hidden: true });
   const caption = doc.createElement('strong');
@@ -187,6 +185,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     // The commands are only for what is said: beside a session, its terminal says it.
     const missing = activeRow ? active?.absent() : absence('');
     catalogue.hush(closed || resuming);
+    workspace.dataset.hasSessions = String(catalogue.available);
     empty.update(ready && !activeRow && !closed && (resuming ? !catalogue.size : catalogue.announced), missing, catalogue.available, resuming);
     if (ready && !activeRow && !closed && !resuming && !catalogue.linked && !unlinkedNotified) {
       unlinkedNotified = true;
@@ -206,22 +205,25 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     list.hidden = Boolean(active) && !isWide() && !drawer;
     bar.hidden = !active;
     const dual = isWide() && (win?.innerWidth ?? 0) >= 1200;
-    const current = pane ?? (available ? 'conversation' : 'terminal');
+    const chatFirst = hint?.controlFromSiteSession === true && serves(hint) && !chat?.none;
+    const current = pane ?? (available || chatFirst ? 'conversation' : 'terminal');
     conversation.hidden = !active || (!dual && current === 'terminal');
-    detail.hidden = !active || (current === 'conversation' && (!dual || pane !== undefined));
+    detail.hidden = !active || (current === 'conversation' && (chatFirst || !dual || pane !== undefined));
     mainPanel.dataset.split = String(!detail.hidden && !conversation.hidden);
     mainPanel.inert = drawer && !isWide();
     sessions.root.hidden = isWide();
     dismiss.hidden = !drawer || isWide();
-    tabs.hidden = dual;
-    toggle.hidden = !dual;
+    tabs.hidden = dual || chatFirst;
+    const session = catalogue.current();
+    const state = active?.snapshot();
+    const needsTerminal = state?.unsure || (available && session?.state === 'waiting' && !pending);
+    toggle.hidden = chatFirst ? detail.hidden && !needsTerminal : !dual;
     for (const { view, tab } of views) {
       tab.setAttribute('aria-pressed', String(view === current));
       tab.classList.toggle('st-contentSwitcher__option--selected', view === current);
     }
-    setText(toggle, detail.hidden ? 'pane.terminal' : 'pane.hideTerminal');
-    const session = catalogue.current();
-    const state = active?.snapshot();
+    setText(toggle, chatFirst ? (detail.hidden ? 'chat.ask.terminal' : 'pane.conversation') :
+      detail.hidden ? 'pane.terminal' : 'pane.hideTerminal');
     // Above the conversation, what the session does, as long as its terminal says nothing but who has control.
     const doing = detail.hidden && state?.resting && session?.state !== 'unknown' ? session?.state : undefined;
     const label = doing ? statusLabels(doc)[doing] : '';
@@ -229,13 +231,13 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     if (work.textContent !== label) {
       work.replaceChildren(...doing ? [sign(doc, statusTones[doing], statusSigns[doing]), Object.assign(doc.createElement('span'), { textContent: label })] : []);
     }
-    feedback.classList.toggle('st-visually-hidden', doing !== undefined);
+    feedback.classList.toggle('st-visually-hidden', doing !== undefined && !chatFirst);
     // Beside its conversation a phone shows only the ways out of this bar. Here they are all of its buttons.
-    toolbar.classList.toggle('remote-way', Boolean(chat?.reacquires));
     const terminalOnly = state?.mapped && conversation.hidden && chat?.none;
     const came = kept && available && conversation.hidden;
-    const words = [state?.status, terminalOnly && t(doc, 'pane.terminalOnly'), came && t(doc, 'pane.chatReady'),
-      pending && t(doc, 'pane.pending', { count: pending })].filter(Boolean).join(' · ');
+    const words = [(!chatFirst || !available || !detail.hidden || state?.ended || state?.refused) && state?.status,
+      terminalOnly && t(doc, 'pane.terminalOnly'), came && t(doc, 'pane.chatReady'),
+      (!chatFirst || !detail.hidden) && pending && t(doc, 'pane.pending', { count: pending })].filter(Boolean).join(' · ');
     if (feedback.textContent !== words) feedback.textContent = words;
     caption.textContent = caption.title = session?.title ?? '';
     active?.renamed();
@@ -295,7 +297,8 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     } else if (change.pane === 'terminal' || change.pane === 'conversation') {
       const show = change.pane === 'terminal' ? change.open : !change.open;
       kept = false;
-      pane = show ? isWide() && (win?.innerWidth ?? 0) >= 1200 ? undefined : 'terminal' : 'conversation';
+      const opensBesideChat = lastConnState?.controlFromSiteSession !== true && isWide() && (win?.innerWidth ?? 0) >= 1200;
+      pane = show ? opensBesideChat ? undefined : 'terminal' : 'conversation';
       syncPane();
     }
   });
@@ -306,7 +309,15 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     if (action === 'release') active?.release();
   });
   list.addEventListener('keydown', event => {
-    if (event.key === 'Escape' && drawer) { drawer = false; syncPane(); sessions.button.focus(); }
+    if (!drawer || isWide()) return;
+    if (event.key === 'Escape') { drawer = false; syncPane(); sessions.button.focus(); }
+    if (event.key !== 'Tab') return;
+    const stops = [...list.querySelectorAll<HTMLElement>('button, [tabindex]')]
+      .filter(el => el.tabIndex >= 0 && !el.matches(':disabled') && el.getClientRects().length);
+    if (doc.activeElement === (event.shiftKey ? stops[0] : stops.at(-1))) {
+      event.preventDefault();
+      (event.shiftKey ? stops.at(-1) : stops[0])?.focus();
+    }
   });
   wideQuery?.addEventListener('change', syncPane);
   win?.addEventListener('resize', syncPane);
@@ -347,7 +358,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
       ch, nodeId, sid: row.sid, title: () => catalogue.current()?.title ?? '', send, draft: draft.terminal,
       nextChannel: () => current.ch = nextChannel++,
       terminal: options.terminal ?? createXterm, stopIfIncarnation: options.stopIfIncarnation,
-      stepUp: options.stepUp, close: closeTerminal, reconnect: renew, clock, forget: () => drafts.forget(nodeId, row.sid),
+      close: closeTerminal, reconnect: renew, clock, forget: () => drafts.forget(nodeId, row.sid),
       reopen: () => open(nodeId, catalogue.row(nodeId, row.sid) ?? row),
       getConnState: () => lastConnState, away: () => catalogue.away(nodeId), toolbar,
       absence: () => absence(nodeId),
@@ -642,6 +653,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
       doc.removeEventListener('visibilitychange', wake);
       win?.removeEventListener('online', wake);
       retireConnection();
+      catalogue.dispose();
       options.onConnectionState?.('closed');
       root.replaceChildren();
     },

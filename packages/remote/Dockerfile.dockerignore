@@ -12,3 +12,5 @@
 !packages/remote/scripts/verify-packed-consumer.mjs
 !packages/remote/src
 !packages/remote/deploy/sql
+!packages/site-header/src/phone-menu.ts
+!packages/site-header/src/phone-menu.css
