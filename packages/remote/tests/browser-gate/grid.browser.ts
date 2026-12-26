@@ -594,7 +594,10 @@ test('should take a stop and a message of the conversation while its terminal br
   desk.goOn(save.events);
   await conversation.getByText('Create the menu focus test?').waitFor({ timeout: 5_000 });
   desk.grant();
-  await conversation.getByText(fr('terminal.send.refused')).waitFor({ timeout: 5_000 });
+  const release = page.getByRole('button', { name: fr('control.release'), exact: true, includeHidden: true });
+  await release.and(page.locator(':not([hidden])')).waitFor({ state: 'attached', timeout: 5_000 });
+  await conversation.getByText(fr('chat.approval'), { exact: true }).waitFor({ timeout: 5_000 });
+  assert.equal(await field.inputValue(), 'Yes', 'the pending question keeps the draft in the field');
   await shot('phone-chat-opening-question');
   await gets('');
   // On a slow machine too: a past that stays silent for long would end by itself.
