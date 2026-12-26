@@ -69,9 +69,9 @@ describe('feedbacks contract', () => {
     expect(requireFeedbackLimit(undefined)).toBe(20);
     expect(requireFeedbackLimit('1')).toBe(1);
     expect(requireFeedbackLimit('50')).toBe(50);
-    expect(codeOf(() => requireFeedbackLimit('0'))).toBe('invalid_cursor');
-    expect(codeOf(() => requireFeedbackLimit('51'))).toBe('invalid_cursor');
-    expect(codeOf(() => requireFeedbackLimit('abc'))).toBe('invalid_cursor');
+    expect(codeOf(() => requireFeedbackLimit('0'))).toBe('invalid_limit');
+    expect(codeOf(() => requireFeedbackLimit('51'))).toBe('invalid_limit');
+    expect(codeOf(() => requireFeedbackLimit('abc'))).toBe('invalid_limit');
   });
 
   it('accepts only closed reason codes and positive integer revisions', () => {
