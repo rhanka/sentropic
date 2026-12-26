@@ -61,6 +61,12 @@ export interface TrunkConfig {
   readonly onFenceLocal?: (reason: string) => void;
   /** §4.3.9: called once when the broker generation can no longer be confirmed. */
   readonly onGenerationLost?: (reason: 'superseded' | 'unconfirmed') => void;
+  /**
+   * Offer `linkQuery: 1` in the hello. A workstation may then ask, with a signed
+   * `link.query`, whether its previous link is closed before it authenticates.
+   * Off by default: the hello and the handshake stay those of the legacy site.
+   */
+  readonly linkQuery?: boolean;
 }
 
 export interface TrunkServer {
@@ -288,6 +294,8 @@ interface Link {
   readonly inbound: LinkSequence;
   readonly outbound: LinkSequence;
   challenge?: IssuedChallenge;
+  /** The `link.query` asked on this hello: still being checked, then answered. */
+  query?: 'pending' | 'answered';
   attachment?: CatalogueAttachment;
   fingerprint?: string;
   approval?: ApprovedKey;
@@ -341,6 +349,8 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
   const preAuth = new Set<Link>();
   const live = new Set<Link>();
   const probing = new Set<Link>();
+  /** Every dialled link not yet shut down, whatever its phase: only these can hold a key. */
+  const open = new Set<Link>();
   // A second page may request revocation after the first detached the links.
   const stoppedKeys = new Set<string>();
   let activeOrderId: string | undefined;
@@ -482,6 +492,7 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
   function shutdown(link: Link, reason: 'disconnected' | 'protocol-error' | 'draining', closeCode = 1000): void {
     if (link.closed) return;
     link.closed = true;
+    open.delete(link);
     if (link.trunkId) void controlState.forgetLink?.(link.trunkId);
     preAuth.delete(link);
     live.delete(link);
@@ -560,8 +571,9 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
       : { t: 'err', ch: 0, code: 'handshake_busy', retryable: true, retryAfterMs: 5_000 });
   }
 
-  function rejectIfControlFenced(link: Link): boolean {
-    if (link.fingerprint && controlState.isKeyRevoked(link.fingerprint)) {
+  // A question passes the same gates with the key it proved, without holding it.
+  function rejectIfControlFenced(link: Link, fingerprint = link.fingerprint): boolean {
+    if (fingerprint && controlState.isKeyRevoked(fingerprint)) {
       emit(link, { t: 'err', ch: 0, code: 'public-key-revoked', retryable: false });
       shutdown(link, 'protocol-error', WS_POLICY_VIOLATION);
       return true;
@@ -822,7 +834,114 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
     } else answered(result);
   }
 
+  // The signed text of a question (cluster-mesh link-query.ts). Its `t` keeps
+  // a question and a connection proof from standing in for each other.
+  function queryBytes(issued: IssuedChallenge, record: Record<string, unknown>): Uint8Array {
+    return canonicalBytes({
+      t: 'link.query', nonce: issued.nonce, meshId: config.meshId, endpoint: config.endpoint,
+      tenantId: config.tenantId, serverTime: issued.serverTime, nodeId: record.nodeId,
+      enrolmentRef: record.enrolmentRef, protocolVersions: record.protocolVersions, clientTime: record.clientTime,
+    });
+  }
+
+  const QUERY_FIELDS = ['ch', 'clientTime', 'enrolmentRef', 'nodeId', 'protocolVersions', 's', 'signature', 't', 'v'];
+
+  function validQuery(record: Record<string, unknown>): boolean {
+    const id = (value: unknown) => typeof value === 'string' && value.length > 0 && value.length <= 128;
+    const { signature } = record;
+    return Object.keys(record).sort().join() === QUERY_FIELDS.join() && record.s === 1 &&
+      record.ch === 0 && record.t === 'link.query' && typeof signature === 'string' &&
+      id(record.nodeId) && id(record.enrolmentRef) && isPositiveIntArray(record.protocolVersions) &&
+      record.protocolVersions.includes(2) && typeof record.clientTime === 'number' &&
+      Number.isSafeInteger(record.clientTime) && record.clientTime >= 0;
+  }
+
+  // A link whose key is the asker's and that is not shut down yet, in any phase.
+  function occupied(asker: Link, fingerprint: string): boolean {
+    return [...open].some(other => other !== asker && other.fingerprint === fingerprint);
+  }
+
+  // Another server process is out of sight. This one may say `clear` only
+  // while it holds the confirmed generation, after its predecessor barrier and
+  // inside its authority window: a predecessor's link had at most 6 s of
+  // authority, the barrier waits 7 s. Anything less is `occupied`.
+  function servesAlone(): TrunkAuthority | boolean {
+    if (hardExpired || config.clockQualified?.() === false) return false;
+    if (config.generationConfirmed?.() === false || config.barrierComplete?.() === false) return false;
+    if (!config.authority) return true;
+    const owner = config.authority();
+    return owner !== undefined && clock.now() < owner.authorityExpiresAtMs ? owner : false;
+  }
+
+  /**
+   * `link.query`: verified like a connection proof (same key, same enrolment
+   * reference, this hello's nonce), then answered with `link.state`. One
+   * question at most, and only before the connection proof that may follow on
+   * the same nonce. It opens nothing: the link keeps no key, attachment or
+   * registration, and only a refusal is audited.
+   */
+  function receiveQuery(link: Link, record: Record<string, unknown>): void {
+    const issued = link.challenge;
+    if (!issued || link.query !== undefined || link.fingerprint !== undefined || link.checking) {
+      link.challenge = undefined;
+      return refuse(link, 'protocol-error', 'unexpected-record-before-ready');
+    }
+    link.query = 'pending';
+    if (clock.now() - issued.issuedAt >= NONCE_TTL_MS) return refuse(link, 'auth-refused', 'challenge-expired');
+    if (!validQuery(record)) return refuse(link, 'auth-refused', 'invalid-record');
+    const sigBytes = decodeSignature(record.signature);
+    // The workstation signs canonical base64 only (cluster-mesh link-query.ts).
+    if (!sigBytes || sigBytes.toString('base64') !== record.signature) return refuse(link, 'auth-refused', 'invalid-signature');
+    const signed = queryBytes(issued, record);
+    lookup(link, record.nodeId as string, record.enrolmentRef as string, (approved) => {
+      if (link.closed || !preAuth.has(link) || link.challenge !== issued || link.query !== 'pending') return;
+      if (!approved || clock.now() >= approved.expiresAt) return refuse(link, 'auth-refused', 'identity-mismatch');
+      if (clock.now() - issued.issuedAt >= NONCE_TTL_MS) return refuse(link, 'auth-refused', 'challenge-expired');
+      let valid = false;
+      try {
+        valid = verify(null, signed, approved.publicKey, sigBytes);
+      } catch {
+        valid = false;
+      }
+      if (!valid) return refuse(link, 'auth-refused', 'invalid-signature');
+      const fingerprint = computeKeyFingerprint(approved.publicKey);
+      // Verified first, then every gate a connection proof meets, with its
+      // refusal: a revoked key, a latch or a doubtful generation learns nothing.
+      if (hardExpired || clock.now() >= config.v1ExpiresAtMs) return refuse(link, 'timebox-expired', 'v1-timebox-expired');
+      if (rejectIfControlFenced(link, fingerprint)) return;
+      if (config.authority) {
+        const owner = config.authority();
+        if (!owner || clock.now() >= owner.authorityExpiresAtMs) return refuse(link, 'auth-refused', 'broker-generation-unconfirmed');
+      }
+      const answer = (proven: boolean) => {
+        if (link.closed || !preAuth.has(link) || link.challenge !== issued || link.query !== 'pending') return;
+        link.query = 'answered';
+        // A gate that closed during the shared read answers `occupied`, whatever the links.
+        const { killed, quarantined } = controlState.snapshot();
+        const state = proven && servesAlone() !== false && !occupied(link, fingerprint) &&
+          !killed && !quarantined && !controlState.isKeyRevoked(fingerprint) ? 'clear' : 'occupied';
+        emit(link, { t: 'link.state', ch: 0, nonce: issued.nonce, state });
+      };
+      const owner = servesAlone();
+      if (owner === false || occupied(link, fingerprint)) return answer(false);
+      // With shared state, the durable row must also prove that no newer
+      // server claimed the generation and that every older one is fenced.
+      if (!controlState.holdsLinkAuthority) return answer(true);
+      if (owner === true) return answer(false);
+      link.checking = true;
+      void controlState.holdsLinkAuthority(owner, fingerprint).then((held) => held === true, () => false).then((held) => {
+        link.checking = false;
+        answer(held);
+      });
+    });
+  }
+
   function receiveAuth(link: Link, record: Record<string, unknown>): void {
+    // A proof sent before the answer would race the question's own lookup.
+    if (link.query === 'pending') {
+      link.challenge = undefined;
+      return refuse(link, 'protocol-error', 'unexpected-record-before-ready');
+    }
     const issued = link.challenge;
     link.challenge = undefined;
     if (!issued) return refuse(link, 'protocol-error', 'unexpected-record-before-ready');
@@ -1050,6 +1169,7 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
     if (link.probing) return;
     if (preAuth.has(link)) {
       if (record.t === 'auth') return receiveAuth(link, record);
+      if (record.t === 'link.query' && config.linkQuery) return receiveQuery(link, record);
       if (record.t === 'state.applied') return admit(link, record);
       return refuse(link, 'protocol-error', 'unexpected-record-before-active');
     }
@@ -1116,6 +1236,7 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
       if (rejectIfControlFenced(link)) return undefined;
 
       preAuth.add(link);
+      open.add(link);
       const nonce = randomBytes(32).toString('base64url');
       const serverTime = clock.now();
       link.challenge = { nonce, issuedAt: serverTime, serverTime };
@@ -1140,6 +1261,7 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
         endpoint: config.endpoint,
         tenantId: config.tenantId,
         serverTime,
+        ...(config.linkQuery ? { linkQuery: 1 } : {}),
       });
       return {
         get attachment() { return link.attachment; },
