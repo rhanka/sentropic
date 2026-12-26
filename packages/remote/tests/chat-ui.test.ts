@@ -380,13 +380,13 @@ test('should keep an editable draft when control renewal receives no release rep
 });
 
 for (const latch of ['killed', 'quarantined'] as const) {
-  test(`should show the terminal tab when ${latch} overrides chat-first mode`, async t => {
+  test(`should keep the terminal tab available before and after ${latch}`, async t => {
     const f = await fixture(t);
     const hint = { t: 'conn.state', ch: 0, mode: 'full', control: 'active', controlFromSiteSession: true,
       controlGrant: true, brokerFencePending: false, persisted: true, stateGeneration: '1' } as const;
     f.socket.emit({ ...hint, latches: [] });
     const tabs = button(f.root, 'Terminal').parentElement!;
-    assert.equal(tabs.hidden, true);
+    assert.equal(tabs.hidden, false);
     f.socket.emit({ ...hint, latches: [latch] });
     assert.equal(tabs.hidden, false);
   });

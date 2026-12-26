@@ -216,7 +216,7 @@ test('should keep the line under the eyes of who reads when the phone comes back
   const { page, desk, conversation, thread } = session;
   await page.waitForFunction((words) => document.querySelector('#conversation')!.textContent!.includes(words), line(60), { timeout: 5_000 });
   const { x, y, width, height } = (await thread.boundingBox())!;
-  await swipe(page, { x: x + width / 2, y: y + height / 3 }, { y: height / 2 });
+  await swipe(page, { x: x + width / 2, y: y + height / 3 }, { y: 180 });
   await conversation.getByRole('button', { name: fr('chat.latest') }).waitFor({ timeout: 2_000 });
   const before = (await placeOf(page, line(45)))!;
   assert.ok(before.y > 0 && before.y < height, 'the line is on screen');
@@ -246,7 +246,7 @@ test('should keep the lines of a long answer that the phone does not get again, 
   const written = () => page.waitForFunction((words) => document.querySelector('#conversation')!.textContent!.includes(words), line(last), { timeout: 5_000 });
   await written();
   const { x, y, width, height } = (await thread.boundingBox())!;
-  await swipe(page, { x: x + width / 2, y: y + height / 3 }, { y: height / 2 });
+  await swipe(page, { x: x + width / 2, y: y + height / 3 }, { y: 180 });
   await conversation.getByRole('button', { name: fr('chat.latest') }).waitFor({ timeout: 2_000 });
   const before = (await placeOf(page, line(45)))!;
   assert.ok(before.y > 0 && before.y < height, 'the line is on screen');
@@ -289,7 +289,7 @@ test('should keep the line under the eyes of who reads after a missing part, whe
   await written(130);
   assert.equal(await conversation.getByText(fr('chat.gap')).count(), 1);
   const { x, y, width, height } = (await thread.boundingBox())!;
-  await swipe(page, { x: x + width / 2, y: y + height / 3 }, { y: height / 2 });
+  await swipe(page, { x: x + width / 2, y: y + height / 3 }, { y: 180 });
   await conversation.getByRole('button', { name: fr('chat.latest') }).waitFor({ timeout: 2_000 });
   const before = (await placeOf(page, line(115)))!;
   assert.ok(before.y > 0 && before.y < height, 'the line is on screen');
@@ -305,11 +305,9 @@ test('should keep the line under the eyes of who reads after a missing part, whe
 test('should leave the terminal to a person who types there when its conversation is known only then', async (t) => {
   let come = () => {};
   const known = new Promise<void>((resolve) => { come = resolve; });
-  const { page, desk, conversation, confirmPasskey } = await opened(t, menuReview(),
+  const { page, desk, conversation } = await opened(t, menuReview(),
     (ready) => ready.route('**/bootstrap*', async (route) => { await known; await route.continue(); }));
-  const popup = page.waitForEvent('popup', { timeout: 5_000 });
   await page.getByRole('button', { name: fr('control.take'), exact: true }).tap();
-  await confirmPasskey(await popup);
   const bar = page.locator('[slot=header-actions]');
   await bar.getByText(fr('control.granted')).waitFor({ timeout: 5_000 });
   const terminal = page.locator('#terminal-output');
@@ -329,7 +327,7 @@ test('should leave the terminal to a person who types there when its conversatio
 
 // The site of this repository has no route for older messages: in both tests, its own 404 answers.
 for (const [length, lines] of [['that fits on the screen', 1], ['that scrolls', 60]] as const) {
-  test('should say by itself, once, what cannot be read above a conversation ' + length, async (t) => {
+  test('should announce once what cannot be read above a conversation ' + length, async (t) => {
     const before = tape('before');
     before.user('List the files of the report.');
     before.words('One file for each day of the year.\n'.repeat(lines));
@@ -343,11 +341,10 @@ for (const [length, lines] of [['that fits on the screen', 1], ['that scrolls', 
     const first = page.getByText('List the files of the report.');
     const reading = await first.boundingBox();
     open();
-    const said = conversation.getByText('ne peuvent pas être lus ici');
-    await said.waitFor({ timeout: 5_000 });
-    const place = (await said.boundingBox())!;
+    const said = conversation.getByRole('status').filter({ hasText: fr('chat.olderUnavailable') });
+    await said.waitFor({ state: 'attached', timeout: 5_000 });
     await page.screenshot({ path: `/shots/phone-older-${lines}.png` });
-    assert.ok(place.y >= y && place.y + place.height <= y + height, 'under the eyes of who is at the top');
+    assert.equal(await said.evaluate((node) => node.getBoundingClientRect().height), 1);
     assert.deepEqual(await first.boundingBox(), reading, 'and no line moves when it comes');
     assert.equal(await said.count(), 1);
     assert.equal(await conversation.getByRole('button', { name: /[Mm]essages précédents/ }).count(), 0, 'no button that can only fail');
@@ -381,17 +378,15 @@ const deaf = (page: Page) => page.evaluate(() => {
 
 test('should say what Claude asks, lead to the terminal with control in one tap, and leave nothing once it is answered', async (t) => {
   const events = saveMenuTest();
-  const { page, desk, conversation, confirmPasskey } = await opened(t, events, async (ready) => { await short(ready); await deaf(ready); });
+  const { page, desk, conversation } = await opened(t, events, async (ready) => { await short(ready); await deaf(ready); });
   const request = conversation.getByRole('group', { name: ASKS, exact: true });
   await request.waitFor({ timeout: 5_000 });
   assert.deepEqual((await request.innerText()).split(/\n+/), [ASKS, 'Create the menu focus test?', 'tests/menu-focus.spec.ts', 'Répondre dans le terminal']);
   await page.screenshot({ path: '/shots/phone-request.png', animations: 'disabled' });
 
   desk.output('Writing the menu focus test.\r\n'.repeat(30) + QUESTION);
-  const popup = page.waitForEvent('popup', { timeout: 5_000 });
   await request.getByRole('button').tap();
   await page.locator('#terminal-output').waitFor({ timeout: 2_000 });
-  await confirmPasskey(await popup);
   const yes = page.getByRole('button', { name: '1', exact: true });
   await yes.and(page.locator(':enabled')).waitFor({ timeout: 5_000 });
   await page.screenshot({ path: '/shots/phone-request-terminal.png', animations: 'disabled' });
@@ -444,12 +439,8 @@ async function asking(t: TestContext) {
   const offer = (name: MessageKey) => page.locator('[slot=header-actions]').getByRole('button', { name: fr(name), exact: true });
   return {
     ...session, request, key, offer,
-    /** The first tap on the request opens the window of the passkey too. */
-    async answer() {
-      const popup = page.waitForEvent('popup', { timeout: 5_000 });
-      await request.tap();
-      return popup;
-    },
+    /** One tap opens the terminal and requests control from the signed-in session. */
+    answer: () => request.tap(),
     /** The keys are closed. Why, the question and the button that opens them are in sight, without another gesture. */
     async closed(why: MessageKey, button?: MessageKey) {
       const said = page.locator('#terminal-panel').getByText(fr(why).replace('{button}', button ? fr(button) : ''), { exact: true });
@@ -476,8 +467,8 @@ async function asking(t: TestContext) {
 }
 
 test('should leave the person in the terminal when their finger moved its lines after the answer', async (t) => {
-  const { page, desk, conversation, key, answer, confirmPasskey } = await asking(t);
-  await confirmPasskey(await answer());
+  const { page, desk, conversation, key, answer } = await asking(t);
+  await answer();
   await key.and(page.locator(':enabled')).tap({ timeout: 5_000 });
   await desk.next('term.in');
   const screen = page.locator('#terminal-output');
@@ -492,8 +483,8 @@ test('should leave the person in the terminal when their finger moved its lines 
 });
 
 test('should say in doubt what comes before an answer, next to the keys, and which button opens them', async (t) => {
-  const { page, desk, request, offer, answer, closed, open, confirmPasskey } = await asking(t);
-  await confirmPasskey(await answer());
+  const { page, desk, request, offer, answer, closed, open } = await asking(t);
+  await answer();
   desk.says.key = 'uncertain';
   await open();
   await offer('control.checked').waitFor({ timeout: 5_000 });
@@ -508,9 +499,9 @@ test('should say in doubt what comes before an answer, next to the keys, and whi
 });
 
 test('should say that another one has control, next to the keys, and which button asks for it again', async (t) => {
-  const { page, desk, offer, answer, closed, open, confirmPasskey } = await asking(t);
+  const { page, desk, offer, answer, closed, open } = await asking(t);
   desk.says.control = 'refused-held';
-  await confirmPasskey(await answer());
+  await answer();
   await closed('terminal.keys.take', 'control.take');
   assert.equal(await page.getByText(fr('control.refused-held')).first().isVisible(), true, 'who has it is said on top');
   desk.says.control = 'granted';
@@ -518,51 +509,41 @@ test('should say that another one has control, next to the keys, and which butto
   await open();
 });
 
-for (const view of ['conversation', 'terminal']) test(`should offer to start over above the ${view} to who comes back to the page while the window of the passkey is still open`, async (t) => {
-  const { page, desk, provider, conversation, confirmPasskey } = await opened(t, menuReview(), short);
-  // Before it is known, whoever takes control stays in the terminal, and the bar says more than the words of the passkey.
+for (const view of ['conversation', 'terminal']) test(`should offer to retry from the ${view} when the link drops before a control grant`, async (t) => {
+  const session = await opened(t, menuReview(), short);
+  const { page, desk, conversation } = session;
   await conversation.getByText('All three checks passed.').waitFor({ timeout: 5_000 });
-  // A window that shows something else than the pages of the provider stays bound to this one, which waits for it.
-  provider.cuts = false;
   const bar = page.locator('[slot=header-actions]');
-  const field = (name: MessageKey) => conversation.getByRole('button', { name: fr(name), exact: true });
+  const input = conversation.getByRole('textbox');
   const text = view === 'conversation' ? 'Then the month' : '';
-  if (text) await conversation.getByRole('textbox').fill(text);
+  if (text) await input.fill(text);
   else await bar.getByRole('button', { name: fr('pane.terminal'), exact: true }).tap();
-  const take = text ? field('terminal.takeSend') : bar.getByRole('button', { name: fr('control.take'), exact: true });
-  const passkey = async () => {
-    const popup = page.waitForEvent('popup', { timeout: 5_000 });
-    await take.tap({ timeout: 2_000 });
-    return popup;
-  };
-  const left = await passkey();
-  await left.getByRole('button', { name: 'Passkey', exact: true }).waitFor({ timeout: 5_000 });
-  await bar.getByText(fr('stepUp.pending'), { exact: true }).waitFor({ timeout: 5_000 });
-  // The person is at the passkey.
-  await (text ? field('control.requesting') : take.and(page.locator(':disabled'))).waitFor({ timeout: 2_000 });
-  // What the browser of a phone says of a tab that comes to the front: here, each page always has it.
-  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange', { bubbles: true })));
-  const said = bar.getByText(fr('stepUp.detached'), { exact: true });
-  await said.waitFor({ timeout: 2_000 });
-  await page.screenshot({ path: `/shots/phone-passkey-back-${view}.png`, animations: 'disabled' });
-  assert.deepEqual([await inSight(said), await inSight(take)], [true, true]);
-  const closed = left.waitForEvent('close', { timeout: 5_000 });
-  const again = await passkey();
-  await closed;
-  await confirmPasskey(again);
+  const take = text ? conversation.getByRole('button', { name: fr('chat.send'), exact: true }) :
+    bar.getByRole('button', { name: fr('control.take'), exact: true });
+  desk.says.control = 'later';
+  await take.tap();
+  await desk.next('term.ctl', ({ action }) => action === 'acquire');
+  await bar.getByText(fr('control.requesting'), { exact: true }).waitFor({ timeout: 5_000 });
+  await cut(session, () => bar.getByText(fr('terminal.resuming')).waitFor({ timeout: 5_000 }));
+  await take.and(page.locator(':enabled')).waitFor({ timeout: 5_000 });
+  assert.equal(await inSight(take), true);
+  assert.equal(desk.typed(), '');
+  assert.equal(desk.all('term.ctl').filter(({ action }) => action === 'acquire').length, 1);
+  if (text) assert.equal(await input.inputValue(), text);
+  await page.screenshot({ path: `/shots/phone-control-retry-${view}.png`, animations: 'disabled' });
+  desk.says.control = 'granted';
+  await take.tap();
   await (text ? conversation.getByText(fr('chat.applied')) : bar.getByText(fr('control.granted'))).waitFor({ timeout: 5_000 });
-  assert.equal(desk.typed(), text && text + '\r', 'what waited for control leaves once');
+  assert.equal(desk.typed(), text && text + '\r', 'only the deliberate retry can send');
 });
 
 test('should say that a stop never left when its control does not come, and who has it', async (t) => {
   const turn = tape('go');
   turn.user('Check the menu focus.');
   turn.words('I am reading the file.');
-  const { page, desk, conversation, confirmPasskey } = await opened(t, turn.events, short);
+  const { page, desk, conversation } = await opened(t, turn.events, short);
   desk.says.control = 'refused-held';
-  const popup = page.waitForEvent('popup', { timeout: 5_000 });
-  await conversation.getByRole('button', { name: fr('chat.takeStop'), exact: true }).tap({ timeout: 5_000 });
-  await confirmPasskey(await popup);
+  await conversation.getByRole('button', { name: fr('chat.stop'), exact: true }).tap({ timeout: 5_000 });
   const said = conversation.getByText(fr('chat.stopUnsent'));
   await said.waitFor({ timeout: 5_000 });
   await page.screenshot({ path: '/shots/phone-stop-unsent.png', animations: 'disabled' });
@@ -572,21 +553,22 @@ test('should say that a stop never left when its control does not come, and who 
 
 async function retake(t: TestContext, reply: 'granted' | 'refused-held') {
   const session = await asking(t);
-  const { page, desk, key, offer, answer, confirmPasskey } = session;
-  await confirmPasskey(await answer());
+  const { page, desk, key, offer, answer } = session;
+  await answer();
+  await desk.next('term.ctl', ({ action }) => action === 'acquire');
   await key.and(page.locator(':enabled')).waitFor({ timeout: 5_000 });
   const bar = page.locator('[slot=header-actions]');
   await cut(session, () => bar.getByText(fr('terminal.resuming')).waitFor({ timeout: 5_000 }));
-  desk.says.control = reply;
-  const popup = page.waitForEvent('popup', { timeout: 5_000 });
+  desk.says.control = 'later';
+  assert.equal(await key.isDisabled(), true, 'the replacement link has no control');
   await offer('control.takeAgain').and(page.locator(':enabled')).tap({ timeout: 2_000 });
-  const passkey = await popup;
-  assert.equal(await key.isDisabled(), true, 'the new connection still needs its passkey');
-  await confirmPasskey(passkey);
+  await desk.next('term.ctl', ({ action }) => action === 'acquire');
+  assert.equal(await key.isDisabled(), true, 'the keys wait for the workstation');
+  desk.replyToAcquire(reply);
   return { ...session, bar };
 }
 
-test('should take control back on the first tap and passkey confirmation after the phone reconnects', async (t) => {
+test('should take control back on the first tap after the phone reconnects', async (t) => {
   const { bar, desk, open } = await retake(t, 'granted');
   await bar.getByText(fr('control.granted')).waitFor({ timeout: 5_000 });
   assert.equal(desk.typed(), '');
@@ -603,20 +585,20 @@ test('should explain a held control refusal after the phone reconnects and offer
   assert.equal(await offer('control.takeAgain').isEnabled(), true);
 });
 
-test('should say that the keys wait for the terminal, next to them, when the workstation leaves during the passkey step', async (t) => {
+test('should say that the keys wait for the terminal, next to them, when the workstation leaves before granting control', async (t) => {
   const { desk, answer, closed } = await asking(t);
+  desk.says.control = 'later';
   await answer();
+  await desk.next('term.ctl', ({ action }) => action === 'acquire');
   desk.drop();
   await closed('terminal.keys.wait');
 });
 
 /** A terminal under control, whose program writes more than what gets here: the workstation takes its keys no more, and tells why later. */
 async function flooded(t: TestContext, kind: 'recent' | 'older') {
-  const { page, desk, confirmPasskey } = await opened(t, undefined, short);
+  const { page, desk } = await opened(t, undefined, short);
   const bar = page.locator('[slot=header-actions]');
-  const popup = page.waitForEvent('popup', { timeout: 5_000 });
   await bar.getByRole('button', { name: fr('control.take'), exact: true }).tap({ timeout: 5_000 });
-  await confirmPasskey(await popup);
   const panel = page.locator('#terminal-panel');
   const key = (name: string, state = 'enabled') => panel.getByRole('button', { name, exact: true }).and(page.locator(':' + state));
   await key('Tab').waitFor({ timeout: 5_000 });
@@ -679,19 +661,20 @@ test('should lose the Ctrl-C alone, and say so, when an older workstation refuse
 
 test('should keep the text of the terminal when a question comes before control, and say so', async (t) => {
   const events = saveMenuTest();
-  const { page, desk, confirmPasskey } = await opened(t, events.slice(0, -1), short);
+  const { page, desk } = await opened(t, events.slice(0, -1), short);
   await page.getByRole('button', { name: fr('pane.terminal'), exact: true }).tap();
   desk.output('Writing the menu focus test.\r\n'.repeat(30));
   await written(page, 'Writing the menu focus test.').first().waitFor({ timeout: 2_000 });
   const panel = page.locator('#terminal-panel');
   const field = panel.getByRole('textbox', { name: fr('terminal.sendLine'), exact: true });
   await field.fill('Then send it to the team');
-  const popup = page.waitForEvent('popup', { timeout: 5_000 });
+  desk.says.control = 'later';
   await panel.getByRole('button', { name: fr('terminal.takeSend'), exact: true }).tap();
+  await desk.next('term.ctl', ({ action }) => action === 'acquire');
   desk.output(QUESTION);
   desk.goOn(events.slice(-1));
   await page.locator('#main-panel').getByText(/1 en attente/).waitFor({ timeout: 5_000 });
-  await confirmPasskey(await popup);
+  desk.grant();
   const said = panel.getByText(fr('terminal.send.asked'), { exact: true });
   await said.waitFor({ timeout: 5_000 });
   await page.screenshot({ path: '/shots/phone-question-first.png', animations: 'disabled' });
@@ -706,7 +689,7 @@ test('should keep the text of the terminal when a question comes before control,
 
 test('should keep the text of the terminal when the site tells a question that the screen does not show yet', async (t) => {
   const session = await opened(t, menuReview(), short);
-  const { page, desk, conversation, confirmPasskey } = session;
+  const { page, desk, conversation } = session;
   await conversation.getByText('All three checks passed.').waitFor({ timeout: 5_000 });
   await page.getByRole('button', { name: fr('pane.terminal'), exact: true }).tap();
   desk.output('Ready.\r\n');
@@ -728,9 +711,7 @@ test('should keep the text of the terminal when the site tells a question that t
     await route.fulfill({ contentType: 'text/event-stream', body: 'event: stream_ready\ndata: {"data":{"resync":true}}\n\n' });
   });
   await cut(session, () => page.locator('[slot=header-actions]').getByText(fr('terminal.resuming')).waitFor({ timeout: 5_000 }));
-  const popup = page.waitForEvent('popup', { timeout: 5_000 });
   await send('terminal.takeSend');
-  await confirmPasskey(await popup);
   await page.locator('[slot=header-actions]').getByText(fr('control.granted')).waitFor({ timeout: 5_000 });
   const kept = panel.getByText(fr('terminal.send.asked'), { exact: true });
   await page.screenshot({ path: '/shots/phone-question-unseen.png', animations: 'disabled' });
@@ -906,7 +887,10 @@ test('should show only the name of a session at work, what it does, its two view
   const [back, views, asked, writes, send] = await Promise.all(
     [bar.getByRole('button').first(), tabs, conversation.locator('.st-chatMessage__bubble').first(), field, field.getByRole('button')].map(sides));
   assert.deepEqual([views.left, views.right, asked.right, writes.left, writes.right], [12, 348, 348, 12, 348], 'the same sides from top to bottom');
-  assert.deepEqual([views.bottom <= 158, asked.top <= 174, writes.top, writes.bottom], [true, true, 728, 784], 'the conversation has the rest');
+  const chrome = await sides(page.locator('header.st-appChrome'));
+  assert.deepEqual([chrome.top, chrome.bottom], [0, 65], 'the shared 64 px header and its border');
+  assert.deepEqual([views.bottom - chrome.bottom <= 100, asked.top - chrome.bottom <= 116, writes.top, writes.bottom],
+    [true, true, 728, 784], 'the session header keeps its budget and the composer stays at the bottom');
   for (const { left, top, right, bottom } of [back, send]) assert.deepEqual([right - left, bottom - top], [44, 44]);
   const [name, does] = [await sides(title), await sides(work)];
   assert.deepEqual([name.left >= back.right, name.bottom <= does.top, does.bottom <= views.top], [true, true, true], 'its name, then what it does, then the views');
@@ -1111,7 +1095,7 @@ const READ_MS = 1_000;
  * A request on a short phone whose site takes an answer. The workstation and the site of these tests take none yet: here the first
  * one says that it does, each request has a handle, and what the page sends is kept in `sent`.
  */
-async function answering(t: TestContext, ask = command('make chart DAY=a'), title = ASKS) {
+async function answering(t: TestContext, ask = command('make chart DAY=a'), title = ASKS, beforeOpen?: (page: Page) => Promise<void>) {
   const events = saveMenuTest(ask);
   const sent: { readonly approvalId: string; readonly argsDigest: string; readonly decision: string }[] = [];
   let reply = { status: 202, disposition: 'pending' };
@@ -1141,6 +1125,7 @@ async function answering(t: TestContext, ask = command('make chart DAY=a'), titl
         return new Response(response.body!.pipeThrough(new TextDecoderStream()).pipeThrough(lines).pipeThrough(new TextEncoderStream()), response);
       };
     });
+    await beforeOpen?.(page);
     await page.reload();
     await page.evaluate(() => {
       // How long after the last card a finger came, by the clock of the page.
@@ -1151,25 +1136,19 @@ async function answering(t: TestContext, ask = command('make chart DAY=a'), titl
       addEventListener('pointerdown', ({ timeStamp }) => { document.body.dataset.late = String(timeStamp - came); }, true);
     });
   });
-  const { page, desk, conversation, confirmPasskey } = session;
+  const { page, desk, conversation } = session;
   const request = conversation.getByRole('group', { name: title, exact: true });
   const yes = request.getByRole('button', { name: fr('chat.answer.once'), exact: true });
   const bar = page.locator('[slot=header-actions]');
   const above = (key: MessageKey) => bar.getByRole('button', { name: fr(key), exact: true });
-  const granted = () => bar.getByText(fr('control.granted')).waitFor({ timeout: 5_000 });
-  /** Control comes from this tap, once the passkey is confirmed. */
-  const control = async (part: Locator) => {
-    const popup = page.waitForEvent('popup', { timeout: 5_000 });
-    await part.tap({ timeout: 5_000 });
-    const passkey = await popup;
-    return () => confirmPasskey(passkey);
-  };
+  const granted = () => page.locator('#terminal-panel')
+    .getByText(fr('control.granted'), { exact: true }).waitFor({ state: 'attached', timeout: 5_000 });
   let [last, at] = ['save', events.length];
   const over = () => ({ type: 'status', streamId: 'report', sequence: ++at, data: { state: 'approval_resolved', displayId: last, outcome: 'cancelled' } }) as ChatEvent;
   await request.waitFor({ timeout: 5_000 });
   await page.waitForTimeout(READ_MS);
   return {
-    ...session, request, yes, sent, control, granted,
+    ...session, request, yes, sent, granted,
     answers(next: typeof reply) { reply = next; },
     /** It was answered on the workstation. */
     end() { desk.goOn([over()]); },
@@ -1180,11 +1159,10 @@ async function answering(t: TestContext, ask = command('make chart DAY=a'), titl
       desk.goOn([before, { ...events.at(-1)!, sequence: ++at, data: { ...events.at(-1)!.data, ...command('make chart DAY=' + name), displayId: name, toolCallId: name } } as ChatEvent]);
       await request.getByText('make chart DAY=' + name, { exact: true }).waitFor({ timeout: 5_000 });
     },
-    /** Control without an answer: a phone gives it above the terminal. The card is then new under the finger again. `again`: the passkey is known. */
-    async take(again = false) {
+    /** Control without an answer: the card is new under the finger on returning to the conversation. */
+    async take() {
       await above('pane.terminal').tap();
-      if (again) await above('control.take').tap({ timeout: 5_000 });
-      else await (await control(above('control.take')))();
+      await above('control.take').tap({ timeout: 5_000 });
       await granted();
       await above('pane.conversation').tap();
       await page.waitForTimeout(READ_MS);
@@ -1194,15 +1172,18 @@ async function answering(t: TestContext, ask = command('make chart DAY=a'), titl
 }
 
 test('should take control and send one answer for a double tap, and keep its line once the request is over', async (t) => {
-  const { page, conversation, request, yes, sent, end, answers, confirmPasskey } = await answering(t);
+  const { page, desk, conversation, request, yes, sent, end, answers } = await answering(t);
   await page.screenshot({ path: '/shots/phone-answer.png', animations: 'disabled' });
   assert.equal(await inSight(request), true, 'from its title to its last button');
   answers({ status: 200, disposition: 'applied' });
-  const popup = page.waitForEvent('popup', { timeout: 5_000 });
+  desk.says.control = 'later';
   const { x, y } = await middle(yes);
   await page.touchscreen.tap(x, y);
   await page.touchscreen.tap(x, y);
-  await confirmPasskey(await popup);
+  await desk.next('term.ctl', ({ action }) => action === 'acquire');
+  assert.deepEqual(sent, [], 'the answer waits for the grant');
+  assert.equal(desk.all('term.ctl').filter(({ action }) => action === 'acquire').length, 1);
+  desk.grant();
   const said = conversation.getByText(fr('chat.answer.applied').replace('{agent}', 'Claude'), { exact: true });
   await said.waitFor({ timeout: 5_000 });
   await page.screenshot({ path: '/shots/phone-answer-applied.png', animations: 'disabled' });
@@ -1245,16 +1226,39 @@ test('should send nothing when B replaces A under the finger: pressed at 260 ms,
   assert.deepEqual(sent.map(({ approvalId }) => approvalId), ['handle-d'], 'at the same place, a moment later');
 });
 
-for (const step of ['the passkey', 'control']) test(`should send nothing when B replaces A during ${step}`, async (t) => {
-  const { page, desk, conversation, request, yes, sent, next, control, granted } = await answering(t);
+for (const step of ['before the acquire reaches the server', 'before the workstation grants control']) test(`should send nothing when B replaces A ${step}`, async (t) => {
+  const wire: { resume?: () => void } = {};
+  const beforeServer = step === 'before the acquire reaches the server';
+  let intercepted = false;
+  const { page, desk, conversation, request, yes, sent, next, granted } = await answering(t, undefined, undefined, async (page) => {
+    if (!beforeServer) return;
+    await page.routeWebSocket('**/ws/v1', socket => {
+      const server = socket.connectToServer();
+      const queued: (string | Buffer)[] = [];
+      socket.onMessage(message => {
+        const { t, action } = JSON.parse(String(message));
+        if (!intercepted && t === 'term.ctl' && action === 'acquire') {
+          intercepted = true;
+          wire.resume = () => { for (const frame of queued.splice(0)) server.send(frame); };
+        }
+        if (wire.resume) queued.push(message);
+        else server.send(message);
+      });
+    });
+  });
   desk.says.control = 'later';
-  const confirm = await control(yes);
+  await yes.tap();
   await request.getByText(fr('control.requesting'), { exact: true }).waitFor({ timeout: 5_000 });
   await page.screenshot({ path: '/shots/phone-answer-asking.png', animations: 'disabled' });
-  if (step === 'the passkey') await next('b');
-  await confirm();
-  await desk.next('term.ctl');
-  if (step === 'control') await next('b');
+  if (beforeServer) {
+    await next('b');
+    assert.equal(desk.count('term.ctl'), 0);
+    assert.ok(wire.resume);
+    wire.resume();
+    delete wire.resume;
+  }
+  await desk.next('term.ctl', ({ action }) => action === 'acquire');
+  if (!beforeServer) await next('b');
   desk.grant();
   await granted();
   await page.waitForTimeout(READ_MS);
@@ -1267,13 +1271,13 @@ for (const step of ['the passkey', 'control']) test(`should send nothing when B 
 });
 
 test('should send nothing later when control is refused', async (t) => {
-  const { page, desk, request, yes, sent, take, control } = await answering(t);
+  const { page, desk, request, yes, sent, take } = await answering(t);
   desk.says.control = 'refused-held';
-  await (await control(yes))();
+  await yes.tap();
   await request.getByText(fr('chat.answer.unsent'), { exact: true }).waitFor({ timeout: 5_000 });
   await page.screenshot({ path: '/shots/phone-answer-refused.png', animations: 'disabled' });
   desk.says.control = 'granted';
-  await take(true);
+  await take();
   assert.deepEqual(sent, []);
   await yes.tap();
   await request.getByText(fr('chat.answer.sent'), { exact: true }).waitFor({ timeout: 5_000 });
@@ -1281,11 +1285,13 @@ test('should send nothing later when control is refused', async (t) => {
 });
 
 test('should send nothing when the key typed first: the card goes', async (t) => {
-  const { page, conversation, request, yes, sent, end, control, granted } = await answering(t);
-  const confirm = await control(yes);
+  const { page, desk, conversation, request, yes, sent, end, granted } = await answering(t);
+  desk.says.control = 'later';
+  await yes.tap();
+  await desk.next('term.ctl', ({ action }) => action === 'acquire');
   end();
   await request.waitFor({ state: 'detached', timeout: 5_000 });
-  await confirm();
+  desk.grant();
   await granted();
   await page.waitForTimeout(READ_MS);
   assert.deepEqual(sent, []);
@@ -1313,10 +1319,10 @@ test('should answer a question with one tap on an option, as the place that it h
     { label: 'PostgreSQL (Recommended)', description: 'The one of the site: the tests take two minutes more.' }, { label: 'SQLite', description: 'Nothing to install.' }, { label: 'None', description: '' },
   ];
   const target = JSON.stringify({ questions: [{ question: 'Which base do the tests use?', header: 'Base', multiSelect: false, options }] });
-  const { page, request, sent, control } = await answering(t, { toolName: 'AskUserQuestion', target, detail: 'Which base do the tests use?' }, 'Claude te pose une question');
+  const { page, request, sent } = await answering(t, { toolName: 'AskUserQuestion', target, detail: 'Which base do the tests use?' }, 'Claude te pose une question');
   await page.screenshot({ path: '/shots/phone-answer-question.png', animations: 'disabled' });
   assert.equal(await inSight(request), true);
-  await (await control(request.getByRole('button', { name: 'SQLite', exact: true })))();
+  await request.getByRole('button', { name: 'SQLite', exact: true }).tap();
   await request.getByText(fr('chat.answer.sent'), { exact: true }).waitFor({ timeout: 5_000 });
   await page.screenshot({ path: '/shots/phone-answer-question-sent.png', animations: 'disabled' });
   assert.deepEqual(sent.map(({ approvalId, argsDigest, ...answer }) => answer), [{ decision: 'allow-once', answers: [{ options: [1] }] }]);

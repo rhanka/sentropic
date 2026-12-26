@@ -12,7 +12,7 @@ import type { Grid } from '../../src/ui/terminal/size.ts';
 import { SILENT_MS } from '../../src/ui/terminal/opening.ts';
 import { PHONE, liveBrowser, swipe } from '../fixtures/live/chromium.ts';
 import { workstation } from '../fixtures/live/peers.ts';
-import { tape } from '../fixtures/ui/tape.ts';
+import { menuReview, tape } from '../fixtures/ui/tape.ts';
 
 const fr = (key: MessageKey) => messages[key].fr;
 const GRID: Grid = { cols: 150, rows: 45 };
@@ -36,7 +36,7 @@ const PAST = [...Array.from({ length: 9 }, (_, at) => lines(at * 40 + 1, at * 40
 
 /** The open terminal of a session: what a program draws there, and what the page shows of it. `size`: the one of a session when it opens. */
 async function terminal(t: TestContext, screen?: BrowserContextOptions, conversation?: readonly ChatEvent[], size = (_sid: string) => GRID) {
-  const { live, page, context, dropConnections, confirmPasskey } = await liveBrowser(t, {}, 'fr-CA', 'light', screen);
+  const { live, page, context, dropConnections } = await liveBrowser(t, {}, 'fr-CA', 'light', screen);
   const desk = await workstation(t, live, ['shell-1', 'shell-2'], 'state.active', undefined, conversation, size);
   let sid = '';
   /** Another session, by its name in the list. */
@@ -60,7 +60,7 @@ async function terminal(t: TestContext, screen?: BrowserContextOptions, conversa
   }
   const write = (text: string) => shown(desk.output(text));
   return {
-    page, desk, open, frame, rows, drawn, write, confirmPasskey,
+    page, desk, open, frame, rows, drawn, write,
     /** What the page has read, and not drawn yet. */
     read: (text: string) => taken(desk.output(text)),
     /** The letters that take more or less than their own cell: all those after them on the row are out of place too. */
@@ -96,9 +96,7 @@ async function terminal(t: TestContext, screen?: BrowserContextOptions, conversa
     },
     /** `typing`: the terminal takes keys at once. */
     async takeControl(typing = true) {
-      const popup = page.waitForEvent('popup', { timeout: 5_000 });
       await page.getByRole('button', { name: fr('control.take'), exact: true }).click();
-      await confirmPasskey(await popup);
       await page.getByRole('button', { name: fr('control.release'), exact: true }).waitFor({ timeout: 5_000 });
       if (typing) await bar.getByText(fr('control.granted')).waitFor({ timeout: 5_000 });
     },
@@ -316,8 +314,6 @@ test('should show the line where a person writes when their keyboard takes a hal
   await frame.tap();
   assert.equal(await page.evaluate(() => document.activeElement!.className), 'xterm-helper-textarea');
   await page.setViewportSize({ width: 412, height: 480 });
-  // The browser of a phone does this by itself once the keyboard is there: it shows the place where a letter goes.
-  await page.evaluate(() => document.activeElement!.scrollIntoView({ block: 'nearest' }));
   await drawn();
   assert.equal((await seen('>')).whole, true, 'the keyboard is there');
   await shot('phone-terminal-keyboard');
@@ -566,7 +562,7 @@ test('should take a stop and a message of the conversation while its terminal br
   day.user('Check the menu focus.');
   day.words('The menu now restores focus to its trigger.');
   day.done();
-  const { page, desk, open, replay, confirmPasskey, shot } = await terminal(t, SHORT, day.events);
+  const { page, desk, open, replay, shot } = await terminal(t, SHORT, day.events);
   desk.keep('shell-2', PAST);
   // The conversation can be there already: beside it a phone does not offer to close the terminal.
   await page.getByRole('button', { name: fr('sessions.back'), exact: true }).tap();
@@ -585,9 +581,10 @@ test('should take a stop and a message of the conversation while its terminal br
   await conversation.getByText('restores focus').waitFor({ timeout: 5_000 });
 
   await field.fill('Yes');
-  const popup = page.waitForEvent('popup', { timeout: 5_000 });
-  await button('terminal.takeSend').tap();
-  // The question comes while the person is at the passkey.
+  desk.says.control = 'later';
+  await button('chat.send').tap();
+  await desk.next('term.ctl', ({ action }) => action === 'acquire');
+  // The question comes while the workstation is deciding on control.
   const save = tape('save');
   save.user('Save the menu focus test.');
   save.emit('status', {
@@ -596,8 +593,11 @@ test('should take a stop and a message of the conversation while its terminal br
   });
   desk.goOn(save.events);
   await conversation.getByText('Create the menu focus test?').waitFor({ timeout: 5_000 });
-  await confirmPasskey(await popup);
-  await conversation.getByText(fr('terminal.send.refused')).waitFor({ timeout: 5_000 });
+  desk.grant();
+  const release = page.getByRole('button', { name: fr('control.release'), exact: true, includeHidden: true });
+  await release.and(page.locator(':not([hidden])')).waitFor({ state: 'attached', timeout: 5_000 });
+  await conversation.getByText(fr('chat.approval'), { exact: true }).waitFor({ timeout: 5_000 });
+  assert.equal(await field.inputValue(), 'Yes', 'the pending question keeps the draft in the field');
   await shot('phone-chat-opening-question');
   await gets('');
   // On a slow machine too: a past that stays silent for long would end by itself.
@@ -669,11 +669,12 @@ test('should show what came of a terminal whose last record never ends, and say 
 });
 
 test('should give the keyboard to the terminal at the end of its opening when control came before', async (t) => {
-  const { page, desk, open, frame, takeControl, replay } = await terminal(t);
+  const { page, desk, open, frame, takeControl, replay } = await terminal(t, undefined, menuReview());
   desk.keep('shell-2', PAST);
   await page.getByRole('button', { name: fr('terminal.close'), exact: true }).click();
   await open('shell-2');
   await replay(5);
+  await page.locator('#conversation').getByText('All three checks passed.').waitFor({ timeout: 5_000 });
   await takeControl(false);
   await page.keyboard.type('y');
   await replay(10);

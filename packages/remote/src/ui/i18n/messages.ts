@@ -412,6 +412,7 @@ export const messages = {
   'chat.older': { en: 'Earlier messages', fr: 'Messages précédents' },
   'chat.olderLoading': { en: 'Loading earlier messages…', fr: 'Chargement des messages précédents…' },
   'chat.olderFailed': { en: 'Earlier messages did not load. Try again', fr: 'Messages précédents non chargés. Réessayer' },
+  'chat.olderUnavailable': { en: 'Earlier messages are unavailable.', fr: 'Les messages précédents ne sont pas disponibles.' },
   'chat.gap': { en: 'Messages are missing here.', fr: 'Des messages manquent ici.' },
   'chat.you': { en: 'You', fr: 'Toi' },
   'chat.assistant': { en: 'Assistant', fr: 'Assistant' },
