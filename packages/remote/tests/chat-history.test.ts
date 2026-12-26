@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { olderTurns } from '../src/ui/chat/history.ts';
 import { flow } from './fixtures/ui/site.ts';
-import { pageOf, weeklyReport } from './fixtures/ui/tape.ts';
+import { pageOf, menuReview } from './fixtures/ui/tape.ts';
 
 const before = '89abcdef01234567';
 const ask = (answer: () => Response | Promise<Response>, place?: string, signal = new AbortController().signal) =>
@@ -12,7 +12,7 @@ test('a page is asked for with its view and its place, and read in its order', a
   const calls: { url: string; headers: Headers }[] = [];
   const fetcher: typeof fetch = async (url, init) => {
     calls.push({ url: String(url), headers: new Headers(init?.headers) });
-    return Response.json({ events: pageOf(weeklyReport()), before, partial: false });
+    return Response.json({ events: pageOf(menuReview()), before, partial: false });
   };
   const page = await olderTurns(fetcher, 'a/b', 'private', undefined, new AbortController().signal);
   assert.equal(page.kind === 'page' && page.before, before);
@@ -24,14 +24,14 @@ test('a page is asked for with its view and its place, and read in its order', a
 
 test('the past that ends inside a turn says that something is missing', async () => {
   const gapOf = async (page: object) => { const answer = await ask(() => Response.json(page)); return answer.kind === 'page' && answer.messages[0].gap; };
-  const inside = pageOf(weeklyReport().slice(3));
+  const inside = pageOf(menuReview().slice(3));
   assert.equal(await gapOf({ events: inside, before: null, partial: true }), true);
   assert.equal(await gapOf({ events: inside, before, partial: true }), undefined, 'its beginning can still come');
-  assert.equal(await gapOf({ events: pageOf(weeklyReport()), before: null, partial: true }), undefined);
+  assert.equal(await gapOf({ events: pageOf(menuReview()), before: null, partial: true }), undefined);
 });
 
 test('half a page is dropped, as it would pass for the whole past, and can be asked for again', async () => {
-  const [event] = pageOf(weeklyReport());
+  const [event] = pageOf(menuReview());
   for (const page of [
     {}, [], { events: [event], before: 'x' }, { events: [event] }, { events: [{ ...event, data: null }], before: null },
     { events: Array.from({ length: 49 }, () => event), before: null },

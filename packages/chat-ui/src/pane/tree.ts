@@ -1,5 +1,5 @@
 import { displayRole, scopeKey, type PaneAgent, type PaneFixture, type PaneRow, type PaneScope, type PaneWorkspace } from './types.js';
-export type PaneSignal = 'blocking' | 'awaiting' | null;
+export type PaneSignal = 'halted' | 'blocking' | 'awaiting' | null;
 /**
  * Agent liveness tone. Mirrors the DS `AgentRowStatus` (StatusDot tones) structurally
  * without importing the DS package, so this pure projection stays usable in the node
@@ -10,8 +10,12 @@ export type PaneSignal = 'blocking' | 'awaiting' | null;
  */
 export type PaneAgentStatus = 'neutral' | 'info' | 'success' | 'warning' | 'error';
 export type PaneTreeNode = { key: string; kind: 'portfolio' | 'workspace' | 'agent'; label: string; scope: PaneScope; role: string | null; status: PaneAgentStatus | null; childCount: number; pinned: boolean; decision: PaneSignal; own: PaneSignal; children: PaneTreeNode[] };
-const severity = (impact: PaneRow['impact']): PaneSignal => (impact === 'blocking' ? 'blocking' : impact === 'awaited' ? 'awaiting' : null);
-const strongest = (values: ReadonlyArray<PaneSignal>): PaneSignal => (values.includes('blocking') ? 'blocking' : values.includes('awaiting') ? 'awaiting' : null);
+export function decisionSignal(impact: PaneRow['impact']): PaneSignal {
+  if (impact === 'awaited') return 'awaiting';
+  return impact === 'halted' || impact === 'blocking' ? impact : null;
+}
+const strongest = (values: ReadonlyArray<PaneSignal>): PaneSignal =>
+  values.includes('halted') ? 'halted' : values.includes('blocking') ? 'blocking' : values.includes('awaiting') ? 'awaiting' : null;
 /** Mirrors `rowsForScope` (types.ts, not exported there): a row counts for an actor via its primary attribution or its shared `also` set. */
 const agentRows = (decisions: PaneRow[], t: string, w: string, a: string): PaneRow[] =>
   decisions.filter((r) => (r.tenantId === t && r.workspaceId === w && r.agentRef === a) || (r.also?.some((e) => e.tenantId === t && e.workspaceId === w && e.agentRef === a) ?? false));
@@ -19,7 +23,7 @@ const agentRows = (decisions: PaneRow[], t: string, w: string, a: string): PaneR
 const workspaceRows = (decisions: PaneRow[], t: string, w: string): PaneRow[] =>
   decisions.filter((r) => (r.tenantId === t && r.workspaceId === w && r.agentRef === null) || (r.also?.some((e) => e.tenantId === t && e.workspaceId === w) ?? false));
 export function buildPaneTree(fixture: PaneFixture, decisions: PaneRow[] = fixture.decisions, pins: ReadonlySet<string> = new Set(), statuses: ReadonlyMap<string, PaneAgentStatus> = new Map()): PaneTreeNode[] {
-  const signal = (rows: PaneRow[]): PaneSignal => strongest(rows.map((r) => severity(r.impact)));
+  const signal = (rows: PaneRow[]): PaneSignal => strongest(rows.map((r) => decisionSignal(r.impact)));
   const agentNode = (agent: PaneAgent, workspace: PaneWorkspace): PaneTreeNode => {
     const key = `agent:${agent.tenantId}/${agent.workspaceId}/${agent.ref}`;
     const children = fixture.agents.filter((c) => c.delegator === agent.ref && c.tenantId === agent.tenantId && c.workspaceId === agent.workspaceId).sort((a, b) => (a.ref < b.ref ? -1 : 1)).map((c) => agentNode(c, workspace));

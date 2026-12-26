@@ -72,13 +72,25 @@ export const createXterm: MountTerminal = (host, callbacks) => {
   const grid = host.appendChild(host.ownerDocument.createElement('div'));
   grid.className = 'remote-grid';
   terminal.open(grid);
+  const textarea = terminal.textarea!;
   fit.fit();
   const scroll = scrollTerminal(host, terminal, callbacks.scrolled);
   function settle() {
     if (!host.dataset.hostGrid && host.clientWidth && host.clientHeight) fit.fit();
     scroll.settle();
   }
-  const resize = new ResizeObserver(settle);
+  let height = host.clientHeight;
+  const resize = new ResizeObserver(() => {
+    const next = host.clientHeight;
+    const shrank = next > 0 && next < height;
+    height = next;
+    settle();
+    // A keyboard can shrink the pane around the focused terminal and clip the
+    // cursor even after the terminal itself has followed its last line.
+    if (shrank && scroll.atEnd && host.ownerDocument.activeElement === textarea) {
+      textarea.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    }
+  });
   resize.observe(host);
 
   // onData also carries device responses. Only source input from DOM events.
@@ -88,7 +100,6 @@ export const createXterm: MountTerminal = (host, callbacks) => {
     callbacks.key(key);
   });
   const events = new AbortController();
-  const textarea = terminal.textarea!;
   setLabel(textarea, 'terminal.keyboard');
   textarea.autocomplete = 'off';
   textarea.addEventListener('compositionend', (event) => {

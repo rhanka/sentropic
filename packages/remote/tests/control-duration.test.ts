@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { controlledPages, minute, proofMs, settle } from './fixtures/broker/controlled-pages.ts';
+import { controlledPages, minute, settle } from './fixtures/broker/controlled-pages.ts';
 import { b64, terminal } from './fixtures/broker/scenario.ts';
 
-// How long control lasts, apart from how long a passkey proof may be spent
-// (SPEC_EVOL_REMOTE_FASTLANE.md sections 5.4 and 8.1).
+// How long control lasts: the grant follows the site session, each lease
+// its own idle, grace and two-hour bounds (sections 5.4 and 8.1).
 
-test('control outlives the passkey proof while the owner keeps typing', async () => {
+test('control outlives any proof age while the owner keeps typing', async () => {
   const h = controlledPages();
   const { node, owner } = await h.inControl();
   for (let i = 1; i <= 8; i++) {
@@ -14,11 +14,10 @@ test('control outlives the passkey proof while the owner keeps typing', async ()
     await owner.type(1);
     assert.equal(h.typed(node), i, `input ${i} reaches the workstation`);
   }
-  assert.ok(112 * minute > proofMs);
   assert.equal(owner.state().state, 'granted');
   assert.equal(owner.grant(), true);
   assert.equal(h.releases(node), 0);
-  assert.equal(h.spent.size, 1, 'one ceremony');
+  assert.equal(h.proofReads.count, 0, 'no step-up proof is consulted for routine control');
 });
 
 test('15 minutes without input release control, whatever else the session does', async () => {
@@ -65,7 +64,7 @@ test('control is taken back in one tap after an idle release, without a passkey'
   assert.equal(h.typed(node), 0);
   await owner.type(2);
   assert.equal(h.typed(node), 1);
-  assert.equal(h.spent.size, 1);
+  assert.equal(h.proofReads.count, 0);
 });
 
 test('control ends with the site session, on the workstation too', async () => {
@@ -92,10 +91,10 @@ test('one lease stops after two hours of typing and is taken back in one tap', a
   h.granted(node, 2);
   await owner.type(2);
   assert.equal(h.typed(node), 12);
-  assert.equal(h.spent.size, 1);
+  assert.equal(h.proofReads.count, 0);
 });
 
-test('two pages: one controller, and each page confirms its own passkey', async () => {
+test('two pages: one controller, and each page takes control on its own sign-in session', async () => {
   const h = controlledPages();
   const { node, owner } = await h.inControl();
   const other = h.page();
@@ -108,9 +107,6 @@ test('two pages: one controller, and each page confirms its own passkey', async 
   h.clock.advance(5 * minute);
   assert.equal(owner.state().state, 'idle-released');
   await other.take();
-  assert.equal(other.state().state, 'refused-step-up-required', 'a cookie does not carry the confirmation of another page');
-  const { challenge } = other.confirm();
-  await other.take(challenge);
   h.granted(node, 2);
   assert.equal(other.state().state, 'granted');
   await owner.take();
@@ -147,7 +143,7 @@ test('a workstation link that returns within 30 seconds keeps control, a later o
   await owner.take();
   h.granted(late, 2);
   assert.equal(owner.state().state, 'granted');
-  assert.equal(h.spent.size, 1);
+  assert.equal(h.proofReads.count, 0);
 });
 
 test('a workstation link that returns in time does not restart the 15 minutes', async () => {
@@ -176,7 +172,6 @@ test('a late answer from the workstation does not move the end of the lease', as
   const node = h.workstation();
   owner.open(node);
   await owner.take();
-  await owner.take(owner.confirm().challenge);
   h.clock.advance(20_000);
   const deadline = h.granted(node, 1);
   while (deadline - h.clock.now() > 10 * minute) { h.clock.advance(10 * minute); await owner.type(1); }
@@ -186,63 +181,73 @@ test('a late answer from the workstation does not move the end of the lease', as
   assert.equal(owner.state().state, 'lease-expired', 'both sides end the lease at the forwarded deadline');
 });
 
-// Owner exception RX-MON-B1: the confirmation belongs to one live connection.
-test('a page that reconnects shows the terminal and confirms again before typing', async () => {
+// Owner exception RX-MON-B1: the grant belongs to one live connection; a
+// reconnected page re-acquires silently from its sign-in before typing.
+test('a page that reconnects shows the terminal and takes control again before typing', async () => {
   const h = controlledPages();
   const { node, owner } = await h.inControl();
   owner.drop();
   h.clock.advance(10_000);
   const back = h.page(owner.id);
   assert.equal(back.id, owner.id);
-  assert.equal(back.grant(), false);
+  assert.equal(back.grant(), false, 'no grant survives the old socket');
+  assert.equal(back.socket.last('conn.state').controlFromSiteSession, true, 'the sign-in policy is projected again');
   back.send({ t: 'resume', ch: 2, nodeId: 'node', ...terminal, epoch: 1, lastAckedInSeq: 0, afterSeq: null, receivedSegBytes: 0 });
   const { ch } = node.socket.last('term.open');
   node.opened(ch, 1);
   node.receive({ t: 'term.in.synced', ch, sid: terminal.sid, epoch: 1, syncedThroughInSeq: 0, evicted: false });
   await back.type(1);
-  assert.equal(h.typed(node), 0);
+  assert.equal(h.typed(node), 0, 'typing before re-acquiring writes nothing');
   await back.take();
-  assert.equal(back.state().state, 'refused-step-up-required');
+  h.granted(node, 2);
+  assert.equal(back.state().state, 'granted');
+  await back.type(2);
+  assert.equal(h.typed(node), 1);
+  assert.equal(h.proofReads.count, 0);
 });
 
-test('a spent proof never returns control', async () => {
+test('control is taken again from the same sign-in, legacy challenge id ignored', async () => {
   const h = controlledPages();
-  const { node, owner, challenge, proof } = await h.inControl();
+  const { node, owner } = await h.inControl();
   owner.send({ t: 'term.ctl', ch: 2, ...terminal, action: 'release', epoch: 1 });
-  await owner.take(challenge);
-  assert.equal(owner.state().state, 'refused-step-up-required', 'the spent challenge');
+  // A stale acquireChallengeId from an older page proves nothing and is
+  // ignored: the explicit acquire proceeds on the verified session alone.
+  owner.send({ t: 'term.ctl', ch: 2, ...terminal, action: 'acquire', acquireChallengeId: 'legacy-spent-challenge' });
+  await settle();
+  h.granted(node, 2);
+  assert.equal(owner.state().state, 'granted');
 
   const other = h.page();
   other.open(node);
   await other.take();
-  const replay = other.confirm({ jti: proof.jti });
-  await other.take(replay.challenge);
-  assert.deepEqual([other.state().state, other.state().reason], ['refused-step-up-required', 'step-up-already-consumed']);
+  assert.equal(other.state().state, 'refused-held', 'one controller at a time');
   assert.equal(other.grant(), false);
-  assert.equal(node.socket.all('term.ctl').filter(({ action }) => action === 'acquire').length, 1);
+  owner.send({ t: 'term.ctl', ch: 2, ...terminal, action: 'release', epoch: 2 });
+  await other.take();
+  h.granted(node, 3);
+  assert.equal(other.state().state, 'granted');
+  assert.equal(h.proofReads.count, 0, 'no proof is replayed or consumed');
 });
 
-test('a proof that ends while its use is being recorded gives no control', async () => {
+test('a session that ends while the acquire is being recorded gives no control', async () => {
   const h = controlledPages();
   const owner = h.page();
   const node = h.workstation();
   owner.open(node);
+  const recording = h.hold('term-ctl-intent');
   await owner.take();
-  const { challenge } = owner.confirm({ expiresAtMs: h.clock.now() + 10 });
-  const recording = h.hold('step-up-consumed');
-  await owner.take(challenge);
-  h.clock.advance(20);
+  h.clock.advance(h.session.expiresAt - h.clock.now() + 1);
   await recording.go();
-  assert.deepEqual([owner.state().state, owner.state().reason], ['refused-step-up-required', 'step-up-expired']);
-  assert.equal(owner.grant(), false);
-  assert.equal(node.socket.all('term.ctl').length, 0);
+  assert.equal(owner.socket.closed, 'session-ended');
+  assert.equal(node.socket.all('term.ctl').filter(({ action }) => action === 'acquire').length, 0);
+  assert.equal(h.proofReads.count, 0);
 });
 
-test('a kill, a stopped share and a logout still end the confirmation at once', async () => {
+test('a kill, a stopped share and a logout still end the grant at once', async () => {
   for (const [name, end] of [
     ['kill', (h: ReturnType<typeof controlledPages>) => h.broker.killAll()],
     ['share', (h: ReturnType<typeof controlledPages>) => h.broker.revokeShare(terminal.sid)],
-    ['logout', (h: ReturnType<typeof controlledPages>) => h.broker.logout('site-1')],
+    ['logout', (h: ReturnType<typeof controlledPages>) => h.broker.logout(h.session.siteSessionId, h.session.expiresAt)],
   ] as const) {
     const h = controlledPages();
     const { node, owner } = await h.inControl();
@@ -251,7 +256,7 @@ test('a kill, a stopped share and a logout still end the confirmation at once', 
     assert.equal(h.releases(node), 1, name);
     await owner.type(1);
     assert.equal(h.typed(node), 0, name);
-    const again = h.page();
+    const again = name === 'logout' ? h.page(undefined, { ...h.session, siteSessionId: 'new-sign-in' }) : h.page();
     assert.equal(again.grant(), false, name);
   }
 });
