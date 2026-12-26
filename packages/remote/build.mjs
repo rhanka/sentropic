@@ -90,7 +90,10 @@ await Promise.all([
   ...result.outputFiles.map((file) => writeAtomic(file.path, file.contents)),
   writeAtomic(new URL('chat-code.css', distAssets), await readFile(new URL('./src/ui/chat/code.css', import.meta.url))),
   writeAtomic(new URL('pane.css', distAssets), await readFile(require.resolve('@sentropic/chat-ui/pane.css'))),
-  writeAtomic(new URL('base.css', distAssets), await readFile(new URL('./src/ui/shell/base.css', import.meta.url))),
+  writeAtomic(new URL('base.css', distAssets), [
+    await readFile(new URL('./src/ui/shell/base.css', import.meta.url), 'utf8'),
+    await readFile(new URL('../site-header/src/phone-menu.css', import.meta.url), 'utf8'),
+  ].join('\n')),
   writeAtomic(new URL('./dist/ui/assets/xterm.css', import.meta.url), await readFile(require.resolve('@xterm/xterm/css/xterm.css'))),
 ]);
 await Promise.all([

@@ -10,11 +10,10 @@
 .remote-identity-panel { max-inline-size: calc(100vw - 2 * var(--st-spacing-3)); }
 .remote-identity-text { padding: var(--st-spacing-2) var(--st-spacing-3); }
 @media (hover: none) { .remote-tip > .st-tooltip__content { display: none; } }
-/* The words of the brand give way first on a narrow screen. */
+/* The mobile account button leaves room for the full brand. */
 @media (max-width: 29.999rem) {
   .remote-bar { gap: var(--st-spacing-2); padding-inline: var(--st-spacing-3); }
   .remote-bar-end { gap: var(--st-spacing-1); }
-  .remote-brand-family, .remote-globe { display: none; }
 }
 /* What is said of a stop, above its card, keeps away from the side of the screen like the rest of the page. */
 .st-appShell__topChrome > p:not(:empty) { padding: var(--st-spacing-2) var(--st-spacing-4); }

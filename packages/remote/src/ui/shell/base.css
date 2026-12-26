@@ -31,3 +31,10 @@ body {
 @media (max-width: 48rem) {
   #terminal-output { block-size: 38dvh; }
 }
+
+@media (max-width: 640px) {
+  .remote-bar { min-height: 4rem; padding-inline: 1rem; }
+  .remote-bar-end > :is(.st-appChrome__localeWrap, .st-appChrome__identity) { display: none; }
+  .remote-bar a.st-appChrome__brand { font-size: 1rem; }
+  .remote-bar-end button.site-phone-trigger { font-size: 1rem; }
+}

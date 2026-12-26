@@ -27,7 +27,7 @@ test('the bar is one row: the brand on the left, then language and the person on
   const { header: { root } } = mount(t);
   assert.equal(root.querySelectorAll('.st-appHeader__bar').length, 1);
   const [left, right] = root.querySelector('.st-appHeader__bar')!.children;
-  const seen = (part: Element) => [...part.querySelectorAll('a, button')].filter((node) => !node.closest('[hidden]'));
+  const seen = (part: Element) => [...part.querySelectorAll('a, button')].filter((node) => !node.closest('[hidden], .site-phone-trigger'));
   assert.deepEqual(seen(left).map((node) => node.getAttribute('aria-label')), ['Sentropic Remote']);
   assert.deepEqual(seen(right).map((node) => node.getAttribute('aria-label')), ['Language: EN', 'Account']);
   assert.deepEqual(seen(right).map((node) => node.textContent), ['EN', 'MC']);

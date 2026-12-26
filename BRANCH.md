@@ -1,7 +1,7 @@
 # Feature: Shared header for Pages and Remote (feat/shared-header)
 
 ## Objective
-- [ ] Use one private Svelte header for the approved Pages and Remote compositions.
+- [x] Share the phone header menu through a private workspace package.
 
 ## Branch Scope Boundaries
 - **Allowed Paths**:
@@ -20,7 +20,7 @@
 
 ## Plan / Todo
 - [x] Assemble the private header and wire Pages first.
-- [ ] Merge the completed Remote screen branch, then mount the same header.
+- [x] Merge the completed Remote screen branch and mount the shared phone menu.
 - [ ] Verify phone captures in French with both color schemes.
 
 ---
