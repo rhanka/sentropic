@@ -31,9 +31,28 @@ const EXPECTED_EXPORTS = [
 ] as const;
 
 describe('cluster-mesh workstation package surface', () => {
-  it('declares version 0.54.0 and preserves the node:sqlite engines floor', () => {
-    expect(manifest.version).toBe('0.54.0');
+  it('declares version 0.54.1 and preserves the node:sqlite engines floor', () => {
+    expect(manifest.version).toBe('0.54.1');
     expect(manifest.engines?.node).toBe('>=24.15.0 <25.0.0 || >=25.9.0');
+  });
+
+  it('aligns the 0.54.1 workspace locks, selected archive, publisher and Remote candidate', () => {
+    const read = (path: string) => readFileSync(new URL(path, import.meta.url), 'utf8');
+    const candidate = '@sentropic/cluster-mesh';
+    const archive = 'file:../sentropic-cluster-mesh-0.54.1.tgz';
+    expect(manifest.version).toBe('0.54.1');
+    expect(JSON.parse(read('../../../../package-lock.json')).packages['packages/cluster-mesh'].version).toBe(manifest.version);
+    expect(JSON.parse(read('../../../../api/package-lock.json')).packages['../packages/cluster-mesh'].version).toBe(manifest.version);
+    expect(JSON.parse(read('../../../remote/package.json')).config.clusterMeshCandidate).toBe(manifest.version);
+    expect(read('../../src/memory/host-entry.ts')).toContain(`packageVersion: '${manifest.version}'`);
+    expect(read('../../src/modules/catalog.ts')).toContain(`range: '>=${manifest.version} <0.55.0'`);
+    const fixture = '../packaging/fixtures/selected/';
+    expect(JSON.parse(read(`${fixture}package.json`)).dependencies[candidate]).toBe(archive);
+    const { packages } = JSON.parse(read(`${fixture}package-lock.json`));
+    expect(packages[''].dependencies[candidate]).toBe(archive);
+    expect(packages[`node_modules/${candidate}`]).toMatchObject({ version: manifest.version, resolved: archive });
+    expect(packages[`node_modules/${candidate}`]).not.toHaveProperty('integrity');
+    expect(read('../../CHANGELOG.md')).toContain(`## ${manifest.version}\n`);
   });
 
   it('publishes the command of the local service with its unit, its plugin and its guide', () => {
