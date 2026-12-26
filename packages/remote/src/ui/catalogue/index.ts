@@ -205,9 +205,11 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     list.hidden = Boolean(active) && !isWide() && !drawer;
     bar.hidden = !active;
     const dual = isWide() && (win?.innerWidth ?? 0) >= 1200;
-    const chatFirst = lastConnState?.controlFromSiteSession === true && !chat?.none;
+    const capture = chat?.captureNotice;
+    const captureView = Boolean(capture);
+    const chatFirst = captureView || (lastConnState?.controlFromSiteSession === true && !chat?.none);
     const current = pane ?? (available || chatFirst ? 'conversation' : 'terminal');
-    conversation.hidden = !active || (!dual && current === 'terminal');
+    conversation.hidden = !active || ((!dual || captureView) && current === 'terminal');
     detail.hidden = !active || (current === 'conversation' && (chatFirst || !dual || pane !== undefined));
     mainPanel.dataset.split = String(!detail.hidden && !conversation.hidden);
     mainPanel.inert = drawer && !isWide();
@@ -217,15 +219,16 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     const session = catalogue.current();
     const state = active?.snapshot();
     const needsTerminal = state?.unsure || (available && session?.state === 'waiting' && !pending);
-    toggle.hidden = chatFirst ? detail.hidden && !needsTerminal : !dual;
+    toggle.hidden = chatFirst ? detail.hidden && !captureView && !needsTerminal : !dual;
+    toggle.classList.toggle('remote-way', captureView);
     for (const { view, tab } of views) {
       tab.setAttribute('aria-pressed', String(view === current));
       tab.classList.toggle('st-contentSwitcher__option--selected', view === current);
     }
-    setText(toggle, chatFirst ? (detail.hidden ? 'chat.ask.terminal' : 'pane.conversation') :
+    setText(toggle, chatFirst ? (detail.hidden ? (capture ? 'pane.viewWorkstation' : 'chat.ask.terminal') : 'pane.conversation') :
       detail.hidden ? 'pane.terminal' : 'pane.hideTerminal');
     // Above the conversation, what the session does, as long as its terminal says nothing but who has control.
-    const doing = detail.hidden && state?.resting && session?.state !== 'unknown' ? session?.state : undefined;
+    const doing = !capture && detail.hidden && state?.resting && session?.state !== 'unknown' ? session?.state : undefined;
     const label = doing ? statusLabels(doc)[doing] : '';
     // The sign of a session at work moves: it is drawn once.
     if (work.textContent !== label) {
@@ -235,9 +238,10 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     // Beside its conversation a phone shows only the ways out of this bar. Here they are all of its buttons.
     const terminalOnly = state?.mapped && conversation.hidden && chat?.none;
     const came = kept && available && conversation.hidden;
-    const words = [(!chatFirst || !available || !detail.hidden || state?.ended || state?.refused) && state?.status,
+    const normalStatus = [(!chatFirst || !available || !detail.hidden || state?.ended || state?.refused) && state?.status,
       terminalOnly && t(doc, 'pane.terminalOnly'), came && t(doc, 'pane.chatReady'),
       (!chatFirst || !detail.hidden) && pending && t(doc, 'pane.pending', { count: pending })].filter(Boolean).join(' · ');
+    const words = capture ? (conversation.hidden ? t(doc, capture) : '') : normalStatus;
     if (feedback.textContent !== words) feedback.textContent = words;
     caption.textContent = caption.title = session?.title ?? '';
     active?.renamed();
@@ -297,7 +301,8 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     } else if (change.pane === 'terminal' || change.pane === 'conversation') {
       const show = change.pane === 'terminal' ? change.open : !change.open;
       kept = false;
-      const opensBesideChat = lastConnState?.controlFromSiteSession !== true && isWide() && (win?.innerWidth ?? 0) >= 1200;
+      const opensBesideChat = !chat?.captureNotice && lastConnState?.controlFromSiteSession !== true &&
+        isWide() && (win?.innerWidth ?? 0) >= 1200;
       pane = show ? opensBesideChat ? undefined : 'terminal' : 'conversation';
       syncPane();
     }

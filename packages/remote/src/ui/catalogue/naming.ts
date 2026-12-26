@@ -33,7 +33,7 @@ const IDENTIFIER = /^(?:\d+|[0-9a-f]{8,}|[0-7][0-9a-hjkmnp-tv-z]{25})$/i;
 const TECHNICAL = /(?:^|[\s._:#@/([-]+)(?:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|[0-7][0-9a-hjkmnp-tv-z]{25}|(?=[a-f]*\d)(?=\d*[a-f])[0-9a-f]{7,}|\d{8,}(?:[._-]\d{4,6})?)(?![\p{L}\p{N}])[)\]]?/giu;
 const EDGES = /^[\s._:#@/-]+|[\s._:#@/-]+$/g;
 const REPEATED = /^(.+?)(?:[\s·:/_-]+\1)+$/iu;
-const AGENTS = /^(claude|codex|gemini|muse|vibe)(?![a-z])/i;
+const AGENTS = /^(claude|codex|gemini|agy|antigravity|muse|opencode|vibe)(?![a-z])/i;
 // What the name of a workstation cannot hold: a control, a hidden sign, a broken letter, a line end.
 const UNFIT = /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u;
 const encoder = new TextEncoder();
@@ -80,8 +80,10 @@ export const workspaceOf = (row: SessionRow) =>
 /** Claude, Codex… and any other tool as its workstation names it. */
 export function agentOf(row: SessionRow): string {
   const host = readable(row.cliHost);
-  const known = AGENTS.exec(host)?.[1];
-  return known ? known[0].toUpperCase() + known.slice(1).toLowerCase() : host;
+  const known = AGENTS.exec(host)?.[1].toLowerCase();
+  if (known === 'agy' || known === 'antigravity') return 'Antigravity';
+  if (known === 'opencode') return 'OpenCode';
+  return known ? known[0].toUpperCase() + known.slice(1) : host;
 }
 
 const HOUR = { hour: '2-digit', minute: '2-digit' } as const;

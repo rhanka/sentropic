@@ -14,7 +14,7 @@ const approval = { state: 'approval_required', approvalId: 'alias', displayId: '
   expiresAt: Date.now() + 60000 };
 const view = 'v'.repeat(32);
 
-async function fixture(t: TestContext, reply = 202) {
+async function fixture(t: TestContext, reply = 202, capabilities: object = caps) {
   const f = browserFixture();
   const posts: { path: string; headers: Headers; data: any }[] = [];
   let stream: ReadableStreamDefaultController<Uint8Array>;
@@ -32,7 +32,7 @@ async function fixture(t: TestContext, reply = 202) {
     return new Response(new ReadableStream({
       start(controller) {
         stream = controller;
-        emit(caps);
+        emit(capabilities);
         emit({ resync: false }, 'stream_ready');
         sequence--;
       },
@@ -62,6 +62,21 @@ async function fixture(t: TestContext, reply = 202) {
   }
   return { ...f, app, socket, edit, input, grant, emit, posts, paint, read, card };
 }
+
+test('a shared Codex row keeps its badge and explains why capture is unavailable', async t => {
+  const { root, surfaces } = await fixture(t, 202, { ...caps, structuredDeltas: 'unavailable',
+    readyForInput: false, reason: 'capture-absent' });
+  assert.equal(root.querySelector('.st-chatSessionList__agent')?.textContent, 'Codex');
+  const chat = root.querySelector<HTMLElement>('#conversation')!;
+  const terminal = root.querySelector<HTMLElement>('#terminal-panel')!;
+  assert.equal(chat.querySelector('p[role=status]')?.textContent, 'No verified conversation for this session.');
+  assert.equal(chat.querySelector<HTMLElement>('st-chat-composer')?.hidden, true);
+  assert.deepEqual([chat.hidden, terminal.hidden], [false, true]);
+  button(root, 'View workstation').click();
+  assert.deepEqual([chat.hidden, terminal.hidden], [true, false]);
+  assert.match(root.querySelector('.remote-name')?.textContent ?? '', /No verified conversation for this session/);
+  assert.equal(surfaces.length, 1);
+});
 
 test('mobile chat keeps literal drafts through panes and only clears on the native receipt', async t => {
   const { root, posts, edit, input, socket, surfaces, grant, window, emit, paint } = await fixture(t);

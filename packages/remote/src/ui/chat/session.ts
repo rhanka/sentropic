@@ -90,14 +90,38 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
     return (mapped && !shared) || (silent && empty && state === 'connecting') ? 'unavailable' : state;
   }
 
+  function captureNotice(state: FeedState) {
+    const caps = feed.capabilities;
+    if (state === 'live' && caps?.reason === 'history-only') return 'chat.capture.history';
+    if (state !== 'unavailable') return;
+    if (caps?.structuredDeltas === 'contract-only') return 'chat.capture.unqualified';
+    switch (caps?.reason) {
+      case 'capture-unsupported': return 'chat.capture.unsupported';
+      case 'capture-unqualified': return 'chat.capture.unqualified';
+      case 'capture-refused': return 'chat.capture.refused';
+      case 'capture-ended': return 'chat.capture.ended';
+      case 'capture-absent':
+      case 'capture-owner-unavailable':
+      case 'capture-ambiguous':
+      case 'capture-changed':
+      case 'capture-capabilities-changed':
+      case 'capture-unavailable':
+      case 'capture-gap': return 'chat.capture.unbound';
+    }
+  }
+
   /** What the page says above the turns: nothing while they come. */
   function say(state: FeedState, empty: boolean) {
+    const capture = captureNotice(state);
     banner.toggleAttribute('data-empty', empty);
     // A refusal has its own sentence at the top of the page, and nothing is on its way any more.
-    if ((state === 'live' && !empty) || terminal.snapshot().refused) banner.textContent = '';
+    if (terminal.snapshot().refused) banner.textContent = '';
+    else if (capture) setText(banner, capture);
+    else if (state === 'live' && !empty) banner.textContent = '';
     else if (state === 'live' && waiting()) setText(banner, 'chat.feed.waiting');
     else if (state === 'live' && feed.reading) setText(banner, 'chat.feed.connecting');
     else setText(banner, `chat.feed.${state === 'connecting' && !empty ? 'offline' : state}`);
+    panel.root.hidden = Boolean(capture);
   }
 
   function draw() {
@@ -147,6 +171,7 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
     },
     /** The page knows that this session has no conversation. One that is on its way is not missing. */
     get none() { return stateNow(!feed.messages.length) === 'unavailable'; },
+    get captureNotice() { return captureNotice(stateNow(!feed.messages.length)); },
     /** The page knows that nothing waits for the person. A cut says nothing of it. */
     get settled() { return feed.state === 'live' && !feed.reading && !asked(feed.last).length; },
     /** The list says something else of this session. */
