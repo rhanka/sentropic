@@ -543,7 +543,6 @@ export {
   reportRemoteRunnerStartup,
   describeLastWorkerVerdict,
   remoteRunnerHost,
-  isRemoteRunnerSlotLive,
   type RemoteRunnerControlRequest,
   type RemoteRunnerControlResponse,
   type RemoteRunnerRecord,

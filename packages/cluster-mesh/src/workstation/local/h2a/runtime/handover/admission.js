@@ -55,7 +55,6 @@ export async function centralMcpPing(endpoint, timeoutMs = DEFAULT_PING_TIMEOUT_
   const canonicalEndpoint = parseLoopbackEndpoint(endpoint);
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), timeoutMs);
-  timeout.unref?.();
   try {
     const response = await fetch(new URL(CENTRAL_PING_PATH, canonicalEndpoint), { signal: controller.signal });
     if (!response.ok) return { kind: 'ambiguous' };
@@ -75,10 +74,7 @@ export async function centralMcpPing(endpoint, timeoutMs = DEFAULT_PING_TIMEOUT_
 }
 
 function sleepMs(ms) {
-  return new Promise(resolve => {
-    const t = setTimeout(resolve, ms);
-    t.unref?.();
-  });
+  return new Promise(resolve => setTimeout(resolve, ms));
 }
 
 // Saturation multipliers on the LOAD-AVERAGE RATIO `loadavg1 / cpuCount` for
@@ -87,7 +83,7 @@ function sleepMs(ms) {
 // answer at all, and a saturated host must answer its own health ping slower
 // than an idle one: the budget scales with the ratio, because a verdict of
 // "unresponsive" ends in SIGTERM -> SIGKILL of a healthy process.
-const BASE_PING_ATTEMPTS = 4;
+const BASE_PING_ATTEMPTS = 8;
 const BASE_STARTUP_GRACE_MS = 20_000;
 const PING_TIMEOUT_MS_PER_LOAD_FACTOR = 3_000;
 const PING_TIMEOUT_MS_PER_LOAD_CEILING = 15_000;
@@ -183,7 +179,7 @@ export async function probeOwnerHealth(markerPath, observedMarker, authority, op
   const policy = resolvePingPolicy(options);
   const { pingTimeoutMs, pingAttempts, pingBackoffMs, startupGraceMs } = policy;
   // The grace window is judged at the instant the probe starts: the probe's own
-  // ping budget (up to 4 x pingTimeoutMs) must never age a young owner past it.
+  // ping budget must never age a young owner past it.
   const probedAtMs = now();
   const marker = observedMarker.value;
   const liveness = ownerLiveness(marker, authority.frame, authority.observe);
