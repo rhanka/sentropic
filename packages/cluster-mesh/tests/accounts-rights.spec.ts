@@ -17,6 +17,75 @@ async function twoFamilies() {
   return { home, a, b, parent, other, rights, decision };
 }
 
+it('M1 renews an active child notice without removing grants, devices or agreements', async () => {
+  const { home, a, parent, other, rights, decision } = await twoFamilies();
+  const child = rights.confirmChild(parent, decision, ready, record) as ChildRevision;
+  const granted = rights.grant(parent, child, 'scores', a.code, ready) as ChildRevision;
+  const tablet = new Browser(home);
+  tablet.cookies.set('__Host-accounts', rights.redeemDevice(granted, ready) as string);
+  const session = tablet.who!.session;
+  await a.accept(a.id, await a.digits(child.childId));
+  const agreement = home.accounts.agreement(a.id, child.childId);
+  expect(agreement).toEqual(expect.any(String));
+  home.noticeVersion = '2';
+  expect(rights.useRight(session, granted, 'scores', ready)).toBe(false);
+  const renewal = { ...decision, noticeVersion: '2' };
+  expect(rights.acceptNotice(other, granted, renewal)).toBe(false);
+  expect(rights.acceptNotice(parent, granted, decision)).toBe(false);
+  expect(rights.acceptNotice(parent, granted, { ...renewal, guardian: false })).toBe(false);
+  expect(rights.acceptNotice(parent, child, renewal)).toBe('stale');
+  expect(rights.acceptNotice(parent, granted, renewal)).toMatchObject({ state: 'active', revision: 3, rights: { scores: true } });
+  const renewed = { ...child, revision: 3 };
+  expect(rights.useRight(session, renewed, 'scores', ready)).toBe(true);
+  expect(rights.redeemDevice(granted, ready)).toBe(false);
+  expect(home.accounts.agreement(a.id, child.childId)).toBe(agreement);
+  expect(rights.family(parent)?.children[0]).toMatchObject({ devices: 1, notices: [{ version: '2' }, { version: '1' }] });
+  const legacy = { childId: await a.addChild([3, 2]), revision: 1 };
+  expect(rights.grant(parent, legacy, 'scores', a.code, ready)).toBe(false);
+  const accepted = rights.acceptNotice(parent, legacy, renewal) as ChildRevision;
+  expect(rights.grant(parent, accepted, 'scores', a.code, ready)).toMatchObject({ rights: { scores: true } });
+});
+
+it('M3 keeps managed sign-in and erasure while closing raw pairing and invalidating detached approvals', async () => {
+  const managed = new Home(undefined, [], { mode: 'managed' });
+  const a = await managed.adult('parent', [1, 7], '4821');
+  const session = a.who!.session;
+  const child = managed.accounts.parental.confirmChild(session, { nickname: [0, 10], guardian: true, noticeVersion: '1', code: a.code }, ready, record) as ChildRevision;
+  for (const route of ['/people/child', '/devices', '/devices/attach', '/devices/detach']) {
+    expect((await a.call(route, { for: child.childId, code: a.code, digits: '123456', declared: true, nickname: [3, 2] }))[0]).toBe(404);
+  }
+  expect((await a.call('/people/erase', { id: child.childId, code: a.code }))[0]).toBe(204);
+
+  const { a: raw, parent, rights, decision } = await twoFamilies();
+  const pending = rights.confirmChild(parent, decision, ready, record) as ChildRevision;
+  expect(rights.approveDevice(parent, pending.childId, raw.code, ready)).toBe(true);
+  expect(await raw.detach(pending.childId)).toBe(204);
+  expect(rights.redeemDevice(pending, ready)).toBe(false);
+});
+
+it('uses a configured right with the final check and only notifies for actual data writes', async () => {
+  const home = new Home(undefined, [], { childRights: ['progress'] });
+  const a = await home.adult('adult', [0, 0], '4821');
+  const rights = home.accounts.parental;
+  const parent = a.who!.session;
+  const child = rights.confirmChild(parent, { nickname: [1, 1], guardian: true, noticeVersion: '1', code: a.code }, ready, record) as ChildRevision;
+  expect(rights.grant(parent, child, 'scores', a.code, ready)).toBe(false);
+  const granted = rights.grant(parent, child, 'progress', a.code, ready) as ChildRevision;
+  expect(granted).toMatchObject({ rights: { progress: true } });
+  const tablet = new Browser(home);
+  tablet.cookies.set('__Host-accounts', rights.redeemDevice(granted, ready) as string);
+  const session = tablet.who!.session;
+  home.base.exec('create table progress (value integer)');
+  home.changed = vi.fn();
+  expect(rights.useRight(session, granted, 'progress', () => 4)).toBe(4);
+  expect(home.changed).not.toHaveBeenCalled();
+  expect(rights.useRight(session, granted, 'progress', () => home.base.prepare('insert into progress values (4)').run())).toMatchObject({ changes: 1 });
+  expect(home.changed).toHaveBeenCalledTimes(1);
+  home.onlyKnown = () => true;
+  expect(rights.child(session)?.rights).toEqual({ progress: false });
+  expect(rights.useRight(session, granted, 'progress', ready)).toBe(false);
+});
+
 it('starts both families with zero grants and scopes each switch to its own child', async () => {
   const { home, a, b, parent, other, rights, decision } = await twoFamilies();
   const legacy = await a.addChild([3, 2]);

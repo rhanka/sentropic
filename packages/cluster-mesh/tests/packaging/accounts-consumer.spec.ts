@@ -7,7 +7,7 @@ const FIXTURE = 'pages-consumer';
 const CONSUMER = `
 import type { IncomingMessage } from 'node:http';
 import { DatabaseSync } from 'node:sqlite';
-import { createAccounts, createStopList, eraseAgain, erasedIn, withdrawAll, type StopList, type Accounts, type AccountsOptions, type Base, type Contact, type Family, type Friend, type Member, type Nickname, type Person } from '@sentropic/cluster-mesh/accounts';
+import { createAccounts, createStopList, eraseAgain, erasedIn, withdrawAll, type StopList, type Accounts, type AccountsOptions, type Base, type ChildRevision, type Contact, type Family, type Friend, type Member, type Nickname, type NoticeDecision, type ParentalTransactions, type Person } from '@sentropic/cluster-mesh/accounts';
 declare const app: Omit<AccountsOptions, 'base' | 'changed'>;
 declare const request: IncomingMessage;
 const base: Base = new DatabaseSync(':memory:');
@@ -17,8 +17,13 @@ const accounts: Accounts = createAccounts({ ...app, base, changed: () => undefin
 const who: { readonly person: string; readonly session: string } | undefined = accounts.who(request);
 const name: string | undefined = who && accounts.agreement(who.person, 'somebody');
 const live: boolean = who !== undefined && accounts.isLive(who.session);
+const parental: ParentalTransactions = accounts.parental;
+const decision: NoticeDecision = { code: '4821', guardian: true, noticeVersion: 'terms' };
+declare const target: ChildRevision;
+const renewed = who && parental.acceptNotice(who.session, target, decision);
+const usedRight: number | false | undefined = who && parental.useRight(who.session, target, 'progress', () => 42);
 const stopList: StopList = createStopList({ signedIn: async () => undefined, isListed: () => false });
-export const used: unknown[] = [name, live, stopList.areTwo('one', 'two'), accounts.router.fetch(new Request('https://games.example/api/games/v1/me'))];
+export const used: unknown[] = [name, live, renewed, usedRight, stopList.areTwo('one', 'two'), accounts.router.fetch(new Request('https://games.example/api/games/v1/me'))];
 export type Answers = [Person, Contact, Family, Member, Friend, Nickname];
 `;
 
@@ -26,7 +31,7 @@ const PROBE = `
 import { DatabaseSync } from 'node:sqlite';
 import { createAccounts } from '@sentropic/cluster-mesh/accounts';
 const invited = new Set(); const code = '4821';
-const accounts = createAccounts({ base: new DatabaseSync(':memory:'), path: '/v1', words: [9, 9], isInvited: (number) => invited.has(number), signedIn: async (request) => request.headers.get('x-adult') ?? undefined });
+const accounts = createAccounts({ base: new DatabaseSync(':memory:'), path: '/v1', words: [9, 9], isInvited: (number) => invited.has(number), signedIn: async (request) => request.headers.get('x-adult') ?? undefined, mode: 'managed', cookieName: '__Host-play', childRights: ['progress'], noticeVersion: () => 'terms' });
 async function visit(adult) {
   let cookie = '';
   const call = async (name, body) => {
@@ -36,7 +41,8 @@ async function visit(adult) {
     return answer.status === 200 ? answer.json() : answer.status;
   };
   await call('/session', {}); invited.add((await call('/family')).number); await call('/people/me', { nickname: [1, 2], code, declared: true });
-  return { call, id: accounts.who({ headers: { cookie } }).person };
+  const { person: id, session } = accounts.who({ headers: { cookie } });
+  return { call, id, session };
 }
 const [one, two] = [await visit('one'), await visit('two')];
 const { digits } = await one.call('/connections/digits', { for: one.id });
@@ -44,12 +50,24 @@ const { back } = await two.call('/connections/accept', { for: two.id, digits, co
 const said = [typeof accounts.agreement(one.id, two.id)];
 said.push(await one.call('/connections/confirm', { for: one.id, id: two.id, back, code }), typeof accounts.agreement(one.id, two.id));
 said.push(await two.call('/connections/refuse', { for: two.id, id: one.id }), typeof accounts.agreement(one.id, two.id));
-console.log(JSON.stringify({ said }));
+const payload = { code, nickname: [3, 4], guardian: true, noticeVersion: 'terms', declared: true };
+const raw = await one.call('/people/child', payload);
+const child = accounts.parental.confirmChild(one.session, payload, () => true, () => undefined);
+const granted = accounts.parental.grant(one.session, child, 'progress', code, () => true);
+const secret = accounts.parental.redeemDevice(granted, () => true);
+const cookie = accounts.childCookie(secret).split(';')[0];
+const player = accounts.who({ headers: { cookie } });
+const result = accounts.parental.useRight(player.session, granted, 'progress', () => 'allowed');
+const erased = await one.call('/people/erase', { id: child.childId, code });
+console.log(JSON.stringify({ said, managed: [raw, cookie.startsWith('__Host-play='), result, erased, accounts.isLive(player.session)] }));
 `;
 
 describe.skipIf(!enabled)('packed candidate accounts consumer', () => {
-  it('should hold an agreement from two yes to one no in the installed package', () => {
-    expect(nodeJson<{ said: unknown[] }>(fixtureDir(FIXTURE), PROBE).said).toEqual(['undefined', 204, 'string', 204, 'undefined']);
+  it('should hold and revoke an agreement and complete managed pairing in the installed package', () => {
+    expect(nodeJson(fixtureDir(FIXTURE), PROBE)).toEqual({
+      said: ['undefined', 204, 'string', 204, 'undefined'],
+      managed: [404, true, 'allowed', 204, false],
+    });
   });
 
   it.each(TSC_CASES)('should type-check in the consumer (%o)', (options) => {
