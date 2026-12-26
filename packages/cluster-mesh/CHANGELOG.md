@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.54.1
+
+- Allow feedbacks hosts to opt in to ignoring unknown fields on rating writes.
+
 ## 0.54.0
 
 - Add `/feedbacks` for app-scoped ratings and optional moderated text, with
