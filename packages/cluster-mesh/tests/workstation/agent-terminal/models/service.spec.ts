@@ -20,7 +20,8 @@ it('isolates the writer and serves only an authorized direct Mistral account', a
     expect(new Headers(init?.headers).get('originator')).toBe('sentropic-stp');
     admitted();
     await pending;
-    return Response.json({ id: 'fake', model: 'mistral-medium-3.5',
+    const { model } = JSON.parse(String(init?.body));
+    return Response.json({ id: 'fake', model,
       choices: [{ message: { role: 'assistant', content: 'Synthetic reply' }, finish_reason: 'stop' }],
       usage: { prompt_tokens: 5, completion_tokens: 4, total_tokens: 9 } });
   });
@@ -34,7 +35,7 @@ it('isolates the writer and serves only an authorized direct Mistral account', a
     await expect(client.acquireSession(session)).rejects.toThrow();
     await client.importMistralKey('synthetic-key');
     const contract = launchContract(await client.listAccounts())!;
-    expect(contract.exactModels).toContain('mistral-medium-3.5');
+    expect(contract.exactModels).toEqual(expect.arrayContaining(['mistral-medium-3.5', 'mistral-5-flash', 'mistral-5-nano']));
     expect(JSON.stringify(contract)).not.toContain('synthetic-key');
     for (const routingContract of [
       { ...contract, authorizedAccountRefs: ['foreign'] },
@@ -55,6 +56,9 @@ it('isolates the writer and serves only an authorized direct Mistral account', a
       importKey: async (value) => { await client.importMistralKey(value); },
     } });
     expect(await models.find('mistral-medium-3.5')).toMatchObject({ state: 'ready' });
+    for (const model of ['mistral-5-flash', 'mistral-5-nano']) {
+      expect(await models.find(model)).toMatchObject({ state: 'ready' });
+    }
     const send = (model: string) => fetch(`${host!.endpoint}/v1/messages`, { method: 'POST', headers,
       body: JSON.stringify({ model, max_tokens: 128, messages: [{ role: 'user', content: 'Hello' }] }) });
     expect((await send('gpt-6.2-sol')).ok).toBe(false);
@@ -71,6 +75,9 @@ it('isolates the writer and serves only an authorized direct Mistral account', a
     const reopened = createGatewayControlClient({ controlSocket: host.controlSocket });
     expect(await reopened.listAccounts()).toMatchObject([{ providerId: 'mistral-key', status: 'active' }]);
     expect(await (await send('mistral-medium-3.5')).json()).toMatchObject({ content: [{ type: 'text', text: 'Synthetic reply' }] });
+    for (const model of ['mistral-5-flash', 'mistral-5-nano']) {
+      expect(await (await send(model)).json()).toMatchObject({ model, content: [{ type: 'text', text: 'Synthetic reply' }] });
+    }
   } finally {
     release();
     await host?.stop();
@@ -103,7 +110,7 @@ it.skipIf(!bashAvailable)('runs two offline bash tool rounds through the real st
   });
   let service: Awaited<ReturnType<typeof startStpModelService>> | undefined;
   try {
-    await mkdir(folder);
+    await mkdir(join(folder, '.git'), { recursive: true });
     await writeFile(join(folder, 'birds'), 'heron\nwren\n');
     await writeFile(join(folder, '.env'), 'TEST_PRIVATE_VALUE=hide-this-synthetic-value');
     const config = join(base, '.config', 'sentropic', 'stp');

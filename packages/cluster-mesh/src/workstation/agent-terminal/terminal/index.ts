@@ -34,7 +34,7 @@ export async function runTerminal(argv: readonly string[], parts: TerminalParts)
   const choosing: ChoosingParts = { screen, models, keyboard: conductor ? null : keyboard, env };
   let model: ModelRow | null = null, loop: Loop | null = null, session: Session | null = null;
   const memory = unsure || conductor ? null : parts.memory?.(() => model?.provider ?? '') ?? null;
-  let instructions: string | undefined;
+  let instructions: readonly string[] | undefined;
   async function status(): Promise<void> {
     if (!model) return;
     let timer: NodeJS.Timeout | undefined;
@@ -42,7 +42,7 @@ export async function runTerminal(argv: readonly string[], parts: TerminalParts)
       new Promise<null>((done) => { timer = setTimeout(() => done(null), MESSAGES_WAIT_MS); })]) : null;
     clearTimeout(timer);
     screen.status({ folder, branch: parts.branch(), model: model.id, memory: memory?.state().on ? 'on' : 'off', messages: unread,
-      commands: 'offline bash', ...(conductor && { conductor: conductor.status() }) });
+      commands: parts.sandboxedShell ? 'sandboxed shell' : 'offline bash', ...(conductor && { conductor: conductor.status() }) });
   }
 
   async function open(id: string | undefined): Promise<void> {
@@ -181,11 +181,10 @@ export async function runTerminal(argv: readonly string[], parts: TerminalParts)
         if (!keyboard) { screen.line('error', TEXTS.needsTerminal(parts.absent ?? '')); return 1; } break;
       case 'answer': break;
     }
-    const trusted = await trustedFolder(parts.stateDir, folder, env.H2A_NATIVE_PTY_SESSION ? null : choosing.keyboard);
+    const trusted = await trustedFolder(parts.stateDir, folder, unsure || env.H2A_NATIVE_PTY_SESSION !== undefined ? null : choosing.keyboard);
     if (trusted && !conductor) {
-      const { text, read, left } = projectInstructions(folder);
-      if (text) { instructions = text; screen.line('notice', TEXTS.instructionsRead(read)); }
-      if (left.length > 0) screen.line('notice', TEXTS.instructionsLeft(left));
+      instructions = projectInstructions(folder);
+      if (instructions.length > 0) screen.line('notice', TEXTS.instructionsAvailable(instructions));
     } else if (!trusted) screen.line('notice', conductor ? TEXTS.notTrustedConductor : TEXTS.notTrusted);
 
     const id = request.do === 'answer' ? undefined : await chosenSession(request.session, { store, keyboard: choosing.keyboard, screen, conductor: conductor !== null });
@@ -207,7 +206,7 @@ export async function runTerminal(argv: readonly string[], parts: TerminalParts)
       return ok ? 0 : 1;
     }
     if (conductor) screen.line('notice', TEXTS.conductorOn);
-    else if (env.H2A_NATIVE_PTY_SESSION) screen.line('notice', TEXTS.paneReads);
+    else if (env.H2A_NATIVE_PTY_SESSION !== undefined) screen.line('notice', parts.sandboxedShell ? TEXTS.paneAuto : TEXTS.paneReads);
     else if (parts.absent !== null) screen.line('warning', TEXTS.readOnly(parts.absent));
     screen.line('notice', TEXTS.helpHint);
     const recording = memory?.state();
