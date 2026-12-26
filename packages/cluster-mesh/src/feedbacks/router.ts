@@ -224,22 +224,30 @@ export const createFeedbacksRouter = (options: FeedbacksRouterOptions): Hono => 
     return context.json(ownDto(own));
   });
 
+  router.get('/mine/all', async (context) => {
+    const accountId = await requireAccount(context);
+    queryWithApp(context, []);
+    const items = await knownItems(await storage.listOwn(app, accountId));
+    return context.json({ items: items.map(ownDto) });
+  });
+
   router.put('/rating', async (context) => {
     const accountId = await requireAccount(context);
-    const body = await guardWrite(context);
     if (!(await limiter.consume(accountId))) throw new FeedbackError('rate_limited', 429);
-    assertAllowedKeys(body, ['app', 'kind', 'id', 'stars', 'text']);
-    const target = requireFeedbackTarget(body);
+    const body = await guardWrite(context);
+    assertAllowedKeys(body, ['app', 'kind', 'id', 'stars', 'text', 'version']);
+    const target = scopedTarget(body);
+    await requireKnownTarget(target);
     const stars = requireFeedbackStars(body.stars);
     const text = normalizeFeedbackText(body.text);
-    if (!(await allow(() => authority.canRate(accountId, target)))) {
-      throw new FeedbackError('denied', 403);
-    }
-    if (text !== undefined && !(await allow(() => authority.canWriteText(accountId, target.app)))) {
+    const version = body.version === undefined ? undefined : requireFeedbackVersion(body.version);
+    const eligibility = await Promise.resolve().then(() => authority.canRate(accountId, target)).catch(() => false);
+    if (eligibility !== true) throw new FeedbackError(eligibility === 'adult_required' ? eligibility : 'denied', 403);
+    if (typeof text === 'string' && !(await allow(() => authority.canWriteText(accountId, target.app)))) {
       throw new FeedbackError('text_not_allowed', 403);
     }
     const row = await storage.put(
-      text === undefined ? { target, accountId, stars } : { target, accountId, stars, text },
+      { target, accountId, stars, text, version },
       now().toISOString(),
     );
     return context.json(ownDto(row));
@@ -247,24 +255,25 @@ export const createFeedbacksRouter = (options: FeedbacksRouterOptions): Hono => 
 
   router.delete('/rating', async (context) => {
     const accountId = await requireAccount(context);
-    assertSameOrigin(context.req);
     if (!(await limiter.consume(accountId))) throw new FeedbackError('rate_limited', 429);
-    const query = context.req.query();
-    assertAllowedKeys(query, ['app', 'kind', 'id']);
-    const target = requireFeedbackTarget({ app: query.app, kind: query.kind, id: query.id });
+    assertSameOrigin(context.req, publicOrigin);
+    const target = targetFromQuery(context);
+    await requireKnownTarget(target);
+    await assertEmptyBody(context.req.raw);
+    const backupsUntil = await options.backupsUntil?.() ?? null;
     const withdrawn = await storage.withdraw(target, accountId);
     if (!withdrawn) throw new FeedbackError('not_found', 404);
-    return context.json({ withdrawn: true });
+    return context.json({ withdrawn: true, backupsUntil });
   });
 
   router.get('/moderation', async (context) => {
     const accountId = await requireAccount(context);
-    const target = targetFromQuery(context);
-    if (!(await allow(() => authority.isModerator(accountId, target.app)))) {
-      throw new FeedbackError('forbidden', 403);
-    }
+    const target = targetFromQuery(context, ['state', 'limit', 'cursor']);
+    await requireModerator(accountId);
     const state = requireFeedbackTextState(context.req.query('state') ?? 'received');
     const limit = requireFeedbackLimit(context.req.query('limit'));
+    decodeRatingCursor(context.req.query('cursor'));
+    if (!await authority.targetExists(target)) return context.json(emptyPage);
     const page = await storage.listForModeration(target, state, {
       limit,
       cursor: context.req.query('cursor') ?? null,
@@ -272,17 +281,24 @@ export const createFeedbacksRouter = (options: FeedbacksRouterOptions): Hono => 
     return context.json(page);
   });
 
+  router.get('/moderation/ratings', async (context) => {
+    const accountId = await requireAccount(context);
+    const query = queryWithApp(context, ['kind', 'id', 'version', 'since', 'until', 'limit', 'cursor']);
+    await requireModerator(accountId);
+    const { id, kind } = query;
+    if ((id !== undefined && !isFeedbackTargetId(id)) || (kind !== undefined && !isFeedbackSegment(kind))) throw new FeedbackError('invalid_target', 400);
+    const version = query.version === undefined ? undefined : requireFeedbackVersion(query.version);
+    const since = requireFeedbackDate(query.since);
+    const until = requireFeedbackDate(query.until);
+    const page = await knownPage(query, (page) => storage.listRatings({ app, id, kind, version, since, until }, page), (item) => item.updatedAt);
+    return context.json({ ...page, items: page.items.map(ownDto) });
+  });
+
   router.get('/moderation/waiting', async (context) => {
     const accountId = await requireAccount(context);
-    const query = context.req.query();
-    assertAllowedKeys(query, ['app', 'limit', 'cursor']);
-    if (!isFeedbackSegment(query.app)) throw new FeedbackError('invalid_target', 400);
-    if (!(await allow(() => authority.isModerator(accountId, query.app)))) {
-      throw new FeedbackError('forbidden', 403);
-    }
-    const limit = requireFeedbackLimit(context.req.query('limit'));
-    const page = await storage.listWaiting(query.app, { limit, cursor: context.req.query('cursor') ?? null });
-    return context.json(page);
+    const query = queryWithApp(context, ['limit', 'cursor']);
+    await requireModerator(accountId);
+    return context.json(await knownPage(query, (page) => storage.listWaiting(app, page), (item) => item.changedAt));
   });
 
   router.post('/moderation/decision', async (context) => {
@@ -295,11 +311,11 @@ export const createFeedbacksRouter = (options: FeedbacksRouterOptions): Hono => 
     const decision: FeedbackVerdict = requireFeedbackDecision(body.decision);
     const reasonCode = requireFeedbackReasonCode(body.reasonCode);
     const expectedState = body.expectedState === undefined ? undefined : requireFeedbackTextState(body.expectedState);
+    await requireModerator(accountId);
     const target = await storage.targetOfReference(reference);
     if (!target) throw new FeedbackError('not_found', 404);
-    if (!(await allow(() => authority.isModerator(accountId, target.app)))) {
-      throw new FeedbackError('forbidden', 403);
-    }
+    guardApp(target.app);
+    await requireKnownTarget(target);
     const row = await storage.decideByReference(reference, decision, now().toISOString(), {
       expectedRevision: revision,
       ...(expectedState !== undefined ? { expectedState } : {}),
@@ -315,8 +331,10 @@ export const createFeedbacksRouter = (options: FeedbacksRouterOptions): Hono => 
     const body = await guardWrite(context);
     assertAllowedKeys(body, ['entries']);
     if (!Array.isArray(body.entries)) throw new FeedbackError('invalid_decision', 400);
+    if (body.entries.length > batchLimit) throw new FeedbackError('batch_too_large', 400);
+    await requireModerator(accountId);
     const entries: FeedbackBulkEntry[] = [];
-    let app: string | null = null;
+    const exists = catalogCheck();
     for (const raw of body.entries) {
       if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) throw new FeedbackError('invalid_decision', 400);
       const entry = raw as Record<string, unknown>;
@@ -326,8 +344,8 @@ export const createFeedbacksRouter = (options: FeedbacksRouterOptions): Hono => 
       if (reference) {
         const resolved = await storage.targetOfReference(reference);
         if (resolved) {
-          if (app === null) app = resolved.app;
-          if (resolved.app !== app) throw new FeedbackError('invalid_decision', 400);
+          guardApp(resolved.app);
+          await requireKnownTarget(resolved, exists);
         }
       }
       entries.push(Object.freeze({
@@ -337,11 +355,8 @@ export const createFeedbacksRouter = (options: FeedbacksRouterOptions): Hono => 
         ...(entry.reasonCode === undefined ? {} : { reasonCode: requireFeedbackReasonCode(entry.reasonCode) }),
       }));
     }
-    if (app === null) throw new FeedbackError('invalid_decision', 400);
-    if (!(await allow(() => authority.isModerator(accountId, app)))) {
-      throw new FeedbackError('forbidden', 403);
-    }
     const results = await storage.decideBulk(entries, {
+      app,
       actor: { kind: 'human', ref: accountId, isModerator: true },
       now: now().toISOString(),
       maxEntries: batchLimit,
@@ -349,5 +364,6 @@ export const createFeedbacksRouter = (options: FeedbacksRouterOptions): Hono => 
     return context.json({ results });
   });
 
+  router.all('*', (context) => context.json({ code: 'not_found', message: GENERIC_MESSAGE }, 404));
   return router;
 };

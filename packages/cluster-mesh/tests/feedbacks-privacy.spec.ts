@@ -28,6 +28,7 @@ const authority: FeedbacksAuthority = {
     return match ? match[1] as string : null;
   },
   async canRate() { return true; },
+  async targetExists() { return true; },
   async isModerator(accountId, app) { return accountId === MOD && app === 'stp-games'; },
   async canWriteText() { return true; },
 };
@@ -40,7 +41,10 @@ const asAccount = (accountId: string) => ({
 
 const makeApp = () => {
   const storage = createMemoryFeedbacksStorage();
-  const inner = createFeedbacksRouter({ storage, authority, limiter: createFeedbacksWriteLimiter({ limit: 30 }), moderationBatchLimit: 10 });
+  const inner = createFeedbacksRouter({
+    storage, authority, app: chess.app, publicOrigin: asAccount(MOD).origin, publicTexts: true,
+    limiter: createFeedbacksWriteLimiter({ limit: 30 }), moderationBatchLimit: 10,
+  });
   const app = new Hono();
   app.route('/feedbacks', inner);
   return { app, storage };
@@ -48,7 +52,7 @@ const makeApp = () => {
 
 type Read = { readonly status: number; readonly json: Record<string, unknown> };
 
-const read = async (answers: string[], response: Promise<Response>): Promise<Read> => {
+const read = async (answers: string[], response: Response | Promise<Response>): Promise<Read> => {
   const res = await response;
   const text = await res.text();
   answers.push(text);
@@ -140,7 +144,8 @@ describe('feedbacks privacy: no account id in any route or port answer', () => {
         { reference: (await storage.put({ target: other, accountId: BETA, stars: 3, text: 'keynote words' }, four)).reference, revision: 1, decision: 'approved' },
       ] }),
     }));
-    expect([crossApp.status, crossApp.json.code]).toEqual([400, 'invalid_decision']);
+    expect([crossApp.status, crossApp.json.code]).toEqual([403, 'denied']);
+    expect((await decide(MOD, { reference: (await storage.getOwn(other, BETA))?.reference, revision: 1, decision: 'approved' })).status).toBe(403);
 
     const firstPage = await read(answers, app.request(`/feedbacks/texts?${chessQuery}&limit=1`));
     expect(itemsOf(firstPage.json)[0]).not.toHaveProperty('reference');
@@ -198,7 +203,7 @@ describe('feedbacks privacy: no account id in any route or port answer', () => {
     expect(waitingKeynote.items).toHaveLength(1);
 
     track(await storage.decideByReference(beta.reference, 'approved', three, { expectedRevision: 1, actor: auto }));
-    track(await storage.decide(other, BETA, 'approved', three, { expectedRevision: 1, actor: modHuman }));
+    track(await storage.decide(other, BETA, 'approved', three, { expectedRevision: 1, expectedReference: (await storage.getOwn(other, BETA))!.reference, actor: modHuman }));
     track(await storage.listApproved(chess, { limit: 20, cursor: null }));
     track(await storage.listForModeration(chess, 'received', { limit: 20, cursor: null }));
     const bulk = track(await storage.decideBulk([
@@ -216,12 +221,12 @@ describe('feedbacks privacy: no account id in any route or port answer', () => {
     }
 
     // Erasing the moderator keeps the decision about BETA's keynote text, with no trace of the actor in the answer.
-    expect(await storage.eraseAccount(MOD)).toBe(0);
+    expect(await storage.eraseAccount(MOD, other.app)).toBe(0);
     const keynoteLog = track(await storage.listDecisions({ app: 'keynote' }, { limit: 20, cursor: null }));
     expect(keynoteLog.items).toHaveLength(1);
     expect(keynoteLog.items[0]).toMatchObject({ reference: betaOther.reference, verdict: 'approved', actorKind: 'human' });
     // Erasing an author removes the decisions about their own texts, and keeps decisions about other people's texts.
-    expect(await storage.eraseAccount(ALPHA)).toBe(2);
+    expect(await storage.eraseAccount(ALPHA, chess.app)).toBe(1);
     const gamesLog = track(await storage.listDecisions({ app: 'stp-games' }, { limit: 20, cursor: null }));
     expect(gamesLog.items.map((item) => item.reference)).toEqual([beta.reference]);
     track(await storage.getOwn(chess, ALPHA));

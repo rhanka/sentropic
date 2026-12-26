@@ -25,16 +25,17 @@ describe('feedbacks batch moderation (memory)', () => {
     await storage.put({ target: chess, accountId: 'acct-1', stars: 5, text: 'changed' }, three);
     const own = await storage.getOwn(chess, 'acct-1');
     expect(own).toMatchObject({ text: 'changed', textRevision: 2, textState: 'received' });
-    await expect(storage.decide(chess, 'acct-1', 'approved', four, opts(1))).rejects.toMatchObject({ code: 'stale_revision' });
+    await expect(storage.decideByReference(own!.reference, 'approved', four, opts(1))).rejects.toMatchObject({ code: 'stale_revision' });
     expect((await storage.getOwn(chess, 'acct-1'))?.textState).toBe('received');
     expect(await storage.listDecisions({ app: 'stp-games' }, { limit: 20, cursor: null })).toEqual({ items: [], nextCursor: null });
   });
 
   it('lets only one of two concurrent decisions on the same revision through', async () => {
     const storage = await setup();
+    const reference = (await storage.getOwn(chess, 'acct-1'))!.reference;
     const settled = await Promise.allSettled([
-      storage.decide(chess, 'acct-1', 'approved', three, opts(1, auto)),
-      storage.decide(chess, 'acct-1', 'refused', three, opts(1, auto)),
+      storage.decideByReference(reference, 'approved', three, opts(1, auto)),
+      storage.decideByReference(reference, 'refused', three, opts(1, auto)),
     ]);
     expect(settled.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
     expect(settled.filter((r) => r.status === 'rejected')).toHaveLength(1);
@@ -93,7 +94,7 @@ describe('feedbacks batch moderation (memory)', () => {
     const storage = await setup();
     const refFirst = (await storage.getOwn(chess, 'acct-1'))?.reference as string;
     const refSecond = (await storage.getOwn(chess, 'acct-2'))?.reference as string;
-    await storage.decide(chess, 'acct-1', 'approved', three, { ...opts(1, auto), reasonCode: 'ok' });
+    await storage.decideByReference(refFirst, 'approved', three, { ...opts(1, auto), reasonCode: 'ok' });
     const log = await storage.listDecisions({ app: 'stp-games' }, { limit: 20, cursor: null });
     expect(log.items[0]).toMatchObject({
       reference: refFirst, revision: 1, verdict: 'approved', actorKind: 'automatic', reasonCode: 'ok', decidedAt: three,
@@ -102,14 +103,14 @@ describe('feedbacks batch moderation (memory)', () => {
     expect(log.items[0]).not.toHaveProperty('actorRef');
     expect(JSON.stringify(log)).not.toContain('acct-1');
     expect(JSON.stringify(log)).not.toContain('reviewer-1');
-    await storage.decide(chess, 'acct-1', 'refused', four, { ...opts(1), expectedState: 'approved', reasonCode: 'spam' });
+    await storage.decideByReference(refFirst, 'refused', four, { ...opts(1), expectedState: 'approved', reasonCode: 'spam' });
     expect((await storage.getOwn(chess, 'acct-1'))?.textState).toBe('refused');
     expect((await storage.listDecisions({ app: 'stp-games' }, { limit: 20, cursor: null })).items).toHaveLength(2);
     expect((await storage.listDecisions({ app: 'stp-games', reference: refFirst }, { limit: 20, cursor: null })).items).toHaveLength(2);
-    expect(await storage.eraseAccount('acct-1')).toBe(1);
+    expect(await storage.eraseAccount('acct-1', chess.app)).toBe(1);
     expect((await storage.listDecisions({ app: 'stp-games' }, { limit: 20, cursor: null })).items).toEqual([]);
-    await storage.decide(chess, 'acct-2', 'approved', four, opts(1));
-    expect(await storage.eraseAccount('mod-user')).toBe(0);
+    await storage.decideByReference(refSecond, 'approved', four, opts(1));
+    expect(await storage.eraseAccount('mod-user', chess.app)).toBe(0);
     const kept = await storage.listDecisions({ app: 'stp-games' }, { limit: 20, cursor: null });
     expect(kept.items).toHaveLength(1);
     expect(kept.items[0]).toMatchObject({ reference: refSecond, verdict: 'approved', actorKind: 'human' });
@@ -119,11 +120,12 @@ describe('feedbacks batch moderation (memory)', () => {
 
   it('never lets an account approve its own text unless it is a moderator', async () => {
     const storage = await setup();
-    await expect(storage.decide(chess, 'acct-1', 'approved', three, {
+    const reference = (await storage.getOwn(chess, 'acct-1'))!.reference;
+    await expect(storage.decideByReference(reference, 'approved', three, {
       expectedRevision: 1, actor: { kind: 'human', ref: 'acct-1' },
     })).rejects.toMatchObject({ code: 'forbidden' });
     expect((await storage.getOwn(chess, 'acct-1'))?.textState).toBe('received');
-    const own = await storage.decide(chess, 'acct-1', 'approved', three, {
+    const own = await storage.decideByReference(reference, 'approved', three, {
       expectedRevision: 1, actor: { kind: 'human', ref: 'acct-1', isModerator: true },
     });
     expect(own?.textState).toBe('approved');
@@ -131,7 +133,8 @@ describe('feedbacks batch moderation (memory)', () => {
 
   it('keeps a refused text visible to its author only, never through aggregate, list or cursor', async () => {
     const storage = await setup();
-    await storage.decide(chess, 'acct-1', 'refused', three, { ...opts(1), reasonCode: 'abuse' });
+    const reference = (await storage.getOwn(chess, 'acct-1'))!.reference;
+    await storage.decideByReference(reference, 'refused', three, { ...opts(1), reasonCode: 'abuse' });
     const own = await storage.getOwn(chess, 'acct-1');
     expect(own).toMatchObject({ text: 'first', textState: 'refused', textRevision: 1 });
     expect(await storage.aggregate(chess)).toEqual({ target: chess, count: 2, average: 4.5 });
