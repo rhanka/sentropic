@@ -32,7 +32,7 @@ export function controls(parent: HTMLElement, commands: Commands, agent: () => s
     node.dispatchEvent(new doc.defaultView!.CustomEvent(type, { bubbles: true, composed: true, detail }));
   }
   const submit = (source: 'submit' | 'keyboard') => emit(composer, 'st-submit', { message: input.value, source });
-  const main = action(composer, null, () => { if (commands.running) emit(composer, 'st-stop'); else submit('submit'); }, 'primary');
+  const main = action(composer, null, () => { if (commands.stoppable) emit(composer, 'st-stop'); else submit('submit'); }, 'primary');
   composer.append(hint);
   const win = doc.defaultView!;
   const sized = win.CSS?.supports?.('field-sizing', 'content');
@@ -64,17 +64,17 @@ export function controls(parent: HTMLElement, commands: Commands, agent: () => s
 
   /** The name of the button: an arrow or a square says the gesture, and the name what comes with it. */
   function name(): MessageKey {
-    const { reach, running, stopping } = commands;
+    const { reach, stoppable, stopping } = commands;
     if (stopping) return 'chat.stopping';
-    if (reach === 'asking' && !running) return 'chat.sending';
-    return running ? 'chat.stop' : 'chat.send';
+    if (reach === 'asking' && !stoppable) return 'chat.sending';
+    return stoppable ? 'chat.stop' : 'chat.send';
   }
 
   function render(closed = false, hasStatus = false) {
     // A text that can no longer leave can still be copied.
     input.disabled = closed && !commands.draft;
     const reason = commands.blocked();
-    const { outcome, reach, running, stopping } = commands;
+    const { outcome, reach, running, stoppable, stopping } = commands;
     const busy = outcome === 'pending';
     input.readOnly = closed || outcome === 'uncertain';
     if (input.value !== commands.draft) {
@@ -83,7 +83,7 @@ export function controls(parent: HTMLElement, commands: Commands, agent: () => s
     }
     const who = agent();
     for (const attribute of ['placeholder', 'aria-label']) setLabel(input, who ? 'chat.messageTo' : 'chat.message', attribute, { agent: who });
-    const glyph = running ? 'stop' : 'send';
+    const glyph = stoppable ? 'stop' : 'send';
     if (main.dataset.icon !== glyph) {
       main.dataset.icon = glyph;
       main.replaceChildren(icon(doc, glyph));
@@ -93,13 +93,13 @@ export function controls(parent: HTMLElement, commands: Commands, agent: () => s
     setLabel(main, said, 'title');
     const held = doc.activeElement === main;
     main.disabled = closed || reach === 'off' || reach === 'over' ||
-      (running ? stopping : reach === 'asking' || !!reason || !input.value.trim());
+      (stoppable ? stopping : reach === 'asking' || !!reason || !input.value.trim());
     // A closed button drops the keyboard: the next text can be written at once. A phone would open its own over the answer.
     if (held && main.disabled && !touch?.matches) input.focus();
     const reasonText = hasStatus ? '' : label(reason);
     hint.textContent = outcome === 'kept' && (reasonText || (hasStatus && reason === 'waiting')) ?
       reasonText : label(outcome) || reasonText;
-    Object.assign(composer, { value: input.value, busy: busy || running, stoppable: running, disabled: main.disabled, sendLabel: t(doc, said),
+    Object.assign(composer, { value: input.value, busy: busy || running, stoppable, disabled: main.disabled, sendLabel: t(doc, said),
       stopLabel: t(doc, said), placeholder: input.placeholder, inputAriaLabel: input.placeholder, error: hint.textContent || undefined });
   }
 

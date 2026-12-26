@@ -377,7 +377,7 @@
     "src/server/step-up.ts": "8915cf4f4f37c16a2410ae0732b97920f16e02478f3964e37db515752c6d5d19",
     "src/ui/catalogue/transport.ts": "d60c1f23ef56ea5d1d7da9224d0ccb86fd9e7a73d31486ae0a70b2eb0157439a",
     "src/ui/session-controls/view.ts": "d2d8ec1fd724e8672a4ba2b92e8abf9a4690b1eec621a9e72245f4fe3356bb95",
-    "src/ui/terminal/view.ts": "062ccc6ad293ecc64db7e6a6d42f7379b391500bc441b6ddf553bc306aebabca",
+    "src/ui/terminal/view.ts": "fd43c36dda95a004a24349e15f078956f010c1ee5ad7d130c8d10e328a1629aa",
     "src/ui/terminal/xterm-modules.d.ts": "09e03d5fd947b27b81ab6e65f62e5f0a18fdfa8a6bf83b96684b87c5e45c720f",
     "src/ui/terminal/xterm.ts": "cbc111b413fadc0bca9e519b89d085b9256e728e4e49b664e3a1221e54b44640",
     "tests/audit-http-sink.test.ts": "9f191f80166998107c012bba43e7151bb840d7bc89270c6751a0e1be25e64b4c",
@@ -403,7 +403,7 @@
     "tests/r3-acceptance.test.ts": "a90c63371dcba3087cf692932e0aba24975fb3f31dbae0e208d281deac952149",
     "tests/sat-fault-harness.test.ts": "1716d90efc925adec6aca28286a5bcb88967513aa2cfc30b038bb2d225e12dea",
     "tests/site-login-live.test.ts": "1a01f33491309442efd5f5697b114a6fd8da82cab30355c32774916ed28a3044",
-    "tests/step-up-and-authorizer.test.ts": "491ea593c2df62124c2c7a2c2ace7c9f7834d18f8d0a3d3335ae3520467897b9",
+    "tests/step-up-and-authorizer.test.ts": "e26477ca74e75be1ac7def7daad759fac9a094d4ccd335479750e0f5783e69cc",
     "tests/step-up-gate.test.ts": "0a02933176d34cd0366e256e512b4bfdd04d46a66afe99f7d5662e3fb91fa262",
     "tests/step-up-pg.test.ts": "aead7f2949212b45985ce3d8b73f2e6c09cb6341c758dd646f5d152c48246f7e",
     "tsconfig.json": "9f76fb6a13bbc24cdb727ca6190d793c9afe8dbd1b827c563976e40184da0177"

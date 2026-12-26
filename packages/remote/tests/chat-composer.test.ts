@@ -39,11 +39,37 @@ test('one tap takes control and writes in the terminal, where this session is an
 });
 
 test('the field says who reads it, as the list names them', async (t) => {
-  const { field, socket, wait } = await conversation(t);
+  const { field, socket, wait } = await conversation(t, { agent: 'Codex' });
   assert.deepEqual([field.placeholder, nameOf(field)], ['Message to Codex', 'Message to Codex']);
   socket.emit({ t: 'cat.delta', ch: 1, catSeq: 3, nodeId: 'desk', removes: [], upserts: [{ ...work, cliHost: undefined }] });
   await wait();
   assert.deepEqual([field.placeholder, nameOf(field)], [says('chat.message'), says('chat.message')]);
+});
+
+test('a capture adapter checks typed readiness again before Return and keeps an uncertain draft', async t => {
+  const { site, write, main, grant, typed, applied, field, wait } =
+    await conversation(t, { agent: 'Codex', story: menuReview() });
+  write('Vérifie le focus.');
+  assert.equal(main().disabled, true);
+  await site.say({ ...readOnly, revision: 5, readyForInput: true });
+  await wait(QUIET_MS);
+  assert.equal(main().disabled, false);
+  main().click();
+  grant();
+  assert.deepEqual(typed(), ['Vérifie le focus.']);
+  await site.say({ ...readOnly, revision: 6 });
+  await wait(QUIET_MS);
+  await applied(1);
+  assert.deepEqual(typed(), ['Vérifie le focus.']);
+  assert.equal(field.value, 'Vérifie le focus.');
+});
+
+test('a running capture adapter does not offer Claude’s stop sequence', async t => {
+  const { main, root, typed, socket } = await conversation(t, { agent: 'Codex', story: working().events });
+  assert.equal(nameOf(main()), says('chat.send'));
+  root.querySelector('st-chat-composer')!.dispatchEvent(new root.ownerDocument.defaultView!.Event('st-stop'));
+  assert.equal(socket.sent.some(frame => frame.t === 'term.ctl'), false);
+  assert.deepEqual(typed(), []);
 });
 
 test('the field has one row until its text needs more, also where the sheet cannot do it', async (t) => {

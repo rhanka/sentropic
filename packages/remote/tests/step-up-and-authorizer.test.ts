@@ -1715,7 +1715,7 @@ test('mobile UI through HTTP and the controlled broker keeps a permission on the
   const paint = () => new Promise<void>(resolve => setImmediate(() => f.window.requestAnimationFrame(() => resolve())));
   const [socket] = f.sockets;
   socket.ready();
-  socket.emit(snapshotPart(1, 'desk', 's', [{ ...work, sid }]));
+  socket.emit(snapshotPart(1, 'desk', 's', [{ ...work, sid, cliHost: 'Claude' }]));
   socket.emit(snapshotEnd(2, 'desk', 's'));
   openConversation(f.root, work.name!).click();
   socket.emit({ ...opened, sid, chatViewRef: ref });

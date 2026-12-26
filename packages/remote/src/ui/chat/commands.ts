@@ -10,6 +10,7 @@ export const STOP_MS = 10_000;
 
 export type Reach = Pick<ReturnType<typeof openTerminal>, 'snapshot' | 'withControl' | 'submit' | 'interrupt' | 'doubt'>;
 interface Context {
+  readonly agent: string;
   readonly state: FeedState;
   /** What the workstation said that this session accepts. */
   readonly capabilities: Fields | undefined;
@@ -31,22 +32,27 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
   let fencedEpoch: number | undefined;
   let outcome = '';
 
+  const usesCaptureAdapter = ({ agent }: Context) => agent !== '' && agent !== 'Claude';
+  const ready = (caps: Fields | undefined) => caps?.readyForInput === true && Number.isSafeInteger(caps.revision);
+
   /** The program takes this text by itself. Any other text is typed in its terminal, as from a keyboard. */
-  const direct = () => context().capabilities?.literalInput === qualified && !/[\t\n]/.test(draft.text);
+  const direct = (now: Context) => !usesCaptureAdapter(now) && now.capabilities?.literalInput === qualified && !/[\t\n]/.test(draft.text);
 
   /** The turn that keeps the button for its stop. One that was stopped and says nothing more leaves it. */
   function running(): Message | undefined {
     const { turn } = context();
     return turn && !(halt?.turn === turn.key && halt.silent === turn.version) ? turn : undefined;
   }
+  const stoppable = () => context().agent === 'Claude' && context().capabilities?.reason !== 'history-only' && running() !== undefined;
 
   /** What keeps a text here, whoever has control. */
   function blocked(): string {
-    const { state, capabilities: caps, requests, waiting } = context();
+    const now = context();
+    const { state, capabilities: caps, requests, waiting } = now;
     const { mapped, view, unsure, catchingUp } = terminal.snapshot();
     if (state === 'offline') return 'cut';
     if (state === 'connecting' || !mapped) return 'connecting';
-    if (state !== 'live' || !view) return 'unavailable';
+    if (state !== 'live' || !view || caps?.reason === 'history-only') return 'unavailable';
     if (current) return outcome;
     // A text of this field has its own sentence for it.
     if (unsure) return outcome === 'unconfirmed' ? outcome : 'unsure';
@@ -54,8 +60,8 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
     if (waiting) return 'waiting';
     if (running()) return 'working';
     if (catchingUp) return 'late';
-    if (!direct()) return '';
-    return caps!.readyForInput === true && Number.isSafeInteger(caps!.revision) ? '' : 'busy';
+    if (!direct(now) && !usesCaptureAdapter(now)) return '';
+    return ready(caps) ? '' : 'busy';
   }
 
   function finish(value: string) {
@@ -102,22 +108,31 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
     else if (['applied', 'refused', 'uncertain'].includes(String(data.disposition))) finish(String(data.disposition));
   }
 
-  function leave(lines: object | undefined, content: string) {
+  function leave(lines: object | undefined, content: string, atTap: Context) {
     // Control can take a while: what was true at the tap is read again. A text that is typed there was for the lines of then.
-    if (blocked() || content !== draft.text || (!direct() && terminal.snapshot().lines !== lines)) {
+    const now = context();
+    const literal = direct(now);
+    const stillReady = usesCaptureAdapter(atTap) ? () => {
+      const next = context();
+      return next.state === 'live' && next.agent === atTap.agent &&
+        next.capabilities?.revision === atTap.capabilities?.revision && ready(next.capabilities) &&
+        !next.requests && !next.waiting && !next.turn && terminal.snapshot().lines === lines;
+    } : undefined;
+    if (blocked() || now.agent !== atTap.agent || content !== draft.text ||
+      (!literal && terminal.snapshot().lines !== lines) || (stillReady && !stillReady())) {
       outcome = 'kept';
       changed();
       return;
     }
     // Who writes reads the answer.
     follow();
-    if (direct()) {
+    if (literal) {
       void post(sessionPath(sid) + '/messages', { content, clientCapabilities: { serverToolApproval: true } });
       return;
     }
     current = { content };
     outcome = 'pending';
-    const left = terminal.submit(content, (result) => finish(result === 'sent' ? 'applied' : result === 'refused' ? 'kept' : 'unconfirmed'));
+    const left = terminal.submit(content, (result) => finish(result === 'sent' ? 'applied' : result === 'refused' ? 'kept' : 'unconfirmed'), stillReady);
     if (!left) finish('kept');
     changed();
   }
@@ -144,6 +159,7 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
     /** What a tap does now: it can take control first. */
     get reach() { return terminal.snapshot().send; },
     get running() { return running() !== undefined; },
+    get stoppable() { return stoppable(); },
     /** The stop left, and the answer has not ended yet. */
     get stopping() { return halt !== undefined && halt.silent === undefined && context().turn?.key === halt.turn; },
     edit(value: string) {
@@ -159,19 +175,20 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
         return;
       }
       outcome = '';
+      const now = context();
       const { lines } = terminal.snapshot();
-      terminal.withControl(() => leave(lines, message), kept, direct() ? fencedEpoch : undefined);
+      terminal.withControl(() => leave(lines, message, now), kept, direct(now) || usesCaptureAdapter(now) ? fencedEpoch : undefined);
       changed();
     },
     /** Stops the answer that goes on, and leaves the draft alone. */
     stop() {
       const turn = running();
-      if (!turn || this.stopping) return;
+      if (!turn || !stoppable() || this.stopping) return;
       forgetHalt();
       outcome = '';
       terminal.withControl(() => {
         // The answer can be over by now: this key would then act on something else.
-        if (running()?.key !== turn.key) { changed(); return; }
+        if (!stoppable() || running()?.key !== turn.key) { changed(); return; }
         const stop: typeof halt = halt = { turn: turn.key };
         const left = terminal.interrupt((result) => {
           if (halt !== stop) return;

@@ -22,7 +22,7 @@ const OTHERS = 'Voir les autres choix du poste';
 const THERE = 'Répondre dans le terminal';
 const NOTHING = 'Rien n’est parti.';
 const SENT = 'Envoyé…';
-const APPLIED = 'Réponse remise à Codex.';
+const APPLIED = 'Réponse remise à Claude.';
 const REFUSED = 'Cette réponse n’a pas été prise. Réponds au terminal.';
 const UNCERTAIN = 'Envoyée, sans confirmation. Regarde le terminal.';
 

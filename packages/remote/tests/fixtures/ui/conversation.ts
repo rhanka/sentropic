@@ -14,8 +14,8 @@ export const readOnly = { ...capabilities, readyForInput: false, literalInput: '
  * The conversation of an open session, without control. `before`: what the person does there while no conversation is known yet.
  * `old`: a browser whose sheets cannot give a field the height of its text.
  */
-export async function conversation(t: TestContext, { says = readOnly, story = [], phone = false, old = false, before }:
-  { says?: Fields; story?: readonly ChatEvent[]; phone?: boolean; old?: boolean; before?: (page: ReturnType<typeof browserFixture>) => void } = {}) {
+export async function conversation(t: TestContext, { agent = 'Claude', says = readOnly, story = [], phone = false, old = false, before }:
+  { agent?: string; says?: Fields; story?: readonly ChatEvent[]; phone?: boolean; old?: boolean; before?: (page: ReturnType<typeof browserFixture>) => void } = {}) {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const f = browserFixture();
   const watched = new Map<Element, () => void>();
@@ -30,7 +30,8 @@ export async function conversation(t: TestContext, { says = readOnly, story = []
   const [socket] = f.sockets;
   const wait = async (ms = 0) => { t.mock.timers.tick(ms); await flow(); await new Promise<void>((resolve) => { f.window.requestAnimationFrame(() => resolve()); }); };
   socket.ready();
-  socket.emit(snapshotPart(1, 'desk', 'a', [work]));
+  const row = { ...work, cliHost: agent };
+  socket.emit(snapshotPart(1, 'desk', 'a', [row]));
   socket.emit(snapshotEnd(2, 'desk', 'a'));
   openConversation(f.root, work.name!).click();
   socket.emit({ ...opened, chatViewRef: 'v'.repeat(32) });
@@ -56,7 +57,7 @@ export async function conversation(t: TestContext, { says = readOnly, story = []
     resized: () => watched.get(field)?.(),
     /** The list says something else of this session. */
     list: (catSeq: number, state: string) => socket.emit({ t: 'cat.delta', ch: 1, catSeq, nodeId: 'desk', removes: [],
-      upserts: [{ ...work, summary: { state } } as unknown as typeof work] }),
+      upserts: [{ ...row, summary: { state } } as unknown as typeof work] }),
     typed: () => socket.sent.filter((record) => record.t === 'term.in').map(({ dataB64 }) => Buffer.from(dataB64, 'base64').toString()),
     async applied(inSeq: number) { socket.emit({ t: 'term.in.ack', ch: 2, inSeq, result: 'applied' }); await wait(RETURN_PAUSE_MS); },
   };

@@ -205,7 +205,8 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     list.hidden = Boolean(active) && !isWide() && !drawer;
     bar.hidden = !active;
     const dual = isWide() && (win?.innerWidth ?? 0) >= 1200;
-    const capture = chat?.captureNotice;
+    const state = active?.snapshot();
+    const capture = state?.refused ? undefined : chat?.captureNotice;
     const captureView = Boolean(capture);
     const chatFirst = captureView || (lastConnState?.controlFromSiteSession === true && !chat?.none);
     const current = pane ?? (available || chatFirst ? 'conversation' : 'terminal');
@@ -217,15 +218,15 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     dismiss.hidden = !drawer || isWide();
     tabs.hidden = dual || chatFirst;
     const session = catalogue.current();
-    const state = active?.snapshot();
+    const showWorkstation = captureView || Boolean(available && session?.agent && session.agent !== 'Claude');
     const needsTerminal = state?.unsure || (available && session?.state === 'waiting' && !pending);
-    toggle.hidden = chatFirst ? detail.hidden && !captureView && !needsTerminal : !dual;
-    toggle.classList.toggle('remote-way', captureView);
+    toggle.hidden = chatFirst ? detail.hidden && !showWorkstation && !needsTerminal : !dual;
+    toggle.classList.toggle('remote-way', chatFirst && showWorkstation);
     for (const { view, tab } of views) {
       tab.setAttribute('aria-pressed', String(view === current));
       tab.classList.toggle('st-contentSwitcher__option--selected', view === current);
     }
-    setText(toggle, chatFirst ? (detail.hidden ? (capture ? 'pane.viewWorkstation' : 'chat.ask.terminal') : 'pane.conversation') :
+    setText(toggle, chatFirst ? (detail.hidden ? (showWorkstation ? 'pane.viewWorkstation' : 'chat.ask.terminal') : 'pane.conversation') :
       detail.hidden ? 'pane.terminal' : 'pane.hideTerminal');
     // Above the conversation, what the session does, as long as its terminal says nothing but who has control.
     const doing = !capture && detail.hidden && state?.resting && session?.state !== 'unknown' ? session?.state : undefined;
