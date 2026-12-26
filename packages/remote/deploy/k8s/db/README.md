@@ -520,6 +520,7 @@ and the cycle must complete before 2027-03-16.
   `pg_restore` the newest dump into `remote`, then run the application migration
   Job. A failed application migration is governed by
   [`../../ROLLBACK-r4.md`](../../ROLLBACK-r4.md), not by this document.
+  For a tier that serves Games, also follow [Restore Games](#restore-games).
 
 ## TODO
 
@@ -567,3 +568,34 @@ canonical feedbacks SQL asset, and invoke `sh games/migrate.sh` in the Job.
 Set `PGHOST`, `PGDATABASE=remote`, and `PGUSER=games_migration`. Build the pod's
 `GAMES_DATABASE_URL` with the runtime role. To rotate, run the same bootstrap
 with fresh passwords, update both credentials, then roll the Games process.
+
+## Restore Games
+
+1. Remove Games from the serving rollout and wait for the Games process and any
+   in-flight writes to drain before replacing Games data. Keep the current
+   erasure-mark bucket available. Use the bucket for this tier, including marks
+   written after the database backup was taken.
+2. On a fresh database cluster, provision the Games roles before restoring the
+   dump so PostgreSQL can restore ownership and grants. The roles bootstrap also
+   creates `games`. When the dump contains that schema, use a clean restore that
+   recreates it from the archive after the roles exist. Run the Games migration
+   after restoring to ensure the current schema and grants are installed.
+3. After the last restore step, rotate the Games database epoch as
+   `games_migration` in the restored `remote` database:
+
+   ```sql
+   UPDATE games.restore_epoch SET nonce = gen_random_uuid() WHERE singleton;
+   ```
+
+   Require one updated row. The worker checks the epoch before admitting
+   database-backed requests. It also checks PostgreSQL startup time and
+   the relation files of the restored account and feedback tables. Stop Games
+   for in-place row replacement throughout the operation, including restores
+   that leave the PostgreSQL process and table files in place.
+4. Start Games with the restored database and the current bucket. Wait for the
+   Games `/readyz` endpoint to return 200 before returning it to service. It
+   returns 503 during erasure replay. Check that a test erasure or withdrawal
+   made after the backup is still absent and that new rating writes succeed.
+
+Keep marks through every restore horizon, including retained offsite backups
+and point-in-time recovery. Games does not expire marks.

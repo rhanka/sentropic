@@ -21,6 +21,16 @@ CREATE TABLE IF NOT EXISTS games.catalog (
   ids jsonb NOT NULL CHECK (jsonb_typeof(ids) = 'array')
 );
 
+CREATE TABLE IF NOT EXISTS games.restore_epoch (
+  singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+  nonce uuid NOT NULL DEFAULT gen_random_uuid(),
+  replay_epoch text,
+  replay_after text
+);
+INSERT INTO games.restore_epoch (singleton) VALUES (true) ON CONFLICT DO NOTHING;
+GRANT SELECT ON games.restore_epoch TO games_runtime;
+GRANT UPDATE (replay_epoch, replay_after) ON games.restore_epoch TO games_runtime;
+
 CREATE TABLE IF NOT EXISTS games.schema_versions (version int PRIMARY KEY);
 SELECT NOT EXISTS (SELECT FROM games.schema_versions WHERE version = 1) AS install_feedbacks \gset
 \if :install_feedbacks
