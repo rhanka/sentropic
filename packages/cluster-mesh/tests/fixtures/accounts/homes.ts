@@ -1,7 +1,7 @@
 // Made-up people with their browsers, over the calls of the pages. Nobody here exists, and no name is needed: a person is two words of a closed list.
 import type { IncomingMessage } from 'node:http';
 import { DatabaseSync } from 'node:sqlite';
-import { createAccounts, type Accounts, type Family, type Friend, type Nickname } from '../../../src/accounts/index.js';
+import { createAccounts, type Accounts, type AccountsOptions, type Family, type Friend, type Nickname } from '../../../src/accounts/index.js';
 
 const path = '/api/games/v1';
 export const minutes = 60_000;
@@ -32,6 +32,11 @@ export class Adult extends Browser {
   constructor(home: Home, readonly subject: string, readonly code: string) { super(home); this.cookies.set('site', subject); }
   id = '';
   async signIn(): Promise<number> { this.cookies.set('site', this.subject); const [status] = await this.call('/session', {}); this.cookies.delete('site'); return status; }
+  async forgot(subject = this.subject): Promise<number> {
+    this.cookies.set('site', subject);
+    try { return (await this.call('/people/forgot', {}))[0]; }
+    finally { this.cookies.delete('site'); }
+  }
   async family(): Promise<Family> { return (await this.call('/family'))[1] as Family; }
   async friends(id: string): Promise<readonly Friend[]> { return (await this.family()).people.find((one) => one.id === id)!.friends; }
   async addChild(nickname: Nickname, code = this.code): Promise<string> { return ((await this.call('/people/child', { nickname, code, declared: true }))[1] as { id: string } | undefined)?.id ?? ''; }
@@ -56,13 +61,13 @@ export class Home {
   onlyKnown: () => boolean = () => false;
   letIn: (person: string) => void = () => undefined;
   readonly accounts: Accounts;
-  constructor(readonly base = new DatabaseSync(':memory:'), invited: Iterable<string> = []) {
+  constructor(readonly base = new DatabaseSync(':memory:'), invited: Iterable<string> = [], options: Partial<AccountsOptions> = {}) {
     for (const number of invited) this.invited.add(number);
     this.accounts = createAccounts({
       base, path, words: [24, 20], isInvited: (number) => this.invited.has(number), changed: () => { this.changed(); }, log: (message) => { this.logs.push(message); },
       onlyKnown: () => this.onlyKnown(), letIn: (person) => { this.letIn(person); },
       signedIn: (request) => Promise.resolve(/(?:^|; )site=([^;]+)/.exec(request.headers.get('cookie') ?? '')?.[1]), now: () => Date.now() + this.shift,
-      noticeVersion: () => this.noticeVersion,
+      noticeVersion: () => this.noticeVersion, childRights: ['scores', 'stars'], allowDeviceRequest: () => true, ...options,
     });
   }
   /** An adult after the first visit: signed in, invited by the owner, with a nickname and a parent's code. */
