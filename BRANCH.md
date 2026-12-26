@@ -25,12 +25,14 @@
   - `.h2a/REPORT-GAMES-HOST.md`
   - `.h2a/REPORT-MERGE.md`
   - `.h2a/REPORT-GAMES-FIX.md`
+  - `.h2a/REPORT-GAMES-FIX-2.md`
   - `package-lock.json`, `api/package-lock.json`
   - `packages/cluster-mesh/package.json`, `packages/cluster-mesh/CHANGELOG.md`
   - `packages/cluster-mesh/src/memory/host-entry.ts`, `packages/cluster-mesh/src/modules/catalog.ts`
   - `packages/cluster-mesh/tests/packaging/fixtures/selected/package*.json`
   - `packages/cluster-mesh/tests/workstation/package-surface.spec.ts`
   - `packages/remote/package.json`
+  - `packages/remote/equivalence.json`
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`, `docker-compose*.yml`, `.cursor/rules/**`, `plan/NN-BRANCH_*.md`
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
@@ -40,9 +42,9 @@
 
 ## Feedback Loop
 
-- [ ] Release condition (finding 3) — integrate the durable session revocation store from auth-hono 0.19.4 (PR #1373) and verify that erase revokes every session for the account across restart and replicas. The Games person mark contains a random account ID and cannot identify an undeclared session or a session whose account row has already been deleted.
+- [ ] Verify durable subject-wide Games session revocation after erasure and central account disablement before public launch. See the Joint README and Games database runbook.
 - [x] BR04-EX1 — narrow the fake IdP input in `packages/auth-hono/tests/__fixtures__/site-login/fake-idp.ts` for the existing Joint typecheck. Test fixture only. Revert with the Joint spec inclusion if needed.
-- [ ] Resolve the unused site-login type import through the auth-hono lane and verify the standard Joint lint gate before merge.
+- [x] BR04-EX2 — Allow auth-hono site-login compatibility fixes, the patch version and changelog. Applies to TypeScript and the linked workspace lock metadata. Roll back together with the Joint source integration if needed.
 
 ## AI Flaky tests
 
@@ -55,7 +57,7 @@
 
 ## UAT Management (in orchestration context)
 
-- [ ] Qualify the integrated branch at the same commit used for UAT.
+- [x] Track integrated-branch UAT in the applicable lot at the same commit as the branch under qualification.
 
 ## Plan / Todo (lot-based)
 
@@ -84,3 +86,12 @@
   - [x] Address review findings 1, 2, 4, 5, 6, 7, 8 and 10 and record validation in `.h2a/REPORT-GAMES-FIX.md`.
   - [x] Run the focused Joint typecheck and `apps/joint/tests/games-host.spec.ts`, `apps/joint/tests/games-data.spec.ts` with one worker in `ENV=test-games-review`.
   - [ ] Qualify the Games database restore runbook in preprod before public launch.
+- [ ] **Lot 6 — Second Games review rework**
+  - [x] Cover post-authentication quotas and operational logs in `apps/joint/tests/games-host.spec.ts`.
+  - [x] Cover restored catalogs, replay logs and queued erasure in `apps/joint/tests/games-data.spec.ts`.
+  - [x] Bump auth-hono to 0.19.6 and align linked lock metadata.
+  - [ ] Lot gate:
+    - [ ] `make -f apps/joint/Makefile typecheck-joint lint-joint test-joint ENV=test-games-fix2-final`
+    - [ ] `make -f packages/remote/Makefile test-remote SCOPE=tests/relocation-equivalence.test.ts ENV=test-games-fix2-remote`
+  - [x] Record release gates for session revocation, ingress limits and bounded erasure replay in the Joint README and Games database runbook.
+  - [x] Record validation and the invitation quota investigation in `.h2a/REPORT-GAMES-FIX-2.md`.

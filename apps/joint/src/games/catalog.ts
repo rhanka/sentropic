@@ -17,9 +17,9 @@ export function readGameIds(raw: string): string[] {
 
 export function catalogSource(path: string) {
   let accepted: string | undefined;
-  return async () => {
+  return async (epoch: string) => {
     const info = await stat(path, { bigint: true });
-    const revision = `${info.ino}:${info.ctimeNs}:${info.mtimeNs}:${info.size}`;
+    const revision = `${epoch}:${info.ino}:${info.ctimeNs}:${info.mtimeNs}:${info.size}`;
     if (revision === accepted) return null;
     const file = await open(path, 'r');
     try {

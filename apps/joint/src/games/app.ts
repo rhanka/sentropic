@@ -1,10 +1,11 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { Hono, type ErrorHandler } from 'hono';
+import { Hono, type ErrorHandler, type MiddlewareHandler } from 'hono';
 import type { SiteLoginSession } from '../../../../packages/auth-hono/src/site-login/types.ts';
 import { createFeedbacksRouter } from '../../../../packages/cluster-mesh/src/feedbacks/router.ts';
 import { createFeedbacksWriteLimiter } from '../../../../packages/cluster-mesh/src/feedbacks/limiter.ts';
 import { FEEDBACKS_GENERIC_MESSAGE } from '../../../../packages/cluster-mesh/src/feedbacks/router-guards.ts';
 import { gamesError as error, mountAccountRoutes } from './account-routes.ts';
+import { gamesErrorDetails } from './error-details.ts';
 import { FeedbackError } from '../../../../packages/cluster-mesh/src/feedbacks/contract.ts';
 import { GamesUnavailable, gamesApp, type Account, type GamesData, type GamesLogin } from './ports.ts';
 
@@ -27,13 +28,19 @@ export function createGamesApp(options: {
   const now = options.now ?? (() => new Date());
   const app = new Hono();
   const log = options.log ?? (() => {});
+  let readinessFailure: string | undefined;
   const actor = new AsyncLocalStorage<{ session: SiteLoginSession | null; account: Account | null }>();
-  const limiter = createFeedbacksWriteLimiter();
+  const limiter = createFeedbacksWriteLimiter({ now: () => now().getTime() });
   const feedbacks = createFeedbacksRouter({
     app: gamesApp, publicOrigin, storage: data.opinions, now,
     ignoreUnknownRatingFields: true,
     publicTexts: false, moderationBatchLimit: 50,
-    limiter: { consume: (accountId) => limiter.consume(actor.getStore()?.session?.userId ?? accountId) },
+    limiter: {
+      async consume() {
+        const subject = actor.getStore()?.session?.userId;
+        return subject ? limiter.consume(subject) : false;
+      },
+    },
     authority: {
       // The namespace also needs a distinct signed-in identity before age declaration.
       identify: async () => {
@@ -54,7 +61,9 @@ export function createGamesApp(options: {
     if (cause instanceof FeedbackError) return error(context, cause.code, cause.status as 400);
     if (cause instanceof GamesUnavailable) return error(context, 'unavailable', 503);
     if (context.req.path === '/readyz') {
-      log('Games readiness check failed');
+      const details = gamesErrorDetails(cause);
+      if (details !== readinessFailure) log(`Games readiness check failed (${details})`);
+      readinessFailure = details;
       return error(context, 'unavailable', 503);
     }
     return error(context, 'internal', 500);
@@ -66,47 +75,33 @@ export function createGamesApp(options: {
   app.use('*', async (context, next) => {
     context.header('Cache-Control', 'no-store');
     await next();
-    // Route templates are registered by Games. Never log the URL or error object.
+    // Route templates are registered by Games.
     if (context.res.status === 500 || context.res.status === 502) {
-      log(`Games request failed at ${context.req.routePath}`);
+      const details = context.error ? ` (${gamesErrorDetails(context.error)})` : '';
+      log(`Games request failed at ${context.req.routePath}${details}`);
     }
   });
   app.get('/healthz', (context) => context.body(null, 200));
   app.get('/readyz', async (context) => {
     await data.ready(false);
+    readinessFailure = undefined;
     return context.body(null, 200);
-  });
-
-  // Gate anonymous traffic without trusting forwarded addresses. Account routes
-  // also apply their own per-account budgets once the session is verified.
-  const budgets = new Map(Object.entries({
-    'GET /auth/login': 120, 'GET /auth/callback': 120, 'POST /auth/logout': 120,
-    [`POST ${api}/me/age`]: 300,
-    [`GET ${api}/me/export`]: 120,
-    [`POST ${api}/me/erase`]: 120,
-    [`POST ${api}/session/end`]: 300,
-    [`GET ${opinions}/aggregates`]: 300,
-  }).map(([route, limit]) => [route, createFeedbacksWriteLimiter({ limit, now: () => now().getTime() })]));
-  app.use('*', async (context, next) => {
-    const method = context.req.method === 'HEAD' ? 'GET' : context.req.method;
-    const budget = budgets.get(`${method} ${context.req.path}`);
-    if (budget && !await budget.consume('all')) return error(context, 'rate_limited', 429);
-    return next();
   });
 
   app.get('/auth/login', (c) => login.route(c.req.raw));
   app.get('/auth/callback', (c) => login.route(c.req.raw));
   app.get('/auth/logout', (c) => login.route(c.req.raw));
-  app.post('/auth/logout', (c) => login.route(c.req.raw));
 
-  app.use(`${api}/*`, async (context, next) => {
+  const requirePostOrigin: MiddlewareHandler = async (context, next) => {
     const request = context.req.raw;
     if (request.method === 'POST' && request.headers.get('origin') !== publicOrigin) {
       context.res = error(context, 'origin_mismatch', 403);
       return;
     }
     await next();
-  });
+  };
+  app.use(`${api}/*`, requirePostOrigin);
+  app.use('/auth/logout', requirePostOrigin);
 
   app.use(`${opinions}/*`, async (context, next) => {
     const call = `${context.req.method} ${context.req.path}`;
@@ -120,6 +115,11 @@ export function createGamesApp(options: {
       return;
     }
     const session = await login.readSession(context.req.raw);
+    if (session && (context.req.method === 'PUT' || context.req.method === 'DELETE') &&
+        context.req.raw.headers.get('origin') !== publicOrigin) {
+      context.res = context.json({ code: 'origin_mismatch', message: FEEDBACKS_GENERIC_MESSAGE }, 403);
+      return;
+    }
     if (session) await data.ready(false);
     const account = session ? await data.find(session.userId) : null;
     await actor.run({ session, account }, next);
