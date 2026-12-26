@@ -33,7 +33,6 @@ check-joint-env:
 # Two suites run the real products. Each product is installed in a volume named after ENV,
 # mounted read-only for the suite, and removed at the end, on failure too.
 # Remote comes from its published image: the bytes the joint image starts from.
-JOINT_REMOTE_IMAGE ?= ghcr.io/rhanka/sentropic-apps-remote@sha256:a9065829c7554f5c1599fcaf64663d12b6f2d09ae473ec1d54fcf57f39c2bf21
 JOINT_PAGES_VOLUME = joint-pages-$(ENV)
 JOINT_REMOTE_VOLUME = joint-remote-$(ENV)
 JOINT_WITH_PAGES = $(filter %/pages-alone.test.ts %/remote-real.test.ts,$(JOINT_TESTS))

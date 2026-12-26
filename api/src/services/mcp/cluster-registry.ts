@@ -7,8 +7,8 @@ import { MCP_SCOPES } from '@sentropic/mcp-auth';
 
 // W0-close.d #702, published-tuple-2026-10-26.json profile.compiledDigest.
 const APP_P1_PROFILE_DIGEST = '9d21623107192b42e683d4712c69093ed19f1498e406d199c4fe3153394cba11';
-// APP-P1 includes the artifacts provider version (0.2.36) in its digest. The four tool definitions are unchanged.
-export const APP_P1_MANIFEST_DIGEST = '3d859d1bd29ed1c386b57ec31c0e6204484426bf3bb3cfbcd0a265679f89df8b';
+// APP-P1 includes the artifacts provider version (0.2.37) in its digest. The four tool definitions are unchanged.
+export const APP_P1_MANIFEST_DIGEST = '3e0fe61279b5491b4af22a29b2fe1baac5d786ea29995b3c40fbd8134f9539c8';
 
 /**
  * Engram memory provider identity compiled into the same plan as the artifacts provider
