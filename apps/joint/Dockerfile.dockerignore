@@ -7,4 +7,8 @@
 !packages/pages/shell/svelte
 !apps/joint/package.json
 !apps/joint/src
+!packages/auth-hono/src/site-login
+!packages/auth-hono/src/oauth/confidential-client.ts
+!packages/auth-hono/src/oauth/crypto-utils.ts
+!packages/cluster-mesh/src/feedbacks
 **/node_modules

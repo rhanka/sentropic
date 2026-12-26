@@ -1,4 +1,5 @@
 import { isAbsolute } from 'node:path';
+import { gamesVariables } from './games/settings.ts';
 
 export type FunctionName = 'pages' | 'remote' | 'games';
 type Environment = Record<string, string | undefined>;
@@ -44,12 +45,14 @@ const sharedVariables = ['HOME', 'NODE_ENV', 'TZ'];
 const hostVariables = new Set([
   'JOINT_FUNCTIONS', 'JOINT_HEALTH_PORT', 'JOINT_PAGES_ROOT', 'JOINT_PAGES_PORT', 'JOINT_PAGES_MEMORY_MB',
   'JOINT_PAGES_MEMORY_CUT_MB', 'JOINT_REMOTE_ROOT', 'JOINT_REMOTE_MEMORY_MB', 'JOINT_REMOTE_MEMORY_CUT_MB',
-  'JOINT_GAMES_PORT', 'JOINT_GAMES_ALLOW_PLACEHOLDER',
+  'JOINT_GAMES_PORT',
 ]);
 
 const isPages = (name: string) => pagesVariables.includes(name);
 // Remote refuses unknown REMOTE_* names and TRUSTED_PROXY_CIDRS itself: it must see them to do so.
 const isRemote = (name: string) => name.startsWith('REMOTE_') || name === 'TRUSTED_PROXY_CIDRS';
+const isGames = (name: string) => name.startsWith('GAMES_');
+const allowedGames = new Set<string>(gamesVariables);
 
 function invalid(name: string, reason: string): never {
   throw new Error(`Invalid joint configuration: ${name} ${reason}`);
@@ -89,7 +92,7 @@ function readFunctions(env: Environment): FunctionName[] {
 }
 
 /**
- * Reads the configuration, then removes Pages and Remote settings from `env`:
+ * Reads the configuration, then removes function-specific settings from `env`:
  * from here on only the supervisor's memory holds them, for restarts.
  */
 export function takeJointConfig(env: Environment): JointConfig {
@@ -114,7 +117,9 @@ export function takeJointConfig(env: Environment): JointConfig {
       const port = integer(env, 'JOINT_GAMES_PORT', 8082);
       const own: Record<string, string> = { GAMES_PORT: String(port) };
       if (env.NODE_ENV !== undefined) own.NODE_ENV = env.NODE_ENV;
-      if (env.JOINT_GAMES_ALLOW_PLACEHOLDER === '1') own.GAMES_ALLOW_PLACEHOLDER = '1';
+      for (const [name, value] of Object.entries(env)) {
+        if (allowedGames.has(name) && value !== undefined) own[name] = value;
+      }
       return { name: 'games', port, memoryMb: 128, memoryCutMb: 256, env: own };
     },
   };
@@ -132,7 +137,7 @@ export function takeJointConfig(env: Environment): JointConfig {
   if (gamesPort !== undefined && remotePorts.includes(gamesPort)) invalid('JOINT_GAMES_PORT', 'is already used by Remote');
   const unknown = Object.keys(env).filter((name) => name.startsWith('PAGES_') && !isPages(name)).sort();
   for (const name of Object.keys(env)) {
-    if (isPages(name) || isRemote(name) || unknown.includes(name)) delete env[name];
+    if (isPages(name) || isRemote(name) || isGames(name) || unknown.includes(name)) delete env[name];
   }
   return { functions, healthPort, unknown };
 }
