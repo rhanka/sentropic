@@ -314,8 +314,6 @@ test('should show the line where a person writes when their keyboard takes a hal
   await frame.tap();
   assert.equal(await page.evaluate(() => document.activeElement!.className), 'xterm-helper-textarea');
   await page.setViewportSize({ width: 412, height: 480 });
-  // The browser of a phone does this by itself once the keyboard is there: it shows the place where a letter goes.
-  await page.evaluate(() => document.activeElement!.scrollIntoView({ block: 'nearest' }));
   await drawn();
   assert.equal((await seen('>')).whole, true, 'the keyboard is there');
   await shot('phone-terminal-keyboard');
