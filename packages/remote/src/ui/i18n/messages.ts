@@ -1,3 +1,14 @@
+export const paneSignLabels = {
+  en: {
+    halted: 'All work halted', blocking: 'Work partially halted', awaiting: 'Decision needed',
+    success: 'Running', neutral: 'Idle', info: 'Waiting', warning: 'Paused', error: 'Stopped or failed',
+  },
+  fr: {
+    halted: 'Tout est à l’arrêt', blocking: 'Travail partiellement à l’arrêt', awaiting: 'Décision requise',
+    success: 'En cours', neutral: 'Inactif', info: 'En attente', warning: 'En pause', error: 'Arrêt ou échec',
+  },
+} as const;
+
 // Every text a person can read or hear on a Remote screen, in both languages. `satisfies`
 // refuses a key without one of them, and `tests/ui-language.test.ts` a visible text written
 // anywhere else under `src/ui`. `{name}` marks a value.

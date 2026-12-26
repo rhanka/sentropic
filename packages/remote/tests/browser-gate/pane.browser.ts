@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
-import { messages } from '../../src/ui/i18n/messages.ts';
+import { messages, paneSignLabels } from '../../src/ui/i18n/messages.ts';
 import { PHONE, liveBrowser, swipe } from '../fixtures/live/chromium.ts';
 import { workstation } from '../fixtures/live/peers.ts';
 import { tape } from '../fixtures/ui/tape.ts';
@@ -298,7 +298,7 @@ for (const theme of ['light', 'dark'] as const) for (const device of ['phone', '
     const fixtureModule = fileURLToPath(import.meta.resolve('@sentropic/chat-ui/pane'));
     await page.route('**' + modulePath, route => route.fulfill({ path: fixtureModule, contentType: 'text/javascript' }));
 
-    await page.evaluate(async ({ modulePath, fixture }) => {
+    await page.evaluate(async ({ modulePath, fixture, signLabels }) => {
       const { buildPaneTree, mountPortfolioPane, rowsForScope } =
         await import(modulePath) as typeof import('@sentropic/chat-ui/pane');
       const host = document.querySelector('.remote-pane')!;
@@ -328,7 +328,7 @@ for (const theme of ['light', 'dark'] as const) for (const device of ['phone', '
           title: '', navigation: 'Portefeuilles', expand: 'Développer', collapse: 'Réduire',
           open: 'Ouvrir la conversation', resize: 'Redimensionner la zone d’activité',
           decisions: 'Décisions', tracking: 'Suivi',
-          decisionsUnavailable: 'Décisions indisponibles', trackingUnavailable: 'Suivi indisponible',
+          decisionsUnavailable: 'Décisions indisponibles', trackingUnavailable: 'Suivi indisponible', signLabels,
         },
         onToggle(key, show) {
           expanded = show ? [...expanded, key] : expanded.filter(item => item !== key);
@@ -343,7 +343,7 @@ for (const theme of ['light', 'dark'] as const) for (const device of ['phone', '
           pane.update(activity());
         },
       });
-    }, { modulePath, fixture: engineeringPane });
+    }, { modulePath, fixture: engineeringPane, signLabels: paneSignLabels.fr });
 
     const conductor = target.locator('[data-row="agent:dev/sent-tech-design-system/Menu au clavier"] > .line')
       .locator('.st-agentRow[data-decision="blocking"]');
@@ -376,6 +376,10 @@ test('should show today’s workstation catalogue without enriching the received
   await pane.getByRole('button', { name, exact: true }).waitFor();
   await pane.getByText(messages['pane.decisionsUnavailable'].fr, { exact: true }).waitFor();
   assert.equal(await pane.locator('.st-agentRow__role:visible').count(), 0);
+  const row = pane.getByRole('button', { name, exact: true });
+  assert.equal(await row.locator('[data-sign], .st-chatSessionList__sign').count(), 1);
+  assert.equal(await row.getByRole('img', { name: messages['work.idle'].fr, exact: true }).count(), 1);
+  assert.ok(await row.getAttribute('aria-describedby'));
   await page.evaluate(() => document.fonts.ready.then(() => undefined));
   await page.screenshot({ path: '/shots/today-workstation-fr-light.png', animations: 'disabled' });
 });

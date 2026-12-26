@@ -1,6 +1,7 @@
 <script lang="ts">
   import { Badge, ScopePanel } from '@sentropic/design-system-svelte';
   import type { PaneWords } from './props.js';
+  import { decisionSignal } from './tree.js';
   import type { ActiveTab, PaneRow, PaneScope } from './types.js';
   /**
    * Pane read model (DESIGN state section). `loading` and `partial` are pane-owned
@@ -24,12 +25,13 @@
       ? { kind: 'workspace' as const, id: `${scope.tenantId}/${scope.workspaceId}` }
       : { kind: 'agent' as const, id: `${scope.tenantId}/${scope.workspaceId}/${scope.agentRef}` });
   // ScopePanel only marks qualified decisions: unqualified rows stay out of the answer list.
-  const qualified = $derived(decisions
-    .filter((r) => r.impact === 'blocking' || r.impact === 'awaited')
-    .map((r) => ({ id: r.id, title: r.title, severity: (r.impact === 'blocking' ? 'blocking' : 'awaiting') as 'blocking' | 'awaiting' })));
+  const qualified = $derived(decisions.flatMap((r) => {
+    const severity = decisionSignal(r.impact);
+    return severity === null ? [] : [{ id: r.id, title: r.title, severity }];
+  }));
   // F7: undetermined rows are still listed (readable dossier, no answer action).
   // DS ScopeDecision has no undetermined severity, so they render here.
-  const unqualified = $derived(decisions.filter((r) => r.impact !== 'blocking' && r.impact !== 'awaited'));
+  const unqualified = $derived(decisions.filter((r) => decisionSignal(r.impact) === null));
   const tracks = $derived(tracking.map((r) => ({ id: r.id, title: r.title, state: r.state ?? (words ? "" : "open") })));
   // Owner 01/12: done/cancelled tracking hides by default under an expandable
   // group; only open items reach the DS panel. Every other state (including
@@ -105,7 +107,7 @@
       </p>
     {/if}
     {#key words ? ref.id : ''}
-      <ScopePanel scope={{ ...ref, label: scopeLabel }} {activeTab} decisions={qualified} tracking={openTracks} sourceState={forPanel} onTabChange={(t) => onTabChange?.(t)} onAnswer={(id) => onAnswer?.(id)} onOpenDossier={(id) => onOpenDossier?.(id)} />
+      <ScopePanel scope={{ ...ref, label: scopeLabel }} {activeTab} decisions={qualified} tracking={openTracks} sourceState={forPanel} decisionLabels={words?.signLabels} onTabChange={(t) => onTabChange?.(t)} onAnswer={(id) => onAnswer?.(id)} onOpenDossier={(id) => onOpenDossier?.(id)} />
     {/key}
     {#if activeTab === 'tracking' && sourceState !== 'unavailable' && finishedTracks.length > 0}
       <section class="paneDone" aria-label="Éléments faits ou annulés">

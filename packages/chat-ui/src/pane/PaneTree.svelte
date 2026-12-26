@@ -101,6 +101,8 @@
       const main = row.querySelector<HTMLButtonElement>(".st-agentRow__main");
       if (main) {
         main.setAttribute("aria-label", node.label);
+        // Painted session rows already carry the host's measured state and description.
+        if (node.renderSession) main.querySelector('.st-paneSign')?.remove();
         node.renderSession?.(main);
       }
     }
@@ -135,10 +137,11 @@
 
 {#snippet row(node: PaneItem)}
   <li data-row={node.key} class:remote={Boolean(words)}>
-    {#if words && node.kind === 'agent' && (node.role !== null || node.renderSession)}
+    {#if words && node.kind === 'agent' && (node.role !== null || node.renderSession || words.signLabels)}
     <div class="line" class:leaf={!node.children.length}
       class:unknownRole={!node.role} class:painted={Boolean(node.renderSession)} use:decorate={{ node, words, expanded: open(node.key) }}>
       <AgentRow name={node.label} role={node.role ?? undefined} status={node.status ?? "neutral"}
+        signLabels={words.signLabels}
         childCount={node.childCount} decision={open(node.key) || !node.children.length ? node.own : node.decision} pinned={node.pinned} expanded={open(node.key)}
         selected={selectedKey === node.key} onActivate={() => activateAgent(node)}
         onToggle={show => { if (!show) pendingFocus = node.key; onToggle?.(node.key, show); }}
