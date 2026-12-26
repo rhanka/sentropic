@@ -4,7 +4,7 @@
   "private": true,
   "description": "Sentropic Remote control product: server, broker, catalogue, terminal UI and audit sinks (relocated from sentropic-apps apps/remote at b0a2fcc) and its Cluster Mesh feature (RC1 + RC2).",
   "type": "module",
-  "license": "MIT",
+  "license": "Apache-2.0",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/rhanka/sentropic.git",
