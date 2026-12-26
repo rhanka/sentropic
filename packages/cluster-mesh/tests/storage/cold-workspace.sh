@@ -142,11 +142,16 @@ case "$CM_ACTION" in
       node tests/engram-memory/package-contract.mjs
       consumer=$(mktemp -d)
       npm pack --loglevel error --pack-destination "$consumer" >/dev/null
+      if [ -n "${CI_PACKAGE_CANDIDATES:-}" ]; then
+        (cd /source && node scripts/ci/package-candidate.mjs copy "$CI_PACKAGE_CANDIDATES" contracts "$consumer")
+      else
+        (cd ../contracts && npm pack --loglevel error --pack-destination "$consumer" >/dev/null)
+      fi
       cp -R tests "$consumer/tests"
       cd "$consumer"
       # TEMPORARY (BRP5-EX2, GHSA-wp8c-jm64-5g84): remove once engram publishes on parse5 >= 8.1.1.
       printf '%s\n' '{"private":true,"type":"module","overrides":{"@sentropic/engram":{"parse5":"8.1.1"}}}' > package.json
-      node /source/scripts/ci/locked-consumer.mjs --ignore-scripts --no-audit --no-fund ./sentropic-cluster-mesh-*.tgz \
+      node /source/scripts/ci/locked-consumer.mjs --ignore-scripts --no-audit --no-fund ./sentropic-cluster-mesh-*.tgz ./sentropic-contracts-*.tgz \
         @sentropic/engram@0.36.0 vitest@4.1.5 pg@8.22.0 >/dev/null
       # Fixture relative paths target installed declarations/runtime/assets.
       # No checkout sources are copied into this consumer.
