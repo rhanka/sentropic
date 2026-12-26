@@ -4,7 +4,7 @@
   "private": true,
   "description": "Local speech-to-text registry adapter (r3 L3): isolated faster-whisper worker, rolling windows/VAD, independently pinned tiny/base profiles. UNPUBLISHED — npm publication deferred to Lp0/Lp1.",
   "type": "module",
-  "license": "MIT",
+  "license": "Apache-2.0",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/rhanka/sentropic.git",
