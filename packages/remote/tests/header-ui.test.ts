@@ -4,13 +4,13 @@ import type { TestContext } from 'node:test';
 import { siteHeader } from '../src/ui/shell/header.ts';
 import { browserFixture, button, speak } from './fixtures/ui/browser.ts';
 
-function mount(t: TestContext, options: { organisation?: string; signOut?: () => Promise<boolean> } = {}) {
+function mount(t: TestContext, options: { email?: string; organisation?: string; signOut?: () => Promise<boolean> } = {}) {
   const { root, window } = browserFixture();
   t.after(() => window.happyDOM.close());
   const calls: string[] = [];
   window.document.documentElement.lang = 'en';
   const header = siteHeader(root.ownerDocument, {
-    email: 'marie.curie@example.org', organisation: options.organisation,
+    email: options.email ?? 'marie.curie@example.org', organisation: options.organisation,
     stop() { calls.push('stop'); },
     localize() { calls.push('localize'); },
     signOut: options.signOut ?? (async () => { calls.push('signOut'); return false; }),
@@ -48,6 +48,11 @@ test('a language is chosen in the bar, and given back to the browser', (t) => {
   assert.deepEqual([documentElement.lang, window.localStorage.getItem('locale'), opener('language-choices').textContent], ['en', null, 'EN']);
   assert.deepEqual(calls, ['localize', 'localize']);
   header.dispose();
+});
+
+test('an account without an email uses the design system’s default initial', (t) => {
+  const { opener } = mount(t, { email: '' });
+  assert.equal(opener('account-actions').textContent, 'U');
 });
 
 test('a menu closes with Escape or a touch elsewhere, and gives the focus back', (t) => {

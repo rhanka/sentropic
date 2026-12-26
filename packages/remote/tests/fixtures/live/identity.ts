@@ -22,6 +22,7 @@ export function identityProvider(options: IdentityOptions) {
     const now = Math.floor(Date.now() / 1000);
     const input = [{ alg: 'EdDSA', kid: 'live-1', typ: 'JWT' }, {
       iss: issuer, aud: clientId, sub: options.subject, tid: options.tenantId, jti: randomUUID(), nonce,
+      email: 'camille.martin@example.test', email_verified: true,
       acr: 'urn:sentropic:loa:passkey-fresh', amr: ['hwk', 'user', 'mfa'], auth_time: authTime, iat: now, exp: now + 600,
     }].map((part) => base64url(JSON.stringify(part))).join('.');
     return `${input}.${sign(null, Buffer.from(input), keys.privateKey).toString('base64url')}`;
