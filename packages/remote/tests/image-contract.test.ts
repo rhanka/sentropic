@@ -132,10 +132,10 @@ test('Remote package lock agrees with the manifest and pins package integrity', 
         assert.equal(lock.packages['node_modules/' + name].version, '0.19.2');
       } else if (name === '@sentropic/pane-design-system-svelte') {
         // The optional Cluster Mesh peer keeps its own 0.34 range. The page has a direct, exact alias.
-        assert.equal(version, 'npm:@sentropic/design-system-svelte@0.74.0');
+        assert.equal(version, 'npm:@sentropic/design-system-svelte@0.75.1');
         const pane = lock.packages['node_modules/' + name];
         assert.equal(pane.name, '@sentropic/design-system-svelte');
-        assert.equal(pane.version, '0.74.0');
+        assert.equal(pane.version, '0.75.1');
       } else assert.equal(lock.packages['node_modules/' + name]?.version, version, name);
     }
   }

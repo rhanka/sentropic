@@ -67,8 +67,8 @@ if (runtimes.length !== 1) throw new Error(`the pane needs one Svelte runtime, f
 const used = Object.entries(output.inputs).filter(([, { bytesInOutput }]) => bytesInOutput > 0).map(([path]) => resolve(root, path));
 const roots = new Set(used.flatMap(path => path.match(/^.*\/node_modules\/@sentropic\/(?:pane-)?design-system-svelte(?=\/)/u)?.[0] ?? []));
 const ds = JSON.parse(await readFile(join(designSystem, 'package.json'), 'utf8'));
-if (roots.size !== 1 || !roots.has(resolve(designSystem)) || ds.name !== '@sentropic/design-system-svelte' || ds.version !== '0.74.0') {
-  throw new Error('Expected one design-system-svelte 0.74.0 in the pane, found ' + [...roots].join(', '));
+if (roots.size !== 1 || !roots.has(resolve(designSystem)) || ds.name !== '@sentropic/design-system-svelte' || ds.version !== '0.75.1') {
+  throw new Error('Expected one design-system-svelte 0.75.1 in the pane, found ' + [...roots].join(', '));
 }
 console.log('Pane design system:', ...roots, ds.version);
 const styled = used.filter((path) => sheets.has(path));
