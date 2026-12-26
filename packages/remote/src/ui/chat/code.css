@@ -204,7 +204,7 @@ st-chat-composer p:empty { padding: 0; position: absolute; }
   position: relative;
 }
 #remote-root st-chat-code-workspace > #main-panel { inline-size: 100%; }
-#terminal-panel { --remote-share: 44dvh; --remote-frame: clamp(12rem, var(--remote-share), 42rem); overscroll-behavior: contain; }
+#terminal-panel { --remote-share: calc(var(--remote-viewport-height, 100dvh) * .44); --remote-frame: clamp(12rem, var(--remote-share), 42rem); overscroll-behavior: contain; }
 @media (min-width: 48rem) { #terminal-panel { --remote-share: 56dvh; } }
 /* With a part of a pixel in its height, the frame would never be at its very end: the first pull of a finger there would
    do nothing, instead of moving the page on to the field. */
