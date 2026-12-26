@@ -1,3 +1,28 @@
+# Feature: Shared header for Pages and Remote (feat/shared-header)
+
+## Objective
+- [ ] Use one private Svelte header for the approved Pages and Remote compositions.
+
+## Branch Scope Boundaries
+- **Allowed Paths**:
+  - `BRANCH.md`
+  - `Makefile`
+  - `package-lock.json`
+  - `packages/site-header/**`
+  - `packages/pages/**`
+  - `packages/remote/**`
+- **Forbidden Paths**:
+  - `docker-compose*.yml`
+  - `.cursor/rules/**`
+
+## Feedback Loop
+- [x] `BRSH-EX1` — Include the private header package in the existing standalone image and test build contexts. No runtime installation. Revert the context changes to roll back with the shared imports.
+
+## Plan / Todo
+- [ ] Assemble the private header and wire Pages first.
+- [ ] Merge the completed Remote screen branch, then mount the same header.
+- [ ] Verify phone captures in French with both color schemes.
+
 # Feature: Read, answer and restart Claude sessions from Remote (`feat/remote-phone-answers-0530`)
 
 ## Objective
