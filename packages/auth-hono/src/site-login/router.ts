@@ -13,7 +13,7 @@ import {
 } from './crypto.js';
 import { sanitizeReturnTo, verifyExactOrigin } from './origin-guard.js';
 import { createOidcClient, type OidcClient } from './oidc-client.js';
-import { createMemorySiteSessionRevocationStore } from './revocation-store.js';
+import { withStoreDeadline } from './store-deadline.js';
 import type {
   BeginStepUpInput,
   ConsumedStepUpJtiRecord,
@@ -165,6 +165,11 @@ export const resolvePolicy = (policy: SiteLoginPolicy): ResolvedSiteLoginPolicy 
 
 type IdTokenPayload = Record<string, unknown>;
 
+interface LocalRevocation {
+  expiresAt: number;
+  notification?: Promise<boolean>;
+}
+
 export const createSiteLogin = (input: SiteLoginPolicy): SiteLoginHandle => {
   const policy = resolvePolicy(input);
   const oidc: OidcClient = createOidcClient({ fetchImpl: policy.fetchImpl, issuer: policy.issuer });
@@ -190,7 +195,21 @@ export const createSiteLogin = (input: SiteLoginPolicy): SiteLoginHandle => {
   const authorizations = new Map<string, StepUpAuthorization>();
   /** Immutable 8 h cap carried over from login, used to clamp authorizations. */
   const sessionExpiryOf = new Map<string, number>();
-  const revocations = policy.sessionRevocationStore ?? createMemorySiteSessionRevocationStore(policy.now);
+  const revocations = policy.sessionRevocationStore;
+  const localRevocations = new Map<string, LocalRevocation>();
+  const isLocallyRevoked = (id: string): boolean => (localRevocations.get(id)?.expiresAt ?? -Infinity) > policy.now();
+  const isDurablyRevoked = (id: string): Promise<boolean> =>
+    revocations ? withStoreDeadline(() => revocations.isRevoked(id)) : Promise.resolve(false);
+  const isSessionRevoked = async (id: string): Promise<boolean> =>
+    isLocallyRevoked(id) || await isDurablyRevoked(id);
+
+  const getLiveAuthorization = (key: string): StepUpAuthorization | undefined => {
+    const authorization = authorizations.get(key);
+    if (!authorization) return undefined;
+    if (authorization.expiresAt > policy.now()) return authorization;
+    authorizations.delete(key);
+    return undefined;
+  };
 
   const nowSeconds = (): number => Math.floor(policy.now() / 1000);
   const openSealed = <T>(value: string | null, typ: SealedCookieType): Promise<T | null> =>
@@ -249,7 +268,7 @@ export const createSiteLogin = (input: SiteLoginPolicy): SiteLoginHandle => {
    * shape: a sealed payload that is not a well-formed session — including a
    * pending-ceremony cookie replayed in the session slot — resolves `null`.
    */
-  const readSessionOrThrow = async (request: Request): Promise<SiteLoginSession | null> => {
+  const openSessionCookie = async (request: Request): Promise<SiteLoginSession | null> => {
     const session = await openSealed<SiteLoginSession>(readSingleCookie(request, policy.cookieName), 'session');
     if (
       !session ||
@@ -260,12 +279,18 @@ export const createSiteLogin = (input: SiteLoginPolicy): SiteLoginHandle => {
     ) {
       return null;
     }
+    return session;
+  };
+
+  const readSessionOrThrow = async (request: Request): Promise<SiteLoginSession | null> => {
+    const session = await openSessionCookie(request);
+    if (!session) return null;
     try {
-      if (await revocations.isRevoked(session.siteSessionId)) return null;
+      if (await isSessionRevoked(session.siteSessionId)) return null;
     } catch {
       throw new SessionRevocationStoreError();
     }
-    return session.expiresAt > policy.now() ? session : null;
+    return session.expiresAt > policy.now() && !isLocallyRevoked(session.siteSessionId) ? session : null;
   };
 
   /** Shared IdP claim gate for both the login and the step-up callbacks. */
@@ -391,7 +416,6 @@ export const createSiteLogin = (input: SiteLoginPolicy): SiteLoginHandle => {
       status: 303,
     });
     response.headers.append('set-cookie', cookieDeletion(policy.preauthCookieName));
-    sessionExpiryOf.set(session.siteSessionId, session.expiresAt);
     return response;
   };
 
@@ -455,6 +479,10 @@ export const createSiteLogin = (input: SiteLoginPolicy): SiteLoginHandle => {
       tenantId: policy.tenantId,
       userId: session.userId,
     };
+    if (isLocallyRevoked(session.siteSessionId) || session.expiresAt <= policy.now()) {
+      return errorResponse('unauthenticated', 401, { 'set-cookie': cookieDeletion(stepUpCookieName) });
+    }
+    sessionExpiryOf.set(session.siteSessionId, session.expiresAt);
     proofStore.set(proof.jti, proof);
 
     const response = new Response(null, {
@@ -551,33 +579,45 @@ export const createSiteLogin = (input: SiteLoginPolicy): SiteLoginHandle => {
 
     let session: SiteLoginSession | null;
     try {
-      session = await readSessionOrThrow(request);
+      session = await openSessionCookie(request);
     } catch (error) {
       return sessionReadError(error);
     }
     if (!session) return errorResponse('unauthenticated', 401);
 
-    try {
-      await revocations.revoke(session.siteSessionId, session.expiresAt);
-    } catch {
-      // Keep the cookie available for a retry.
-      return errorResponse('session_revocation_unavailable', 503);
+    const { siteSessionId, expiresAt } = session;
+    const now = policy.now();
+    for (const [id, revocation] of localRevocations) {
+      if (revocation.expiresAt <= now) localRevocations.delete(id);
     }
-    clearStepUpState(session.siteSessionId);
+    const local = localRevocations.get(siteSessionId) ?? { expiresAt };
+    local.expiresAt = Math.max(local.expiresAt, expiresAt);
+    localRevocations.set(siteSessionId, local);
+    clearStepUpState(siteSessionId);
+
+    // Retries share local teardown and only repeat it if the hook failed.
+    const notify = policy.onLogout;
+    const notification = local.notification ??= notify
+      ? Promise.resolve().then(() => notify(siteSessionId, session)).then(() => true, () => false)
+      : Promise.resolve(true);
+    let persisted = true;
+    try {
+      if (revocations && !await isDurablyRevoked(siteSessionId)) {
+        await withStoreDeadline(() => revocations.revoke(siteSessionId, expiresAt));
+      }
+    } catch {
+      persisted = false;
+    }
+    const notified = await notification;
+    if (!notified && local.notification === notification) delete local.notification;
+    if (!persisted) return errorResponse('session_revocation_unavailable', 503);
+
     const headers = {
       'cache-control': 'no-store',
       location: '/',
       'set-cookie': cookieDeletion(policy.cookieName),
     };
-    if (policy.onLogout) {
-      try {
-        await policy.onLogout(session.siteSessionId, session);
-      } catch {
-        // The revocation and cookie deletion above still apply; the failure
-        // is surfaced instead of silently failing open.
-        return errorResponse('logout_hook_failed', 500, headers);
-      }
-    }
+    if (!notified) return errorResponse('logout_hook_failed', 500, headers);
 
     return new Response(null, { headers, status: 303 });
   });
@@ -675,7 +715,7 @@ export const createSiteLogin = (input: SiteLoginPolicy): SiteLoginHandle => {
     consumeStepUpProof: async (input) => {
       if (!isValidBinding(input.binding)) return { code: 'step-up-required', ok: false };
       try {
-        if (await revocations.isRevoked(input.siteSessionId)) return { code: 'step-up-required', ok: false };
+        if (await isSessionRevoked(input.siteSessionId)) return { code: 'step-up-required', ok: false };
       } catch {
         return { code: 'step-up-store-unavailable', ok: false };
       }
@@ -719,11 +759,13 @@ export const createSiteLogin = (input: SiteLoginPolicy): SiteLoginHandle => {
           : { code: 'step-up-required', ok: false };
       }
 
-      if (proof.expiresAt <= policy.now()) {
+      const expiresAt = Math.min(proof.expiresAt, sessionExpiryOf.get(input.siteSessionId) ?? 0);
+      if (expiresAt <= policy.now()) {
         proofStore.delete(proof.jti); // prune the expired proof
         return { code: 'step-up-expired', ok: false };
       }
-      if (!policy.stepUpJtiStore) return { code: 'step-up-store-unavailable', ok: false };
+      const jtiStore = policy.stepUpJtiStore;
+      if (!jtiStore) return { code: 'step-up-store-unavailable', ok: false };
 
       const consumedAtMs = policy.now();
       const record: ConsumedStepUpJtiRecord = {
@@ -735,14 +777,16 @@ export const createSiteLogin = (input: SiteLoginPolicy): SiteLoginHandle => {
         targetId: proof.targetId,
         userId: proof.userId,
       };
-      let fresh: boolean;
       try {
-        fresh = await policy.stepUpJtiStore.markConsumed(proof.jti, record);
+        const fresh = await withStoreDeadline(() => jtiStore.markConsumed(proof.jti, record));
+        if (!fresh) return { code: 'step-up-already-consumed', ok: false };
+        if (await isSessionRevoked(input.siteSessionId)) return { code: 'step-up-required', ok: false };
       } catch {
-        // Fail closed: the proof stays unconsumed and nothing is granted.
+        // A timed-out write may still consume the proof in the store.
         return { code: 'step-up-store-unavailable', ok: false };
       }
-      if (!fresh) return { code: 'step-up-already-consumed', ok: false };
+      if (isLocallyRevoked(input.siteSessionId)) return { code: 'step-up-required', ok: false };
+      if (expiresAt <= policy.now()) return { code: 'step-up-expired', ok: false };
 
       // Record the consumed proof by `jti` (so replays are distinguished from
       // an absent proof) and prune it from the live store: single-use per
@@ -751,7 +795,7 @@ export const createSiteLogin = (input: SiteLoginPolicy): SiteLoginHandle => {
       proofStore.delete(proof.jti);
       const authorization: StepUpAuthorization = {
         binding: { kind: input.binding.kind, value: input.binding.value },
-        expiresAt: Math.min(proof.expiresAt, sessionExpiryOf.get(input.siteSessionId) ?? Infinity),
+        expiresAt,
         jti: proof.jti,
       };
       // Authorize strictly this `(siteSessionId, kind, value)` triple.
@@ -760,14 +804,24 @@ export const createSiteLogin = (input: SiteLoginPolicy): SiteLoginHandle => {
       return { authorization, ok: true, proof };
     },
     isStepUpAuthorized: (siteSessionId, binding) => {
-      if (!isValidBinding(binding)) return false;
-      const authorization = authorizations.get(bindingKey(siteSessionId, binding));
+      if (revocations || !isValidBinding(binding) || isLocallyRevoked(siteSessionId)) return false;
+      return getLiveAuthorization(bindingKey(siteSessionId, binding)) !== undefined;
+    },
+    checkStepUpAuthorized: async (siteSessionId, binding) => {
+      if (!isValidBinding(binding) || isLocallyRevoked(siteSessionId)) return false;
+      const key = bindingKey(siteSessionId, binding);
+      const authorization = getLiveAuthorization(key);
       if (!authorization) return false;
-      if (authorization.expiresAt <= policy.now()) {
-        authorizations.delete(bindingKey(siteSessionId, binding));
+      if (!revocations) return true;
+      try {
+        if (await isDurablyRevoked(siteSessionId)) {
+          clearStepUpState(siteSessionId);
+          return false;
+        }
+      } catch {
         return false;
       }
-      return true;
+      return !isLocallyRevoked(siteSessionId) && getLiveAuthorization(key) === authorization;
     },
     mount: (root, routes) => {
       // The subrouter already carries absolute `${base}/*` paths, so it must be
