@@ -170,6 +170,14 @@ by this package's wiring.
 [`deploy/README.md`](deploy/README.md) is the deploy contract. The platform request
 and the rollback runbook are linked from it.
 
+## Workstation link question
+
+After a cut, a workstation that supports it asks the site whether its previous
+link is closed instead of waiting 47 s. `REMOTE_TRUNK_LINK_QUERY` (`on` by
+default, or `off`, read at boot) turns the offer off without a new image. See
+[Workstation link question](deploy/README.md#workstation-link-question) for the
+rule and the rollback.
+
 ## Control readiness and database outages
 
 Monitor `GET /readyz/control` on the private health listener (port 9090).

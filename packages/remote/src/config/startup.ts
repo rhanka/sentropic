@@ -32,6 +32,7 @@ const configKeys = new Set([
   'REMOTE_ENROLMENT_USAGES_ENABLED',
   'REMOTE_MAX_STEP_UP_PROOF_AGE',
   'REMOTE_EDGE_CLIENT_IP_MODE',
+  'REMOTE_TRUNK_LINK_QUERY',
   'REMOTE_AUDIT_BACKEND',
   'REMOTE_AUTH_ALLOWED_USER_IDS',
   'REMOTE_AUTH_ALLOWED_STEP_UP_RETURN_PATHS',
@@ -113,6 +114,11 @@ export interface RemoteConfig extends RemoteAuthorityBinding {
   readonly enrolmentUsagesEnabled: readonly RemoteEnrolmentUsage[];
   readonly maxStepUpProofAge: number;
   readonly edgeClientIpMode: 'unavailable';
+  /**
+   * `REMOTE_TRUNK_LINK_QUERY`: `on` (default) offers the workstation's link
+   * question in the trunk hello; `off` keeps the legacy handshake. Read at boot.
+   */
+  readonly trunkLinkQuery: boolean;
   readonly audit: AuditBinding;
   readonly secretRefs: SecretReferences;
   /**
@@ -395,6 +401,11 @@ export function readRemoteConfig(env: Environment, options: StartupOptions = {})
     invalid('REMOTE_EDGE_CLIENT_IP_MODE', 'must be unavailable');
   }
 
+  const linkQuery = env.REMOTE_TRUNK_LINK_QUERY ?? 'on';
+  if (linkQuery !== 'on' && linkQuery !== 'off') {
+    invalid('REMOTE_TRUNK_LINK_QUERY', 'must be on or off');
+  }
+
   const audit = readAuditBinding(env);
 
   // Monday v1 scope: one tenant, one owner, one pinned node and a bounded
@@ -453,6 +464,7 @@ export function readRemoteConfig(env: Environment, options: StartupOptions = {})
     enrolmentUsagesEnabled,
     maxStepUpProofAge,
     edgeClientIpMode,
+    trunkLinkQuery: linkQuery === 'on',
     audit,
     secretRefs: Object.freeze(secretRefs) as SecretReferences,
     authAllowedUserIds: allowedUserIds,
