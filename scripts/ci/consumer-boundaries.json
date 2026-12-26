@@ -27,6 +27,7 @@
     { "slug": "mcp-broker", "kind": "library", "validation": "memory-l5-qualification", "note": "private P1 broker; memory-l5-qualification runs typecheck-mcp-broker, build-mcp-broker, memory-l5-lint, and test-mcp-broker SCOPE=tests" },
     { "slug": "mcp-connector-airtable", "kind": "library", "validation": null, "note": "no dedicated validation job; changes select full blocking integration until one exists" },
     { "slug": "mcp-connector-dropbox", "kind": "library", "validation": null, "note": "no dedicated validation job; changes select full blocking integration until one exists" },
+    { "slug": "mcp-connector-github", "kind": "library", "private": true, "validation": null, "note": "no dedicated validation job; changes select full blocking integration until one exists" },
     { "slug": "mcp-connector-gmail", "kind": "library", "validation": null, "note": "no dedicated validation job; changes select full blocking integration until one exists" },
     { "slug": "mcp-connector-google", "kind": "library", "validation": null, "note": "no dedicated validation job; changes select full blocking integration until one exists" },
     { "slug": "mcp-connector-googlecalendar", "kind": "library", "validation": null, "note": "no dedicated validation job; changes select full blocking integration until one exists" },
