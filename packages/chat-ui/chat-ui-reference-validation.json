@@ -153,6 +153,14 @@
         "ui/src/lib/components/chat/AppChatPanel.svelte"
       ]
     },
+    "pane": {
+      "class": "headless",
+      "note": "Typed mount and update API for PortfolioPane. The rail is exercised in tests/pane-chrome.dom.spec.ts and in Remote."
+    },
+    "pane.css": {
+      "class": "headless",
+      "note": "External stylesheet emitted by the pane compiler."
+    },
     "theme.css": {
       "class": "headless",
       "note": "Opt-in precompiled theming stylesheet (Mode B consumers without Tailwind); not a component. See THEMING.md."
