@@ -1,3 +1,31 @@
+# Feature: Centered IdP passkey screen (feat/passkey-screen-look)
+
+## Objective
+- [ ] Match the approved passkey screen for the IdP.
+
+## Scope / Guardrails
+- [x] Worktree based on PR #1372. Keep the automatic and manual passkey flows intact.
+
+## Branch Scope Boundaries
+- **Allowed Paths**:
+  - `BRANCH.md`
+  - `apps/auth-idp/web/**`
+  - `packages/auth-ui/**`
+  - `packages/auth-hono/src/oauth/login-policy-handler.ts`
+  - `packages/auth-hono/tests/oauth-login-policy.test.ts`
+  - `packages/auth-hono/package.json`
+  - `package-lock.json`
+  - `api/package-lock.json`
+- **Forbidden Paths**:
+  - `Makefile`
+  - `docker-compose*.yml`
+  - `.cursor/rules/**`
+
+## Plan / Todo
+- [x] Include the verified client display name in the existing login-policy response and update its assertions.
+- [ ] Render the centered IdP passkey screen and retain its additional sign-in actions.
+- [ ] Run the IdP web checks and French phone browser checks in both themes.
+
 # Feature: Read, answer and restart Claude sessions from Remote (`feat/remote-phone-answers-0530`)
 
 ## Objective

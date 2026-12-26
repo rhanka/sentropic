@@ -31,5 +31,5 @@ export const createOAuthLoginPolicyHandler =
       return oauthJsonError(c, 400, 'invalid_request', 'Unknown OAuth client.');
     }
 
-    return c.json({ magicLinkSignIn: Boolean(client.magicLinkSignIn) });
+    return c.json({ magicLinkSignIn: Boolean(client.magicLinkSignIn), clientName: client.name });
   };

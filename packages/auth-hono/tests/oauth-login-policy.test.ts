@@ -17,7 +17,7 @@ describe('OAuth login-policy endpoint', () => {
     await expect(response.json()).resolves.toEqual({ magicLinkSignIn: false });
   });
 
-  it('returns magicLinkSignIn=false for default clients and true when opted in', async () => {
+  it('returns the registered client name and per-client magic-link policy', async () => {
     const { ports: defaultPorts } = await createOauthPorts();
     const { router: defaultRouter } = createOauthRouterForTest({ ports: defaultPorts });
     const defaultAuthorize = await defaultRouter.request(authorizePath());
@@ -27,7 +27,7 @@ describe('OAuth login-policy endpoint', () => {
       `/oauth/login-policy?continue=${encodeURIComponent(defaultContinue)}`,
     );
     expect(defaultPolicy.status).toBe(200);
-    await expect(defaultPolicy.json()).resolves.toEqual({ magicLinkSignIn: false });
+    await expect(defaultPolicy.json()).resolves.toEqual({ magicLinkSignIn: false, clientName: createOauthClient().name });
 
     const magicClient = createOauthClient({ magicLinkSignIn: true });
     const { ports: magicPorts } = await createOauthPorts({ clients: [magicClient] });
@@ -39,7 +39,7 @@ describe('OAuth login-policy endpoint', () => {
       `/oauth/login-policy?continue=${encodeURIComponent(magicContinue)}`,
     );
     expect(magicPolicy.status).toBe(200);
-    await expect(magicPolicy.json()).resolves.toEqual({ magicLinkSignIn: true });
+    await expect(magicPolicy.json()).resolves.toEqual({ magicLinkSignIn: true, clientName: magicClient.name });
   });
 
   it('rejects tampered or expired continuations', async () => {
