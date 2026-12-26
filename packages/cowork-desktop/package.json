@@ -3,7 +3,7 @@
   "version": "0.2.2",
   "description": "Sentropic Cowork desktop binary: device-code enrollment client, presence registry registration, and desktop tool executors (screen_capture = eyes, input_action = hands) behind an injectable capability provider with a per-tool consent model. Consumes @sentropic/cowork-bridge.",
   "type": "module",
-  "license": "MIT",
+  "license": "Apache-2.0",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/rhanka/sentropic.git",
@@ -21,6 +21,7 @@
     }
   },
   "files": [
+    "NOTICE",
     "dist",
     "src",
     "bin",
