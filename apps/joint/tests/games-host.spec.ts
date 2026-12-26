@@ -1,4 +1,6 @@
-import { expect, it } from 'vitest';
+import { deepEqual, equal, match, ok } from 'node:assert/strict';
+import { it } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { createGamesApp } from '../src/games/app.ts';
 import type { Account, GamesData } from '../src/games/ports.ts';
 import { createGamesLogin } from '../src/games/login.ts';
@@ -10,13 +12,17 @@ const api = '/api/games/v1';
 const feedbacks = `${api}/feedbacks`;
 const rating = { app: 'games', kind: 'game', id: 'example', stars: 4, text: 'Nice', version: '0.2.138' };
 
-async function fixture() {
+async function fixture(beforeFetch?: (input: RequestInfo | URL) => Promise<void>) {
   const idp = await createFakeIdp();
   const now = Date.now();
   const config = {
     tenantId: 'sentropic', publicOrigin: origin, meshId: 'games-test', issuer: ISSUER,
     clientId: CLIENT_ID, clientSecret: CLIENT_SECRET, sessionKey: Buffer.alloc(32, 1),
-    fetchImpl: idp.fetchImpl, now: () => now,
+    fetchImpl: (async (input, init) => {
+      await beforeFetch?.(input);
+      return idp.fetchImpl(input, init);
+    }) as typeof fetch,
+    now: () => now,
   };
   const login = createGamesLogin(config, now);
   const accounts = new Map<string, Account>();
@@ -36,9 +42,10 @@ async function fixture() {
       }
     },
     hasGame: (id) => id === 'example',
-    opinions,
+    opinions: { ...opinions },
   };
-  const app = createGamesApp({ publicOrigin: origin, login, data, moderators: new Set(['owner']) });
+  const logs: string[] = [];
+  const app = createGamesApp({ publicOrigin: origin, login, data, moderators: new Set(['owner']), log: (line) => logs.push(line) });
   const cookieName = '__Host-games_session';
   const preauthName = `${cookieName}_preauth`;
   const call = (path: string, cookie = '', method = 'GET', body?: unknown, requestOrigin = origin) =>
@@ -48,7 +55,7 @@ async function fixture() {
     });
   const signIn = async (subject: string, jti: string, returnTo = '/play', acr = 'urn:sentropic:loa:bearer') => {
     const start = await call(`/auth/login?return_to=${encodeURIComponent(returnTo)}`);
-    expect(start.status).toBe(302);
+    equal(start.status, 302);
     const params = new URL(start.headers.get('location')!).searchParams;
     idp.nextClaims = {
       sub: subject, jti, acr, amr: ['pwd'], auth_time: Math.floor(now / 1000), nonce: params.get('nonce'),
@@ -58,70 +65,175 @@ async function fixture() {
       `${preauthName}=${readSetCookie(start, preauthName)}`);
     return { callback, cookie: `${cookieName}=${readSetCookie(callback, cookieName)}` };
   };
-  return { accounts, call, config, data, now, signIn };
+  return { accounts, app, call, config, data, logs, now, signIn };
 }
 
 it('signs in, accepts one opinion per game and isolates data between accounts', async () => {
   const { call, signIn } = await fixture();
-  expect((await call(`${api}/me`)).status).toBe(401);
+  equal((await call(`${api}/me`)).status, 401);
   const { callback, cookie } = await signIn('alice', 'login-1');
-  expect(callback.status).toBe(303);
-  expect(callback.headers.get('location')).toBe('/play');
+  equal(callback.status, 303);
+  equal(callback.headers.get('location'), '/play');
   const attributes = callback.headers.getSetCookie()[0]?.split('; ').slice(1);
-  expect(attributes).toEqual(expect.arrayContaining(['Path=/', 'HttpOnly', 'Secure', 'SameSite=Lax', 'Max-Age=604800']));
-  expect((await call('/auth/session', cookie)).status).toBe(404);
-  expect(await (await call(`${api}/me`, cookie)).json()).toEqual({ kind: null, age: 'none' });
+  for (const attribute of ['Path=/', 'HttpOnly', 'Secure', 'SameSite=Lax', 'Max-Age=604800']) {
+    ok(attributes?.includes(attribute));
+  }
+  equal((await call('/auth/session', cookie)).status, 404);
+  deepEqual(await (await call(`${api}/me`, cookie)).json(), { kind: null, age: 'none' });
   const rejected = await call(`${feedbacks}/rating`, cookie, 'PUT', rating);
-  expect(rejected.status).toBe(403);
-  expect(await rejected.json()).toMatchObject({ code: 'adult_required' });
-  expect((await call(`${api}/me/age`, cookie, 'POST', { adult: false })).status).toBe(403);
+  equal(rejected.status, 403);
+  equal((await rejected.json()).code, 'adult_required');
+  equal((await call(`${api}/me/age`, cookie, 'POST', { adult: false })).status, 403);
   const age = await call(`${api}/me/age`, cookie, 'POST', { adult: true, ignored: 1 });
-  expect(await age.json()).toEqual({ kind: 'adult', age: 'declared' });
-  expect(age.headers.get('cache-control')).toBe('no-store');
+  deepEqual(await age.json(), { kind: 'adult', age: 'declared' });
+  equal(age.headers.get('cache-control'), 'no-store');
   const saved = await (await call(`${feedbacks}/rating`, cookie, 'PUT', { ...rating, extra: 1 })).json();
   const replaced = await (await call(`${feedbacks}/rating`, cookie, 'PUT', { ...rating, stars: 3 })).json();
-  expect(replaced).toMatchObject({ reference: saved.reference, stars: 3, textState: 'received' });
+  equal(replaced.reference, saved.reference);
+  equal(replaced.stars, 3);
+  equal(replaced.textState, 'received');
   const { cookie: bob } = await signIn('bob', 'login-2');
-  expect(await (await call(`${api}/me/export`, bob)).json()).toMatchObject({ age: 'none', opinions: [] });
-  expect(await (await call(`${api}/me/export`, cookie)).json()).toMatchObject({ opinions: [replaced] });
-  expect(await (await call(`${feedbacks}/aggregates?app=games`)).json()).toEqual({ items: [] });
-  expect(await (await call(`${feedbacks}/texts?app=games&kind=game&id=example`)).json())
-    .toEqual({ items: [], nextCursor: null });
-  expect((await call(`${feedbacks}/moderation/ratings?app=games`, bob)).status).toBe(403);
+  const bobExport = await (await call(`${api}/me/export`, bob)).json();
+  equal(bobExport.age, 'none');
+  deepEqual(bobExport.opinions, []);
+  deepEqual((await (await call(`${api}/me/export`, cookie)).json()).opinions, [replaced]);
+  deepEqual(await (await call(`${feedbacks}/aggregates?app=games`)).json(), { items: [] });
+  deepEqual(await (await call(`${feedbacks}/texts?app=games&kind=game&id=example`)).json(), { items: [], nextCursor: null });
+  equal((await call(`${feedbacks}/moderation/ratings?app=games`, bob)).status, 403);
   const { cookie: owner } = await signIn('owner', 'login-3');
-  expect(await (await call(`${feedbacks}/moderation/ratings?app=games&version=0.2.138`, owner)).json())
-    .toMatchObject({ items: [replaced] });
+  deepEqual((await (await call(`${feedbacks}/moderation/ratings?app=games&version=0.2.138`, owner)).json()).items, [replaced]);
 });
 
-it('refuses foreign origins and unknown games, preserves verified age and revokes erased sessions', async () => {
+it('refuses foreign origins and unknown games, preserves verified age and revokes the current session', async () => {
   const { accounts, call, config, data, now, signIn } = await fixture();
   const { cookie } = await signIn('alice', 'login-1', '/play/%2f');
   const other = await signIn('alice', 'login-2', '/play//escape');
-  expect(other.callback.headers.get('location')).toBe('/');
-  expect(await createGamesLogin(config, now + 1).readSession(new Request(origin, { headers: { Cookie: cookie } }))).toBeNull();
+  equal(other.callback.headers.get('location'), '/');
+  equal(await createGamesLogin(config, now + 1).readSession(new Request(origin, { headers: { Cookie: cookie } })), null);
   accounts.set('alice', { id: crypto.randomUUID(), age: 'verified' });
-  expect(await (await call(`${api}/me/age`, cookie, 'POST', { adult: true })).json())
-    .toEqual({ kind: 'adult', age: 'verified' });
-  expect((await call(`${feedbacks}/rating`, cookie, 'PUT', rating, 'http://games.example')).status).toBe(403);
-  expect((await call(`${feedbacks}/rating?app=games&kind=game&id=unknown`, cookie, 'DELETE')).status).toBe(403);
-  expect((await call(`${feedbacks}/rating`, cookie, 'PUT', { ...rating, unused: 'x'.repeat(8192) })).status).toBe(413);
-  expect((await call(`${feedbacks}/rating`, cookie, 'PUT', rating)).status).toBe(200);
+  deepEqual(await (await call(`${api}/me/age`, cookie, 'POST', { adult: true })).json(), { kind: 'adult', age: 'verified' });
+  equal((await call(`${feedbacks}/rating`, cookie, 'PUT', rating, 'http://games.example')).status, 403);
+  equal((await call(`${feedbacks}/rating?app=games&kind=game&id=unknown`, cookie, 'DELETE')).status, 403);
+  equal((await call(`${feedbacks}/rating`, cookie, 'PUT', { ...rating, unused: 'x'.repeat(8192) })).status, 413);
+  equal((await call(`${feedbacks}/rating`, cookie, 'PUT', rating)).status, 200);
   const erased = await call(`${api}/me/erase`, cookie, 'POST', {});
-  expect(await erased.json()).toEqual({ erased: true, backupsUntil: null });
-  expect(erased.headers.getSetCookie()[0]).toMatch(/^__Host-games_session=;/);
-  expect((await call(`${api}/me`, cookie)).status).toBe(401);
-  expect(await (await call(`${api}/me/export`, other.cookie)).json()).toMatchObject({ age: 'none', opinions: [] });
-  expect((await call(`${api}/session/end`, other.cookie, 'POST', {})).status).toBe(204);
-  expect((await call(`${api}/session/end`, other.cookie, 'POST', {})).status).toBe(401);
+  deepEqual(await erased.json(), { erased: true, backupsUntil: null });
+  match(erased.headers.getSetCookie()[0] ?? '', /^__Host-games_session=;/);
+  equal((await call(`${api}/me`, cookie)).status, 401);
+  const afterErase = await (await call(`${api}/me/export`, other.cookie)).json();
+  equal(afterErase.age, 'none');
+  deepEqual(afterErase.opinions, []);
+  equal((await call(`${api}/session/end`, other.cookie, 'POST', {})).status, 204);
+  equal((await call(`${api}/session/end`, other.cookie, 'POST', {})).status, 401);
   data.ready = async () => { throw new Error('unavailable'); };
-  expect((await call('/healthz')).status).toBe(200);
-  expect((await call('/readyz')).status).toBe(503);
-  expect((await call(`${feedbacks}/aggregates?app=games`)).status).toBe(500);
+  equal((await call('/healthz')).status, 200);
+  equal((await call('/readyz')).status, 503);
+  equal((await call(`${feedbacks}/aggregates?app=games`)).status, 500);
+});
+
+async function whileBlocked<T>(request: T | Promise<T>): Promise<T | null> {
+  const timer = new AbortController();
+  try {
+    return await Promise.race([request, delay(500, null, { signal: timer.signal })]);
+  } finally {
+    timer.abort();
+  }
+}
+
+it('serves readiness while an age request streams its body and rejects the oversized body', async () => {
+  const { app, call, signIn } = await fixture();
+  const { cookie } = await signIn('alice', 'login-1');
+  const reading = Promise.withResolvers<void>();
+  let stream!: ReadableStreamDefaultController<Uint8Array>;
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) { stream = controller; },
+    pull() { reading.resolve(); },
+  }, { highWaterMark: 0 });
+  const headers = { 'Content-Type': 'application/json', Origin: origin, Cookie: cookie };
+  const age = app.fetch(new Request(`${origin}${api}/me/age`, {
+    method: 'POST', body, headers, duplex: 'half',
+  } as RequestInit));
+  await reading.promise;
+  try {
+    equal((await whileBlocked(call('/readyz')))?.status, 200);
+  } finally {
+    stream.enqueue(new Uint8Array(8_193));
+    stream.close();
+    equal((await age).status, 413);
+  }
+});
+
+it('serves public aggregates while the callback waits for the issuer', async () => {
+  const exchanging = Promise.withResolvers<void>();
+  const issuer = Promise.withResolvers<void>();
+  const { call, signIn } = await fixture(async (input) => {
+    const url = input instanceof Request ? input.url : String(input);
+    if (!url.endsWith('/oauth/token')) return;
+    exchanging.resolve();
+    await issuer.promise;
+  });
+  const callback = signIn('alice', 'login-1');
+  try {
+    equal(await whileBlocked(exchanging.promise), undefined);
+    equal((await whileBlocked(call(`${feedbacks}/aggregates?app=games`)))?.status, 200);
+  } finally {
+    issuer.resolve();
+    equal((await callback).callback.status, 303);
+  }
+});
+
+it('keeps closed public text reads and sign-in available during database recovery', async () => {
+  const { call, data } = await fixture();
+  data.ready = async () => { throw new Error('database recovery in progress'); };
+  equal((await call('/readyz')).status, 503);
+  equal((await call('/auth/login')).status, 302);
+  const texts = await call(`${feedbacks}/texts?app=games&kind=game&id=example`);
+  equal(texts.status, 200);
+  deepEqual(await texts.json(), { items: [], nextCursor: null });
+});
+
+it('rate limits each sign-in, account operation and aggregate route', async () => {
+  const { call, signIn } = await fixture();
+  const { cookie } = await signIn('alice', 'login-1');
+  const other = await signIn('bob', 'login-2');
+  const cases = [
+    [10, `${api}/me/age`, cookie, 'POST', { adult: false }, 403],
+    [5, `${api}/me/export`, cookie, 'GET', undefined, 200],
+    [5, `${api}/me/erase`, cookie, 'POST', null, 400],
+    [10, `${api}/session/end`, cookie, 'POST', null, 400],
+    [300, `${feedbacks}/aggregates?app=games`, '', 'GET', undefined, 200],
+    [118, '/auth/login', '', 'GET', undefined, 302],
+    [118, '/auth/callback', '', 'GET', undefined, 400],
+  ] as const;
+  for (const [limit, route, session, method, body, status] of cases) {
+    for (let count = 0; count < limit; count++) equal((await call(route, session, method, body)).status, status, route);
+    equal((await call(route, session, method, body)).status, 429, route);
+  }
+  equal((await call('/auth/callback', '', 'HEAD')).status, 429);
+  equal((await call(`${api}/me/export`, other.cookie)).status, 200);
+});
+
+it('logs failed operations without logging request data or thrown error details', async () => {
+  const { call, data, logs, signIn } = await fixture();
+  const { cookie } = await signIn('private-subject', 'login-1');
+  equal((await call(`${api}/me/age`, cookie, 'POST', { adult: true })).status, 200);
+  data.opinions.put = async () => { throw new Error('private-subject cookie=private-token body=private-text'); };
+  equal((await call(`${feedbacks}/rating`, cookie, 'PUT', { ...rating, text: 'private-text' })).status, 500);
+  equal(logs.length, 1);
+  match(logs[0] ?? '', /^Games request failed at .*rating$/u);
+  ok(!logs[0]?.includes('private-'));
+});
+
+it('completes sign-in with a safe redirect for a non-ASCII return target', async () => {
+  const { signIn } = await fixture();
+  const { callback } = await signIn('alice', 'login-1', '/jeux/€');
+  equal(callback.status, 303);
+  equal(callback.headers.get('location'), '/');
 });
 
 it('shows a safe page when the central passkey flow is refused', async () => {
   const { signIn } = await fixture();
   const { callback } = await signIn('alice', 'login-1', '/play', 'urn:sentropic:loa:passkey-fresh');
-  expect(callback.status).toBe(401);
-  expect(await callback.text()).toContain('Back to games');
+  equal(callback.status, 401);
+  match(await callback.text(), /Back to games/u);
 });
