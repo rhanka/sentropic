@@ -839,6 +839,235 @@ probe is authoritative across pid namespaces. Offline recovery is an
 operator action: confirm that no registration is running, then remove
 `ledger.sqlite3.lock`; the next registration proceeds normally.
 
+## Accounts
+
+`./accounts` keeps the families of an app where children play. An adult answers
+for each child, and two people play together only while one agreement holds
+between them: a yes on each side, given by the adult for a child. One no ends it
+for both. The module runs in the program of the app, on an SQLite base of that
+app alone, so a no closes a round at once. It keeps no e-mail, name, birth date
+or free text: a nickname is one place in each of two closed lists of words. Of an
+agreement that a person has ended it keeps nothing, and of whoever is erased only
+the id, which is drawn, until the app has marked it outside the base. What is over,
+a session or an exchange that nobody has finished, leaves with the next write.
+
+```ts
+const accounts = createAccounts({
+  base, // a `DatabaseSync` that the app has opened
+  path: '/api/games/v1', // where the app mounts `accounts.router`
+  words: [animals.length, traits.length],
+  signedIn: async (request) => (await login.readSession(request))?.userId, // `site-login` of auth-hono: see 2 below
+  isInvited: (number) => invited.has(number), // the list of the owner
+  changed: () => { lookAtTheRounds(); copyTheBase(); },
+});
+```
+
+At each round the app asks three things. The answers come at once, from the base,
+and an exception is never a yes.
+
+- `who(request)`: the person who holds this device, adult or child, and the
+  session of the device, from its cookie alone.
+- `agreement(one, two)`: the name of the agreement in force between two people.
+  After a no and two new yes it is another name. A round keeps the name with
+  which it began, and ends when the answer is no longer this one.
+- `isLive(session)`: `false` once the device is detached, signed out or too old.
+
+### Calls of the pages
+
+A write is JSON, 1 KB at most. `for` is the adult or one of their children, `code`
+is the parent's code, and `declared: true` says that a box was ticked: this adult
+has read what is kept and, for a child, « I am their parent or guardian ». The
+answers are 401 when nobody holds the device, 404 for every refusal, without the
+reason, 413 when it is too long, and 503 when the base or the sign-in fails.
+
+| Call | Who | What it does |
+| --- | --- | --- |
+| `GET /me` | everyone | `Person`; 404 until the first visit is over |
+| `GET /friends` | everyone | `Contact[]`: who may play now, then the friends asked for |
+| `POST /connections {nickname}` | everyone | asks for a friend; always 204, so nobody learns whether somebody has this nickname |
+| `POST /connections/cancel {id}` | everyone | takes a request back, or removes a friend |
+| `POST /session {}` | signed in | makes this device the one of the adult, for 30 days. 404 while `onlyKnown`, for whoever has not finished the first visit here |
+| `POST /session/end` | everyone | signs this device out. An adult who leaves before the end of the first visit is forgotten, with their number |
+| `POST /devices {}` | nobody yet | `{digits, until}`: six digits to show, for ten minutes |
+| `GET /family` | adult | `Family`: the number, the people, their devices, the friends asked for, the agreements, and `again`: some of them are to give again |
+| `POST /people/me {nickname, code, declared}` | adult | ends the first visit, once the number is in the list of the owner |
+| `POST /people/child {nickname, code, declared}` | adult | `{id}`: a child profile with every right off |
+| `POST /people/erase {id, code}` | adult | a child or, with their own `id`, the whole family; nothing of them stays in the base but this id, for its mark. Also in a family that the owner has closed |
+| `POST /people/forgot {}` | adult | for a forgotten code: end all family sessions and suspend the children. The owner must accept a new number before the parent can register a new code |
+| `POST /devices/attach {for, digits, code}` | adult | the device that shows these digits is now the one of this child, for 90 days |
+| `POST /devices/detach {for}` | adult | signs out every device of this person |
+| `POST /connections/digits {for}` | adult | `{digits, until}`: six digits to read to the other adult. No code: they open nothing, and the yes of this adult asks for it |
+| `POST /connections/accept {for, digits, code}` | adult | the first yes, and `{id, back}`: two digits to read back. When one adult answers for both, the agreement holds at once, without `back` |
+| `POST /connections/confirm {for, id, back, code}` | adult | the second yes, within ten minutes of the six digits |
+| `POST /connections/refuse {for, id}` | adult | the no |
+
+Whatever opens something asks the parent's code, and so does an erasure, which no
+new yes undoes. Stopping never asks it: a phone left open can only close. Five
+wrong tries lock the adult until an hour has passed since the first one.
+
+### Parental host transactions
+
+`accounts.parental` takes session IDs derived from the caller's cookie. For
+parental approval, keep the raw family and device routes private. Use the
+confirmation and device hooks to validate and consume claims, digits and
+device-bound approvals alongside the accounts writes in the same SQLite
+database. Recheck eligibility, request expiry and purpose inside the hooks.
+
+Use `useRight` for private score or star operations that must share the final
+revision check and the data operation. Record withdrawals and detachments in
+the supplied synchronous stop hooks, then acknowledge durability through the
+host's stop protocol. The host sets the child cookie from the server-only
+secret returned by `redeemDevice`, using the accounts cookie attributes and
+90-day lifetime.
+
+### What the app owes
+
+1. Refuse every write whose `Origin` is not exactly its own, before the router.
+   Pass it `cookie` and `content-type`, and give `set-cookie` back to the page.
+2. A sign-in that lives five minutes at most, `sessionTtlSeconds: 300` for
+   `site-login`: the session of this module takes its place. Once `POST /session` has
+   answered 204, the app ends the sign-in, by `POST /auth/logout`. Until then its
+   cookie lets the device in again, even after `/session/end`, and makes somebody new
+   after an erasure. The route that gives the e-mail to a page stays closed.
+3. The list of the owner outside the base: a copy that is put back then brings no
+   family back. A number that leaves the list closes the whole family: its devices
+   stay signed in, and no agreement holds. Look at the rounds after each change of
+   the list. A number of the list is never drawn for somebody else.
+4. Look at every open round when `changed` is called, and again every few
+   seconds: a call can fail, and a session can end by itself.
+5. One program on the base. The six digits and the wrong tries are in its memory,
+   and a restart forgets them. The clock of the machine must not go back: a session
+   and six digits would live longer. The accounts schema is at version 5 in
+   `user_version`. Older accounts binaries refuse this schema. The migration
+   discards old same-family agreements because those records may reflect
+   automatic consent. Agreements across families are retained.
+6. `withdrawAll(base)`, before `createAccounts`, each time that the base can be
+   older than a no: a copy, or a file that somebody has put back. No device comes
+   back, and no yes, not even inside a family. The people stay: the adults sign in,
+   open the devices again, and agree again: `again` tells it to each adult who had
+   an agreement in force. Whoever was erased after the copy goes again too, but not
+   by this call: see 9. An adult who was still waiting for the owner gets a new
+   number. With a new base, every family starts from the beginning, and the list too:
+   its numbers belong to nobody any more. The notice says it.
+7. A stop that was not an ordinary one makes no base older: the file has every
+   write. To tell it from a file that was put back, draw a mark each time that
+   `changed` is called, keep it in the base at once, then write it beside the
+   copies. At the start, the same mark in both places says that this file is the
+   living one. In doubt, if they differ or that place does not answer, call
+   `withdrawAll`. Each copy says in its own file that it is a copy: its mark can
+   still be the right one when the mark of a later no has not left. A start on a
+   copy calls `withdrawAll` too, except on the last copy of an ordinary stop: a
+   token beside the copies names it, and serves once.
+8. Provide the current `noticeVersion` for `accounts.parental`. Confirmation and
+   resume keep the version and acceptance time for each child. Keep the matching
+   notice text with its dates.
+9. A mark outside the base for each erasure. Without it, a copy that is put back
+   brings the person back, and an adult who has left with the whole family will not
+   ask again. It is an empty file beside the copies, named by the id: 16 drawn
+   characters, letters, digits, `_` and `-`, which say nothing of anybody. For a
+   family, the id of the adult is enough: a child never changes guardian, and goes
+   with theirs. The marks stay longer than any copy. Nothing here tells a false mark
+   from a true one: whoever can write in that place can erase anybody, a family with
+   its adult, at the next start and without a trace. So only the key of the service
+   may write there.
+   - After an erasure, write the mark of each id of `erasedIn(base)`, and answer 204
+     once it has arrived. If it has not after a few seconds, answer 202: the person is
+     gone from the game and from the base, but not yet from what can be put back. Try
+     again until it arrives, also after a restart: the base keeps the id until
+     `eraseAgain(base, [id])` says that its mark is there, and no time takes it away.
+   - At each start, wherever the base comes from, read all the marks, then call
+     `eraseAgain(base, ids)`: whoever has come back goes again. Until then, nobody
+     plays, no yes is taken, and no copy leaves. Twice, or for an id that is not in
+     the base, it changes nothing. Look at each name first, since anything can be in
+     that place: if one id has another form, the call throws, and erases nobody.
+   - One case stays open: the base is lost while the place of the marks does not
+     answer, before the mark has left. The person comes back with the last copy, and
+     the adult has heard 202, not 204.
+
+### What the screens owe
+
+1. A parent types only the digits that they read themselves on the device of the
+   child: those that somebody sends them open the device of somebody else. The
+   device is the one of the child only when the phone of the parent has answered
+   204. After a refusal, sign the device out and show new digits: another invited
+   adult may have typed the first ones. Then the device shows the nickname of the
+   child, and the one of the adult, who is among the friends.
+2. `confirm` in `Family` shows the nickname of the other side, and whether it is a
+   child or an adult, before the two digits are typed. No digits to type means no.
+3. The rule of the code, before it is chosen: four digits, not four times the same
+   one, nor four in a row.
+4. Ask twice before an erasure, even with the code. After 202 instead of 204, say that
+   the person is gone from the game and that the service does the rest by itself. Do
+   not say « try again »: a second try gets 404, or 401 once the whole family has left.
+5. Two people of one family who agree again need one adult: the page takes the six
+   digits and types them itself, and asks the code once.
+6. In `GET /friends`, the `kind` of a request that waits says nothing, since nobody
+   tells who has this nickname: do not show it.
+7. After `withdrawAll`, `again` in `Family` is `true` for each adult who had an
+   agreement in force. It is `false` once each of them is given again or refused.
+   One no is enough, from either side. A yes is needed on each side, and inside one
+   family its adult gives both at once. Absent means `false`. In
+   `people`, `withdrawn` has the people who wait for an answer; whoever is in
+   `friends` too is halfway, one yes of two. An entry also goes away without an
+   answer, and `again` with the last one: while the owner has closed one of the two
+   families, and for good when one of the two people is erased. Beside each of them,
+   the page offers the six digits, as for a new friend, and the no:
+   `/connections/refuse {for, id}`. The digits are given for the member,
+   `/connections/digits {for}`, never for the person who waits.
+   The page never agrees by itself, and does not say « you had agreed »: the base can
+   be older than a no, so somebody who was refused since can be there too. A child
+   sees nothing of it.
+
+### Who may stop the app
+
+`createStopList` is for an app that one person of a short list may close, alone,
+and that two different ones open again. It never asks the base, which can be what
+is wrong that day, and whoever is in the list needs no family.
+
+```ts
+/** Who has signed in less than a minute ago. `authTime` is in seconds. */
+const signedInNow = async (request: Request) => {
+  const session = await login.readSession(request);
+  return session && Math.abs(Date.now() / 1_000 - session.authTime) <= 60 ? session.userId : undefined;
+};
+const stopList = createStopList({ signedIn: signedInNow, isListed: (id) => list.has(id) });
+```
+
+- `await stopList.here(request)`: `{id, listed}` for whoever `signedIn` names, or
+  `undefined`, also when it fails. The `id` is the SHA-256 of the opaque id of the
+  sign-in, 43 characters in base64url. The page shows it to this person alone, who
+  sends it to the owner for the list.
+- The app has to meet one condition: this `signedIn` names nobody a minute after
+  their sign-in. The one of `createAccounts` does not meet it: it names them for as
+  long as the session of `site-login` lives, and this session begins at the return, up
+  to ten minutes after the sign-in. A phone left open could then stop the app, or
+  count for one of the two who open it. So the list has a function of its own, which
+  compares `authTime` with the clock and takes 60 s at most. Nothing here looks at a
+  time: the app has a test of its own, from the sign-in to the stop, where a cookie
+  that still lets a parent in neither stops nor opens anything after a minute.
+- `stopList.areTwo(first, second)`: two different people, both in the list now. It
+  looks at no sign-in: both `id` come from `here`, never from a page. The app keeps
+  the first one in memory, for ten minutes, and forgets it at a new stop.
+- The list is a setting, read again at each question. One that cannot be read has
+  nobody, and it never has an `id` of another form.
+- « Closed » is kept outside the base: no restart, lost volume or older copy opens
+  the app. The sign-in still answers meanwhile, and no journal has an `id`.
+- While it is closed, a parent still comes in, to refuse or to erase. `onlyKnown`, an
+  option of `createAccounts`, is asked in the transaction of each `POST /session`.
+  While it says yes, an adult whose first visit is over comes in, and nobody else: a
+  stranger gets the same 404 as whoever was erased or has forgotten their code.
+  `letIn(person)` has the `id` of this adult, in the same transaction: what the app
+  writes there in its own tables is kept with the sign-in, or not at all.
+- Whatever the call, no person is created then, and no device of a child is opened:
+  `POST /people/me`, `/people/child`, `/devices` and `/devices/attach` get a 404
+  too, and use up neither the six digits nor a try. The other calls are as before: a
+  yes is still taken here, and the app holds it back itself.
+- Two accounts can be one human, and Google can let somebody in without a password
+  on a phone where it is open. So the list has people of different homes.
+
+The relations are also written in the language of engram, in
+`src/accounts/families.yaml`; a test compares them with the tables.
+
 ## Workstation subpaths (0.37.0)
 
 Version `0.37.0` completes the PR-S-CM2 takeover on top of `0.33.0`:

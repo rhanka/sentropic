@@ -1,5 +1,40 @@
 # Changelog
 
+## 0.55.0
+
+- New entry `./accounts`: `createAccounts` keeps the families of an app
+  where children play, on an SQLite base of that app. An adult answers
+  for each child, and two people play together only while one agreement
+  holds between them: a yes on each side, and one no ends it for both.
+  It gives the calls of the pages, and three answers for the service of
+  the app: `who`, `agreement` and `isLive`.
+- A child never signs in: an adult opens the child's device with six
+  digits. Two adults agree with six digits one way and two back, so
+  digits that somebody overhears open nothing.
+- No e-mail, name, birth date or free text is kept, and nothing of an
+  agreement that a person has ended. An erasure asks the parent's code.
+- `withdrawAll` is for a base that can be older than a no, a copy that is
+  put back for instance: no device and no yes comes back with it. `again` in
+  `GET /family` then asks each adult for the agreements that were in force,
+  until all of them are given again or refused.
+- `erasedIn` and `eraseAgain` are for the marks of the erasures, which the
+  app keeps beside its copies: whoever is erased does not come back with a
+  copy. A mark is the id, drawn, and nothing else.
+- `createStopList` says who may close the whole app, one person of a list
+  alone, and who may open it again, two different ones. It never asks the
+  base. The app gives it a sign-in of a minute at most, by `authTime`,
+  however long the session of the site lives. While the app is closed,
+  `onlyKnown` lets in only the adults whose first visit is over, and
+  `letIn` says who. No person is created and no device of a child is
+  opened, whatever the call.
+- Creating a child grants no play, score or star access. Version 5 of the
+  accounts database clears legacy same-family agreements because those rows
+  could have been created automatically. Explicit agreements across families
+  remain in the database.
+- The host can use `accounts.parental` for dated notice acceptance, confirmation
+  and pairing transactions, revision checks, and independent score and star
+  grants and withdrawals. Recovery clears grants along with sessions.
+- No new dependency, and nothing changes for the other entries.
 ## 0.53.0
 
 - The default relaunch probe gives a live central about 25 seconds on an unsaturated host when pings time out.

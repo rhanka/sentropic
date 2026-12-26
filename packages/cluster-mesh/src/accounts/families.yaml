@@ -1,0 +1,63 @@
+# Who answers for whom, and who may play with whom, in the language of engram (engram.data-model). A test compares it with tables.ts, column for column.
+# A device is no relation between two people, and whoever is erased has none any more: the tables `session` and `erased` are not here. Two rules are neither here nor in
+# the tables, but in rules.ts alone: a guardian is an adult, and a nickname is a pair of places, as is each of the wishes.
+id: accounts-families
+version: "0.1.0"
+data_model:
+  format: engram.data-model/0.1.0
+  enums:
+    kind: { kind: enum, values: [adult, child] }
+node_types:
+  Person:
+    key: [id]
+    attributes:
+      - { name: id, type: { kind: string }, nullable: false }
+      - { name: kind, type: { enumRef: kind }, nullable: false }
+      # Two places in the closed lists of words of the app. Null: an adult whose first visit is not over.
+      - { name: nickname, type: { kind: json }, nullable: true }
+      - { name: guardian, type: { kind: string }, nullable: true }
+      # An adult has read what is kept; for a child, « I am their parent or guardian ».
+      - { name: declaredAt, type: { kind: timestamptz }, nullable: true }
+      # Nicknames of the friends asked for: only the adult who answers for this person sees them.
+      - { name: wishes, type: { kind: json }, nullable: false }
+      # Of an adult alone: the digest of the id given by the sign-in, the number that the owner reads, the digest of the parent's code.
+      - { name: signIn, type: { kind: string }, nullable: true }
+      - { name: number, type: { kind: string }, nullable: true }
+      - { name: code, type: { kind: string }, nullable: true }
+    references:
+      - { relation: guardedBy, fields: [guardian], targetFields: [id] }
+relation_types:
+  guardedBy:
+    source: Person
+    target: Person
+    cardinality: { out: { min: 0, max: 1 }, in: { min: 0, max: many } }
+  # The consent itself: one line for a pair, with a yes for each side. A no takes the whole line away.
+  mayPlayWith:
+    source: Person
+    target: Person
+    cardinality: { out: { min: 0, max: many }, in: { min: 0, max: many } }
+    key: [id]
+    attributes:
+      - { name: id, type: { kind: string }, nullable: false }
+      - { name: a, type: { kind: string }, nullable: false }
+      - { name: b, type: { kind: string }, nullable: false }
+      - { name: yesA, type: { kind: timestamptz }, nullable: true }
+      - { name: yesB, type: { kind: timestamptz }, nullable: true }
+      # Only until the second yes: the two digits that one adult reads back to the other, and the end of the exchange.
+      - { name: back, type: { kind: int }, nullable: true }
+      - { name: until, type: { kind: timestamptz }, nullable: true }
+    endpoints:
+      source: { fields: [a], targetFields: [id] }
+      target: { fields: [b], targetFields: [id] }
+  # An agreement that the app has ended with an older base. It gives no right: it is only asked again, until a new one or a no.
+  withdrawn:
+    source: Person
+    target: Person
+    cardinality: { out: { min: 0, max: many }, in: { min: 0, max: many } }
+    key: [a, b]
+    attributes:
+      - { name: a, type: { kind: string }, nullable: false }
+      - { name: b, type: { kind: string }, nullable: false }
+    endpoints:
+      source: { fields: [a], targetFields: [id] }
+      target: { fields: [b], targetFields: [id] }
