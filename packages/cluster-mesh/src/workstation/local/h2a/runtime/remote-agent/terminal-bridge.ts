@@ -10,6 +10,7 @@
 // PORT-EDGE: inject (P8)
 import { loadH2aRuntime } from "../../inject-ports.js";
 import { projectCapture, type CaptureEvidence, type CaptureProjection, type CaptureWatch } from "./capture-identity.js";
+import { captureShareIdentity } from "./launch-share.js";
 import type {
   ResolvedOpenTarget,
   CatalogueProjector,
@@ -1088,7 +1089,7 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
     chState.cliHost = resolved.cliHost;
     if (conversation && resolved.cliHost && resolved.cliHost !== "claude" && chState.open.shareRevision &&
         isSafePosInt(rawState.pid) && resolved.pid === rawState.pid && resolved.startedAt === rawState.startedAt) {
-      const identity = JSON.stringify([chState.sid, resolved.generation, resolved.incarnation, chState.open.shareRevision]);
+      const identity = captureShareIdentity(resolved, chState.open.shareRevision);
       chState.conversationRoot = await readRoot(chState.sid, identity, rawState.pid);
       if (chState.closed) return;
     }
@@ -1195,7 +1196,7 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
         closed.push(chState.ch);
       }
       conversation?.withdraw(sid, current &&
-        JSON.stringify([sid, current.hostGeneration, current.incarnation, current.shareRevision]));
+        captureShareIdentity({ sid, generation: current.hostGeneration, incarnation: current.incarnation }, current.shareRevision));
       return closed;
     },
 
@@ -1381,7 +1382,7 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
         pid: chState.pid ?? 0,
         cliHost: chState.cliHost,
         root: chState.conversationRoot,
-        identity: JSON.stringify([chState.sid, chState.generation, chState.incarnation, shareRevision]),
+        identity: captureShareIdentity({ sid: chState.sid, generation, incarnation }, shareRevision),
         bindingAllowed: catalogue.captureBindingAllowed &&
           (binding => catalogue.captureBindingAllowed!(chState.sid, shareRevision, binding)),
         captureInstalled: catalogue.captureInstalled &&

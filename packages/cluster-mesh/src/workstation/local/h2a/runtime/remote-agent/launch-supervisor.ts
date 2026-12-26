@@ -8,6 +8,7 @@ import { launchSelection } from "./launch-selection.js";
 import { combineSignals, listenCapture } from "./launch-wire.js";
 import { getPage } from "./launch-opencode-get.js";
 import { matchesAsset } from "./launch-install.js";
+import { captureShareBinding } from "./launch-share.js";
 
 export async function startSupervisor(context: RemoteCaptureContext, directory: string, receipt: LaunchRegistration,
   activation: CaptureActivation, executablePin: { ino: number; dev: number; ctimeMs: number },
@@ -23,24 +24,26 @@ export async function startSupervisor(context: RemoteCaptureContext, directory: 
   let rpc: Awaited<ReturnType<typeof listenCapture>> | undefined;
   let monitor: ReturnType<typeof setInterval> | undefined;
   let closing: Promise<void> | undefined;
-  const witness = await listenCapture(context, join(directory, "w"), generation, (raw, peer, request) => {
+  const witness = await listenCapture(context, join(directory, "w"), generation, (raw, peer) => {
     const frame = raw as { tool: unknown; witness: unknown };
     if (!pid || !selection || frame.tool !== tool || !Object.hasOwn(frame, "witness")) return Promise.resolve(null);
     const active = selection;
     const child = pid;
-    const signal = combineSignals([request, lifetime.signal]);
+    // The observer can leave after sending its frame. Bound launcher work
+    // separately from the observer's acknowledgement deadline.
+    const signal = combineSignals([lifetime.signal, AbortSignal.timeout(2000)]);
     const next = serial.then(async () => {
       const handler = { path: entry, version: activation.executable.version, digest: "",
         interpreter: { path: activation.node, entryIndex: 1 } };
       const origin = tool === "opencode" ? peer.pid === child
         : await executableMatches(peer.pid, handler, context.cwd);
       if (origin && !signal.aborted && await descends(peer.pid, child, root.uid) &&
-          await activation.producer(peer.pid, child, entry, signal)) {
+          await activation.producer(peer.pid, child, entry, signal) === true) {
         await active.accept(frame.witness, signal);
       }
       return null;
     });
-    serial = next.catch(() => active.clear());
+    serial = next.catch(() => {});
     return next;
   });
 
@@ -56,7 +59,7 @@ export async function startSupervisor(context: RemoteCaptureContext, directory: 
 
   try {
     rpc = await listenCapture(context, join(directory, "r"), generation, async (unknown, peer, request) => {
-      const raw = unknown as { method?: unknown; sourceKey?: unknown; path?: unknown; options?: unknown };
+      const raw = unknown as { method?: unknown; sourceKey?: unknown; revision?: unknown; path?: unknown; options?: unknown };
       const active = selection;
       const signal = combineSignals([request, lifetime.signal]);
       if (raw.method === "deactivate") {
@@ -69,7 +72,9 @@ export async function startSupervisor(context: RemoteCaptureContext, directory: 
       if (raw.method === "verify") return typeof raw.sourceKey === "string" &&
         (await active.current(signal))?.binding.sourceKey === raw.sourceKey;
       const access = await active.authorized(signal);
-      if (!access || !await context.authorizeReader(peer, access.before.binding, access.revision, signal) ||
+      if (!access || (raw.method !== "evidence" && raw.revision !== access.revision)) return null;
+      const binding = captureShareBinding(access.before.binding, context.target, access.revision);
+      if (!await context.authorizeReader(peer, binding, access.revision, signal) ||
           await active.current(signal) !== access.before) return null;
       if (raw.method === "evidence") return captureEvidence(context.target, access.before, activation, access.revision);
       if (access.before.binding.sourceKey !== raw.sourceKey) return null;
@@ -86,7 +91,7 @@ export async function startSupervisor(context: RemoteCaptureContext, directory: 
       }
       const after = await active.authorized(signal);
       return after?.before === access.before && after.revision === access.revision &&
-        await context.authorizeReader(peer, after.before.binding, after.revision, readSignal) &&
+        await context.authorizeReader(peer, binding, after.revision, readSignal) &&
         await active.current(readSignal) === access.before ? data : null;
     });
   } catch (error) { await witness(); throw error; }

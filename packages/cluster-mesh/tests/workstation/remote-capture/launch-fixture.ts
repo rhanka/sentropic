@@ -21,15 +21,17 @@ export async function assetHashes(directory: string, prefix = '') {
   return entries;
 }
 
-export async function launchFixture(tool: CaptureTool) {
+export async function launchFixture(tool: CaptureTool,
+  options?: Pick<RemoteCaptureContext, 'root' | 'target'> & { child: number }) {
   const directory = await mkdtemp('/tmp/cm-cap-');
   const executable = await realpath('/usr/bin/true');
   const uid = process.getuid!();
   const signal = new AbortController().signal;
-  const root = { sid: 'fixture', pid: process.pid, start: '10', uid, identity: 'fixture-root' };
-  const target = { ok: true as const, sid: root.sid, cliHost: tool, nativeId: 'pty', socketPath: '/fixture.sock',
-    generation: 'host', incarnation: 'instance', pid: root.pid, startedAt: 20 };
-  const child = 91523;
+  const launchRoot = options?.root ?? { sid: 'fixture', pid: process.pid, start: '10', uid, identity: 'fixture-root' };
+  const target = options?.target ?? { ok: true as const, sid: launchRoot.sid, cliHost: tool, nativeId: 'pty', socketPath: '/fixture.sock',
+    generation: 'host', incarnation: 'instance', pid: launchRoot.pid, startedAt: 20 };
+  const root = { ...launchRoot, identity: JSON.stringify([target.sid, target.generation, target.incarnation, 'share']) };
+  const child = options?.child ?? 91523;
   let release!: (value: { code: number | null; signal: NodeJS.Signals | null }) => void;
   const done = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(resolve => { release = resolve; });
   const socket = join(directory, launchKey(target), 'w');
@@ -42,14 +44,15 @@ export async function launchFixture(tool: CaptureTool) {
     assetDigest: sha256(JSON.stringify(await assetHashes(assets))),
     node: '/usr/bin/node', provenance: 'fixture' as const,
     overlay: vi.fn(async (_overlay: { directory: string; entry: string; hookConfig?: string }) => ({})),
-    observe: vi.fn(async () => state.main),
-    producer: vi.fn(async (pid: number) => pid === child && state.producer),
+    observe: vi.fn(async (_pid: number, _signal: AbortSignal) => state.main),
+    producer: vi.fn(async (pid: number, _child: number, _entry: string, _signal: AbortSignal) =>
+      pid === child && state.producer),
     get: vi.fn(async () => Response.json({ fixture: true })),
   };
   let lock: Promise<unknown> = Promise.resolve();
   const spawn = vi.fn<NonNullable<RemoteCaptureContext['spawn']>>(() => ({ pid: child, done }));
   const context: RemoteCaptureContext = {
-    directory, root, target, assets, cwd: directory, env: { HOME: '/fixture-home', PATH: '/fixture-bin' },
+    directory, root: launchRoot, target, assets, cwd: directory, env: { HOME: '/fixture-home', PATH: '/fixture-bin' },
     peerCredentials: () => ({ uid: state.uid, pid: state.peer, gid: uid }),
     targetForRoot: async request => request.sid === target.sid ? target : null,
     authorize: async () => state.revision,
@@ -70,7 +73,9 @@ export async function launchFixture(tool: CaptureTool) {
     await expect.poll(() => spawn.mock.calls.length).toBe(1);
   }
 
-  async function witness(event: object, options: { peer?: number; duplicate?: boolean; stale?: boolean } = {}) {
+  async function witness(event: object, options: {
+    peer?: number; duplicate?: boolean; stale?: boolean; disconnect?: Promise<unknown>;
+  } = {}) {
     state.peer = options.peer ?? child;
     const client = createConnection({ path: socket });
     try {
@@ -79,6 +84,10 @@ export async function launchFixture(tool: CaptureTool) {
       const data = frame({ ...hello, ...(options.stale ? { challenge: 'stale' } : {}), tool, witness: event, pid: child });
       client.write(options.duplicate ? data + data : data);
       client.resume();
+      if (options.disconnect) {
+        await options.disconnect;
+        client.destroy();
+      }
       await closed;
     } finally { client.destroy(); state.peer = process.pid; }
   }
