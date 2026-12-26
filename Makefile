@@ -1430,7 +1430,8 @@ ci-package-verify:
 ci-package-qualification: ci-package-verify
 	@case "$(PACKAGE_LANE)" in \
 	  source) $(MAKE) -f Makefile -f packages/cluster-mesh/tests/storage/postgres.mk cluster-mesh-storage-deps-audit cluster-mesh-comments-deps-audit lint-cluster-mesh typecheck-cluster-mesh test-cluster-mesh ENV=$(ENV) ;; \
-	  postgres) $(MAKE) -f Makefile -f packages/cluster-mesh/tests/storage/postgres.mk cluster-mesh-pg-test ENV=$(ENV) ;; \
+	  postgres) $(MAKE) -f Makefile -f packages/cluster-mesh/tests/storage/postgres.mk cluster-mesh-pg-test ENV=$(ENV) && \
+	    $(MAKE) -f Makefile -f packages/cluster-mesh/tests/storage/postgres.mk cluster-mesh-pg-test SCOPE=tests/feedbacks-conformance.spec.ts ENV=$(ENV) ;; \
 	  comments) $(MAKE) -f Makefile -f packages/cluster-mesh/tests/storage/postgres.mk cluster-mesh-comments-test ENV=$(ENV) ;; \
 	  crash) $(MAKE) -f Makefile -f packages/cluster-mesh/tests/storage/postgres.mk cluster-mesh-pg-crash-test ENV=$(ENV) ;; \
 	  stateful) $(MAKE) cluster-mesh-workspace CM_ACTION=stateful-consumer ENV=$(ENV) ;; \
@@ -1949,14 +1950,19 @@ publish-llm-mesh-token: verify-llm-mesh-cloud-code-oauth ## Publish @sentropic/l
 		-w /workspace/packages/llm-mesh \
 		$(LLM_MESH_NODE_IMAGE) sh -lc 'set -eu; token="$$(cat /run/npm-token)"; printf "//registry.npmjs.org/:_authToken=%s\n" "$$token" > /tmp/.npmrc; export NPM_CONFIG_USERCONFIG=/tmp/.npmrc; npm whoami --registry=https://registry.npmjs.org; $(call manifest_guard_publish,llm-mesh,--access public --provenance=false)'
 
+# BRFB-EX5: pack the contracts dist already built by pack-chat-core for the isolated consumer.
 .PHONY: qualify-chat-pair
 qualify-chat-pair:
 	@test -f "$(UI_ARCHIVE)" && test -f "$(CORE_ARCHIVE)" || { echo "ERROR: UI_ARCHIVE and CORE_ARCHIVE must name the guarded candidates"; exit 1; }
 	@mkdir -p "$(REPORT_DIR)"
-	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -e QUALIFY_HEAD_SHA="$(QUALIFY_HEAD_SHA)" $(LOCKED_INSTALL_MOUNTS) \
+	@set -eu; contracts_dir="$$(mktemp -d)"; trap 'rm -rf "$$contracts_dir"' EXIT; \
+		$(MAKE) pack-publishable-manifest PACKAGE=contracts PACK_DESTINATION="$$contracts_dir" MANIFEST_REPORT_DIR="$$contracts_dir" MANIFEST_SEVERITY=block PACK_OUTPUT_FILE= ENV=$(ENV); \
+		set -- "$$contracts_dir"/sentropic-contracts-*.tgz; test "$$#" -eq 1 && test -f "$$1" || { echo "ERROR: expected one guarded contracts archive"; exit 1; }; \
+		docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -e QUALIFY_HEAD_SHA="$(QUALIFY_HEAD_SHA)" $(LOCKED_INSTALL_MOUNTS) \
 		-v "$(CURDIR)/scripts/ci/qualify-chat-pair.mjs:/probe.mjs:ro" \
 		-v "$(CURDIR)/scripts/ci/chat-pair-runtime-probe.mjs:/runtime-probe.mjs:ro" \
 		-v "$(abspath $(UI_ARCHIVE)):/input/ui.tgz:ro" -v "$(abspath $(CORE_ARCHIVE)):/input/core.tgz:ro" \
+		-v "$$1:/input/contracts.tgz:ro" \
 		-v "$(abspath $(REPORT_DIR)):/reports" $(LLM_MESH_NODE_IMAGE) node /probe.mjs
 
 .PHONY: chat-migration-lockfiles

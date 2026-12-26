@@ -3,6 +3,7 @@
 !package-lock.json
 !scripts/ci/locked-consumer.mjs
 !scripts/ci/frozen-registry.mjs
+!scripts/ci/publishable-manifests.mjs
 !scripts/ci/tool-locks.json
 !scripts/ci/consumer-locks.json
 !scripts/ci/optional-peer-pins.json

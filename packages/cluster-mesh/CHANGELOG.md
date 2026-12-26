@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.54.0
+
+- Add `/feedbacks` for app-scoped ratings and optional moderated text, with
+  per-target aggregates, public approved text, and account export and erasure.
+- Ship the feedbacks router, loader, composition entry and memory and PostgreSQL
+  storage adapters. Require `@sentropic/contracts` 0.3.4 for the namespace.
+
 ## 0.53.0
 
 - The default relaunch probe gives a live central about 25 seconds on an unsaturated host when pings time out.
