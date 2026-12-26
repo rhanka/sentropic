@@ -22,6 +22,8 @@
 - [x] `BRSH-EX2` — Register the private header, select both consumer validations, and include the header in Joint's Pages build contexts. Revert these declarations with the shared imports.
 - [x] `BRSH-01` — Restore the Pages locale and named account control used by reader navigation and PG-0. Verify the phone comments button with a comments-enabled reader.
 - [x] `BRSH-02` — Prevent the Back button's touch highlight from covering the Remote drawer title. Verify the French drawer in Chromium in both color schemes.
+- [x] `BRSH-03` — Bound control renewal and retain the unsent draft. Keep the terminal tab available when the site reports a stop or quarantine, even with its site-session control hint.
+- [x] `BRSH-04` — Exercise the shared phone account trigger and stop action in the one-passkey and recovery browser flows.
 
 ## Plan / Todo
 - [x] Assemble the private header and wire Pages first.

@@ -1,4 +1,4 @@
-import type { BrowserFrame, Opened } from '../../broker/protocol.ts';
+import type { BrowserFrame, BrowserRecord, Opened } from '../../broker/protocol.ts';
 import { stepUpPendingState } from '../../broker/protocol.ts';
 import type { Absence } from '../catalogue/absence.ts';
 import { serves } from '../catalogue/conn-state.ts';
@@ -243,7 +243,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   // What one tap asked for, to do once control is there: taking control and sending is one gesture.
   let wish: { run(): void; dropped(): void } | undefined;
   let renewingEpoch: number | undefined;
-  let acquireTimer: ReturnType<typeof setTimeout> | undefined;
+  let controlTimer: ReturnType<typeof setTimeout> | undefined;
   // The person came to answer what the program asks, and no key could arrive since.
   let answering = false;
   let afterSeq: number | null = null;
@@ -854,19 +854,24 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     settling = undefined;
     ask();
   }
+  function requestControl(frame: BrowserRecord, unavailable: () => void) {
+    clearTimeout(controlTimer);
+    controlTimer = setTimeout(unavailable, OPEN_TIMEOUT_MS);
+    (controlTimer as unknown as { unref?: () => void }).unref?.();
+    if (!send(frame)) {
+      clearTimeout(controlTimer);
+      unavailable();
+    }
+  }
   function ask() {
     const target = address();
     if (!target || !waiting || epoch !== undefined) return;
-    const unavailable = () => {
+    requestControl({ ...target, t: 'term.ctl', action: 'acquire' }, () => {
       if (ch !== target.ch || !waiting || epoch !== undefined || disposed || ended) return;
       waiting = false;
       note('control.sessionUnavailable');
       refresh();
-    };
-    clearTimeout(acquireTimer);
-    if (!send({ ...target, t: 'term.ctl', action: 'acquire' })) { unavailable(); return; }
-    acquireTimer = setTimeout(unavailable, OPEN_TIMEOUT_MS);
-    (acquireTimer as unknown as { unref?: () => void }).unref?.();
+    });
   }
   /** The person has looked at the terminal, and control is still there: typing opens again. Nothing is sent again. */
   function trust() {
@@ -894,12 +899,21 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   function releaseControl(byHand = false) {
     const target = address();
     if (!target || epoch === undefined || waiting) return;
+    const previous = epoch;
     waiting = true;
     leaving = byHand;
     if (byHand) elsewhere();
     note('control.releasing');
     refresh();
-    send({ ...target, t: 'term.ctl', action: 'release', epoch });
+    const frame = { ...target, t: 'term.ctl', action: 'release', epoch: previous } as const;
+    if (renewingEpoch !== previous) { send(frame); return; }
+    requestControl(frame, () => {
+      if (ch !== target.ch || renewingEpoch !== previous || !waiting || disposed || ended) return;
+      // Without a release reply the old lease must not be used for the queued gesture.
+      fenceWrites('control.sessionUnavailable');
+      note('control.sessionUnavailable');
+      refresh();
+    });
   }
 
   const stop = action(controls, 'terminal.stop', () => {
@@ -1016,7 +1030,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     } else if (!waiting || epoch !== undefined) {
       return;
     }
-    clearTimeout(acquireTimer);
+    clearTimeout(controlTimer);
     waiting = renew;
     const refused = frame.state !== 'granted' && frame.epoch === undefined;
     if (!refused) note(standing());
@@ -1035,7 +1049,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     // Nothing more of an opening comes: what came is all that there is to see.
     if (opening.stop()) uncover(true);
     settleOpen();
-    clearTimeout(acquireTimer);
+    clearTimeout(controlTimer);
     endHold();
     mend();
     cancelGrantExpiry();
@@ -1099,7 +1113,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   function fenceWrites(reason: MessageKey) {
     if (epoch !== undefined) lost = reason;
     cancelGrantExpiry();
-    clearTimeout(acquireTimer);
+    clearTimeout(controlTimer);
     waiting = false;
     renewingEpoch = undefined;
     clearPending();
@@ -1518,7 +1532,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
       endHold();
       submission.lose();
       // The site forgets every channel of a link that is gone.
-      clearTimeout(acquireTimer);
+      clearTimeout(controlTimer);
       mustRequest = true;
       mapped = false;
       waiting = false;
@@ -1551,7 +1565,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     disconnected() { finish('link.closed'); },
     dispose() {
       disposed = true;
-      clearTimeout(acquireTimer);
+      clearTimeout(controlTimer);
       for (const listener of listeners) listener(snapshot());
       listeners.clear();
       settleOpen();
