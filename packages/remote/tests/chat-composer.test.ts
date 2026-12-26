@@ -46,6 +46,23 @@ test('the field says who reads it, as the list names them', async (t) => {
   assert.deepEqual([field.placeholder, nameOf(field)], [says('chat.message'), says('chat.message')]);
 });
 
+test('a Codex draft stays unsent when the adapter is not ready and the catalogue drops its identity', async t => {
+  const { field, main, write, enter, socket, typed, wait } = await conversation(t, { agent: 'Codex', story: menuReview() });
+  write('Vérifie le focus.');
+  assert.equal(main().disabled, true);
+
+  socket.emit({ t: 'cat.delta', ch: 1, catSeq: 3, nodeId: 'desk', removes: [], upserts: [{ ...work, cliHost: undefined }] });
+  await wait();
+
+  assert.equal(field.placeholder, says('chat.message'));
+  assert.equal(main().disabled, true);
+  main().click();
+  enter();
+  assert.equal(socket.sent.some(frame => frame.t === 'term.ctl'), false);
+  assert.deepEqual(typed(), []);
+  assert.equal(field.value, 'Vérifie le focus.');
+});
+
 test('a capture adapter checks typed readiness again before Return and keeps an uncertain draft', async t => {
   const { site, write, main, grant, typed, applied, field, wait } =
     await conversation(t, { agent: 'Codex', story: menuReview() });

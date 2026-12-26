@@ -83,9 +83,15 @@ for (const theme of ['light', 'dark'] as const) {
     const chat = page.locator('#conversation');
     const terminal = page.locator('#terminal-panel');
     for (const [, tool, name] of sessions) {
-      const badge = page.getByRole('button', { name, exact: true }).locator('.st-chatSessionList__agent');
+      const row = page.getByRole('button', { name, exact: true });
+      const badge = row.locator('.st-chatSessionList__agent');
       await badge.waitFor();
       assert.equal(await badge.innerText(), tool);
+      const sign = row.locator('[role="img"], .st-paneSign');
+      assert.equal(await sign.count(), 1, `${name} shows exactly one sign`);
+      assert.equal(await sign.getAttribute('data-session-detail'), '');
+      assert.equal(await sign.getAttribute('aria-label'), fr('work.idle'));
+      await sign.locator('svg').waitFor({ state: 'visible' });
     }
     await shot('cli-drawer');
 

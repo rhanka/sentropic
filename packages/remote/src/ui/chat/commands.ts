@@ -32,11 +32,12 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
   let fencedEpoch: number | undefined;
   let outcome = '';
 
-  const usesCaptureAdapter = ({ agent }: Context) => agent !== '' && agent !== 'Claude';
+  // Only a confirmed Claude session can type without the adapter readiness check.
+  const needsTypedReadiness = ({ agent }: Context) => agent !== 'Claude';
   const ready = (caps: Fields | undefined) => caps?.readyForInput === true && Number.isSafeInteger(caps.revision);
 
   /** The program takes this text by itself. Any other text is typed in its terminal, as from a keyboard. */
-  const direct = (now: Context) => !usesCaptureAdapter(now) && now.capabilities?.literalInput === qualified && !/[\t\n]/.test(draft.text);
+  const direct = (now: Context) => now.agent === 'Claude' && now.capabilities?.literalInput === qualified && !/[\t\n]/.test(draft.text);
 
   /** The turn that keeps the button for its stop. One that was stopped and says nothing more leaves it. */
   function running(): Message | undefined {
@@ -60,7 +61,7 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
     if (waiting) return 'waiting';
     if (running()) return 'working';
     if (catchingUp) return 'late';
-    if (!direct(now) && !usesCaptureAdapter(now)) return '';
+    if (!direct(now) && !needsTypedReadiness(now)) return '';
     return ready(caps) ? '' : 'busy';
   }
 
@@ -112,7 +113,7 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
     // Control can take a while: what was true at the tap is read again. A text that is typed there was for the lines of then.
     const now = context();
     const literal = direct(now);
-    const stillReady = usesCaptureAdapter(atTap) ? () => {
+    const stillReady = needsTypedReadiness(atTap) ? () => {
       const next = context();
       return next.state === 'live' && next.agent === atTap.agent &&
         next.capabilities?.revision === atTap.capabilities?.revision && ready(next.capabilities) &&
@@ -177,7 +178,7 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
       outcome = '';
       const now = context();
       const { lines } = terminal.snapshot();
-      terminal.withControl(() => leave(lines, message, now), kept, direct(now) || usesCaptureAdapter(now) ? fencedEpoch : undefined);
+      terminal.withControl(() => leave(lines, message, now), kept, direct(now) || needsTypedReadiness(now) ? fencedEpoch : undefined);
       changed();
     },
     /** Stops the answer that goes on, and leaves the draft alone. */
