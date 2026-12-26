@@ -33,7 +33,7 @@ describe('accounts: the first visit', () => {
     const [first, adult] = [new Adult(home, 'sign-in-m', '4821'), new Adult(home, 'sign-in-n', '4821')]; await first.signIn(); // the owner has not said yes to them
     next.push(Number((await first.family()).number), 222_222_222, 333_333_333); expect(await adult.signIn()).toBe(204);
     expect([(await adult.family()).number, next]).toEqual(['333333333', []]);
-    next.push(222_222_222, 444_444_444); expect((await A.call('/people/forgot', {}))[0]).toBe(204); await A.signIn(); expect((await A.family()).number).toBe('444444444');
+    next.push(222_222_222, 444_444_444); expect(await A.forgot()).toBe(204); await A.signIn(); expect((await A.family()).number).toBe('444444444');
     home.invited.has = () => true; expect(await new Adult(home, 'sign-in-o', '4821').signIn()).toBe(204); // a list that says yes to everybody stops nobody
   });
 
@@ -79,7 +79,7 @@ describe('accounts: while the app lets in only whoever is known', () => {
 
   it('should give one answer to a stranger, to whoever was erased or has forgotten their code, and before the end of the first visit, and write nothing', async () => {
     const { home, heard, A, B, X, a, b } = await closed(); home.onlyKnown = () => false; const tablet = await home.tablet(A, a); await A.accept(a, await B.digits(b)); const early = new Adult(home, 'sign-in-early', '4821'); await early.signIn();
-    expect([(await X.call('/people/erase', { id: X.id, code: X.code }))[0], (await B.call('/people/forgot', {}))[0]]).toEqual([204, 204]); home.onlyKnown = () => true;
+    expect([(await X.call('/people/erase', { id: X.id, code: X.code }))[0], await B.forgot()]).toEqual([204, 204]); home.onlyKnown = () => true;
     home.shift += 660_000; const before = allOf(home); let changes = 0; home.changed = () => { changes += 1; };
     for (const subject of ['sign-in-n', 'sign-in-x', 'sign-in-early', 'sign-in-b']) {
       const phone = new Adult(home, subject, '4821'); expect([subject, await phone.signIn(), headersOf(phone)]).toEqual([subject, 404, ['cache-control: no-store']]);
@@ -104,7 +104,7 @@ describe('accounts: while the app lets in only whoever is known', () => {
     for (let i = 0; i < 5; i += 1) await A.call('/devices/attach', { for: a, digits, code: '0000' });
     // Every other call that writes, with what it needs.
     await new Adult(home, 'sign-in-n', '4821').signIn(); await home.agree(A, a, B, b); await A.refuse(a, b); await A.call('/connections', { nickname: [1, 1] }); await A.call('/connections/cancel', { id: 'wish-1-1' });
-    await B.detach(b); await B.call('/people/erase', { id: b, code: B.code }); await X.call('/people/forgot', {}); await B.call('/session/end', {}); expect(there().filter((row) => !before.includes(row))).toEqual([]);
+    await B.detach(b); await B.call('/people/erase', { id: b, code: B.code }); await X.forgot(); await B.call('/session/end', {}); expect(there().filter((row) => !before.includes(row))).toEqual([]);
     const posts = asked.mock.calls.filter(([{ method }]) => method === 'POST').map(([{ url }]) => new URL(url).pathname); expect([...new Set(posts)].sort()).toEqual(router.routes.filter(({ method }) => method === 'POST').map(({ path }) => path).sort());
     home.onlyKnown = () => false; expect(await opening()).toEqual([200, 204, 204, 200]); // the six digits of before, and no wrong try
   });

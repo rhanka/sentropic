@@ -145,7 +145,7 @@ describe("accounts: a parent's phone left open", () => {
     expect([(await A.call('/people/erase', { id: a }))[0], (await A.call('/people/erase', { id: A.id, code: '0007' }))[0], agreement(a, b)]).toEqual([404, 404, name]);
     home.invited.clear();
     expect([(await A.call('/people/erase', { id: A.id, code: A.code }))[0], A.who]).toEqual([204, undefined]);
-    expect((await B.call('/people/forgot', {}))[0]).toBe(204); await B.signIn();
+    expect(await B.forgot()).toBe(204); await B.signIn();
     expect((await B.call('/people/erase', { id: b, code: B.code }))[0]).toBe(404); // a forgotten code: the owner first, then a new one
   });
 
@@ -170,9 +170,33 @@ describe("accounts: a parent's phone left open", () => {
     expect([await A.confirm(a, b, said!.back), home.accounts.agreement(a, b)]).toEqual([404, undefined]);
   });
 
+  it('M2 should allow router-only child pairing after the owner approves code recovery', async () => {
+    const { home, A, B, a } = await families();
+    const suspended = await A.addChild([2, 2]);
+    expect(home.accounts.parental.withdraw(A.who!.session, suspended, 'all', () => undefined)).toMatchObject({ state: 'suspended' });
+    const tablet = await home.tablet(A, a);
+    expect(await home.agree(A, A.id, B, B.id)).toEqual(expect.any(String));
+    const digitsBeforeRecovery = await A.digits(A.id);
+    expect((await A.call('/people/forgot', {}))[0]).toBe(404);
+    expect(tablet.who?.person).toBe(a);
+    expect(await A.forgot(B.subject)).toBe(404);
+    expect(await A.forgot()).toBe(204);
+    expect(tablet.who).toBeUndefined();
+    await A.signIn();
+    home.invited.add((await A.family()).number);
+    const code = '2580';
+    expect((await A.call('/people/me', { nickname: [1, 7], code, declared: true }))[0]).toBe(204);
+    expect((await A.family()).people.find(({ id }) => id === a)?.state).toBe('active');
+    expect((await A.family()).people.find(({ id }) => id === suspended)?.state).toBe('suspended');
+    expect(await A.attach(a, await shownBy(tablet), code)).toBe(204);
+    expect(tablet.who?.person).toBe(a);
+    expect(home.accounts.agreement(A.id, B.id)).toBeUndefined();
+    expect(await B.accept(B.id, digitsBeforeRecovery)).toBeUndefined();
+  });
+
   it('should ask the owner again after a forgotten code, and after an account that was erased and made again', async () => {
     const { home, agreement, A, a } = await families(); const { number } = await A.family(); const tablet = await home.tablet(A, a); const { session } = tablet.who!;
-    expect([(await A.call('/people/forgot', {}))[0], A.who, tablet.who, home.accounts.isLive(session)]).toEqual([204, undefined, undefined, false]); // every device is out
+    expect([await A.forgot(), A.who, tablet.who, home.accounts.isLive(session)]).toEqual([204, undefined, undefined, false]); // every device is out
     await A.signIn(); expect((await A.call('/people/forgot', {}))[0]).toBe(404); // one new number for each yes of the owner
     expect([agreement(A.id, a), await A.family()]).toEqual([undefined, expect.objectContaining({ number: expect.not.stringMatching(number), invited: false, ready: false })]);
     expect((await A.call('/people/me', { nickname: [1, 7], code: '2580', declared: true }))[0]).toBe(404);
@@ -234,6 +258,15 @@ describe('accounts: a device', () => {
     expect((await new Browser(home).call('/devices', {}))[0]).toBe(404);
     expect([await A.attach(a, old), await A.attach(a, digits), tablet.who?.person]).toEqual([404, 204, a]);
     expect(await home.agree(A, a, B, b)).toEqual(expect.any(String)); // two adults still can
+  });
+
+  it('L1 checks the host rate limit before reserving a waiting device', async () => {
+    const closed = new Home(undefined, [], { allowDeviceRequest: undefined });
+    expect((await new Browser(closed).call('/devices', {}))[0]).toBe(429);
+    const home = new Home(undefined, [], { allowDeviceRequest: async (request) => request.headers.has('x-test-allowed') });
+    for (let i = 0; i < 101; i += 1) expect((await new Browser(home).call('/devices', {}))[0]).toBe(429);
+    const device = new Browser(home);
+    expect((await device.call('/devices', {}, { 'content-type': 'application/json', 'x-test-allowed': 'yes' }))[0]).toBe(200);
   });
 });
 
@@ -326,6 +359,24 @@ describe('accounts: an agreement that the app has ended', () => {
 });
 
 describe('accounts: a base that was lost, or put back', () => {
+  it('L3 reapplies a suspension from after the copy before any parent signs in', async () => {
+    const { home, A, a } = await families();
+    const copy = older(2, home.base);
+    const rights = home.accounts.parental;
+    const parent = A.who!.session;
+    rights.detach(parent, a, () => undefined);
+    const stops: { childId: string; revision: number }[] = [];
+    expect(rights.withdraw(parent, a, 'all', (stop) => { stops.push(stop); return undefined; })).toMatchObject({ state: 'suspended' });
+    withdrawAll(copy, stops);
+    const restored = new Home(copy, home.invited);
+    const phone = new Adult(restored, A.subject, A.code);
+    await phone.signIn();
+    expect((await phone.family()).people.find(({ id }) => id === a)).toMatchObject({ state: 'suspended', devices: 0 });
+    expect(restored.accounts.parental.family(phone.who!.session)?.children[0]).toMatchObject({ revision: stops[0]!.revision + 1 });
+    expect(await phone.attach(a, await shownBy(new Browser(restored)))).toBe(404);
+    copy.close();
+  });
+
   it('should bring back no device and no yes from a copy, not even inside a family, and keep the people', async () => {
     const { home, A, B, a, b } = await families(); const [name, tablet] = [await home.agree(A, a, B, b), await home.tablet(A, a)]; expect(await home.agree(A, A.id, B, B.id)).toBeDefined();
     const c = await A.addChild([2, 2]);
@@ -366,12 +417,45 @@ describe('accounts: a base that was lost, or put back', () => {
     await home.agree(A, a, B, b); const tablet = await home.tablet(A, a);
     expect([await erase(A, a), agreement(a, b), tablet.who, await erase(B, B.id), B.who]).toEqual([204, undefined, undefined, 204, undefined]);
     const all = [a, b, B.id, createHash('sha256').update('sign-in-b').digest('base64url')]; const left = (id: string): string[] => tablesOf(home.base).filter((table) => kept(home.base, table).includes(id));
-    expect([...all, X.id].map(left)).toEqual([['erased'], [], ['erased'], [], ['person', 'session']]);
-    eraseAgain(home.base, [a, B.id]); expect(all.map(left)).toEqual([[], [], [], []]); // the app has marked them outside
+    expect([...all, X.id].map(left)).toEqual([['erased'], ['erased'], ['erased'], [], ['person', 'session']]);
+    eraseAgain(home.base, [a, b, B.id]); expect(all.map(left)).toEqual([[], [], [], []]); // the app has marked them outside
   });
 });
 
 describe('accounts: an erasure, and the copies of before', () => {
+  it('L2 cleans host data for every erased family member and rolls back on failure', async () => {
+    const base = new DatabaseSync(':memory:');
+    let fail = true;
+    const clean = (ids: readonly string[]) => {
+      for (const id of ids) base.prepare('delete from host_data where person = ?').run(id);
+      if (fail) throw new Error('disk');
+      return undefined;
+    };
+    const { A, B, a, b } = await families(new Home(base, [], { onErase: clean, onRecovery: clean }));
+    base.exec('create table host_data (person text primary key)');
+    for (const id of [A.id, a, B.id, b]) base.prepare('insert into host_data values (?)').run(id);
+    const copy = older(2, base);
+    copy.exec('create table host_data (person text primary key)');
+    for (const id of [A.id, a, B.id, b]) copy.prepare('insert into host_data values (?)').run(id);
+    expect(await A.forgot()).toBe(503);
+    expect(A.who?.person).toBe(A.id);
+    expect(await erase(A, A.id)).toBe(503);
+    expect(erasedIn(base)).toEqual([]);
+    expect(base.prepare('select person from host_data').all()).toHaveLength(4);
+
+    fail = false;
+    expect(await erase(A, A.id)).toBe(204);
+    expect(erasedIn(base).sort()).toEqual([A.id, a].sort());
+    const remaining = [B.id, b].map((person) => ({ person }));
+    expect(base.prepare('select person from host_data').all()).toEqual(remaining);
+    eraseAgain(copy, [A.id], (ids) => {
+      for (const id of ids) copy.prepare('delete from host_data where person = ?').run(id);
+      return undefined;
+    });
+    expect(copy.prepare('select person from host_data').all()).toEqual(remaining);
+    copy.close();
+  });
+
   it('should keep the id in the same write, and until the app says that its mark is outside: no time and no restart takes it away', async () => {
     const { home, A, B, a, b } = await families();
     expect([await erase(A, a, '0007'), await erase(A, b), erasedIn(home.base)]).toEqual([404, 404, []]);
@@ -382,14 +466,14 @@ describe('accounts: an erasure, and the copies of before', () => {
     home.base.prepare('insert into erased values (?)').run(a); expect([await erase(A, a), erasedIn(home.base)]).toEqual([204, [a]]); // an id that is there already stops nothing
     withdrawAll(home.base); expect(erasedIn(home.base)).toEqual([a]); // a copy can have it too, with a mark that has never left
     home.shift += 400 * 1_440 * minutes; await A.signIn(); const phone = new Adult(new Home(home.base, home.invited), 'sign-in-b', B.code); await phone.signIn(); expect(erasedIn(home.base)).toEqual([a]);
-    expect(await erase(phone, B.id)).toBe(204); eraseAgain(home.base, [a]); expect(erasedIn(home.base)).toEqual([B.id]);
+    expect(await erase(phone, B.id)).toBe(204); eraseAgain(home.base, [a]); expect(erasedIn(home.base).sort()).toEqual([B.id, b].sort());
   });
 
   it('should take a family out of a copy with the id of the adult alone, whoever was a child in it', async () => {
     const { home, A, B, X, a, b, x } = await families(); const c = await B.addChild([2, 2]); await home.agree(X, x, B, c); await B.accept(b, await B.digits(B.id));
     withdrawAll(home.base); await A.signIn(); await B.signIn(); await home.tablet(B, c); await home.agree(A, a, B, b); const copy = older(2, home.base); // it has the devices, the yes and what is to be asked again
     const left = (...ids: string[]): string[] => tablesOf(copy).filter((table) => ids.some((id) => kept(copy, table).includes(id)));
-    const d = await B.addChild([3, 3]); expect([await erase(B, c), await erase(B, B.id), erasedIn(home.base).sort()]).toEqual([204, 204, [c, B.id].sort()]);
+    const d = await B.addChild([3, 3]); expect([await erase(B, c), await erase(B, B.id), erasedIn(home.base).sort()]).toEqual([204, 204, [b, c, d, B.id].sort()]);
     for (const id of [B.id, b, c]) expect(left(id)).toEqual(expect.arrayContaining(['person'])); expect(left(B.id, b, c)).toEqual(['person', 'may_play_with', 'session', 'withdrawn']);
     eraseAgain(copy, [B.id]); expect([left(B.id, b, c, d), left(A.id, a), left(X.id, x)]).toEqual([[], ['person', 'session', 'child_rights'], ['person', 'child_rights']]);
     const after = allKept(copy); eraseAgain(copy, [d, c, B.id, 'A'.repeat(16)]); expect(allKept(copy)).toBe(after); // nobody has these ids here
