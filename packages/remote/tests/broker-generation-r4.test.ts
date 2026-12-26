@@ -534,3 +534,28 @@ test('MAJOR-8: a held claim anchors the predecessor barrier at receipt, not at t
   assert.equal(gen.barrierComplete(), true);
   await gen.close();
 });
+
+test('generation adoption changes only the label and cannot renew expired authority', async () => {
+  const clock = new Clock();
+  const fake = createPool();
+  let rows = 0;
+  const gen = createBrokerGeneration({ pool: fake.pool, clock,
+    hooks: { onHeartbeatRow: () => rows++, onGenerationLost() {}, onSuperseded() {} } });
+  await gen.claim();
+  rows = 0; // Claim itself publishes a row.
+  const before = gen.state();
+  for (const n of [2, 2, 1]) gen.adoptStateGeneration(n);
+  assert.deepEqual(gen.state(), { ...before, stateGeneration: 2 });
+  assert.equal(rows, 0);
+  gen.start();
+  clock.advance(2000);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(rows, 1);
+  assert.equal(gen.state().stateGeneration, 2);
+  gen.stop();
+  clock.advance(7000);
+  assert.equal(gen.authorityValid(), false);
+  gen.adoptStateGeneration(3);
+  assert.equal(gen.authorityValid(), false);
+  await gen.close();
+});
