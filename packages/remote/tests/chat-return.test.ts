@@ -7,9 +7,9 @@ import { BACK_MS } from '../src/ui/catalogue/index.ts';
 import type { ChatEvent, Fields } from '../src/ui/chat/reader.ts';
 import { address, button } from './fixtures/ui/browser.ts';
 import { conversation } from './fixtures/ui/conversation.ts';
-import { saveReport } from './fixtures/ui/tape.ts';
+import { saveMenuTest } from './fixtures/ui/tape.ts';
 
-const asked = saveReport();
+const asked = saveMenuTest();
 /** What the workstation tells next in the turn of the request. */
 const next = (at: number, data: Fields) => ({ ...asked.at(-1)!, sequence: asked.length + at, data }) as ChatEvent;
 const over = (at: number, displayId = 'save') => next(at, { state: 'approval_resolved', displayId, outcome: 'cancelled' });

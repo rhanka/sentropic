@@ -66,12 +66,11 @@ export function controls(parent: HTMLElement, commands: Commands, agent: () => s
   function name(): MessageKey {
     const { reach, running, stopping } = commands;
     if (stopping) return 'chat.stopping';
-    if (reach === 'asking') return 'control.requesting';
-    if (reach === 'take') return running ? 'chat.takeStop' : 'terminal.takeSend';
+    if (reach === 'asking' && !running) return 'chat.sending';
     return running ? 'chat.stop' : 'chat.send';
   }
 
-  function render(closed = false) {
+  function render(closed = false, hasStatus = false) {
     // A text that can no longer leave can still be copied.
     input.disabled = closed && !commands.draft;
     const reason = commands.blocked();
@@ -93,10 +92,13 @@ export function controls(parent: HTMLElement, commands: Commands, agent: () => s
     setLabel(main, said);
     setLabel(main, said, 'title');
     const held = doc.activeElement === main;
-    main.disabled = closed || reach === 'off' || reach === 'over' || (running ? stopping : !!reason || !input.value.trim());
+    main.disabled = closed || reach === 'off' || reach === 'over' ||
+      (running ? stopping : reach === 'asking' || !!reason || !input.value.trim());
     // A closed button drops the keyboard: the next text can be written at once. A phone would open its own over the answer.
     if (held && main.disabled && !touch?.matches) input.focus();
-    hint.textContent = [...new Set([label(outcome), label(reason)])].filter(Boolean).join(' ');
+    const reasonText = hasStatus ? '' : label(reason);
+    hint.textContent = outcome === 'kept' && (reasonText || (hasStatus && reason === 'waiting')) ?
+      reasonText : label(outcome) || reasonText;
     Object.assign(composer, { value: input.value, busy: busy || running, stoppable: running, disabled: main.disabled, sendLabel: t(doc, said),
       stopLabel: t(doc, said), placeholder: input.placeholder, inputAriaLabel: input.placeholder, error: hint.textContent || undefined });
   }

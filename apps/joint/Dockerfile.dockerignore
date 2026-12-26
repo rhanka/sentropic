@@ -5,6 +5,8 @@
 !packages/pages/core
 !packages/pages/server
 !packages/pages/shell/svelte
+!packages/site-header/package.json
+!packages/site-header/src
 !apps/joint/package.json
 !apps/joint/src
 **/node_modules
