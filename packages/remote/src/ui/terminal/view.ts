@@ -70,7 +70,7 @@ interface Options {
   terminal: MountTerminal;
   toolbar?: HTMLElement;
   sessionAction?(action: 'take' | 'release'): void;
-  focusChat?(): boolean;
+  focusChat?(): void;
   questions?(): Questions | undefined;
   /** The person answered the program with a key, or did anything else in this terminal. */
   acted?(answer: boolean): void;
@@ -882,7 +882,10 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     focusInput();
   }
   function focusInput() {
-    if (options.focusChat?.() || !isTerminalPaneVisible()) return;
+    if (!isTerminalPaneVisible()) {
+      options.focusChat?.();
+      return;
+    }
     if (opening.going) focusScreen(); else surface.focus();
   }
   /** The keys go to the program if one would arrive there, and to the lines on screen otherwise. A blank screen takes no focus. */
