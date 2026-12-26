@@ -27,6 +27,10 @@ import { join } from "node:path";
 import { syncDirectory } from "../identity/durable.js";
 import { readRemoteControlKillFlag, remoteControlKillFlagFile } from "../../../../consent/stop-state.js";
 import { cancelAutomaticStart } from "../../../remote-setting.js";
+import { cliHost } from "../../../../conversation/adapters/registry.js";
+import type { Cli } from "../../../../conversation/adapters/contract.js";
+import { captureProof } from "./conversation-consent.js";
+import { listPresenceWithDiagnostics } from "../local-files/presence.js";
 import { claudeProof, sameOwner, type FindClaude } from "./resume-shares.js";
 import { drainHandoffs, WITHDRAWAL_PENDING } from "../../../../conversation/handoff.js";
 import { clearQualifiedClockAnchor } from "./qualified-clock-anchor.js";
@@ -41,7 +45,7 @@ import {
 } from "./flag.js";
 import { validateSessionTarget, type ExclusionsLocationOptions } from "./exclusions.js";
 import { readLinkStatusFile, writeLinkStatusFile, RESUME_HOLD_OFF_MS, type TrunkLinkRefusal, type TrunkLinkStatus } from "./trunk-client.js";
-import { readShareAllowlist, revokeAllShareOptIns, setShareOptIn, shareStoreStamp } from "./share-allowlist.js";
+import { readShareAllowlist, reserveShareRevision, revokeAllShareOptIns, setShareOptIn, shareStoreStamp } from "./share-allowlist.js";
 import { ANSWER_NOTICE, askConversationConsent, HISTORY_CONSENT, MASKING_NOTICE, type ConversationAnswer } from "../../../../conversation/consent.js";
 import { runnerMayBeRunning } from "./runner-control.js";
 import { acquireRunnerLock } from "./runner-lock.js";
@@ -57,10 +61,11 @@ import { readRemoteControlStatus, remoteControlStatusLine, type RemoteControlSta
 import {
   defaultListNativeInventoryForRemote,
   type RemoteNativeInventory,
-  type RemoteNativeInventoryReader
+  type RemoteNativeInventoryReader,
+  type RemoteNativeSessionSnapshot
 } from "./catalogue-watch.js";
 import { isInternalCompanionNativeId } from "./catalogue.js";
-import { isCanonicalCatalogueSid } from "./wire-ids.js";
+import { isCanonicalCatalogueSid, nativeCatalogueSid } from "./wire-ids.js";
 
 export { readRemoteControlKillFlag, remoteControlKillFlagFile };
 
@@ -396,7 +401,7 @@ export interface RemoteControlRunOptions {
   readonly liveChat?: boolean;
   readonly session?: string;
   /** `on` with live chat: ask for the conversation agreement. Defaults to the local terminal. */
-  readonly askConversation?: (session: string) => Promise<ConversationAnswer>;
+  readonly askConversation?: (session: string, tool: Cli) => Promise<ConversationAnswer>;
   /** `up`: is the per-account agent already running? */
   readonly isAgentRunning?: () => boolean;
   /** `up`: start the agent; the returned pid is reported by `h2a remote status`. */
@@ -435,15 +440,15 @@ export type RemoteShareEnforcement = "committed" | "committed-cleanup-unconfirme
 export async function resolveNativeShareIdentity(
   session: string | undefined,
   readNativeInventory: RemoteNativeInventoryReader,
-  options: ExclusionsLocationOptions & { readonly findConversation?: FindClaude }
+  options: ExclusionsLocationOptions & { readonly findConversation?: FindClaude; readonly root?: string }
 ): Promise<
-  | { readonly ok: true; readonly sid: string; readonly generation: string; readonly incarnation: string; readonly proof?: string }
+  | { readonly ok: true; readonly sid: string; readonly generation: string; readonly incarnation: string; readonly proof?: string;
+      readonly owner: RemoteNativeSessionSnapshot; readonly tool: Cli | null }
   | { readonly ok: false; readonly reason: string; readonly message: string }
 > {
   // Companions are internal: never admissible, never listed, never shared. A
   // raw `*.h2a` name and the canonical sid of its digest are the same refusal,
   // so the anonymous case below cannot answer for one of them.
-  const { nativeCatalogueSid, isCanonicalCatalogueSid } = await import("./wire-ids.js");
   if (isInternalCompanionNativeId(session ?? "")) {
     return { ok: false, reason: "unknown-session", message: `unknown-session: "${session ?? ""}" is not an admissible session` };
   }
@@ -475,7 +480,9 @@ export async function resolveNativeShareIdentity(
   if (isInternalCompanionNativeId(owner.id)) {
     return { ok: false, reason: "invalid-session", message: "Internal terminal cannot be shared." };
   }
-  const proof = await claudeProof(owner, options.env ?? process.env, options.findConversation);
+  const tool = nativeShareTool(owner, options.root);
+  const proof = tool === null || tool === "claude"
+    ? await claudeProof(owner, options.env ?? process.env, options.findConversation) : undefined;
   if (proof) {
     const latest = await readNativeInventory({ env: options.env }).catch(() => null);
     const owners = latest?.complete && latest.sessions.filter(row => nativeCatalogueSid(row.id) === sid);
@@ -483,7 +490,18 @@ export async function resolveNativeShareIdentity(
       return { ok: false, reason: "invalid-session", message: "The shared terminal changed during confirmation." };
     }
   }
-  return { ok: true, sid, generation: owner.generation, incarnation: owner.incarnation, ...(proof && { proof }) };
+  return { ok: true, sid, owner, tool: proof ? "claude" : tool,
+    generation: owner.generation, incarnation: owner.incarnation, ...(proof && { proof }) };
+}
+
+function nativeShareTool(owner: RemoteNativeSessionSnapshot, root?: string): Cli | null {
+  if (owner.cliHost !== undefined) return cliHost(owner.cliHost);
+  if (!root) return null;
+  try {
+    const matches = listPresenceWithDiagnostics(root, { includeExpired: false, sweep: false }).sessions
+      .filter(presence => presence.mirroredAt === undefined && presence.launchContext?.nativePty?.session === owner.id);
+    return matches.length === 1 ? cliHost(matches[0]?.host) : null;
+  } catch { return null; }
 }
 
 async function remoteOff(
@@ -585,6 +603,7 @@ async function remoteOn(
   }
   const readNativeInventory = options.readNativeInventory ?? defaultListNativeInventoryForRemote;
   const identity = await resolveNativeShareIdentity(options.session, readNativeInventory, {
+    root: options.root,
     findConversation: options.findConversation,
     ...(options.configDir !== undefined ? { configDir: options.configDir } : {}),
     env
@@ -592,12 +611,38 @@ async function remoteOn(
   if (!identity.ok) {
     return { ok: false, verb: "on", reason: identity.reason, message: `h2a remote on: ${identity.message}` };
   }
-  const ask = options.askConversation ?? askConversationConsent;
-  const answer = liveChat ? await ask(options.session!) : "no-terminal";
+  const { owner, sid } = identity;
+  const reservation = reserveShareRevision();
+  const shareRevision = reservation.revision;
+  const candidates = liveChat && identity.tool !== "claude" ? await Promise.all(
+    (identity.tool ? [identity.tool] : ["codex", "gemini", "agy", "vibe", "muse", "opencode"] as const)
+      .map(async tool => ({ tool, proof: await captureProof(tool, sid, owner, shareRevision) }))
+  ) : [];
+  const matches = candidates.filter(item => item.proof);
+  const tool = identity.tool ?? (matches.length === 1 ? matches[0]!.tool : "claude");
+  const capture = matches.length === 1 ? matches[0]?.proof : undefined;
+  const answer = !liveChat || (tool !== "claude" && !capture) ||
+    (tool === "claude" && !identity.proof && (owner.pid !== undefined || identity.tool !== "claude")) ? "no-terminal" :
+    options.askConversation ? await options.askConversation(options.session!, tool) :
+      await askConversationConsent(options.session!, undefined, tool);
   if (answer === "refused") {
     return { ok: false, verb: "on", reason: "terminal-gate", message: "h2a remote on: conversation not accepted, nothing changed" };
   }
+  if (answer === "accepted") {
+    const latest = await readNativeInventory({ env }).catch(() => null);
+    const matches = latest?.complete && latest.sessions.filter(row => nativeCatalogueSid(row.id) === sid);
+    const next = matches && matches.length === 1 ? matches[0] : undefined;
+    if (!next || !sameOwner(owner, next) ||
+        (nativeShareTool(next, options.root) ?? tool) !== tool ||
+        (tool !== "claude" && await captureProof(tool, sid, next, shareRevision) !== capture) ||
+        (identity.proof && await claudeProof(next, env, options.findConversation) !== identity.proof)) {
+      return { ok: false, verb: "on", reason: "invalid-session", message: "The selected conversation changed during confirmation." };
+    }
+  }
   const opted = setShareOptIn({
+    reservation,
+    ...(answer === "accepted" && liveChat && tool !== "claude" && capture &&
+      { captureConsent: { tool, proof: capture } }),
     claudeProof: identity.proof,
     liveChat,
     ...(answer === "accepted" ? { historyConsent: HISTORY_CONSENT } : {}),
@@ -620,8 +665,8 @@ async function remoteOn(
     generation: identity.generation,
     incarnation: identity.incarnation,
     ...(liveChat ? { warning: [conversation
-      ? "The site receives messages, replies, tool arguments and results already written and to come. " + ANSWER_NOTICE + " " + MASKING_NOTICE
-      : "Prompts, replies, tool arguments and results are not sent: this agreement needs an answer on a local terminal."] } : {}),
+      ? "The site receives messages, replies, tool arguments and results already written and to come. " + (tool === "claude" ? ANSWER_NOTICE + " " : "") + MASKING_NOTICE
+      : "Conversation sharing requires a verified selection and consent on a local terminal."] } : {}),
     optedIn: true
   };
 }

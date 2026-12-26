@@ -11,7 +11,7 @@ import { nativeCatalogueSid } from "./wire-ids.js";
 export type FindClaude = (pid: number) => Promise<ClaudeSession | null>;
 
 function findOwner(owner: RemoteNativeSessionSnapshot, env: RemoteEnvironment, find?: FindClaude) {
-  if (!owner.pid || owner.pid <= 1 || !Number.isSafeInteger(owner.pid)) return null;
+  if ((owner.cliHost && owner.cliHost !== "claude") || !owner.pid || owner.pid <= 1 || !Number.isSafeInteger(owner.pid)) return null;
   return find ? find(owner.pid) : findClaudeSession(owner.pid, { env });
 }
 
@@ -121,7 +121,7 @@ export async function verifyAutomaticShares(inventory: RemoteNativeInventory, op
     const before = initial.get(grant.sid);
     if (!before || grant.shareRevision !== before.shareRevision || grant.claudeProof !== before.claudeProof ||
         grant.hostGeneration !== before.hostGeneration || grant.incarnation !== before.incarnation) return;
-    if (options.captureOnly && grant.claudeProof) return;
+    if (options.captureOnly && (grant.claudeProof || grant.captureConsent)) return;
     const exact = first.bySid.get(grant.sid);
     const proof = grant.claudeProof ?? (options.captureOnly && exact ? first.evidence.get(exact) : undefined);
     if (options.captureOnly && !proof) return;
