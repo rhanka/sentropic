@@ -5,6 +5,7 @@ import { mountRemote } from '../src/ui/catalogue/index.ts';
 import { QUIET_MS } from '../src/ui/chat/feed.ts';
 import { address, browserFixture, button, opened, snapshotEnd, snapshotPart, work } from './fixtures/ui/browser.ts';
 import { same } from './fixtures/ui/same.ts';
+import { OPEN_TIMEOUT_MS } from '../src/ui/terminal/view.ts';
 
 const qualified = 'installed-qualified';
 const caps = { state: 'capabilities', revision: 4, readyForInput: true, structuredDeltas: qualified,
@@ -347,6 +348,49 @@ test('changing the source revision fences a held controller until a fresh grant'
   await f.paint();
   assert.deepEqual(f.posts.map(({ headers }) => headers.get('x-remote-epoch')), ['8']);
 });
+
+test('should keep an editable draft when control renewal receives no release reply', async t => {
+  const f = await fixture(t);
+  f.grant();
+  const draft = 'retry after renewal';
+  f.edit(draft);
+  f.emit({ ...caps, revision: 5 });
+  await f.paint();
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const send = button(f.root, 'Send message');
+  send.click();
+  assert.deepEqual(f.socket.sent.filter(frame => frame.t === 'term.ctl').at(-1),
+    { ...address, t: 'term.ctl', action: 'release', epoch: 7 });
+  t.mock.timers.tick(OPEN_TIMEOUT_MS - 1);
+  assert.equal(send.getAttribute('aria-label'), 'Sending…');
+  t.mock.timers.tick(1);
+  t.mock.timers.reset();
+  assert.equal(send.getAttribute('aria-label'), 'Send message');
+  assert.equal(send.disabled, false);
+  assert.equal(f.input.readOnly, false);
+  assert.equal(f.input.value, draft);
+  assert.equal(f.posts.length, 0);
+
+  f.socket.emit({ ...address, t: 'term.ctl.state', state: 'released', epoch: 7 });
+  assert.equal(f.socket.sent.filter(frame => frame.t === 'term.ctl').at(-1)?.action, 'release');
+  send.click();
+  assert.equal(f.socket.sent.filter(frame => frame.t === 'term.ctl').at(-1)?.action, 'acquire');
+  f.socket.emit({ ...address, t: 'term.ctl.state', state: 'granted', epoch: 8 });
+  assert.deepEqual(f.posts.map(({ headers }) => headers.get('x-remote-epoch')), ['8']);
+});
+
+for (const latch of ['killed', 'quarantined'] as const) {
+  test(`should show the terminal tab when ${latch} overrides chat-first mode`, async t => {
+    const f = await fixture(t);
+    const hint = { t: 'conn.state', ch: 0, mode: 'full', control: 'active', controlFromSiteSession: true,
+      controlGrant: true, brokerFencePending: false, persisted: true, stateGeneration: '1' } as const;
+    f.socket.emit({ ...hint, latches: [] });
+    const tabs = button(f.root, 'Terminal').parentElement!;
+    assert.equal(tabs.hidden, true);
+    f.socket.emit({ ...hint, latches: [latch] });
+    assert.equal(tabs.hidden, false);
+  });
+}
 
 test('an oversized wire envelope leaves an editable draft and explains how to retry', async t => {
   const f = await fixture(t, 413);

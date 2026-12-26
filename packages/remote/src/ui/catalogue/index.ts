@@ -205,7 +205,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     list.hidden = Boolean(active) && !isWide() && !drawer;
     bar.hidden = !active;
     const dual = isWide() && (win?.innerWidth ?? 0) >= 1200;
-    const chatFirst = lastConnState?.controlFromSiteSession === true && !chat?.none;
+    const chatFirst = hint?.controlFromSiteSession === true && serves(hint) && !chat?.none;
     const current = pane ?? (available || chatFirst ? 'conversation' : 'terminal');
     conversation.hidden = !active || (!dual && current === 'terminal');
     detail.hidden = !active || (current === 'conversation' && (chatFirst || !dual || pane !== undefined));
