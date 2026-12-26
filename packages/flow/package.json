@@ -3,7 +3,7 @@
   "version": "0.2.1",
   "description": "Façade-first flow runtime extraction package for the Sentropic workspace (workflow orchestration, job queue, gate evaluation, agent templating ports).",
   "type": "module",
-  "license": "MIT",
+  "license": "Apache-2.0",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/rhanka/sentropic.git",
@@ -22,6 +22,7 @@
     }
   },
   "files": [
+    "NOTICE",
     "dist",
     "README.md",
     "LICENSE"
