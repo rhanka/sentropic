@@ -1,3 +1,63 @@
+# Feature: Workstation conversation adapters
+
+## Objective
+
+- [x] Select conversation capture by the shared terminal's validated CLI host and keep the terminal available when capture cannot bind.
+- [x] Preserve Claude's qualified transcript, live text, history and approval behavior through the registry.
+
+## Scope / Guardrails
+
+- [x] Use the existing workstation journal, wire schema, local consent and share handoff.
+- [x] Work in `tmp/capture` on `feat/cluster-mesh-capture-adapters`.
+- [x] Use named synthetic specs with one worker and the requested bounded host command.
+- [x] Leave all changes uncommitted and other adapter lanes under their assigned ownership.
+
+## Branch Scope Boundaries (MANDATORY)
+
+- [x] **Allowed Paths (implementation scope)**
+  - `BRANCH.md`, `.h2a/REPORT-CORE.md`
+  - `packages/cluster-mesh/src/workstation/conversation/**`
+  - `packages/cluster-mesh/src/workstation/local/h2a/runtime/remote-agent/{catalogue-watch,terminal-bridge}.ts`
+  - `packages/cluster-mesh/tests/workstation/conversation/**`
+  - `packages/remote/src/ui/{chat/session.ts,catalogue/index.ts,i18n/messages.ts}` for capability status text
+  - `packages/remote/tests/chat-ui.test.ts`
+- [x] **Forbidden Paths (must not change in this branch)**
+  - `Makefile`, `docker-compose*.yml`, `.cursor/rules/**`, `plan/NN-BRANCH_*.md`
+- [x] **Conditional Paths (allowed only with explicit exception)**
+  - `api/drizzle/*.sql`, `.github/workflows/**`, package manifests
+- [x] **Exception process**
+  - Record reason, impact and rollback in the feedback loop before expanding the scope.
+
+## Feedback Loop
+
+- [x] Adapter folders for Codex, Gemini, Antigravity, Vibe, Muse and OpenCode belong to the parallel lanes.
+- [ ] Qualify new CLI versions with installed evidence before advertising installed structured capture.
+
+## AI Flaky tests
+
+- [x] Synthetic fixtures only. Any failing regression stays visible in the core report.
+
+## Orchestration Mode (AI-selected)
+
+- [x] **Mono-branch** with disjoint file ownership in the shared worktree.
+
+## UAT Management (in orchestration context)
+
+- [ ] Integrated qualification opens two different CLI shares, checks their badges and feeds, and verifies an unbound share still reaches its own terminal.
+
+## Plan / Todo (lot-based)
+
+- [x] **Lot 0 — Baseline & constraints**
+  - [x] Verify the branch with the harness branch check and read the workstation contract.
+- [x] **Lot 1 — Capture and projection**
+  - [x] Export the contract first, register the lane entrypoints and route Claude through its adapter.
+  - [x] Pass the authorised catalogue host and terminal owner to capture. Screen the summary and send an explicit capability reason when unavailable.
+  - [x] Exercise registry, authority and projection in `adapters.spec.ts`, and Claude in `claude-session.spec.ts`, `stream.spec.ts`, `waiting.spec.ts`, `history.spec.ts`, `older-pages.spec.ts`, `pane-cost.spec.ts`, `credit.spec.ts` and `terminal-gate.spec.ts`.
+  - [x] Exercise the unavailable message, badge and retained terminal in `packages/remote/tests/chat-ui.test.ts`.
+- [ ] **Lot 2 — Final validation**
+  - [x] Verify workstation link integration in `link.spec.ts`, `catalogue-recovery.spec.ts` and `withdrawal.spec.ts`.
+  - [ ] Complete package typecheck with the workspace dependencies and run integrated UAT for installed CLIs.
+
 # Feature: Read, answer and restart Claude sessions from Remote (`feat/remote-phone-answers-0530`)
 
 ## Objective
