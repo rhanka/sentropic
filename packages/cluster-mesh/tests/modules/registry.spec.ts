@@ -117,6 +117,29 @@ describe('module registry', () => {
     expect(evaluations()).toEqual([]);
   });
 
+  it.each([
+    ['0.53.0', false],
+    ['0.54.0', true],
+    ['0.55.0', true],
+    ['0.56.0', false],
+  ] as const)('should enforce the qualified feedbacks boundary for %s (%s)', async (version, admitted) => {
+    tree.install('app', { name: '@sentropic/cluster-mesh', version, exports: {
+      './feedbacks': { source: moduleSource('feedbacks', [
+        'createFeedbacksRouter', 'createMemoryFeedbacksStorage', 'createPostgresFeedbacksStorage',
+      ]) },
+    } });
+    const load = registry().load('feedbacks');
+    if (admitted) {
+      await expect(load).resolves.toHaveProperty('createFeedbacksRouter');
+      expect(evaluations()).toEqual(['feedbacks']);
+    } else {
+      await expect(load).rejects.toMatchObject({
+        reason: 'incompatible_version', packageName: '@sentropic/cluster-mesh',
+      });
+      expect(evaluations()).toEqual([]);
+    }
+  });
+
   it('should resolve and evaluate nothing at construction', () => {
     tree.install('app', fakeMesh('mesh'));
     const modules = registry();

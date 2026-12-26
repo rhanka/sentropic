@@ -1,5 +1,5 @@
 export type ActiveTab = 'decisions' | 'tracking';
-export type DecisionImpact = 'blocking' | 'awaited' | 'undetermined';
+export type DecisionImpact = 'halted' | 'blocking' | 'awaited' | 'undetermined';
 export type PortfolioScope = { kind: 'portfolio'; portfolioUlid: string };
 export type WorkspaceScope = { kind: 'workspace'; tenantId: string; workspaceId: string };
 export type AgentScope = { kind: 'agent'; tenantId: string; workspaceId: string; agentRef: string };

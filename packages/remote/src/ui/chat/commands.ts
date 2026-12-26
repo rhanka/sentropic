@@ -43,7 +43,7 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
   /** What keeps a text here, whoever has control. */
   function blocked(): string {
     const { state, capabilities: caps, requests, waiting } = context();
-    const { mapped, view, epoch, unsure, catchingUp } = terminal.snapshot();
+    const { mapped, view, unsure, catchingUp } = terminal.snapshot();
     if (state === 'offline') return 'cut';
     if (state === 'connecting' || !mapped) return 'connecting';
     if (state !== 'live' || !view) return 'unavailable';
@@ -55,7 +55,6 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
     if (running()) return 'working';
     if (catchingUp) return 'late';
     if (!direct()) return '';
-    if (epoch !== undefined && epoch === fencedEpoch) return 'reacquire';
     return caps!.readyForInput === true && Number.isSafeInteger(caps!.revision) ? '' : 'busy';
   }
 
@@ -103,11 +102,13 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
     else if (['applied', 'refused', 'uncertain'].includes(String(data.disposition))) finish(String(data.disposition));
   }
 
-  function leave(lines: object | undefined) {
+  function leave(lines: object | undefined, content: string) {
     // Control can take a while: what was true at the tap is read again. A text that is typed there was for the lines of then.
-    const content = draft.text;
-    if (blocked() || (!direct() && terminal.snapshot().lines !== lines)) { outcome = 'kept'; changed(); return; }
-    if (!content.trim()) { changed(); return; }
+    if (blocked() || content !== draft.text || (!direct() && terminal.snapshot().lines !== lines)) {
+      outcome = 'kept';
+      changed();
+      return;
+    }
     // Who writes reads the answer.
     follow();
     if (direct()) {
@@ -159,7 +160,7 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
       }
       outcome = '';
       const { lines } = terminal.snapshot();
-      terminal.withControl(() => leave(lines), kept);
+      terminal.withControl(() => leave(lines, message), kept, direct() ? fencedEpoch : undefined);
       changed();
     },
     /** Stops the answer that goes on, and leaves the draft alone. */
