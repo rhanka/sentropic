@@ -480,85 +480,36 @@ test('the header Commentaires button opens the comments panel', { timeout: 60_00
   assert.equal(await plain.getByRole('button', { name: /Commentaires/ }).count(), 0);
 });
 
-test('the header comments entry collapses to icon + badge below the narrow-header breakpoint', { timeout: 120_000 }, async (t) => {
-  // Framecheck across the Pages narrow-header breakpoint (52rem = 832px):
-  // the « Commentaires » entry must stay icon + badge at every width up to
-  // the breakpoint — 360, 414, 600, 820 — so the label never retakes the
-  // title column, and render its label again above it (900, 1440).
+test('the shared header keeps comments accessible on phone and desktop', { timeout: 120_000 }, async (t) => {
   const title = 'A fairly long published page title for the header';
   const { page } = await openCommentsProbe(t, {
     anchor: 'aid', lifecycle: 'open', viewport: { width: 360, height: 640 }, pageTitle: title });
   const heading = page.frameLocator('iframe.published-page').getByRole('heading', { name: 'Published page' });
   await heading.waitFor({ timeout: 30_000 });
   await page.locator('button.st-review-pin').first().waitFor({ timeout: 30_000 });
-  const button = page.getByRole('button', { name: /Commentaires/ });
-  await button.waitFor({ timeout: 15_000 });
-
-  const checkCollapsed = async (width: number) => {
+  const button = page.getByRole('button', { name: 'Commentaires, 1 fil ouvert', exact: true });
+  const language = page.getByRole('button', { name: 'Changer la langue' });
+  for (const width of [360, 414, 600, 820, 1440]) {
     await page.setViewportSize({ width, height: 640 });
-    // Icon + badge only: the text label is hidden, the badge keeps its
-    // count, and the accessible name carries it with exact wording.
-    assert.equal(await page.locator('.comments-button .comments-label').isVisible(), false);
-    const badge = page.locator('.comments-button .st-badge');
-    assert.equal(await badge.isVisible(), true);
-    assert.equal(((await badge.textContent()) ?? '').trim(), '1');
-    assert.equal(await button.getAttribute('aria-label'), 'Commentaires, 1 fil ouvert');
-    assert.equal(await button.evaluate((element) => getComputedStyle(element).whiteSpace), 'nowrap');
-
-    // Same height as the other icon header actions (the DS 2.25rem controls).
     const buttonBox = await button.boundingBox();
-    const localeBox = await page.locator('.st-appChrome__localeWrap > button').boundingBox();
-    assert.ok(buttonBox && localeBox);
-    assert.ok(Math.abs(buttonBox.height - localeBox.height) <= 1,
-      `comments entry height ${buttonBox?.height}px differs from the locale control ${localeBox?.height}px at ${width}px`);
-
-    // The page title keeps its space and truncates with an ellipsis instead
-    // of collapsing to one letter. The icon + badge entry and the other
-    // DS-sized icon controls keep their width, so the bar share is measured,
-    // not full width: ~36% with the badge in a headed browser (was one
-    // letter « T »).
-    const titleLink = page.locator('.pages-chrome .st-appChrome__navLink').first();
-    const titleBox = await titleLink.boundingBox();
-    const barBox = await page.locator('.pages-chrome .st-appHeader__bar').boundingBox();
-    assert.ok(titleBox && barBox);
-    assert.ok(titleBox.width >= barBox.width * 0.3, `title too narrow at ${width}px: ${titleBox.width}px of ${barBox.width}px`);
-    assert.equal(await titleLink.evaluate((element) => getComputedStyle(element).textOverflow), 'ellipsis');
-    assert.ok(((await titleLink.textContent()) ?? '').includes(title));
-  };
-
-  for (const width of [360, 414, 600, 820]) await checkCollapsed(width);
-
-  // Just above the breakpoint the label renders again on a single line: the
-  // entry keeps the icon-control height, which proves the visible label
-  // does not wrap, and the accessible name is unchanged.
-  await page.setViewportSize({ width: 900, height: 900 });
-  assert.equal(await page.locator('.comments-button .comments-label').isVisible(), true);
-  const openBox = await button.boundingBox();
-  const openLocaleBox = await page.locator('.st-appChrome__localeWrap > button').boundingBox();
-  assert.ok(openBox && openLocaleBox);
-  assert.ok(Math.abs(openBox.height - openLocaleBox.height) <= 1,
-    `comments entry wrapped above the breakpoint: ${openBox.height}px vs locale ${openLocaleBox.height}px`);
-  assert.equal(await button.evaluate((element) => getComputedStyle(element).whiteSpace), 'nowrap');
-  assert.equal(await button.getAttribute('aria-label'), 'Commentaires, 1 fil ouvert');
-
-  // Desktop unchanged: the text label renders at 1440 px and the entry
-  // still opens the panel.
-  await page.setViewportSize({ width: 1440, height: 900 });
-  assert.equal(await page.locator('.comments-button .comments-label').isVisible(), true);
+    const languageBox = await language.boundingBox();
+    const bar = await page.getByRole('banner').boundingBox();
+    assert.ok(buttonBox && languageBox && bar);
+    assert.equal(bar.height, width <= 640 ? 64 : 80);
+    assert.ok(buttonBox.x < languageBox.x);
+    assert.ok(Math.abs(buttonBox.height - languageBox.height) <= 1);
+    assert.equal((await button.textContent())?.trim(), '1');
+    assert.equal(await page.getByText(title, { exact: true }).isVisible(), true);
+  }
   await button.click();
   await page.getByText('Great heading').waitFor({ timeout: 15_000 });
 
-  // English locale: the same entry names its count with exact wording.
-  // Wait for the listing to settle first: the header badge starts at zero
-  // and only names one thread once the comments load (the CI failure at
-  // :513 read the pre-listing zero).
-  await page.addInitScript(() => localStorage.setItem('locale', 'en'));
-  await page.reload();
-  await heading.waitFor({ timeout: 30_000 });
-  await page.locator('button.st-review-pin').first().waitFor({ timeout: 30_000 });
-  const english = page.getByRole('button', { name: /Comments/ });
-  await english.waitFor({ timeout: 15_000 });
-  assert.equal(await english.getAttribute('aria-label'), 'Comments, 1 open thread');
+  await language.click();
+  await page.getByRole('menuitem', { name: 'English', exact: true }).click();
+  await page.getByRole('button', { name: 'Comments, 1 open thread' }).waitFor({ timeout: 15_000 });
+  await page.getByRole('button', { name: 'Change language' }).click();
+  await page.getByRole('menuitem', { name: 'Browser language' }).click();
+  await button.waitFor({ timeout: 15_000 });
 });
 
 test('the header comments entry names a zero open-thread count in both locales', { timeout: 90_000 }, async (t) => {
@@ -736,96 +687,29 @@ test('the header comments entry shows a plain name when no client will list for 
   assert.equal(await mismatched.locator('.comments-button .st-badge').count(), 0);
 });
 
-test('the header keeps its no-wrap posture with the Share action visible', { timeout: 120_000 }, async (t) => {
-  // Owner posture (managers): below 52rem the standalone « Partager » text
-  // control leaves the bar for the existing header overflow menu (same action,
-  // same accessible name), so the title keeps the same 30% readable floor as
-  // the no-Share posture. At and above 52rem the text button stays on the
-  // bar and the overflow menu no longer carries Share. Neither entry wraps
-  // mid-word at any width.
+test('the shared header keeps Share next to Comments on phone and desktop', { timeout: 120_000 }, async (t) => {
   const title = 'A fairly long published page title for the header';
   const { page } = await openCommentsProbe(t, {
     anchor: 'aid', lifecycle: 'open', viewport: { width: 360, height: 640 }, pageTitle: title, canShare: true });
-  const heading = page.frameLocator('iframe.published-page').getByRole('heading', { name: 'Published page' });
-  await heading.waitFor({ timeout: 30_000 });
-  await page.locator('button.st-review-pin').first().waitFor({ timeout: 30_000 });
-  const button = page.getByRole('button', { name: /Commentaires/ });
-  await button.waitFor({ timeout: 15_000 });
-
-  const checkNarrow = async (width: number) => {
+  const share = page.getByRole('button', { name: 'Partager', exact: true });
+  await share.waitFor({ timeout: 15_000 });
+  for (const width of [360, 414, 600, 820, 1440]) {
     await page.setViewportSize({ width, height: 640 });
-    // The responsive header state has applied once the standalone Share
-    // button is gone below the breakpoint (the overflow menu carries it).
-    await page.getByRole('button', { name: /Partager/ }).waitFor({ state: 'hidden', timeout: 15_000 });
-    assert.equal(await page.getByRole('button', { name: /Partager/ }).count(), 0);
-
-    // The comments entry stays collapsed with its badge and exact name.
-    assert.equal(await page.locator('.comments-button .comments-label').isVisible(), false);
-    const badge = page.locator('.comments-button .st-badge');
-    assert.equal(await badge.isVisible(), true);
-    assert.equal(((await badge.textContent()) ?? '').trim(), '1');
-    assert.equal(await button.getAttribute('aria-label'), 'Commentaires, 1 fil ouvert');
-    assert.equal(await button.evaluate((element) => getComputedStyle(element).whiteSpace), 'nowrap');
-    const buttonBox = await button.boundingBox();
-    const localeBox = await page.locator('.st-appChrome__localeWrap > button').boundingBox();
-    assert.ok(buttonBox && localeBox);
-    assert.ok(Math.abs(buttonBox.height - localeBox.height) <= 1,
-      `comments entry height ${buttonBox?.height}px differs from the locale control ${localeBox?.height}px at ${width}px`);
-
-    // The title keeps its readable share and truncates with an ellipsis.
-    const titleLink = page.locator('.pages-chrome .st-appChrome__navLink').first();
-    const titleBox = await titleLink.boundingBox();
-    const barBox = await page.locator('.pages-chrome .st-appHeader__bar').boundingBox();
-    assert.ok(titleBox && barBox);
-    assert.ok(titleBox.width >= barBox.width * 0.3, `title too narrow at ${width}px: ${titleBox.width}px of ${barBox.width}px`);
-    assert.equal(await titleLink.evaluate((element) => getComputedStyle(element).textOverflow), 'ellipsis');
-    assert.ok(((await titleLink.textContent()) ?? '').includes(title));
-
-    // Share stays reachable through the overflow menu with the same name and
-    // without wrapping.
-    await page.getByRole('button', { name: 'Actions de la page', exact: true }).click();
-    const shareItem = page.getByRole('menuitem', { name: 'Partager', exact: true });
-    await shareItem.waitFor({ timeout: 15_000 });
-    assert.equal(((await shareItem.textContent()) ?? '').trim(), 'Partager');
-    assert.equal(await shareItem.locator('.st-overflowMenu__itemLabel')
-      .evaluate((element) => getComputedStyle(element).whiteSpace), 'nowrap');
-    await page.keyboard.press('Escape');
-    await shareItem.waitFor({ state: 'hidden', timeout: 15_000 });
-  };
-
-  for (const width of [360, 414, 600, 820]) await checkNarrow(width);
-
-  // The menu item runs the same action: it opens the sharing dialog.
-  await page.setViewportSize({ width: 360, height: 640 });
-  await page.getByRole('button', { name: /Partager/ }).waitFor({ state: 'hidden', timeout: 15_000 });
-  await page.getByRole('button', { name: 'Actions de la page', exact: true }).click();
-  await page.getByRole('menuitem', { name: 'Partager', exact: true }).click();
-  const dialog = page.getByRole('dialog', { name: `Partager « ${title} »` });
-  await dialog.waitFor({ timeout: 15_000 });
-  await dialog.getByRole('button', { name: 'Fermer', exact: true }).click();
-  await dialog.waitFor({ state: 'hidden', timeout: 15_000 });
-  // The menu unmounted under the focused item, so the dialog returns focus
-  // to the overflow trigger it was parked on, not the document body.
-  const overflowTrigger = page.getByRole('button', { name: 'Actions de la page', exact: true });
-  assert.equal(await overflowTrigger.evaluate((element) => element === document.activeElement), true);
-
-  // At desktop width the text button is back on the bar without wrapping and
-  // the overflow menu no longer carries Share.
-  await page.setViewportSize({ width: 1440, height: 900 });
-  const shareButton = page.getByRole('button', { name: 'Partager', exact: true });
-  await shareButton.waitFor({ timeout: 15_000 });
-  assert.equal(await shareButton.evaluate((element) => getComputedStyle(element).whiteSpace), 'nowrap');
-  // The button runs the same action: it opens the sharing dialog and focus
-  // returns to the button on close.
-  await shareButton.click();
-  const desktopDialog = page.getByRole('dialog', { name: `Partager « ${title} »` });
-  await desktopDialog.waitFor({ timeout: 15_000 });
-  await desktopDialog.getByRole('button', { name: 'Fermer', exact: true }).click();
-  await desktopDialog.waitFor({ state: 'hidden', timeout: 15_000 });
-  assert.equal(await shareButton.evaluate((element) => element === document.activeElement), true);
-  await page.getByRole('button', { name: 'Actions de la page', exact: true }).click();
-  assert.equal(await page.getByRole('menuitem', { name: 'Partager', exact: true }).count(), 0);
-  await page.keyboard.press('Escape');
+    const comments = await page.getByRole('button', { name: /Commentaires/ }).boundingBox();
+    const sharing = await share.boundingBox();
+    const locale = await page.getByRole('button', { name: 'Changer la langue' }).boundingBox();
+    assert.ok(comments && sharing && locale);
+    assert.ok(comments.x < sharing.x && sharing.x < locale.x);
+    assert.equal(sharing.height, locale.height);
+  }
+  for (const width of [360, 1440]) {
+    await page.setViewportSize({ width, height: 640 });
+    await share.click();
+    const dialog = page.getByRole('dialog', { name: `Partager « ${title} »` });
+    await dialog.getByRole('button', { name: 'Fermer', exact: true }).click();
+    await dialog.waitFor({ state: 'hidden', timeout: 15_000 });
+    assert.equal(await share.evaluate(element => element === document.activeElement), true);
+  }
 });
 
 test('the Versions dialog returns focus to the page actions trigger', { timeout: 120_000 }, async (t) => {

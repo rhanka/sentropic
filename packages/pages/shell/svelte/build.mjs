@@ -14,6 +14,7 @@ const { metafile } = await build({
   bundle: true,
   format: 'esm',
   target: 'es2022',
+  preserveSymlinks: true,
   metafile: true,
   plugins: [{
     name: 'svelte',

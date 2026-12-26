@@ -115,3 +115,49 @@
   navigation={services} actions={utilities} />
 {#if accountError}<p class="site-header-error" role="alert">{accountError}</p>{/if}
 <svelte:window onkeydowncapture={restoreFocusOnEscape} />
+
+<style>
+  :global(.st-header.site-header) {
+    box-sizing: border-box;
+    background: color-mix(in srgb, var(--st-semantic-surface-default) 96%, transparent);
+    border-bottom: 1px solid var(--st-semantic-border-subtle);
+    box-shadow: none;
+    height: 5rem;
+    padding: 0 1.5rem;
+    z-index: 30;
+  }
+  :global(.site-header .st-header__navigation) {
+    flex: 1 1 auto;
+    justify-content: flex-start;
+    gap: var(--st-spacing-2);
+  }
+  :global(.site-header .st-header__actions) { gap: var(--st-spacing-2); }
+  :global(.st-menu.site-header-menu) { border: 0; border-radius: 0; box-shadow: none; }
+  .site-brand, .trigger { display: inline-flex; align-items: center; }
+  .site-brand {
+    gap: 0.75rem;
+    color: var(--st-semantic-text-primary);
+    text-decoration: none;
+  }
+  .site-brand img { flex: none; object-fit: contain; }
+  .site-brand-copy { display: grid; gap: 0.08rem; line-height: 1; }
+  .site-brand-copy strong { font-size: 1rem; font-weight: 760; }
+  .site-brand-copy span { color: var(--st-semantic-text-secondary); font-size: 0.75rem; font-weight: 650; }
+  .site-header-error {
+    position: absolute;
+    inset-inline-end: 1rem;
+    z-index: 31;
+    padding: 0.5rem;
+    color: var(--st-semantic-text-primary);
+    background: var(--st-semantic-surface-raised);
+  }
+  @media (max-width: 640px) {
+    :global(.st-header.site-header) { height: 4rem; min-height: 4rem; padding: 0 1rem; position: static; }
+  }
+  @media (max-width: 360px) {
+    :global(.st-header.site-header) { gap: var(--st-spacing-2); padding-inline: 0.75rem; }
+    :global(.site-header .st-header__navigation), :global(.site-header .st-header__actions) {
+      gap: var(--st-spacing-1);
+    }
+  }
+</style>
