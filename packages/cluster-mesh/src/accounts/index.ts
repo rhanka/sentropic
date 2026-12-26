@@ -2,9 +2,11 @@ import type { IncomingMessage } from 'node:http';
 import { Hono, type Context } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { createRules, limits, shown, type Row } from './rules.js';
+import type { createParentalTransactions } from './parental-transactions.js';
 import type { Base } from './tables.js';
 
 export type { Contact, Family, Friend, Member, Nickname, Person } from './rules.js';
+export type { ChildRevision, ChildRight, ChildState, NoticeAcceptance } from './child-rights.js';
 export { createStopList, type StopList, type StopListOptions } from './stop-list.js';
 export { eraseAgain, erasedIn, withdrawAll, type Base } from './tables.js';
 
@@ -12,6 +14,8 @@ export { eraseAgain, erasedIn, withdrawAll, type Base } from './tables.js';
 export interface Accounts {
   /** The calls of the pages, under `path`. */
   readonly router: Hono;
+  /** Server-only transactions for a host that owns the parental flow and keeps the raw accounts router private. */
+  readonly parental: ReturnType<typeof createParentalTransactions>;
   /** Who holds this device, adult or child, from its cookie alone. A session is one device that somebody has opened. */
   who(request: IncomingMessage): { readonly person: string; readonly session: string } | undefined;
   /** The name of the agreement in force between two people: a yes on each side. After a no and two new yes, it is another name. */
@@ -41,6 +45,8 @@ export interface AccountsOptions {
   readonly log?: (message: string) => void;
   /** For tests. A clock that goes back makes a session and six digits live longer. */
   readonly now?: () => number;
+  /** Current notice version. Child data grants and managed approvals require a configured version. */
+  readonly noticeVersion?: () => string | undefined;
 }
 
 type Body = Readonly<Record<string, unknown>>;
@@ -58,7 +64,7 @@ const text = (value: unknown): string => (typeof value === 'string' ? value : ''
  */
 export function createAccounts(options: AccountsOptions): Accounts {
   const { base, path, words, signedIn, isInvited, onlyKnown = () => false, letIn = () => undefined, changed = () => undefined, log = () => undefined, now = Date.now } = options;
-  const rules = createRules({ base, words, isInvited, onlyKnown, letIn, changed, log, now });
+  const rules = createRules({ base, words, isInvited, onlyKnown, letIn, changed, log, now, noticeVersion: options.noticeVersion ?? (() => undefined) });
   const router = new Hono().basePath(path);
   const held = (c: Context): string | undefined => secretIn(c.req.header('cookie'));
 
@@ -138,5 +144,6 @@ export function createAccounts(options: AccountsOptions): Accounts {
     },
     agreement: rules.agreement,
     isLive: rules.isLive,
+    parental: rules.parental,
   };
 }

@@ -49,6 +49,7 @@ export class Home {
   readonly invited = new Set<string>();
   readonly logs: string[] = [];
   shift = 0;
+  noticeVersion = '1';
   /** What the app does after each write. */
   changed: () => void = () => undefined;
   /** While the app is closed, and what it hears then. */
@@ -61,6 +62,7 @@ export class Home {
       base, path, words: [24, 20], isInvited: (number) => this.invited.has(number), changed: () => { this.changed(); }, log: (message) => { this.logs.push(message); },
       onlyKnown: () => this.onlyKnown(), letIn: (person) => { this.letIn(person); },
       signedIn: (request) => Promise.resolve(/(?:^|; )site=([^;]+)/.exec(request.headers.get('cookie') ?? '')?.[1]), now: () => Date.now() + this.shift,
+      noticeVersion: () => this.noticeVersion,
     });
   }
   /** An adult after the first visit: signed in, invited by the owner, with a nickname and a parent's code. */

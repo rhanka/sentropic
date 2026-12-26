@@ -190,6 +190,7 @@ describe('accounts: the calls', () => {
 
   it('should say yes to nobody when the base or the sign-in fails, and say it in two words', async () => {
     const { home, agreement, A, a } = await families();
+    await A.accept(a, await A.digits(A.id));
     expect(agreement(A.id, a)).toEqual(expect.any(String));
     home.base.close();
     expect(() => agreement(A.id, a)).toThrow(); expect(() => A.who).toThrow();
@@ -199,9 +200,9 @@ describe('accounts: the calls', () => {
 
   it('should undo the whole act when one part of it fails', async () => {
     const { home, A, a } = await families(); const count = (): unknown => home.base.prepare('select count(*) as people from person').get(); const before = count();
-    home.base.exec("create trigger broken before insert on may_play_with begin select raise(abort, 'no more room'); end");
+    home.base.exec("create trigger broken before insert on child_rights begin select raise(abort, 'no more room'); end");
     expect([(await A.call('/people/child', { nickname: [2, 2], code: A.code, declared: true }))[0], count()]).toEqual([503, before]);
     home.base.exec('drop trigger broken');
-    expect(await A.addChild([2, 2])).not.toBe(''); expect(home.accounts.agreement(A.id, a)).toEqual(expect.any(String));
+    expect(await A.addChild([2, 2])).not.toBe(''); expect(home.accounts.agreement(A.id, a)).toBeUndefined();
   });
 });
