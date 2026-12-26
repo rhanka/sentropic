@@ -13,20 +13,25 @@
  * without contacting the broker, so it works with the trunk blackholed.
  */
 
+import { lstatSync } from "node:fs";
 import { loadNodeKey } from "./node-key.js";
+import { isRemoteControlEnabled, isRemoteControlKilledByEnv } from "./flag.js";
 import { acquireRunnerLock, type RunnerLockHandle } from "./runner-lock.js";
-import { invalidateRunnerAuthority } from "./runner-authority-store.js";
-import { clearQualifiedClockAnchor } from "./qualified-clock-anchor.js";
+import { invalidateRunnerAuthority, readBootMs } from "./runner-authority-store.js";
 import type { QualifiedClockSampler, QualifiedNativeClockOptions } from "./qualified-native-clock.js";
 import type { RunnerAuthorityCheck } from "./runner-authority.js";
-import { readRemoteControlKillFlag } from "./service.js";
-import { disableRemoteControlServing } from "./serving-state.js";
-import { revokeAllShareOptIns, type ShareRevokeAllResult } from "./share-allowlist.js";
+import { clearRemoteControlKillFlag, readRemoteControlKillFlag, remoteControlKillFlagFile, retireRunnerAuthority } from "./service.js";
+import { disableRemoteControlServing, enableRemoteControlServing, resolveShareServingStatePath } from "./serving-state.js";
+import { readShareAllowlist, readShareOptIn, revokeAllShareOptIns } from "./share-allowlist.js";
+import { readTrunkPongAnchorBootMs } from "./trunk-pong-anchor.js";
 import { createShareRevocationController, type ShareRevocationController } from "./share-revocation.js";
 import type { TerminalBridge } from "./terminal-bridge.js";
 import {
   TrunkClient,
+  RESUME_HOLD_OFF_MS,
   readLinkStatusFile,
+  writeLinkStatusFile,
+  type TrunkConnectionHandlers,
   type TrunkClock,
   type TrunkConnector,
   type TrunkContractProvider,
@@ -181,12 +186,12 @@ export function ownerAccessWarningLines(
   env: Readonly<Record<string, string | undefined>> = process.env
 ): readonly string[] {
   const names = productionEnvironmentVariableNames(env);
-  return names.length === 0
-    ? [OWNER_ACCESS_WARNING]
-    : [
-        OWNER_ACCESS_WARNING,
-        `note: this environment holds production-looking variables: ${names.join(", ")}`
-      ];
+  const warnings = [OWNER_ACCESS_WARNING];
+  if (env.SENTROPIC_WORKSTATION_NAME) {
+    warnings.push("The site can see SENTROPIC_WORKSTATION_NAME. Keep passwords and keys out of this name.");
+  }
+  if (names.length) warnings.push(`note: this environment holds production-looking variables: ${names.join(", ")}`);
+  return warnings;
 }
 
 export interface RemoteUpPathsOptions extends ExclusionsLocationOptions {
@@ -281,6 +286,10 @@ const DEFAULT_TRUNK_CLOCK: TrunkClock = {
 };
 
 export interface RemoteUpRunnerOptions extends ExclusionsLocationOptions {
+  readonly worker?: { readonly slot: RunnerLockHandle; publish(): boolean };
+  readonly interactive?: boolean;
+  /** Use the same client version source here and in the enrolment ceremony. */
+  readonly clientVersion?: string;
   /** The store root holding `remote-control/link-status.json`. */
   readonly root: string;
   readonly env?: Readonly<Record<string, string | undefined>>;
@@ -346,6 +355,12 @@ export const REMOTE_KILL_DRAIN_MAX_MS = 1_000 as const;
 /** Q7.2: the share of the budget the lease releases may take. */
 const REMOTE_DRAIN_RELEASE_BUDGET_MS = 1_000 as const;
 
+export interface RemoteDrainOptions {
+  readonly deadlineMs?: number;
+  /** A socket stop can join a kill while its private files are being removed. */
+  readonly downPending?: () => boolean;
+}
+
 /** What a bounded drain achieved, and what it could not finish in time. */
 export interface RemoteDrainReport {
   /** True when every step completed inside the deadline. */
@@ -354,7 +369,7 @@ export interface RemoteDrainReport {
   readonly byeFlushed: boolean;
   readonly elapsedMs: number;
   /** The steps that ran out of budget, in the order they are attempted. */
-  readonly timedOut?: readonly ("leases" | "bye")[];
+  readonly timedOut?: readonly ("leases" | "bye" | "conversation")[];
 }
 
 export interface RemoteUpRunnerStatus {
@@ -368,6 +383,8 @@ export interface RemoteUpRunner {
   /** Start the link; a refusal is returned, never thrown. */
   start(): { readonly ok: boolean; readonly reason?: string; readonly message?: string };
   status(): RemoteUpRunnerStatus;
+  /** Close withdrawn channels before answering either local control path. */
+  revokeSession(sid: string): readonly number[];
   /** `down` / `kill`: revoke every opt-in, stop the link, persist the stop. */
   stop(reason?: string): RemoteUpRunnerStatus;
   /**
@@ -378,7 +395,7 @@ export interface RemoteUpRunner {
    * still observe -- the final `term.ctl.state { released }` and the `bye` --
    * given a bounded chance to travel before the process leaves.
    */
-  drain(reason?: string, options?: { readonly deadlineMs?: number }): Promise<RemoteDrainReport>;
+  drain(reason?: string, options?: RemoteDrainOptions): Promise<RemoteDrainReport>;
   /**
    * H9 (review amendment 11): be told when the link ends for good.
    *
@@ -402,8 +419,44 @@ export interface RemoteUpRunner {
   readonly effectGate: RunnerAuthorityCheck | undefined;
 }
 
-function countRevoked(result: ShareRevokeAllResult | undefined): number {
-  return result !== undefined && result.ok ? result.revoked : 0;
+// A legacy connector can refuse synchronously. It may receive bytes during
+// open, but nothing reaches the client (and therefore no auth can leave)
+// until admission commits and the client arms the durable guard. A v1 open
+// failure belongs to its retry schedule, as does a postponed first dial.
+function prepareFirstDial(options: RemoteUpRunnerOptions, endpoint: string) {
+  const { connector } = options;
+  const now = readBootMs(options);
+  const anchor = readTrunkPongAnchorBootMs(options.root);
+  if (endpoint.endsWith("/trunk/v1") || now === null || (anchor !== null && now - anchor < RESUME_HOLD_OFF_MS)) {
+    return { connector, discard() {} };
+  }
+  let peer: TrunkConnectionHandlers | undefined;
+  const pending: (Uint8Array | string)[] = [];
+  let closed = false;
+  const first = connector.open(endpoint, {
+    onMessage(frame) { if (peer) peer.onMessage(frame); else if (!closed) pending.push(frame); },
+    onClose(reason) { closed = true; peer?.onClose(reason); },
+    onError(error) { closed = true; peer?.onError(error); }
+  });
+  if (closed) {
+    first.close();
+    throw new Error("connect-error");
+  }
+  return {
+    connector: {
+      open(url: string, handlers: TrunkConnectionHandlers) {
+        if (peer || closed) return connector.open(url, handlers);
+        peer = handlers;
+        for (const frame of pending.splice(0)) handlers.onMessage(frame);
+        return first;
+      }
+    },
+    discard() {
+      if (peer) return;
+      closed = true;
+      first.close();
+    }
+  };
 }
 
 export function createRemoteUpRunner(options: RemoteUpRunnerOptions): RemoteUpRunner {
@@ -418,11 +471,11 @@ export function createRemoteUpRunner(options: RemoteUpRunnerOptions): RemoteUpRu
   /** H9 (amendment 11): who to tell when the link ends for good. */
   let linkTerminationListener: ((cause: TrunkLinkTerminationCause) => void) | null = null;
   let ackController: ShareRevocationController | null = null;
-  /**
-   * Who the acknowledgement controller must close and report: the bridge owns
-   * the channels, so it is asked for the `sid`'s open channels BEFORE the
-   * closure record is written and told about each one afterwards.
-   */
+
+  function revokeSession(sid: string): readonly number[] {
+    return options.terminalBridge?.revokeLocal(sid, readShareOptIn({ ...options, sid })) ?? [];
+  }
+
   function startAckController(): void {
     const bridge = options.terminalBridge;
     if (bridge === undefined || ackController !== null) return;
@@ -436,9 +489,9 @@ export function createRemoteUpRunner(options: RemoteUpRunnerOptions): RemoteUpRu
       onTermChannelClose: () => undefined,
       onCatalogueRemove: () => undefined,
       onTermClosed: () => undefined,
-      getTermChannels: (sid: string) => bridge.openChannels(sid),
-      // What this agent serves is what it has open. A signal that names no sid
-      // closes every channel the bridge still holds.
+      // The bridge closes the channels together and returns the exact list
+      // for this acknowledgement, including an empty list during a cut.
+      getTermChannels: revokeSession,
       getServedSids: () => bridge.servedSids()
     });
     ackController.start();
@@ -469,7 +522,10 @@ export function createRemoteUpRunner(options: RemoteUpRunnerOptions): RemoteUpRu
     }
     // Check the durable kill flag before touching the runner lock, shares or
     // authority: a killed workstation must refuse immediately without side effects.
-    if (readRemoteControlKillFlag(options.root).kill) {
+    if (!isRemoteControlEnabled(env)) {
+      return { ok: false, reason: isRemoteControlKilledByEnv(env) ? "killed-by-env" : "remote-control-disabled" };
+    }
+    if (!options.worker && readRemoteControlKillFlag(options.root).kill) {
       return { ok: false, reason: "killed" };
     }
     const paths = resolveRemoteUpPaths(options);
@@ -479,51 +535,66 @@ export function createRemoteUpRunner(options: RemoteUpRunnerOptions): RemoteUpRu
     if (!options.contract) {
       return { ok: false, reason: "contract-unavailable" };
     }
-    // BRIEF §3: exactly one runner owns the keyring/runner pair, and a fresh
-    // `up` starts with zero shared entries -- including after a revocation that
-    // failed. Both facts are decided in the same critical section: the share
-    // store is emptied while the runner lock is published, so no window exists
-    // in which a previous share survives under the new authority.
-    let revocation: ShareRevokeAllResult | undefined;
-    const claimed = acquireRunnerLock({
-      ...options,
-      onClaim: () => {
-        revocation = revokeAllShareOptIns(options);
+    const claimed = options.worker ? { ok: true as const, handle: options.worker.slot } : acquireRunnerLock(options);
+    if (!claimed.ok) return claimed;
+    let dial: ReturnType<typeof prepareFirstDial> | undefined;
+    let accepted = false;
+    try {
+      const shares = readShareAllowlist(options);
+      if (!shares.ok) return shares;
+      const stopFiles = [remoteControlKillFlagFile(options.root), resolveShareServingStatePath(options.root)];
+      const readStop = (path: string) => lstatSync(path, { bigint: true, throwIfNoEntry: false });
+      const previous = stopFiles.map(readStop);
+      if (previous.some(file => file && !file.isFile())) return { ok: false, reason: "local-stop-unavailable" };
+      try {
+        dial = prepareFirstDial(options, paths.enrolment.endpoint);
+      } catch {
+        return { ok: false, reason: "connect-error" };
       }
-    });
-    if (!claimed.ok) {
-      return { ok: false, reason: claimed.reason, message: claimed.message };
+      // Confirmation applies to the original local stop, never a later kill.
+      if (stopFiles.some((path, i) => {
+        const current = readStop(path);
+        return current?.ino !== previous[i]?.ino || current?.ctimeNs !== previous[i]?.ctimeNs;
+      })) {
+        return { ok: false, reason: "local-stop-changed" };
+      }
+      if (!claimed.handle.held()) return { ok: false, reason: "runner-lock-unavailable" };
+      if (options.worker && !options.worker.publish()) return { ok: false, reason: "runner-record-unwritable" };
+      const revocation = revokeAllShareOptIns(options, "start");
+      if (!revocation.ok) return revocation;
+      revokedOnStart = revocation.revoked;
+      if (options.worker) clearRemoteControlKillFlag(options.root);
+      if (options.interactive) enableRemoteControlServing(options.root);
+      lock = claimed.handle;
+      const result = startLink(paths.enrolment, dial.connector, lock.owner.token);
+      accepted = result.ok;
+      return result;
+    } finally {
+      if (!accepted) {
+        claimed.handle.release();
+        lock = null;
+        runnerIncarnation = null;
+      }
+      dial?.discard();
     }
-    lock = claimed.handle;
-    // A revocation that did not happen is a refusal, not a zero: opening the
-    // trunk would serve with whatever a previous runner left shared. The lock
-    // is released and the authority fenced before the caller is told.
-    if (!revocation || !revocation.ok) {
-      invalidateRunnerAuthority({ ...options });
-      lock.release();
-      lock = null;
-      runnerIncarnation = null;
-      return {
-        ok: false,
-        reason: revocation?.reason ?? "share-allowlist-unavailable",
-        ...(revocation && !revocation.ok ? { message: revocation.message } : {})
-      };
-    }
-    revokedOnStart = countRevoked(revocation);
+  }
+
+  function startLink(enrolment: RemoteUpEnrolment, connector: TrunkConnector, token: string) {
     // Clear any stale authority left on disk and wait for `ready` to publish
     // the broker-authenticated identity: never publish an unauthenticated
     // `"0"/"0"/"0"` placeholder that could be mistaken for a live grant.
-    runnerIncarnation = claimed.handle.owner.token;
+    runnerIncarnation = token;
     invalidateRunnerAuthority({ ...options });
     stopped = null;
     client = new TrunkClient({
       root: options.root,
       env,
-      enrolment: paths.enrolment,
+      enrolment,
+      clientVersion: options.clientVersion,
       ...(options.configDir !== undefined
         ? { nodeKeyOptions: { configDir: options.configDir, env } }
         : { nodeKeyOptions: { env } }),
-      connector: options.connector,
+      connector,
       contract: options.contract,
       clock,
       catalogue,
@@ -558,6 +629,7 @@ export function createRemoteUpRunner(options: RemoteUpRunnerOptions): RemoteUpRu
     options.terminalConsumer?.onClockDiscontinuity?.((info) => {
       recoveryClient.resumeRecovery(info.reason);
     });
+    writeLinkStatusFile(options.root, { state: "connecting", reason: "up", updatedAt: clock.now() });
     const res = client.start();
     if (!res.ok) {
       // A link that never opened must not keep the slot: the next `up` would
@@ -566,9 +638,8 @@ export function createRemoteUpRunner(options: RemoteUpRunnerOptions): RemoteUpRu
       // the fence opens a window where a second `up` claims the slot, publishes
       // its authority, and has it erased by this runner's late invalidate.
       invalidateRunnerAuthority({ ...options });
-      lock?.release();
-      lock = null;
-      runnerIncarnation = null;
+      client.beginStop();
+      client = null;
       return { ok: false, ...(res.reason !== undefined ? { reason: res.reason } : {}) };
     }
     // The link is up, so the acknowledgment controller can now watch for the
@@ -589,9 +660,8 @@ export function createRemoteUpRunner(options: RemoteUpRunnerOptions): RemoteUpRu
     // authorize an effect that races the revocation write. The clock anchor
     // goes with it: a deadline matched to a sample of a dead authority must not
     // be reusable by the next one.
-    invalidateRunnerAuthority({ ...options });
-    clearQualifiedClockAnchor({ root: options.root });
-    revokeAllShareOptIns(options);
+    retireRunnerAuthority(options.root, options);
+    revokeAllShareOptIns(options, "immediate");
     lock?.release();
     lock = null;
     runnerIncarnation = null;
@@ -613,29 +683,35 @@ export function createRemoteUpRunner(options: RemoteUpRunnerOptions): RemoteUpRu
    */
   async function drain(
     reason = "down",
-    drainOptions: { readonly deadlineMs?: number } = {}
+    drainOptions: RemoteDrainOptions = {}
   ): Promise<RemoteDrainReport> {
     const deadlineMs = Math.min(
       REMOTE_DRAIN_MAX_MS,
       Math.max(1, drainOptions.deadlineMs ?? REMOTE_DRAIN_MAX_MS)
     );
-    const startedAt = Date.now();
-    const timedOut: ("leases" | "bye")[] = [];
+    const monotonicNow = () => clock.monotonicNow?.() ?? performance.now();
+    const startedAt = monotonicNow();
+    const remaining = (limit = deadlineMs) => Math.max(0, limit - (monotonicNow() - startedAt));
+    const timedOut: ("leases" | "bye" | "conversation")[] = [];
 
     // 1. Synchronous local fence (Q7 step 1).
     disableRemoteControlServing(options.root);
-    invalidateRunnerAuthority({ ...options });
-    clearQualifiedClockAnchor({ root: options.root });
-    revokeAllShareOptIns(options);
+    const fenced = retireRunnerAuthority(options.root, options);
+    const denied = revokeAllShareOptIns(options, "immediate");
     stopAckController();
+    const cleanup = client?.beginStop()?.then(() => true, () => false);
 
     // 2. Release every lease and wait for the host, while the trunk is open.
+    const stopScan = reason === "lifetime-exceeded"
+      ? client?.waitForHardExpiryScan(remaining())
+      : undefined;
     const bridge = options.terminalBridge;
     const releases =
       bridge !== undefined
-        ? await bridge.releaseAllLeases(Math.min(REMOTE_DRAIN_RELEASE_BUDGET_MS, deadlineMs))
+        ? await bridge.releaseAllLeases(Math.min(REMOTE_DRAIN_RELEASE_BUDGET_MS, remaining()))
         : { released: 0, timedOut: false };
     if (releases.timedOut) timedOut.push("leases");
+    if (stopScan) await stopScan;
 
     // 3. `bye` on ch 0, then the WebSocket close in the same turn.
     const bye = client?.stop(reason) ?? { byeSent: false };
@@ -644,15 +720,31 @@ export function createRemoteUpRunner(options: RemoteUpRunnerOptions): RemoteUpRu
     // is left of the budget rather than by a second timer of its own.
     if (bye.byeSent) await new Promise<void>((resolve) => setTimeout(resolve, 0));
 
-    // 4. What a stopped runner must not leave behind.
+    // 4. Only the private unlinks can use a joining down's budget. The
+    // fence, release and kill acknowledgement ran on the original deadline.
+    const cleanupLimit = () => reason === "killed" && drainOptions.downPending?.() ? REMOTE_DRAIN_MAX_MS : deadlineMs;
+    if (cleanup) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const timeout = new Promise<boolean>(resolve => {
+        const limit = cleanupLimit();
+        timer = setTimeout(() => {
+          // A down may have arrived while waiting. Count from the same start.
+          const current = cleanupLimit();
+          if (current > limit) timer = setTimeout(() => resolve(false), remaining(current));
+          else resolve(false);
+        }, remaining(limit));
+      });
+      if (!(await Promise.race([cleanup, timeout]))) timedOut.push("conversation");
+      clearTimeout(timer);
+    }
     lock?.release();
     lock = null;
     runnerIncarnation = null;
     stopped = { reason };
 
-    const elapsedMs = Date.now() - startedAt;
+    const elapsedMs = monotonicNow() - startedAt;
     return {
-      drained: timedOut.length === 0 && elapsedMs <= deadlineMs,
+      drained: fenced && denied.ok && timedOut.length === 0 && elapsedMs <= cleanupLimit(),
       leasesReleased: releases.released,
       byeFlushed: bye.byeSent,
       elapsedMs,
@@ -663,6 +755,7 @@ export function createRemoteUpRunner(options: RemoteUpRunnerOptions): RemoteUpRu
   return {
     start,
     status,
+    revokeSession,
     stop,
     drain,
     onLinkTerminated(listener): void {

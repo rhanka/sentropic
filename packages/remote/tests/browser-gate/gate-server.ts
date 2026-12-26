@@ -24,26 +24,39 @@ const record = (t: string, fields: Record<string, unknown> = {}) => {
   console.log(JSON.stringify(events.at(-1)));
 };
 let refusesAcquire = false;
-let workstationLive = false;
+let publish: (() => void) | undefined;
+// The read model takes rows in ascending session id order only.
+const sessions = [
+  { sid: 'gate-grant-shell', name: 'Gate grant shell', workspaceId: 'ws-gate-grant' },
+  { sid: 'gate-shell', name: 'Gate shell', workspaceId: 'ws-gate' },
+];
+/** With it, the workstation shares only the sessions of this workspace. */
+let workspace: string | undefined;
 
 listenTierHosts(tier, directory, record);
 
 createControl((request, response) => {
   void (async () => {
-    if (request.method === 'POST') refusesAcquire = ((await json(request)) as { refuse?: boolean }).refuse === true;
-    response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ workstationLive, tier: hosts, events }));
+    if (request.method === 'POST') {
+      const order = (await json(request)) as { refuse?: boolean; workspace?: string };
+      refusesAcquire = order.refuse === true;
+      if (order.workspace !== workspace) {
+        workspace = order.workspace;
+        publish?.();
+      }
+    }
+    response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ workstationLive: Boolean(publish), tier: hosts, events }));
   })();
 }).listen(7443, '127.0.0.1');
 
 // The broker refuses the trunk until its predecessor barrier completed, so the
 // workstation retries as the real agent does.
-while (!workstationLive) {
-  workstationLive = await dialWorkstation({
+while (!publish) {
+  publish = await dialWorkstation({
     tier, record, ca: read('ca.crt'), privateKey: createPrivateKey(read('workstation.pem')),
-    // The read model takes rows in ascending session id order only.
-    sessions: [{ sid: 'gate-grant-shell', name: 'Gate grant shell' }, { sid: 'gate-shell', name: 'Gate shell' }],
+    sessions: () => sessions.filter(({ workspaceId }) => workspaceId === (workspace ?? workspaceId)),
     refusesAcquire: () => refusesAcquire,
-  }).then(() => true, () => false);
-  if (!workstationLive) await sleep(1_000);
+  }).catch(() => undefined);
+  if (!publish) await sleep(1_000);
 }
 record('workstation-live');

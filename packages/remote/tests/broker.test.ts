@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { clockJumpLoss } from '../src/broker/protocol.ts';
-import { controlMessages } from '../src/ui/session-controls/view.ts';
+import { messages } from '../src/ui/i18n/messages.ts';
 import {
   address, attachment, b64, controlled, forwarded, origin, output, scenario, terminal, typed,
 } from './fixtures/broker/scenario.ts';
@@ -102,6 +102,7 @@ test('should reopen mid-segment at the last delivered per-browser cursor and syn
   assert.equal(replacement.socket.last('term.in').inSeq, 3);
   send(replacement, reopen.ch, 3, 3, 0, false, seg0);
   send(replacement, reopen.ch, 3, 3, 1, true, seg1);
+  assert.deepEqual(browser.socket.all('term.out').map(f => [f.firstSeq, f.seg]), [[1, 0], [3, 0], [3, 1]]);
   assert.equal(browser.socket.last('term.out').segLast, true);
   replacement.drop();
   const next = s.node().socket.last('term.open');
@@ -183,12 +184,12 @@ test('should replace the offline catalogue slice and allow opens after re-enrolm
 test('should keep control for the original browser during 30 seconds of grace and release at expiry', { timeout }, async (t) => {
   const s = scenario(t);
   const { browser, node, ch } = await controlled(s);
-  browser.drop();
   const stranger = await s.browser();
   stranger.open();
   node.opened(node.socket.last('term.open').ch, 7);
   stranger.acquire();
   assert.equal(stranger.socket.last('term.ctl.state').state, 'refused-held');
+  browser.drop();
 
   s.clock.advance(29_999);
   const restored = await s.browser(browser.id);
@@ -554,9 +555,8 @@ test('should invalidate the catalogue on a channel-1 error instead of dropping t
 });
 
 // Rows 12-13 (R2 B1): a workstation `err` on a terminal channel is a refusal of
-// that channel only. Before `term.opened` it is how a locally refused open comes
-// back; after `term.opened` it is a runtime failure. Both relay to the browser and
-// free the channel, and neither may drop the trunk.
+// that mapping only. A retryable refusal before or after `term.opened` keeps
+// both the browser subscription and the trunk.
 test('should relay a workstation terminal error on the same browser channel and keep the trunk', { timeout }, async (t) => {
   const s = scenario(t);
   const { browser, node } = await controlled(s);
@@ -566,16 +566,21 @@ test('should relay a workstation terminal error on the same browser channel and 
   assert.deepEqual(node.socket.all('term.close'), [], 'the workstation has already freed the refused channel');
   assert.equal(browser.socket.last('err').ch, 3, 'the refusal is answered on the browser channel');
   assert.equal(browser.socket.last('err').code, 'not-available');
+  assert.equal(browser.socket.last('err').resuming, true);
   assert.equal(node.socket.closed, undefined);
 
   // The other channel of the same trunk is untouched.
   browser.type(7, 1);
   assert.equal(node.socket.last('term.in').ch, 2);
 
-  // After `term.opened` the same error is a runtime failure of that channel.
-  browser.open(3);
+  // The broker retries the first open without a second browser request.
+  s.service.sweep();
+  assert.equal(node.socket.last('term.open').ch, refused);
+  s.service.reconfirmObservations();
   const failed = node.socket.last('term.open').ch;
+  assert.notEqual(failed, refused);
   node.opened(failed);
+  assert.equal(browser.socket.last('term.opened').ch, 3);
   node.receive({ t: 'err', ch: failed, code: 'audit-unavailable', retryable: false });
   assert.deepEqual(node.socket.all('term.close'), []);
   assert.equal(browser.socket.last('err').code, 'audit-unavailable');
@@ -614,7 +619,7 @@ test('should release the leased epoch when the workstation reports a clock jump'
   assert.equal(browser.socket.last('term.in.ack').result, 'refused');
   assert.equal(node.socket.all('term.in').length, 0);
   assert.equal(node.socket.closed, undefined);
-  assert.equal((controlMessages as unknown as Record<string, string | undefined>)['clock-jump'], 'Control released: the workstation clock jumped');
+  assert.equal(messages['control.clock-jump'].en, 'Control released: the workstation clock jumped');
 });
 
 // Each end must be the first record on a still-parked mapping. Both channels
@@ -704,4 +709,117 @@ test('should refuse a terminal-addressed browser record without a usable generat
   browser.send(legacy as never);
   assert.equal(legacy.generation, 42, 'the decoded record is not mutated');
   assert.equal(browser.socket.closed, undefined, 'a legacy decimal is still served');
+});
+
+// The workstation answers an open of a terminal that already has output only once
+// it holds credit, and drops its link on credit for a channel it has refused.
+test('should relay one bounded credit right behind an open, also after a page cut or a new link', { timeout }, async (t) => {
+  const s = scenario(t);
+  const first = s.node();
+  const cut = await s.browser();
+  const browser = await s.browser();
+  first.catalogue();
+  const after = (node: typeof first) => {
+    const at = node.socket.frames.findLastIndex((frame) => frame.t === 'term.open');
+    return node.socket.frames.slice(at + 1).filter(({ ch }) => ch !== 1);
+  };
+  const window = (ch: number) => ({
+    t: 'credit', ch, receivedThroughSeq: 0, receivedThroughBytes: 0, sendLimitSeq: 8, sendLimitBytes: 16_384,
+  });
+  cut.open();
+  assert.deepEqual(after(first), [], 'no window from the page, no credit');
+  cut.credit();
+  const abandoned = first.socket.last('term.open').ch;
+  assert.deepEqual(after(first), [window(abandoned)]);
+  cut.drop();
+  assert.equal(first.socket.last('term.close').ch, abandoned);
+
+  browser.open();
+  browser.credit();
+  browser.credit();
+  assert.deepEqual(after(first), [window(first.socket.last('term.open').ch)], 'one first credit');
+  first.drop();
+  const node = s.node();
+  const { ch } = node.socket.last('term.open');
+  assert.deepEqual(after(node), [window(ch)], 'the new link gets the window the page already gave');
+  assert.deepEqual(browser.socket.all('term.out'), []);
+  node.opened(ch);
+  node.receive({ t: 'term.out', ch, ...terminal, firstSeq: 1, lastSeq: 78, seg: 0, segLast: true, dataB64: b64(output) });
+  assert.equal(browser.socket.last('term.out').dataB64, b64(output));
+  assert.equal(node.socket.closed, undefined);
+});
+
+test('should keep the page whose window arrives after its open was refused', { timeout }, async (t) => {
+  const s = scenario(t);
+  const node = s.node();
+  const browser = await s.browser();
+  node.catalogue();
+  browser.open();
+  node.receive({ t: 'err', ch: node.socket.last('term.open').ch, code: 'excluded', retryable: false });
+  assert.deepEqual(browser.socket.all('term.exit').map(({ ch, reason }) => [ch, reason]), [[2, 'opt-out']]);
+  assert.deepEqual(browser.socket.all('err'), []);
+  browser.credit();
+  browser.open(3, { ...terminal, sid: 'absent' });
+  browser.credit(3);
+  assert.equal(browser.socket.last('err').ch, 3);
+  assert.equal(browser.socket.closed, undefined);
+  assert.deepEqual(node.socket.all('credit').filter(({ ch }) => ch !== 1), []);
+});
+
+// The workstation retires the channel itself when it says that a session ended or is no
+// longer shared: a close sent back would cut its whole link, and every other session with it.
+for (const opened of [false, true]) test(`should end one channel when the session ends ${opened ? 'after' : 'during'} its open`, { timeout }, async (t) => {
+  const s = scenario(t);
+  const node = s.node();
+  const [kept, browser] = [await s.browser(), await s.browser()];
+  node.catalogue();
+  kept.open();
+  node.opened();
+  browser.open();
+  browser.credit();
+  const { ch } = node.socket.last('term.open');
+  if (opened) node.opened(ch);
+  node.receive({ t: 'term.exit', ch, sid: terminal.sid, incarnation: terminal.incarnation, exit: null });
+  assert.equal(browser.socket.last('term.exit').ch, 2);
+  assert.deepEqual(node.socket.all('term.close'), []);
+  assert.equal(node.socket.closed, undefined);
+  assert.deepEqual(kept.socket.all('term.exit'), []);
+  browser.open(3);
+  assert.notEqual(node.socket.last('term.open').ch, ch, 'the page can open again on the same link');
+});
+
+test('should say that a share was withdrawn during its open and keep the link', { timeout }, async (t) => {
+  const s = scenario(t);
+  const node = s.node();
+  const browser = await s.browser();
+  node.catalogue();
+  browser.open();
+  browser.credit();
+  node.receive({ t: 'term.closed', ch: node.socket.last('term.open').ch, sid: terminal.sid, reason: 'opt-out' });
+  assert.deepEqual(browser.socket.all('term.exit').map(({ ch, reason }) => [ch, reason]), [[2, 'opt-out']]);
+  assert.deepEqual(node.socket.all('term.close'), []);
+  assert.equal(node.socket.closed, undefined);
+});
+
+test('should show nothing before the checks of an open, although credit left with it', { timeout }, async (t) => {
+  const s = scenario(t);
+  const first = s.node();
+  const browser = await s.browser();
+  first.catalogue();
+  browser.open();
+  browser.credit();
+  const content = { ...terminal, firstSeq: 1, lastSeq: 1, seg: 0, segLast: true, dataB64: b64(output) };
+  first.receive({ t: 'term.out', ch: first.socket.last('term.open').ch, ...content });
+  assert.ok(first.socket.closed, 'output before the answer is refused');
+
+  const node = s.node();
+  const { ch } = node.socket.last('term.open');
+  node.receive({
+    t: 'term.opened', ch, ...terminal, incarnation: 'another', status: 'running', latestSeq: 1, gap: false,
+    modePrefix: '', controllerEpoch: 0, holderKind: 'none', size: { cols: 80, rows: 24 },
+  });
+  node.receive({ t: 'term.out', ch, ...content, incarnation: 'another' });
+  assert.equal(browser.socket.last('term.exit').ch, 2);
+  assert.deepEqual([browser.socket.all('term.opened'), browser.socket.all('term.out')], [[], []]);
+  assert.equal(node.socket.closed, undefined);
 });

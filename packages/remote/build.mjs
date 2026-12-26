@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
@@ -7,6 +8,8 @@ import { assertNoInlineStyle, xtermCsp } from './src/ui/terminal/xterm-csp.mjs';
 const app = fileURLToPath(new URL('./', import.meta.url));
 const distUi = new URL('./dist/ui/', import.meta.url);
 const distAssets = new URL('./dist/ui/assets/', import.meta.url);
+const assetDir = fileURLToPath(distAssets);
+const assetUrls = new Map();
 const require = createRequire(import.meta.url);
 
 let stagingSeq = 0;
@@ -15,6 +18,23 @@ async function writeAtomic(dest, content) {
   const stagingPath = `${destPath}.stage-${process.pid}-${++stagingSeq}`;
   await writeFile(stagingPath, content);
   await rename(stagingPath, destPath);
+  // Only this build's outputs count, even when dist contains older files.
+  if (destPath.startsWith(assetDir)) {
+    const path = '/assets/' + destPath.slice(assetDir.length);
+    const version = createHash('sha256').update(content).digest('hex').slice(0, 16);
+    assetUrls.set(path, path + '?v=' + version);
+  }
+}
+
+async function writePage(source, target) {
+  const template = await readFile(new URL('./src/ui/' + source, import.meta.url), 'utf8');
+  const html = template.replace(/\/assets\/[\w.-]+(?=["'])/gu, path => assetUrls.get(path) ?? path);
+  for (const [url] of html.matchAll(/\/assets\/[^"'\s<>]*/gu)) {
+    if (assetUrls.get(url.split('?')[0]) !== url) {
+      throw new Error(`${source}: missing or unversioned build output ${url}`);
+    }
+  }
+  await writeAtomic(new URL(target, distUi), html);
 }
 
 await mkdir(distUi, { recursive: true });
@@ -50,10 +70,12 @@ await Promise.all([
   writeAtomic(new URL('inter-license.txt', distAssets), await readFile(require.resolve('@fontsource-variable/inter/LICENSE'))),
   writeAtomic(new URL('inter.woff2', distAssets), await readFile(require.resolve('@fontsource-variable/inter/files/inter-latin-wght-normal.woff2'))),
   ...result.outputFiles.map((file) => writeAtomic(file.path, file.contents)),
-  writeAtomic(new URL('./dist/ui/index.html', import.meta.url), await readFile(new URL('./src/ui/shell/index.html', import.meta.url))),
-  writeAtomic(new URL('./dist/ui/auth/step-up/blank.html', import.meta.url), await readFile(new URL('./src/ui/step-up/blank.html', import.meta.url))),
-  writeAtomic(new URL('./dist/ui/auth/step-up/done.html', import.meta.url), await readFile(new URL('./src/ui/step-up/done.html', import.meta.url))),
   writeAtomic(new URL('chat-code.css', distAssets), await readFile(new URL('./src/ui/chat/code.css', import.meta.url))),
   writeAtomic(new URL('base.css', distAssets), await readFile(new URL('./src/ui/shell/base.css', import.meta.url))),
   writeAtomic(new URL('./dist/ui/assets/xterm.css', import.meta.url), await readFile(require.resolve('@xterm/xterm/css/xterm.css'))),
+]);
+await Promise.all([
+  writePage('shell/index.html', 'index.html'),
+  writePage('step-up/blank.html', 'auth/step-up/blank.html'),
+  writePage('step-up/done.html', 'auth/step-up/done.html'),
 ]);

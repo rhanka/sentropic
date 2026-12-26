@@ -5,7 +5,7 @@ import { request } from 'node:http';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { crc32 } from 'node:zlib';
-import { call, comment, fromPages, functions, ports, publish, startStack } from './fixtures/stack.ts';
+import { call, comment, fromPages, functions, pagesHeap, ports, publish, startStack } from './fixtures/stack.ts';
 import { watchTerminal } from './fixtures/terminal.ts';
 
 const { maxInlineBytes, maxJsonValues, maxTextBytes, maxWaiting, maxWaitingBytesPerOwner, maxWaitingPerOwner } = await import(fromPages.resolve('/srv/pages/server/body-admission.ts'));
@@ -95,6 +95,11 @@ test('two uploads at the limit at once: the Remote terminal still answers and th
   const sampler = setInterval(() => { privateMb = Math.max(privateMb, memoryMb('RssAnon')); }, 20);
   t.after(() => clearInterval(sampler));
 
+  // The heap of Pages, garbage included: the program ends its thread above a bound.
+  let heapMb = 0;
+  const heapSampler = setInterval(() => { void pagesHeap().then(({ usedMb }) => { heapMb = Math.max(heapMb, usedMb); }, () => undefined); }, 25);
+  t.after(() => clearInterval(heapSampler));
+
   // How long Pages answers nobody. PostgreSQL ends a transaction of the comments that stays idle for 1 s.
   let slowest = 0;
   const probe = setInterval(() => {
@@ -122,6 +127,7 @@ test('two uploads at the limit at once: the Remote terminal still answers and th
       for (const pair of [['zip', 'zip'], ['text', 'text'], ['bytes', 'bytes'], ['zip', 'text']] as const) {
         const [first, second] = [await uploads[pair[0]](), await uploads[pair[1]]()];
         const label = `round ${round + 1}, ${pair.join(' and ')}`;
+        heapMb = 0;
         slowest = 0;
         const answers = await Promise.all([first(), second()]);
         // One place: the other upload is told to come back, and then passes.
@@ -132,7 +138,7 @@ test('two uploads at the limit at once: the Remote terminal still answers and th
         const again = await [first, second][busy]!();
         assert.equal(again.status, 201, `${label}, second try: ${again.body.slice(0, 200)}`);
         assert.deepEqual(await functions(), serving, label);
-        t.diagnostic(`${label}: peak ${memoryMb('VmHWM')} MiB resident, ${privateMb} MiB private; Pages answered after ${slowest} ms at most`);
+        t.diagnostic(`${label}: peak ${memoryMb('VmHWM')} MiB resident, ${privateMb} MiB private; ${heapMb} MB of heap at most; Pages answered after ${slowest} ms at most`);
       }
     }
   } finally {
@@ -155,7 +161,7 @@ test('two uploads at the limit at once: the Remote terminal still answers and th
     files: [{ path: 'index.html', mimeType: 'text/html', text: '<img src="large.png">' }], assets: [{ path: 'large.png', uploadId }] });
   assert.equal(signed.status, 201, signed.body);
 
-  // The line at its bounds, in number and in weight: each request holds its JSON, already parsed, while the
+  // The line at its bounds, in number and in weight: each request holds the bytes of its JSON, while the
   // largest text sends its last byte, is parsed and is stored.
   const accounts = await Promise.all(Array.from({ length: maxWaiting / maxWaitingPerOwner }, (_, index) => session.signIn(`waiting${index}`)));
   const edit = (content: string) => Buffer.from(`{"artifactId":"${randomUUID()}","expectedCurrentReleaseId":"${randomUUID()}","idempotencyKey":"${randomUUID()}","edits":[${content}]}`);
@@ -167,14 +173,24 @@ test('two uploads at the limit at once: the Remote terminal still answers and th
   for (const { shape, content, sent, accepted } of [
     { shape: 'one long text', content: `"${'a'.repeat(share - 2)}"`, sent: maxWaitingPerOwner + 1, accepted: maxWaitingPerOwner },
     { shape: 'many objects', content: objects(Math.floor(share / 11)), sent: maxWaitingPerOwner + 1, accepted: maxWaitingPerOwner },
-    // Without the bound in weight all of these wait: beside the text, they ended Pages (385 MB of heap, guard at 384).
+    // Parsed, 32 of these weigh about 240 MB of heap: they must not be held as objects, even before the line refuses them.
     { shape: 'many objects in heavy requests', content: heavy, sent: maxWaitingPerOwner, accepted: Math.floor(maxWaitingBytesPerOwner / edit(heavy).length) },
   ]) {
     const [publishText, notZip] = [await uploads.text(), Buffer.from('PK')];
     let sendLastByte = () => {};
-    const publishing = publishText(new Promise<void>((resolve) => { sendLastByte = resolve; }));
-    while ((await send('/upload/publish?title=Peak', 'application/zip', notZip)).status !== 503) await delay(100);
+    const lastByte = new Promise<void>((resolve) => { sendLastByte = resolve; });
+    let over = false;
+    const start = () => {
+      over = false;
+      const sending = publishText(lastByte);
+      void sending.catch(() => undefined).then(() => { over = true; });
+      return sending;
+    };
+    let publishing = start();
+    // The ZIP takes the place for a moment when it comes before the text, which is then refused: the text comes again.
+    for (await delay(200); (await send('/upload/publish?title=Peak', 'application/zip', notZip)).status !== 503; await delay(200)) if (over) publishing = start();
     privateMb = 0;
+    heapMb = 0;
     let answered = 0;
     const waiting = accounts.flatMap((cookie) => Array.from({ length: sent }, () =>
       send('/api/artifacts_publish', 'application/json', edit(content), { cookie }).finally(() => { answered += 1; })));
@@ -182,6 +198,8 @@ test('two uploads at the limit at once: the Remote terminal still answers and th
     const refused = accounts.length * (sent - accepted);
     while (answered < refused) await delay(20);
     const full = memoryMb('RssAnon');
+    const filling = heapMb;
+    heapMb = 0;
     slowest = 0;
     sendLastByte();
     assert.equal((await publishing).status, 201, shape);
@@ -189,12 +207,15 @@ test('two uploads at the limit at once: the Remote terminal still answers and th
     assert.equal(codes.filter((code) => code === 503).length, refused, `${shape}: ${codes}`);
     assert.ok(codes.every((code) => code < 500 || code === 503), `${shape}: ${codes}`);
     assert.deepEqual(await functions(), serving, shape);
-    t.diagnostic(`${accounts.length * accepted} requests in line, ${shape}: ${full} MiB private when full, ${privateMb} at most; peak ${memoryMb('VmHWM')} MiB resident; Pages answered after ${slowest} ms at most`);
+    t.diagnostic(`${accounts.length * accepted} requests in line, ${shape}: ${full} MiB private when full, ${privateMb} at most; peak ${memoryMb('VmHWM')} MiB resident; ${filling} MB of heap at most while it fills, ${heapMb} after; Pages answered after ${slowest} ms at most`);
   }
 
   const seen = await terminal.stop();
   const peakMb = memoryMb('VmHWM');
   t.diagnostic(`private memory: ${atRest} MiB before the uploads, ${privateMb} MiB at most`);
+  const { peakMb: heapPeakMb, cutMb } = await pagesHeap();
+  t.diagnostic(`heap of Pages: ${heapPeakMb} MB at most, ${cutMb - heapPeakMb} MB under the bound that ends its thread`);
+  assert.ok(cutMb - heapPeakMb >= 32, `${heapPeakMb} MB of heap is too close to the ${cutMb} MB that end the thread of Pages`);
   t.diagnostic(`peak ${peakMb} MiB resident; ${refusals} uploads refused once, then accepted; ${checks.length} comments, ${conflicts} more tries after a 503`);
   t.diagnostic(`terminal: ${seen.lines} lines, the slowest after ${seen.slowest} ms, longest silence ${seen.silence} ms`);
   assert.ok(checks.length > 0, 'comments were written during the uploads');

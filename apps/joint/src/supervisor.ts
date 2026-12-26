@@ -1,6 +1,6 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { Worker } from 'node:worker_threads';
-import type { CheckTarget, FromThread, FunctionSpec, FunctionState, FunctionStatus, RestartCause, ToThread } from './protocol.ts';
+import type { CheckTarget, FromThread, FunctionSpec, FunctionState, FunctionStatus, HeapStatus, RestartCause, ToThread } from './protocol.ts';
 
 export const defaultTimings = {
   /** Delay before each restart; the last one repeats. */
@@ -40,6 +40,7 @@ function supervise(spec: FunctionSpec, timings: Timings, log: Log) {
   let pendingCause: RestartCause | undefined;
   let cutFor: RestartCause | undefined;
   let failures = 0;
+  const heap = { usedMb: 0, peakMb: 0 };
   let thread: Worker | undefined;
   let exited: Promise<number> = Promise.resolve(0);
   let restartTimer: NodeJS.Timeout | undefined;
@@ -118,6 +119,7 @@ function supervise(spec: FunctionSpec, timings: Timings, log: Log) {
       try {
         // The answer comes even from a busy loop, but not from inside one long native call.
         const usedMb = (await current.getHeapStatistics()).used_heap_size / 1_048_576;
+        Object.assign(heap, { usedMb: Math.round(usedMb), peakMb: Math.max(heap.peakMb, Math.round(usedMb)) });
         if (usedMb > spec.memoryCutMb) cut(current, 'memory', `holds ${Math.round(usedMb)} MB of heap, more than ${spec.memoryCutMb} MB`);
       } catch (error) {
         if (thread !== current || stopping || final() || cutFor) return;
@@ -171,6 +173,7 @@ function supervise(spec: FunctionSpec, timings: Timings, log: Log) {
     launch,
     settled: () => settled,
     status: (): FunctionStatus => ({ state, ready, restarts, ...(lastRestart ? { lastRestart } : {}) }),
+    heap: (): HeapStatus => ({ ...heap, cutMb: spec.memoryCutMb }),
     /** Resolves to `false` when the thread had to be cut or ended with an error. */
     async stop(): Promise<boolean> {
       stopping = true;
@@ -206,6 +209,7 @@ export function createSupervisor(specs: readonly FunctionSpec[], { timings, log 
     ready: () => stopped === undefined && functions.some(({ supervised }) => supervised.status().ready),
     status: (): Record<string, FunctionStatus> =>
       Object.fromEntries(functions.map(({ spec, supervised }) => [spec.name, supervised.status()])),
+    heap: (): Record<string, HeapStatus> => Object.fromEntries(functions.map(({ spec, supervised }) => [spec.name, supervised.heap()])),
     /** Stops every thread together. Resolves to `true` when all of them stopped by themselves. */
     stop() {
       stopped ??= Promise.all(functions.map(({ supervised }) => supervised.stop())).then((clean) => clean.every(Boolean));

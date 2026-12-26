@@ -34,7 +34,7 @@ const readCredential = (path: string) =>
 
 function claimedGeneration(clock: Clock): BrokerGeneration {
   const state = (): BrokerGenerationState => ({
-    confirmed: true, brokerGeneration: 1, bootId: 'boot-test', runState: 'running', recoveryRequiredAtBoot: false,
+    confirmed: true, brokerGeneration: 1, bootId: 'boot-test', runState: 'running',
     confirmedAgeMs: 0, superseded: false, stateGeneration: 1, fencedThroughGeneration: 0,
     authorityExpiresAtMs: clock.now() + 6_000, authorityBootDeadline: null, barrierPending: false,
     barrierComplete: true, clockUnqualified: false,
@@ -43,12 +43,13 @@ function claimedGeneration(clock: Clock): BrokerGeneration {
     claim: async () => ({
       kind: 'claimed',
       claim: {
-        brokerGeneration: 1, bootId: 'boot-test', recoveryRequired: false, killed: false, quarantined: false,
+        brokerGeneration: 1, bootId: 'boot-test', killed: false, quarantined: false,
         revokedNodeFingerprints: [], stateGeneration: 1, fencedThroughGeneration: 0,
       },
     }),
     start: () => {}, isConfirmed: () => true, authorityValid: () => true, barrierComplete: () => true,
     checkClockContinuity: () => true, state, markCleanStop: async () => true, stop: () => {}, close: async () => {},
+    adoptStateGeneration: () => {},
   };
 }
 
@@ -223,7 +224,7 @@ const probes: readonly Probe[] = [
   { method: 'GET', path: '/api/v1/kill', status: 404 },
   { method: 'POST', path: '/api/v1/kill', headers: { origin: 'https://evil.sent-tech.ca' }, status: 403 },
   { method: 'POST', path: '/api/v1/kill', headers: { origin }, status: 401 },
-  { method: 'POST', path: '/api/v1/kill', headers: owner, body: '{"revokeKey":false}', status: 200 },
+  { method: 'POST', path: '/api/v1/kill', headers: owner, body: '{"revokeKey":false,"orderId":"c29tZXJhbmRvbW9yZGVyaQ"}', status: 200 },
 ];
 
 test('the shipped entrypoint answers the UI and control routes exactly as its own root does', async (t) => {

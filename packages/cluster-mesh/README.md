@@ -3,6 +3,45 @@
 Injectable Cluster Mesh control-plane contracts and a functional single-instance
 runtime.
 
+## Sharing a Claude conversation with Remote
+
+The workstation asks for consent before sharing existing and future exchanges
+with the site. This includes prompts, replies, tool calls and results, permission
+requests and the session title. The current agreement is `masked-history-v3`.
+An older grant still allows the terminal but requires fresh consent for history.
+
+The workstation replaces recognized passwords, keys and tokens with `[masked]`
+before sending conversation text. For example, `curl --password=violet url`
+becomes `curl --password=[masked] url`. A quoted Authorization header can span
+lines without hiding the next argument. Ambiguous assignments can hide a
+whole line. Live text can pause while the next word resolves a possible
+line break in a URL password or GitHub token.
+
+**Unrecognized secrets can reach the site unchanged.** Check free sentences,
+unfamiliar formats, encoded values and values continued on the next line or
+in another message. The terminal view shows the raw terminal, including secrets.
+
+The short status line includes the reason for an unexpected stop. For example,
+`link=stopped:enrolment-hard-expired` indicates that the agreement expired. An ordinary
+`down` leaves the line at `link=stopped`.
+
+## Renewing a Remote pairing
+
+**Before upgrading h2a to 1.0, let each workstation complete one renewal
+with cluster-mesh 0.52.0 while still running h2a 0.x.** The site must accept
+the renewal. Older pairing records lack a client version, so this first
+renewal saves the accepted version family. Skipping it can trigger a new
+two-factor check on the current site.
+
+For renewals, `0.98.12` and `h2a/0.98.12` identify the same program. The
+workstation keeps the prefix style and major version used at pairing.
+A different program name still triggers verification.
+
+After a power cut, this release cannot automatically reclaim a renewal lock
+left on ZFS, NFS or overlay filesystems. The workstation retries, but the
+link can lapse if the lock still blocks renewal when the lease expires.
+Within the same boot, it can reclaim a lock once it proves the owner died.
+
 ## Compatibility and releases
 
 Sentropic owns this package and its releases in `rhanka/sentropic`. Starting with
@@ -323,6 +362,21 @@ once at `mounts[namespace] ?? namespace`. A standalone gateway host passes
 Tenant identity and workspace identity are intentionally distinct. `tid` is returned by
 the authoritative membership resolver; it is never copied from a request workspace id.
 An unresolved membership throws `TenantBoundaryError`.
+
+## Claude session pane
+
+After `/clear`, the pane keeps a `/rename` title copied into the new transcript or shows “Claude Code” until the first question, which stays as the name until Claude records a title.
+
+After Escape, an armed loop stays armed until the next Stop because the plugin cannot confirm loop changes during the interrupted turn.
+
+After `/resume`, the pane can show a blank context percentage until Claude
+finishes its next answer. The plugin waits for the first completed answer
+before publishing a fresh context measurement.
+
+On return, `filled: true` on `term.gap` means the viewer gets the same host screen
+and last 1,000 available history lines (all if fewer) as on a fresh open. Neither
+can recover lines the host has lost. A missing screen or history page, a truncated
+page or an inconsistent total leaves the warning in place.
 
 ## Central control plane
 
@@ -714,3 +768,30 @@ supporting types) with no runtime consumer yet.
 Package-level `engines.node` remains `>=24.15.0 <25.0.0 || >=25.9.0` solely for
 the `node:sqlite` subpaths; `./workstation/*`, `./trunk`, and
 `./node-enrolment/wire` use only Node 22+ built-ins.
+
+## Terminal input during recovery
+
+When a slow reader misses output, the workstation can replace it with a
+screen at host sequence **K**. It sends `term.gap` with both bounds set to
+K−1, then `term.opened` and the segments of `term.out` at K. The marker
+places the cursor just before the screen. If no usable screen is available,
+the workstation sends the original gap and replays the retained output.
+
+The workstation's input boundary proves **dispatch**. It reopens when the
+link accepts the final segment at K, or the retained head on fallback.
+Credit cannot confirm that the page has applied those bytes. The protocol
+has no acknowledgement for screen application.
+
+The page must disable typing on `term.gap` and keep it disabled until the
+terminal finishes applying the complete screen at K. Wait for the terminal
+write callback, even if every segment has arrived. A sender outside the
+page must enforce the same rule and withhold ordinary input if it cannot
+confirm application. A key refused with `channel-not-ready` stays refused
+when retried with the same `inSeq`.
+
+The workstation makes one exception to its dispatch check for **Ctrl-C**.
+Only a `term.in` from `origin: "user"` containing exactly one byte (`0x03`,
+base64 `Aw==`) qualifies. If a program requires two presses, each needs its
+own `inSeq`. Both can pass during the same recovery through the usual lease
+queue, authorization checks and input log. Retrying a sequence never writes
+the byte twice. The page still controls when it can send a key.

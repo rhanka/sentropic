@@ -16,8 +16,10 @@ COPY --chown=65532:65532 packages/pages/core ./core
 COPY --chown=65532:65532 packages/pages/shell/svelte ./shell/svelte
 RUN npm run build && npm prune --omit=dev
 
-# Published by the CI of main e6819a744. This line is the only pin: the image gate
-# reads it to compare the files. Runtime: /usr/bin/node only, no shell and no npm.
+# Published by the CI of main e6819a744dd45a65c71a740205f2311f88710d8f.
+# This commit and the digest below are the only pin, and change together: the image gate
+# compares the files with the digest, the browser gate runs the tests of the commit.
+# Runtime: /usr/bin/node only, no shell and no npm.
 FROM ghcr.io/rhanka/sentropic-apps-remote@sha256:8562bd3fdd141c430d45f9fee72aadedc1991baa4598b67650d908afdcb15c03
 COPY --from=pages --chown=0:0 /app/package.json /srv/pages/package.json
 COPY --from=pages --chown=0:0 /app/node_modules /srv/pages/node_modules

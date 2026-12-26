@@ -2,7 +2,24 @@ import { createHash } from 'node:crypto';
 import { readRemoteConfig, type RemoteConfig } from './startup.ts';
 
 export const clientProfilePath = '/enrolment/v1/profile';
-export const enrollmentCommandPath = '/api/v1/enrollment/command';
+export const siteConnectionPath = '/api/v1/enrollment/site-connection';
+
+/** Non-secret site values a workstation needs to connect (PATH §2.3 step 2). */
+export interface SiteConnection {
+  readonly endpoint: string;
+  readonly meshId: string;
+  readonly tenantId: string;
+  readonly enrolmentRef?: string;
+}
+
+export function siteConnection(values: SiteConnection): SiteConnection {
+  return Object.freeze({
+    endpoint: values.endpoint,
+    meshId: values.meshId,
+    tenantId: values.tenantId,
+    ...(values.enrolmentRef === undefined ? {} : { enrolmentRef: values.enrolmentRef }),
+  });
+}
 const maxProfileBytes = 16 * 1024;
 const id = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
 const fields = ['clusterId', 'revision', 'expiresAt', 'oauthClientId', 'audience', 'scopes'];

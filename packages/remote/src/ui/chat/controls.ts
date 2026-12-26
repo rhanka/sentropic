@@ -1,88 +1,105 @@
+import { icon } from '../ds/icons.ts';
+import { messages } from '../i18n/messages.ts';
+import type { MessageKey } from '../i18n/messages.ts';
+import { setLabel, t } from '../i18n/text.ts';
 import { action } from '../session-controls/view.ts';
 import type { Commands } from './commands.ts';
-import type { Permission } from './model.ts';
 
-const labels: Record<string, [string, string]> = {
-  reacquire: ['Release and take control again after an agent change.', 'Relâche puis reprends le contrôle après le changement d’agent.'],
-  observe: ['Take control to continue.', 'Prends le contrôle pour continuer.'],
-  unavailable: ['Chat unavailable. Use the terminal.', 'Chat indisponible. Utilise le terminal.'],
-  native: ['Answer on the workstation.', 'Réponds sur le poste.'],
-  literal: ['This agent accepts input in the terminal only.', 'Cet agent accepte les messages dans le terminal uniquement.'],
-  approval: ['A permission is pending.', 'Une autorisation est en attente.'],
-  busy: ['Waiting for the agent to accept input.', 'En attente de la saisie sur le poste.'],
-  pending: ['Waiting for workstation confirmation…', 'En attente de confirmation du poste…'],
-  oversize: ['Message too large for the connection. Shorten it and retry.', 'Message trop long pour la connexion. Raccourcis-le puis réessaie.'],
-  refused: ['Request refused. Check control and try again.', 'Demande refusée. Vérifie le contrôle et réessaie.'],
-  uncertain: ['Delivery unknown. Check the workstation before continuing.', 'Résultat inconnu. Vérifie le poste avant de continuer.'],
-  resolved: ['Resolved on the workstation.', 'Décision prise sur le poste.'],
-  applied: ['Confirmed by the workstation.', 'Confirmation reçue du poste.'],
-  invalid: ['Use one line of plain text up to 8 KiB.', 'Utilise une ligne de texte de 8 Kio maximum.'],
-  expired: ['Request expired.', 'Demande expirée.'],
-  cancelled: ['Cancelled', 'Annulée'],
+// What keeps a text says the same here and in the terminal.
+const SHARED: Readonly<Record<string, MessageKey>> = {
+  kept: 'terminal.send.refused', unconfirmed: 'terminal.send.uncertain', unsure: 'control.unsure',
 };
-export function controls(parent: HTMLElement, commands: Commands) {
+
+/** The field has this many rows at most, where its browser cannot give it the height of its text: the sheet does it elsewhere. */
+const ROWS = 5;
+
+/** The field of the conversation, always open, and its one button: send, or stop the answer that goes on. `agent`: who reads it. */
+export function controls(parent: HTMLElement, commands: Commands, agent: () => string) {
   const doc = parent.ownerDocument;
-  const fr = () => doc.documentElement.lang === 'fr';
-  const label = (value: string) => labels[value]?.[fr() ? 1 : 0] ?? '';
+  const label = (value: string) => {
+    const key = SHARED[value] ?? `chat.${value}`;
+    return Object.hasOwn(messages, key) ? t(doc, key as MessageKey) : '';
+  };
   const composer = Object.assign(doc.createElement('st-chat-composer'), {
-    slot: 'composer', preserveWhitespace: true, clearOnSubmit: false, stoppable: false,
+    slot: 'composer', preserveWhitespace: true, clearOnSubmit: false,
   });
-  const input = Object.assign(doc.createElement('textarea'), { rows: 2, autocomplete: 'off', spellcheck: false });
+  const input = Object.assign(doc.createElement('textarea'), { rows: 1, autocomplete: 'off', spellcheck: false });
   const hint = doc.createElement('p');
   hint.setAttribute('role', 'status');
   composer.append(input);
   parent.append(composer);
-  function emit(node: HTMLElement, type: string, detail: object) {
+  function emit(node: HTMLElement, type: string, detail?: object) {
     node.dispatchEvent(new doc.defaultView!.CustomEvent(type, { bubbles: true, composed: true, detail }));
   }
   const submit = (source: 'submit' | 'keyboard') => emit(composer, 'st-submit', { message: input.value, source });
-  const send = action(composer, '', () => submit('submit'), 'primary');
+  const main = action(composer, null, () => { if (commands.running) emit(composer, 'st-stop'); else submit('submit'); }, 'primary');
   composer.append(hint);
+  const win = doc.defaultView!;
+  const sized = win.CSS?.supports?.('field-sizing', 'content');
+  function fit() {
+    if (sized) return;
+    input.rows = 1;
+    while (input.rows < ROWS && input.scrollHeight > input.clientHeight) input.rows++;
+  }
+  // Out of sight a field has no height, and another width gives its text other lines: its rows are counted again.
+  if (!sized) new win.ResizeObserver(fit).observe(input);
+  // The keyboard of a phone has one key for a new line: it does not send. A physical one has two.
+  const touch = win.matchMedia?.('(hover: none) and (pointer: coarse)');
   let composing = false;
   input.addEventListener('compositionstart', () => { composing = true; });
   input.addEventListener('compositionend', () => { composing = false; });
   input.addEventListener('keydown', event => {
-    if (event.key !== 'Enter' || composing || event.isComposing || event.shiftKey) return;
+    if (event.key !== 'Enter' || composing || event.isComposing || event.shiftKey || touch?.matches) return;
     event.preventDefault();
     if (!event.repeat) submit('keyboard');
   });
-  input.addEventListener('input', () => emit(composer, 'st-draft-change', { value: input.value }));
+  input.addEventListener('input', () => { fit(); emit(composer, 'st-draft-change', { value: input.value }); });
   composer.addEventListener('st-draft-change', event => {
-    if (input.disabled) return;
+    if (input.disabled || input.readOnly) return;
     commands.edit((event as CustomEvent).detail.value);
     render();
   });
   composer.addEventListener('st-submit', event => commands.send((event as CustomEvent).detail.message));
+  composer.addEventListener('st-stop', () => commands.stop());
 
-  function render(revoked = false) {
-    input.disabled = revoked;
+  /** The name of the button: an arrow or a square says the gesture, and the name what comes with it. */
+  function name(): MessageKey {
+    const { reach, running, stopping } = commands;
+    if (stopping) return 'chat.stopping';
+    if (reach === 'asking') return 'control.requesting';
+    if (reach === 'take') return running ? 'chat.takeStop' : 'terminal.takeSend';
+    return running ? 'chat.stop' : 'chat.send';
+  }
+
+  function render(closed = false) {
+    // A text that can no longer leave can still be copied.
+    input.disabled = closed && !commands.draft;
     const reason = commands.blocked();
-    const busy = commands.outcome === 'pending';
-    input.readOnly = busy || commands.outcome === 'uncertain';
-    if (input.value !== commands.draft) input.value = commands.draft;
-    input.placeholder = fr() ? 'Message à l’agent' : 'Message the agent';
-    input.setAttribute('aria-label', input.placeholder);
-    send.textContent = fr() ? 'Envoyer le message' : 'Send message';
-    send.disabled = !!reason || !input.value.trim();
-    hint.textContent = [...new Set([label(commands.outcome), label(reason)])].filter(Boolean).join(' ');
-    Object.assign(composer, { value: input.value, busy, disabled: !!reason, sendLabel: send.textContent,
-      placeholder: input.placeholder, inputAriaLabel: input.placeholder, error: hint.textContent || undefined });
+    const { outcome, reach, running, stopping } = commands;
+    const busy = outcome === 'pending';
+    input.readOnly = closed || outcome === 'uncertain';
+    if (input.value !== commands.draft) {
+      input.value = commands.draft;
+      fit();
+    }
+    const who = agent();
+    for (const attribute of ['placeholder', 'aria-label']) setLabel(input, who ? 'chat.messageTo' : 'chat.message', attribute, { agent: who });
+    const glyph = running ? 'stop' : 'send';
+    if (main.dataset.icon !== glyph) {
+      main.dataset.icon = glyph;
+      main.replaceChildren(icon(doc, glyph));
+    }
+    const said = name();
+    setLabel(main, said);
+    setLabel(main, said, 'title');
+    const held = doc.activeElement === main;
+    main.disabled = closed || reach === 'off' || reach === 'over' || (running ? stopping : !!reason || !input.value.trim());
+    // A closed button drops the keyboard: the next text can be written at once. A phone would open its own over the answer.
+    if (held && main.disabled && !touch?.matches) input.focus();
+    hint.textContent = [...new Set([label(outcome), label(reason)])].filter(Boolean).join(' ');
+    Object.assign(composer, { value: input.value, busy: busy || running, stoppable: running, disabled: main.disabled, sendLabel: t(doc, said),
+      stopLabel: t(doc, said), placeholder: input.placeholder, inputAriaLabel: input.placeholder, error: hint.textContent || undefined });
   }
 
-  function permission(node: HTMLElement, card: Permission) {
-    const reason = commands.blocked(card);
-    if (!node.childElementCount) node.append(doc.createElement('strong'), doc.createElement('pre'), doc.createElement('p'));
-    node.children[0].textContent = card.toolName + ' · ' + card.scope;
-    node.children[1].textContent = card.target + '\n' + card.detail;
-    const notice = label(card.value ? (['expired', 'cancelled'].includes(card.value) ? card.value : 'resolved') : reason);
-    node.children[2].textContent = notice;
-    // Zero choices: the renderer offers no button and emits no intent for this request.
-    const properties = { choices: [], controlled: true, cancelValue: null, disabled: true, pending: false,
-      toolName: card.toolName, reason: card.target, detail: card.detail, scope: card.scope,
-      error: card.value ? undefined : notice || undefined,
-      approvalId: undefined, toolCallId: card.toolCallId, value: card.value, expiresAt: card.expiresAt };
-    Object.assign(node, properties);
-    return properties;
-  }
-  return { render, permission, focus() { input.focus(); } };
+  return { render, focus() { input.focus(); } };
 }

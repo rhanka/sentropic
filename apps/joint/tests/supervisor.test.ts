@@ -162,6 +162,9 @@ test('a heap that cannot be read for a moment is reported once, and stays guarde
   await until('the restart', () => host.supervisor.status().pages!.restarts === 1);
   await host.reach('pages', 'serving');
   assert.equal(host.supervisor.status().pages!.lastRestart, 'memory');
+  // The highest reading of the first thread is kept over the restart.
+  const { peakMb, cutMb } = host.supervisor.heap().pages!;
+  assert.ok(peakMb > cutMb / 2, `${peakMb} MB read, ${cutMb} MB allowed`);
   assert.equal(host.logs.filter((line) => line.includes('heap could not be read')).length, 1);
   assert.doesNotMatch(host.logs.join('\n'), new RegExp(secret, 'u'));
 });

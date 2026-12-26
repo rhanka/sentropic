@@ -7,6 +7,7 @@
  */
 
 import { createPrivateKey, createPublicKey, sign, verify, type KeyObject } from "node:crypto";
+import { validLinkRecord, type LinkQueryRecord, type LinkStateRecord } from "../../../../link/link-query.js";
 import { canonicalize } from "../../canonical.js";
 
 export const TRUNK_PROTOCOL_VERSION = 1 as const;
@@ -59,6 +60,7 @@ export interface TrunkAuthPayload {
 
 export interface TrunkHelloRecord extends TrunkEnvelope {
   readonly t: "hello";
+  readonly linkQuery?: unknown;
   readonly protocolVersions: readonly number[];
   readonly nonce: string;
   readonly meshId: string;
@@ -192,6 +194,8 @@ export type TrunkInstanceRecord =
 
 export type TrunkLinkRecord =
   | TrunkHelloRecord
+  | LinkQueryRecord
+  | LinkStateRecord
   | TrunkAuthRecord
   | TrunkReadyRecord
   | AuthorityRenewRecord
@@ -202,7 +206,7 @@ export type TrunkLinkRecord =
   | (TrunkEnvelope & { readonly t: "kill"; readonly reason?: string; readonly killId?: string })
   | (TrunkEnvelope & { readonly t: "bye"; readonly reason?: string; readonly killId?: string })
   | (TrunkEnvelope & { readonly t: "enrol.lifecycle"; readonly kind: string; readonly hardExpiresAt?: string })
-  | (TrunkEnvelope & { readonly t: "err"; readonly code: string; readonly retryable: boolean; readonly retryAfterMs?: number });
+  | TrunkErrorRecord;
 
 export type InventoryHostKind = "native" | "tmux" | "unknown";
 export type CatalogueInstanceStatus = "live" | "revoked";
@@ -374,6 +378,9 @@ export interface TermGap {
   readonly sid: string;
   readonly fromSeq: number;
   readonly toSeq: number;
+  /** Same as a fresh open, with the host screen and the last 1,000 lines the host holds (all if fewer).
+   * Lines the host has lost are unavailable to both. Still reset and apply the replacement in full. */
+  readonly filled?: true;
 }
 
 export interface TermIn {
@@ -539,12 +546,18 @@ export interface TrunkErrorRecord {
   readonly code: string;
   readonly retryable: boolean;
   readonly retryAfterMs?: number;
+  readonly sid?: string;
+  readonly generation?: string;
+  readonly incarnation?: string;
 }
 
 export interface TrunkExtensionRecord extends TrunkEnvelope {
   readonly t: `x-${string}`;
   readonly [key: string]: unknown;
 }
+
+// Payloads are untrusted until the conversation checks the closed grammar.
+export type TrunkConversationRecord = TrunkExtensionRecord | (TrunkEnvelope & { readonly t: "sx.permission" });
 
 export type TrunkTerminalRecord =
   | TermOpen
@@ -569,7 +582,7 @@ export type TrunkRecord =
   | TrunkInstanceRecord
   | TrunkCatalogueRecord
   | TrunkTerminalRecord
-  | TrunkExtensionRecord;
+  | TrunkConversationRecord;
 
 function isNonEmptyString(v: unknown): v is string {
   return typeof v === "string" && v.length > 0;
@@ -661,11 +674,14 @@ export function isTrunkRecord(value: unknown): value is TrunkRecord {
   const ch = rec["ch"];
 
   // Extension types (`x-*`) are accepted after validating envelope, ch and s.
-  if (t.startsWith("x-")) {
+  if (t.startsWith("x-") || t === "sx.permission") {
     return true;
   }
 
   switch (t) {
+    case "link.query":
+    case "link.state":
+      return validLinkRecord(rec);
     case "hello":
       return (
         ch === 0 &&
@@ -773,6 +789,9 @@ export function isTrunkRecord(value: unknown): value is TrunkRecord {
     case "err":
       return (
         isNonEmptyString(rec["code"]) &&
+        (rec["sid"] === undefined || isNonEmptyString(rec["sid"])) &&
+        (rec["generation"] === undefined || isNonEmptyString(rec["generation"])) &&
+        (rec["incarnation"] === undefined || isNonEmptyString(rec["incarnation"])) &&
         typeof rec["retryable"] === "boolean" &&
         (rec["retryAfterMs"] === undefined || isSafeNonNegInt(rec["retryAfterMs"]))
       );
@@ -883,7 +902,8 @@ export function isTrunkRecord(value: unknown): value is TrunkRecord {
         typeof rec["dataB64"] === "string"
       );
     case "term.gap":
-      return ch >= 2 && isNonEmptyString(rec["sid"]) && isSafeNonNegInt(rec["fromSeq"]) && isSafeNonNegInt(rec["toSeq"]);
+      return ch >= 2 && isNonEmptyString(rec["sid"]) && isSafeNonNegInt(rec["fromSeq"]) && isSafeNonNegInt(rec["toSeq"]) &&
+        (rec["filled"] === undefined || rec["filled"] === true);
     case "term.in":
       return (
         ch >= 2 &&

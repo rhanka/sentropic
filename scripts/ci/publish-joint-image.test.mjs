@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -157,4 +157,48 @@ test('should publish after a green validate-pages, or a skipped one that had not
     }
   }
   assert.equal(published('success', [], 'false'), false, 'nothing to publish');
+});
+
+const pin = readFileSync('apps/joint/Dockerfile', 'utf8');
+const pinned = pin.match(/^FROM ghcr\.io\/rhanka\/sentropic-apps-remote@(sha256:[a-f0-9]{64})$/m)[1];
+const source = pin.match(/^# Published by the CI of main ([a-f0-9]{40})\.$/m)[1];
+
+/** Runs the pairing rule with a fake registry and a fake `git` that write down their calls. */
+function pairing({ dockerfile = pin, registry = `echo 'Digest:    ${pinned}'`, fetched = 0 } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'joint-pin-'));
+  try {
+    const log = `echo "$(basename "$0") $*" >> '${dir}/calls'`;
+    writeFileSync(join(dir, 'Dockerfile'), dockerfile);
+    writeFileSync(join(dir, 'docker'), `#!/bin/sh\n${log}\n${registry}\n`, { mode: 0o755 });
+    writeFileSync(join(dir, 'git'), `#!/bin/sh\n${log}\ncase "$*" in *fetch*) exit ${fetched} ;; esac\n`, { mode: 0o755 });
+    const { status, stderr } = spawnSync('sh', ['apps/joint/tests/image/fixtures/remote-source.sh', join(dir, 'Dockerfile'), join(dir, 'source')],
+      { encoding: 'utf8', env: { ...process.env, PATH: `${dir}:${process.env.PATH}` } });
+    return { status, stderr, calls: existsSync(join(dir, 'calls')) ? readFileSync(join(dir, 'calls'), 'utf8') : '' };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test('should drive the pinned Remote image with the browser gate of the commit that published it', () => {
+  const { status, stderr, calls } = pairing();
+  assert.equal(status, 0, stderr);
+  assert.match(calls, new RegExp(`inspect ghcr\\.io/rhanka/sentropic-apps-remote:${source}\n`));
+  assert.match(calls, new RegExp(`fetch .*https://github\\.com/rhanka/sentropic\\.git ${source}\n(?:.*\n)*.*checkout .*${source}\n`));
+});
+
+test('should refuse a commit and a digest that do not belong together, and a commit it cannot fetch', () => {
+  const otherDigest = `sha256:${'0'.repeat(64)}`;
+  for (const [change, message] of [[{ registry: `echo 'Digest:    ${otherDigest}'` }, /change both together/],
+    [{ dockerfile: pin.replace(pinned, otherDigest) }, /change both together/], [{ registry: 'exit 1' }, /gives no Remote image/],
+    [{ registry: ':' }, /change both together/], [{ dockerfile: pin.replace(source, source.slice(0, 9)) }, /one full commit/],
+    [{ dockerfile: pin.replace(pinned, 'latest') }, /by digest/]]) {
+    const { status, stderr, calls } = pairing(change);
+    assert.equal(status, 1, String(message));
+    assert.match(stderr, message);
+    assert.doesNotMatch(calls, /git/, 'nothing is fetched for a wrong pair');
+  }
+  const { status, stderr, calls } = pairing({ fetched: 1 });
+  assert.equal(status, 1);
+  assert.match(stderr, /cannot fetch/);
+  assert.doesNotMatch(calls, /checkout/);
 });

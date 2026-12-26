@@ -27,10 +27,14 @@ export type StepUpSchedule = (delayMs: number, callback: () => void) => () => vo
 type PopupWindow = Pick<Window, 'closed' | 'close' | 'postMessage'>;
 
 const START_TICKET = /^[A-Za-z0-9_-]{22}$/;
+/** The person is back on this page: from another window, or from another tab of a phone. */
+const FRONT = ['focus', 'visibilitychange'] as const;
 
 export interface MessageTarget {
   addEventListener(type: 'message', listener: (event: MessageEvent) => void): void;
   removeEventListener(type: 'message', listener: (event: MessageEvent) => void): void;
+  addEventListener(type: typeof FRONT[number], listener: (event: Event) => void): void;
+  removeEventListener(type: typeof FRONT[number], listener: (event: Event) => void): void;
 }
 
 export interface BrowserStepUpClientOptions {
@@ -42,7 +46,7 @@ export interface BrowserStepUpClientOptions {
   readonly retryMs?: number;
   readonly ticketTtlMs?: number;
   readonly baseHref?: string;
-  /** The window whose `message` events are read: the page the popup talks back to. */
+  /** The window of this page: the popup talks back to it, and the person comes back to it. */
   readonly messageTarget?: MessageTarget;
   readonly window?: Pick<Window, 'location' | 'open'> & {
     readonly BroadcastChannel?: typeof BroadcastChannel;
@@ -145,13 +149,17 @@ export function createBrowserStepUpClient(
     let readyReceived = false;
     let wakeRetried = false;
     let pendingTicket: string | undefined;
-    // Suppression of the close settle: a wake-up seen while the ticket is already handed off
-    // reads as our done page, which broadcasts before closing itself. It carries no identity:
-    // `pending()` settles the close when it came from another tab instead. A wake-up seen
-    // before any handoff is untrusted and never suppresses on its own.
+    // A wake-up seen while the ticket is handed off reads as our done page, which broadcasts
+    // before closing itself: the close is then not reported. It carries no identity:
+    // `pending()` reports the close when it came from another tab instead. A wake-up seen
+    // before any handoff is untrusted and suppresses nothing.
     let wakeAfterHandoff = false;
-    // `step-up-pending` answers received since our popup closed: see `pending()`.
+    // `step-up-pending` answers received since our popup closed, or since `front`: see `pending()`.
     let pendingSinceClose = 0;
+    let detached = false;
+    // The person came back to this page after a wake-up, and the popup is still open: see `pending()`.
+    let front = false;
+    let cancelFront: (() => void) | undefined;
     let cancelTimeout: (() => void) | undefined;
     let cancelPoll: (() => void) | undefined;
     let cancelGrace: (() => void) | undefined;
@@ -167,12 +175,15 @@ export function createBrowserStepUpClient(
       cancelGrace = undefined;
       cancelRetry?.();
       cancelRetry = undefined;
+      cancelFront?.();
+      cancelFront = undefined;
       for (const channel of channels) {
         channel?.removeEventListener('message', onChannelMessage);
         detach(channel);
       }
       channels.length = 0;
       messageTarget?.removeEventListener('message', onWindowMessage);
+      for (const type of FRONT) messageTarget?.removeEventListener(type, onFront);
       signal.removeEventListener('abort', onAbort);
       flowOpen = false;
       if (closePopup) closeQuietly(popup);
@@ -209,10 +220,8 @@ export function createBrowserStepUpClient(
       const ticket = pendingTicket;
       pendingTicket = undefined; // the ticket leaves this tab exactly once
       posted = true;
-      // The ticket is on the popup now. A close settles after the grace below unless a
-      // wake-up was seen while handed off (the proven done-page self-close) — or arrives
-      // during the grace, which cancels it. Drop any grace armed by an earlier close poll
-      // so it cannot settle a handed-off ceremony.
+      // The ticket is on the popup now: drop any grace armed by an earlier close poll, so it
+      // cannot settle a handed-off ceremony.
       cancelGrace?.();
       cancelGrace = undefined;
       try {
@@ -239,6 +248,27 @@ export function createBrowserStepUpClient(
       // outcomes (granted, terminal refusal, expiry, connection loss, user cancel) settle.
       if (!isStepUpDoneMessage(event.data)) return;
       wakeOnce();
+    }
+
+    function reportDetached() {
+      if (settled || detached) return;
+      detached = true;
+      handlers.onDetached?.();
+    }
+
+    // The person is back on this page and the popup is still open: it can be lost behind other
+    // windows, or show a page that failed. The ceremony goes on, and starting over is offered at
+    // once. Our done page wakes this one up before it closes and gives the focus back, hence the
+    // grace. A popup that reads as closed is told by its own poll.
+    function onFront({ target }: Event) {
+      if ((target as Document | null)?.visibilityState === 'hidden') return;
+      cancelFront?.();
+      cancelFront = schedule(closedGraceMs, () => {
+        cancelFront = undefined;
+        if (!started) return;
+        if (wakeAfterHandoff) front = true;
+        else if (!popupClosed()) reportDetached();
+      });
     }
 
     // One wake-up triggers exactly one retry and never settles the ceremony. A wake-up
@@ -276,21 +306,17 @@ export function createBrowserStepUpClient(
     function checkClosed() {
       if (settled) return;
       if (popupClosed()) {
-        // Only a close after the handoff with a wake-up seen while handed off is the
-        // expected done-page self-close: keep watching without settling — only
-        // broker/endpoint outcomes (repeated `pending` answers included), challenge expiry,
-        // connection loss or explicit cancel settle from here. Any other close (no handoff
-        // yet, or a user close after the handoff with no wake-up) settles
-        // `popup-closed` after the grace, so the surfaces stay reachable
-        // instead of dead-ending until challenge expiry.
-        if (posted && wakeAfterHandoff) {
-          cancelPoll = schedule(pollIntervalMs, checkClosed);
-          return;
-        }
+        // Before the handoff nothing can follow: settle after the grace. After it, closed is
+        // no proof of a close: a provider page with `Cross-Origin-Opener-Policy: same-origin`
+        // cuts the popup from this window, which then reads it as closed while the person
+        // confirms. The challenge stays pending until the broker or the endpoint answers,
+        // it expires, or the person starts over, which `onDetached` lets the surfaces offer.
+        if (posted && wakeAfterHandoff) return;
         if (!cancelGrace) {
           cancelGrace = schedule(closedGraceMs, () => {
             cancelGrace = undefined;
-            settle({ status: 'popup-closed' }, false);
+            if (posted) reportDetached();
+            else settle({ status: 'popup-closed' }, false);
           });
         }
         return;
@@ -312,6 +338,7 @@ export function createBrowserStepUpClient(
     } else {
       signal.addEventListener('abort', onAbort, { once: true });
       messageTarget?.addEventListener('message', onWindowMessage);
+      for (const type of FRONT) messageTarget?.addEventListener(type, onFront);
       // The closed-poll and the timeout run from the open: the popup may sit blank until
       // the ticket arrives over the socket.
       cancelTimeout = schedule(timeoutMs, () => {
@@ -362,9 +389,9 @@ export function createBrowserStepUpClient(
         postTicketIfHeld();
       },
       pending() {
-        if (settled || !posted || !popupClosed()) return;
+        if (settled || !posted || !(front || popupClosed())) return;
         pendingSinceClose += 1;
-        if (pendingSinceClose > 1) settle({ status: 'popup-closed' }, false);
+        if (pendingSinceClose > 1) reportDetached();
       },
       done() { return donePromise; },
       cancel() { onAbort(); },
@@ -376,6 +403,8 @@ function detach(channel: StepUpBroadcastChannel | null) {
   try { channel?.close(); } catch { /* ignore */ }
 }
 
+// A popup cut from this page by its provider reads as closed and cannot be closed from here:
+// the message of the detached wait tells the person to start again.
 function closeQuietly(popup: PopupWindow | null) {
   if (!popup) return;
   try {

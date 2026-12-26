@@ -44,6 +44,8 @@ describe('RM-E refresh and hard expiry (Suite 8)', () => {
     refused({ maxEnrolmentAgeDays: 6 });
     refused({ maxEnrolmentAgeDays: 366 });
     refused({ refreshWindowDays: 1 }); // window < 2 x interval (2 d)
+    expect(parseEnrolmentSecurityConfig({ ...baseConfig, refreshWindowDays: 30 }).refreshWindowDays).toBe(30);
+    refused({ refreshWindowDays: 90 }); // the offline window is capped independently of hard expiry
     refused({ refreshIntervalHours: 200 });
     refused({ habitRetentionDays: 13 });
     refused({ habitRetentionDays: 181 });

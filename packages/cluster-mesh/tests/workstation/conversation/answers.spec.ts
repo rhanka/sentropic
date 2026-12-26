@@ -1,0 +1,392 @@
+import { existsSync, lstatSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { expect, it, vi } from 'vitest';
+import { trunkRecordJcsBytes, type SxPermission } from '../../../src/trunk/index.js';
+import { details } from '../../../src/workstation/conversation/approval.js';
+import { shared, until } from './broker.js';
+import { SESSION, user } from './fixtures.js';
+import { waiting } from './poll.js';
+
+const enabled = vi.hoisted(() => ({ value: true }));
+vi.mock('../../../src/workstation/conversation/approval.js', async original => ({
+  ...await original<typeof import('../../../src/workstation/conversation/approval.js')>(),
+  get SEND_ANSWERS() { return enabled.value; },
+}));
+
+const examples = JSON.parse(readFileSync(new URL('../../fixtures/ANSWER-EXAMPLES.json', import.meta.url), 'utf8'));
+const { cards, answers } = examples;
+const metadata = (record: any) => record.payload.data.metadata;
+const request = (key: string) => cards[key].ask.asks[0];
+const largest = metadata(cards.largest.record);
+function writeRequest(extra: string) {
+  const input = JSON.parse(largest.target);
+  input.content += extra;
+  return { ...request('write'), input, id: largest.requestId };
+}
+
+function expectedCard(key: string) {
+  const { displayId, toolCallId, expiresAt, ...content } = metadata(cards[key].record);
+  expect(displayId).toBe(toolCallId);
+  expect(Number.isSafeInteger(expiresAt)).toBe(true);
+  return content;
+}
+
+async function showing(key = 'bash', changes = {}) {
+  const t = await waiting();
+  t.channel.withLease = async (_record, publish) => { publish(); return true; };
+  const example = cards[key].ask;
+  const asks = key === 'tooLarge' ? [writeRequest('x')] : example.asks;
+  t.put({ pid: t.claude.pid + Number(key === 'otherProcess'), asks, ...changes });
+  await t.poll(3);
+  t.now.mockReturnValue(t.at + 1250);
+  await t.poll();
+  const command = (record: SxPermission) => ({ ...record, sid: t.channel.sid, ch: t.channel.ch,
+    ...(record.grantExpiresAtMs === examples.about.grantExpiresAtMs ? { grantExpiresAtMs: t.at + 60_000 } : {}) });
+  const answer = (record = answers[0].record) => t.stream.answer(command(record));
+  const path = (suffix: string) => t.path(asks[0].id + '.' + suffix);
+  return { ...t, answer, path };
+}
+
+it('offers exactly the complete requests in the examples, including invisible characters', async () => {
+  for (const key of ['bash', 'bashThatWidens', 'edit', 'write', 'webFetch', 'question']) {
+    expect(details(request(key), '/work/project')?.exact, key).toEqual(expectedCard(key));
+    const { sent, last } = await showing(key);
+    const { argsDigest, requestId, toolName, target, detail } = metadata(cards[key].record);
+    expect(last(), key).toMatchObject({ argsDigest, requestId, toolName, target, detail });
+    expect(metadata(sent[0])).toMatchObject({ completePermissionContext: 'installed-qualified',
+      permissionResponse: 'installed-qualified', literalInput: 'unavailable' });
+  }
+  for (const [extra, bytes] of [['', 8192], ['x', 8193]] as const) {
+    const exact = details(writeRequest(extra), '/work/project')?.exact;
+    if (!extra) expect(exact).toEqual(expectedCard('largest'));
+    const record = structuredClone(cards.largest.record);
+    Object.assign(metadata(record), exact);
+    record.ch = record.s = Number.MAX_SAFE_INTEGER;
+    expect(trunkRecordJcsBytes(record).length).toBe(bytes);
+  }
+});
+
+it('no id for each noAnswerBecause', async () => {
+  for (const key of Object.keys(cards).filter(key => cards[key].noAnswerBecause)) {
+    const { last, kinds } = await showing(key);
+    expect(kinds(), key).toEqual(['approval_required']);
+    expect(last(), key).not.toHaveProperty('requestId');
+    const expected = expectedCard(key);
+    const ask = key === 'tooLarge' ? writeRequest('x') : request(key);
+    const notice = expected.toolName === 'unknown' ? last() : details(ask, '/work/project')?.content;
+    expect(notice, key).toMatchObject(expected);
+    expect(last(), key).toMatchObject({ toolName: expected.toolName, argsDigest: expected.argsDigest });
+  }
+});
+
+it('shows the sandbox policy on the read-only notice and its page', () => {
+  const { record, page, bytes } = cards.fieldOutsideTheList;
+  expect(metadata(record).detail).toBe('{"sandbox_policy":"none"} · Liste');
+  expect(page.data.data.detail).toBe(metadata(record).detail);
+  expect(page.data.data).not.toHaveProperty('approvalId');
+  expect(trunkRecordJcsBytes({ ...record, ch: Number.MAX_SAFE_INTEGER, s: Number.MAX_SAFE_INTEGER })).toHaveLength(bytes);
+});
+
+it('the file of another process with the same session name is ignored', async () => {
+  const { last, sent } = await showing('otherProcess');
+  expect(last()).toMatchObject({ toolName: 'unknown', target: 'terminal' });
+  expect(JSON.stringify(sent)).not.toContain('Liste');
+  const t = await showing();
+  t.put({ pid: t.claude.pid + 1, asks: [request('bash')] });
+  await t.answer();
+  expect(t.last()).toMatchObject({ reason: 'stale-request' });
+});
+
+it('withdraws a changed id during one wait, even when the arguments match', async () => {
+  const t = await showing();
+  expect(t.last().requestId).toBe(request('bash').id);
+  t.put({ pid: t.claude.pid, asks: [{ ...request('bash'), id: request('edit').id }] });
+  await t.poll(3);
+  expect(t.kinds()).toContain('approval_resolved');
+  expect(t.last()).not.toHaveProperty('requestId');
+});
+
+it('constant off: no id, no bit, all refused', async () => {
+  const actual = await vi.importActual<typeof import('../../../src/workstation/conversation/approval.js')>(
+    '../../../src/workstation/conversation/approval.js');
+  expect(actual.SEND_ANSWERS).toBe(false);
+  enabled.value = false;
+  try {
+    for (const { card, record } of answers) {
+      const t = await showing(card);
+      expect(metadata(t.sent[0])).toMatchObject({ completePermissionContext: 'unavailable', permissionResponse: 'unavailable' });
+      expect(t.last()).not.toHaveProperty('requestId');
+      expect(t.last().toolName).toBe(request(card).tool);
+      await t.answer(record);
+      expect(t.last().disposition).toBe('refused');
+      expect(existsSync(t.path('answer'))).toBe(false);
+    }
+  } finally { enabled.value = true; }
+});
+
+it('each refusedByWorkstation gives its receipt, and leaves no file behind', async () => {
+  for (const { name, card, record, receipt } of examples.refusedByWorkstation) {
+    const t = await showing(card);
+    const expected = metadata(receipt.record);
+    if (name.includes('cannot be read')) unlinkSync(join(t.dir, SESSION + '.ask'));
+    if (name.includes('link lost')) t.channel.withLease = async () => false;
+    if (expected.reason === 'already-answered') writeFileSync(t.path('answer'), 'first');
+    const before = readdirSync(t.dir);
+    await t.answer(record);
+    expect(expected.requestId, name).toBe(record.requestId);
+    expect(t.last(), name).toEqual(expected);
+    expect(readdirSync(t.dir), name).toEqual(before);
+  }
+});
+
+it('delivers every refusal after credit runs out, even with more than eight queued', async () => {
+  const t = await showing();
+  const ids = Array.from({ length: 14 }, (_, i) => 'stale-' + i);
+  for (const requestId of ids) await t.answer({ ...answers[0].record, requestId });
+  expect(t.sent).toHaveLength(8);
+  for (const s of [2, 3]) {
+    const bytes = t.sent.reduce((sum, record) => sum + Buffer.byteLength(JSON.stringify(record)), 0);
+    t.stream.grant({ ...t.watch, s, receivedThroughSeq: t.sent.length, receivedThroughBytes: bytes,
+      sendLimitSeq: t.sent.length + 8, sendLimitBytes: bytes + 131072 });
+    await t.poll();
+  }
+  expect(t.sent.slice(3).map(metadata)).toEqual(ids.map(requestId =>
+    ({ requestId, disposition: 'refused', reason: 'stale-request' })));
+});
+
+it('refuses a repeat but waits for the first handoff before delivering the next request', async () => {
+  const t = await showing();
+  const next = answers.find((a: any) => a.card === 'edit');
+  const second = (suffix: string) => join(t.dir, SESSION + '.' + next.record.requestId + '.' + suffix);
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  try {
+    const first = t.answer();
+    await until(() => existsSync(t.path('answer')));
+    await t.answer(answers[1].record);
+    expect(t.last()).toMatchObject({ requestId: request('bash').id, reason: 'already-answered' });
+    renameSync(t.path('answer'), t.path('taken'));
+    t.status({ statusUpdatedAt: t.now() });
+    t.put({ pid: t.claude.pid, since: t.now(), at: t.now(), asks: [request('edit')] });
+    await t.poll();
+    expect(t.last().requestId).toBe(next.record.requestId);
+    let finished = false;
+    const reply = t.answer(next.record).then(() => { finished = true; });
+    await vi.advanceTimersByTimeAsync(50);
+    await first;
+    await until(() => existsSync(second('answer')) || finished);
+    expect(existsSync(second('answer'))).toBe(true);
+    renameSync(second('answer'), second('taken'));
+    await vi.advanceTimersByTimeAsync(50);
+    await reply;
+    await t.poll();
+    expect(t.sent.slice(-2).map(metadata)).toEqual([answers[0], next].map(a => metadata(a.receipt.record)));
+  } finally { vi.useRealTimers(); }
+});
+
+it.each(['ask', 'want'])('reports a missing .%s inside the lease as a stale request', async suffix => {
+  const t = await showing();
+  t.channel.withLease = async (_record, send) => {
+    unlinkSync(join(t.dir, SESSION + '.' + suffix));
+    send();
+    return true;
+  };
+  await t.answer();
+  expect(t.sent.map(metadata)).toContainEqual({ requestId: request('bash').id, disposition: 'refused', reason: 'stale-request' });
+  expect(existsSync(t.path('answer'))).toBe(false);
+});
+
+it('accepts an unchanged ask refreshed during the session lookup', async () => {
+  const t = await showing();
+  const lookup = t.lookup.getMockImplementation()!;
+  t.lookup.mockImplementationOnce(async (...args) => {
+    const session = await lookup(...args);
+    const path = join(t.dir, SESSION + '.ask');
+    writeFileSync(path + '.part', readFileSync(path), { mode: 0o600 });
+    renameSync(path + '.part', path);
+    return session;
+  });
+  t.channel.withLease = async (_record, send) => {
+    send();
+    renameSync(t.path('answer'), t.path('taken'));
+    return true;
+  };
+  await t.answer();
+  expect(t.last()).toEqual(metadata(answers[0].receipt.record));
+});
+
+it('a take-back, a share or a stop known before the file: nothing written, learnt after: taken back', async () => {
+  for (const after of [false, true]) for (const loss of ['control', 'share', 'stop']) {
+    const t = await showing();
+    let published = false;
+    t.channel.withLease = async (_record, send) => {
+      if (!after || published) return false;
+      send();
+      published = existsSync(t.path('answer'));
+      if (loss === 'stop') t.stream.close();
+      if (loss === 'share') t.allowed.mockReturnValue(false);
+      return true;
+    };
+    await t.answer();
+    expect(published, loss).toBe(after);
+    expect(existsSync(t.path('answer'))).toBe(false);
+    if (loss === 'control') expect(t.last()).toMatchObject({ disposition: 'refused', reason: 'control-lost' });
+  }
+});
+
+it('an answer never replaces a file', async () => {
+  const t = await showing();
+  t.channel.withLease = async (_record, send) => {
+    writeFileSync(t.path('answer'), 'first', { flag: 'wx', mode: 0o600 });
+    send();
+    return true;
+  };
+  await t.answer();
+  expect(t.last()).toMatchObject({ disposition: 'refused', reason: 'already-answered' });
+  expect(readFileSync(t.path('answer'), 'utf8')).toBe('first');
+});
+
+it('taken, taken back, neither: applied, refused, uncertain', async () => {
+  for (const { card, record, file, receipt } of answers) {
+    const t = await showing(card);
+    t.channel.withLease = async (_record, send) => {
+      send();
+      expect(lstatSync(t.path('answer')).mode & 0o777).toBe(0o600);
+      expect(JSON.parse(readFileSync(t.path('answer'), 'utf8'))).toEqual(file.content);
+      renameSync(t.path('answer'), t.path('taken'));
+      throw new Error('late failure in the lease');
+    };
+    await t.answer(record);
+    expect(t.last()).toEqual(metadata(receipt.record));
+    expect(existsSync(t.path('taken'))).toBe(false);
+  }
+  const t = await showing();
+  t.channel.withLease = async (_record, send) => {
+    send();
+    unlinkSync(t.path('answer'));
+    return true;
+  };
+  await t.answer();
+  expect(t.last()).toEqual(metadata(examples.unconfirmed.workstation.record));
+  const timeout = await showing();
+  await timeout.answer();
+  expect(timeout.last()).toMatchObject({ disposition: 'refused', reason: 'not-taken' });
+});
+
+it('requires an unexpired grant and fresh evidence at publication, even after the host accepts the lease', async () => {
+  for (const why of ['missing', 'expired', 'swapped', 'ended']) {
+    const t = await showing();
+    const cmd = { ...answers[0].record };
+    if (why === 'missing') delete cmd.grantExpiresAtMs;
+    if (why === 'expired') cmd.grantExpiresAtMs = t.at;
+    if (why === 'ended') t.status({ status: 'busy' });
+    let wrote = false;
+    t.channel.withLease = async (_record, send) => {
+      if (why === 'swapped') t.put({ pid: t.claude.pid, asks: [request('write')] });
+      send();
+      wrote = existsSync(t.path('answer'));
+      return true;
+    };
+    await t.answer(cmd);
+    expect(wrote, why).toBe(false);
+    expect(t.sent.some(row => metadata(row)?.disposition === 'refused'), why).toBe(true);
+  }
+});
+
+it('a wrong answer record leaves the link up', async () => {
+  const { broker, sid, client, watch } = await shared(true);
+  watch();
+  await until(() => broker.of('sx.event').length === 4);
+  for (const invalid of examples.neverPassTheGrammar) broker.say({ ...invalid, sid });
+  broker.say({ ...answers[0].record, sid, ch: 99 });
+  broker.say({ ...answers[0].record, sid });
+  expect(client.getState()).toBe('ready');
+  await until(() => broker.of('sx.event').some(e => metadata(e)?.disposition === 'refused'));
+  expect(client.getState()).toBe('ready');
+});
+
+it('8,192 bytes leave with an id, 8,193 without, and the other terminal stays connected', async () => {
+  const measure = (e: any) => trunkRecordJcsBytes({ ...e, ch: Number.MAX_SAFE_INTEGER, s: Number.MAX_SAFE_INTEGER }).length;
+  // Keep each measurement on a first wait with identical envelope lengths.
+  // No busy transition or partial rewrite of a previous ask can enter the sample.
+  async function send(content: string, id: string) {
+    const { broker, claude, sid, revision, client, watch, bridge } = await shared(true);
+    broker.say({ t: 'term.open', ch: 3, sid, mode: 'observe', afterSeq: null,
+      receivedSegBytes: 0, shareRevision: revision });
+    await until(() => broker.of('term.opened').length === 2);
+    claude.append(user('u2', 'go', { promptId: 'prompt-1' }));
+    const at = Date.now();
+    claude.setSession({ status: 'waiting', statusUpdatedAt: at, waitingFor: 'permission prompt' });
+    watch();
+    const events = () => broker.of('sx.event');
+    await until(() => events().length === 5);
+    const base = join(claude.env.HOME, '.config', 'sentropic', 'live-text', SESSION);
+    await until(() => existsSync(base + '.want'));
+    writeFileSync(base + '.part', JSON.stringify({ ...cards.write.ask, pid: claude.pid, session: SESSION, at, since: at,
+      asks: [{ ...request('write'), id, input: { file_path: '/work/big.txt', content } }] }), { mode: 0o600 });
+    renameSync(base + '.part', base + '.ask');
+    await until(() => events().length === 6);
+    expect(client.getState()).toBe('ready');
+    expect(bridge.activeChannelCount()).toBe(2);
+    return events()[5]!;
+  }
+  const prefix = '🍎"\\\n';
+  const first = await send(prefix, request('write').id);
+  expect(metadata(first).requestId).toBe(request('write').id);
+  const content = prefix + 'x'.repeat(8192 - measure(first));
+  const exact = await send(content, largest.requestId);
+  expect(metadata(exact).requestId).toBe(largest.requestId);
+  expect(measure(exact)).toBe(8192);
+  const preview = await send(content + 'x', largest.requestId);
+  expect(metadata(preview).target).toBe('big.txt');
+  expect(metadata(preview).requestId).toBeUndefined();
+});
+
+it('a refreshed file does not extend an expired display', async () => {
+  const t = await showing();
+  const now = t.last().expiresAt + 1;
+  t.now.mockReturnValue(now);
+  t.put({ at: now, pid: t.claude.pid, asks: [request('bash')] });
+  let wrote = false;
+  t.channel.withLease = async (_record, send) => {
+    send();
+    wrote = existsSync(t.path('answer'));
+    if (wrote) renameSync(t.path('answer'), t.path('taken'));
+    return true;
+  };
+  await t.answer({ ...answers[0].record, grantExpiresAtMs: now + 60_000 });
+  expect(wrote).toBe(false);
+  expect(t.last()).toMatchObject({ disposition: 'refused', reason: 'stale-request' });
+});
+
+it('stop retracts a published file before a slow lease call returns', async () => {
+  const t = await showing();
+  let release!: () => void;
+  const stalled = new Promise<void>(resolve => { release = resolve; });
+  t.channel.withLease = async (_record, send) => { send(); await stalled; return true; };
+  const result = t.answer();
+  try {
+    await until(() => existsSync(t.path('answer')));
+    t.stream.close();
+    expect(existsSync(t.path('answer'))).toBe(false);
+  } finally { release(); await result; }
+});
+
+it('retracts at grant expiry even during a stalled control check', async () => {
+  const t = await showing();
+  const expiry = t.now() + 1000;
+  let renewal = false;
+  let release!: () => void;
+  const stalled = new Promise<void>(resolve => { release = resolve; });
+  t.channel.withLease = async (_record, send) => {
+    if (!existsSync(t.path('answer'))) send();
+    else { renewal = true; await stalled; }
+    return true;
+  };
+  const result = t.answer({ ...answers[0].record, grantExpiresAtMs: expiry });
+  try {
+    await until(() => renewal);
+    t.now.mockReturnValue(expiry);
+    await until(() => !existsSync(t.path('answer')));
+  } finally { release(); await result; }
+  expect(t.last()).toMatchObject({ disposition: 'refused', reason: 'control-lost' });
+});

@@ -44,7 +44,7 @@ function setup({ write = true, found = true, enabled = true, readOnly = false, r
   const route = createPagesArtifactRoutes(host, readOnly, false, null, comments);
   const rpc = async (method: string, params?: object) => {
     const response = await route(new Request(site + '/api/v1/mcp/apps/pages', { method: 'POST',
-      headers: { ...sameOrigin(site), Authorization: 'Bearer fixture' } }), async () => ({ jsonrpc: '2.0', id: 1, method, params }));
+      headers: { ...sameOrigin(site), Authorization: 'Bearer fixture' } }), async (take) => take({ jsonrpc: '2.0', id: 1, method, params }, () => {}));
     return (await response!.json()).result;
   };
   const list = (args: Record<string, unknown>) => rpc('tools/call', { name: 'artifacts_comments_list', arguments: { artifactId, ...args } });

@@ -49,6 +49,14 @@ export interface FunctionStatus {
   readonly lastRestart?: RestartCause;
 }
 
+/** The heap of a function, garbage included: its last reading, and the highest one since the program started. */
+export interface HeapStatus {
+  readonly usedMb: number;
+  readonly peakMb: number;
+  /** Above this, the supervisor ends the thread. */
+  readonly cutMb: number;
+}
+
 /** A thread that dies says nothing more: the supervisor sees its exit. */
 export type FromThread =
   | { readonly type: 'listening'; readonly target: CheckTarget }
