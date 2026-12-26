@@ -21,6 +21,13 @@ export function mountAccountRoutes(app: Hono, api: string, data: GamesData, logi
     return login.route(new Request(url, { method: 'POST', headers: request.headers }));
   }
 
+  app.post('/auth/logout', async (c) => {
+    const session = await login.readSession(c.req.raw);
+    if (!session) return gamesError(c, 'unauthenticated', 401);
+    if (!await endLimit.consume(session.userId)) return gamesError(c, 'rate_limited', 429);
+    return login.route(c.req.raw);
+  });
+
   app.get(`${api}/me`, async (c) => {
     const session = await login.readSession(c.req.raw);
     if (!session) return gamesError(c, 'unauthenticated', 401);
@@ -53,8 +60,7 @@ export function mountAccountRoutes(app: Hono, api: string, data: GamesData, logi
     if (!await eraseLimit.consume(session.userId)) return gamesError(c, 'rate_limited', 429);
     await readJsonBody(c.req.raw);
     await data.ready(false);
-    const account = await data.find(session.userId);
-    if (account) await data.erase(account);
+    await data.erase(session.userId);
     const ended = await end(c.req.raw);
     if (ended.status !== 303) return gamesError(c, 'internal', 500);
     const response = c.json({ erased: true, backupsUntil: null });

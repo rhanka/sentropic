@@ -11,6 +11,21 @@ Add `games` to `JOINT_FUNCTIONS` to run the Games API and site-login on port
 database and erasure bucket. `/readyz` requires both, a loaded catalog and completed mark replay.
 See the Remote database runbook for role and migration order.
 
+### Games is not ready for public traffic
+
+- Verify that erasing a Games account durably revokes every Games session for
+  its subject, including sessions on other devices and sessions created before
+  age was declared. Verify that central issuer account disablement also revokes
+  existing Games sessions. Both must hold across worker restarts and replicas.
+- Limit anonymous sign-in, callback and public reads per client at the trusted
+  ingress. Verify that the ingress derives the client identity from its trusted
+  connection or proxy chain, rejects spoofed forwarding headers and protects
+  the Games listener from direct public access.
+- Bound erasure mark growth with retention tied to the last restorable backup
+  or with compaction that preserves all still-required erasures. Measure a
+  full replay at the maximum supported mark count in preprod and verify it
+  meets an agreed recovery time for account operations, including erasure.
+
 Games runs in a separate Linux process group. The supervisor explicitly supplies
 its environment and Node flags. Its V8 old generation is limited to 128 MiB,
 and the supervisor kills its group if the sum of its members' sampled `/proc`
