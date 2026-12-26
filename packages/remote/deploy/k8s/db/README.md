@@ -528,3 +528,42 @@ and the cycle must complete before 2027-03-16.
   reviewed change with a proved restore, and it must keep the UID/GID 70 layout,
   the `PGDATA` subdirectory, `pg_isready` and `psql` — startup and readiness run
   both, the second one to assert that database `remote` exists.
+
+## Games roles and migration
+
+After the joint Pages and Remote rollout is qualified, run Remote's migration and
+wait for it to finish. Run the Games roles bootstrap as the tier database
+superuser, then run the Games migration Job as `games_migration` and wait for it
+before rolling out Games. Keep the two migration Jobs sequential. Use one
+Games process per tier with the joint Deployment's `Recreate` strategy.
+
+Store independent random hex passwords in the tier's operator `.env` under
+`GAMES_MIGRATION_PASSWORD` and `GAMES_RUNTIME_PASSWORD`. From this directory, in
+the database operator's session, feed them on stdin with command tracing off.
+
+```sh
+{
+  printf "\\set games_migration_password '%s'\n" "$GAMES_MIGRATION_PASSWORD"
+  printf "\\set games_runtime_password '%s'\n" "$GAMES_RUNTIME_PASSWORD"
+  cat games/games-roles.sql
+} | kubectl -n "$NS" exec -i remote-postgres-0 -- \
+  sh -ec 'psql -X -q -U "$POSTGRES_USER" -d remote -v ON_ERROR_STOP=1'
+```
+
+The script checks both directions of schema access before committing. Read back
+the migration role's effective privileges after bootstrap and after rotation.
+
+```sql
+SELECT nspname, has_schema_privilege('games_migration', oid, 'USAGE') AS can_use,
+       has_schema_privilege('games_migration', oid, 'CREATE') AS can_create
+  FROM pg_namespace
+ WHERE nspname IN ('games', 'remote', 'audit', 'cm_identity', 'artifacts',
+                   'artifact_host', 'pages_app', 'cluster_mesh', 'cluster_mesh_outbox');
+```
+
+Both columns must be true for `games` and false for the other listed schemas.
+Mount the migration password through `PGPASSFILE`, use the repo layout with the
+canonical feedbacks SQL asset, and invoke `sh games/migrate.sh` in the Job.
+Set `PGHOST`, `PGDATABASE=remote`, and `PGUSER=games_migration`. Build the pod's
+`GAMES_DATABASE_URL` with the runtime role. To rotate, run the same bootstrap
+with fresh passwords, update both credentials, then roll the Games process.
