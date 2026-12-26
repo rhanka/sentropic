@@ -98,6 +98,9 @@ export async function shared(agreed: boolean | 'terminal', initial: string | { n
   const claude = fakeClaude([aiTitle(session.name), user('u1', 'question'), answer('a1', 'answer'), turnEnd('e1')]);
   claude.setSession(session);
   const sandbox = createRemoteAgentSandbox();
+  // The pong anchor resolves the process runtime directory, unlike the keyring.
+  vi.stubEnv('XDG_RUNTIME_DIR', sandbox.env.XDG_RUNTIME_DIR);
+  cleanups.push(() => vi.unstubAllEnvs());
   cleanups.push(() => sandbox.dispose());
   // This folder can have the inode of the one just removed. Let the last sender of the test before it end.
   await until(() => drainHandoffs(sandbox.root, 'check'));
@@ -127,7 +130,10 @@ export async function shared(agreed: boolean | 'terminal', initial: string | { n
     share({ claudeProof: proof, ...(returned === 'renamed' && { sid: nativeCatalogueSid('old') }),
       ...(returned === 'moved' && { incarnation: 'i0' }) });
   }
-  const catalogue = createCatalogueProjector({ root: sandbox.root, ...where, readPresences: () => presences as never,
+  const cliPresence = { sessionId: 'main', host: 'claude', state: 'running',
+    launchContext: { nativePty: { session: native.id } } };
+  const catalogue = createCatalogueProjector({ root: sandbox.root, ...where,
+    readPresences: () => (presences.length ? presences.map(item => ({ host: 'claude', ...item })) : [cliPresence]) as never,
     clock: { now: catalogueNow, setTimeout, clearTimeout: timer => clearTimeout(timer as NodeJS.Timeout) },
     pollIntervalMs: 25, findConversation: (pid, prior) => findClaudeSession(pid, claude, prior), readNativeInventory,
     ...(returned && { automatic: { selected, withheld() {} } }) });

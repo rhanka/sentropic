@@ -18,6 +18,15 @@ export function isProjection(event: SxEvent): boolean {
   return source?.kind === event.kind && source.turnId === event.payload.turnId;
 }
 
+// A split answer is safe only when its complete block was screened first.
+const deltas = new WeakSet<object>();
+export const isTurnDelta = (data: object) => deltas.has(data);
+export function contentDelta(turnId: string, delta: string) {
+  const event = screenedEvent(turnId, 'content_delta', { delta });
+  deltas.add(event.data);
+  return event;
+}
+
 /** Encoded JSON bytes of one text field. The record adds at most 1 KiB around it. */
 export const TEXT_FIELD_BYTES = 7_000;
 
@@ -55,7 +64,8 @@ export function splitText(value: string, budget = TEXT_FIELD_BYTES): string[] {
   return pieces;
 }
 
-export type Extract = { text: string; truncated?: true; originalBytes?: number };
+export type Extract = { text: string } & ({ truncated: true; originalBytes: number } |
+  { truncated?: never; originalBytes?: never });
 
 /** The beginning of a text that has no continuation record, marked when it is cut. */
 export function extractText(value: string, budget = TEXT_FIELD_BYTES): Extract {

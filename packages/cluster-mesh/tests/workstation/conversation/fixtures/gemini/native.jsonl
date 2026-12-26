@@ -1,0 +1,6 @@
+{"sessionId":"fixture-gemini","projectHash":"fixture","kind":"main","startTime":"2026-12-26T12:00:00Z"}
+{"id":"internal","type":"user","content":[{"text":"<session_context>hidden environment</session_context>"}]}
+{"id":"u1","type":"user","content":[{"text":"expanded context"}],"displayContent":[{"text":"Hello"},{"text":" Gemini"}]}
+{"id":"g1","type":"gemini","content":"Hello from Gemini","thoughts":[{"description":"hidden thought"}],"toolCalls":[{"id":"call1","name":"list_directory","args":{"path":"/private/path"},"status":"scheduled"}]}
+{"id":"g1","type":"gemini","content":"Hello from Gemini","toolCalls":[{"id":"call1","name":"list_directory","args":{"path":"/private/path"},"status":"success","result":[{"functionResponse":{"name":"list_directory","id":"call1","response":{"output":"raw output"}}}]},{"id":"orphan","name":"shell","status":"success","result":[]}]}
+{"$set":{"lastUpdated":"2026-12-26T12:01:00Z","memoryScratchpad":"hidden scratchpad"}}

@@ -1,11 +1,13 @@
 import { randomBytes } from 'node:crypto';
 import {
-  acceptsSxWatch, isSxRecord, type SxPermission, type SxWatch, TRUNK_DAY1_RECORD_MAX_BYTES, trunkRecordJcsBytes,
+  acceptsSxWatch, isSxRecord, type SxPermission, type SxQualification, type SxWatch,
+  TRUNK_DAY1_RECORD_MAX_BYTES, trunkRecordJcsBytes,
 } from '../../trunk/index.js';
 import type { RestoreSlice, TurnEvent } from './claude-turns.js';
 import type { Current, Handoff } from './handoff.js';
 import { SEND_ANSWERS } from './approval.js';
 import { screenedEvent } from './wire-screen.js';
+import type { Binding, Cli, Root } from './adapters/contract.js';
 
 export interface ConversationChannel {
   readonly ch: number;
@@ -13,6 +15,10 @@ export interface ConversationChannel {
   readonly pid: number;
   /** Session, generation, incarnation and revision. */
   readonly identity: string;
+  readonly cliHost?: Cli | null;
+  readonly root?: Root | null;
+  bindingAllowed?(binding: Binding): boolean;
+  captureInstalled?(binding: Binding): Promise<boolean>;
   allowed(): boolean | Promise<boolean>;
   /** Absent when the agreement of this share does not cover answers. */
   withLease?(record: SxPermission, publish: () => void): Promise<boolean>;
@@ -50,7 +56,7 @@ export class ConversationJournal {
   #sent = 0;
   #replayThrough = 0;
   #revision = 0;
-  #partial = false;
+  #profile?: { partial: boolean; qualification: SxQualification; reason?: string };
   readonly #positions = new Map<string, number>();
   readonly #pending: Entry[] = [];
   readonly #journal: Entry[] = [];
@@ -126,7 +132,8 @@ export class ConversationJournal {
       // Another resume may interrupt this replay before it drains.
       this.#replayThrough = Math.max(this.#replayThrough, this.#sent);
       this.#sent = watch.afterCliSeq;
-      this.capabilities(0, this.#partial);
+      const { partial, qualification, reason } = this.#profile ?? { partial: false };
+      this.capabilities(0, partial, qualification, reason);
     }
     this.cancelReservations();
     this.#records = this.#bytes = 0;
@@ -144,14 +151,14 @@ export class ConversationJournal {
     return true;
   }
 
-  capabilities(count: number, partial: boolean): void {
-    this.#partial = partial;
+  capabilities(count: number, partial: boolean, qualification: SxQualification = 'installed-qualified', reason?: string): void {
+    this.#profile = { partial, qualification, reason };
     this.#revision++;
     const answers = SEND_ANSWERS && this.canAnswer() ? 'installed-qualified' : 'unavailable';
     this.append([screenedEvent(`view:${this.#revision}`, 'status', { status: 'capabilities', metadata: {
       revision: this.#revision, readyForInput: false, liveBoundary: this.#last + 1 + count,
-      ...(partial ? { reason: 'partial-history' } : {}),
-      ptyBytes: 'unavailable', structuredDeltas: 'installed-qualified', completePermissionContext: answers,
+      ...(reason || partial ? { reason: reason ?? 'partial-history' } : {}),
+      ptyBytes: 'unavailable', structuredDeltas: qualification, completePermissionContext: answers,
       literalInput: 'unavailable', permissionResponse: answers,
     } })]);
   }

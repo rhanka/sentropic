@@ -82,6 +82,10 @@ const PINNED_CONSUMERS: readonly string[] = [
   'workstation/catalogue-privacy/privacy.ts -> trunk/index.ts#TrunkCatalogueSourceRow',
   'workstation/catalogue-privacy/privacy.ts -> trunk/index.ts#sanitizeTrunkLabel',
   'workstation/catalogue-privacy/types.ts -> trunk/index.ts#TrunkCatalogueSourceRow',
+  // Type only: adapter finish reasons and permission decisions/results use the wire contract.
+  'workstation/conversation/adapters/contract.ts -> trunk/index.ts#SxData',
+  'workstation/conversation/adapters/contract.ts -> trunk/index.ts#SxDelivery',
+  'workstation/conversation/adapters/contract.ts -> trunk/index.ts#SxPermission',
   'workstation/conversation/answers.ts -> trunk/index.ts#SxDelivery',
   'workstation/conversation/answers.ts -> trunk/index.ts#SxPermission',
   // Type only: the workstation projects display fields from the public approval contract.
@@ -93,6 +97,8 @@ const PINNED_CONSUMERS: readonly string[] = [
   'workstation/conversation/index.ts -> trunk/index.ts#isSxRecord',
   'workstation/conversation/index.ts -> trunk/index.ts#isSxWatch',
   'workstation/conversation/journal.ts -> trunk/index.ts#SxPermission',
+  // Type only: journal capability metadata uses the wire qualification values.
+  'workstation/conversation/journal.ts -> trunk/index.ts#SxQualification',
   'workstation/conversation/journal.ts -> trunk/index.ts#SxWatch',
   'workstation/conversation/journal.ts -> trunk/index.ts#TRUNK_DAY1_RECORD_MAX_BYTES',
   'workstation/conversation/journal.ts -> trunk/index.ts#acceptsSxWatch',

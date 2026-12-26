@@ -5,7 +5,7 @@ import {
   blocksText, fields, hasInlineImage, inlineImageTail, parseRecord, promptText, resultBlocks, resultText,
   string, visibleText, visibleTool, type Fields, type Line,
 } from './claude-record.js';
-import { extractText, screenedEvent, splitText, wireId, wireToolName } from './wire-text.js';
+import { contentDelta, extractText, screenedEvent, splitText, wireId, wireToolName } from './wire-text.js';
 import { LIVE_BYTES, livePiece, livePrefix, type LiveText } from './live-text.js';
 import { finishScreen, screenParts, TOO_LARGE } from './masking.js';
 
@@ -17,16 +17,6 @@ type FinishReason = SxData['done']['finishReason'];
 const FINISH = new Map<string, FinishReason>([
   ['end_turn', 'stop'], ['stop_sequence', 'stop'], ['max_tokens', 'length'], ['refusal', 'content_filter'],
 ]);
-
-// Only the reader can attest a slice of a screened answer. Re-screening
-// a slice alone loses context, such as a declaration in the previous piece.
-const deltas = new WeakSet<object>();
-export const isTurnDelta = (data: object) => deltas.has(data);
-function contentDelta(turnId: string, delta: string) {
-  const event = screenedEvent(turnId, 'content_delta', { delta });
-  deltas.add(event.data);
-  return event;
-}
 
 // A parked reader can verify exactly what its page has seen without
 // retaining provisional words. Offsets and comparison both use UTF-16.

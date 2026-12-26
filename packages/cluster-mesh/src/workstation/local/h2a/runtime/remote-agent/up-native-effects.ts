@@ -26,6 +26,7 @@
  *    rather than keeping the function it saw at construction.
  */
 
+import { readLauncherCaptureEvidence } from "./capture-launcher.js";
 import { createConversationModule } from "../../../../conversation/index.js";
 import type { CatalogueProjector } from "./catalogue-watch.js";
 import { createLeaseDeadlineClock, readProcUptime, type LeaseDeadlineClock } from "./lease-deadline.js";
@@ -216,6 +217,7 @@ export function createRemoteUpNativeEffects(
   } as TerminalInputOptions);
 
   const bridge: TerminalBridge = createTerminalBridge({
+    readCaptureEvidence: readLauncherCaptureEvidence,
     ...(options.bridge ?? {}),
     catalogue: options.catalogue,
     conversation: options.bridge?.conversation ?? createConversationModule({

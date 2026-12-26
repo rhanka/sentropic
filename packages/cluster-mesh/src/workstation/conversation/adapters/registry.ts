@@ -1,0 +1,62 @@
+import { readRoot } from '../claude-session.js';
+import { adapter as claude, type ClaudeAdapter } from './claude/index.js';
+import type { Adapter, Binding, Cli, Probe, Root } from './contract.js';
+export { cliHost } from './contract.js';
+export { readRoot } from '../claude-session.js';
+
+// The cast keeps independently shipped lanes optional in a TypeScript build.
+const loaders = {
+  codex: () => import('./codex/index.js' as string),
+  gemini: async () => ({ adapter: (await import(
+    '../../local/h2a/runtime/remote-agent/capture-launcher.js')).launcherAdapters.gemini }),
+  agy: async () => ({ adapter: (await import(
+    '../../local/h2a/runtime/remote-agent/capture-launcher.js')).launcherAdapters.agy }),
+  vibe: () => import('./vibe/index.js' as string),
+  muse: async () => ({ adapter: (await import(
+    '../../local/h2a/runtime/remote-agent/capture-launcher.js')).launcherAdapters.muse }),
+  opencode: async () => ({ adapter: (await import(
+    '../../local/h2a/runtime/remote-agent/capture-launcher.js')).launcherAdapters.opencode }),
+} satisfies Record<Exclude<Cli, 'claude'>, () => Promise<unknown>>;
+
+export function createRegistry(claudeAdapter: ClaudeAdapter = claude) {
+  return async (host: Cli | null): Promise<Adapter | null> => {
+    if (!host) return null;
+    if (host === 'claude') return claudeAdapter;
+    // Native lanes ship independently. Node resolves the emitted index.js
+    // without requiring the other adapters to exist at build time.
+    try {
+      const { adapter } = await loaders[host]() as { adapter?: Adapter };
+      return adapter?.cli === host ? adapter : null;
+    } catch {
+      return null;
+    }
+  };
+}
+
+export function isClaudeAdapter(adapter: Adapter | null): adapter is ClaudeAdapter {
+  return adapter?.cli === 'claude' && 'lookup' in adapter;
+}
+
+export function sameBinding(a: Binding, b: Binding): boolean {
+  return a.cli === b.cli && a.pid === b.pid && a.start === b.start && a.cwd === b.cwd &&
+    a.nativeId === b.nativeId && a.sourceKey === b.sourceKey && a.version === b.version;
+}
+
+export async function probeRoot(adapter: Adapter, root: Root, prior: Binding | null, signal: AbortSignal,
+  inspect = readRoot): Promise<Probe> {
+  const current = async () => {
+    signal.throwIfAborted();
+    const live = await inspect(root.sid, root.identity, root.pid);
+    signal.throwIfAborted();
+    return live?.start === root.start && live.uid === root.uid;
+  };
+  if (!await current()) return { state: 'changed' };
+  const result = await adapter.probe(root, prior, signal);
+  if (!await current()) return { state: 'changed' };
+  if (result.state !== 'bound') return result;
+  const binding = result.binding;
+  if (binding.cli !== adapter.cli || binding.root.pid !== root.pid || binding.root.sid !== root.sid ||
+      binding.root.identity !== root.identity || binding.root.start !== root.start || binding.root.uid !== root.uid ||
+      (prior && !sameBinding(prior, binding))) return { state: 'changed' };
+  return result;
+}

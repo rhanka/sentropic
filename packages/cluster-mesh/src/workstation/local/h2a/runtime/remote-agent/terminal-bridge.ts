@@ -27,6 +27,8 @@ import type {
   TerminalLeaseReleaseReport
 } from "./terminal-input.js";
 import type { ConversationModule } from "../../../../conversation/index.js";
+import { readRoot } from "../../../../conversation/adapters/registry.js";
+import type { Cli, Root } from "../../../../conversation/adapters/contract.js";
 import { boundedTerminalPaint, type HistoryPage, type ScreenFrame } from "../../../../terminal/screen-shadow.js";
 import type { StoredShareOptInEntry } from "./share-allowlist.js";
 import type { ShareRevocationController } from "./share-revocation.js";
@@ -136,11 +138,11 @@ export interface TerminalBridgeAuditEvent {
 }
 
 export interface TerminalBridgeOptions {
-  readonly readCaptureEvidence?: (target: ResolvedOpenTarget) => readonly CaptureEvidence[];
+  readonly readCaptureEvidence?: (target: ResolvedOpenTarget) => readonly CaptureEvidence[] | Promise<readonly CaptureEvidence[]>;
   readonly catalogue: Pick<
     CatalogueProjector,
     "resolveOpen" | "withShareAllowed" | "onUnavailable"
-  > & Partial<Pick<CatalogueProjector, "withLiveChatAllowed" | "conversationAllowed" | "conversationHandoff" | "answersAllowed">>;
+  > & Partial<Pick<CatalogueProjector, "withLiveChatAllowed" | "conversationAllowed" | "conversationHandoff" | "answersAllowed" | "captureBindingAllowed" | "captureInstalled">>;
   readonly clock?: TerminalBridgeClock;
   readonly rangeIndex?: CoalescedRangeIndex;
   readonly connectNativeClient?: (
@@ -298,8 +300,10 @@ interface ChannelState {
   gapProbe?: { seq: number; unchanged: boolean };
   exitSent: boolean;
   readInFlight: boolean;
-  capture?: { threadId: string; originAgentSessionId: string };
+  capture?: { threadId: string; originAgentSessionId: string; hostKind: string };
   pid?: number;
+  cliHost?: Cli | null;
+  conversationRoot?: Root | null;
   startedAt?: number;
   nativeId?: string;
   socketPath?: string;
@@ -1081,6 +1085,13 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
 
     chState.pid = rawState.pid;
     chState.startedAt = rawState.startedAt;
+    chState.cliHost = resolved.cliHost;
+    if (conversation && resolved.cliHost && resolved.cliHost !== "claude" && chState.open.shareRevision &&
+        isSafePosInt(rawState.pid) && resolved.pid === rawState.pid && resolved.startedAt === rawState.startedAt) {
+      const identity = JSON.stringify([chState.sid, resolved.generation, resolved.incarnation, chState.open.shareRevision]);
+      chState.conversationRoot = await readRoot(chState.sid, identity, rawState.pid);
+      if (chState.closed) return;
+    }
     const { afterSeq, receivedSegBytes } = chState.open;
     // A gap for screen K gives the peer K-1 before any segment arrives. Even
     // with zero prefix bytes that cursor is indistinguishable from applied
@@ -1147,15 +1158,21 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
           target.nativeId !== channel.nativeId || target.socketPath !== channel.socketPath ||
           target.generation !== channel.generation || target.incarnation !== channel.incarnation ||
           target.pid !== channel.pid || target.startedAt !== channel.startedAt) return null;
+      if (!target.cliHost || target.cliHost !== channel.cliHost ||
+          await catalogue.conversationAllowed?.(sid, revision, target.generation, target.incarnation, target.cliHost) !== true) return null;
+      const matches = await Promise.resolve().then(() => options.readCaptureEvidence!(target)).catch(() => []);
+      if (matches.length !== 1 || channel.closed || channels.get(ch) !== channel) return null;
       let projection: CaptureProjection | null = null;
       const gate = catalogue.withLiveChatAllowed?.(sid, revision, () => {
-        const matches = options.readCaptureEvidence!(target);
-        if (matches.length !== 1) return;
-        const { threadId, originAgentSessionId } = matches[0].launch;
-        if (channel.capture && (channel.capture.threadId !== threadId || channel.capture.originAgentSessionId !== originAgentSessionId)) return;
-        projection = projectCapture(target, revision, matches[0], clock.now());
-        if (projection) channel.capture = { threadId, originAgentSessionId };
-      });
+        const evidence = matches[0]!;
+        const { threadId, originAgentSessionId, hostKind } = evidence.launch;
+        if (hostKind !== "claude" && (!evidence.binding ||
+            !catalogue.captureBindingAllowed?.(sid, revision, evidence.binding))) return;
+        if (channel.capture && (channel.capture.threadId !== threadId || channel.capture.originAgentSessionId !== originAgentSessionId ||
+            channel.capture.hostKind !== hostKind)) return;
+        projection = projectCapture(target, revision, evidence, clock.now());
+        if (projection) channel.capture = { threadId, originAgentSessionId, hostKind };
+      }, target.cliHost);
       return gate?.allowed ? projection : null;
     },
 
@@ -1356,14 +1373,20 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
       const chState = channels.get(ch);
       const shareRevision = chState?.open.shareRevision;
       if (disposed || !conversation || !catalogue.conversationHandoff || !chState?.openedSent || chState.closed || !shareRevision ||
-          !chState.generation || !chState.incarnation || !isSafePosInt(chState.pid)) return;
+          !chState.generation || !chState.incarnation || (chState.cliHost === "claude" && !isSafePosInt(chState.pid))) return;
       const { generation, incarnation } = chState;
       conversation.watch({
         ch,
         sid: chState.sid,
-        pid: chState.pid,
+        pid: chState.pid ?? 0,
+        cliHost: chState.cliHost,
+        root: chState.conversationRoot,
         identity: JSON.stringify([chState.sid, chState.generation, chState.incarnation, shareRevision]),
-        withLease: !catalogue.answersAllowed?.(shareRevision) ? undefined : async (answer, publish) => {
+        bindingAllowed: catalogue.captureBindingAllowed &&
+          (binding => catalogue.captureBindingAllowed!(chState.sid, shareRevision, binding)),
+        captureInstalled: catalogue.captureInstalled &&
+          (binding => catalogue.captureInstalled!(chState.sid, shareRevision, binding)),
+        withLease: chState.cliHost !== "claude" || !catalogue.answersAllowed?.(shareRevision) ? undefined : async (answer, publish) => {
           const { epoch, grantExpiresAtMs, decision } = answer;
           if (!input || !epoch || !grantExpiresAtMs || disposed || chState.closed || channels.get(ch) !== chState) return false;
           return input.withChatLease(ch, {
@@ -1372,10 +1395,10 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
           }, publish);
         },
         allowed: async () => !chState.closed &&
-          await catalogue.conversationAllowed?.(chState.sid, shareRevision, generation, incarnation) === true &&
+          await catalogue.conversationAllowed?.(chState.sid, shareRevision, generation, incarnation, chState.cliHost) === true &&
           await chState.ctx.authorized() && !chState.closed,
         handoff: catalogue.conversationHandoff(chState.sid, shareRevision, generation, incarnation,
-          async () => !chState.closed && await chState.ctx.authorized() && !chState.closed),
+          async () => !chState.closed && await chState.ctx.authorized() && !chState.closed, chState.cliHost),
         send: (event, current) => (chState.closed ? 0 : chState.ctx.sendMeasured(event, current))
       }, record);
     },

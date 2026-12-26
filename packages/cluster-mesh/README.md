@@ -64,6 +64,27 @@ back, but its cards have no choices. To answer again, share the session once
 more in a local terminal, agree to share its conversation, then take control
 on the phone. A short link loss does not require this.
 
+## Sharing a CLI conversation
+
+In a paired workstation's local terminal, run `h2a remote on <session> --confirm on --live-chat`.
+The local prompt names the tool. Confirm again after the selected conversation changes. A refused
+conversation keeps the existing grant. When capture is unavailable, the session can be shared as a terminal.
+
+| CLI | Required native session |
+| --- | --- |
+| Claude Code | Already running in the native terminal with a verified Claude session. |
+| Codex | Already running on Linux with a unique foreground Codex process holding its rollout open for append. |
+| Vibe | Already running on Linux with the supported private app-server lease and unified store. |
+| Gemini | Start with the packaged extension through a trusted launcher, or use a launcher that already witnesses the same running selection. |
+| Antigravity | Start with the packaged hooks and an attested TUI selection. A shared-server hook alone cannot prove ownership. |
+| Muse | Start with the packaged observers and a launcher-owned hook spool. Capture covers the spool's lifetime. |
+| OpenCode | Start with the packaged TUI plugin and a paired, authenticated read-only server transport. The current TUI route must agree with the server session. |
+
+The latter four depend on the host's trusted capture handoff. Cluster Mesh consumes it through
+the existing h2a runtime loader. The packaged assets describe activation for the launcher.
+Fixture results do not confer installed qualifications. 0.55.0 writes version 5 of the share
+list when a non-Claude conversation is approved. Update the service and its readers together.
+
 ## Starting Remote at login
 
 The optional Remote module uses the existing `sentropic-mesh` user service.

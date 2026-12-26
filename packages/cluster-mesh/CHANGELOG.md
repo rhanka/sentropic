@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.55.0
+
+- Bind Remote conversation consent to the chosen tool and selected source. Older Claude grants stay scoped to Claude. A missing capture proof leaves the shared terminal available.
+- Ship opt-in capture witnesses for Gemini, Antigravity, Muse and OpenCode. A trusted workstation launcher must supply their verified owner ports. Claude, Codex and Vibe can inspect supported already-running sessions.
+- Keep capture contract-only unless the installed capability and its specific witness have been verified.
+
 ## 0.53.0
 
 - The default relaunch probe gives a live central about 25 seconds on an unsaturated host when pings time out.

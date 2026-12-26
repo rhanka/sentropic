@@ -1,0 +1,28 @@
+{
+  "sentropic-remote-capture": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "@SENTROPIC_CAPTURE_COMMAND@"
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "@SENTROPIC_CAPTURE_COMMAND@"
+      }
+    ],
+    "PostInvocation": [
+      {
+        "type": "command",
+        "command": "@SENTROPIC_CAPTURE_COMMAND@"
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "@SENTROPIC_CAPTURE_COMMAND@"
+      }
+    ]
+  }
+}
