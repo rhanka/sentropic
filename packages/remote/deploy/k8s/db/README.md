@@ -571,10 +571,19 @@ with fresh passwords, update both credentials, then roll the Games process.
 
 ## Restore Games
 
-1. Remove Games from the serving rollout and wait for the Games process and any
-   in-flight writes to drain before replacing Games data. Keep the current
-   erasure-mark bucket available. Use the bucket for this tier, including marks
-   written after the database backup was taken.
+1. Block traffic at the Games ingress. Remove `games` from the tier's
+   `JOINT_FUNCTIONS` and apply the tier overlay. For a manually managed rollout,
+   the equivalent commands with the tier namespace selected are:
+
+   ```sh
+   kubectl -n "$tier_namespace" set env deployment/remote --containers=remote JOINT_FUNCTIONS=pages,remote
+   kubectl -n "$tier_namespace" rollout status deployment/remote
+   ```
+
+   The joint Deployment uses `Recreate`. This rolls Pages and Remote as well,
+   so use the tier's maintenance window. Confirm the previous pod terminated
+   before replacing data. Use the current tier erasure-mark bucket, including
+   marks written after the backup.
 2. On a fresh database cluster, provision the Games roles before restoring the
    dump so PostgreSQL can restore ownership and grants. The roles bootstrap also
    creates `games`. When the dump contains that schema, use a clean restore that
@@ -591,11 +600,40 @@ with fresh passwords, update both credentials, then roll the Games process.
    database-backed requests. It also checks PostgreSQL startup time and
    the relation files of the restored account and feedback tables. Stop Games
    for in-place row replacement throughout the operation, including restores
-   that leave the PostgreSQL process and table files in place.
-4. Start Games with the restored database and the current bucket. Wait for the
-   Games `/readyz` endpoint to return 200 before returning it to service. It
-   returns 503 during erasure replay. Check that a test erasure or withdrawal
-   made after the backup is still absent and that new rating writes succeed.
+   that leave the PostgreSQL process and table files in place and swaps to a
+   cloned database made using `CREATE DATABASE ... TEMPLATE`.
+4. Add `games` back to the tier's `JOINT_FUNCTIONS` with the ingress still
+   blocked. Wait for rollout and port-forward to the Games listener:
+
+   ```sh
+   kubectl -n "$tier_namespace" rollout status deployment/remote
+   kubectl -n "$tier_namespace" port-forward deployment/remote 18082:8082
+   ```
+
+   Use the configured port if it differs from 8082. From a second terminal,
+   probe `http://127.0.0.1:18082/readyz` until it returns 200. It returns 503
+   during erasure replay. End the port-forward after verifying that a test
+   erasure or withdrawal made after the backup is still absent and a new rating
+   write succeeds. Restore the ingress only for a tier cleared to serve traffic.
 
 Keep marks through every restore horizon, including retained offsite backups
 and point-in-time recovery. Games does not expire marks.
+
+## Games is not ready for public traffic
+
+- Verify durable revocation of all Games sessions for the subject on erasure,
+  including other devices and sessions created before age declaration. Verify
+  that central issuer account disablement revokes existing Games sessions too.
+  Test both across worker restarts and replicas before enabling public ingress.
+- Configure per-client limits for anonymous sign-in, callback and public reads
+  at the trusted ingress. Derive the client key from the trusted connection or
+  proxy chain, and verify spoofed forwarding headers and direct access to the
+  Games listener cannot bypass the limits.
+- Set a retention horizon tied to every restorable backup, including offsite
+  and point-in-time recovery, or compact marks while preserving all required
+  erasures. Measure full replay in preprod at the maximum admitted mark count
+  and verify that blocked account operations, including erasure, recover within
+  the agreed time. Record the time from replay start to `/readyz` returning
+  200 using the timestamped Games logs and the private probe. Exercise the
+  migration grants, epoch query, fence repair and per-table Games restore
+  checks against real PostgreSQL during the drill.
