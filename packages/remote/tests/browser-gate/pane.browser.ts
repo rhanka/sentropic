@@ -407,7 +407,9 @@ for (const theme of ['light', 'dark'] as const) {
     await page.getByRole('button', { name: messages['pane.open'].fr + ' ' + names.fr[1], exact: true }).tap();
     assert.equal((await desk.next('term.open')).sid, shares[1]);
     await page.locator('#conversation').getByText(/La reprise garde le curseur/).waitFor();
-    await page.getByRole('button', { name: messages['sessions.back'].fr, exact: true }).tap();
+    const back = page.getByRole('button', { name: messages['sessions.back'].fr, exact: true });
+    assert.equal(await back.evaluate(button => getComputedStyle(button).webkitTapHighlightColor), 'rgba(0, 0, 0, 0)');
+    await back.tap();
     const target = page.locator('.remote-pane');
     const modulePath = '/assets/portfolio-pane-signs-fixture.js';
     const fixtureModule = fileURLToPath(import.meta.resolve('@sentropic/chat-ui/pane'));
