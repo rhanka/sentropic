@@ -84,6 +84,49 @@ test('should have exact versions and integrity for every frozen registry artifac
   }
 });
 
+test('should expose a prospective contracts lock only after publication or with candidate bytes', async () => {
+  const root = new URL('../../', import.meta.url).pathname;
+  const name = '@sentropic/contracts';
+  const version = '0.3.4';
+  const versions = lockedVersions(root);
+  const locked = versions.get(name).get(version);
+  assert.equal(locked.pendingPublication, true);
+  const readPackument = registry => fetch(`${registry.url}/${encodeURIComponent(name)}`);
+  const absent = { lookup: async () => ({ status: 'absent' }) };
+  const published = { lookup: async () => ({ status: 'present', meta: { dist: locked.dist } }) };
+  const mismatched = { lookup: async () => ({ status: 'present', meta: { dist: {} } }) };
+  for (const [registry, latest] of [[absent, '0.3.3'], [published, version], [mismatched, null]]) {
+    const frozen = await frozenRegistry(versions, [], { registry });
+    try {
+      const response = await readPackument(frozen);
+      if (latest === null) {
+        assert.equal(response.status, 502);
+        assert.match(await response.text(), /differs from the frozen lock/);
+      } else {
+        const metadata = await response.json();
+        assert.equal(metadata['dist-tags'].latest, latest);
+        assert.equal(Object.hasOwn(metadata.versions, version), latest === version);
+      }
+    } finally { await frozen.close(); }
+  }
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'prospective-contracts-'));
+  try {
+    fs.mkdirSync(path.join(dir, 'package'));
+    fs.writeFileSync(path.join(dir, 'package/package.json'), JSON.stringify({ name, version }));
+    const archive = path.join(dir, 'contracts.tgz');
+    execFileSync('tar', ['-czf', archive, '-C', dir, 'package']);
+    const registry = { lookup: () => assert.fail('candidate should require no registry lookup') };
+    const frozen = await frozenRegistry(versions, [archive], { registry });
+    try {
+      const metadata = await (await readPackument(frozen)).json();
+      const candidate = metadata.versions[version];
+      assert.ok(candidate.dist.tarball.startsWith(`${frozen.url}/__candidate/`));
+      assert.deepEqual(Buffer.from(await (await fetch(candidate.dist.tarball)).arrayBuffer()), fs.readFileSync(archive));
+    } finally { await frozen.close(); }
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('should serve an optional peer exact pin absent from the workspace lock from the recorded universe', async () => {
   const root = new URL('../../', import.meta.url).pathname;
   const rootLock = JSON.parse(fs.readFileSync(path.join(root, 'package-lock.json'), 'utf8'));

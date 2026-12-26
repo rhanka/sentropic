@@ -1480,10 +1480,16 @@ jobs:
           CI_MANIFEST_EVENT: ${{ github.event_name }}
           CI_MANIFEST_BOOTSTRAP_TARGET: ${{ inputs.bootstrap_publish_target || 'none' }}
         run: make pack-chat-core PACK_DESTINATION=tmp/chat-core-package PACK_OUTPUT_FILE="$GITHUB_OUTPUT" ENV=test-ci-chat-core
+      - name: Pack Chat Core same-PR BLOCK siblings
+        env:
+          CI_MANIFEST_CONTEXT: ${{ toJSON(needs.changes.outputs) }}
+          CI_MANIFEST_EVENT: ${{ github.event_name }}
+          CI_MANIFEST_BOOTSTRAP_TARGET: ${{ inputs.bootstrap_publish_target || 'none' }}
+        run: make pack-candidate-siblings PACKAGE=chat-core SIBLING_DIR=tmp/ci-manifest-guard/siblings/chat-core ENV=test-ci-chat-core
       - name: Qualify standalone client runtime against published peers
         env:
           CANDIDATE_TARBALL: ${{ steps.pack.outputs.tarball }}
-        run: make qualify-published-install TARBALL="$CANDIDATE_TARBALL" PEERS=svelte@5.55.7,@sentropic/chat-ui@0.34.1 REPORT_DIR=tmp/chat-core-package/qualification QUALIFY_HEAD_SHA=${{ github.event.pull_request.head.sha || github.sha }} ENV=test-ci-chat-core
+        run: make qualify-published-install TARBALL="$CANDIDATE_TARBALL" SIBLING_ARCHIVES_FILE=tmp/ci-manifest-guard/siblings/chat-core/receipts.json PEERS=svelte@5.55.7,@sentropic/chat-ui@0.34.1 REPORT_DIR=tmp/chat-core-package/qualification ENV=test-ci-chat-core
       - name: Retain Chat Core qualification evidence
         uses: actions/upload-artifact@v7
         with:
