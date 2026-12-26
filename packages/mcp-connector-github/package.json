@@ -4,7 +4,7 @@
   "private": true,
   "description": "BR-72 Wave-1 read-only connector adapter proof for GitHub against the @sentropic/mcp-platform AppConnectorProviderAdapter contract, plus a Wave-2 EXPERIMENTAL write surface gated by @sentropic/mcp-platform's mutation-gate. Synthetic fixtures only; NOT the production connector (production connector residence is an architect D4 decision, deferred).",
   "type": "module",
-  "license": "MIT",
+  "license": "Apache-2.0",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/rhanka/sentropic.git",

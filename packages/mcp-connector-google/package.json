@@ -4,7 +4,7 @@
   "private": true,
   "description": "Hermetic Google Drive and Gmail read-only adapter proofs against the frozen @sentropic/mcp-platform contract.",
   "type": "module",
-  "license": "MIT",
+  "license": "Apache-2.0",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/rhanka/sentropic.git",

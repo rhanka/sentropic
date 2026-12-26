@@ -4,7 +4,7 @@
   "description": "Google Drive MCP connector adapter proof (BR-72), plus a Wave-2 EXPERIMENTAL write surface gated by @sentropic/mcp-platform's mutation-gate.",
   "private": true,
   "type": "module",
-  "license": "MIT",
+  "license": "Apache-2.0",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {
