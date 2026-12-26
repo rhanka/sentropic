@@ -217,7 +217,136 @@ export const runFeedbacksStorageConformance = (label: string, make: () => Feedba
       expect(cleared.text).toBeNull();
       expect(cleared.textState).toBeNull();
     });
+
+    it('rejects noncanonical rating cursors and uppercase references consistently', async () => {
+      const storage = make();
+      const row = await storage.put({ target: chess, accountId: 'a1', stars: 5, text: 'first' }, one);
+      const reference = row.reference.toUpperCase() === row.reference
+        ? 'AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA' : row.reference.toUpperCase();
+      expect(await storage.targetOfReference(reference)).toBeNull();
+      expect(await storage.decideByReference(reference, 'approved', two, MODERATOR)).toBeNull();
+      for (const cursor of ['2026', '0', one.replace('.000', '')].map((at) => encodeFeedbackCursor(at, row.reference))
+        .concat(encodeFeedbackCursor(one, reference))) {
+        await expect(storage.listRatings({ app: chess.app }, { limit: 1, cursor }))
+          .rejects.toMatchObject({ code: 'invalid_cursor' });
+      }
+    });
+
+    it('pages decisions by timestamp then sequence and validates filters and bigint cursors', async () => {
+      const storage = make();
+      const put = (accountId: string) => storage.put({ target: chess, accountId, stars: 5, text: 'text' }, one);
+      const first = await put('a1');
+      const second = await put('a2');
+      await storage.decideByReference(first.reference, 'approved', three, MODERATOR);
+      await storage.decideByReference(second.reference, 'approved', two, MODERATOR);
+      const filter = { app: chess.app };
+      const page = { limit: 1, cursor: null };
+      const result = await storage.listDecisions(filter, page);
+      expect(result.items[0]?.reference).toBe(first.reference);
+      expect((await storage.listDecisions(filter, { ...page, cursor: result.nextCursor })).items[0]?.reference)
+        .toBe(second.reference);
+      await expect(storage.listDecisions({ ...filter, reference: 'bad' }, page))
+        .rejects.toMatchObject({ code: 'invalid_cursor' });
+      await expect(storage.listDecisions(filter, { ...page, cursor: encodeFeedbackCursor(three, '9'.repeat(20)) }))
+        .rejects.toMatchObject({ code: 'invalid_cursor' });
+    });
+
+    it('rejects a revisioned decision read before withdrawal and replacement', async () => {
+      const storage = make();
+      const put = () => storage.put({ target: chess, accountId: 'a1', stars: 5, text: 'text' }, one);
+      const before = await put();
+      await storage.withdraw(chess, 'a1');
+      await put();
+      await expect(storage.decide(chess, 'a1', 'approved', two, { ...MODERATOR, expectedReference: before.reference }))
+        .rejects.toMatchObject({ code: 'stale_revision' });
+      expect(await storage.getOwn(chess, 'a1')).toMatchObject({ textState: 'received', textRevision: 1 });
+    });
+
+    it('serializes simultaneous erasures after moderators review each other', async () => {
+      const storage = make();
+      for (const [owner, reviewer] of [['a1', 'a2'], ['a2', 'a1']] as const) {
+        const row = await storage.put({ target: chess, accountId: owner, stars: 5, text: 'text' }, one);
+        await storage.decideByReference(row.reference, 'approved', two, {
+          ...MODERATOR, actor: { ...MODERATOR.actor, ref: reviewer },
+        });
+      }
+      expect(await Promise.all(['a1', 'a2'].map((account) => storage.eraseAccount(account, chess.app)))).toEqual([1, 1]);
+      expect((await storage.listDecisions({ app: chess.app }, { limit: 10, cursor: null })).items).toEqual([]);
+    });
   });
 };
 
 runFeedbacksStorageConformance('memory', createMemoryFeedbacksStorage);
+
+interface TestConnection {
+  query(text: string, values?: readonly unknown[]): ReturnType<FeedbacksPgExecutor['execute']>;
+}
+
+interface TestPool extends TestConnection {
+  connect(): Promise<TestConnection & { release(): void }>;
+  end(): Promise<void>;
+}
+
+describe.skipIf(!process.env.CM_PG_URL)('feedbacks PostgreSQL integration', () => {
+  let pool: TestPool;
+  let schema: string;
+  const migration = (file: string) => readFileSync(
+    new URL(`../assets/storage/postgres/feedbacks/${file}.sql`, import.meta.url), 'utf8',
+  ).replaceAll('__FEEDBACKS_SCHEMA__', schema);
+  const storageFor = (connection: TestConnection) => createPostgresFeedbacksStorage({
+    schema, executor: { execute: ({ text, values }) => connection.query(text, values) },
+  });
+
+  beforeEach(async () => {
+    if (!pool) {
+      const { Pool } = createRequire(import.meta.url)('pg') as { Pool: new (options: object) => TestPool };
+      pool = new Pool({ connectionString: process.env.CM_PG_URL, connectionTimeoutMillis: 2000, statement_timeout: 3000 });
+    }
+    schema = `feedbacks_${randomUUID().replaceAll('-', '')}`;
+    await pool.query(migration('001-ratings'));
+    await Promise.all([pool.query(migration('002-version-and-withdrawal')), pool.query('SELECT 1')]);
+  });
+  afterEach(async () => { if (schema) await pool.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`); });
+  afterAll(async () => { await pool?.end(); });
+
+  runFeedbacksStorageConformance('postgres', () => storageFor(pool));
+
+  it('anonymizes a decision committed while erasure is waiting for ratings', async () => {
+    const storage = storageFor(pool);
+    const row = await storage.put({ target: chess, accountId: 'a1', stars: 5, text: 'mine' }, one);
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      await storageFor(client).decideByReference(row.reference, 'approved', two, MODERATOR);
+      const erased = storage.eraseAccount(MODERATOR.actor.ref, chess.app);
+      await expect.poll(async () => (await pool.query(
+        'SELECT 1 FROM pg_stat_activity WHERE query LIKE $1 AND cardinality(pg_blocking_pids(pid)) > 0',
+        [`%SELECT ${schema}.feedbacks_erase_account%`])).rows.length).toBe(1);
+      await client.query('COMMIT');
+      expect(await erased).toBe(0);
+      expect((await pool.query(`SELECT actor_ref FROM ${schema}.feedbacks_decisions`)).rows)
+        .toEqual([{ actor_ref: 'erased' }]);
+    } finally {
+      await client.query('ROLLBACK');
+      client.release();
+    }
+  });
+
+  it('upgrades legacy data, removes orphans and installs listing indexes', async () => {
+    await pool.query(`DROP SCHEMA ${schema} CASCADE`);
+    await pool.query(migration('001-ratings'));
+    const reference = randomUUID();
+    await pool.query(`INSERT INTO ${schema}.feedbacks_ratings
+      (app, target_kind, target_id, account_id, rating_id, stars, created_at, updated_at)
+      VALUES ('test', 'item', 'one', 'a1', $1, 4, now(), now())`, [reference]);
+    await pool.query(`INSERT INTO ${schema}.feedbacks_decisions
+      (app, target_kind, target_id, account_id, rating_id, revision, verdict, actor_kind, actor_ref, decided_at)
+      VALUES ('test', 'item', 'one', 'a1', $1, 1, 'approved', 'human', 'mod', now()),
+             ('test', 'item', 'one', 'a2', $2, 1, 'approved', 'human', 'mod', now())`, [reference, randomUUID()]);
+    await pool.query(migration('002-version-and-withdrawal'));
+    expect((await pool.query(`SELECT version FROM ${schema}.feedbacks_ratings`)).rows).toEqual([{ version: null }]);
+    expect((await pool.query(`SELECT rating_id FROM ${schema}.feedbacks_decisions`)).rows).toEqual([{ rating_id: reference }]);
+    expect((await pool.query("SELECT indexname FROM pg_indexes WHERE schemaname = $1 AND indexname LIKE '%updated'", [schema])).rows)
+      .toEqual(expect.arrayContaining(['app', 'owner', 'target_version'].map((key) => ({ indexname: `feedbacks_ratings_${key}_updated` }))));
+  });
+});
