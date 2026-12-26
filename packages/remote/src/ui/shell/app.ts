@@ -204,6 +204,24 @@ function mountRemoteShell(
   // mountRemote supplies the AppShell body, including the main-panel slot.
   container.append(chrome);
   root.replaceChildren(container);
+  const viewport = doc.defaultView?.visualViewport;
+  function fitViewport() {
+    // Leave the browser's pan and zoom behavior available when the user magnifies the page.
+    if (viewport?.scale === 1) {
+      container.style.setProperty('--remote-viewport-height', `${viewport.height}px`);
+      container.style.setProperty('--remote-viewport-top', `${viewport.offsetTop}px`);
+    } else {
+      container.style.removeProperty('--remote-viewport-height');
+      container.style.removeProperty('--remote-viewport-top');
+    }
+  }
+  viewport?.addEventListener('resize', fitViewport);
+  viewport?.addEventListener('scroll', fitViewport);
+  fitViewport();
+  function releaseViewport() {
+    viewport?.removeEventListener('resize', fitViewport);
+    viewport?.removeEventListener('scroll', fitViewport);
+  }
 
   let disposed = false;
   let signedOut = false;
@@ -276,6 +294,7 @@ function mountRemoteShell(
   function endSession() {
     if (disposed || signedOut) return;
     signedOut = true;
+    releaseViewport();
     header.dispose();
     stops.dispose();
     cancelAuthReprobe();
@@ -785,7 +804,7 @@ function mountRemoteShell(
     enrollment = enrollmentPage(workspace, ref, fetchFn);
   } else remote = mountRemote(workspace, {
     connect: options.connect, terminal: options.terminal, stopIfIncarnation: options.stopIfIncarnation,
-    fetchImpl: fetchFn, stepUp, autoReconnect: true, schedule: options.schedule,
+    fetchImpl: fetchFn, autoReconnect: true, schedule: options.schedule,
     stopping: () => confirmedOn !== undefined || stops.pending !== undefined,
     onRecoverChallenge,
     onRecoverRefused,
@@ -846,6 +865,7 @@ function mountRemoteShell(
   return {
     dispose() {
       disposed = true;
+      releaseViewport();
       header.dispose();
       stops.dispose();
       cancelAuthReprobe();

@@ -29,6 +29,7 @@ for (const [locale, lang, theme] of [
     assert.equal(await page.locator('html').getAttribute('lang'), lang);
     await page.getByRole('heading', { name: messages['empty.none'][lang], exact: true }).waitFor();
     await check('empty');
+    await page.getByRole('button', { name: messages['account.menu'][lang], exact: true }).click();
     await page.getByRole('button', { name: messages['stop.allName'][lang], exact: true }).click();
     await page.getByRole('button', { name: messages['stop.confirm'][lang], exact: true }).waitFor();
     await check('stop');
@@ -40,6 +41,7 @@ for (const [locale, lang, theme] of [
     await page.locator('#terminal-heading').getByText('Menu review', { exact: true }).waitFor();
     await check('session');
     // The stop that was just sent, then what the next connection says of it.
+    await page.getByRole('button', { name: messages['account.menu'][lang], exact: true }).click();
     await page.getByRole('button', { name: messages['stop.allName'][lang], exact: true }).click();
     const stopped = page.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/kill');
     await page.getByRole('button', { name: messages['stop.confirm'][lang], exact: true }).click();

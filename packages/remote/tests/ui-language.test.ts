@@ -205,6 +205,7 @@ test('a screen never mixes the two languages, before and after a change of langu
   }
   state([], { mode: 'full' });
   oneLanguage('a stop that is lifted');
+  button(root, messages['account.menu'].fr).click();
   button(root, messages['stop.all'].fr).click();
   button(root, messages['stop.confirm'].fr).click();
   oneLanguage('stopping');

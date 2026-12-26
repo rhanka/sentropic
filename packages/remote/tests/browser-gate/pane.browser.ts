@@ -170,7 +170,7 @@ test('should open on tap, keep the drawer scope and return to the draft with Ent
   await thread.getByText('Escape restores focus to the menu button.').waitFor({ timeout: 5000 });
   assert.deepEqual(await thread.locator('.st-chatMessage__text').evaluateAll(nodes => [...new Set(nodes.map(node => getComputedStyle(node).fontSize))]), ['12px']);
   assert.equal(await draft.evaluate(node => getComputedStyle(node).fontSize), '12px');
-  for (const selector of [".remote-name > strong", ".remote-tabs > button", ".remote-stop"]) {
+  for (const selector of [".remote-name > strong", ".remote-tabs > button"]) {
     assert.equal(await page.locator(selector).first().evaluate(node => getComputedStyle(node).fontSize), "12px");
   }
   await draft.fill('Still writing', { timeout: 5000 });

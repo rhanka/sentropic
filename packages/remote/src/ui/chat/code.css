@@ -10,13 +10,12 @@
 .remote-identity-panel { max-inline-size: calc(100vw - 2 * var(--st-spacing-3)); }
 .remote-identity-text { padding: var(--st-spacing-2) var(--st-spacing-3); }
 @media (hover: none) { .remote-tip > .st-tooltip__content { display: none; } }
-/* The words of the brand give way first. The logo, the product and the stop stay at every width. */
+/* The words of the brand give way first on a narrow screen. */
 @media (max-width: 29.999rem) {
   .remote-bar { gap: var(--st-spacing-2); padding-inline: var(--st-spacing-3); }
   .remote-bar-end { gap: var(--st-spacing-1); }
   .remote-brand-family, .remote-globe { display: none; }
 }
-@media (max-width: 22.499rem) { .remote-stop { inline-size: min-content; white-space: normal; } }
 /* What is said of a stop, above its card, keeps away from the side of the screen like the rest of the page. */
 .st-appShell__topChrome > p:not(:empty) { padding: var(--st-spacing-2) var(--st-spacing-4); }
 
@@ -59,7 +58,15 @@ st-chat-code-workspace > aside > .st-navShell__header { padding: .5rem .75rem; }
   .st-appShell__body > st-chat-code-workspace { grid-template-columns: minmax(0, 1fr); }
 }
 
-#remote-root > .st-appShell { block-size: 100dvh; }
+#remote-root > .st-appShell { block-size: 100vh; block-size: 100dvh; }
+@media (max-width: 47.999rem) {
+  #remote-root > .st-appShell {
+    block-size: var(--remote-viewport-height, 100dvh);
+    min-block-size: 0;
+    position: relative;
+    inset-block-start: var(--remote-viewport-top, 0px);
+  }
+}
 #remote-root .st-appShell__body:has(> st-chat-code-workspace) {
   display: flex;
   min-inline-size: 0;
@@ -143,6 +150,8 @@ st-chat-code-workspace > #main-panel {
 #conversation > st-chat-thread { flex: 1 1 auto; min-block-size: 5rem; }
 #conversation > p, st-chat-composer p { color: var(--st-semantic-text-secondary); font-size: var(--remote-chat-detail-size); margin: 0; }
 #conversation > p:empty { display: none; }
+#conversation > p[data-empty]:not(:empty) { display: grid; flex: 1; place-content: center; text-align: center; }
+#conversation:has(> p[data-empty]:not(:empty)) > st-chat-thread { flex: none; min-block-size: 0; }
 /* The list of a phone lies over the conversation: a card that comes back in sight is new under the finger. */
 #main-panel[inert] > #conversation { display: none; }
 /* The field grows with its text, then scrolls. Its button stays beside the last line. What the page says of them goes under both. */
@@ -176,6 +185,8 @@ st-chat-composer p:empty { padding: 0; position: absolute; }
   /* The turns and the field have the same sides as the views above them. */
   #conversation { padding-block-end: max(var(--st-spacing-1), env(safe-area-inset-bottom)); }
   #conversation .st-chatThread { padding-inline: 0; }
+  #conversation > st-chat-thread { min-block-size: 0; }
+  st-chat-composer textarea { max-block-size: min(9rem, calc(var(--remote-viewport-height, 100dvh) * .3)); }
   st-chat-code-workspace > #main-panel { grid-area: 1 / 1; }
   st-chat-code-workspace > aside { grid-area: 1 / 1; z-index: 1; background: var(--st-semantic-surface-default); }
   /* Folding a group cannot turn a live catalogue into the recovery screen. */
