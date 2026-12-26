@@ -38,3 +38,25 @@ export const engineeringPane: PaneFixture = {
     { ...attribution, id: "dialog", title: "Vérifier le focus du dialogue", state: "bloqué", impact: "undetermined" },
   ],
 };
+
+const signedSessions = [
+  'Rétablir la compilation',
+  'Vérifier le focus du dialogue',
+  'Valider le raccourci du menu',
+  'Rejouer la navigation clavier',
+  'Isoler les tests de sauvegarde',
+  'Lire la trace de reprise',
+  'Vérifier le menu pause',
+  'Rouvrir le terminal après reprise',
+];
+
+export const signPane: PaneFixture = {
+  rev: 'development-signs',
+  portfolios: [{ ...engineeringPane.portfolios[0], members: [{ tenantId, workspaceId, home: true }] }],
+  workspaces: [{ tenantId, workspaceId, label: workspaceId, repo: true, conductor: null }],
+  agents: signedSessions.map(ref => ({ tenantId, workspaceId, ref, role: null, delegator: null })),
+  decisions: (['halted', 'blocking', 'awaited'] as const).map((impact, index) => ({
+    ...attribution, id: impact, agentRef: signedSessions[index], title: signedSessions[index], impact,
+  })),
+  tracking: [],
+};

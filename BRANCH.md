@@ -58,7 +58,7 @@
 - [x] Exercise the explicit open in lock and resume tests, unmount before restoring the DOM globals, and check the seventh shell asset in an isolated build with the candidate manifest.
 - [x] Cover the pane, catalogue, image contract, login and phone in the existing suites. Verify the final commit and both 360 by 640 captures in the lane report.
 - [x] Lock Svelte 0.75.1 and rebuild and pin the chat-ui archive.
-- [ ] Verify all eight signs in the French phone drawer.
+- [x] Verify all eight signs in the French phone drawer.
 
 ---
 
