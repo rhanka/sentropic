@@ -65,8 +65,10 @@ const fixture = `
 `;
 
 const budget = { pingAttempts: 2, pingTimeoutMs: 250, pingBackoffMs: 25 };
-// Central admission requires Linux with glibc.
-it.skipIf(process.platform !== 'linux' || !process.report.getReport().header.glibcVersionRuntime).each(['stays frozen', 'resumes during probing'])(
+// Central admission requires Linux, Node 22 or 24, and glibc.
+const unsupported = process.platform !== 'linux' || ![22, 24].includes(Number(process.versions.node.split('.')[0])) ||
+  !process.report.getReport().header.glibcVersionRuntime;
+it.skipIf(unsupported).each(['stays frozen', 'resumes during probing'])(
   'runs the central relauncher when the owner %s', async scenario => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), 'frozen-central-')));
     try {
