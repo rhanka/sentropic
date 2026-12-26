@@ -1437,26 +1437,31 @@ test('r4 M8: an invalidation during a forwarded acquire installs no lease, and a
   await new Promise((r) => setTimeout(r, 15));
   assert.equal(h.trunkFrames.filter((f) => f.t === 'term.ctl' && f.action === 'acquire').length, 1);
 
-  // The M8 transition lands while the workstation answer is in flight; the
-  // late granted installs no lease.
-  h.broker.invalidateAuthorizations('killed');
+  // The authorization fence moves while the workstation answer is in flight.
+  h.broker.invalidateAuthorizations('probe-revocation');
   h.trunk.receive({
     t: 'term.ctl.state', ch: trunkCh, sid: 'sess-1', generation: 1, incarnation: 'inc-1',
     state: 'granted', epoch: 1,
   });
   await new Promise((r) => setTimeout(r, 15));
   assert.equal(a.frames.some((f) => f.t === 'term.ctl.state' && f.state === 'granted'), false);
+  const release = h.trunkFrames.findLast((f) => f.t === 'term.ctl' && f.action === 'release');
+  assert.ok(release && release.t === 'term.ctl');
+  assert.equal(release.epoch, 1, 'the late grant returns the workstation epoch');
 
-  // Killed stays killed: a retry is refused with no challenge and no forward.
+  // Activate the stored stop latch before the page retries.
+  await h.controlState.restrict('killed', { reason: 'owner-kill' });
+  h.broker.invalidateAuthorizations('killed');
+  const beforeRetry = a.frames.length;
   a.conn.receive({
     t: 'term.ctl', ch: 2, sid: 'sess-1', generation: 1, incarnation: 'inc-1',
-    action: 'acquire', acquireChallengeId: 'chal-cancelled',
+    action: 'acquire',
   });
   await new Promise((r) => setTimeout(r, 15));
-  const retry = a.frames.findLast((f) => f.t === 'term.ctl.state');
-  assert.ok(retry && retry.t === 'term.ctl.state');
-  assert.deepEqual([retry.state, retry.reason], ['refused-step-up-required', 'killed']);
-  assert.equal(retry.acquireChallengeId, undefined, 'no ceremony is minted for routine control');
+  const replies = a.frames.slice(beforeRetry);
+  assert.equal(replies.length, 1, 'the retry receives only the killed error');
+  assert.partialDeepStrictEqual(replies[0], { t: 'err', ch: 2, code: 'killed', retryable: false });
+  assert.equal(a.frames.findLast((f) => f.t === 'conn.state')?.controlGrant, false);
   assert.equal(h.trunkFrames.filter((f) => f.t === 'term.ctl' && f.action === 'acquire').length, 1);
 
   const drained = h.broker.drain();
