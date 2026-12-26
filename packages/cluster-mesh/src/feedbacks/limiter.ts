@@ -5,13 +5,26 @@ import type { FeedbacksWriteLimiter } from './storage.js';
 export const createFeedbacksWriteLimiter = (options: {
   readonly limit?: number;
   readonly now?: () => number;
-} = {}): FeedbacksWriteLimiter => {
+} = {}): FeedbacksWriteLimiter & { forget(accountId: string): void } => {
   const limit = options.limit ?? FEEDBACKS_WRITE_LIMIT_PER_MINUTE;
   const now = options.now ?? Date.now;
   const counts = new Map<string, number>();
   let window = -Infinity;
   let expiry: ReturnType<typeof setTimeout> | undefined;
+  const expire = (at: number): void => {
+    const remaining = (window + 1) * 60_000 - at;
+    if (Math.floor(at / 60_000) === window) {
+      expiry = setTimeout(() => expire(now()), remaining);
+      expiry.unref?.();
+    } else {
+      counts.clear();
+      window = -Infinity;
+    }
+  };
   return Object.freeze({
+    forget(accountId: string): void {
+      counts.delete(accountId);
+    },
     async consume(accountId: string): Promise<boolean> {
       const at = now();
       const minute = Math.floor(at / 60_000);
@@ -19,8 +32,7 @@ export const createFeedbacksWriteLimiter = (options: {
         counts.clear();
         window = minute;
         clearTimeout(expiry);
-        expiry = setTimeout(() => counts.clear(), (minute + 1) * 60_000 - at);
-        expiry.unref();
+        expire(at);
       }
       const count = counts.get(accountId) ?? 0;
       if (count >= limit) return false;

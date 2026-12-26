@@ -20,7 +20,7 @@ import type {
 export interface FeedbacksAuthority {
   /** The signed-in account of the caller, or null when anonymous. */
   identify(request: unknown): Promise<string | null>;
-  /** Is the target in the host's catalog? Must also work for anonymous reads. */
+  /** Is the target in the host's permanent catalog? Also called for anonymous reads. */
   targetExists(target: FeedbackTarget): Promise<boolean>;
   /** May this account rate this target? The host may report a distinct adult eligibility failure. */
   canRate(accountId: string, target: FeedbackTarget): Promise<boolean | 'adult_required'>;
@@ -61,8 +61,8 @@ export interface FeedbackRatingsFilter {
  * `expectedState` defaults to `received` and names the state that was read for a reversal.
  */
 export interface FeedbackDecideOptions {
-  readonly expectedRevision?: number;
-  /** Required with expectedRevision when deciding by target and account. */
+  readonly expectedRevision: number;
+  /** Required when deciding by target and account. */
   readonly expectedReference?: string;
   readonly expectedState?: FeedbackTextState;
   readonly actor?: FeedbackDecisionActor;
@@ -92,17 +92,15 @@ export interface FeedbackBulkResult {
 
 export interface FeedbackBulkOptions {
   readonly actor: FeedbackDecisionActor;
-  readonly app?: string;
+  readonly app: string;
   readonly now: string;
   /** Caller-chosen batch size bound; there is no hidden default. */
   readonly maxEntries: number;
 }
 
-/** Internal continuations can outlive an anchor withdrawn between reads. */
 export interface FeedbackListingPage {
   readonly limit: number;
   readonly cursor: string | null;
-  readonly continuation?: boolean;
 }
 
 export interface FeedbacksStorage {
@@ -136,14 +134,14 @@ export interface FeedbacksStorage {
     accountId: string,
     decision: FeedbackVerdict,
     now: string,
-    options?: FeedbackDecideOptions,
+    options: FeedbackDecideOptions,
   ): Promise<FeedbackRating | null>;
-  /** Same decision, addressed by the random rating reference only. */
+  /** Same decision, addressed by its app and random rating reference. */
   decideByReference(
     reference: string,
     decision: FeedbackVerdict,
     now: string,
-    options?: FeedbackDecideOptions,
+    options: FeedbackDecideOptions & { readonly app: string },
   ): Promise<FeedbackRating | null>;
   /** The target of one rating reference, or null when no row carries it. */
   targetOfReference(reference: string): Promise<FeedbackTarget | null>;
@@ -157,6 +155,8 @@ export interface FeedbacksStorage {
   /**
    * Erases one account in the given app: its ratings and the decisions about its
    * own texts go; decisions it made about other people's texts stay, with a neutral actor.
+   * The host must end sign-in and drain authorized requests before erasure. Writes
+   * that start in storage after erasure can record the account again.
    */
   eraseAccount(accountId: string, app: string): Promise<number>;
 }

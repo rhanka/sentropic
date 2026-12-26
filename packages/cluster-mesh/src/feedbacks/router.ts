@@ -11,11 +11,10 @@ import {
   requireFeedbackTarget,
   requireFeedbackTextState,
   requireFeedbackVersion,
-  type FeedbackPage,
   type FeedbackTarget,
   type FeedbackVerdict,
 } from './contract.js';
-import { decodeRatingCursor, decodeFeedbackReference, encodeFeedbackCursor, requireFeedbackLimit } from './paging.js';
+import { decodeRatingCursor, decodeFeedbackReference, requireFeedbackLimit } from './paging.js';
 import {
   assertAllowedKeys,
   assertSameOrigin,
@@ -25,7 +24,7 @@ import {
   readJsonBody,
   requireFeedbackDate,
 } from './router-guards.js';
-import type { FeedbackBulkEntry, FeedbacksAuthority, FeedbackListingPage, FeedbacksStorage, FeedbacksWriteLimiter } from './storage.js';
+import type { FeedbackBulkEntry, FeedbacksAuthority, FeedbacksStorage, FeedbacksWriteLimiter } from './storage.js';
 import { createFeedbacksWriteLimiter } from './limiter.js';
 
 export interface FeedbacksRouterOptions {
@@ -158,33 +157,8 @@ export const createFeedbacksRouter = (options: FeedbacksRouterOptions): Hono => 
     return items.filter((_, index) => known[index]);
   };
 
-  const knownPage = async <T extends { target: FeedbackTarget; reference: string }>(
-    query: Record<string, string | undefined>,
-    list: (page: FeedbackListingPage) => Promise<FeedbackPage<T>>,
-    date: (item: T) => string,
-  ): Promise<FeedbackPage<T>> => {
-    const limit = requireFeedbackLimit(query.limit);
-    let cursor = query.cursor ?? null;
-    const items: T[] = [];
-    const exists = catalogCheck();
-    const seen = new Set<string>();
-    let continuation = false;
-    do {
-      const page = await list({ limit, cursor, continuation });
-      for (const item of await knownItems(page.items, exists)) {
-        if (seen.has(item.reference)) continue;
-        seen.add(item.reference);
-        items.push(item);
-      }
-      cursor = page.nextCursor;
-      continuation = true;
-    } while (items.length <= limit && cursor !== null);
-    const anchor = items[limit - 1];
-    return {
-      items: items.slice(0, limit),
-      nextCursor: items.length > limit && anchor ? encodeFeedbackCursor(date(anchor), anchor.reference) : null,
-    };
-  };
+  const listingPage = (query: Record<string, string | undefined>) =>
+    ({ limit: requireFeedbackLimit(query.limit), cursor: query.cursor ?? null });
 
   const requireModerator = async (accountId: string): Promise<void> => {
     if (!(await allow(() => authority.isModerator(accountId, app)))) throw new FeedbackError('forbidden', 403);
@@ -272,8 +246,6 @@ export const createFeedbacksRouter = (options: FeedbacksRouterOptions): Hono => 
     await requireModerator(accountId);
     const state = requireFeedbackTextState(context.req.query('state') ?? 'received');
     const limit = requireFeedbackLimit(context.req.query('limit'));
-    decodeRatingCursor(context.req.query('cursor'));
-    if (!await authority.targetExists(target)) return context.json(emptyPage);
     const page = await storage.listForModeration(target, state, {
       limit,
       cursor: context.req.query('cursor') ?? null,
@@ -290,7 +262,7 @@ export const createFeedbacksRouter = (options: FeedbacksRouterOptions): Hono => 
     const version = query.version === undefined ? undefined : requireFeedbackVersion(query.version);
     const since = requireFeedbackDate(query.since);
     const until = requireFeedbackDate(query.until);
-    const page = await knownPage(query, (page) => storage.listRatings({ app, id, kind, version, since, until }, page), (item) => item.updatedAt);
+    const page = await storage.listRatings({ app, id, kind, version, since, until }, listingPage(query));
     return context.json({ ...page, items: page.items.map(ownDto) });
   });
 
@@ -298,7 +270,7 @@ export const createFeedbacksRouter = (options: FeedbacksRouterOptions): Hono => 
     const accountId = await requireAccount(context);
     const query = queryWithApp(context, ['limit', 'cursor']);
     await requireModerator(accountId);
-    return context.json(await knownPage(query, (page) => storage.listWaiting(app, page), (item) => item.changedAt));
+    return context.json(await storage.listWaiting(app, listingPage(query)));
   });
 
   router.post('/moderation/decision', async (context) => {
@@ -317,6 +289,7 @@ export const createFeedbacksRouter = (options: FeedbacksRouterOptions): Hono => 
     guardApp(target.app);
     await requireKnownTarget(target);
     const row = await storage.decideByReference(reference, decision, now().toISOString(), {
+      app,
       expectedRevision: revision,
       ...(expectedState !== undefined ? { expectedState } : {}),
       actor: { kind: 'human', ref: accountId, isModerator: true },

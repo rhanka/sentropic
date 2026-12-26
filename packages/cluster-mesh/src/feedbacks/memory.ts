@@ -4,6 +4,7 @@ import {
   FEEDBACKS_ERASED_ACTOR_REF,
   FEEDBACK_REASON_CODES,
   requireFeedbackActor,
+  requireFeedbackRevision,
   requireFeedbackVersion,
   normalizeFeedbackText,
   type FeedbackActorKind,
@@ -146,7 +147,7 @@ export const createMemoryFeedbacksStorage = (): FeedbacksStorage => {
   const applyDecision = (input: {
     readonly existing: StoredRating | null;
     readonly verdict: FeedbackVerdict;
-    readonly expectedRevision?: number;
+    readonly expectedRevision: number;
     readonly expectedState?: FeedbackTextState;
     readonly actor: FeedbackDecisionActorInput;
     readonly reasonCode?: unknown;
@@ -158,11 +159,9 @@ export const createMemoryFeedbacksStorage = (): FeedbacksStorage => {
     if (!isReasonCode(input.reasonCode)) return { status: 'invalid_entry' };
     const selfDecision = actor.ref === existing.accountId && !(actor.kind === 'human' && actor.isModerator === true);
     if (selfDecision) return { status: 'forbidden' };
-    const expectedState = input.expectedState ?? (input.expectedRevision !== undefined ? 'received' : undefined);
-    if (input.expectedRevision !== undefined && input.expectedRevision !== existing.textRevision) {
+    if (requireFeedbackRevision(input.expectedRevision) !== existing.textRevision || existing.textState !== (input.expectedState ?? 'received')) {
       return { status: 'stale_revision' };
     }
-    if (expectedState !== undefined && existing.textState !== expectedState) return { status: 'stale_revision' };
     const row: StoredRating = Object.freeze({ ...existing, textState: input.verdict, updatedAt: input.now });
     rows.set(feedbackRowKey(existing.target, existing.accountId), row);
     decisions.push({
@@ -312,7 +311,7 @@ export const createMemoryFeedbacksStorage = (): FeedbacksStorage => {
         (filter.version === undefined || row.version === filter.version) &&
         (filter.since === undefined || row.updatedAt >= filter.since) &&
         (filter.until === undefined || row.updatedAt < filter.until);
-      if (!page.continuation) requireRatingCursor(page.cursor, (row) => row.target.app === filter.app);
+      requireRatingCursor(page.cursor, (row) => row.target.app === filter.app);
       return pageOf([...rows.values()].filter(matches), page.limit, page.cursor, exposedRating);
     },
 
@@ -352,7 +351,7 @@ export const createMemoryFeedbacksStorage = (): FeedbacksStorage => {
       app: string,
       page: FeedbackListingPage,
     ): Promise<FeedbackPage<FeedbackWaitingText>> {
-      if (!page.continuation) requireRatingCursor(page.cursor, (row) => row.target.app === app);
+      requireRatingCursor(page.cursor, (row) => row.target.app === app);
       const position = decodeRatingCursor(page.cursor ?? undefined);
       const waiting = [...rows.values()]
         .filter((row) => row.target.app === app && row.text !== null && row.textState === 'received' && row.textChangedAt !== null)
@@ -386,14 +385,14 @@ export const createMemoryFeedbacksStorage = (): FeedbacksStorage => {
       accountId: string,
       decision: FeedbackVerdict,
       now: string,
-      options: FeedbackDecideOptions = {},
+      options: FeedbackDecideOptions,
     ): Promise<FeedbackRating | null> {
       const existing = rows.get(feedbackRowKey(target, accountId)) ?? null;
       if (!existing || existing.text === null) return null;
-      if (options.expectedRevision !== undefined && options.expectedReference === undefined) {
+      if (options.expectedReference === undefined) {
         throw new FeedbackError('invalid_decision', 400);
       }
-      if (options.expectedReference !== undefined && options.expectedReference !== existing.reference) {
+      if (options.expectedReference !== existing.reference) {
         throw new FeedbackError('stale_revision', 409);
       }
       if (!options.actor) throw new FeedbackError('invalid_decision', 400);
@@ -412,9 +411,9 @@ export const createMemoryFeedbacksStorage = (): FeedbacksStorage => {
       reference: string,
       decision: FeedbackVerdict,
       now: string,
-      options: FeedbackDecideOptions = {},
+      options: FeedbackDecideOptions & { readonly app: string },
     ): Promise<FeedbackRating | null> {
-      const existing = isFeedbackReference(reference) ? findByReference(reference) : null;
+      const existing = isFeedbackReference(reference) ? findByReference(reference, options.app) : null;
       if (!existing || existing.text === null) return null;
       if (!options.actor) throw new FeedbackError('invalid_decision', 400);
       return settleDecision(applyDecision({
