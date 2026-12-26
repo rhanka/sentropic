@@ -61,6 +61,7 @@
 ---
 
 # Fix Remote recovery and stop receipts (`fix/remote-site-lot-2712-a-r-o`)
+
 ## Branch Scope Boundaries
 - **Allowed Paths**: `BRANCH.md`, `packages/remote/src/main.ts`, `packages/remote/src/server/**`, `packages/remote/tests/**`, `packages/remote/equivalence.json`, `packages/remote/Makefile`
 - **Forbidden Paths**: `packages/remote/src/ui/**`, `Makefile`, `.github/**`
