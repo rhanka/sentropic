@@ -12,6 +12,7 @@ import { createOpenCodeAdapter, type OpenCodeServerLease } from "../../../../con
 export { createVerifiedCaptureLauncher, type ReadCaptureSelection } from "./capture-owner.js";
 export { launchRemoteCapture } from "./launch-entry.js";
 export { createRemoteCapturePorts } from "./launch-ports.js";
+export { captureBindingProof, captureShareBinding } from "./launch-share.js";
 export type { CaptureActivation, CapturePortsContext, CaptureTool, LaunchTarget, MainCaptureSession,
   RemoteCaptureContext, RemoteCaptureResult } from "./launch-context.js";
 export { createMuseHookSpool } from "../../../../conversation/adapters/muse/index.js";

@@ -1,6 +1,6 @@
 import type { Caps, Source } from '../contract.js';
 import { captureAdapter, sourceLifetime, type Verify } from './authority.js';
-import { project, type MuseHookLease } from './hooks.js';
+import { isCaptureGap, project, type MuseHookLease } from './hooks.js';
 
 export { createMuseHookSpool, type MuseHookFrame, type MuseHookLease } from './hooks.js';
 
@@ -62,7 +62,7 @@ function openHooks(lease: MuseHookLease, verify: Verify, parent: AbortSignal): S
       if (next) older.add(next);
       return {
         items, cursor: liveCursor!, before: next,
-        partial: !complete || !!next,
+        partial: !complete || !!next || page.frames.some(isCaptureGap),
       };
     },
     async poll(value) {
@@ -77,7 +77,7 @@ function openHooks(lease: MuseHookLease, verify: Verify, parent: AbortSignal): S
       const next = page.last ?? after;
       const items = page.frames.flatMap(frame => project(lease, frame));
       liveCursor = String(next);
-      return { items, cursor: liveCursor, partial: next < page.high };
+      return { items, cursor: liveCursor, partial: next < page.high || page.frames.some(isCaptureGap) };
     },
     async close() { close(); },
   };

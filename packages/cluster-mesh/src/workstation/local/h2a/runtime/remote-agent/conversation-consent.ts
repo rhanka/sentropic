@@ -1,8 +1,7 @@
 /** Adapt the local share stores to the read-only conversation gate. */
-import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { createRegistry, probeRoot, readRoot } from "../../../../conversation/adapters/registry.js";
-import type { Binding, Cli } from "../../../../conversation/adapters/contract.js";
+import type { Cli } from "../../../../conversation/adapters/contract.js";
 import { claudeProof, type FindClaude } from "./resume-shares.js";
 import type { RemoteNativeSessionSnapshot } from "./catalogue-watch.js";
 import { checkStores } from "../../../../conversation/read-gate.js";
@@ -12,6 +11,7 @@ import {
 } from "./exclusions.js";
 import { isRemoteControlEnabled, isRemoteControlKilledByEnv } from "./flag.js";
 import { resolveShareServingStatePath } from "./serving-state.js";
+import { captureBindingProof, captureShareIdentity } from "./launch-share.js";
 import {
   parseShareAllowlistFile, resolveShareAllowlistFilePath, resolveShareMode, SHARE_MODE_OPT_IN, type ShareTriple
 } from "./share-allowlist.js";
@@ -61,19 +61,13 @@ export async function isConversationAllowed(input: ExclusionsLocationOptions & S
 export async function captureProof(tool: Exclude<Cli, "claude">, sid: string,
   owner: RemoteNativeSessionSnapshot, revision: string): Promise<string | undefined> {
   if (!owner.pid || owner.status !== "running") return;
-  const identity = JSON.stringify([sid, owner.generation, owner.incarnation, revision]);
+  const identity = captureShareIdentity({ sid, generation: owner.generation, incarnation: owner.incarnation }, revision);
   try {
     const root = await readRoot(sid, identity, owner.pid);
     const adapter = await createRegistry()(tool);
     if (!root || !adapter) return;
     const result = await probeRoot(adapter, root, null, AbortSignal.timeout(1500));
     if (result.state !== "bound") return;
-    return bindingProof(result.binding, owner);
+    return captureBindingProof(result.binding, owner);
   } catch { return; }
-}
-
-export function bindingProof(binding: Binding, owner: Pick<RemoteNativeSessionSnapshot, "socketPath" | "startedAt">) {
-  const { cli, root, pid, start, cwd, nativeId, sourceKey, version } = binding;
-  return createHash("sha256").update(JSON.stringify([cli, root.identity, root.pid, root.start, root.uid,
-    owner.socketPath, owner.startedAt, pid, start, cwd, nativeId, sourceKey, version])).digest("hex");
 }

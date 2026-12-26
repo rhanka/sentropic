@@ -35,9 +35,9 @@ import {
   type ShareAllowedResult
 } from "./exclusions.js";
 import { readRemoteControlServingState } from "./serving-state.js";
-import { readShareAllowlist, UNCHECKED_SHARES, withShareGateDecision } from "./share-allowlist.js";
+import { readShareAllowlist, UNCHECKED_SHARES, withShareGateDecision, type StoredShareOptInEntry } from "./share-allowlist.js";
 import { verifyAutomaticShares } from "./resume-shares.js";
-import { bindingProof, isConversationAllowed } from "./conversation-consent.js";
+import { isConversationAllowed } from "./conversation-consent.js";
 import type { ClaudeSession } from "../../../../conversation/claude-session.js";
 import type { Binding, Cli } from "../../../../conversation/adapters/contract.js";
 import { projectCapture } from "./capture-identity.js";
@@ -51,10 +51,19 @@ import { SummaryPublisher, type SummaryBindings, type SummarySink, type SummaryT
 import { withHandoff, type Handoff } from "../../../../conversation/handoff.js";
 import { readOpenOwner } from "../../../../shared/catalogue-open.js";
 import { CatalogueContinuity, denyMissingOwner } from "../../../../shared/catalogue-continuity.js";
+import { captureBindingProof, captureShareIdentity } from "./launch-share.js";
 
 export const CATALOGUE_DEFAULT_POLL_INTERVAL_MS = 2_000 as const;
 export const CATALOGUE_DEFAULT_COALESCE_WINDOW_MS = 250 as const;
 export const CATALOGUE_DEFAULT_PRESENCE_FRESHNESS_MS = 15_000 as const;
+
+function grantedCaptureTool(grant: StoredShareOptInEntry | undefined, generation?: string, incarnation?: string) {
+  if (!grant || grant.hostGeneration !== generation || grant.incarnation !== incarnation) return;
+  if (grant.captureConsent) return grant.captureConsent.tool;
+  if (grant.claudeProof && grant.liveChatRevision === grant.shareRevision && grant.historyRevision === grant.shareRevision) {
+    return "claude";
+  }
+}
 
 export interface RemoteNativeSessionSnapshot {
   readonly id: string;
@@ -810,10 +819,8 @@ export function createCatalogueProjector(
       const target = privateIndex.get(row.sessionId);
       const owners = target && nativesById.get(target.nativeId);
       const native = owners?.length === 1 ? owners[0]?.cliHost : undefined;
-      if (native !== undefined) return cliHost(native) ?? undefined;
-      const grant = grantsBySid.get(row.sessionId);
-      return row.host ?? (grant?.hostGeneration === row.generation && grant?.incarnation === row.incarnation
-        ? grant?.captureConsent?.tool : undefined);
+      if (native != null) return cliHost(native) ?? undefined;
+      return row.host ?? grantedCaptureTool(grantsBySid.get(row.sessionId), row.generation, row.incarnation);
     };
     const privacy = filterCatalogueForWire({
       candidates: rows.map((row) => ({
@@ -908,7 +915,7 @@ export function createCatalogueProjector(
         return [{ sid, pid, shareRevision, visible, cliHost: tool,
           bindingAllowed: binding => captureBindingAllowed(sid, shareRevision, binding),
           captureInstalled: binding => captureInstalled(sid, shareRevision, binding),
-          identity: JSON.stringify([sid, generation, incarnation, shareRevision]),
+          identity: captureShareIdentity({ sid, generation, incarnation }, shareRevision),
           env: env ?? process.env,
           sampledAt: now,
           jobs: async () => {
@@ -1225,11 +1232,12 @@ export function createCatalogueProjector(
 
   function captureTool(sid: string): Cli | null {
     const owner = captureOwner(sid);
-    if (owner?.cliHost !== undefined) return cliHost(owner.cliHost);
+    if (owner?.cliHost != null) return cliHost(owner.cliHost);
     const host = latestProjection?.rows.find(row => row.sessionId === sid)?.host;
     if (host !== undefined) return cliHost(host);
     const shares = readShareAllowlist({ configDir, env });
-    return (shares.ok && shares.file.entries.find(entry => entry.sid === sid)?.captureConsent?.tool) || null;
+    const grant = shares.ok ? shares.file.entries.find(entry => entry.sid === sid) : undefined;
+    return owner ? grantedCaptureTool(grant, owner.generation, owner.incarnation) ?? null : null;
   }
 
   function captureBindingAllowed(sid: string, revision: string, binding: Binding): boolean {
@@ -1237,7 +1245,8 @@ export function createCatalogueProjector(
     if (!owner || owner.pid !== binding.root.pid || binding.cli !== captureTool(sid)) return false;
     const shares = readShareAllowlist({ configDir, env });
     const grant = shares.ok && shares.file.entries.find(entry => entry.sid === sid && entry.shareRevision === revision);
-    return !!grant && grant.captureConsent?.tool === binding.cli && grant.captureConsent.proof === bindingProof(binding, owner);
+    return !!grant && grant.captureConsent?.tool === binding.cli &&
+      grant.captureConsent.proof === captureBindingProof(binding, owner);
   }
 
   async function captureInstalled(sid: string, revision: string, binding: Binding): Promise<boolean> {
