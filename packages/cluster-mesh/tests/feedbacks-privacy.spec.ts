@@ -202,7 +202,7 @@ describe('feedbacks privacy: no account id in any route or port answer', () => {
     await expect(storage.listApproved(chess, { limit: 20, cursor: '%%%' })).rejects.toMatchObject({ code: 'invalid_cursor' });
     expect(waitingKeynote.items).toHaveLength(1);
 
-    track(await storage.decideByReference(beta.reference, 'approved', three, { expectedRevision: 1, actor: auto }));
+    track(await storage.decideByReference(beta.reference, 'approved', three, { app: chess.app, expectedRevision: 1, actor: auto }));
     track(await storage.decide(other, BETA, 'approved', three, { expectedRevision: 1, expectedReference: (await storage.getOwn(other, BETA))!.reference, actor: modHuman }));
     track(await storage.listApproved(chess, { limit: 20, cursor: null }));
     track(await storage.listForModeration(chess, 'received', { limit: 20, cursor: null }));
@@ -210,7 +210,7 @@ describe('feedbacks privacy: no account id in any route or port answer', () => {
       { reference: alpha.reference, revision: 1, verdict: 'refused' },
       { reference: UNKNOWN, revision: 1, verdict: 'approved' },
       { reference: 'not-a-reference', revision: 1, verdict: 'approved' },
-    ], { actor: auto, now: four, maxEntries: 10 }));
+    ], { app: chess.app, actor: auto, now: four, maxEntries: 10 }));
     expect(bulk.map((r) => r.status)).toEqual(['decided', 'not_found', 'not_found']);
 
     const logAfterBulk = track(await storage.listDecisions({ app: 'stp-games' }, { limit: 20, cursor: null }));
