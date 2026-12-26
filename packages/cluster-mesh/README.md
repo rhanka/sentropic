@@ -858,6 +858,7 @@ const accounts = createAccounts({
   words: [animals.length, traits.length],
   signedIn: async (request) => (await login.readSession(request))?.userId, // `site-login` of auth-hono: see 2 below
   isInvited: (number) => invited.has(number), // the list of the owner
+  allowDeviceRequest: (request) => deviceLimiter.allow(trustedSource(request)),
   changed: () => { lookAtTheRounds(); copyTheBase(); },
 });
 ```
@@ -877,8 +878,9 @@ and an exception is never a yes.
 A write is JSON, 1 KB at most. `for` is the adult or one of their children, `code`
 is the parent's code, and `declared: true` says that a box was ticked: this adult
 has read what is kept and, for a child, « I am their parent or guardian ». The
-answers are 401 when nobody holds the device, 404 for every refusal, without the
-reason, 413 when it is too long, and 503 when the base or the sign-in fails.
+answers are 401 when nobody holds the device, 404 for an account refusal without
+the reason, 413 when the body is too long, 429 when the pairing rate limit refuses
+a request, and 503 when a server dependency fails.
 
 | Call | Who | What it does |
 | --- | --- | --- |
@@ -889,11 +891,11 @@ reason, 413 when it is too long, and 503 when the base or the sign-in fails.
 | `POST /session {}` | signed in | makes this device the one of the adult, for 30 days. 404 while `onlyKnown`, for whoever has not finished the first visit here |
 | `POST /session/end` | everyone | signs this device out. An adult who leaves before the end of the first visit is forgotten, with their number |
 | `POST /devices {}` | nobody yet | `{digits, until}`: six digits to show, for ten minutes |
-| `GET /family` | adult | `Family`: the number, the people, their devices, the friends asked for, the agreements, and `again`: some of them are to give again |
+| `GET /family` | adult | `Family`: the number, the people, their devices, each child's `state` (`active` or `suspended`), the friends asked for, the agreements, and `again`: some of them are to give again |
 | `POST /people/me {nickname, code, declared}` | adult | ends the first visit, once the number is in the list of the owner |
 | `POST /people/child {nickname, code, declared}` | adult | `{id}`: a child profile with every right off |
-| `POST /people/erase {id, code}` | adult | a child or, with their own `id`, the whole family; nothing of them stays in the base but this id, for its mark. Also in a family that the owner has closed |
-| `POST /people/forgot {}` | adult | for a forgotten code: end all family sessions and suspend the children. The owner must accept a new number before the parent can register a new code |
+| `POST /people/erase {id, code}` | adult | erases a child or, with the adult's own `id`, the whole family. Keeps the affected IDs for erasure marks. Also works in a family that the owner has closed |
+| `POST /people/forgot {}` | freshly signed-in adult | with both the accounts cookie and a fresh site sign-in for the same adult, ends family sessions, agreements and child grants. Existing suspensions stay in effect. The owner must accept a new number before the adult registers a new code and opens devices again |
 | `POST /devices/attach {for, digits, code}` | adult | the device that shows these digits is now the one of this child, for 90 days |
 | `POST /devices/detach {for}` | adult | signs out every device of this person |
 | `POST /connections/digits {for}` | adult | `{digits, until}`: six digits to read to the other adult. No code: they open nothing, and the yes of this adult asks for it |
@@ -907,18 +909,38 @@ wrong tries lock the adult until an hour has passed since the first one.
 
 ### Parental host transactions
 
-`accounts.parental` takes session IDs derived from the caller's cookie. For
-parental approval, keep the raw family and device routes private. Use the
-confirmation and device hooks to validate and consume claims, digits and
+Set `mode: 'managed'` and mount `accounts.router` when the host owns parental
+approval. Managed mode omits `POST /people/child`, `POST /devices`,
+`POST /devices/attach` and `POST /devices/detach`. The other documented routes
+remain available, including sign-in and sign-out, family reads, adult setup,
+recovery, erasure and connections. The default `mode: 'router'` implements raw
+pairing with a parent code and device digits. Use managed mode when the host
+requires notice acceptance and device approval as conditions of pairing.
+
+`accounts.parental` takes session IDs derived on the server from the caller's
+cookie. Use the confirmation and device hooks to validate and consume claims, digits and
 device-bound approvals alongside the accounts writes in the same SQLite
 database. Recheck eligibility, request expiry and purpose inside the hooks.
 
-Use `useRight` for private score or star operations that must share the final
-revision check and the data operation. Record withdrawals and detachments in
+Set `childRights` to the application's stable right identifiers, for example
+`['scores', 'stars']`. Rights default to off, and unconfigured names cannot be
+granted or used. The identifier `all` is reserved for withdrawal. Use
+`acceptNotice(session, target, decision)` to record the current notice for an
+active child, including a child created by the raw router or an older schema.
+It needs the parent's code, the current notice version, a guardian declaration
+and the expected child revision. A new acceptance advances the revision and
+keeps existing devices, agreements and grants. A suspended child needs `resume`
+with the current notice, and starts again with every grant off.
+
+Use `useRight` for synchronous private data operations in the same SQLite
+database as the final revision check. Reads skip account cleanup and snapshot
+notification. Row writes still trigger `changed` after commit. `onlyKnown`
+blocks `useRight` while the host has closed admission. Record withdrawals and detachments in
 the supplied synchronous stop hooks, then acknowledge durability through the
-host's stop protocol. The host sets the child cookie from the server-only
-secret returned by `redeemDevice`, using the accounts cookie attributes and
-90-day lifetime.
+host's stop protocol. Set the child cookie with `accounts.childCookie(secret)`
+using the server-only `redeemDevice` result. The cookie is `Secure`, `HttpOnly`
+and `SameSite=Strict`, with `Path=/` and a 90-day child lifetime. On a shared
+origin, give each instance a different `cookieName` starting with `__Host-`.
 
 ### What the app owes
 
@@ -928,7 +950,9 @@ secret returned by `redeemDevice`, using the accounts cookie attributes and
    `site-login`: the session of this module takes its place. Once `POST /session` has
    answered 204, the app ends the sign-in, by `POST /auth/logout`. Until then its
    cookie lets the device in again, even after `/session/end`, and makes somebody new
-   after an erasure. The route that gives the e-mail to a page stays closed.
+   after an erasure. For `/people/forgot`, require the adult to authenticate again
+   before the request and end that fresh site sign-in after successful recovery.
+   The route that gives the e-mail to a page stays closed.
 3. The list of the owner outside the base: a copy that is put back then brings no
    family back. A number that leaves the list closes the whole family: its devices
    stay signed in, and no agreement holds. Look at the rounds after each change of
@@ -937,15 +961,22 @@ secret returned by `redeemDevice`, using the accounts cookie attributes and
    seconds: a call can fail, and a session can end by itself.
 5. One program on the base. The six digits and the wrong tries are in its memory,
    and a restart forgets them. The clock of the machine must not go back: a session
-   and six digits would live longer. The accounts schema is at version 5 in
+   and six digits would live longer. The accounts schema is at version 6 in
    `user_version`. Older accounts binaries refuse this schema. The migration
    discards old same-family agreements because those records may reflect
-   automatic consent. Agreements across families are retained.
-6. `withdrawAll(base)`, before `createAccounts`, each time that the base can be
+   automatic consent. Agreements across families are retained. Version 6
+   preserves earlier score and star grant timestamps and notice history.
+6. `withdrawAll(base, suspensions)`, before `createAccounts`, each time that the base can be
    older than a no: a copy, or a file that somebody has put back. No device comes
-   back, and no yes, not even inside a family. The people stay: the adults sign in,
-   open the devices again, and agree again: `again` tells it to each adult who had
-   an agreement in force. Whoever was erased after the copy goes again too, but not
+   back, and no yes, including within a family. Pass the trusted suspension marks
+   `{childId, revision}` that may be missing from the copy. Journal full withdrawals
+   as suspensions, separately from single-right withdrawals and detachments. When
+   uncertain whether a child resumed, replay the suspension. Keep a restored managed
+   host closed until its suspension journal and erasure marks can be reconciled.
+   Discard all saved pending approvals, claims and revision-bound credentials on
+   restore. Compare revisions only within one running database history.
+   Adults sign in, reopen active children's devices and agree again. `again` shows
+   agreements for which a new answer can be given. Whoever was erased after the copy goes again too, but not
    by this call: see 9. An adult who was still waiting for the owner gets a new
    number. With a new base, every family starts from the beginning, and the list too:
    its numbers belong to nobody any more. The notice says it.
@@ -958,15 +989,17 @@ secret returned by `redeemDevice`, using the accounts cookie attributes and
    still be the right one when the mark of a later no has not left. A start on a
    copy calls `withdrawAll` too, except on the last copy of an ordinary stop: a
    token beside the copies names it, and serves once.
-8. Provide the current `noticeVersion` for `accounts.parental`. Confirmation and
-   resume keep the version and acceptance time for each child. Keep the matching
+8. Provide the current `noticeVersion` for `accounts.parental`. Give each new notice
+   a unique version. Confirmation,
+   active-child acceptance and resume keep the version and acceptance time for each child. Keep the matching
    notice text with its dates.
 9. A mark outside the base for each erasure. Without it, a copy that is put back
    brings the person back, and an adult who has left with the whole family will not
    ask again. It is an empty file beside the copies, named by the id: 16 drawn
-   characters, letters, digits, `_` and `-`, which say nothing of anybody. For a
-   family, the id of the adult is enough: a child never changes guardian, and goes
-   with theirs. The marks stay longer than any copy. Nothing here tells a false mark
+   characters, letters, digits, `_` and `-`, which say nothing of anybody. Persist
+   every ID returned by `erasedIn`, including children of an erased adult, to drive
+   host-data cleanup as well as account replay. The marks stay longer than any copy.
+   Nothing here tells a false mark
    from a true one: whoever can write in that place can erase anybody, a family with
    its adult, at the next start and without a trace. So only the key of the service
    may write there.
@@ -983,6 +1016,20 @@ secret returned by `redeemDevice`, using the accounts cookie attributes and
    - One case stays open: the base is lost while the place of the marks does not
      answer, before the mark has left. The person comes back with the last copy, and
      the adult has heard 202, not 204.
+   - For host tables in this database, use a cascading foreign key to `person` or
+     configure `onErase(ids)` and pass the same cleanup to `eraseAgain(base, ids, onErase)`.
+     Replay expands older adult-only marks to children present in the copy. Hooks run
+     inside the accounts transaction. Use `onRecovery(ids)` to remove pending host
+     approvals or write a durable handoff record. A throw rolls back the transaction.
+     Cleanup in other stores needs a durable outbox and retry before completion is
+     acknowledged. Wrap the erase route at the host boundary to implement that
+     acknowledgement and the 202 fallback.
+10. Rate-limit anonymous pairing before issuing codes. In router mode,
+    `allowDeviceRequest` must enforce a per-source budget below the shared pool
+    of 100 waiting codes per ten minutes. Without the callback the route returns
+    429. Derive the source from trusted ingress metadata and ignore caller-supplied
+    forwarding headers. Set the host's aggregate budget and rate-limit its own
+    pairing endpoints in managed mode as well.
 
 ### What the screens owe
 

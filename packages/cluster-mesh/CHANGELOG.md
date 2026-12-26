@@ -8,6 +8,10 @@
   holds between them: a yes on each side, and one no ends it for both.
   It gives the calls of the pages, and three answers for the service of
   the app: `who`, `agreement` and `isLive`.
+- Managed accounts mode keeps sign-in, recovery, erasure and connections
+  available alongside host-owned child creation and pairing. Active children
+  can renew a notice without losing devices or agreements. The host configures
+  right names and can use a distinct session cookie on a shared origin.
 - A child never signs in: an adult opens the child's device with six
   digits. Two adults agree with six digits one way and two back, so
   digits that somebody overhears open nothing.
@@ -20,6 +24,8 @@
 - `erasedIn` and `eraseAgain` are for the marks of the erasures, which the
   app keeps beside its copies: whoever is erased does not come back with a
   copy. A mark is the id, drawn, and nothing else.
+- Erasure records every affected family member. Restore can replay suspension
+  marks, and code recovery requires a fresh sign-in and ends family agreements.
 - `createStopList` says who may close the whole app, one person of a list
   alone, and who may open it again, two different ones. It never asks the
   base. The app gives it a sign-in of a minute at most, by `authTime`,
