@@ -108,7 +108,6 @@ export const messages = {
   'control.take': { en: 'Take control', fr: 'Activer la saisie' },
   'control.takeAgain': { en: 'Take control again', fr: 'Réactiver la saisie' },
   'control.checked': { en: 'I checked, resume', fr: 'J’ai vérifié, reprendre' },
-  'control.confirm': { en: 'Confirm with your passkey', fr: 'Confirmer avec ta passkey' },
   'control.release': { en: 'Release control', fr: 'Rendre le contrôle' },
   'control.requesting': { en: 'Requesting control…', fr: 'Demande de contrôle…' },
   'control.releasing': { en: 'Releasing control…', fr: 'Libération du contrôle…' },

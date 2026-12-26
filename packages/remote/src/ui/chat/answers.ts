@@ -23,6 +23,7 @@ interface Answer {
   readonly card: Card; readonly value: string;
   step: Step; why: readonly MessageKey[];
   post?: AbortController; deadline?: ReturnType<typeof setTimeout>;
+  afterEpoch?: number;
 }
 interface Context {
   /** The requests that wait for an answer now, on a screen where the person sees them. */
@@ -82,6 +83,7 @@ export function answers(sid: string, fetcher: typeof fetch, terminal: Pick<Reach
     if (reply?.ok) reconcile(reply.said);
     else if (changes(answer)) {
       const reason = reply?.said.reason;
+      if (reason === 'reacquire-control') answer.afterEpoch = epoch;
       if (BACK.has(reason)) turn(answer, 'unsent', BACK.get(reason));
       else turn(answer, typeof reason === 'string' || NO_WAY.includes(status) ? 'refused' : 'uncertain');
     }
@@ -102,14 +104,16 @@ export function answers(sid: string, fetcher: typeof fetch, terminal: Pick<Reach
     reconcile,
     /** One tap. Everything after it speaks of this card, also when another one takes its place on screen. */
     choose({ card }: Permission, value: string) {
-      if (!card || !isHere(card, context().requests) || (cards.get(card.approvalId)?.step ?? 'unsent') !== 'unsent') return;
+      if (!card || !isHere(card, context().requests)) return;
+      const before = cards.get(card.approvalId);
+      if (before && before.step !== 'unsent') return;
       const answer: Answer = { card, value, step: 'asking', why: [] };
       cards.set(card.approvalId, answer);
       terminal.withControl(() => leave(answer), () => {
         if (answer.step !== 'asking') return;
         turn(answer, 'unsent', terminal.snapshot().catchingUp ? ['chat.late'] : []);
         changed();
-      });
+      }, before?.afterEpoch);
       changed();
     },
     /** A card that left before its answer did keeps it for good. */
