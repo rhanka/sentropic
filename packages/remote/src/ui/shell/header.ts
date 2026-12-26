@@ -136,12 +136,11 @@ export function siteHeader(doc: Document, options: HeaderOptions) {
     code.textContent = now;
     setLabel(language, 'language.current', 'aria-label', { code: now });
     const chosen = chosenLocale(win);
-    const french = localeOf(doc) === 'fr';
     phone.update({
       accountLabel: t(doc, 'account.menu'),
       initials: initials(options.email),
-      closeLabel: french ? 'Fermer' : 'Close',
-      languageLabel: french ? 'Langue' : 'Language',
+      closeLabel: t(doc, 'account.close'),
+      languageLabel: t(doc, 'language.label'),
       languages: ([undefined, 'fr', 'en'] as const).map((choice) => ({
         label: t(doc, `language.${choice ?? 'browser'}`),
         run: () => choose(choice),
@@ -149,7 +148,7 @@ export function siteHeader(doc: Document, options: HeaderOptions) {
         pressed: choice === chosen,
       })),
       actions: [
-        { label: french ? 'Couper Remote' : 'Stop Remote', run: () => options.stop(), icon: 'stop', busy: stopping },
+        { label: t(doc, 'stop.remote'), run: () => options.stop(), icon: 'stop', busy: stopping },
         { label: t(doc, 'account.signOut'), run: () => leave.click(), icon: 'logout', keepOpen: true, busy: leaving },
       ],
     });
