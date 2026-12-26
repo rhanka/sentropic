@@ -25,10 +25,111 @@ The short status line includes the reason for an unexpected stop. For example,
 `link=stopped:enrolment-hard-expired` indicates that the agreement expired. An ordinary
 `down` leaves the line at `link=stopped`.
 
+### Answering from a phone
+
+With a compatible Remote site, workstation host and Claude live-text plugin,
+the phone in control can answer a pending request on its conversation card.
+The session must share the conversation under `masked-history-v3`. Sharing
+only the terminal gives no answer cards. The site must bind the grant to
+this phone and session, and the host must confirm the current control lease.
+
+Check the full request, including any flags. For Bash, Edit, Write and
+WebFetch, choose **Yes, this time** or **No**. For one single-choice
+question, pick one option or **Do not answer**. A choice applies to that
+request only. It sends no keystrokes and saves no permission. Use the
+terminal for plans, other tools, masked or incomplete requests and any
+card without choices. A decision already made in the terminal stands.
+
+**Sent…** means the phone is waiting. **Answer handed to Claude** means
+the plugin took the answer. Check the terminal for the tool result. If
+delivery is unknown, check there before doing anything else. The phone
+does not resend the answer automatically.
+
+To pause phone answers for all sessions using this workstation configuration,
+run these commands as the workstation user in the same environment as Remote.
+
+```sh
+dir="${XDG_CONFIG_HOME:-$HOME/.config}/sentropic/live-text"
+mkdir -p -m 700 "$dir"
+touch "$dir/answers.off"
+```
+
+Remote, the terminal and conversation notices stay available. The marker
+blocks new answers and prompts withdrawal of pending files. It cannot undo
+an answer already taken. To resume, run `unlink "$dir/answers.off"` in
+the same shell, reopen the conversation and use a fresh request.
+
+After an automatic start, the phone can read a shared conversation that came
+back, but its cards have no choices. To answer again, share the session once
+more in a local terminal, agree to share its conversation, then take control
+on the phone. A short link loss does not require this.
+
+## Starting Remote at login
+
+The optional Remote module uses the existing `sentropic-mesh` user service.
+It runs separately from central and is off by default. It requires the host
+commands below, a paired workstation, and the same user and XDG paths for
+the service and the terminal. The host must be on the service's PATH.
+
+* Enable once in a local terminal with `h2a remote autostart --confirm autostart`.
+  An offline service picks up the choice on its next start.
+* Use `cluster-mesh status` for the process and `h2a remote status` for the
+  link, clock and withheld grants. A running worker may be waiting for the
+  network, a qualified clock or the owner to reopen the site.
+* Use `cluster-mesh disable remote` to stop Remote and cancel automatic
+  starts. `h2a remote down` and a local kill also withdraw consent. Only
+  interactive `up` can reopen a latched runner. Enabling again is explicit.
+  Disable stops whichever worker is at the saved address, including one
+  starting by hand. If you see `remote-stop-unconfirmed`, retry the command.
+  Without a saved address, use `h2a remote down` for a manual worker.
+
+Each `remote on` can record a private fingerprint of the Claude session,
+working directory and transcript file, even before activation. After a
+restart, the same conversation can return under a different native terminal
+name. It must have exactly one verified running owner. A terminal share
+still grants terminal access only. Without this evidence, access stays tied
+to the original terminal and its original incarnation. Missing or ambiguous
+sessions stay private and are checked again. A session resumed outside the
+native host, including under tmux alone, needs a native terminal to return.
+
+A temporary site stop, replacement link or `H2A_REMOTE_OFF` leaves the
+automatic choice in place. A fresh interactive `up` clears prior grants.
+If the site then closes that link normally, automatic start can bring back
+an empty link. Stopping the interactive worker yourself withdraws its grants
+and stops automatic return.
+
+When upgrading from 0.48.5, 0.51.0 or 0.52.0, enable while the original detached
+worker is connected and the shared terminals are still running. With a
+single pairing and a verifiable Linux worker, the same command can bind the
+existing grants to that site. The service waits for the worker slot.
+Update the service and every reader together because older readers can
+report `shares=0` when they cannot read a version 4 share list.
+`remote-share-scope-unknown` means the site cannot be verified. In that
+case, use a fresh interactive `up` on the intended site, share the desired
+sessions again, then enable automatic start.
+
+### Going back to 0.52.0 or older
+
+Sharing a Claude session or stopping a share writes a version 4 share list,
+even when automatic start is off. Versions up to 0.52.0 cannot read it, and
+0.52.0 refuses to start Remote until the file is removed.
+
+1. With 0.53.0 still installed, run `h2a remote down`. It stops Remote and
+   cancels automatic start.
+2. Remove the share list as the workstation user, in the same environment as
+   Remote. This ends every share. Exclusions stay in force.
+
+   ```sh
+   unlink "${XDG_CONFIG_HOME:-$HOME/.config}/sentropic/h2a/remote-control/share-allowlist.json"
+   ```
+
+3. Install the older version for the service and every reader.
+4. Run a fresh interactive `up`, then share the desired sessions again.
+
 ## Renewing a Remote pairing
 
 **Before upgrading h2a to 1.0, let each workstation complete one renewal
-with cluster-mesh 0.52.0 while still running h2a 0.x.** The site must accept
+with cluster-mesh 0.52.0 or later while still running h2a 0.x.** The site must accept
 the renewal. Older pairing records lack a client version, so this first
 renewal saves the accepted version family. Skipping it can trigger a new
 two-factor check on the current site.

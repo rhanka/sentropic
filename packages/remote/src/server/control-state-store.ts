@@ -149,6 +149,14 @@ export interface RestrictResult {
 export interface ControlStateStore {
   registerLink?(id: string, fingerprint: string, owner: ControlCaller): Promise<boolean>;
   forgetLink?(id: string): Promise<void>;
+  /**
+   * Shared proof that no other server process can hold a workstation link:
+   * the durable row still names this caller's generation and boot, running,
+   * and the watermark shows every predecessor fenced (its authority expired,
+   * its linked keys erased), with no latch and the key not revoked, as
+   * `registerLink` requires. `false` on any doubt, including a failed read.
+   */
+  holdsLinkAuthority?(owner: ControlCaller, fingerprint: string): Promise<boolean>;
   receipt?(orderId: string): OrderReceipt | undefined;
   /** §4: the accepted release boundary, and whether the receipt history was consistent. */
   stopHistory?(): { readonly releasedThrough: bigint; readonly consistent: boolean };
@@ -587,6 +595,16 @@ interface Binding {
  * `pendingRestrictive()` is true, every permissive transition is refused, and a
  * background retry keeps trying until it commits.
  */
+/**
+ * The link question's shared proof. A newer claim changes the generation or the
+ * boot; a predecessor that may still hold a socket is fenced only once the
+ * watermark reaches it, after the 7 s barrier outlasted its 6 s authority.
+ */
+export const controlStateHoldsLinkAuthoritySql =
+  'select 1 from remote.v1_control_state where singleton_id and broker_generation = $1 and boot_id = $2 ' +
+  "and run_state = 'running' and fenced_through_generation >= $1 - 1 " +
+  'and not killed and not quarantined and not ($3 = any(revoked_node_fingerprints))';
+
 export class PgControlStateStore implements ControlStateStore {
   #observer?: (source: 'local' | DurableControlRow) => void;
   observeChanges(listener: (source: 'local' | DurableControlRow) => void) { this.#observer = listener; }
@@ -687,6 +705,13 @@ export class PgControlStateStore implements ControlStateStore {
         "where singleton_id and broker_generation = $3 and boot_id = $4 and run_state = 'running' " +
         'and not killed and not quarantined and not ($2 = any(revoked_node_fingerprints))',
         [id, fingerprint, owner.brokerGeneration, owner.bootId]);
+      return result.rowCount === 1;
+    } catch { return false; }
+  }
+
+  async holdsLinkAuthority(owner: ControlCaller, fingerprint: string): Promise<boolean> {
+    try {
+      const result = await this.#pool.query(controlStateHoldsLinkAuthoritySql, [owner.brokerGeneration, owner.bootId, fingerprint]);
       return result.rowCount === 1;
     } catch { return false; }
   }

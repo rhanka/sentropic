@@ -203,7 +203,7 @@ export function host(failAt = -1, reject = false, root = temporaryFolder(), regi
   });
 
   let reply: unknown;
-  function fire(name: string, fields: object, answer: Promise<unknown> = Promise.resolve({})) {
+  function fire(name: string, fields: object, answer: Promise<unknown> = Promise.resolve({}), signal?: AbortSignal) {
     const event = new Proxy(Object.freeze(fields), {
       get(target, field, receiver) {
         call(String(field));
@@ -212,19 +212,20 @@ export function host(failAt = -1, reject = false, root = temporaryFolder(), regi
     });
     passed = false;
     const received: unknown[] = [];
-    const result = observers.get(name)?.(engine, event, original => {
+    const next = (original: unknown) => {
       received.push(original === event);
       return answer;
-    });
+    };
+    const result = observers.get(name)?.(engine, event, Object.assign(next, { signal }));
     passed = true;
     if (name === 'classic.PermissionRequest') reply = result;
     return { received, unchanged: result === answer };
   }
   const state = (status = 'waiting', waitingFor = 'permission prompt') =>
     fire('session.state', { status, waitingFor: status === 'waiting' ? waitingFor : undefined });
-  const permission = (fields = {}, answer?: Promise<unknown>) => fire('classic.PermissionRequest', {
+  const permission = (fields = {}, answer?: Promise<unknown>, signal?: AbortSignal) => fire('classic.PermissionRequest', {
     session_id: SESSION, prompt_id: 'prompt-1', tool_name: 'Bash', tool_input: { command: 'ls' }, ...fields,
-  }, answer);
+  }, answer, signal);
 
   let end = async () => {};
   let abort = () => {};

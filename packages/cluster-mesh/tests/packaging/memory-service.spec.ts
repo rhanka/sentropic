@@ -143,7 +143,7 @@ describe.skipIf(!enabled)('packed memory service with the installed Engram peer'
     const { stopped, running, hook, memory, exit, files } = JSON.parse(run.stdout.trim().split('\n').pop()!);
     expect(stopped).toMatchObject({ status: 1, stdout: expect.stringContaining('error service: local-socket-missing') });
     expect(running, running.stdout).toMatchObject({ status: 0 });
-    expect(running.stdout.trim().split('\n')).toEqual(['ok    state folder', 'ok    runtime folder', 'ok    service', 'ok    memory', 'off   messaging', 'ok    memory socket']);
+    expect(running.stdout.trim().split('\n')).toEqual(['ok    state folder', 'ok    runtime folder', 'ok    service', 'ok    memory', 'off   messaging', 'off   remote', 'ok    memory socket']);
     expect(hook).toEqual({ status: 0, stdout: '{}', stderr: '' });
     expect(memory).toMatchObject({ status: 0, stdout: expect.stringContaining('Service: process') });
     expect({ exit, files }).toEqual({ exit: 0, files: [true, true, true] });

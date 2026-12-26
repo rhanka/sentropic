@@ -1,3 +1,5 @@
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { trunkRecordJcsBytes } from '../../../src/trunk/wire.js';
 import { clearShareOptIn } from '../../../src/workstation/local/h2a/runtime/remote-agent/share-allowlist.js';
@@ -161,11 +163,18 @@ describe('conversation over the workstation link', () => {
     expect(client.getState()).toBe('ready');
   });
 
-  it('sends no conversation under the older live-chat agreement, and keeps the terminal', async () => {
-    const { broker, client, watch } = await shared(false);
+  it.each([false, 'terminal'] as const)('keeps the terminal without conversation or answers (agreement=%s)', async agreed => {
+    const { broker, client, watch, sid, claude, native, replay } = await shared(agreed);
+    claude.setSession({ status: 'waiting', waitingFor: 'permission prompt', statusUpdatedAt: Date.now() });
     watch();
+    broker.say({ t: 'sx.permission', ch: 2, sid, epoch: 7, grantExpiresAtMs: Date.now() + 60_000,
+      requestId: crypto.randomUUID(), argsDigest: 'a'.repeat(64), decision: 'allow' });
+    replay.chunks.push({ seq: ++native.latestSeq, data: 'terminal only' });
+    broker.say({ t: 'credit', ch: 2, receivedThroughSeq: 0, receivedThroughBytes: 0, sendLimitSeq: 8, sendLimitBytes: 131_072 });
+    await until(() => broker.of('term.out').length === 1);
     await new Promise(resolve => setTimeout(resolve, 100));
     expect([broker.of('sx.event'), broker.of('x-sx-summary'), client.getState()]).toEqual([[], [], 'ready']);
+    expect(existsSync(join(claude.env.HOME, '.config', 'sentropic', 'live-text'))).toBe(false);
   });
 
   it('stops at once when the share is withdrawn', async () => {
