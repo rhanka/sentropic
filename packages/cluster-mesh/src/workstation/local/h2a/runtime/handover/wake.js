@@ -44,7 +44,6 @@ export function settleWithinDeadline(fn, deadlineMs) {
       resolve(outcome);
     };
     const timer = setTimeout(() => settle({ state: 'expired' }), deadlineMs);
-    timer.unref?.();
     new Promise(ready => ready(fn())).then(
       value => settle({ state: 'settled', value }),
       error => settle({ state: 'failed', error })

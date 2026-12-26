@@ -769,6 +769,7 @@ export function revokeConductorSeat(input: RevokeConductorSeatInput) {
         if (!binding || binding.gitCommonDir !== normalizeGitCommonDir(grant.gitCommonDir)) {
           throw new Error("grant-workspace-mismatch");
         }
+        if (binding.isLinkedWorktree || binding.targetReal !== binding.repoMainRoot) throw new Error("trust-not-main-root");
       }
       if (canonicalAddress(grantor.instance) === canonicalAddress(grant.grantee.instance) || grantorKeyId === grant.grantee.keyId) {
         throw new Error("operator-grant-self-revoke-forbidden");

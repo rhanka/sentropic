@@ -11,11 +11,11 @@ const lost = 'control-lost';
 const stale = 'stale-request';
 
 function valid(record: SxPermission, count: number): boolean {
-  if (record.words !== undefined) return false;
+  if (record.words !== undefined || (record.decision !== 'allow' && record.decision !== 'deny')) return false;
   if (record.decision === 'deny' || count === 0) return !record.answers;
   const [entry] = record.answers ?? [];
   return !!entry && record.answers?.length === 1 && entry.words === undefined &&
-    entry.options.length === 1 && entry.options[0] < count;
+    entry.options.length === 1 && Number.isSafeInteger(entry.options[0]) && entry.options[0] >= 0 && entry.options[0] < count;
 }
 
 /** Keep the deadline independent of a slow or lost host reply. Only the
@@ -54,6 +54,7 @@ function observe(file: AnswerFile, signal: AbortSignal, current: () => boolean, 
 export async function deliver(record: SxPermission, channel: ConversationChannel, signal: AbortSignal,
   live: LiveReader | undefined, notices: WaitNotices | undefined, session: ClaudeSession | null,
   find: (pid: number, prior: ClaudeSession) => Promise<ClaudeSession | null>, now: () => number,
+  reserve: () => boolean,
 ): Promise<Outcome> {
   if (!SEND_ANSWERS || !channel.withLease || !record.epoch || !record.grantExpiresAtMs ||
       record.grantExpiresAtMs <= now() || signal.aborted || !await channel.allowed()) return refused(lost);
@@ -82,6 +83,7 @@ export async function deliver(record: SxPermission, channel: ConversationChannel
       if (settled || signal.aborted || record.grantExpiresAtMs! <= now()) return;
       settled = true;
       if (notices.match(latest, ask, record, now()) === null) return resolve(refused(stale));
+      if (!reserve()) return resolve(refused('not-taken'));
       const file = live.publish(ask, id, body);
       if (typeof file === 'string') return resolve(refused(file));
       // Start watching synchronously. A slow or failed lease reply cannot

@@ -23,7 +23,7 @@ function keypair() {
 }
 
 // A root commit without depending on any configured git identity.
-function fixtureCommit(cwd: string): void {
+export function fixtureCommit(cwd: string, message = 'fixture'): void {
   const git = (args: string[], input?: string): string =>
     execFileSync('git', args, {
       cwd,
@@ -35,13 +35,13 @@ function fixtureCommit(cwd: string): void {
   const person = 'Fixture <fixture@example.invalid> 1700000000 +0000';
   const commit = git(
     ['hash-object', '-t', 'commit', '-w', '--stdin'],
-    `tree ${git(['write-tree'])}\nauthor ${person}\ncommitter ${person}\n\nfixture\n`,
+    `tree ${git(['write-tree'])}\nauthor ${person}\ncommitter ${person}\n\n${message}\n`,
   );
   git(['update-ref', 'HEAD', commit]);
 }
 
-/** A managed store with one grantor and one live grantee per repository. */
-export function conductorSeatStore(scratch: string, seats: number) {
+/** Independent copies of one history, with registered keys and no live sessions yet. */
+export function conductorSeatActors(scratch: string, seats: number) {
   const dir = mkdtempSync(join(scratch, 'case-'));
   const root = join(dir, 'store');
   const store = createLocalStore({ root });
@@ -68,13 +68,22 @@ export function conductorSeatStore(scratch: string, seats: number) {
     return { path, id: durableWorkspaceId(path)! };
   });
   const grantor = register('claude:swarm:111111111111', '1', ['CONTROL'], repos.map((repo) => repo.id));
-  const grantees = repos.map((repo, index) => {
+  const agents = repos.map((repo, index) => {
     const digit = String(index + 2);
-    const agent = register(`claude:pine${digit}:${digit.repeat(12)}`, digit, ['AGENTS'], [repo.id]);
+    return register(`claude:pine${digit}:${digit.repeat(12)}`, digit, ['AGENTS'], [repo.id]);
+  });
+  return { dir, root, grantor, repos, agents };
+}
+
+/** A managed store with one grantor and one live grantee per repository. */
+export function conductorSeatStore(scratch: string, seats: number) {
+  const { dir, root, grantor, repos, agents } = conductorSeatActors(scratch, seats);
+  const grantees = repos.map((repo, index) => {
+    const agent = agents[index]!;
     const now = new Date().toISOString();
     writePresence(root, {
       instance: agent.instance,
-      sessionId: `sess:${digit}`,
+      sessionId: `sess:${index + 2}`,
       state: 'live',
       startedAt: now,
       heartbeatAt: now,

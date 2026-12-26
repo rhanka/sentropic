@@ -92,7 +92,7 @@ describe('workstation/link node adapter over createTrunkLinkOwner', () => {
       }
       expect(broker.of('term.out').map(r => Buffer.from(r.dataB64, 'base64').toString())).toEqual(['terminal', 'live']);
       const { sid, shareRevision } = grants[1]!;
-      writeFileSync(local.resolveShareAllowlistFilePath(box), JSON.stringify({ version: 4, entries: grants }));
+      writeFileSync(local.resolveShareAllowlistFilePath(box), JSON.stringify({ version: 5, entries: grants }));
       for (const read of [readShareAllowlist, local.readShareAllowlist]) expect(read(box).ok).toBe(false);
       const sent: string[] = [];
       expect(catalogue.withShareAllowed(sid, () => sent.push('term'), { shareRevision }).allowed).toBe(false);

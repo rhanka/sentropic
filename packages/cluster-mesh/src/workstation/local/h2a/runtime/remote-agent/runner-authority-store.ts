@@ -345,8 +345,8 @@ export function isRunnerAuthorityCurrent(
  * means a crash between the fence and its announcement cannot leave a readable
  * grant behind.
  */
-export function invalidateRunnerAuthority(options: RunnerAuthorityStoreOptions = {}): void {
-  clearBootRecord(join(resolveExclusionsDir(options), RUNNER_AUTHORITY_FILENAME), options.env);
+export function invalidateRunnerAuthority(options: RunnerAuthorityStoreOptions = {}): boolean {
+  return clearBootRecord(join(resolveExclusionsDir(options), RUNNER_AUTHORITY_FILENAME), options.env);
 }
 
 /** Host identity of this machine, for the status line only. */
