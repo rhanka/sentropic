@@ -1,0 +1,6 @@
+- op: test
+  path: /spec/egress/0/ports/0/port
+  value: 53
+- op: add
+  path: /spec/egress/0/to/0/podSelector
+  value: { matchLabels: { k8s-app: kube-dns } }
