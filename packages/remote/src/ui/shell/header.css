@@ -26,3 +26,51 @@
     display: grid;
   }
 }
+
+/* Detail stays in the accessible description, independently of available row width. */
+.remote-pane [data-row] .st-agentRow__toggle,
+.remote-pane [data-row] .st-agentRow .st-agentRow__role { display: none; }
+.remote-pane [data-row] .st-agentRow {
+  display: flex;
+  min-height: 30px;
+  height: 30px;
+  padding-inline-start: 24px;
+  border: 0;
+  border-radius: 0;
+}
+.remote-pane [data-row] .st-agentRow:has([aria-current=true]) {
+  background: var(--st-component-selectableRow-selectedBackground);
+}
+.remote-pane [data-row] .st-agentRow button.st-chatSessionList__item {
+  min-height: 30px;
+  height: 30px;
+  min-width: 0;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  background: transparent;
+}
+.remote-pane [data-row] .st-chatSessionList__item .st-agentRow__name {
+  flex: 1 1 auto;
+  min-width: 0;
+  font: 500 .8125rem/1.35 var(--st-font-sans);
+}
+.remote-pane [data-row] .st-chatSessionList__item :is(.st-chatSessionList__meta, .st-chatSessionList__last) {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  clip-path: inset(50%);
+}
+.remote-pane [data-row] .st-chatSessionList__item .st-chatSessionList__sign { order: 3; }
+.remote-pane [data-row] [data-tool]::after {
+  content: "";
+  order: 2;
+  flex: 0 0 14px;
+  height: 14px;
+  background: var(--tool-mark) center/contain no-repeat;
+}
+.remote-pane [data-tool="0"] { --tool-mark: url("/assets/tool-0.svg"); }
+.remote-pane [data-tool="1"] { --tool-mark: url("/assets/tool-1.svg"); }
+.remote-pane [data-tool="2"] { --tool-mark: url("/assets/tool-2.svg"); }
+.remote-pane [data-tool="3"] { --tool-mark: url("/assets/tool-3.svg"); }
+.remote-pane [data-tool="4"] { --tool-mark: url("/assets/tool-4.svg"); }

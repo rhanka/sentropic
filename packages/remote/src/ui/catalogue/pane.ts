@@ -18,6 +18,11 @@ function words(doc: Document): PaneWords {
   };
 }
 
+// The catalogue supplies a tool identifier, never an image URL.
+const marks = new Map([
+  ['claude', '0'], ['codex', '1'], ['muse', '2'], ['agy', '3'], ['antigravity', '3'], ['vibe', '4'],
+]);
+
 const item = (kind: PaneItem['kind'], key: string, label: string): PaneItem => ({
   kind, key, label, role: null, status: null, childCount: 0, pinned: false, own: null, decision: null, children: [],
 });
@@ -116,7 +121,13 @@ export function sessionPane(host: HTMLElement, open: (key: string) => void,
           if (row.status === 'finished' || row.status === 'idle') hidden.add(row.id);
           if (row.status === 'waiting') station.decision = parent.decision = session.own = 'awaiting';
           session.canOpen = !row.disabled;
-          session.renderSession = button => paint(button, row, props);
+          session.renderSession = button => {
+            paint(button, { ...row, agent: undefined }, props);
+            button.setAttribute('aria-label', row.title);
+            const mark = marks.get(row.agent?.toLowerCase() ?? '');
+            if (mark) button.dataset.tool = mark;
+            else delete button.dataset.tool;
+          };
           labels.set(row.id, row.title);
           parent.children.push(session);
         }

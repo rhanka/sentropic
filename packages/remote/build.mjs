@@ -120,6 +120,10 @@ if (runtimes.length !== 1 || systems.size !== 1 || panes.length !== 1 ||
 const css = pageInputs.filter(path => styles.has(path)).map(path => styles.get(path)).join('\n');
 for (const file of result.outputFiles) assertNoInlineStyle(file.text);
 await Promise.all([
+  ...[0, 1, 2, 3, 4].map(async index => {
+    const file = 'tool-' + index + '.svg';
+    await writeAtomic(new URL(file, distAssets), await readFile(new URL('./src/ui/catalogue/marks/' + file, import.meta.url)));
+  }),
   // The published stylesheet is framework-neutral; no React code enters the bundle.
   writeAtomic(new URL('SENT-logo-squared.svg', distAssets), await readFile(new URL('./src/ui/shell/SENT-logo-squared.svg', import.meta.url))),
   writeAtomic(new URL('design-system.css', distAssets), [
