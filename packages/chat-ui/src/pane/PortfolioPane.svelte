@@ -188,24 +188,39 @@
     activity keep independent scroll; the separator is a clean full-width bar
     that cannot overflow the pane. */
   .pane { position: relative; overflow: hidden; height: 100%; container-type: size; }
-  .remote { --st-component-navShell-width: 100%; }
-  .remote :global(.st-navShell--rail) {
-    box-sizing: border-box; padding: 0; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr) auto;
-    border: none; background: transparent;
+  .remote {
+    --st-component-navShell-width: 100%;
+    --st-component-drawer-width: min(24rem, calc(100vw - 26px));
+    --st-component-drawer-surface: var(--st-semantic-surface-subtle);
   }
-  .remote :global(.st-navShell__body) { grid-row: 2; padding: 0; overflow: hidden; }
-  .remote :global(.st-navShell__footer) { grid-row: 3; margin: 0; padding: 0; border: none; min-width: 0; }
+  .remote:not([data-layout=drawer]) { background: var(--st-semantic-surface-subtle); }
+  .actions { display:flex; align-items:center; flex:none; }
+  .actions { height: 47px; padding: 0 10px; gap: 4px; border-bottom: 1px solid var(--st-semantic-border-subtle); }
+  .actions button {
+    display:inline-flex; align-items:center; border:0; background:transparent; color:inherit;
+    gap:6px; padding:5px 7px; min-height: 30px; cursor:pointer;
+    font: 560 .84375rem/1.4 var(--st-font-sans);
+  }
+  .actions button:hover { background:var(--st-component-selectableRow-hoverBackground); }
+  .actions button:focus-visible { outline: 2px solid var(--st-semantic-border-interactive); }
+  .actions button :global(svg) { color:var(--st-semantic-text-secondary); }
+  .actions .end { margin-left:auto; padding-inline:5.5px; }
+  .inactive { display: flex; align-items: center; flex: none; padding: 6px 12px; }
+  .inactive :global(.st-switch) { cursor: pointer; gap: 8px; }
+  .inactive :global(.st-switch__label) { font-size: .875rem; }
+  .actions :global(.st-field) { flex:1; min-width: 0; }
   .paneTree { min-height: 0; overflow-y: auto; }
   .remote .paneTree { flex: 1; overscroll-behavior: contain; }
   .paneTree p { margin: 0; padding: .625rem .75rem; font-size: .8125rem; color: var(--st-semantic-text-secondary); overflow-wrap: anywhere; }
   .paneActivity { height: calc(clamp(20, var(--pane-split, 30), 50) * 1cqh); min-height: 0; overflow-y: auto; }
-  .remote .paneActivity { overscroll-behavior: contain; }
+  .remote .paneActivity { flex: 1; height: auto; overscroll-behavior: contain; }
+  .paneActivity.reply { height: min(56cqh, 29rem); padding: 0 10px 12px; }
   .paneSplit {
     flex: none; block-size: .75rem; min-inline-size: 0; cursor: row-resize; touch-action: none;
     background: transparent; border-block-start: 1px solid var(--st-semantic-border-subtle, #e5e7eb);
   }
-  .remote .paneSplit { block-size: 44px; display: grid; place-items: center; }
-  .remote .paneSplit::before { content: ''; width: 2.5rem; height: 4px; border-radius: 2px; background: var(--st-semantic-border-strong); }
+  .remote .paneSplit { block-size: 14px; display: grid; place-items: center; }
+  .remote .paneSplit::before { content: ''; width: 2rem; height: 3px; border-radius: 2px; background: var(--st-semantic-border-strong); }
   .paneSplit:focus-visible {
     outline: 2px solid var(--st-semantic-action-primary, #2563eb); outline-offset: -2px;
   }

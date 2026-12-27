@@ -36,6 +36,7 @@
 - [ ] Check real signed-in phone and full CI at integration.
 
 ## Plan / Todo (lot-based)
+- [x] Apply compact band spacing and test resizing, focus and search in portfolio-pane.dom.spec.ts.
 - [x] Expose independent section state, focus, split storage, search and inactive filter.
 - [x] Present compact tree rows, tool marks and measured activity with accessible names.
 - [x] Merge the SHELL conversation contract and mount at 192c44b6ae.
