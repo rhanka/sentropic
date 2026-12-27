@@ -41,11 +41,13 @@ export function release(render: string, digest: string, now = Date.now()) {
   const { env, config } = pin(deployment, 'remote', joint ? 'remote' : undefined);
   const rollout = [
     take('NetworkPolicy', 'remote'),
-    ...(joint ? ['pages-traefik-ingress', 'pages-egress', 'joint-pages-to-postgres']
+    ...(joint ? ['pages-egress', 'joint-pages-to-postgres']
       .map(name => take('NetworkPolicy', name)) : []),
     config, ...(pagesDeployment ? [pin(pagesDeployment, 'pages', 'pages').config] : []),
     take('Service', 'remote'), ...(joint ? [take('Service', 'pages')] : []),
     deployment, ...(pagesDeployment ? [pagesDeployment] : []),
+    // Keep Traefik's old 8080 allowance until the Pages Deployment is updated.
+    ...(joint ? [take('NetworkPolicy', 'pages-traefik-ingress')] : []),
   ];
   assert.equal(resources.length, 0, 'unexpected objects in the activation');
   assert.equal(config.immutable, true);
