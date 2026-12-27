@@ -24,6 +24,8 @@ import { VolatileCommands } from '../src/chat/reservations.ts';
 import { ChatViews } from '../src/chat/views.ts';
 import { settle } from './fixtures/broker/controlled-pages.ts';
 import { Clock } from './fixtures/broker/scenario.ts';
+import { phoneV2 } from './fixtures/phone-answers-v2.ts';
+import { MAX_ANSWER_WORDS_LENGTH } from '../src/ui/chat/request.ts';
 
 // The messages that the workstation, the site and the page agree on. No lane changes them alone.
 const file = readFileSync(new URL('./fixtures/ANSWER-EXAMPLES.json', import.meta.url));
@@ -422,11 +424,17 @@ test('each refusal of the workstation reaches the card it was for, and only that
     const card = cardWith(cards[which], { requestId: record.requestId, argsDigest: record.argsDigest });
     const { data: { approvalId } } = await s.shown(a, card);
     const decision = record.decision === 'allow' ? 'allow-once' : 'deny';
-    const single = record.answers?.length === 1 && record.answers[0].options.length === 1;
-    const body = { approvalId, argsDigest: record.argsDigest, decision, ...(single ? { answers: record.answers } : {}) };
+    const body = { approvalId, argsDigest: record.argsDigest, decision,
+      ...(record.answers ? { answers: record.answers } : {}), ...(record.words ? { words: record.words } : {}) };
+    // These frozen workstation refusal vectors now stop at the site's validation boundary.
+    if (['a yes without an option to a question', 'an option that is not there', 'two options for one choice',
+      'an option for a command', 'words, before the second step'].includes(name)) {
+      assert.deepEqual(await replyOf(await a.post(body)), [400, { reason: 'invalid-decision' }]);
+      assert.deepEqual([s.sent(), s.answerRows()], [[], []]);
+      return;
+    }
     assert.equal((await a.post(body)).status, 202);
-    // The site sends no words, several choices or a record without the epoch: the others are the same.
-    if (record.epoch && !record.words && (!record.answers || single)) assert.deepEqual(s.sent(), [recordOf(record)]);
+    if (record.epoch) assert.deepEqual(s.sent(), [recordOf(record)]);
     assert.equal(s.sent().length, 1);
     const metadata = { ...receipt.record.payload.data.metadata, requestId: 'another-request' };
     await a.tell({ ...receipt.record, payload: { ...receipt.record.payload, turnId: 'view:another-request',
@@ -439,6 +447,140 @@ test('each refusal of the workstation reaches the card it was for, and only that
     assert.deepEqual(s.answerRows().map(row => [row.phase, row.outcome, row.reason]),
       [['intent', undefined, undefined], ['outcome', 'refused', 'native-refusal']]);
   });
+});
+
+test('phone v2 answers are forwarded in their supplied order and text stays out of replies, audit and logs', async t => {
+  for (const { name, card, multiSelect, answers } of phoneV2.questionForms) await t.test(name, async t => {
+    const s = site(t);
+    const a = await s.reading();
+    let request = phoneV2.cards[card];
+    if (multiSelect) {
+      const input = JSON.parse(request.record.payload.data.metadata.target);
+      input.questions[0].multiSelect = true;
+      const target = JSON.stringify(input);
+      request = cardWith(request, { target, argsDigest: sha256(target) });
+    }
+    const { data: { approvalId, argsDigest, target } } = await s.shown(a, request);
+    const body = { approvalId, argsDigest, decision: 'allow-once', answers };
+    const reply = await replyOf(await a.post(body));
+    assert.deepEqual(reply, [202, { approvalId, disposition: 'pending' }]);
+    const { requestId } = request.record.payload.data.metadata;
+    assert.deepEqual(s.sent(), [{ t: 'sx.permission', sid, requestId, argsDigest, decision: 'allow', epoch,
+      grantExpiresAtMs: about.grantExpiresAtMs, answers }]);
+    const receipt = clone(yes.receipt.record);
+    receipt.payload.data.metadata.requestId = requestId;
+    await a.tell(receipt);
+    const bootstrap = await a.bootstrap();
+    assert.deepEqual(bootstrap.receipts, [{ approvalId, disposition: 'applied' }]);
+    assert.deepEqual(s.answerRows().map(row => row.phase), ['intent', 'outcome']);
+    const audit = JSON.stringify([...s.answerRows(), ...s.logs.filter(row => row.event.startsWith('sx-permission'))]);
+    for (const field of ['answers', 'words', 'options', 'byteCount', 'decision']) {
+      assert.ok(!audit.includes(JSON.stringify(field)), field);
+    }
+    const visible = JSON.stringify([reply, bootstrap, s.rows, s.logs]);
+    for (const { words } of answers) if (words) {
+      assert.ok(!target.includes(words));
+      assert.ok(!visible.includes(JSON.stringify(words).slice(1, -1)));
+    }
+  });
+});
+
+test('the broker refuses invalid free-text records before dispatch or audit', async t => {
+  const s = site(t);
+  const a = await s.reading();
+  const view = s.broker.resolveChatView(a.session, a.ref, sid);
+  assert.ok(view);
+  const answer = { options: [], words: 'A private reply' };
+  const payload = { t: 'sx.permission', requestId: yes.record.requestId, argsDigest: yes.record.argsDigest,
+    decision: 'allow', answers: [answer] } satisfies Parameters<RemoteBroker['mutateChat']>[2]['payload'];
+  const cases = {
+    'top-level words on allow': { words: answer.words },
+    'top-level words on deny': { decision: 'deny', answers: undefined, words: answer.words },
+    'nested words on deny': { decision: 'deny' },
+    'lasting allow': { decision: 'allow-always' },
+    'words mixed with option indexes': { answers: [{ ...answer, options: [0] }] },
+    'blank words': { answers: [{ ...answer, words: ' \n\t ' }] },
+    'control character': { answers: [{ ...answer, words: 'line\rbreak' }] },
+    'lone surrogate': { answers: [{ ...answer, words: '\ud800' }] },
+    'words beyond the text length limit': { answers: [{ ...answer, words: 'x'.repeat(MAX_ANSWER_WORDS_LENGTH + 1) }] },
+  };
+  for (const [name, edit] of Object.entries(cases)) {
+    const status = await s.broker.mutateChat(a.session, view, {
+      epoch, byteCount: 1,
+      payload: { ...payload, ...edit } as Parameters<RemoteBroker['mutateChat']>[2]['payload'],
+      current: () => true,
+      dispatch: () => assert.fail('a refused answer cannot be dispatched'),
+    });
+    assert.equal(status, 409, name);
+    assert.deepEqual([s.sent(), s.answerRows(), s.logs.filter(row => row.event.startsWith('sx-permission'))],
+      [[], [], []], name);
+  }
+});
+
+test('the broker budgets escaped free text with the full record and commits intent before dispatch', async t => {
+  const s = site(t);
+  const a = await s.reading();
+  const view = s.broker.resolveChatView(a.session, a.ref, sid);
+  assert.ok(view);
+  const payload = { t: 'sx.permission', requestId: yes.record.requestId, argsDigest: yes.record.argsDigest,
+    decision: 'allow' } as const;
+  const envelope = { ...payload, sid, epoch, grantExpiresAtMs: about.grantExpiresAtMs,
+    v: 1, ch: Number.MAX_SAFE_INTEGER, s: Number.MAX_SAFE_INTEGER };
+  const answers = (words: string) => [{ options: [], words }];
+  const room = 8192 - trunkRecordJcsBytes({ ...envelope, answers: answers('') }).length;
+  const words = '\n'.repeat(Math.floor((room - 1) / 2)) + 'x'.repeat((room - 1) % 2 + 1);
+  assert.equal(trunkRecordJcsBytes({ ...envelope, answers: answers(words) }).length, 8192);
+  const send = (text: string) => s.broker.mutateChat(a.session, view, {
+    epoch, byteCount: 1, payload: { ...payload, answers: answers(text) },
+    current: () => true,
+    dispatch: () => {
+      assert.deepEqual(s.answerRows().map(row => row.phase), ['intent']);
+      return () => assert.fail('the workstation link should accept the record');
+    },
+  });
+  assert.equal(await send(words + 'x'), 413);
+  assert.deepEqual([s.sent(), s.answerRows(), s.logs.filter(row => row.event.startsWith('sx-permission'))], [[], [], []]);
+  assert.equal(await send(words), 202);
+  assert.deepEqual(s.sent(), [{ ...payload, sid, epoch, grantExpiresAtMs: about.grantExpiresAtMs, answers: answers(words) }]);
+  const frame = s.frames.find(frame => frame.t === 'sx.permission');
+  assert.ok(frame);
+  assert.ok(trunkRecordJcsBytes({ ...frame, v: 1, s: Number.MAX_SAFE_INTEGER }).length <= 8192);
+});
+
+test('phone v2 validation refuses malformed answers without claiming the exact pending request', async t => {
+  const s = site(t);
+  const a = await s.reading();
+  const request = phoneV2.cards.twoQuestions;
+  const { data: { approvalId, argsDigest } } = await s.shown(a, request);
+  const answers = [{ options: [1] }, { options: [], words: 'A private reply' }];
+  const body = { approvalId, argsDigest, decision: 'allow-once', answers };
+  const bad = [
+    { answers: [] }, { answers: answers.slice(0, 1) }, { answers: [...answers, answers[0]] },
+    { answers: Array(5).fill(answers[0]) }, { answers: [{ options: [0, 0] }, answers[1]] },
+    { answers: [{ options: [0, 1] }, answers[1]] }, { answers: [{ options: [63] }, answers[1]] },
+    { answers: [{ options: Array.from({ length: 17 }, (_, i) => i) }, answers[1]] },
+    { answers: [answers[0], { options: [1], words: 'other' }] },
+    { answers: [answers[0], { options: [], words: ' \t\n' }] },
+    { answers: [answers[0], { options: [], words: 'x'.repeat(MAX_ANSWER_WORDS_LENGTH + 1) }] },
+    { answers: [answers[0], { options: [], words: 'line\rbreak' }] },
+    { answers: [answers[0], { options: [], words: '\ud800' }] },
+    { answers: [answers[0], { options: [], words: 'yes', extra: true }] },
+    { words: 'top level' }, { unknown: true }, { decision: 'deny' }, { decision: 'allow-always' },
+  ];
+  const key = (suffix: string | number) => ({ 'Idempotency-Key': '7:full-answers-0123456789-' + suffix });
+  for (const [index, edit] of bad.entries()) {
+    assert.deepEqual(await replyOf(await a.post({ ...body, ...edit }, key(index))), [400, { reason: 'invalid-decision' }], String(index));
+  }
+  assert.deepEqual(await replyOf(await a.post({ ...body, argsDigest: '0'.repeat(64) }, key('digest'))), [409, { reason: 'incomplete-request' }]);
+  // The escaped text fits by itself, but the same message with its complete wire envelope does not.
+  const wire = { t: 'sx.permission', v: 1, s: Number.MAX_SAFE_INTEGER, ch: Number.MAX_SAFE_INTEGER,
+    sid, requestId: request.record.payload.data.metadata.requestId, argsDigest, decision: 'allow' };
+  const space = 8192 - trunkRecordJcsBytes({ ...wire, answers: [answers[0], { options: [], words: '' }] }).length;
+  const big = [answers[0], { options: [], words: '\n'.repeat(Math.floor(space / 2) - 1) + 'x' }];
+  assert.deepEqual(await replyOf(await a.post({ ...body, answers: big }, key('bytes'))), [413, { reason: 'too-large' }]);
+  assert.deepEqual([s.sent(), s.answerRows()], [[], []]);
+  assert.equal((await a.post(body, key('good'))).status, 202, 'the refused inputs left the exact handle available');
+  assert.equal(s.sent().length, 1);
 });
 
 test('an unconfirmed answer is unknown, never sent twice, and only its own receipt settles it', async t => {
@@ -527,6 +669,39 @@ test('two phones, opposite choices: one record', async t => {
   assert.deepEqual(await replyOf(await a.post(allow, { 'Idempotency-Key': '7:delayed-a-0123456789abcd' })),
     [409, { reason: 'stale-request' }]);
   assert.deepEqual(s.sent(), [recordOf(yes.record)]);
+});
+
+test('a phone v2 answer needs current control and stays consumed across phones and a reconnect', async t => {
+  const s = site(t);
+  const a = s.phone('owner-a');
+  const b = s.phone('owner-b');
+  const card = phoneV2.cards.twoQuestions;
+  const answers = [{ options: [1] }, { options: [], words: 'A private reply' }];
+  for (const phone of [a, b]) {
+    await phone.bootstrap();
+    await phone.tell(capabilities.on.record);
+  }
+  const { data: mine } = await s.shown(a, card);
+  const { data: theirs } = await s.shown(b, card);
+  const body = { approvalId: mine.approvalId, argsDigest: mine.argsDigest, decision: 'allow-once', answers };
+  const headers = (at: number, name: string) => ({
+    'X-Remote-Epoch': String(at), 'Idempotency-Key': at + ':phone-v2-0123456789-' + name,
+  });
+  assert.deepEqual(await replyOf(await a.post(body, headers(epoch, 'ungranted'))), [403, { reason: 'not-controller' }]);
+  await a.take();
+  assert.equal((await a.post(body, headers(epoch, 'send'))).status, 202);
+  assert.deepEqual(await replyOf(await b.post({ ...body, approvalId: theirs.approvalId }, headers(epoch, 'other'))),
+    [409, { reason: 'already-claimed' }]);
+  a.drop();
+  a.back();
+  const reread = await a.bootstrap(true);
+  assert.deepEqual(reread.receipts, [{ approvalId: mine.approvalId, disposition: 'uncertain', reason: 'lost-link' }]);
+  await a.tell(capabilitiesWith({}, 'view:phone-v2-back'));
+  a.lose();
+  await a.take(epoch + 1);
+  assert.equal((await a.post(body, headers(epoch + 1, 'resend'))).status, 409);
+  assert.equal(s.sent().length, 1);
+  assert.deepEqual(s.sent()[0].answers, answers);
 });
 
 test('a consumed UUID cannot return on another turn after display retirement', async t => {
