@@ -138,7 +138,7 @@ it('does not replace a live address whose slot has disappeared', async () => {
 });
 
 it.each(['a1'.repeat(16), ''].flatMap(id =>
-  ['exited', 'alive', 'wrong start', 'unknown start', 'wrong pid', 'successor'].map(mode => ({ id, mode }))))(
+  ['exited', 'exited with stale address', 'alive', 'wrong start', 'unknown start', 'wrong pid', 'successor'].map(mode => ({ id, mode }))))(
   'confirms a kill racing socket teardown only for the exact worker ($mode, machine-id "$id")', async ({ id, mode }) => {
     const box = setup();
     // me() caches the machine identity. Give each case a fresh reader and keep /proc real.
@@ -170,17 +170,19 @@ it.each(['a1'.repeat(16), ''].flatMap(id =>
       writeFileSync(slot.handle.path, JSON.stringify(lock));
       expect(writeRemoteRunnerRecord(box, { pid, runnerId: 'worker', socketPath: join(box.base, 'control') })).toBe(true);
       send.mockImplementationOnce(async () => {
+        expect(() => readFileSync(remoteControlKillFlagFile(box.root), 'utf8')).not.toThrow();
         slot.handle.release();
-        control.clearRemoteRunnerRecord(box);
+        if (mode !== 'exited with stale address') control.clearRemoteRunnerRecord(box);
         if (mode === 'successor') writeRemoteRunnerRecord(box, { pid, runnerId: 'next', socketPath: join(box.base, 'next') });
         if (mode !== 'alive') child.stdin.end();
-        if (!id && mode === 'exited') await exited;
+        if (mode === 'exited with stale address' || (!id && mode === 'exited')) await exited;
         return { ok: false, op: 'stop', reason: 'socket-error' };
       });
       const result = await runner.stopDetachedRunner({ ...box, reason: 'kill' }, () => ({ killFlagFile: setRemoteControlKillFlag(box.root) }));
       expect(child.signalCode).toBeNull();
-      expect(result).toMatchObject(mode === 'exited' ? { stopped: true, via: 'socket', response: { reason: 'socket-error' } }
+      expect(result).toMatchObject(mode.startsWith('exited') ? { stopped: true, via: 'socket', response: { reason: 'socket-error' } }
         : { stopped: false, via: 'none', response: { reason: 'socket-error' } });
+      if (mode === 'exited with stale address') expect(control.readRemoteRunnerRecord(box)).toBeNull();
     } finally {
       send.mockRestore();
       child.stdin.end();
