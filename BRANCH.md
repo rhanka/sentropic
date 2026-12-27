@@ -48,7 +48,8 @@
 
 ## Plan / Todo (lot-based)
 - [x] **Lot 1** Verify scope and base Pages 03c2c0cda7. Compare stp-apps and retain stop-order-ui and step-up-recovery-ui.
-- [ ] **Lot 3** Mount the conversation slot before the first catalogue read.
+- [x] **Lot 3** Define the Svelte mount, named conversation snippet and typed registration.
+  - [ ] Wire the shell before the first catalogue read.
   - [ ] Compile one client with external CSS and verify image-contract.test.ts.
   - [ ] Bind SharedHeader and check Pages artifact-frame.test.ts.
 - [ ] **Lot 4** Check account actions, stop retry and focus in header-ui and live-shell-ui.
