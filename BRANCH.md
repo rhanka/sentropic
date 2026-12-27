@@ -70,7 +70,8 @@
 - [x] Restore the last visible share in page memory or open the only waiting session in observe mode.
 - [x] Exercise changing roles and parent links with a live draft and keep stopped sessions closed.
 - [x] Test live shell, step-up, language, site locks and workstation loss without a terminal toolbar on Remote.
-- [ ] Check direct sending, answers, session focus, pane metadata and bilingual visuals.
+- [x] Align the conductor with its guide and keep the phone conversation gutters in the approved reference.
+- [x] Pass 453 targeted Remote tests and 12 bilingual browser comparisons with the two assembly archives.
 - [x] Run 117 card cases against the shared shell including resync, held keys and all receipt orders.
 - [x] Check 54 draft, composer and session tests against the Svelte shell.
 - [x] Fence pending approvals across a replay even if both the revision and the handle repeat.
@@ -105,7 +106,7 @@
   - [x] Check pane-activity, chat-panel-shell, composer-wired and message-actions DOM suites and candidate pack.
 - [x] Lot 6 — Connect live and older messages, copying, draft reuse and send/interrupt.
   - [x] Check chat-thread, chat-composer, chat-drafts, chat-ui and ui-language.
-  - [ ] Recheck terminal-ui with the locked DOM and conversation-head session focus with SHELL.
+  - [x] Recheck terminal-ui with the locked DOM and conversation-head session focus with SHELL.
 - [x] Lot 7 — Show only qualified requests and confirmed answers.
   - [x] Check chat-answers-ui, chat-request and card interactions with pending and stale data.
   - [ ] Enable grouped responses only after the reviewed server decoder lands.
