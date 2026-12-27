@@ -58,3 +58,4 @@
 - [x] Project annotations in the shell without disclosing saved content to the document.
 - [x] Add the localized compact composer, preview and element checklist.
 - [x] Keep geometry in SVG attributes under the shell policy.
+- [x] Bind selection, author grants, release reset and post lifecycle.
