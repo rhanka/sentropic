@@ -260,13 +260,9 @@ test('reader creates, displays, closes and reopens a thread on a published page 
     assert.equal(await viewerPage.getByRole('button', { name: 'Reopen', exact: true }).count(), 0);
     assert.equal(await viewerPage.getByLabel('Reply to thread').count(), 0);
 
-    // M4: with a French locale the shell chrome follows the locale — the
-    // composer carries the current-user label `Vous` — while the design
-    // system chrome stays English (DS gap: CommentLayer/ThreadPanel/
-    // CommentThread/CommentComposer expose no locale or label props for
-    // these strings in 0.58.0; only CommentComposer's own
-    // placeholder/submitLabel/cancelLabel/label are settable, and only
-    // through a custom composer snippet).
+    // The comments follow the language of the header: the design-system
+    // components have English text only, the build translates it
+    // (shell/svelte/comment-labels.mjs).
     const frPage = await openPagesBrowser(t, address.port, commenter, undefined, 'fr');
     // R3-N3: the 5xx watch covers the French-locale context too.
     const frErrors: { url: string; status: number }[] = [];
@@ -276,12 +272,31 @@ test('reader creates, displays, closes and reopens a thread on a published page 
     const frHeading = frPage.frameLocator('iframe.published-page').getByRole('heading', { name: 'Published page' });
     await frPage.goto(`${site}/p/${artifactId}`);
     await frHeading.waitFor({ timeout: 30_000 });
-    await frPage.getByRole('button', { name: 'Add comment' }).click();
+    await frPage.getByRole('button', { name: 'Ajouter un commentaire' }).click();
+    await frPage.getByText('Choisissez un bloc de la page', { exact: false }).waitFor();
     await frHeading.click();
     await frPage.getByText('Vous', { exact: true }).waitFor({ timeout: 15_000 });
-    // DS-gap witness: the composer placeholder is still the DS English
-    // default even under a French locale.
-    assert.equal(await frPage.getByPlaceholder(/Add a comment/).count(), 1);
+    const frComposer = frPage.getByRole('dialog', { name: 'Ajouter un commentaire' });
+    assert.equal(await frComposer.getByPlaceholder('Votre commentaire…').count(), 1);
+    assert.equal(await frComposer.getByRole('button', { name: 'Commenter', exact: true }).count(), 1);
+    await frComposer.getByRole('button', { name: 'Annuler', exact: true }).click();
+    // Nothing English is left in the comments: list, thread, reply, close, badge and accessible names.
+    const english = /\b(Comments?|Threads?|Resolved?|Reopen|Reply|Open|Mine|Edit|Delete|Cancel|Close|unread|Add|on behalf|submit)\b/;
+    const review = frPage.locator('.reader-review');
+    const words = () => review.evaluate((root) => [...root.querySelectorAll('*')].flatMap((node) => [
+      ...['aria-label', 'placeholder', 'title'].map((name) => node.getAttribute(name) ?? ''),
+      ...[...node.childNodes].filter(({ nodeType }) => nodeType === 3).map(({ textContent }) => textContent ?? ''),
+    ]).map((text) => text.trim()).filter(Boolean));
+    const noEnglish = async () => assert.deepEqual((await words()).filter((text) => english.test(text)), []);
+    await frPage.getByRole('button', { name: /^Commentaires/ }).click();
+    await frPage.getByRole('heading', { name: 'Commentaires' }).waitFor();
+    for (const name of [/^Tous/, /^Ouverts/, /^Fermés/, /^Les miens/]) assert.equal(await review.getByRole('button', { name }).count(), 1, String(name));
+    await noEnglish();
+    await frPage.locator('button.st-review-panel__thread-card').first().click();
+    await review.getByRole('button', { name: 'Fermer le fil', exact: true }).waitFor();
+    for (const name of ['Répondre', 'Tous les fils', 'Fermer les commentaires']) assert.equal(await review.getByRole('button', { name, exact: true }).count(), 1, name);
+    await review.getByText('Ouvert', { exact: true }).waitFor();
+    await noEnglish();
 
     // Framecheck evidence: create (3 posts), close and reopen (2 lifecycle
     // posts), the polish re-resolve and reopen (2 more lifecycle posts), one
