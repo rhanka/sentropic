@@ -107,6 +107,7 @@ import {
   handleH2aRun,
   recordMcpRunDelegation,
   recordMcpRunDelegationAsync,
+  resolveCentralCliPath,
   type H2aRunDelegation,
   type H2aRunRequest,
   type H2aRunExecutor
@@ -445,8 +446,13 @@ export function createMcpRunExecutor(
   root: string,
   delegationEnv: Readonly<NodeJS.ProcessEnv> = process.env,
   callerWorkspace?: string,
+  centralLaunch?: { requesterPath?: string },
 ): H2aRunExecutor {
   return async request => {
+    const spawnEnv = delegationEnv === process.env ? process.env : { ...process.env, ...delegationEnv };
+    const resolution = centralLaunch && resolveCentralCliPath(request, spawnEnv, centralLaunch.requesterPath);
+    if (resolution?.failure) return resolution.failure;
+    const launchPath = resolution?.launchPath;
     // The journal may already hold child and brief admissions. Only a refusal
     // from this preflight proves that neither launcher could have started.
     // PORT-EDGE: inject (P8)
@@ -476,7 +482,6 @@ export function createMcpRunExecutor(
     const addedPaths = preflightResult?.trustedWorkspacesAdded ?? [];
     const needsCallerGrant = request.profile === "agy" && preflightResult?.coverage === "caller-workspace" && Boolean(resolvedCaller);
     const effectiveRequest = needsCallerGrant ? { ...request, callerWorkspace: resolvedCaller } : { ...request, callerWorkspace: undefined };
-    const spawnEnv = delegationEnv === process.env ? process.env : { ...process.env, ...delegationEnv };
     const writeOverrideAudit = (status: "started" | "failed" | "error", outcomeCode?: string) => {
       if (addedPaths.length === 0) return;
       const now = new Date().toISOString();
@@ -500,17 +505,38 @@ export function createMcpRunExecutor(
     let outcome: unknown;
     try {
       outcome = (request.profile !== "vibe" || !request.headless)
-        ? await executeH2aRunWithAsyncSpawn(effectiveRequest, undefined, undefined, spawnEnv)
+        ? await executeH2aRunWithAsyncSpawn(effectiveRequest, undefined, undefined, spawnEnv, launchPath)
         : await (async () => {
-            if (typeof runtime.launchVibeHeadless !== "function") throw new Error("h2a_run: runtime does not support headless Vibe");
-            return runtime.launchVibeHeadless({
-              ...effectiveRequest, detached: true, delegationEnv,
+            const launchVibe = runtime.launchVibeHeadless;
+            if (typeof launchVibe !== "function") throw new Error("h2a_run: runtime does not support headless Vibe");
+            const previousPath = process.env.PATH;
+            let dispatching = true;
+            let pathChanged = false;
+            const start = () => launchVibe({
+              ...effectiveRequest, detached: true,
+              delegationEnv: launchPath === undefined ? delegationEnv : { ...delegationEnv, PATH: launchPath },
               liveSessions: lane => liveWorkspaceSessions(root, lane)
-            }, (lane, main) => authorizeMcpVibeDelegation(root, lane, main, effectiveRequest.delegation), pid => {
+            }, (lane, main) => {
+              authorizeMcpVibeDelegation(root, lane, main, effectiveRequest.delegation);
+              if (launchPath === undefined) return;
+              // The runtime authorizes synchronously, then copies process.env
+              // into the supervisor at spawn, before its first await.
+              if (!dispatching) throw new Error("h2a_run: runtime cannot apply the headless Vibe launch PATH");
+              process.env.PATH = launchPath;
+              pathChanged = true;
+            }, pid => {
               if (!effectiveRequest.launchAuthority) return;
               const startTime = observeProcess(pid).startTime;
               if (Number.isSafeInteger(startTime)) effectiveRequest.launchAuthority.onSpawn({ ...currentIdentity(), pid, startTime });
             });
+            try { return start(); }
+            finally {
+              dispatching = false;
+              if (pathChanged) {
+                if (previousPath === undefined) delete process.env.PATH;
+                else process.env.PATH = previousPath;
+              }
+            }
           })();
     } catch (error) {
       try { writeOverrideAudit("error"); } catch { /* preserve launch error */ }
