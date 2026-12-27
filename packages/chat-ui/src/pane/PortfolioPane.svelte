@@ -1,10 +1,15 @@
 <script lang="ts">
-  import { Drawer, NavShell, PanelSection, PanelStack } from '@sentropic/design-system-svelte';
+  import { tick, untrack } from 'svelte';
+  import SquarePen from '@lucide/svelte/icons/square-pen';
+  import Search from '@lucide/svelte/icons/search';
+  import PanelLeftClose from '@lucide/svelte/icons/panel-left-close';
+  import X from '@lucide/svelte/icons/x';
+  import { Drawer, NavShell, PanelSection, PanelStack, Switch, OverflowMenu, Input } from '@sentropic/design-system-svelte';
   import PaneActivity from './PaneActivity.svelte';
   import PaneTree from './PaneTree.svelte';
   import { PANE_SPLIT_MAX, PANE_SPLIT_MIN, PANE_SPLIT_STEP, clampSplit, loadSplit, saveSplit, splitFromPointer } from './split.js';
   import type { PortfolioPaneProps } from './props.js';
-  let { layout, drawerOpen = true, onDrawerClose, nodes, expanded = [], selectedKey = null, onToggle, onSelect,
+  let { layout, answerPanel, splitStorage, openSections = $bindable(['portfolios', 'activity']), onClose, onNew, onSearch, onExpandAll, onInactive, showInactive, drawerOpen = true, onDrawerClose, nodes, expanded = [], selectedKey = null, onToggle, onSelect,
     onOpenConversation, openOnActivate, scope, scopeLabel, activeTab, decisions, tracking, sourceState = 'ready',
     words, emptyLabel, legend, omittedLabel, onTabChange, onAnswer, onOpenDossier, onRetry }: PortfolioPaneProps = $props();
   const title = $derived(words?.title ?? 'Portfolios');
@@ -14,8 +19,37 @@
   // the `--pane-split` custom property; the height formula and clamp live in
   // the stylesheet below, so no inline sizing declaration is needed.
   const activityId = $props.id();
-  let split = $state(loadSplit());
+  let split = $state(untrack(() => loadSplit(splitStorage)));
+  const divided = $derived(openSections.includes('portfolios') && openSections.includes('activity'));
+  let portfolios: { focus(): void };
+  let activitySection: { focus(): void };
 
+  export async function focusSection(target: 'portfolios' | 'activity' | 'search') {
+    const id = target === 'search' ? 'portfolios' : target;
+    if (!openSections.includes(id)) openSections = [...openSections, id];
+    if (target === 'search') searching = true;
+    await tick();
+    if (target === 'search') paneEl?.querySelector<HTMLInputElement>('input[type="search"]')?.focus();
+    else (id === 'activity' ? activitySection : portfolios)?.focus();
+  }
+
+  let searching = $state(false);
+  let query = $state('');
+  $effect(() => {
+    if (layout === 'drawer' && !drawerOpen) {
+      if (query) onSearch?.('');
+      searching = false;
+      query = '';
+    }
+  });
+  function changeSearch() {
+    if (!searching) void focusSection('search');
+    else { searching = false; query = ''; onSearch?.(''); void tick().then(() => paneEl?.querySelector<HTMLButtonElement>("button.search")?.focus()); }
+  }
+  let treeScroll = 0;
+  function restoreTree(element: HTMLElement) {
+    void tick().then(() => { element.scrollTop = treeScroll; });
+  }
   let paneEl: HTMLElement | undefined = $state();
   let drag: { top: number; height: number; initial: number; id: number } | null = null;
   function onSplitKeyDown(event: KeyboardEvent): void {
@@ -27,7 +61,7 @@
     else return;
     event.preventDefault();
     split = clampSplit(next);
-    saveSplit(split);
+    saveSplit(split, splitStorage);
   }
   function onSplitPointerDown(event: PointerEvent): void {
     const rect = paneEl?.getBoundingClientRect();
@@ -45,28 +79,66 @@
   function onSplitPointerUp(event: PointerEvent): void {
     if (!drag || drag.id !== event.pointerId) return;
     if (event.type === 'pointercancel') split = drag.initial;
-    else if (drag.initial !== split) saveSplit(split);
+    else if (drag.initial !== split) saveSplit(split, splitStorage);
     drag = null;
     try { (event.currentTarget as HTMLElement | null)?.releasePointerCapture?.(event.pointerId); } catch { /* capture already released */ }
   }
 </script>
 
+{#snippet tools()}
+  {#if words && onClose}
+    <div class="actions">
+      {#if searching}
+        <Input size="sm" type="search" aria-label={words.search} placeholder={words.search} bind:value={query}
+          oninput={(event) => onSearch?.(event.currentTarget.value)}
+          onkeydown={(event) => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); changeSearch(); } }} />
+        <button class="end" type="button" onclick={changeSearch} aria-label={words.close}><X size={16}/></button>
+      {:else}
+        {#if onNew}<button type="button" onclick={onNew}><SquarePen size={15}/>{words.newSession}</button>{/if}
+        {#if onSearch}<button class="search" type="button" onclick={changeSearch}><Search size={15}/>{words.search}</button>{/if}
+        <button class="end" type="button" onclick={onClose} title={words.close} aria-label={words.close}><PanelLeftClose size={17}/></button>
+      {/if}
+    </div>
+  {/if}
+{/snippet}
 {#snippet tree()}
-  <div data-zone="tree" class="paneTree">
+  <div data-zone="tree" use:restoreTree onscroll={e=>treeScroll=e.currentTarget.scrollTop} class="paneTree">
     {#if !nodes.length && emptyLabel}<p>{emptyLabel}</p>{/if}
     <PaneTree {words} {nodes} {expanded} {selectedKey} {onToggle} {onSelect} {onOpenConversation} {openOnActivate} />
     {#if omittedLabel}<p>{omittedLabel}</p>{/if}
     {#if legend}<p class="st-chatSessionList__legend">{legend}</p>{/if}
   </div>
+  {#if onInactive && words?.inactive}
+    <div class="inactive"><Switch label={words.inactive} checked={showInactive} onchange={event => onInactive?.(event.currentTarget.checked)} /></div>
+  {/if}
 {/snippet}
 {#snippet activity()}
-  <div id={activityId} data-zone="activity" class="paneActivity">
+  <div id={activityId} data-zone="activity" class="paneActivity" class:reply={!!answerPanel}>
+    {#if answerPanel}{@render answerPanel()}{:else}
     <PaneActivity {words} {scope} {scopeLabel} {activeTab} {decisions} {tracking} {sourceState} {onTabChange} {onAnswer} {onOpenDossier} {onRetry} />
+    {/if}
   </div>
 {/snippet}
 {#snippet chrome()}
   {#if words}
-    {@render tree()}
+    {@render tools()}
+    <PanelStack shape="independent" banded bind:openSections {label}>
+      <PanelSection compact id="portfolios" label={title} bind:this={portfolios}>
+        {#snippet actions()}
+          {#if onExpandAll && words}
+            <OverflowMenu label={title} triggerLabel={words.more} dense
+              items={[{label:words.expandAll ?? 'Expand all',value:'all'},{label:words.collapseAll ?? 'Collapse all',value:'none'}]}
+              onselect={value => { if (value === 'all') void focusSection('portfolios'); onExpandAll?.(value === 'all'); }} />
+          {/if}
+        {/snippet}
+        {@render tree()}
+      </PanelSection>
+      {#if divided}{@render splitter()}{/if}
+      <PanelSection compact id="activity" label={words.activityTabs ?? words.decisions + ' / ' + words.tracking}
+        bind:this={activitySection} basis={divided ? (answerPanel ? 'min(56cqh, 29rem)' : split + 'cqh') : undefined}>
+        {@render activity()}
+      </PanelSection>
+    </PanelStack>
   {:else}
     <PanelStack shape="split-primary" primary="portfolios" label="Portfolios">
       <PanelSection id="portfolios" label="Portfolios">
@@ -75,13 +147,22 @@
     </PanelStack>
   {/if}
 {/snippet}
-{#snippet paneFooter()}
+{#snippet splitter()}
   <!-- A focusable ARIA window splitter is interactive and reports the size of the region it controls. -->
   <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions (WAI-ARIA window splitter pattern) -->
   <div role="separator" aria-controls={activityId} aria-valuetext={split + '%'} tabindex="0" aria-orientation="horizontal" aria-label={words?.resize ?? "Redimensionner la zone d'activité"}
     aria-valuemin={PANE_SPLIT_MIN} aria-valuemax={PANE_SPLIT_MAX} aria-valuenow={split} class="paneSplit"
     onkeydown={onSplitKeyDown} onpointerdown={onSplitPointerDown} onpointermove={onSplitPointerMove} onpointerup={onSplitPointerUp} onpointercancel={onSplitPointerUp}></div>
+{/snippet}
+{#snippet paneFooter()}
+  {@render splitter()}
   {@render activity()}
+{/snippet}
+{#snippet navigation()}
+  <NavShell variant="rail" title={onClose || layout === 'drawer' ? undefined : title} {label}
+    flush={!!words} footer={words ? undefined : paneFooter}>
+    {@render chrome()}
+  </NavShell>
 {/snippet}
 
 {#if layout === 'drawer'}
@@ -89,29 +170,13 @@
     inside this positioned pane (no private-DOM reach). Fullscreen uses rail chrome;
     the host places it beside the conversation (F9 deferral, recorded in the PR #1104 body). -->
   <div data-layout="drawer" class="pane" class:remote={Boolean(words)} bind:this={paneEl} style:--pane-split={split}>
-    <Drawer open={drawerOpen} contained side="left" {title} onclose={() => onDrawerClose?.()}>
-      {#snippet children()}
-        <NavShell variant="rail" {label}>
-          {#snippet children()}
-            {@render chrome()}
-          {/snippet}
-          {#snippet footer()}
-            {@render paneFooter()}
-          {/snippet}
-        </NavShell>
-      {/snippet}
+    <Drawer open={drawerOpen} fullBleed={!!onClose} contained side="left" {title} onclose={() => onDrawerClose?.()}>
+      {@render navigation()}
     </Drawer>
   </div>
 {:else}
   <div data-layout={layout} class="pane" class:remote={Boolean(words)} bind:this={paneEl} style:--pane-split={split}>
-    <NavShell variant="rail" {title} {label}>
-      {#snippet children()}
-        {@render chrome()}
-      {/snippet}
-      {#snippet footer()}
-        {@render paneFooter()}
-      {/snippet}
-    </NavShell>
+    {@render navigation()}
   </div>
 {/if}
 
