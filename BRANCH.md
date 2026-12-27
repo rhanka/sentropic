@@ -14,6 +14,7 @@
 - **Allowed Paths (implementation scope)**:
   - `BRANCH.md`
   - `.h2a/REPORT-LAUNCH-ENV2.md`
+  - `.h2a/REPORT-LAUNCH-ENV3.md`
   - `packages/cluster-mesh/**`
   - `package-lock.json`
   - `packages/remote/package.json`
