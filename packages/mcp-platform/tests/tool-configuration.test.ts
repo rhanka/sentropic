@@ -112,8 +112,8 @@ const consumerDigest = computeCompatibilityDigest(manifest);
 // algorithm or fixture change fails these before it can drift silently.
 const GOLDEN_MANIFEST_DIGEST = '1b3514cd8e7d0991f9dadc4061da7950a04f2bcf655c4be0f04b4bee28a8ea4d';
 // Version-bound synthetic configuration receipt; Immo wire fixtures remain unchanged.
-const GOLDEN_PAYLOAD_DIGEST = 'cee4194447b080a3ab6e039fc73c91562943ba20c2df1ad43d333e242a377696';
-const GOLDEN_COMPILED_DIGEST = '41d17de6bb07714a05c2de1629c0ee553eebc9e3ca8e0bf5259e4e0c1e078111';
+const GOLDEN_PAYLOAD_DIGEST = '71615cbaf181be84841e200983918f46ce669e2b0b130fa6f9b58ecb2163a457';
+const GOLDEN_COMPILED_DIGEST = '211e08c17cdc130ead509e020e558f7757069abae646530ddfeac611df34101f';
 
 function buildSnapshot(): ApprovedToolSnapshot {
   const revision = 'rev-1';

@@ -3,7 +3,7 @@ import { hasLivePresenceOwner } from "../local-files/presence.js";
 import { observeProcess } from "../handover/admission.js";
 import { createLocalStore } from "../local-files/store.js";
 import { legacyPathWorkspaceId } from "../identity/workspace-id.js";
-import { readTrustMachineId, resolveLocalRepoBinding } from "../onboarding-core.js";
+import { readTrustMachineId, resolveLocalRepoBinding, safeRealpath, type LocalRepoBinding } from "../onboarding-core.js";
 import { claimJournal, foldActiveClaims, isPreCutoffRow, isQualifiedLegacyClaim, LEGACY_CLAIM_ASSURANCE, normalizeGitCommonDir, rowMatchesGitCommonDir, type ConductorSeatAssurance } from "./claims.js";
 import { isLegacyClaimSupersededByGrant, resolveActiveOperatorGrant } from "./operator-seat-grant.js";
 import type { H2ASession } from "../../session.js";
@@ -77,6 +77,51 @@ function liveOwner(session: H2ASession, bootId: string | null | undefined, bootT
   return hasLivePresenceOwner(session, epoch) && (seen === undefined || session.startTime === undefined || seen === session.startTime);
 }
 
+/** A read may select a clone from a matching main-worktree folder. Never rewrite a presence or a write. */
+export function verifiedConductorRoot(workspaceId: string, binding: LocalRepoBinding | undefined): string | undefined {
+  return binding && !binding.isLinkedWorktree && canonicalAddress(binding.workspaceId) === canonicalAddress(workspaceId)
+    ? binding.repoMainRoot : undefined;
+}
+
+export function conductorRootForPath(workspaceId: string, path?: string): string | undefined {
+  if (typeof path !== "string" || !path) return undefined;
+  return verifiedConductorRoot(workspaceId, resolveLocalRepoBinding(path, readTrustMachineId() ?? ""));
+}
+
+export function isDurableWorkspaceId(id: string): boolean {
+  return /^ws:[a-f0-9]{64}$/i.test(id);
+}
+
+/** Advisory routing needs a local clone or, for a legacy ID, a holder in the same folder. */
+export function laneConductor({ workspacePath, ...opts }: ConductorForOptions, sessions: readonly H2ASession[]): string | null {
+  if (!workspacePath) return null;
+  const workspaceId = canonicalAddress(opts.workspaceId);
+  if (isDurableWorkspaceId(workspaceId)) {
+    const repoRoot = conductorRootForPath(workspaceId, workspacePath);
+    return repoRoot ? conductorFor({ ...opts, workspacePath: repoRoot }).conductor : null;
+  }
+  const path = safeRealpath(workspacePath);
+  if (!path) return null;
+  const { conductor } = conductorFor(opts);
+  if (!conductor) return null;
+  return sessions.some(s => s.mirroredAt === undefined && s.workspace?.path &&
+    canonicalAddress(s.instance) === canonicalAddress(conductor) && canonicalAddress(s.workspace.id) === workspaceId &&
+    safeRealpath(s.workspace.path) === path && liveOwner(s, opts.bootId, opts.bootTimeMs))
+    ? conductor : null;
+}
+
+/** Infer scope only. Eligibility still checks each original presence path. */
+export function uniqueConductorPath(workspaceId: string, sessions: readonly H2ASession[]): string | undefined {
+  const paths = new Set(sessions.map(s => s.workspace?.path));
+  let root: string | undefined;
+  for (const path of paths) {
+    const verified = conductorRootForPath(workspaceId, path);
+    if (!verified || (root && root !== verified)) return undefined;
+    root = verified;
+  }
+  return root;
+}
+
 export function conductorFor(opts: ConductorForOptions): ConductorResolution {
   const { root, expiryMs, now, bootId, bootTimeMs } = opts;
   const targetId = canonicalAddress(opts.workspaceId);
@@ -90,10 +135,9 @@ export function conductorFor(opts: ConductorForOptions): ConductorResolution {
   });
 
   const empty = { workspaceId: targetId, conductor: null, claimedBy: null, candidates: [], live: false };
-  const durable = /^ws:[a-f0-9]{64}$/.test(targetId);
+  const durable = isDurableWorkspaceId(targetId);
   const local = sessions.filter(s => s.mirroredAt === undefined && s.workspace?.id && canonicalAddress(s.workspace.id) === targetId && liveOwner(s, bootId, bootTimeMs));
-  const paths = new Set(local.map(s => s.workspace?.path));
-  const requested = opts.workspacePath ?? (paths.size === 1 ? local[0].workspace?.path : undefined);
+  const requested = opts.workspacePath ?? (durable && !opts.gitCommonDir ? uniqueConductorPath(targetId, local) : undefined);
   const binding = durable && requested ? resolveLocalRepoBinding(requested, readTrustMachineId() ?? "") : undefined;
   const common = normalizeGitCommonDir(opts.gitCommonDir) ?? binding?.gitCommonDir;
   if (opts.gitCommonDir !== undefined && !normalizeGitCommonDir(opts.gitCommonDir)) return empty;

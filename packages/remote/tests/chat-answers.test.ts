@@ -869,19 +869,6 @@ test('a link that goes quiet, or a workstation without room for the receipt, tak
     assert.deepEqual((await a.bootstrap()).receipts, [withHandle(yes.receipt.bootstrap, approvalId)]);
     assert.deepEqual(s.sent(), [recordOf(yes.record)]);
   });
-  await t.test('a message is refused the same way and leaves after the page reads', async t => {
-    const s = site(t);
-    const a = await s.reading(capabilitiesWith({ literalInput: 'installed-qualified', readyForInput: true }));
-    await a.unread(...Array.from({ length: 7 }, (_, i) => busy(i)));
-    const message = { content: 'Merci, continue.' };
-    assert.deepEqual(await replyOf(await a.post(message, { 'Idempotency-Key': '7:crossed-message-0123456' }, messagesPath)),
-      [503, { reason: 'unavailable' }]);
-    assert.equal(s.inputs().length, 0);
-    a.feed().drain(Infinity);
-    await tick();
-    assert.equal((await a.post(message, { 'Idempotency-Key': '7:crossed-message-0123457' }, messagesPath)).status, 202);
-    assert.equal(s.inputs().length, 1);
-  });
   await t.test('one record arriving between two pulls of a drained page does not refuse its tap', async t => {
     const s = site(t);
     const a = await s.reading();
@@ -1022,6 +1009,8 @@ test('after a cut, a request that still waits comes back as a new card answered 
 
 test('stops, latches, withdrawal, an old epoch or revision, a gap and an expired card refuse without sending', async t => {
   const ways: Record<string, [(s: Site, a: Phone) => unknown, unknown[], Record<string, string>?]> = {
+    'signed-out socket with previously verified claims': [(s, a) => s.broker.logout(a.session.siteSessionId, a.session.expiresAt),
+      [403, { reason: 'view' }]],
     'kill switch': [s => s.broker.killAll(), [403, { reason: 'view' }]],
     // A latch takes the conversation from the phone with the control: no view is left to answer from.
     'kill latch': [s => s.controlState.restrict('killed'), [403, { reason: 'view' }]],

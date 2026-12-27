@@ -53,6 +53,9 @@ export function subjectOf(args: string): string | undefined {
 export function threadView(parent: HTMLElement, older: (byHand: boolean) => void, answer: () => void, choose: (request: Permission, value: string) => void = () => {}) {
   const doc = parent.ownerDocument;
   const thread = element(parent, 'st-chat-thread');
+  const historyStatus = Object.assign(doc.createElement('span'), { className: 'st-visually-hidden' });
+  historyStatus.setAttribute('role', 'status');
+  parent.append(historyStatus);
   const numbers = new Map<string, string>();
   const unfolded = new Set<string>();
   const asked = new Map<string, { readonly from: string; readonly args: readonly ChatArgument[] }>();
@@ -165,10 +168,11 @@ export function threadView(parent: HTMLElement, older: (byHand: boolean) => void
       return [now.message];
     });
     drawn = kept;
+    const history = next.older === 'refused' ? t(doc, 'chat.olderUnavailable') : '';
+    if (historyStatus.textContent !== history) historyStatus.textContent = history;
     thread.assign({
       label: t(doc, 'pane.conversation'), messages: shown, loadingOlder: next.older === 'loading',
       hasOlder: next.older === 'unknown' ? undefined : !['none', 'refused'].includes(next.older),
-      olderNotice: next.older === 'refused' ? t(doc, 'chat.olderNone') : '',
       labels: {
         latest: t(doc, 'chat.latest'), newActivity: t(doc, 'chat.new'), loadingOlder: t(doc, 'chat.olderLoading'),
         older: t(doc, next.older === 'failed' ? 'chat.olderFailed' : 'chat.older'),

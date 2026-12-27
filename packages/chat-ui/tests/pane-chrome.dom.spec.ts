@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import PortfolioPane from '../src/pane/PortfolioPane.svelte';
+import type { PaneItem } from '../src/pane/props.js';
 import type { PaneRow } from '../src/pane/types.js';
 
 const PKG_ROOT = resolve(__dirname, '..');
@@ -47,6 +48,42 @@ function expectCleanInlineStyles(root: HTMLElement, tree: HTMLElement, activity:
 }
 
 describe('PortfolioPane', () => {
+  const agent: PaneItem = {
+    ...nodes[0], key: 'agent-a', kind: 'agent', label: 'Agent A', role: 'builder',
+  };
+
+  it('selects the agent scope on row activation by default', async () => {
+    const onSelect = vi.fn();
+    const onOpenConversation = vi.fn();
+    render(PortfolioPane, { ...base, layout: 'rail', nodes: [agent], onSelect, onOpenConversation });
+
+    await fireEvent.click(screen.getByText(agent.label));
+    expect(onSelect.mock.calls).toEqual([[agent.key]]);
+    expect(onOpenConversation).not.toHaveBeenCalled();
+
+    await fireEvent.click(screen.getByRole('button', { name: /conversation/i }));
+    expect(onOpenConversation.mock.calls).toEqual([[agent.key]]);
+    expect(onSelect.mock.calls).toEqual([[agent.key]]);
+  });
+
+  it('selects the session scope before opening when row activation opts in', async () => {
+    const actions: string[] = [];
+    const session = { ...agent, role: null, renderSession: vi.fn() };
+    render(PortfolioPane, {
+      ...base, layout: 'rail', nodes: [session], openOnActivate: true,
+      words: {
+        title: 'Sessions', navigation: 'Sessions', expand: 'Expand', collapse: 'Collapse',
+        open: 'Open', resize: 'Resize', decisions: 'Decisions', tracking: 'Tracking',
+        decisionsUnavailable: 'Decisions unavailable', trackingUnavailable: 'Tracking unavailable',
+      },
+      onSelect: key => actions.push(`select ${key}`),
+      onOpenConversation: key => actions.push(`open ${key}`),
+    });
+
+    await fireEvent.click(screen.getByRole('button', { name: session.label }));
+    expect(actions).toEqual([`select ${session.key}`, `open ${session.key}`]);
+  });
+
   // Harness limit (probed 01/12): this jsdom pipeline injects zero stylesheets
   // (document.styleSheets is empty) and computes no layout, so no px assertion is
   // possible here. These tests pin the stylesheet hooks instead: pane-owned classes,
@@ -146,6 +183,8 @@ describe('split separator interactions', () => {
   it('exposes the separator with its 20-50 band and current value', () => {
     render(PortfolioPane, { ...base, layout: 'rail' });
     const separator = screen.getByRole('separator');
+    expect(document.getElementById(separator.getAttribute('aria-controls')!)?.dataset.zone).toBe('activity');
+    expect(separator.getAttribute('aria-valuetext')).toBe('30%');
     expect(separator.getAttribute('aria-valuemin')).toBe('20');
     expect(separator.getAttribute('aria-valuemax')).toBe('50');
     expect(separator.getAttribute('aria-valuenow')).toBe('30');
@@ -190,6 +229,7 @@ describe('split separator interactions', () => {
   });
   it('remembers the proportion across mounts', async () => {
     const first = render(PortfolioPane, { ...base, layout: 'rail' });
+    expect(localStorage.getItem('sentropic.chat-ui.pane.split')).toBeNull();
     expect(screen.getByRole('separator').getAttribute('aria-valuenow')).toBe('30');
     await fireEvent.keyDown(screen.getByRole('separator'), { key: 'ArrowUp' });
     await fireEvent.keyDown(screen.getByRole('separator'), { key: 'ArrowUp' });
@@ -218,4 +258,19 @@ describe('chrome switching', () => {
     expect(screen.getByRole('button', { name: 'opendb' }).getAttribute('aria-current')).toBe('true');
   });
 });
+});
+
+it('starts Remote activity open when its sources are unavailable', async () => {
+  const words = {
+    title: '', navigation: 'Sessions', resize: 'Resize', expand: 'Expand', collapse: 'Collapse', open: 'Open',
+    decisions: 'Decisions', tracking: 'Tracking', activityTabs: 'Decisions and tracking',
+    decisionsUnavailable: 'Decisions unavailable', trackingUnavailable: 'Tracking unavailable',
+  };
+  const props = { ...base, layout: 'rail' as const, decisions: [], tracking: [], sourceState: 'unavailable' as const, words };
+  const view = render(PortfolioPane, props);
+  expect(zones(view).activity.hidden).toBe(false);
+  expect(screen.getByRole('separator').getAttribute('aria-valuenow')).toBe('30');
+  expect(screen.getByRole('status').textContent).toBe(words.decisionsUnavailable);
+  await view.rerender({ ...props, tracking });
+  expect(zones(view).activity.hidden).toBe(false);
 });

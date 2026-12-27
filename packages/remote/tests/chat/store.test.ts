@@ -86,6 +86,28 @@ test('gap fences late records, requires a fresh snapshot and reanchors on its re
   assert.equal(feed.snapshot(6, true).length, 1);
 });
 
+test('each permission capability is required even when the request carries an ID', () => {
+  for (const bit of ['permissionResponse', 'completePermissionContext']) {
+    const feed = makeFeed();
+    feed.receive(status(1, 'capabilities', { ...caps.payload.data.metadata, [bit]: 'unavailable' }), 0);
+    feed.receive(request, 1);
+    assert.equal(feed.pending(2)[0].approvalId, undefined, bit);
+  }
+});
+
+test('a lagging view cannot offer another request before the producer revision its peer saw', () => {
+  const feed = makeFeed();
+  feed.receive(caps, 0);
+  feed.receive(request, 1);
+  feed.hear({ kind: 'revision', producer: 'node', revision: 2 });
+  assert.equal(feed.pending(2)[0].approvalId, undefined);
+  feed.receive({ ...request, cliSeq: 3, payload: { ...request.payload, sequence: 2 } }, 3);
+  assert.equal(feed.pending(4)[0].approvalId, undefined);
+  feed.receive({ ...caps, producer: 'replacement' }, 5);
+  feed.receive({ ...request, producer: 'replacement' }, 6);
+  assert.match(String(feed.pending(7)[0].approvalId), /^[A-Za-z0-9_-]{32}$/);
+});
+
 test('a byte-limited bootstrap keeps current capabilities and removes old conversation data', () => {
   const feed = makeFeed();
   feed.receive(caps, 0);

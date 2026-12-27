@@ -1,8 +1,7 @@
-import { chatSessionList } from './chat-session-list.ts';
 import { chatThread } from './chat-thread.ts';
 import type { Win } from './drawn.ts';
 
-const ELEMENTS = { 'st-chat-session-list': chatSessionList, 'st-chat-thread': chatThread };
+const ELEMENTS = { 'st-chat-thread': chatThread };
 
 /**
  * Registers the elements that this page calls: without them a session cannot open. One that is already

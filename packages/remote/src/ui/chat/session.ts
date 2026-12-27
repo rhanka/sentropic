@@ -1,6 +1,6 @@
 import { setText } from '../i18n/text.ts';
 import type { Questions, openTerminal } from '../terminal/view.ts';
-import { answers } from './answers.ts';
+import { sessionAnswers } from './answers.ts';
 import { commands } from './commands.ts';
 import { controls } from './controls.ts';
 import type { Draft } from './drafts.ts';
@@ -53,7 +53,7 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
   const feed = conversationFeed({ sid, fetcher, changed, receipt: heard });
   /** The requests that wait. Of what was asked before a cut, nobody knows whether it still does. */
   const asking = (messages: readonly Message[]) => stateNow(!messages.length) === 'live' && !feed.reading ? requestsOf(current(messages.at(-1))) : [];
-  const given = answers(sid, fetcher, terminal, () => ({
+  const given = sessionAnswers(sid, fetcher, terminal, () => ({
     requests: parent.closest('[hidden], [inert]') ? [] : asking(feed.messages).filter(feed.takes), revision: feed.capabilities?.revision,
   }), draw);
   const log = threadView(parent, (byHand) => void feed.askOlder(byHand), answer, given.choose);
@@ -91,13 +91,16 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
   }
 
   /** What the page says above the turns: nothing while they come. */
-  function say(state: FeedState, messages: readonly Message[]) {
+  function say(state: FeedState, empty: boolean) {
+    banner.toggleAttribute('data-empty', empty);
     // A refusal has its own sentence at the top of the page, and nothing is on its way any more.
-    if (state === 'live' && given.detachedUnknown(messages.flatMap(message =>
+    if (terminal.snapshot().refused) banner.textContent = '';
+    else if (state === 'live' && given.detachedUnknown(feed.messages.flatMap(message =>
       message.blocks.filter((block): block is Permission => block.type === 'permission')))) setText(banner, 'chat.answer.uncertain');
-    else if ((state === 'live' && messages.length) || terminal.snapshot().refused) banner.textContent = '';
+    else if (state === 'live' && !empty) banner.textContent = '';
+    else if (state === 'live' && waiting()) setText(banner, 'chat.feed.waiting');
     else if (state === 'live' && feed.reading) setText(banner, 'chat.feed.connecting');
-    else setText(banner, `chat.feed.${state === 'connecting' && messages.length ? 'offline' : state}`);
+    else setText(banner, `chat.feed.${state === 'connecting' && !empty ? 'offline' : state}`);
   }
 
   function draw() {
@@ -112,9 +115,9 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
     if (state !== 'live') actions.freeze();
     // A cut is not an answer: what is on screen stays there.
     if (state !== 'connecting' && state !== 'offline') available = state === 'live';
-    say(state, messages);
+    say(state, !messages.length);
     log.keep(undefined, () => log.render({ messages, agent: agent(), working: turn !== undefined, older, requests, answerable, given: given.of }));
-    panel.render(state === 'closed');
+    panel.render(state === 'closed', !messages.length && banner.textContent !== '');
     panes(available, requests.length);
     clearTimeout(expiry);
     const next = Math.min(...requests.map(({ expiresAt }) => expiresAt));
@@ -145,8 +148,6 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
       const cut = available && (feed.state === 'connecting' || feed.state === 'offline');
       return { shown: asked(feed.messages.at(-1)), all: asked(feed.last), coming: feed.coming, cut };
     },
-    /** Only giving control back opens the field again. */
-    get reacquires() { return actions.blocked() === 'reacquire'; },
     /** The page knows that this session has no conversation. One that is on its way is not missing. */
     get none() { return stateNow(!feed.messages.length) === 'unavailable'; },
     /** The page knows that nothing waits for the person. A cut says nothing of it. */

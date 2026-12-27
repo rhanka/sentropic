@@ -30,6 +30,7 @@ export class ChatFeed implements Peer {
   readonly #deadlines = new Map<string, { readonly deadline: number; readonly turn: string }>();
   #late: Match[] = [];
   #capabilities?: Entry;
+  #peerRevision?: { producer: string; revision: number };
   #fencedEpoch?: number;
   #closed = false;
   #reason = 'connecting';
@@ -77,7 +78,7 @@ export class ChatFeed implements Peer {
     this.sid = sid;
     this.store = store;
     // Read the map itself: the journal asks while it trims, and `pending` trims through it.
-    store.waiting = now => [...this.#pending.values()].filter(item => item.deadline > now).map(item => item.entry);
+    store.waiting = now => [...this.#pending.values()].filter(item => item.requestId && item.deadline > now).map(item => item.entry);
   }
 
   get closed() { return this.#closed; }
@@ -157,6 +158,14 @@ export class ChatFeed implements Peer {
     for (const pending of this.#pending.values()) this.withdraw(pending);
   }
 
+  #canOffer() {
+    const caps = this.capabilities;
+    const peer = this.#peerRevision;
+    return this.reason === 'live' && caps?.completePermissionContext === qualified &&
+      caps.permissionResponse === qualified && typeof caps.revision === 'number' &&
+      (!peer || peer.producer !== this.store.head.producer || caps.revision >= peer.revision);
+  }
+
   /**
    * Another view of this session instance saw the request claimed, replaced, ended or a newer
    * capability revision. Its own closure may come later or never: withdraw the handle now. A
@@ -165,6 +174,10 @@ export class ChatFeed implements Peer {
   hear(change: OfferChange) {
     if (this.closed) return;
     if (change.kind === 'revision') {
+      if (this.store.head.producer && this.store.head.producer !== change.producer) return;
+      if (this.#peerRevision?.producer !== change.producer || change.revision > this.#peerRevision.revision) {
+        this.#peerRevision = change;
+      }
       const revision = this.capabilities?.revision;
       if (typeof revision === 'number' && revision < change.revision) this.invalidate();
       return;
@@ -184,8 +197,7 @@ export class ChatFeed implements Peer {
 
   /** Reconsider only suppressed offers that still belong to the current qualified snapshot. */
   restore(now: number) {
-    if (this.closed || this.reason !== 'live' || this.capabilities?.completePermissionContext !== qualified ||
-        this.capabilities.permissionResponse !== qualified) return;
+    if (this.closed || !this.#canOffer()) return;
     for (const item of this.pending(now)) {
       if (item.approvalId || !item.requestId) continue;
       const { streamId, data } = item.entry.event;
@@ -259,7 +271,7 @@ export class ChatFeed implements Peer {
       if (this.#capabilities && revision !== this.capabilities?.revision) {
         this.#fencedEpoch = this.controllerEpoch?.();
       }
-      if (typeof revision === 'number') this.told?.({ kind: 'revision', revision });
+      if (typeof revision === 'number') this.told?.({ kind: 'revision', producer: source.producer, revision });
       if (revision !== this.capabilities?.revision || event.data.structuredDeltas !== 'installed-qualified' ||
           event.data.permissionResponse !== 'installed-qualified' ||
           event.data.completePermissionContext !== 'installed-qualified') this.invalidate();
@@ -289,7 +301,8 @@ export class ChatFeed implements Peer {
       const place = event.streamId + ' ' + id;
       const expiresAt = Number(event.data.expiresAt);
       const kept = this.#deadlines.get(place)?.deadline ?? Infinity;
-      const deadline = Math.min(kept, this.#pending.get(id)?.deadline ?? Infinity, expiresAt);
+      const previous = this.#pending.get(place);
+      const deadline = Math.min(kept, previous?.deadline ?? Infinity, expiresAt);
       this.#deadlines.delete(place);
       this.#deadlines.set(place, { deadline, turn: event.streamId });
       if (this.#deadlines.size > DEADLINES) this.#deadlines.delete(this.#deadlines.keys().next().value!);
@@ -301,25 +314,23 @@ export class ChatFeed implements Peer {
       // answer stays held while it is told open: a page that comes back after a cut, or another
       // phone, is never offered to answer it twice.
       const answered = this.claimed?.({ messageId: event.streamId, displayId: id, requestId, expiresAt }, now) ?? false;
-      if (requestId !== undefined && this.reason === 'live' &&
-          this.capabilities?.completePermissionContext === qualified &&
-          this.capabilities.permissionResponse === qualified) {
+      if (requestId !== undefined && this.#canOffer()) {
         item.requestId = requestId;
         if (!answered) item.approvalId = randomBytes(24).toString('base64url');
       }
-      const previous = this.#pending.get(id);
       if (previous) this.withdraw(previous);
-      this.#pending.set(id, item);
+      this.#pending.set(place, item);
       this.told?.({ kind: 'card', messageId: event.streamId, displayId: id, sequence: event.sequence });
     }
     if (state === 'approval_resolved') {
-      const resolved = this.#pending.get(String(displayId));
-      const ended = resolved?.entry.event.streamId === event.streamId && resolved.requestId ? [resolved.requestId] : [];
-      if (resolved?.entry.event.streamId === event.streamId) {
+      const place = event.streamId + ' ' + String(displayId);
+      const resolved = this.#pending.get(place);
+      const ended = resolved?.requestId ? [resolved.requestId] : [];
+      if (resolved) {
         this.withdraw(resolved);
-        this.#pending.delete(String(displayId));
+        this.#pending.delete(place);
       }
-      this.#deadlines.delete(event.streamId + ' ' + String(displayId));
+      this.#deadlines.delete(place);
       this.retired?.(event.streamId, String(displayId), ended);
     }
     if (event.eventType === 'done') {

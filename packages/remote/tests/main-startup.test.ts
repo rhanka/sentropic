@@ -487,6 +487,7 @@ test('should keep recovery reachable and notify the page when the audit probe co
               meshId: 'remote-preprod',
               tenantId: 'sentropic',
               userId: 'owner-sub',
+              passkeyVerified: true,
             }
           : null,
     },
@@ -587,7 +588,7 @@ test('should keep recovery reachable and notify the page when the audit probe co
   const sendTrunk = trunk.send;
   const waitTrunk = trunk.wait;
 
-  // Connect browser, open terminal, acquire control with step-up.
+  // Connect browser, open terminal, acquire control from the sign-in session.
   const browserWs = new WebSocket(`ws://127.0.0.1:${ports.publicPort}/ws/v1`, { headers: { origin, cookie } });
   t.after(() => browserWs.terminate());
   const browserReceived: Record<string, unknown>[] = [];
@@ -636,26 +637,6 @@ test('should keep recovery reachable and notify the page when the audit probe co
   await waitBrowser((r) => r.t === 'term.opened');
 
   sendBrowser({ t: 'term.ctl', ch: 2, sid: 'sess-1', generation: 1, incarnation: 'inc-1', action: 'acquire' });
-  const chal = await waitBrowser((r) => r.t === 'term.ctl.state' && r.state === 'refused-step-up-required');
-  armedProof = {
-    jti: '11111111-2222-4333-8444-555555555599',
-    siteSessionId: 'site-1',
-    userId: 'owner-sub',
-    purpose: 'operate-acquire',
-    expiresAtMs: clock.now() + 300_000,
-    authorizationExpiresAtMs: clock.now() + 3_600_000,
-    // SAT-03: the exact fresh-passkey ACR plus hwk/user/mfa AMR are mandatory.
-    acr: passkeyFreshAcr,
-    amr: ['hwk', 'user', 'mfa'],
-    authTime: Math.floor(clock.now() / 1000),
-    issuedAtMs: clock.now(),
-    meshId: 'remote-preprod',
-    tenantId: 'sentropic',
-  };
-  sendBrowser({
-    t: 'term.ctl', ch: 2, sid: 'sess-1', generation: 1, incarnation: 'inc-1',
-    action: 'acquire', acquireChallengeId: chal.acquireChallengeId,
-  });
   await waitTrunk((r) => r.t === 'term.ctl' && r.action === 'acquire');
   sendTrunk({ t: 'term.ctl.state', ch: trunkCh, sid: 'sess-1', generation: 1, incarnation: 'inc-1', state: 'granted', epoch: 1 });
   await waitBrowser((r) => r.t === "term.ctl.state" && r.state === "granted");
@@ -694,11 +675,11 @@ test('should keep recovery reachable and notify the page when the audit probe co
     r.t === 'conn.state' && r.mode === 'full');
   assert.equal(reopened.controlGrant, false);
   // r4 §4.3.5 / §4.3.8 M8: the transition into audit-unavailable invalidated the
-  // connection grant, and audit recovery does NOT restore it. The saturation
-  // fence also closed the trunk link and unmapped the browser channel, so the
-  // workstation reconnects (the re-admitted link re-opens the terminal
-  // mapping) before the re-acquire mints a FRESH ceremony (new challenge) and
-  // forwards nothing to the trunk.
+  // connection grant, and audit recovery does NOT restore it by itself. The
+  // saturation fence also closed the trunk link and unmapped the browser
+  // channel, so the workstation reconnects (the re-admitted link re-opens
+  // the terminal mapping) before an explicit re-acquire re-issues the grant
+  // from the still-live sign-in session and forwards it to the trunk.
   const trunk2 = await openTrunk();
   const reopen = await trunk2.wait((r) => r.t === 'term.open');
   trunk2.send({
@@ -708,16 +689,15 @@ test('should keep recovery reachable and notify the page when the audit probe co
   await waitBrowser((r) => r.t === 'term.opened' && browserReceived.filter((x) => x.t === 'term.opened').length >= 2);
 
   sendBrowser({ t: 'term.ctl', ch: 2, sid: 'sess-1', generation: 1, incarnation: 'inc-1', action: 'acquire' });
-  const fresh = await waitBrowser((r) =>
-    r.t === 'term.ctl.state' && r.state === 'refused-step-up-required' &&
-    typeof r.acquireChallengeId === 'string' && r.acquireChallengeId !== chal.acquireChallengeId);
-  assert.ok(fresh.acquireChallengeId, 'a fresh ceremony is issued, the spent grant is not resurrected');
-  await new Promise((resolve) => setTimeout(resolve, 50));
+  await trunk2.wait((r) => r.t === 'term.ctl' && r.action === 'acquire');
   assert.equal(
     trunk2.received.filter((r) => r.t === 'term.ctl' && r.action === 'acquire').length,
-    0,
-    'zero new acquire forwarded after the audit-unavailable transition',
+    1,
+    'the re-acquire is forwarded only after audit recovery re-issues the grant',
   );
+  const reGranted = await waitBrowser((r) => r.t === 'conn.state' && r.controlGrant === true &&
+    browserReceived.indexOf(r) >= beforeProbe);
+  assert.equal(reGranted.controlFromSiteSession, true);
 });
 
 test('r4 §3.5 D6: /healthz/control carries the full r4 control-plane fields (decimal-string generations) and the clean-stop marker is forbidden while a restriction is unpersisted', async (t) => {
@@ -1053,6 +1033,7 @@ async function runtimeWithFakeGeneration(
   t: { after: (fn: () => unknown) => void },
   v1ExpiresAtMs: number,
   initialRow: Partial<RuntimeGenRow> = {},
+  env: Record<string, string> = {},
 ) {
   const clock = new Clock();
   clock.advance(nowMs);
@@ -1070,7 +1051,7 @@ async function runtimeWithFakeGeneration(
     sample: () => ({ bootTimeMs: 1_000 + (clock.now() - nowMs), utcMs: clock.now(), utcErrorBoundMs: 100 }),
   };
   const controlStateStore = new InMemoryControlStateStore({ now: () => clock.now() });
-  const config = readMondayServerConfig(mondayEnv({ REMOTE_V1_EXPIRES_AT: new Date(v1ExpiresAtMs).toISOString() }), {
+  const config = readMondayServerConfig(mondayEnv({ REMOTE_V1_EXPIRES_AT: new Date(v1ExpiresAtMs).toISOString(), ...env }), {
     readCredential: readFakeCredential, now: () => nowMs,
   });
   const deps: MondayRuntimeDeps = {
@@ -1086,6 +1067,25 @@ async function runtimeWithFakeGeneration(
   t.after(async () => { const stopping = runtime.stop(); clock.advance(5_000); await stopping; });
   const flush = () => new Promise((r) => setTimeout(r, 0));
   return { runtime, clock, row, controlStateStore, heartbeatFailure, auditEvents, qualifiedClock, flush };
+}
+
+for (const setting of [undefined, 'off'] as const) {
+  test(`the trunk hello ${setting ? 'drops' : 'offers'} the link question with REMOTE_TRUNK_LINK_QUERY ${setting ?? 'unset'}`, async (t) => {
+    const { runtime, clock, flush } = await runtimeWithFakeGeneration(t, Date.parse(validExpiresAt), {},
+      setting ? { REMOTE_TRUNK_LINK_QUERY: setting } : {});
+    for (let i = 0; i < 8; i++) { clock.advance(1_500); await flush(); }
+    const peer = new RuntimePeer();
+    assert.ok(runtime.trunk.dial(new Request('https://preprod.remote.sent-tech.ca/trunk/v1', { headers: upgradeHeaders }), peer));
+    const hello = peer.last('hello');
+    assert.equal(hello.linkQuery, setting ? undefined : 1);
+    const asked = { nodeId: 'ws-1', enrolmentRef: 'remote-pinned-node', protocolVersions: [1, 2], clientTime: hello.serverTime };
+    const signature = sign(null, canonicalBytes({ t: 'link.query', nonce: hello.nonce, meshId: hello.meshId,
+      endpoint: hello.endpoint, tenantId: hello.tenantId, serverTime: hello.serverTime, ...asked }), ed25519.privateKey).toString('base64');
+    peer.send({ v: 1, t: 'link.query', ch: 0, s: 1, ...asked, signature });
+    await flush();
+    if (setting) assert.equal(peer.last('err').code, 'unexpected-record-before-active');
+    else assert.equal(peer.last('link.state').state, 'clear');
+  });
 }
 
 test('losing the qualified clock records the cause on the lease receipt', async t => {
@@ -1370,4 +1370,60 @@ test('R2 fix3 m3-r2: explicit hardExpiry:false wins over the clock fallback in t
   );
   assert.deepEqual(peer.closeCodes, [1008]);
   assert.equal(controlStateStore.snapshot().mode, 'active', 'silence is not an unclean restart');
+});
+
+test('fix A: the broker label adopts only committed generations, never an unpersisted memory restriction', async (t) => {
+  const clock = new Clock();
+  const store = new InMemoryControlStateStore({ now: clock.now });
+  const adopted: number[] = [];
+  const generation = fakeClaimedBrokerGeneration(clock);
+  const adopt = generation.adoptStateGeneration.bind(generation);
+  await liveRuntime(t, {}, undefined, {
+    clock, controlStateStore: store,
+    brokerGeneration: { ...generation, adoptStateGeneration: (n: number) => { adopted.push(n); adopt(n); } },
+  });
+  adopted.length = 0;
+  store.setDbAvailable(false);
+  await store.restrict('quarantined', { reason: 'test' });
+  assert.deepEqual(adopted, [], 'an unpersisted local transition never reaches ready or renewal');
+  store.setDbAvailable(true);
+  await store.restrict('killed', { reason: 'owner-kill' });
+  const stopped = store.snapshot().stateGeneration;
+  assert.deepEqual(adopted, [stopped]);
+  assert.equal(generation.state().stateGeneration, stopped);
+});
+
+test('§4 retry: a released order is lifted under a later stop, current orders need a confirmed read', async (t) => {
+  const clock = new Clock();
+  const store = new InMemoryControlStateStore({ now: clock.now });
+  const live = await liveRuntime(t, {}, undefined, { clock, controlStateStore: store });
+  const stop = async (id: string) => {
+    const reply = await live.request('/api/v1/kill', { method: 'POST', headers: { 'Idempotency-Key': id } });
+    return { status: reply.status, retryAfter: reply.headers.get('retry-after'), body: await reply.json() as Record<string, unknown> };
+  };
+  const a = 'order-aaaaaaaaaaaaaaaa';
+  const b = 'order-bbbbbbbbbbbbbbbb';
+  const c = 'order-cccccccccccccccc';
+  assert.equal((await stop(a)).status, 200);
+  const stopped = store.snapshot().stateGeneration;
+  assert.equal((await store.permit('reactivate', stopped, 'other', undefined, 'release-aaaaaaaaaaaa')).ok, true);
+  // An older site stops again without a receipt.
+  store.mergeRow({ killed: true, state_generation: stopped + 2, control_orders: {
+    [a]: store.receipt(a)!, 'release-aaaaaaaaaaaa': store.receipt('release-aaaaaaaaaaaa')! } });
+  const lifted = await stop(a);
+  assert.equal(lifted.status, 409);
+  assert.deepEqual(lifted.body, { code: 'order-lifted', orderId: a, fenced: true, persisted: false, enforced: false, ok: false,
+    stateGeneration: String(stopped + 2) });
+  assert.equal(store.snapshot().stateGeneration, stopped + 2, 'a known retired order has no effect');
+  // A release receipt is never a stop.
+  assert.equal((await stop('release-aaaaaaaaaaaa')).body.code, 'order-conflict');
+  // Two stops after the same release are both current.
+  assert.equal((await stop(b)).status, 200);
+  assert.equal((await stop(c)).status, 200);
+  assert.equal((await stop(b)).status, 200);
+  assert.equal(store.snapshot().orderId, c);
+  // Without a confirmed read, a known current order is pending, never done.
+  t.mock.method(store, 'refresh', async () => false);
+  const pending = await stop(b);
+  assert.deepEqual([pending.status, pending.retryAfter, pending.body.code, pending.body.persisted], [503, '2', 'stop-pending', false]);
 });

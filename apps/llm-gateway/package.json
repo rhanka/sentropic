@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "description": "Private standalone LLM gateway process: composes @sentropic/llm-gateway through one cluster-mesh registry and namespace module. Not published.",
-  "license": "MIT",
+  "license": "Apache-2.0",
   "scripts": {
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "lint": "eslint \"src/**/*.ts\" \"tests/**/*.ts\"",

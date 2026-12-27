@@ -1,0 +1,5 @@
+{"step_index":0,"type":"SYSTEM_MESSAGE","source":"SYSTEM_SDK","status":"DONE","content":"hidden preamble"}
+{"step_index":1,"type":"USER_INPUT","source":"USER_EXPLICIT","status":"DONE","content":"<USER_REQUEST>Hello Antigravity</USER_REQUEST><ADDITIONAL_METADATA>hidden environment</ADDITIONAL_METADATA>"}
+{"step_index":2,"type":"PLANNER_RESPONSE","source":"MODEL","status":"DONE","content":"Hello from Antigravity","thinking":"hidden reasoning"}
+{"step_index":3,"type":"GENERIC","source":"MODEL","status":"DONE","content":"orphan result"}
+{"step_index":4,"type":"USER_INPUT","source":"USER_IMPLICIT","status":"DONE","content":"hidden implicit input"}

@@ -5,6 +5,8 @@ import {
 } from 'node:fs';
 import { mkdir, rmdir, stat, statfs } from 'node:fs/promises';
 import { join } from 'node:path';
+import type { Binding } from './adapters/contract.js';
+import type { ClaudeSource } from './claude-session.js';
 
 /** The sender and local control verbs run under the same account on the same
  * Linux workstation. No transcript, name, path or credentials go into a pin.
@@ -17,7 +19,10 @@ const prefix = () => `.sentropic-sx-${process.getuid!()}.`;
 
 export type Current = () => boolean;
 export type Dispatch = (current: Current) => void;
-export type Handoff = (dispatch: Dispatch) => Promise<void>;
+/** The same source must pass the revision's read gate and its withdrawal-pinned
+ * enqueue gate. Null is reserved for discovery and content-free capabilities. */
+export type CaptureSource = (ClaudeSource & { readonly cached?: true }) | Binding;
+export type Handoff = (dispatch: Dispatch, source: CaptureSource | null) => Promise<void>;
 
 export const WITHDRAWAL_PENDING =
   'The withdrawal is in force. Only confirmation from a pending sender is missing. Retry the command to confirm.';
