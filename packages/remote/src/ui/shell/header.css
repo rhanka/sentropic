@@ -106,3 +106,15 @@
   outline: 2px solid var(--st-semantic-border-interactive);
   outline-offset: -2px;
 }
+.remote-pane.noRequests [data-panel-section-id=activity] { display: none; }
+.remote-pane :has(> .paneSplit) > [data-panel-section-id=activity][style] {
+  flex-basis: calc(var(--pane-split, 30) * 1cqh) !important;
+}
+.remote-pane .paneActivity.reply { height: 100%; padding: 0 .75rem; }
+.remote-request {
+  width: 100%; display: flex; gap: .375rem; align-items: center; min-height: 44px;
+  font: 450 .875rem/1.35 var(--st-font-sans); color: inherit; padding: 0; cursor: pointer;
+  text-align: start; background: transparent;
+}
+.remote-request > span:nth-child(2) { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.remote-request:hover { background: var(--st-component-selectableRow-hoverBackground); }

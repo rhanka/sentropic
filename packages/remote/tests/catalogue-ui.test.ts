@@ -84,14 +84,14 @@ test('session navigation retains focus and marks only the selected workstation a
   same(fixture.root.ownerDocument.activeElement, updated());
   assert.equal(signOf(updated()), 'idle');
   updated().click();
-  assert.equal(fixture.surfaces.length, 1, 'the selected row opens its terminal');
+  assert.equal(fixture.surfaces.length, 1, 'the selected row opens one channel');
   socket.emit(opened);
   assert.equal(updated().getAttribute('aria-current'), 'true');
   assert.equal(fixture.root.querySelectorAll('[aria-current]').length, 1);
-  assert.ok(fixture.root.querySelector('main#main-panel #terminal-panel section.st-panelSection'));
-  same(fixture.root.ownerDocument.activeElement, button(fixture.root, 'Back to the sessions'));
-  button(fixture.root, 'Close terminal').click();
-  same(fixture.root.ownerDocument.activeElement, updated());
+  assert.ok(fixture.root.querySelector('main#main-panel #conversation:not([hidden])'));
+  assert.equal(fixture.root.querySelector('#terminal-panel'), null);
+  updated().click();
+  assert.equal(fixture.surfaces.length, 1);
   same(fixture.root.querySelector('[aria-current]'), updated());
 });
 
@@ -214,7 +214,7 @@ test('a session that ends keeps its row and its last words, says so, and does no
   assert.equal(f.surfaces.length, 2);
 });
 
-test('the terminal is headed by the name of the list, never by an identifier', async t => {
+test('the conversation is headed by the name of the list, never by an identifier', async t => {
   const f = browserFixture();
   const app = mountRemote(f.root, f);
   t.after(async () => { app.dispose(); await f.window.happyDOM.close(); });
@@ -226,7 +226,7 @@ test('the terminal is headed by the name of the list, never by an identifier', a
   socket.emit(snapshotEnd(2, 'desk', 'a'));
   openConversation(f.root, 'Weekly report').click();
   socket.emit({ ...opened, sid });
-  const heading = f.root.querySelector<HTMLElement>('#terminal-heading')!;
+  const heading = f.root.querySelector<HTMLElement>('.remote-name')!;
   assert.deepEqual([heading.textContent, heading.title], ['Weekly report', 'Weekly report']);
   assert.doesNotMatch(f.root.innerHTML, new RegExp(sid.slice(0, 8)), 'the identifier is nowhere on the page');
   // A person names the session while it is open.
@@ -338,4 +338,25 @@ test('published parents nest only within one workstation and workspace, regardle
   assert.doesNotMatch(f.root.textContent!, /Shared sessions/);
   button(f.root, 'reviewer · Read').click();
   assert.equal(f.root.querySelector('.remote-name')?.getAttribute('title'), 'reviewer · Read');
+});
+
+test('Decisions opens only shared waiting sessions and folds on the last resolution', async t => {
+  const f = browserFixture();
+  const app = mountRemote(f.root, f);
+  t.after(async () => { app.dispose(); await f.window.happyDOM.close(); });
+  const [socket] = f.sockets;
+  socket.ready();
+  const waiting = { ...work, workStatus: 'waiting' };
+  const other = { ...waiting, name: 'Unavailable', sid: 'other', operable: false };
+  socket.emit(snapshotPart(1, 'desk', 'a', [waiting, other]));
+  socket.emit({ ...snapshotEnd(2, 'desk', 'a'), totalRows: 2 });
+  const decisions = () => [...f.root.querySelectorAll<HTMLButtonElement>('.remote-request')];
+  assert.equal(decisions().length, 1);
+  assert.match(decisions()[0].textContent!, /Build review/);
+  decisions()[0].click();
+  assert.equal(socket.sent.filter(frame => frame.t === 'term.open' && frame.sid === work.sid).length, 1);
+  socket.emit({ t: 'cat.delta', ch: 1, catSeq: 3, nodeId: 'desk', upserts: [work], removes: [] });
+  assert.equal(decisions().length, 0);
+  assert.equal(f.root.querySelector('[role=separator]'), null);
+  assert.doesNotMatch(f.root.textContent!, /Decisions unavailable|Tracking unavailable/);
 });
