@@ -20,7 +20,7 @@ export function bounds(boxes){
     height:Math.max(...boxes.map(b=>b.top+b.height))-top}
 }
 
-export function pathOf(root,node){
+export function pathOf(root,node,positions){
   const parts=[]
   while(node && node!==root){
     const tag=node.localName
@@ -32,9 +32,12 @@ export function pathOf(root,node){
       node=host
       continue
     }
-    let index=1
-    for(let prev=node.previousElementSibling;prev;prev=prev.previousElementSibling)
-      if(prev.localName===tag) index++
+    let index=positions?.get(node)
+    if(!index){
+      index=1
+      for(let prev=node.previousElementSibling;prev;prev=prev.previousElementSibling)
+        if(prev.localName===tag) index++
+    }
     parts.unshift(tag+':nth-of-type('+index+')')
     if(node.parentNode.host) parts.unshift('>>>')
     node=node.parentElement || node.parentNode.host
@@ -103,6 +106,7 @@ export function snapshot(root){
   // Bound visible content before measuring boxes. The deadline also covers
   // checking skipped siblings, even if none of them consume the element cap.
   const skipped=new WeakSet()
+  const positions=new WeakMap()
   const deadline=performance.now()+24
   let nodes=0, elements=0, chars=0
   function check(){
@@ -126,18 +130,28 @@ export function snapshot(root){
     chars+=node.nodeType===3 ? node.length : (node.id?.length||0)
     if(chars>500000) throw new RangeError('Text budget')
     if(node.shadowRoot) count(node.shadowRoot,depth+1)
-    for(let child=node.firstChild;child;child=child.nextSibling) count(child,depth+1)
+    // Count siblings once per snapshot. Even hidden siblings affect nth-of-type.
+    let counts
+    for(let child=node.firstChild;child;child=child.nextSibling){
+      if(child.nodeType===1){
+        counts??=new Map()
+        const index=(counts.get(child.localName)||0)+1
+        counts.set(child.localName,index)
+        positions.set(child,index)
+      }
+      count(child,depth+1)
+    }
   }
   try{
     count(root,0)
-    return measure(root,check,skipped)
+    return measure(root,check,skipped,positions)
   }catch{
     // A partial view can make a duplicate look unique.
     return {root,items:[],byNode:new Map(),origin:{left:0,top:0},limited:true}
   }
 }
 
-function measure(root,check,skipped){
+function measure(root,check,skipped,positions){
   const origin=root.getBoundingClientRect()
   const items=[], byNode=new Map(), tables=new Map()
   function visit(node){
@@ -147,11 +161,11 @@ function measure(root,check,skipped){
     const role=roleOf(node,children,root)
     const box=boxOf(node,origin)
     if(role && box.width && box.height){
-      const item={node,role,box,text:labelOf(node),path:pathOf(root,node),id:node.id}
+      const item={node,role,box,text:labelOf(node),path:pathOf(root,node,positions),id:node.id}
       if(role==='table' && node.rows) tables.set(node,tableGrid(node,check))
       const table=node.closest('table')
       const cell=tables.get(table)?.get(node)
-      if(cell) item.table={...cell,path:pathOf(root,table)}
+      if(cell) item.table={...cell,path:pathOf(root,table,positions)}
       items.push(item)
       byNode.set(node,item)
     }

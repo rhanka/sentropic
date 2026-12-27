@@ -62,7 +62,7 @@
     },
     reveal: (id: string) => {
       const handle = attached.findIndex(row => row.threadId === id);
-      if (handle >= 0 && handle < 128) (enhanced ?? source)?.reveal(handle);
+      if (handle >= 0 && (handle < 128 || (enhanced && anchors.has(id)))) (enhanced ?? source)?.reveal(handle);
     },
   });
   setContext("pages-review", (key?: string) => {
