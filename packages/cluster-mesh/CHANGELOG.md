@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Verify the original detached Remote runner’s exit after a lost stop reply and report live or unconfirmed outcomes with the socket error code when available.
+
 ## 0.55.2
 
 - Bind Remote conversation consent to the selected tool and source. Require a current matching owner for live reads of a pinned Claude conversation.

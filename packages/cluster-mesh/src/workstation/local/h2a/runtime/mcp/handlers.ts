@@ -81,6 +81,7 @@ import { runRemoteControlVerb, runRemoteControlVerbAsync } from "../remote-agent
 import { resolveNodeKeyDir } from "../remote-agent/keyring.js";
 import { remoteLinkGate } from "../remote-agent/link-port.js";
 import {
+  captureDetachedRunnerStopTarget,
   reachDetachedRunnerOff,
   reachDetachedRunnerStatus,
   reachDetachedRunnerStop
@@ -2151,6 +2152,7 @@ export async function handleRemoteKillAsync(
 ): Promise<McpToolResult | McpErrorResult> {
   try {
     const address = remoteToolAddress(root);
+    const target = captureDetachedRunnerStopTarget(address);
     const result = runRemoteControlVerb("kill", {
       root,
       configDir: address.configDir,
@@ -2158,8 +2160,8 @@ export async function handleRemoteKillAsync(
       isInteractive: false
     });
     if (!result.ok && result.reason !== "deny-unconfirmed") return { error: result.message };
-    const runner = await reachDetachedRunnerStop("kill", address);
-    if (!result.ok) return { error: result.message };
+    const runner = await reachDetachedRunnerStop("kill", address, target);
+    if (!result.ok) return { error: result.message, runner };
     return { ...result, runner };
   } catch (err) {
     return safeError(err);
