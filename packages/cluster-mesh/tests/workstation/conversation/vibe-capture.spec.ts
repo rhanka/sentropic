@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
-import { chmod, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, lstat, mkdir, mkdtemp, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { describe, expect, it } from 'vitest';
 import { read } from '../../../src/workstation/conversation/adapters/vibe/files.js';
+import { fileKey } from '../../../src/workstation/conversation/transcript-file.js';
 import { envelope, fixture, message, nativeId, root } from './vibe-capture-fixture.js';
 
 describe('Vibe durable conversation capture', () => {
@@ -130,15 +131,35 @@ describe('Vibe durable conversation capture', () => {
     const file = join(directory, 'publication');
     const symlinked = join(directory, 'link');
     try {
+      const store = { directory, storeKey: fileKey(await lstat(directory, { bigint: true })) };
       await writeFile(file, 'safe\n', { mode: 0o600 });
-      await expect(read(file, 5, signal)).resolves.toMatchObject({ bytes: Buffer.from('safe\n') });
-      await expect(read(file, 4, signal)).rejects.toThrow('limit');
+      await expect(read(file, 5, signal, store)).resolves.toMatchObject({ bytes: Buffer.from('safe\n') });
+      await expect(read(file, 4, signal, store)).rejects.toThrow('limit');
       await symlink(file, symlinked);
-      await expect(read(symlinked, 5, signal)).rejects.toThrow('access-refused');
+      await expect(read(symlinked, 5, signal, store)).rejects.toThrow('access-refused');
       await chmod(file, 0o644);
-      await expect(read(file, 5, signal)).rejects.toThrow('not private');
+      await expect(read(file, 5, signal, store)).rejects.toThrow('not private');
     } finally {
       await rm(directory, { recursive: true, force: true });
     }
+  });
+
+  it('rejects a different store occupying the same path for one publication read', async () => {
+    const base = await mkdtemp(join(tmpdir(), 'vibe-store-'));
+    const directory = join(base, 'selected');
+    const path = join(directory, 'CURRENT');
+    const signal = new AbortController().signal;
+    try {
+      await mkdir(directory);
+      await writeFile(path, 'original', { mode: 0o600 });
+      const store = { directory, storeKey: fileKey(await lstat(directory, { bigint: true })) };
+      await rename(directory, join(base, 'original'));
+      await mkdir(directory);
+      await writeFile(path, 'different', { mode: 0o600 });
+      await expect(read(path, 32, signal, store)).rejects.toThrow('store changed');
+      await rename(directory, join(base, 'other'));
+      await rename(join(base, 'original'), directory);
+      expect((await read(path, 32, signal, store))?.bytes.toString()).toBe('original');
+    } finally { await rm(base, { recursive: true, force: true }); }
   });
 });

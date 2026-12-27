@@ -51,9 +51,11 @@ it.each(['gemini', 'agy'] as const)('binds %s only to an independently selected 
     await box.witness({ ...event, rootConversationId: 'another-root' });
     expect(await box.selection()).toBeNull();
   }
-  await box.witness(event);
+  await box.witness({ ...event, text: 'unapproved hook body' });
   const selected = await box.selection();
-  expect(selected).toMatchObject({ tool, owner: { path, fileKey: `${dev}:${ino}` } });
+  expect(JSON.stringify(selected)).not.toContain('unapproved hook body');
+  const { birthtimeNs } = await stat(path, { bigint: true });
+  expect(selected).toMatchObject({ tool, owner: { path, fileKey: `${dev}:${ino}:${birthtimeNs}` } });
   if (tool === 'agy') {
     await box.witness({ ...event, rootConversationId: 'another-root' });
     expect(await box.selection()).toMatchObject({ tool: 'agy' });
@@ -109,8 +111,10 @@ async function muse() {
   const box = await fixture('muse');
   const hook = { session_id: 'muse-session', cwd: box.directory };
   box.state.main = { id: hook.session_id, cwd: box.directory, main: true };
-  box.state.revision = 'share';
   await box.start();
+  // A grant can only be issued for a previously witnessed selection.
+  await box.witness({ ...hook, hook_event_name: 'Stop', last_assistant_message: 'before consent' });
+  box.state.revision = 'share';
   const prompt = (text: string, options?: Parameters<typeof box.witness>[1]) =>
     box.witness({ ...hook, hook_event_name: 'UserPromptSubmit', prompt: text }, options);
   const stop = (text: string, extra: object = {}) =>
@@ -122,6 +126,32 @@ async function muse() {
   };
   return { box, hook, prompt, stop, lease };
 }
+
+it('fences a queued prompt even when the old producer returns before its deadline', async () => {
+  const { box, prompt, stop } = await muse();
+  let hold!: () => void;
+  const blocked = new Promise<void>(resolve => { hold = resolve; });
+  let enter!: () => void;
+  const entered = new Promise<void>(resolve => { enter = resolve; });
+  box.activation.producer.mockImplementationOnce(async () => { enter(); await blocked; return true; });
+  const running = prompt('in flight');
+  try {
+    await entered;
+    await prompt('queued under previous consent', { disconnect: Promise.resolve() });
+    box.state.revision = 'next';
+  } finally {
+    hold();
+    await running;
+  }
+  await stop('late reply');
+  const selected = await box.ports.readRemoteCaptureSelection({ ...box.root, identity: JSON.stringify([
+    box.target.sid, box.target.generation, box.target.incarnation, 'next']) }, box.signal);
+  if (selected?.tool !== 'muse') throw new Error('Expected renewed selection');
+  expect(await selected.lease.read({ limit: 32 }, box.signal)).toEqual({ high: 0, frames: [] });
+  await prompt('current');
+  await stop('current reply');
+  expect(await selected.lease.read({ limit: 32 }, box.signal)).toMatchObject({ high: 2 });
+});
 
 it('keeps the same Muse grant and completes a turn after 30 seconds without a hook', async () => {
   const { box, prompt, stop, lease } = await muse();

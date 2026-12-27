@@ -5,6 +5,7 @@ import { dirname, join } from 'node:path';
 import { afterAll, afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { createRegistry, readRoot } from '../../../src/workstation/conversation/adapters/registry.js';
 import type { Binding } from '../../../src/workstation/conversation/adapters/contract.js';
+import type { CaptureSource } from '../../../src/workstation/conversation/handoff.js';
 import { ConversationStream } from '../../../src/workstation/conversation/stream.js';
 import { captureBindingProof, captureShareBinding, createVerifiedCaptureLauncher, type RemoteCaptureLauncher } from '../../../src/workstation/local/h2a/runtime/remote-agent/capture-launcher.js';
 import { isConversationAllowed } from '../../../src/workstation/local/h2a/runtime/remote-agent/conversation-consent.js';
@@ -92,7 +93,28 @@ it('shares and renews a launcher selection through real consent, catalogue evide
   const askConversation = vi.fn(async () => 'accepted' as const);
   const consent = () => runRemoteControlVerbAsync('on', { ...local, session, confirm: 'on', liveChat: true,
     isInteractive: true, readNativeInventory, askConversation });
-  expect(await consent()).toMatchObject({ ok: true });
+  async function consentDuringPrompt(prompt: string) {
+    let release!: () => void;
+    const blocked = new Promise<void>(resolve => { release = resolve; });
+    let enter!: () => void;
+    const entered = new Promise<void>(resolve => { enter = resolve; });
+    capture.activation.producer.mockImplementationOnce(async () => { enter(); await blocked; return true; });
+    const pending = capture.witness({ ...hook, hook_event_name: 'UserPromptSubmit', prompt });
+    try {
+      await entered;
+      expect(await consent()).toMatchObject({ ok: true });
+      const revision = readShareOptIn({ ...local, sid })!.shareRevision;
+      const next = await capture.ports.readRemoteCaptureSelection({ ...launchRoot,
+        identity: JSON.stringify([sid, owner.generation, owner.incarnation, revision]) }, signal);
+      if (next?.tool !== 'muse') throw new Error('Expected the new Muse lease');
+      expect(await next.lease.read({ limit: 32 }, signal)).toEqual({ high: 0, frames: [] });
+    } finally {
+      release();
+      await pending;
+    }
+    await capture.witness({ ...hook, hook_event_name: 'Stop', last_assistant_message: 'late reply' });
+  }
+  await consentDuringPrompt('delayed before consent');
   expect(askConversation).toHaveBeenCalledWith(session, 'muse');
   const grant = readShareOptIn({ ...local, sid })!;
   expect(grant.captureConsent?.tool).toBe('muse');
@@ -104,43 +126,60 @@ it('shares and renews a launcher selection through real consent, catalogue evide
   if (probe.state !== 'bound') throw new Error('Serving probe failed');
   const catalogue = createCatalogueProjector({ ...local, readPresences: () => [], readNativeInventory, pollIntervalMs: 10 });
   onTestFinished(() => catalogue.stopWatch());
-  catalogue.startWatch(() => {});
+  const summaries: Record<string, unknown>[] = [];
+  catalogue.startWatch(() => {}, record => { summaries.push(record); return true; }, async () => true);
   await expect.poll(() => catalogue.getProjection()?.rows[0]?.shareRevision).toBe(shareRevision);
   expect(await catalogue.conversationAllowed(sid, shareRevision, owner.generation, owner.incarnation)).toBe(true);
   expect(await catalogue.captureInstalled(sid, shareRevision, probe.binding)).toBe(true);
   expect(await catalogue.captureInstalled(sid, 'another-revision', probe.binding)).toBe(false);
+  const handoff = catalogue.conversationHandoff(sid, shareRevision, owner.generation, owner.incarnation, async () => true);
+  const dispatched = vi.fn();
+  for (const source of [{ ...probe.binding, sourceKey: 'unapproved' },
+    { ...probe.binding, root: { ...servingRoot, identity: 'former grant' } }]) {
+    expect(await catalogue.conversationAllowed(sid, shareRevision, owner.generation, owner.incarnation, 'muse', source)).toBe(false);
+    await handoff(dispatched, source);
+  }
+  expect(dispatched).not.toHaveBeenCalled();
+  await handoff(dispatched, probe.binding);
+  expect(dispatched).toHaveBeenCalledOnce();
   expect(await capture.ports.readRemoteCaptureSelection({ ...servingRoot,
     identity: JSON.stringify([sid, owner.generation, 'other-incarnation', shareRevision]) }, signal)).toBeNull();
 
   await capture.witness({ ...hook, hook_event_name: 'UserPromptSubmit', prompt: 'shared prompt' });
   await capture.witness({ ...hook, hook_event_name: 'Stop', last_assistant_message: 'shared reply' });
-  const allowed = () => catalogue.conversationAllowed(sid, shareRevision, owner.generation, owner.incarnation);
-  const stream = new ConversationStream(identity, sid, { cliHost: 'muse', now: Date.now, onWithdrawn: vi.fn() });
-  onTestFinished(() => stream.close());
-  const send = vi.fn((record: Record<string, unknown>) => Buffer.byteLength(JSON.stringify(record)));
-  expect(stream.attach({
-    ch: 2, sid, pid: owner.pid, cliHost: 'muse', identity, root: servingRoot, allowed,
-    bindingAllowed: binding => catalogue.captureBindingAllowed(sid, shareRevision, binding),
-    captureInstalled: binding => catalogue.captureInstalled(sid, shareRevision, binding),
-    handoff: catalogue.conversationHandoff(sid, shareRevision, owner.generation, owner.incarnation, allowed), send,
-  }, { v: 1, t: 'x-sx-watch', s: 1, ch: 2, sid, producer: null, afterCliSeq: 0,
-    receivedThroughSeq: 0, receivedThroughBytes: 0, sendLimitSeq: 8, sendLimitBytes: 131_072 }, false)).toBe(true);
-  await stream.tick();
-  const records = JSON.stringify(send.mock.calls);
+  async function readWire(revision: string, root: typeof servingRoot) {
+    const allowed = (source?: CaptureSource | null) =>
+      catalogue.conversationAllowed(sid, revision, owner.generation, owner.incarnation, 'muse', source);
+    const stream = new ConversationStream(root.identity, sid, { cliHost: 'muse', now: Date.now, onWithdrawn: vi.fn() });
+    onTestFinished(() => stream.close());
+    const send = vi.fn((record: Record<string, unknown>) => Buffer.byteLength(JSON.stringify(record)));
+    expect(stream.attach({
+      ch: 2, sid, pid: owner.pid, cliHost: 'muse', identity: root.identity, root, allowed,
+      bindingAllowed: binding => catalogue.captureBindingAllowed(sid, revision, binding),
+      captureInstalled: binding => catalogue.captureInstalled(sid, revision, binding),
+      handoff: catalogue.conversationHandoff(sid, revision, owner.generation, owner.incarnation, allowed), send,
+    }, { v: 1, t: 'x-sx-watch', s: 1, ch: 2, sid, producer: null, afterCliSeq: 0,
+      receivedThroughSeq: 0, receivedThroughBytes: 0, sendLimitSeq: 8, sendLimitBytes: 131_072 }, false)).toBe(true);
+    await stream.tick();
+    return JSON.stringify(send.mock.calls);
+  }
+  const records = await readWire(shareRevision, servingRoot);
   expect(records).toContain('installed-qualified');
   expect(records).toContain('shared prompt');
   expect(records).toContain('shared reply');
   expect(records).not.toContain('private before consent');
+  expect.soft(records).not.toMatch(/delayed before consent|late reply/);
+  await expect.poll(() => summaries.at(-1)).toMatchObject({ shareRevision, lastLine: 'shared reply' });
 
   const prior = await capture.ports.readRemoteCaptureSelection(servingRoot, signal);
   if (prior?.tool !== 'muse') throw new Error('Expected the original Muse lease');
   await capture.witness({ ...hook, hook_event_name: 'UserPromptSubmit', prompt: 'old pending prompt' });
-  expect(await consent()).toMatchObject({ ok: true });
+  await consentDuringPrompt('delayed old prompt');
   const renewed = readShareOptIn({ ...local, sid })!.shareRevision;
   expect(renewed).not.toBe(shareRevision);
   await expect(prior.lease.read({ limit: 32 }, signal)).rejects.toThrow();
   await expect.poll(() => catalogue.getProjection()?.rows[0]?.shareRevision).toBe(renewed);
-  expect(await allowed()).toBe(false);
+  expect(await catalogue.conversationAllowed(sid, shareRevision, owner.generation, owner.incarnation)).toBe(false);
   expect(await catalogue.conversationAllowed(sid, renewed, owner.generation, owner.incarnation)).toBe(true);
   const next = await capture.ports.readRemoteCaptureSelection({ ...servingRoot,
     identity: JSON.stringify([sid, owner.generation, owner.incarnation, renewed]) }, signal);
@@ -148,9 +187,15 @@ it('shares and renews a launcher selection through real consent, catalogue evide
   expect(next.lease.binding.sourceKey).toBe(prior.lease.binding.sourceKey);
   expect(await catalogue.captureInstalled(sid, renewed, next.lease.binding)).toBe(true);
   await capture.witness({ ...hook, hook_event_name: 'Stop', last_assistant_message: 'old pending reply' });
-  expect(await next.lease.read({ limit: 32 }, signal)).toEqual({ high: 0, frames: [] });
+  expect.soft(await next.lease.read({ limit: 32 }, signal)).toEqual({ high: 0, frames: [] });
   await capture.witness({ ...hook, hook_event_name: 'UserPromptSubmit', prompt: 'renewed prompt' });
   await capture.witness({ ...hook, hook_event_name: 'Stop', last_assistant_message: 'renewed reply' });
+  const renewedRecords = await readWire(renewed, next.lease.binding.root);
+  expect(renewedRecords).toContain('renewed prompt');
+  expect(renewedRecords).not.toMatch(/old prompt|old pending|late reply|shared prompt/);
+  await expect.poll(() => summaries.at(-1)).toMatchObject({ shareRevision: renewed, lastLine: 'renewed reply' });
+  expect(JSON.stringify(summaries)).not.toMatch(/late reply|old pending/);
+  expect(JSON.stringify(summaries.filter(row => row.shareRevision === renewed))).not.toContain('shared reply');
   expect(await next.lease.read({ limit: 32 }, signal)).toMatchObject({ high: 2, frames: [
     { payload: { prompt: 'renewed prompt' } }, { payload: { last_assistant_message: 'renewed reply' } },
   ] });
