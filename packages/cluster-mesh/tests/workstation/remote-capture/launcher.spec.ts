@@ -42,7 +42,7 @@ const sid = nativeCatalogueSid(session);
 const nativeId = '12345678-1234-1234-1234-123456789abc';
 const where = { root: box.root, configDir: box.configDir, env: box.env };
 
-it('shares a pre-existing launcher selection through real consent, catalogue evidence and serving', async () => {
+it('shares and renews a launcher selection through real consent, catalogue evidence and serving', async () => {
   const local = createRemoteAgentSandbox();
   onTestFinished(() => local.dispose());
   const owner = { id: session, generation: 'g1', incarnation: 'i1', pid: process.pid, startedAt: 123,
@@ -88,8 +88,9 @@ it('shares a pre-existing launcher selection through real consent, catalogue evi
   await capture.witness({ ...hook, hook_event_name: 'UserPromptSubmit', prompt: 'private before consent' });
   const readNativeInventory = async () => ({ complete: true, sessions: [owner] });
   const askConversation = vi.fn(async () => 'accepted' as const);
-  expect(await runRemoteControlVerbAsync('on', { ...local, session, confirm: 'on', liveChat: true,
-    isInteractive: true, readNativeInventory, askConversation })).toMatchObject({ ok: true });
+  const consent = () => runRemoteControlVerbAsync('on', { ...local, session, confirm: 'on', liveChat: true,
+    isInteractive: true, readNativeInventory, askConversation });
+  expect(await consent()).toMatchObject({ ok: true });
   expect(askConversation).toHaveBeenCalledWith(session, 'muse');
   const grant = readShareOptIn({ ...local, sid })!;
   expect(grant.captureConsent?.tool).toBe('muse');
@@ -128,6 +129,29 @@ it('shares a pre-existing launcher selection through real consent, catalogue evi
   expect(records).toContain('shared prompt');
   expect(records).toContain('shared reply');
   expect(records).not.toContain('private before consent');
+
+  const prior = await capture.ports.readRemoteCaptureSelection(servingRoot, signal);
+  if (prior?.tool !== 'muse') throw new Error('Expected the original Muse lease');
+  await capture.witness({ ...hook, hook_event_name: 'UserPromptSubmit', prompt: 'old pending prompt' });
+  expect(await consent()).toMatchObject({ ok: true });
+  const renewed = readShareOptIn({ ...local, sid })!.shareRevision;
+  expect(renewed).not.toBe(shareRevision);
+  await expect(prior.lease.read({ limit: 32 }, signal)).rejects.toThrow();
+  await expect.poll(() => catalogue.getProjection()?.rows[0]?.shareRevision).toBe(renewed);
+  expect(await allowed()).toBe(false);
+  expect(await catalogue.conversationAllowed(sid, renewed, owner.generation, owner.incarnation)).toBe(true);
+  const next = await capture.ports.readRemoteCaptureSelection({ ...servingRoot,
+    identity: JSON.stringify([sid, owner.generation, owner.incarnation, renewed]) }, signal);
+  if (next?.tool !== 'muse') throw new Error('Expected the renewed Muse lease');
+  expect(next.lease.binding.sourceKey).toBe(prior.lease.binding.sourceKey);
+  expect(await catalogue.captureInstalled(sid, renewed, next.lease.binding)).toBe(true);
+  await capture.witness({ ...hook, hook_event_name: 'Stop', last_assistant_message: 'old pending reply' });
+  expect(await next.lease.read({ limit: 32 }, signal)).toEqual({ high: 0, frames: [] });
+  await capture.witness({ ...hook, hook_event_name: 'UserPromptSubmit', prompt: 'renewed prompt' });
+  await capture.witness({ ...hook, hook_event_name: 'Stop', last_assistant_message: 'renewed reply' });
+  expect(await next.lease.read({ limit: 32 }, signal)).toMatchObject({ high: 2, frames: [
+    { payload: { prompt: 'renewed prompt' } }, { payload: { last_assistant_message: 'renewed reply' } },
+  ] });
 });
 
 it('serves live chat for a proven Claude grant with an anonymous native row and no presence', async () => {
