@@ -105,3 +105,4 @@
 - [x] Match the edit and post actions, keep retry and confirmation labels intact and stack numbered pins with room for the focus ring.
 - [x] Count sibling positions once per snapshot and reveal drawings beyond the first 128 threads within the existing projection budget.
 - [x] Verify the Remote workspace install plan against the Pages and site-header manifests without changing any unrelated packages.
+- [x] Keep selection module paths stable across linked and installed dependencies and check the same SHA-256 at build and startup.
