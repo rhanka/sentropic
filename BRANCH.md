@@ -57,6 +57,7 @@
   - [x] Use the visible identity as the mobile dialog description.
   - [x] Start block capture through Comments and retain all thread actions.
 - [ ] **Lot 3 — Validation and UAT**
+  - [x] Match the reference controls and keep the account at the bottom of the phone menu.
   - [ ] Exercise artifact-frame.test.ts, comments-ui.test.ts and static-page.test.ts with the updated mobile sign-in fixture.
   - [ ] Compare 1440, 390 and 360 in both modes against the reference. Check keyboard, FR/EN, sharing and comment access.
   - [ ] Verify typecheck, build and CI. No API, extension or database change.

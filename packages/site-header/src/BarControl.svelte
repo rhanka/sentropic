@@ -4,7 +4,12 @@
   import { Menu, MenuPopover } from '@sentropic/design-system-svelte';
   import type { HeaderService } from './SharedHeader.svelte.js';
 
-  let { service }: { service: HeaderService } = $props();
+  let { service, mutedSun, accountName, accountEmail }: {
+    service: HeaderService;
+    mutedSun?: boolean;
+    accountName?: string;
+    accountEmail?: string;
+  } = $props();
   let trigger = $state<HTMLButtonElement | null>(null);
   let open = $state(false);
 
@@ -16,7 +21,7 @@
   }
 
   async function navigate(event: KeyboardEvent) {
-    if (!service.items || !['ArrowDown', 'ArrowUp'].includes(event.key)) return;
+    if (!service.items || !['ArrowDown', 'ArrowUp', 'Enter', ' '].includes(event.key)) return;
     event.preventDefault();
     open = true;
     await tick();
@@ -42,17 +47,25 @@
     }}>
     {#if service.initials}
       <span class="initials" aria-hidden="true">{service.initials}</span>
+    {:else if mutedSun}
+      <span class="sun" aria-hidden="true"><service.icon size={16} strokeWidth={1.5} /></span>
     {:else}
       <service.icon size={service.size ?? 16} aria-hidden="true" />
     {/if}
     {#if service.count}<span aria-hidden="true" data-count>{service.count}</span>{/if}
     {#if service.text}
       <span aria-hidden="true">{service.text}</span>
-      <ChevronDown size={12} aria-hidden="true" />
+      <ChevronDown size={12} strokeWidth={2.35} aria-hidden="true" />
     {/if}
   </button>
   {#if service.items}
     <MenuPopover label={service.label} placement="bottom-end" {trigger} bind:open>
+      {#if accountName}
+        <div class="summary">
+          <strong>{accountName}</strong>
+          {#if accountEmail && accountEmail !== accountName}<span>{accountEmail}</span>{/if}
+        </div>
+      {/if}
       <Menu dense label={service.label} items={service.items} onselect={select} />
     </MenuPopover>
   {/if}
@@ -60,6 +73,15 @@
 
 <style>
   .bar-control { display: inline-flex; }
+  .sun { display: flex; opacity: .65; }
+  .summary {
+    display: grid;
+    padding: .75rem;
+    max-width: min(20rem, 80vw);
+    background: var(--st-semantic-surface-raised);
+    overflow-wrap: anywhere;
+    font-size: .875rem;
+  }
   .site-control {
     position: relative;
     display: inline-flex;
@@ -95,6 +117,6 @@
     color: var(--st-semantic-text-primary);
     font-size: .6875rem;
     font-weight: 700;
-    border-radius: var(--st-radius-sm);
+    border-radius: var(--st-radius-md);
   }
 </style>

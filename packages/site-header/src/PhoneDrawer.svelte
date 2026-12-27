@@ -1,22 +1,26 @@
 <script lang="ts">
   import { tick } from 'svelte';
   import { Drawer } from '@sentropic/design-system-svelte';
-  import { Check, Menu } from '@lucide/svelte';
+  import { Check, ChevronDown, Menu } from '@lucide/svelte';
   import BarControl from './BarControl.svelte';
   import type { HeaderAction, HeaderService } from './SharedHeader.svelte.js';
 
-  let { title, closeLabel, services, groups, accountLabel, accountName, accountEmail }: {
+  let { title, menuTitle, closeLabel, services, groups, accountLabel, accountName, accountEmail, initials, accountItems }: {
     title?: string;
+    menuTitle: string;
     closeLabel: string;
     services: HeaderService[];
     groups: { label: string; items: HeaderAction[] }[];
-    accountLabel?: string;
+    accountLabel: string;
     accountName?: string;
     accountEmail?: string;
+    initials?: string;
+    accountItems: HeaderAction[];
   } = $props();
 
   const accountId = $props.id();
   let open = $state(false);
+  let expanded = $state(true);
 
   async function run(action: () => void) {
     open = false;
@@ -29,9 +33,9 @@
 
 <BarControl service={{ label: 'Menu', icon: Menu, size: 20, expanded: open,
   popup: 'dialog', onclick: () => { open = true; } }} />
-<Drawer bind:open title="Menu" {closeLabel} aria-describedby={accountLabel ? accountId : undefined}>
+<Drawer bind:open title={menuTitle} {closeLabel} aria-describedby={accountName ? accountId : undefined}>
   <div class="drawer">
-    {#if title}<strong>{title}</strong>{/if}
+    {#if title}<strong class="title">{title}</strong>{/if}
     {#each services as service}
       {#if service.items}
         {#each service.items as action}
@@ -47,18 +51,12 @@
         </button>
       {/if}
     {/each}
-    {#each groups as group, index}
+    {#each groups as group}
       <section aria-label={group.label}>
-        {#if index === groups.length - 1 && accountName}
-          <strong id={accountId}>{accountName}</strong>
-          {#if accountEmail && accountEmail !== accountName}<span>{accountEmail}</span>{/if}
-        {:else}
-          <strong>{group.label}</strong>
-        {/if}
+        <strong>{group.label}</strong>
         {#each group.items as item}
           <button type="button" disabled={item.disabled} aria-pressed={item.selected}
             onclick={() => run(item.onclick)}>
-            {#if typeof item.icon === 'function'}<span aria-hidden="true"><item.icon size={16} /></span>{/if}
             {item.label}
             {#if item.selected}<Check size={16} aria-hidden="true" />{/if}
           </button>
@@ -66,15 +64,48 @@
       </section>
     {/each}
   </div>
+  {#snippet footer()}
+    <div class="account">
+      {#if accountName}
+        <button type="button" aria-label={accountLabel} aria-expanded={expanded} onclick={() => { expanded = !expanded; }}>
+          <span class="initials" aria-hidden="true">{initials}</span>
+          <span class="identity">
+            <span id={accountId}>{accountName}</span>
+            {#if accountEmail && accountEmail !== accountName}<small>{accountEmail}</small>{/if}
+          </span>
+          <ChevronDown size={16} aria-hidden="true" />
+        </button>
+      {/if}
+      {#if !accountName || expanded}
+        {#each accountItems as item}
+          <button type="button" class="action" disabled={item.disabled} onclick={() => run(item.onclick)}>
+            {#if typeof item.icon === 'function'}<span aria-hidden="true"><item.icon size={16} /></span>{/if}
+            {item.label}
+          </button>
+        {/each}
+      {/if}
+    </div>
+  {/snippet}
 </Drawer>
 
 <style>
-  .drawer, section { display: grid; min-width: 0; font-size: .875rem; overflow-wrap: anywhere; }
-  section { margin-top: .5rem; padding-top: .75rem; border-top: 1px solid var(--st-semantic-border-subtle); }
+  .drawer, section, .account { display: grid; min-width: 0; font-size: .875rem; overflow-wrap: anywhere; }
+  .title { padding-block: .5rem; color: var(--st-semantic-action-primary); border-bottom: 1px solid var(--st-semantic-border-subtle); }
+  section { margin-top: 1rem; }
+  section strong { color: var(--st-semantic-text-secondary); font-size: .75rem; text-transform: uppercase; letter-spacing: .04em; }
+  section button { justify-content: space-between; }
+  .account { width: 100%; gap: .5rem; overflow: auto; max-height: 40dvh; }
+  .account button { padding: .5rem .75rem; }
+  .identity { display: grid; flex: 1; min-width: 0; font-weight: 500; }
+  small { color: var(--st-semantic-text-secondary); }
+  .initials { place-items: center; width: 2rem; height: 2rem; background: var(--st-semantic-surface-subtle); border-radius: var(--st-radius-md); font-weight: 700; }
+  .account button[aria-expanded="true"] > :global(svg) { transform: rotate(180deg); }
+  .account .action { border: 1px solid var(--st-semantic-border-subtle); border-radius: var(--st-radius-md); }
   button {
     display: flex;
     align-items: center;
-    gap: .75rem;
+    gap: .5rem;
+    padding: 0;
     min-height: 44px;
     background: transparent;
     color: inherit;
@@ -85,5 +116,5 @@
   }
   button:enabled:hover { background: var(--st-semantic-surface-subtle); }
   button:disabled { opacity: .6; cursor: default; }
-  span[aria-hidden] { display: inline-flex; }
+  span[aria-hidden] { display: inline-grid; }
 </style>
