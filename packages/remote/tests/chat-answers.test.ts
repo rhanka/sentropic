@@ -784,6 +784,66 @@ test('rollback replaces a suppressed handle whose POST was refused before permis
   assert.deepEqual(s.sent(), []);
 });
 
+test('a sibling rollback preserves the handle of an answer still on its way to the site', async t => {
+  const s = site(t);
+  const a = await s.reading();
+  const b = s.phone('owner-b');
+  await b.bootstrap();
+  await b.tell({ ...capabilities.on.record, producer: peerProducer });
+  const first = await s.shown(a, cards.bash);
+  const { data: { approvalId } } = await s.shown(b, peerBash());
+  const read = await b.stream();
+  const release = Promise.withResolvers<void>();
+  s.state.hold = release.promise;
+  const pending = a.post({ ...yes.request.body, approvalId: first.data.approvalId });
+  await s.answerIntent;
+  const arrive = Promise.withResolvers<void>();
+  const second = arrive.promise.then(() => b.post({ ...no.request.body, approvalId },
+    { 'X-Remote-Epoch': String(epoch + 1), 'Idempotency-Key': '8:delayed-0123456789abcdef' }));
+  try {
+    assert.match(await read(), /"approvalIds":\[\]/);
+    a.lose();
+    await b.take(epoch + 1);
+    release.resolve();
+    assert.equal((await pending).status, 409);
+    const restored = await read();
+    assert.match(restored, new RegExp(`"approvalIds":\\["${approvalId}"\\]`));
+    assert.doesNotMatch(restored, /"restored"/);
+    const revision = b.feed().offerRevision;
+    assert.equal((await b.bootstrap()).events.at(-1).data.approvalId, approvalId);
+    assert.equal(b.feed().offerRevision, revision, 'bootstrap leaves the offer unchanged');
+  } finally {
+    release.resolve();
+    arrive.resolve();
+  }
+  assert.deepEqual(await replyOf(await second), [202, { approvalId, disposition: 'pending' }]);
+  assert.deepEqual(s.sent().map(({ decision }) => decision), [no.record.decision]);
+});
+
+for (const replay of [false, true]) test(`an answered request keeps the sibling checkpoint after ${replay ? 'replay' : 'suppression'}`, async t => {
+  const s = site(t);
+  const a = await s.reading();
+  const { data: { approvalId } } = await s.shown(a, cards.bash);
+  const b = s.phone('owner-b');
+  const peer = peerBash();
+  const tell = async () => {
+    await b.bootstrap();
+    await b.tell({ ...capabilities.on.record, producer: peerProducer });
+    return s.shown(b, peer);
+  };
+  if (!replay) assert.match(String((await tell()).data.approvalId), handleShape);
+  assert.equal((await a.post({ ...yes.request.body, approvalId })).status, 202);
+  if (replay) assert.equal((await tell()).data.approvalId, undefined);
+  assert.ok((await b.bootstrap()).events.every((event: any) => !event.data.approvalId));
+  a.lose();
+  await b.take(epoch + 1);
+  b.drop();
+  b.back(epoch + 1);
+  assert.equal((await b.bootstrap(true)).continued, true);
+  assert.equal(b.feed().store.head.cliSeq, 3);
+  assert.equal(s.sent().length, 1);
+});
+
 test('an unconfirmed answer leaves the next message free', async t => {
   const s = site(t);
   const a = await s.reading(capabilitiesWith({ literalInput: 'installed-qualified', readyForInput: true }));
@@ -1113,21 +1173,24 @@ for (const cutFirst of [true, false]) test('late proof on resume: ' +
     [['intent', undefined, undefined], ['outcome', 'uncertain', reason]]);
 });
 
-test('a different producer cannot prove or reopen an answer even on a full reread', async t => {
+for (const cutFirst of [true, false]) test(`a new workstation producer leaves the result unknown after ${cutFirst ? 'disconnect' : 'timeout'}`, async t => {
   const s = site(t);
   const a = await s.reading();
   const { data: { approvalId } } = await s.shown(a, cards.bash);
   assert.equal((await a.post({ ...yes.request.body, approvalId })).status, 202);
-  s.clock.advance(examples.limits.siteWaitMs);
+  if (!cutFirst) s.clock.advance(examples.limits.siteWaitMs);
   await s.shown(a, cards.edit); // an unused offer forces a reread
   a.drop();
   a.back();
   assert.equal((await a.bootstrap(true)).continued, false);
   a.again();
-  await a.tell(...[capabilities.on.record, cards.bash.started, cards.bash.record, yes.receipt.record]
-    .map(record => ({ ...record, producer: 'changed' })));
+  const peer = peerBash();
+  await a.tell({ ...capabilities.on.record, producer: peerProducer }, peer.started, peer.record);
+  const unknown = [{ approvalId, disposition: 'uncertain', reason: cutFirst ? 'lost-link' : 'timeout' }];
+  assert.deepEqual((await a.bootstrap()).receipts, unknown, 'a fresh journal has no original receipt');
+  await a.tell({ ...yes.receipt.record, producer: peerProducer });
   const { receipts, events } = await a.bootstrap();
-  assert.deepEqual(receipts, [{ approvalId, disposition: 'uncertain', reason: 'timeout' }]);
+  assert.deepEqual(receipts, unknown, 'even a matching native ID from the new producer is not proof');
   assert.equal(events.at(-1).data.state, 'delivery');
   assert.ok(events.every((e: any) => !e.data.approvalId));
   assert.equal(s.sent().length, 1);
