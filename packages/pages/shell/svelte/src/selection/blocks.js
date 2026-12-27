@@ -149,6 +149,33 @@ function measure(root,check){
   return {root,items,byNode,origin}
 }
 
+// A caret can snap to a nearby line even in empty padding. Check the
+// rendered characters on either side before giving the text priority.
+function overText(doc,x,y){
+  const caret=doc.caretPositionFromPoint?.(x,y) ?? doc.caretRangeFromPoint?.(x,y)
+  const text=caret?.offsetNode ?? caret?.startContainer
+  if(text?.nodeType!==3) return false
+  const offset=caret.offset ?? caret.startOffset
+  const range=doc.createRange()
+  range.setStart(text,Math.max(0,offset-1))
+  range.setEnd(text,Math.min(text.length,offset+1))
+  return [...range.getClientRects()].some(r=>x>=r.left && x<=r.right && y>=r.top && y<=r.bottom)
+}
+
+export function tableEdge(tables,x,y,previous){
+  let hit, nearest=Infinity
+  for(const table of tables){
+    const {left,right,top,bottom}=table.getBoundingClientRect()
+    const distance=Math.max(left-x,x-right,top-y,y-bottom)
+    const slack=table===previous?2:0
+    if(distance < -4-slack || distance > 10+slack || Math.abs(distance)>=nearest) continue
+    if(distance>0 && overText(table.ownerDocument,x,y)) continue
+    nearest=Math.abs(distance)
+    hit=table
+  }
+  return hit
+}
+
 export function levels(view,start){
   const result=[]
   let cell
