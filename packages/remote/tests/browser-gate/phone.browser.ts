@@ -335,8 +335,8 @@ for (const [length, lines] of [['that fits on the screen', 1], ['that scrolls', 
     const first = page.getByText('List the files of the report.');
     // Keep room above the anchor for the loading button to disappear.
     if (lines > 1) {
-      await thread.evaluate(log => log.scrollTop = 54);
-      await page.waitForFunction(() => document.querySelector('[role=log]')!.scrollTop === 54);
+      await thread.evaluate(log => log.scrollTop = 80);
+      await page.waitForFunction(() => document.querySelector('[role=log]')!.scrollTop === 80);
     }
     const reading = await first.boundingBox();
     open();
@@ -411,6 +411,7 @@ test('should reach the request again from earlier lines', async t => {
 
 test('should keep the reading position when a request below it resolves', async t => {
   const { page, desk, thread, events } = await aboveRequest(t);
+  await page.locator('button.older').waitFor({ state: 'hidden' });
   const top = await thread.evaluate(log => log.scrollTop);
   desk.goOn([answeredThere(events)]);
   await cardOf(page).waitFor({ state: 'detached' });
@@ -418,62 +419,87 @@ test('should keep the reading position when a request below it resolves', async 
   assert.equal(await thread.isVisible(), true);
 });
 
-test('should say in doubt what comes before an answer, next to the keys, and which button opens them', async (t) => {
-  const { page, desk, request, offer, answer, closed, open } = await asking(t);
-  await answer();
-  desk.says.key = 'uncertain';
-  await open();
-  await offer('control.checked').waitFor({ timeout: 5_000 });
-  await page.getByRole('button', { name: fr('pane.conversation'), exact: true }).tap();
-  await page.screenshot({ path: '/shots/phone-doubt-conversation.png', animations: 'disabled' });
-  assert.deepEqual([await offer('control.checked').isVisible(), await offer('terminal.close').isVisible()], [true, false], 'the way out alone');
-  await request.tap();
-  await closed('terminal.keys.check', 'control.checked');
-  desk.says.key = 'applied';
-  await offer('control.checked').tap();
-  await open();
-});
-
-test('should say that another one has control, next to the keys, and which button asks for it again', async (t) => {
-  const { page, desk, offer, answer, closed, open } = await asking(t);
-  desk.says.control = 'refused-held';
-  await answer();
-  await closed('terminal.keys.take', 'control.take');
-  assert.equal(await page.getByText(fr('control.refused-held')).first().isVisible(), true, 'who has it is said on top');
-  desk.says.control = 'granted';
-  await offer('control.take').tap();
-  await open();
-});
-
-for (const view of ['conversation', 'terminal']) test(`should offer to retry from the ${view} when the link drops before a control grant`, async (t) => {
+async function drafted(t: TestContext) {
   const session = await opened(t, menuReview(), short);
-  const { page, desk, conversation } = session;
-  await conversation.getByText('All three checks passed.').waitFor({ timeout: 5_000 });
-  const bar = page.locator('[slot=header-actions]');
+  const { conversation, page } = session;
+  await conversation.getByText('All three checks passed.').waitFor();
   const input = conversation.getByRole('textbox');
-  const text = view === 'conversation' ? 'Then the month' : '';
-  if (text) await input.fill(text);
-  else await bar.getByRole('button', { name: fr('pane.terminal'), exact: true }).tap();
-  const take = text ? conversation.getByRole('button', { name: fr('chat.send'), exact: true }) :
-    bar.getByRole('button', { name: fr('control.take'), exact: true });
+  const send = sendOf(page);
+  const text = 'Then the month';
+  await input.fill(text);
+  await send.and(page.locator(':enabled')).waitFor();
+  return { ...session, send, input, text };
+}
+
+test('should take control once and submit one draft on a double tap', async t => {
+  const { desk, page, input, text, send } = await drafted(t);
+  assert.equal(acquires(desk), 0);
   desk.says.control = 'later';
-  await take.tap();
-  await desk.next('term.ctl', ({ action }) => action === 'acquire');
-  await bar.getByText(fr('control.requesting'), { exact: true }).waitFor({ timeout: 5_000 });
-  await cut(session, () => bar.getByText(fr('terminal.resuming')).waitFor({ timeout: 5_000 }));
-  await take.and(page.locator(':enabled')).waitFor({ timeout: 5_000 });
-  assert.equal(await inSight(take), true);
-  assert.equal(desk.typed(), '');
-  assert.equal(desk.all('term.ctl').filter(({ action }) => action === 'acquire').length, 1);
-  if (text) assert.equal(await input.inputValue(), text);
-  await page.screenshot({ path: `/shots/phone-control-retry-${view}.png`, animations: 'disabled' });
-  desk.says.control = 'granted';
-  await take.tap();
-  await (text ? conversation.getByText(fr('chat.applied')) : bar.getByText(fr('control.granted'))).waitFor({ timeout: 5_000 });
-  assert.equal(desk.typed(), text && text + '\r', 'only the deliberate retry can send');
+  const { x, y } = await middle(send);
+  await page.touchscreen.tap(x, y);
+  await page.touchscreen.tap(x, y);
+  await desk.next('term.ctl', frame => frame.action === 'acquire');
+  assert.deepEqual([acquires(desk), desk.typed(), await input.inputValue()], [1, '', text]);
+  desk.grant();
+  await page.getByText(fr('chat.applied')).waitFor();
+  assert.deepEqual([acquires(desk), desk.typed(), await input.inputValue()], [1, text + '\r', '']);
 });
 
-test('should say that a stop never left when its control does not come, and who has it', async (t) => {
+test('should require a workstation check after uncertain input and never replay it', async t => {
+  const { desk, page, input, send, text } = await drafted(t);
+  desk.says.key = 'uncertain';
+  await send.tap();
+  const checked = page.getByRole('button', { name: fr('control.checked') });
+  await checked.waitFor();
+  assert.equal(await send.isDisabled(), true);
+  assert.equal(await input.inputValue(), text);
+  const before = desk.typed();
+  assert.ok(before.startsWith(text));
+  desk.says.key = 'applied';
+  await checked.tap();
+  await send.and(page.locator(':enabled')).waitFor();
+  assert.equal(desk.typed(), before);
+});
+
+test('should retain the draft on refusal and send only on a fresh tap', async t => {
+  const { desk, page, input, send, text } = await drafted(t);
+  desk.says.control = 'refused-held';
+  await send.tap();
+  await page.getByText(fr('terminal.send.refused')).waitFor();
+  assert.deepEqual([desk.typed(), await input.inputValue()], ['', text]);
+  desk.says.control = 'granted';
+  await send.tap();
+  await page.getByText(fr('chat.applied')).waitFor();
+  assert.deepEqual([acquires(desk), desk.typed()], [2, text + '\r']);
+});
+
+for (const pending of [false, true]) test('should reopen in observation after losing the link ' +
+  (pending ? 'during control acquisition' : 'with an unsent draft'), async t => {
+  const session = await drafted(t);
+  const { desk, page, input, text, send } = session;
+  if (pending) {
+    desk.says.control = 'later';
+    await send.tap();
+    await desk.next('term.ctl', frame => frame.action === 'acquire');
+  }
+  const count = desk.count('term.open');
+  const modes: string[] = [];
+  page.on('websocket', socket => socket.on('framesent', ({ payload }) => {
+    const frame = JSON.parse(String(payload));
+    if (frame.t === 'term.open') modes.push(frame.mode);
+  }));
+  await cut(session, () => page.getByText(fr('chat.feed.offline')).waitFor());
+  await send.and(page.locator(':enabled')).waitFor();
+  assert.equal(desk.count('term.open'), count + 1);
+  assert.deepEqual(modes, ['observe']);
+  assert.deepEqual([acquires(desk), desk.typed(), await input.inputValue()], [Number(pending), '', text]);
+  desk.says.control = 'granted';
+  await send.tap();
+  await page.getByText(fr('chat.applied')).waitFor();
+  assert.deepEqual([acquires(desk), desk.typed()], [Number(pending) + 1, text + '\r']);
+});
+
+test('should say that a stop never left when control is held elsewhere', async (t) => {
   const turn = tape('go');
   turn.user('Check the menu focus.');
   turn.words('I am reading the file.');
@@ -483,8 +509,7 @@ test('should say that a stop never left when its control does not come, and who 
   const said = conversation.getByText(fr('chat.stopUnsent'));
   await said.waitFor({ timeout: 5_000 });
   await page.screenshot({ path: '/shots/phone-stop-unsent.png', animations: 'disabled' });
-  const who = page.locator('[slot=header-actions]').getByText(fr('control.refused-held'));
-  assert.deepEqual([await inSight(said), await who.isVisible(), desk.typed()], [true, true, '']);
+  assert.deepEqual([await inSight(said), acquires(desk), desk.typed()], [true, 1, '']);
 });
 
 async function retake(t: TestContext, reply: 'granted' | 'refused-held') {
