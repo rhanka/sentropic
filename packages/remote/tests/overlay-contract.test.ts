@@ -14,18 +14,18 @@ const alone = {
   budget: { requests: { cpu: '100m', memory: '128Mi' }, limits: { cpu: '500m', memory: '256Mi' } },
   ports: [{ name: 'http', containerPort: 8080 }, { name: 'health', containerPort: 9090 }],
   probes: 'health',
-  // Objects and environment sources next to those of Remote.
+  // Objects and containers next to Remote.
   kinds: [] as string[],
-  sources: 0,
+  containers: ['remote'],
 };
 // Pages in the same pod (deploy/k8s/joint). tests/joint-manifests.test.ts holds the
 // exact list of what it adds; here Remote's own contract must still hold in full.
 const joint: typeof alone = {
-  budget: { requests: { cpu: '150m', memory: '256Mi' }, limits: { cpu: '1500m', memory: '1280Mi' } },
-  ports: [...alone.ports, { name: 'pages', containerPort: 8081 }, { name: 'joint-health', containerPort: 9091 }],
+  budget: { ...alone.budget, limits: { cpu: '500m', memory: '384Mi' } },
+  ports: [...alone.ports, { name: 'joint-health', containerPort: 9091 }],
   probes: 'joint-health',
   kinds: ['ConfigMap', 'Service'],
-  sources: 6,
+  containers: ['remote', 'pages'],
 };
 const tiers = {
   preprod: 'https://preprod.remote.sent-tech.ca',
@@ -244,7 +244,7 @@ function checkOverlay(resources, tier: string, namespace: string, origin: string
     'no repo-owned route object may render');
   const { deployment, service, config } = workload(resources);
   const { spec: pod } = deployment.spec.template;
-  assert.equal(pod.containers.length, 1);
+  assert.deepEqual(pod.containers.map(({ name }) => name), shape.containers);
   assert.ok(!pod.hostNetwork);
   const [container] = pod.containers;
   assert.ok(container.ports.every(({ hostPort }) => hostPort === undefined));
@@ -256,7 +256,7 @@ function checkOverlay(resources, tier: string, namespace: string, origin: string
   assert.deepEqual(service.spec.ports, [{ name: 'http', port: 8080, targetPort: 'http' }]);
   assert.equal(config.immutable, true);
   assert.deepEqual(container.envFrom[0], { configMapRef: { name: config.metadata.name } });
-  assert.equal(container.envFrom.length, 1 + shape.sources);
+  assert.equal(container.envFrom.length, 1);
   assert.deepEqual(container.volumeMounts, [
     { name: 'remote-credentials', mountPath: '/run/remote/credentials', readOnly: true },
   ]);
