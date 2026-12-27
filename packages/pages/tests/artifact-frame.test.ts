@@ -33,9 +33,11 @@ const id = 'b0000000-0000-4000-8000-000000000001';
 const raw = `https://${id}.${rawBase}`;
 const attackerUrl = `${raw}/attacker.html`;
 
-async function addFromBar(page: import('playwright-core').Page) {
+async function addFromBar(page: import('playwright-core').Page, legacy = false) {
   await page.getByRole('button', { name: /Commentaires/ }).click();
-  await page.getByRole('menuitem', { name: 'Ajouter un commentaire' }).click();
+  const block = page.getByRole('button', { name: 'Bloc', exact:true });
+  if (legacy) await block.click();
+  else await page.locator('.review-tools button[aria-pressed=true]').waitFor();
 }
 
 async function openReviewPage(t: TestContext, inlineScript = '', head = '', reloadHead?: string) {
@@ -84,7 +86,7 @@ async function openReviewPage(t: TestContext, inlineScript = '', head = '', relo
   await page.goto(`${site}/p/${id}`);
   return {
     page, commentWrites,
-    arm: () => addFromBar(page),
+    arm: () => addFromBar(page,true),
     heading: page.frameLocator('iframe.published-page').getByRole('heading', { name: 'Published page' }),
     composer: page.getByRole('dialog', { name: 'Ajouter un commentaire' }),
     changeRelease: () => { releaseId = 'b0000000-0000-4000-8000-000000000002'; },
@@ -204,7 +206,7 @@ test('a same-realm ready and forged picks can only open an empty composer for an
           type: 'picked', pickId, sectionKey, rect: { x, y: 1, width: 10, height: 10 }
         }));
         pick(${JSON.stringify(anchor('forged-offscreen'))}, innerWidth + 1000);
-        pick(${JSON.stringify(anchor('forged-visible'))}, 1);
+        pick(${JSON.stringify(anchor('heading'))}, 1);
       });
       port.start();
     });
@@ -213,7 +215,7 @@ test('a same-realm ready and forged picks can only open an empty composer for an
   await arm();
   // A host that accepts the first pick consumes the capture and displays its anchor instead.
   await composer.getByRole('textbox').waitFor();
-  assert.equal(await composer.getByText('#forged-visible', { exact: true }).count(), 1);
+  assert.equal(await composer.getByText('Titre de la page', { exact: true }).count(), 1);
   assert.equal(await composer.getByRole('textbox').inputValue(), '');
   assert.equal(await composer.getByRole('alert').count(), 0);
   await composer.getByRole('button', { name: 'Annuler' }).click();
@@ -246,7 +248,7 @@ test('the DS wrong-origin frame is refused during a live capture', { timeout: 60
   }), { url: attackerUrl, protocol: FRAME_PROTOCOL });
   assert.equal(origin, 'null');
   await heading.click();
-  await composer.getByText('#heading', { exact: true }).waitFor();
+  await composer.getByText('Titre de la page', { exact: true }).waitFor();
   assert.equal(await page.frameLocator(`iframe[src="${attackerUrl}"]`).locator('html').getAttribute('data-bound'), 'false');
 });
 
@@ -291,8 +293,14 @@ async function openCommentsProbe(t: TestContext, options: {
   if (!browser) {
     const instance = await chromium.launch(await browserOptions(t));
     probeBrowsers.set(t, instance);
-    t.after(() => instance.close());
+    t.after(async () => {
+      for (const context of instance.contexts()) await context.close();
+      await instance.close();
+    });
     browser = instance;
+  } else {
+    // Each probe supersedes the last fixture in the same test.
+    for (const context of browser.contexts()) await context.close();
   }
   const page = await browser.newPage({ locale: 'fr-CA', viewport: options.viewport });
   if (options.viewport) await page.setViewportSize(options.viewport);
@@ -403,7 +411,7 @@ test('the composer on a block without data-anchor-id shows a human label, never 
   const { page } = await openCommentsProbe(t, { anchor: 'sel', lifecycle: 'open' });
   const paragraph = page.frameLocator('iframe.published-page').getByText('Intro paragraph');
   await paragraph.waitFor({ timeout: 30_000 });
-  await addFromBar(page);
+  await addFromBar(page,true);
   await paragraph.click();
   const composer = page.getByRole('dialog', { name: 'Ajouter un commentaire' });
   await composer.getByRole('textbox').waitFor({ timeout: 15_000 });
@@ -439,9 +447,9 @@ test('a resolved thread stays reachable at desktop width after reload', { timeou
   await page.waitForTimeout(1500);
   assert.equal(await page.locator('button.st-review-pin').count(), 0);
   await page.getByRole('button', { name: /Commentaires/ }).click();
-  await page.getByRole('menuitem', { name: 'Tous les commentaires' }).click();
+  await page.getByRole('tab', { name: 'Résolus (1)' }).click();
   await page.getByText('Great heading').waitFor({ timeout: 15_000 });
-  await page.locator('button.st-review-panel__thread-card').first().click();
+  await page.locator('button.summary').first().click();
   const reopen = page.getByRole('button', { name: 'Réouvrir', exact: true }).first();
   await reopen.waitFor({ timeout: 15_000 });
   const answer = page.waitForResponse((response) => {
@@ -464,9 +472,9 @@ test('a resolved thread stays reachable at phone width through the header button
   await page.waitForTimeout(1500);
   assert.equal(await page.locator('button.st-review-pin').count(), 0);
   await page.getByRole('button', { name: /Commentaires/ }).click();
-  await page.getByRole('menuitem', { name: 'Tous les commentaires' }).click();
+  await page.getByRole('tab', { name: 'Résolus (1)' }).click();
   await page.getByText('Great heading').waitFor({ timeout: 15_000 });
-  await page.locator('button.st-review-panel__thread-card').first().click();
+  await page.locator('button.summary').first().click();
   const reopen = page.getByRole('button', { name: 'Réouvrir', exact: true }).first();
   await reopen.waitFor({ timeout: 15_000 });
   const answer = page.waitForResponse((response) => {
@@ -490,8 +498,10 @@ test('the header Commentaires button opens the comments panel', { timeout: 60_00
   assert.equal(await button.getAttribute('aria-expanded'), 'false');
   await button.click();
   assert.equal(await button.getAttribute('aria-expanded'), 'true');
-  await page.getByRole('menuitem', { name: 'Tous les commentaires' }).click();
+  assert.equal(await page.getByRole('menuitem').count(), 0);
+  await page.getByRole('tab', { name: 'Ouverts (1)' }).waitFor();
   await page.getByText('Great heading').waitFor({ timeout: 15_000 });
+  await page.getByRole('button',{name:'Fermer le panneau de commentaires'}).click();
   assert.equal(await button.getAttribute('aria-expanded'), 'false');
 
   const { page: plain } = await openCommentsProbe(t, { anchor: 'aid', lifecycle: 'open', commentsEnabled: false });
@@ -507,16 +517,17 @@ test('phone comments support keyboard capture and cancellation without a floatin
   });
   await page.locator('button.st-review-pin').first().waitFor();
   const comments = page.getByRole('button', { name: /Commentaires/ });
-  await comments.press('ArrowUp');
-  const add = page.getByRole('menuitem', { name: 'Ajouter un commentaire' });
-  assert.ok(await add.evaluate(item => item === document.activeElement));
+  await comments.press('Enter');
+  const tab = page.getByRole('tab', { name:'Ouverts (1)' });
+  await tab.waitFor();
+  assert.ok(await tab.evaluate(item => item === document.activeElement));
   await page.keyboard.press('Escape');
   assert.ok(await comments.evaluate(item => item === document.activeElement));
-  await comments.press('ArrowUp');
-  await page.keyboard.press('Enter');
+  await comments.press('Enter');
+  await page.getByRole('button', { name:'Bloc', exact:true }).press('Enter');
   await page.getByRole('button', { name: 'Annuler', exact: true }).click();
   assert.equal(await page.getByRole('button', { name: 'Ajouter un commentaire' }).count(), 0);
-  await addFromBar(page);
+  await addFromBar(page,true);
   await page.frameLocator('iframe.published-page').getByRole('heading', { name: 'Published page' }).click();
   await page.getByRole('dialog', { name: 'Ajouter un commentaire' }).getByRole('textbox').waitFor();
 });
@@ -525,10 +536,10 @@ test('a viewer can list threads from the bar without an add action', async (t) =
   const { page } = await openCommentsProbe(t, { anchor: 'aid', lifecycle: 'open', canComment: false });
   await page.locator('button.st-review-pin').first().waitFor();
   await page.getByRole('button', { name: /Commentaires/ }).click();
-  const list = page.getByRole('menuitem', { name: 'Tous les commentaires' });
+  const list = page.getByRole('tab', { name: 'Ouverts (1)' });
   await list.waitFor();
   assert.equal(await page.getByRole('menuitem', { name: 'Ajouter un commentaire' }).count(), 0);
-  await list.click();
+  assert.equal(await page.locator('.review-tools').count(), 0);
   await page.getByText('Great heading').waitFor();
 });
 
@@ -556,7 +567,8 @@ test('the shared header keeps comments accessible on phone and desktop', { timeo
     assert.equal(await page.getByText(title, { exact: true }).isVisible(), width >= 768);
   }
   await button.click();
-  await page.getByRole('menuitem', { name: 'Tous les commentaires' }).click();
+  assert.equal(await page.getByRole('menuitem').count(), 0);
+  await page.getByRole('tab', { name: 'Ouverts (1)' }).waitFor();
   await page.getByText('Great heading').waitFor({ timeout: 15_000 });
 
   await language.click();
@@ -1023,7 +1035,9 @@ test('the reader selects a table cell, widens it by keyboard and preserves the d
   assert.equal(await field.inputValue(),'');
   await dialog.getByText('Cellule · Desktop / Reply').waitFor();
   assert.equal(await dialog.getByRole('button',{name:'Cellule'}).getAttribute('aria-pressed'),'true');
+  assert.equal(await dialog.locator('nav button').count(),4);
   await field.press('Alt+ArrowUp');
+  assert.equal(await dialog.locator('nav button:focus').innerText(),'Ligne');
   assert.equal(await dialog.getByRole('button',{name:'Ligne'}).getAttribute('aria-pressed'),'true');
   await dialog.getByRole('button',{name:'Colonne'}).click();
   assert.equal(posts.length,0);
@@ -1107,7 +1121,7 @@ test('a drawn column survives resize and reload, then loses its shape when a row
   await page.mouse.down();
   await page.mouse.move(end.x + end.width - 3, end.y + end.height - 3, { steps: 6 });
   await page.mouse.up();
-  await page.getByText(/colonne Desktop, 3 lignes/).waitFor();
+  await page.getByText(/colonne Desktop en partie, 3 lignes/).waitFor();
   assert.deepEqual(writes, []);
   await page.getByRole('textbox').fill('Check this column');
   await page.getByRole('button', { name: 'Publier', exact: true }).click();
@@ -1122,6 +1136,10 @@ test('a drawn column survives resize and reload, then loses its shape when a row
   for (const width of [390, 1024]) {
     await page.setViewportSize({ width, height: 820 });
     await page.reload();
+    const marker = page.locator('button.st-review-pin');
+    await marker.waitFor();
+    assert.equal(await polygon.count(),0);
+    await marker.hover();
     await polygon.waitFor();
     const shape = await polygon.boundingBox();
     const heading = await frame.getByText('Desktop').boundingBox();
@@ -1129,12 +1147,18 @@ test('a drawn column survives resize and reload, then loses its shape when a row
   }
   const marker = await page.locator("button.st-review-pin").boundingBox();
   const selected = await polygon.boundingBox();
-  assert.ok(marker && selected && marker.x >= selected.x && marker.x + marker.width <= selected.x + selected.width);
+  const table = await frame.locator('table').boundingBox();
+  assert.ok(marker && selected && table && marker.x >= table.x + table.width && marker.x + marker.width <= 1024);
+  await page.mouse.move(0,0);
+  await polygon.waitFor({state:'detached'});
   await page.locator('button.st-review-pin').click();
   await page.getByText('Check this column').waitFor();
+  await polygon.waitFor();
+  assert.equal(await page.locator('details').getAttribute('open'),null);
   await frame.getByText('Activity').evaluate(cell => cell.closest('tr')?.remove());
   await polygon.waitFor({ state: 'detached' });
   await page.getByText('Repère à revoir').waitFor();
+  await page.locator('details summary').click();
   await page.locator('details canvas').waitFor();
   assert.deepEqual(errors, []);
 });
@@ -1149,6 +1173,7 @@ test('phone selection keeps a compact sheet until confirmation and supports repe
   const sheet = page.getByRole('dialog', { name: 'Nouveau commentaire' });
   const confirm = sheet.getByRole('button', { name: 'Commenter', exact: true });
   await confirm.waitFor();
+  assert.ok(await confirm.evaluate(node => document.activeElement === node));
   assert.equal(await sheet.getByRole('textbox').count(), 0);
   for (const name of ['Cellule', 'Ligne', 'Colonne', 'Tableau']) {
     const box = await sheet.getByRole('button', { name }).boundingBox();
