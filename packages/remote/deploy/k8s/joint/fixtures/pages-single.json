@@ -1,0 +1,20 @@
+{
+  "manifest": {
+    "mediaType": "application/vnd.docker.distribution.manifest.v2+json",
+    "digest": "sha256:84b4849dc48eb9e5f1313dff7e3bff0bd9796708038c72bc6846deca64933d25",
+    "size": 2619
+  },
+  "image": {
+    "architecture": "amd64",
+    "os": "linux",
+    "config": {
+      "Cmd": [
+        "node",
+        "shell/svelte/serve.ts"
+      ],
+      "Labels": {
+        "org.opencontainers.image.source": "https://github.com/rhanka/sentropic-apps"
+      }
+    }
+  }
+}

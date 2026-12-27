@@ -147,15 +147,19 @@ binding or trust a pin obtained from the profile download itself.
    from the enrolled workstation. Check its Ed25519 key against the Secret.
    Verify the 100 ms bound on all eligible nodes. The default expiry is seven
    days from issue. Set `REMOTE_V1_EXPIRES_AT` to override it within 14 days.
-3. Render a new bundle with the following command.
+3. For a first joint release or any renewal of a joint installation, follow
+   the joint runbook for source verification, env inspection, migration and
+   the two-step rollout. Use the remaining steps here for Remote-only releases.
+   [Joint rollout runbook](k8s/joint/README.md)
 
 ```sh
-make -f packages/remote/Makefile render-remote-preprod API_PORT=9221 UI_PORT=5421 MAILDEV_UI_PORT=1221 ENV=test-remote-cond5
+make -f packages/remote/Makefile render-remote-preprod TIER=preprod API_PORT=9221 UI_PORT=5421 MAILDEV_UI_PORT=1221 ENV=test-remote-cond5
 ```
 
 4. Inspect `activation.env` in the printed directory. Check the owner and sole
-   allowlisted subject match. Confirm the image in `rollout.yaml` equals the
-   receipt's `image`. Keep the receipt and the three output files together.
+   allowlisted subject match. Confirm that every app container image in
+   `rollout.yaml` equals the receipt's `image`. Keep the receipt and the three
+   output files together.
 5. With the private PostgreSQL 17 tenant, roles, backup CronJob and three DSNs
    prepared ([tenant guide](k8s/db/README.md), steps a–d),
    the platform applies only `migration.yaml` first. Wait for a new
@@ -191,6 +195,8 @@ make -f packages/remote/Makefile render-remote-preprod API_PORT=9221 UI_PORT=542
   policy selects `app.kubernetes.io/component: postgres` and admits TCP 5432
   only from same-namespace pods labelled `app.kubernetes.io/name: remote`,
   `app.kubernetes.io/name: remote-migration` or `app.kubernetes.io/component: pgbackup`.
+  The joint release also admits its Pages pod through the separate policy
+  `joint-pages-to-postgres`.
 - The operator creates `remote-postgres-auth` (`POSTGRES_USER`, `POSTGRES_PASSWORD`)
   for PostgreSQL and the dump init container. The platform supplies `remote-pgbackup`
   (`S3_ACCESS_KEY`, `S3_SECRET_KEY`, `S3_BUCKET`, `S3_REGION`, `S3_ENDPOINT`,
@@ -283,6 +289,10 @@ Each credential is projected as a read-only file named after its key under
 `/run/remote/credentials`. The matching `*_REF` variable names the Secret, not the
 file.
 
+For a joint activation, use the same joint release procedure. The supplied
+digest pins both Deployments, and only `remote` reads the activation ConfigMap.
+[Joint rollout runbook](k8s/joint/README.md)
+
 ## Workstation link question
 
 The trunk hello offers `linkQuery: 1`. A workstation that knows it (cluster-mesh
@@ -298,19 +308,26 @@ boot: `on` (the default when unset) or `off`; any other value stops the start.
 With `off` the hello is the legacy one, a question is refused, and every
 workstation takes the legacy path (it waits out the 47 s after a cut).
 
-Turn it off on one tier (the joint pod uses the same `remote` Deployment):
+Turn it off on one tier:
 
 ```sh
-kubectl -n sentropic-apps-remote-prod set env deployment/remote REMOTE_TRUNK_LINK_QUERY=off
-kubectl -n sentropic-apps-remote-prod rollout status deployment/remote
+kubectl -n sentropic-apps-remote-prod set env deployment/remote --containers=remote REMOTE_TRUNK_LINK_QUERY=off
+kubectl -n sentropic-apps-remote-prod rollout status deployment/remote --timeout=180s
 ```
 
 The new pod template starts one `Recreate` rollout on the same image and
 ConfigMap. Check the result: a workstation `h2a remote status` shows `ready`
-again, and `/healthz/control` shows no latch. Turn it back on with
-`REMOTE_TRUNK_LINK_QUERY-` (unset, so the default `on`). The next apply of the
-rendered rollout file drops a value set this way; to keep it, add it to the
-Deployment env of the tier before that apply.
+again, and `/healthz/control` shows no latch. Turn it back on with:
+
+```sh
+kubectl -n sentropic-apps-remote-prod set env deployment/remote --containers=remote REMOTE_TRUNK_LINK_QUERY-
+kubectl -n sentropic-apps-remote-prod rollout status deployment/remote --timeout=180s
+```
+
+This restores the default `on`. A client-side apply can preserve an env entry
+added imperatively when the entry is absent from both the render and the
+last-applied configuration. Remove temporary overrides explicitly before
+applying a render that omits them.
 
 Rollback of the feature: switch it off as above. Going back to an image without
 the answer needs nothing else: a workstation that sees no offer authenticates
@@ -327,6 +344,10 @@ directly. No data, no schema and no owner gesture is involved.
 
 When `/startupz` stays at 503, read `/healthz/control`. `"audit": false` means that
 the writer DSN cannot append: check the `remote-audit` Secret against the roles above.
+
+For the joint overlays, Kubernetes probes the Remote supervisor on 9091
+and the Pages supervisor on 9092. Remote's own diagnostics remain on 9090.
+Each Deployment reports rollout status independently. [Joint rollout runbook](k8s/joint/README.md)
 
 ## Activation gates
 

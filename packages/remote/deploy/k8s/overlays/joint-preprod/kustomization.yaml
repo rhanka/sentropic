@@ -1,4 +1,4 @@
-# Remote's preprod overlay with Pages in the same pod.
+# Remote's preprod overlay with Pages in its own Deployment.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 namespace: sentropic-apps-remote-preprod

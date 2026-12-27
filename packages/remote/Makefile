@@ -81,7 +81,7 @@ REMOTE_SUITE = if [ -n "$$SCOPE" ]; then set -f; set -- $$SCOPE; set +f; \
 remote-auth-candidate: check-remote-env remote-page-candidate
 	@$(MAKE) --no-print-directory -C "$(REMOTE_REPO_DIR)" -f Makefile build-auth-hono ENV=$(ENV)
 
-build-remote typecheck-remote lint-remote test-remote test-remote-manifests test-remote-db test-remote-copy test-remote-pipeline \
+build-remote typecheck-remote lint-remote test-remote test-remote-manifests test-remote-joint-manifests test-remote-db test-remote-copy test-remote-pipeline \
 	test-remote-image test-remote-login test-remote-browser test-remote-interop render-remote-preprod: remote-auth-candidate
 
 .PHONY: check-remote-env
@@ -165,9 +165,9 @@ REMOTE_JOB_RUN_DIR := $(REMOTE_REPO_DIR)/tmp/remote-job-run
 REMOTE_RENDER_DIR := $(REMOTE_REPO_DIR)/tmp/remote-manifests
 REMOTE_MANIFEST_TESTS := tests/activation-render.test.ts tests/copy-manifests.test.ts tests/credential-projection.test.ts tests/image-contract.test.ts tests/overlay-contract.test.ts tests/manifests.test.ts tests/role-names.test.ts
 # Exact pass total, as for the database legs. Update with any test change.
-REMOTE_MANIFEST_EXPECTED_PASS := 122
+REMOTE_MANIFEST_EXPECTED_PASS := 123
 REMOTE_PIPELINE_TESTS := tests/pipeline.test.ts tests/workflow-contract.test.ts
-# Both functions in one pod (deploy/k8s/joint).
+# Separate Remote and Pages Deployments (deploy/k8s/joint).
 REMOTE_MANIFEST_TESTS += tests/joint-manifests.test.ts
 # Suites that read the repository outside this package. Their name does not match
 # the package test glob, so the three installation topologies never select them.
@@ -194,7 +194,7 @@ REMOTE_GATE_RUN = $(REMOTE_CONTAINER) $(REMOTE_HEADER_MOUNT) $(REMOTE_PAGE_MOUNT
 	--mount "type=bind,source=$(CLUSTER_MESH_DIR),target=/cluster-mesh,readonly"
 REMOTE_NODE_TEST = node --disable-warning=ExperimentalWarning --test
 
-.PHONY: check-env render-remote-manifests test-remote-manifests
+.PHONY: check-env render-remote-manifests test-remote-manifests test-remote-joint-manifests
 .PHONY: test-remote-db
 
 check-env: check-remote-env
@@ -220,8 +220,13 @@ ACTIVATION ?=
 render-remote-activation: check-env
 	@KUSTOMIZE="$(KUSTOMIZE)" sh "$(REMOTE_PACKAGE_DIR)/scripts/render-activation.sh" "$(TIER)" "$(ACTIVATION)" "$(REMOTE_REPO_DIR)/tmp/remote-activation/$(TIER).yaml"
 
-test-remote-manifests: render-remote-manifests
+test-remote-joint-manifests: REMOTE_MANIFEST_TESTS := tests/joint-manifests.test.ts
+test-remote-joint-manifests: REMOTE_MANIFEST_EXPECTED_PASS := 12
+test-remote-manifests test-remote-joint-manifests: render-remote-manifests
+	@bash "$(REMOTE_PACKAGE_DIR)/deploy/k8s/joint/pages-source.test.sh"
+	@bash "$(REMOTE_PACKAGE_DIR)/deploy/k8s/joint/README.test.sh"
 	@status=0; out=$$($(REMOTE_GATE_RUN) -e REMOTE_RENDERED_MANIFESTS=/render \
+		--mount "type=bind,source=$(REMOTE_REPO_DIR)/apps/joint/src,target=/apps/joint/src,readonly" \
 		--mount "type=bind,source=$(REMOTE_RENDER_DIR),target=/render,readonly" $(REMOTE_NODE_IMAGE) \
 		sh -ec 'pkg=/pkg; $(REMOTE_STANDALONE); $(REMOTE_NODE_TEST) --test-reporter=tap --test-concurrency=2 $(REMOTE_MANIFEST_TESTS)' 2>&1) || status=$$?; printf '%s\n' "$$out"; \
 	[ $$status -eq 0 ] && printf '%s\n' "$$out" | grep -q "^# pass $(REMOTE_MANIFEST_EXPECTED_PASS)$$" && printf '%s\n' "$$out" | grep -q "^# skipped 0$$" && printf '%s\n' "$$out" | grep -q "^# fail 0$$"
@@ -399,7 +404,7 @@ test-remote-interop: check-env
 		INTEROP_STRICT="$(INTEROP_STRICT)" sh "$(REMOTE_PACKAGE_DIR)/scripts/candidate-gate.sh" interop
 
 # A fresh directory for each issue. No Secret values or cluster access.
-# TIER=joint-preprod releases Pages in the same pod (deploy/k8s/joint/README.md).
+# TIER=joint-preprod pins the given digest on both Deployments (deploy/k8s/joint/README.md).
 .PHONY: render-remote-preprod
 render-remote-preprod: check-env
 	@set -eu; umask 077; \

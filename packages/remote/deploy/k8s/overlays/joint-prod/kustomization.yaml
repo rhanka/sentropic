@@ -1,4 +1,4 @@
-# Remote's prod overlay with Pages in the same pod.
+# Remote's prod overlay with Pages in its own Deployment.
 # Rendered and tested only: nobody applies it before the owner opens Remote in production.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization

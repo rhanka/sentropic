@@ -14,18 +14,18 @@ const alone = {
   budget: { requests: { cpu: '100m', memory: '128Mi' }, limits: { cpu: '500m', memory: '256Mi' } },
   ports: [{ name: 'http', containerPort: 8080 }, { name: 'health', containerPort: 9090 }],
   probes: 'health',
-  // Objects and environment sources next to those of Remote.
+  // Objects and containers next to Remote.
   kinds: [] as string[],
-  sources: 0,
+  containers: ['remote'],
 };
-// Pages in the same pod (deploy/k8s/joint). tests/joint-manifests.test.ts holds the
+// Pages in its own Deployment (deploy/k8s/joint). tests/joint-manifests.test.ts holds the
 // exact list of what it adds; here Remote's own contract must still hold in full.
 const joint: typeof alone = {
-  budget: { requests: { cpu: '150m', memory: '256Mi' }, limits: { cpu: '1500m', memory: '1280Mi' } },
-  ports: [...alone.ports, { name: 'pages', containerPort: 8081 }, { name: 'joint-health', containerPort: 9091 }],
+  budget: { ...alone.budget, limits: { cpu: '500m', memory: '384Mi' } },
+  ports: [...alone.ports, { name: 'joint-health', containerPort: 9091 }],
   probes: 'joint-health',
-  kinds: ['ConfigMap', 'Service'],
-  sources: 6,
+  kinds: ['ConfigMap', 'Deployment', 'NetworkPolicy', 'NetworkPolicy', 'NetworkPolicy', 'Service'],
+  containers: ['remote'],
 };
 const tiers = {
   preprod: 'https://preprod.remote.sent-tech.ca',
@@ -66,14 +66,47 @@ function readRender(path: string) {
   });
 }
 
-function workload(resources) {
+function workload(resources, name = 'remote') {
   return {
     resources,
-    deployment: resources.find(({ kind }) => kind === 'Deployment'),
-    service: resources.find(({ kind, metadata }) => kind === 'Service' && metadata.name === 'remote'),
+    deployment: resources.find(({ kind, metadata }) => kind === 'Deployment' && metadata.name === name),
+    service: resources.find(({ kind, metadata }) => kind === 'Service' && metadata.name === name),
     job: resources.find(({ kind }) => kind === 'Job'),
     config: appConfig(resources),
   };
+}
+
+function podSecurityViolations(deployment, name: string) {
+  const pod = deployment?.spec.template.spec;
+  const container = pod?.containers.find((entry) => entry.name === name);
+  const problems: string[] = [];
+  if (!pod || !container) return [`${name}: missing application pod`];
+  if (pod.hostNetwork || pod.hostPID || pod.hostIPC || pod.shareProcessNamespace
+      || pod.initContainers?.length || pod.containers.length !== 1
+      || container.ports?.some(({ hostPort }) => hostPort !== undefined)) {
+    problems.push(`${name}: pod must use isolated namespaces and one container without host ports`);
+  }
+  const { runAsNonRoot, runAsUser, runAsGroup, seccompProfile } = pod.securityContext ?? {};
+  const security = container.securityContext;
+  if (runAsNonRoot !== true || runAsUser !== 1000 || runAsGroup !== 1000
+      || seccompProfile?.type !== 'RuntimeDefault' || security?.privileged
+      || security?.allowPrivilegeEscalation !== false || security?.readOnlyRootFilesystem !== true
+      || security?.capabilities?.drop?.join(',') !== 'ALL' || security?.capabilities?.add?.length
+      || security?.runAsUser === 0 || security?.runAsGroup === 0 || security?.runAsNonRoot === false
+      || (security?.seccompProfile && security.seccompProfile.type !== 'RuntimeDefault')) {
+    problems.push(`${name}: application security context must restrict privileges`);
+  }
+  if (name === 'pages') {
+    if (pod.automountServiceAccountToken !== false || ![undefined, 'default'].includes(pod.serviceAccountName)) {
+      problems.push('pages: use the default identity without an API token');
+    }
+    const secrets = [...(container.envFrom ?? []).flatMap(({ secretRef }) => secretRef?.name ?? []),
+      ...(container.env ?? []).flatMap(({ valueFrom }) => valueFrom?.secretKeyRef?.name ?? [])];
+    if (pod.volumes?.length || container.volumeMounts?.length || secrets.some((secret) => !secret.startsWith('pages-'))) {
+      problems.push('pages: use only Pages environment Secrets and no volumes');
+    }
+  }
+  return problems;
 }
 
 function violations(resources, namespace: string, shape = alone): string[] {
@@ -85,10 +118,32 @@ function violations(resources, namespace: string, shape = alone): string[] {
   const env = Object.fromEntries((container?.env ?? []).map(({ name, value }) => [name, value]));
   const text = JSON.stringify(resources);
 
+  const applications = [['remote', deployment, shape.budget]] as const;
+  const pages = ['pages', workload(resources, 'pages').deployment, {
+    requests: { cpu: '50m', memory: '128Mi' }, limits: { cpu: '1000m', memory: '896Mi' },
+  }] as const;
+  for (const [name, application, budget] of shape === joint ? [...applications, pages] : applications) {
+    const spec = application?.spec.template.spec;
+    const app = spec?.containers.find((entry) => entry.name === name);
+    problems.push(...podSecurityViolations(application, name));
+    if (application?.spec.replicas !== 1) problems.push('replicas must equal 1');
+    if (application?.spec.strategy?.type !== 'Recreate') problems.push('strategy must be Recreate');
+    if (app?.image !== image) problems.push('image must use the staged digest placeholder');
+    if (spec?.enableServiceLinks !== false) problems.push('the application pod must disable service links');
+    const grace = spec?.terminationGracePeriodSeconds;
+    if ((name === 'remote' || grace !== undefined) && (!Number.isInteger(grace) || grace < 1 || grace > 30)) {
+      problems.push('termination grace must be between 1 and 30 seconds');
+    }
+    if (Object.entries(budget).some(([kind, limits]) => Object.entries(limits)
+      .some(([unit, value]) => app?.resources?.[kind]?.[unit] !== value))) {
+      problems.push('resource budget must match the platform request');
+    }
+    if (spec?.volumes?.some((volume) => volume.persistentVolumeClaim)) problems.push('PVC is forbidden');
+  }
+
   // The Service is named `remote`: with service links the kubelet injects
   // REMOTE_SERVICE_HOST and its siblings, and the strict startup parser refuses
   // every unknown REMOTE_* key, so the pod would never start.
-  if (pod?.enableServiceLinks !== false) problems.push('the application pod must disable service links');
   // Each workload runs under its own platform-provisioned identity, and neither
   // receives a Kubernetes API token.
   if (pod?.serviceAccountName !== 'remote' || pod?.automountServiceAccountToken !== false) {
@@ -98,11 +153,8 @@ function violations(resources, namespace: string, shape = alone): string[] {
     problems.push('the migration Job must run as remote-migration without an API token');
   }
 
-  if (deployment?.spec.replicas !== 1) problems.push('replicas must equal 1');
-  if (deployment?.spec.strategy?.type !== 'Recreate') problems.push('strategy must be Recreate');
   if (env.REMOTE_MAX_ENROLMENT_AGE_DAYS !== '90') problems.push('enrolment age must be 90 days');
   if (env.REMOTE_EDGE_CLIENT_IP_MODE !== 'unavailable') problems.push('edge client IP mode must be unavailable');
-  if (container?.image !== image) problems.push('image must use the staged digest placeholder');
   if (/mmdb/iu.test(text)) problems.push('MMDB is forbidden');
   if (/anomaly[_-]*(?:hash[_-]*)?salt/iu.test(text)) problems.push('anomaly salt is forbidden');
 
@@ -188,19 +240,10 @@ function violations(resources, namespace: string, shape = alone): string[] {
     problems.push('the OIDC redirect must equal the tier origin callback');
   }
 
-  if (!Number.isInteger(pod?.terminationGracePeriodSeconds) ||
-      pod.terminationGracePeriodSeconds < 1 || pod.terminationGracePeriodSeconds > 30) {
-    problems.push('termination grace must be between 1 and 30 seconds');
-  }
-  for (const [kind, limits] of Object.entries(shape.budget)) {
-    if (Object.entries(limits).some(([unit, value]) => container?.resources?.[kind]?.[unit] !== value)) {
-      problems.push('resource budget must match the platform request');
-      break;
-    }
-  }
-
-  const privatePorts = new Set([9090, '9090', 9091, '9091', ...(container?.ports ?? [])
-    .filter(({ containerPort }) => [9090, 9091].includes(containerPort)).map(({ name }) => name)]);
+  const privatePortNumbers = [9090, 9091, ...(shape === joint ? [9092] : [])];
+  const privatePorts = new Set([...privatePortNumbers, ...privatePortNumbers.map(String),
+    ...resources.filter(({ kind }) => kind === 'Deployment').flatMap(({ spec }) => spec.template.spec.containers)
+      .flatMap(({ ports }) => (ports ?? []).filter(({ containerPort }) => privatePortNumbers.includes(containerPort)).map(({ name }) => name))]);
   for (const resource of resources) {
     if (resource.metadata.namespace === 'sentropic') problems.push('forbidden namespace sentropic');
     else if (resource.metadata.namespace !== namespace) problems.push('resource is outside the overlay namespace');
@@ -214,7 +257,6 @@ function violations(resources, namespace: string, shape = alone): string[] {
     }
   }
 
-  if (pod?.volumes?.some((volume) => volume.persistentVolumeClaim)) problems.push('PVC is forbidden');
   return problems;
 }
 
@@ -236,7 +278,9 @@ function checkOverlay(resources, tier: string, namespace: string, origin: string
   assert.deepEqual(resources
     .filter((resource) => resource.kind === 'NetworkPolicy')
     .map((resource) => resource.metadata.name).sort(),
-    ['remote', 'remote-migration']);
+    shape === joint
+      ? ['joint-pages-to-postgres', 'pages-egress', 'pages-traefik-ingress', 'remote', 'remote-migration']
+      : ['remote', 'remote-migration']);
   // The edge route objects are platform-authored from the platform request:
   // nothing in the render may compete with them.
   assert.ok(!resources.some((resource) =>
@@ -244,7 +288,7 @@ function checkOverlay(resources, tier: string, namespace: string, origin: string
     'no repo-owned route object may render');
   const { deployment, service, config } = workload(resources);
   const { spec: pod } = deployment.spec.template;
-  assert.equal(pod.containers.length, 1);
+  assert.deepEqual(pod.containers.map(({ name }) => name), shape.containers);
   assert.ok(!pod.hostNetwork);
   const [container] = pod.containers;
   assert.ok(container.ports.every(({ hostPort }) => hostPort === undefined));
@@ -256,7 +300,7 @@ function checkOverlay(resources, tier: string, namespace: string, origin: string
   assert.deepEqual(service.spec.ports, [{ name: 'http', port: 8080, targetPort: 'http' }]);
   assert.equal(config.immutable, true);
   assert.deepEqual(container.envFrom[0], { configMapRef: { name: config.metadata.name } });
-  assert.equal(container.envFrom.length, 1 + shape.sources);
+  assert.equal(container.envFrom.length, 1);
   assert.deepEqual(container.volumeMounts, [
     { name: 'remote-credentials', mountPath: '/run/remote/credentials', readOnly: true },
   ]);
@@ -335,11 +379,41 @@ for (const [tier, origin] of Object.entries(tiers)) {
       checkOverlay(readRender(join(renderDirectory, tier + '.yaml')), tier, namespace, origin);
     });
 
-    test(tier + ' Kustomize render with Pages in the pod satisfies the Remote deployment contract', () => {
+    test(tier + ' Kustomize render with a Pages Deployment satisfies the Remote deployment contract', () => {
       checkOverlay(readRender(join(renderDirectory, 'joint-' + tier + '.yaml')), tier, namespace, origin, joint);
     });
   }
 }
+
+if (renderDirectory) test('rejects security regressions in each joint Deployment', () => {
+  const resources = readRender(join(renderDirectory, 'joint-preprod.yaml'));
+  const namespace = 'sentropic-apps-remote-preprod';
+  for (const name of ['remote', 'pages']) {
+    for (const [violation, change] of [
+      ['pod must use isolated namespaces and one container without host ports', (pod) => { pod.hostNetwork = true; }],
+      ['application security context must restrict privileges', (pod) => { pod.containers[0].securityContext.privileged = true; }],
+    ] as const) {
+      const mutated = structuredClone(resources);
+      const { deployment } = workload(mutated, name);
+      change(deployment.spec.template.spec);
+      assert.deepEqual(violations(mutated, namespace, joint), [`${name}: ${violation}`]);
+    }
+  }
+  const pages = resources.find(({ kind, metadata }) => kind === 'Deployment' && metadata.name === 'pages');
+  const pod = pages.spec.template.spec;
+  pod.automountServiceAccountToken = true;
+  pod.containers[0].envFrom.push({ secretRef: { name: 'remote-db-migration' } });
+  assert.deepEqual(violations(resources, namespace, joint), [
+    'pages: use the default identity without an API token',
+    'pages: use only Pages environment Secrets and no volumes',
+  ]);
+});
+
+const sharedDeploymentNegatives = new Set([
+  'replicas must equal 1', 'the application pod must disable service links',
+  'image must use the staged digest placeholder', 'termination grace must be between 1 and 30 seconds',
+  'resource budget must match the platform request',
+]);
 
 for (const { change, violation } of negativeFixtures) {
   test('rejects manifest fixture - ' + violation, () => {
@@ -348,14 +422,28 @@ for (const { change, violation } of negativeFixtures) {
       ? readRender(join(renderDirectory, 'preprod.yaml'))
       : stagedResources('preprod', namespace);
     change(workload(resources));
-    assert.deepEqual(violations(resources, namespace), [violation]);
+    checkNegative(resources, namespace, alone);
   });
 
-  if (renderDirectory) test('rejects manifest fixture with Pages in the pod - ' + violation, () => {
+  if (renderDirectory) test('rejects manifest fixture with a Pages Deployment - ' + violation, () => {
+    const namespace = 'sentropic-apps-remote-preprod';
     const resources = readRender(join(renderDirectory, 'joint-preprod.yaml'));
+    if (sharedDeploymentNegatives.has(violation)) {
+      const pages = structuredClone(resources);
+      change(workload(pages, 'pages'));
+      assert.deepEqual(violations(pages, namespace, joint), [violation]);
+    }
     change(workload(resources));
-    assert.deepEqual(violations(resources, 'sentropic-apps-remote-preprod', joint), [violation]);
+    checkNegative(resources, namespace, joint);
   });
+
+  function checkNegative(resources, namespace: string, shape: typeof alone) {
+    const { deployment } = workload(resources);
+    const expected = deployment.spec.template.spec.initContainers?.length
+      ? ['remote: pod must use isolated namespaces and one container without host ports', violation]
+      : [violation];
+    assert.deepEqual(violations(resources, namespace, shape), expected);
+  }
 }
 
 // The audit backend switch has no synthetic fallback: a manifest that drops

@@ -26,18 +26,28 @@ export function release(render: string, digest: string, now = Date.now()) {
   const migration = [take('NetworkPolicy', 'remote-migration'), take('ConfigMap', sql), job];
 
   const deployment = take('Deployment', 'remote');
-  const [container] = deployment.spec.template.spec.containers;
-  assert.equal(container.image, repository + '@sha256:' + '0'.repeat(64));
-  container.image = repository + '@' + digest;
-  const config = take('ConfigMap', container.envFrom[0].configMapRef.name);
-  const env = Object.fromEntries(container.env.map(({ name, value }: { name: string; value?: string }) => [name, value]));
-  // Pages in the same pod (deploy/k8s/joint): two more objects, for a pod that runs both functions.
-  const pages = resources.some(r => r.kind === 'Service' && r.metadata.name === 'pages');
-  assert.equal(env.JOINT_FUNCTIONS, pages ? 'pages,remote' : undefined, 'Service pages needs a pod with both functions');
+  const joint = resources.some(r => r.kind === 'Service' && r.metadata.name === 'pages');
+  const pagesDeployment = joint ? take('Deployment', 'pages') : undefined;
+  function pin(workload: typeof deployment, name: string, fn?: string) {
+    const containers = workload.spec.template.spec.containers;
+    assert.deepEqual(containers.map(({ name }: { name: string }) => name), [name]);
+    const [container] = containers;
+    const env = Object.fromEntries(container.env.map(({ name, value }: { name: string; value?: string }) => [name, value]));
+    assert.equal(env.JOINT_FUNCTIONS, fn, `Deployment ${name} has incorrect JOINT_FUNCTIONS`);
+    assert.equal(container.image, repository + '@sha256:' + '0'.repeat(64));
+    container.image = repository + '@' + digest;
+    return { env, config: take('ConfigMap', container.envFrom[0].configMapRef.name) };
+  }
+  const { env, config } = pin(deployment, 'remote', joint ? 'remote' : undefined);
   const rollout = [
-    take('NetworkPolicy', 'remote'), config,
-    ...(pages ? [take('ConfigMap', container.envFrom[1].configMapRef.name)] : []),
-    take('Service', 'remote'), ...(pages ? [take('Service', 'pages')] : []), deployment,
+    take('NetworkPolicy', 'remote'),
+    ...(joint ? ['pages-egress', 'joint-pages-to-postgres']
+      .map(name => take('NetworkPolicy', name)) : []),
+    config, ...(pagesDeployment ? [pin(pagesDeployment, 'pages', 'pages').config] : []),
+    take('Service', 'remote'), ...(joint ? [take('Service', 'pages')] : []),
+    deployment, ...(pagesDeployment ? [pagesDeployment] : []),
+    // Keep Traefik's old 8080 allowance until the Pages Deployment is updated.
+    ...(joint ? [take('NetworkPolicy', 'pages-traefik-ingress')] : []),
   ];
   assert.equal(resources.length, 0, 'unexpected objects in the activation');
   assert.equal(config.immutable, true);

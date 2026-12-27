@@ -571,19 +571,25 @@ with fresh passwords, update both credentials, then roll the Games process.
 
 ## Restore Games
 
-1. Block traffic at the Games ingress. Remove `games` from the tier's
-   `JOINT_FUNCTIONS` and apply the tier overlay. For a manually managed rollout,
-   the equivalent commands with the tier namespace selected are:
+The joint overlays start Remote and Pages in separate Deployments. The Games
+restore procedure cannot be used as written with the 384Mi `remote` container.
+Games alone can use 256 MiB of RSS, and running it alongside Remote can exceed
+the limit and restart both functions in that container. Use this procedure
+only on a tier with Games settings and a memory limit already qualified for
+running Games alongside Remote.
+
+1. Block traffic at the Games ingress. Apply the tier overlay with
+   `JOINT_FUNCTIONS=remote` on the `remote` container. For a manually managed
+   rollout, use the equivalent commands with the tier namespace selected:
 
    ```sh
-   kubectl -n "$tier_namespace" set env deployment/remote --containers=remote JOINT_FUNCTIONS=pages,remote
-   kubectl -n "$tier_namespace" rollout status deployment/remote
+   kubectl -n "$tier_namespace" set env deployment/remote --containers=remote JOINT_FUNCTIONS=remote
+   kubectl -n "$tier_namespace" rollout status deployment/remote --timeout=180s
    ```
 
-   The joint Deployment uses `Recreate`. This rolls Pages and Remote as well,
-   so use the tier's maintenance window. Confirm the previous pod terminated
-   before replacing data. Use the current tier erasure-mark bucket, including
-   marks written after the backup.
+   Use the tier's maintenance window because `Recreate` interrupts Remote.
+   Confirm the previous Remote pod terminated before replacing data. Use
+   the current tier erasure-mark bucket, including marks written after the backup.
 2. On a fresh database cluster, provision the Games roles before restoring the
    dump so PostgreSQL can restore ownership and grants. The roles bootstrap also
    creates `games`. When the dump contains that schema, use a clean restore that
@@ -602,11 +608,13 @@ with fresh passwords, update both credentials, then roll the Games process.
    for in-place row replacement throughout the operation, including restores
    that leave the PostgreSQL process and table files in place and swaps to a
    cloned database made using `CREATE DATABASE ... TEMPLATE`.
-4. Add `games` back to the tier's `JOINT_FUNCTIONS` with the ingress still
-   blocked. Wait for rollout and port-forward to the Games listener:
+4. Apply the tier overlay with `JOINT_FUNCTIONS=remote,games` on the `remote`
+   container with the ingress still blocked. For a manually managed rollout,
+   set the same value before waiting and port-forwarding to the Games listener:
 
    ```sh
-   kubectl -n "$tier_namespace" rollout status deployment/remote
+   kubectl -n "$tier_namespace" set env deployment/remote --containers=remote JOINT_FUNCTIONS=remote,games
+   kubectl -n "$tier_namespace" rollout status deployment/remote --timeout=180s
    kubectl -n "$tier_namespace" port-forward deployment/remote 18082:8082
    ```
 
