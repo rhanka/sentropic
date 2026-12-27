@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.55.6
+
+- Export a read-only conductor view for h2a panels. Report the live seat holder and its terminal when the row's ancestry identifies a verified native terminal keeper, including hand-relaunched Muse sessions.
+- Stamp stdio presence with the kernel-observed birth of the published PID. Trust role proof continues to require an exact process identity.
+
 ## 0.55.2
 
 - Bind Remote conversation consent to the selected tool and source. Require a current matching owner for live reads of a pinned Claude conversation.

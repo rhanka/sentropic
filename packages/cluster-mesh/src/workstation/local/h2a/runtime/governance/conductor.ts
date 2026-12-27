@@ -3,6 +3,7 @@ import { hasLivePresenceOwner } from "../local-files/presence.js";
 import { observeProcess } from "../handover/admission.js";
 import { createLocalStore } from "../local-files/store.js";
 import { legacyPathWorkspaceId } from "../identity/workspace-id.js";
+import { keeperTerminal } from "../identity/keeper-terminal.js";
 import { readTrustMachineId, resolveLocalRepoBinding, safeRealpath, type LocalRepoBinding } from "../onboarding-core.js";
 import { claimJournal, foldActiveClaims, isPreCutoffRow, isQualifiedLegacyClaim, LEGACY_CLAIM_ASSURANCE, normalizeGitCommonDir, rowMatchesGitCommonDir, type ConductorSeatAssurance } from "./claims.js";
 import { isLegacyClaimSupersededByGrant, resolveActiveOperatorGrant } from "./operator-seat-grant.js";
@@ -67,14 +68,22 @@ export interface ConductorForOptions {
   readonly gitCommonDir?: string;
 }
 
+export interface ConductorView extends Pick<ConductorResolution, "conductor" | "reason" | "live" | "claimedBy"> {
+  readonly terminal?: string;
+}
+
+type ConductorElection = ConductorResolution & { readonly holder?: H2ASession };
+
 /** A candidate needs an owner that still exists: a stopped session whose dead
  * presence lingers inside its TTL must never keep the election (#936). Pid-less
  * legacy rows stay eligible, and an unreadable probe never kills one. */
-function liveOwner(session: H2ASession, bootId: string | null | undefined, bootTimeMs: number | null | undefined): boolean {
+function liveOwner(session: H2ASession, bootId: string | null | undefined, bootTimeMs: number | null | undefined, readOnly = false): boolean {
   if (session.pid === undefined) return true;
   const epoch = { ...(bootId !== undefined ? { bootId } : {}), ...(bootTimeMs !== undefined ? { bootTimeMs } : {}) };
-  const seen = observeProcess(session.pid).startTime;
-  return hasLivePresenceOwner(session, epoch) && (seen === undefined || session.startTime === undefined || seen === session.startTime);
+  const seen = observeProcess(session.pid);
+  const pidAlive = readOnly ? (pid: number) => !(pid === session.pid ? seen : observeProcess(pid)).absent : undefined;
+  return hasLivePresenceOwner(session, epoch, pidAlive) &&
+    (seen.startTime === undefined || session.startTime === undefined || seen.startTime === session.startTime);
 }
 
 /** A read may select a clone from a matching main-worktree folder. Never rewrite a presence or a write. */
@@ -112,10 +121,14 @@ export function laneConductor({ workspacePath, ...opts }: ConductorForOptions, s
 
 /** Infer scope only. Eligibility still checks each original presence path. */
 export function uniqueConductorPath(workspaceId: string, sessions: readonly H2ASession[]): string | undefined {
+  return inferConductorPath(sessions, path => conductorRootForPath(workspaceId, path));
+}
+
+function inferConductorPath(sessions: readonly H2ASession[], resolveRoot: (path: string) => string | undefined): string | undefined {
   const paths = new Set(sessions.map(s => s.workspace?.path));
   let root: string | undefined;
   for (const path of paths) {
-    const verified = conductorRootForPath(workspaceId, path);
+    const verified = path && resolveRoot(path);
     if (!verified || (root && root !== verified)) return undefined;
     root = verified;
   }
@@ -123,28 +136,54 @@ export function uniqueConductorPath(workspaceId: string, sessions: readonly H2AS
 }
 
 export function conductorFor(opts: ConductorForOptions): ConductorResolution {
-  const { root, expiryMs, now, bootId, bootTimeMs } = opts;
-  const targetId = canonicalAddress(opts.workspaceId);
+  const { holder: _holder, ...resolution } = readConductor(opts, { sweep: true });
+  return resolution;
+}
 
-  // Read live sessions
+/**
+ * Read the live seat and its proven terminal without mutating the store.
+ * Resolves each distinct repository path at most once. Cache for 30 seconds
+ * and call off the UI thread.
+ */
+export function conductorView(opts: ConductorForOptions): ConductorView {
+  const { conductor, reason, live, claimedBy, holder } = readConductor(opts, { sweep: false });
+  return { conductor, live, claimedBy, ...(reason ? { reason } : {}), ...(holder ? keeperTerminal(holder) : {}) };
+}
+
+function readConductor(opts: ConductorForOptions, { sweep }: { sweep: boolean }) {
+  const { root, expiryMs, now, bootId, bootTimeMs } = opts;
   const sessions = listPresence(root, {
+    sweep,
     ...(expiryMs !== undefined ? { expiryMs } : {}),
     ...(now !== undefined ? { now } : {}),
     ...(bootId !== undefined ? { bootId } : {}),
     ...(bootTimeMs !== undefined ? { bootTimeMs } : {})
   });
+  return electConductor(opts, sessions, !sweep);
+}
 
+function electConductor(opts: ConductorForOptions, sessions: readonly H2ASession[], readOnly: boolean): ConductorElection {
+  const { root, now, bootId, bootTimeMs } = opts;
+  const targetId = canonicalAddress(opts.workspaceId);
   const empty = { workspaceId: targetId, conductor: null, claimedBy: null, candidates: [], live: false };
   const durable = isDurableWorkspaceId(targetId);
-  const local = sessions.filter(s => s.mirroredAt === undefined && s.workspace?.id && canonicalAddress(s.workspace.id) === targetId && liveOwner(s, bootId, bootTimeMs));
-  const requested = opts.workspacePath ?? (durable && !opts.gitCommonDir ? uniqueConductorPath(targetId, local) : undefined);
-  const binding = durable && requested ? resolveLocalRepoBinding(requested, readTrustMachineId() ?? "") : undefined;
+  const local = sessions.filter(s => s.mirroredAt === undefined && s.workspace?.id && canonicalAddress(s.workspace.id) === targetId && liveOwner(s, bootId, bootTimeMs, readOnly));
+  const bindings = new Map<string, LocalRepoBinding | undefined>();
+  let machineId: string | undefined;
+  const resolveBinding = (path: string): LocalRepoBinding | undefined => {
+    const key = safeRealpath(path) ?? path;
+    if (!bindings.has(key)) bindings.set(key, resolveLocalRepoBinding(key, machineId ??= readTrustMachineId() ?? ""));
+    return bindings.get(key);
+  };
+  const requested = opts.workspacePath ?? (durable && !opts.gitCommonDir
+    ? inferConductorPath(local, path => verifiedConductorRoot(targetId, resolveBinding(path))) : undefined);
+  const binding = durable && requested ? resolveBinding(requested) : undefined;
   const common = normalizeGitCommonDir(opts.gitCommonDir) ?? binding?.gitCommonDir;
   if (opts.gitCommonDir !== undefined && !normalizeGitCommonDir(opts.gitCommonDir)) return empty;
   if (durable && (!common || (opts.workspacePath && (!binding || binding.gitCommonDir !== common || binding.isLinkedWorktree || binding.workspaceId !== targetId || binding.targetReal !== binding.repoMainRoot))))
     return { ...empty, reason: "claim-clone-ambiguous" };
   const inWorkspace = common ? local.filter(s => {
-    const path = s.workspace?.path, b = path === requested ? binding : path && resolveLocalRepoBinding(path, readTrustMachineId() ?? "");
+    const path = s.workspace?.path, b = path === requested ? binding : path && resolveBinding(path);
     return b && !b.isLinkedWorktree && b.targetReal === b.repoMainRoot && b.workspaceId === targetId && b.gitCommonDir === common;
   }) : local;
 
@@ -153,7 +192,7 @@ export function conductorFor(opts: ConductorForOptions): ConductorResolution {
   const rolesMap = new Map<string, string[]>();
   if (inWorkspace.length > 0) {
     try {
-      const store = createLocalStore({ root, initialize: false, allowVersionMismatch: true, disableConsentHistoryMaintenance: true });
+      const store = createLocalStore({ root, initialize: false, readOnly, allowVersionMismatch: true, disableConsentHistoryMaintenance: true });
       for (const reg of store.listInstances()) {
         rolesMap.set(canonicalAddress(reg.id), reg.roles ?? []);
       }
@@ -205,7 +244,7 @@ export function conductorFor(opts: ConductorForOptions): ConductorResolution {
       const isLegacyEntry = idx >= 0 && isQualifiedLegacyClaim(events[idx]!, idx, cutoff);
       if (isLegacyEntry) {
         const sup = isLegacyClaimSupersededByGrant({
-          root, events, workspaceId: targetId, legacyIds: aliases, gitCommonDir: common, claimAt: c.at, cutoffLineCount
+          root, events, workspaceId: targetId, legacyIds: aliases, gitCommonDir: common, claimAt: c.at, cutoffLineCount, readOnly
         });
         if (sup.error) return { ...result, standing: rawStanding, revision, reason: sup.error };
         if (sup.superseded) continue;
@@ -219,12 +258,13 @@ export function conductorFor(opts: ConductorForOptions): ConductorResolution {
     });
     const grantEval = resolveActiveOperatorGrant({
       root, events, workspaceId: targetId, legacyIds: aliases, gitCommonDir: common,
-      inWorkspace, now: now ?? Date.now(), cutoffLineCount
+      inWorkspace, now: now ?? Date.now(), cutoffLineCount, readOnly
     });
     if (grantEval.error) return { ...snapshot, reason: grantEval.error };
     const grantResult = () => ({
       ...snapshot,
       conductor: grantEval.grant!.grantee.instance,
+      holder: grantEval.holder,
       claimedBy: null,
       assurance: "operator-grant" as const,
       providerVerified: false,
@@ -253,6 +293,7 @@ export function conductorFor(opts: ConductorForOptions): ConductorResolution {
       return {
         ...snapshot,
         conductor: claim.instance,
+        holder: matches[0],
         claimedBy: null,
         assurance: LEGACY_CLAIM_ASSURANCE,
         providerVerified: false
@@ -263,6 +304,6 @@ export function conductorFor(opts: ConductorForOptions): ConductorResolution {
         holder.providerTransport !== "stdio" ||
         JSON.stringify(holder.providerEvidence) !== JSON.stringify(event.providerEvidence))
       return { ...snapshot, reason: "attachment-provider-unverified" };
-    return { ...snapshot, conductor: claim.instance, claimedBy: claim.instance };
+    return { ...snapshot, conductor: claim.instance, claimedBy: claim.instance, holder };
   } catch { return { ...result, reason: "claim-journal-reconciliation-required" }; }
 }
