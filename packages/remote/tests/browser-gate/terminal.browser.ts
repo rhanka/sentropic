@@ -26,7 +26,7 @@ test('should keep the place of who reads above, and lead back to the last line',
   before.words('One file for each day of the year.\n'.repeat(60));
   before.done();
   const desk = await workstation(t, live, ['shell-1'], 'state.active', { workspaceId: 'ws-live', name }, [...before.events, ...menuReview()]);
-  await page.getByRole('button', { name: fr('pane.open') + ' ' + name, exact: true }).click();
+  await page.locator('button[data-session-id]:not([aria-disabled])').and(page.getByRole('button', { name, exact: true })).click();
   const line = (text: string) => page.locator('#terminal-output .xterm-rows > div').getByText(text, { exact: true });
   const end = page.locator('.remote-screen-end');
   await desk.opening();
@@ -56,7 +56,7 @@ test('should keep the place of who reads above, and lead back to the last line',
   const answer = page.locator('#conversation').getByText('All three checks passed.');
   await end.waitFor();
   await page.locator('.st-chatThread__newMessages').waitFor();
-  const composer = page.locator('st-chat-composer');
+  const composer = page.locator('#conversation .chat-composer-surface');
   await composer.locator('textarea').fill('Now the month');
   await composer.getByRole('button').click();
   await line('last words').waitFor();
@@ -77,7 +77,7 @@ test('should leave a way out of a repair that goes nowhere: one tap, and the ter
   const offer = (key: MessageKey) => bar.getByRole('button', { name: fr(key), exact: true });
   const screen = page.locator('#terminal-output');
   const granted = () => bar.getByText(fr('control.granted')).waitFor({ timeout: 5_000 });
-  await page.getByRole('button', { name: fr('pane.open') + ' ' + name, exact: true }).click();
+  await page.locator('button[data-session-id]:not([aria-disabled])').and(page.getByRole('button', { name, exact: true })).click();
   await desk.opening();
   desk.output(lines(20));
   await screen.getByText('line 20', { exact: true }).waitFor();
@@ -121,7 +121,7 @@ test('should say why a session does not open, who took control and what a cut do
   const offer = (key: MessageKey) => bar.getByRole('button', { name: fr(key), exact: true });
   const screen = page.locator('#terminal-output');
   desk.refuse('capacity');
-  await page.getByRole('button', { name: fr('pane.open') + ' ' + name, exact: true }).click();
+  await page.locator('button[data-session-id]:not([aria-disabled])').and(page.getByRole('button', { name, exact: true })).click();
   await says('refused.capacity');
   assert.equal(await screen.isVisible(), false, 'nothing dark when nothing opened');
   await screenshots(page, 'terminal-refused');
@@ -161,7 +161,7 @@ test('should say why a session does not open, who took control and what a cut do
 test('should send a stop again to the next server before anything opens there, when the first one dies on it', async (t) => {
   const { live, page, dropConnections } = await liveBrowser(t, { controlStateStore: running() });
   const desk = await workstation(t, live, ['shell-1'], 'state.active', { workspaceId: 'ws-live', name });
-  await page.getByRole('button', { name: fr('pane.open') + ' ' + name, exact: true }).click();
+  await page.locator('button[data-session-id]:not([aria-disabled])').and(page.getByRole('button', { name, exact: true })).click();
   await desk.opening();
   desk.output('before the stop');
   await page.locator('#terminal-output').getByText('before the stop').waitFor();
@@ -208,7 +208,7 @@ test('should end the terminal with the general stop, and open its session again 
   const bar = page.locator('[slot=header-actions]');
   const says = (key: MessageKey) => bar.getByText(fr(key)).waitFor({ timeout: 5_000 });
   const press = (key: MessageKey) => page.getByRole('button', { name: fr(key), exact: true }).click();
-  const session = page.getByRole('button', { name: fr('pane.open') + ' ' + name, exact: true });
+  const session = page.locator('button[data-session-id]:not([aria-disabled])').and(page.getByRole('button', { name, exact: true }));
   const screen = page.locator('#terminal-output');
   const desk = await share(['shell-1'], '1');
   await session.click();
@@ -250,7 +250,7 @@ test('should keep the buttons, and what is under them, in their place through a 
   const { live, page, context, dropConnections } = await liveBrowser(t);
   const desk = await workstation(t, live, ['shell-1'], 'state.active', { workspaceId: 'ws-live', name }, menuReview());
   const bar = page.locator('[slot=header-actions]');
-  await page.getByRole('button', { name: fr('pane.open') + ' ' + name, exact: true }).click();
+  await page.locator('button[data-session-id]:not([aria-disabled])').and(page.getByRole('button', { name, exact: true })).click();
   await desk.opening();
   desk.output('report ready');
   await bar.getByRole('button', { name: fr('control.take'), exact: true }).click();

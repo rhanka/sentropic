@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import type { Locator, Page } from 'playwright';
 import type { ChatEvent } from '../../src/ui/chat/reader.ts';
+import { words } from '../../src/ui/chat/words.ts';
 import { messages } from '../../src/ui/i18n/messages.ts';
 import type { MessageKey } from '../../src/ui/i18n/messages.ts';
 import { REST_MS } from '../../src/ui/ds/chat-thread.ts';
@@ -23,7 +24,7 @@ async function opened(t: TestContext, events?: readonly ChatEvent[], ready: (pag
   const { live, page } = browser;
   await ready(page);
   const desk = await workstation(t, live, ['shell-1'], 'state.active', { workspaceId: 'ws-live', name }, events);
-  await page.getByRole('button', { name: fr('pane.open') + ' ' + name, exact: true }).tap();
+  await page.locator('button[data-session-id]:not([aria-disabled])').and(page.getByRole('button', { name, exact: true })).tap();
   const conversation = page.locator('#conversation');
   const thread = conversation.getByRole('log');
   const call = (tool: string) => conversation.locator('.st-chatToolCall', { has: page.getByText(tool, { exact: true }) });
@@ -878,7 +879,7 @@ test('should show only the name of a session at work, what it does, its two view
   assert.deepEqual(buttons, [fr('sessions.back'), fr('pane.conversation'), fr('pane.terminal')], 'nothing else above it');
   assert.equal(await conversation.getByRole('textbox').getAttribute('placeholder'), 'Message à Claude');
 
-  const field = conversation.locator('st-chat-composer');
+  const field = conversation.locator('.chat-composer-surface');
   const sides = async (part: Locator) => {
     const { x, y, width, height } = (await part.boundingBox())!;
     const [left, top, right, bottom] = [x, y, x + width, y + height].map(Math.round);
@@ -887,8 +888,8 @@ test('should show only the name of a session at work, what it does, its two view
   const [back, views, asked, writes, send] = await Promise.all(
     [bar.getByRole('button').first(), tabs, conversation.locator('.st-chatMessage__bubble').first(), field, field.getByRole('button')].map(sides));
   assert.deepEqual([views.left, views.right, asked.right, writes.left, writes.right], [12, 348, 348, 12, 348], 'the same sides from top to bottom');
-  const chrome = await sides(page.locator('header.st-appChrome'));
-  assert.deepEqual([chrome.top, chrome.bottom], [0, 65], 'the shared 64 px header and its border');
+  const chrome = await sides(page.locator('header.st-appHeader'));
+  assert.deepEqual([chrome.top, chrome.bottom], [0, 64], 'the shared 64 px header includes its border');
   assert.deepEqual([views.bottom - chrome.bottom <= 100, asked.top - chrome.bottom <= 116, writes.top, writes.bottom],
     [true, true, 728, 784], 'the session header keeps its budget and the composer stays at the bottom');
   for (const { left, top, right, bottom } of [back, send]) assert.deepEqual([right - left, bottom - top], [44, 44]);
@@ -986,11 +987,12 @@ test('should keep one line per session while exposing all details on a phone and
   const last = (sid: 'waiting' | 'stalled' | 'armed' | 'finished') => `${sessions[sid].summary.lastLine} dernier progrès ${hour}`;
   const means = 'contexte : reste 62 % quota : reste 57 % (5 h), 43 % (7 j) siège 47 passerelle : aucune';
   const work = 'messages en attente : 2 travaux ouverts : 3, à voir : 2';
-  assert.equal(said('waiting'), `attend ta réponse Claude Opus 5.6 ${means} ${work} ${last('waiting')}`);
-  assert.equal(said('stalled'), `sans progrès récent Claude Opus 5.6 servi par GPT-5.4 contexte : reste 62 % passerelle : au repos ${work} ${last('stalled')}`);
-  assert.equal(said('armed'), `au repos, boucle armée Claude Opus 5.6 ${means} messages : 0 travaux : 0 ${last('armed')}`, 'none is said');
-  assert.equal(said('finished'), `terminé Claude Opus 5.6 ${last('finished')}`, 'nothing more is left of it');
-  assert.equal(said('idle'), 'au repos Claude', 'nothing stands in for what is unknown');
+  assert.equal(said('waiting'), `attend ta réponse Opus 5.6 ${means} ${work} ${last('waiting')}`);
+  assert.equal(said('stalled'), `sans progrès récent Opus 5.6 servi par GPT-5.4 contexte : reste 62 % passerelle : au repos ${work} ${last('stalled')}`);
+  assert.equal(said('armed'), `au repos, boucle armée Opus 5.6 ${means} messages : 0 travaux : 0 ${last('armed')}`, 'none is said');
+  assert.equal(said('finished'), `terminé Opus 5.6 ${last('finished')}`, 'nothing more is left of it');
+  assert.equal(said('idle'), 'au repos', 'nothing stands in for what is unknown');
+  assert.equal(await row('idle').getAttribute('data-tool'), '0');
 
   const legend = page.locator('.st-chatSessionList__legend');
   for (const width of [360, 768]) {
@@ -1131,14 +1133,15 @@ async function answering(t: TestContext, ask = command('make chart DAY=a'), titl
       // How long after the last card a finger came, by the clock of the page.
       let came = 0;
       new MutationObserver((changes) => {
-        if (changes.some(({ addedNodes }) => [...addedNodes].some((node) => (node as Element).className === 'st-chatPermission'))) came = performance.now();
+        if (changes.some(({ addedNodes }) => [...addedNodes].some((node) => node instanceof Element &&
+          (node.matches('.st-chatPermission') || node.querySelector('.st-chatPermission'))))) came = performance.now();
       }).observe(document.body, { childList: true, subtree: true });
       addEventListener('pointerdown', ({ timeStamp }) => { document.body.dataset.late = String(timeStamp - came); }, true);
     });
   });
   const { page, desk, conversation } = session;
   const request = conversation.getByRole('group', { name: title, exact: true });
-  const yes = request.getByRole('button', { name: fr('chat.answer.once'), exact: true });
+  const yes = request.getByRole('button', { name: words('fr').allow, exact: true });
   const bar = page.locator('[slot=header-actions]');
   const above = (key: MessageKey) => bar.getByRole('button', { name: fr(key), exact: true });
   const granted = () => page.locator('#terminal-panel')
@@ -1184,7 +1187,7 @@ test('should take control and send one answer for a double tap, and keep its lin
   assert.deepEqual(sent, [], 'the answer waits for the grant');
   assert.equal(desk.all('term.ctl').filter(({ action }) => action === 'acquire').length, 1);
   desk.grant();
-  const said = conversation.getByText(fr('chat.answer.applied').replace('{agent}', 'Claude'), { exact: true });
+  const said = conversation.getByText(words('fr').delivered, { exact: true });
   await said.waitFor({ timeout: 5_000 });
   await page.screenshot({ path: '/shots/phone-answer-applied.png', animations: 'disabled' });
   const locked = await middle(yes);
