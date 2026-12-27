@@ -24,6 +24,8 @@
   - `packages/remote/tests/header-ui.test.ts`
   - `packages/remote/tests/live-shell-ui.test.ts`
   - `packages/remote/tests/catalogue-ui.test.ts`
+  - `packages/remote/tests/ds-session-list.test.ts`
+  - `packages/remote/tests/ui-language.test.ts`
   - `packages/remote/tests/image-contract.test.ts`
   - `packages/remote/tests/asset-fingerprints.test.ts`
   - `packages/remote/tests/browser-gate/**`
@@ -59,11 +61,12 @@
   - [x] Bind SharedHeader to the signed-in account, locale and stop order lifecycle.
   - [x] Mount the shared bar in the account root and remove the unused phone menu.
   - [ ] Rebuild SharedHeader and check Pages artifact-frame.test.ts.
-- [ ] **Lot 4** Check account actions, stop retry and focus in header-ui and live-shell-ui.
+- [x] **Lot 4** Check account actions, stop retry and focus in header-ui and live-shell-ui.
 - [x] Mount the public PortfolioPane component in the same Svelte root as the conversation.
-- [ ] **Lot 5** Connect authorized rows, partial data, search, rail and drawer.
+- [x] **Lot 5** Connect authorized rows, partial data, search, rail and drawer.
   - [x] Connect search, inactive filter, section controls, request indicators and available conversation metadata.
   - [x] Add desktop shortcuts, phone section actions, a contained drawer and focus return.
   - [x] Serve five local tool symbols and keep unknown tools unnamed. Fit measured status into 30px rows.
+  - [x] Update fixture commands for the single available row and verify marks, names and literal untrusted strings.
   - [ ] Check catalogue-ui, browser-gate login, language, phone, grid, open and pane.
   - [ ] Compare 1440, 390 and 360 in both themes. Check keyboard, touch and resize.
