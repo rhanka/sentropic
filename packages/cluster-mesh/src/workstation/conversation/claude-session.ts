@@ -6,9 +6,9 @@
  * open, so the process table cannot name it. The link is therefore: the process
  * of the shared terminal, the record that process wrote about itself, then the
  * file of that exact session. Only a confirmed stop or refusal ends a watch
- * immediately. An inconclusive lookup returns null.
+ * immediately. A concurrent metadata rewrite makes the sample inconclusive.
  */
-import { readFile, stat, readlink } from 'node:fs/promises';
+import { lstat, readFile, stat, readlink } from 'node:fs/promises';
 import { localOrigin } from './pane-gateway.js';
 import { isAbsolute, join } from 'node:path';
 import { identifyFile, readRange, sourceStop, SourceStopped, withFile, type FileIdentity } from './transcript-file.js';
@@ -49,6 +49,8 @@ export interface ClaudeSessionOptions {
   readonly env: Readonly<Record<string, string | undefined>>;
   readonly proc?: string;
 }
+
+export class ClaudeMetadataChanged extends Error {}
 
 const SESSION_ID = /^[a-z0-9][a-z0-9-]{7,63}$/i;
 const MAX_DESCENDANTS = 64;
@@ -114,9 +116,21 @@ async function configDir(proc: string, pid: number, env: ClaudeSessionOptions['e
 async function metadata(path: string): Promise<Record<string, unknown> | null> {
   const file = await identifyFile(path);
   if (!file) return null;
-  return withFile(file, async (handle, size) => {
-    if (size === 0 || size > 64 * 1024) return null;
-    const value = JSON.parse((await readRange(handle, 0, size)).toString('utf8'));
+  return withFile(file, async (handle, size, _mtimeMs, before) => {
+    if (size > 64 * 1024) return null;
+    const bytes = await readRange(handle, 0, size);
+    const after = await lstat(path, { bigint: true }).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') return null;
+      throw error;
+    });
+    if (!after) return null;
+    if (after.dev !== before.dev || after.ino !== before.ino ||
+        after.birthtimeNs !== before.birthtimeNs || after.size !== before.size ||
+        after.mtimeNs !== before.mtimeNs || bytes.length !== size) {
+      throw new ClaudeMetadataChanged('Claude session metadata changed during read');
+    }
+    if (!size) return null;
+    const value = JSON.parse(bytes.toString('utf8'));
     return value && typeof value === 'object' ? value : null;
   });
 }
@@ -136,7 +150,7 @@ async function sessionOf(pid: number, options: ClaudeSessionOptions, bound: bool
   const ticks = await startTicks(proc, pid, bound);
   if (!ticks || !/^\d+$/.test(ticks)) return null;
   const record = await metadata(join(config.dir, 'sessions', `${pid}.json`)).catch(error => {
-    if (!bound) return null;
+    if (!bound && !(error instanceof ClaudeMetadataChanged)) return null;
     throw error;
   });
   if (!record) return null;
@@ -183,8 +197,15 @@ export async function findClaudeSession(
     for (let seen = 0; generation.length > 0;) {
       seen += generation.length;
       if (seen > MAX_DESCENDANTS) return null;
-      const sessions = (await Promise.all(generation.map(item => sessionOf(item, options, item === prior?.pid))))
+      let changed: ClaudeMetadataChanged | undefined;
+      const sessions = (await Promise.all(generation.map(item => sessionOf(item, options, item === prior?.pid)
+        .catch(error => {
+          if (!(error instanceof ClaudeMetadataChanged)) throw error;
+          changed = error;
+          return null;
+        }))))
         .filter((item): item is Candidate => item !== null);
+      if (changed) throw changed;
       if (sessions.length > 1) {
         const bound = sessions.find(item => item.pid === prior?.pid);
         if (bound) await identifyFile(bound.path); // a definite refusal still wins
@@ -215,6 +236,7 @@ export async function findClaudeSession(
         .catch(error => processFault(error, item === prior?.pid || (item === pid && !!prior)) ?? [])))).flat();
     }
   } catch (error) {
+    if (error instanceof ClaudeMetadataChanged) throw error;
     const stop = sourceStop(error);
     if (stop) throw stop;
   }
