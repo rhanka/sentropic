@@ -125,7 +125,7 @@ function page(t: TestContext, site: ReturnType<typeof start>) {
     shown: () => ({
       status: bar().querySelector('[role=status]')!.textContent!.split(' · ')[0],
       text: Buffer.concat(f.surfaces.at(-1)!.chunks).toString(),
-      open: [...bar().querySelectorAll<HTMLButtonElement>('section > .st-filterBar button')]
+      open: [...bar().querySelectorAll<HTMLButtonElement>('section > header button, section > button, section > .st-filterBar button')]
         .filter((node) => !node.closest('[hidden]') && !node.disabled).map((node) => node.textContent),
     }),
   };

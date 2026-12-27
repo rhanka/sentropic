@@ -56,7 +56,7 @@ function visit(t: TestContext, values: Partial<SiteConnection> = site) {
     /** The state of the open session, and the commands that can unfold under it. */
     beside() {
       const guide = f.root.querySelector('details')!;
-      return [f.root.querySelector('[slot=header-actions] [role=status]')!.textContent, !guide.hidden && [...guide.querySelectorAll('pre')].map((block) => block.textContent)];
+      return [f.surfaces[0].panel.querySelector('[role=status]')!.textContent, !guide.hidden && [...guide.querySelectorAll('pre')].map((block) => block.textContent)];
     },
     /** Every text and every command of the empty page, from top to bottom. */
     shown: () => panel.hidden ? [] : [...panel.querySelectorAll('h2, p, code')].map((node) => node.textContent).filter(Boolean),

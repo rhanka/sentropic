@@ -226,12 +226,12 @@ test('a screen never mixes the two languages, before and after a change of langu
   oneLanguage('sessions');
   openConversation(root, work.name!).click();
   socket.emit(opened);
-  oneLanguage('terminal');
+  oneLanguage('conversation');
   socket.emit(snapshotPart(3, 'desk', 's2', [{ ...work, sid: 'session-2', name: '' }]));
   socket.emit(snapshotEnd(4, 'desk', 's2'));
   openConversation(root, messages['sessions.unnamed'].fr).click();
   oneLanguage('session without a name');
-  assert.equal(root.querySelector('#terminal-heading')!.textContent, messages['sessions.unnamed'].fr);
+  assert.equal(root.querySelector('.remote-name strong')!.textContent, messages['sessions.unnamed'].fr);
   assert.equal(root.querySelector('#conversation [role=log]')!.getAttribute('aria-label'), messages['pane.conversation'].fr);
   socket.handlers.close({ code: 1006 });
   oneLanguage('disconnected');

@@ -1,4 +1,5 @@
 import { flushSync } from '#remote-shell';
+import { standalone, mountWithTerminal } from './fixtures/ui/standalone.ts';
 import { openConversation } from './fixtures/ui/browser.ts';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -308,7 +309,7 @@ test('should redirect exactly once when an auth close re-probe answers 401 after
   assert.deepEqual(fixture.redirects, ['/auth/login']);
   assert.equal(fixture.sockets.length, 1);
 });
-test('should keep split-pane open on desktop, update cat.delta badges in-place, and toggle on 390px mobile', async (t) => {
+test('keeps the conversation alone, updates its status and opens the list from the phone bar', async (t) => {
   const desktop = desktopFixture();
   const { fetchImpl } = makeFetch({ 'GET /auth/session': { status: 200, body: sessionOk } });
   const shell = await bootstrapRemoteShell(desktop.root, { fetchImpl, connect: desktop.connect, terminal: desktop.terminal });
@@ -326,13 +327,18 @@ test('should keep split-pane open on desktop, update cat.delta badges in-place, 
   desktop.sockets[0].emit(opened);
   const list = desktop.root.querySelector<HTMLElement>('aside[aria-labelledby=session-list-heading]')!;
   assert.equal(list.hidden, false);
-  assert.equal(desktop.root.querySelector<HTMLElement>('#terminal-panel')!.hidden, false);
+  assert.equal(desktop.root.querySelector('#terminal-panel'), null);
+  assert.equal(desktop.root.querySelector<HTMLElement>('#conversation')!.hidden, false);
   assert.ok(desktop.root.querySelector('[aria-current="true"]'));
   desktop.sockets[0].emit({ t: 'cat.delta', ch: 1, catSeq: 3, nodeId: 'desk', upserts: [{ ...row, workStatus: 'idle' }], removes: [] });
   assert.equal(sign(), 'idle');
   assert.equal(desktop.surfaces[0].disposed, false);
-  assert.ok(desktop.root.querySelector('[aria-label="Terminal output"]'));
+  assert.equal(desktop.root.querySelector('[aria-label="Terminal output"]'), null);
   const mobile = browserFixture();
+  const realm = window as unknown as typeof mobile.window;
+  const before = realm.innerWidth;
+  realm.happyDOM.setInnerWidth(390);
+  t.after(() => { realm.happyDOM.setInnerWidth(before); });
   const mShell = await bootstrapRemoteShell(mobile.root, { fetchImpl, connect: mobile.connect, terminal: mobile.terminal });
   t.after(async () => { mShell.dispose(); await mobile.window.happyDOM.close(); });
   mobile.sockets[0].ready();
@@ -340,13 +346,13 @@ test('should keep split-pane open on desktop, update cat.delta badges in-place, 
   mobile.sockets[0].emit(snapshotEnd(2, 'desk', 'm1'));
   openConversation(mobile.root, row.name!).click();
   assert.equal(mobile.root.querySelector<HTMLElement>('aside[aria-labelledby=session-list-heading]')!.hidden, true);
-  button(mobile.root, 'Close terminal').click();
+  button(mobile.root, messages['pane.navigation'].en).click();
   assert.equal(mobile.root.querySelector<HTMLElement>('aside[aria-labelledby=session-list-heading]')!.hidden, false);
 });
 test('should fence quick-prompt bar by control lease and send a UTF-8 line, then its return', async (t) => {
   const fixture = desktopFixture();
   const { fetchImpl } = makeFetch({ 'GET /auth/session': { status: 200, body: sessionOk } });
-  const shell = await bootstrapRemoteShell(fixture.root, { fetchImpl, connect: fixture.connect, terminal: fixture.terminal });
+  const shell = await bootstrapRemoteShell(fixture.root, { fetchImpl, connect: fixture.connect, terminal: standalone(fixture.root, fixture.terminal) });
   t.after(async () => { shell.dispose(); await fixture.window.happyDOM.close(); });
   fixture.sockets[0].ready();
   fixture.sockets[0].emit(snapshotPart(1, 'desk', 'p1', [work]));
@@ -466,7 +472,7 @@ test('should keep open terminal across reconnect, send resume from last seq and 
   const { fetchImpl } = makeFetch({ 'GET /auth/session': { status: 200, body: sessionOk } });
   const callbacks: (() => void)[] = [];
   const shell = await bootstrapRemoteShell(fixture.root, {
-    fetchImpl, connect: fixture.connect, terminal: fixture.terminal,
+    fetchImpl, connect: fixture.connect, terminal: standalone(fixture.root, fixture.terminal),
     schedule(_delayMs, fn) { callbacks.push(fn); return () => {}; },
   });
   t.after(async () => { shell.dispose(); await fixture.window.happyDOM.close(); });
@@ -523,7 +529,7 @@ test('should end terminal and not schedule reconnect on socket close when autoRe
   const fixture = desktopFixture();
   const states: ConnectionState[] = [];
   let scheduled = 0;
-  const app = mountRemote(fixture.root, {
+  const app = mountWithTerminal(fixture.root, {
     ...fixture, autoReconnect: false,
     schedule(_delayMs, _fn) { scheduled++; return () => {}; },
     onConnectionState(state) { states.push(state); },
@@ -787,11 +793,13 @@ test('AppChrome says that no workstation is there, then copies the command that 
   assert.equal(main.querySelector('h2')?.textContent, 'Sélectionner une session');
   openConversation(root, work.name!).click();
   socket.emit(opened);
-  assert.ok(button(main, 'Activer la saisie').classList.contains('st-button--primary'));
+  assert.throws(() => button(main, 'Activer la saisie'));
+  assert.equal(main.querySelector('#terminal-panel'), null);
   speak(root, 'en');
   assert.equal(fixture.surfaces.length, 1);
   assert.equal(fixture.surfaces[0].disposed, false);
-  assert.equal(button(main, 'Take control').disabled, false);
+  assert.throws(() => button(main, 'Take control'));
+  assert.ok(main.querySelector('#conversation:not([hidden])'));
   assert.equal(socket.sent.filter((frame) => frame.t === 'term.open').length, 1);
 });
 
