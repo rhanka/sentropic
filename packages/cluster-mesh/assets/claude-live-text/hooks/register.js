@@ -317,21 +317,59 @@ async function privateForSession($, workspace, base, prompt) {
   return probe.exitCode === 0 && !probe.stderr && probe.stdout.trim() === 'no'
 }
 
+const only = (obj, names) => obj && typeof obj === 'object' && !Array.isArray(obj) &&
+  Object.keys(obj).every(key => names.includes(key))
+const nonblank = value => typeof value === 'string' && !!value.trim()
+
+function questionAnswers(input, answers) {
+  if (!only(input, ['questions']) || !Array.isArray(input.questions) ||
+      !input.questions.length || input.questions.length > 4) return
+  if (answers !== undefined && (!Array.isArray(answers) || answers.length !== input.questions.length)) return
+  const texts = new Set()
+  const entries = []
+  for (const [i, q] of input.questions.entries()) {
+    if (!only(q, ['header', 'question', 'multiSelect', 'options']) ||
+        !nonblank(q.header) || !nonblank(q.question) ||
+        (q.multiSelect !== undefined && typeof q.multiSelect !== 'boolean') ||
+        !Array.isArray(q.options) || !q.options.length || q.options.length > 64) return
+    const text = q.question.trim()
+    if (texts.has(text)) return
+    texts.add(text)
+    const labels = new Set()
+    for (const option of q.options) {
+      if (!only(option, ['label', 'description']) || !nonblank(option.label) ||
+          typeof option.description !== 'string') return
+      const label = option.label.trim()
+      if (labels.has(label) || (q.multiSelect && label.includes(','))) return
+      labels.add(label)
+    }
+    if (answers === undefined) continue
+    const answer = answers[i]
+    if (!only(answer, ['options', 'words']) || !Array.isArray(answer.options)) return
+    const { options, words } = answer
+    if (words !== undefined) {
+      if (options.length || !nonblank(words) || /[\x00-\x08\x0b-\x1f\x7f-\x9f\ud800-\udfff]/u.test(words)) return
+      entries.push([q.question, words])
+    } else {
+      if (!options.length || options.length > (q.multiSelect ? 16 : 1) ||
+          new Set(options).size !== options.length ||
+          !options.every(index => Number.isSafeInteger(index) && index >= 0 && index < q.options.length)) return
+      entries.push([q.question, options.map(index => q.options[index].label).join(', ')])
+    }
+  }
+  return Object.fromEntries(entries)
+}
+
 function decisionFor(ask, file, id, digest) {
-  if (file.v !== 1 || file.id !== id || file.digest !== digest ||
-      Object.keys(file).some(k => !['v', 'id', 'digest', 'decision', 'answers'].includes(k))) return
+  if (!only(file, ['v', 'id', 'digest', 'decision', 'answers']) ||
+      file.v !== 2 || file.id !== id || file.digest !== digest) return
+  const question = ask.tool === 'AskUserQuestion'
+  const answers = question && questionAnswers(ask.input, file.answers)
+  if (question && !answers) return
   if (file.decision === 'deny' && !('answers' in file)) return { behavior: 'deny', interrupt: true }
   if (file.decision !== 'allow') return
-  if (ask.tool !== 'AskUserQuestion') return 'answers' in file ? undefined : { behavior: 'allow' }
-  const questions = ask.input.questions
-  if (!Array.isArray(questions) || questions.length !== 1 || questions[0].multiSelect !== false ||
-      !Array.isArray(file.answers) || file.answers.length !== 1) return
-  const { question, options } = questions[0]
-  const answer = file.answers[0]
-  if (Object.keys(answer).length !== 1 || !Array.isArray(answer.options) || answer.options.length !== 1) return
-  const index = answer.options[0]
-  if (!Number.isSafeInteger(index) || index < 0 || index >= options.length || index >= 64) return
-  return { behavior: 'allow', updatedInput: { ...ask.input, answers: { [question]: options[index].label } } }
+  if (!question) return 'answers' in file ? undefined : { behavior: 'allow' }
+  if ('answers' in file) return { behavior: 'allow', updatedInput: { ...ask.input, answers } }
 }
 
 // One closure per dispatch, even for identical consecutive inputs.
