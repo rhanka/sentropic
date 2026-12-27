@@ -149,10 +149,11 @@ it.each([['plan', ''], ['toolOutsideTheList', ''], ['bash', 'mcp'], ['bash', 'pa
     expect(run).not.toHaveBeenCalled();
   });
 
-it('releases a terminal request with no reader and never assigns it an ID later', async () => {
+it.each([false, true])('releases a terminal request without a notice reader (text lease=%s)', async textLease => {
   const h = host();
   h.start(temporaryFolder(), true);
   await h.advance(0);
+  if (textLease) h.ask();
   h.permission();
   h.state();
   await h.advance(0);
@@ -160,7 +161,8 @@ it('releases a terminal request with no reader and never assigns it an ID later'
   expect(existsSync(h.file('ask'))).toBe(false);
   h.ask(true);
   await h.advance(1000);
-  expect(h.read('ask').asks[0].id).toBeUndefined();
+  if (textLease) expect(h.read('ask').asks[0].id).toBeUndefined();
+  else expect(existsSync(h.file('ask'))).toBe(false);
 });
 
 it('retires the pending hook when the terminal session ends without an idle transition', async () => {
