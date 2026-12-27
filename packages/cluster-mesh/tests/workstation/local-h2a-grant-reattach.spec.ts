@@ -13,20 +13,28 @@
  * /etc/machine-id), and the two-argument `revokeInstanceKey`.
  */
 import { execFileSync, spawn } from 'node:child_process';
-import { generateKeyPairSync } from 'node:crypto';
+import { generateKeyPairSync, randomUUID } from 'node:crypto';
 import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { PassThrough, Writable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 
 // Same fixture pattern as local-h2a-provider-evidence.spec.ts: only
 // the machine-id read is substituted, everything else stays real.
-const machine = vi.hoisted(() => ({ id: 'c3'.repeat(16) }));
+const machine = vi.hoisted(() => ({ id: 'c3'.repeat(16), hideBirth: false }));
 vi.mock('node:fs', async (original) => {
   const fs = await original<typeof import('node:fs')>();
   return {
     ...fs,
-    default: fs,
+    default: {
+      ...fs,
+      readFileSync: (path: string, ...rest: []) => {
+        if (machine.hideBirth && path === `/proc/${process.pid}/stat`)
+          throw Object.assign(new Error('fixture proc entry is unreadable'), { code: 'EACCES' });
+        return fs.readFileSync(path, ...rest);
+      },
+    },
     readFileSync: (path: string, ...rest: []) =>
       path === '/etc/machine-id' || path === '/var/lib/dbus/machine-id'
         ? machine.id
@@ -37,12 +45,16 @@ import { resetInjectionsForTesting } from '../../src/workstation/local/h2a/injec
 import type { H2ASession } from '../../src/workstation/local/h2a/session.js';
 import { conductorFor } from '../../src/workstation/local/h2a/runtime/governance/conductor.js';
 import { grantConductorSeat, revokeConductorSeat } from '../../src/workstation/local/h2a/runtime/governance/operator-seat-grant.js';
-import { observeProcess } from '../../src/workstation/local/h2a/runtime/handover/admission.js';
+import { currentIdentity, observeProcess } from '../../src/workstation/local/h2a/runtime/handover/admission.js';
+import { OwnershipRegistry } from '../../src/workstation/local/h2a/runtime/handover/ownership.js';
+import { publishState } from '../../src/workstation/local/h2a/runtime/handover/state.js';
 import { sealSession } from '../../src/workstation/local/h2a/runtime/identity/session-seal.js';
 import { durableWorkspaceId } from '../../src/workstation/local/h2a/runtime/identity/workspace-id.js';
-import { writePresence } from '../../src/workstation/local/h2a/runtime/local-files/presence.js';
+import { listPresence, readPresence, writePresence } from '../../src/workstation/local/h2a/runtime/local-files/presence.js';
 import { createLocalStore } from '../../src/workstation/local/h2a/runtime/local-files/store.js';
+import { handleSessionOpenAsync } from '../../src/workstation/local/h2a/runtime/mcp/handlers.js';
 import { SessionRegistry } from '../../src/workstation/local/h2a/runtime/mcp/sessions.js';
+import { runMcpStdio, type RunMcpStdioOptions } from '../../src/workstation/local/h2a/runtime/mcp/stdio.js';
 
 const MISMATCH = 'operator-grant-binding-mismatch';
 
@@ -269,4 +281,72 @@ describe('operator grant re-attach (rc.18)', () => {
     expect(renamed.attachmentSeal).toEqual(own.attachmentSeal);
     expect(sessions.open({ instance: f.other.instance, sessionId: 'sess:other' }).attachmentSeal).toBeUndefined();
   }, 30_000);
+
+  it('keeps the central grant elected after a signed reopen and heartbeat', async () => {
+    const f = seated();
+    // This single-writer fixture issues a real token without a platform flock.
+    const directory = join(f.root, 'participant-test');
+    mkdirSync(directory, { mode: 0o700 });
+    const registry = new OwnershipRegistry({
+      directory, generation: randomUUID(),
+      processIdentity: currentIdentity(), skipSyncInit: true,
+    });
+    publishState(registry.revisionPath, { schemaVersion: 1, revision: 1 }, 'participantRevision');
+    const token = await registry.publishAttachmentLocked({
+      attachmentId: 'att-1', presenceSessionId: 'pending:att-1', expectedInstance: f.grantee.instance,
+    }, undefined, undefined);
+    const participant = { token, transferred: () => false } as RunMcpStdioOptions['participant'];
+    const stdin = new PassThrough();
+    const sink = () => new Writable({ write(_chunk, _encoding, done) { done(); } });
+    const request = f.row(f.grantee, 'sess:before');
+    let server: Parameters<NonNullable<RunMcpStdioOptions['onServer']>>[0] | undefined;
+    const serving = runMcpStdio({
+      root: f.root, workspaceRoot: f.repo, stdin, stdout: sink(), stderr: sink(), sessionEnv: {},
+      centralAttachment: true, participant, agentPid: request.pid, agentStartTime: request.startTime,
+      store: f.store, sendContext: f.grantee, autoOpen: { instance: request.instance, workspace: request.workspace },
+      onServer: value => { server = value; },
+    });
+    try {
+      await vi.waitFor(() => {
+        expect(listPresence(f.root, { sweep: false })).toEqual([
+          expect.objectContaining({ sessionId: expect.not.stringMatching(/^sess:before$/), attachmentSeal: expect.any(Object) }),
+        ]);
+      });
+      const [row] = listPresence(f.root, { sweep: false });
+      expect(f.elect()).toMatchObject({ conductor: f.grantee.instance, grantId: f.grant.grantId });
+      machine.hideBirth = true;
+      expect(await handleSessionOpenAsync(server!.sessions, {
+        instance: row.instance, sessionId: row.sessionId, name: 'reopened',
+      })).toMatchObject({ session: { name: 'reopened', startTime: request.startTime, attachmentSeal: row.attachmentSeal } });
+      const reopened = readPresence(f.root, row.sessionId)!;
+      machine.hideBirth = false;
+      const beat = await server!.sessions.touchAsync(row.sessionId);
+      expect(beat).toMatchObject({ name: 'reopened', attachmentSeal: row.attachmentSeal });
+      expect(Date.parse(beat!.heartbeatAt)).toBeGreaterThan(Date.parse(reopened.heartbeatAt));
+      expect(f.elect()).toMatchObject({ conductor: f.grantee.instance, grantId: f.grant.grantId });
+    } finally {
+      machine.hideBirth = false;
+      stdin.end();
+      await serving;
+    }
+  });
+
+  it('keeps the previous row when changed signed fields cannot be sealed', async () => {
+    const f = fixture();
+    let attachmentId = 'att-1';
+    let signer: Agent | undefined = f.grantee;
+    const sessions = new SessionRegistry(f.root, {
+      autoHeartbeat: false,
+      provider: () => ({ providerTransport: 'central', attachmentId }),
+      sealSigner: () => signer,
+    });
+    const request = { instance: f.grantee.instance, sessionId: 'sess:own' };
+    const opened = await sessions.openAsync(request);
+    expect(opened.attachmentSeal).toBeDefined();
+    const before = readPresence(f.root, request.sessionId);
+    signer = undefined;
+    attachmentId = 'att-2';
+    expect(await handleSessionOpenAsync(sessions, request)).toMatchObject({ code: 'session_seal_unavailable', retryable: true });
+    expect(readPresence(f.root, request.sessionId)).toEqual(before);
+  });
 });
