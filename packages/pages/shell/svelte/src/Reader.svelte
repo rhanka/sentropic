@@ -1,13 +1,15 @@
 <script lang="ts">
+  import ReviewCapture from './selection/ReviewCapture.svelte';
+  import { describe } from './selection/labels.ts';
   import { onMount, tick, untrack } from 'svelte';
   import { get } from 'svelte/store';
-  import { Alert, Button, CommentComposer, CommentLayer, formatAnchorLabel, Notification, type CommentLayerComposerContext, type CommentLayerCreatePayload, type CommentLayerFrameSource, type ReviewMode } from '@sentropic/design-system-svelte';
-  import type { AnchorPayload, ReviewComment } from '@sentropic/design-system-review-core';
+  import { Alert, Button, REVIEW_LABELS_FR, CommentComposer, CommentLayer, formatAnchorLabel, Notification, type CommentLayerComposerContext, type CommentLayerCreatePayload, type CommentLayerFrameSource, type ReviewMode } from '@sentropic/design-system-svelte';
+  import { encodeAnchor, type AnchorPayload } from '@sentropic/design-system-review-core';
   import type { Account, ReaderGate } from '../../../core/src/ports/pages.ts';
   import { artifactId, grantPageConsent, loginUrl, pageError, pages, requestCode, requestStatus, siteLogin } from './api.ts';
-  import { translate } from './locale.ts';
+  import { locale, translate } from './locale.ts';
   import { controlReaderBridge, type ReaderBridge } from './reader-bridge.ts';
-  import { CommentsRequestError, fetchCommentsContext, openReaderComments, type ReaderComments } from './reader-comments.ts';
+  import { CommentsRequestError, fetchCommentsContext, openReaderComments, type ReaderComments, type ReaderRow } from './reader-comments.ts';
   import { createReaderAgentPresence } from './reader-agent-presence.ts';
   import { publishedFrameUrl } from './reader-location.ts';
   import { destinationPath, readNavigationRequest, type NavigationRequest } from './reader-navigation.ts';
@@ -35,7 +37,7 @@
   } = $props();
   let anchorSource = $state.raw<CommentLayerFrameSource | null>(null);
   let reviewAccess = $state<{ principal: string; canComment: boolean; lifecycle: boolean }>();
-  let comments = $state<ReviewComment[]>([]);
+  let comments = $state<ReaderRow[]>([]);
   let commentsClient = $state<ReaderComments>();
   let commentError = $state('');
   let commentErrorSignIn = $state(false);
@@ -63,13 +65,16 @@
   const canWrite = $derived(!!anchorSource && reviewAccess?.canComment === true);
   let layer = $state<ReturnType<typeof CommentLayer>>();
   let composer = $state<ReturnType<typeof CommentComposer>>();
+  let capture = $state<ReturnType<typeof ReviewCapture>>();
+  let activeId = $state<string | null>(null);
+  const labels = $derived($locale === "fr" ? REVIEW_LABELS_FR : undefined);
 
   // The frame binding, write grant and release must all belong to this reader.
   export function commentAction() {
-    if (!canWrite || reviewMode !== 'review' || !layer || composer) return;
+    if (!canWrite || reviewMode !== 'review' || !layer || composer || capture?.drafting()) return;
     return () => {
       panelOpen = false;
-      layer?.startCapture();
+      if (!capture?.begin()) layer?.startCapture();
     };
   }
   const canLifecycle = $derived(canWrite && reviewAccess?.lifecycle === true);
@@ -119,6 +124,11 @@
   // both pins and the composer when the DS defaults to a generic block kind.
   function readerAnchorLabel(anchor: AnchorPayload | null): string {
     if (anchor?.t === 'element') {
+      if (anchor.aid?.startsWith("pages-")) {
+        const key = encodeAnchor(anchor);
+        const saved = comments.find(c => c.target.sectionKey === key)?.reviewAnchor;
+        if (saved) return describe(saved,get(translate)).slice(0,140);
+      }
       if (!anchor.aid) return get(translate)('Bloc sélectionné', 'Selected block');
       return anchor.aid.length > 139 ? `#${anchor.aid.slice(0, 138)}…` : `#${anchor.aid}`;
     }
@@ -414,6 +424,7 @@
     reviewAccess = undefined;
     commentsClient = undefined;
     comments = [];
+    activeId = null;
     commentError = '';
     commentErrorSignIn = false;
     panelOpen = false;
@@ -792,20 +803,31 @@
         {/if}
         {#snippet readerComposer(context: CommentLayerComposerContext)}
           <CommentComposer bind:this={composer}
-            author={currentUser}
+            {labels} author={currentUser}
             quotePreview={readerAnchorLabel(context.anchor)}
             anchorError={context.error}
             autofocus trapFocus
             onSubmit={context.submit} onCancel={context.cancel} />
         {/snippet}
-        <CommentLayer bind:this={layer} class="reader-review" mode={reviewMode} {frame} {anchorSource} {comments}
-          target={{ kind: 'artifact', id: gate.artifactId ?? artifactId ?? '' }} artifactVersion={gate.releaseId}
-          {currentUser} formatAnchorLabel={readerAnchorLabel}
-          canComment={canWrite} {panelOpen} composer={readerComposer}
-          onPanelClose={() => { panelOpen = false; }}
-          onSelect={(threadId) => { if (threadId) panelOpen = true; }}
-          onCreate={canWrite ? createComment : undefined} onReply={canWrite ? replyComment : undefined}
-          onResolve={canLifecycle ? closeThread : undefined} onReopen={canLifecycle ? reopenThread : undefined} />
+        {@const pageId = gate.artifactId ?? artifactId ?? ''}
+        {@const version = gate.releaseId}
+        <ReviewCapture bind:this={capture} frame={publishedFrame} origin={targetOrigin} source={anchorSource}
+          {comments} author={currentUser} {canWrite} {pageId} post={createComment} {panelOpen} {activeId}>
+          {#snippet children(source,overlay)}
+            {#snippet reviewedFrame()}
+              {@render frame()}
+              {@render overlay()}
+            {/snippet}
+            <CommentLayer bind:this={layer} class="review-layer" mode={reviewMode} frame={reviewedFrame}
+              anchorSource={source} {comments} {labels} target={{ kind: 'artifact', id: pageId }} artifactVersion={version}
+              {currentUser} formatAnchorLabel={readerAnchorLabel}
+              canComment={canWrite} {panelOpen} composer={readerComposer}
+              onPanelClose={() => { panelOpen = false; activeId = null; }}
+              onSelect={(threadId) => { activeId = threadId; if (threadId) panelOpen = true; }}
+              onCreate={canWrite ? createComment : undefined} onReply={canWrite ? replyComment : undefined}
+              onResolve={canLifecycle ? closeThread : undefined} onReopen={canLifecycle ? reopenThread : undefined} />
+          {/snippet}
+        </ReviewCapture>
       {:else}
         {@render frame()}
       {/if}
