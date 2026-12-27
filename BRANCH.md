@@ -57,6 +57,7 @@
 - [x] **Lot 3** Define the Svelte mount, named conversation snippet and typed registration.
   - [x] Wire the shell before the first catalogue read.
   - [x] Compile Svelte templates as DOM trees and guard against duplicate runtime and embedded pane imports.
+  - [x] Include package-level CSS in the fingerprinted pane stylesheet.
   - [x] Compile one client with external CSS and verify image-contract.test.ts.
   - [x] Add persistent busy actions, dismiss and restore methods to shared controls.
   - [x] Retire the old phone-menu binding and stylesheet.
