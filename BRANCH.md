@@ -49,6 +49,7 @@
 - [ ] Check real signed-in phone and full CI at integration.
 
 ## Plan / Todo (lot-based)
+- [x] Retire unused terminal, navigation and request messages from the shipped dictionary.
 - [x] Keep independent conversation readers for two tabs observing the same gate share.
 - [x] Qualify search-independent decisions, touch splitter and composer fallback in Chromium.
 - [x] Qualify composer delivery, refusal, isolated tabs, release by switching and the signed-in lease in the candidate driver.

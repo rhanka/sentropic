@@ -192,7 +192,7 @@ test('should be at its last line when a person comes from the conversation, wher
   await page.locator('#conversation').getByText('restores focus').waitFor();
   assert.equal(await frame.isVisible(), false, 'the program writes while nobody sees it');
   await tell(1, 120);
-  await page.getByRole('button', { name: fr('pane.terminal'), exact: true }).tap();
+  await page.getByRole('button', { name: 'Terminal', exact: true }).tap();
   await drawn();
   assert.equal((await seen(line(120).slice(0, 24))).whole, true);
   assert.equal(await astray(), '', 'each letter has its own cell');
@@ -228,12 +228,12 @@ for (const [above, instant] of [[0, ''], [120, ', for an instant']] as const) te
       if (back) [...document.querySelectorAll('button')].find(({ textContent }) => textContent === back)!.click();
       panel.dataset.drawn = 'true';
     }).observe(panel, { attributeFilter: ['hidden'] });
-  }, instant && fr('pane.terminal'));
+  }, instant && 'Terminal');
   desk.share(turn.events);
   await page.locator('#terminal-panel[data-drawn]').waitFor({ state: 'attached', timeout: 5_000 });
   assert.equal(await frame.isVisible(), instant !== '');
   for (const time of ['first', 'second']) {
-    if (time === 'second' || !instant) await page.getByRole('button', { name: fr('pane.terminal'), exact: true }).tap();
+    if (time === 'second' || !instant) await page.getByRole('button', { name: 'Terminal', exact: true }).tap();
     await drawn();
     await drawn();
     await shot('phone-terminal-letters');
@@ -283,7 +283,7 @@ test('should draw each session at the size of its own terminal, one after the ot
   const sizes: Record<string, Grid> = { 'shell-1': GRID, 'shell-2': { cols: 90, rows: 60 } };
   const { page, open, rows, seen, write } = await terminal(t, PHONE, undefined, (sid) => sizes[sid]);
   for (const next of ['shell-2', 'shell-1']) {
-    await page.getByRole('button', { name: fr('sessions.back'), exact: true }).tap();
+    await page.getByRole('button', { name: fr('pane.navigation'), exact: true }).tap();
     await open(next);
     await write(redraw(sizes[next]));
     assert.deepEqual(await rows(), whole(sizes[next]), next);
@@ -387,7 +387,7 @@ test('should show the place where the program writes, and find again the lines o
   await page.getByRole('button', { name: fr('pane.conversation'), exact: true }).tap();
   await frame.waitFor({ state: 'hidden' });
   await tell(121, 130);
-  await page.getByRole('button', { name: fr('pane.terminal'), exact: true }).tap();
+  await page.getByRole('button', { name: 'Terminal', exact: true }).tap();
   await frame.waitFor();
   await drawn();
   assert.deepEqual(await place(), before);
@@ -565,7 +565,7 @@ test('should take a stop and a message of the conversation while its terminal br
   const { page, desk, open, replay, shot } = await terminal(t, SHORT, day.events);
   desk.keep('shell-2', PAST);
   // The conversation can be there already: beside it a phone does not offer to close the terminal.
-  await page.getByRole('button', { name: fr('sessions.back'), exact: true }).tap();
+  await page.getByRole('button', { name: fr('pane.navigation'), exact: true }).tap();
   await open('shell-2');
   await replay(5);
   const conversation = page.locator('#conversation');

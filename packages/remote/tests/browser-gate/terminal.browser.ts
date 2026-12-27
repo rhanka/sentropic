@@ -44,7 +44,7 @@ test('should keep the place of who reads above, and lead back to the last line',
   assert.equal(await page.locator('#terminal-output .xterm-rows').innerText(), read, 'what the person reads stays');
   // On a phone the terminal has the page for itself.
   await page.setViewportSize({ width: 412, height: 900 });
-  await page.getByRole('button', { name: fr('pane.terminal'), exact: true }).click();
+  await page.getByRole('button', { name: 'Terminal', exact: true }).click();
   await screenshots(page, 'terminal-above');
   await end.click();
   await line('last words').waitFor();
