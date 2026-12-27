@@ -46,3 +46,53 @@ test('O1 state (a) injected rule, state (b) structural', () => {
   const bad = base() as any; bad.visualAnchors[0].frame.digest = 'other';
   assert.throws(() => validateD1Creation('annotation', bad, ctx, o1), /invalid-request/);
 });
+
+import { encodePin, readPin, type ReviewAnchor } from '../core/src/review/anchor.ts';
+import { assembleThreads, type CommentsHead } from '../server/comments/assemble.ts';
+
+const selection = (): ReviewAnchor => {
+  const points: [number, number][] = [[0, 0], [1, 0], [1, 1], [0, 1]];
+  return {
+    kind: 'rect', context: { version: releaseId, width: 800, height: 600, theme: 'dark', zoom: 2 },
+    elements: [{ id: '', path: '#chapter', role: 'paragraph', text: '<img onerror="x"> &', points, share: 1 }],
+    container: { path: '#chapter', points }, image: 'A'.repeat(1792),
+  };
+};
+function annotation(text: string) {
+  return { ...base(), body: { text, codec: { ...BODY_CODEC, extensions: [] } } };
+}
+test('an optional reader annotation round trips through canonical storage and the old listing', () => {
+  const text = encodePin(selection());
+  assert.doesNotMatch(text, /[<>&]/);
+  validateD1Creation('annotation', annotation(text), ctx);
+  assert.ok(canon(annotation(text)));
+  const listed = (body: string) => assembleThreads([
+    { kind: 'annotation-revision', ...annotation(body) },
+    { kind: 'thread-structure-revision', annotationId: base().annotationId, threadId: 't' },
+    { kind: 'comment-revision', threadId: 't', body: { text: 'Original comment' } },
+  ] as unknown as CommentsHead[], ctx)[0];
+  assert.deepEqual(listed(text).reviewAnchor, selection());
+  for (const legacy of ['pin', 'pin:1:bad']) {
+    assert.equal(listed(legacy).reviewAnchor, undefined);
+    assert.equal(listed(legacy).rows[0].text, 'Original comment');
+  }
+});
+
+test('reject wrong release, unchecked text, image, element, size and coordinate fields', () => {
+  const wrong: ((a: ReviewAnchor) => void)[] = [
+    a => { a.context.version = sib; }, a => { a.context.zoom = 0; },
+    a => { a.image = 'data:image/svg+xml,<svg/>'; }, a => { a.elements = []; },
+    a => { a.elements[0].points[0][1] = Infinity; }, a => { a.container.points.pop(); },
+    a => { a.elements[0].share = -1; }, a => { a.elements[0].excluded = true; },
+    a => { Object.assign(a.elements[0], { html: '<b>' }); },
+    a => { a.elements = Array.from({ length: 12 }, (_, i) => ({ ...a.elements[0], path: '#' + i, text: '界'.repeat(240) })); },
+  ];
+  for (const change of wrong) {
+    const anchor = selection();
+    change(anchor);
+    const text = encodePin(anchor);
+    assert.equal(readPin(text, releaseId), undefined);
+    assert.throws(() => validateD1Creation('annotation', annotation(text), ctx), /invalid-request/);
+  }
+  assert.throws(() => validateD1Creation('annotation', annotation('pin:1:' + JSON.stringify(selection())), ctx), /invalid-request/);
+});
