@@ -23,6 +23,12 @@ const marks = new Map([
   ['claude', '0'], ['codex', '1'], ['muse', '2'], ['agy', '3'], ['antigravity', '3'], ['vibe', '4'],
 ]);
 
+export function markTool(target: HTMLElement, agent?: string) {
+  const mark = marks.get(agent?.toLowerCase() ?? '');
+  if (mark) target.dataset.tool = mark;
+  else delete target.dataset.tool;
+}
+
 const item = (kind: PaneItem['kind'], key: string, label: string): PaneItem => ({
   kind, key, label, role: null, status: null, childCount: 0, pinned: false, own: null, decision: null, children: [],
 });
@@ -130,9 +136,7 @@ export function sessionPane(host: HTMLElement, open: (key: string) => void,
           session.renderSession = button => {
             paint(button, { ...row, agent: undefined }, props);
             button.setAttribute('aria-label', row.title);
-            const mark = marks.get(row.agent?.toLowerCase() ?? '');
-            if (mark) button.dataset.tool = mark;
-            else delete button.dataset.tool;
+            markTool(button, row.agent);
           };
           labels.set(row.id, row.title);
           parent.children.push(session);

@@ -53,6 +53,7 @@
 - [x] Replace workstation links with bilingual instructions on read-only requests.
 - [x] Remove the switcher, back arrow and automatic terminal return from this conversation.
 - [x] Keep the broker controller, bracketed paste and explicit uncertainty check without a mounted terminal.
+- [x] Keep session identity on one line, use a single accessible status and restore active row focus after drawer layout.
 - [ ] Check direct sending, answers, session focus, pane metadata and bilingual visuals.
 - [x] Run 117 card cases against the shared shell including resync, held keys and all receipt orders.
 - [x] Check 54 draft, composer and session tests against the Svelte shell.

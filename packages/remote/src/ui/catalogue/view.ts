@@ -5,7 +5,7 @@ import type { ShellMount } from '#remote-shell';
 import { sessionPane } from './pane.ts';
 import { localeOf, t } from '../i18n/text.ts';
 import { measured } from './status.ts';
-import { agentOf, lineOf, stationOf } from './naming.ts';
+import { agentOf, captionOf, lineOf, stationOf } from './naming.ts';
 import type { SessionRow } from './naming.ts';
 import { closed, legendOf, nameOf, needsYou, openable, sessionGroups, stateOf, statusLabels, statusSigns, statusTones } from './rows.ts';
 import type { Entry } from './rows.ts';
@@ -183,7 +183,8 @@ export function catalogueView(list: HTMLElement, open: (nodeId: string, row: Cat
       if (!active) return undefined;
       const { nodeId, row, requests } = active;
       const model = published.get(nodeId)?.offline === false ? measured(row).model : undefined;
-      return { title: nameOf(doc, active), model, agent: agentOf(row), state: stateOf({ row, away: published.get(nodeId)?.offline !== false, pending: requests }) };
+      const title = nameOf(doc, active);
+      return { ...captionOf(row, title), title, model, agent: agentOf(row), state: stateOf({ row, away: published.get(nodeId)?.offline !== false, pending: requests }) };
     },
     /** The other sessions that wait for an answer. */
     get waiting() { return entries.filter((entry) => needsYou(entry) && !isActive(entry.nodeId, entry.row.sid)).length; },

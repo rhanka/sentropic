@@ -55,25 +55,25 @@
   min-width: 0;
   font: 500 var(--remote-chat-text-size, .75rem)/1.35 var(--st-font-sans);
 }
-.remote-pane [data-row] .st-chatSessionList__item :is(.st-chatSessionList__meta, .st-chatSessionList__last) {
+.remote-pane [data-row] .st-chatSessionList__item :is(.st-chatSessionList__meta, .st-chatSessionList__last, .st-chatSessionList__end) {
   position: absolute;
   width: 1px;
   height: 1px;
   clip-path: inset(50%);
 }
 .remote-pane [data-row] .st-chatSessionList__item .st-chatSessionList__sign { order: 3; }
-.remote-pane [data-row] [data-tool]::after {
+.remote-name[data-tool]::after, .remote-pane [data-row] [data-tool]::after {
   content: "";
   order: 2;
   flex: 0 0 14px;
   height: 14px;
   background: var(--tool-mark) center/contain no-repeat;
 }
-.remote-pane [data-tool="0"] { --tool-mark: url("/assets/tool-0.svg"); }
-.remote-pane [data-tool="1"] { --tool-mark: url("/assets/tool-1.svg"); }
-.remote-pane [data-tool="2"] { --tool-mark: url("/assets/tool-2.svg"); }
-.remote-pane [data-tool="3"] { --tool-mark: url("/assets/tool-3.svg"); }
-.remote-pane [data-tool="4"] { --tool-mark: url("/assets/tool-4.svg"); }
+:is(.remote-pane, #main-panel) [data-tool="0"] { --tool-mark: url("/assets/tool-0.svg"); }
+:is(.remote-pane, #main-panel) [data-tool="1"] { --tool-mark: url("/assets/tool-1.svg"); }
+:is(.remote-pane, #main-panel) [data-tool="2"] { --tool-mark: url("/assets/tool-2.svg"); }
+:is(.remote-pane, #main-panel) [data-tool="3"] { --tool-mark: url("/assets/tool-3.svg"); }
+:is(.remote-pane, #main-panel) [data-tool="4"] { --tool-mark: url("/assets/tool-4.svg"); }
 
 /* Keep the compact content centred inside distinct finger targets. */
 @media (pointer: coarse) {
@@ -90,4 +90,15 @@
   #remote-root .remote-pane .st-panelSection__header--banded {
     min-block-size: 47px;
   }
+}
+
+/* Keyboard focus stays visible even when a phone menu is open. */
+#remote-root .site-control:is(:hover, :focus-visible, [aria-expanded=true]) {
+  border-color: var(--st-semantic-border-subtle);
+  box-shadow: none;
+}
+#remote-root :is(button, [role=button], input, textarea):focus-visible {
+  border-radius: 0;
+  outline: 2px solid var(--st-semantic-border-interactive);
+  outline-offset: -2px;
 }

@@ -21,7 +21,24 @@ export interface SessionSummary {
   readonly served?: unknown;
   readonly jobs?: unknown;
 }
-export type SessionRow = CatalogueRow & { readonly summary?: SessionSummary };
+export type SessionRow = CatalogueRow & {
+  readonly summary?: SessionSummary;
+  // Optional display metadata. Never infer membership from a label.
+  readonly portfolioId?: string;
+  readonly portfolioName?: string;
+  readonly parentSid?: string;
+  readonly role?: string;
+};
+
+/** An explicit role or session name can precede a distinct conversation title. */
+export function captionOf(row: SessionRow, title: string) {
+  const role = readable(row.role);
+  const subject = readable(row.summary?.name, row.sid);
+  const name = role || readable(row.name, row.sid);
+  if (name && subject && !same(name, subject) && (role || name === title)) return { name, subject };
+  if (role && !same(role, title)) return { name: role, subject: title };
+  return { name: title, subject: '' };
+}
 
 const LONGEST = 80;
 const UNSEEN = /[\p{Cc}\u200e\u200f\u2028-\u202e\u2066-\u2069]+/gu;

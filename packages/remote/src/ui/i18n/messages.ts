@@ -136,7 +136,7 @@ export const messages = {
   'pane.more': { en: 'Portfolio options', fr: 'Options des portefeuilles' },
   'pane.expandAll': { en: 'Expand all', fr: 'Tout développer' },
   'pane.collapseAll': { en: 'Collapse all', fr: 'Tout replier' },
-  'pane.inactive': { en: 'Show inactive sessions', fr: 'Afficher les sessions inactives' },
+  'pane.inactive': { en: 'Inactive', fr: 'Inactifs' },
   'pane.navigation': { en: 'Portfolios and conversations', fr: 'Portefeuilles et conversations' },
   'pane.title': { en: 'Portfolios', fr: 'Portefeuilles' },
   'pane.shared': { en: 'Shared sessions', fr: 'Sessions partagées' },

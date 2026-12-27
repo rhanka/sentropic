@@ -16,6 +16,7 @@ import { AUTH_CLOSE_CODES, connectBrowser, receiveWindow } from './transport.ts'
 import type { BrowserTransport, ConnectBrowser } from './transport.ts';
 import { absences } from './absence.ts';
 import { openable, statusLabels, statusSigns, statusTones } from './rows.ts';
+import { markTool } from './pane.ts';
 import { catalogueView } from './view.ts';
 import { draftBook } from '../chat/drafts.ts';
 import type { ConversationHandle } from '../chat/contract.ts';
@@ -96,9 +97,10 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   const empty = sessionEmptyState(doc);
   const bar = Object.assign(doc.createElement('div'), { slot: 'header-actions', className: 'st-filterBar', hidden: true });
   const caption = doc.createElement('strong');
+  const subject = doc.createElement('span');
   const work = Object.assign(doc.createElement('span'), { className: 'remote-work' });
   const about = Object.assign(doc.createElement('div'), { className: 'remote-name' });
-  about.append(caption, work);
+  about.append(caption, subject, work);
   mainPanel.prepend(empty.panel, bar);
   Object.assign(workspace, {
     layout: 'embedded', controlled: true, mainId: mainPanel.id, compactBreakpoint: 768, className: 'st-appShell__body',
@@ -204,10 +206,13 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     if (work.firstElementChild?.getAttribute('aria-label') !== label) {
       work.replaceChildren(...doing ? [sign(doc, statusTones[doing], statusSigns[doing], label)] : []);
     }
-    caption.textContent = caption.title = session?.title ?? '';
+    caption.textContent = session?.name ?? '';
+    subject.textContent = session?.subject ? ' · ' + session.subject : '';
+    about.title = caption.textContent + subject.textContent;
+    markTool(about, session?.agent);
     active?.renamed();
     Object.assign(workspace, { activePane: 'conversation', sidePaneOpen: !list.hidden,
-      pendingCount: pending, locale: localeOf(doc), title: caption.textContent });
+      pendingCount: pending, locale: localeOf(doc), title: about.title });
     active?.visibilityChanged();
   };
   function showPane(target: Shortcut) {
@@ -218,7 +223,14 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     if (isWide()) collapsed = false;
     else drawer = true;
     syncPane();
-    void shell.focusSection(target);
+    const row = activeRow;
+    if (target !== 'portfolios' || !row) { void shell.focusSection(target); return; }
+    // The drawer and section can each schedule initial focus. Restore the active row last.
+    const focus = () => {
+      if (activeRow === row && !list.hidden && lastTarget === target) catalogue.focus(row.nodeId, row.sid);
+    };
+    focus();
+    void shell.focusSection(target)?.then(focus);
   }
 
   function hidePane() {
@@ -261,7 +273,12 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     if (drawer) catalogue.resetSearch();
     drawer = phoneClosed = false;
     syncPane();
-    if (back) { chat?.read(); return; }
+    if (back) {
+      if (opener?.isConnected && !isWide()) opener.focus();
+      else chat?.read();
+      opener = undefined;
+      return;
+    }
     left = undefined;
     const ch = nextChannel++;
     if (active) closeTerminal();
@@ -490,7 +507,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
                 if (!currentRow || !openable(currentRow) ||
                     currentRow.generation !== row.generation || currentRow.incarnation !== row.incarnation ||
                     currentRow.shareRevision !== row.shareRevision) {
-                  left = { nodeId: frame.nodeId, sid: activeRow.sid, name: caption.textContent! };
+                  left = { nodeId: frame.nodeId, sid: activeRow.sid, name: about.title };
                   drafts.forget(frame.nodeId, activeRow.sid);
                   closeTerminal();
                 } else active?.back();

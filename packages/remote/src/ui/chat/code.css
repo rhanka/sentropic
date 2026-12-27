@@ -99,38 +99,21 @@ st-chat-code-workspace > #main-panel {
 .remote-step { counter-increment: remote-step; display: block; padding-inline-start: 1.75em; position: relative; }
 .remote-step + .remote-step { margin-block-start: .5em; }
 .remote-step::before { color: var(--st-semantic-text-secondary); content: counter(remote-step); inset-inline-start: 0; position: absolute; user-select: none; }
-/* The head of an open session: the way back to the list, the name over what the session does, then its two views and the buttons of its
-   terminal. The state always has its line: what is under it stays under the finger. */
-.remote-back { flex: none; margin-inline-start: calc(-1 * var(--st-spacing-2)); }
-/* The drawer covers this button as it opens, while the native tap highlight is still painted. */
-.remote-back > button { -webkit-tap-highlight-color: transparent; }
-.remote-back svg { block-size: 1.5rem; inline-size: 1.5rem; }
-.remote-back > .st-tooltip__content { inset-inline: 0 auto; transform: none; }
-.remote-name { flex: 1 1 100%; line-height: 1.3; min-inline-size: 0; }
-.remote-name > strong { display: block; }
-.remote-state { font-size: var(--remote-chat-detail-size); min-block-size: max(1lh, 1rem); }
-.remote-state > small { font-size: inherit; }
-.remote-work { color: var(--st-semantic-text-secondary); display: flex; gap: var(--st-spacing-2); }
-.remote-work > .st-chatSessionList__sign { font-size: inherit; }
-.remote-work > :last-child::first-letter { text-transform: uppercase; }
-/* The buttons of the terminal go to another line among themselves, never away from the views. */
-#main-panel > [slot=header-actions] > .st-filterBar { flex: 1 1 0; gap: var(--st-spacing-1); }
-@media (min-width: 48rem) { #main-panel > [slot=header-actions] > .st-filterBar { padding-block: var(--st-spacing-2); } }
-@media (min-width: 75rem) {
-  .remote-name { flex-basis: 12rem; }
-  #main-panel > [slot=header-actions] > .st-filterBar { flex: 0 1 auto; padding-block: 0; }
+#main-panel > [slot=header-actions] {
+  width: min(100%, 840px); margin-inline: auto; padding: 0 .75rem; gap: 0;
 }
-@media (max-width: 47.999rem) {
-  #main-panel:not(:has(> [slot=header-actions][hidden])) { gap: var(--st-spacing-2); padding-block-start: var(--st-spacing-1); }
-  #main-panel > [slot=header-actions] { align-items: center; gap: var(--st-spacing-1); }
-  .remote-name { flex-basis: 0; }
-  #main-panel .remote-name > strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .remote-tabs { flex: 1 0 100%; }
-  .remote-tabs > .st-contentSwitcher__option { flex: 1 1 0; }
-  /* Beside the conversation the field takes control by itself. Only the ways out that nothing else gives stay above it. */
-  #main-panel:has(> #terminal-panel[hidden]) > [slot=header-actions] > .st-filterBar:not(.remote-way) > :not(.remote-way),
-  #main-panel:has(> #terminal-panel[hidden]) > [slot=header-actions] > .st-filterBar:not(.remote-way, :has(> .remote-way:not([hidden]))) { display: none; }
+.remote-name {
+  display: flex; align-items: center; min-width: 0; font-size: .96875rem; line-height: 1.5rem;
 }
+#main-panel .remote-name > strong, .remote-name > span:first-of-type {
+  white-space: pre; overflow: hidden; text-overflow: ellipsis;
+}
+.remote-name > strong { flex: 0 1 auto; max-width: 100%; }
+.remote-name > strong:has(+ span:not(:empty)) { max-width: 45%; }
+.remote-work { display: flex; flex: none; order: 3; margin-left: .375rem; }
+.remote-name[data-tool]::after { margin-left: .375rem; }
+#remote-root #main-panel:has(.remote-name) { padding: .75rem 0 0; gap: 0; }
+#remote-root #main-panel > [slot=empty] { padding-inline: .75rem; }
 #conversation, #terminal-panel { min-block-size: 0; min-inline-size: 0; overflow: auto; }
 #remote-root {
   /* The same 12 px body and 11 px detail sizes used by the production chat. */
@@ -138,9 +121,7 @@ st-chat-code-workspace > #main-panel {
   --remote-chat-detail-size: var(--st-component-badge-sm-fontSize, .6875rem);
 }
 #conversation, .remote-pane { font-size: var(--remote-chat-text-size); }
-.remote-name > strong, .remote-tabs > .st-contentSwitcher__option, #main-panel > [slot=header-actions] .st-button,
 .remote-bar :is(button, a), st-chat-code-workspace > aside > .st-navShell__header button { font-size: var(--remote-chat-text-size); }
-.remote-tabs > .st-contentSwitcher__option, #main-panel > [slot=header-actions] .st-button { min-block-size: 44px; min-inline-size: 44px; }
 #conversation {
   display: flex;
   flex-direction: column;
@@ -285,14 +266,11 @@ st-chat-thread { display: block; min-inline-size: 0; }
 .st-chatSessionList__title, .st-chatSessionList__preview { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .st-chatSessionList__title { color: var(--st-semantic-text-primary); font-size: var(--remote-chat-text-size); font-weight: 550; grid-area: 1 / 2; }
 .st-chatSessionList__sign, .st-chatSessionList__end { align-items: center; align-self: start; display: flex; font-size: .875rem; min-block-size: 1lh; }
-/* The signs are under each other, so that the eye goes down them. Red has a ring around its dot, orange has none: the
-   colour never says it alone. */
 .st-chatSessionList__sign { grid-area: 1 / 1; inline-size: 1rem; justify-content: center; }
 .st-chatSessionList__sign > svg { block-size: 1rem; inline-size: 1rem; }
 .st-chatSessionList__sign--info { color: var(--st-semantic-feedback-info); }
 .st-chatSessionList__sign--pause > svg { stroke-width: 3; }
 .st-chatSessionList__sign--play > svg { fill: currentColor; }
-.st-chatSessionList__sign > .st-statusDot__dot--error { outline: 1.5px solid currentColor; outline-offset: 2px; }
 @media (prefers-reduced-motion: no-preference) {
   .st-chatSessionList__sign--play > svg { animation: st-chatSessionList-play 2s ease-in-out infinite; }
 }
