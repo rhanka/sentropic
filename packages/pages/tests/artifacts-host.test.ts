@@ -6,6 +6,7 @@ import { createRequire } from 'node:module';
 import { test } from 'node:test';
 import { userKeyFor } from '../server/adapters/s3.ts';
 import { createPagesArtifactRoutes } from '../server/v1/artifact-routes.ts';
+import { MissingBlobError } from '../server/v1/reader.ts';
 import { importEmptyPreprod } from './fixtures/v0/empty-import.ts';
 import { sameOrigin, site } from './fixtures/v0/server-http.ts';
 
@@ -141,9 +142,14 @@ test('Pages installs the artifacts database twice and commits a replayable S3 pu
   assert.equal(writes.length, 1);
   assert.match(writes[0], /^\/pages\/artifacts\/pages-preprod\/blobs\/sha256\/[a-f0-9]{64}$/);
   const key = writes[0].slice('/pages/'.length);
-  assert.deepEqual(Buffer.from((await host.rawBlobs.getBlob(key))!), objects.get(writes[0]));
+  const opened = await host.rawBlobs.openBlobBody(key);
+  const stored: Uint8Array[] = [];
+  for await (const chunk of opened.stream) stored.push(chunk);
+  assert.deepEqual(Buffer.concat(stored), objects.get(writes[0]));
   assert.match(reads.at(-1)!, /Credential=reader\//);
-  assert.equal(await host.rawBlobs.getBlob(key.replace('pages-preprod', 'pages-prod')), undefined);
+  const requests = reads.length;
+  await assert.rejects(host.rawBlobs.openBlobBody(key.replace('pages-preprod', 'pages-prod')), MissingBlobError);
+  assert.equal(reads.length, requests, 'a key outside the scope never reaches S3');
   const receipts = async () => (await db.query('SELECT * FROM artifacts.operation_receipts ORDER BY internal_key')).rows;
   const committed = await receipts();
   assert.equal(committed.length, 2);

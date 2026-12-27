@@ -1,52 +1,37 @@
 # @sentropic/pages
 
-Sentropic Pages product: publication flow, reader shell, and artifacts v1
-serving. The M1 mechanical relocation moved the implementation from
-`sentropic-apps` `apps/pages` at commit `176512a` byte-identically into this
-package, and later commits re-synced the relocated files byte-identically to
-`sentropic-apps` `origin/main` at `0e48404` and then `f105a3a` (see the
-relocation and re-sync commits; the SHA-256 source-equivalence proof is
-retained with the PR 03 evidence).
+Sentropic Pages provides publication, the reader shell, and artifacts v1
+serving. The live implementation was ported from `sentropic-apps/apps/pages`
+at commit `49261f0795650ab9303ccb3d39e6138e052d4283`, recorded in `LIVE_SOURCE`.
+`packages/pages` is the single source for Pages going forward. The joint image
+builds it with its standalone lock and records the port commit in the
+`ca.sent-tech.pages.live-source` image label.
 
-The byte-equivalence claim covers the relocated files only. It does not
-cover `package.json`, `package-lock.json`, or `Makefile`, which are
-wiring-adapted for this repository (package name, private `0.0.0` version,
-root make targets and standalone lock). Six source files were not relocated
-because they are coupled to the `sentropic-apps` host harness rather than to
-this package: `tests/manifests.test.ts` and `tests/v1-manifests.test.ts`
-load a YAML parser from a host `~/repo-lint` checkout and require rendered
-Kustomize output (`PAGES_RENDERED_MANIFESTS`) from a dedicated apps target;
-`tests/fixtures/manifests/contract.ts` and
-`tests/fixtures/manifests/v0-contract.ts` are consumed solely by those two
-suites; and `tests/fixtures/v0/image-smoke.ts` with
-`tests/fixtures/v0/smoke-image.sh` form the Docker deployment-image smoke
-harness (bind-mounting the `apps/pages` layout and expecting the app
-listening on port 8080 in a sibling container). Every other `apps/pages`
-file at `f105a3a` is relocated byte-identically or listed as
-wiring-adapted in the equivalence proof.
+## Layout
 
-## Layout (preserved from `apps/pages`)
+- `core/src/` defines shared ports and profile contracts.
+- `server/` serves Pages and contains the adapters, comments integration, and
+  artifacts v1 migrations.
+- `shell/svelte/` contains the browser shell, its HTTP host, and the standalone entry point.
+- `tests/` contains the Node.js, PostgreSQL, and browser suites.
+- `deploy/` contains this repository's deployment reference and the
+  `unservable-releases.sql` preflight used by the reader database suite.
 
-- `core/src/` — shared ports and profile contracts.
-- `server/` — HTTP server, router, adapters, v1 artifacts integration,
-  comments integration, and applied
-  SQL migrations (`server/v1/migrations/`).
-- `shell/svelte/` — browser shell, host, and entry point (`serve.ts`).
-- `tests/` — `node --test` suites ported from `apps/pages/tests`.
-- `deploy/` and `Dockerfile` — byte-identical copies kept inert with the
-  relocation; they are not wired to any deployment in this repository yet.
-
-Production mode is artifacts v1 (`PAGES_ARTIFACTS=on`, `PAGES_COMMENTS=on`).
-Cluster-mesh feature integration, streaming delivery/publication, and
-deployment are later lots (M2 onward), not part of this relocation.
+The active preproduction and production installation manifests, Remote routing,
+and database move runbook stay in `sentropic-apps` until the deployment switch.
+Production uses `PAGES_ARTIFACTS=on` and `PAGES_COMMENTS=on`. The standalone
+image smoke scripts remain tied to the upstream deployment image and its
+container layout. The repository qualifies Pages in `apps/joint/tests/image/`.
+The upstream manifest suites and their fixtures require the upstream render
+target (`PAGES_RENDERED_MANIFESTS`) and host YAML tooling.
 
 ## Scripts
 
-- Build: `make build-pages ENV=<env>` (shell bundle into `dist/`).
-- Typecheck: `make typecheck-pages ENV=<env>` (`svelte-check`).
-- Test: `make test-pages ENV=<env>` (`node --test`; database suites
-  self-skip without `DATABASE_URL`).
-- Run: `node shell/svelte/serve.ts` (requires the production environment).
+- Build the shell with `make build-pages ENV=<env>`.
+- Typecheck with `make typecheck-pages ENV=<env>`.
+- Run the local suite with `make test-pages ENV=test-<slug>`. PostgreSQL suites require `DATABASE_URL`.
+- Run the full Pages suite against disposable PostgreSQL with
+  `make -f packages/pages/Makefile test-pages-db ENV=test-<slug>`.
+- Run the standalone entry point with `node shell/svelte/serve.ts` and its runtime environment.
 
-Dependencies install from the standalone package lock inside container
-scratch copies (make targets); no `node_modules` is committed.
+Container targets install from the standalone Pages lock in scratch copies.

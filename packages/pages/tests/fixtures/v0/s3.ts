@@ -161,9 +161,19 @@ export const createFakeS3Fetch = (
     if (method === 'GET') {
       const found = await fake.get(key);
       if (!found) return new Response('NoSuchKey', { status: 404 });
-      return new Response(new Uint8Array(found.bytes), {
-        headers: { 'content-type': found.contentType },
-      });
+      // As S3 does: the length is always announced, and a range is answered as one.
+      const size = found.bytes.length;
+      const range = /^bytes=(\d+)-(\d+)$/.exec(headers.get('range') ?? '');
+      if (!range) {
+        return new Response(new Uint8Array(found.bytes), {
+          headers: { 'content-type': found.contentType, 'content-length': String(size) },
+        });
+      }
+      const [start, end] = [Number(range[1]), Math.min(Number(range[2]), size - 1)];
+      if (start > end) return new Response('InvalidRange', { status: 416 });
+      return new Response(new Uint8Array(found.bytes.subarray(start, end + 1)), { status: 206, headers: {
+        'content-type': found.contentType, 'content-length': String(end - start + 1), 'content-range': `bytes ${start}-${end}/${size}`,
+      } });
     }
     return new Response('NotImplemented', { status: 501 });
   }) as typeof fetch & { requests: FakeS3Request[] };
