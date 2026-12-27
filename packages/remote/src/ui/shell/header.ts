@@ -1,4 +1,3 @@
-import { createPhoneMenu } from '../../../../site-header/src/phone-menu.ts';
 import { disclosure } from '../ds/controls.ts';
 import { icon } from '../ds/icons.ts';
 import { chosenLocale, localeOf, preferredLocale, rememberLocale, setLabel, setText, t } from '../i18n/text.ts';
@@ -94,26 +93,22 @@ export function siteHeader(doc: Document, options: HeaderOptions) {
   const leaveText = make('span');
   setText(leaveText, 'account.signOut');
   leave.append(icon(doc, 'signOut'), leaveText);
-  const phone = createPhoneMenu(doc);
   let leaving = false;
   let stopping = false;
   const wait = (value: boolean) => {
     leaving = value;
     leave.setAttribute('aria-busy', String(value));
-    phone.panel.querySelector('button:last-child.site-phone-menu__action')?.setAttribute('aria-busy', String(value));
   };
   leave.addEventListener('click', () => {
     if (leaving) return;
     wait(true);
     failure.hidden = true;
-    phone.setError('');
     void options.signOut().then((failed) => {
       wait(false);
       failure.hidden = !failed;
       if (failed) {
         setText(failure, 'account.signOutFailed');
-        phone.setError(t(doc, 'account.signOutFailed'));
-      } else phone.close();
+      }
     });
   });
   panel.append(who, failure, make('div', 'st-identityMenu__divider'), stop, leave);
@@ -121,9 +116,9 @@ export function siteHeader(doc: Document, options: HeaderOptions) {
   const account = disclosure(person, panel);
   identity.append(menu);
 
-  end.append(locale, identity, phone.trigger);
+  end.append(locale, identity);
   bar.append(logo, end);
-  root.append(bar, phone.panel);
+  root.append(bar);
 
   function choose(choice: Locale | undefined) {
     rememberLocale(win, choice);
@@ -136,22 +131,6 @@ export function siteHeader(doc: Document, options: HeaderOptions) {
     code.textContent = now;
     setLabel(language, 'language.current', 'aria-label', { code: now });
     const chosen = chosenLocale(win);
-    phone.update({
-      accountLabel: t(doc, 'account.menu'),
-      initials: initials(options.email),
-      closeLabel: t(doc, 'account.close'),
-      languageLabel: t(doc, 'language.label'),
-      languages: ([undefined, 'fr', 'en'] as const).map((choice) => ({
-        label: t(doc, `language.${choice ?? 'browser'}`),
-        run: () => choose(choice),
-        icon: choice ? undefined : 'globe',
-        pressed: choice === chosen,
-      })),
-      actions: [
-        { label: t(doc, 'stop.remote'), run: () => options.stop(), icon: 'stop', busy: stopping },
-        { label: t(doc, 'account.signOut'), run: () => leave.click(), icon: 'logout', keepOpen: true, busy: leaving },
-      ],
-    });
     for (const { choice, line, mark } of lines) {
       line.classList.toggle('is-active', choice === chosen);
       line.setAttribute('aria-pressed', String(choice === chosen));
@@ -165,9 +144,8 @@ export function siteHeader(doc: Document, options: HeaderOptions) {
     busy(value: boolean) {
       stopping = value;
       stop.setAttribute('aria-busy', String(value));
-      phone.panel.querySelector('.site-phone-menu__action--separated')?.setAttribute('aria-busy', String(stopping));
     },
     /** Closes the menus, and with them the listeners they hold on the page. */
-    dispose() { languages.close(); account.close(); phone.close(); },
+    dispose() { languages.close(); account.close(); },
   };
 }
