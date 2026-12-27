@@ -31,7 +31,7 @@
 ## Feedback Loop
 
 - [x] Restore the required disk headroom and make the locked test dependencies available before qualifying the full Remote suite.
-- [ ] Use an approved disposable PostgreSQL setup compatible with the one-container limit for the database suites.
+- [x] Use an approved disposable PostgreSQL setup compatible with the one-container limit for the database suites.
 
 ## AI Flaky tests
 
@@ -59,7 +59,7 @@
 - [ ] **Lot 2 — Validation**
   - [x] Run the install-free chat route, command, watch, journal, projection and audit suites.
   - [x] Verify `typecheck-remote` and the full `chat-answers.test.ts`, `chat-answers-ui.test.ts`, `chat-ui.test.ts`, `step-up-and-authorizer.test.ts`, and `control-withdrawal.test.ts` suites.
-  - [ ] Run the disposable audit, step-up, control-state and migration PostgreSQL suites.
+  - [x] Run the disposable audit, step-up, control-state and migration PostgreSQL suites.
   - [ ] Verify the final tree in CI.
 - [ ] **Lot 3 — Preproduction trial**
   - [ ] Qualify Bash, Edit, Write, WebFetch and one ordered single-choice question on the installed workstation.

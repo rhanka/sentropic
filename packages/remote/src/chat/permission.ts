@@ -39,7 +39,7 @@ export function permission(req: CommandRequest, store: CommandStore, row: Reserv
   }
   const find = () => feed.pending(now()).find(p => p.approvalId === approvalId);
   const item = find();
-  // A handle that another view's answer has withdrawn: the request is taken, not gone.
+  // Another view holds the claim. Its answer may still be in flight or fail before dispatch.
   if (!item && feed.pending(now()).some(p => p.held === approvalId)) return refuse(409, 'already-claimed');
   if (!item?.requestId) return refuse(409, 'stale-request');
   const { requestId, entry, deadline } = item;

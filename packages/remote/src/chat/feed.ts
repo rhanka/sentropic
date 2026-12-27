@@ -10,6 +10,8 @@ export interface Pending {
   requestId?: string;
   /** The handle this view showed, held back while another view's answer may leave. Never rendered. */
   held?: string;
+  /** A refusal locked this handle on the page. The current claim still fences it. */
+  used?: boolean;
   /** Last expiry announced by the workstation, even when the phone's deadline is earlier. */
   until: number;
   /** The display deadline of the first card of this display ID: a refresh cannot extend it. */
@@ -45,8 +47,8 @@ export class ChatFeed implements Peer {
    * request can still settle them, while this feed lives or the view that resumes it.
    */
   readonly unproven = new Set<Match>();
-  /** Whether an answer to this request has already left from a view of this session (spec 7.6). */
-  claimed?: (told: Told, now: number) => boolean;
+  /** Whether a view holds a claim, optionally only one that has reached dispatch. */
+  claimed?: (told: Told, now: number, dispatchedOnly?: boolean) => boolean;
   /** The request ended on the workstation: resolved, or with its turn. */
   retired?: (messageId: string, displayId?: string, requestIds?: readonly string[]) => void;
   /** Tell the other views of this session instance a newer card or capability revision. */
@@ -64,7 +66,8 @@ export class ChatFeed implements Peer {
 
   offers(now: number): ChatEvent {
     const approvalIds = this.pending(now).flatMap(item => item.approvalId ? [item.approvalId] : []);
-    return { eventType: 'status', streamId: 'view:offers', sequence: 1, data: { state: 'approval_offers', approvalIds } };
+    return { eventType: 'status', streamId: 'view:offers', sequence: 1,
+      data: { state: 'approval_offers', approvalIds } };
   }
 
   notify(receipt: Fields) {
@@ -152,6 +155,7 @@ export class ChatFeed implements Peer {
     delete item.requestId;
     delete item.approvalId;
     delete item.held;
+    delete item.used;
   }
 
   invalidate() {
@@ -195,19 +199,27 @@ export class ChatFeed implements Peer {
     }
   }
 
-  /** Reconsider only suppressed offers that still belong to the current qualified snapshot. */
+  noteUse(approvalId: string, now: number) {
+    const item = this.pending(now).find(item => item.approvalId === approvalId || item.held === approvalId);
+    if (item) item.used = true;
+  }
+
+  #claimOf(item: Pending, now: number, dispatchedOnly?: boolean) {
+    const { streamId, data } = item.entry.event;
+    return this.claimed?.({ messageId: streamId, displayId: String(data.displayId),
+      requestId: item.requestId, expiresAt: item.until }, now, dispatchedOnly);
+  }
+
+  /** Reoffer requests after rollback, reusing handles the site never saw used. */
   restore(now: number) {
     if (this.closed || !this.#canOffer()) return;
     for (const item of this.pending(now)) {
-      if (item.approvalId || !item.requestId) continue;
-      const { streamId, data } = item.entry.event;
-      if (!this.claimed?.({ messageId: streamId, displayId: String(data.displayId),
-        requestId: item.requestId, expiresAt: item.until }, now)) {
-        // A handle held back from a peer was never used: the page that shows it can use it again.
-        item.approvalId = item.held ?? randomBytes(24).toString('base64url');
-        delete item.held;
-        this.#offersChanged();
-      }
+      const { requestId, approvalId, used, held } = item;
+      if (!requestId || (approvalId && !used) || this.#claimOf(item, now)) continue;
+      item.approvalId = held && !used ? held : randomBytes(24).toString('base64url');
+      delete item.held;
+      delete item.used;
+      this.#offersChanged();
     }
   }
 
@@ -241,9 +253,9 @@ export class ChatFeed implements Peer {
     return late;
   }
 
-  /** Whether a card waits here with a handle that nobody has used: a resumed view must tell it again. */
+  /** Whether a request may still need an offer, including while another view suppresses it. */
   answerable(now: number): boolean {
-    return this.pending(now).some(item => item.approvalId !== undefined);
+    return this.pending(now).some(item => item.requestId !== undefined && !this.#claimOf(item, now, true));
   }
 
   receive(source: SourceEvent, now: number) {
@@ -313,10 +325,10 @@ export class ChatFeed implements Peer {
       // A request already answered from a view of this session gets no handle again, and its
       // answer stays held while it is told open: a page that comes back after a cut, or another
       // phone, is never offered to answer it twice.
-      const answered = this.claimed?.({ messageId: event.streamId, displayId: id, requestId, expiresAt }, now) ?? false;
+      const claimed = this.claimed?.({ messageId: event.streamId, displayId: id, requestId, expiresAt }, now);
       if (requestId !== undefined && this.#canOffer()) {
         item.requestId = requestId;
-        if (!answered) item.approvalId = randomBytes(24).toString('base64url');
+        if (!claimed) item.approvalId = randomBytes(24).toString('base64url');
       }
       if (previous) this.withdraw(previous);
       this.#pending.set(place, item);

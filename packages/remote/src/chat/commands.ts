@@ -41,6 +41,8 @@ export function createCommands(clock: BrokerClock, store: CommandStore,
     const { approval } = req;
     if (approval && !validAnswer(body)) return refuse(400, 'invalid-decision');
     if (approval && !keyOf(key, epoch)) return refuse(409, 'stale-epoch');
+    // Check control before touching an offer. mutateChat checks it again at dispatch.
+    if (approval && feed.controllerEpoch?.() !== epoch) return refuse(403, 'not-controller');
     const input = approval ? undefined : literal(req);
     if (input && 'status' in input) return input;
     const target = approval ? [approval.approvalId, body.decision, body.argsDigest, body.answers]
@@ -48,8 +50,18 @@ export function createCommands(clock: BrokerClock, store: CommandStore,
     // A site session holds a bounded share of answer reservations.
     const row = store.reserve(view, approval ? 'sx.permission' : 'sx.input', key, [epoch, revision, ...target], clock.now(),
       approval ? session.siteSessionId : undefined);
-    if ('status' in row) return row;
+    const noteUse = ({ status, reason, receipt }: Reply) => {
+      if (!approval || receipt) return;
+      const retryable = status === 403 || reason === 'reacquire-control' || reason === 'not-ready' ||
+        (status === 503 && reason === 'unavailable');
+      if (!retryable) feed.noteUse(approval.approvalId, clock.now());
+    };
+    if ('status' in row) {
+      noteUse(row);
+      return row;
+    }
     const reject = (error: Reply) => {
+      noteUse(error);
       const claimed = !!row.claim;
       const result = store.complete(row, error);
       // Nothing left: every view of the session instance may offer the request again, once.
@@ -85,6 +97,7 @@ export function createCommands(clock: BrokerClock, store: CommandStore,
         dispatch: (ch, finish) => {
           const lost = dispatch(req, row, payload, ch, finish);
           plan.consume?.();
+          if (approval && !row.reply) store.complete(row, { status: 202, receipt: { ...id, disposition: 'pending' } });
           armed = true;
           return lost;
         },

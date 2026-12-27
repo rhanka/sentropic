@@ -38,6 +38,7 @@ interface Claim {
   readonly owner?: string;
   /** Hashed display → turn. Empty after retirement, when only the native ID is fenced. */
   readonly displays: Map<string, string>;
+  dispatched?: boolean;
   /** Moves later each time a view sees the request told again as open. */
   until: number;
 }
@@ -68,8 +69,8 @@ export interface CommandStore {
   reserve(view: ChatView, route: string, key: string, body: readonly unknown[], now: number, owner?: string): Reservation | Reply;
   /** One answer per request of a session instance, from all its views, until the request ends. */
   claim(row: Reservation, request: Request, now: number): 'won' | 'taken' | 'full';
-  /** Whether an answer to this request has left, or is leaving, from any view. It is held as long as the request is told open. */
-  claimed(view: ChatView, told: Told, now: number): boolean;
+  /** Whether a view holds the request, optionally only after an answer has reached dispatch. */
+  claimed(view: ChatView, told: Told, now: number, dispatchedOnly?: boolean): boolean;
   owns(row: Reservation): boolean;
   /** Release the live slot and all displays, retaining the consumed native ID. */
   retire(view: ChatView, messageId: string, displayId?: string, requestIds?: readonly string[]): void;
@@ -187,7 +188,7 @@ export class VolatileCommands implements CommandStore {
     return !!row.claim?.displays.size && this.#claims.get(row.claim.request) === row.claim;
   }
 
-  claimed(view: ChatView, { messageId, displayId, requestId, expiresAt }: Told, now: number) {
+  claimed(view: ChatView, { messageId, displayId, requestId, expiresAt }: Told, now: number, dispatchedOnly = false) {
     this.#expire(now);
     const scope = this.#scope(view);
     const display = this.#hash([scope, messageId, displayId]);
@@ -201,7 +202,7 @@ export class VolatileCommands implements CommandStore {
         this.#displays.set(display, claim);
       }
     }
-    return claim !== undefined;
+    return claim !== undefined && (!dispatchedOnly || claim.dispatched === true);
   }
 
   retire(view: ChatView, messageId: string, displayId?: string, requestIds: readonly string[] = []) {
@@ -254,10 +255,13 @@ export class VolatileCommands implements CommandStore {
   }
 
   complete(row: Reservation, reply: Reply): Reply {
-    if (row.claim && !reply.receipt) {
-      // Only a refusal proven to precede dispatch releases the request.
-      this.#drop(row.claim);
-      delete row.claim;
+    if (row.claim) {
+      if (reply.receipt) row.claim.dispatched = true;
+      else {
+        // Only a refusal proven to precede dispatch releases the request.
+        this.#drop(row.claim);
+        delete row.claim;
+      }
     }
     row.reply = reply;
     return reply;
