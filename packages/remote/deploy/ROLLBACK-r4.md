@@ -9,6 +9,10 @@ failure of the candidate's rollback-safety checks. A missed planning date never
 authorizes bypassing a gate, and the expiry issued for the tier
 (`REMOTE_V1_EXPIRES_AT`) is never extended in place.
 
+If the Pages Service selects the joint pod, move Pages back to its own
+Deployment before scaling or removing `deployment/remote` in this procedure.
+Verify Pages through its public address after the move. [Joint way back](k8s/joint/README.md#way-back-one-function-per-pod)
+
 ## Rollback target
 
 Each tier is its own deployment, in its own namespace. A rollback works on one tier
