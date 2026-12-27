@@ -359,7 +359,8 @@ export function buildContentSecurityPolicy(publicOrigin: string): string {
   ].join('; ');
 }
 
-function mountStaticUi(app: Hono, uiDistDir: string, publicOrigin: string, siteLogin: SiteLoginAdapter): void {
+function mountStaticUi(app: Hono, uiDistDir: string, publicOrigin: string, siteLogin: SiteLoginAdapter,
+  useRestrictionRead: boolean): void {
   const rootDir = resolve(uiDistDir);
   const csp = buildContentSecurityPolicy(publicOrigin);
 
@@ -380,7 +381,9 @@ function mountStaticUi(app: Hono, uiDistDir: string, publicOrigin: string, siteL
       return new Response(null, { status: 404, headers: { 'Cache-Control': 'no-store' } });
     }
     const ext = extname(target).toLowerCase();
-    if (ext === '.html' && !await siteLogin.verifyOwnerSession(context.req.raw)) {
+    if (ext === '.html' && !(pathname === '/' && useRestrictionRead
+      ? await siteLogin.readOwnerSessionForRestriction(context.req.raw)
+      : await siteLogin.verifyOwnerSession(context.req.raw))) {
       const headers = new Headers({ 'Cache-Control': 'no-store', 'Content-Security-Policy': csp });
       // A more specific exclusion wins even when the client also sends */*.
       const ranges = parseAccept(context.req.header('accept') ?? '*/*');
@@ -794,16 +797,6 @@ export function createMondayRemoteRuntime(
     brokerGeneration.isConfirmed() && brokerGeneration.authorityValid();
 
   const app = new Hono();
-  app.use('*', async (context, next) => {
-    const { method, path } = context.req;
-    // The shell and its read-only session probe use the existing sealed
-    // cookie. A fresh visit can reach Stop while login and data stay closed.
-    const shell = method === 'GET' && (path === '/' || path.startsWith('/assets/') || path === '/auth/session');
-    if (pending && !shell && !(method === 'POST' && path === killPath)) {
-      return new Response(null, { status: 503, headers: { 'Cache-Control': 'no-store', 'Retry-After': '2' } });
-    }
-    return next();
-  });
   const csp = buildContentSecurityPolicy(config.base.publicOrigin);
   let server!: ReturnType<typeof createRemoteServer>;
 
@@ -903,6 +896,34 @@ export function createMondayRemoteRuntime(
     },
   });
 
+  const sessionUnverified = async (request: Request) =>
+    (await siteLogin.readOwnerSessionForRestriction(request))?.status === 'unverified';
+  app.use('*', async (context, next) => {
+    const { method, path, raw } = context.req;
+    if (method === 'GET' && path === '/auth/session') {
+      const result = await siteLogin.readOwnerSessionForRestriction(raw);
+      if (result?.status === 'unverified') {
+        // The existing shell checks expiry in the payload shape, displays
+        // the email and keys its pending stop order by owner and tenant.
+        const { userId, email, tenantId, expiresAt } = result.session;
+        return context.json({ userId, email, tenantId, expiresAt, verified: false }, 200, {
+          'Cache-Control': 'no-store',
+          'X-Content-Type-Options': 'nosniff',
+        });
+      }
+      return next();
+    }
+    const shell = method === 'GET' && (path === '/' ||
+      (path.startsWith('/assets/') && extname(path).toLowerCase() !== '.html'));
+    const restrictive = method === 'POST' && (path === killPath || path === '/auth/logout');
+    // Only the exact shell and restrictive endpoints are available during
+    // an outage. Protected handlers still perform their normal authorization.
+    if (!shell && !restrictive && (pending || await sessionUnverified(raw))) {
+      return new Response(null, { status: 503, headers: { 'Cache-Control': 'no-store', 'Retry-After': '2' } });
+    }
+    return next();
+  });
+
   const health = createRemoteHealth(config.base, {
     authority: {
       bindingCompatible: (binding) =>
@@ -998,6 +1019,7 @@ export function createMondayRemoteRuntime(
   const host = createRemoteMeshHost({
     app,
     pending: () => pending,
+    sessionUnverified,
     audit,
     origin: config.base.publicOrigin,
     cookieName: config.cookieName,
@@ -1107,7 +1129,7 @@ export function createMondayRemoteRuntime(
     stream: reader => chatStream(reader, clock),
   });
 
-  mountStaticUi(app, config.uiDistDir, config.base.publicOrigin, siteLogin);
+  mountStaticUi(app, config.uiDistDir, config.base.publicOrigin, siteLogin, !!liveAuth);
 
   let pruneTimer: ReturnType<typeof setInterval> | undefined;
   let purgeTimer: ReturnType<typeof setInterval> | undefined;

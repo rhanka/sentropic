@@ -217,6 +217,7 @@ export function createLiveSiteLoginBackend(
     },
     authorizeWebSocket: async (request: Request) => map(await handle.authorizeWebSocket(request)),
     authorizeRequest: async (request: Request) => map(await handle.readSession(request)),
+    readSessionForRestriction: (request) => handle.readSessionForRestriction(request),
   };
 }
 
