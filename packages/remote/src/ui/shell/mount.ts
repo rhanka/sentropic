@@ -10,6 +10,8 @@ export function mountShell(target: HTMLElement) {
   return {
     ...component.regions(),
     header: component.header,
+    navigate: component.navigate,
+    returnToRail: component.returnToRail,
     setPane: component.setPane,
     focusSection: component.focusSection,
     setHeader: component.setHeader,

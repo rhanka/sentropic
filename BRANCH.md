@@ -63,5 +63,6 @@
 - [x] Mount the public PortfolioPane component in the same Svelte root as the conversation.
 - [ ] **Lot 5** Connect authorized rows, partial data, search, rail and drawer.
   - [x] Connect search, inactive filter, section controls, request indicators and available conversation metadata.
+  - [x] Add desktop shortcuts, phone section actions, a contained drawer and focus return.
   - [ ] Check catalogue-ui, browser-gate login, language, phone, grid, open and pane.
   - [ ] Compare 1440, 390 and 360 in both themes. Check keyboard, touch and resize.

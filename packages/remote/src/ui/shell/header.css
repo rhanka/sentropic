@@ -1,6 +1,28 @@
-@media (max-width: 640px) {
-  .remote-bar { min-height: 4rem; padding-inline: 1rem; }
-  .remote-bar-end > :is(.st-appChrome__localeWrap, .st-appChrome__identity) { display: none; }
-  .remote-bar a.st-appChrome__brand { font-size: 1rem; }
-  .remote-bar-end button.site-phone-trigger { font-size: 1rem; }
+#remote-root st-chat-code-workspace[data-rail=true] {
+  grid-template-columns: 3rem minmax(0, 1fr);
+}
+#remote-root st-chat-code-workspace > aside:not([hidden]) {
+  grid-template-rows: auto auto minmax(0, 1fr);
+  border-right: 1px solid var(--st-semantic-border-subtle);
+}
+#remote-root .remote-pane { font-size: 1rem; }
+#remote-root .remote-pane .st-navShell__body { padding: 0; }
+#remote-root aside > .st-filterBar:not(:has(button:not([hidden]), p:not(:empty))) { display: none; }
+@media (min-width: 768px) {
+  #remote-root st-chat-code-workspace[data-rail=false] {
+    grid-template-columns: 20rem minmax(0, 1fr);
+  }
+}
+@media (max-width: 767px) {
+  #remote-root st-chat-code-workspace[data-drawer=true] > aside {
+    grid-area: 1 / 1 / -1 / -1;
+    background: transparent;
+  }
+  #remote-root st-chat-code-workspace[data-list-hidden=true] {
+    grid-template-rows: minmax(0, 1fr);
+  }
+  #remote-root st-chat-code-workspace[data-list-hidden=true] > #main-panel:has([slot=empty]:not([hidden])) {
+    grid-area: 1 / 1;
+    display: grid;
+  }
 }
