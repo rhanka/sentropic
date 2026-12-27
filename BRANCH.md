@@ -20,6 +20,7 @@
   - `packages/remote/deploy/README.md`
   - `packages/remote/deploy/ROLLBACK-r4.md`
   - `packages/remote/deploy/k8s/db/README.md`
+  - `packages/remote/equivalence.json`
   - `packages/remote/scripts/preprod-release.ts`
   - `packages/remote/scripts/render-activation.sh`
   - `packages/remote/tests/joint-manifests.test.ts`
@@ -40,6 +41,7 @@
 - [x] `BR2712-EX1` — The package Makefile exposes the focused joint manifest gate. Revert its target and comments with the corresponding manifest changes.
 - [x] `BR2712-EX2` — Update joint overlay and activation comments and make the test fixture select Remote by name now that the render includes Pages. Revert these changes with the two-Deployment render.
 - [x] `BR2712-EX3` — CI also runs the Pages-only peak test, because Pages gets its own pod and limits. Revert the two steps with the two-Deployment render.
+- [x] `BR2712-EX4` — Register the new joint deployment files so the relocation gate accounts for them. Revert the register entries with the files they track.
 
 ## AI Flaky tests
 
