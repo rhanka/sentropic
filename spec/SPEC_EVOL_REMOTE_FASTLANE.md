@@ -1169,8 +1169,12 @@ Day-1 defaults keep the decision numbers used elsewhere. **1** offers a reversib
 
 The native terminal remains listed while capture is unavailable. Capture describes an exact
 tool, terminal incarnation, process lifetime, selected native conversation and share revision.
-Before history or live publication, the workstation checks the current tool and local
-consent. A pinned Claude grant needs a current matching owner for live reads, even when
+Every byte sent must come from the exact source and grant revision authorized at the
+read and again at enqueue. This covers live events, history, summaries and replay.
+Queued work retains its original authority. A finished row can replay only a screened
+summary already delivered under that same source and revision. Content-bearing witnesses
+need an independently verified grant at admission, before queuing or producer attestation.
+A pinned Claude grant needs a current matching owner for live reads, even when
 terminal continuity holds the channel open after a missed inventory poll. Finished summaries
 use the cached summary for the verified finished row. Renewal keeps a verified launcher
 selection's source key and invalidates the old revision's content leases and buffers.
