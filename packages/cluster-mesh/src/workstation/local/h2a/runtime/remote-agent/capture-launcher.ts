@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 import { createVerifiedCaptureLauncher, type ReadCaptureSelection } from "./capture-owner.js";
 import type { CaptureEvidence } from "./capture-identity.js";
 import type { ResolvedOpenTarget } from "./catalogue-watch.js";

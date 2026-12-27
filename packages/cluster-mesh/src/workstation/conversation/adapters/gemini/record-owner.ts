@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 import type { Binding, Cli, Probe, Root } from '../contract.js';
 
 export type RecordOwner = {

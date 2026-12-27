@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 import { expect, it, vi } from 'vitest';
 import type { Cli } from '../../../src/workstation/conversation/adapters/contract.js';
 import { HISTORY_CONSENT } from '../../../src/workstation/conversation/consent.js';

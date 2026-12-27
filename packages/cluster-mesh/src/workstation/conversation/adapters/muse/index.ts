@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 import type { Caps, Source } from '../contract.js';
 import { captureAdapter, sourceLifetime, type Verify } from './authority.js';
 import { isCaptureGap, project, type MuseHookLease } from './hooks.js';

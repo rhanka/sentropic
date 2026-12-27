@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 import { randomUUID } from 'node:crypto';
 import { extractText } from '../../wire-text.js';
 import type { Binding, Item, Page, Source } from '../contract.js';

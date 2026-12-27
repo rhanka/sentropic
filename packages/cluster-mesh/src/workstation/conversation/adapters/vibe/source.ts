@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 import { randomUUID } from 'node:crypto';
 import type { Binding, Caps, Item, Page, Source } from '../contract.js';
 import type { List, Read } from './files.js';

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 import { lstat, opendir, realpath } from 'node:fs/promises';
 import { join } from 'node:path';
 import { identifyFile, readRange, withFile } from '../../transcript-file.js';

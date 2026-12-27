@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 import { screened } from '../../masking.js';
 import { wireToolName } from '../../wire-text.js';
 import type { Binding, Item } from '../contract.js';

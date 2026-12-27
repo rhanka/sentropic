@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 import type { SxData, SxDelivery, SxPermission } from '../../../trunk/index.js'
 
 const cliHosts = ['claude', 'codex', 'gemini', 'agy', 'vibe', 'muse', 'opencode'] as const

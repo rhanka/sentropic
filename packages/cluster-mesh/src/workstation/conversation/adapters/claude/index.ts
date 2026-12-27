@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 import { findClaudeSession, readRoot, type ClaudeSession } from '../../claude-session.js';
 import type { ClaudeTurns, TurnEvent } from '../../claude-turns.js';
 import { Follower } from '../../follower.js';

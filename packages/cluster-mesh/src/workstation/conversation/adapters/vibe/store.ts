@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 import { join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import { latestLog, type List, type Read } from './files.js';

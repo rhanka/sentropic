@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 import { spawn } from "node:child_process";
 import { lstat, readFile, readlink, realpath } from "node:fs/promises";
 import type { CaptureExecutable } from "./launch-context.js";

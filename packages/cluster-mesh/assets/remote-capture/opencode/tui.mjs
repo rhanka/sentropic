@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 import { send } from '../common/send.mjs';
 
 async function tui(api) {

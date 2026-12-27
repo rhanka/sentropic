@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 import { screened } from '../../masking.js';
 import type { Item, Source } from '../contract.js';
 import { digest, obj } from './journal.js';

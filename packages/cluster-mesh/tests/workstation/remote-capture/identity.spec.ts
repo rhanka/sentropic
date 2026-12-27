@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 import { describe, expect, it } from 'vitest';
 import type { Cli } from '../../../src/workstation/conversation/adapters/contract.js';
 import { projectCapture, type CaptureEvidence } from '../../../src/workstation/local/h2a/runtime/remote-agent/capture-identity.js';

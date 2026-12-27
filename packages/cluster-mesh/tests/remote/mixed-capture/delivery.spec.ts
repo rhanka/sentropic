@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 import { expect, it, vi } from 'vitest';
 import type { Adapter, Cli, Page, Root, Source } from '../../../src/workstation/conversation/adapters/contract.js';
 import type { ConversationChannel } from '../../../src/workstation/conversation/journal.js';

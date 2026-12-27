@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 import { randomUUID } from 'node:crypto';
 import type { Caps, Item, Source } from '../contract.js';
 import { captureAdapter, sourceLifetime, type CaptureLease, type Verify } from '../muse/authority.js';

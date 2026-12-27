@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 import { createHash } from 'node:crypto';
 import { isAbsolute, relative } from 'node:path';
 import { identifyFile, readRange, withFile } from '../../transcript-file.js';

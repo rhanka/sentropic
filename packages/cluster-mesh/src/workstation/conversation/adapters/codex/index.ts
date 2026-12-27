@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 import type { FileHandle } from 'node:fs/promises';
 import type { Adapter, Binding, Probe, Root } from '../contract.js';
 import { readRange, withFile } from '../../transcript-file.js';

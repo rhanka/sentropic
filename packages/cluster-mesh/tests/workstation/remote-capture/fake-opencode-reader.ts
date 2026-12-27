@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 export const fakeOpenCodeReader = `
   process.exitCode = 2;
   const { createConnection } = require('node:net');

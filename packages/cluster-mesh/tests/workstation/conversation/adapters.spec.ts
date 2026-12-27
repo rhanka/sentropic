@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 import { existsSync } from 'node:fs';
 import { expect, it, vi } from 'vitest';
 import { createRegistry, cliHost } from '../../../src/workstation/conversation/adapters/registry.js';
