@@ -4,7 +4,6 @@
   import type { Item, Pick } from './port.ts';
   import { locate } from './geometry.ts';
   import { describe, describeItem } from './labels.ts';
-  import Thumbnail from './Thumbnail.svelte';
 
   let { items, hover, pick, active, anchors }: {
     items: Item[]; hover?: Item; pick?: Pick; active?: ReviewAnchor; anchors: ReviewAnchor[];
@@ -33,9 +32,3 @@
     {/if}
   {/if}
 </svg>
-{#if selected && !where && !pick}
-  <div class="review-missing" role="status">
-    {$translate('Repère à revoir','Anchor needs review')}
-    {#if selected.image}<Thumbnail image={selected.image} label={describe(selected,$translate)}/>{/if}
-  </div>
-{/if}

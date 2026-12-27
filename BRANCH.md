@@ -63,3 +63,4 @@
 - [x] Update accessible-name assertions for the localized published components.
 - [x] Pass all 29 existing frame cases and three added reader cases.
 - [x] Keep plain comment bodies intact while escaping HTML delimiters in JSON.
+- [x] Test column creation, reload at 390 and 1024, removed rows, and compact thread replies.

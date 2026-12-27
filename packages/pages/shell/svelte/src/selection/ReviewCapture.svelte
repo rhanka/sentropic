@@ -1,12 +1,12 @@
 <script lang="ts">
-  import { tick, type Snippet } from 'svelte';
+  import { tick, setContext, type Snippet } from 'svelte';
   import { encodeAnchor, type CollaborationActor } from '@sentropic/design-system-review-core';
   import type { CommentLayerFrameSource } from '@sentropic/design-system-svelte';
   import type { ReviewAnchor } from '../../../../core/src/review/anchor.ts';
   import type { ReaderRow, ReaderPost } from '../reader-comments.ts';
   import { locale } from '../locale.ts';
   import { selectionPort, type Item, type Pick, type SelectionPort, type Tool } from './port.ts';
-  import { geometrySource } from './geometry.ts';
+  import { geometrySource, locate } from './geometry.ts';
   import Toolbar from './Toolbar.svelte';
   import Overlay from './Overlay.svelte';
   import Draft from './Draft.svelte';
@@ -33,6 +33,10 @@
     return map;
   });
   const active = $derived(panelOpen ? comments.find(row => row.threadId === activeId)?.reviewAnchor : undefined);
+  setContext("pages-review", (key?: string) => {
+    const anchor = key ? anchors.get(key) : undefined;
+    return anchor ? {anchor, missing: !!port && !locate(items,anchor)} : undefined;
+  });
   $effect(() => {
     const base = source, node = frame;
     if (!base || !node) return;
@@ -107,7 +111,7 @@
     <Overlay {items} {hover} {pick} {active} anchors={[...anchors.values()]}/>
   {/if}
 {/snippet}
-<div class="reader-review" class:choosing={!!tool}>
+<div class="reader-review" class:projected={!!active}>
   {#if tool}
     <Toolbar {tool} {change} {close} {invalid} drafting={!!pick}/>
   {/if}

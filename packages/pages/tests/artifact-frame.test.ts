@@ -1054,3 +1054,74 @@ test('a public document without a comments gate never opens a review channel or 
   assert.equal(await page.locator('.reader-review, .review-tools, .review-draft').count(),0);
   assert.equal(await page.getByRole('button',{name:/Commentaires/}).count(),0);
 });
+
+test('a drawn column survives resize and reload, then loses its shape when a row disappears', async t => {
+  const { page } = await openCommentsProbe(t, {
+    anchor: 'aid', lifecycle: 'open', selection: true, viewport: { width: 1440, height: 900 },
+  });
+  const frame = page.frameLocator('iframe.published-page');
+  const errors: string[] = [];
+  page.on('pageerror', error => errors.push(error.message));
+  const writes: string[] = [];
+  let annotation: { body: { text: string } } | undefined;
+  let thread: object | undefined;
+  let comment: object | undefined;
+  await page.route('**/api/comments/**', route => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname;
+    if (request.method() === 'POST') {
+      const content = request.postDataJSON().content;
+      writes.push(path.slice(('/api/comments/' + id).length));
+      if (path.endsWith('/annotations')) annotation = content;
+      else if (path.endsWith('/threads')) thread = content;
+      else comment = content;
+      return route.fulfill({ json: { hash: 'record-' + writes.length } });
+    }
+    if (comment && path.endsWith('/threads/by-resource')) return route.fulfill({ json: {
+      records: [{ ...annotation, kind: 'annotation-revision', hash: 'record-1' },
+        { ...thread, kind: 'thread-structure-revision', hash: 'record-2' }], nextCursor: null,
+    } });
+    if (comment && path.endsWith('/comments')) return route.fulfill({ json: {
+      records: [{ ...comment, kind: 'comment-revision', hash: 'record-3',
+        provenance: { registration: { principal: 'camille', registeredAt: Date.now() } } }], nextCursor: null,
+    } });
+    return route.fallback();
+  });
+  await page.locator('button.st-review-pin').first().waitFor();
+  await addFromBar(page);
+  await page.getByRole('button', { name: 'Rectangle' }).click();
+  const start = await frame.getByText('Desktop').boundingBox();
+  const end = await frame.getByText('Left pane').boundingBox();
+  assert.ok(start && end);
+  await page.mouse.move(start.x + 3, start.y + 3);
+  await page.mouse.down();
+  await page.mouse.move(end.x + end.width - 3, end.y + end.height - 3, { steps: 6 });
+  await page.mouse.up();
+  await page.getByText(/colonne Desktop, 3 lignes/).waitFor();
+  assert.deepEqual(writes, []);
+  await page.getByRole('textbox').fill('Check this column');
+  await page.getByRole('button', { name: 'Publier', exact: true }).click();
+  await page.locator('.review-draft').waitFor({ state: 'hidden' });
+  assert.deepEqual(writes, ['/annotations', '/threads', '/']);
+  assert.ok(annotation);
+  const pin = JSON.parse(annotation.body.text.slice(6));
+  assert.equal(pin.context.version, id);
+  assert.equal(pin.elements.length, 3);
+  assert.equal(pin.image.length, 1792);
+  const polygon = page.locator('svg.review-marks polygon');
+  for (const width of [390, 1024]) {
+    await page.setViewportSize({ width, height: 820 });
+    await page.reload();
+    await polygon.waitFor();
+    const shape = await polygon.boundingBox();
+    const heading = await frame.getByText('Desktop').boundingBox();
+    assert.ok(shape && heading && Math.abs(shape.x - heading.x) < 5 && Math.abs(shape.width - heading.width) < 10);
+  }
+  await page.locator('button.st-review-pin').click();
+  await page.getByText('Check this column').waitFor();
+  await frame.getByText('Activity').evaluate(cell => cell.closest('tr')?.remove());
+  await polygon.waitFor({ state: 'detached' });
+  await page.getByText('Repère à revoir').waitFor();
+  await page.locator('details canvas').waitFor();
+  assert.deepEqual(errors, []);
+});

@@ -19,6 +19,13 @@ const { metafile } = await build({
   plugins: [{
     name: 'svelte',
     setup(builder) {
+      // 0.75.1 ThreadPanel has no thread layout / selection preview slot.
+      // Wrap just its local import. The wrapper renders the published thread.
+      builder.onResolve({ filter: /^\.\/CommentThread\.svelte$/ }, ({ importer }) => {
+        if (importer.endsWith('/@sentropic/design-system-svelte/dist/ThreadPanel.svelte')) {
+          return { path: fileURLToPath(new URL('./src/selection/ReviewThread.svelte', import.meta.url)) };
+        }
+      });
       builder.onLoad({ filter: /\.svelte$/ }, async ({ path }) => {
         let source = await readFile(path, 'utf8');
         if (path.endsWith('/@sentropic/design-system-svelte/dist/Combobox.svelte')) {
