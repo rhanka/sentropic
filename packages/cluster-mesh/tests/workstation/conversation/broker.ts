@@ -90,11 +90,12 @@ export class Broker {
   }
 }
 
-export async function shared(agreed: boolean | 'terminal', initial: string | { name: string; status: string } = 'demo',
+export async function shared(agreed: boolean | 'terminal',
+  initial: string | { name: string; status: string; pinnedAnonymous?: boolean } = 'demo',
   readBootMs?: () => number, workstation?: string,
   withRunner: boolean | TerminalControlPort = false, returned?: 'same' | 'moved' | 'renamed') {
   const port = typeof withRunner === 'object' ? withRunner : undefined;
-  const session = typeof initial === 'string' ? { name: initial } : initial;
+  const session = typeof initial === 'string' ? { name: initial, pinnedAnonymous: false } : initial;
   const claude = fakeClaude([aiTitle(session.name), user('u1', 'question'), answer('a1', 'answer'), turnEnd('e1')]);
   claude.setSession(session);
   const sandbox = createRemoteAgentSandbox();
@@ -123,17 +124,21 @@ export async function shared(agreed: boolean | 'terminal', initial: string | { n
   const armed = returned && armRemote(sandbox.env, () => ({ root: sandbox.root, configDir: sandbox.configDir,
     clusterId: 'demo', pairing: '0'.repeat(64) }));
   const selected = () => !!armed && stillSelected(armed, sandbox.env);
-  if (returned) {
+  let proof: string | undefined;
+  if (returned || session.pinnedAnonymous) {
     chmodSync(claude.path, 0o600); // Claude writes a private file
-    const proof = await claudeProof(native, claude.env, pid => findClaudeSession(pid, claude));
+    proof = await claudeProof(native, claude.env, pid => findClaudeSession(pid, claude));
     expect(proof).toBeDefined();
+  }
+  if (returned) {
     share({ claudeProof: proof, ...(returned === 'renamed' && { sid: nativeCatalogueSid('old') }),
       ...(returned === 'moved' && { incarnation: 'i0' }) });
   }
   const cliPresence = { sessionId: 'main', host: 'claude', state: 'running',
     launchContext: { nativePty: { session: native.id } } };
   const catalogue = createCatalogueProjector({ root: sandbox.root, ...where,
-    readPresences: () => (presences.length ? presences.map(item => ({ host: 'claude', ...item })) : [cliPresence]) as never,
+    readPresences: () => (presences.length ? presences.map(item => ({ host: 'claude', ...item })) :
+      session.pinnedAnonymous ? [] : [cliPresence]) as never,
     clock: { now: catalogueNow, setTimeout, clearTimeout: timer => clearTimeout(timer as NodeJS.Timeout) },
     pollIntervalMs: 25, findConversation: (pid, prior) => findClaudeSession(pid, claude, prior), readNativeInventory,
     ...(returned && { automatic: { selected, withheld() {} } }) });
@@ -181,7 +186,7 @@ export async function shared(agreed: boolean | 'terminal', initial: string | { n
   cleanups.push(() => { (runner ?? client).stop('test'); effects.dispose(); });
   if (!runner) client.start();
   // A fresh runner intentionally forgets every earlier opt-in.
-  const given = returned ? undefined : share();
+  const given = returned ? undefined : share({ claudeProof: proof });
   const revision = () => given ?? readShareOptIn({ ...where, sid })!.shareRevision;
   const attach = async () => {
     await until(() => client.getState() === 'ready');

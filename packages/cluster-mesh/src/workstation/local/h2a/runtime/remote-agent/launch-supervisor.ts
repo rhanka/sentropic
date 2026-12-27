@@ -10,6 +10,9 @@ import { getPage } from "./launch-opencode-get.js";
 import { matchesAsset } from "./launch-install.js";
 import { captureShareBinding } from "./launch-share.js";
 
+const WITNESS_COUNT = 8;
+const WITNESS_BYTES = 256 * 1024;
+
 export async function startSupervisor(context: RemoteCaptureContext, directory: string, receipt: LaunchRegistration,
   activation: CaptureActivation, executablePin: { ino: number; dev: number; ctimeMs: number },
   entry: string, cleanup: () => Promise<void>) {
@@ -20,31 +23,61 @@ export async function startSupervisor(context: RemoteCaptureContext, directory: 
   const runtimeAssets = receipt.hashes.filter(([name]) => name === "common/send.mjs" || join(assets, name) === entry);
   let pid: number | undefined;
   let selection: ReturnType<typeof launchSelection> | undefined;
-  let serial: Promise<unknown> = Promise.resolve();
+  const queued = new Map<AbortSignal, () => Promise<void>>();
+  let witnessing = false;
+  let witnessBytes = 0;
   let rpc: Awaited<ReturnType<typeof listenCapture>> | undefined;
   let monitor: ReturnType<typeof setInterval> | undefined;
   let closing: Promise<void> | undefined;
-  const witness = await listenCapture(context, join(directory, "w"), generation, (raw, peer) => {
+  function nextWitness() {
+    if (witnessing || lifetime.signal.aborted) return;
+    const next = queued.entries().next().value;
+    if (!next) return;
+    const [signal, run] = next;
+    queued.delete(signal);
+    witnessing = true;
+    // A host callback must settle on abort. Keep the running slot charged
+    // until it settles so an uncooperative host cannot accumulate callbacks.
+    void run().finally(() => { witnessing = false; nextWitness(); });
+  }
+
+  const witness = await listenCapture(context, join(directory, "w"), generation, (raw, peer, _request, bytes) => {
     const frame = raw as { tool: unknown; witness: unknown };
-    if (!pid || !selection || frame.tool !== tool || !Object.hasOwn(frame, "witness")) return Promise.resolve(null);
+    if (!pid || !selection || frame.tool !== tool || !Object.hasOwn(frame, "witness") ||
+        lifetime.signal.aborted || queued.size + Number(witnessing) >= WITNESS_COUNT ||
+        witnessBytes + bytes > WITNESS_BYTES) return Promise.resolve(null);
     const active = selection;
     const child = pid;
     // The observer can leave after sending its frame. Bound launcher work
     // separately from the observer's acknowledgement deadline.
     const signal = combineSignals([lifetime.signal, AbortSignal.timeout(2000)]);
-    const next = serial.then(async () => {
-      const handler = { path: entry, version: activation.executable.version, digest: "",
-        interpreter: { path: activation.node, entryIndex: 1 } };
-      const origin = tool === "opencode" ? peer.pid === child
-        : await executableMatches(peer.pid, handler, context.cwd);
-      if (origin && !signal.aborted && await descends(peer.pid, child, root.uid) &&
-          await activation.producer(peer.pid, child, entry, signal) === true) {
-        await active.accept(frame.witness, signal);
-      }
-      return null;
+    witnessBytes += bytes;
+    return new Promise<null>(resolve => {
+      const finish = () => {
+        signal.removeEventListener("abort", drop);
+        witnessBytes -= bytes;
+        resolve(null);
+      };
+      const drop = () => { if (queued.delete(signal)) finish(); };
+      signal.addEventListener("abort", drop, { once: true });
+      queued.set(signal, async () => {
+        signal.removeEventListener("abort", drop);
+        try {
+          if (signal.aborted) return;
+          const handler = { path: entry, version: activation.executable.version, digest: "",
+            interpreter: { path: activation.node, entryIndex: 1 } };
+          const origin = tool === "opencode" ? peer.pid === child
+            : await executableMatches(peer.pid, handler, context.cwd);
+          if (origin && !signal.aborted && await descends(peer.pid, child, root.uid) && !signal.aborted &&
+              await activation.producer(peer.pid, child, entry, signal) === true && !signal.aborted) {
+            await active.accept(frame.witness, signal);
+          }
+        } catch {
+          // A failed observer cannot affect the native CLI.
+        } finally { finish(); }
+      });
+      nextWitness();
     });
-    serial = next.catch(() => {});
-    return next;
   });
 
   function close() {
@@ -73,13 +106,13 @@ export async function startSupervisor(context: RemoteCaptureContext, directory: 
         (await active.current(signal))?.binding.sourceKey === raw.sourceKey;
       const access = await active.authorized(signal);
       if (!access || (raw.method !== "evidence" && raw.revision !== access.revision)) return null;
+      const readSignal = combineSignals([signal, access.signal]);
       const binding = captureShareBinding(access.before.binding, context.target, access.revision);
-      if (!await context.authorizeReader(peer, binding, access.revision, signal) ||
-          await active.current(signal) !== access.before) return null;
+      if (!await context.authorizeReader(peer, binding, access.revision, readSignal) ||
+          (await active.authorized(readSignal))?.signal !== access.signal || readSignal.aborted) return null;
       if (raw.method === "evidence") return captureEvidence(context.target, access.before, activation, access.revision);
       if (access.before.binding.sourceKey !== raw.sourceKey) return null;
       if (raw.method === "authorize") return access.revision;
-      const readSignal = combineSignals([signal, access.signal]);
       let data: unknown;
       if (tool === "muse" && raw.method === "muse") {
         const range = raw.options as { before?: number; after?: number; limit: number };
@@ -89,10 +122,8 @@ export async function startSupervisor(context: RemoteCaptureContext, directory: 
       } else if (tool === "opencode" && raw.method === "get" && activation.get) {
         data = await getPage(activation.get, raw.path, access.before.binding.nativeId, readSignal);
       }
-      const after = await active.authorized(signal);
-      return after?.before === access.before && after.revision === access.revision &&
-        await context.authorizeReader(peer, binding, after.revision, readSignal) &&
-        await active.current(readSignal) === access.before ? data : null;
+      return !readSignal.aborted && await context.authorizeReader(peer, binding, access.revision, readSignal) &&
+        (await active.authorized(readSignal))?.signal === access.signal && !readSignal.aborted ? data : null;
     });
   } catch (error) { await witness(); throw error; }
 

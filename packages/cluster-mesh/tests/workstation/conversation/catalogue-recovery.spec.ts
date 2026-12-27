@@ -1,8 +1,33 @@
+import { writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { expect, it, vi } from 'vitest';
+import { findClaudeSession } from '../../../src/workstation/conversation/claude-session.js';
 import { clearShareOptIn } from '../../../src/workstation/local/h2a/runtime/remote-agent/share-allowlist.js';
 import { shared, until } from './broker.js';
 import { answer, turnEnd, user } from './fixtures.js';
 import { wait } from './reader.js';
+
+it('refuses a fresh Claude watch on a held terminal when the pinned owner misses a poll', async () => {
+  const { broker, catalogue, claude, native, readNativeInventory, revision, sid, watch } =
+    await shared(true, { name: 'Synthetic terminal', status: 'idle', pinnedAnonymous: true });
+  const allowed = () => catalogue.conversationAllowed(sid, revision, native.generation, native.incarnation);
+  expect(await allowed()).toBe(true);
+  expect(broker.of('term.opened')).toHaveLength(1);
+  readNativeInventory.mockClear().mockResolvedValue({ complete: false, sessions: [] });
+  await until(() => readNativeInventory.mock.calls.length >= 2);
+  const sessionId = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+  writeFileSync(join(dirname(claude.path), `${sessionId}.jsonl`),
+    user('u2', 'private second transcript', { sessionId }), { mode: 0o600 });
+  claude.setSession({ sessionId });
+  expect(await findClaudeSession(claude.pid, claude)).toMatchObject({ sessionId });
+  expect(catalogue.getProjection()?.rows[0]).toMatchObject({ operable: true, host: 'claude', shareRevision: revision });
+  const gate = vi.spyOn(catalogue, 'conversationAllowed');
+  watch();
+  await until(() => gate.mock.calls.length > 0);
+  expect(await gate.mock.results[0]?.value).toBe(false);
+  expect(broker.of('sx.event')).toEqual([]);
+  expect(broker.of('term.closed')).toEqual([]);
+});
 
 async function watched() {
   const link = await shared(true, 'Session', undefined, 'Studio');

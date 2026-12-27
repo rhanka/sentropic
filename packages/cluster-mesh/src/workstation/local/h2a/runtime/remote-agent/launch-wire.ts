@@ -9,7 +9,11 @@ const REPLY_LIMIT = 8 * 1024 * 1024;
 export const combineSignals = (signals: AbortSignal[]) =>
   (AbortSignal as typeof AbortSignal & { any(signals: AbortSignal[]): AbortSignal }).any(signals);
 
-export function readFrame(socket: Socket, limit = LIMIT): Promise<unknown> {
+export async function readFrame(socket: Socket, limit = LIMIT): Promise<unknown> {
+  return (await readSizedFrame(socket, limit)).value;
+}
+
+function readSizedFrame(socket: Socket, limit = LIMIT): Promise<{ value: unknown; bytes: number }> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
     let size = 0;
@@ -27,7 +31,9 @@ export function readFrame(socket: Socket, limit = LIMIT): Promise<unknown> {
       chunks.push(chunk);
       if (delimiter < 0) return;
       finish();
-      try { resolve(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks)))); }
+      try {
+        resolve({ value: JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks))), bytes: size });
+      }
       catch { reject(new Error("Invalid capture frame")); }
     };
     socket.on("data", receive);
@@ -39,7 +45,7 @@ export function readFrame(socket: Socket, limit = LIMIT): Promise<unknown> {
 export const frame = (value: unknown) => JSON.stringify(value) + "\n";
 
 export async function listenCapture(context: CapturePortsContext, path: string, generation: string,
-  handle: (request: unknown, peer: PeerCredentials, signal: AbortSignal) => Promise<unknown>) {
+  handle: (request: unknown, peer: PeerCredentials, signal: AbortSignal, bytes: number) => Promise<unknown>) {
   const sockets = new Set<Socket>();
   const server = createServer(socket => {
     socket.on("error", () => socket.destroy());
@@ -52,11 +58,12 @@ export async function listenCapture(context: CapturePortsContext, path: string, 
       const peer = context.peerCredentials(socket);
       if (!peer || peer.uid !== process.getuid?.() || !Number.isSafeInteger(peer.pid) || peer.pid <= 1) return;
       const challenge = randomUUID();
-      const incoming = readFrame(socket);
+      const incoming = readSizedFrame(socket);
       socket.write(frame({ v: 2, generation, challenge }));
-      const request = await incoming as { generation?: unknown; challenge?: unknown; v?: unknown } | null;
+      const { value, bytes } = await incoming;
+      const request = value as { generation?: unknown; challenge?: unknown; v?: unknown } | null;
       if (request?.v !== 2 || request.generation !== generation || request.challenge !== challenge) return;
-      const result = frame(await handle(request, peer, lifetime.signal) ?? null);
+      const result = frame(await handle(request, peer, lifetime.signal, bytes) ?? null);
       if (Buffer.byteLength(result) <= REPLY_LIMIT && !lifetime.signal.aborted) {
         socket.end(result, () => socket.destroy());
       }
