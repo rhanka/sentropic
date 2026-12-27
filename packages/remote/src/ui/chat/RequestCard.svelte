@@ -1,8 +1,9 @@
 <script lang="ts">
   import { ChatPermissionRequest, ChatQuestion, PERMISSION_LABELS_FR } from '@sentropic/design-system-svelte';
-  import type { ChatArgument, ChatText } from '../ds/contract.ts';
+  import type { ChatArgument } from '../ds/contract.ts';
   import type { Locale } from '../i18n/text.ts';
   import { guardAnswers } from './gesture.ts';
+  import { readable as text, questionFields, selections } from './questions.ts';
   import type { Intent } from './scroll.ts';
   import type { RequestBlock } from './thread.ts';
   import { words } from './words.ts';
@@ -13,16 +14,19 @@
   const offered = $derived(block.choices.length > 0);
   const applied = $derived(block.delivery === 'chat.answer.applied');
   const pending = $derived(block.delivery === 'chat.answer.sent' || block.delivery === 'control.requesting');
-  const error = $derived(!applied && !pending ? block.status : undefined);
+  const status = $derived(block.delivery === 'chat.answer.uncertain' ? labels.uncertain :
+    block.delivery === 'chat.answer.refused' ? labels.refused : applied ? labels.delivered : block.status);
+  const error = $derived(!applied && !pending ? status : undefined);
   const args = $derived(block.args ?? []);
   const question = $derived(block.toolName === 'AskUserQuestion');
   const first = $derived(args[0]);
 
-  function text(value?: ChatText) {
-    const literal = (s: string) => s.replaceAll('⟦', '⟦⟦');
-    if (!value || typeof value === 'string') return literal(value ?? '');
-    return value.map(piece => piece.name ? '⟦' + piece.name + '⟧' : literal(piece.text)).join('');
-  }
+  // Only the qualified single-choice form can be sent through the current session.
+  const limits = { selections: 1, characters: 0 };
+  const groups = $derived(block.options && first ? [{
+    header: first.name ?? '', question: 'text' in first ? first.text : value(first),
+    options: block.options, multiSelect: false, freeText: false,
+  }] : []);
   function value(arg?: ChatArgument) {
     if (!arg) return '';
     return 'text' in arg ? text(arg.text) : arg.lines.map(line => text(line.text)).join('\n');
@@ -34,29 +38,26 @@
 </script>
 
 {#if !block.labels.title}
-  <p role="status">{applied ? labels.delivered : block.status}</p>
+  <p role="status">{status}</p>
 {:else}
   {#key block.id + ':' + offered}
-    <div use:guardAnswers>
+    <div use:guardAnswers={block.disabled}>
       {#if question}
         <ChatQuestion compact {locale} title={block.labels.title} questionId={block.id} offerRevision={block.id}
           unavailableReason={offered ? undefined : labels.unavailable} disabled={block.disabled}
           labels={{ answerOnDevice: labels.workstation }}
           {pending} {error} expiresAt={block.expiresAt}
-          fields={offered ? [{ fieldId: 'choice', type: 'single-choice', header: text(first?.name),
-            prompt: value(first), required: true, options: block.options?.map(option => ({
-              optionId: option.value, label: text(option.label), description: text(option.description),
-            })) }] : undefined}
+          fields={offered ? questionFields(groups, limits, labels.alternative) : undefined}
           actions={offered ? [{ actionId: 'submit', kind: 'submit', label: labels.answer, variant: 'primary' },
             { actionId: 'deny', kind: 'decline', label: labels.skip }] : undefined}
           answers={applied && block.chosen ? [block.chosen === 'deny'
-            ? { fieldId: 'choice', type: 'text', text: labels.skip }
-            : { fieldId: 'choice', type: 'selection', optionIds: [block.chosen] }] : undefined}
+            ? { fieldId: 'choice-0', type: 'text', text: labels.skip }
+            : { fieldId: 'choice-0', type: 'selection', optionIds: [block.chosen] }] : undefined}
           outcome={applied ? 'applied' : undefined}
           onanswer={response => {
-            const choice = response.answers?.[0];
+            const chosen = selections(groups, response.answers ?? [], limits);
             if (response.kind === 'decline') answer('deny');
-            else if (choice?.type === 'selection' && choice.optionIds.length === 1) answer(choice.optionIds[0]);
+            else if (chosen?.length === 1 && chosen[0].options.length === 1) answer(String(chosen[0].options[0]));
           }}>
           {#if !offered}<p>{block.detail}</p><pre>{block.target}</pre>{/if}
         </ChatQuestion>
@@ -81,9 +82,11 @@
     </div>
   {/key}
   {#if block.notice}<p>{block.notice}</p>{/if}
-  {#if !applied}
+  {#if applied}
+    <p role="status">{status}</p>
+  {:else}
     <button class="elsewhere" type="button" onclick={() => intent('st-permission-fallback', { toolCallId: block.id })}>
-      {block.labels.fallbackAction}
+      {offered && (!block.disabled || pending) ? block.labels.fallbackAction : labels.open}
     </button>
   {/if}
 {/if}
