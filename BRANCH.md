@@ -49,6 +49,7 @@
 - [ ] Check real signed-in phone and full CI at integration.
 
 ## Plan / Todo (lot-based)
+- [x] Exercise reacquisition and stop during screen repair and verify observation at the workstation.
 - [x] Verify first send, duplicate taps, withheld grants, uncertain input, explicit retry and observe-only reopening.
 - [x] Replace phone navigation to terminal questions with read-only cards, return to latest and in-place resolution.
 - [x] Build the shell before package tests and release scroll observations and outstanding draws on disposal.
