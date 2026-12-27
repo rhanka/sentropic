@@ -78,6 +78,7 @@ type CommentsAuthority<Actor> = {
 
 /** One visible comment as the publisher read path reports it. */
 export interface ArtifactCommentRow {
+  reviewAnchor?: import('../../core/src/review/anchor.ts').ReviewAnchor;
   commentId: string; threadId: string; anchor: string; threadReleaseId: string | null;
   principal: string; isOwner: boolean; attribution: unknown; createdAt: number; editedAt: number | null;
   archived: boolean; body: string;
@@ -232,6 +233,7 @@ export function openPagesComments<Actor>(
           const known = meta.get(row.commentId);
           if (!known) continue;
           rows.push({ commentId: row.commentId, threadId: row.threadId, anchor: row.sectionKey, threadReleaseId: thread.releaseId,
+            ...(thread.reviewAnchor ? { reviewAnchor: thread.reviewAnchor } : {}),
             principal: known.principal, isOwner: known.principal === ownerId, attribution: known.attribution,
             createdAt: known.registeredAt, editedAt: known.editedAt, archived: known.archived || archivedThreads.has(row.threadId), body: row.text });
         }

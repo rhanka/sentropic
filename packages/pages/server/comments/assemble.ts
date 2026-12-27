@@ -1,3 +1,4 @@
+import { readPin, type ReviewAnchor } from '../../core/src/review/anchor.ts';
 // CP3a: fail-closed assembly of LST1/LST2 head records into thread rows (D12 §4.5).
 // No node builtins: the shell bundles this module for the browser (CP3b's list()).
 import type { CanonicalChainRecord } from '@sentropic/comments';
@@ -35,6 +36,7 @@ export interface AssembledRow {
 }
 
 export interface AssembledThread {
+  readonly reviewAnchor?: ReviewAnchor;
   readonly threadId: string;
   readonly sectionKey: string;
   readonly annotationId: string;
@@ -104,8 +106,10 @@ function assembleWithComments(visible: readonly VisibleThread[], comments: reado
       commentId: comment.commentId, threadId: thread.threadId, parentCommentId: comment.parentCommentId,
       text: comment.body.text, sectionKey, annotationHash: annotation.hash, structureHash: thread.hash,
     }));
+    const reviewAnchor = readPin(annotation.body?.text, renderVersionOf(annotation) ?? "");
     assembled.push({ threadId: thread.threadId, sectionKey, annotationId: annotation.annotationId,
       releaseId: renderVersionOf(annotation),
+      ...(reviewAnchor ? { reviewAnchor } : {}),
       annotationHash: annotation.hash, structureHash: thread.hash, rows });
   }
   return assembled;
