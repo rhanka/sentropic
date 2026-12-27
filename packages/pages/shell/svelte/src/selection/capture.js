@@ -81,7 +81,12 @@ export function capture(options, send, signal) {
   }
   function pickArea(view, points, quote) {
     if (view.limited) return send({type:'limited'})
-    const shape = saveShape(view, quote ? 'text' : kind, points, context())
+    let shape
+    try { shape = saveShape(view, quote ? 'text' : kind, points, context()) }
+    catch (error) {
+      if (error instanceof RangeError) return send({type:'invalid'})
+      throw error
+    }
     if (!shape || shape.elements.length > 32) return send({type:'invalid'})
     shape.elements = shape.elements.map(item => ({...item,...brief(item)}))
     if (quote) shape.quote = quote

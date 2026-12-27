@@ -100,8 +100,9 @@ function roleOf(node,children,root){
 }
 
 export function snapshot(root){
-  // Reject oversized trees before the first layout read, including hidden
-  // descendants that would otherwise still contribute to text or table work.
+  // Bound visible content before measuring boxes. The deadline also covers
+  // checking skipped siblings, even if none of them consume the element cap.
+  const skipped=new WeakSet()
   const deadline=performance.now()+24
   let nodes=0, elements=0, chars=0
   function check(){
@@ -109,6 +110,17 @@ export function snapshot(root){
   }
   function count(node,depth){
     check()
+    if(node.nodeType===1){
+      if(node.hidden || ['script','style','template','noscript'].includes(node.localName)){
+        skipped.add(node)
+        return
+      }
+      const style=node.ownerDocument?.defaultView?.getComputedStyle(node)
+      if(style && (style.display==='none' || style.visibility!=='visible' || style.contentVisibility==='hidden')){
+        skipped.add(node)
+        return
+      }
+    }
     if(depth>64 || ++nodes>4000) throw new RangeError('Document budget')
     if(node.nodeType===1 && ++elements>1000) throw new RangeError('Element budget')
     chars+=node.nodeType===3 ? node.length : (node.id?.length||0)
@@ -118,22 +130,23 @@ export function snapshot(root){
   }
   try{
     count(root,0)
-    return measure(root,check)
+    return measure(root,check,skipped)
   }catch{
     // A partial view can make a duplicate look unique.
     return {root,items:[],byNode:new Map(),origin:{left:0,top:0},limited:true}
   }
 }
 
-function measure(root,check){
+function measure(root,check,skipped){
   const origin=root.getBoundingClientRect()
   const items=[], byNode=new Map(), tables=new Map()
   function visit(node){
     check()
+    if(skipped.has(node)) return
     const children=node.localName==='slot'?node.assignedElements({flatten:true}):(node.shadowRoot||node).children
     const role=roleOf(node,children,root)
     const box=boxOf(node,origin)
-    if(role && box.width && box.height && node.ownerDocument.defaultView.getComputedStyle(node).visibility==='visible'){
+    if(role && box.width && box.height){
       const item={node,role,box,text:labelOf(node),path:pathOf(root,node),id:node.id}
       if(role==='table' && node.rows) tables.set(node,tableGrid(node,check))
       const table=node.closest('table')

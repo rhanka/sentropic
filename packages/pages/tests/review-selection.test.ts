@@ -1,4 +1,4 @@
-import { summary, toggleElement } from '../shell/svelte/src/selection/shapes.js';
+import { saveShape, summary, toggleElement } from '../shell/svelte/src/selection/shapes.js';
 import { hoverLabel } from '../shell/svelte/src/selection/labels.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
@@ -133,6 +133,31 @@ test('large or deep documents yield no partial snapshot and perform no layout', 
     assert.deepEqual(view.items, []);
     assert.equal(layouts, 0);
   }
+});
+
+test('hidden nodes and script or style text do not exhaust a visible snapshot', () => {
+  const text = {nodeType:3,length:600000};
+  for (const extra of [{hidden:true},{localName:'script'},{localName:'style'}]) {
+    const child = {nodeType:1,firstChild:text,...extra};
+    const root = {nodeType:1,firstChild:child,children:[child],getBoundingClientRect:()=>box};
+    assert.equal(snapshot(root as unknown as Element).limited,undefined);
+  }
+});
+
+test('word measurement is bounded across the stroke even if the clock stalls', t => {
+  t.mock.method(performance,'now',()=>0);
+  let reads = 0;
+  const root = {};
+  const node = {
+    parentElement:root, getBoundingClientRect:()=>box, childNodes:[{nodeType:3,data:'a '.repeat(50000)}],
+    ownerDocument:{
+      defaultView:{getComputedStyle:()=>({visibility:'visible'})},
+      createRange:()=>({setStart() {}, setEnd() {}, getClientRects() { reads++; return []; }}),
+    },
+  };
+  const view = {root, items:[{node,box}]};
+  assert.throws(()=>saveShape(view,'rect',[[20,60],[21,60],[21,88],[20,88]],{},undefined),/Drawing budget/);
+  assert.ok(reads>0 && reads<=8192);
 });
 
 test('manual edits respect the element cap and keep at least one covered element', () => {
