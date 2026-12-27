@@ -4,7 +4,12 @@ import type { Locale } from '../i18n/text.ts';
 
 import type { SharedHeaderProps, HeaderControls } from '../../../../site-header/src/SharedHeader.svelte.js';
 
+import type { PortfolioPaneProps } from '@sentropic/chat-ui/pane';
+
 interface ShellRegions {
+  body: HTMLElement;
+  list: HTMLElement;
+  nodes: HTMLDivElement;
   container: HTMLDivElement;
   chrome: HTMLDivElement;
   workspace: HTMLDivElement;
@@ -12,6 +17,8 @@ interface ShellRegions {
   conversation: HTMLElement;
 }
 interface ShellControls {
+  setPane(props?: PortfolioPaneProps): void;
+  focusSection(target: 'portfolios' | 'activity' | 'search'): Promise<void> | undefined;
   header(): HeaderControls | undefined;
   setHeader(props: SharedHeaderProps): void;
   regions(): ShellRegions;

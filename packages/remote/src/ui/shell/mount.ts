@@ -10,6 +10,8 @@ export function mountShell(target: HTMLElement) {
   return {
     ...component.regions(),
     header: component.header,
+    setPane: component.setPane,
+    focusSection: component.focusSection,
     setHeader: component.setHeader,
     openConversation: component.openConversation,
     closeConversation: component.closeConversation,

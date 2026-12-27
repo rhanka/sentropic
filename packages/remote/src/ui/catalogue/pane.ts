@@ -1,4 +1,6 @@
-import { mountPortfolioPane } from '@sentropic/chat-ui/pane';
+import { mountShell } from '#remote-shell';
+import type { ShellMount } from '#remote-shell';
+import type { PortfolioPaneProps } from '@sentropic/chat-ui/pane';
 import type { PaneItem, PaneWords } from '@sentropic/chat-ui/pane';
 import type { ChatSession, SessionListProperties } from '../ds/contract.ts';
 import { paneSignLabels } from '../i18n/messages.ts';
@@ -6,7 +8,7 @@ import { localeOf, t } from '../i18n/text.ts';
 
 function words(doc: Document): PaneWords {
   return {
-    title: '', navigation: t(doc, 'sessions.title'), expand: t(doc, 'pane.expand'), collapse: t(doc, 'pane.collapse'),
+    title: t(doc, 'pane.title'), navigation: t(doc, 'sessions.title'), expand: t(doc, 'pane.expand'), collapse: t(doc, 'pane.collapse'),
     open: t(doc, 'pane.open'), resize: t(doc, 'pane.resize'), decisions: t(doc, 'pane.decisions'), tracking: t(doc, 'pane.tracking'),
     activityTabs: t(doc, 'pane.activityTabs'),
     decisionsUnavailable: t(doc, 'pane.decisionsUnavailable'), trackingUnavailable: t(doc, 'pane.trackingUnavailable'),
@@ -20,7 +22,8 @@ const item = (kind: PaneItem['kind'], key: string, label: string): PaneItem => (
 
 /** One tree per connection. The catalogue alone knows what a local row number can open. */
 export function sessionPane(host: HTMLElement, open: (key: string) => void,
-  paint: (button: HTMLButtonElement, row: ChatSession, props: SessionListProperties) => void) {
+  paint: (button: HTMLButtonElement, row: ChatSession, props: SessionListProperties) => void, parent?: ShellMount) {
+  const shell = parent ?? mountShell(host);
   const doc = host.ownerDocument;
   let serial = 0;
   let aliases = new Map<string, string>();
@@ -30,7 +33,13 @@ export function sessionPane(host: HTMLElement, open: (key: string) => void,
   let labels = new Map<string, string>();
   const selection = () => ({ selectedKey: selected, scopeLabel: selected && labels.get(selected) || '' });
   const expanded = () => [...aliases.values()].filter(key => !folded.has(key));
-  const pane = mountPortfolioPane(host, {
+  const pane = {
+    update(patch: Partial<PortfolioPaneProps>) {
+      props = { ...props, ...patch };
+      shell.setPane(props);
+    },
+  };
+  let props: PortfolioPaneProps = {
     layout: 'rail', nodes: [], words: words(doc), scope: null, scopeLabel: '', activeTab: 'decisions',
     decisions: [], tracking: [], sourceState: 'unavailable',
     onToggle(key, show) {
@@ -41,7 +50,8 @@ export function sessionPane(host: HTMLElement, open: (key: string) => void,
     onTabChange(activeTab) { pane.update({ activeTab }); },
     onOpenConversation: open,
     openOnActivate: true,
-  });
+  };
+  shell.setPane(props);
   function focusSession(id?: string) {
     const buttons = Array.from(host.querySelectorAll<HTMLButtonElement>('[data-session-id]:not([aria-disabled])'));
     const target = buttons.find(b => b.dataset.sessionId === id) ?? buttons.find(b => b.dataset.sessionId === active) ?? buttons[0];
@@ -93,6 +103,6 @@ export function sessionPane(host: HTMLElement, open: (key: string) => void,
       if (focused && !host.contains(doc.activeElement)) focusSession(focused);
     },
     focusSession,
-    dispose: () => { void pane.unmount(); },
+    dispose() { if (parent) parent.setPane(); else shell.dispose(); },
   };
 }

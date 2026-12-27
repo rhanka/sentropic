@@ -1,6 +1,7 @@
 import type { CatalogueRecord, CatalogueRow } from '../../catalogue/read-model.ts';
 import type { ChatSessionGroup } from '../ds/contract.ts';
 import { paintSession } from '../ds/chat-session-list.ts';
+import type { ShellMount } from '#remote-shell';
 import { sessionPane } from './pane.ts';
 import { localeOf, t } from '../i18n/text.ts';
 import { agentOf, lineOf, stationOf } from './naming.ts';
@@ -21,7 +22,7 @@ interface Slice {
 /** The end of a list. The site does not send the name of the workstation yet: see `BRANCH.md`. */
 type Ended = Extract<CatalogueRecord, { t: 'cat.snapshot.end' }> & { readonly workstationName?: unknown };
 
-export function catalogueView(list: HTMLElement, open: (nodeId: string, row: CatalogueRow) => void) {
+export function catalogueView(list: HTMLElement, open: (nodeId: string, row: CatalogueRow) => void, shell: ShellMount) {
   const doc = list.ownerDocument;
   const published = new Map<string, Slice>();
   const pending = new Map<string, { id: string; part: number; rows: Map<string, CatalogueRow> }>();
@@ -57,7 +58,7 @@ export function catalogueView(list: HTMLElement, open: (nodeId: string, row: Cat
     if (!entry || closed(entry)) return;
     const current = published.get(entry.nodeId)?.rows.get(entry.row.sid);
     if (current && ids.get(entry.nodeId)?.get(share(current)) === id) open(entry.nodeId, current);
-  }, paintSession);
+  }, paintSession, shell);
 
   const linked = () => [...published.values()].some((slice) => !slice.offline);
 
