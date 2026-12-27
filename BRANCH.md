@@ -15,6 +15,7 @@
   - [x] `BRANCH.md`
   - [x] `apps/joint/Dockerfile`
   - [x] `apps/joint/image.mk`
+  - [x] `apps/joint/tests/image/smoke.test.ts`
   - [x] `packages/remote/scripts/candidate-gate.sh`
   - [x] `packages/remote/tests/interop-gate/cases.ts`
   - [x] `packages/remote/tests/interop-verdict.test.ts`
@@ -38,6 +39,7 @@
 - [x] **Lot 1 — Pin and stop contract**
   - [x] Pin commit `69f27f2940` with digest `sha256:7dc33401`.
   - [x] Remove the stop contract that only the former image needed.
+  - [x] Expect each function tree at the cluster-mesh version of its own lock.
   - [x] Run `make -f packages/remote/Makefile test-remote SCOPE=tests/interop-verdict.test.ts ENV=test-joint-pin`.
 - [ ] **Lot 2 — CI**
   - [ ] `validate-joint` passes, including the registry check of the commit and digest, the browser gate and the workstation gate.
