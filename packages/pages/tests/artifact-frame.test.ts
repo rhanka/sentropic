@@ -11,6 +11,7 @@ import { readerLinkScript } from '../server/reader-links.ts';
 import { rawCsp, readerAgentInsertion } from '../server/router.ts';
 import { createShell } from '../shell/svelte/host.ts';
 import { browserOptions } from './fixtures/static-page/browser.ts';
+import { checkReaderDownloads } from './fixtures/reader-downloads.ts';
 import { rawBase, site } from './fixtures/v0/server-http.ts';
 
 test('Chromium allows the Pages shell and refuses a foreign frame ancestor', async (t) => {
@@ -1501,6 +1502,17 @@ test('coincident threads have distinct pins and only the current selection is ou
     assert.equal(await page.locator('.review-tools [aria-pressed=true]').count(),1);
     assert.equal(await page.locator('.summary').count(),2);
   }
+});
+
+test('reader downloads on desktop and mobile report a stopped export', async t => {
+  const {page} = await openCommentsProbe(t,{anchor:'aid',lifecycle:'open',artifacts:true,pageTitle:'Published page'});
+  await page.route('**/export?*',route => {
+    const format = new URL(route.request().url()).searchParams.get('format');
+    if (format === 'markdown') return route.fulfill({contentType:'text/markdown',body:'after the edit'});
+    assert.equal(format,'json');
+    return route.fulfill({json:{text:'after the edit'}});
+  });
+  await checkReaderDownloads(page,id);
 });
 
 test('shared surface keys preserve the distinct geometry of each annotation', async t => {
