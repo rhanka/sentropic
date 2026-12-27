@@ -1,6 +1,6 @@
 <script lang="ts">
   import { Button, CommentComposer, IconButton, REVIEW_LABELS_FR } from '@sentropic/design-system-svelte';
-  import { untrack } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
   import type { CollaborationActor } from '@sentropic/design-system-review-core';
   import { X } from '@lucide/svelte';
   import { locale, translate } from '../locale.ts';
@@ -21,6 +21,19 @@
   const where = $derived(locate(items,anchor));
   const text = $derived(describe(anchor,$translate));
   const valid = $derived(validAnchor(anchor,anchor.context.version) && new TextEncoder().encode(encodePin(anchor)).length <= 8192);
+  let dialog: HTMLDivElement;
+  onMount(() => {
+    if (confirm) dialog.querySelector<HTMLButtonElement>('.confirm button')?.focus({ preventScroll:true });
+  });
+  function cycle(event: KeyboardEvent) {
+    if (event.key !== 'Tab') return;
+    const stops = [...dialog.querySelectorAll<HTMLElement>('button:enabled,textarea:enabled,input:enabled,summary')]
+      .filter(el => el.tabIndex >= 0 && el.getClientRects().length);
+    const first = stops[0], last = stops.at(-1);
+    if (event.target !== (event.shiftKey ? first : last)) return;
+    event.preventDefault();
+    (event.shiftKey ? last : first)?.focus();
+  }
   let busy = $state(false);
   let confirm = $state(untrack(() => pick.anchor.kind === 'block' && matchMedia('(max-width:47.999rem)').matches));
   const depth = $derived(pick.choices.findIndex(item =>
@@ -35,6 +48,7 @@
     else close();
   }
   function level(item: ElementRef) {
+    void tick().then(() => dialog.querySelector<HTMLButtonElement>('nav [aria-pressed=true]')?.focus({ preventScroll:true }));
     const points = anchor.container.points;
     pick = { ...pick, anchor: { ...anchor, container:{path:item.path,points}, elements:[{...item,points,share:1}] } };
   }
@@ -49,7 +63,7 @@
   }
 </script>
 
-<div role="dialog" aria-label={title} class="review-draft">
+<div bind:this={dialog} onkeydown={cycle} role="dialog" tabindex="-1" aria-label={title} class="review-draft">
   <header><strong>{title}</strong><span>{author.displayLabel}</span>
     <IconButton aria-label={$translate('Fermer','Close')} disabled={busy} onclick={close}><X size={17}/></IconButton>
   </header>
@@ -74,7 +88,8 @@
       <summary>{$translate('Modifier la sélection','Edit selection')}</summary>
       {#each items as item}
         {@const hit = anchor.elements.find(e => e.path === item.path)}
-        <label><input type="checkbox" disabled={busy || !where} checked={!!hit && !hit.excluded}
+        <label><input type="checkbox" disabled={busy || !where || (!hit && anchor.elements.length >= 32) ||
+            (!!hit?.share && !hit.excluded && anchor.elements.filter(e => e.share && !e.excluded).length === 1)} checked={!!hit && !hit.excluded}
           onchange={() => toggle(item)}/>{describeItem(item,$translate)}</label>
       {/each}
     </details>

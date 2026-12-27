@@ -44,11 +44,11 @@
 - [x] Verify comments-d12-annotation.test.ts, artifact-frame.test.ts, reader-agent.test.ts and head-prefix.test.ts.
 - [ ] Check comments-ui.test.ts against PostgreSQL in CI. No local database or migration.
 - [x] Inspect light and dark layouts at desktop and phone widths with fixture data.
-- [x] Prepare branch scope and local reader at 127.0.0.1:49162.
+- [x] Prepare branch scope and local reader on loopback.
 - [x] Reuse the mockup DOM snapshot and table grid.
-- [x] Import blocks and text from 34b37c7ad7.
-- [x] Import shapes from 34b37c7ad7.
-- [x] Import preview from 34b37c7ad7.
+- [x] Import blocks and text from the design system Pages preview (tools/site-bar/selection).
+- [x] Import shapes from the design system Pages preview (tools/site-bar/selection).
+- [x] Import preview from the design system Pages preview (tools/site-bar/selection).
 - [x] Cap metadata at 8 KiB and previews at 96 × 56 without a migration.
 - [x] Verify seven D12 cases including canonical hashing and old comments.
 - [x] Serialize block and text picks with bounded shape thumbnails.
@@ -64,10 +64,11 @@
 - [x] Pass all 29 existing frame cases and three added reader cases.
 - [x] Keep plain comment bodies intact while escaping HTML delimiters in JSON.
 - [x] Test column creation, reload at 390 and 1024, removed rows, and compact thread replies.
-- [x] Use fa277cc800 geometry and verify English replies, resolution, reopening, text and lasso at two widths.
+- [x] Use the design system Pages preview geometry and verify English replies, resolution, reopening, text and lasso at two widths.
 - [x] Run 61 offline contract, listing, navigation, agent and protocol tests and share one browser per case.
 - [x] Reject inconsistent frame dimensions and pass the 61 contract and 33 reader tests.
 - [x] Test repeated taps, 44 px level buttons, Escape and phone confirmation before keyboard entry.
 - [x] Pass 34 browser cases, 61 offline checks, four static page checks and a clean scoped Svelte check.
 - [x] Mark reader bodies and anchor text as untrusted in the tool contract.
 - [x] Bound snapshot depth, work and mutation frequency before projecting any document.
+- [x] Use word-aware partial hits and move keyboard focus with each selection level.

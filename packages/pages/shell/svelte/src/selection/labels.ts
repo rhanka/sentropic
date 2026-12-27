@@ -7,7 +7,7 @@ export function roleLabel(role: string, t: Translate) {
     cell:t('Cellule','Cell'), columnheader:t('En-tête','Header'), rowheader:t('En-tête','Header'),
     table:t('Tableau','Table'), row:t('Ligne','Row'), column:t('Colonne','Column'),
     paragraph:t('Paragraphe','Paragraph'), heading:t('Titre','Heading'), listitem:t('Élément','Item'),
-    list:t('Liste','List'), figure:'Figure', section:'Section', card:t('Carte','Card'), button:t('Bouton','Button'),
+    list:t('Liste','List'), figure:t('Figure','Figure'), section:t('Section','Section'), card:t('Carte','Card'), button:t('Bouton','Button'),
   };
   return labels[role] ?? t('Bloc','Block');
 }
@@ -21,5 +21,5 @@ export function describeItem(item: ElementRef, t: Translate) {
 export function describe(anchor: ReviewAnchor, t: Translate) {
   if (anchor.kind === 'block') return describeItem(anchor.elements[0],t);
   if (anchor.kind === 'text') return '“' + anchor.quote + '”';
-  return (anchor.kind === 'rect' ? 'Rectangle' : t('Cerclage','Lasso')) + ' · ' + summary(anchor,t);
+  return (anchor.kind === 'rect' ? t('Rectangle','Rectangle') : t('Cerclage','Lasso')) + ' · ' + summary(anchor,t);
 }
