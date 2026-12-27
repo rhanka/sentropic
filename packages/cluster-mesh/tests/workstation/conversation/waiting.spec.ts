@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, renameSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { CONVERSATION_POLL_MS } from '../../../src/workstation/conversation/index.js';
@@ -19,12 +19,13 @@ it.each(['late open', 'reopen', 'text only', 'withdrawal'])('delivers the screen
   const sentence = 'I will <system-reminder>PRIVATE</system-reminder>check files.';
   const visible = notices ? ['I will check files.', required] : ['I will check files.'];
   status({ statusUpdatedAt: h.now() });
+  await h.run([piece(sentence), { kind: 'tool', index: 1 }], undefined, 'end');
+  h.permission();
+  await h.advance(0);
   if (mode !== 'reopen') {
     stream.detach();
     await until(() => !existsSync(path('want')));
   }
-  await h.run([piece(sentence), { kind: 'tool', index: 1 }], undefined, 'end');
-  h.permission();
   h.state();
   await h.advance(0);
   if (mode === 'reopen') {
@@ -76,11 +77,17 @@ it.each(['open', 'recent open', 'resume', 'recent resume', 'no plugin'])('shows 
   const h = host(-1, false, join(claude.env.HOME, '.config'));
   status({ statusUpdatedAt: h.now() });
   const resume = mode.endsWith('resume');
-  if (resume) await poll(2); // Already looked twice before the cut, with no delivery.
+  if (resume) {
+    await poll(2); // Already looked twice before the cut, with no delivery.
+    utimesSync(path('want'), new Date(h.now()), new Date(h.now()));
+  }
+  if (mode !== 'no plugin') {
+    h.permission();
+    await h.advance(0);
+  }
   stream.detach();
   await until(() => !existsSync(path('want')));
   if (mode !== 'no plugin') {
-    h.permission();
     h.state();
     await h.advance(0);
   }

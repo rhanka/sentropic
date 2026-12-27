@@ -33,10 +33,16 @@ describe('Claude Code turn.step plugin', () => {
       fileKey: [file.dev, file.ino, file.birthtimeNs].join(':') });
   });
 
-  it('does not inspect text or permission input until a reader requests it', async () => {
+  it('defers the text and permission input until the admitted reader returns', async () => {
     const h = host();
+    h.ask();
+    const info = h.engine.session.info;
+    h.engine.session.info = async () => { h.withdraw(); return info(); };
     await h.run([piece('live '), { kind: 'tool' }], undefined, 'end');
+    h.ask();
     h.permission();
+    await h.advance(0);
+    h.withdraw();
     h.state();
     await h.advance(0);
     expect(h.calls).not.toContain('text');
@@ -61,7 +67,10 @@ describe('Claude Code turn.step plugin', () => {
   it('cannot retag a stalled prefix or retry under a renewed grant', async () => {
     const h = host();
     h.ask();
-    h.afterWrite(() => writeFileSync(h.file('want'), 'a'.repeat(64)));
+    h.afterWrite(() => {
+      writeFileSync(h.file('want'), 'a'.repeat(64));
+      utimesSync(h.file('want'), new Date(h.now()), new Date(h.now()));
+    });
     await h.run([piece('former '), piece('grant ')]);
     await h.advance(200);
     expect(h.calls).toContain('write');
@@ -324,13 +333,17 @@ describe('Claude Code turn.step plugin', () => {
     }
   });
 
-  it('can start in mid-answer and ignores agents, unasked sessions and oversized UTF-8 envelopes', async () => {
+  it('ignores agents, ungranted steps and oversized UTF-8 envelopes', async () => {
     const h = host();
     await h.run(chunks);
     expect(h.calls).not.toContain('write');
     h.ask();
     await h.advance(200);
-    expect(h.read()).toEqual(sample('one two '));
+    expect(h.calls).not.toContain('probe');
+    expect(h.calls).not.toContain('text');
+    expect(existsSync(h.file('live'))).toBe(false);
+    await h.run([piece('fresh ')]);
+    expect(h.read()).toEqual(sample('fresh '));
     const child = host();
     child.ask();
     expect(await child.run(chunks, 'child')).toEqual([0, 1, 2, 3]);
