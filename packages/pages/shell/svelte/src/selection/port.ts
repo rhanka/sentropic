@@ -5,7 +5,7 @@ export interface Box { left: number; top: number; width: number; height: number 
 export type Item = ElementRef & { box: Box };
 export type Pick = { anchor: ReviewAnchor; box: Box; choices: ElementRef[] };
 type Result = { type: 'pick' } & Pick | { type: 'hover'; box: Box; item: ElementRef } |
-  { type: 'invalid' | 'cancel' } | { type: 'view'; items: Item[] } | { type: 'ready' };
+  { type: 'invalid' | 'cancel' | 'limited' } | { type: 'view'; items: Item[]; limited: boolean } | { type: 'ready' };
 
 function box(value: unknown): value is Box {
   if (!fields(value, ['left','top','width','height'])) return false;
@@ -19,15 +19,16 @@ export function parseSelection(input: unknown, version: string, serial: number |
   let data: unknown;
   try { data = JSON.parse(input); } catch { return; }
   if (fields(data, ['type']) && data.type === 'ready') return { type: 'ready' };
-  if (watch !== null && fields(data, ['type','items','serial']) && data.type === 'view' && data.serial === watch) {
-    if (Array.isArray(data.items) && data.items.length <= 1000 &&
-        data.items.every(i => box(i?.box) && elementRef(i, ['box']))) return { type: 'view', items: data.items };
+  if (watch !== null && fields(data, ['type','items','serial'], ['limited']) && data.type === 'view' && data.serial === watch) {
+    if (data.limited === true && Array.isArray(data.items) && !data.items.length) return { type:'view', items:[], limited:true };
+    if (data.limited === undefined && Array.isArray(data.items) && data.items.length <= 1000 &&
+        data.items.every(i => box(i?.box) && elementRef(i, ['box']))) return { type: 'view', items: data.items, limited:false };
     return;
   }
   if (serial === null || input.length > 48000 || !fields(data,['type','serial'],['anchor','box','item','choices']) ||
       data.serial !== serial) return;
   const { type, box: rect, anchor, choices, item } = data;
-  if ((type === 'invalid' || type === 'cancel') && fields(data,['type','serial'])) return { type };
+  if ((type === 'invalid' || type === 'cancel' || type === 'limited') && fields(data,['type','serial'])) return { type };
   if (!box(rect) || rect.left >= width || rect.top >= height || rect.left + rect.width <= 0 || rect.top + rect.height <= 0) return;
   if (type === 'hover' && fields(data,['type','serial','item','box']) && elementRef(item)) return { type, item, box: rect };
   if (type !== 'pick' || !fields(data,['type','serial','anchor','box','choices']) || !validAnchor(anchor, version) ||

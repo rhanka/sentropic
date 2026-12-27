@@ -4,7 +4,10 @@
   import { translate } from '../locale.ts';
   import type { Tool } from './port.ts';
 
-  let { tool, change, invalid, drafting }: {
+  import { limitedLabel } from './labels.ts';
+
+  let { tool, change, invalid, drafting, limited }: {
+    limited: boolean;
     tool: Tool; change: (tool: Tool) => void; invalid: boolean; drafting: boolean;
   } = $props();
   const tools = $derived([
@@ -14,7 +17,8 @@
     ['rect', SquareDashed, $translate('Rectangle','Rectangle')],
   ] as const);
   const mobile = new MediaQuery('(max-width:47.999rem)');
-  const hint = $derived(invalid ? $translate('Sélectionnez une zone plus précise.','Select a smaller area.') :
+  const hint = $derived(limited ? limitedLabel($translate) :
+    invalid ? $translate('Sélectionnez une zone plus précise.','Select a smaller area.') :
     drafting ? $translate('Mode commentaire','Comment mode') :
     tool === 'block' && mobile.current ? $translate('Touchez un bloc à commenter.','Tap a block to comment on.') :
     tool === 'block' ? $translate('Cliquez sur un bloc ou sélectionnez du texte.','Click a block or select text.') :

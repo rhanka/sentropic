@@ -21,6 +21,7 @@ export function locate(items: Item[], anchor: ReviewAnchor): Location | undefine
 export function geometrySource(base: CommentLayerFrameSource, port: SelectionPort, frame: HTMLIFrameElement,
   anchors: () => Map<string, ReviewAnchor>) {
   let items: Item[] | undefined;
+  let snapshotLimited = false;
   let legacy: FrameSourceGeometry[] = [];
   let watched = new Map<number, ReviewAnchor>();
   const listeners = new Set<FrameSourceGeometryListener>();
@@ -29,7 +30,7 @@ export function geometrySource(base: CommentLayerFrameSource, port: SelectionPor
     if (items) for (const [handle, anchor] of watched) {
       const location = locate(items, anchor);
       if (!location) {
-        rows.push({ handle, state: 'missing' });
+        rows.push({ handle, state: snapshotLimited ? 'hidden' : 'missing' });
         continue;
       }
       const { left, top, width, height } = location.box;
@@ -79,5 +80,5 @@ export function geometrySource(base: CommentLayerFrameSource, port: SelectionPor
       port.reveal(target.index);
     },
   };
-  return { source, update(next: Item[]) { items = next; emit(); } };
+  return { source, update(next: Item[], limited: boolean) { items = next; snapshotLimited = limited; emit(); } };
 }

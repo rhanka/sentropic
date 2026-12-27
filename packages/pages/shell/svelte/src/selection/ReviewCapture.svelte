@@ -27,6 +27,7 @@
   let hover = $state.raw<Item>();
   let items = $state.raw<Item[]>([]);
   let invalid = $state(false);
+  let limited = $state(false);
   let key = '';
   const anchors = $derived.by(() => {
     const map = new Map<string, ReviewAnchor>();
@@ -61,7 +62,7 @@
   });
   setContext("pages-review", (key?: string) => {
     const anchor = key ? anchors.get(key) : undefined;
-    return anchor ? {anchor, missing: !!port && !locate(items,anchor)} : undefined;
+    return anchor ? {anchor, limited, missing: !!port && !limited && !locate(items,anchor)} : undefined;
   });
   $effect(() => {
     const base = source, node = frame;
@@ -75,8 +76,15 @@
         enhanced = geometry.source;
       } else if (message.type === 'view') {
         items = message.items;
-        geometry.update(items);
+        limited = message.limited;
+        if (limited) hover = undefined;
+        geometry.update(items,limited);
       } else if (canWrite && tool) {
+        if (message.type === 'limited') {
+          hover = undefined;
+          limited = true;
+          return;
+        }
         invalid = message.type === 'invalid';
         if (message.type === 'cancel') closePanel();
         if (message.type === 'hover' && !selectedId) hover = { ...message.item, box: message.box };
@@ -94,6 +102,7 @@
       connection.close();
       port = enhanced = tool = pick = hover = undefined;
       items = [];
+      limited = false;
     };
   });
   $effect(() => { port?.watch(!!tool || anchors.size > 0); });
@@ -146,7 +155,7 @@
 {/snippet}
 <div class="reader-review" class:marked={threads.length > 0} class:choosing={!!pick}>
   {#if tool}
-    <Toolbar {tool} {change} {invalid} drafting={!!pick}/>
+    <Toolbar {tool} {change} {invalid} {limited} drafting={!!pick}/>
     <span class="review-announcement" role="status">{hover ? hoverLabel(hover,$translate) : ''}</span>
   {:else if panelOpen && canWrite && !port}
     <div class="review-tools">

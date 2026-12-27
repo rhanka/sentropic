@@ -70,7 +70,7 @@ export function capture(options, send, signal) {
     send({type:'pick', anchor:compact, box, choices})
   }
   function pickBlock(view, node) {
-    if (view.limited) return send({type:'invalid'})
+    if (view.limited) return send({type:'limited'})
     const chain = levels(view, node).slice(0, 12)
     if (!chain.length) return
     const item = chain[Math.min(depth,chain.length-1)]
@@ -80,6 +80,7 @@ export function capture(options, send, signal) {
     commit(anchor, rect(item.box,view.origin), choices)
   }
   function pickArea(view, points, quote) {
+    if (view.limited) return send({type:'limited'})
     const shape = saveShape(view, quote ? 'text' : kind, points, context())
     if (!shape || shape.elements.length > 32) return send({type:'invalid'})
     shape.elements = shape.elements.map(item => ({...item,...brief(item)}))
@@ -130,7 +131,7 @@ export function capture(options, send, signal) {
     else outline(view,node,depth)
   }
   function outline(view, node, index = hover === node ? depth : 0) {
-    if (view.limited) return
+    if (view.limited) return send({type:'limited'})
     const chain = levels(view,node)
     hover = node
     depth = Math.max(0,Math.min(index,chain.length-1))
@@ -143,7 +144,7 @@ export function capture(options, send, signal) {
     if (!['ArrowUp','ArrowDown','Enter'].includes(event.key)) return
     stop(event)
     const view = snapshot(document.body)
-    if (!view.items.length) return send({type:'invalid'})
+    if (!view.items.length) return send({type:view.limited?'limited':'invalid'})
     const step = event.key === 'ArrowUp' ? -1 : 1
     if (event.altKey && hover) { depth -= step; outline(view,hover); return }
     if (event.key === 'Enter') return pickBlock(view, hover || view.items[0].node)
