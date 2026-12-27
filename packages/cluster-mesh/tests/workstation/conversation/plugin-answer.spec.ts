@@ -15,7 +15,8 @@ async function trial(card = 'bash', why = '', earlier = {}, claude?: FakeClaude)
   if (why === 'paused') writeFileSync(join(h.dir, 'answers.off'), '');
   const root = why === 'session' ? h.dir : temporaryFolder();
   const directories = why === 'added' ? [{ path: h.dir + '/..' }] : [];
-  const run = vi.fn(async () => {
+  const probe = h.engine.process.run;
+  const run = vi.fn(async (_argv: string[], _options: object) => {
     if (why === 'silent') throw new Error('sandbox unavailable');
     return { exitCode: 0, stdout: why === 'writable' ? 'yes' : 'no', stderr: '' };
   });
@@ -26,7 +27,8 @@ async function trial(card = 'bash', why = '', earlier = {}, claude?: FakeClaude)
   Object.assign(h.engine, {
     state: { get: async () => ({ value: { directories } }) },
     settings: { read: async () => ({ enabled: why !== 'off' }) },
-    process: { hookEnv: async () => ({ CLAUDE_PID: String(claude?.pid ?? 41234), CLAUDE_PROJECT_DIR: root }), run },
+    process: { hookEnv: async () => ({ CLAUDE_PID: String(claude?.pid ?? 41234), CLAUDE_PROJECT_DIR: root }),
+      run: (argv: string[], options: object) => argv[0] === '/usr/bin/env' ? probe(argv) : run(argv, options) },
   });
   const { tool, input } = examples.cards[card].ask.asks[0];
   h.start(root, why !== 'print');

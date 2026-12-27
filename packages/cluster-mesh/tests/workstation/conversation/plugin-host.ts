@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { setImmediate } from 'node:timers/promises';
 import ts from 'typescript';
 import { afterEach } from 'vitest';
-import { SESSION, temporaryFolder } from './fixtures.js';
+import { fixtureGrant, fixtureSource, SESSION, temporaryFolder } from './fixtures.js';
 
 type Piece = { kind: string; index?: number; text?: string };
 type Hook = (host: unknown, event: unknown, next: (event: unknown) => AsyncGenerator<Piece>) => AsyncGenerator<Piece>;
@@ -89,7 +89,7 @@ export function host(failAt = -1, reject = false, root = temporaryFolder(), regi
   mkdirSync(dir, { mode: 0o700, recursive: true });
   const file = (ext: string) => join(dir, SESSION + '.' + ext);
   const ask = (notices = false) => {
-    writeFileSync(file('want'), notices ? '?' : '', { mode: 0o600 });
+    writeFileSync(file('want'), fixtureGrant + (notices ? '?' : ''), { mode: 0o600 });
     utimesSync(file('want'), new Date(now), new Date(now));
   };
   const withdraw = () => { for (const name of readdirSync(dir)) unlinkSync(join(dir, name)); };
@@ -120,8 +120,16 @@ export function host(failAt = -1, reject = false, root = temporaryFolder(), regi
     })();
   };
   let percentage: number | undefined;
+  const transcript = root.endsWith('/.config')
+    ? join(root, '..', '.claude', 'projects', '-work', SESSION + '.jsonl') : fixtureSource.transcript.path;
+  const probe = api('probe', (argv: string[]) => {
+    const path = argv.at(-1)!;
+    const { dev, ino, birthtimeNs } = path === fixtureSource.transcript.path
+      ? fixtureSource.transcript : lstatSync(path, { bigint: true });
+    return { exitCode: 0, stderr: '', stdout: ['777', dev, ino, birthtimeNs].join(':') + '\n' };
+  });
   const engine = {
-    process: { hookEnv: api('env', () => ({ CLAUDE_PID: '4242' })) },
+    process: { hookEnv: api('env', () => ({ CLAUDE_PID: '4242' })), run: probe },
     session: {
       id: api('id', () => SESSION), info: api('info', () => ({ promptId: 'prompt-1' })),
       usage: api('usage', (options: { breakdown: string }) => {
@@ -224,14 +232,23 @@ export function host(failAt = -1, reject = false, root = temporaryFolder(), regi
   const state = (status = 'waiting', waitingFor = 'permission prompt') =>
     fire('session.state', { status, waitingFor: status === 'waiting' ? waitingFor : undefined });
   const permission = (fields = {}, answer?: Promise<unknown>, signal?: AbortSignal) => fire('classic.PermissionRequest', {
-    session_id: SESSION, prompt_id: 'prompt-1', tool_name: 'Bash', tool_input: { command: 'ls' }, ...fields,
+    session_id: SESSION, transcript_path: transcript, prompt_id: 'prompt-1', tool_name: 'Bash', tool_input: { command: 'ls' }, ...fields,
   }, answer, signal);
+  let submitted = false;
+  function submit(fields = {}) {
+    submitted = true;
+    fire('classic.UserPromptSubmit', { session_id: SESSION, transcript_path: transcript, cwd: '/work', ...fields });
+  }
 
   let end = async () => {};
   let abort = () => {};
   // Feeding pieces leaves the stream open so the clock can advance during a step.
   async function run(pieces: Piece[], agentId?: string, exit?: 'break' | 'throw' | 'end') {
     await end();
+    if (!submitted && !agentId) {
+      submit();
+      await setImmediate(); // Complete the preceding hook before measuring turn.step dispatch.
+    }
     const stop = new AbortController();
     abort = () => stop.abort();
     let release!: () => void;
@@ -279,7 +296,7 @@ export function host(failAt = -1, reject = false, root = temporaryFolder(), regi
   }
   return { fire, dir, file, ask, withdraw, read, calls, early, events, requests, run, advance, timers, faults,
     setUsage: (value?: number) => { percentage = value; },
-    permission, state, engine, reply: () => reply, now: () => now,
+    permission, submit, state, engine, reply: () => reply, now: () => now,
     start: (cwd: string, interactive: boolean) => fire('session.start', {
       cwd, isInteractive: interactive, surface: interactive ? 'terminal' : null,
     }),
