@@ -266,6 +266,7 @@ async function openCommentsProbe(t: TestContext, options: {
   lifecycle: 'open' | 'closed';
   commentsEnabled?: boolean;
   canComment?: boolean;
+  selection?: boolean;
   tall?: boolean;
   viewport?: { width: number; height: number };
   pageTitle?: string;
@@ -371,10 +372,14 @@ async function openCommentsProbe(t: TestContext, options: {
       parent.postMessage({type:'reader-nonce',nonce:'${'A'.repeat(43)}'}, '${site}');
       onmessage = () => parent.postMessage({type:'reader-active'}, '${site}');</script>` });
     }
+    if (options.selection && origin === raw && pathname === "/_reader/selection.js") {
+      const body = await readFile(new URL("../dist/selection.js",import.meta.url));
+      return route.fulfill({contentType:"text/javascript",body});
+    }
     if (origin === raw && pathname === '/_reader/agent.js') return route.fulfill({ contentType: 'text/javascript', body: agent });
     if (origin === raw && pathname === '/index.html') {
       return route.fulfill({ contentType: 'text/html', body:
-      `<head></head>${options.tall ? '<div style="height:3000px">Spacer</div>' : ''}<h1 data-anchor-id="heading">Published page</h1><p>Intro paragraph</p><script defer src="/_reader/agent.js"></script>`,
+      `<head></head>${options.tall ? '<div style="height:3000px">Spacer</div>' : ''}<h1 data-anchor-id="heading">Published page</h1><p>Intro paragraph</p>${options.selection ? selectionTable : ""}<script defer src="/_reader/agent.js"></script>`,
       headers: { 'Content-Security-Policy': rawCsp(site) } });
     }
     const response = await shell.render(pathname, id);
@@ -988,4 +993,64 @@ test('the home upload-files dialog returns focus to its opener', { timeout: 120_
   await page.setViewportSize({ width: 1440, height: 900 });
   await close(true);
   await close(false);
+});
+
+const selectionTable = `<table style="width:100%;border-spacing:0">
+  <thead><tr><th>Action</th><th>Desktop</th><th>Phone</th></tr></thead>
+  <tbody><tr><td>Reply</td><td>Activity</td><td>Actions</td></tr>
+  <tr><td>Search</td><td>Left pane</td><td>Menu</td></tr></tbody></table>
+  <script defer src="/_reader/selection.js"></script>`;
+
+test('the reader selects a table cell, widens it by keyboard and preserves the draft on failure', async t => {
+  const { page } = await openCommentsProbe(t, {anchor:'aid',lifecycle:'open',selection:true});
+  const posts: string[] = [];
+  await page.route('**/annotations', route => {
+    posts.push(route.request().postDataJSON().content.body.text);
+    return route.fulfill({status:403,json:{code:'denied'}});
+  });
+  await page.locator('button.st-review-pin').first().waitFor();
+  await addFromBar(page);
+  await page.frameLocator('.published-page').getByText('Activity').click();
+  const dialog = page.getByRole('dialog',{name:'Nouveau commentaire'});
+  const field = dialog.getByRole('textbox');
+  await field.waitFor();
+  assert.equal(await field.inputValue(),'');
+  await dialog.getByText('Cellule · Desktop / Reply').waitFor();
+  assert.equal(await dialog.getByRole('button',{name:'Cellule'}).getAttribute('aria-pressed'),'true');
+  await field.press('Alt+ArrowUp');
+  assert.equal(await dialog.getByRole('button',{name:'Ligne'}).getAttribute('aria-pressed'),'true');
+  await dialog.getByRole('button',{name:'Colonne'}).click();
+  assert.equal(posts.length,0);
+  await field.fill('Review this column');
+  await field.press('Control+Enter');
+  await dialog.getByRole('alert').waitFor();
+  assert.equal(await field.inputValue(),'Review this column');
+  assert.equal(posts.length,1);
+  assert.equal(JSON.parse(posts[0].slice(6)).elements[0].role,'column');
+  await field.press('Escape');
+  await dialog.waitFor({state:'hidden'});
+});
+
+test('a reader without comment rights opens an old thread but cannot arm or reply', async t => {
+  const { page } = await openCommentsProbe(t, {anchor:'aid',lifecycle:'open',selection:true,canComment:false});
+  await page.locator('button.st-review-pin').first().click();
+  await page.getByText('Great heading').waitFor();
+  assert.equal(await page.getByRole('textbox').count(),0);
+  assert.equal(await page.getByRole('button',{name:/Résoudre|Réouvrir|Modifier|Supprimer/}).count(),0);
+  assert.equal(await page.locator('.review-tools').count(),0);
+  await page.getByRole('button',{name:'Fermer le panneau de commentaires'}).click();
+  await page.getByRole('button',{name:/Commentaires/}).click();
+  assert.equal(await page.getByRole('menuitem',{name:'Ajouter un commentaire'}).count(),0);
+});
+
+test('a public document without a comments gate never opens a review channel or fetches threads', async t => {
+  const { page } = await openCommentsProbe(t, {anchor:'aid',lifecycle:'open',commentsEnabled:false});
+  const requests: string[] = [];
+  page.on('request', request => requests.push(request.url()));
+  await page.reload();
+  const frame = page.frameLocator('.published-page');
+  await frame.getByText('Intro paragraph').click();
+  assert.equal(requests.filter(url=>url.includes('/api/comments/')).length,0);
+  assert.equal(await page.locator('.reader-review, .review-tools, .review-draft').count(),0);
+  assert.equal(await page.getByRole('button',{name:/Commentaires/}).count(),0);
 });
