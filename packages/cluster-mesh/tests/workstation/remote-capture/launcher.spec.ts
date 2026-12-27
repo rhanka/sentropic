@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { afterAll, afterEach, expect, it, onTestFinished, vi } from 'vitest';
@@ -45,7 +47,7 @@ const sid = nativeCatalogueSid(session);
 const nativeId = '12345678-1234-1234-1234-123456789abc';
 const where = { root: box.root, configDir: box.configDir, env: box.env };
 
-it('shares and renews a launcher selection through real consent, catalogue evidence and serving', async () => {
+it.each(['stdin', 'attestation'])('shares and renews through consent, catalogue and serving during %s', async stage => {
   const local = createRemoteAgentSandbox();
   onTestFinished(() => local.dispose());
   const owner = { id: session, generation: 'g1', incarnation: 'i1', pid: process.pid, startedAt: 123,
@@ -93,7 +95,47 @@ it('shares and renews a launcher selection through real consent, catalogue evide
   const askConversation = vi.fn(async () => 'accepted' as const);
   const consent = () => runRemoteControlVerbAsync('on', { ...local, session, confirm: 'on', liveChat: true,
     isInteractive: true, readNativeInventory, askConversation });
-  async function consentDuringPrompt(prompt: string) {
+  async function changeGrant() {
+    expect(await consent()).toMatchObject({ ok: true });
+    const revision = readShareOptIn({ ...local, sid })!.shareRevision;
+    const next = await capture.ports.readRemoteCaptureSelection({ ...launchRoot,
+      identity: JSON.stringify([sid, owner.generation, owner.incarnation, revision]) }, signal);
+    if (next?.tool !== 'muse') throw new Error('Expected the new Muse lease');
+    expect(await next.lease.read({ limit: 32 }, signal)).toEqual({ high: 0, frames: [] });
+  }
+  async function packagedPrompt(prompt: string, renew = false) {
+    // Give the packaged hook all bytes but hold EOF until after consent.
+    const script = `
+      import { Readable } from 'node:stream';
+      import { once } from 'node:events';
+      const gate = process.stdin;
+      const input = Readable.from((async function* () {
+        yield Buffer.from(process.argv[2]);
+        process.stdout.write('read');
+        gate.resume();
+        await once(gate, 'end');
+      })());
+      Object.defineProperty(process, 'stdin', { value: input });
+      await import(process.argv[1]);
+    `;
+    const event = { ...hook, hook_event_name: 'UserPromptSubmit', prompt };
+    const entry = capture.activation.overlay.mock.calls[0]![0].entry;
+    const child = spawn(process.execPath, ['--input-type=module', '-e', script, entry, JSON.stringify(event)],
+      { env: capture.spawn.mock.calls[0]![2].env });
+    const done = once(child, 'close');
+    capture.state.peer = capture.child;
+    try {
+      const [chunk] = await Promise.race([once(child.stdout, 'data'), done]);
+      expect(String(chunk)).toBe('read');
+      capture.state.peer = process.pid;
+      if (renew) await changeGrant();
+    } finally {
+      child.stdin.end();
+      capture.state.peer = process.pid;
+      expect(await done).toEqual([0, null]);
+    }
+  }
+  async function consentDuringAttestation(prompt: string) {
     let release!: () => void;
     const blocked = new Promise<void>(resolve => { release = resolve; });
     let enter!: () => void;
@@ -102,16 +144,15 @@ it('shares and renews a launcher selection through real consent, catalogue evide
     const pending = capture.witness({ ...hook, hook_event_name: 'UserPromptSubmit', prompt });
     try {
       await entered;
-      expect(await consent()).toMatchObject({ ok: true });
-      const revision = readShareOptIn({ ...local, sid })!.shareRevision;
-      const next = await capture.ports.readRemoteCaptureSelection({ ...launchRoot,
-        identity: JSON.stringify([sid, owner.generation, owner.incarnation, revision]) }, signal);
-      if (next?.tool !== 'muse') throw new Error('Expected the new Muse lease');
-      expect(await next.lease.read({ limit: 32 }, signal)).toEqual({ high: 0, frames: [] });
+      await changeGrant();
     } finally {
       release();
       await pending;
     }
+  }
+  async function consentDuringPrompt(prompt: string) {
+    if (stage === 'stdin') await packagedPrompt(prompt, true);
+    else await consentDuringAttestation(prompt);
     await capture.witness({ ...hook, hook_event_name: 'Stop', last_assistant_message: 'late reply' });
   }
   await consentDuringPrompt('delayed before consent');
@@ -188,7 +229,7 @@ it('shares and renews a launcher selection through real consent, catalogue evide
   expect(await catalogue.captureInstalled(sid, renewed, next.lease.binding)).toBe(true);
   await capture.witness({ ...hook, hook_event_name: 'Stop', last_assistant_message: 'old pending reply' });
   expect.soft(await next.lease.read({ limit: 32 }, signal)).toEqual({ high: 0, frames: [] });
-  await capture.witness({ ...hook, hook_event_name: 'UserPromptSubmit', prompt: 'renewed prompt' });
+  await packagedPrompt('renewed prompt');
   await capture.witness({ ...hook, hook_event_name: 'Stop', last_assistant_message: 'renewed reply' });
   const renewedRecords = await readWire(renewed, next.lease.binding.root);
   expect(renewedRecords).toContain('renewed prompt');
