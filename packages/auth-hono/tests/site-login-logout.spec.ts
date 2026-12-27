@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import type { SiteLoginHandle, SiteLoginSession, SiteSessionRevocationStore } from '../src/site-login/index.js';
+import type { SiteLoginHandle, SiteLoginPolicy, SiteLoginSession, SiteSessionRevocationStore } from '../src/site-login/index.js';
 import { createSiteLogin } from '../src/site-login/index.js';
 
 import { ACR, PUBLIC_ORIGIN, createFakeIdp, readSetCookie } from './__fixtures__/site-login/fake-idp.js';
@@ -9,7 +9,7 @@ import { createTestClock, createTestPolicy } from './__fixtures__/site-login/pol
 interface LoggedIn {
   readonly cookie: string;
   readonly login: SiteLoginHandle;
-  readonly logoutEvents: Array<{ siteSessionId: string; session: SiteLoginSession }>;
+  readonly logoutEvents: Array<{ site: string; siteSessionId: string; session: SiteLoginSession }>;
   readonly session: SiteLoginSession;
   readonly setup: Awaited<ReturnType<typeof boot>>;
 }
@@ -17,10 +17,12 @@ interface LoggedIn {
 const boot = async (sessionRevocationStore?: SiteSessionRevocationStore) => {
   const idp = await createFakeIdp();
   const clock = createTestClock();
-  const logoutEvents: Array<{ siteSessionId: string; session: SiteLoginSession }> = [];
+  const logoutEvents: LoggedIn['logoutEvents'] = [];
   const login = createSiteLogin(
     createTestPolicy(idp, clock, {
-      onLogout: (siteSessionId, session) => void logoutEvents.push({ session, siteSessionId }),
+      onLogout(this: SiteLoginPolicy, siteSessionId, session) {
+        logoutEvents.push({ session, site: this.site, siteSessionId });
+      },
       sessionRevocationStore,
     }),
   );
@@ -93,7 +95,7 @@ describe('createSiteLogin — POST /auth/logout and authorizeWebSocket', () => {
     expect(logout.headers.getSetCookie()).toEqual(
       expect.arrayContaining([expect.stringContaining('__Host-remote_session=;')]),
     );
-    expect(logoutEvents).toEqual([{ session, siteSessionId: session.siteSessionId }]);
+    expect(logoutEvents).toEqual([{ session, site: 'remote', siteSessionId: session.siteSessionId }]);
     await expect(
       handle.readSession(new Request(`${PUBLIC_ORIGIN}/auth/session`, { headers: { cookie: `__Host-remote_session=${cookie}` } })),
     ).resolves.toBeNull();

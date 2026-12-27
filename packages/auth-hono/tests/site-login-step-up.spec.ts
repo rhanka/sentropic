@@ -398,11 +398,12 @@ describe('site session revocation and step-up', () => {
     }
   });
 
-  it('times out durable proof consumption and refuses a late acknowledgement', async () => {
+  it('times out durable proof consumption and records it when a retry confirms it', async () => {
     const pending = Promise.withResolvers<boolean>();
+    const markConsumed = vi.fn(async () => false).mockImplementationOnce(() => pending.promise);
     const fixture = await boot({
       sessionRevocationStore: { isRevoked: async () => false, revoke: async () => {} },
-      stepUpJtiStore: { markConsumed: () => pending.promise },
+      stepUpJtiStore: { markConsumed },
     });
     await completeStepUp(fixture);
     vi.useFakeTimers();
@@ -415,6 +416,14 @@ describe('site session revocation and step-up', () => {
       await vi.advanceTimersByTimeAsync(0);
       await expect(checkAuthorized(fixture)).resolves.toBe(false);
       expect(fixture.login.peekStepUpProof(fixture.session.siteSessionId)).not.toBeNull();
+
+      await expect(consume(fixture)).resolves.toEqual({ code: 'step-up-already-consumed', ok: false });
+      expect(markConsumed).toHaveBeenCalledTimes(2);
+      expect(fixture.login.peekStepUpProof(fixture.session.siteSessionId)).toBeNull();
+      await expect(fixture.login.verifyStepUpProof(new Request(`${PUBLIC_ORIGIN}/`, { headers: headers(fixture) }), {
+        purpose: 'operate-acquire', targetId: TARGET,
+      })).resolves.toEqual({ code: 'step-up-already-consumed', ok: false });
+      await expect(checkAuthorized(fixture)).resolves.toBe(false);
     } finally {
       pending.resolve(true);
       vi.useRealTimers();

@@ -599,8 +599,7 @@ export const createSiteLogin = (input: SiteLoginPolicy): SiteLoginHandle => {
     clearStepUpState(siteSessionId);
 
     // Retries share the hook result, including a timeout or failure.
-    const notify = policy.onLogout;
-    const runHook = () => Promise.resolve().then(() => notify?.(siteSessionId, session));
+    const runHook = () => Promise.resolve().then(() => policy.onLogout?.(siteSessionId, session));
     const notification = local.notification ??= (revocations ? withStoreDeadline(runHook) : runHook())
       .then(() => true, () => false);
     let persisted = true;
@@ -782,10 +781,10 @@ export const createSiteLogin = (input: SiteLoginPolicy): SiteLoginHandle => {
       try {
         const markConsumed = () => jtiStore.markConsumed(proof.jti, record);
         const fresh = await (revocations ? withStoreDeadline(markConsumed) : markConsumed());
-        if (!fresh) return { code: 'step-up-already-consumed', ok: false };
         // Acknowledged consumption remains single-use even if no grant is issued.
         consumedRecordOf.set(proof.jti, record);
         proofStore.delete(proof.jti);
+        if (!fresh) return { code: 'step-up-already-consumed', ok: false };
         if (revocations && await isSessionRevoked(input.siteSessionId)) return { code: 'step-up-required', ok: false };
       } catch {
         // A timed-out write may still consume the proof in the store.
