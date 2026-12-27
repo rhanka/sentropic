@@ -6,6 +6,17 @@ import type { SharedHeaderProps, HeaderControls } from '../../../../site-header/
 
 import type { PortfolioPaneProps } from '@sentropic/chat-ui/pane';
 
+export type Shortcut = 'portfolios' | 'activity' | 'search';
+export interface Navigation {
+  rail: boolean;
+  drawer: boolean;
+  waiting?: string;
+  portfolios: string;
+  activity: string;
+  search: string;
+  show(target: Shortcut): void;
+  close(): void;
+}
 interface ShellRegions {
   body: HTMLElement;
   list: HTMLElement;
@@ -17,6 +28,8 @@ interface ShellRegions {
   conversation: HTMLElement;
 }
 interface ShellControls {
+  navigate(next: Navigation): void;
+  returnToRail(target: Shortcut): void;
   setPane(props?: PortfolioPaneProps): void;
   focusSection(target: 'portfolios' | 'activity' | 'search'): Promise<void> | undefined;
   header(): HeaderControls | undefined;
