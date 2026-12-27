@@ -368,6 +368,10 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     });
     chat = shell.openConversation({
       terminal: active, sid: row.sid, fetcher: options.fetchImpl ?? globalThis.fetch.bind(globalThis), draft: draft.conversation,
+      metadata: () => {
+        const session = catalogue.current();
+        return { title: session?.title, model: session?.model };
+      },
       agent: () => catalogue.current()?.agent ?? '',
       waiting: () => catalogue.current()?.state === 'waiting',
       answer() {

@@ -10,6 +10,8 @@ function words(doc: Document): PaneWords {
   return {
     title: t(doc, 'pane.title'), navigation: t(doc, 'sessions.title'), expand: t(doc, 'pane.expand'), collapse: t(doc, 'pane.collapse'),
     open: t(doc, 'pane.open'), resize: t(doc, 'pane.resize'), decisions: t(doc, 'pane.decisions'), tracking: t(doc, 'pane.tracking'),
+    search: t(doc, 'pane.search'), close: t(doc, 'sessions.close'), more: t(doc, 'pane.more'),
+    expandAll: t(doc, 'pane.expandAll'), collapseAll: t(doc, 'pane.collapseAll'), inactive: t(doc, 'pane.inactive'),
     activityTabs: t(doc, 'pane.activityTabs'),
     decisionsUnavailable: t(doc, 'pane.decisionsUnavailable'), trackingUnavailable: t(doc, 'pane.trackingUnavailable'),
     signLabels: paneSignLabels[localeOf(doc)],
@@ -32,11 +34,24 @@ export function sessionPane(host: HTMLElement, open: (key: string) => void,
   const folded = new Set<string>();
   let labels = new Map<string, string>();
   const selection = () => ({ selectedKey: selected, scopeLabel: selected && labels.get(selected) || '' });
-  const expanded = () => [...aliases.values()].filter(key => !folded.has(key));
+  let query = '';
+  let inactive = true;
+  const expanded = () => [...aliases.values()].filter(key => query || !folded.has(key));
+  const hidden = new Set<string>();
+  function filter(nodes: PaneItem[], match = false): PaneItem[] {
+    return nodes.flatMap(node => {
+      const found = match || node.label.toLocaleLowerCase().includes(query);
+      if (node.kind === 'agent') return found && (inactive || !hidden.has(node.key)) ? [node] : [];
+      const children = filter(node.children, found);
+      return children.length ? [{ ...node, children }] : [];
+    });
+  }
   const pane = {
     update(patch: Partial<PortfolioPaneProps>) {
       props = { ...props, ...patch };
-      shell.setPane(props);
+      const nodes = filter(props.nodes);
+      shell.setPane({ ...props, nodes, expanded: expanded(), showInactive: inactive,
+        emptyLabel: !nodes.length && props.nodes.length ? t(doc, 'pane.noMatch') : props.emptyLabel });
     },
   };
   let props: PortfolioPaneProps = {
@@ -45,6 +60,13 @@ export function sessionPane(host: HTMLElement, open: (key: string) => void,
     onToggle(key, show) {
       if (show) folded.delete(key); else folded.add(key);
       pane.update({ expanded: expanded() });
+    },
+    onSearch(value) { query = value.trim().toLocaleLowerCase(); pane.update({}); },
+    onInactive(value) { inactive = value; pane.update({}); },
+    onExpandAll(show) {
+      folded.clear();
+      if (!show) for (const key of aliases.values()) folded.add(key);
+      pane.update({});
     },
     onSelect(key) { selected = key; pane.update(selection()); },
     onTabChange(activeTab) { pane.update({ activeTab }); },
@@ -59,12 +81,16 @@ export function sessionPane(host: HTMLElement, open: (key: string) => void,
     return !!target;
   }
   return {
+    resetSearch() {
+      if (query) { query = ''; pane.update({}); }
+    },
     assign(props: SessionListProperties) {
       const nodes: PaneItem[] = [];
       const groups = new Map<string, PaneItem>();
       const next = new Map<string, string>();
       const focused = doc.activeElement?.closest<HTMLElement>('[data-session-id]')?.dataset.sessionId;
       labels = new Map();
+      hidden.clear();
       function group(parent: PaneItem[], kind: 'shared' | 'workspace', identity: string, label: string) {
         const known = groups.get(identity);
         if (known) return known;
@@ -87,6 +113,8 @@ export function sessionPane(host: HTMLElement, open: (key: string) => void,
           const parent = row.workspaceName ? group(station.children, 'workspace',
             JSON.stringify([row.stationId, published, published ? null : row.id]), row.workspaceName) : station;
           const session = item('agent', row.id, row.title);
+          if (row.status === 'finished' || row.status === 'idle') hidden.add(row.id);
+          if (row.status === 'waiting') station.decision = parent.decision = session.own = 'awaiting';
           session.canOpen = !row.disabled;
           session.renderSession = button => paint(button, row, props);
           labels.set(row.id, row.title);
