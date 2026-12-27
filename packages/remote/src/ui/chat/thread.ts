@@ -149,7 +149,7 @@ export function threadView(parent: HTMLElement, older: (byHand: boolean) => void
       const choices = asked.options ? [{ value: 'deny', label: t(doc, 'chat.answer.none') }]
         : [{ value: 'allow-once', label: t(doc, 'chat.answer.once') }, { value: 'deny', label: t(doc, 'chat.answer.no') }];
       return { ...shown, ...asked, choices, disabled: !open, ...(open ? {} : { chosen }),
-        labels: { title, more: t(doc, 'chat.answer.more'), fallbackAction: t(doc, lost ? 'chat.ask.terminal' : 'chat.answer.others') } };
+        labels: { title, more: t(doc, 'chat.answer.more'), fallbackAction: lost ? t(doc, 'chat.ask.terminal') : '' } };
     }
     // Without a reason of the agent, it gives the name of the tool: the title says this one in plain words.
     const detail = asks && block.detail === block.tool ? '' : block.detail;

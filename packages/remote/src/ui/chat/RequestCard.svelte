@@ -1,6 +1,7 @@
 <script lang="ts">
   import { ChatPermissionRequest, ChatQuestion, PERMISSION_LABELS_FR } from '@sentropic/design-system-svelte';
   import type { ChatArgument } from '../ds/contract.ts';
+  import { messages } from '../i18n/messages.ts';
   import type { Locale } from '../i18n/text.ts';
   import { guardAnswers } from './gesture.ts';
   import { readable as text, questionFields, selections } from './questions.ts';
@@ -45,7 +46,7 @@
       {#if question}
         <ChatQuestion compact {locale} title={block.labels.title} questionId={block.id} offerRevision={block.id}
           unavailableReason={offered ? undefined : labels.unavailable} disabled={block.disabled}
-          labels={{ answerOnDevice: labels.workstation, ...(pending ? { pending: block.status } : {}) }}
+          labels={{ answerOnDevice: messages['chat.ask.terminal'][locale], ...(pending ? { pending: block.status } : {}) }}
           {pending} {error} expiresAt={block.expiresAt}
           fields={offered ? questionFields(groups, limits, labels.alternative) : undefined}
           actions={offered ? [{ actionId: 'submit', kind: 'submit', label: labels.answer, variant: 'primary' },
@@ -65,7 +66,7 @@
         <ChatPermissionRequest compact controlled title={block.labels.title}
           toolName={block.toolName === 'unknown' ? labels.unknown : block.toolName}
           approvalId={block.id} toolCallId={block.toolCallId} offerRevision={block.id}
-          labels={{ ...(locale === 'fr' ? PERMISSION_LABELS_FR : {}), fallbackAction: labels.workstation }}
+          labels={{ ...(locale === 'fr' ? PERMISSION_LABELS_FR : {}), fallbackAction: messages['chat.ask.terminal'][locale] }}
           fallbackReason={offered ? undefined : labels.unavailable}
           detail={offered ? value(first) : block.target}
           reason={offered ? first?.name === 'command' ? undefined : text(first?.name) : block.detail}
@@ -84,18 +85,11 @@
   {#if block.notice}<p>{block.notice}</p>{/if}
   {#if applied}
     <p role="status">{status}</p>
-  {:else}
-    <button class="elsewhere" type="button" onclick={() => intent('st-permission-fallback', { toolCallId: block.id })}>
-      {offered && (!block.disabled || pending) ? block.labels.fallbackAction : labels.open}
-    </button>
+
   {/if}
 {/if}
 
 <style>
   p, pre { margin: .25rem 0; font-size: .75rem; white-space: pre-wrap; overflow-wrap: anywhere; }
   div :global(.st-chatQuestion__stack) { white-space: pre-wrap; overflow-wrap: anywhere; }
-  .elsewhere {
-    color: var(--st-semantic-text-secondary); background: transparent; border: 0;
-    text-decoration: underline; font-size: .75rem; padding: .5rem; cursor: pointer;
-  }
 </style>

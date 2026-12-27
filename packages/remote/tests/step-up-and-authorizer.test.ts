@@ -1650,8 +1650,6 @@ test('mobile UI through HTTP and the controlled broker keeps a permission on the
   socket.emit(snapshotEnd(2, 'desk', 's'));
   openConversation(f.root, work.name!).click();
   socket.emit({ ...opened, sid, chatViewRef: ref });
-  button(f.root, 'Take control').click();
-  socket.emit({ ...address, sid, t: 'term.ctl.state', state: 'granted', epoch: 1 });
   await paint();
   const { nodeToApp } = sxWireVectors();
   let seq = 0;
@@ -1664,11 +1662,14 @@ test('mobile UI through HTTP and the controlled broker keeps a permission on the
   }
   emit(nodeToApp[0]);
   await paint();
-  const input = f.root.querySelector<HTMLTextAreaElement>('st-chat-composer textarea')!;
+  const input = f.root.querySelector<HTMLTextAreaElement>('#conversation textarea')!;
   const text = '  Check the build 🌐  ';
   input.value = text;
-  input.dispatchEvent(new f.window.Event('input'));
+  input.dispatchEvent(new f.window.Event('input', { bubbles: true }));
   button(f.root, 'Send message').click();
+  assert.equal(socket.sent.filter(row => row.t === 'term.ctl' && row.action === 'acquire').length, 1);
+  assert.equal(input.value, text);
+  socket.emit({ ...address, sid, t: 'term.ctl.state', state: 'granted', epoch: 1 });
   await paint();
   const writes = h.trunkFrames.filter(frame => frame.t === 'sx.input');
   assert.equal(writes.length, 1);
@@ -1680,16 +1681,17 @@ test('mobile UI through HTTP and the controlled broker keeps a permission on the
   await new Promise(resolve => setTimeout(resolve, QUIET_MS + 20));
   await paint();
   assert.equal(input.value, '');
-  assert.equal(f.root.querySelector('[data-role=user] p')?.textContent, text);
-  assert.equal(f.root.querySelector('[data-role=assistant] p')?.textContent, 'é🌐');
-  f.root.querySelector<HTMLButtonElement>('st-chat-thread button[aria-expanded]')!.click();
-  assert.equal([...f.root.querySelectorAll('st-chat-thread pre')].at(-1)?.textContent, 'ok', 'the result of the tool opens under its line');
+  assert.equal(f.root.querySelector('[data-role=user] .st-chatMessage__text')?.textContent, text);
+  assert.equal(f.root.querySelector('[data-role=assistant] .st-chatMessage__text')?.textContent, 'é🌐');
+  f.root.querySelector<HTMLButtonElement>('#conversation button[aria-expanded]')!.click();
+  assert.equal([...f.root.querySelectorAll('#conversation pre')].at(-1)?.textContent, 'ok', 'the result of the tool opens under its line');
   const metadata = { displayId: 'card', requestId: 'native', argsDigest: 'a'.repeat(64), toolCallId: 'c',
     toolName: 'edit', target: 'README', detail: 'Update documentation', scope: 'file', expiresAt: Date.now() + 60000 };
   status('a', 6, 'approval_required', metadata);
   await paint();
   const card = f.root.querySelector('.st-chatPermission')!;
-  assert.deepEqual([...card.querySelectorAll('button')].map(({ textContent }) => textContent), ['Answer in the terminal']);
+  assert.equal(card.querySelector('button'), null);
+  assert.match(card.textContent!, /Answer on your workstation\./);
   card.dispatchEvent(new f.window.CustomEvent('st-permission-choice', {
     bubbles: true, detail: { approvalId: 'any', toolCallId: 'c', value: 'allow' },
   }));

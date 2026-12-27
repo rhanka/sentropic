@@ -13,7 +13,8 @@
   - `packages/chat-ui/**`
   - `packages/remote/src/ui/catalogue/**`
   - `packages/remote/src/ui/i18n/messages.ts`
-  - `packages/remote/src/ui/terminal/view.ts`
+  - `packages/remote/src/ui/ds/**`
+  - `packages/remote/src/ui/terminal/**`
   - `packages/remote/package.json`
   - `packages/remote/build.mjs`
   - `packages/remote/tests/**`
@@ -49,6 +50,7 @@
 
 ## Plan / Todo (lot-based)
 - [x] Merge SHELL cf57a92db3 and verify the two assembly digests.
+- [x] Replace workstation links with bilingual instructions on read-only requests.
 - [ ] Check direct sending, answers, session focus, pane metadata and bilingual visuals.
 - [x] Run 117 card cases against the shared shell including resync, held keys and all receipt orders.
 - [x] Check 54 draft, composer and session tests against the Svelte shell.

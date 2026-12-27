@@ -441,10 +441,10 @@ export const messages = {
   'chat.ask.question': { en: '{agent} is asking you a question', fr: '{agent} te pose une question' },
   'chat.ask.plan': { en: '{agent} suggests a plan', fr: '{agent} te propose un plan' },
   'chat.ask.answer': { en: '{agent} is waiting for your answer', fr: '{agent} attend ta réponse' },
-  'chat.ask.unknown': { en: 'The detail is in the terminal.', fr: 'Le détail est dans le terminal.' },
+  'chat.ask.unknown': { en: 'The details are on your workstation.', fr: 'Le détail est sur ton poste.' },
   // Under a text that ends with « … »: the workstation sends no more of it.
-  'chat.ask.cut': { en: 'The rest is in the terminal.', fr: 'La suite est dans le terminal.' },
-  'chat.ask.terminal': { en: 'Answer in the terminal', fr: 'Répondre dans le terminal' },
+  'chat.ask.cut': { en: 'The rest is on your workstation.', fr: 'La suite est sur ton poste.' },
+  'chat.ask.terminal': { en: 'Answer on your workstation.', fr: 'Réponds sur ton poste.' },
   // Answered here, with one tap
   'chat.unseen': { en: 'unseen character {code}', fr: 'caractère invisible {code}' },
   'chat.answer.once': { en: 'Yes, this time', fr: 'Oui, cette fois' },
@@ -471,7 +471,7 @@ export const messages = {
   'chat.unavailable': { en: 'Chat unavailable. Use the terminal.', fr: 'Chat indisponible. Utilise le terminal.' },
   'chat.cut': { en: 'The link is cut. Your text stays here.', fr: 'Liaison coupée. Ton texte reste ici.' },
   'chat.approval': { en: 'A permission is pending.', fr: 'Une autorisation est en attente.' },
-  'chat.waiting': { en: 'This session waits for your answer: give it in the terminal.', fr: 'Cette session attend ta réponse : donne-la dans le terminal.' },
+  'chat.waiting': { en: 'This session is waiting for your answer on your workstation.', fr: 'Cette session attend ta réponse sur ton poste.' },
   'chat.busy': { en: 'Waiting for the agent to accept input.', fr: 'En attente que l’agent accepte ta saisie.' },
   'chat.late': { en: 'Wait for the terminal to catch up.', fr: 'Attends que le terminal rattrape son retard.' },
   'chat.pending': { en: 'Waiting for workstation confirmation…', fr: 'En attente de confirmation du poste…' },
