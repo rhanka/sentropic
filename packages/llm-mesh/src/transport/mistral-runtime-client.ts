@@ -108,12 +108,13 @@ const resolveMistralReasoningEffort = (modelId: string, effort: string | undefin
   if (!supported || supported.length === 0) return effort;
   if (supported.includes(effort as (typeof supported)[number])) return effort;
   const requestedIndex = MISTRAL_EFFORT_LADDER.indexOf(effort as (typeof MISTRAL_EFFORT_LADDER)[number]);
-  if (requestedIndex < 0) return supported[0];
+  const lowestActiveEffort = supported.find((candidate) => candidate !== 'none');
+  if (requestedIndex < 0) return lowestActiveEffort;
   for (let index = requestedIndex; index >= 0; index -= 1) {
     const candidate = MISTRAL_EFFORT_LADDER[index]!;
     if (supported.includes(candidate)) return candidate;
   }
-  return supported[0];
+  return lowestActiveEffort;
 };
 
 // [MEASURED] api.mistral.ai enforces a strict chat message schema (live 422

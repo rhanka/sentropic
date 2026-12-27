@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { createLlmMesh } from '../src/mesh.js';
 import { createProviderRegistry, type ProviderAdapter } from '../src/registry.js';
-import { getModelProfile, getProviderProfile } from '../src/catalog.js';
+import { getModelProfile, getProviderProfile, listModelProfiles } from '../src/catalog.js';
 import type { GenerateResponse, StreamResult } from '../src/generation.js';
 import type { ModelProfile } from '../src/catalog.js';
 import type { StreamEvent } from '../src/streaming.js';
@@ -288,7 +288,11 @@ describe('createLlmMesh', () => {
     });
     expect(profile?.capabilities).toEqual({
       ...base?.capabilities,
-      reasoning: { ...base?.capabilities.reasoning, supportedEfforts: ['low', 'medium', 'high'] },
+      reasoning: {
+        ...base?.capabilities.reasoning,
+        supportedEfforts: ['low', 'medium', 'high'],
+        defaultEffort: 'medium',
+      },
     });
     expect(getModelProfile('gcp', 'google/gemini-4-argon@gcp')).toBeNull();
   });
@@ -318,7 +322,7 @@ describe('createLlmMesh', () => {
     });
     expect(profile?.capabilities).toEqual({
       ...argon?.capabilities,
-      reasoning: { ...argon?.capabilities.reasoning, supportedEfforts: ['low', 'medium', 'high', 'xhigh'] },
+      reasoning: { ...argon?.capabilities.reasoning, supportedEfforts: ['low', 'medium', 'high', 'xhigh'], defaultEffort: 'high' },
     });
     expect(getModelProfile('gcp', 'google/gemini-4-neon@gcp')).toBeNull();
   });
@@ -333,7 +337,7 @@ describe('createLlmMesh', () => {
     });
     expect(profile?.capabilities).toEqual({
       ...argon?.capabilities,
-      reasoning: { ...argon?.capabilities.reasoning, supportedEfforts: ['low', 'medium', 'high', 'xhigh'] },
+      reasoning: { ...argon?.capabilities.reasoning, supportedEfforts: ['low', 'medium', 'high', 'xhigh'], defaultEffort: 'high' },
     });
     expect(getModelProfile('gcp', 'google/gemini-4-hydrogen@gcp')).toBeNull();
   });
@@ -342,7 +346,9 @@ describe('createLlmMesh', () => {
     ['claude-opus-5-5', 'Opus 5.5'],
     ['claude-sonnet-5-5', 'Sonnet 5.5'],
     ['claude-haiku-5-5', 'Haiku 5.5'],
-  ])('exposes real Claude 5.5 profile %s on anthropic with verified efforts', (modelId, label) => {
+    ['claude-opus-5-6', 'Opus 5.6'],
+    ['claude-sonnet-5-6', 'Sonnet 5.6'],
+  ])('exposes real Claude profile %s on anthropic with verified efforts', (modelId, label) => {
     const profile = getModelProfile('anthropic', modelId);
     expect(profile).toMatchObject({
       providerId: 'anthropic', modelId, label, reasoningTier: 'advanced',
@@ -382,11 +388,17 @@ describe('createLlmMesh', () => {
       reasoningTier: 'advanced',
     });
     expect(astra?.capabilities).toEqual(
-      getModelProfile('openai', 'gpt-5.6-sol')?.capabilities,
+      {
+        ...getModelProfile('openai', 'gpt-5.6-sol')?.capabilities,
+        reasoning: {
+          ...getProviderProfile('openai').capabilities.reasoning,
+          supportedEfforts: ['low', 'medium', 'high', 'xhigh', 'max'],
+        },
+      },
     );
   });
 
-  it('exposes GPT-6.3-Astra with the GPT-6.2-Astra profile and no invented limits', () => {
+  it('exposes GPT-6.3-Astra with verified efforts and no declared limits', () => {
     const profile = getModelProfile('openai', 'gpt-6.3-astra');
     const base = getModelProfile('openai', 'gpt-6.2-astra');
     expect(base).toBeDefined();
@@ -397,9 +409,14 @@ describe('createLlmMesh', () => {
       reasoningTier: 'advanced',
       defaultTaskHints: ['chat', 'structured', 'summary'],
     });
-    // Limits and effort ladder stay exactly as declared for GPT-6.2-Astra:
-    // the repository holds no verified 6.3 value, so none is invented.
-    expect(profile?.capabilities).toEqual(base?.capabilities);
+    expect(profile?.capabilities).toEqual({
+      ...base?.capabilities,
+      reasoning: {
+        ...base?.capabilities.reasoning,
+        supportedEfforts: ['low', 'medium', 'high', 'xhigh', 'max'],
+        defaultEffort: 'medium',
+      },
+    });
     expect(profile?.capabilities.contextWindowTokens).toBeUndefined();
     expect(profile?.capabilities.maxOutputTokens).toBeUndefined();
   });
@@ -411,17 +428,34 @@ describe('createLlmMesh', () => {
       providerId: 'openai', modelId: `gpt-6-${family}`, reasoningTier: 'advanced',
     });
     expect(profile?.capabilities).toEqual(
-      family === 'luna'
-        ? {
-            ...base?.capabilities,
-            reasoning: {
-              ...base?.capabilities.reasoning,
-              supportedEfforts: ['low', 'medium', 'high', 'xhigh', 'max'],
-            },
-          }
-        : base?.capabilities,
+      base?.capabilities,
     );
     expect(getModelProfile('openai', 'gpt-6-terra')).toBeNull();
+  });
+
+  it('declares only non-empty effort lists and includes each default in its list', () => {
+    for (const { providerId, modelId, capabilities: { reasoning } } of listModelProfiles()) {
+      const key = `${providerId}:${modelId}`;
+      if (reasoning.supportedEfforts !== undefined) {
+        expect(reasoning.supportedEfforts.length, key).toBeGreaterThan(0);
+      }
+      if (reasoning.defaultEffort !== undefined) {
+        expect(reasoning.supportedEfforts, key).toContain(reasoning.defaultEffort);
+      }
+    }
+  });
+
+  it('keeps unknown effort metadata absent and distinguishes explicit no reasoning', () => {
+    const unknown = getModelProfile('openai', 'gpt-6.2-astra')!.capabilities.reasoning;
+    expect(unknown.support).not.toBe('unsupported');
+    expect(unknown).not.toHaveProperty('supportedEfforts');
+    expect(unknown).not.toHaveProperty('defaultEffort');
+
+    const unsupported = getModelProfile('openai', 'gpt-4.1-nano')!.capabilities.reasoning;
+    expect(unsupported.support).toBe('unsupported');
+    expect(unsupported).not.toHaveProperty('supportedEfforts');
+    expect(unsupported).not.toHaveProperty('defaultEffort');
+    expect(getModelProfile('openai', 'gpt-5.4-nano')?.capabilities.reasoning.defaultEffort).toBe('none');
   });
 
   it('advertises image input only for verified vision-capable provider families', () => {

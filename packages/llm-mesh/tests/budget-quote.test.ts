@@ -400,7 +400,9 @@ describe('pure route quote', () => {
         'gemini/gemini-4-neon=65536',
         'gemini/gemini-4-carbon=65536',
         'anthropic/claude-opus-5-5=128000',
+        'anthropic/claude-opus-5-6=128000',
         'anthropic/claude-sonnet-5-5=128000',
+        'anthropic/claude-sonnet-5-6=128000',
         'anthropic/claude-haiku-5-5=128000',
         'mistral/zai-glm-5-3=131072',
       ]);
