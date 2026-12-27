@@ -62,7 +62,16 @@ export function scrollSurface(log: HTMLElement, update: (next: ThreadProperties)
   }
   const sizes = new win.ResizeObserver(resized);
   sizes.observe(log);
-  if (log.firstElementChild) sizes.observe(log.firstElementChild);
+  let content: Element | null = null;
+  function observeContent() {
+    if (content === log.firstElementChild) return;
+    if (content) sizes.unobserve(content);
+    content = log.firstElementChild;
+    if (content) sizes.observe(content);
+  }
+  observeContent();
+  const children = new win.MutationObserver(observeContent);
+  children.observe(log, { childList: true });
   log.addEventListener('scroll', scrolled);
 
   const thread: ThreadSurface = {
@@ -122,6 +131,7 @@ export function scrollSurface(log: HTMLElement, update: (next: ThreadProperties)
     dispose() {
       disposed = true;
       clearTimeout(rest);
+      children.disconnect();
       sizes.disconnect();
       log.removeEventListener('scroll', scrolled);
     },

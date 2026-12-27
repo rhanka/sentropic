@@ -43,11 +43,12 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
   let available = false;
   let silent = false;
   let frame = 0;
+  let disposed = false;
   let discovery: ReturnType<typeof setTimeout> | undefined;
   let expiry: ReturnType<typeof setTimeout> | undefined;
 
   // Many events of one moment make one drawing.
-  const changed = () => { frame ||= win.requestAnimationFrame(draw); };
+  const changed = () => { if (!disposed) frame ||= win.requestAnimationFrame(draw); };
   const feed = conversationFeed({ sid, fetcher, changed, receipt: heard });
   /** The requests that wait. Of what was asked before a cut, nobody knows whether it still does. */
   const asking = (messages: readonly Message[]) => stateNow(!messages.length) === 'live' && !feed.reading ? requestsOf(current(messages.at(-1))) : [];
@@ -99,6 +100,7 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
   }
 
   function draw() {
+    if (disposed) return;
     win.cancelAnimationFrame(frame);
     frame = 0;
     const { messages, older } = feed;
@@ -150,6 +152,7 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
     /** The list says something else of this session. */
     changed,
     dispose() {
+      disposed = true;
       unsubscribe();
       feed.dispose();
       win.cancelAnimationFrame(frame);
