@@ -65,6 +65,7 @@
 - [x] Cover delayed delivery, distinct question actions, sequential reconnect frames and standalone form activation.
 - [x] Match compact status glyphs and single marks in the pane and header.
 - [x] Exercise keyboard, reconnect, lease and refusal scenarios in a test-only standalone controller next to the page.
+- [x] Reveal the active session through folded ancestors when returning to the drawer.
 - [ ] Check direct sending, answers, session focus, pane metadata and bilingual visuals.
 - [x] Run 117 card cases against the shared shell including resync, held keys and all receipt orders.
 - [x] Check 54 draft, composer and session tests against the Svelte shell.

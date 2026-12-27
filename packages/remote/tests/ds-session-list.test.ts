@@ -123,6 +123,17 @@ test('the focus follows its row to another group, and stays in the list when the
   assert.equal(pane.focusSession('c'), false);
 });
 
+test('restoring focus to the active session reveals it under a folded conductor', t => {
+  const { list, draw, pane, doc } = mounted(t);
+  draw([{ id: 'all', label: '', sessions: [
+    session('a', { role: 'conductor' }), session('b', { role: 'reviewer', parentId: 'a' }),
+  ] }], { activeId: 'b' });
+  list.querySelector<HTMLButtonElement>('.st-agentRow__toggle')!.click();
+  assert.throws(() => button(list, 'reviewer · Session b'));
+  assert.ok(pane.focusSession('b'));
+  same(doc.activeElement, button(list, 'reviewer · Session b'));
+});
+
 test('an element that the design system brings is not replaced', (t) => {
   const { window } = browserFixture();
   t.after(() => window.happyDOM.close());
