@@ -129,8 +129,10 @@ test('one tap sends one answer, as the examples write it, and it keeps its line 
     await f.tap(label);
     assert.deepEqual([f.said(), f.buttons().filter((other) => !other!.startsWith('('))], [SENT, [OTHERS]], 'the choice is locked, the terminal is not');
     await f.tap(label);
-    const [{ body, headers }, ...more] = f.posts();
+    const [{ body, headers, pathname, query }, ...more] = f.posts();
     assert.deepEqual([body, more], [request.body, []]);
+    assert.equal(pathname, `/api/v1/chat/sessions/${encodeURIComponent(address.sid)}/answers`);
+    assert.equal(query, '');
     for (const header of ['Content-Type', 'X-Remote-Epoch', 'X-Remote-Revision']) assert.equal(headers.get(header), request.headers[header]);
     assert.equal(headers.get('X-Remote-View'), 'v'.repeat(32));
     assert.match(headers.get('Idempotency-Key')!, /^7:[\w-]{36}$/);
