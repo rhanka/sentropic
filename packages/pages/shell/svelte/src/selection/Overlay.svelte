@@ -27,7 +27,7 @@
       </foreignObject>
     {/if}
     {#if hover}
-      <text aria-hidden="true" x={Math.max(4,outline.left)} y={Math.max(16,outline.top + 16)}>
+      <text aria-hidden="true" x={Math.max(6,outline.left + 6)} y={Math.max(20,outline.top + 20)}>
         {hoverLabel(hover,$translate)}
       </text>
     {/if}

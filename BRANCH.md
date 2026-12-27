@@ -95,3 +95,4 @@
 - [x] Expose author edits, inline delete confirmation, moderation and localized edit dates.
 - [x] Assert the complete link, agent and selection script prefix in streaming and database fixtures.
 - [x] Verify the integrated reader build and Svelte types against the offline header and design system.
+- [x] Keep the entire hover label inside the table, including font ascent.
