@@ -36,11 +36,8 @@ export function geometrySource(base: CommentLayerFrameSource, port: SelectionPor
       const x = Math.max(0, left), y = Math.max(0, top);
       const w = Math.min(frame.clientWidth, left + width) - x;
       const h = Math.min(frame.clientHeight, top + height) - y;
-      // The DS puts a pin outside a block. A table has another cell there.
-      // Inset the pin target so its right edge stays in the selected column.
-      const inset = anchor.elements[0].table && w >= 64 ? 50 : 0;
       rows.push(w > 0 && h > 0
-        ? { handle, state: 'visible', rect: { x, y, width: w - inset, height: h } }
+        ? { handle, state: 'visible', rect: { x, y, width: w, height: h } }
         : { handle, state: 'hidden' });
     }
     for (const listener of listeners) listener(rows);

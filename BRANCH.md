@@ -75,3 +75,4 @@
 - [x] Compose the localized detail view from published avatars, buttons and reply composer.
 - [x] Use flat numbered rows, two counted tabs and a compact sheet with a checked panel binding.
 - [x] Open list and permitted tools directly and retain the header invoker across languages.
+- [x] Place one numbered pin per thread beside the table and limit saved outlines to hover, focus or selection.
