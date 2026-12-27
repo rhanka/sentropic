@@ -43,10 +43,22 @@ async function cameBack(returned: 'same' | 'moved' | 'renamed' = 'same') {
   const events = (ch: number) => broker.of('sx.event').filter(event => event.ch === ch).map(event => event.payload.data);
   const receipts = (ch: number) => events(ch).filter(event => event.status === 'delivery').map(event => event.metadata);
   const offers = (ch: number) => events(ch).filter(event => event.status === 'approval_required').map(event => event.metadata);
+  let previousMarker = '';
   async function card(ch: number) {
     broker.say({ t: 'x-sx-watch', ch, sid, producer: null, afterCliSeq: 0, receivedThroughSeq: 0, receivedThroughBytes: 0,
       sendLimitSeq: 8, sendLimitBytes: 131_072 });
-    await until(() => existsSync(base + '.want'));
+    // The reader creates .want before writing the grant. A new share also
+    // needs its own marker while the previous reader is closing.
+    let marker = '';
+    await until(() => {
+      try { marker = readFileSync(base + '.want', 'utf8'); }
+      catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+        throw error;
+      }
+      return marker !== previousMarker && /^[a-f0-9]{64}\?$/.test(marker);
+    });
+    previousMarker = marker;
     refresh();
     await until(() => offers(ch).length > 0);
     return offers(ch)[0];
@@ -117,7 +129,7 @@ it.each(['answers.off', 'down', 'kill', 'disable'])('%s takes back a pending ans
   const { broker, sid, client, runner, root, where, live, answer, taken, release, refresh, offers, card, control, send, agree } =
     await cameBack();
   await agree();
-  await card(3);
+  expect((await card(3)).requestId).toBe(tap.requestId);
   await control(3);
   await send(3, 7);
   expect(existsSync(answer)).toBe(true);

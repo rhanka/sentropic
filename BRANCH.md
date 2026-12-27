@@ -37,6 +37,7 @@
   - `packages/cluster-mesh/assets/claude-live-text/hooks/register.js`, `packages/cluster-mesh/tests/workstation/auto-answers.spec.ts`
   - `.h2a/REPORT-CAPTURE-QUEUE.md`, `.h2a/REPORT-CAPTURE-HOOK.md`
   - `.h2a/REPORT-CAPTURE-TERMINAL.md`
+  - `.h2a/REPORT-CAPTURE-AUTOANSWER.md`
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`, `docker-compose*.yml`, `.cursor/rules/**`, `plan/NN-BRANCH_*.md`
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
@@ -61,6 +62,7 @@
 - [x] `BR1375-EX13` — Include the review 5 queue report. Bind Claude preview and permission admission to the original grant. Revert the hook, its fixtures and the report together to roll back.
 - [x] `BR1375-EX14` — Include the review 6 hook report. Record arrival, grant continuity, ambiguity and synthetic barrier coverage. Remove the report and this scope entry to roll back the documentation change.
 - [x] `BR1375-EX15` — Include the review 7 terminal report. Record callback timing and receipt coverage. Remove the report and this scope entry to roll back the documentation change.
+- [x] `BR1375-EX16` — Include the automatic-answer CI report. Record the fixture race and validation. Remove the report and this scope entry to roll back the documentation change.
 
 - [x] Adapter folders for Codex, Gemini, Antigravity, Vibe, Muse and OpenCode belong to the parallel lanes.
 - [ ] Qualify new CLI versions with installed evidence before advertising installed structured capture.
