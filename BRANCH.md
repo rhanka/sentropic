@@ -39,6 +39,7 @@
 
 - [x] `BR2712-EX1` — The package Makefile exposes the focused joint manifest gate. Revert its target and comments with the corresponding manifest changes.
 - [x] `BR2712-EX2` — Update joint overlay and activation comments and make the test fixture select Remote by name now that the render includes Pages. Revert these changes with the two-Deployment render.
+- [x] `BR2712-EX3` — CI also runs the Pages-only peak test, because Pages gets its own pod and limits. Revert the two steps with the two-Deployment render.
 
 ## AI Flaky tests
 
