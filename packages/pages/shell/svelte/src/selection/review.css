@@ -47,6 +47,7 @@
 }
 .review-draft header,.review-draft nav {display:flex; align-items:center; padding:6px 12px; gap:4px}
 .review-draft header {justify-content:space-between; border-bottom:1px solid var(--line); min-height:50px}
+.review-draft header span {margin-right:auto; margin-left:8px; color:var(--muted)}
 .review-draft nav {flex-wrap:wrap; color:var(--muted); font-size:12px}
 .review-draft nav button {padding:0 4px; border-radius:4px}
 .review-draft .quote {color:var(--muted); padding:12px 14px 0; overflow-wrap:anywhere}

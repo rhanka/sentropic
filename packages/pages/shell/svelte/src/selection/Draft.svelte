@@ -37,7 +37,7 @@
 </script>
 
 <div role="dialog" aria-label={title} class="review-draft">
-  <header><strong>{title}</strong>
+  <header><strong>{title}</strong><span>{author.displayLabel}</span>
     <IconButton aria-label={$translate('Fermer','Close')} disabled={busy} onclick={close}><X size={17}/></IconButton>
   </header>
   {#if pick.choices.length > 1}

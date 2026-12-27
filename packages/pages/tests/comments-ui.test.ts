@@ -110,24 +110,24 @@ test('reader creates, displays, closes and reopens a thread on a published page 
     // Create a thread on the heading block from the composer (human submit).
     await addComment.click();
     await heading.click();
-    const composer = page.getByRole('dialog', { name: 'Add comment' });
+    const composer = page.getByRole('dialog', { name: 'New comment' });
     await composer.getByRole('textbox').waitFor({ timeout: 15_000 });
     await composer.getByRole('textbox').fill('Great heading');
-    await composer.getByRole('button', { name: 'Comment', exact: true }).click();
+    await composer.getByRole('button', { name: 'Post', exact: true }).click();
     await pin.waitFor({ timeout: 30_000 });
     // R2-N2: exactly one pin, and it sits on the heading block — the pin
-    // accessible name carries the anchor excerpt (`on '#heading'`), while
+    // accessible name carries the anchor excerpt (`on 'Heading · Published page'`), while
     // nothing is pinned on the intro block.
     assert.equal(await pins.count(), 1);
-    assert.equal(await page.getByRole('button', { name: /on '#heading'/ }).count(), 1);
-    assert.equal(await page.getByRole('button', { name: /#intro/ }).count(), 0);
+    assert.equal(await page.getByRole('button', { name: /on 'Heading · Published page'/ }).count(), 1);
+    assert.equal(await page.getByRole('button', { name: /Intro paragraph/ }).count(), 0);
 
     // Display after a full reload: the thread is listed from the mount and pinned on its block.
     await page.reload();
     await heading.waitFor({ timeout: 30_000 });
     await pin.waitFor({ timeout: 30_000 });
     assert.equal(await pins.count(), 1);
-    assert.equal(await page.getByRole('button', { name: /on '#heading'/ }).count(), 1);
+    assert.equal(await page.getByRole('button', { name: /on 'Heading · Published page'/ }).count(), 1);
 
     // Open the thread panel on the pin, then close (archive) it.
     // The buttons flip optimistically, so wait on the actual lifecycle POST answers.
@@ -267,13 +267,7 @@ test('reader creates, displays, closes and reopens a thread on a published page 
     assert.equal(await viewerPage.getByRole('button', { name: 'Reopen', exact: true }).count(), 0);
     assert.equal(await viewerPage.getByLabel('Reply to thread').count(), 0);
 
-    // M4: with a French locale the shell chrome follows the locale — the
-    // composer carries the current-user label `Vous` — while the design
-    // system chrome stays English (DS gap: CommentLayer/ThreadPanel/
-    // CommentThread/CommentComposer expose no locale or label props for
-    // these strings in 0.58.0; only CommentComposer's own
-    // placeholder/submitLabel/cancelLabel/label are settable, and only
-    // through a custom composer snippet).
+    // The author and all composer controls follow the reader locale.
     const frPage = await openPagesBrowser(t, address.port, commenter, undefined, 'fr');
     // R3-N3: the 5xx watch covers the French-locale context too.
     const frErrors: { url: string; status: number }[] = [];
@@ -287,9 +281,8 @@ test('reader creates, displays, closes and reopens a thread on a published page 
     await frPage.getByRole('menuitem', { name: 'Ajouter un commentaire' }).click();
     await frHeading.click();
     await frPage.getByText('Vous', { exact: true }).waitFor({ timeout: 15_000 });
-    // DS-gap witness: the composer placeholder is still the DS English
-    // default even under a French locale.
-    assert.equal(await frPage.getByPlaceholder(/Add a comment/).count(), 1);
+    assert.equal(await frPage.getByPlaceholder(/Rédigez le commentaire/).count(), 1);
+    assert.equal(await frPage.getByRole('button', { name: 'Publier', exact: true }).count(), 1);
 
     // Framecheck evidence: create (3 posts), close and reopen (2 lifecycle
     // posts), the polish re-resolve and reopen (2 more lifecycle posts), one
@@ -382,10 +375,8 @@ test('reader composer on a block without data-anchor-id shows a human label, not
     await page.getByRole('button', { name: /Comments/ }).click();
     await page.getByRole('menuitem', { name: 'Add comment' }).click();
     await frame.getByText('Plain block').click();
-    const composer = page.getByRole('dialog', { name: 'Add comment' });
+    const composer = page.getByRole('dialog', { name: 'New comment' });
     await composer.getByRole('textbox').waitFor({ timeout: 15_000 });
-    // English shell locale (openPagesBrowser defaults to 'en'): the neutral
-    // anchor label reads "Selected block", not « Bloc sélectionné ».
-    await composer.getByText('Selected block', { exact: true }).waitFor({ timeout: 15_000 });
+    await composer.getByText('Paragraph · Plain block', { exact: true }).waitFor({ timeout: 15_000 });
     assert.equal(await composer.getByText(/nth-of-type/).count(), 0);
   });
