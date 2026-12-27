@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import * as transcript from '../../../src/workstation/conversation/snapshot.js';
@@ -83,16 +83,19 @@ it('streams only the authorized Claude copy before either transcript has an answ
   expect(readFileSync(claude.path, 'utf8')).not.toContain('authorized preview');
 });
 
-it.each(['preview', 'permission'] as const)('drops a queued Claude %s when the paired grant is renewed', async kind => {
+it.each([
+  ['preview', 'admitted'], ['permission', 'admitted'],
+  ['preview', 'first marker read'], ['permission', 'first marker read'],
+])('drops a queued Claude %s across paired renewal at %s', async (kind, pause) => {
   const { broker, watch, claude, sid, where, native, revision, catalogue } =
     await shared(true, { name: 'Pinned', status: 'busy', pinnedAnonymous: true });
   const source = (await findClaudeSession(claude.pid, claude))!;
   claude.append(user('open', 'go', { promptId: 'prompt-1' }));
   const plugin = host(-1, false, join(claude.env.HOME, '.config'));
-  plugin.engine.clock.now = async () => Date.now(); // Match the paired reader's lease clock.
+  plugin.setClock(Date.now); // Match the paired reader's lease clock.
   const digest = () => existsSync(plugin.file('want')) ? readFileSync(plugin.file('want'), 'utf8') : '';
   watch();
-  await until(() => digest().endsWith('?'));
+  await until(() => digest().endsWith('?') && Math.ceil(statSync(plugin.file('want')).mtimeMs) < Date.now());
   const oldDigest = digest();
   const oldText = 'queued preview from the original grant ';
   const oldApproval = 'old-grant-file.txt';
@@ -101,19 +104,35 @@ it.each(['preview', 'permission'] as const)('drops a queued Claude %s when the p
   let release!: () => void;
   const lookup = new Promise<void>(resolve => { release = resolve; });
   onTestFinished(() => release());
-  if (kind === 'preview') {
+  if (pause === 'first marker read') {
+    const read = plugin.engine.fs.read;
+    plugin.engine.fs.read = async path => {
+      if (!entered && path === plugin.file('want')) {
+        entered = true;
+        await lookup;
+      }
+      return read(path);
+    };
+  } else if (kind === 'preview') {
     plugin.engine.session.info = async () => {
       entered = true;
       await lookup;
       return info();
     };
+  }
+  if (kind === 'preview') {
     expect(await plugin.run([piece(oldText), { kind: 'tool', index: 1 }], undefined, 'end')).toEqual([0, 1]);
     expect(entered).toBe(true);
     expect(existsSync(plugin.file('live'))).toBe(false);
   } else {
-    plugin.permission({ tool_name: 'Edit', tool_input: { file_path: '/work/' + oldApproval } });
+    expect(plugin.permission({ tool_name: 'Edit', tool_input: { file_path: '/work/' + oldApproval } }))
+      .toEqual({ received: [true], unchanged: true });
     await plugin.advance(0);
-    expect(plugin.calls).toContain('tool_name');
+    if (pause === 'admitted') expect(plugin.calls).toContain('tool_name');
+    else {
+      expect(entered).toBe(true);
+      expect(plugin.calls).not.toContain('tool_name');
+    }
     expect(plugin.calls).not.toContain('tool_input');
     expect(existsSync(plugin.file('ask'))).toBe(false);
   }
@@ -142,11 +161,11 @@ it.each(['preview', 'permission'] as const)('drops a queued Claude %s when the p
 
   if (kind === 'preview') {
     plugin.engine.session.info = info;
-    release();
   } else {
     claude.setSession({ status: 'waiting', waitingFor: 'permission prompt', statusUpdatedAt: Date.now() });
     plugin.state();
   }
+  release();
   await plugin.advance(0);
   expect.soft(existsSync(plugin.file(kind === 'preview' ? 'live' : 'ask'))).toBe(false);
   expect.soft(plugin.calls).not.toContain(kind === 'preview' ? 'text' : 'tool_input');
@@ -156,8 +175,18 @@ it.each(['preview', 'permission'] as const)('drops a queued Claude %s when the p
   expect.soft(JSON.stringify(events())).not.toContain(oldText.trim());
   expect.soft(JSON.stringify(events())).not.toContain(oldApproval);
   expect.soft(events().some(row => row.metadata?.toolName === 'Edit')).toBe(false);
+  await until(() => Math.ceil(statSync(plugin.file('want')).mtimeMs) < Date.now());
   await plugin.run([piece('fresh preview after renewal ')]);
   await until(() => events().some(row => row.delta === 'fresh preview after renewal '));
+  if (kind === 'permission') {
+    await until(() => Math.ceil(statSync(plugin.file('want')).mtimeMs) < Date.now());
+    claude.setSession({ status: 'waiting', waitingFor: 'permission prompt', statusUpdatedAt: Date.now() });
+    plugin.permission();
+    plugin.state();
+    await until(() => events().some(row => row.metadata?.toolName === 'Bash' && row.metadata.target === 'ls'));
+    expect(plugin.read('ask').grant + '?').toBe(digest());
+    expect(JSON.stringify(events())).not.toContain(oldApproval);
+  }
 });
 
 it('rechecks the source of a buffered history page inside the handoff', async () => {
