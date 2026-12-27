@@ -1,8 +1,10 @@
+import { createHash } from 'node:crypto';
 import { copyFile, readFile } from 'node:fs/promises';
 import { relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 import { compile } from 'svelte/compiler';
+import { selectionDigest } from '../../core/src/review/selection-pin.ts';
 import { requireTranslated } from './comment-labels.mjs';
 
 const app = fileURLToPath(new URL('../../', import.meta.url));
@@ -134,7 +136,14 @@ await build({
   absWorkingDir: app,
   entryPoints: ['shell/svelte/src/selection/frame.js'],
   outfile: 'dist/selection.js',
+  // Keep module comments relative to Pages even when node_modules is linked.
+  preserveSymlinks: true,
   bundle: true,
   format: 'iife',
   target: 'es2022',
 });
+const selection = await readFile(new URL('../../dist/selection.js', import.meta.url));
+const digest = createHash('sha256').update(selection).digest('hex');
+if (digest !== selectionDigest) {
+  throw new Error(`Pages selection digest mismatch: built ${digest}, expected ${selectionDigest}`);
+}
