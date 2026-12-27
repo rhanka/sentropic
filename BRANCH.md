@@ -60,6 +60,7 @@
   - [x] Mount the shared bar in the account root and remove the unused phone menu.
   - [ ] Rebuild SharedHeader and check Pages artifact-frame.test.ts.
 - [ ] **Lot 4** Check account actions, stop retry and focus in header-ui and live-shell-ui.
+- [x] Mount the public PortfolioPane component in the same Svelte root as the conversation.
 - [ ] **Lot 5** Connect authorized rows, partial data, search, rail and drawer.
   - [ ] Check catalogue-ui, browser-gate login, language, phone, grid, open and pane.
   - [ ] Compare 1440, 390 and 360 in both themes. Check keyboard, touch and resize.

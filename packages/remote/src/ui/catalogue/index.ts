@@ -74,9 +74,8 @@ const defaultSchedule = (delayMs: number, callback: () => void) => {
 export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   const doc = root.ownerDocument;
   defineElements(doc.defaultView!);
-  const list = doc.createElement('aside');
-  list.className = 'st-appShell__navigationPanel st-navShell';
-  list.setAttribute('aria-labelledby', 'session-list-heading');
+  const shell = options.shell ?? mountShell(root);
+  const { list, nodes, body: workspace, mainPanel, conversation } = shell;
   const title = doc.createElement('h1');
   title.id = 'session-list-heading';
   title.className = 'st-panelSection__heading st-typography--h4';
@@ -87,8 +86,6 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   header.append(title, station);
   const status = Object.assign(doc.createElement('p'), { className: 'st-navShell__subtitle' });
   status.setAttribute('role', 'status');
-  const shell = options.shell ?? mountShell(root);
-  const { mainPanel, conversation } = shell;
   const detail = doc.createElement('div');
   detail.id = 'terminal-panel';
   detail.hidden = true;
@@ -97,9 +94,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   reconnect.hidden = true;
   const notice = Object.assign(doc.createElement('div'), { className: 'st-filterBar' });
   notice.append(status, reconnect);
-  list.append(header, notice);
-  const nodes = list.appendChild(doc.createElement('div'));
-  nodes.className = 'remote-pane';
+  list.prepend(header, notice);
   const empty = sessionEmptyState(doc);
   const bar = Object.assign(doc.createElement('div'), { slot: 'header-actions', className: 'st-filterBar', hidden: true });
   const caption = doc.createElement('strong');
@@ -117,14 +112,12 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   tabs.setAttribute('role', 'group');
   mainPanel.prepend(empty.panel, bar);
   mainPanel.append(detail);
-  const workspace = Object.assign(doc.createElement('st-chat-code-workspace'), {
+  Object.assign(workspace, {
     layout: 'embedded', controlled: true, mainId: mainPanel.id, compactBreakpoint: 768, className: 'st-appShell__body',
   });
   list.slot = 'side-pane';
   empty.panel.slot = 'empty';
   detail.slot = 'terminal';
-  workspace.append(list, mainPanel);
-  shell.workspace.append(workspace);
 
   let connection: BrowserTransport | undefined;
   // The recoveries asked for on this connection and not answered yet, oldest first.
@@ -166,7 +159,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   };
   const win = doc.defaultView;
   const schedule = options.schedule ?? defaultSchedule;
-  const catalogue = catalogueView(nodes, open);
+  const catalogue = catalogueView(nodes, open, shell);
   /** The workstation of the open session, and under no name the one that is missed when none is there. */
   const absent = absences(() => syncPane());
   const absence = (nodeId: string) => catalogue.announced ? absent.told(nodeId) : undefined;

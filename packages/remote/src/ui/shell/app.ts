@@ -795,7 +795,7 @@ function mountRemoteShell(
   });
   if (doc.location?.pathname === '/enrolment/approve') {
     const ref = new URLSearchParams(doc.location.search).get('ceremonyRef') ?? '';
-    shell.mainPanel.hidden = true;
+    shell.body.hidden = true;
     enrollment = enrollmentPage(workspace, ref, fetchFn);
   } else remote = mountRemote(workspace, {
     shell,

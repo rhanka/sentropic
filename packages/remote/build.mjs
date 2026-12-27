@@ -3,7 +3,6 @@ import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { createRequire, findPackageJSON } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { relative, resolve } from 'node:path';
-import { compile, compileModule, VERSION } from 'svelte/compiler';
 import { build } from 'esbuild';
 import { assertNoInlineStyle, xtermCsp } from './src/ui/terminal/xterm-csp.mjs';
 
@@ -53,6 +52,7 @@ await rm(new URL('remote.css', distAssets), { force: true });
 await rm(new URL('./dist/ui/step-up-return.html', import.meta.url), { force: true });
 await rm(new URL('./dist/ui/assets/step-up-return.js', import.meta.url), { force: true });
 await mkdir(new URL('./dist/ui/auth/step-up/', import.meta.url), { recursive: true });
+const { compile, compileModule, VERSION } = require('svelte/compiler');
 const styles = new Map();
 const system = '@sentropic/pane-design-system-svelte';
 const runtime = require.resolve('svelte/package.json');
@@ -68,7 +68,11 @@ const client = {
     host.onResolve({ filter: /^esm-env$/ }, () => ({ path: 'esm-env', namespace: 'constants', sideEffects: false }));
     host.onLoad({ filter: /.*/, namespace: 'constants' }, () => ({ contents: 'export const BROWSER = true, DEV = false, NODE = false;' }));
     host.onLoad({ filter: /\.svelte$/ }, async ({ path }) => {
-      const { js, css } = compile(await readFile(path, 'utf8'), {
+      const source = await readFile(path, 'utf8');
+      // Packaged scripts are JS, but Svelte template expressions can still contain type assertions.
+      const markup = path.includes('/pane-design-system-svelte/')
+        ? source.replace(/<script( module)?>/gu, '<script$1 lang="ts">') : source;
+      const { js, css } = compile(markup, {
         filename: relative(app, path), generate: 'client', fragments: 'tree', css: 'external',
       });
       if (css?.code) styles.set(relative(app, path), css.code);
@@ -107,7 +111,7 @@ const pageInputs = Object.entries(result.metafile.outputs['dist/ui/assets/app.js
 const runtimes = pageInputs.filter(file => file.endsWith('/svelte/src/internal/client/runtime.js'));
 const systems = new Set(pageInputs.flatMap(file =>
   resolve(app, file).match(/^.*\/node_modules\/@sentropic\/(?:pane-)?design-system-svelte(?=\/)/u)?.[0] ?? []));
-const panes = pageInputs.filter(file => file.endsWith('/chat-ui/src/pane/PortfolioPane.svelte'));
+const panes = pageInputs.filter(file => file.endsWith('/chat-ui/dist/pane/PortfolioPane.svelte'));
 if (runtimes.length !== 1 || systems.size !== 1 || panes.length !== 1 ||
     pageInputs.some(file => file.endsWith('/chat-ui/dist/pane/pane.js'))) {
   throw new Error('Expected one client, one source pane and no additional Svelte design system: ' +
