@@ -22,6 +22,10 @@
   let composing = false;
   const touch = () => window.matchMedia('(hover: none) and (pointer: coarse)').matches;
   const label = $derived(messages[state.actionKey][locale]);
+  const actionLabels = $derived.by(() => {
+    const sendLabel = state.running ? messages['chat.send'][locale] : label;
+    return () => sendLabel;
+  });
   const writing = $derived(words(locale).write);
   const model = $derived(info?.model?.replace(/^(?:anthropic|openai|google)[ /:]+/i, '').trim());
   export function focus() { input.focus(); }
@@ -73,7 +77,7 @@
       {#if info?.effort}<span class="effort">{info.effort}</span>{/if}
     {/snippet}
     {#snippet renderRightActions()}
-      <ChatComposerActions labels={() => state.running ? messages['chat.send'][locale] : label}
+      <ChatComposerActions labels={actionLabels}
         showStopButton={state.running} stopLabel={label} stopInFlight={state.blocked}
         onStopAssistant={() => commands.stop()} primaryDisabled={state.running || state.blocked} onPrimaryAction={send}>
         {#snippet renderStopIcon()}<Square size={16} fill="currentColor"/>{/snippet}
