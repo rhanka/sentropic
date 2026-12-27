@@ -147,15 +147,24 @@ binding or trust a pin obtained from the profile download itself.
    from the enrolled workstation. Check its Ed25519 key against the Secret.
    Verify the 100 ms bound on all eligible nodes. The default expiry is seven
    days from issue. Set `REMOTE_V1_EXPIRES_AT` to override it within 14 days.
-3. Render a new bundle with the following command.
+3. For a Remote-only deployment, render a new bundle with the following
+   command. If the Pages Service selects the Remote pod, use the joint
+   image receipt and the joint command below.
 
 ```sh
-make -f packages/remote/Makefile render-remote-preprod API_PORT=9221 UI_PORT=5421 MAILDEV_UI_PORT=1221 ENV=test-remote-cond5
+make -f packages/remote/Makefile render-remote-preprod TIER=preprod API_PORT=9221 UI_PORT=5421 MAILDEV_UI_PORT=1221 ENV=test-remote-cond5
 ```
 
+```sh
+REMOTE_DIGEST="$IMAGE_JOINT" make -f packages/remote/Makefile render-remote-preprod TIER=joint-preprod API_PORT=9221 UI_PORT=5421 MAILDEV_UI_PORT=1221 ENV=test-remote-cond5
+```
+
+Use the qualified joint image digest as `IMAGE_JOINT`. [Joint rollout runbook](k8s/joint/README.md)
+
 4. Inspect `activation.env` in the printed directory. Check the owner and sole
-   allowlisted subject match. Confirm the image in `rollout.yaml` equals the
-   receipt's `image`. Keep the receipt and the three output files together.
+   allowlisted subject match. Confirm that every app container image in
+   `rollout.yaml` equals the receipt's `image`. Keep the receipt and the three
+   output files together.
 5. With the private PostgreSQL 17 tenant, roles, backup CronJob and three DSNs
    prepared ([tenant guide](k8s/db/README.md), steps a–d),
    the platform applies only `migration.yaml` first. Wait for a new
@@ -283,6 +292,11 @@ Each credential is projected as a read-only file named after its key under
 `/run/remote/credentials`. The matching `*_REF` variable names the Secret, not the
 file.
 
+For a joint rollout, render the joint tier. The supplied digest pins both
+containers, and the activation ConfigMap is read by `remote`. The joint
+runbook covers rollout checks and the case where Pages is unready while
+Remote serves. [Joint rollout runbook](k8s/joint/README.md)
+
 ## Workstation link question
 
 The trunk hello offers `linkQuery: 1`. A workstation that knows it (cluster-mesh
@@ -301,14 +315,20 @@ workstation takes the legacy path (it waits out the 47 s after a cut).
 Turn it off on one tier (the joint pod uses the same `remote` Deployment):
 
 ```sh
-kubectl -n sentropic-apps-remote-prod set env deployment/remote REMOTE_TRUNK_LINK_QUERY=off
-kubectl -n sentropic-apps-remote-prod rollout status deployment/remote
+kubectl -n sentropic-apps-remote-prod set env deployment/remote --containers=remote REMOTE_TRUNK_LINK_QUERY=off
+kubectl -n sentropic-apps-remote-prod rollout status deployment/remote --timeout=180s
 ```
 
 The new pod template starts one `Recreate` rollout on the same image and
 ConfigMap. Check the result: a workstation `h2a remote status` shows `ready`
-again, and `/healthz/control` shows no latch. Turn it back on with
-`REMOTE_TRUNK_LINK_QUERY-` (unset, so the default `on`). The next apply of the
+again, and `/healthz/control` shows no latch. Turn it back on with:
+
+```sh
+kubectl -n sentropic-apps-remote-prod set env deployment/remote --containers=remote REMOTE_TRUNK_LINK_QUERY-
+kubectl -n sentropic-apps-remote-prod rollout status deployment/remote --timeout=180s
+```
+
+This restores the default `on`. The next apply of the
 rendered rollout file drops a value set this way; to keep it, add it to the
 Deployment env of the tier before that apply.
 
@@ -327,6 +347,10 @@ directly. No data, no schema and no owner gesture is involved.
 
 When `/startupz` stays at 503, read `/healthz/control`. `"audit": false` means that
 the writer DSN cannot append: check the `remote-audit` Secret against the roles above.
+
+For the joint overlays, Kubernetes probes the Remote supervisor on 9091
+and the Pages supervisor on 9092. Remote's own diagnostics remain on 9090.
+The rollout completes when both containers are ready. [Joint rollout runbook](k8s/joint/README.md)
 
 ## Activation gates
 
