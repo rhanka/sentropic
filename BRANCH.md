@@ -39,7 +39,7 @@
 ## Plan / Todo (lot-based)
 - [x] Compare reader, server and mockup. Keep missing mutations and agent dispatch hidden.
 - [x] Preserve old pins and validate optional context, element coordinates and preview in D12.
-- [ ] Integrate the shared selection modules into the isolated frame without changing CSP.
+- [x] Integrate the shared selection modules into the isolated frame without changing CSP.
 - [ ] Provide keyboard controls, FR/EN labels, desktop panel and compact phone sheet.
 - [ ] Verify comments-d12-annotation.test.ts, artifact-frame.test.ts, reader-agent.test.ts and head-prefix.test.ts.
 - [ ] Check comments-ui.test.ts against PostgreSQL in CI. No local database or migration.
@@ -59,3 +59,4 @@
 - [x] Add the localized compact composer, preview and element checklist.
 - [x] Keep geometry in SVG attributes under the shell policy.
 - [x] Bind selection, author grants, release reset and post lifecycle.
+- [x] Inspect the real reader on a table cell at 1440 and 390.

@@ -12,4 +12,4 @@
     }
   });
 </script>
-<canvas bind:this={preview} width="96" height="56" role="img" aria-label={label}></canvas>
+<canvas bind:this={preview} width="96" height="56" aria-label={label}></canvas>

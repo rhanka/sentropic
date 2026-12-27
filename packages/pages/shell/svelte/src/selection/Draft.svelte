@@ -36,7 +36,7 @@
   }
 </script>
 
-<section role="dialog" aria-label={title} class="review-draft">
+<div role="dialog" aria-label={title} class="review-draft">
   <header><strong>{title}</strong>
     <IconButton aria-label={$translate('Fermer','Close')} disabled={busy} onclick={close}><X size={17}/></IconButton>
   </header>
@@ -69,4 +69,4 @@
     <span>{$translate('Ctrl + Entrée','Ctrl + Enter')}</span>
     <IconButton aria-label={cancel} title={cancel} disabled={busy} onclick={close}><X size={16}/></IconButton>
   </div>
-</section>
+</div>
