@@ -3,10 +3,12 @@ import { dirname, join } from 'node:path';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import * as transcript from '../../../src/workstation/conversation/snapshot.js';
 import { findClaudeSession } from '../../../src/workstation/conversation/claude-session.js';
+import { LiveTextFiles } from '../../../src/workstation/conversation/live-files.js';
 import { clearShareOptIn, resolveShareAllowlistFilePath } from '../../../src/workstation/local/h2a/runtime/remote-agent/share-allowlist.js';
 import { transcriptProof } from '../../../src/workstation/local/h2a/runtime/remote-agent/resume-shares.js';
 import { shared, until } from './broker.js';
 import { answer, fakeClaude, turnEnd, user } from './fixtures.js';
+import { host, piece } from './plugin-host.js';
 import { wait } from './reader.js';
 
 it('refuses a fresh Claude watch on a held terminal when the pinned owner misses a poll', async () => {
@@ -48,6 +50,36 @@ it.each([true, false])('rejects a different file under the same Claude session a
   expect(broker.of('term.close')).toEqual([]);
   watch();
   await until(() => broker.of('sx.event').some(row => row.payload.data.delta === 'answer'));
+});
+
+it('streams only the authorized Claude copy before either transcript has an answer', async () => {
+  const { broker, watch, claude } = await shared(true, { name: 'Pinned', status: 'busy', pinnedAnonymous: true });
+  const question = user('open', 'go', { promptId: 'prompt-1' });
+  claude.append(question);
+  const other = fakeClaude([question]);
+  const root = join(claude.env.HOME, '.config');
+  const follow = LiveTextFiles.prototype.follow;
+  let reads = 0;
+  const spy = vi.spyOn(LiveTextFiles.prototype, 'follow').mockImplementation(function (this: LiveTextFiles, ...args) {
+    const reader = follow.apply(this, args);
+    return { ...reader, read: async () => { const value = await reader.read(); reads++; return value; } };
+  });
+  onTestFinished(() => spy.mockRestore());
+  watch();
+  await until(() => reads > 0);
+  const foreign = host(-1, false, root);
+  foreign.submit({ transcript_path: other.path });
+  await foreign.run([piece('foreign copy ')]);
+  expect(foreign.read()).toMatchObject({ transcriptPath: other.path, pid: claude.pid });
+  const before = reads;
+  await until(() => reads >= before + 2);
+  const owner = host(-1, false, root);
+  await owner.run([piece('authorized preview ')]);
+  await until(() => broker.of('sx.event').some(row => row.payload.data.delta === 'authorized preview '));
+  const wire = JSON.stringify(broker.heard.map(item => item.record));
+  expect(wire).not.toContain('foreign copy');
+  for (const local of [claude.path, other.path, owner.read().grant, owner.read().fileKey]) expect(wire).not.toContain(local);
+  expect(readFileSync(claude.path, 'utf8')).not.toContain('authorized preview');
 });
 
 it('rechecks the source of a buffered history page inside the handoff', async () => {

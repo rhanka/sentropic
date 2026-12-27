@@ -138,7 +138,7 @@ export class ConversationStream {
   async #sample(channel: ConversationChannel, caughtUp: boolean): Promise<boolean | undefined> {
     if (!this.options.liveText || !this.#session || this.#resync || this.#conflicts >= 2 ||
         !await this.#permitted(channel) || this.#channel !== channel) return;
-    const live = this.#live ??= this.options.liveText.follow(this.#session.sessionId, !!this.#notices);
+    const live = this.#live ??= this.options.liveText.follow(claudeSource(this.#session), this.identity, !!this.#notices);
     await live.renew();
     if (!caughtUp || !this.#log.needsSource || !await this.#permitted(channel)) return;
     const update = await live.read();
@@ -322,7 +322,8 @@ export class ConversationStream {
   }
 
   async #observe(channel: ConversationChannel, session: ClaudeSession, poll: boolean): Promise<boolean> {
-    const file = waiting(session) && this.#live ? await this.#live.readAsk() : null;
+    const file = waiting(session) && this.#live && this.#session && sameClaudeSource(this.#session, session)
+      ? await this.#live.readAsk() : null;
     if (this.#channel !== channel) return false;
     const end = this.#notices!.observe(session, file, this.#turns?.promptId ?? '', this.options.now(), poll);
     if (end.length) this.#append(end, null);

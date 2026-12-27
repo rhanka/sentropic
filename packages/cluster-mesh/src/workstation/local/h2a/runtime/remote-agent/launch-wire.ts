@@ -65,7 +65,7 @@ export async function listenCapture<T = undefined>(context: CapturePortsContext,
       if (lifetime.signal.aborted) return;
       const challenge = randomUUID();
       const incoming = readSizedFrame(socket);
-      socket.write(frame({ v: 2, generation, challenge }));
+      socket.write(frame({ v: 2, generation, challenge, ...(admit && { content: !!admission }) }));
       const { value, bytes } = await incoming;
       const request = value as { generation?: unknown; challenge?: unknown; v?: unknown } | null;
       if (request?.v !== 2 || request.generation !== generation || request.challenge !== challenge) return;
