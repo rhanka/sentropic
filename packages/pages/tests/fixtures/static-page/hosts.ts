@@ -313,7 +313,7 @@ export async function startPagesFixture(t: TestContext) {
         await page.getByRole('button', { name: accountName }).waitFor();
         return;
       }
-      await page.getByRole('button', { name: 'Mon compte (connecté)', exact: true }).click();
+      await page.getByRole('button', { name: 'Menu', exact: true }).click();
       const menu = page.getByRole('dialog', { name: 'Menu', exact: true });
       await menu.getByRole('button', { name: 'Se déconnecter', exact: true }).waitFor();
       assert.equal(await menu.getAttribute('aria-description'), accountName);

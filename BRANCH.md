@@ -53,7 +53,7 @@
   - [x] Compose the service menus, account, language and appearance in site-header.
   - [x] Serve the licensed face under the shell policy.
 - [ ] **Lot 2 — Pages**
-  - [ ] Move the title and page actions into the shared bar and preserve dialog focus.
+  - [x] Move the title and page actions into the shared bar and preserve dialog focus.
   - [ ] Start block capture through Comments and retain all thread actions.
 - [ ] **Lot 3 — Validation and UAT**
   - [ ] Exercise artifact-frame.test.ts, comments-ui.test.ts and static-page.test.ts with the updated mobile sign-in fixture.
