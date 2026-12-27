@@ -49,13 +49,13 @@ export function sessionPane(host: HTMLElement, open: (key: string) => void,
   let inactive = true;
   const searchFolded = new Set<string>();
   const collapsed = () => query ? searchFolded : folded;
-  const expanded = () => [...aliases.values()].filter(key => !collapsed().has(key));
+  const expanded = () => [...labels.keys()].filter(key => !collapsed().has(key));
   const hidden = new Set<string>();
   function filter(nodes: PaneItem[], match = false): PaneItem[] {
     return nodes.flatMap(node => {
-      const found = match || node.label.toLocaleLowerCase().includes(query);
-      if (node.kind === 'agent') return found && (inactive || !hidden.has(node.key)) ? [node] : [];
+      const found = match || [node.role, node.label].some(value => value?.toLocaleLowerCase().includes(query));
       const children = filter(node.children, found);
+      if (node.kind === 'agent' && found && (inactive || !hidden.has(node.key))) return [{ ...node, children }];
       return children.length ? [{ ...node, children }] : [];
     });
   }
@@ -82,7 +82,7 @@ export function sessionPane(host: HTMLElement, open: (key: string) => void,
     onInactive(value) { inactive = value; pane.update({}); },
     onExpandAll(show) {
       collapsed().clear();
-      if (!show) for (const key of aliases.values()) collapsed().add(key);
+      if (!show) for (const key of labels.keys()) collapsed().add(key);
       pane.update({});
     },
     onSelect(key) { selected = key; pane.update(selection()); },
@@ -108,7 +108,7 @@ export function sessionPane(host: HTMLElement, open: (key: string) => void,
       const focused = doc.activeElement?.closest<HTMLElement>('[data-session-id]')?.dataset.sessionId;
       labels = new Map();
       hidden.clear();
-      function group(parent: PaneItem[], kind: 'shared' | 'workspace', identity: string, label: string) {
+      function group(parent: PaneItem[], kind: 'shared' | 'portfolio' | 'workspace', identity: string, label: string) {
         const known = groups.get(identity);
         if (known) return known;
         const key = aliases.get(identity) ?? 'group-' + ++serial;
@@ -119,28 +119,45 @@ export function sessionPane(host: HTMLElement, open: (key: string) => void,
         parent.push(node);
         return node;
       }
+      const sessions = new Map<string, { node: PaneItem; group: PaneItem; parentId?: string }>();
       let omitted = 0;
       for (const section of props.groups) {
         omitted += section.omittedCount ?? 0;
         for (const row of section.sessions) {
-          const station = group(nodes, 'shared', JSON.stringify([row.stationId]),
+          const station = row.portfolioName ? group(nodes, 'portfolio',
+            JSON.stringify([row.stationId, 'portfolio', row.portfolioId ?? row.id]), row.portfolioName)
+            : group(nodes, 'shared', JSON.stringify([row.stationId]),
             [t(doc, 'pane.shared'), row.stationName].filter(Boolean).join(' · '));
           const published = typeof row.workspaceId === 'string' && row.workspaceId.trim() ? row.workspaceId : undefined;
           // Without a published identifier a label belongs to this share alone. Never use a path or the label as an identity.
           const parent = row.workspaceName ? group(station.children, 'workspace',
-            JSON.stringify([row.stationId, published, published ? null : row.id]), row.workspaceName) : station;
+            JSON.stringify([station.key, 'workspace', published, published ? null : row.id]), row.workspaceName) : station;
           const session = item('agent', row.id, row.title);
+          session.role = row.role ?? null;
           if (row.status === 'finished' || row.status === 'idle') hidden.add(row.id);
           if (row.status === 'waiting') station.decision = parent.decision = session.own = 'awaiting';
           session.canOpen = !row.disabled;
           session.renderSession = button => {
             paint(button, { ...row, agent: undefined }, props);
-            button.setAttribute('aria-label', row.title);
+            button.setAttribute('aria-label', [row.role, row.title].filter(Boolean).join(' · '));
             markTool(button, row.agent);
           };
           labels.set(row.id, row.title);
-          parent.children.push(session);
+          sessions.set(row.id, { node: session, group: parent, parentId: row.parentId });
         }
+      }
+      // Resolve after collecting every row. A malformed cycle must never swallow a session.
+      for (const { node, group, parentId } of sessions.values()) {
+        const parent = parentId ? sessions.get(parentId) : undefined;
+        const seen = new Set([node.key]);
+        let target = group;
+        for (let ancestor = parent; ancestor && parent; ancestor = ancestor.parentId ? sessions.get(ancestor.parentId) : undefined) {
+          if (ancestor.group !== group || seen.has(ancestor.node.key)) { target = group; break; }
+          seen.add(ancestor.node.key);
+          target = parent.node;
+        }
+        target.children.push(node);
+        if (target.kind === 'agent') target.childCount = target.children.length;
       }
       aliases = next;
       for (const set of [folded, searchFolded]) for (const key of set) if (!labels.has(key)) set.delete(key);

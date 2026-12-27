@@ -9,6 +9,10 @@ type Words = Readonly<Record<string, string>>;
 
 export interface ChatSession {
   /** Grouping keys stay in memory. Labels alone never prove membership. */
+  readonly portfolioId?: string;
+  readonly portfolioName?: string;
+  readonly parentId?: string;
+  readonly role?: string;
   readonly stationId?: string;
   readonly stationName?: string;
   readonly workspaceId?: string;

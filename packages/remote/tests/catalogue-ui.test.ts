@@ -314,3 +314,28 @@ test('an empty list always says why, and what to do next', async t => {
   assert.ok(said().endsWith('The sessions from before the interruption are no longer shared. ' + restart));
   assert.doesNotMatch(said(), /Build review/);
 });
+
+test('published parents nest only within one workstation and workspace, regardless of arrival order', async t => {
+  const f = browserFixture();
+  const app = mountRemote(f.root, f);
+  t.after(async () => { app.dispose(); await f.window.happyDOM.close(); });
+  const [socket] = f.sockets;
+  socket.ready();
+  const base = { ...work, workspaceId: 'repo', workspaceName: 'Project', portfolioId: 'p', portfolioName: 'Library' };
+  const rows = [
+    { ...base, sid: 'child', name: 'Read', role: 'reviewer', parentSid: work.sid },
+    { ...base, role: 'conductor' },
+    { ...base, sid: 'other', name: 'Elsewhere', workspaceId: 'other', parentSid: work.sid },
+    { ...base, sid: 'loop', name: 'Self', parentSid: 'loop' },
+  ];
+  socket.emit(snapshotPart(1, 'desk', 'a', rows));
+  socket.emit({ ...snapshotEnd(2, 'desk', 'a'), totalRows: rows.length });
+  const parent = button(f.root, 'conductor · Build review').closest('[data-row]')!;
+  assert.ok(parent.contains(button(f.root, 'reviewer · Read')));
+  assert.ok(!parent.contains(button(f.root, 'Elsewhere')));
+  assert.ok(button(f.root, 'Self'));
+  assert.ok(button(f.root, 'Library'));
+  assert.doesNotMatch(f.root.textContent!, /Shared sessions/);
+  button(f.root, 'reviewer · Read').click();
+  assert.equal(f.root.querySelector('.remote-name')?.getAttribute('title'), 'reviewer · Read');
+});
