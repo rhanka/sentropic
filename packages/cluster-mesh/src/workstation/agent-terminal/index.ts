@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { findPackageJSON } from 'node:module';
 import { homedir } from 'node:os';
@@ -57,8 +58,8 @@ export function branchOf(root: string): string | null {
   } catch { return null; }
 }
 
-/** Before 0.3.6, `createAgentSession` ignores `maxRounds` and `maxTokens` without a word: the limits of stp would not hold. */
-const AGENT_RANGE = '^0.3.6';
+/** Before 0.3.7, `createAgentSession` ignores `maxRounds` and `maxTokens` without a word: the limits of stp would not hold. */
+const AGENT_RANGE = '^0.3.7';
 /** chat-core is an optional peer, so the other users of cluster-mesh do not install it, or keep an older one. */
 export async function loadAgent(): Promise<CreateAgent> {
   // The number first: 0.3.4 has no `agent` entry at all.

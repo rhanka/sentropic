@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 import type { AccountPublic } from '@sentropic/llm-mesh/enrollment';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createModels } from '../../../../src/workstation/agent-terminal/models/index.js';

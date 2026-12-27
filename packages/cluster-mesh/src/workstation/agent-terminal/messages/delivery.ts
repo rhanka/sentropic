@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 import type { PeerMessage, Screen, Session } from '../types.js';
 import { TEXTS } from '../terminal/texts.js';
 import { visibleLine } from '../terminal/visible.js';

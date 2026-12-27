@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -23,7 +24,8 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   if (name === 'h2a_identity_status') return reply(id, (asked += 1) < 2 ? { state: 'identity_pending' } : { state: 'identity_ready', instance: 'stp:me' });
   if (name === 'h2a_discover_sessions') return reply(id, { sessions: [{ instance: 'stp:me', host: 'stp' }, { instance: 'codex:peer', host: 'codex', workspace: { path: '/work' } }, { host: 'broken' }] });
   if (name === 'h2a_inbox') return reply(id, { envelopes: args.instance === 'stp:me' ? box : args.instance === 'stp:before' ? old : [] });
-  if (name === 'h2a_conductor') return reply(id, args.workspacePath === process.cwd() ? { conductor: 'stp:me', expiresAt: 'later' } : { conductor: null, ...(args.workspacePath === '/unknown' && { reason: 'claim-dormant' }) });
+  if (name === 'h2a_conductor') return reply(id, args.workspacePath === process.cwd() ? { conductor: 'stp:me', live: true, expiresAt: 'later' } : { conductor: null, live: false, ...(args.workspacePath === '/unknown' && { reason: 'claim-dormant' }) });
+  if (name !== 'h2a_send' || args.backend !== 'local') return reply(id, { error: 'unexpected tool arguments' }, true);
   if (args.to === 'die') process.exit(3);
   if (args.to !== 'codex:peer') return reply(id, { error: 'unknown recipient ' + args.to }, true);
   box.push({ id: 'm' + (box.length + 1), type: 'message', createdAt: '', actor: { instance: args.to }, body: { text: 'echo ' + args.message } });

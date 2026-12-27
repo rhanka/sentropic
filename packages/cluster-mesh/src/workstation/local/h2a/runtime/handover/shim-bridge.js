@@ -657,7 +657,12 @@ export async function bridgeCentralMcpStdio(options) {
     entry.handoverAttempts = (entry.handoverAttempts ?? 0) + 1;
     entry.owner = undefined; entry.dispatchState = 'local';
     entry.requestUid = randomUUID(); entry.requestNonce = randomUUID();
-    await new Promise(resolve => { const t = setTimeout(resolve, waitMs); t.unref?.(); });
+    entry.cancelWait?.();
+    await new Promise(resolve => {
+      const timer = setTimeout(resolve, waitMs);
+      entry.cancelWait = () => { clearTimeout(timer); resolve(); };
+    });
+    entry.cancelWait = undefined;
     if (entry.terminalState !== null || stopped) return;
     return dispatch(message, entry);
   };

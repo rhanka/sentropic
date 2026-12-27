@@ -15,6 +15,8 @@ export async function stalled(
   const pins = () => readdirSync('/dev/shm').filter(name =>
     name.startsWith('.sentropic-sx-') && name.includes('.' + child.pid + '.'));
   const exit = once(child, 'exit');
+  // The child can exit before its final IPC message is delivered.
+  const closed = once(child, 'close');
   const responses: unknown[] = [];
   child.on('message', value => responses.push(value));
   try {
@@ -22,7 +24,7 @@ export async function stalled(
     await run(pins);
   } finally {
     if (child.connected) child.send(crash ? 'crash' : 'release');
-    await exit;
+    await closed;
   }
   expect((await exit)[0]).toBe(0);
   if (!crash) expect(responses).toEqual(['checked', 'withheld']);

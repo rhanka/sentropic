@@ -1,7 +1,8 @@
+// SPDX-License-Identifier: Apache-2.0
 import { lstat, mkdtemp, mkdir, readFile, rm, symlink, link, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { BashOptions, ExecOptions, IFileSystem, OverlayFsOptions } from '@sentropic/bash';
+import type { BashOptions, ExecOptions, IFileSystem, OverlayFsOptions } from '../../../../src/workstation/agent-terminal/hands/bash-port.js';
 import { expect, it, vi } from 'vitest';
 import { DEFAULT_WORKSTATION_POLICY } from '../../../../src/workstation/lane-pilot/policy.js';
 import { createBashHand } from '../../../../src/workstation/agent-terminal/hands/bash.js';

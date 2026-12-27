@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 import { visibleLine } from '../terminal/visible.js';
 import type { Schedule } from '../types.js';
 import type { Limit } from './budget.js';

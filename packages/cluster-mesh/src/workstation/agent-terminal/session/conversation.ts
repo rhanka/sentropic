@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 import { MailJournal } from '../messages/journal.js';
 import { visibleLine } from '../terminal/visible.js';
 import type { Exchange, HandResult, Schedule, SessionBlock, SessionMessage, SessionRecord, Work } from '../types.js';

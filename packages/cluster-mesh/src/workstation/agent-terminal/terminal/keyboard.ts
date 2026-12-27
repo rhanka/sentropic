@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 import { Writable } from 'node:stream';
 import { createInterface, type Interface } from 'node:readline';
 import { TEXTS } from './texts.js';

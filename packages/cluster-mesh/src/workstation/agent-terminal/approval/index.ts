@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 import type { Approver, Preview, Verdict } from '../types.js';
 import { makeVisible } from '../hands/text.js';
 import { openOwnerTerminal, type OwnerTerminal } from './terminal.js';

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -85,7 +86,8 @@ it('isolates the writer and serves only an authorized direct Mistral account', a
   }
 });
 
-const bashAvailable = await import('@sentropic/bash').then(() => true, (error: NodeJS.ErrnoException) => {
+const { loadBash } = await import('../../../../src/workstation/agent-terminal/hands/bash-port.js');
+const bashAvailable = await loadBash().then(() => true, (error: NodeJS.ErrnoException) => {
   if (['ERR_MODULE_NOT_FOUND', 'MODULE_NOT_FOUND', 'ERR_LOAD_URL'].includes(error.code ?? '')) return false;
   throw error;
 });

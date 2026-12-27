@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 import { SECRET_MASK, maskSecretText } from '../../../live/protected-payload.js';
 import { collectSecretSpans } from '../../../shared/secret-text.js';
 

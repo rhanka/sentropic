@@ -11,6 +11,7 @@ const deepExports = (await import('../../scripts/h2a-deep-exports.mjs')) as unkn
 
 const manifest = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as {
   version: string;
+  license: string;
   bin?: Record<string, string>;
   files: readonly string[];
   engines?: { node?: string };
@@ -35,9 +36,21 @@ const EXPECTED_EXPORTS = [
 ] as const;
 
 describe('cluster-mesh workstation package surface', () => {
-  it('declares version 0.54.0 and preserves the node:sqlite engines floor', () => {
-    expect(manifest.version).toBe('0.54.0');
+  it('declares version 0.56.0 and preserves the node:sqlite engines floor', () => {
+    expect(manifest.version).toBe('0.56.0');
     expect(manifest.engines?.node).toBe('>=24.15.0 <25.0.0 || >=25.9.0');
+  });
+
+  it('declares Apache-2.0 and includes the release notice', () => {
+    expect(manifest.license).toBe('Apache-2.0');
+    expect(manifest.files).toEqual(expect.arrayContaining(['LICENSE', 'NOTICE']));
+  });
+
+  it.each(['accounts', 'feedbacks'])('publishes the %s entry with its types', (entry) => {
+    expect(manifest.exports[`./${entry}`]).toEqual({
+      types: `./dist/${entry}/index.d.ts`,
+      import: `./dist/${entry}/index.js`,
+    });
   });
 
   it('publishes the command of the local service with its unit, its plugin and its guide', () => {
@@ -47,9 +60,24 @@ describe('cluster-mesh workstation package surface', () => {
   });
 
   it('publishes the stp host with an optional chat-core peer', () => {
-    expect(manifest.bin?.['cluster-mesh-stp']).toBeUndefined();
+    expect(manifest.bin?.['cluster-mesh-stp']).toBe('./dist/workstation/agent-terminal/cli.js');
     expect(manifest.peerDependencies?.['@sentropic/chat-core']).toBe('^0.3.4');
     expect(manifest.peerDependenciesMeta?.['@sentropic/chat-core']?.optional).toBe(true);
+    expect(manifest.peerDependencies?.['@sentropic/bash']).toBe('0.1.0');
+    expect(manifest.peerDependenciesMeta?.['@sentropic/bash']?.optional).toBe(true);
+  });
+
+  it('includes the capture witness entrypoints in the package file list', () => {
+    expect(manifest.exports['./workstation/capture-launcher']).toEqual({
+      types: './dist/workstation/local/h2a/runtime/remote-agent/capture-launcher.d.ts',
+      import: './dist/workstation/local/h2a/runtime/remote-agent/capture-launcher.js',
+    });
+    expect(manifest.files).toContain('assets/remote-capture');
+    for (const name of ['common/send.mjs', 'gemini/gemini-extension.json', 'gemini/hooks/hooks.json',
+      'gemini/hooks/capture.mjs', 'agy/hooks.json', 'agy/capture.mjs', 'muse/settings-fragment.json',
+      'muse/capture.mjs', 'opencode/tui.mjs']) {
+      expect(existsSync(new URL(`../../assets/remote-capture/${name}`, import.meta.url)), name).toBe(true);
+    }
   });
 
   it('exports every workstation subpath with dist import and types', () => {

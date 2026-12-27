@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 import type { Hand } from '../types.js';
 import { decode, locate, readInside, type Folder } from './folder.js';
 import { defineHand, result, sha256 } from './hand.js';

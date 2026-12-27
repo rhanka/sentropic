@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.26.6
+
+- Support stp account import over the authenticated local control socket and bound session and idle-service lifetimes.
+
+## 0.26.5
+
+- Relicense the package under Apache-2.0 and include the release notice.
+
 ## Unreleased
 
 - 0.26.4: Accept the directly requested `gpt-6.3-astra` id. The gateway holds

@@ -5,11 +5,14 @@ import {
   randomBytes,
 } from 'node:crypto';
 import {
+  chmod,
   lstat,
   open,
   link,
   mkdir,
   readdir,
+  readFile,
+  stat,
   rename,
   unlink,
   writeFile,
@@ -50,6 +53,7 @@ export class KeyringInsecurePermissionsError extends Error {
 
 export interface EncryptedFileKeyringOptions {
   masterKey?: Buffer;
+  strictFiles?: boolean;
 }
 
 export const deriveKeyringMasterKey = (value: string): Buffer => {
@@ -86,6 +90,7 @@ export const resolveKeyringMasterKey = (envVarName: string): Buffer => {
 export class EncryptedFileKeyring implements KeyringAdapter {
   private readonly directory: string;
   private readonly explicitMasterKey?: Buffer;
+  private readonly strictFiles: boolean;
 
   constructor(
     directory =
@@ -94,6 +99,7 @@ export class EncryptedFileKeyring implements KeyringAdapter {
     masterKeyOrOptions?: Buffer | EncryptedFileKeyringOptions,
   ) {
     this.directory = directory;
+    this.strictFiles = !(masterKeyOrOptions instanceof Uint8Array) && masterKeyOrOptions?.strictFiles === true;
     // The local Buffer stub has no isBuffer; narrow on the Uint8Array root.
     const explicit = masterKeyOrOptions instanceof Uint8Array
       ? Buffer.from(masterKeyOrOptions)
@@ -107,8 +113,8 @@ export class EncryptedFileKeyring implements KeyringAdapter {
   async getSecret(key: string): Promise<string | null> {
     let raw: string;
     try {
-      await this.assertDirectoryMode();
-      raw = (await this.readPrivateFile(this.secretPath(key))).toString('utf8');
+      if (this.strictFiles) await this.assertDirectoryMode();
+      raw = (await this.readRecord(this.secretPath(key))).toString('utf8');
     } catch (error) {
       if (isErrorCode(error, 'ENOENT')) return null;
       throw error;
@@ -154,6 +160,7 @@ export class EncryptedFileKeyring implements KeyringAdapter {
     try {
       await writeFile(temporary, JSON.stringify(record), { flag: 'wx', mode: 0o600 });
       await rename(temporary, destination);
+      if (!this.strictFiles) await chmod(destination, 0o600);
     } catch (error) {
       await this.unlinkIfPresent(temporary);
       throw error;
@@ -172,6 +179,7 @@ export class EncryptedFileKeyring implements KeyringAdapter {
         if (isErrorCode(error, 'EEXIST')) return false;
         throw error;
       }
+      if (!this.strictFiles) await chmod(destination, 0o600);
       return true;
     } finally {
       await this.unlinkIfPresent(temporary);
@@ -256,7 +264,7 @@ export class EncryptedFileKeyring implements KeyringAdapter {
 
   private async readRawIfPresent(path: string): Promise<Buffer | null> {
     try {
-      return await this.readPrivateFile(path);
+      return await this.readRecord(path);
     } catch (error) {
       if (isErrorCode(error, 'ENOENT')) return null;
       throw error;
@@ -268,6 +276,7 @@ export class EncryptedFileKeyring implements KeyringAdapter {
     try {
       await writeFile(temporary, data, { flag: 'wx', mode: 0o600 });
       await rename(temporary, destination);
+      if (!this.strictFiles) await chmod(destination, 0o600);
     } catch (error) {
       await this.unlinkIfPresent(temporary);
       throw error;
@@ -283,11 +292,11 @@ export class EncryptedFileKeyring implements KeyringAdapter {
         break;
       } catch (error) {
         if (!isErrorCode(error, 'EEXIST')) throw error;
-        const lockStat = await lstat(lockPath).catch((cause) => {
-          if (!isErrorCode(cause, 'ENOENT')) throw cause;
+        const lockStat = await (this.strictFiles ? lstat : stat)(lockPath).catch((cause) => {
+          if (this.strictFiles && !isErrorCode(cause, 'ENOENT')) throw cause;
           return null;
         });
-        if (lockStat) this.assertPrivateFile(lockStat);
+        if (lockStat && this.strictFiles) this.assertPrivateFile(lockStat);
         if (lockStat && Date.now() - lockStat.mtimeMs > 30_000) {
           // Break the stale lock by atomically renaming it aside: only one
           // contender can evict a given lock inode, so a slower waiter can
@@ -295,7 +304,7 @@ export class EncryptedFileKeyring implements KeyringAdapter {
           const stalePath = `${lockPath}.stale.${randomBytes(8).toString('hex')}`;
           try {
             await rename(lockPath, stalePath);
-            const evicted = await lstat(stalePath).catch(() => null);
+            const evicted = await (this.strictFiles ? lstat : stat)(stalePath).catch(() => null);
             if (evicted && evicted.ino !== lockStat.ino) {
               // A fresh lock was created after our stat; restore it.
               try { await link(stalePath, lockPath); } catch { /* another lock won */ }
@@ -320,8 +329,12 @@ export class EncryptedFileKeyring implements KeyringAdapter {
   }
 
   private async assertDirectoryMode(): Promise<void> {
-    const info = await lstat(this.directory);
-    if (!info.isDirectory() || info.uid !== process.getuid?.() || (info.mode & 0o7777) !== 0o700) {
+    const info = await (this.strictFiles ? lstat : stat)(this.directory).catch((error: unknown) => {
+      if (!this.strictFiles && isErrorCode(error, 'ENOENT')) throw new Error('Encrypted keyring master key is missing');
+      throw error;
+    });
+    if ((info.mode & 0o777) !== 0o700 ||
+        (this.strictFiles && (!info.isDirectory() || info.uid !== process.getuid?.() || (info.mode & 0o7000) !== 0))) {
       throw new KeyringInsecurePermissionsError('directory', 0o700, info.mode);
     }
   }
@@ -332,7 +345,8 @@ export class EncryptedFileKeyring implements KeyringAdapter {
     }
   }
 
-  private async readPrivateFile(path: string): Promise<Buffer> {
+  private async readRecord(path: string): Promise<Buffer> {
+    if (!this.strictFiles) return readFile(path);
     const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     try {
       this.assertPrivateFile(await handle.stat());
@@ -347,7 +361,8 @@ export class EncryptedFileKeyring implements KeyringAdapter {
         return this.explicitMasterKey;
       }
       await mkdir(this.directory, { recursive: true, mode: 0o700 });
-      await this.assertDirectoryMode();
+      if (this.strictFiles) await this.assertDirectoryMode();
+      else await this.setModeIfDifferent(this.directory, 0o700);
       return this.explicitMasterKey;
     }
     const path = join(this.directory, '.key');
@@ -356,7 +371,8 @@ export class EncryptedFileKeyring implements KeyringAdapter {
     }
 
     await mkdir(this.directory, { recursive: true, mode: 0o700 });
-    await this.assertDirectoryMode();
+    if (this.strictFiles) await this.assertDirectoryMode();
+    else await this.setModeIfDifferent(this.directory, 0o700);
     try {
       return await this.loadAndValidateMasterKey(path);
     } catch (error) {
@@ -381,20 +397,31 @@ export class EncryptedFileKeyring implements KeyringAdapter {
     } finally {
       await this.unlinkIfPresent(temporary);
     }
+    if (!this.strictFiles) await this.setModeIfDifferent(path, 0o600);
     return this.loadAndValidateMasterKey(path);
   }
 
   private async readExistingMasterKey(path: string): Promise<Buffer> {
     await this.assertDirectoryMode();
-    try { return await this.loadAndValidateMasterKey(path); }
+    try {
+      if (!this.strictFiles) {
+        const info = await stat(path);
+        if ((info.mode & 0o777) !== 0o600) throw new KeyringInsecurePermissionsError('master key', 0o600, info.mode);
+      }
+      return await this.loadAndValidateMasterKey(path);
+    }
     catch (error) {
       if (isErrorCode(error, 'ENOENT')) throw new Error('Encrypted keyring master key is missing');
       throw error;
     }
   }
 
+  private async setModeIfDifferent(path: string, mode: number): Promise<void> {
+    if (((await stat(path)).mode & 0o777) !== mode) await chmod(path, mode);
+  }
+
   private async loadAndValidateMasterKey(path: string): Promise<Buffer> {
-    const masterKey = await this.readPrivateFile(path);
+    const masterKey = await this.readRecord(path);
     if (masterKey.length !== 32) {
       throw new Error('Encrypted keyring master key is corrupt');
     }

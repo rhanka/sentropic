@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 import type { ModelAccess, ModelRow } from '../types.js';
 import { TEXTS } from '../terminal/texts.js';
 import { createGateway, ModelProblem, type Gateway, type GatewayOptions } from './gateway.js';

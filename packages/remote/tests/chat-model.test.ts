@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { LIMIT, above, distinct, joined, projection, turnsOf } from '../src/ui/chat/model.ts';
 import type { Message } from '../src/ui/chat/model.ts';
 import type { ChatEvent } from '../src/ui/chat/reader.ts';
-import { saveReport, tape, weeklyReport } from './fixtures/ui/tape.ts';
+import { saveMenuTest, tape, menuReview } from './fixtures/ui/tape.ts';
 
 const read = (events: readonly ChatEvent[], model = projection()) => {
   for (const event of events) model.apply(event);
@@ -18,12 +18,12 @@ const told = (messages: readonly Message[]) => messages.map(({ role, blocks, end
 const keysOf = (messages: readonly Message[]) => messages.map(({ key }) => key);
 
 test('a turn is read in the order of its text and its tools', () => {
-  assert.deepEqual(told(read(weeklyReport()).messages), [
-    ['user', 'Fix the weekly total and show me the chart.'],
-    ['assistant', 'The export skips Monday. I’ll check the input and fix the date range.', 'Read completed', 'Edit completed',
-      'The seven days add up to 1,284 sales.', 'Bash failed', 'One test still expects six points.', 'Bash completed', 'All three checks passed.', 'stop'],
+  assert.deepEqual(told(read(menuReview()).messages), [
+    ['user', 'Fix the keyboard focus when the menu closes.'],
+    ['assistant', 'The menu loses focus on Escape. I’ll check which button opened it.', 'Read completed', 'Edit completed',
+      'The menu now restores focus to its trigger.', 'Bash failed', 'One test still expects focus on the first item.', 'Bash completed', 'All three checks passed.', 'stop'],
   ]);
-  assert.deepEqual(told(turnsOf(weeklyReport())), told(read(weeklyReport()).messages), 'an older page says the same');
+  assert.deepEqual(told(turnsOf(menuReview())), told(read(menuReview()).messages), 'an older page says the same');
 });
 
 test('the answer has its place before its first word, and a tool started earlier ends in its own place', () => {
@@ -62,7 +62,7 @@ test('an exact repeat changes nothing, and what does not follow stops the readin
 });
 
 test('what the feed says of itself is not a message, and follows no position', () => {
-  const model = read(weeklyReport());
+  const model = read(menuReview());
   const status = (sequence: number, data: object) => model.apply({ type: 'status', streamId: 'view:1', sequence, data } as ChatEvent);
   assert.ok(status(1, { state: 'capabilities', revision: 1 }));
   assert.ok(status(7, { state: 'delivery', inputId: 'a', disposition: 'applied' }));
@@ -72,9 +72,9 @@ test('what the feed says of itself is not a message, and follows no position', (
 });
 
 test('a permission is read with its outcome', () => {
-  const model = read(saveReport());
+  const model = read(saveMenuTest());
   const request = model.messages[1].blocks.at(-1)!;
-  assert.equal(request.type === 'permission' && request.target, 'reports/weekly.svg');
+  assert.equal(request.type === 'permission' && request.target, 'tests/menu-focus.spec.ts');
   const { version } = model.messages[1];
   model.apply({ type: 'status', streamId: 'other', sequence: 1, data: { state: 'approval_resolved', displayId: 'save', outcome: 'allow-once' } });
   assert.equal(request.type === 'permission' && request.outcome, 'allow-once');
@@ -82,10 +82,10 @@ test('a permission is read with its outcome', () => {
 });
 
 test('something missing before the first event is said once, where it is missing', () => {
-  assert.deepEqual(read(weeklyReport(), projection(true)).messages.map(({ gap }) => gap), [true, undefined]);
-  const [, , ...rest] = weeklyReport();
+  assert.deepEqual(read(menuReview(), projection(true)).messages.map(({ gap }) => gap), [true, undefined]);
+  const [, , ...rest] = menuReview();
   assert.equal(read(rest).messages[0].gap, true, 'a turn that starts in its middle');
-  assert.equal(read(weeklyReport()).messages[0].gap, undefined);
+  assert.equal(read(menuReview()).messages[0].gap, undefined);
 });
 
 test('a long conversation loses its oldest blocks first, and says so', () => {
@@ -122,7 +122,7 @@ test('a request that is too long keeps its start, which names its file, and says
 });
 
 test('a page that ends inside a turn is one turn with what follows, and the text on screen keeps its name', () => {
-  const events = weeklyReport();
+  const events = menuReview();
   const cut = events.findIndex(({ type, data }) => type === 'tool_call_result' && data.tool_call_id === 'test');
   const live = turnsOf(events.slice(cut));
   const names = live[0].blocks.map(({ key }) => key);
@@ -293,7 +293,7 @@ test('an answer that took the names on screen gives each of them once, and still
 });
 
 test('older pages that name the turn otherwise are one answer with it, and no name is given twice', () => {
-  const events = weeklyReport();
+  const events = menuReview();
   const other = (streamId: string, from: number, to: number) => turnsOf(events.slice(from, to).map((event) => ({ ...event, streamId })));
   const live = turnsOf(events.slice(40));
   const whole = [other('w', 0, 10), other('x', 10, 25), other('y', 25, 40), live];
@@ -306,13 +306,13 @@ test('older pages that name the turn otherwise are one answer with it, and no na
 });
 
 test('the same turns told again go on from what is on screen', () => {
-  const events = weeklyReport();
+  const events = menuReview();
   const model = read(events.slice(0, 12));
   assert.ok(model.continues(events));
   assert.ok(model.continues(events.slice(4, 14)));
   assert.equal(model.continues(events.slice(13)), false, 'a position is missing');
   assert.equal(model.continues([]), false);
-  assert.equal(model.continues(weeklyReport('other')), false);
+  assert.equal(model.continues(menuReview('other')), false);
   assert.equal(model.continues(events.map((event, index) => index === 3 ? { ...event, data: { delta: 'other' } } : event)), false);
-  assert.ok(model.continues([...events, ...weeklyReport('next')]), 'then another turn');
+  assert.ok(model.continues([...events, ...menuReview('next')]), 'then another turn');
 });

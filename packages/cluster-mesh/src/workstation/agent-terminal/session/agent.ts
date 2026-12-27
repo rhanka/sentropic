@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 import type { HandResult, SessionBlock, SessionMessage } from '../types.js';
 
 export type AgentBlock = Exclude<SessionBlock, { type: 'thinking' }>;

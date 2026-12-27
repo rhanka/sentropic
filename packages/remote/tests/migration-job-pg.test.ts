@@ -1,4 +1,4 @@
-import { exerciseEnrollment } from './fixtures/enrollment-pg.ts';
+import { exerciseEnrollment, exerciseRenewalWithoutControl } from './fixtures/enrollment-pg.ts';
 import { createIdentity, Workstation } from './interop-gate/h2a-workstation.ts';
 import { seedWorkspace } from './fixtures/identity-pg.ts';
 import { tab, workstation } from './fixtures/live/peers.ts';
@@ -8,17 +8,19 @@ import { after, test, type TestContext } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { systemClock } from '../src/broker/protocol.ts';
 import { WebSocket } from 'ws';
+import { canonicalBytes, encodeRecord, FrameDecoder } from '../src/server/jcs-wire.ts';
 import { once } from 'node:events';
 import pg from 'pg';
 import { readFileSync } from 'node:fs';
 import type { LiveRuntime } from './fixtures/live/runtime.ts';
 import { brokerClaimSql } from '../src/server/broker-generation.ts';
 import { fork } from 'node:child_process';
-import { createPrivateKey, createPublicKey } from 'node:crypto';
+import { createPrivateKey, createPublicKey, sign } from 'node:crypto';
 import { parse } from 'yaml';
 import { createWorkspaceAuthority } from '../src/server/workspace-verifier.ts';
-import { controlStateRestrictSql, controlStatePermitSql, PgControlStateStore } from '../src/server/control-state-store.ts';
+import { computeKeyFingerprint, controlStateRestrictSql, controlStatePermitSql, PgControlStateStore } from '../src/server/control-state-store.ts';
 import { createEnrollmentStore } from '../src/server/enrollment-store.ts';
+import { readStopAnswer } from '../src/ui/session-controls/kill.ts';
 import {
   migrationJobFixture, eventually, health, observingPage, orderId, password, recover, recoveryPage, skip,
 } from './fixtures/migration-job-pg.ts';
@@ -433,7 +435,6 @@ test('site stop is silent until close and the same share returns on retry after 
   assert.equal(await ready(), 503);
   const state = await recover(t, live, 'reactivate', beat);
   assert.equal(state.orderId, orderId);
-  await beat();
   const again = await workstation(t, live, ['s1']);
   const page = await tab(t, live, 's1');
   page.credit();
@@ -479,6 +480,70 @@ test('a passkey only renews a detached key for one fixed window within the origi
   assert.equal((await lookup())?.expiresAt, at + 1_000);
   at += 1_000;
   assert.equal(await lookup(), undefined, 'the passkey cannot extend the refresh deadline');
+});
+
+/** Asks the live trunk the link question, signed with the pinned key; answers its `link.state` or refusal code. */
+async function askLink(t: TestContext, live: LiveRuntime): Promise<string> {
+  const socket = new WebSocket(`ws://127.0.0.1:${live.publicPort}/trunk/v1`);
+  t.after(() => socket.terminate());
+  const decoder = new FrameDecoder();
+  return new Promise<string>((resolve, reject) => {
+    socket.on('error', reject);
+    socket.on('close', () => resolve('closed'));
+    socket.on('message', (data) => {
+      for (const frame of decoder.push(new Uint8Array(data as Buffer))) {
+        if (frame.t === 'hello') {
+          const { nonce, meshId, endpoint, tenantId, serverTime } = frame;
+          const asked = { nodeId: live.config.nodeId, enrolmentRef: live.config.enrollmentRef, protocolVersions: [1, 2], clientTime: Date.now() };
+          const signature = sign(null, canonicalBytes({ t: 'link.query', nonce, meshId, endpoint, tenantId, serverTime, ...asked }), live.privateKey);
+          socket.send(encodeRecord({ v: 1, t: 'link.query', ch: 0, s: 1, ...asked, signature: signature.toString('base64') }, 32_768));
+        } else if (frame.t === 'link.state') {
+          resolve(String(frame.state));
+          socket.close();
+        } else if (frame.t === 'err') resolve(String(frame.code));
+      }
+    });
+  });
+}
+
+test('the link question is clear only for the running generation that fenced its predecessor', { skip }, async t => {
+  await setup();
+  // A predecessor server still names generation 4 when this one starts.
+  await inspect(c => c.query("update remote.v1_control_state set broker_generation = 4, fenced_through_generation = 2, " +
+    "boot_id = 'old-server', run_state = 'running'"));
+  const { live, beat, activate } = await timedSite(t);
+  const store = live.controlState;
+  const row = async () => inspect(async c => (await c.query('select broker_generation, boot_id, fenced_through_generation from remote.v1_control_state')).rows[0]);
+  await beat();
+  const claimed = await row();
+  assert.equal(String(claimed.broker_generation), '5');
+  const owner = { brokerGeneration: 5, bootId: String(claimed.boot_id) };
+  const fingerprint = computeKeyFingerprint(createPublicKey(live.privateKey));
+  assert.ok(store.holdsLinkAuthority, 'the PostgreSQL store offers the proof');
+  assert.equal(await store.holdsLinkAuthority(owner, fingerprint), false, 'the predecessor is not fenced yet');
+  await activate();
+  assert.equal(String((await row()).fenced_through_generation), '4');
+  assert.equal(await store.holdsLinkAuthority(owner, fingerprint), true);
+  assert.equal(await askLink(t, live), 'clear');
+  assert.equal(await store.holdsLinkAuthority({ ...owner, bootId: 'old-server' }, fingerprint), false, 'another boot');
+  assert.equal(await store.holdsLinkAuthority({ ...owner, brokerGeneration: 4 }, fingerprint), false, 'an older generation');
+  for (const [doubt, sql] of [
+    ['a revoked key', "update remote.v1_control_state set revoked_node_fingerprints = array[$1]"],
+    ['a quarantine', 'update remote.v1_control_state set quarantined = true where $1::text is not null'],
+    ['a stop', 'update remote.v1_control_state set killed = true where $1::text is not null'],
+  ] as const) {
+    await inspect(c => c.query(sql, [fingerprint]));
+    assert.equal(await store.holdsLinkAuthority(owner, fingerprint), false, doubt);
+    await inspect(c => c.query("update remote.v1_control_state set revoked_node_fingerprints = '{}', quarantined = false, killed = false"));
+    assert.equal(await store.holdsLinkAuthority(owner, fingerprint), true, doubt + ' undone');
+  }
+  assert.equal(await store.holdsLinkAuthority(owner, 'AAAA-BBBB-CCCC-DDDD'), true, 'only its own key');
+  const failing = new PgControlStateStore({ pool: { query: async () => { throw new Error('statement timeout'); }, on() {} } as never });
+  assert.equal(await failing.holdsLinkAuthority(owner, fingerprint), false, 'a failed read proves nothing');
+  // Another server claims the generation. This one has not heard of it yet: never clear.
+  await inspect(c => c.query("update remote.v1_control_state set broker_generation = 6, boot_id = 'new-server'"));
+  assert.equal(await store.holdsLinkAuthority(owner, fingerprint), false);
+  assert.equal(await askLink(t, live), 'occupied');
 });
 
 for (const meshVersion of ['0.48.3', '0.48.5']) {
@@ -1172,3 +1237,126 @@ for (const [label, change, workspace] of [
     else await assert.rejects(tab(t, live, 's1'), /not-available/u);
   });
 }
+
+for (const denial of ['none', 'revoked', 'mesh-ban', 'corrupt-fingerprint', 'site-ban', 'lookup-throws'] as const) {
+  const outcome = denial === 'none' || denial === 'lookup-throws' ? 'a retryable 503' : '403';
+  test(denial === 'lookup-throws' ? 'a renewal lookup error is a retryable 503, never a ban'
+    : `renewal without the control row, ${denial === 'none' ? 'healthy key' : denial}: ${outcome}`, { skip }, async t => {
+    await setup();
+    await inspect(client => exerciseRenewalWithoutControl(t, client, { app: url(app), writer: url(writer) }, denial));
+  });
+}
+
+test('a release of an older site\'s unnumbered stop is unattributed and that stop shows no order', { skip }, async t => {
+  await setup();
+  await inspect(client => client.query("update remote.v1_control_state set broker_generation = 1, boot_id = 'boot-o', " +
+    "run_state = 'running', fenced_through_generation = 0"));
+  const store = new PgControlStateStore({ pool: new pg.Pool({ connectionString: url(app) }) });
+  t.after(() => store.close());
+  assert.equal(await store.load(), true);
+  const caller = { brokerGeneration: 1, bootId: 'boot-o' };
+  const key = 'f'.repeat(64);
+  await store.restrict('killed', { orderId: 'order-a', reason: 'owner-kill' });
+  const stopped = store.snapshot().stateGeneration;
+  assert.equal(store.snapshot().orderId, 'order-a');
+  assert.ok(store.snapshot().lastStop);
+  assert.deepEqual(await store.permit('reactivate', stopped, key, caller, 'release-a'), { ok: true, stateGeneration: stopped + 1 });
+  assert.equal(store.receipt('release-a')?.attributed, true);
+  // The older site writes only the latch and the generation.
+  await inspect(client => client.query('update remote.v1_control_state set killed = true, state_generation = state_generation + 1'));
+  assert.equal(await store.refresh(), true);
+  const legacy = store.snapshot();
+  assert.deepEqual([legacy.killed, legacy.persisted, legacy.stateGeneration], [true, true, stopped + 2]);
+  assert.equal(legacy.orderId, undefined);
+  assert.equal(legacy.lastStop, undefined);
+  assert.deepEqual(await store.permit('reactivate', stopped + 2, key, caller, 'release-b'), { ok: true, stateGeneration: stopped + 3 });
+  assert.equal(store.receipt('release-b')?.attributed, false);
+  // History is kept: both stop and release receipts stay in the row.
+  assert.deepEqual(['order-a', 'release-a', 'release-b'].map(id => store.receipt(id)?.outcome), ['applied', 'applied', 'applied']);
+  await store.restrict('killed', { orderId: 'order-c', reason: 'owner-kill' });
+  assert.equal(store.snapshot().orderId, 'order-c');
+  assert.deepEqual(await store.permit('reactivate', stopped + 4, key, caller, 'release-c'), { ok: true, stateGeneration: stopped + 5 });
+  assert.equal(store.receipt('release-c')?.attributed, true);
+});
+
+// Frozen restrictive statement of the older site d5e4dedd48 (upgrade lab OLD):
+// it sets the latch and the generation, without a receipt or a stop time.
+const oldSiteRestrictSql =
+  'update remote.v1_control_state set ' +
+  'killed = killed or $1, ' +
+  'quarantined = quarantined or $2, ' +
+  'recovery_required = recovery_required or $3, ' +
+  'overlap_observed = overlap_observed or $4, ' +
+  "revoked_node_fingerprints = (select coalesce(array_agg(distinct fp order by fp), '{}'::text[]) " +
+  'from unnest(remote.v1_control_state.revoked_node_fingerprints || $5::text[]) as fp), ' +
+  'state_generation = state_generation + 1, ' +
+  'updated_at = $6::timestamptz ' +
+  'where singleton_id = true ' +
+  'returning state_generation';
+
+test('lab step 4: an order released before an older site\'s stop is answered 409 and that stop shows no order', { skip }, async t => {
+  await setup();
+  const { live, clock, activate, beat, ready } = await timedSite(t);
+  await activate();
+  const receipts = async () => inspect(async c => (await c.query(
+    'select control_orders from remote.v1_control_state')).rows[0].control_orders as Record<string, Record<string, unknown>>);
+  const events = async () => inspect(async c => Number((await c.query(
+    'select count(*) from audit.events where op_id=$1', [orderId])).rows[0].count));
+  // 1. Order A stops the site, a passkey releases it, and its retry is refused.
+  const first = await stopOrder(live);
+  assert.equal(first.status, 200);
+  const stopped = Number((await first.json()).stateGeneration);
+  await recover(t, live, 'reactivate', beat);
+  assert.equal((await stopOrder(live)).status, 409);
+  assert.equal((await receipts())[orderId].generation, String(stopped));
+  const desk = await workstation(t, live, []);
+  // 2. The older site stops it again, unnumbered. The heartbeat brings it here.
+  await asRole(app, c => c.query(oldSiteRestrictSql, [true, false, false, false, [], new Date(clock.now()).toISOString()]));
+  await beat();
+  await desk.closed;
+  const legacy = live.controlState.snapshot();
+  assert.deepEqual([legacy.killed, legacy.persisted], [true, true]);
+  assert.equal(legacy.orderId, undefined);
+  assert.equal(legacy.lastStop, undefined);
+  assert.equal(await ready(), 503);
+  const page = await recoveryPage(t, live, 'reactivate');
+  assert.equal(page.state.orderId, undefined, 'the page shows an undated stop');
+  assert.equal(page.state.lastStop, undefined);
+  page.socket.terminate();
+  const busy = await workstation(t, live, ['s1'], 'err');
+  await busy.closed;
+  assert.deepEqual(busy.records(), [
+    { v: 1, s: 1, t: 'err', ch: 0, code: 'handshake_busy', retryable: true, retryAfterMs: 5000 },
+  ]);
+  // 3. Retrying A before recovery is lifted, fenced, and changes nothing.
+  const history = await receipts();
+  const audited = await events();
+  const retry = await stopOrder(live);
+  assert.equal(retry.status, 409);
+  const answer = await retry.json();
+  assert.deepEqual(answer, { code: 'order-lifted', orderId, fenced: true, persisted: false, enforced: false,
+    ok: false, stateGeneration: String(legacy.stateGeneration) });
+  // The page in production (fe75, unchanged here) retires A on this answer.
+  assert.equal(readStopAnswer(retry.status, answer, orderId), 'lifted');
+  assert.equal(live.controlState.snapshot().stateGeneration, legacy.stateGeneration);
+  assert.deepEqual(await receipts(), history);
+  assert.equal(await events(), audited);
+  // One passkey reopens. A stays lifted, now unfenced, and the release is unattributed.
+  await recover(t, live, 'reactivate', beat);
+  assert.equal(await ready(), 200);
+  const after = await stopOrder(live);
+  assert.equal(after.status, 409);
+  assert.deepEqual([(await after.json()).fenced], [false]);
+  const releases = Object.values(await receipts()).filter(r => r.operation === 'reactivate')
+    .sort((a, b) => Number(b.generation) - Number(a.generation));
+  assert.equal(releases[0].attributed, false);
+  assert.ok(Array.isArray(releases[0].resumeKeys) && releases[0].resumeKeys.includes(computeKeyFingerprint(live.config.publicKey)),
+    'the key detached by the older stop is kept for history');
+  await workstation(t, live, []);
+  // An otherwise expired link cannot use the unattributed release.
+  const at = clock.now();
+  const reader = createEnrollmentStore(live.config, url(app), { isReady: () => true, append: async () => {} }, () => at, () => {});
+  t.after(() => reader.close());
+  await asRole(app, c => c.query('update remote.cme_enrolments set link_auth_expires_at=$1', [new Date(at - 1_000).toISOString()]));
+  assert.equal(await reader.lookup(live.config.nodeId, live.config.enrollmentRef), undefined);
+});

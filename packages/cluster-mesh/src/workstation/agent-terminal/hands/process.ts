@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 import { spawn, type ChildProcess } from 'node:child_process';
 import { readFileSync, readdirSync } from 'node:fs';
 import { cleanOutput, maskText } from './text.js';
@@ -115,7 +116,7 @@ export function runProcess(request: ProcessRequest): Promise<ProcessEnd> {
     const onAbort = (): void => stop('stopped');
     child.stdout?.on('data', (part: Buffer) => { output.push(part); if (output.dropped === 0) names.push(part); });
     child.stderr?.on('data', (part: Buffer) => output.push(part));
-    child.stdio[3]?.on('data', (part: Buffer) => { 
+    child.stdio[3]?.on('data', (part: Buffer) => {
       if (status.length < 4096) status += part.toString('utf8');
       const pid = first ? 0 : Number(/"child-pid"\s*:\s*(\d+)/.exec(status)?.[1] ?? 0), stat = pid > 1 ? statOf(pid) : null;
       if (stat && !stat.dead) first = { pid, start: stat.start };

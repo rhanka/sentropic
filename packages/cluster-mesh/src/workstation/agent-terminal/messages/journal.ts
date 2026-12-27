@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 import type { PeerMessage, MailKey, MailState, SendIntent, SessionRecord } from '../types.js';
 
 export const mailKey = ({ box, from, id }: MailKey): string => JSON.stringify([box, from, id]);

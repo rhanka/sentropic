@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 import type { Hand } from '../types.js';
 import type { ClosedEnd, ClosedSpace } from './closed-space.js';
 import { Refusal, locate, type Folder } from './folder.js';

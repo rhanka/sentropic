@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 import { linkSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';

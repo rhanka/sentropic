@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync } from 'node:fs';
@@ -7,7 +8,7 @@ import { enabled, fixtureDir, nodeJson, read, ROOT, trainVersion } from './helpe
 
 const LOAD = `import { loadAgent } from '@sentropic/cluster-mesh/workstation/agent-terminal';
   console.log(JSON.stringify(await loadAgent().then((create) => ({ loaded: typeof create }), (error) => ({ refused: error.message }))));`;
-const REFUSAL = 'stp needs @sentropic/chat-core ^0.3.6, but 0.3.5 is installed beside cluster-mesh.';
+const REFUSAL = 'stp needs @sentropic/chat-core ^0.3.7, but 0.3.5 is installed beside cluster-mesh.';
 const installed = (fixture: string): string =>
   JSON.parse(read(join(fixtureDir(fixture), 'node_modules/@sentropic/chat-core/package.json'))).version as string;
 
@@ -22,7 +23,7 @@ describe.skipIf(!enabled)('stp and the installed chat-core', () => {
     // The folder of stp ends at the first `.git` above it: here, this fixture.
     mkdirSync(join(dir, '.git'), { recursive: true });
     const home = mkdtempSync(join(ROOT, 'stp-home-'));
-    const run = spawnSync(process.execPath, [join(dir, 'node_modules/@sentropic/cluster-mesh/dist/workstation/agent-terminal/cli.js'), '-p', 'hello'],
+    const run = spawnSync(process.execPath, [join(dir, 'node_modules/.bin/cluster-mesh-stp'), '-p', 'hello'],
       { cwd: dir, encoding: 'utf8', env: { PATH: process.env.PATH, HOME: home } });
     expect(run.stderr).toContain(REFUSAL);
     expect(run).toMatchObject({ status: 1, stdout: '' });

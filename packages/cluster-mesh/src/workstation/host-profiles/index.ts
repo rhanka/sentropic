@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 import { fileURLToPath } from 'node:url';
 
 type Host = {
@@ -30,8 +31,7 @@ export type ProfileConfig = { readonly profile: CliProfile; readonly command: st
 export type H2aRunProfile = { [K in CliProfile]: (typeof HOST_PROFILES)[K] extends { mcpRun: true } ? K : never }[CliProfile];
 
 export const CLI_PROFILES: readonly CliProfile[] = Object.freeze(Object.keys(HOST_PROFILES) as CliProfile[]);
-export const H2A_RUN_PROFILES = Object.freeze(CLI_PROFILES.filter((name): name is H2aRunProfile =>
-  (HOST_PROFILES[name] as Host).mcpRun === true));
+export const H2A_RUN_PROFILES = Object.freeze(['claude', 'codex', 'agy', 'muse', 'vibe'] as const satisfies readonly H2aRunProfile[]);
 
 const aliases: Readonly<Record<string, CliProfile>> = {
   'claude-code': 'claude',

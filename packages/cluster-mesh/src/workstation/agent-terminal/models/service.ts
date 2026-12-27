@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 import { randomBytes } from 'node:crypto';
 import { lstatSync } from 'node:fs';
 import { unlink } from 'node:fs/promises';
@@ -10,7 +11,7 @@ import { startGatewayHost } from '@sentropic/llm-gateway/node';
 import { launchContract, MISTRAL_TRANSPORT, OWNER } from './policy.js';
 
 export async function startStpModelService(stateDir: string, providerFetch?: typeof fetch) {
-  const keyring = new EncryptedFileKeyring(join(stateDir, 'keyring'));
+  const keyring = new EncryptedFileKeyring(join(stateDir, 'keyring'), { strictFiles: true });
   const mesh = createLlmMeshFacade({ mode: 'cli', keyring,
     configResolver: { async resolveConfig() { throw new Error('stp requires a direct API key'); } } });
   const runtime = createLlmMesh({ registry: createProviderRegistry([

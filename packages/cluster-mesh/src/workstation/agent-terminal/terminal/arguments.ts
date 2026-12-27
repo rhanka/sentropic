@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 import { TEXTS } from './texts.js';
 
 export type ApprovalMode = 'auto' | 'ask' | 'yolo';

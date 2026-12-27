@@ -144,7 +144,7 @@ describe('conversation agreement', () => {
     try {
       const options = { ...where, root: sandbox.root, session: share.sid, confirm: 'on', liveChat: true,
         readNativeInventory: async () => ({ complete: true, sessions: [{ id: 'demo', generation: 'g1',
-          incarnation: 'i1', status: 'running' as const, socketPath: '/nowhere' }] }) };
+          incarnation: 'i1', status: 'running' as const, socketPath: '/nowhere', cliHost: 'claude' as const }] }) };
       expect((await runRemoteControlVerbAsync('on', { ...options, isInteractive: false })).ok).toBe(false);
       expect(open).not.toHaveBeenCalled();
       expect((await runRemoteControlVerbAsync('on', { ...options, isInteractive: true })).ok).toBe(true);
@@ -157,7 +157,7 @@ describe('conversation agreement', () => {
   it('is asked by `remote on` with live chat only, and a refusal changes nothing', async () => {
     const { sandbox, where, share, allowed } = setup();
     const inventory = async () => ({ complete: true, sessions: [{ id: 'demo', generation: 'g1', incarnation: 'i1',
-      status: 'running' as const, socketPath: '/nowhere' }] });
+      status: 'running' as const, socketPath: '/nowhere', cliHost: 'claude' as const }] });
     const ask = vi.fn(async () => 'refused' as 'refused' | 'accepted');
     const on = (liveChat: boolean) => runRemoteControlVerbAsync('on', { ...where, root: sandbox.root, session: share.sid,
       isInteractive: true, confirm: 'on', liveChat, askConversation: ask, readNativeInventory: inventory });
@@ -174,3 +174,12 @@ describe('conversation agreement', () => {
     expect(await allowed(readShareOptIn({ ...where, sid: share.sid })!.shareRevision)).toBe(true);
   });
 });
+
+it.each(['codex', 'gemini', 'agy', 'vibe', 'muse', 'opencode'] as const)(
+  'a saved Claude grant leaves the terminal shared and gives %s no conversation consent', async tool => {
+    const { sandbox, where, share, opt } = setup();
+    const revision = opt();
+    expect(await isConversationAllowed({ ...where, ...share, root: sandbox.root, shareRevision: revision, tool })).toBe(false);
+    expect(readShareOptIn({ ...where, sid: share.sid })?.shareRevision).toBe(revision);
+  }
+);

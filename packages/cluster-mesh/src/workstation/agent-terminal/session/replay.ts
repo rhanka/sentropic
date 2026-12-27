@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 import { randomBytes, randomUUID } from 'node:crypto';
 import { visible } from '../terminal/visible.js';
 import type { SessionMessage } from '../types.js';

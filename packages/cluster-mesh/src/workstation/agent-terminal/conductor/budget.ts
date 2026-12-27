@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 import { HOUR } from '../session/conversation.js';
 import type { Exchange, Work } from '../types.js';
 

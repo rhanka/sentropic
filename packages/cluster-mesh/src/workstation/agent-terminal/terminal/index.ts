@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 import { uncertain } from '../messages/dispatch.js';
 import { delivery, LOOK_MS } from '../messages/delivery.js';
 import { mailKey } from '../messages/journal.js';

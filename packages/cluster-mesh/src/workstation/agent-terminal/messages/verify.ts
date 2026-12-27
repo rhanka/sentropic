@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 import type { H2AEnvelope } from '../../local/h2a/types.js';
 import { ownEnvironment, type Env } from './environment.js';
 

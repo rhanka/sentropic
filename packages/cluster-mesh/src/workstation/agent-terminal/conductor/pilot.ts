@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 import { spawn } from 'node:child_process';
 import { lstatSync } from 'node:fs';
 import { join } from 'node:path';
@@ -20,6 +21,7 @@ export const claimed = (state: string, job: Review) => !!lstatSync(claim(state, 
 
 export async function pilot(job: Review, brief: string, folder: string, env: NodeJS.ProcessEnv,
   signal: AbortSignal, screen: Pick<Screen, 'line'>) {
+  signal.throwIfAborted();
   const cli = fileURLToPath(new URL('../../lane-pilot/cli.js', import.meta.url));
   const child = spawn(process.execPath, [cli, '_stp', '--profile', 'stp', '--name', job.id, '--conductor', label,
     '--repo-root', folder, '--worktree', job.worktree, '--model', job.model, '--max-turns', String(job.turns),

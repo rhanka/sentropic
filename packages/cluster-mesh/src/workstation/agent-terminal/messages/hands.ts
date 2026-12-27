@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 import { defineHand, result } from '../hands/hand.js';
 import { visibleLine } from '../terminal/visible.js';
 import type { MessageClient, Session } from '../types.js';

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 import { Refusal } from '../hands/folder.js';
 import { defineHand, result } from '../hands/hand.js';
 import { checkText, dispatch } from '../messages/dispatch.js';

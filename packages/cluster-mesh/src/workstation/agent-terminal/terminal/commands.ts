@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 import type { Conductor } from '../conductor/index.js';
 import type { Memory } from '../memory/index.js';
 import { checkText, dispatch } from '../messages/dispatch.js';

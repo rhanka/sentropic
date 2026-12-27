@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 /** Types shared by the parts of `stp`: session, hands, approval, terminal, models, memory, messages. */
 import type { LoopBudget } from './repeat/budget.js';
 

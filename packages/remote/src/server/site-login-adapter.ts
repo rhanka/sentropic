@@ -27,7 +27,7 @@ export interface SiteLoginAdapterOptions {
   readonly audit: BrokerAudit;
   readonly kill?: (options: { readonly orderId: string; readonly revokeKey: boolean; readonly siteSessionId: string }) =>
     Promise<KillWireResult | void> | KillWireResult | void;
-  readonly onLogout?: (siteSessionId: string) => void;
+  readonly onLogout?: (siteSessionId: string, expiresAt: number) => void;
   /** Set true when control routes mount `/api/v1/kill` separately. */
   readonly mountKillRoute?: boolean;
 }
@@ -119,7 +119,7 @@ export function createSiteLoginAdapter(options: SiteLoginAdapterOptions): SiteLo
           }
           const session = await verifyOwnerSession(request);
           if (session) {
-            try { options.onLogout?.(session.siteSessionId); } catch { /* Best-effort teardown. */ }
+            try { options.onLogout?.(session.siteSessionId, session.expiresAt); } catch { /* Best-effort teardown. */ }
           }
         }
         await next();

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 import type { ModelRow, PeerSession, SessionRow, Status } from '../types.js';
 
 /** Every text that the owner reads. One object, so that a French one can be added beside it. */

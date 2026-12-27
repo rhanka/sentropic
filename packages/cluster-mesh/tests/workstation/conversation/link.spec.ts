@@ -8,29 +8,32 @@ import { answer, turnEnd, user } from './fixtures.js';
 import { shared, until } from './broker.js';
 
 describe('conversation over the workstation link', () => {
-  it('keeps the same terminal and conversation during missed lists until withdrawal', async () => {
-    const { broker, watch, claude, catalogue, readNativeInventory, replay, native, sid, where } = await shared(true);
+  it('keeps the terminal open but withholds pinned Claude updates during missed lists until withdrawal', async () => {
+    const { broker, watch, claude, catalogue, readNativeInventory, replay, native, sid, where, revision } =
+      await shared(true, { name: 'Synthetic terminal', status: 'idle', pinnedAnonymous: true });
     watch();
     await until(() => broker.of('sx.event').length === 4);
-    const first = broker.of('sx.event')[0]!;
     readNativeInventory.mockClear().mockResolvedValue({ complete: false, sessions: [] });
     await until(() => readNativeInventory.mock.calls.length >= 3);
-    expect(catalogue.getProjection()?.rows[0]?.operable).toBe(true);
+    expect(catalogue.getProjection()?.rows[0]).toMatchObject({ operable: true, host: 'claude', shareRevision: revision });
+    expect(await catalogue.conversationAllowed(sid, revision, native.generation, native.incarnation)).toBe(false);
+    claude.append(user('u2', 'go'), answer('a2', 'withheld while the owner is missing'), turnEnd('e2'));
     native.latestSeq = 1;
     replay.chunks.push({ seq: 1, data: 'still here' });
     broker.say({ t: 'credit', ch: 2, receivedThroughSeq: 0, receivedThroughBytes: 0,
       sendLimitSeq: 8, sendLimitBytes: 131_072 });
-    claude.append(user('u2', 'go'), answer('a2', 'continuing'), turnEnd('e2'));
-    await until(() => broker.of('term.out').length === 1 && broker.of('sx.event').length === 7);
-    expect(broker.of('sx.event').at(-1)).toMatchObject({ producer: first.producer, cliSeq: 7 });
+    await until(() => broker.of('term.out').length === 1);
+    expect(broker.of('term.out')[0]).toMatchObject({ ch: 2, sid });
+    expect(broker.of('sx.event')).toHaveLength(4);
     expect(broker.of('term.opened')).toHaveLength(1);
+    expect(broker.of('term.close')).toHaveLength(0);
     expect(broker.of('cat.delta')).toHaveLength(0);
     expect(clearShareOptIn(sid, where).ok).toBe(true);
     claude.append(user('u3', 'WITHDRAWN'));
     await until(() => broker.of('term.close').length === 1);
     expect(broker.of('err')).toMatchObject([{ ch: 2, code: 'excluded', retryable: false }]);
     await until(() => broker.of('cat.delta').some(record => record.removes.includes(sid)));
-    expect(broker.of('sx.event')).toHaveLength(7);
+    expect(broker.of('sx.event')).toHaveLength(4);
   });
 
   it.each([false, true])('closes only the expired channel and permits a fresh open (credit=%s)', async credit => {

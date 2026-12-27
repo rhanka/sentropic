@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 import { isProtectedLocalPath } from '../../../live/protected-payload.js';
 
 const SECRET_FOLDERS = new Set(['.ssh', '.gnupg', '.aws', '.kube', '.azure', '.gcloud', '.password-store']);

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 import { describe, expect, it } from 'vitest';
 import { createApprover, openOwnerTerminal, ownerAbsent, parentsOf, type OwnerTerminal } from '../../../../src/workstation/agent-terminal/approval/index.js';
 import type { Preview } from '../../../../src/workstation/agent-terminal/types.js';

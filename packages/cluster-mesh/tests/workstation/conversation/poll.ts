@@ -6,7 +6,7 @@ import type { ConversationChannel } from '../../../src/workstation/conversation/
 import { LiveTextFiles } from '../../../src/workstation/conversation/live-files.js';
 import { findClaudeSession, type ClaudeSession } from '../../../src/workstation/conversation/claude-session.js';
 import { ConversationStream } from '../../../src/workstation/conversation/stream.js';
-import { fakeClaude, SESSION, user } from './fixtures.js';
+import { fakeClaude, liveProof, SESSION, user } from './fixtures.js';
 
 // Drive exactly one poll per step, without real waits or a running CLI.
 export async function opened(limit = 8, first: string | null = user('u', 'go'), live = false, sendWaitNotices = false,
@@ -65,7 +65,7 @@ export async function waiting(limit = 8, enabled = true, first = user('u', 'go',
   const dir = join(claude.env.HOME, '.config', 'sentropic', 'live-text');
   const path = (ext: string) => join(dir, SESSION + '.' + ext);
   const put = (extra = {}, request = {}) => writeFileSync(path('ask'), JSON.stringify({
-    v: 1, source: 'claude-code', session: SESSION, since: at, at, asks: [{ ...ask, ...request }], ...extra,
+    v: 1, source: 'claude-code', session: SESSION, ...liveProof(claude), since: at, at, asks: [{ ...ask, ...request }], ...extra,
   }), { mode: 0o600 });
   const status = (extra = {}) => claude.setSession({
     status: 'waiting', statusUpdatedAt: at, waitingFor: 'permission prompt', ...extra,

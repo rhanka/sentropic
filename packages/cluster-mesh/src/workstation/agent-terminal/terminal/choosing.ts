@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 import { chooseStart, keepModel, usable } from '../models/config.js';
 import type { Models } from '../models/index.js';
 import type { ModelRow, SessionStore } from '../types.js';

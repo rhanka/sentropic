@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 type Op = readonly [kind: ' ' | '-' | '+', line: string];
 
 /** Above this product, a changed zone is shown as removed then added: the same change, in more lines. */

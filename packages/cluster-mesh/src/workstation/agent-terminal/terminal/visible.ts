@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 /** What a terminal obeys or does not show: controls, direction, zero width, fillers, tags, half characters. */
 const HIDDEN = /(?![\n\t])[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u3164\uffa0]|\udb40[\udd00-\uddef]/gu;
 

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 import { maskSecretText } from '../../../live/protected-payload.js';
 
 /** Text without the known secret forms. A private key hides the whole text, as its body has no form of its own. */

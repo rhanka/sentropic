@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.38.22
+
+- Support owner-scoped direct Mistral API key enrollment and exact-model routing for stp.
+
+## 0.38.21
+
+- Relicense the package under Apache-2.0 and include the release notice.
+
 ## Unreleased
 
 - 0.38.20: Add Gemini 4 Helium (`gemini-4-helium`, label `Gemini 4 Helium`) on provider `gemini` for both the direct Gemini API (`createLlmMesh` + `GeminiAdapter`, matching Google's `models/gemini-4-helium`) and the `cloud-code` transport (owner requests 2026-12-19). Cloud Code `fetchAvailableModels` announces the effort-suffixed wire ids `gemini-helium-low`, `-medium`, `-high`, `-xhigh` (agy display name `Gemini Helium (Medium)` for the medium tier) with `maxTokens: 1048576` and `maxOutputTokens: 262144`, used here as `contextWindowTokens` / `maxOutputTokens`; pricing is left unset because no verified price source exists in this repository. `gemini-helium` stays a routing alias of `gemini-4-helium` in `routing-targets.ts` (effort suffixes remain routing controls) and the Cloud Code wire base id inside `CloudCodeRuntimeClient`. `supportedEfforts` is `['low', 'medium', 'high', 'xhigh']`, and `gemini-helium` joins `CLOUD_CODE_XHIGH_MODEL_IDS`, so `xhigh` and `max` go to `-xhigh` on the wire like Neon and Hydrogen for both `gemini-4-helium` and `gemini-helium`. The canonical id is added to both provider registries, the verified Cloud Code model list of `LocalAccountTransportService`, and the model-equivalence council exclusions (regenerated digest). Gemini 4 Hydrogen stays in the catalog, Mistral 5 Nano (`0.38.19`) is untouched, and no `claude-*` alias row is repointed: the Sonnet 5.5 and Haiku 5.5 cloud slots still serve `gemini-4-hydrogen`.

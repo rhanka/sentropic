@@ -4,7 +4,7 @@
   "private": true,
   "description": "Joint host: one process, one thread for Pages and one for Remote. No npm dependency of its own.",
   "type": "module",
-  "license": "MIT",
+  "license": "Apache-2.0",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/rhanka/sentropic.git",

@@ -76,4 +76,11 @@ refresh-lazy-package-lock:
 	@$(LAZY_PACKAGE_RUN) sh -lc 'set -eu; REFRESH_LOCK=1 sh tests/packaging/prepare.sh /tmp/lazy-package'
 
 check-train-lock-integrity:
-	@$(LAZY_PACKAGE_RUN) node tests/packaging/check-lock-integrity.mjs registry tests/packaging/fixtures/selected/package-lock.json $(REQUIRE_PUBLISHED)
+	$(LAZY_SIBLING_CHECK)
+	@$(LAZY_PACKAGE_RUN) sh -ec 'lock=tests/packaging/fixtures/selected/package-lock.json; \
+		if [ -n "$$${CLUSTER_MESH_SIBLING_RECEIPTS:-}" ]; then \
+			siblings="$$(mktemp -d)"; \
+			node tests/packaging/siblings.mjs verify "$$CLUSTER_MESH_SIBLING_RECEIPTS" "$$siblings"; \
+			set -- --siblings "$$siblings" "$$@"; \
+		fi; \
+		node tests/packaging/check-lock-integrity.mjs registry "$$lock" "$$@"' sh $(REQUIRE_PUBLISHED)

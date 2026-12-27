@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 import { masked } from '../session/mask.js';
 import type { Keyboard } from '../terminal/keyboard.js';
 import type { Schedule, Screen, Session, TurnEnd } from '../types.js';

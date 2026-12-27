@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 import { BASH_TIMEOUT_MS } from '../hands/bash.js';
 import type { Approver, Hand, HandResult, LineKind, Loop, MemoryClient, ModelAccess, ModelRow, Screen, Session,
   Spent, TurnEnd } from '../types.js';

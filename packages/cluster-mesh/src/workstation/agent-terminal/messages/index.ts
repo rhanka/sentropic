@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 import { basename } from 'node:path';
 import { findProgram } from '../../local/module-process.js';
 import { ownEnvironment, type Env } from './environment.js';
@@ -92,6 +93,7 @@ export function createMessages(options: MessagesOptions): Messages {
 
   async function unread(box: string, seen?: ReadonlySet<string>) {
     const { envelopes } = await call('h2a_inbox', () => ({ action: 'read', instance: box }));
+    if (!Array.isArray(envelopes)) throw new MessageProblem(TEXTS.messagesUnreadable);
     return list(envelopes).flatMap(envelope => {
       const id = text(envelope.id), from = text(record(envelope.actor).instance);
       if (!id || seen?.has(mailKey({ box, from, id }))) return [];
@@ -123,12 +125,15 @@ export function createMessages(options: MessagesOptions): Messages {
       }));
     },
     async seat(): Promise<Seat> {
-      const { conductor: holder, expiresAt, reason } = await call('h2a_conductor', () => ({ workspacePath: options.folder }));
-      if (holder === undefined || (holder === null && text(reason))) throw new MessageProblem(TEXTS.seatUnknown(text(reason) || 'no answer'));
-      return { mine: text(holder) !== '' && holder === instance, holder: text(holder) || null, until: text(expiresAt) || null };
+      const { conductor: holder, live, expiresAt, reason } = await call('h2a_conductor', () => ({ workspacePath: options.folder }));
+      if (typeof live !== 'boolean' || (holder !== null && !text(holder)) || (holder === null && text(reason))) {
+        throw new MessageProblem(TEXTS.seatUnknown(text(reason) || 'no answer'));
+      }
+      return { mine: live && holder === instance && holder !== null, holder: text(holder) || null, until: text(expiresAt) || null };
     },
     async send(to, message) {
-      const answer = await call('h2a_send', () => ({ to, message }));
+      // The conductor reads the local h2a inbox and validates signatures against that store.
+      const answer = await call('h2a_send', () => ({ to, message, backend: 'local' }));
       const id = text(record(answer.envelope).id);
       if (answer.ok !== true || !id.trim()) throw new MessageProblem(TEXTS.messagesUnreadable);
       return id;

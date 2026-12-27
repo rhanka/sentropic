@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 import type { Approver, Hand, HandResult, LineKind, Session } from '../types.js';
 import { masked } from './mask.js';
 

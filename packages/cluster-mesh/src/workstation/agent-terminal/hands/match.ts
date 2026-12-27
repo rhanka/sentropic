@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 import { Script, createContext } from 'node:vm';
 import { Refusal } from './folder.js';
 

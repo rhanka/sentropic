@@ -1,12 +1,15 @@
+// SPDX-License-Identifier: Apache-2.0
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { constants, lstatSync, readFileSync } from 'node:fs';
 import { lstat, mkdir, open, realpath, unlink, writeFile } from 'node:fs/promises';
+import { findPackageJSON } from 'node:module';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { GatewayControlClient } from '@sentropic/llm-gateway/node/control-client';
 import type { AccountPublic } from '@sentropic/llm-mesh/enrollment';
+import { satisfiesRange } from '../../../modules/semver.js';
 import { inside } from '../hands/folder.js';
 import { parseLinuxProcStatStartTime } from '../../run-proof/os-evidence.js';
 
@@ -30,6 +33,10 @@ interface Connection {
 const START_MS = 15_000;
 const SESSION_MS = 5 * 60_000;
 const REFRESH_MARGIN_MS = 30_000;
+const MODEL_PEERS = [
+  ['@sentropic/llm-mesh', '^0.38.22'],
+  ['@sentropic/llm-gateway', '^0.26.6'],
+] as const;
 
 export class ModelProblem extends Error {}
 
@@ -88,6 +95,14 @@ export function createGateway(options: GatewayOptions): Gateway {
   }
 
   async function start(): Promise<Connection> {
+    for (const [name, range] of MODEL_PEERS) {
+      let path: string | undefined;
+      try { path = findPackageJSON(name, import.meta.url); } catch { /* optional peer is absent */ }
+      const version = path ? JSON.parse(readFileSync(path, 'utf8')).version as string : undefined;
+      if (!version || !satisfiesRange(version, range)) {
+        throw new ModelProblem(`stp needs ${name} ${range} beside cluster-mesh (found ${version ?? 'none'})`);
+      }
+    }
     const deadline = Date.now() + START_MS;
     await mkdir(directory, { recursive: true, mode: 0o700 });
     checkServiceDirectory(directory);

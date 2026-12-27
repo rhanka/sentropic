@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 import { expect, it } from 'vitest';
 import { MistralKeyEnrollmentProvider } from '../../src/enrollment/mistral-key.js';
 import { createLlmMeshFacade } from '../../src/service/facade.js';

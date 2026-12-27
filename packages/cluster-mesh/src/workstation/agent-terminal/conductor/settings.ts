@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 import { ownerList, type OwnerList } from './list.js';
 import type { Env } from '../messages/environment.js';
 import { TEXTS } from '../terminal/texts.js';

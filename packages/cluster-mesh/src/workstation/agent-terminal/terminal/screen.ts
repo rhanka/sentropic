@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 import type { Approver, LineKind, Screen, Status } from '../types.js';
 import { TEXTS } from './texts.js';
 import { visible, visibleLine } from './visible.js';

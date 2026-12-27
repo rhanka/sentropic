@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 import { createAgentSession } from '../../../../chat-core/src/agent.js';
 import * as terminal from '../../../src/workstation/agent-terminal/index.js';
 import { EventEmitter } from 'node:events';

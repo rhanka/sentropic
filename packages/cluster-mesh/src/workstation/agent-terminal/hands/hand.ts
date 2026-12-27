@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 import { createHash } from 'node:crypto';
 import type { Hand, HandResult, Preview, Verdict } from '../types.js';
 import { Refusal, explain } from './folder.js';

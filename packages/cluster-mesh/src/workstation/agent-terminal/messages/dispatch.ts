@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 import { randomUUID } from 'node:crypto';
 import { Refusal } from '../hands/folder.js';
 import { TEXTS } from '../terminal/texts.js';

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 import { delivery, LOOK_MS } from '../messages/delivery.js';
 import { mailKey } from '../messages/journal.js';
 import type { Messages } from '../messages/index.js';

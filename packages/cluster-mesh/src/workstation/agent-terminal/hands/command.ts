@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 import { BASH_TIMEOUT_MS } from './bash.js';
 import type { ClosedSpace } from './closed-space.js';
 import { Refusal } from './folder.js';

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 import { dirname } from 'node:path';
 import { loadAgent } from './index.js';
 import { gatewayIdleMs } from './models/config.js';

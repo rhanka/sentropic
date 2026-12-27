@@ -269,4 +269,4 @@ A brand-new package requires a one-shot bootstrap:
 
 ## License
 
-MIT — see `LICENSE`.
+Apache-2.0. See [LICENSE](LICENSE).

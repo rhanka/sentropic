@@ -1,6 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
 import { lstatSync, opendirSync, realpathSync } from 'node:fs';
 import { resolve, posix } from 'node:path';
-import type { Bash, BashOptions, IFileSystem, OverlayFsOptions } from '@sentropic/bash';
+import { loadBash, type IFileSystem } from './bash-port.js';
 import { loadWorkstationPolicy } from '../../lane-pilot/policy.js';
 import type { ClosedSpaceOptions } from './closed-space.js';
 import { at, inside, locate, MAX_FILE_BYTES, readInside, Refusal, withDirectory, type Folder } from './folder.js';
@@ -13,12 +14,7 @@ const COPY_ENTRIES = 4096;
 const MAX_MEMORY = 32 * 1024 * 1024;
 type Volume = { fs: IFileSystem; files: Set<string>; paths: Set<string>; directoryMetadata: Map<string, { mode?: number; mtime?: Date }> };
 
-type BashPackage = {
-  Bash: new (options: BashOptions) => Pick<Bash, 'exec'>;
-  OverlayFs: new (options: OverlayFsOptions) => IFileSystem;
-};
-
-const loadBash = (): Promise<BashPackage> => import('@sentropic/bash');
+type BashPackage = Awaited<ReturnType<typeof loadBash>>;
 const denied = (): never => {
   throw Object.assign(new Refusal('EACCES: path is outside the bash workspace or protected'), { code: 'EACCES' });
 };

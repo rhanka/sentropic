@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+// SPDX-License-Identifier: Apache-2.0
 import { checkNodeRuntimeVersion } from '../lane-pilot/runtime-pin.js';
 
 const node = checkNodeRuntimeVersion();

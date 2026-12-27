@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 import type { ConsentTtyPort } from '../../consent/tty-prompt.js';
 import { openPosixControllingTty } from '../../consent/tty-posix.js';
 

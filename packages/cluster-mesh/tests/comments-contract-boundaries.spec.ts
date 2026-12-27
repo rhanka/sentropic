@@ -78,7 +78,7 @@ export const EXPECTED_M1_CORPUS_COUNT = 29;
 // re-exports the grammar from the root, bumping the manifest to 0.5.0.
 const collectLiveCorpusPins = (): Readonly<Record<string, string>> => ({
   ...collectM1CorpusPins(),
-  'packages/comments/package.json': 'd880b3316014096b08db8a0f3390e111c596e94f7889a7f8f688e7dada9dc7ea',
+  'packages/comments/package.json': '67bf823dcc18d0c6189020b6ed0592554e2ebff1af2245742afd1d14fe5610ca',
   'packages/comments/src/index.ts': '93e249b41de51d8842f94bdb353d02340a61d96b46a3f859a0cce4ff7a6293b5',
   'packages/comments/tests/conformance/comments-conformance.ts': 'cb7b67853f5f0e9ef449631b92cacadfe809f8347242d9e85475a116de720833',
   'packages/comments/tests/annotation-revisions.spec.ts': '266933a0f1280e7600af0ccd0f2717e9c9653dabf31154fe0c7a9ee2611a21b5',
@@ -199,8 +199,9 @@ const readManifest = (): Record<string, unknown> =>
 describe('C0 exit proof: Frozen-M1 preservation', () => {
   it('accepts only the pinned dependency migration and rejects export drift or downgrade', () => {
     const text = readFileSync(resolve(REPO_ROOT, 'packages/comments/package.json'), 'utf8')
-      .replace('"version": "0.5.0"', '"version": "0.4.0"')
-      .replace('"version": "0.4.0"', '"version": "0.3.3"')
+      .replace('"version": "0.5.1"', '"version": "0.3.3"')
+      .replace('"license": "Apache-2.0"', '"license": "MIT"')
+      .replace('    "NOTICE",\n', '')
       .replace('    "spec/plain-v1.txt",\n', '')
       .replace(
         ',\n    "./decision-answer": {\n      "types": "./dist/decision-answer/index.d.ts",\n      "import": "./dist/decision-answer/index.js"\n    }',

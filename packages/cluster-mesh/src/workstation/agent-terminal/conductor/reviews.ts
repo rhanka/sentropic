@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 import { loopBudget, loopLimits } from '../repeat/budget.js';
 import { inFrench } from '../repeat/text.js';
 import { sessionDirectory } from '../session/store.js';

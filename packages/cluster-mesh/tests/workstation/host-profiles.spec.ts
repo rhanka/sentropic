@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 import { expect, it } from 'vitest';
 import {
   CLI_PROFILES, HOST_PROFILES, H2A_RUN_PROFILES, coerceCliProfileName, gatewayModeForProfile,
@@ -23,7 +24,7 @@ it('starts the packaged stp entry with Node and accepts conductor on either side
   expect(readArguments(['--conductor', '--conductor'])).toMatchObject({ do: 'wrong' });
   expect(readArguments(['-p', '--conductor'])).toEqual({ do: 'answer', text: '--conductor' });
   expect(gatewayModeForProfile('stp', 'gateway')).toBe('direct');
-  expect(H2A_RUN_PROFILES).toEqual(['codex', 'claude', 'agy', 'vibe', 'muse']);
+  expect(H2A_RUN_PROFILES).toEqual(['claude', 'codex', 'agy', 'muse', 'vibe']);
 });
 
 it('preserves h2a command, argument and resume fields for every shared profile', () => {

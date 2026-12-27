@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 import type { Hand, Session, Spent, Status, TurnEnd, TurnOrigin } from '../types.js';
 
 export interface AutomaticTurn { readonly text: string; readonly origin: TurnOrigin }

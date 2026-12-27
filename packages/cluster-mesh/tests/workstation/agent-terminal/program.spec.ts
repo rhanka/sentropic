@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 import { createAgentSession } from '../../../../chat-core/src/agent.js';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';

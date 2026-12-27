@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 export type Env = Readonly<Record<string, string | undefined>>;
 
 /** What another agent or session put there would give its identity to our child programs. */
