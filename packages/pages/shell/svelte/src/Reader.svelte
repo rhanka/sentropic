@@ -2,8 +2,8 @@
   import ReviewCapture from './selection/ReviewCapture.svelte';
   import { onMount, tick, untrack } from 'svelte';
   import { get } from 'svelte/store';
-  import { Alert, Button, REVIEW_LABELS_FR, CommentComposer, CommentLayer, formatAnchorLabel, Notification, type CommentLayerComposerContext, type CommentLayerCreatePayload, type CommentLayerFrameSource, type ReviewMode } from '@sentropic/design-system-svelte';
-  import type { AnchorPayload } from '@sentropic/design-system-review-core';
+  import { Alert, Button, REVIEW_LABELS_FR, CommentComposer, CommentLayer, Notification, type CommentLayerComposerContext, type CommentLayerCreatePayload, type CommentLayerFrameSource, type ReviewMode } from '@sentropic/design-system-svelte';
+  import { readerAnchorLabel } from './comment-labels.ts';
   import type { Account, ReaderGate } from '../../../core/src/ports/pages.ts';
   import { artifactId, grantPageConsent, loginUrl, pageError, pages, requestCode, requestStatus, siteLogin } from './api.ts';
   import { locale, translate } from './locale.ts';
@@ -147,17 +147,6 @@
       reviewMode = 'review';
     });
   });
-  // Human anchor label for the composer quote: element anchors minted on a
-  // block without data-anchor-id carry only a CSS path (`p:nth-of-type(1)`),
-  // which must never reach the reader. Keep named blocks identifiable in
-  // both pins and the composer when the DS defaults to a generic block kind.
-  function readerAnchorLabel(anchor: AnchorPayload | null): string {
-    if (anchor?.t === 'element') {
-      if (anchor.aid === 'heading') return get(translate)('Titre de la page', 'Page heading');
-      return get(translate)('Bloc sélectionné', 'Selected block');
-    }
-    return formatAnchorLabel(anchor, 140);
-  }
   let stopReview: (() => void) | undefined;
   let bridge = $state<HTMLIFrameElement>();
   let reading = $state(false);
