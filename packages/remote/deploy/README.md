@@ -159,7 +159,7 @@ make -f packages/remote/Makefile render-remote-preprod TIER=preprod API_PORT=922
 REMOTE_DIGEST="$IMAGE_JOINT" make -f packages/remote/Makefile render-remote-preprod TIER=joint-preprod API_PORT=9221 UI_PORT=5421 MAILDEV_UI_PORT=1221 ENV=test-remote-cond5
 ```
 
-Use the qualified joint image digest as `IMAGE_JOINT`. [Joint rollout runbook](k8s/joint/README.md)
+Set `IMAGE_JOINT` to `sha256:<64 lowercase hex digits>` from the qualified joint image receipt. [Joint rollout runbook](k8s/joint/README.md)
 
 4. Inspect `activation.env` in the printed directory. Check the owner and sole
    allowlisted subject match. Confirm that every app container image in
@@ -330,9 +330,10 @@ kubectl -n sentropic-apps-remote-prod set env deployment/remote --containers=rem
 kubectl -n sentropic-apps-remote-prod rollout status deployment/remote --timeout=180s
 ```
 
-This restores the default `on`. The next apply of the
-rendered rollout file drops a value set this way; to keep it, add it to the
-Deployment env of the tier before that apply.
+This restores the default `on`. A client-side apply can preserve an env entry
+added imperatively when the entry is absent from both the render and the
+last-applied configuration. Remove temporary overrides explicitly before
+applying a render that omits them.
 
 Rollback of the feature: switch it off as above. Going back to an image without
 the answer needs nothing else: a workstation that sees no offer authenticates
