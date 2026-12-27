@@ -1,6 +1,7 @@
 # B3 packed qualification for @sentropic/cluster-mesh (package-local, Docker only, npm only).
 # Run from the repository root:
 #   make -f packages/cluster-mesh/packaging.mk test-lazy-package [SIBLING_ARCHIVES_FILE=<receipts>] ENV=<env>
+# Set LAZY_PACKAGE_EXCLUDE to omit specific spec paths in a local run.
 # Builds the candidate, packs it, installs it with public peer tarballs from the
 # registry into container scratch space (outside workspace resolution), then runs
 # tests/packaging/** against those installed trees: bare, frozen selected tuple
@@ -21,7 +22,7 @@ CLUSTER_MESH_SIBLING_RECEIPTS := tmp/ci-manifest-guard/siblings/cluster-mesh/rec
 CLUSTER_MESH_HEAD_SHA ?= $(shell git rev-parse HEAD 2>/dev/null)
 LAZY_SIBLING_ENV = $(if $(SIBLING_ARCHIVES_FILE),$(if $(and $(filter 1,$(words $(SIBLING_ARCHIVES_FILE))),$(filter $(CLUSTER_MESH_SIBLING_RECEIPTS),$(SIBLING_ARCHIVES_FILE))),-e CLUSTER_MESH_SIBLING_RECEIPTS=/workspace/$(CLUSTER_MESH_SIBLING_RECEIPTS) -e CLUSTER_MESH_HEAD_SHA="$(CLUSTER_MESH_HEAD_SHA)",$(error SIBLING_ARCHIVES_FILE must be exactly $(CLUSTER_MESH_SIBLING_RECEIPTS))))
 LAZY_SIBLING_CHECK = $(if $(SIBLING_ARCHIVES_FILE),@test -f "$(CLUSTER_MESH_SIBLING_RECEIPTS)" || { echo "ERROR: $(CLUSTER_MESH_SIBLING_RECEIPTS) is not a file"; exit 1; })
-LAZY_PACKAGE_RUN = docker run --rm --init -u "$$(id -u):$$(id -g)" -e HOME=/tmp -e npm_config_cache=/tmp/npm-cache $(LAZY_SIBLING_ENV) \
+LAZY_PACKAGE_RUN = docker run --rm --init $(CM_DOCKER_NETWORK) -u "$$(id -u):$$(id -g)" -e HOME=/tmp -e npm_config_cache=/tmp/npm-cache $(LAZY_SIBLING_ENV) \
 	-e CLUSTER_MESH_CANDIDATES="$(if $(CI_PACKAGE_CANDIDATES),/workspace/$(CI_PACKAGE_CANDIDATES))" \
 	-e MANIFEST_HEAD_SHA="$$(git rev-parse HEAD)" -e CANDIDATE_NODE_IMAGE="$(LLM_MESH_NODE_IMAGE)" \
 	-v "$(CURDIR):/workspace" -w /workspace/packages/cluster-mesh $(LLM_MESH_NODE_IMAGE)
@@ -67,7 +68,8 @@ endif
 		unset CLUSTER_MESH_CANDIDATES; \
 		cp vitest.config.ts "$$work/tools/vitest.config.ts"; \
 		CLUSTER_MESH_PACKAGING_DIR="$$work" NODE_PATH="$$work/tools/node_modules" \
-		"$$work/tools/node_modules/.bin/vitest" run tests/packaging --exclude tests/packaging/activation-vectors.spec.ts --config "$$work/tools/vitest.config.ts" --environment node --maxWorkers=1'
+		"$$work/tools/node_modules/.bin/vitest" run tests/packaging --exclude tests/packaging/activation-vectors.spec.ts \
+		$(foreach spec,$(LAZY_PACKAGE_EXCLUDE),--exclude "$(spec)") --config "$$work/tools/vitest.config.ts" --environment node --maxWorkers=1'
 
 refresh-lazy-package-lock:
 	$(LAZY_SIBLING_CHECK)

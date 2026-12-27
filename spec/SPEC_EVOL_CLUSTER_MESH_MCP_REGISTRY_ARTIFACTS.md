@@ -426,6 +426,11 @@ Cluster-mesh 0.55.3 exposes `cluster-mesh pages login`, `cluster-mesh pages mcp`
 `cluster-mesh pages publish <path>`. The stdio server forwards `tools/list` and `tools/call` to
 `https://pages.sent-tech.ca/api/v1/mcp/apps/pages`. Pages owns discovery, tool schemas, and invocation authorization.
 
+The stdio command uses the optional `@modelcontextprotocol/sdk@^1.31.0` peer. A standard npm
+install resolves it through the embedded `@sentropic/mcp-platform` dependency. For an install
+layout that does not expose that copy to Cluster Mesh, declare the SDK alongside Cluster Mesh
+in the CLI consumer project.
+
 The login command uses the existing workstation PKCE S256 flow with the public `h2a-cli` client,
 `https://auth.sent-tech.ca`, a numeric IPv4 loopback callback, and a Pages-audience token. It
 requests `pages:artifacts:read pages:artifacts:write offline_access`. The workstation credential
