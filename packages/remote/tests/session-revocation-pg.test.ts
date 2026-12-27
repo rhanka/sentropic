@@ -168,10 +168,10 @@ test('least-privilege grants: the application reads and writes revocations but c
   assert.deepEqual(await matrix(app), [
     { priv: 'SELECT', allowed: true },
     { priv: 'INSERT', allowed: true },
-    { priv: 'UPDATE', allowed: true },
+    { priv: 'UPDATE', allowed: false },
     { priv: 'DELETE', allowed: false },
     { priv: 'TRUNCATE', allowed: false },
-  ], 'runtime role: SELECT, INSERT, UPDATE and no DELETE');
+  ], 'runtime role: SELECT and INSERT only');
   assert.deepEqual(await matrix(writer), privileges.map((priv) => ({ priv, allowed: false })),
     'the audit writer holds nothing on the revocation table');
   const execute = await witness.inspect(async (client) => (await client.query(
@@ -182,6 +182,10 @@ test('least-privilege grants: the application reads and writes revocations but c
   assert.deepEqual(execute, { app_ok: true, writer_ok: false },
     'only the application role may execute the owner purge function');
 
+  await assert.rejects(
+    asRole(app, (client) => client.query('update remote.site_session_revocations set expires_at_ms = 0')),
+    (error) => expectDenied(error, 'application UPDATE'),
+  );
   await assert.rejects(
     asRole(app, (client) => client.query("delete from remote.site_session_revocations where site_session_id = 'sess-grants'")),
     (error) => expectDenied(error, 'application DELETE'),

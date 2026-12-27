@@ -1360,3 +1360,49 @@ test('lab step 4: an order released before an older site\'s stop is answered 409
   await asRole(app, c => c.query('update remote.cme_enrolments set link_auth_expires_at=$1', [new Date(at - 1_000).toISOString()]));
   assert.equal(await reader.lookup(live.config.nodeId, live.config.enrollmentRef), undefined);
 });
+
+test('stop orders received while PostgreSQL is unavailable at boot and after startup persist on recovery', { skip }, async t => {
+  for (const phase of ['boot', 'running']) {
+    await setup();
+    const keys = siteKeys();
+    const owner = await liveRuntime(t, {}, undefined, {}, keys);
+    const cookie = owner.headers().cookie;
+    await owner.stop();
+    const start = () => timedSite(t, undefined, keys, cookie);
+    let site = phase === 'running' ? await start() : undefined;
+    if (site) {
+      const { status } = site;
+      await eventually(async () => (await status()).brokerGeneration !== null, 'no claim before the outage');
+      await site.activate();
+    }
+    const id = 'outage-stop-order-' + phase;
+    await inspect(c => c.query(`alter role ${app} nologin; alter role ${writer} nologin`));
+    try {
+      await inspect(c => c.query(
+        'select pg_terminate_backend(pid, 5000) from pg_stat_activity where datname = current_database() and usename in ($1, $2)',
+        [app, writer],
+      ));
+      site ??= await start();
+      const reply = await stopOrder(site.live, id);
+      assert.equal(reply.status, 503, phase);
+      assert.deepEqual(await reply.json().then(({ orderId, fenced, persisted, code }) =>
+        ({ orderId, fenced, persisted, code })), {
+        orderId: id, fenced: true, persisted: false, code: 'stop-pending',
+      });
+    } finally {
+      await inspect(c => c.query(`alter role ${app} login; alter role ${writer} login`));
+    }
+    assert.ok(site);
+    const { live, status, beat } = site;
+    await eventually(async () => (await status()).brokerGeneration !== null &&
+      !!live.controlState.receipt!(id), phase + ' stop did not reach durable control state');
+    for (let i = 0; i < 4; i++) await beat();
+    const retry = await stopOrder(live, id);
+    assert.equal(retry.status, 200, phase);
+    const row = await inspect(async c => (await c.query(
+      'select killed, control_orders ? $1 as recorded from remote.v1_control_state', [id],
+    )).rows[0]);
+    assert.deepEqual(row, { killed: true, recorded: true }, phase);
+    await live.stop();
+  }
+});

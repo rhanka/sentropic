@@ -43,6 +43,37 @@ test('Remote redirects to the strict-CSP issuer login screen', async (t) => {
   }
 });
 
+test('the existing stop control works after reloading during a session store outage', async (t) => {
+  let unavailable = false;
+  const { page, origin } = await liveBrowser(t, {
+    sessionRevocationStore: {
+      async isRevoked() {
+        if (unavailable) throw new Error('revocation database unavailable');
+        return false;
+      },
+      async revoke() { throw new Error('revocation database unavailable'); },
+    },
+  }, 'en-US');
+  unavailable = true;
+  const probe = page.waitForResponse(origin + '/auth/session');
+  assert.equal((await page.reload())?.status(), 200);
+  assert.equal((await (await probe).json()).verified, false);
+  const statuses = await page.evaluate(async () => Promise.all([
+    '/api/v1/enrollment/site-connection', '/api/v1/chat/sessions/s1/bootstrap', '/api/v1/chat/sessions/s1/stream',
+  ].map(async (route) => (await fetch(route)).status)));
+  assert.deepEqual(statuses, [503, 503, 503]);
+
+  await page.getByRole('button', { name: 'Account', exact: true }).click();
+  await page.getByRole('button', { name: 'Stop all remote control', exact: true }).click();
+  const posted = page.waitForResponse(origin + '/api/v1/kill');
+  await page.getByRole('button', { name: 'Confirm stop all', exact: true }).click();
+  const stop = await posted;
+  assert.equal(stop.request().method(), 'POST');
+  assert.equal(stop.status(), 200);
+  const { fenced, persisted } = await stop.json();
+  assert.deepEqual({ fenced, persisted }, { fenced: true, persisted: true });
+});
+
 test('a failed sign-out keeps the existing menu open for a retry despite the socket closing', async (t) => {
   let unavailable = true;
   const revoked = new Set<string>();

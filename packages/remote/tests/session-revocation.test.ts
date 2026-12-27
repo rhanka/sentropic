@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
+import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import { WebSocket } from 'ws';
 import { PgSiteSessionRevocationStore, type SessionRevocationPool } from '../src/auth/site-session-revocation.ts';
@@ -24,6 +25,64 @@ class FlakyRevocationStore {
     return this.revoked.has(siteSessionId);
   }
 }
+
+test('an unverified owner can load the static shell but all other Remote routes refuse admission', async (t) => {
+  const store = new FlakyRevocationStore();
+  const live = await liveRuntime(t, { REMOTE_UI_DIST_DIR: 'src/ui/shell' }, undefined, {
+    sessionRevocationStore: store,
+  });
+  const normal = await live.request('/auth/session');
+  assert.equal(normal.status, 200);
+  const bytes = await normal.text();
+  const { userId, email, tenantId, expiresAt, siteSessionId } = JSON.parse(bytes);
+  assert.equal(Object.hasOwn(JSON.parse(bytes), 'verified'), false);
+
+  store.fail = true;
+  const shell = await live.request('/');
+  assert.equal(shell.status, 200);
+  assert.equal(await shell.text(), await readFile('src/ui/shell/index.html', 'utf8'));
+  const probe = await live.request('/auth/session');
+  assert.equal(probe.status, 200);
+  assert.equal(probe.headers.get('cache-control'), 'no-store');
+  assert.deepEqual(await probe.json(), { userId, email, tenantId, expiresAt, verified: false });
+  assert.equal((await live.request('/', { headers: { cookie: '' } })).status, 302);
+  assert.equal((await live.request('/auth/session', { headers: { cookie: '' } })).status, 401);
+
+  const refused = {
+    GET: [
+      '/auth/login', '/auth/callback', '/auth/logout', '/auth/step-up/blank', '/auth/step-up/done',
+      '/enrolment/approve', '/enrolment/v1/profile', '/api/v1/enrollment/site-connection',
+      '/api/v1/sessions', '/api/v1/chat/sessions/s1/bootstrap', '/api/v1/chat/sessions/s1/stream', '/ws/v1',
+    ],
+    HEAD: ['/', '/auth/session'],
+    POST: [
+      '/', '/auth/session', '/auth/step-up', '/auth/step-up/start', '/api/v1/reactivate', '/api/v1/quarantine/recover',
+      '/api/v1/enrollment/view', '/api/v1/enrollment/start-approve', '/api/v1/enrollment/start-deny',
+      '/api/v1/enrollment/approve', '/api/v1/enrollment/deny', '/api/v1/chat/sessions/s1/messages',
+      '/api/v1/chat/messages/m1/approvals/a1', '/enrolment/v1/ceremony/open', '/enrolment/v1/ceremony/poll',
+      '/enrolment/v1/status', '/enrolment/v1/refresh/challenge', '/enrolment/v1/refresh',
+    ],
+  };
+  for (const [method, paths] of Object.entries(refused)) {
+    for (const path of paths) {
+      assert.equal((await live.request(path, { method })).status, 503, method + ' ' + path);
+    }
+  }
+  const browser = new WebSocket(`ws://127.0.0.1:${live.publicPort}/ws/v1`, { headers: live.headers() });
+  t.after(() => browser.terminate());
+  await assert.rejects(once(browser, 'open'), /503/u);
+  assert.equal((await live.request('/api/v1/kill', {
+    method: 'POST', headers: { origin: 'https://other.example' },
+  })).status, 403);
+  assert.equal(live.controlState.snapshot().killed, false);
+
+  store.fail = false;
+  assert.equal(await (await live.request('/auth/session')).text(), bytes, 'verified session payload is unchanged');
+  store.revoked.add(siteSessionId);
+  assert.equal((await live.request('/')).status, 302);
+  assert.equal((await live.request('/auth/session')).status, 401);
+  assert.equal((await live.request('/api/v1/kill', { method: 'POST' })).status, 401);
+});
 
 for (const [stage, failure] of [
   ['SET search_path', new Error('connection lost during SET')],
@@ -75,6 +134,10 @@ test('store down at logout: sockets close, 503, retry persists, duplicate logout
   ]);
   assert.equal(down.status, 503, 'an uncertain durable write answers 503');
   assert.match(await down.text(), /session_revocation_unavailable/u);
+  assert.equal((await live.request('/')).status, 302);
+  assert.equal((await live.request('/auth/session')).status, 401);
+  assert.equal((await live.request('/api/v1/kill', { method: 'POST' })).status, 401,
+    'local logout refuses stop even before revocation is persisted');
 
   store.fail = false;
   const retry = await live.request('/auth/logout', { method: 'POST' });
