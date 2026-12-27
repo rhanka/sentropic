@@ -21,6 +21,11 @@
       "svelte": "./src/index.ts",
       "import": "./src/index.ts"
     },
+    "./pane/PortfolioPane.svelte": {
+      "types": "./src/pane/PortfolioPane.svelte.d.ts",
+      "svelte": "./src/pane/PortfolioPane.svelte",
+      "import": "./src/pane/PortfolioPane.svelte"
+    },
     "./pane": {
       "types": "./src/pane/index.ts",
       "svelte": "./src/pane/index.ts",
@@ -111,6 +116,11 @@
       "types": "./src/components/ChatTimeline.svelte.d.ts",
       "svelte": "./src/components/ChatTimeline.svelte",
       "import": "./src/components/ChatTimeline.svelte"
+    },
+    "./components/ChatComposerActions.svelte": {
+      "types": "./src/components/ChatComposerActions.svelte.d.ts",
+      "svelte": "./src/components/ChatComposerActions.svelte",
+      "import": "./src/components/ChatComposerActions.svelte"
     },
     "./components/ChatComposer.svelte": {
       "types": "./src/components/ChatComposer.svelte.d.ts",
