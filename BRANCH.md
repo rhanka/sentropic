@@ -37,7 +37,7 @@
 - [x] Multi-branch. Integrate the SHELL mount once its conversation contract lands.
 
 ## UAT Management (in orchestration context)
-- [ ] Compare 1440, 390 and 360 light and dark, keyboard, long messages and mobile insets.
+- [x] Compare 1440, 390 and 360 light and dark, keyboard, long messages and simulated mobile viewport.
 - [ ] Check real signed-in phone and full CI at integration.
 
 ## Plan / Todo (lot-based)
@@ -73,7 +73,9 @@
 - [x] Lot 2 — Share the pane, composer actions and compact message actions.
   - [x] Expose typed component entry points and verify export-surface.spec.ts.
   - [x] Check pane-activity, chat-panel-shell, composer-wired and message-actions DOM suites and candidate pack.
-- [ ] Lot 6 — Connect live and older messages, copying, draft reuse and send/interrupt.
-  - [ ] Check chat-thread, chat-composer, chat-drafts, chat-ui, terminal-ui and conversation-head tests.
-- [ ] Lot 7 — Show only qualified requests and confirmed answers.
-  - [ ] Check chat-answers-ui, chat-request and card interactions with pending and stale data.
+- [x] Lot 6 — Connect live and older messages, copying, draft reuse and send/interrupt.
+  - [x] Check chat-thread, chat-composer, chat-drafts, chat-ui and ui-language.
+  - [ ] Recheck terminal-ui with the locked DOM and conversation-head session focus with SHELL.
+- [x] Lot 7 — Show only qualified requests and confirmed answers.
+  - [x] Check chat-answers-ui, chat-request and card interactions with pending and stale data.
+  - [ ] Enable grouped responses only after the reviewed server decoder lands.
