@@ -6,6 +6,9 @@ import { connectChat } from './reader.ts';
 import type { ChatEvent, FeedState, Fields } from './reader.ts';
 
 export const QUALIFIED = 'installed-qualified';
+// A card keeps a link to the live source so a gesture cannot cross revisions.
+const revisions = new WeakMap<Permission, () => unknown>();
+export const revisionOf = (request: Permission) => revisions.get(request)?.();
 /** A new reading replaces the one on screen in one drawing, once nothing more comes for this long. */
 export const QUIET_MS = 150;
 const FIRST_MS = 1000;
@@ -240,10 +243,14 @@ export function conversationFeed({ sid, fetcher, changed, receipt }: Options) {
     get older() { return older(); },
     get capabilities() { return (incoming ?? live).capabilities; },
     /** Whether this request can be answered here: the workstation shows its requests whole and takes the answers, and the site has this handle. */
-    takes: ({ card, expiresAt }: Permission) => card !== undefined && handles.has(card.approvalId) &&
-      !!card.approvalId.trim() && /^[a-f0-9]{64}$/i.test(card.argsDigest) &&
-      Number.isSafeInteger(word?.revision) && Number(word?.revision) >= 0 && Number.isFinite(expiresAt) && expiresAt > Date.now() &&
-      word?.completePermissionContext === QUALIFIED && word.permissionResponse === QUALIFIED,
+    takes(request: Permission) {
+      const { card, expiresAt } = request;
+      revisions.set(request, () => word?.revision);
+      return card !== undefined && handles.has(card.approvalId) &&
+        !!card.approvalId.trim() && /^[a-f0-9]{64}$/i.test(card.argsDigest) &&
+        Number.isSafeInteger(word?.revision) && Number(word?.revision) >= 0 && Number.isFinite(expiresAt) && expiresAt > Date.now() &&
+        word?.completePermissionContext === QUALIFIED && word.permissionResponse === QUALIFIED;
+    },
     /** The last turns are on their way: they show in one drawing. */
     get reading() { return incoming !== undefined; },
     /** The same, for a few seconds at most: a source that tells nothing more keeps nobody waiting. */

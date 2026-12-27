@@ -4,6 +4,7 @@ import type { MessageKey } from '../i18n/messages.ts';
 import { setLabel, t } from '../i18n/text.ts';
 import { action } from '../session-controls/view.ts';
 import type { Commands } from './commands.ts';
+import { surfaceOf } from './surface.ts';
 
 // What keeps a text says the same here and in the terminal.
 const SHARED: Readonly<Record<string, MessageKey>> = {
@@ -22,7 +23,9 @@ export function controlState(doc: Document, commands: Commands, closed: boolean,
   const { draft, outcome, reach, running, stopping } = commands;
   const reason = commands.blocked();
   const reasonText = hasStatus ? '' : label(reason);
-  const hint = outcome === 'kept' && (reasonText || (hasStatus && reason === 'waiting')) ?
+  // A receipt for an earlier message must not suggest a pending approval succeeded.
+  const hint = (outcome === 'applied' && reason === 'approval') ||
+    (outcome === 'kept' && (reasonText || (hasStatus && reason === 'waiting'))) ?
     reasonText : label(outcome) || reasonText;
   const actionKey: MessageKey = stopping ? 'chat.stopping' : running ? 'chat.stop' :
     reach === 'asking' ? 'chat.sending' : 'chat.send';
@@ -37,6 +40,8 @@ export type ControlState = ReturnType<typeof controlState>;
 
 /** The field of the conversation, always open, and its one button: send, or stop the answer that goes on. `agent`: who reads it. */
 export function controls(parent: HTMLElement, commands: Commands, agent: () => string) {
+  const surface = surfaceOf(parent);
+  if (surface) return surface.composer(parent, commands);
   const doc = parent.ownerDocument;
   const composer = Object.assign(doc.createElement('st-chat-composer'), {
     slot: 'composer', preserveWhitespace: true, clearOnSubmit: false,

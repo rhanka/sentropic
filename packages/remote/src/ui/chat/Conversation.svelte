@@ -10,6 +10,7 @@
   import { controlState, type ControlState } from './controls.ts';
   import { scrollSurface } from './scroll.ts';
   import { sessionChat } from './session.ts';
+  import { attach } from './surface.ts';
   import Composer from './Composer.svelte';
   import Turn from './Turn.svelte';
 
@@ -47,7 +48,7 @@
       jump = visible;
       news = changed;
     });
-    session = sessionChat(status, { ...props, agent: () => '' }, {
+    const mount = attach(status, props.terminal, {
       thread: surface.thread,
       composer(parent, commands) {
         actions = commands;
@@ -61,9 +62,11 @@
         };
       },
     });
+    session = sessionChat(status, { ...props, terminal: mount.terminal, agent: () => '' });
     props.ready(session);
     return () => {
       current.dispose();
+      mount.detach();
       session?.dispose();
       session = undefined;
     };
@@ -129,6 +132,10 @@
     width: 85%; font-size: .6875rem; overflow-wrap: anywhere;
   }
   h1 { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .96875rem; line-height: 1.5rem; margin: 0; }
+  /* Keep the heading for navigation when the terminal controls already show the session name. */
+  :global(#main-panel:has(> [slot=header-actions]:not([hidden]) .remote-name)) .timeline h1 {
+    position: absolute; width: 1px; height: 1px; clip-path: inset(50%);
+  }
   button { border: 1px solid var(--st-semantic-border-subtle); padding: .5rem; color: inherit;
     background: var(--st-semantic-surface-default); font-size: .75rem; cursor: pointer; }
   .latest { position: absolute; right: 1rem; bottom: .5rem; }
