@@ -1,3 +1,4 @@
+import { captureBlockAnchor, encodeAnchor } from '@sentropic/design-system-review-core'
 import { draw } from './draw.js'
 import { descriptor, snapshot, levels, bounds, tableEdge } from './blocks.js'
 import { corners, saveShape } from './shapes.js'
@@ -61,23 +62,40 @@ export function capture(options, send, signal) {
   let hover, depth = 0, keyboard = 0
   const point = event => [event.clientX, event.clientY]
   const stop = event => { event.preventDefault(); event.stopImmediatePropagation() }
-  function commit(anchor, box, choices = []) {
+  // Use the same root priority and block codec as the pinned Pages agent.
+  // Older readers can still place a pin on the block surrounding a drawing.
+  function blockKey(node) {
+    const root = document.querySelector('[data-st-dossier]') ??
+      document.querySelector('article.focus-document[data-ref]') ??
+      document.querySelector('[data-focus-document]') ?? document.querySelector('article[data-ref]') ?? document.body
+    while (node && !root.contains(node)) node = node.getRootNode().host
+    while (node && root.contains(node)) {
+      const target = captureBlockAnchor(root,node)
+      if (target) {
+        try { return encodeAnchor({t:'element',v:version,...target}) }
+        catch { /* A shorter ancestor may fit the design system key budget. */ }
+      }
+      node = node.parentElement
+    }
+  }
+  function commit(anchor, box, keys, choices = []) {
     const compact = JSON.parse(JSON.stringify(anchor, precision))
     if (!validAnchor(compact, version) || new TextEncoder().encode(encodePin(compact)).length > 8192) {
       send({type:'invalid'})
       return
     }
-    send({type:'pick', anchor:compact, box, choices})
+    if (keys.some(key => !key)) return send({type:'invalid'})
+    send({type:'pick', anchor:compact, box, keys, choices})
   }
   function pickBlock(view, node) {
     if (view.limited) return send({type:'limited'})
     const chain = levels(view, node).slice(0, 12)
     if (!chain.length) return
     const item = chain[Math.min(depth,chain.length-1)]
-    const choices = chain.map(brief).filter(ref => elementRef(ref))
+    const available = chain.filter(entry => elementRef(brief(entry)))
     const anchor = {kind:'block',context:context(),container:{path:item.path,points:unit},
       elements:[{...brief(item),points:unit,share:1}]}
-    commit(anchor, rect(item.box,view.origin), choices)
+    commit(anchor, rect(item.box,view.origin), available.map(entry=>blockKey(entry.node)), available.map(brief))
   }
   function pickArea(view, points, quote) {
     if (view.limited) return send({type:'limited'})
@@ -94,7 +112,9 @@ export function capture(options, send, signal) {
       try { shape.image = thumbnail(view,points) } catch { return send({type:'invalid'}) }
     }
     const box = bounds(points.map(([left,top]) => ({left,top,width:0,height:0})))
-    if (!signal.aborted) commit(shape,rect(box,view.origin))
+    const target = view.items.find(item => item.path === shape.container.path) ??
+      view.items.find(item => item.path === shape.elements[0].path)
+    if (!signal.aborted) commit(shape,rect(box,view.origin),[blockKey(target?.node)])
   }
   function readText() {
     const selection = selectedText(document.body)

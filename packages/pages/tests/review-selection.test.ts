@@ -20,7 +20,9 @@ const anchor: ReviewAnchor = {
   kind: 'rect', context: { version:'v1', width:390, height:700, theme:'light', zoom:1 },
   container: { path:'#table', points }, elements:[{ ...cell, share:1, points }],
 };
-const pick = { type:'pick', serial:1, anchor, box, choices:[] };
+import { encodeAnchor } from '@sentropic/design-system-review-core';
+const key = (v:string,sel:string) => encodeAnchor({t:'element',v,sel});
+const pick = { type:'pick', serial:1, anchor, box, choices:[], keys:[key('v1','#table')] };
 const parse = (data: unknown, serial: number | null = 1) => parseSelection(JSON.stringify(data),'v1',serial,'rect',390,700);
 
 test('structural hover labels omit table contents and keep names within 40 characters', () => {
@@ -71,6 +73,8 @@ test('only an armed, bounded selection from the active viewport can open a draft
   assert.equal(parse(pick,2), undefined);
   for (const data of [
     { ...pick, body:'untrusted' }, { ...pick, type:'submit' }, { ...pick, choices:[null] },
+    { ...pick, keys:[] }, { ...pick, keys:[null] }, { ...pick, keys:[key('v2','#table')] },
+    { ...pick, keys:[key('v1','unsafe *')] }, { ...pick, keys:[...pick.keys,...pick.keys] },
     { ...pick, box:{ ...box, top:-30 } }, { ...pick, box:{ ...box, width:-1 } },
     { ...pick, box:{ ...box, left:390 } }, { ...pick, box:{ ...box, x:0 } },
     { ...pick, anchor:{ ...anchor, kind:'block' } },

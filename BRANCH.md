@@ -86,3 +86,4 @@
 - [x] Skip non-rendered subtrees in snapshot budgets and bound word measurements per drawing.
 - [x] Restore the invoking pin or header control and join geometry, labels and reveal by thread.
 - [x] Write the historical pin marker and keep bounded drawing metadata in the visual binding.
+- [x] Use real design system block anchors for rollback, including after changing a selection level.

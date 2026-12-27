@@ -1,6 +1,6 @@
 <script lang="ts">
   import { tick, setContext, type Snippet } from 'svelte';
-  import { encodeAnchor, groupCommentsIntoThreads, type CollaborationActor } from '@sentropic/design-system-review-core';
+  import { groupCommentsIntoThreads, type CollaborationActor } from '@sentropic/design-system-review-core';
   import type { CommentLayerFrameSource } from '@sentropic/design-system-svelte';
   import type { ReviewAnchor } from '../../../../core/src/review/anchor.ts';
   import type { ReaderRow, ReaderPost } from '../reader-comments.ts';
@@ -29,7 +29,6 @@
   let items = $state.raw<Item[]>([]);
   let invalid = $state(false);
   let limited = $state(false);
-  let key = '';
   const anchors = $derived.by(() => {
     const map = new Map<string, ReviewAnchor>();
     for (const row of comments) {
@@ -97,7 +96,6 @@
         if (message.type === 'pick') {
           hover = undefined;
           activeId = null;
-          key = encodeAnchor({t:'element',v:base.release,aid:'pages-'+crypto.randomUUID(),sel:':scope'});
           pick = message;
         }
       }
@@ -152,7 +150,10 @@
   async function submit(body: string) {
     if (!canWrite || !pick || !source || source.getPhase() !== 'bound') throw new Error('Disconnected');
     const draft = pick;
-    await post({body,sectionKey:key,target:{kind:'artifact',id:pageId},reviewAnchor:draft.anchor});
+    const [selected] = draft.anchor.elements;
+    const index = draft.choices.findIndex(ref => ref.role === selected.role && ref.path === selected.path);
+    const sectionKey = draft.keys[Math.max(0,index)];
+    await post({body,sectionKey,target:{kind:'artifact',id:pageId},reviewAnchor:draft.anchor});
     if (draft === pick) close();
   }
 </script>
