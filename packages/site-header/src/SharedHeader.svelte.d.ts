@@ -1,6 +1,23 @@
 import type { Component, Snippet } from 'svelte';
+import type { MenuActionItem } from '@sentropic/design-system-svelte';
+import type { User } from '@lucide/svelte';
 
 export type HeaderLocale = 'fr' | 'en';
+export type HeaderAction = MenuActionItem & { onclick: () => void };
+export interface HeaderService {
+  label: string;
+  icon: typeof User;
+  accessibleName?: string;
+  count?: number;
+  text?: string;
+  initials?: string;
+  size?: number;
+  mobileBar?: boolean;
+  popup?: 'dialog';
+  expanded?: boolean;
+  onclick?: () => void;
+  items?: HeaderAction[];
+}
 
 export interface SharedHeaderProps {
   product: 'Pages' | 'Remote';
