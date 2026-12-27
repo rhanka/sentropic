@@ -230,7 +230,8 @@ test('the buttons come back for three reasons only', async (t) => {
     f.take();
     await f.tap(card === 'question' ? 'SQLite' : YES);
     await f.tell(told(receipt.page));
-    assert.deepEqual([f.said(), f.buttons()], [REFUSED, ['(' + YES + ')', '(Refuser)']]);
+    assert.deepEqual([f.said(), f.buttons()], [REFUSED, card === 'question'
+      ? ['(Répondre)', '(Ne pas répondre)'] : ['(' + YES + ')', '(Refuser)']]);
   });
   const cut = { then: (_: unknown, fail: (error: Error) => void) => fail(new Error('cut')) };
   for (const reply of [500, 413, Response.json({}, { status: 409 }), Response.json(null, { status: 503 }), cut]) await t.test('without a reason', async (t) => {
