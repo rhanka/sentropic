@@ -1,3 +1,4 @@
+import { toggleElement } from '../shell/svelte/src/selection/shapes.js';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { parseSelection } from '../shell/svelte/src/selection/port.ts';
@@ -84,4 +85,16 @@ test('large or deep documents yield no partial snapshot and perform no layout', 
     assert.deepEqual(view.items, []);
     assert.equal(layouts, 0);
   }
+});
+
+test('manual edits respect the element cap and keep at least one covered element', () => {
+  let shape = anchor;
+  const item = (index: number) => ({...cell, path:'block-'+index, box:{ ...box,left:200 }});
+  for (let i=0;i<31;i++) shape = toggleElement(shape,item(i),points);
+  assert.equal(shape.elements.length,32);
+  assert.equal(toggleElement(shape,item(31),points),shape);
+  assert.equal(toggleElement(shape,{...cell,box},points),shape);
+  shape = toggleElement(shape,item(30),points);
+  assert.equal(shape.elements.length,31);
+  assert.equal(toggleElement(shape,item(31),points).elements.length,32);
 });
