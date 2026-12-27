@@ -24,7 +24,7 @@ const { metafile } = await build({
         if (path.endsWith('/@sentropic/design-system-svelte/dist/Combobox.svelte')) {
           // The pinned component only supports local substring filtering and plain labels.
           const adaptations = [
-            ['    options,', '    filterOptions = true,\n    optionContent,\n    options,'],
+            [' options, value =', ' filterOptions = true, optionContent, options, value ='],
             ['if (!q) return options;', 'if (!filterOptions || !q) return options;'],
             ['onmousedown={(e) => {\n              e.preventDefault();\n              selectOption(option);\n            }}',
               'onmousedown={(event) => event.preventDefault()} onclick={() => selectOption(option)}'],
@@ -37,7 +37,7 @@ const { metafile } = await build({
         }
         if (path.endsWith('/@sentropic/design-system-svelte/dist/Modal.svelte')) {
           // Let controls such as the Combobox dismiss their popup first on Escape.
-          const keydown = 'if (!open) return;\n    if (event.key === "Escape")';
+          const keydown = 'if (!open) return;\n\tif (event.key === "Escape")';
           if (!source.includes(keydown)) throw new Error('Recheck nested popups after updating the design system.');
           source = source.replace(keydown, keydown.replace('!open', '!open || event.defaultPrevented'));
         }
