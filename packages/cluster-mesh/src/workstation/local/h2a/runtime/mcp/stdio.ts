@@ -14,6 +14,7 @@ import {
   detectTmuxLaunchContext
 } from "../drive/index.js";
 import { MutationLockUnavailableError, withoutLockOwnership, withRequestLockBudget } from "../handover/mutation.js";
+import { observeProcess } from "../handover/admission.js";
 import { createLocalStore } from "../local-files/index.js";
 import { launchedTerminal, listPresence, reapDeadInstancePresence, reapDeadInstancePresenceAsync, startPresenceJanitor } from "../local-files/presence.js";
 import { agentVersion } from "../version/agent-version.js";
@@ -101,7 +102,7 @@ export interface RunMcpStdioOptions {
    * Absent in standalone mode, where this process IS the agent sidecar.
    */
   agentPid?: number;
-  /** Agent process start-time (conv-guard epoch) matching `agentPid`, when known. */
+  /** Legacy attachment hint. Presence samples procfs at publication. */
   agentStartTime?: number;
   /** Captured launch environment, never the daemon's environment. */
   sessionEnv?: NodeJS.ProcessEnv;
@@ -653,7 +654,13 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
       // would be the central's pid. With no agent pid known the registry
       // refuses pid-less opens instead of naming the wrong owner.
       ...(options.agentPid !== undefined ? { defaultPid: options.agentPid } : {}),
-      ...(options.centralAttachment && options.agentPid === undefined ? { requireExplicitPid: true } : {})
+      ...(options.centralAttachment && options.agentPid === undefined ? { requireExplicitPid: true } : {}),
+      observeStartTime: pid => {
+        if (!Number.isSafeInteger(pid) || pid <= 0 || pid !== autoOpenPid()) return undefined;
+        const startTime = observeProcess(pid).startTime;
+        if (startTime === undefined || observeProcess(pid).startTime !== startTime || pid !== autoOpenPid()) return undefined;
+        return startTime;
+      }
     },
     notifications: {
       onError: (error) => {
@@ -949,9 +956,6 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
     if (options.agentPid !== undefined) return options.agentPid;
     return options.centralAttachment ? undefined : process.pid;
   }
-  function autoOpenStartTime(): number | undefined {
-    return options.agentStartTime;
-  }
   function traceOpen(row: H2ASession) {
     wakeTrace = createWakeTrace(sessionEnv, !!options.centralAttachment, row);
     if (!wakeTrace) return;
@@ -966,7 +970,6 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
     const lc = sidecarLaunchContext(cfg, delegatorTmuxSession);
     const binding = autoOpenWorkspaceBinding(cfg);
     const pid = autoOpenPid();
-    const startTime = autoOpenStartTime();
     const opened = server.sessions.open({
       ...sessionOpenRequest({
         instance: cfg.instance,
@@ -974,7 +977,6 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
         ...(cfg.workspace !== undefined ? { workspace: cfg.workspace } : {}),
         ...(cfg.name !== undefined ? { name: cfg.name } : {}),
         ...(pid !== undefined ? { pid } : {}),
-        ...(startTime !== undefined ? { startTime } : {}),
         interests: {
           scopes: [...(cfg.scopes ?? ["scope:default"])],
           negotiations: []
@@ -1032,7 +1034,6 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
     const delegatorTmuxSession = await currentTmuxSessionForSidecarAsync(sessionEnv);
     const lc = sidecarLaunchContext(cfg, delegatorTmuxSession);
     const pid = autoOpenPid();
-    const startTime = autoOpenStartTime();
     const openReq = {
       ...(await sessionOpenRequestAsync({
         instance: cfg.instance,
@@ -1040,7 +1041,6 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
         ...(cfg.workspace !== undefined ? { workspace: cfg.workspace } : {}),
         ...(cfg.name !== undefined ? { name: cfg.name } : {}),
         ...(pid !== undefined ? { pid } : {}),
-        ...(startTime !== undefined ? { startTime } : {}),
         interests: {
           scopes: [...(cfg.scopes ?? ["scope:default"])],
           negotiations: []

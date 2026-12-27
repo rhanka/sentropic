@@ -424,12 +424,13 @@ export function listRecipientEvidence(root: string) {
 export function hasLivePresenceOwner(
   session: H2ASession,
   options: Pick<ListPresenceOptions, "bootId" | "bootTimeMs"> = {},
+  pidAlive = defaultPidAlive,
 ): boolean {
   const cliPid = session.launchContext?.nativePty?.cliPid;
   if (session.mirroredAt !== undefined) return true;
   if (presenceFromAnotherBoot(session, resolvePresenceEpoch(options))) return false;
-  return session.pid !== undefined && Number.isSafeInteger(session.pid) && defaultPidAlive(session.pid) &&
-    (cliPid === undefined || defaultPidAlive(cliPid));
+  return session.pid !== undefined && Number.isSafeInteger(session.pid) && pidAlive(session.pid) &&
+    (cliPid === undefined || pidAlive(cliPid));
 }
 
 /**
@@ -730,6 +731,7 @@ export function sameInstanceWorkspace(left: H2ASession, right: H2ASession): bool
 
 export interface SupersedingWriteResult extends PresenceWriteResult {
   readonly superseded: readonly string[];
+  readonly publishedSession?: H2ASession;
   readonly winner?: { row: H2ASession; birth: number };
   /** SessionId of a competing row owned by another LIVE process: nothing was written or deleted. */
   readonly liveConflict?: string;
@@ -941,14 +943,18 @@ function liveForeignOwner(row: H2ASession, session: H2ASession): boolean {
   return observed.startTime !== undefined || defaultPidAlive(row.pid);
 }
 
+type PreparePresence = (session: H2ASession) => H2ASession;
+
 /**
  * Publish `session` and extinguish every older row for the same instance +
  * workspace, under ONE presence lock; `ifCurrent` refuses instead of superseding.
  */
-function publishLocked(root: string, session: H2ASession, ifCurrent: boolean): SupersedingWriteResult {
+function publishLocked(root: string, session: H2ASession, ifCurrent: boolean, prepare?: PreparePresence): SupersedingWriteResult {
   const { sessions, warnings } = listPresenceWithDiagnostics(root, { includeExpired: true, sweep: false });
   const rows = sessions.filter(row => row.sessionId !== session.sessionId && sameInstanceWorkspace(row, session));
-  const conflict = rows.find((row) => liveForeignOwner(row, session));
+  const publishedSession = prepare?.(session);
+  const next = publishedSession ?? session;
+  const conflict = rows.find((row) => liveForeignOwner(row, next));
   if (conflict) {
     return { path: presenceFile(localStorePaths(root), conflict.sessionId), superseded: [], liveConflict: conflict.sessionId };
   }
@@ -959,13 +965,13 @@ function publishLocked(root: string, session: H2ASession, ifCurrent: boolean): S
     return { path: presenceFile(localStorePaths(root), session.sessionId), superseded,
       ...(birth ? { winner: { row, birth } } : {}) };
   }
-  const written = writePresenceUnfenced(root, session);
+  const written = writePresenceUnfenced(root, next);
   for (const sessionId of superseded) deletePresenceUnfenced(root, sessionId);
-  return { ...written, superseded };
+  return { ...written, superseded, ...(publishedSession ? { publishedSession } : {}) };
 }
 
-export function writePresenceSuperseding(root: string, session: H2ASession): SupersedingWriteResult {
-  return withPresenceMutation(root, session.sessionId, session.instance, () => publishLocked(root, session, false));
+export function writePresenceSuperseding(root: string, session: H2ASession, prepare?: PreparePresence): SupersedingWriteResult {
+  return withPresenceMutation(root, session.sessionId, session.instance, () => publishLocked(root, session, false, prepare));
 }
 
 export function writePresenceIfCurrent(root: string, session: H2ASession): SupersedingWriteResult {
@@ -983,9 +989,9 @@ export async function writePresenceAsync(
 export async function writePresenceSupersedingAsync(
   root: string,
   session: H2ASession,
-  options?: { timeoutMs?: number; nonBlocking?: boolean; waitMs?: number; onLockAttempt?: PresenceLockAttempt }
+  options?: { timeoutMs?: number; nonBlocking?: boolean; waitMs?: number; onLockAttempt?: PresenceLockAttempt; prepare?: PreparePresence }
 ): Promise<SupersedingWriteResult> {
-  return withPresenceMutationAsync(root, session.sessionId, session.instance, () => publishLocked(root, session, false), options);
+  return withPresenceMutationAsync(root, session.sessionId, session.instance, () => publishLocked(root, session, false, options?.prepare), options);
 }
 
 export async function writePresenceIfCurrentAsync(
