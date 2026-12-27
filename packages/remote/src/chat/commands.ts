@@ -2,6 +2,7 @@ import type { ChatMutation, ChatOutcome, RemoteBroker } from '../broker/broker.t
 import type { CommandRequest } from '../server/chat-command-routes.ts';
 import type { BrokerClock } from '../broker/protocol.ts';
 import { recordLength } from '../server/jcs-wire.ts';
+import { MAX_ANSWER_RECORD_BYTES } from '../ui/chat/request.ts';
 import { permission, validAnswer } from './permission.ts';
 import { refuse, type CommandStore, type Reply, type Reservation } from './reservations.ts';
 
@@ -73,9 +74,11 @@ export function createCommands(clock: BrokerClock, store: CommandStore,
       (approval !== undefined || feed.pending(clock.now()).length === 0) && plan.current();
     if (!current()) return reject(refuse(409, 'not-ready'));
     // Account for escaping and the complete envelope before reserving any wire sequence.
-    const byteCount = recordLength({ ...payload, sid: view.sid, ch: Number.MAX_SAFE_INTEGER,
+    // The broker tightens this grant bound to the current grant and lease end.
+    const grant = approval ? { epoch, grantExpiresAtMs: session.expiresAt } : {};
+    const byteCount = recordLength({ ...payload, ...grant, sid: view.sid, ch: Number.MAX_SAFE_INTEGER,
       v: 1, s: Number.MAX_SAFE_INTEGER });
-    if (byteCount > 8192) return reject(refuse(413, 'too-large'));
+    if (byteCount > MAX_ANSWER_RECORD_BYTES) return reject(refuse(413, 'too-large'));
     const id = approval ? { approvalId: approval.approvalId } : { inputId: key };
     admitting.add(feed);
     let armed = false;

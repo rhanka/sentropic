@@ -1,4 +1,8 @@
 import type { CommandRequest } from '../server/chat-command-routes.ts';
+import {
+  askedOf, MAX_CHECKED_OPTIONS, MAX_QUESTIONS, MAX_QUESTION_OPTIONS, validAnswerWords,
+} from '../ui/chat/request.ts';
+import type { QuestionAnswer } from '../ui/chat/request.ts';
 import { fromHttpDecision } from './decisions.ts';
 import type { Plan } from './commands.ts';
 import { refuse, type CommandStore, type Reply, type Reservation } from './reservations.ts';
@@ -6,24 +10,24 @@ import { refuse, type CommandStore, type Reply, type Reservation } from './reser
 /** The opaque handle of a card: 24 random bytes in base64url. */
 const handle = /^[A-Za-z0-9_-]{32}$/;
 
-/**
- * One option of one question. The first step carries no words and no several choices
- * (spec 7.6): the grammar reserves them, the workstation refuses them, the site sends none.
- */
-function oneOption(value: unknown): boolean {
-  if (!Array.isArray(value) || value.length !== 1) return false;
-  const [entry] = value as unknown[];
+function answerEntry(entry: unknown): entry is QuestionAnswer {
   if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return false;
-  const { options, ...rest } = entry as Record<string, unknown>;
-  return Object.keys(rest).length === 0 && Array.isArray(options) && options.length === 1 &&
-    Number.isSafeInteger(options[0]) && options[0] >= 0 && options[0] <= 63;
+  const { options, words, ...rest } = entry as Record<string, unknown>;
+  if (Object.keys(rest).length || !Array.isArray(options) || options.length > MAX_CHECKED_OPTIONS ||
+      !options.every(index => Number.isSafeInteger(index) && index >= 0 && index < MAX_QUESTION_OPTIONS) ||
+      new Set(options).size !== options.length) return false;
+  return options.length ? !Object.hasOwn(entry, 'words') : validAnswerWords(words);
+}
+
+function answerArray(value: unknown): value is { options: number[]; words?: string }[] {
+  return Array.isArray(value) && value.length >= 1 && value.length <= MAX_QUESTIONS && value.every(answerEntry);
 }
 
 /** The body of the answers route: `{ approvalId, argsDigest, decision, answers? }`, nothing else. */
 export function validAnswer({ approvalId, decision, argsDigest, answers, ...rest }: CommandRequest['body']) {
   return Object.keys(rest).length === 0 && typeof approvalId === 'string' && handle.test(approvalId) &&
     fromHttpDecision(decision) !== undefined && typeof argsDigest === 'string' && /^[a-f0-9]{64}$/.test(argsDigest) &&
-    (answers === undefined || (decision === 'allow-once' && oneOption(answers)));
+    (answers === undefined || (decision === 'allow-once' && answerArray(answers)));
 }
 
 export function permission(req: CommandRequest, store: CommandStore, row: Reservation, now: () => number): Plan | Reply {
@@ -50,11 +54,23 @@ export function permission(req: CommandRequest, store: CommandStore, row: Reserv
     typeof expiresAt !== 'number' || !Number.isSafeInteger(expiresAt) || entry.event.data.argsDigest !== argsDigest) {
     return refuse(409, 'incomplete-request');
   }
+  if (toolName === 'AskUserQuestion') {
+    const groups = typeof target === 'string' && askedOf(toolName, target, '', code => code)?.groups;
+    if (!groups) return refuse(409, 'incomplete-request');
+    if (decision === 'allow' && (!answerArray(answers) || answers.length !== groups.length ||
+        !groups.every(({ multiSelect, freeText, options }, index) => {
+          const answer = answers[index];
+          return answer.words !== undefined ? freeText :
+            (multiSelect || answer.options.length === 1) && answer.options.every(choice => choice < options.length);
+        }))) return refuse(400, 'invalid-decision');
+  } else if (answers !== undefined) {
+    return refuse(400, 'invalid-decision');
+  }
   // Display closure frees the live slot. The native request stays fenced across views.
   const claim = store.claim(row, { messageId, displayId, requestId, until: item.until }, now());
   if (claim === 'taken') return refuse(409, 'already-claimed');
   if (claim === 'full') return refuse(503, 'capacity');
-  const choice = answers === undefined ? {} : { answers: answers as { options: number[] }[] };
+  const choice = answerArray(answers) ? { answers } : {};
   return {
     payload: { t: 'sx.permission', requestId, argsDigest, decision, ...choice },
     current: () => store.owns(row) && find() === item && item.requestId === requestId && item.entry === entry &&

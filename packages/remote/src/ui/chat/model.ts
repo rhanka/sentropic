@@ -15,6 +15,7 @@ export interface Permission {
   readonly cut: boolean;
   /** What an answer given here names, and the request as it came: `answers.ts`. Without it, the terminal answers. */
   readonly card?: { readonly approvalId: string; readonly argsDigest: string; readonly request: string };
+  readonly argsDigest?: string;
 }
 export type Block = Text | Tool | Permission;
 
@@ -113,6 +114,7 @@ function reduce(turns: Turns, { type, streamId, data }: Piece): void {
         tool: name && target && detail ? named(name) : 'unknown',
         target: plain(target), detail: plain(detail), scope: String(scope), expiresAt: Number(expiresAt),
         cut: shortened(target) || shortened(detail),
+        ...(typeof argsDigest === 'string' ? { argsDigest } : {}),
         ...(typeof approvalId === 'string' && approvalId && typeof argsDigest === 'string' && argsDigest ? { card: { approvalId, argsDigest, request: target } } : {}),
       });
     } else if (data.state === 'approval_resolved') {

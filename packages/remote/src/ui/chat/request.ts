@@ -104,36 +104,56 @@ const ANSWERED = new Map<string, readonly [needs: Shape, more: Shape]>([
   ['Write', [{ file_path: some, content: words }, {}]],
   ['WebFetch', [{ url: some, prompt: some }, { offset: natural }]],
 ]);
-const QUESTION: Shape = { question: some, header: some, multiSelect: (value) => value === false, options: Array.isArray };
+const QUESTION: Shape = { question: some, header: some, options: Array.isArray };
 const OPTION: Shape = { label: some, description: words };
-/** An answer names the place of an option, from 0 to 63. */
-const PLACES = 64;
+export const MAX_QUESTIONS = 4;
+export const MAX_QUESTION_OPTIONS = 64;
+export const MAX_CHECKED_OPTIONS = 16;
+export const MAX_ANSWER_RECORD_BYTES = 8192;
+/** A preliminary UTF-16 length bound. The full encoded record has its own byte limit. */
+export const MAX_ANSWER_WORDS_LENGTH = MAX_ANSWER_RECORD_BYTES;
 
-/** A request on a card with buttons: the whole of it, and the options of a question. */
-export interface Asked { readonly args: readonly ChatArgument[]; readonly options?: readonly ChatChoice[] }
+export function validAnswerWords(value: unknown): value is string {
+  return typeof value === 'string' && value.length <= MAX_ANSWER_WORDS_LENGTH && !!value.trim() &&
+    !/[\x00-\x08\x0b-\x1f\x7f-\x9f\ud800-\udfff]/u.test(value);
+}
+
+export type QuestionAnswer = { readonly options: readonly number[]; readonly words?: never }
+  | { readonly options: readonly []; readonly words: string };
+export interface QuestionGroup {
+  readonly question: ChatText;
+  readonly header: ChatText;
+  readonly multiSelect: boolean;
+  readonly freeText: boolean;
+  readonly options: readonly ChatChoice[];
+}
+export interface Asked { readonly args: readonly ChatArgument[]; readonly groups?: readonly QuestionGroup[] }
 
 /** All that is needed is there, and nothing that this page does not know, nor in another form: "false" is not false. */
-const holds = (value: unknown, needs: Shape, more: Shape = {}): value is Fields => isObject(value) && Object.keys(needs).every((name) => Object.hasOwn(value, name)) &&
+const holds = (value: unknown, needs: Shape, more: Shape = {}): value is Fields => isObject(value) && !Array.isArray(value) && Object.keys(needs).every((name) => Object.hasOwn(value, name)) &&
   Object.entries(value).every(([name, inner]) => [needs, more].some((shape) => Object.hasOwn(shape, name) && shape[name](inner)));
 
 /**
  * A text sign by sign, with the returns of the carriage. What is not seen is written out in a piece of its own, which has a name:
  * the same letters, when they are in the text, are never taken for it.
  */
-function exact(text: string, unseen: (code: string) => string): ChatText {
+export function exact(text: string, unseen: (code: string) => string): ChatText {
   const pieces = text.split(UNSEEN).map((part, at) => at % 2 === 0 ? { text: part }
     : { text: part === '\r' ? '\\r' : written(part), name: unseen('U+' + part.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')) });
   return pieces.length > 1 ? pieces.filter((piece) => piece.text) : text;
 }
 
-/** One question with one choice. Its options keep their order: an answer names the place of one of them, and Claude reads its label. */
-function questionOf(asked: unknown, spell: Spell): Asked | undefined {
-  if (!holds(asked, QUESTION)) return undefined;
-  const { question, header, options } = asked as { question: string; header: string; options: { label: string; description: string }[] };
-  if (!options.length || options.length > PLACES || !options.every((option) => holds(option, OPTION))) return undefined;
-  if (new Set(options.map(({ label }) => label.trim())).size < options.length) return undefined;
-  return { args: [argument(question, spell(header), spell)],
+function questionOf(asked: unknown, spell: Spell) {
+  if (!holds(asked, QUESTION, { multiSelect: flag })) return undefined;
+  const { question, header, multiSelect = false, options } = asked as {
+    question: string; header: string; multiSelect?: boolean; options: { label: string; description: string }[];
+  };
+  if (!options.length || options.length > MAX_QUESTION_OPTIONS || !options.every((option) => holds(option, OPTION))) return undefined;
+  const labels = options.map(({ label }) => label.trim());
+  if (new Set(labels).size < options.length || (multiSelect && labels.some((label) => label.includes(',')))) return undefined;
+  const group: QuestionGroup = { question: spell(question), header: spell(header), multiSelect, freeText: true,
     options: options.map(({ label, description }, at) => ({ value: String(at), label: spell(label), description: spell(description) })) };
+  return { group, question, arg: argument(question, group.header, spell) };
 }
 
 /**
@@ -145,7 +165,18 @@ export function askedOf(tool: string, json: string, file: string, unseen: (code:
   try { args = JSON.parse(json); } catch { return undefined; }
   const spell = (text: string) => exact(text, unseen);
   if (tool === 'AskUserQuestion') {
-    return holds(args, { questions: (list) => Array.isArray(list) && list.length === 1 }) ? questionOf((args.questions as unknown[])[0], spell) : undefined;
+    if (!holds(args, { questions: (list) => Array.isArray(list) && list.length >= 1 && list.length <= MAX_QUESTIONS })) return undefined;
+    const texts = new Set<string>();
+    const groups: QuestionGroup[] = [];
+    const parts: ChatArgument[] = [];
+    for (const input of args.questions as unknown[]) {
+      const parsed = questionOf(input, spell);
+      if (!parsed || texts.has(parsed.question.trim())) return undefined;
+      texts.add(parsed.question.trim());
+      groups.push(parsed.group);
+      parts.push(parsed.arg);
+    }
+    return { args: parts, groups };
   }
   const [needs, more] = ANSWERED.get(tool) ?? [];
   if (!needs || !holds(args, needs, more)) return undefined;

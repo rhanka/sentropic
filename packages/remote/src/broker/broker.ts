@@ -21,6 +21,7 @@ import type {
 } from '../ports/remote.ts';
 import type { ControlStateStore } from '../server/control-state-store.ts';
 import { CATALOGUE_RECORD_MAX_BYTES, recordLength } from '../server/jcs-wire.ts';
+import { validAnswerWords } from '../ui/chat/request.ts';
 import { ChatWatch } from './chat-watch.ts';
 import type { ChatSink, ChatCheckpoint } from './chat-watch.ts';
 import { BrowserCatalogue } from './catalogue.ts';
@@ -2731,15 +2732,15 @@ export class RemoteBroker {
     if (!audit || !this.#stepUpGate || !audit.isHealthy()) return 503;
     if (!ordinal(command.byteCount, 1) || command.byteCount > 8192) return 413;
     if (!browser || !channel || !mapping || !grant || !lease || lease.epoch !== epoch) return 403;
-    // The first step never carries words (spec 7.6). Neither the handle nor anything else leaves.
-    if (payload.t === 'sx.permission' && (!isRemoteDecision(payload.decision) || 'words' in payload ||
-        payload.answers?.some(answer => answer.words !== undefined))) return 409;
+    if (payload.t === 'sx.permission' && (!isRemoteDecision(payload.decision) || 'words' in payload)) return 409;
     // An answer names the epoch of this controller and the earlier of the grant and lease ends:
     // the workstation takes it only from a positive epoch before that time.
     const frame = payload.t === 'sx.permission'
       ? { ...payload, epoch, grantExpiresAtMs: Math.min(grant.expiresAtMs, lease.leaseExpiresAtMs), ch: mapping.ch, sid: view.sid }
       : { ...payload, ch: mapping.ch, sid: view.sid };
     if (!isSxRecord({ ...frame, v: 1, s: Number.MAX_SAFE_INTEGER })) return 409;
+    if (frame.t === 'sx.permission' && frame.answers?.some(answer => 'words' in answer &&
+        (frame.decision !== 'allow' || answer.options.length !== 0 || !validAnswerWords(answer.words)))) return 409;
     // The whole record, escapes included, with the largest channel and hop sequence.
     const byteCount = payload.t === 'sx.permission'
       ? Math.max(command.byteCount, recordLength({ ...frame, ch: Number.MAX_SAFE_INTEGER, v: 1, s: Number.MAX_SAFE_INTEGER }))
@@ -2769,7 +2770,7 @@ export class RemoteBroker {
         if (!allowed()) return 409;
         if (!linked()) return 503;
       }
-      // The size of an answer would tell its decision or its option: only a message keeps its size.
+      // Record byte counts only for input. Answer sizes can reveal decision or answer details.
       const meta = {
         opId: audit.newOpId(), nodeId: view.nodeId, sid: view.sid,
         connectionId: browser.id, epoch, ...(operation === 'sx-input' ? { byteCount } : {}),

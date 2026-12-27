@@ -94,7 +94,7 @@ export function mountChatCommands(app: Hono, options: Options) {
   };
   app.post('/api/v1/chat/sessions/:sessionId/messages', c =>
     respond(handle(options, c.req.raw, { sid: c.req.param('sessionId') })));
-  // One answer of the phone to one card: allow once or deny, or one option of one question.
+  // One decision per card, with ordered answers for an allowed question card.
   app.post('/api/v1/chat/sessions/:sessionId/answers', c =>
     respond(handle(options, c.req.raw, { sid: c.req.param('sessionId'), answers: true })));
   app.post('/api/v1/chat/messages/:messageId/approvals/:approvalId', c =>
