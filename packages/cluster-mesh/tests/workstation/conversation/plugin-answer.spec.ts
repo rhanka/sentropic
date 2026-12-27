@@ -8,7 +8,7 @@ import { shared, until } from './broker.js';
 import { type FakeClaude, temporaryFolder, user } from './fixtures.js';
 import { host } from './plugin-host.js';
 
-const examples = JSON.parse(readFileSync(new URL('../../fixtures/ANSWER-EXAMPLES.json', import.meta.url), 'utf8'));
+const examples = JSON.parse(readFileSync(new URL('../../fixtures/ANSWER-EXAMPLES-PHONE-V2.json', import.meta.url), 'utf8'));
 
 async function terminalHost(card = 'bash', why = '', earlier = {}, claude?: FakeClaude, args?: object) {
   const h = host(-1, false, claude && join(claude.env.HOME, '.config'));

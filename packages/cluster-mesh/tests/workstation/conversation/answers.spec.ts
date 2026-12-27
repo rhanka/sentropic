@@ -7,7 +7,7 @@ import { shared, until } from './broker.js';
 import { answer, liveProof, SESSION, user } from './fixtures.js';
 import { waiting } from './poll.js';
 
-const examples = JSON.parse(readFileSync(new URL('../../fixtures/ANSWER-EXAMPLES.json', import.meta.url), 'utf8'));
+const examples = JSON.parse(readFileSync(new URL('../../fixtures/ANSWER-EXAMPLES-PHONE-V2.json', import.meta.url), 'utf8'));
 const { cards, answers } = examples;
 const metadata = (record: any) => record.payload.data.metadata;
 const request = (key: string) => cards[key].ask.asks[0];
