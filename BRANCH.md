@@ -52,6 +52,7 @@
 - [x] Merge SHELL cf57a92db3 and verify the two assembly digests.
 - [x] Replace workstation links with bilingual instructions on read-only requests.
 - [x] Remove the switcher, back arrow and automatic terminal return from this conversation.
+- [x] Keep the broker controller, bracketed paste and explicit uncertainty check without a mounted terminal.
 - [ ] Check direct sending, answers, session focus, pane metadata and bilingual visuals.
 - [x] Run 117 card cases against the shared shell including resync, held keys and all receipt orders.
 - [x] Check 54 draft, composer and session tests against the Svelte shell.

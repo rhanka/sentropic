@@ -27,6 +27,8 @@
   let info = $state.raw<ReturnType<NonNullable<ConversationProps['metadata']>>>();
   let thread = $state.raw<ThreadProperties>();
   let jump = $state(false);
+  let unsure = $state(false);
+  let unavailable = $state(false);
   let news = $state(false);
   let jumpButton = $state.raw<HTMLButtonElement>();
 
@@ -56,6 +58,9 @@
           focus: () => composer?.focus(),
           render(closed = false, hasStatus = false) {
             info = props.metadata?.();
+            const state = props.terminal.snapshot();
+            unsure = state.unsure && state.canAcquire;
+            unavailable = state.refused || commands.blocked() === 'unavailable';
             refresh = () => { controls = controlState(parent.ownerDocument, commands, closed, hasStatus); };
             refresh();
           },
@@ -97,7 +102,12 @@
         onclick={() => surface?.thread.scrollToLatest({ focus: true })}>{news ? thread.labels.newActivity : thread.labels.latest}</button>
     {/if}
   </div>
-  {#if controls && actions && refresh}
+  {#if unsure}
+    <button type="button" onclick={() => { if (props.terminal.snapshot().unsure) props.terminal.acquire(); }}>
+      {messages['control.checked'][props.locale]}
+    </button>
+  {/if}
+  {#if controls && actions && refresh && (!unavailable || controls.draft)}
     <Composer bind:this={composer} state={controls} commands={actions} {refresh} {height} {info} locale={props.locale}/>
   {/if}
 </div>
@@ -113,7 +123,7 @@
     --st-component-chatMessage-radius: .25rem;
     --st-component-field-maxWidth: none;
     margin: 0 auto; width: min(100%, 840px); min-height: 0; flex: auto;
-    display: grid; grid-template-columns: minmax(0,1fr); grid-template-rows: auto minmax(0,1fr) auto;
+    display: grid; grid-template-columns: minmax(0,1fr); grid-template-rows: auto minmax(0,1fr) auto auto;
   }
   .status :global(p) { margin: .5rem; text-align: center; font-size: .8125rem; }
   .status :global(p:empty) { display: none; }
