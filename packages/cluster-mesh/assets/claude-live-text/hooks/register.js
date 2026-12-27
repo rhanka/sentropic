@@ -4,10 +4,12 @@ const answerable = ['Bash', 'Edit', 'Write', 'WebFetch', 'AskUserQuestion']
 // The engine records what we yield. Even inspecting a piece must come second.
 export function register(on) {
   let current
+  let submitted
   let workspace
   const pane = { chain: Promise.resolve(), facts: {} }
   on('session.start', ($, e, next) => {
     const result = next(e)
+    submitted = undefined
     updatePane($, pane, 'start', e)
     workspace = undefined
     if (SEND_ANSWERS) void Promise.resolve().then(() => {
@@ -33,7 +35,12 @@ export function register(on) {
   })
   on('classic.UserPromptSubmit', ($, e, next) => {
     const result = next(e)
-    updatePane($, pane, 'prompt', e)
+    // turn.step has an index and agentId, but no classic hook envelope.
+    // Freeze the main prompt evidence before an asynchronous step can flush.
+    submitted = Promise.resolve().then(() => e.agent_id == null ? {
+      session: e.session_id, path: e.transcript_path, prompt: e.prompt_id,
+    } : undefined).catch(() => undefined)
+    if (pane.active || pane.path) updatePane($, pane, 'prompt', e)
     return result
   })
   on('classic.PostCompact', ($, e, next) => {
@@ -48,12 +55,14 @@ export function register(on) {
   })
   on('session.end', async ($, e, next) => {
     const result = next(e)
+    submitted = undefined
     workspace = undefined
     if (SEND_ANSWERS) await Promise.resolve().then(reset)
     await updatePane($, pane, 'end', e)
     return result
   })
   on('turn.step', async function* ($, e, next) {
+    const origin = submitted
     let observer, finished
     try {
       for await (const piece of next(e)) {
@@ -66,7 +75,7 @@ export function register(on) {
           if (!observer) {
             reset()
             current?.stop()
-            current = observer = follow($, e.index, next.signal)
+            current = observer = follow($, e.index, next.signal, origin)
           }
           observer.see(piece)
         } catch {
@@ -116,8 +125,11 @@ export function register(on) {
       const requests = wait?.requests ?? pending
       if (requests.length >= 2) return
       const agent = e.agent_id ?? null
-      const ask = { prompt: e.prompt_id, agent, tool: e.tool_name, input: agent === null ? e.tool_input : {} }
-      const entry = { session: e.session_id, ask, at: time($) }
+      // Read the original hook input only inside a granted offer or publication.
+      const ask = { prompt: e.prompt_id, agent, tool: e.tool_name,
+        get input() { return agent === null ? e.tool_input : {} } }
+      const entry = { session: e.session_id, ask, at: time($),
+        proof: producer($, { session: e.session_id, path: e.transcript_path }) }
       if (requests.length) requests[0].remote?.cancel()
       else if (terminal && agent === null && !e.mcp_server && answerable.includes(ask.tool)) {
         entry.remote = response($, entry, terminal, result, next.signal)
@@ -136,7 +148,6 @@ export function register(on) {
       wait = {
         file: publication($, '.ask'), since: time($), requests: pending,
         now: () => time($), later: run => schedule($, 1000, run),
-        pid: SEND_ANSWERS ? $.process.hookEnv().then(env => Number(env.CLAUDE_PID)).catch(() => 0) : undefined,
       }
       pending = []
       refresh(wait)
@@ -174,9 +185,15 @@ export function register(on) {
         await sentence.again(requests[0], active)
       }
     }
-    const pid = await item.pid
+    const proofs = await Promise.all(requests.map(r => r.proof))
+    const proof = proofs[0]
+    if (!proof || proofs.some(p => !p || p.pid !== proof.pid || p.procStart !== proof.procStart ||
+        p.transcriptPath !== proof.transcriptPath || p.fileKey !== proof.fileKey)) {
+      for (const request of requests) request.remote?.cancel()
+      return item.file.clear()
+    }
     const remote = requests.length === 1 && requests[0].remote
-    const path = remote && Number.isSafeInteger(pid) && pid > 1 && await item.file.answerPath(requests[0].session)
+    const path = remote && await item.file.answerPath(requests[0].session)
     // A later reader may still see the notice. Never hold an unshared prompt for it.
     if (remote && !path) remote.cancel()
     const id = path && await remote.offer(path)
@@ -184,7 +201,7 @@ export function register(on) {
     if (!at || !active()) return
     const wrote = await item.file.put(session => {
       if (requests.some(r => r.session !== session)) return
-      return { pid: pid || undefined, since, at, asks: requests.map(r => id ? { id, ...r.ask } : r.ask) }
+      return { ...proof, since, at, asks: requests.map(r => id ? { id, ...r.ask } : r.ask) }
     }, active)
     if (!wrote) await item.file.clear()
     else if (id && active()) remote.listen(path, active, item.file)
@@ -192,6 +209,35 @@ export function register(on) {
 }
 
 const LIMIT = 65_536
+
+// The mod's fs.stat version changes on append and cannot identify an inode.
+// Use the same Linux process ticks and bigint stat as the reader, once per
+// step or request. The probe takes arguments, never opens transcript content
+// and runs with a fixed system PATH and no inherited Node options.
+async function producer($, origin) {
+  try {
+    const { session, path } = await origin
+    if (typeof path !== 'string' || !path.startsWith('/') || path.length > 4096 ||
+        !path.endsWith('/' + session + '.jsonl') || session !== await $.session.id()) return
+    const pid = Number((await $.process.hookEnv()).CLAUDE_PID)
+    if (!Number.isSafeInteger(pid) || pid < 2) return
+    const probe = `
+      const fs = require('node:fs')
+      const [, pid, path] = process.argv
+      const stat = fs.readFileSync('/proc/' + pid + '/stat', 'utf8')
+      const start = stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19]
+      const file = fs.lstatSync(path, { bigint: true })
+      if (file.isFile() && file.nlink === 1n && file.uid === BigInt(process.getuid()) && fs.realpathSync(path) === path)
+        console.log([start, file.dev, file.ino, file.birthtimeNs].join(':'))
+    `
+    const result = await $.process.run(['/usr/bin/env', '-i', 'PATH=/usr/local/bin:/usr/bin:/bin',
+      'node', '--input-type=commonjs', '-e', probe, '--', String(pid), path],
+      { sandbox: true, timeoutMs: 500 })
+    if (result.exitCode !== 0 || result.stderr) return
+    const match = /^(\d+):(\d+:\d+:\d+)$/.exec(result.stdout.trim())
+    if (match) return { pid, procStart: match[1], transcriptPath: path, fileKey: match[2] }
+  } catch { /* Keep the native stream and permission path available. */ }
+}
 
 // Only a positive reply from inside an enabled sandbox proves the directory
 // is closed. A failed process can also exit nonzero, so do not infer from that.
@@ -308,7 +354,7 @@ function schedule($, ms, run) {
 
 // Both publications belong to the same lease and use the same exclusive parts.
 function publication($, suffix, displaced) {
-  let base, session, version
+  let base, session, version, grant
 
   async function wanted(expected, forAnswer = false) {
     if (!base) {
@@ -326,13 +372,14 @@ function publication($, suffix, displaced) {
     const unsafe = entries.some(entry => (entry.name === session + suffix || entry.name === session + '.part') &&
       (entry.isLink || entry.kind !== 'file'))
     if (unsafe || !request || request.kind !== 'file' || request.isLink) return false
-    // Empty requests cover text only. Check the explicit opt-in again
-    // before every rename, including a retry through a different part.
-    if (request.size === 0) {
-      if (suffix === '.ask') return false
-    } else if (request.size !== 1 || await $.fs.read(base + '/' + request.name) !== '?') return false
+    if (request.size !== 64 && request.size !== 65) return false
+    const marker = await $.fs.read(base + '/' + request.name)
+    if (marker.length !== request.size || !/^[a-f0-9]{64}\??$/.test(marker) ||
+        (suffix === '.ask' && !marker.endsWith('?'))) return false
     const age = await $.clock.now() - request.mtimeMs
     if (!(age >= -1 && age <= 10_000)) return false
+    grant ??= marker.slice(0, 64)
+    if (!marker.startsWith(grant)) return false
     if (!displaced || !entries.some(entry => entry.name === session + suffix)) return { version: 0 }
     const target = await $.fs.stat(base + '/' + session + suffix)
     if (target.kind !== 'file' || target.isLink || !Number.isInteger(target.version) || target.version <= 0) return false
@@ -356,9 +403,9 @@ function publication($, suffix, displaced) {
     const request = await wanted()
     if (!request || !active()) return false
     if (unchanged && request.version) return true
-    const fields = value(session)
-    if (!fields) return
-    const raw = JSON.stringify({ v: 1, source: 'claude-code', session, ...fields })
+    const fields = await value(session)
+    if (!fields || !active()) return
+    const raw = JSON.stringify({ v: 1, source: 'claude-code', session, grant, ...fields })
     if (new TextEncoder().encode(raw).length > LIMIT) return false
     const path = base + '/' + session
     // Conditional creation never writes an existing file or follows a link.
@@ -402,7 +449,11 @@ function publication($, suffix, displaced) {
   return { put, clear, answerPath }
 }
 
-function follow($, step, signal) {
+function follow($, step, signal, origin) {
+  // Keep bounded references to the immutable engine pieces for a late reader.
+  // Only inspect their text inside a grant-pinned publication.
+  const pieces = []
+  let proof
   let block = -1, attempt = 0, text = '', apart = false, busy = false, dirty = false
   let prompt, timer, writing, stopped = false, end = false
   const live = publication($, '.live', stop)
@@ -411,6 +462,7 @@ function follow($, step, signal) {
     stopped = true
     busy = dirty = false
     text = ''
+    pieces.length = 0
     void live.clear().catch(() => {})
     try { timer?.cancel() } catch {}
     timer = undefined
@@ -431,9 +483,20 @@ function follow($, step, signal) {
     try {
       prompt ??= (await $.session.info()).promptId
       if (typeof prompt !== 'string' || !/^[a-z0-9_-]{1,128}$/i.test(prompt)) return stop()
-      published = await live.put(session => {
+      published = await live.put(async session => {
+        const evidence = await proof
+        const submitted = await origin
+        if (!evidence || submitted.session !== session || (submitted.prompt && submitted.prompt !== prompt)) return
         if (replay && (replay.session !== session || replay.prompt !== prompt)) return
-        return { prompt, step, attempt, block, text, ...(end && { end }) }
+        try {
+          for (const piece of pieces) {
+            const part = piece.text
+            if (typeof part !== 'string' || text.length + part.length > LIMIT) return stop()
+            text += part
+          }
+          pieces.length = 0
+        } catch { return stop() }
+        return { ...evidence, prompt, step, attempt, block, text, ...(end && { end }) }
       }, () => !stopped && (!replay || (end && replay.active())), unchanged)
       if (replay && published === false) await live.clear()
     } catch { published = false }
@@ -457,7 +520,7 @@ function follow($, step, signal) {
   function see(piece) {
     if (stopped) return
     if (piece.kind === 'engine') apart = true
-    if (text && !end && (piece.kind === 'tool' || (piece.kind === 'stop' && piece.stopReason))) {
+    if ((text || pieces.length) && !end && (piece.kind === 'tool' || (piece.kind === 'stop' && piece.stopReason))) {
       end = true
       if (busy && !timer) dirty = true
       else {
@@ -470,14 +533,18 @@ function follow($, step, signal) {
     if (piece.kind !== 'text') return
     // A poll may have missed every sample of the preceding text block.
     // Its continuation is safe to screen only in the joined transcript.
-    if (!apart && !end && text && piece.index !== block) return stop()
+    if (!apart && !end && (text || pieces.length) && piece.index !== block) return stop()
     end = false
     if (apart && piece.index <= block) attempt++
-    if (apart || piece.index !== block) text = ''
+    if (apart || piece.index !== block) {
+      text = ''
+      pieces.length = 0
+    }
     apart = false
     block = piece.index
-    if (text.length + piece.text.length > LIMIT) return stop()
-    text += piece.text
+    proof ??= producer($, origin)
+    if (pieces.length >= 4096) return stop()
+    pieces.push(piece)
     if (busy) dirty = true
     else void flush()
   }

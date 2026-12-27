@@ -33,7 +33,8 @@
   - `packages/cluster-mesh/tests/modules/registry.spec.ts`, `packages/cluster-mesh/tests/packaging/fixtures/selected/package*.json`
   - `spec/SPEC_EVOL_REMOTE_FASTLANE.md`, `.h2a/REPORT-CAPTURE-FIX-2.md`
   - `packages/cluster-mesh/tests/workstation/auto-move.spec.ts`, `.h2a/REPORT-CAPTURE-CI2.md`, `.h2a/REPORT-CAPTURE-APACHE.md`
-  - `.h2a/REPORT-CAPTURE-BINDING.md`
+  - `.h2a/REPORT-CAPTURE-BINDING.md`, `.h2a/REPORT-CAPTURE-BINDING2.md`
+  - `packages/cluster-mesh/assets/claude-live-text/hooks/register.js`, `packages/cluster-mesh/tests/workstation/auto-answers.spec.ts`
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`, `docker-compose*.yml`, `.cursor/rules/**`, `plan/NN-BRANCH_*.md`
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
@@ -54,6 +55,7 @@
 - [x] `BR1375-EX9` — Include the automatic move fixture and CI report for the source job repair. The fixture supplies synthetic owner evidence to the conversation gate. Revert the CI fixture changes together to restore the previous tests.
 - [x] `BR1375-EX10` — Merge the Apache-2.0 train, align the capture candidate pins at 0.55.2 and apply Apache-2.0 headers to new capture sources and tests. Revert the release metadata and pins together if the capture candidate is withdrawn.
 - [x] `BR1375-EX11` — Bind reads and delivery to the approved source and revision across the integrated adapters. Include the third review report and synthetic races. Revert the binding changes and regressions together to roll back.
+- [x] `BR1375-EX12` — Include the packaged Claude hook, automatic answer fixture and review 4 follow-up report. Bind local publications and Muse input before delivery. Revert both ends of the local protocols and their fixtures together to roll back.
 
 - [x] Adapter folders for Codex, Gemini, Antigravity, Vibe, Muse and OpenCode belong to the parallel lanes.
 - [ ] Qualify new CLI versions with installed evidence before advertising installed structured capture.
@@ -104,3 +106,8 @@
   - [x] Exercise synthetic source and replay races in `conversation/catalogue-recovery.spec.ts`, `conversation/pane.spec.ts`, `conversation/adapters.spec.ts`, `conversation/transcript.spec.ts` and `conversation/vibe-capture.spec.ts`.
   - [x] Exercise queued and running witnesses, leases, summaries and wire delivery in `remote-capture/launch-selection.spec.ts` and `remote-capture/launcher.spec.ts`.
   - [x] Run cluster-mesh typecheck and both workstation suites in `ENV=test-capture-binding`. Record results in `.h2a/REPORT-CAPTURE-BINDING.md`.
+- [x] **Lot 6 — Observer source and grant binding**
+  - [x] Preserve provisional Claude text and bind previews, permission details and replies to the producer, transcript and grant.
+  - [x] Admit Muse before reading observer input and trace the remaining witness producers.
+  - [x] Cover same-session copies, missing evidence, renewal and delayed stdin in the synthetic conversation and remote-capture suites.
+  - [x] Check types and run both suites in `ENV=test-capture-binding2`. Record results in `.h2a/REPORT-CAPTURE-BINDING2.md`.
