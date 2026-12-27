@@ -4,17 +4,19 @@
   import type { CommentLayerFrameSource } from '@sentropic/design-system-svelte';
   import type { ReviewAnchor } from '../../../../core/src/review/anchor.ts';
   import type { ReaderRow, ReaderPost } from '../reader-comments.ts';
-  import { locale } from '../locale.ts';
+  import { locale, translate } from '../locale.ts';
   import { selectionPort, type Item, type Pick, type SelectionPort, type Tool } from './port.ts';
   import { geometrySource, locate } from './geometry.ts';
+  import { describeItem } from './labels.ts';
   import Toolbar from './Toolbar.svelte';
   import Overlay from './Overlay.svelte';
   import Draft from './Draft.svelte';
 
-  let { frame, origin, source, comments, author, canWrite, pageId, post, children, panelOpen, activeId }: {
+  let { frame, origin, source, comments, author, canWrite, pageId, post, children, panelOpen, activeId = $bindable(), closePanel, startLegacyCapture }: {
     frame?: HTMLIFrameElement; origin: string; source: CommentLayerFrameSource | null;
     comments: ReaderRow[]; author: CollaborationActor; canWrite: boolean;
     pageId: string; post: (payload: ReaderPost) => Promise<void>; panelOpen: boolean; activeId: string | null;
+    closePanel: () => void; startLegacyCapture: () => void;
     children: Snippet<[CommentLayerFrameSource | null, Snippet]>;
   } = $props();
   let port = $state.raw<SelectionPort>();
@@ -63,10 +65,11 @@
         geometry.update(items);
       } else if (canWrite && tool) {
         invalid = message.type === 'invalid';
-        if (message.type === 'cancel') close();
+        if (message.type === 'cancel') closePanel();
         if (message.type === 'hover') hover = { ...message.item, box: message.box };
         if (message.type === 'pick') {
           hover = undefined;
+          activeId = null;
           key = encodeAnchor({t:'element',v:base.release,aid:'pages-'+crypto.randomUUID(),sel:':scope'});
           pick = message;
         }
@@ -80,17 +83,22 @@
     };
   });
   $effect(() => { port?.watch(!!tool || anchors.size > 0); });
-  $effect(() => { if (tool && (panelOpen || !canWrite)) close(); });
+  $effect(() => {
+    if (!canWrite || !panelOpen || !port) {
+      if (tool) port?.stop();
+      tool = pick = hover = undefined;
+    } else if (!pick && !tool) {
+      tool = 'block';
+      invalid = false;
+      port.arm(tool,$locale);
+    }
+  });
   export function drafting() { return !!pick; }
-  export function begin() {
-    if (!port) return false;
-    change('block');
-    return true;
-  }
   function change(next: Tool) {
     if (!canWrite || pick) return;
     hover = undefined;
     invalid = false;
+    activeId = null;
     tool = next;
     port?.arm(next,$locale);
     frame?.focus();
@@ -98,11 +106,11 @@
   function close() {
     port?.stop();
     tool = pick = hover = undefined;
-    void tick().then(() => document.querySelector<HTMLButtonElement>('.site-bar button[aria-label^="Comment"]')?.focus());
+    void tick().then(() => frame?.focus());
   }
   function keydown(event: KeyboardEvent) {
-    if (!tool || event.defaultPrevented) return;
-    if (event.key === 'Escape') { event.preventDefault(); if (editor) editor.back(); else close(); }
+    if (!tool || event.defaultPrevented || (!pick && (event.target as Element)?.closest?.('.st-review-panel'))) return;
+    if (event.key === 'Escape') { event.preventDefault(); if (editor) editor.back(); else closePanel(); }
     if (pick && event.altKey && ['ArrowUp','ArrowDown'].includes(event.key)) {
       event.preventDefault();
       editor?.step(event.key === 'ArrowUp' ? 1 : -1);
@@ -122,9 +130,14 @@
     <Overlay {items} {hover} {pick} {active} widen={() => editor?.step(1)} anchors={[...anchors.values()]}/>
   {/if}
 {/snippet}
-<div class="reader-review" class:projected={!!active || (!activeId && anchors.size > 0)} class:choosing={!!tool}>
+<div class="reader-review" class:projected={!!active || (!activeId && anchors.size > 0)} class:choosing={!!pick} class:drawing={tool === 'rect' || tool === 'lasso'}>
   {#if tool}
-    <Toolbar {tool} {change} {close} {invalid} drafting={!!pick}/>
+    <Toolbar {tool} {change} {invalid} drafting={!!pick}/>
+    <span class="review-announcement" role="status">{hover ? describeItem(hover,$translate) : ''}</span>
+  {:else if panelOpen && canWrite && !port}
+    <div class="review-tools">
+      <button onclick={startLegacyCapture}>{$translate('Bloc','Block')}</button>
+    </div>
   {/if}
   {@render children(enhanced ?? source,overlay)}
   {#if pick && canWrite}

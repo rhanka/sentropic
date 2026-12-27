@@ -69,13 +69,23 @@
   let activeId = $state<string | null>(null);
   const labels = $derived($locale === "fr" ? REVIEW_LABELS_FR : { dateLocale: "en" });
 
-  // The frame binding, write grant and release must all belong to this reader.
-  export function commentAction() {
-    if (!canWrite || reviewMode !== 'review' || !layer || composer || capture?.drafting()) return;
-    return () => {
-      panelOpen = false;
-      if (!capture?.begin()) layer?.startCapture();
-    };
+  let invoker: HTMLElement | undefined;
+  function closePanel() {
+    panelOpen = false;
+    activeId = null;
+    invoker?.focus({ preventScroll:true });
+    invoker = undefined;
+  }
+  export function toggleComments() {
+    if (composer || capture?.drafting()) return;
+    if (panelOpen) return closePanel();
+    if (document.activeElement instanceof HTMLElement) invoker = document.activeElement;
+    panelOpen = true;
+  }
+  function startLegacyCapture() {
+    if (!canWrite || reviewMode !== 'review' || composer) return;
+    closePanel();
+    layer?.startCapture();
   }
   const canLifecycle = $derived(canWrite && reviewAccess?.lifecycle === true);
   const currentUser = $derived({
@@ -812,7 +822,8 @@
         {@const pageId = gate.artifactId ?? artifactId ?? ''}
         {@const version = gate.releaseId}
         <ReviewCapture bind:this={capture} frame={publishedFrame} origin={targetOrigin} source={anchorSource}
-          {comments} author={currentUser} {canWrite} {pageId} post={createComment} {panelOpen} {activeId}>
+          {comments} author={currentUser} {canWrite} {pageId} post={createComment} {panelOpen} bind:activeId
+          {closePanel} {startLegacyCapture}>
           {#snippet children(source,overlay)}
             {#snippet reviewedFrame()}
               {@render frame()}
@@ -821,8 +832,8 @@
             <CommentLayer bind:this={layer} class="review-layer" mode={reviewMode} frame={reviewedFrame}
               anchorSource={source} {comments} {labels} target={{ kind: 'artifact', id: pageId }} artifactVersion={version}
               {currentUser} formatAnchorLabel={readerAnchorLabel}
-              canComment={canWrite} activeThreadId={activeId} {panelOpen} composer={readerComposer}
-              onPanelClose={() => { panelOpen = false; activeId = null; }}
+              canComment={canWrite} activeThreadId={activeId} panelOpen={panelOpen && !capture?.drafting()} composer={readerComposer}
+              onPanelClose={closePanel}
               onSelect={(threadId) => { activeId = threadId; if (threadId) panelOpen = true; }}
               onCreate={canWrite ? createComment : undefined} onReply={canWrite ? replyComment : undefined}
               onResolve={canLifecycle ? closeThread : undefined} onReopen={canLifecycle ? reopenThread : undefined} />

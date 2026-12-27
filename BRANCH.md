@@ -74,3 +74,4 @@
 - [x] Use word-aware partial hits and move keyboard focus with each selection level.
 - [x] Compose the localized detail view from published avatars, buttons and reply composer.
 - [x] Use flat numbered rows, two counted tabs and a compact sheet with a checked panel binding.
+- [x] Open list and permitted tools directly and retain the header invoker across languages.

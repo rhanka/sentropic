@@ -1,11 +1,10 @@
 <script lang="ts">
-  import { MousePointer2, Highlighter, Lasso, SquareDashed, X } from '@lucide/svelte';
-  import { IconButton } from '@sentropic/design-system-svelte';
+  import { MousePointer2, Highlighter, Lasso, SquareDashed } from '@lucide/svelte';
   import { translate } from '../locale.ts';
   import type { Tool } from './port.ts';
 
-  let { tool, change, close, invalid, drafting }: {
-    tool: Tool; change: (tool: Tool) => void; close: () => void; invalid: boolean; drafting: boolean;
+  let { tool, change, invalid, drafting }: {
+    tool: Tool; change: (tool: Tool) => void; invalid: boolean; drafting: boolean;
   } = $props();
   const tools = $derived([
     ['block', MousePointer2, $translate('Bloc','Block')],
@@ -25,7 +24,4 @@
     <button disabled={drafting} aria-pressed={tool === kind} onclick={() => change(kind)}><Icon size={15}/>{label}</button>
   {/each}
   <span role="status">{hint}</span>
-  {#if !drafting}
-    <IconButton aria-label={$translate('Annuler','Cancel')} onclick={close}><X size={16}/></IconButton>
-  {/if}
 </div>
