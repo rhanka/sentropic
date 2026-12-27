@@ -70,7 +70,6 @@
 .review-marks .selected {stroke-width:4}
 .review-marks rect,.review-marks polygon.text {stroke:var(--ink); stroke-width:1.5; fill:var(--wash)}
 .review-marks text {font-size:13px; fill:var(--st-semantic-action-primaryText); stroke:var(--ink); stroke-width:6; paint-order:stroke; stroke-linejoin:round}
-.review-missing {position:absolute; bottom:12px; left:12px; display:grid; padding:10px; background:var(--st-semantic-surface-raised); border:1px solid var(--line)}
 @media(max-width:47.999rem){
   .reader-review {grid-template-columns:minmax(0,1fr); grid-template-rows:auto minmax(0,1fr) auto}
   .review-draft {
@@ -86,3 +85,11 @@
 @media(max-width:389px){
   .review-tools > button {font-size:11px; padding-inline:3px}
 }
+/* The DS flash is measured before the side pane resizes the frame. Our
+   selected polygon or outline already follows the current viewport. */
+.reader-review.projected .st-review-layer__flash-rect {display:none}
+.reader-review .st-review-thread__reply .st-review-composer__send button {
+  background:var(--ink); color:var(--st-semantic-action-primaryText); border-color:transparent
+}
+[data-color-mode=dark] iframe.published-page {color-scheme:dark}
+[data-color-mode=light] iframe.published-page {color-scheme:light}
