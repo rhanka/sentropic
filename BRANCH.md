@@ -36,6 +36,7 @@
 - [ ] Check real signed-in phone and full CI at integration.
 
 ## Plan / Todo (lot-based)
+- [x] Guard new answer buttons from early taps, held keys and gestures started on another card.
 - [x] Compile the verified pane archive with TypeScript template expressions intact.
 - [x] Use typed reactive bindings and verify the banded DS candidate with svelte-check.
 - [x] Validate live handles and cancel pending control acquisition on a revision change. Pass 29 feed tests.
