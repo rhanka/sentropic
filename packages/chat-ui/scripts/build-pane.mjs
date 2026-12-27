@@ -30,7 +30,11 @@ const svelte = {
     host.onResolve({ filter: /^esm-env$/ }, () => ({ path: 'esm-env', namespace: 'constants', sideEffects: false }));
     host.onLoad({ filter: /.*/, namespace: 'constants' }, () => ({ contents: 'export const BROWSER = true, DEV = false, NODE = false;' }));
     host.onLoad({ filter: /\.svelte$/ }, async ({ path }) => {
-      const { js, css, warnings } = compile(await readFile(path, 'utf8'), {
+      // The packaged DS scripts are JavaScript but its template can contain TS assertions.
+      const source = await readFile(path, 'utf8');
+      const markup = path.startsWith(resolve(designSystem) + '/')
+        ? source.replace(/<script( module)?>/gu, '<script$1 lang="ts">') : source;
+      const { js, css, warnings } = compile(markup, {
         filename: name(path), generate: 'client', css: 'external', fragments: 'tree', dev: false,
       });
       if (css?.code) sheets.set(path, css.code);
