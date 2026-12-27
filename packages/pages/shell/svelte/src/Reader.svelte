@@ -940,7 +940,7 @@
         {@const pageId = gate.artifactId ?? artifactId ?? ''}
         {@const version = gate.releaseId}
         <ReviewCapture bind:this={capture} frame={publishedFrame} origin={targetOrigin} source={layerSource}
-          {comments} author={currentUser} {canWrite} {pageId} post={createComment} {panelOpen} bind:activeId
+          {comments} author={currentUser} canWrite={canWrite && reviewMode === 'review'} {pageId} post={createComment} {panelOpen} bind:activeId
           {closePanel} {rememberPin} {startLegacyCapture}>
           {#snippet children(source,overlay)}
             {#snippet reviewedFrame()}

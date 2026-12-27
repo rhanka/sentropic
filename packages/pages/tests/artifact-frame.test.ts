@@ -5,6 +5,7 @@ import { encodeAnchor, FRAME_PROTOCOL } from '@sentropic/design-system-review-co
 import { createAnnotationRevision, createCommentRevision, createThreadStructureRevision } from '@sentropic/comments';
 import { validateD1Creation, BODY_CODEC, ATTRIBUTION } from '../server/comments/validate-d12.ts';
 import { COMMENTS_CAPACITY } from '../server/comments/comments.ts';
+import { encodePin, type Point } from '../core/src/review/anchor.ts';
 import { chromium, type Browser } from 'playwright-core';
 import { readerLinkScript } from '../server/reader-links.ts';
 import { rawCsp, readerAgentInsertion } from '../server/router.ts';
@@ -66,6 +67,7 @@ async function openReviewPage(t: TestContext, inlineScript = '', head = '', relo
     if (pathname === '/reader-gate') return route.fulfill({ json: { releaseId, targetOrigin: raw, consentRequired: false, commentsEnabled: true } });
     if (pathname === '/reader-activation') return route.fulfill({ json: { targetOrigin: raw } });
     if (pathname.endsWith('/context')) return route.fulfill({ json: { releaseId, principal: 'camille', canComment: true } });
+    if (pathname.endsWith('/threads/by-resource')) return route.fulfill({ json: { records: [], nextCursor: null } });
     if (origin === raw && pathname === '/_reader/bridge') {
       bridgeLoads += 1;
       return route.fulfill({ contentType: 'text/html', body: `<script>
@@ -342,6 +344,7 @@ async function openCommentsProbe(t: TestContext, options: {
   artifacts?: boolean;
   // Number of distinct open threads the probe serves (default 1).
   openThreads?: number;
+  shapes?: string[];
   // Extra delay before the by-resource listing answers, so a test can
   // observe the header while the first listing is still in flight.
   delayThreadsByResourceMs?: number;
@@ -421,7 +424,8 @@ async function openCommentsProbe(t: TestContext, options: {
       if (resume) await resume;
       return route.fulfill({ json: { records: threads.slice(0, shown).flatMap((thread, index) => [
         { kind: 'annotation-revision', annotationId: thread.annotationId, secondary: [],
-          visualAnchors: [{ anchor: { kind: 'ui', resource: resource(), surfaceKey: sectionKey() } }], hash: `ah${index + 1}` },
+          visualAnchors: [{ shapeId: options.shapes?.[index],
+            anchor: { kind: 'ui', resource: resource(), surfaceKey: sectionKey(), renderVersion: id } }], hash: `ah${index + 1}` },
         { kind: 'thread-structure-revision', threadId: thread.threadId, annotationId: thread.annotationId, hash: `sh${index + 1}` },
       ]), nextCursor: null } });
     }
@@ -1496,6 +1500,26 @@ test('coincident threads have distinct pins and only the current selection is ou
     assert.equal(await tool.getAttribute('aria-pressed'),'true');
     assert.equal(await page.locator('.review-tools [aria-pressed=true]').count(),1);
     assert.equal(await page.locator('.summary').count(),2);
+  }
+});
+
+test('shared surface keys preserve the distinct geometry of each annotation', async t => {
+  const points: Point[] = [[0,0],[1,0],[1,1],[0,1]];
+  const shapes = [['heading','Published page','h1'],['paragraph','Intro paragraph','p']].map(([role,text,path]) =>
+    encodePin({kind:'block', context:{version:id,width:1280,height:720,zoom:1,theme:'light'},
+      elements:[{role,text,path,id:'',points,share:1}], container:{path,points}}));
+  const {page} = await openCommentsProbe(t,{anchor:'aid',lifecycle:'open',selection:true,openThreads:2,shapes});
+  const pins = page.locator('button.st-review-pin');
+  await pins.nth(1).waitFor();
+  const top = async (index:number) => (await pins.nth(index).boundingBox())!.y;
+  assert.ok(await top(0) < await top(1));
+  const frame = page.frameLocator('.published-page');
+  for (const [index,text] of ['Published page','Intro paragraph'].entries()) {
+    await pins.nth(index).click();
+    await page.getByRole('heading',{name:'Fil nº '+(index+1)}).waitFor();
+    const outline = await page.locator('.review-marks rect').boundingBox();
+    const block = await frame.getByText(text).boundingBox();
+    assert.ok(block && outline && Math.abs(block.y-outline.y) < 2);
   }
 });
 
