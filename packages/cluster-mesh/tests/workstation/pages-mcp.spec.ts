@@ -6,9 +6,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { PassThrough } from 'node:stream';
-import { canonicalManifest, manifestDigest } from '@sentropic/artifacts/codecs';
-import { ARTIFACTS_TOOL_DEFINITIONS } from '@sentropic/artifacts/mcp-core';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { runClusterMeshCli } from '../../src/workstation/cli.js';
 import { authFilePath } from '../../src/workstation/enrolment-client/auth-token.js';
 import { PagesClient } from '../../src/workstation/pages/client.js';
 import { publishPrivate } from '../../src/workstation/pages/publish.js';
@@ -20,12 +19,24 @@ const html = '<!doctype html><p>synthetic site</p>';
 const css = 'p { color: red; }';
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
 const uploadIdAt = (call: number) => `30000000-0000-4000-8000-${String(call).padStart(12, '0')}`;
-const tools = ['artifacts_list', 'artifacts_ensure', 'artifacts_list_access', 'artifacts_create_upload',
-  'artifacts_commit_upload', 'artifacts_publish_bundle'].map((name) => {
-  const { description, inputSchema, outputSchema, mutability } =
-    ARTIFACTS_TOOL_DEFINITIONS[name as keyof typeof ARTIFACTS_TOOL_DEFINITIONS];
-  return { name, description, inputSchema, outputSchema,
-    annotations: { readOnlyHint: mutability === 'read-only', destructiveHint: false } };
+// The bridge forwards the upstream tool contract. Keep a wire fixture independent of the server build.
+const tools = [{
+  name: 'artifacts_list',
+  description: 'List artifacts',
+  inputSchema: { type: 'object', properties: { limit: { type: 'integer' } } },
+  outputSchema: { type: 'object' },
+  annotations: { readOnlyHint: true, destructiveHint: false },
+}];
+
+it('routes the public CLI to the Pages command and advertises it in usage', async () => {
+  const out: string[] = [];
+  const err: string[] = [];
+  const run = (args: string[]) => runClusterMeshCli(args, (line) => out.push(line), (line) => err.push(line));
+  expect(await run(['pages'])).toBe(2);
+  expect(err.pop()).toMatch(/^Usage: cluster-mesh pages /);
+  expect(await run([])).toBe(2);
+  expect(err.pop()).toMatch(/pages login\|mcp\|publish/);
+  expect(out).toEqual([]);
 });
 
 async function fakePages() {
@@ -160,13 +171,7 @@ async function fakePages() {
           expect(args).toEqual({ artifactId, expectedCurrentReleaseId: null, idempotencyKey: expect.stringMatching(uuid),
             assets: staged.map(({ path, uploadId }) => ({ path, uploadId })) });
           if (widenAfter === 'release') accessMode = 'platform';
-          const files = staged.map(({ path, mimeType, size, digest }) => ({ path, mimeType, size, digest }));
-          const body = { schemaVersion: 'artifacts/v1', artifactId, storageScopeId: 'pages-prod',
-            ownerId: 'synthetic-ref', profile: {}, files };
-          const digest = manifestDigest(body);
-          return output({ artifactId, releaseId, stableUrl, versionUrl: `https://${releaseId}.pages.example/`,
-            manifest: canonicalManifest({ ...body, digest }), previousReleaseId: null, updatedAt: timestamp, digest,
-            files: files.map((file, index) => ({ ...file, origin: `upload:${staged[index]?.uploadId}` })) }, true);
+          return output({ artifactId, releaseId, stableUrl }, true);
         }
         default: return reply({}, 404);
       }

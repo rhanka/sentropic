@@ -20,7 +20,10 @@
   - `api/package-lock.json`
   - `spec/SPEC_EVOL_CLUSTER_MESH_MCP_REGISTRY_ARTIFACTS.md`
   - `.h2a/REPORT-PAGES-MCP.md`
+  - `.h2a/REPORT-PAGES-CI.md`
   - `.h2a/REVIEW-PAGES-MCP.md`
+  - `.github/workflows/ci.yml`
+  - `scripts/ci/tool-locks.json`
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`
   - `docker-compose*.yml`
@@ -30,10 +33,11 @@
   - `api/drizzle/*.sql`
   - `.github/workflows/**`
 - **Exception process**:
-  - [x] No scope exception required. Record any exception ID, rationale, impact, and rollback in the feedback loop.
+  - [x] BR-PAGES-CI-EX1 allows `.github/workflows/ci.yml` for the two isolated Cluster Mesh workstation source checks.
 
 ## Feedback Loop
 
+- [x] BR-PAGES-CI-EX1 adds the locked MCP SDK to the Node 22 and 24.15 source checks so they can test the Pages stdio bridge. Revert both SDK additions and the matching tool profile if the isolated source checks move to another runner.
 - [x] Live login and UAT deferred to the owner by request.
 - [x] Typecheck and both focused specs passed using the host network for disposable Docker runs.
 - [ ] Staging blocked by the read-only worktree index directory.
