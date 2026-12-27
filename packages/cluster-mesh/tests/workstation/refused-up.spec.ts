@@ -157,7 +157,7 @@ it('refuses a stop addressed to a predecessor before shutting down the listener'
         return {};
       });
       expect(stopped).toMatchObject({ stopped: false, via: 'none', response: { reason: 'worker-mismatch' } });
-      expect(await control.sendRemoteRunnerControl(box, { op: 'status' })).toMatchObject({ ok: true, running: true });
+      expect(await control.sendRemoteRunnerControl({ ...box, timeoutMs: 1000 }, { op: 'status' })).toMatchObject({ ok: true, running: true });
     }
   } finally { worker.cleanup(); }
 });
@@ -225,7 +225,11 @@ it.each(['a1'.repeat(16), ''].flatMap(id =>
       expect(child.signalCode).toBeNull();
       expect(result).toMatchObject(mode.startsWith('exited') ? { stopped: true, via: 'socket', response: { reason: 'socket-error' } }
         : { stopped: false, via: 'none', response: { reason: 'socket-error' } });
-      if (mode === 'exited with stale address') expect(control.readRemoteRunnerRecord(box)).toBeNull();
+      if (mode === 'exited with stale address') {
+        expect(control.readRemoteRunnerRecord(box)).toMatchObject({ pid, runnerId: 'worker' });
+        expect(control.runnerMayBeRunning(box)).toBe(false);
+        expect(runner.resolveDetachedRunnerIdentity(box)).toBeUndefined();
+      }
       if (next) {
         expect(signal).not.toHaveBeenCalled();
         expect(control.readRemoteRunnerRecord(box)).toMatchObject({ pid: next.pid, runnerId: 'next' });
@@ -304,13 +308,14 @@ it('keeps a kill committed during publication', async () => {
   } finally { if (worker.ok) worker.cleanup(); }
 });
 
-it('kill retires a legacy orphan without signalling its reused pid', async () => {
+it('kill preserves a legacy address with an unverified live pid', async () => {
   const box = setup();
-  writeRemoteRunnerRecord(box, { pid: process.pid, runnerId: 'legacy', socketPath: join(box.base, 'absent') });
+  const legacy = { pid: process.pid, runnerId: 'legacy', socketPath: join(box.base, 'absent') };
+  expect(writeRemoteRunnerRecord(box, legacy)).toBe(true);
   const result = await stopDetachedRunner({ ...box, reason: 'kill' }, () => ({ killFlagFile: setRemoteControlKillFlag(box.root) }));
   expect(result).toMatchObject({ stopped: false, via: 'none' });
-  expect(readRemoteRunnerRecord(box)).toBeNull();
-  expect(runRemoteControlVerb('down', box)).toMatchObject({ ok: true });
+  expect(readRemoteRunnerRecord(box)).toEqual(legacy);
+  expect(runRemoteControlVerb('down', box)).toMatchObject({ ok: false, reason: 'stop-unconfirmed' });
 });
 
 it.each(['kill', 'down'])('keeps a %s after spawn but before worker entry', async mode => {

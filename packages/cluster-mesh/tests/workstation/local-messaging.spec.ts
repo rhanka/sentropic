@@ -46,7 +46,7 @@ describe('messaging module', () => {
 
   it('uses the Node of the PATH by default, and the Node of the service on request', () => {
     const chosen = program('bin');
-    const launch = (node: string) => messagingModule({ PATH: join(root, 'bin'), SENTROPIC_MESH_MESSAGING_NODE: node }).launch();
+    const launch = (node: string) => messagingModule({ HOME: root, PATH: join(root, 'bin'), SENTROPIC_MESH_MESSAGING_NODE: node }).launch();
     expect(() => launch('path')).toThrow(expect.objectContaining({ code: 'messaging-node-not-found' }));
     const node = program('bin', 0o755, '', 'node');
     expect(launch('path').command).toBe(node);
@@ -78,7 +78,7 @@ describe('messaging module', () => {
   it('refuses limits that it cannot read or apply, rather than run without them', () => {
     program('bin');
     program('bin', 0o755, '', 'node');
-    const launch = (limits: string) => messagingModule({ PATH: join(root, 'bin'), SENTROPIC_MESH_MESSAGING_LIMITS: limits }).launch();
+    const launch = (limits: string) => messagingModule({ HOME: root, PATH: join(root, 'bin'), SENTROPIC_MESH_MESSAGING_LIMITS: limits }).launch();
     expect(launch('').args).toContain('mcp-central-serve');
     expect(() => launch(LIMITS)).toThrow(expect.objectContaining({ code: 'messaging-limits-unavailable' }));
     for (const wrong of ['MemoryMax=lots', 'CPUWeight=1G', 'ExecStart=/bin/true', '--unit=x']) {
