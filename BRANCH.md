@@ -49,6 +49,7 @@
 - [ ] Check real signed-in phone and full CI at integration.
 
 ## Plan / Todo (lot-based)
+- [x] Replace phone navigation to terminal questions with read-only cards, return to latest and in-place resolution.
 - [x] Build the shell before package tests and release scroll observations and outstanding draws on disposal.
 - [x] Enter the signed-in conversation in Chromium and exercise thread tools, replay, draft focus and card submission.
 - [x] Give Remote actions distinct touch targets, inset the field and keep only session roles bold.
