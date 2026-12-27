@@ -44,7 +44,7 @@ export function conversationFeed({ sid, fetcher, changed, receipt }: Options) {
   // A complete replay may contain the same handle and revision. It must not
   // inherit a gesture still waiting for the previous view's control grant.
   const offerVersion = () => generation + '/' + (Number.isSafeInteger(word?.revision) ? word!.revision : '');
-  let handles = new Set<unknown>();
+  let handles = new Set<string>();
   let cursor: string | undefined;
   let stop: (() => string | undefined) | undefined;
   let closing: ReturnType<typeof setTimeout> | undefined;
@@ -123,8 +123,18 @@ export function conversationFeed({ sid, fetcher, changed, receipt }: Options) {
 
   function apply(event: ChatEvent) {
     const { state, approvalId } = event.type === 'status' ? event.data : {};
+    if (state === 'approval_offers') {
+      const { approvalIds: ids } = event.data;
+      const cards = (incoming ?? live).messages.flatMap(({ blocks }) => blocks.flatMap(block =>
+        block.type === 'permission' && block.card ? [block.card.approvalId] : []));
+      // A new handle needs its full card. Suppression leaves the card in the projection.
+      if (!Array.isArray(ids) || ids.some(id => !cards.includes(id))) throw new Error('Refresh approval cards');
+      handles = new Set(ids);
+      changed();
+      return;
+    }
     if (state === 'capabilities') word = event.data;
-    if (state === 'approval_required') handles.add(approvalId);
+    if (state === 'approval_required' && typeof approvalId === 'string') handles.add(approvalId);
     // What was told to a former view, and is told again to this one, counts from now on.
     if (!(incoming ?? live).apply(event)) { if (state) changed(); return; }
     if (event.type === 'status') receipt(event.data);

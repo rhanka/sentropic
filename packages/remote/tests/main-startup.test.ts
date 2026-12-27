@@ -210,6 +210,7 @@ test('serving requires configured auth and keeps emergency stops reachable witho
     auditSink: makePgAudit(),
     stepUpJtiStore: makeJtiStore(),
     controlStateStore: new InMemoryControlStateStore({ now: () => clock.now() }),
+    brokerGeneration: { ...fakeClaimedBrokerGeneration(clock), claim: async () => ({ kind: 'unavailable' }) },
     host: '127.0.0.1',
   });
   const ports1 = await rtPlaceholder.start();
@@ -217,6 +218,15 @@ test('serving requires configured auth and keeps emergency stops reachable witho
   assert.equal((await fetch(`http://127.0.0.1:${ports1.healthPort}/startupz`)).status, 503);
   assert.equal((await fetch(`http://127.0.0.1:${ports1.healthPort}/readyz`)).status, 503);
   assert.equal((await fetch(`http://127.0.0.1:${ports1.healthPort}/livez`)).status, 200);
+
+  const chat = `http://127.0.0.1:${ports1.publicPort}/api/v1/chat/sessions/remote-session-1`;
+  const blockedAnswer = await fetch(`${chat}/answers`, { method: 'POST' });
+  assert.equal(blockedAnswer.status, 503);
+  assert.equal(blockedAnswer.headers.get('Retry-After'), '2');
+  assert.deepEqual(await blockedAnswer.json(), { reason: 'unavailable' });
+  const blockedMessage = await fetch(`${chat}/messages`, { method: 'POST' });
+  assert.equal(blockedMessage.status, 503);
+  assert.equal(await blockedMessage.text(), '');
 
   // 2. AuditHttpSink without a probe keeps startup available. R3-X1: /readyz stays 200 so
   // the pod is never removed from the Service on an audit failure.

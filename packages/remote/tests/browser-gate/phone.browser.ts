@@ -1037,6 +1037,7 @@ async function answering(t: TestContext, ask = command('make chart DAY=a'), titl
       if (frame.t === 'term.ctl.state' && frame.state === 'granted') grant.open();
     }));
     await page.route('**/answers', async (route) => {
+      assert.equal(route.request().headers()['x-remote-locked-offers'], undefined);
       const { approvalId } = sent[sent.push(route.request().postDataJSON()) - 1];
       await route.fulfill({ status: reply.status, json: { approvalId, disposition: reply.disposition } });
     });
@@ -1110,7 +1111,7 @@ test('should take control and send one answer for a double tap, and keep its lin
   assert.deepEqual(sent, [], 'the answer waits for the grant');
   assert.equal(desk.all('term.ctl').filter(({ action }) => action === 'acquire').length, 1);
   desk.grant();
-  const said = conversation.getByText(words('fr').delivered, { exact: true });
+  const said = conversation.getByText(fr('chat.answer.applied'), { exact: true });
   await said.waitFor({ timeout: 5_000 });
   await page.screenshot({ path: '/shots/phone-answer-applied.png', animations: 'disabled' });
   await page.touchscreen.tap(x, y);
@@ -1121,14 +1122,13 @@ test('should take control and send one answer for a double tap, and keep its lin
   assert.equal(await inSight(said), true, 'the line stays when the card goes');
 });
 
-for (const disposition of ['applied', 'refused', 'uncertain']) test('should deny once and show ' + disposition, async t => {
+for (const disposition of ['applied', 'refused', 'uncertain'] as const) test('should deny once and show ' + disposition, async t => {
   const { request, desk, answers, sent, conversation, page } = await answering(t);
   answers({ status: 200, disposition });
   const deny = request.getByRole('button', { name: words('fr').deny });
   const { x, y } = await middle(deny);
   await page.touchscreen.tap(x, y);
-  const labels = words('fr');
-  const status = disposition === 'applied' ? labels.delivered : disposition === 'refused' ? labels.refused : labels.uncertain;
+  const status = fr(`chat.answer.${disposition}`);
   await conversation.getByText(status, { exact: true }).waitFor();
   await page.touchscreen.tap(x, y);
   assert.equal(acquires(desk), 1);

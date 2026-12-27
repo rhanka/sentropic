@@ -169,7 +169,7 @@ test('a permission card uses the same signed-in control without opening a popup'
   // The card ignores taps while it is still new under the finger.
   await page.waitForTimeout(1000);
   await choice.tap();
-  await page.locator('#conversation').getByText(words('fr').delivered, { exact: true }).waitFor();
+  await page.locator('#conversation').getByText(fr('chat.answer.applied'), { exact: true }).waitFor();
   assert.deepEqual(answered, [{ decision: 'allow-once', epoch: '1' }]);
   assert.equal(acquires.length, 1);
   assert.equal(popups, 0);

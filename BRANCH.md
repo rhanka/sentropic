@@ -16,6 +16,12 @@
   - `packages/remote/src/ui/ds/**`
   - `packages/remote/src/ui/terminal/**`
   - `packages/remote/package.json`
+  - `packages/remote/Dockerfile` (BR02-EX3, inherited only)
+  - `packages/remote/Dockerfile.dockerignore` (BR02-EX3, inherited only)
+  - `packages/remote/Makefile` (BR02-EX3, inherited only)
+  - `packages/remote/package-lock.json` (BR02-EX3, inherited only)
+  - `packages/remote/src/ui/i18n/text.ts` (BR02-EX3, inherited only)
+  - `package-lock.json` (BR02-EX3/4, combine the two parent version pins only)
   - `packages/remote/build.mjs`
   - `packages/remote/tests/**`
   - `packages/remote/src/ui/shell/**`
@@ -30,6 +36,7 @@
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
   - `api/drizzle/*.sql`, `.github/workflows/**`
 - **Exception process**:
+  - [x] BR02-EX4. Integrate the approved answer head fcb4f3fb20 with its unchanged broker, dependencies and tests. Check C2 against that parent. Preserve the Svelte host and guard late answers. Roll back the merge as a unit.
   - [x] BR02-EX1. The conductor requested integration of phone answers. Check C2 against the approved parent and verify that Pages and site-header match base 03c2c0cda7 byte-for-byte. No edits allowed there. Revert the merge as a unit if integration fails.
   - [x] BR02-EX2. Adapt the conversation test fixture to the Svelte surface, retaining compatibility with the DOM host. No runtime change. Revert with its tests.
   - [x] BR02-EX3. Assemble SHELL, pin both candidates and expose the existing session channel without its terminal view for Remote. Roll back the assembly series together. No changes to server checks or stop orders.
@@ -49,6 +56,7 @@
 - [ ] Check real signed-in phone and full CI at integration.
 
 ## Plan / Todo (lot-based)
+- [x] Merge fcb4f3fb20 and preserve answer outcomes, expiry and reread behavior on the conversation surface.
 - [x] Check focus with the enabled send action at 1440 and 390 in both themes and wait for fallback layout.
 - [x] Wait for the replacement connection before starting a recovery challenge after stop.
 - [x] Offer per-session settings only from an explicit host, with no terminal fallback.

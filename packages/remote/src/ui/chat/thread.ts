@@ -130,20 +130,22 @@ export function threadView(parent: HTMLElement, older: (byHand: boolean) => void
     // Told again, a request has another card: it is a new one, also under the finger.
     const id = number(JSON.stringify([message.key, block.key, block.card?.approvalId, block.card?.argsDigest,
       block.expiresAt, reading!.revision]));
-    const { value: chosen, said = [], open = true, lost = false } = reading!.given?.(block) ?? {};
+    const { value: chosen, said = [], open = true, lost = false, refused } = reading!.given?.(block) ?? {};
     const who = agent || t(doc, 'chat.agent');
     const shown = {
       type: 'permission', id, toolCallId: id, toolName: block.tool, choices: [], controlled: true, cancelValue: null, disabled: true,
       detail: '', target: '', expiresAt: block.expiresAt,
-      ...(said.length ? { status: t(doc, said, { agent: who }), delivery: said[0] } : {}),
+      ...(said.length ? { status: t(doc, said), delivery: said[0] } : {}),
     } as const;
     if (!waits) return { ...shown, labels: { title: '', fallbackAction: '' } };
     // The workstation knows that the agent waits, and not for what. It then gives the reason of the agent as it is.
     const known = block.tool !== 'unknown';
     const asks = ASKS.get(block.tool);
     const title = t(doc, asks ?? (known || block.detail !== 'input needed' ? 'chat.ask.permission' : 'chat.ask.answer'), { agent: who });
-    const asked = reading!.answerable?.includes(block) && block.card && askedOf(block.tool, block.card.request, t(doc, 'chat.file'), (code) => t(doc, 'chat.unseen', { code }));
-    if (asked) {
+    const answerable = reading!.answerable?.includes(block);
+    const raw = refused?.request ?? (answerable ? block.card?.request : undefined);
+    const asked = raw ? askedOf(block.tool, raw, t(doc, 'chat.file'), (code) => t(doc, 'chat.unseen', { code })) : undefined;
+    if (asked && !refused && answerable) {
       cards.set(id, { request: block, revision: revisionOf(block) });
       const choices = asked.options ? [{ value: 'deny', label: t(doc, 'chat.answer.none') }]
         : [{ value: 'allow-once', label: t(doc, 'chat.answer.once') }, { value: 'deny', label: t(doc, 'chat.answer.no') }];
@@ -153,7 +155,7 @@ export function threadView(parent: HTMLElement, older: (byHand: boolean) => void
     // Without a reason of the agent, it gives the name of the tool: the title says this one in plain words.
     const detail = asks && block.detail === block.tool ? '' : block.detail;
     return {
-      ...shown, detail: known ? detail : t(doc, 'chat.ask.unknown'), target: known ? block.target : '',
+      ...shown, ...asked, detail: known ? detail : t(doc, 'chat.ask.unknown'), target: known && !asked ? block.target : '',
       ...(known && block.cut ? { notice: t(doc, 'chat.ask.cut') } : {}), labels: { title, fallbackAction: t(doc, 'chat.ask.terminal') },
     };
   }
@@ -178,7 +180,11 @@ export function threadView(parent: HTMLElement, older: (byHand: boolean) => void
     const kept: typeof drawn = new Map();
     const shown = messages.flatMap((message, index) => {
       const active = working && index === messages.length - 1;
-      const asks = (block: Permission) => { const waits = requests.includes(block); return [waits, given?.(block), answerable?.includes(block)] as const; };
+      const asks = (block: Permission) => {
+        const waits = requests.includes(block);
+        const answer = given?.(block);
+        return [waits, answer?.refused && !waits ? undefined : answer, answerable?.includes(block)] as const;
+      };
       const blocks = message.blocks.filter((block) => block.type !== 'permission' || asks(block).some(Boolean));
       // The answer that has not begun is the pulse of the agent. A silent turn is nothing to read.
       if (!blocks.length && !active && !message.gap && !ENDS.has(message.end ?? '')) return [];

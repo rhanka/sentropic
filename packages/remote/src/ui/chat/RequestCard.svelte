@@ -15,8 +15,7 @@
   const offered = $derived(block.choices.length > 0);
   const applied = $derived(block.delivery === 'chat.answer.applied');
   const pending = $derived(block.delivery === 'chat.answer.sent' || block.delivery === 'control.requesting');
-  const status = $derived(block.delivery === 'chat.answer.uncertain' ? labels.uncertain :
-    block.delivery === 'chat.answer.refused' ? labels.refused : applied ? labels.delivered : block.status);
+  const status = $derived(block.status);
   const error = $derived(!applied && !pending ? status : undefined);
   const args = $derived(block.args ?? []);
   const question = $derived(block.toolName === 'AskUserQuestion');
@@ -60,7 +59,11 @@
             if (response.kind === 'decline') answer('deny');
             else if (chosen?.length === 1 && chosen[0].options.length === 1) answer(String(chosen[0].options[0]));
           }}>
-          {#if !offered}<p>{block.detail}</p><pre>{block.target}</pre>{/if}
+          {#if !offered}
+            {#if error}<p role="alert">{error}</p>{:else if pending}<p role="status">{status}</p>{/if}
+            <p>{block.detail}</p><pre>{first ? value(first) : block.target}</pre>
+            {#each block.options ?? [] as option}<p>{text(option.label)}</p>{/each}
+          {/if}
         </ChatQuestion>
       {:else}
         <ChatPermissionRequest compact controlled title={block.labels.title}
@@ -68,7 +71,7 @@
           approvalId={block.id} toolCallId={block.toolCallId} offerRevision={block.id}
           labels={{ ...(locale === 'fr' ? PERMISSION_LABELS_FR : {}), fallbackAction: messages['chat.ask.terminal'][locale] }}
           fallbackReason={offered ? undefined : labels.unavailable}
-          detail={offered ? value(first) : block.target}
+          detail={first ? value(first) : block.target}
           reason={offered ? first?.name === 'command' ? undefined : text(first?.name) : block.detail}
           choices={offered ? [
             { choiceId: 'allow-once', effect: 'allow', lifetime: 'once', label: labels.allow, variant: 'primary' },
