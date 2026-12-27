@@ -8,7 +8,7 @@
   import type { Commands } from './commands.ts';
   import type { ControlState } from './controls.ts';
   import type { ConversationProps } from './contract.ts';
-  import ModelMark from './ModelMark.svelte';
+  import ModelSettings from './ModelSettings.svelte';
   import { words } from './words.ts';
   type Props = Pick<ConversationProps, 'locale'> & {
     height: number;
@@ -27,7 +27,6 @@
     return () => sendLabel;
   });
   const writing = $derived(words(locale).write);
-  const model = $derived(info?.model?.replace(/^(?:anthropic|openai|google)[ /:]+/i, '').trim());
   export function focus() { input.focus(); }
   export async function reuse(text: string) {
     if (state.readOnly || state.disabled) return;
@@ -78,8 +77,8 @@
         }}></textarea>
     {/snippet}
     {#snippet renderLeftControls()}
-      {#if model}
-        <span class="model" title={model}><ModelMark {model}/><span>{model}</span></span>
+      {#if info?.settings}
+        <ModelSettings {locale} settings={info.settings} locked={state.running || state.disabled || state.readOnly || !!commands.blocked()}/>
       {/if}
     {/snippet}
     {#snippet renderRightActions()}
@@ -105,25 +104,22 @@
     padding: .625rem 0; min-height: 2.5rem; max-height: min(9rem, calc(var(--remote-viewport-height, 100dvh) * .3));
   }
   textarea:focus { outline: none; border: 0; box-shadow: none; }
-  .compose :global(.chat-composer-footer > div > .flex), .compose :global(.ml-auto), .model {
-    display: flex; align-items: center; gap: .375rem;
+  .compose :global(.chat-composer-footer > div > .flex), .compose :global(.ml-auto) {
+    display: flex; align-items: center; gap: .375rem; min-width: 0;
   }
   .compose :global(.ml-auto) { margin-left: auto; flex: none; }
-  .compose :global(button) {
+  .compose :global(.ml-auto button) {
     width: 2rem; height: 2rem; display: grid; place-items: center; border: none; cursor: pointer;
     color: var(--st-semantic-action-primaryText, white); background: var(--st-semantic-action-primary); border-radius: .25rem;
   }
-  .compose :global(button:disabled) { opacity: .6; cursor: default; }
+  .compose :global(.ml-auto button:disabled) { opacity: .6; cursor: default; }
   .compose :global(.chat-composer-stop-button) { color: inherit; background: var(--st-semantic-surface-subtle); }
-  .model, p { margin: 0; font-size: .6875rem; color: var(--st-semantic-text-secondary); }
-  .model { min-width: 0; padding-left: .5rem; }
-  .model span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .model :global(svg) { flex: none; }
+  p { margin: 0; font-size: .6875rem; color: var(--st-semantic-text-secondary); }
   @media (any-pointer: coarse) {
     /* Start below the field so its last line remains selectable. */
     .compose :global(.ml-auto) { gap: 12px; }
-    .compose :global(button) { position: relative; }
-    .compose :global(button)::after {
+    .compose :global(.ml-auto button) { position: relative; }
+    .compose :global(.ml-auto button)::after {
       content: ''; position: absolute; inset: 0 -6px -12px; min-width: 44px; min-height: 44px;
     }
   }
