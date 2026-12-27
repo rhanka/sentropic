@@ -1,6 +1,7 @@
 import { existsSync, readdirSync, readFileSync, renameSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { expect, it, vi } from 'vitest';
 import { join } from 'node:path';
+import { createHash } from 'node:crypto';
 import * as control from '../../../src/workstation/local/h2a/runtime/remote-agent/terminal-input.js';
 import * as delivery from '../../../src/workstation/conversation/answers.js';
 import { shared, until } from './broker.js';
@@ -9,7 +10,7 @@ import { host } from './plugin-host.js';
 
 const examples = JSON.parse(readFileSync(new URL('../../fixtures/ANSWER-EXAMPLES.json', import.meta.url), 'utf8'));
 
-async function terminalHost(card = 'bash', why = '', earlier = {}, claude?: FakeClaude) {
+async function terminalHost(card = 'bash', why = '', earlier = {}, claude?: FakeClaude, args?: object) {
   const h = host(-1, false, claude && join(claude.env.HOME, '.config'));
   if (!claude) h.ask(true);
   if (why === 'paused') writeFileSync(join(h.dir, 'answers.off'), '');
@@ -34,7 +35,7 @@ async function terminalHost(card = 'bash', why = '', earlier = {}, claude?: Fake
   h.start(root, why !== 'print');
   await h.advance(0);
   const terminal = new AbortController();
-  const ask = () => h.permission({ tool_name: tool, tool_input: input, cwd: root,
+  const ask = () => h.permission({ tool_name: tool, tool_input: args ?? input, cwd: root,
     ...(why === 'agent' ? { agent_id: 'child' } : {}), ...(why === 'mcp' ? { mcp_server: 'demo' } : {}) },
     Promise.resolve(earlier), terminal.signal);
   const advance = async () => { for (let i = 0; i < 8; i++) await h.advance(125); };
@@ -43,8 +44,8 @@ async function terminalHost(card = 'bash', why = '', earlier = {}, claude?: Fake
   return { h, advance, answer, run, ask, root, terminal };
 }
 
-async function trial(card = 'bash', why = '', earlier = {}, claude?: FakeClaude) {
-  const context = await terminalHost(card, why, earlier, claude);
+async function trial(card = 'bash', why = '', earlier = {}, claude?: FakeClaude, args?: object) {
+  const context = await terminalHost(card, why, earlier, claude, args);
   const { h, ask, advance } = context;
   ask();
   if (why === 'two') ask();
@@ -55,6 +56,56 @@ async function trial(card = 'bash', why = '', earlier = {}, claude?: FakeClaude)
   if (!claude) await advance();
   return { ...context, result };
 }
+
+const digestOf = (input: object) => createHash('sha256').update(JSON.stringify(input)).digest('hex');
+
+it.each(examples.questionForms)('returns $name in the original question order', async ({ card, multiSelect, answers, expected }) => {
+  const { input } = structuredClone(examples.cards[card].ask.asks[0]);
+  if (multiSelect) input.questions[0].multiSelect = true;
+  const { h, result, advance, answer } = await trial(card, '', {}, undefined, input);
+  const { id } = h.read('ask').asks[0];
+  answer({ v: 2, digest: digestOf(input), decision: 'allow', answers }, id);
+  await advance();
+  expect(await result).toEqual({ decision: { behavior: 'allow', updatedInput: { ...input,
+    answers: Object.fromEntries(input.questions.map(({ question }: { question: string }, i: number) => [question, expected[i]])),
+  } } });
+  expect(existsSync(h.file(id + '.taken'))).toBe(true);
+});
+
+it.each([
+  ['a v1 file from an old package', 'question', 1, [{ options: [0] }]],
+  ['wrong count', 'twoQuestions', 2, [{ options: [0] }]],
+  ['duplicate index', 'severalChoices', 2, [{ options: [0, 0] }]],
+  ['out-of-range index', 'severalChoices', 2, [{ options: [0, 3] }]],
+  ['two single-choice options', 'question', 2, [{ options: [0, 1] }]],
+  ['words on a command', 'bash', 2, [{ options: [], words: 'Try this' }]],
+  ['options and words together', 'severalChoices', 2, [{ options: [0], words: 'Try this' }]],
+  ['empty answer', 'question', 2, [{ options: [] }]],
+  ['blank free text', 'question', 2, [{ options: [], words: ' \t' }]],
+  ['unknown answer field', 'question', 2, [{ options: [0], label: 'SQLite' }]],
+] as const)('returns to the terminal for %s', async (_, card, v, answers) => {
+  const { h, result, advance, answer } = await trial(card);
+  const { id, input } = h.read('ask').asks[0];
+  answer({ v, digest: digestOf(input), decision: 'allow', answers }, id);
+  await advance();
+  expect(await result).toEqual({});
+  expect(existsSync(h.file(id + '.taken'))).toBe(false);
+});
+
+it('refuses duplicate question texts or option labels even with a matching digest', async () => {
+  for (const duplicate of ['text', 'label']) {
+    const { input } = structuredClone(examples.cards.twoQuestions.ask.asks[0]);
+    const [first, second] = input.questions;
+    if (duplicate === 'text') second.question = first.question;
+    else second.options[1].label = second.options[0].label;
+    const { h, result, advance, answer } = await trial('twoQuestions', '', {}, undefined, input);
+    const { id } = h.read('ask').asks[0];
+    answer({ v: 2, digest: digestOf(input), decision: 'allow', answers: [{ options: [0] }, { options: [0] }] }, id);
+    await advance();
+    expect(await result).toEqual({});
+    expect(existsSync(h.file(id + '.taken'))).toBe(false);
+  }
+});
 
 it.each([1, 2].flatMap(stall => [true, false].map(waitFirst => ({ stall, waitFirst }))))(
   'counts both requests while marker read $stall is stalled (wait first = $waitFirst)', async ({ stall, waitFirst }) => {
