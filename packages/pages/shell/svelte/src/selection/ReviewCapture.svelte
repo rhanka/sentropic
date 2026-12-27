@@ -7,12 +7,13 @@
   import { locale, translate } from '../locale.ts';
   import { selectionPort, type Box, type Item, type Pick, type SelectionPort, type Tool } from './port.ts';
   import { geometrySource, locate } from './geometry.ts';
-  import { hoverLabel } from './labels.ts';
+  import { describe, hoverLabel } from './labels.ts';
   import Toolbar from './Toolbar.svelte';
   import Overlay from './Overlay.svelte';
   import Draft from './Draft.svelte';
 
-  let { frame, origin, source, comments, author, canWrite, pageId, post, children, panelOpen, activeId = $bindable(), closePanel, startLegacyCapture }: {
+  let { frame, origin, source, comments, author, canWrite, pageId, post, children, panelOpen, activeId = $bindable(), closePanel, rememberPin, startLegacyCapture }: {
+    rememberPin: (pin: HTMLElement) => void;
     frame?: HTMLIFrameElement; origin: string; source: CommentLayerFrameSource | null;
     comments: ReaderRow[]; author: CollaborationActor; canWrite: boolean;
     pageId: string; post: (payload: ReaderPost) => Promise<void>; panelOpen: boolean; activeId: string | null;
@@ -32,7 +33,7 @@
   const anchors = $derived.by(() => {
     const map = new Map<string, ReviewAnchor>();
     for (const row of comments) {
-      if (row.reviewAnchor && row.target.sectionKey) map.set(row.target.sectionKey,row.reviewAnchor);
+      if (row.reviewAnchor) map.set(row.threadId,row.reviewAnchor);
     }
     return map;
   });
@@ -40,13 +41,18 @@
   const attached = $derived(threads.filter(row => row.anchor?.t === 'element' && row.sectionKey));
   let hoveredId = $state<string>();
   const selectedId = $derived(hoveredId ?? (panelOpen ? activeId : null));
-  const active = $derived(comments.find(row => row.threadId === selectedId)?.reviewAnchor);
+  const active = $derived(selectedId ? anchors.get(selectedId) : undefined);
   setContext('pages-panel', {
+    rememberPin: (pin: HTMLElement) => rememberPin(pin),
+    label: (id: string) => {
+      const anchor = anchors.get(id);
+      return anchor && describe(anchor,$translate).slice(0,140);
+    },
     number: (id: string) => threads.findIndex(row => row.threadId === id) + 1,
     hover: (id?: string) => { hoveredId = id; hover = undefined; },
     highlight: (id: string) => !pick && !active && id === selectedId,
-    pin: (box: Box, key: string, size: { width: number; height: number }) => {
-      const path = anchors.get(key)?.elements[0].table?.path;
+    pin: (box: Box, id: string, size: { width: number; height: number }) => {
+      const path = anchors.get(id)?.elements[0].table?.path;
       const target = path && items.find(item => item.path === path);
       const edge = target ? target.box.left + target.box.width : box.left + box.width;
       return {
@@ -55,8 +61,8 @@
         width: 32, placement: 'outside',
       };
     },
-    reveal: (key?: string) => {
-      const handle = attached.findIndex(row => row.sectionKey === key);
+    reveal: (id: string) => {
+      const handle = attached.findIndex(row => row.threadId === id);
       if (handle >= 0 && handle < 128) (enhanced ?? source)?.reveal(handle);
     },
   });
@@ -96,7 +102,11 @@
         }
       }
     });
-    const geometry = geometrySource(base,connection,node,() => anchors);
+    // CommentLayer numbers attached threads in order, skipping non-element anchors.
+    const geometry = geometrySource(base,connection,node,handle => {
+      const row = attached[handle];
+      return row && anchors.get(row.threadId);
+    });
     return () => {
       node.removeEventListener('pointerleave',leave);
       connection.close();

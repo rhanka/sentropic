@@ -1242,6 +1242,15 @@ test('coincident threads have distinct pins and only the current selection is ou
   assert.equal(await page.locator('.message .mine').innerText(),'Great heading');
   assert.equal(await page.getByText('#heading').count(),0);
   assert.equal(await page.getByRole('button',{name:/Supprimer|Modifier|Transmettre/}).count(),0);
+  await page.locator('.st-review-panel header button').click();
+  await page.locator('.st-review-panel').waitFor({state:'detached'});
+  assert.ok(await pins.nth(1).evaluate(node => document.activeElement === node));
+  await pins.nth(1).click();
+  const header = page.getByRole('button',{name:/Commentaires,/});
+  assert.deepEqual(await header.evaluate(button => {
+    const style = getComputedStyle(button);
+    return [style.boxShadow, style.borderColor === style.color];
+  }),['none',false]);
   await page.getByRole('button',{name:'Tous les fils'}).click();
   await page.getByRole('tab',{name:'Ouverts (2)'}).waitFor();
   await page.locator('.summary').first().hover();

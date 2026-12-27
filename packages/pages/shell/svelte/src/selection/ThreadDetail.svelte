@@ -14,7 +14,7 @@
     orphan: boolean; back: () => void; reveal: () => void;
   } = $props();
   const lookup = getContext<(key?: string) => { anchor: ReviewAnchor; missing: boolean; limited: boolean } | undefined>('pages-review');
-  const saved = $derived(lookup(thread.sectionKey));
+  const saved = $derived(lookup(thread.threadId));
   const labels = $derived(resolveReviewLabels(props.labels));
   const closed = $derived(thread.state === 'closed');
   const action = $derived(closed ? props.onReopen : props.onResolve);
