@@ -78,16 +78,17 @@ export function createCmAuthRequestRunner(config: CmAuthBindingConfig) {
       // Concurrent requests on the same custody rows abort with 40001; each
       // retry opens a fresh transaction and observes the winner (safe: an
       // aborted attempt commits nothing and publishes nothing).
-      const complete = () => withSerializationRetry(() => runIdentityAuthCompletionV1({ flow, unitOfWork: cmIdentityUnitOfWork,
-        // Session validation is an authority read, including /auth/session;
-        // its activity write would conflict with concurrent page-load reads.
-        options: flow === 'session_validate' ? cmRequestReadOptions : cmRequestWriteOptions,
-        operation: tx => attempt(tx, work, trustedRegistration, entityPlan) }));
+      // Session validation is an authority read, including /auth/session;
+      // its activity write would conflict with concurrent page-load reads.
+      const options = flow === 'session_validate' ? cmRequestReadOptions : cmRequestWriteOptions;
+      const complete = () => runIdentityAuthCompletionV1({ flow, unitOfWork: cmIdentityUnitOfWork, options,
+        operation: tx => attempt(tx, work, trustedRegistration, entityPlan) });
+      const run = options.mode === 'read' ? complete : () => withSerializationRetry(complete);
       // Account creation counts all accounts for first-user policy. Admit these
       // flows before BEGIN so concurrent registrations cannot share a stale
       // predicate snapshot, just as createCmUser already does.
       const outcome = await (['registration', 'magic_link', 'social'].includes(flow)
-        ? withCmIdentityExclusiveWriter(complete) : complete());
+        ? withCmIdentityExclusiveWriter(run) : run());
       if (!outcome.committed) return outcome;
       return { committed: true, value: await publish(outcome.value) };
     },
@@ -108,8 +109,8 @@ export function createCmAuthRequestRunner(config: CmAuthBindingConfig) {
     // HTTP layer (cm-http-principal); fail-closed validation is unchanged.
     async authenticate<T>(work: Work<T>, trustedRegistration: RegistrationContext = null): Promise<T> {
       const entityPlan = createCmAuthEntityPlan();
-      const result = await withSerializationRetry(() => cmIdentityUnitOfWork.run(cmRequestReadOptions,
-        tx => attempt(tx, work, trustedRegistration, entityPlan)));
+      const result = await cmIdentityUnitOfWork.run(cmRequestReadOptions,
+        tx => attempt(tx, work, trustedRegistration, entityPlan));
       return publish(result);
     },
     async registrationContext(presentation: CmRegistrationPresentation, tx: CmIdentityTransaction): Promise<Registration> {

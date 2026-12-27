@@ -160,7 +160,28 @@ const unitOfWork = createPostgresIdentityUnitOfWorkV1({ schema: 'cm_identity', h
 export const cmIdentityUnitOfWork: typeof unitOfWork = {
   profile: unitOfWork.profile,
   run: (options, operation) => exclusiveWriter.run(options.purpose === 'delete' || exclusiveWriter.getStore() === true,
-    () => unitOfWork.run(options, operation)),
+    async () => {
+      if (options.mode !== 'read' || ![2, 3].includes(options.maxAttempts)) {
+        return unitOfWork.run(options, operation);
+      }
+
+      // The CM unit of work retries immediately. Run one transaction per
+      // attempt here so backoff starts after rollback and connection release.
+      const deadline = Date.now() + options.deadlineMs;
+      let remainingMs = options.deadlineMs;
+      for (let attempt = 1; ; attempt += 1) {
+        try {
+          return await unitOfWork.run({ ...options, deadlineMs: remainingMs, maxAttempts: 1 }, operation);
+        } catch (error) {
+          if (attempt >= options.maxAttempts || !isReadSerializationFailure(error)) throw error;
+          const delayMs = serializationRetryDelayMs(attempt);
+          if (Date.now() + delayMs >= deadline) throw error;
+          await waitForSerializationRetry(delayMs);
+          remainingMs = deadline - Date.now();
+          if (remainingMs <= 0) throw error;
+        }
+      }
+    }),
 };
 
 const current = new AsyncLocalStorage<CmIdentityTransaction>();
@@ -199,14 +220,23 @@ export class CmConcurrentWriteRetry extends Error {
  *  transaction; the retry then observes the winner and maps the documented
  *  domain code. Retry is safe here because a serialization abort discards the
  *  whole attempt (external effects publish only after commit). */
+const isSerializationCode = (code: string): boolean => code === '40001' || code === '40P01';
 const isSerializationFailure = (error: unknown): boolean => {
   const codes: string[] = [];
   if (typeof error === 'object' && error !== null && 'code' in error) codes.push(String((error as { code: unknown }).code));
   const cause = typeof error === 'object' && error !== null && 'cause' in error
     ? (error as { cause: unknown }).cause : undefined;
   if (typeof cause === 'object' && cause !== null && 'code' in cause) codes.push(String((cause as { code: unknown }).code));
-  return codes.some((code) => code === '40001' || code === '40P01');
+  return codes.some(isSerializationCode);
 };
+
+// Match both the app's nested-cause handling and the CM unit of work's SQLSTATE fallback.
+const isReadSerializationFailure = (error: unknown): boolean =>
+  isSerializationFailure(error) || (typeof error === 'object' && error !== null
+    && 'sqlState' in error && isSerializationCode(String(('code' in error ? error.code : undefined) ?? error.sqlState)));
+
+const serializationRetryDelayMs = (attempt: number): number => 20 * attempt + Math.floor(Math.random() * 30);
+const waitForSerializationRetry = (delayMs: number): Promise<void> => new Promise(resolve => setTimeout(resolve, delayMs));
 
 export const withSerializationRetry = async <T>(operation: () => Promise<T>, attempts = 3): Promise<T> => {
   let failure: unknown;
@@ -224,8 +254,7 @@ export const withSerializationRetry = async <T>(operation: () => Promise<T>, att
       // only serialization aborts and the explicit concurrent-write signal
       // retry, so fail-closed semantics are unchanged.
       if (attempt + 1 < attempts) {
-        const delayMs = 20 * (attempt + 1) + Math.floor(Math.random() * 30);
-        await new Promise(resolve => setTimeout(resolve, delayMs));
+        await waitForSerializationRetry(serializationRetryDelayMs(attempt + 1));
       }
     }
   }

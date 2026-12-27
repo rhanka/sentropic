@@ -147,10 +147,10 @@ async function handleGetInvitation(c: Context): Promise<Response> {
         minuteStart, minuteStart + 60_000, INVITE_READ_MINUTE_CAP, nowMs)));
     // Pure select: a read transaction avoids the writer gate and the
     // serializable write pressure at the 300/minute read cap.
-    const result = await withSerializationRetry(() => runCmIdentityRead(async (tx) =>
+    const result = await runCmIdentityRead(async (tx) =>
       readPlatformInvitation({
         query: (text, values) => tx.hostTransaction.query(text, values),
-      }, { invitationId, clientId: client.clientId, nowMs })));
+      }, { invitationId, clientId: client.clientId, nowMs }));
     return c.json(result, 200, { 'Cache-Control': 'no-store' });
   } catch (error) {
     return inviteErrorResponse(c, error);
