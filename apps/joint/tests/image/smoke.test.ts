@@ -5,10 +5,10 @@ import { createRequire, findPackageJSON } from 'node:module';
 import { basename, join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
-import { call, comment, ports, publish, startStack } from './fixtures/stack.ts';
+import { call, comment, fromPages, ports, publish, startStack } from './fixtures/stack.ts';
 
 type Entry = { path: string; type: string; mode: number; uid: number; gid: number; elf?: boolean; content?: string };
-type Image = { RootFS: { Layers: string[] }; Config: { User: string; Entrypoint: string[]; Cmd: string[] } };
+type Image = { RootFS: { Layers: string[] }; Config: { User: string; Entrypoint: string[]; Cmd: string[]; Labels: Record<string, string> } };
 
 const image = (side: string) => (JSON.parse(readFileSync(`/run-dir/${side}-image.json`, 'utf8')) as Image[])[0]!;
 const files = (side: string) => new Map(readFileSync(`/run-dir/${side}-files.jsonl`, 'utf8').trim().split('\n')
@@ -67,10 +67,11 @@ const installed = (tree: string, name: string) => [...joint.keys()]
   .filter((path) => path.startsWith(tree) && path.endsWith(`/node_modules/${name}/package.json`))
   .map((path) => `${path} ${JSON.parse(readFileSync(path, 'utf8')).version}`);
 
-test('each function tree holds one cluster-mesh, at the same version', () => {
-  for (const tree of ['/app', '/srv/pages']) {
+// Each function keeps the version of its own lock, as when they run in separate pods.
+test('each function tree holds one cluster-mesh, at the version of its lock', () => {
+  for (const [tree, version] of [['/app', '0.54.0'], ['/srv/pages', '0.45.0']]) {
     assert.deepEqual(installed(tree + '/', '@sentropic/cluster-mesh'),
-      [tree + '/node_modules/@sentropic/cluster-mesh/package.json 0.45.0']);
+      [`${tree}/node_modules/@sentropic/cluster-mesh/package.json ${version}`]);
   }
 });
 
@@ -133,4 +134,27 @@ test('the pod runs as user 1000 on a read-only disk and serves Pages', async (t)
   assert.equal((await call('/readyz')).status, 200);
   for (const asset of ['/', '/shell.js', '/shell.css']) assert.equal((await call(asset)).status, 200, asset);
   await comment(session, await publish(session, 'smoke'), 'first comment');
+});
+
+test('Pages identifies its live source and advertises the live comment tools', async (t) => {
+  const source = readFileSync('/srv/pages/LIVE_SOURCE', 'utf8');
+  assert.match(source, /^[a-f0-9]{40}\n$/u);
+  assert.equal(source, readFileSync('/repo/packages/pages/LIVE_SOURCE', 'utf8'));
+  assert.equal(image('joint').Config.Labels['ca.sent-tech.pages.live-source'], source.trimEnd());
+
+  const { startFakeIdp } = await import(fromPages.resolve('/srv/pages/tests/fixtures/v0/oidc.ts'));
+  const { site } = await import(fromPages.resolve('/srv/pages/tests/fixtures/v0/server-http.ts'));
+  const issuer = await startFakeIdp(t, site, ports.issuer);
+  const path = '/api/v1/mcp/apps/pages';
+  const token = await issuer.accessToken({ sub: 'owner', aud: site + path,
+    scope: 'pages:artifacts:read pages:artifacts:write', client_id: 'pages-mcp' });
+  const response = await call(path, { method: 'POST',
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+  });
+  assert.equal(response.status, 200, response.body);
+  const tools = JSON.parse(response.body).result.tools as { name: string }[];
+  for (const name of ['artifacts_comments_reply', 'artifacts_comments_close']) {
+    assert.ok(tools.some((tool) => tool.name === name), name);
+  }
 });

@@ -8,7 +8,7 @@ import { pageMetaKey } from '../server/adapters/s3.ts';
 import { openPagesBrowser } from './fixtures/v0/browser.ts';
 import { createFakeS3Fetch, FakeS3Store } from './fixtures/v0/s3.ts';
 import { startFakeIdp } from './fixtures/v0/oidc.ts';
-import { client, cookie, rawBase, sameOrigin, signIn, site, testHtml } from './fixtures/v0/server-http.ts';
+import { client, cookie, rawBase, sameOrigin, signIn, site, testHtml, withoutLinkScript } from './fixtures/v0/server-http.ts';
 import type { StoredObject } from '../server/ports.ts';
 
 // Witness for the first-opening consent race: the object store can lag its own
@@ -123,7 +123,7 @@ async function openImmediately(call: ReturnType<typeof client>, session: string,
   const grantCookie = cookie(redeem.headers, '__Host-artifacts_grant');
   const raw = await call('/index.html', { host, headers: { Cookie: grantCookie, 'Sec-Fetch-Dest': 'iframe' } });
   assert.equal(raw.status, 200, raw.body);
-  assert.equal(raw.body, expectedHtml);
+  assert.equal(withoutLinkScript(raw.body), expectedHtml);
   return { releaseId };
 }
 

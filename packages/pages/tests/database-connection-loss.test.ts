@@ -8,7 +8,7 @@ import { createPagesServer } from '../server/app.ts';
 import { buildInstallScript } from '../server/v1/migrations/runner.ts';
 import { importEmptyPreprod } from './fixtures/v0/empty-import.ts';
 import { startFakeIdp } from './fixtures/v0/oidc.ts';
-import { client, publishAndRead, rawBase, sameOrigin, signIn, site, testHtml } from './fixtures/v0/server-http.ts';
+import { client, cookie, publishAndRead, rawBase, sameOrigin, signIn, site, testHtml } from './fixtures/v0/server-http.ts';
 import { startStorage } from './fixtures/v0/storage-http.ts';
 
 const databaseUrl = process.env.DATABASE_URL;
@@ -86,7 +86,7 @@ async function fixture(t: TestContext, name: string) {
       holder.release();
     }
   }
-  return { db, call, session, publish, cut };
+  return { db, call, session, publish, cut, idp };
 }
 
 test('content pool: a sharing request that loses its connection gets an error and the next one works', live, async (t) => {
@@ -105,6 +105,23 @@ test('content pool: a publish that loses its connection gets an error and the ne
   assert.deepEqual(ended, ['pages-content']);
   assert.ok(answer.status >= 500, `${answer.status} ${answer.body}`);
   assert.equal((await publish()).status, 201);
+});
+
+test('content pool: a sign-in that loses its connection gets an error and the next one works', live, async (t) => {
+  const { call, cut, idp } = await fixture(t, 'pages_loss_sign_in');
+  const authorize = (login: URL) => idp.authorize(login, {
+    claims: { sub: 'visitor', name: 'Visitor', email: 'visitor@example.test' },
+  });
+  const login = await call('/auth/login');
+  const callback = await authorize(new URL(login.headers.location!));
+  const { ended, answer } = await cut('pages_app.artifact_principals', () => call(callback.pathname + callback.search, {
+    headers: { Cookie: cookie(login.headers, '__Host-pages_preauth') },
+  }));
+  assert.deepEqual(ended, ['pages-content']);
+  assert.ok(answer.status >= 500, String(answer.status));
+  assert.doesNotMatch(answer.body, /idle|terminat|queryable|postgres/i);
+  assert.ok(await signIn(call, authorize));
+  assert.equal((await call('/readyz')).status, 200);
 });
 
 test('session pool: a sign-out that loses its connection gets an error and the next one works', live, async (t) => {

@@ -1,6 +1,24 @@
 import { HANDSHAKE_TIMEOUT_MS, type InboundHostPort } from '@sentropic/design-system-review-core';
 import { createReviewFrameSource, type CommentLayerFrameSource } from '@sentropic/design-system-svelte';
 
+/**
+ * Stands for the frame of a page that does not run the comments agent (its own policy blocks it): no thread has a place
+ * in the page, so the layer lists all of them as unattached instead of saying that there is none.
+ */
+export function createUnattachedSource(release: string): CommentLayerFrameSource {
+  return {
+    release,
+    setWatch: (entries) => ({ accepted: [], dropped: entries.map(({ handle }) => ({ handle, reason: 'unattached-edition' })) }),
+    subscribeGeometry: () => () => {},
+    capture: async () => null,
+    cancelCapture: () => {},
+    reveal: () => {},
+    flush: () => {},
+    getPhase: () => 'closed',
+    dispose: () => {},
+  };
+}
+
 export function connectReviewFrame(frame: HTMLIFrameElement, { releaseId, targetOrigin }: { releaseId: string; targetOrigin: string },
   setSource: (source: CommentLayerFrameSource | null) => void,
   events?: { onHandshake?: () => void }) {

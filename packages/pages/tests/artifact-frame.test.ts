@@ -6,7 +6,8 @@ import { createAnnotationRevision, createCommentRevision, createThreadStructureR
 import { validateD1Creation, BODY_CODEC, ATTRIBUTION } from '../server/comments/validate-d12.ts';
 import { COMMENTS_CAPACITY } from '../server/comments/comments.ts';
 import { chromium, type Browser } from 'playwright-core';
-import { rawCsp } from '../server/router.ts';
+import { readerLinkScript } from '../server/reader-links.ts';
+import { rawCsp, readerAgentInsertion } from '../server/router.ts';
 import { createShell } from '../shell/svelte/host.ts';
 import { browserOptions } from './fixtures/static-page/browser.ts';
 import { rawBase, site } from './fixtures/v0/server-http.ts';
@@ -43,7 +44,7 @@ async function addFromBar(page: import('playwright-core').Page, legacy = false) 
   else await page.locator('.review-tools button[aria-pressed=true]').waitFor();
 }
 
-async function openReviewPage(t: TestContext, inlineScript = '', head = '', reloadHead?: string) {
+async function openReviewPage(t: TestContext, inlineScript = '', head = '', reloadHead?: string, published?: Buffer, script?: string) {
   const browser = await chromium.launch(await browserOptions(t));
   t.after(() => browser.close());
   const page = await browser.newPage();
@@ -72,11 +73,16 @@ async function openReviewPage(t: TestContext, inlineScript = '', head = '', relo
       onmessage = () => parent.postMessage({type:'reader-active'}, '${site}');</script>` });
     }
     if (origin === raw && pathname === '/_reader/agent.js') return route.fulfill({ contentType: 'text/javascript', body: agent });
+    if (script && origin === raw && pathname === '/app.js') return route.fulfill({ contentType: 'text/javascript', body: script });
     if (request.url() === attackerUrl) return route.fulfill({ contentType: 'text/html',
       body: await readFile(new URL('./fixtures/review/attacker.html', import.meta.url)) });
     if (origin === raw && pathname === '/index.html') {
       // Later loads of the published frame can differ (e.g. a blocked first
       // load retried clean), while the other tests keep one head for every load.
+      if (published) {
+        pageLoads += 1;
+        return route.fulfill({ contentType: 'text/html', body: published, headers: { 'Content-Security-Policy': rawCsp(site) } });
+      }
       const slot = pageLoads++ === 0 ? head : (reloadHead ?? head);
       return route.fulfill({ contentType: 'text/html', body:
       `<head>${slot}</head><h1 data-anchor-id="heading">Published page</h1>${inlineScript}<script defer src="/_reader/agent.js"></script>`,
@@ -113,6 +119,60 @@ test('the visible review frame opens a composer and rebinds after navigation', {
   await Promise.all([page.waitForResponse(raw + '/index.html'), page.clock.fastForward(40_000)]);
   await pick();
   assert.equal(await page.getByText('Les commentaires ne sont pas disponibles sur cette page.').count(), 0);
+});
+
+test('a link picked for a comment opens the composer, not the link', { timeout: 60_000 }, async (t) => {
+  const { page, arm, composer } = await openReviewPage(t, '', readerLinkScript(site) +
+    '<style>a{display:block}</style><body><a data-anchor-id="link" href="https://outside.example/">A link</a>');
+  const link = page.frameLocator('iframe.published-page').getByRole('link', { name: 'A link' });
+  await link.waitFor({ timeout: 30_000 });
+  await arm();
+  await link.click();
+  await composer.getByRole('textbox').waitFor();
+  assert.equal(page.context().pages().length, 1);
+  await composer.getByRole('button', { name: 'Annuler' }).click();
+  // Without a pick the same click is the link's again.
+  await Promise.all([page.waitForEvent('popup'), link.click()]);
+});
+
+// Three pages whose head ends beyond the 64 KiB the server looks at. `before` is what precedes the agent.
+const filler = 'x'.repeat(200 * 1024);
+function publishedWithAgent(before: string, after: string) {
+  const stored = Buffer.from(before + after);
+  const { offset, bytes } = readerAgentInsertion(stored);
+  assert.equal(offset, before.length);
+  return Buffer.concat([stored.subarray(0, offset), bytes, stored.subarray(offset)]);
+}
+
+test('a page with a 200 KB module in its head can be commented, and the module sees its own DOM', { timeout: 60_000 }, async (t) => {
+  const { page, arm, heading, composer } = await openReviewPage(t, '', '', undefined, publishedWithAgent('<!doctype html><head>',
+    `<title>t</title><script type="module">/*${filler}*/
+    document.querySelector('h1').dataset.seen = document.body.children.length;</script></head><h1 data-anchor-id="heading">Published page</h1>`));
+  await page.frameLocator('iframe.published-page').locator('h1[data-seen="1"]').waitFor();
+  await arm();
+  await heading.click();
+  await composer.getByRole('textbox').waitFor();
+});
+
+test('a page whose deferred script writes its content after a long head can be commented', { timeout: 60_000 }, async (t) => {
+  const { page, arm, heading, composer } = await openReviewPage(t, '', '', undefined, publishedWithAgent('<!doctype html><head>',
+    `<title>t</title><style>/*${filler}*/</style><script defer src="/app.js"></script></head><main></main>`),
+  `const seen = document.body.children.length;
+    document.querySelector('main').innerHTML = '<h1 data-anchor-id="heading" data-seen="' + seen + '">Published page</h1>';`);
+  await page.frameLocator('iframe.published-page').locator('h1[data-seen="1"]').waitFor();
+  await arm();
+  await heading.click();
+  await composer.getByRole('textbox').waitFor();
+});
+
+test('a CSP meta of the author still keeps the agent out of a page with a long head', { timeout: 60_000 }, async (t) => {
+  const { page } = await openReviewPage(t, '', '', undefined, publishedWithAgent(
+    `<!doctype html><head><title>t</title><meta http-equiv="Content-Security-Policy" content="script-src 'nonce-own'">`,
+    `<script type="module" nonce="own">/*${filler}*/
+    document.querySelector('h1').dataset.seen = document.body.children.length;</script></head><h1>Published page</h1>`));
+  await page.frameLocator('iframe.published-page').locator('h1[data-seen="1"]').waitFor();
+  await page.clock.fastForward(5_000);
+  await page.getByText('Les commentaires ne sont pas disponibles sur cette page.').waitFor();
 });
 
 test('a page whose meta CSP blocks the agent shows the comments-unavailable message', { timeout: 60_000 }, async (t) => {
@@ -285,10 +345,17 @@ async function openCommentsProbe(t: TestContext, options: {
   // Extra delay before the by-resource listing answers, so a test can
   // observe the header while the first listing is still in flight.
   delayThreadsByResourceMs?: number;
+  // Head of the published page, such as a policy of its own.
+  pageHead?: string;
   // Fail the comments context call, so no client is ever opened.
   contextFails?: boolean;
   // Fail the by-resource listing, so the first list() rejects.
   byResourceFails?: boolean;
+  // Fail only the first listings, or the first contexts, this many.
+  failedListings?: number;
+  failedContexts?: number;
+  // What one listing (1, 2...) answers in place of openThreads, and after how long.
+  listing?: (n: number) => { threads: number; delayMs?: number; resume?: Promise<void>; fails?: boolean };
   // Answer the context with a different release, so no listing is issued.
   releaseMismatch?: boolean;
 }) {
@@ -312,6 +379,8 @@ async function openCommentsProbe(t: TestContext, options: {
   const agent = await readFile(new URL(import.meta.resolve('@sentropic/design-system-review-core/agent')));
   const commentsEnabled = options.commentsEnabled ?? true;
   let closed = options.lifecycle === 'closed';
+  let listings = 0;
+  let contexts = 0;
   const sectionKey = () => options.anchor === 'aid'
     ? encodeAnchor({ t: 'element', v: id, aid: 'heading', sel: ':scope' })
     : encodeAnchor({ t: 'element', v: id, sel: 'p:nth-of-type(1)' });
@@ -329,7 +398,7 @@ async function openCommentsProbe(t: TestContext, options: {
     const request = route.request();
     const { origin, pathname } = new URL(request.url());
     if (pathname.endsWith('/context') && pathname.startsWith('/api/comments/')) {
-      if (options.contextFails) {
+      if ((contexts += 1) <= (options.failedContexts ?? 0) || options.contextFails) {
         return route.fulfill({ status: 503, json: { code: 'unavailable' } });
       }
       const contextRelease = options.releaseMismatch ? 'b0000000-0000-4000-8000-000000000002' : id;
@@ -341,13 +410,16 @@ async function openCommentsProbe(t: TestContext, options: {
       } });
     }
     if (pathname.endsWith('/threads/by-resource')) {
-      if (options.byResourceFails) {
+      if ((listings += 1) <= (options.failedListings ?? 0) || options.byResourceFails) {
         return route.fulfill({ status: 503, json: { code: 'unavailable' } });
       }
-      if (options.delayThreadsByResourceMs) {
-        await new Promise((resolve) => setTimeout(resolve, options.delayThreadsByResourceMs));
-      }
-      return route.fulfill({ json: { records: threads.flatMap((thread, index) => [
+      const { threads: shown, delayMs, resume, fails } = options.listing?.(listings) ?? {
+        threads: threadCount, delayMs: options.delayThreadsByResourceMs, resume: undefined, fails: false,
+      };
+      if (fails) return route.fulfill({ status: 503, json: { code: 'unavailable' } });
+      if (delayMs) await new Promise((resolve) => setTimeout(resolve, delayMs));
+      if (resume) await resume;
+      return route.fulfill({ json: { records: threads.slice(0, shown).flatMap((thread, index) => [
         { kind: 'annotation-revision', annotationId: thread.annotationId, secondary: [],
           visualAnchors: [{ anchor: { kind: 'ui', resource: resource(), surfaceKey: sectionKey() } }], hash: `ah${index + 1}` },
         { kind: 'thread-structure-revision', threadId: thread.threadId, annotationId: thread.annotationId, hash: `sh${index + 1}` },
@@ -396,15 +468,168 @@ async function openCommentsProbe(t: TestContext, options: {
     if (origin === raw && pathname === '/_reader/agent.js') return route.fulfill({ contentType: 'text/javascript', body: agent });
     if (origin === raw && pathname === '/index.html') {
       return route.fulfill({ contentType: 'text/html', body:
-      `<head></head>${options.tall ? '<div style="height:3000px">Spacer</div>' : ''}<h1 data-anchor-id="heading">Published page</h1><p>Intro paragraph</p>${options.selection ? selectionTable : ""}<script defer src="/_reader/agent.js"></script>`,
+      `<head>${options.pageHead ?? ''}</head>${options.tall ? '<div style="height:3000px">Spacer</div>' : ''}<h1 data-anchor-id="heading">Published page</h1><p>Intro paragraph</p>${options.selection ? selectionTable : ""}<script defer src="/_reader/agent.js"></script>`,
       headers: { 'Content-Security-Policy': rawCsp(site) } });
     }
     const response = await shell.render(pathname, id);
     return response ? route.fulfill({ body: Buffer.from(await response.arrayBuffer()), headers: Object.fromEntries(response.headers) }) : route.abort();
   });
   await page.goto(`${site}/p/${id}`);
-  return { page };
+  return { page, listings: () => listings };
 }
+
+const loadFailure = 'Les commentaires n’ont pas pu être chargés.';
+
+test('a failed reading of the comments is made again once by itself, and nobody sees an error', { timeout: 60_000 }, async (t) => {
+  const { page, listings } = await openCommentsProbe(t, { anchor: 'aid', lifecycle: 'open', failedListings: 1 });
+  await page.locator('button.st-review-pin').first().waitFor({ timeout: 30_000 });
+  assert.equal(listings(), 2);
+  assert.equal(await page.getByText(loadFailure).count(), 0);
+});
+
+test('comments that cannot be read are never shown as an empty list, and a button asks again', { timeout: 90_000 }, async (t) => {
+  const { page, listings } = await openCommentsProbe(t, { anchor: 'aid', lifecycle: 'open', failedListings: 2 });
+  await page.getByText(loadFailure).waitFor({ timeout: 30_000 });
+  assert.equal(listings(), 2, 'one automatic retry, not a loop');
+  await page.getByRole('button', { name: 'Commentaires', exact: true }).click();
+  await page.getByRole('button', { name: 'Réessayer' }).waitFor();
+  assert.equal(await page.getByText('Aucun fil').count(), 0, 'a failed reading is not an empty list');
+  await page.getByRole('button', { name: 'Réessayer' }).click();
+  await page.getByText(loadFailure).waitFor({ state: 'hidden' });
+  await page.getByText('Great heading').first().waitFor();
+  assert.equal(listings(), 3);
+});
+
+test('a reading that takes long is announced within five seconds, and its comments still show', { timeout: 90_000 }, async (t) => {
+  const { page } = await openCommentsProbe(t, { anchor: 'aid', lifecycle: 'open', delayThreadsByResourceMs: 9000 });
+  await page.waitForRequest((request) => request.url().includes('/threads/by-resource'), { timeout: 30_000 });
+  await page.getByText(loadFailure).waitFor({ timeout: 5000 });
+  assert.equal(await page.getByRole('button', { name: /^Commentaires/ }).first().getAttribute('aria-label'), 'Commentaires', 'no count meanwhile');
+  assert.equal(await page.locator('header [data-count]').count(), 0);
+  await page.locator('button.st-review-pin').first().waitFor({ timeout: 15_000 });
+  assert.equal(await page.getByText(loadFailure).count(), 0);
+});
+
+for (const width of [1440, 1280]) {
+  test(`the comments panel stands right of the page, both over the whole height, at ${width} px`, { timeout: 90_000 }, async (t) => {
+    const { page } = await openCommentsProbe(t, { anchor: 'aid', lifecycle: 'open', selection:true, openThreads: 3, tall: true, viewport: { width, height: 900 } });
+    const box = async (selector: string) => {
+      const found = await page.locator(selector).first().boundingBox();
+      assert.ok(found, selector);
+      return { left: found.x, top: found.y, right: found.x + found.width, bottom: found.y + found.height };
+    };
+    const near = (actual: number, expected: number, what: string) => assert.ok(Math.abs(actual - expected) <= 1, `${what}: ${actual}, not ${expected}`);
+    await page.getByRole('button',{name:/Commentaires, 3 fils/}).waitFor();
+    const reader = await box('.reader');
+    near(reader.bottom, 900, 'end of the reader');
+    // The page reserves the pin gutter even with the panel closed.
+    assert.deepEqual(await box('iframe.published-page'), {...reader,right:reader.right-38});
+
+    await page.getByRole('button', { name: /^Commentaires/ }).first().click();
+    await page.getByText('Great heading').first().waitFor();
+    const panel = await box('.st-review-panel');
+    const shown = await box('iframe.published-page');
+    near(panel.right, width, 'right of the panel');
+    near(panel.top, reader.top, 'top of the panel');
+    near(panel.bottom, 900, 'end of the panel');
+    near(shown.left, 0, 'left of the page');
+    near(shown.right+38, panel.left, 'right of the pin gutter');
+    const tools = await box('.review-tools');
+    near(tools.top,reader.top,'top of the tools');
+    near(shown.top, tools.bottom, 'top of the page');
+    near(shown.bottom, 900, 'end of the page');
+    assert.ok(shown.right > width - 27 * 16, 'the page keeps the rest of the width');
+    near(tools.right,panel.left,'tools clear the panel');
+    await page.frameLocator('iframe.published-page').getByText('Intro paragraph').click();
+    await page.getByRole('dialog', { name: 'Nouveau commentaire' }).getByRole('textbox').waitFor();
+    assert.deepEqual(await box('iframe.published-page'), shown);
+  });
+}
+
+test('on a phone the page stays visible above the comment sheet', { timeout: 90_000 }, async (t) => {
+  const { page } = await openCommentsProbe(t, { anchor: 'aid', lifecycle: 'open', selection:true, viewport: { width: 390, height: 844 } });
+  await page.locator('button.st-review-pin').waitFor();
+  const frame = page.locator('iframe.published-page');
+  const before = (await frame.boundingBox())!;
+  assert.deepEqual([before.x, before.width], [0, 390-38]);
+  assert.ok(before.height > 600, `${before.height}`);
+  await page.getByRole('button', { name: /^Commentaires/ }).first().click();
+  await page.getByText('Great heading').first().waitFor();
+  const after = (await frame.boundingBox())!;
+  const sheet = (await page.locator('.st-review-panel').boundingBox())!;
+  assert.equal(after.width,before.width);
+  assert.ok(after.height>300 && Math.abs(after.y+after.height-sheet.y)<1);
+  assert.equal(sheet.width,390);
+});
+
+test('a page whose own policy blocks the agent still lists its threads, to read only', { timeout: 90_000 }, async (t) => {
+  const { page } = await openCommentsProbe(t, { anchor: 'aid', lifecycle: 'open', openThreads: 2, viewport: { width: 1440, height: 900 },
+    pageHead: `<meta http-equiv="Content-Security-Policy" content="script-src 'unsafe-inline'">` });
+  const button = page.getByRole('button', { name: 'Commentaires, 2 fils ouverts' });
+  await button.waitFor({ timeout: 30_000 });
+  await button.click();
+  await page.getByText('Les commentaires ne sont pas disponibles sur cette page.').waitFor({ timeout: 30_000 });
+  await page.getByText('Great heading').first().waitFor();
+  assert.equal(await page.getByText('Great heading').count(), 2);
+  assert.equal(await page.getByText('Aucun fil').count(), 0);
+  for (const name of ['Ajouter un commentaire', 'Répondre', 'Fermer le fil']) assert.equal(await page.getByRole('button', { name }).count(), 0, name);
+});
+
+test('two clicks on the button start one reading, and the button waits for its end', { timeout: 90_000 }, async (t) => {
+  let release!: () => void;
+  const resume = new Promise<void>((resolve) => { release = resolve; });
+  t.after(release);
+  let start!: () => void;
+  const started = new Promise<void>((resolve) => { start = resolve; });
+  const { page, listings } = await openCommentsProbe(t, { anchor: 'aid', lifecycle: 'open', failedContexts: 2,
+    listing: () => { start(); return { threads: 1, resume }; } });
+  const button = page.getByRole('button', { name: 'Réessayer' });
+  await button.waitFor({ timeout: 30_000 });
+  assert.equal(listings(), 0);
+  await button.dblclick();
+  await started;
+  assert.equal(listings(), 1, 'the listing is on its way');
+  if (await button.count()) assert.ok(await button.isDisabled(), 'a third click would start another one');
+  release();
+  await page.locator('button.st-review-pin').first().waitFor({ timeout: 15_000 });
+  assert.equal(listings(), 1);
+});
+
+test('an older reading that ends last does not replace the newer one', { timeout: 90_000 }, async (t) => {
+  let release!: () => void;
+  const resume = new Promise<void>((resolve) => { release = resolve; });
+  t.after(release);
+  const { page, listings } = await openCommentsProbe(t, { anchor: 'aid', lifecycle: 'open', openThreads: 3,
+    listing: (n) => n === 1 ? { threads: 1, resume } : { threads: 3 } });
+  await page.getByRole('button', { name: 'Réessayer' }).click({ timeout: 30_000 });
+  const badge = page.locator('header [data-count]');
+  await badge.waitFor({ timeout: 5000 });
+  assert.equal((await badge.textContent())?.trim(), '3');
+  const oldLabels = page.waitForResponse((response) => new URL(response.url()).pathname.endsWith('/labels'));
+  release();
+  await (await oldLabels).finished();
+  assert.equal(listings(), 2);
+  assert.equal((await badge.textContent())?.trim(), '3', 'the first reading ended after the second');
+});
+
+test('a text being written stays when the comments are asked for again', { timeout: 90_000 }, async (t) => {
+  // The first listing answers; after a thread is closed, the next one and its automatic retry fail.
+  const { page, listings } = await openCommentsProbe(t, { anchor: 'aid', lifecycle: 'open',
+    listing: (n) => ({ threads: 1, delayMs: 0, fails: n === 2 || n === 3 }) });
+  await page.locator('button.st-review-pin').first().waitFor({ timeout: 30_000 });
+  await page.getByRole('button', { name: /^Commentaires/ }).first().click();
+  await page.locator('button.summary').first().click();
+  await page.getByRole('button', { name: 'Résoudre', exact: true }).first().click();
+  await page.getByText(loadFailure).waitFor({ timeout: 15_000 });
+  await page.getByRole('button', { name: 'Bloc',exact:true }).click();
+  await page.frameLocator('iframe.published-page').getByText('Intro paragraph').click();
+  const text = page.getByRole('dialog', { name: 'Ajouter un commentaire' }).getByRole('textbox');
+  await text.fill('Being written');
+  await page.getByRole('button', { name: 'Réessayer' }).click();
+  await page.getByText(loadFailure).waitFor({ state: 'hidden' });
+  assert.equal(listings(), 4);
+  assert.equal(await text.inputValue(), 'Being written');
+});
 
 async function liveText(page: import('playwright-core').Page): Promise<string> {
   return (await page.locator('.st-review-layer__sr-live').textContent()) ?? '';
@@ -721,7 +946,7 @@ test('the header comments entry shows a plain name when the comments listing fai
   }
   assert.equal(label, 'Commentaires');
   assert.equal(await page.locator('header [data-count]').count(), 0);
-  await page.getByText('Les commentaires ne sont pas disponibles.').waitFor({ timeout: 15_000 });
+  await page.getByText(loadFailure).waitFor({ timeout: 15_000 });
 });
 
 test('the header comments entry shows a plain name when no client will list for the release', { timeout: 90_000 }, async (t) => {

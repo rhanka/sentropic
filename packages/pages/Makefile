@@ -6,7 +6,8 @@ PAGES_NODE_IMAGE ?= node:22.22.1-alpine3.23@sha256:8094c002d08262dba12645a3b4a15
 #   make -f packages/pages/Makefile test-pages-db [SCOPE="tests/x.test.ts"] [PAGES_NODE_IMAGE=...] ENV=test-...
 # It runs the same suite as the root test-pages, with one throwaway PostgreSQL.
 # Without SCOPE every tests/*.test.ts file runs, so a new database suite joins
-# the gate without a list to maintain. A skip is a failure, except for the two
+# the gate without a list to maintain, including the live page-list, comments
+# and database home checks. A skip is a failure, except for the two
 # tests that start their own containers: the test container has no Docker.
 ENV ?=
 SCOPE ?=
@@ -25,7 +26,7 @@ PAGES_DB_SUITE = set -eu; mkdir -p /tmp/ws/packages; cp /repo/Makefile /tmp/ws/M
 	cp -a /site-header /tmp/ws/packages/site-header; cd /tmp/ws/packages/pages; rm -rf dist; npm ci --no-audit --no-fund; \
 	npm run build; exec node scripts/run-pages-tests.mjs --concurrency 1 --scope "$$SCOPE"
 
-.PHONY: check-pages-db-env test-pages-db
+.PHONY: test-pages-frame check-pages-db-env test-pages-db
 check-pages-db-env:
 	@case "$(ENV)" in *[!a-z0-9-]*) false;; test-?*|e2e-?*) ;; *) false;; esac || { echo 'A dedicated test ENV is required (ENV=test-...)' >&2; exit 1; }
 	@case "$(PAGES_TEST_APPARMOR)" in '') ;; unconfined) test -z "$${CI:-}";; *) false;; esac || { echo "PAGES_TEST_APPARMOR must be empty, or 'unconfined' outside CI" >&2; exit 1; }
@@ -71,3 +72,6 @@ test-pages-db: check-pages-db-env ## Run the Pages suites against a throwaway Po
 	[ "$$(total pass)" -gt 0 ] || { echo 'No test passed' >&2; exit 1; }; \
 	[ -n "$(strip $(SCOPE))" ] || [ "$$(total skipped)" = 2 ] || { echo "A full run skips exactly 2 tests, got $$(total skipped)" >&2; exit 1; }; \
 	echo "test-pages-db: $$(total pass) passed, $$(total skipped) skipped"
+
+test-pages-frame: ## Run the reader frame and comments browser tests
+	@$(MAKE) -C "$(dir $(PAGES_ROOT_MAKEFILE))" test-pages SCOPE=tests/artifact-frame.test.ts ENV="$(ENV)"

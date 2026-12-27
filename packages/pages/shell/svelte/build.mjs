@@ -3,9 +3,11 @@ import { relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 import { compile } from 'svelte/compiler';
+import { requireTranslated } from './comment-labels.mjs';
 
 const app = fileURLToPath(new URL('../../', import.meta.url));
 const styles = new Map();
+requireTranslated();
 
 const { metafile } = await build({
   absWorkingDir: app,

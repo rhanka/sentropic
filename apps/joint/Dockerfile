@@ -5,6 +5,8 @@
 # Each product keeps its own dependency tree. Pages sits outside /app, so that it
 # can never load a package of Remote by accident.
 
+ARG PAGES_LIVE_SOURCE=49261f0795650ab9303ccb3d39e6138e052d4283
+
 # Pages: the committed package lock, development tools for the browser shell only.
 FROM ghcr.io/rhanka/base/node-dev:26@sha256:11975b72663ddc26496810c2619c41b4cdd398ec5bade50847f222264242f2dd AS pages
 ENV npm_config_cache=/tmp/npm-cache npm_config_ignore_scripts=true npm_config_audit=false npm_config_fund=false
@@ -22,12 +24,19 @@ COPY packages/cluster-mesh/src/feedbacks ./packages/cluster-mesh/src/feedbacks
 RUN npm run build \
     && node node_modules/esbuild/bin/esbuild apps/joint/src/games-worker.ts --bundle --packages=external --platform=node --format=esm --outfile=games-worker.mjs \
     && npm prune --omit=dev
+# The context allowlist excludes package-root data files. Materialize the pin here
+# and have the image gate compare it with packages/pages/LIVE_SOURCE.
+ARG PAGES_LIVE_SOURCE
+RUN printf '%s\n' "$PAGES_LIVE_SOURCE" > LIVE_SOURCE
 
-# Published by the CI of main e6819a744dd45a65c71a740205f2311f88710d8f.
+# Published by the CI of main 69f27f2940dbb7710400847eb20b9aa5976e21ca.
 # This commit and the digest below are the only pin, and change together: the image gate
 # compares the files with the digest, the browser gate runs the tests of the commit.
 # Runtime: /usr/bin/node only, no shell and no npm.
-FROM ghcr.io/rhanka/sentropic-apps-remote@sha256:8562bd3fdd141c430d45f9fee72aadedc1991baa4598b67650d908afdcb15c03
+FROM ghcr.io/rhanka/sentropic-apps-remote@sha256:7dc33401abc726aea2f555642dca4bc93d91050cfc6e692133b239c93c779601
+ARG PAGES_LIVE_SOURCE
+LABEL ca.sent-tech.pages.live-source="${PAGES_LIVE_SOURCE}"
+COPY --from=pages --chown=0:0 /app/LIVE_SOURCE /srv/pages/LIVE_SOURCE
 COPY --from=pages --chown=0:0 /app/package.json /srv/pages/package.json
 COPY --from=pages --chown=0:0 /app/node_modules /srv/pages/node_modules
 COPY --from=pages --chown=0:0 /app/dist /srv/pages/dist

@@ -65,38 +65,17 @@ async function renews(_context: Context, workstation: Workstation): Promise<void
 
 type StoppedLink = Pick<Workstation, 'tap' | 'status' | 'killed'>;
 
-function siteStopEnforced(answer: KillAnswer, workstation: StoppedLink): void {
+export function siteStopEnforced(answer: KillAnswer, workstation: StoppedLink): void {
   assert.deepEqual([answer.fenced, answer.persisted, answer.enforced], [true, true, true]);
   assert.equal('workstationAcked' in answer, false);
   assert.equal(workstation.tap.count('broker', 'kill'), 0);
   assert.equal(workstation.killed(), false);
 }
 
-function legacyKillBye(answer: KillAnswer, workstation: StoppedLink): void {
-  assert.deepEqual([answer.fenced, answer.persisted, answer.workstationAcked], [true, true, true]);
-  assert.equal('enforced' in answer, false);
-  assert.equal(workstation.status().state, 'killed');
-  const events = workstation.tap.events.filter(({ record }) => record.t === 'kill' || record.t === 'bye');
-  assert.deepEqual(events.map(({ from, record }) => [from, record.t]), [['broker', 'kill'], ['h2a', 'bye']]);
-  const [kill, bye] = events.map(({ record }) => record);
-  assert.equal(typeof kill.killId, 'string');
-  assert.equal(bye.reason, 'killed');
-  assert.equal(bye.killId, kill.killId);
-}
-
-export function stopContract(name = 'strict') {
-  if (name === 'strict') return { id: 'site-stop-enforced', verify: siteStopEnforced };
-  if (name === 'legacy-8562bd3f') return { id: 'legacy-kill-bye', verify: legacyKillBye };
-  throw new Error(`Unknown REMOTE_INTEROP_STOP_CONTRACT: ${name}`);
-}
-
-const contractName = process.env.REMOTE_INTEROP_STOP_CONTRACT;
-const stop = stopContract(contractName);
-
 async function ownerStop(context: Context, workstation: Workstation): Promise<void> {
   const answer = await ownerKill(context.tier);
   assert.ok(await until(3_000, () => workstation.status().state !== 'ready'), 'site stop left the link ready');
-  stop.verify(answer, workstation);
+  siteStopEnforced(answer, workstation);
 }
 
 // This row hands h2a a `kill` record on a live link and reads the
@@ -322,30 +301,13 @@ async function controlsInput(context: Context): Promise<void> {
     };
     const input = () => [tap.count('broker', 'term.in'), tap.count('h2a', 'term.in.ack'), terminal.writes.length];
 
-    const legacy = contractName === 'legacy-8562bd3f';
-    let granted = await control({ action: 'acquire' });
-    if (legacy) {
-      const asked = granted;
-      assert.deepEqual([asked.state, asked.reason], ['refused-step-up-required', 'step-up-required']);
-      const retry = { action: 'acquire', acquireChallengeId: asked.acquireChallengeId };
-      assert.equal((await control(retry)).state, 'step-up-pending', 'control without the passkey step');
-      assert.equal(await key(1, 1, 0, 'x'), 'refused stale-epoch', 'typing without control');
-      await processed();
-      assert.deepEqual([tap.count('broker', 'term.ctl'), tap.count('h2a', 'term.ctl.state'), terminal.acquired], [0, 0, 0]);
-      assert.deepEqual(input(), [0, 0, 0], 'h2a received input before the passkey step');
-
-      await owner.stepUp(asked.startTicket as string);
-      granted = await control(retry);
-    }
-    const grantStage = legacy ? 'after the passkey step' : 'on the sign-in alone';
-    assert.equal(granted.state, 'granted', `${grantStage}: ${granted.state ?? granted.code} ${granted.reason ?? ''}, h2a answered ${tap.last('h2a', 'err')?.code}`);
+    const granted = await control({ action: 'acquire' });
+    assert.equal(granted.state, 'granted', `on the sign-in alone: ${granted.state ?? granted.code} ${granted.reason ?? ''}, h2a answered ${tap.last('h2a', 'err')?.code}`);
     assert.equal(typeof granted.epoch, 'number');
     assert.deepEqual([terminal.held, terminal.acquired, terminal.writes], [true, 1, []]);
-    if (!legacy) {
-      assert.equal(await key(999, 1, 0, 'x'), 'refused stale-epoch', 'typing under a foreign epoch');
-      await processed();
-      assert.deepEqual(input(), [0, 0, 0], 'h2a received input under a foreign epoch');
-    }
+    assert.equal(await key(999, 1, 0, 'x'), 'refused stale-epoch', 'typing under a foreign epoch');
+    await processed();
+    assert.deepEqual(input(), [0, 0, 0], 'h2a received input under a foreign epoch');
 
     // The page sends one record per key and does not wait for the previous answer.
     const line = 'echo "déjà vu" | wc -c';
@@ -406,8 +368,8 @@ export const cases: readonly InteropCase[] = [
   { id: 'shared-workstation-stop', phase: 'link', run: lifecycle(stops, true) },
   { id: 'row-5-bye-kill-id', phase: 'link', run: acknowledges },
   { id: 'row-6-hard-expiry-record', phase: 'link', run: readsExpiryNotice },
-  { id: `scenario-${stop.id}`, phase: 'kill', run: lifecycle(ownerStop) },
-  { id: `shared-${stop.id}`, phase: 'kill-shared', run: lifecycle(ownerStop, true) },
+  { id: 'scenario-site-stop-enforced', phase: 'kill', run: lifecycle(ownerStop) },
+  { id: 'shared-site-stop-enforced', phase: 'kill-shared', run: lifecycle(ownerStop, true) },
   { id: 'broker-hard-expiry-notice', phase: 'expiry-notice', run: (context) => expires(context, { noticeFirst: true }) },
   { id: 'scenario-hard-expiry-notice', phase: 'expiry', run: expires },
   { id: 'scenario-broker-drain', phase: 'drain', run: lifecycle(drains) },

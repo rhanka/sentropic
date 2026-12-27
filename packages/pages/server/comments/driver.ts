@@ -15,6 +15,15 @@ export interface CommentsPgPool {
   end(): Promise<void>;
 }
 
+/**
+ * `condition` is the word of the store for it: a read is made again, and the log says why. No `code`: with one, a COMMIT
+ * that ends too late would no longer be reported as an unknown outcome (below).
+ */
+class DeadlineExpiredError extends Error {
+  readonly condition = 'timeout';
+  constructor() { super('Pages comments transaction deadline expired'); }
+}
+
 export const createDriverWithPool = (pool: CommentsPgPool, openControl?: () => CommentsPgPool): InjectedPgDriver => ({
   transaction: async (options, operation) => {
     const client = await pool.connect();
@@ -29,14 +38,14 @@ export const createDriverWithPool = (pool: CommentsPgPool, openControl?: () => C
     try {
       await client.query(`BEGIN ISOLATION LEVEL SERIALIZABLE ${options.readOnly ? 'READ ONLY' : 'READ WRITE'}`);
       const session: PgSession = { execute: (statement: SqlStatement) => {
-        if (expired) throw new Error('Pages comments transaction deadline expired');
+        if (expired) throw new DeadlineExpiredError();
         return client.query(statement.text, statement.values);
       } };
       const result = await operation(session);
-      if (expired) throw new Error('Pages comments transaction deadline expired');
+      if (expired) throw new DeadlineExpiredError();
       phase = 'commit';
       await client.query('COMMIT');
-      if (expired) throw new Error('Pages comments transaction deadline expired');
+      if (expired) throw new DeadlineExpiredError();
       return result;
     } catch (error) {
       try { await cancellation; } finally { await client.query('ROLLBACK').catch(() => undefined); }

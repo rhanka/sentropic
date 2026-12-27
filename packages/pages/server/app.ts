@@ -8,6 +8,7 @@ import { createPageAccess } from './adapters/sharing-s3.ts';
 import { createZipReader } from './adapters/zip.ts';
 import { createV0CommentsAuthority } from './comments-authority-v0.ts';
 import { openPagesComments, pagesCommentsConfigured } from './comments/comments.ts';
+import { withinReadTime } from './comments/read-retry.ts';
 import type { PageMetadata, SiteActor } from './ports.ts';
 import { createReaderGrant } from './reader-grant.ts';
 import { createBodyAdmission, stopOnClose } from './body-admission.ts';
@@ -19,6 +20,7 @@ import { createPagesMcpAuth } from './v1/mcp-auth.ts';
 import { createPagesModeration } from './v1/moderation.ts';
 import { createPagesReader, revokeReaderSession } from './v1/reader.ts';
 import { createPagesSharing } from './v1/sharing.ts';
+import { DownloadError, pipeBody, StreamedResponse } from './stream.ts';
 
 type AppOptions = {
   env?: Record<string, string | undefined>;
@@ -51,15 +53,26 @@ function limit(name: string, value: string | undefined, fallback: number) {
   return number;
 }
 
-async function send(req: IncomingMessage, res: ServerResponse, response: Response) {
-  const bytes = response.body ? Buffer.from(await response.arrayBuffer()) : undefined;
-  for (const [name, value] of response.headers) {
-    if (name !== 'set-cookie') res.setHeader(name, value);
+/** The log line of a failure: the fixed text of a download that was cut, otherwise `line`. */
+export const failureLine = (error: unknown, line: string) => error instanceof DownloadError ? error.message : line;
+
+export async function send(req: IncomingMessage, res: ServerResponse, response: Response, idleMs?: number, sourceMs?: number) {
+  const streamed = response instanceof StreamedResponse ? response.body : null;
+  const bytes = response.body && !streamed ? Buffer.from(await response.arrayBuffer()) : undefined;
+  try {
+    for (const [name, value] of response.headers) {
+      if (name !== 'set-cookie') res.setHeader(name, value);
+    }
+    const cookies = response.headers.getSetCookie();
+    if (cookies.length) res.setHeader('Set-Cookie', cookies);
+    if (!req.complete || response.status === 413) res.setHeader('Connection', 'close');
+    res.writeHead(response.status);
+  } catch (error) {
+    await streamed?.cancel();
+    throw error;
   }
-  const cookies = response.headers.getSetCookie();
-  if (cookies.length) res.setHeader('Set-Cookie', cookies);
-  if (!req.complete || response.status === 413) res.setHeader('Connection', 'close');
-  res.writeHead(response.status).end(bytes);
+  if (streamed) await pipeBody(res, streamed, idleMs, sourceMs);
+  else res.end(bytes);
 }
 
 export function createPagesServer({ env = process.env, s3Fetch = fetch, log = console.error }: AppOptions = {}) {
@@ -112,7 +125,7 @@ export function createPagesServer({ env = process.env, s3Fetch = fetch, log = co
         });
         const authority = createArtifactCommentsAuthority(host, reader);
         const comments = openPagesComments(env, { capabilities: authority.capabilities, resolver: authority.resolver,
-          decisions: { resolve: async () => null } }, { authority, readOnly, artifactAuthority: true });
+          authorship: authority.authorship, decisions: { resolve: async () => null } }, { authority, readOnly, artifactAuthority: true });
         return {
           comments, artifacts, sessionPool,
           siteRoute: createSiteRouter({
@@ -169,6 +182,7 @@ export function createPagesServer({ env = process.env, s3Fetch = fetch, log = co
   const requireImport = async () => artifacts?.ready().catch(() => { throw new RequestError(503, 'storage_unavailable'); });
 
   async function handle(req: IncomingMessage, res: ServerResponse) {
+    const arrived = performance.now();
     const host = req.headersDistinct.host?.length === 1 ? req.headers.host : undefined;
     const rawId = host && shell.artifactId(host);
     const isSite = host === siteHost;
@@ -185,6 +199,7 @@ export function createPagesServer({ env = process.env, s3Fetch = fetch, log = co
     if (rawId || isSite) res.setHeader('Content-Security-Policy', rawId ? rawCsp(site) : shell.csp(isPage ? path.slice(3) : undefined));
 
     let result: Response;
+    let failure: unknown;
     try {
       if ((!rawId && !isSite) || !target.startsWith('/') || target.startsWith('//') || /[\\#\u0000-\u0020\u007f]/u.test(target)) {
         result = Response.json({ code: 'not_found' }, { status: 404 });
@@ -193,10 +208,16 @@ export function createPagesServer({ env = process.env, s3Fetch = fetch, log = co
         result = await rawRoute({ req, target, path, origin: shell.rawOrigin(rawId) }, rawId);
       } else {
         const logout = path === '/auth/logout' && req.method === 'POST';
-        if (path !== '/healthz' && path !== '/readyz' && !logout) await requireImport();
-        result = await siteRoute({ req, target, path, origin: site });
+        const answer = async (signal?: AbortSignal) => {
+          if (path !== '/healthz' && path !== '/readyz' && !logout) await requireImport();
+          return siteRoute({ req, target, path, origin: site, signal, arrived });
+        };
+        // The comments of a page are read in a bounded time, all its steps included. A download has its own (read-budget.ts).
+        const commentsRead = req.method === 'GET' && path.startsWith('/api/comments/') && !path.endsWith('/export');
+        result = await (commentsRead ? withinReadTime(arrived, answer) : answer());
       }
     } catch (error) {
+      failure = error;
       result = errorFor(error);
     }
     // Every publish refusal (origin, session, directory, quota, storage) is decided
@@ -205,14 +226,14 @@ export function createPagesServer({ env = process.env, s3Fetch = fetch, log = co
     const publishLimit = isSite && req.method === 'POST' ? publishBodyLimit(path) : undefined;
     if (publishLimit !== undefined && result.status !== 413) await drainBody(req, publishLimit);
     // Only log a fixed origin label and status. URLs, headers and upstream error strings may contain credentials.
-    if (result.status >= 500) log(`Pages ${rawId ? 'raw' : 'site'} request failed (${result.status})`);
+    if (result.status >= 500) log(failureLine(failure, `Pages ${rawId ? 'raw' : 'site'} request failed (${result.status})`));
     await send(req, res, result);
   }
 
   const requests = new Set<Promise<void>>();
   const server = createServer({ requestTimeout: 30_000, headersTimeout: 10_000 }, (req, res) => {
-    const request = handle(req, res).catch(() => {
-      log('Pages response failed');
+    const request = handle(req, res).catch((error) => {
+      log(failureLine(error, 'Pages response failed'));
       res.destroy();
     }).finally(() => { requests.delete(request); });
     requests.add(request);

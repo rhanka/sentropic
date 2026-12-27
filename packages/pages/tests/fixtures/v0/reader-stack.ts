@@ -42,7 +42,7 @@ export async function startReaderStack(t: TestContext, database: string) {
   const importEnv = await importEmptyPreprod(db);
   const idp = await startFakeIdp(t, site);
   const storage = await startStorage(t);
-  const server = createPagesServer({ env: {
+  const env = {
     PUBLIC_URL: site, PAGES_RAW_BASE: new URL(site).host, OIDC_ISSUER: idp.issuer,
     S3_ENDPOINT: storage.endpoint, S3_REGION: 'test', S3_BUCKET: 'pages', S3_PREFIX: 'preprod',
     S3_WRITER_ACCESS_KEY: 'writer', S3_READER_ACCESS_KEY: 'reader', S3_WRITER_SECRET_KEY: 'writer-signing-test-value',
@@ -53,7 +53,8 @@ export async function startReaderStack(t: TestContext, database: string) {
     SESSION_ENCRYPTION_KEY: '01'.repeat(32), READER_TICKET_HMAC_KEY: '02'.repeat(32),
     ADMIN_EMAILS: 'admin@example.test', PAGES_ARTIFACTS: 'on', PAGES_COMMENTS: 'on',
     DATABASE_URL: dbUrl, ...importEnv, COMMENTS_CURSOR_KEY: '03'.repeat(32),
-  } });
+  };
+  const server = createPagesServer({ env: { ...env } });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(() => new Promise<void>((resolve, reject) => {
@@ -63,8 +64,8 @@ export async function startReaderStack(t: TestContext, database: string) {
   const address = server.address();
   assert.ok(address && typeof address !== 'string');
   const call = client(address.port);
-  const sign = (sub: string) => signIn(call, (u) => idp.authorize(u, { claims: { sub, name: sub, email: `${sub}@example.test` } }));
-  return { call, port: address.port, sign };
+  const sign = (sub: string, name = sub) => signIn(call, (u) => idp.authorize(u, { claims: { sub, name, email: `${sub}@example.test` } }));
+  return { call, db, port: address.port, sign, idp, storage, env };
 }
 
 /** Reader route statuses and console lines, for assertion messages. */
