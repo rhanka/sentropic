@@ -10,12 +10,15 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { H2ASession } from '../../src/workstation/local/h2a/session.js';
 import { signCanonical } from '../../src/workstation/local/h2a/signature.js';
 import { conductorFor, conductorView } from '../../src/workstation/local/h2a/runtime/governance/index.js';
+import { captureLegacyClaimCutoff } from '../../src/workstation/local/h2a/runtime/governance/operator-seat-grant.js';
 import { museProviderStart } from '../../src/workstation/local/h2a/runtime/identity/muse-addresses.js';
 import { keeperTerminal } from '../../src/workstation/local/h2a/runtime/identity/keeper-terminal.js';
 import { operatorKeyId } from '../../src/workstation/local/h2a/runtime/identity/operator-grant.js';
 import { resolveLocalRepoBinding } from '../../src/workstation/local/h2a/runtime/onboarding-core.js';
 import * as locks from '../../src/workstation/local/h2a/runtime/local-files/locks.js';
 import { localStorePaths, presenceFile } from '../../src/workstation/local/h2a/runtime/local-files/paths.js';
+import { H2A_STORE_SCHEMA_FILE } from '../../src/workstation/local/h2a/runtime/local-files/schema.js';
+import { createMcpTrace, setActiveMcpTrace } from '../../src/workstation/local/h2a/runtime/mcp/phase-trace.js';
 import { fixtureCommit } from './fixtures/conductor-seat-store.js';
 
 const proc = vi.hoisted(() => ({
@@ -24,11 +27,18 @@ const proc = vi.hoisted(() => ({
   wrapper: 31403,
   uids: new Map<number, number>(),
   environments: [] as string[],
+  registry: '',
+  reads: new Map<string, number>(),
 }));
 
 vi.mock('node:fs', async (original) => {
   const fs = await original<typeof import('node:fs')>();
+  const recordRegistryRead = (path: unknown) => {
+    if (proc.registry && typeof path === 'string' && path.startsWith(proc.registry + '/'))
+      proc.reads.set(path, (proc.reads.get(path) ?? 0) + 1);
+  };
   const read = ((path, ...options) => {
+    recordRegistryRead(path);
     if (path === '/etc/machine-id') return 'a1'.repeat(16);
     if (typeof path === 'string' && path.startsWith('/proc/')) {
       const item = proc.files.get(path);
@@ -42,12 +52,17 @@ vi.mock('node:fs', async (original) => {
     }
     return Reflect.apply(fs.readFileSync, fs, [path, ...options]);
   }) as typeof fs.readFileSync;
+  const open: typeof fs.openSync = (path, ...options) => {
+    recordRegistryRead(path);
+    return fs.openSync(path, ...options);
+  };
   const stat = ((path, ...options) => {
     const pid = typeof path === 'string' ? /^\/proc\/(\d+)(?:\/environ)?$/.exec(path) : null;
     if (pid) return { uid: proc.uids.get(Number(pid[1])) ?? process.geteuid?.() };
     return Reflect.apply(fs.statSync, fs, [path, ...options]);
   }) as typeof fs.statSync;
-  return { ...fs, default: { ...fs, readFileSync: read, statSync: stat }, readFileSync: read, statSync: stat };
+  const overrides = { openSync: open, readFileSync: read, statSync: stat };
+  return { ...fs, ...overrides, default: { ...fs, ...overrides } };
 });
 
 vi.mock('node:child_process', async (original) => {
@@ -115,6 +130,8 @@ beforeEach(async () => {
   proc.uids.clear();
   proc.environments.length = 0;
   proc.files.clear();
+  proc.registry = '';
+  proc.reads.clear();
   proc.files.set('/proc/sys/kernel/random/boot_id', proc.boot);
   proc.files.set('/proc/self/stat', frame(20, 1, 200));
   proc.files.set('/proc/stat', `btime ${(now - 4000) / 1000}\n`);
@@ -337,7 +354,9 @@ it('leaves the snapshotted root intact even with a sweepable orphan and torn reg
   writeFileSync(paths.instances, '{"id":');
   const lock = vi.spyOn(locks, 'withLockSync');
   const before = snapshot(opts.root);
+  proc.registry = paths.registry;
   expect(conductorView(opts)).toEqual({ ...elected, terminal });
+  expect(proc.reads.size).toBe(0);
   expect(snapshot(opts.root)).toEqual(before);
   expect(lock).not.toHaveBeenCalled();
 
@@ -352,7 +371,7 @@ it('leaves an absent store uninitialized', () => {
   expect(() => statSync(root)).toThrow(expect.objectContaining({ code: 'ENOENT' }));
 });
 
-it('projects a signed operator grant and refuses a torn keyring without locking', () => {
+function grantFixture({ large = false, legacy = false } = {}) {
   const { row, paths, opts } = fixture();
   const grantor = 'claude:fixture:333333333333';
   const grantorKeys = generateKeyPairSync('ed25519', {
@@ -367,6 +386,11 @@ it('projects a signed operator grant and refuses a torn keyring without locking'
   writeFileSync(paths.instances, [
     { id: grantor, instance: grantor, publicKeys: [grantorKeys.publicKey] },
     { id: row.instance, instance: row.instance, publicKeys: [granteeKey] },
+    ...Array.from({ length: large ? 43_998 : 0 }, (_, i) => ({
+      id: `muse:history:${i.toString(16).padStart(12, '0')}`,
+      roles: ['AGENTS'], scopes: [opts.workspaceId], publicKeys: [granteeKey],
+      capabilities: ['fixture'], endpoints: [], acceptedPolicies: [],
+    })),
   ].map(entry => JSON.stringify(entry) + '\n').join(''));
   const grant = {
     version: 1, type: 'grant', revision: emptyRevision, decisionId: 'fixture-grant', at,
@@ -375,10 +399,33 @@ it('projects a signed operator grant and refuses a torn keyring without locking'
     grantor: { instance: grantor, keyId: operatorKeyId(grantorKeys.publicKey) },
     grantee: { instance: row.instance, keyId: operatorKeyId(granteeKey), sessionId: row.sessionId },
   };
-  const signature = signCanonical(grant, { by: grantor, privateKeyPem: grantorKeys.privateKey });
-  writeFileSync(join(opts.root, 'governance', 'conductor-claims.jsonl'), JSON.stringify({ ...grant, signature }) + '\n');
-
+  const journal = join(opts.root, 'governance', 'conductor-claims.jsonl');
+  let prefix = '';
+  if (legacy) {
+    writeFileSync(journal, JSON.stringify({
+      type: 'claim', workspaceId: opts.workspaceId, instance: grantor,
+      at: new Date(now - 1000).toISOString(),
+    }) + '\n');
+    captureLegacyClaimCutoff(opts.root, () => now - 500);
+    prefix = readFileSync(journal, 'utf8');
+  }
+  const writeGrants = (tamper = false) => {
+    let bytes = prefix;
+    for (let i = 0; i < (large ? 4 : 1); i++) {
+      const body = { ...grant, at: new Date(now - i).toISOString(), decisionId: `fixture-grant-${i}`,
+        revision: createHash('sha256').update(bytes).digest('hex') };
+      const signature = signCanonical(body, { by: grantor, privateKeyPem: grantorKeys.privateKey });
+      bytes += JSON.stringify({ ...body, signature: tamper && i === 2 ? { ...signature, value: 'invalid' } : signature }) + '\n';
+    }
+    writeFileSync(journal, bytes);
+  };
+  writeGrants();
   const elected = { conductor: row.instance, claimedBy: null, live: true };
+  return { opts, paths, row, elected, writeGrants };
+}
+
+it('projects a signed operator grant and refuses a torn keyring without locking', () => {
+  const { opts, paths, elected } = grantFixture();
   expect(conductorFor(opts)).toMatchObject(elected);
   expect(conductorView(opts)).toEqual({ ...elected, terminal });
 
@@ -390,4 +437,47 @@ it('projects a signed operator grant and refuses a torn keyring without locking'
   });
   expect(snapshot(opts.root)).toEqual(before);
   expect(lock).not.toHaveBeenCalled();
+});
+
+it('reads a large registry once per view call and still verifies older grants', () => {
+  const { opts, paths, row, elected, writeGrants } = grantFixture({ large: true });
+  for (let i = 0; i < 49; i++) {
+    const sessionId = `fixture-live-${i}`;
+    writeFileSync(presenceFile(paths, sessionId), JSON.stringify({
+      ...row, sessionId, instance: `muse:live:${i.toString(16).padStart(12, '0')}`,
+    }));
+  }
+  writeFileSync(paths.keys, '');
+  proc.registry = paths.registry;
+  const start = performance.now();
+  const result = conductorView(opts);
+  console.info(`Synthetic conductorView: ${(performance.now() - start).toFixed(1)} ms`, [...proc.reads.values()]);
+  expect(result).toEqual({ ...elected, terminal });
+  expect(proc.reads).toEqual(new Map([[paths.instances, 1], [paths.keys, 1]]));
+
+  writeGrants(true);
+  proc.reads.clear();
+  expect(conductorView(opts)).toEqual({
+    conductor: null, claimedBy: null, live: true, reason: 'operator-grant-invalid',
+  });
+  expect(proc.reads).toEqual(new Map([[paths.instances, 1], [paths.keys, 1]]));
+});
+
+it('shares the quiet snapshot across legacy supersession and active grants', () => {
+  const { opts, paths, elected } = grantFixture({ legacy: true });
+  writeFileSync(paths.keys, '');
+  writeFileSync(join(opts.root, H2A_STORE_SCHEMA_FILE), JSON.stringify({ version: 'fixture-old' }));
+  const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+  const trace = createMcpTrace({ detailed: true, writer: vi.fn() });
+  const span = vi.spyOn(trace, 'span');
+  proc.registry = paths.registry;
+  setActiveMcpTrace(trace);
+  try {
+    expect(conductorView(opts)).toEqual({ ...elected, terminal });
+    expect(stderr).not.toHaveBeenCalled();
+    expect(span).not.toHaveBeenCalled();
+    expect(proc.reads).toEqual(new Map([[paths.instances, 1], [paths.keys, 1]]));
+  } finally {
+    setActiveMcpTrace(undefined);
+  }
 });
