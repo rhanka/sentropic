@@ -1,0 +1,73 @@
+import type { CommentLayerFrameSource, FrameSourceGeometry, FrameSourceGeometryListener } from '@sentropic/design-system-svelte';
+import type { ReviewAnchor, Point } from '../../../../core/src/review/anchor.ts';
+import type { Item, Box, SelectionPort } from './port.ts';
+import { resolveItem, bounds } from './blocks.js';
+import { project } from './shapes.js';
+
+export interface Location { box: Box; points?: Point[]; index: number }
+export function locate(items: Item[], anchor: ReviewAnchor): Location | undefined {
+  const saved = anchor.elements[0];
+  const view = { items };
+  const item = resolveItem(view, saved);
+  if (!item) return;
+  const index = items.findIndex(i => i.path === item.path);
+  if (anchor.kind === 'block') return { box: item.box, index };
+  const points = project(view, anchor);
+  if (!points || points.some(p => p.some(n => !Number.isFinite(n) || Math.abs(n) > 1e7))) return;
+  return { box: bounds(points.map(([left,top]) => ({ left, top, width: 0, height: 0 }))), points, index };
+}
+
+// Join the DS watch stream to portable annotations in the trusted shell.
+// The frame receives only an index in its own snapshot when revealing a pin.
+export function geometrySource(base: CommentLayerFrameSource, port: SelectionPort, frame: HTMLIFrameElement,
+  anchors: () => Map<string, ReviewAnchor>) {
+  let items: Item[] | undefined;
+  let legacy: FrameSourceGeometry[] = [];
+  let watched = new Map<number, ReviewAnchor>();
+  const listeners = new Set<FrameSourceGeometryListener>();
+  function emit() {
+    const rows = [...legacy];
+    if (items) for (const [handle, anchor] of watched) {
+      const location = locate(items, anchor);
+      if (!location) {
+        rows.push({ handle, state: 'missing' });
+        continue;
+      }
+      const { left, top, width, height } = location.box;
+      const x = Math.max(0, left), y = Math.max(0, top);
+      const w = Math.min(frame.clientWidth, left + width) - x;
+      const h = Math.min(frame.clientHeight, top + height) - y;
+      rows.push(w > 0 && h > 0
+        ? { handle, state: 'visible', rect: { x, y, width: w, height: h } }
+        : { handle, state: 'hidden' });
+    }
+    for (const listener of listeners) listener(rows);
+  }
+  const source: CommentLayerFrameSource = {
+    ...base,
+    setWatch(entries) {
+      const known = anchors();
+      watched = new Map();
+      const limited = entries.slice(0,128);
+      const current = limited.filter(e => known.has(e.sectionKey));
+      for (const entry of current) watched.set(entry.handle, known.get(entry.sectionKey)!);
+      const admission = base.setWatch(limited.filter(e => !watched.has(e.handle)));
+      return {
+        accepted: [...admission.accepted,...current],
+        dropped: [...admission.dropped,...entries.slice(128).map(({handle}) => ({handle, reason: 'over-budget' as const}))],
+      };
+    },
+    subscribeGeometry(listener) {
+      listeners.add(listener);
+      const unsubscribe = base.subscribeGeometry(rows => { legacy = rows; emit(); });
+      return () => { listeners.delete(listener); unsubscribe(); };
+    },
+    reveal(handle) {
+      const anchor = watched.get(handle);
+      if (!anchor) return base.reveal(handle);
+      const target = items && locate(items, anchor);
+      if (target) port.reveal(target.index);
+    },
+  };
+  return { source, update(next: Item[]) { items = next; emit(); } };
+}

@@ -158,6 +158,13 @@ export function resolveItem(view,saved){
     return item.text===saved.text && !!saved.text
   })
   if(matches.length!==1) return
+  // The shell has the same snapshot without DOM nodes. Derive the column
+  // extent from the captured table box just as levels() does in the frame.
+  if(saved.role==='column' && !matches[0].node){
+    const cell=matches[0], table=view.items.find(i=>i.path===cell.table?.path)
+    if(!table) return
+    return {...cell,role:'column',box:{...cell.box,top:table.box.top,height:table.box.height}}
+  }
   if(saved.role==='column') return levels(view,matches[0].node).find(i=>i.role==='column')
   return matches[0]
 }

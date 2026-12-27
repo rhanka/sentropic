@@ -55,3 +55,4 @@
 - [x] Build the companion independently of the pinned agent.
 - [x] Verify the separate raw script route and unchanged agent bytes in thirteen checks.
 - [x] Admit a single in-viewport pick per arm on a dedicated channel.
+- [x] Project annotations in the shell without disclosing saved content to the document.
