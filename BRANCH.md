@@ -87,3 +87,4 @@
 - [x] Restore the invoking pin or header control and join geometry, labels and reveal by thread.
 - [x] Write the historical pin marker and keep bounded drawing metadata in the visual binding.
 - [x] Use real design system block anchors for rollback, including after changing a selection level.
+- [x] Pin the updated frame asset and declare the stroke budget regression fixture.
