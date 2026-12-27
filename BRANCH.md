@@ -44,13 +44,13 @@
 
 ## Plan / Todo (lot-based)
 - [x] **Lot 0 — Baseline** Check branch, freeze the approved mockup and inspect existing reader tests.
-- [ ] **Lot 1 — Shared controls**
+- [x] **Lot 1 — Shared controls**
   - [x] Pin published design-system-svelte 0.75.1 and matching themes.
   - [x] Share framed controls and menu selection with focus restoration.
   - [x] Add the mobile drawer for secondary services and account options.
   - [x] Use AppHeader for the single-row layout and long document title.
   - [x] Share mode, locale and account choices across breakpoints.
-  - [ ] Compose the service menus, account, language and appearance in site-header.
+  - [x] Compose the service menus, account, language and appearance in site-header.
   - [x] Serve the licensed face under the shell policy.
 - [ ] **Lot 2 — Pages**
   - [ ] Move the title and page actions into the shared bar and preserve dialog focus.

@@ -1,15 +1,14 @@
 <script lang="ts">
-  import { tick } from 'svelte';
   import { MediaQuery } from 'svelte/reactivity';
   import { Globe, LogIn, LogOut, Monitor, Moon, Power, Sun, User } from '@lucide/svelte';
-  import { AppHeader, deriveInitials, Menu, MenuPopover, MenuTriggerButton } from '@sentropic/design-system-svelte';
+  import { AppHeader, deriveInitials } from '@sentropic/design-system-svelte';
   import BarControl from './BarControl.svelte';
   import PhoneDrawer from './PhoneDrawer.svelte';
-  import type { HeaderAction, HeaderLocale, SharedHeaderProps } from './SharedHeader.svelte.js';
+  import type { HeaderAction, SharedHeaderProps } from './SharedHeader.svelte.js';
 
   let {
     product, title, logoSrc, brandHref = '/', accountName, accountEmail, accountError, locale, languagePreference,
-    onLocaleChange, onSignIn, onSignOut, onStop, stopPending, services,
+    onLocaleChange, onSignIn, onSignOut, onStop, stopPending, services = [],
   }: SharedHeaderProps = $props();
 
   const phone = new MediaQuery('(max-width: 767px)');
@@ -26,18 +25,11 @@
     localStorage.setItem('colorMode', next);
   }
 
-  let localeTrigger = $state<HTMLElement | null>(null);
-  let accountTrigger = $state<HTMLElement | null>(null);
-  let localeOpen = $state(false);
-  let accountOpen = $state(false);
   let signingOut = $state(false);
   const t = $derived((fr: string, en: string) => locale === 'fr' ? fr : en);
-  const accountLabel = $derived(accountName
-    ? t('Mon compte (connecté)', 'My account (signed in)')
-    : t('Mon compte (anonyme)', 'My account (signed out)'));
   const namedAccountLabel = $derived(accountName
     ? t(`Compte de ${accountName}`, `Account for ${accountName}`)
-    : accountLabel);
+    : t('Se connecter', 'Sign in'));
   const initials = $derived(accountName && deriveInitials(accountName.split('@')[0]));
   const accountItems = $derived<HeaderAction[]>(accountName
     ? [
@@ -67,41 +59,6 @@
       signingOut = false;
     }
   }
-
-  function triggerButton(trigger: HTMLElement | null) {
-    return trigger?.querySelector('button');
-  }
-
-  function restoreFocusOnEscape(event: KeyboardEvent) {
-    if (event.key !== 'Escape') return;
-    if (localeOpen) triggerButton(localeTrigger)?.focus();
-    if (accountOpen) triggerButton(accountTrigger)?.focus();
-  }
-
-  async function focusMenu(event: KeyboardEvent, menu: 'locale' | 'account') {
-    if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
-    event.preventDefault();
-    localeOpen = menu === 'locale';
-    accountOpen = menu === 'account';
-    await tick();
-    const items = (menu === 'locale' ? localeTrigger : accountTrigger)
-      ?.parentElement?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)');
-    if (items?.length) items[event.key === 'ArrowUp' ? items.length - 1 : 0]?.focus();
-  }
-
-  function pickLanguage(value: string) {
-    triggerButton(localeTrigger)?.focus();
-    localeOpen = false;
-    onLocaleChange(value === 'browser' ? undefined : value as HeaderLocale);
-  }
-
-  async function pickAccount(value: string) {
-    triggerButton(accountTrigger)?.focus();
-    accountOpen = false;
-    if (value === 'login') onSignIn();
-    if (value === 'stop') onStop?.();
-    if (value === 'logout') await signOut();
-  }
 </script>
 
 {#snippet brand()}
@@ -111,37 +68,6 @@
   </a>
 {/snippet}
 
-{#snippet utilities()}
-  <div class="site-header-popover">
-    <span class="trigger" bind:this={localeTrigger}>
-      <MenuTriggerButton aria-label={t('Changer la langue', 'Change language')}
-        title={t('Changer la langue', 'Change language')} variant="secondary" expanded={localeOpen}
-        onclick={() => { accountOpen = false; localeOpen = !localeOpen; }}
-        onkeydown={(event) => focusMenu(event, 'locale')}>
-        <Globe size={16} strokeWidth={2.1} aria-hidden="true" />
-      </MenuTriggerButton>
-    </span>
-    <MenuPopover label={t('Langue', 'Language')} placement="bottom-end" trigger={localeTrigger} bind:open={localeOpen}>
-      <Menu class="site-header-menu" label={t('Choix de la langue', 'Language choices')} items={languages}
-        onselect={pickLanguage} />
-    </MenuPopover>
-  </div>
-  <div class="site-header-popover">
-    <span class="trigger" bind:this={accountTrigger}>
-      <MenuTriggerButton aria-label={namedAccountLabel} title={namedAccountLabel} variant="ghost" expanded={accountOpen}
-        onclick={() => { localeOpen = false; accountOpen = !accountOpen; }}
-        onkeydown={(event) => focusMenu(event, 'account')}>
-        {#if initials}<span class="account-initials" aria-hidden="true">{initials}</span>
-        {:else}<User size={16} strokeWidth={2.1} aria-hidden="true" />{/if}
-      </MenuTriggerButton>
-    </span>
-    <MenuPopover label={t('Compte', 'Account')} placement="bottom-end" trigger={accountTrigger} bind:open={accountOpen}>
-      <Menu class="site-header-menu" label={t('Actions du compte', 'Account actions')} items={accountItems}
-        onselect={pickAccount} />
-    </MenuPopover>
-  </div>
-{/snippet}
-
 <div class="site-bar">
   <AppHeader logo={brand}>
     {#snippet nav()}
@@ -149,10 +75,12 @@
     {/snippet}
     {#snippet actions()}
       <div class="controls">
-        {@render services?.()}
+        {#each services.filter(service => !phone.current || service.mobileBar) as service}
+          <BarControl {service} />
+        {/each}
         {#if phone.current}
           <PhoneDrawer {title} {accountName} {accountEmail} accountLabel={accountName ? namedAccountLabel : undefined}
-            closeLabel={t('Fermer', 'Close')} services={[]}
+            closeLabel={t('Fermer', 'Close')} services={services.filter(service => !service.mobileBar)}
             groups={[
               { label: t('Apparence', 'Appearance'), items: appearance },
               { label: t('Langue', 'Language'), items: languages },
@@ -160,14 +88,16 @@
             ]} />
         {:else}
           <BarControl service={{ icon: dark ? Moon : Sun, label: nextMode.label, onclick: nextMode.onclick }} />
-          {@render utilities()}
+          <BarControl service={{ label: t('Changer la langue', 'Change language'), text: locale.toUpperCase(),
+            icon: Globe, size: 14, items: languages }} />
+          <BarControl service={{ label: namedAccountLabel, icon: User, initials,
+            items: accountName ? accountItems : undefined, onclick: onSignIn }} />
         {/if}
       </div>
     {/snippet}
   </AppHeader>
   {#if accountError}<p role="alert">{accountError}</p>{/if}
 </div>
-<svelte:window onkeydowncapture={restoreFocusOnEscape} />
 
 <style>
   .site-bar {
@@ -204,6 +134,6 @@
   }
   @media (max-width: 767px) {
     .site-bar { --st-component-appHeader-height: calc(4rem - 1px); --st-spacing-4: 1rem; }
-    .document-title, .site-header-popover { display: none; }
+    .document-title { display: none; }
   }
 </style>
