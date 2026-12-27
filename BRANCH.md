@@ -10,6 +10,7 @@
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
   - `BRANCH.md`
+  - `package-lock.json`
   - `packages/pages/**`
   - `apps/joint/Dockerfile`
   - `apps/joint/image.mk`
@@ -23,6 +24,7 @@
   - `api/drizzle/*.sql`, `.github/workflows/**`
 - **Exception process**:
   - [x] BR01-EX1: Merge the requested Pages port including inherited joint image and Remote test changes only. No independent Remote or joint changes. Revert the integration merge to roll back.
+  - [x] BR01-EX2: Align only the Pages dependency tree in the root lock so Remote can validate the workspace. Revert the lock update with the Pages dependency change on rollback.
 
 ## Feedback Loop
 - [x] Use published Svelte components only. Pages is private. No publication.
@@ -102,3 +104,4 @@
 - [x] Synchronize drawing gestures with the frame's actual capture surface before testing the hit area.
 - [x] Match the edit and post actions, keep retry and confirmation labels intact and stack numbered pins with room for the focus ring.
 - [x] Count sibling positions once per snapshot and reveal drawings beyond the first 128 threads within the existing projection budget.
+- [x] Verify the Remote workspace install plan against the Pages and site-header manifests without changing any unrelated packages.
