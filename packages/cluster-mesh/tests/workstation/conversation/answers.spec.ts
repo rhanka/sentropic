@@ -3,12 +3,15 @@ import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { trunkRecordJcsBytes, type SxPermission } from '../../../src/trunk/index.js';
 import { details } from '../../../src/workstation/conversation/approval.js';
+import { createLeaseDeadlineClock } from '../../../src/workstation/local/h2a/runtime/remote-agent/lease-deadline.js';
+import { controls, identity as controlSession, settle } from '../fixtures/control-link.js';
 import { shared, until } from './broker.js';
 import { answer, liveProof, SESSION, user } from './fixtures.js';
 import { waiting } from './poll.js';
 
 const examples = JSON.parse(readFileSync(new URL('../../fixtures/ANSWER-EXAMPLES-PHONE-V2.json', import.meta.url), 'utf8'));
 const { cards, answers } = examples;
+const remainingMs = 58_750;
 const metadata = (record: any) => record.payload.data.metadata;
 const request = (key: string) => cards[key].ask.asks[0];
 const largest = metadata(cards.largest.record);
@@ -27,7 +30,7 @@ function expectedCard(key: string) {
 
 async function showing(key = 'bash', changes = {}, answersOff = false) {
   const t = await waiting(8, true, undefined, answersOff);
-  t.channel.withLease = async (_record, publish) => { publish(); return true; };
+  t.channel.withLease = async (_record, publish) => { publish(remainingMs); return true; };
   const example = cards[key].ask;
   const asks = key === 'tooLarge' ? [writeRequest('x')] : example.asks;
   t.put({ pid: t.claude.pid + Number(key === 'otherProcess'), asks, ...changes });
@@ -140,9 +143,9 @@ it.each(examples.questionForms)('publishes $name as one ordered answer file', as
   const { requestId, argsDigest } = t.last();
   expect(requestId).toBe(ask.id);
   t.channel.withLease = async (_, publish) => {
-    publish();
+    publish(remainingMs);
     expect(JSON.parse(readFileSync(t.path('answer'), 'utf8'))).toEqual({
-      v: 2, id: requestId, digest: argsDigest, decision: 'allow', answers,
+      v: 2, id: requestId, digest: argsDigest, decision: 'allow', answers, expiresAtMs: t.at + 60_000,
     });
     renameSync(t.path('answer'), t.path('taken'));
     return true;
@@ -247,7 +250,7 @@ it.each(['ask', 'want'])('reports a missing .%s inside the lease as a stale requ
   const t = await showing();
   t.channel.withLease = async (_record, send) => {
     unlinkSync(join(t.dir, SESSION + '.' + suffix));
-    send();
+    send(remainingMs);
     return true;
   };
   await t.answer();
@@ -266,7 +269,7 @@ it('accepts an unchanged ask refreshed during the session lookup', async () => {
     return session;
   });
   t.channel.withLease = async (_record, send) => {
-    send();
+    send(remainingMs);
     renameSync(t.path('answer'), t.path('taken'));
     return true;
   };
@@ -280,7 +283,7 @@ it('a take-back, a share or a stop known before the file: nothing written, learn
     let published = false;
     t.channel.withLease = async (_record, send) => {
       if (!after || published) return false;
-      send();
+      send(remainingMs);
       published = existsSync(t.path('answer'));
       if (loss === 'stop') t.stream.close();
       if (loss === 'share') t.allowed.mockReturnValue(false);
@@ -297,7 +300,7 @@ it('an answer never replaces a file', async () => {
   const t = await showing();
   t.channel.withLease = async (_record, send) => {
     writeFileSync(t.path('answer'), 'first', { flag: 'wx', mode: 0o600 });
-    send();
+    send(remainingMs);
     return true;
   };
   await t.answer();
@@ -309,7 +312,7 @@ it.each(['taken', 'unproved'])('never republishes a second choice after cleanup 
   const t = await showing();
   const decisions: string[] = [];
   t.channel.withLease = async (_record, send) => {
-    send();
+    send(remainingMs);
     if (existsSync(t.path('answer'))) {
       decisions.push(JSON.parse(readFileSync(t.path('answer'), 'utf8')).decision);
       if (proof === 'taken') renameSync(t.path('answer'), t.path('taken'));
@@ -330,7 +333,7 @@ it.each(['before', 'after'])('stops only answers when answers.off appears %s pub
   let published = false;
   t.channel.withLease = async (_record, send) => {
     if (when === 'before') pause();
-    send();
+    send(remainingMs);
     published = existsSync(t.path('answer'));
     if (when === 'after') pause();
     return true;
@@ -353,7 +356,7 @@ it.each(['grant', 'request'])('refuses a %s that expires while validating contro
   let published = false;
   t.channel.withLease = async (_record, send) => {
     t.now.mockReturnValue(t.at + 3000);
-    send();
+    send(why === 'grant' ? 0 : remainingMs);
     published = existsSync(t.path('answer'));
     return true;
   };
@@ -363,13 +366,82 @@ it.each(['grant', 'request'])('refuses a %s that expires while validating contro
     reason: why === 'grant' ? 'control-lost' : 'stale-request' });
 });
 
+it.each([-200, 200])('projects the lease budget with a workstation clock offset of %i ms', async offset => {
+  const t = await showing();
+  const localNow = t.now();
+  const serverNow = localNow - offset;
+  const leaseExpiresAtMs = serverNow + 60_000;
+  let boot = 10_000;
+  const clock = createLeaseDeadlineClock({
+    wallNow: t.now, monoNow: () => boot, bootNow: () => boot,
+    readyServerTimeMs: serverNow, bootWhenAuthWasSentMs: boot, monoWhenAuthWasSentMs: boot,
+    qualifiedClock: { bootTimeMs: boot, utcMs: serverNow - 100, utcErrorBoundMs: 10 },
+  });
+  const { input, send, frames } = controls({
+    async validateRemoteOperation() {
+      boot = 10_050;
+      t.now.mockReturnValue(localNow + 20);
+      return true;
+    },
+  }, {
+    readDeadlineClock: () => clock,
+    shareRevision: '1',
+    withLiveChatAllowed: (_sid, _revision, enqueue) => { enqueue(); return { allowed: true }; },
+  });
+  send({ ...controlSession, ch: 2, v: 1, s: 1, t: 'term.ctl', action: 'acquire', shareRevision: '1', leaseExpiresAtMs });
+  await settle();
+  expect(frames.at(-1)).toMatchObject({ state: 'granted', epoch: 1 });
+  let published: unknown;
+  t.channel.withLease = async ({ epoch, grantExpiresAtMs, decision }, publish) => {
+    if (!epoch || !grantExpiresAtMs) return false;
+    return input.withChatLease(2, {
+      sid: controlSession.sid, epoch, grantExpiresAtMs, operation: 'sx.permission',
+      decision: decision === 'allow' ? 'allow-once' : 'deny',
+    }, (_lease, budget) => {
+      publish(budget);
+      published = JSON.parse(readFileSync(t.path('answer'), 'utf8'));
+      renameSync(t.path('answer'), t.path('taken'));
+    });
+  };
+  await t.answer({ ...answers[0].record, epoch: 1, grantExpiresAtMs: serverNow + 150 });
+  expect(t.last()).toEqual(metadata(answers[0].receipt.record));
+  expect(published).toEqual({
+    ...answers[0].file.content, expiresAtMs: localNow + 120,
+  });
+});
+
+it.each([
+  [400, 600, 800, 259],
+  [600, 400, 800, 259],
+  [600, 800, 400, 259],
+])('uses the earliest of the grant (%i), lease (%i) and authority (%i)', (grant, lease, authority, remaining) => {
+  const epoch = examples.about.grantExpiresAtMs;
+  const clock = createLeaseDeadlineClock({
+    bootNow: () => 10_100, monoNow: () => 10_100, wallNow: () => epoch - 200,
+    readyServerTimeMs: epoch, bootWhenAuthWasSentMs: 10_000, monoWhenAuthWasSentMs: 10_000,
+    qualifiedClock: { bootTimeMs: 10_000, utcMs: epoch, utcErrorBoundMs: 20 },
+    authorityDeadlines: { authorityExpiresAtMs: epoch + authority, stateExpiresAtMs: epoch + 1000 },
+  });
+  expect(clock.remainingMs(epoch + Math.min(grant, lease))).toBe(remaining);
+});
+
+it.each([-1, 1.5, Infinity, NaN])('refuses an invalid remaining lease budget of %s', async budget => {
+  const t = await showing();
+  t.channel.withLease = async (_, publish) => { publish(budget); return true; };
+  await t.answer();
+  expect(t.last()).toEqual({ requestId: request('bash').id, disposition: 'refused', reason: 'control-lost' });
+  expect(existsSync(t.path('answer'))).toBe(false);
+});
+
 it('taken, taken back, neither: applied, refused, uncertain', async () => {
   for (const { card, record, file, receipt } of answers) {
     const t = await showing(card);
     t.channel.withLease = async (_record, send) => {
-      send();
+      send(remainingMs);
       expect(lstatSync(t.path('answer')).mode & 0o777).toBe(0o600);
-      expect(JSON.parse(readFileSync(t.path('answer'), 'utf8'))).toEqual(file.content);
+      expect(JSON.parse(readFileSync(t.path('answer'), 'utf8'))).toEqual({
+        ...file.content, expiresAtMs: t.at + 60_000,
+      });
       renameSync(t.path('answer'), t.path('taken'));
       throw new Error('late failure in the lease');
     };
@@ -379,7 +451,7 @@ it('taken, taken back, neither: applied, refused, uncertain', async () => {
   }
   const t = await showing();
   t.channel.withLease = async (_record, send) => {
-    send();
+    send(remainingMs);
     unlinkSync(t.path('answer'));
     return true;
   };
@@ -400,7 +472,7 @@ it('requires an unexpired grant and fresh evidence at publication, even after th
     let wrote = false;
     t.channel.withLease = async (_record, send) => {
       if (why === 'swapped') t.put({ pid: t.claude.pid, asks: [request('write')] });
-      send();
+      send(why === 'expired' ? 0 : remainingMs);
       wrote = existsSync(t.path('answer'));
       return true;
     };
@@ -466,7 +538,7 @@ it('a refreshed file does not extend an expired display', async () => {
   t.put({ at: now, pid: t.claude.pid, asks: [request('bash')] });
   let wrote = false;
   t.channel.withLease = async (_record, send) => {
-    send();
+    send(remainingMs);
     wrote = existsSync(t.path('answer'));
     if (wrote) renameSync(t.path('answer'), t.path('taken'));
     return true;
@@ -480,7 +552,7 @@ it('stop retracts a published file before a slow lease call returns', async () =
   const t = await showing();
   let release!: () => void;
   const stalled = new Promise<void>(resolve => { release = resolve; });
-  t.channel.withLease = async (_record, send) => { send(); await stalled; return true; };
+  t.channel.withLease = async (_record, send) => { send(remainingMs); await stalled; return true; };
   const result = t.answer();
   try {
     await until(() => existsSync(t.path('answer')));
@@ -491,22 +563,44 @@ it('stop retracts a published file before a slow lease call returns', async () =
 
 it('retracts at grant expiry even during a stalled control check', async () => {
   const t = await showing();
-  const expiry = t.now() + 1000;
-  let renewal = false;
+  const budget = 153;
+  const wall = t.now();
+  let published!: () => void;
+  const publication = new Promise<void>(resolve => { published = resolve; });
+  let renewing!: () => void;
+  const renewal = new Promise<void>(resolve => { renewing = resolve; });
   let release!: () => void;
   const stalled = new Promise<void>(resolve => { release = resolve; });
   t.channel.withLease = async (_record, send) => {
-    if (!existsSync(t.path('answer'))) send();
-    else { renewal = true; await stalled; }
+    if (!existsSync(t.path('answer'))) {
+      send(budget);
+      published();
+    } else {
+      renewing();
+      await stalled;
+    }
     return true;
   };
-  const result = t.answer({ ...answers[0].record, grantExpiresAtMs: expiry });
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'performance'] });
+  const result = t.answer({ ...answers[0].record, grantExpiresAtMs: wall + budget });
   try {
-    await until(() => renewal);
-    t.now.mockReturnValue(expiry);
-    await until(() => !existsSync(t.path('answer')));
-  } finally { release(); await result; }
-  expect(t.last()).toMatchObject({ disposition: 'refused', reason: 'control-lost' });
+    await Promise.race([publication, result]);
+    expect(existsSync(t.path('answer'))).toBe(true);
+    await vi.advanceTimersByTimeAsync(50);
+    await Promise.race([renewal, result]);
+    t.now.mockReturnValue(wall - 100);
+    await vi.advanceTimersByTimeAsync(budget - 51);
+    expect(existsSync(t.path('answer'))).toBe(true);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(existsSync(t.path('answer'))).toBe(false);
+    await result;
+    expect(t.last()).toMatchObject({ disposition: 'refused', reason: 'control-lost' });
+  } finally {
+    release();
+    t.stream.close();
+    vi.useRealTimers();
+    await result;
+  }
 });
 
 async function stalled(sent: number) {
@@ -519,7 +613,7 @@ async function stalled(sent: number) {
 async function answerAtQueue(t: Awaited<ReturnType<typeof showing>>) {
   let written = false;
   t.channel.withLease = async (_record, publish) => {
-    publish();
+    publish(remainingMs);
     written = existsSync(t.path('answer'));
     if (written) renameSync(t.path('answer'), t.path('taken'));
     return true;
