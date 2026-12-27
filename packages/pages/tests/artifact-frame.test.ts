@@ -380,7 +380,7 @@ async function openCommentsProbe(t: TestContext, options: {
     }
     if (options.selection && origin === raw && pathname === "/_reader/selection.js") {
       const body = await readFile(new URL("../dist/selection.js",import.meta.url));
-      return route.fulfill({contentType:"text/javascript",body});
+      return route.fulfill({ contentType: "text/javascript", body: `((pagesParentOrigin)=>{${body}\n})(${JSON.stringify(site)});` });
     }
     if (origin === raw && pathname === '/_reader/agent.js') return route.fulfill({ contentType: 'text/javascript', body: agent });
     if (origin === raw && pathname === '/index.html') {

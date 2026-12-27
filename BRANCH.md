@@ -76,3 +76,4 @@
 - [x] Use flat numbered rows, two counted tabs and a compact sheet with a checked panel binding.
 - [x] Open list and permitted tools directly and retain the header invoker across languages.
 - [x] Place one numbered pin per thread beside the table and limit saved outlines to hover, focus or selection.
+- [x] Pin the companion digest, bind the configured parent origin and reject stale watches.

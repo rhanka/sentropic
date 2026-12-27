@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { parseSelection } from '../shell/svelte/src/selection/port.ts';
+import { snapshot } from '../shell/svelte/src/selection/blocks.js';
 import { locate } from '../shell/svelte/src/selection/geometry.ts';
 import type { ReviewAnchor, Point } from '../core/src/review/anchor.ts';
 
@@ -42,6 +43,18 @@ test('only an armed, bounded selection from the active viewport can open a draft
   assert.equal(parseSelection(' '.repeat(510001), 'v1', 1, 'rect',390,700),undefined);
 });
 
+test('a viewport belongs to the current watch and requires bounded elements', () => {
+  const view = (serial: number, items: unknown[], watch: number | null) =>
+    parseSelection(JSON.stringify({ type:'view', serial, items }),'v1',null,'rect',390,700,watch);
+  const item = { ...cell, box };
+  assert.equal(view(1,[item],1)?.type,'view');
+  assert.equal(view(1,[item],null),undefined);
+  assert.equal(view(1,[item],2),undefined);
+  for (const bad of [null,{ ...item, html:'x' },{ ...item, box:{ ...box, top:Infinity } }]) {
+    assert.equal(view(1,[bad],1),undefined);
+  }
+});
+
 test('projection follows a labeled column and refuses ambiguous or removed cells', () => {
   const target = { ...cell, box };
   assert.deepEqual(locate([target],anchor)?.box, box);
@@ -52,8 +65,6 @@ test('projection follows a labeled column and refuses ambiguous or removed cells
   assert.equal(locate([{ ...target, table:{ ...cell.table, rowHeader:'Search' } }],anchor),undefined);
   assert.equal(locate([],anchor), undefined);
 });
-
-import { snapshot } from '../shell/svelte/src/selection/blocks.js';
 
 test('large or deep documents yield no partial snapshot and perform no layout', () => {
   let layouts = 0;

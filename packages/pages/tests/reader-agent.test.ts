@@ -70,7 +70,23 @@ test('serves the pinned agent bytes on the raw script route', async () => {
   assert.equal((await get(path, 'document')).status, 403);
   assert.equal((await get('/_reader/selection.js', 'document')).status, 403);
   const extension = await get('/_reader/selection.js', 'script');
-  assert.deepEqual(Buffer.from(await extension.arrayBuffer()), fs.readFileSync(new URL('../dist/selection.js', import.meta.url)));
+  assert.equal(extension.headers.get('x-content-type-options'), 'nosniff');
+  assert.equal(extension.headers.get('cross-origin-resource-policy'), 'same-origin');
+  assert.match(extension.headers.get('content-security-policy')!, /default-src 'none'/);
+  const selection = fs.readFileSync(new URL('../dist/selection.js', import.meta.url));
+  assert.equal(await extension.text(), `((pagesParentOrigin)=>{${selection}\n})(${JSON.stringify(site)});`);
+});
+
+test('rejects a changed selection companion independently of the pinned agent', (t) => {
+  const agent = fs.readFileSync(new URL(import.meta.resolve('@sentropic/design-system-review-core/agent')));
+  t.mock.method(fs, 'readFileSync', (path: URL) => path.pathname.endsWith('/selection.js') ? Buffer.from('changed') : agent);
+  syncBuiltinESMExports();
+  try {
+    assert.throws(() => raw(true), /selection digest mismatch/);
+  } finally {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  }
 });
 
 test('rejects a changed agent at startup', (t) => {

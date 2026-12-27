@@ -14,12 +14,12 @@ function box(value: unknown): value is Box {
 }
 
 export function parseSelection(input: unknown, version: string, serial: number | null, tool: Tool,
-  width: number, height: number): Result | undefined {
+  width: number, height: number, watch: number | null = null): Result | undefined {
   if (typeof input !== 'string' || input.length > 510000) return;
   let data: unknown;
   try { data = JSON.parse(input); } catch { return; }
   if (fields(data, ['type']) && data.type === 'ready') return { type: 'ready' };
-  if (fields(data, ['type','items']) && data.type === 'view') {
+  if (watch !== null && fields(data, ['type','items','serial']) && data.type === 'view' && data.serial === watch) {
     if (Array.isArray(data.items) && data.items.length <= 1000 &&
         data.items.every(i => box(i?.box) && elementRef(i, ['box']))) return { type: 'view', items: data.items };
     return;
@@ -45,11 +45,11 @@ export function selectionPort(frame: HTMLIFrameElement, targetOrigin: string, ve
   const target = frame.contentWindow;
   const { port1, port2 } = new MessageChannel();
   let ready = false, closed = false, counter = 0;
-  let serial: number | null = null;
+  let serial: number | null = null, watch: number | null = null;
   let tool: Tool = 'block';
   port1.onmessage = event => {
     if (closed || event.ports.length || frame.contentWindow !== target || !frame.isConnected) return;
-    const result = parseSelection(event.data, version, serial, tool, frame.clientWidth, frame.clientHeight);
+    const result = parseSelection(event.data, version, serial, tool, frame.clientWidth, frame.clientHeight, watch);
     if (!result || (result.type === 'ready') === ready) return;
     if (result.type === 'ready') ready = true;
     if (result.type === 'pick' || result.type === 'cancel') stop();
@@ -68,7 +68,10 @@ export function selectionPort(frame: HTMLIFrameElement, targetOrigin: string, ve
       port1.postMessage({ type: 'arm', kind, serial, locale, version, theme: document.documentElement.dataset.colorMode ?? 'light' });
     },
     stop,
-    watch(enabled: boolean) { port1.postMessage({type:'watch',enabled}); },
+    watch(enabled: boolean) {
+      watch = enabled ? ++counter : null;
+      port1.postMessage({type:'watch',enabled,serial:watch});
+    },
     reveal(index: number) { port1.postMessage({type:'reveal',index}); },
     close() {
       closed = true;
