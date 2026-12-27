@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 import { readRoot } from '../claude-session.js';
 import { adapter as claude, type ClaudeAdapter } from './claude/index.js';
 import type { Adapter, Binding, Cli, Probe, Root } from './contract.js';

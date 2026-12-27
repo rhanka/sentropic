@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 import { createHash } from "node:crypto";
 import type { Binding } from "../../../../conversation/adapters/contract.js";
 import type { ResolvedOpenTarget } from "./catalogue-watch.js";

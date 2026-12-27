@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 import { isAbsolute } from 'node:path';
 import type { Adapter, Binding, Cli, Probe, Root, Source } from '../contract.js';
 

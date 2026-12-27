@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 import { PAGE_SIZE, type Get } from "../../../../conversation/adapters/opencode/messages.js";
 
 export async function getPage(get: Get, path: unknown, id: string, signal: AbortSignal) {

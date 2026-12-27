@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 import { SourceStopped, sourceStop } from '../../transcript-file.js';
 import type { Adapter, Binding, Root } from '../contract.js';
 import { nativeFiles, recordSourceKey, within, type RecordFiles } from './record-input.js';

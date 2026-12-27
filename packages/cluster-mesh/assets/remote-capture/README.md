@@ -1,4 +1,9 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+
 # Local capture witnesses
+
+The assets in this directory, including the JSON hook and extension files, are
+licensed under Apache-2.0. See the Cluster Mesh package's LICENSE and NOTICE.
 
 These files augment a launch owned by the workstation. Keep the complete asset tree
 together. Use a per-launch Unix socket in an owner-only directory and set

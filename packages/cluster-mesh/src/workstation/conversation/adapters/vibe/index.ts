@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 import type { Adapter, Binding, Root } from '../contract.js';
 import { list, read } from './files.js';
 import { digest } from './journal.js';

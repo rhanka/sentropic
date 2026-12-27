@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 import { readFile } from "node:fs/promises";
 import { readRoot } from "../../../../conversation/claude-session.js";
 import type { Binding, Root } from "../../../../conversation/adapters/contract.js";

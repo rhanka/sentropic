@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 import { lstat, realpath } from 'node:fs/promises';
 import { createConnection } from 'node:net';
 import { dirname, isAbsolute } from 'node:path';

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 import { lstat } from "node:fs/promises";
 import { join } from "node:path";
 import type { CaptureActivation, RemoteCaptureContext } from "./launch-context.js";

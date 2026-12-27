@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 import { screened } from '../../masking.js';
 import type { Item } from '../contract.js';
 import type { CaptureLease } from './authority.js';

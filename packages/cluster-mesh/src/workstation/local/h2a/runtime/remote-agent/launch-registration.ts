@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 import { lstat, mkdir, realpath, rmdir, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import type { LaunchTarget, CaptureActivation, CaptureTool } from "./launch-context.js";

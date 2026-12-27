@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 import { isAbsolute, join } from 'node:path';
 import { recordAdapter, type RecordPorts } from '../gemini/record-adapter.js';
 import { fields, within } from '../gemini/record-input.js';

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 import type { SpawnOptions } from "node:child_process";
 import type { Binding, Root } from "../../../../conversation/adapters/contract.js";
 import type { Get } from "../../../../conversation/adapters/opencode/messages.js";

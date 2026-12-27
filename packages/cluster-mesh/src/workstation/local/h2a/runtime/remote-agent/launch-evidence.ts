@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 import { buildCaptureFacts } from "../governance/authority-native.js";
 import { projectCapture, type CaptureEvidence } from "./capture-identity.js";
 import type { CaptureActivation, LaunchTarget } from "./launch-context.js";

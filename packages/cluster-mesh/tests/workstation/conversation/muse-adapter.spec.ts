@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 import { describe, expect, it, vi } from 'vitest';
 import type { Binding } from '../../../src/workstation/conversation/adapters/contract.js';
 import { createMuseAdapter, createMuseHookSpool, type MuseHookFrame, type MuseHookLease } from '../../../src/workstation/conversation/adapters/muse/index.js';

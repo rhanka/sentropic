@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { Root } from "../../../../conversation/adapters/contract.js";

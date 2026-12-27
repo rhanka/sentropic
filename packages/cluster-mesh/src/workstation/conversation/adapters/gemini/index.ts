@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 import { isAbsolute } from 'node:path';
 import { recordAdapter, type RecordPorts } from './record-adapter.js';
 import { fields } from './record-input.js';
