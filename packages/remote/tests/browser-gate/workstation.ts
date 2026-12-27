@@ -103,17 +103,22 @@ export function dialWorkstation(options: WorkstationOptions): Promise<() => void
       initial.user('Open the shared session.');
       initial.words('Ready to receive messages.');
       initial.done();
-      const story = storyteller(initial.events, frame => send({ ...frame }));
+      // Two tabs may read the same share with independent credit windows.
+      const readers = new Map<number, ReturnType<typeof storyteller>>();
       let serial = 0;
       return {
-        read: story.read,
+        read(watch: Parameters<ReturnType<typeof storyteller>['read']>[0]) {
+          if (!readers.has(watch.ch)) readers.set(watch.ch, storyteller(initial.events, frame => send({ ...frame })));
+          readers.get(watch.ch)!.read(watch);
+        },
+        close(ch: number) { readers.delete(ch); },
         append(bytes: Buffer) {
           const turn = tape('output-' + ++serial);
           const text = bytes.toString().replace(/\x1b\[[0-9;]*m/g, '');
           turn.emit('content_delta', { delta: text });
           turn.done();
           initial.events.push(...turn.events);
-          story.tell();
+          for (const reader of readers.values()) reader.tell();
           record('shell-output', { sid, text });
         },
       };
@@ -172,6 +177,7 @@ export function dialWorkstation(options: WorkstationOptions): Promise<() => void
         });
       } else if (frame.t === 'term.close') {
         record('term-close', { sid });
+        stories.get(sid)?.close(ch);
         channel.shell.stdin.end();
         channels.delete(ch);
       }
