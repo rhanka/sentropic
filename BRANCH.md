@@ -47,6 +47,7 @@
 - [ ] **Lot 1 — Shared controls**
   - [x] Pin published design-system-svelte 0.75.1 and matching themes.
   - [x] Share framed controls and menu selection with focus restoration.
+  - [x] Add the mobile drawer for secondary services and account options.
   - [ ] Compose the service menus, account, language and appearance in site-header.
   - [x] Serve the licensed face under the shell policy.
 - [ ] **Lot 2 — Pages**
