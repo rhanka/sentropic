@@ -36,10 +36,11 @@ describe('PaneTree', () => {
     expect(onSelect).toHaveBeenCalledWith(P); expect(onToggle).not.toHaveBeenCalled();
     await view.rerender({ nodes, expanded: [P, W], selectedKey: W, onToggle, onSelect });
     const rowA = view.container.querySelector(`[data-row="${A}"] .st-agentRow`);
-    expect(rowA?.textContent).toContain('conductor'); expect(rowA?.textContent).toContain('Bloquante');
+    expect(rowA?.textContent).toContain('conductor');
+    expect(rowA?.querySelector('[data-sign="blocking"][role="img"]')?.getAttribute('aria-label')).toBe('Partielle');
     expect(screen.getByLabelText('1 sub-agents')).not.toBeNull();
     await view.rerender({ nodes, expanded: [P, W, A], selectedKey: W, onToggle, onSelect });
-    expect(rowA?.textContent).toContain('Attendue');
+    expect(rowA?.querySelector('[data-sign="awaiting"][role="img"]')?.getAttribute('aria-label')).toBe('Attendue');
     expect(screen.getByLabelText('Pinned agent-b')).not.toBeNull();
     expect(screen.getByRole('button', { name: 'opendb' }).getAttribute('aria-current')).toBe('true');
     const titleEls = [...view.container.querySelectorAll('[data-row] [title]')];

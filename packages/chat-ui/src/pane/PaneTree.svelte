@@ -38,7 +38,7 @@
   // of a row is a descendant button, not a direct child.
   // Keys may contain quotes, brackets or escapes. They never become part of a selector.
   const handle = (key: string) => Array.from(nav?.querySelectorAll<HTMLElement>('[data-row]') ?? [])
-    .find(row => row.dataset.row === key)?.querySelector<HTMLButtonElement>(":scope > .groupLine > .group, :scope > .line .st-agentRow__main, :scope > .st-agentRow .st-agentRow__main, :scope > button") ?? null;
+    .find(row => row.dataset.row === key)?.querySelector<HTMLButtonElement>(":scope > .groupLine > button, :scope > .line .st-agentRow__main, :scope > .st-agentRow button, :scope > button") ?? null;
   function walk(list: PaneItem[], up: Map<string, string | null>, rows: PaneItem[], parent: string | null): void {
     for (const n of list) { up.set(n.key, parent); rows.push(n); if (open(n.key)) walk(n.children, up, rows, n.key); }
   }
@@ -103,7 +103,8 @@
       if (toggle && words) toggle.setAttribute("aria-label", (expanded ? words.collapse : words.expand) + " " + node.label);
       const main = row.querySelector<HTMLButtonElement>(".st-agentRow__main");
       if (main) {
-        main.setAttribute("aria-label", [node.role, node.label, main.querySelector(".st-paneSign")?.getAttribute("aria-label")].filter(Boolean).join(" · "));
+        const sign = node.renderSession ? null : main.querySelector(".st-paneSign")?.getAttribute("aria-label");
+        main.setAttribute("aria-label", [node.role, node.label, sign].filter(Boolean).join(" · "));
         // Painted session rows already carry the host's measured state and description.
         if (node.renderSession) main.querySelector('.st-paneSign')?.remove();
         node.renderSession?.(main);
@@ -151,6 +152,9 @@
         openConversationLabel={(words?.open ?? "Ouvrir la conversation") + " " + node.label} />
     </div>
     {:else if node.kind === 'agent' && node.role !== null}
+      {@const decision = node.children.length === 0 || open(node.key) ? node.own : node.decision}
+      <!-- In the unpainted view a decision occupies AgentRow's only sign. Keep liveness alongside it. -->
+      {#if decision}<StatusDot tone={node.status ?? 'neutral'} />{/if}
       <AgentRow name={node.label} role={node.role} status={node.status ?? 'neutral'} childCount={node.childCount} decision={node.children.length === 0 || open(node.key) ? node.own : node.decision} pinned={node.pinned} expanded={open(node.key)} selected={selectedKey === node.key} onToggle={(next) => { if (!next) pendingFocus = node.key; onToggle?.(node.key, next); }} onActivate={() => activateAgent(node)} onOpenConversation={node.canOpen !== false && onOpenConversation ? () => openConversation(node) : undefined} />
     {:else if node.kind === 'agent'}
       {@render agentFallback(node)}
@@ -161,7 +165,7 @@
             aria-label={(open(node.key) ? words?.collapse ?? 'Collapse' : words?.expand ?? 'Expand') + ' ' + node.label}
             onclick={() => toggle(node.key)}><ChevronRight size={12} aria-hidden="true" /></button>
         {/if}
-        <button type="button" class="group" aria-current={selectedKey === node.key ? 'true' : undefined}
+        <button type="button" class="group" aria-label={node.label} aria-current={selectedKey === node.key ? 'true' : undefined}
           onclick={() => { onSelect?.(node.key); if (words && node.children.length > 0) toggle(node.key); }}>
           {#if node.kind === 'portfolio'}<Layers2 size={14} aria-hidden="true" />
           {:else if node.kind === 'workspace'}<FolderGit2 size={14} aria-hidden="true" />{/if}
@@ -204,6 +208,7 @@
   .group :global(svg) { color: var(--st-semantic-text-secondary); flex: none; opacity: .83; }
   .group > span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-right: auto; }
   .line { min-width: 0; }
+  .leaf :global(.st-agentRow__toggle) { display: none; }
   .painted :global(.st-agentRow__main > .st-statusDot),
   .unknownRole :global(.st-agentRow__role) { display: none; }
 </style>
