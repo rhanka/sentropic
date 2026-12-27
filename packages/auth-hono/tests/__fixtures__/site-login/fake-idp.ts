@@ -40,7 +40,7 @@ export const createFakeIdp = async (): Promise<FakeIdp> => {
     failTokenExchange: false,
     fetchImpl: (async (input: RequestInfo | URL, init?: RequestInit) => {
       const request = input instanceof Request ? input : null;
-      const url = request ? request.url : typeof input === 'string' ? input : input.href;
+      const url = input instanceof URL ? input.href : typeof input === 'string' ? input : input.url;
       const init2 = request && init === undefined ? undefined : init;
       const redirect = init2?.redirect ?? request?.redirect ?? 'follow';
       const method = init2?.method ?? request?.method ?? 'GET';
