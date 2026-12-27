@@ -13,7 +13,7 @@ const status = (status: string, metadata: unknown, turn = 'assistant') =>
 
 it.each([
   ['ANSWER-EXAMPLES.json', 'f6f1277b31662d693d532c8fadcbf925c7c71a0910d6860c9a48df62c3a44358', 92],
-  ['ANSWER-EXAMPLES-PHONE-V2.json', 'cc45a980f8b43946c868d44c9f1cb6caa108e3bbfdc2a5b9f06e899db9fdaa5a', 92],
+  ['ANSWER-EXAMPLES-PHONE-V2.json', '8ddb0b6af7ee626346d428189df7bf2edcc19bf3ecae4624daea495f8ea964ab', 92],
 ] as const)('accepts valid records and rejects invalid records in %s', (fixture, digest, recordCount) => {
   const raw = readFileSync(new URL(`../fixtures/${fixture}`, import.meta.url));
   expect(createHash('sha256').update(raw).digest('hex')).toBe(digest);
