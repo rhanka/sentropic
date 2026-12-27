@@ -159,18 +159,21 @@ export function register(on, clock = Date.now) {
     const result = next(e)
     // Even an ungranted or stalled second dispatch invalidates the first.
     outstanding?.cancel()
+    outstanding = undefined
     const terminal = SEND_ANSWERS && workspace
-    let remote
-    try {
-      if (terminal) remote = response($, entry, terminal, result, next.signal)
-    } catch { /* Native decisions still win if the host lacks cancellation. */ }
-    outstanding = entry.remote = remote
+
+    // Only an eligible request can hold the native reply for a remote decision.
+    const eligibility = terminal && Promise.resolve().then(() => {
+      if (requests && entry.number === first && entry.number === dispatched &&
+          e.agent_id == null && !e.mcp_server && answerable.includes(e.tool_name)) {
+        outstanding = entry.remote = response($, entry, terminal, result, next.signal)
+      }
+    }).catch(() => { /* Leave the native result available if eligibility could not be established. */ })
 
     void Promise.resolve().then(async () => {
       const batch = requests
       const index = entry.number - first
-      if (!batch || index < 0 || index >= 2) return remote?.cancel()
-      if (index !== 0 || entry.number !== dispatched) remote?.cancel()
+      if (!batch || index < 0 || index >= 2) return
       if (index !== 0) void batch[0]?.file.clear().catch(() => {})
       entry.file = publication($, '.ask', entry.stamp, () => retire(batch))
       batch.push(entry)
@@ -180,9 +183,7 @@ export function register(on, clock = Date.now) {
         if (!grant || batch.some(other => other.grant && other.grant !== grant)) return retire(batch)
         const agent = e.agent_id ?? null
         const tool = e.tool_name
-        if (agent !== null || e.mcp_server || !answerable.includes(tool)) remote?.cancel()
-        // No tool field is inspected until the original dispatch is admitted.
-        // Only a notice reader may cause the input getter to run.
+        // The input getter runs only for a grant-checked notice or answer offer.
         entry.ask = { prompt: e.prompt_id, agent, tool,
           get input() { return agent === null ? e.tool_input : {} } }
         entry.session = e.session_id
@@ -190,8 +191,8 @@ export function register(on, clock = Date.now) {
         entry.grant = grant
         if (wait) refresh(wait)
       } catch { retire(batch) }
-    }).catch(() => remote?.cancel())
-    return remote?.result ?? result
+    }).catch(() => entry.remote?.cancel())
+    return eligibility ? eligibility.then(() => entry.remote?.result ?? result) : result
   })
   on('session.state', ($, e, next) => {
     const stamp = arrive()
