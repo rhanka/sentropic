@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { tick } from 'svelte';
+  import { flushSync, tick } from 'svelte';
   import Send from '@lucide/svelte/icons/send';
   import Square from '@lucide/svelte/icons/square';
   import ChatComposer from '@sentropic/chat-ui/components/ChatComposer.svelte';
@@ -20,7 +20,7 @@
   let { locale, state, commands, height, refresh, info }: Props = $props();
   let input: HTMLTextAreaElement;
   let composing = false;
-  const touch = () => window.matchMedia('(hover: none) and (pointer: coarse)').matches;
+  const touch = () => input.ownerDocument.defaultView!.matchMedia('(hover: none) and (pointer: coarse)').matches;
   const label = $derived(messages[state.actionKey][locale]);
   const actionLabels = $derived.by(() => {
     const sendLabel = state.running ? messages['chat.send'][locale] : label;
@@ -39,22 +39,32 @@
     focus();
     input.setSelectionRange(value.length, value.length);
   }
-  function send() {
-    if (composing || state.running || state.blocked) return;
+  function send(source: 'keyboard' | 'submit') {
+    if (composing || state.running || state.blocked || commands.blocked()) return;
+    input.dispatchEvent(new input.ownerDocument.defaultView!.CustomEvent('st-submit', {
+      bubbles: true, composed: true, detail: { message: input.value, source },
+    }));
     commands.send(input.value);
     if (!touch()) focus();
   }
   function key(event: KeyboardEvent) {
     if (event.target !== input || event.key !== 'Enter' || event.shiftKey || event.isComposing || composing || touch()) return;
     event.preventDefault();
-    if (!event.repeat) send();
+    if (!event.repeat) send('keyboard');
   }
   function fit() {
-    if (!input || window.CSS?.supports('field-sizing', 'content')) return;
+    if (!input || input.ownerDocument.defaultView!.CSS?.supports?.('field-sizing', 'content')) return;
     input.rows = 1;
     while (input.rows < 5 && input.scrollHeight > input.clientHeight) input.rows++;
   }
   $effect(() => { state.draft; height; fit(); });
+  $effect(() => {
+    const win = input.ownerDocument.defaultView!;
+    if (win.CSS?.supports?.('field-sizing', 'content')) return;
+    const resize = new win.ResizeObserver(fit);
+    resize.observe(input);
+    return () => resize.disconnect();
+  });
 </script>
 {#snippet empty()}{/snippet}
 <div class="compose">
@@ -67,7 +77,7 @@
         oninput={() => {
           if (state.readOnly || state.disabled) return;
           commands.edit(input.value);
-          refresh();
+          flushSync(refresh);
         }}></textarea>
     {/snippet}
     {#snippet renderLeftControls()}
@@ -79,7 +89,7 @@
     {#snippet renderRightActions()}
       <ChatComposerActions labels={actionLabels}
         showStopButton={state.running} stopLabel={label} stopInFlight={state.blocked}
-        onStopAssistant={() => commands.stop()} primaryDisabled={state.running || state.blocked} onPrimaryAction={send}>
+        onStopAssistant={() => commands.stop()} primaryDisabled={state.running || state.blocked} onPrimaryAction={() => send('submit')}>
         {#snippet renderStopIcon()}<Square size={16} fill="currentColor"/>{/snippet}
         {#snippet renderSendIcon()}<Send size={16}/>{/snippet}
       </ChatComposerActions>

@@ -20,12 +20,12 @@ async function page(t: TestContext) {
   };
   f.sockets[0].ready();
   list();
-  const fields = () => ['st-chat-composer textarea', '#terminal-panel form input'].map((one) => f.root.querySelector<HTMLInputElement>(one)!);
+  const fields = () => ['#conversation textarea', '#terminal-panel form input'].map((one) => f.root.querySelector<HTMLInputElement>(one)!);
   return {
     ...f, app, list, fields,
     open(row = work) { openConversation(f.root, row.name!).click(); return fields().map(({ value }) => value); },
     write(...texts: string[]) {
-      fields().forEach((field, index) => { field.value = texts[index]; field.dispatchEvent(new f.window.Event('input') as unknown as Event); });
+      fields().forEach((field, index) => { field.value = texts[index]; field.dispatchEvent(new f.window.Event('input', { bubbles: true }) as unknown as Event); });
     },
   };
 }
@@ -72,6 +72,7 @@ test('a text leaves the page with the share it was written for', async (t) => {
   write('private', 'private');
   const { ch } = socket.sent.filter((record) => record.t === 'term.open').at(-1)!;
   socket.emit({ t: 'term.exit', ch, sid: work.sid, reason: 'opt-out' });
+  await Promise.resolve();
   assert.deepEqual(fields().map(({ value }) => value), ['', ''], 'the session left the site');
 });
 
@@ -83,6 +84,7 @@ test('a session that ends leaves its text to copy, and another account finds not
   write('almost done', 'almost done');
   const { ch } = sockets[0].sent.filter((record) => record.t === 'term.open').at(-1)!;
   sockets[0].emit({ t: 'term.exit', ch, sid: work.sid });
+  await Promise.resolve();
   assert.deepEqual(fields().map(({ value, disabled, readOnly }) => [value, disabled, readOnly]), Array(2).fill(['almost done', false, true]));
   app.switchTenant();
   sockets[1].ready();
