@@ -35,7 +35,7 @@ for (const [locale, lang, theme] of [
     await check('stop');
     await page.getByRole('button', { name: messages['stop.cancel'][lang], exact: true }).click();
     await workstation(t, live, ['shell-1'], 'state.active', { workspaceId: 'ws-live', name: 'Menu review' });
-    await page.getByRole('button', { name: messages['pane.open'][lang] + ' Menu review', exact: true }).click();
+    await page.locator('button[data-session-id]:not([aria-disabled])').and(page.getByRole('button', { name: 'Menu review', exact: true })).click();
     await page.getByRole('button', { name: messages['control.take'][lang], exact: true }).waitFor();
     assert.equal(await page.locator('#terminal-panel').isVisible(), true);
     await page.locator('#terminal-heading').getByText('Menu review', { exact: true }).waitFor();

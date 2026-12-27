@@ -62,7 +62,7 @@
   - [x] Retire the old phone-menu binding and stylesheet.
   - [x] Bind SharedHeader to the signed-in account, locale and stop order lifecycle.
   - [x] Mount the shared bar in the account root and remove the unused phone menu.
-  - [ ] Rebuild SharedHeader and check Pages artifact-frame.test.ts.
+  - [x] Rebuild SharedHeader and check Pages artifact-frame.test.ts. All 29 pass after removing the obsolete Modal shim in the offline Pages copy.
 - [x] **Lot 4** Check account actions, stop retry and focus in header-ui and live-shell-ui.
 - [x] Mount the public PortfolioPane component in the same Svelte root as the conversation.
 - [x] **Lot 5** Connect authorized rows, partial data, search, rail and drawer.
@@ -71,5 +71,7 @@
   - [x] Serve five local tool symbols and keep unknown tools unnamed. Fit measured status into 30px rows.
   - [x] Update fixture commands for the single available row and verify marks, names and literal untrusted strings.
   - [x] Isolate Remote language, theme and split preferences from Pages. Keep search folds independent.
-  - [ ] Check catalogue-ui, browser-gate login, language, phone, grid, open and pane.
+  - [x] Adapt browser interactions for the shared bar, scoped session rows and conversation actions.
+  - [x] Validate the latest packed pane and bilingual composer with 112 targeted tests.
+  - [ ] Run full browser-gate login, language, phone, grid, open and pane with the server in CI.
   - [ ] Compare 1440, 390 and 360 in both themes. Check keyboard, touch and resize.
