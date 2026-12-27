@@ -52,9 +52,10 @@
   - [x] Share mode, locale and account choices across breakpoints.
   - [x] Compose the service menus, account, language and appearance in site-header.
   - [x] Serve the licensed face under the shell policy.
-- [ ] **Lot 2 — Pages**
+- [x] **Lot 2 — Pages**
   - [x] Move the title and page actions into the shared bar and preserve dialog focus.
-  - [ ] Start block capture through Comments and retain all thread actions.
+  - [x] Use the visible identity as the mobile dialog description.
+  - [x] Start block capture through Comments and retain all thread actions.
 - [ ] **Lot 3 — Validation and UAT**
   - [ ] Exercise artifact-frame.test.ts, comments-ui.test.ts and static-page.test.ts with the updated mobile sign-in fixture.
   - [ ] Compare 1440, 390 and 360 in both modes against the reference. Check keyboard, FR/EN, sharing and comment access.

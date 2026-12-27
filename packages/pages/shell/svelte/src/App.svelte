@@ -1,6 +1,6 @@
 <script lang="ts">
   import { Alert, Modal } from '@sentropic/design-system-svelte';
-  import { Copy, Ellipsis, ExternalLink, History, Link2, MessageSquare, Trash2 } from '@lucide/svelte';
+  import { Copy, Ellipsis, ExternalLink, History, Link2, MessageSquare, MessageSquarePlus, Trash2 } from '@lucide/svelte';
   import SharedHeader, { type HeaderService } from '@sentropic/site-header';
   import type { ReaderGate } from '../../../core/src/ports/pages.ts';
   import { artifactId, artifactPublication, loginUrl, logout, pageError, pages, siteLogin, type SiteAccount } from './api.ts';
@@ -21,6 +21,7 @@
   // is the only way to reach threads whose block is off-screen (no pin) and
   // resolved threads after a reload, at every width.
   let commentsOpen = $state(false);
+  let readerView = $state<ReturnType<typeof Reader>>();
   // Null while the first listing loads: the header neither badges nor names
   // a count in the meantime (never a false zero). 'unavailable' means the
   // listing failed or was never issued, so the header shows the plain name.
@@ -106,11 +107,17 @@
   const services = $derived.by((): HeaderService[] => {
     const result: HeaderService[] = [];
     if (gate?.commentsEnabled) {
+      const add = readerView?.commentAction();
       result.push({
         label: $translate('Commentaires', 'Comments'), accessibleName: commentsName,
-        icon: MessageSquare, mobileBar: true, expanded: commentsOpen,
+        icon: MessageSquare, mobileBar: true,
         count: typeof openCommentCount === 'number' ? openCommentCount : undefined,
-        onclick: () => { commentsOpen = true; },
+        items: [
+          { value: 'list', icon: MessageSquare, label: $translate('Tous les commentaires', 'All comments'),
+            onclick: () => { commentsOpen = true; } },
+          ...(add ? [{ value: 'add', icon: MessageSquarePlus, onclick: add,
+            label: $translate('Ajouter un commentaire', 'Add comment') }] : []),
+        ],
       });
     }
     if (canShareAction) result.push({
@@ -138,7 +145,7 @@
     </div>
   {/if}
 
-  {#if reader}<Reader bind:gate bind:panelOpen={commentsOpen} bind:openThreadCount={openCommentCount} {accountReady} onLegacyAccount={(current) => { account = current; }} />{:else}<Upload {accountReady} />{/if}
+  {#if reader}<Reader bind:this={readerView} bind:gate bind:panelOpen={commentsOpen} bind:openThreadCount={openCommentCount} {accountReady} onLegacyAccount={(current) => { account = current; }} />{:else}<Upload {accountReady} />{/if}
 
   {#if sharingOpen && managedArtifactId && page && gate?.owner}
     <Sharing pageId={managedArtifactId} title={page.title} author={page.author} owner={gate.owner}

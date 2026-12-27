@@ -15,6 +15,7 @@
     accountEmail?: string;
   } = $props();
 
+  const accountId = $props.id();
   let open = $state(false);
 
   async function run(action: () => void) {
@@ -28,14 +29,14 @@
 
 <BarControl service={{ label: 'Menu', icon: Menu, size: 20, expanded: open,
   popup: 'dialog', onclick: () => { open = true; } }} />
-<Drawer bind:open title="Menu" {closeLabel} aria-description={accountLabel}>
+<Drawer bind:open title="Menu" {closeLabel} aria-describedby={accountLabel ? accountId : undefined}>
   <div class="drawer">
     {#if title}<strong>{title}</strong>{/if}
     {#each services as service}
       {#if service.items}
         {#each service.items as action}
           <button type="button" disabled={action.disabled} onclick={() => run(action.onclick)}>
-            {#if typeof action.icon === 'function'}<action.icon size={16} aria-hidden="true" />{/if}
+            {#if typeof action.icon === 'function'}<span aria-hidden="true"><action.icon size={16} /></span>{/if}
             {action.label}
           </button>
         {/each}
@@ -49,7 +50,7 @@
     {#each groups as group, index}
       <section aria-label={group.label}>
         {#if index === groups.length - 1 && accountName}
-          <strong>{accountName}</strong>
+          <strong id={accountId}>{accountName}</strong>
           {#if accountEmail && accountEmail !== accountName}<span>{accountEmail}</span>{/if}
         {:else}
           <strong>{group.label}</strong>
@@ -57,7 +58,7 @@
         {#each group.items as item}
           <button type="button" disabled={item.disabled} aria-pressed={item.selected}
             onclick={() => run(item.onclick)}>
-            {#if typeof item.icon === 'function'}<item.icon size={16} aria-hidden="true" />{/if}
+            {#if typeof item.icon === 'function'}<span aria-hidden="true"><item.icon size={16} /></span>{/if}
             {item.label}
             {#if item.selected}<Check size={16} aria-hidden="true" />{/if}
           </button>
@@ -84,4 +85,5 @@
   }
   button:enabled:hover { background: var(--st-semantic-surface-subtle); }
   button:disabled { opacity: .6; cursor: default; }
+  span[aria-hidden] { display: inline-flex; }
 </style>

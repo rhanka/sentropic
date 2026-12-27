@@ -103,7 +103,8 @@ test('reader creates, displays, closes and reopens a thread on a published page 
 
     await page.goto(`${site}/p/${artifactId}`);
     await heading.waitFor({ timeout: 30_000 });
-    const addComment = page.getByRole('button', { name: 'Add comment' });
+    await page.getByRole('button', { name: /Comments/ }).click();
+    const addComment = page.getByRole('menuitem', { name: 'Add comment' });
     await addComment.waitFor({ timeout: 30_000 });
 
     // Create a thread on the heading block from the composer (human submit).
@@ -174,6 +175,7 @@ test('reader creates, displays, closes and reopens a thread on a published page 
     assert.ok(!/orphan/i.test((await page.locator('.st-review-layer__sr-live').textContent()) ?? ''),
       'resolved thread announced as orphan after reload');
     await page.getByRole('button', { name: /Comments/ }).click();
+    await page.getByRole('menuitem', { name: 'All comments' }).click();
     await page.getByText('Great heading').waitFor({ timeout: 15_000 });
     await page.locator('button.st-review-panel__thread-card').first().click();
     answer = lifecycleAnswer('restore');
@@ -205,6 +207,7 @@ test('reader creates, displays, closes and reopens a thread on a published page 
     await page.getByRole('button', { name: 'Close comments panel' }).click();
     assert.equal(await page.getByText('Second thought').count(), 0);
     await page.getByRole('button', { name: /Comments/ }).click();
+    await page.getByRole('menuitem', { name: 'All comments' }).click();
     await page.getByText('Second thought').waitFor({ timeout: 15_000 });
     await page.getByRole('button', { name: 'Close comments panel' }).click();
     assert.equal(await page.getByText('Second thought').count(), 0);
@@ -253,6 +256,10 @@ test('reader creates, displays, closes and reopens a thread on a published page 
     await viewerHeading.waitFor({ timeout: 30_000 });
     await viewerPin.waitFor({ timeout: 30_000 });
     assert.equal(await viewerPage.getByRole('button', { name: 'Add comment' }).count(), 0);
+    await viewerPage.getByRole('button', { name: /Comments/ }).click();
+    await viewerPage.getByRole('menuitem', { name: 'All comments' }).waitFor();
+    assert.equal(await viewerPage.getByRole('menuitem', { name: 'Add comment' }).count(), 0);
+    await viewerPage.keyboard.press('Escape');
     await viewerPin.click();
     await viewerPage.getByText('Great heading').waitFor({ timeout: 15_000 });
     await viewerPage.getByText('Second thought').waitFor({ timeout: 15_000 });
@@ -276,7 +283,8 @@ test('reader creates, displays, closes and reopens a thread on a published page 
     const frHeading = frPage.frameLocator('iframe.published-page').getByRole('heading', { name: 'Published page' });
     await frPage.goto(`${site}/p/${artifactId}`);
     await frHeading.waitFor({ timeout: 30_000 });
-    await frPage.getByRole('button', { name: 'Add comment' }).click();
+    await frPage.getByRole('button', { name: /Commentaires/ }).click();
+    await frPage.getByRole('menuitem', { name: 'Ajouter un commentaire' }).click();
     await frHeading.click();
     await frPage.getByText('Vous', { exact: true }).waitFor({ timeout: 15_000 });
     // DS-gap witness: the composer placeholder is still the DS English
@@ -371,8 +379,8 @@ test('reader composer on a block without data-anchor-id shows a human label, not
     const frame = page.frameLocator('iframe.published-page');
     await page.goto(`${site}/p/${artifactId}`);
     await frame.getByRole('heading', { name: 'Published page' }).waitFor({ timeout: 30_000 });
-    await page.getByRole('button', { name: 'Add comment' }).waitFor({ timeout: 30_000 });
-    await page.getByRole('button', { name: 'Add comment' }).click();
+    await page.getByRole('button', { name: /Comments/ }).click();
+    await page.getByRole('menuitem', { name: 'Add comment' }).click();
     await frame.getByText('Plain block').click();
     const composer = page.getByRole('dialog', { name: 'Add comment' });
     await composer.getByRole('textbox').waitFor({ timeout: 15_000 });

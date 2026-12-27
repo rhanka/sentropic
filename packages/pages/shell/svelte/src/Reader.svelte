@@ -61,6 +61,17 @@
   // and Resolve/Reopen additionally require a mount that admits the lifecycle
   // tail (PR #53 M3).
   const canWrite = $derived(!!anchorSource && reviewAccess?.canComment === true);
+  let layer = $state<ReturnType<typeof CommentLayer>>();
+  let composer = $state<ReturnType<typeof CommentComposer>>();
+
+  // The frame binding, write grant and release must all belong to this reader.
+  export function commentAction() {
+    if (!canWrite || reviewMode !== 'review' || !layer || composer) return;
+    return () => {
+      panelOpen = false;
+      layer?.startCapture();
+    };
+  }
   const canLifecycle = $derived(canWrite && reviewAccess?.lifecycle === true);
   const currentUser = $derived({
     actorId: reviewAccess?.principal ?? '', kind: 'human' as const,
@@ -104,10 +115,13 @@
   });
   // Human anchor label for the composer quote: element anchors minted on a
   // block without data-anchor-id carry only a CSS path (`p:nth-of-type(1)`),
-  // which must never reach the reader. Text quotes and `#aid` labels stay on
-  // the design system formatter; aid-less blocks read as a neutral label.
-  function composerAnchorLabel(anchor: AnchorPayload | null): string {
-    if (anchor?.t === 'element' && !anchor.aid) return get(translate)('Bloc sélectionné', 'Selected block');
+  // which must never reach the reader. Keep named blocks identifiable in
+  // both pins and the composer when the DS defaults to a generic block kind.
+  function readerAnchorLabel(anchor: AnchorPayload | null): string {
+    if (anchor?.t === 'element') {
+      if (!anchor.aid) return get(translate)('Bloc sélectionné', 'Selected block');
+      return anchor.aid.length > 139 ? `#${anchor.aid.slice(0, 138)}…` : `#${anchor.aid}`;
+    }
     return formatAnchorLabel(anchor, 140);
   }
   let stopReview: (() => void) | undefined;
@@ -777,16 +791,16 @@
           </Alert>
         {/if}
         {#snippet readerComposer(context: CommentLayerComposerContext)}
-          <CommentComposer
+          <CommentComposer bind:this={composer}
             author={currentUser}
-            quotePreview={composerAnchorLabel(context.anchor)}
+            quotePreview={readerAnchorLabel(context.anchor)}
             anchorError={context.error}
             autofocus trapFocus
             onSubmit={context.submit} onCancel={context.cancel} />
         {/snippet}
-        <CommentLayer class="reader-review" mode={reviewMode} {frame} {anchorSource} {comments}
+        <CommentLayer bind:this={layer} class="reader-review" mode={reviewMode} {frame} {anchorSource} {comments}
           target={{ kind: 'artifact', id: gate.artifactId ?? artifactId ?? '' }} artifactVersion={gate.releaseId}
-          {currentUser}
+          {currentUser} formatAnchorLabel={readerAnchorLabel}
           canComment={canWrite} {panelOpen} composer={readerComposer}
           onPanelClose={() => { panelOpen = false; }}
           onSelect={(threadId) => { if (threadId) panelOpen = true; }}
