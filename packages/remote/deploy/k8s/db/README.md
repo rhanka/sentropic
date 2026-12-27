@@ -571,7 +571,7 @@ with fresh passwords, update both credentials, then roll the Games process.
 
 ## Restore Games
 
-The joint overlays start Remote and Pages in separate containers. The Games
+The joint overlays start Remote and Pages in separate Deployments. The Games
 restore procedure cannot be used as written with the 384Mi `remote` container.
 Games alone can use 256 MiB of RSS, and running it alongside Remote can exceed
 the limit and restart both functions in that container. Use this procedure
@@ -587,12 +587,9 @@ running Games alongside Remote.
    kubectl -n "$tier_namespace" rollout status deployment/remote --timeout=180s
    ```
 
-   The joint Deployment uses `Recreate`. This rolls Pages and Remote as well,
-   so use the tier's maintenance window. Confirm the previous pod terminated
-   before replacing data. Use the current tier erasure-mark bucket, including
-   marks written after the backup. Rollout status waits for both containers.
-   If Pages is unready while Remote serves, use the joint rollout diagnostics
-   before continuing the restore. [Joint rollout runbook](../joint/README.md)
+   Use the tier's maintenance window because `Recreate` interrupts Remote.
+   Confirm the previous Remote pod terminated before replacing data. Use
+   the current tier erasure-mark bucket, including marks written after the backup.
 2. On a fresh database cluster, provision the Games roles before restoring the
    dump so PostgreSQL can restore ownership and grants. The roles bootstrap also
    creates `games`. When the dump contains that schema, use a clean restore that

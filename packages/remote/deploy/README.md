@@ -147,9 +147,9 @@ binding or trust a pin obtained from the profile download itself.
    from the enrolled workstation. Check its Ed25519 key against the Secret.
    Verify the 100 ms bound on all eligible nodes. The default expiry is seven
    days from issue. Set `REMOTE_V1_EXPIRES_AT` to override it within 14 days.
-3. For a Remote-only deployment, render a new bundle with the following
-   command. If the Pages Service selects the Remote pod, use the joint
-   image receipt and the joint command below.
+3. For a Remote-only release, use the plain command. If the live Deployments
+   `remote` and `pages` run in joint mode on the same digest, renew with the
+   joint image receipt and the joint command below.
 
 ```sh
 make -f packages/remote/Makefile render-remote-preprod TIER=preprod API_PORT=9221 UI_PORT=5421 MAILDEV_UI_PORT=1221 ENV=test-remote-cond5
@@ -200,6 +200,8 @@ Use the qualified joint image digest as `IMAGE_JOINT`. [Joint rollout runbook](k
   policy selects `app.kubernetes.io/component: postgres` and admits TCP 5432
   only from same-namespace pods labelled `app.kubernetes.io/name: remote`,
   `app.kubernetes.io/name: remote-migration` or `app.kubernetes.io/component: pgbackup`.
+  The joint release also admits its Pages pod through the separate policy
+  `joint-pages-to-postgres`.
 - The operator creates `remote-postgres-auth` (`POSTGRES_USER`, `POSTGRES_PASSWORD`)
   for PostgreSQL and the dump init container. The platform supplies `remote-pgbackup`
   (`S3_ACCESS_KEY`, `S3_SECRET_KEY`, `S3_BUCKET`, `S3_REGION`, `S3_ENDPOINT`,
@@ -293,7 +295,7 @@ Each credential is projected as a read-only file named after its key under
 file.
 
 For a joint rollout, render the joint tier. The supplied digest pins both
-containers, and the activation ConfigMap is read by `remote`. The joint
+Deployments, and the activation ConfigMap is read by `remote`. The joint
 runbook covers rollout checks and the case where Pages is unready while
 Remote serves. [Joint rollout runbook](k8s/joint/README.md)
 
@@ -312,7 +314,7 @@ boot: `on` (the default when unset) or `off`; any other value stops the start.
 With `off` the hello is the legacy one, a question is refused, and every
 workstation takes the legacy path (it waits out the 47 s after a cut).
 
-Turn it off on one tier (the joint pod uses the same `remote` Deployment):
+Turn it off on one tier:
 
 ```sh
 kubectl -n sentropic-apps-remote-prod set env deployment/remote --containers=remote REMOTE_TRUNK_LINK_QUERY=off
@@ -350,7 +352,7 @@ the writer DSN cannot append: check the `remote-audit` Secret against the roles 
 
 For the joint overlays, Kubernetes probes the Remote supervisor on 9091
 and the Pages supervisor on 9092. Remote's own diagnostics remain on 9090.
-The rollout completes when both containers are ready. [Joint rollout runbook](k8s/joint/README.md)
+Each Deployment reports rollout status independently. [Joint rollout runbook](k8s/joint/README.md)
 
 ## Activation gates
 
