@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 import { expect, it, vi } from 'vitest';
 import { withdrawAll, type ChildRevision } from '../src/accounts/index.js';
 import { Browser, Home, minutes } from './fixtures/accounts/homes.js';

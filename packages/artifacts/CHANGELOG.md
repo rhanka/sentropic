@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.37
+
+- Relicense the package under Apache-2.0 and include the release notice.
+
 ## 0.2.36
 
 - Content stays bytes from the validation to the storage. A publication no longer rebuilds lists of

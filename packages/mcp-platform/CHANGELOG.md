@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.5
+
+- Relicense the package under Apache-2.0 and include the release notice.
+
 ## 0.4.4
 
 - Add strict code-mode registry compilation with egress classification and reviewed description pins.

@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
+
 # Who answers for whom, and who may play with whom, in the language of engram (engram.data-model). A test compares it with tables.ts, column for column.
 # A device is no relation between two people, and whoever is erased has none any more: the tables `session` and `erased` are not here. Two rules are neither here nor in
 # the tables, but in rules.ts alone: a guardian is an adult, and a nickname is a pair of places, as is each of the wishes.

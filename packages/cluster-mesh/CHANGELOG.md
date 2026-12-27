@@ -7,6 +7,10 @@
 - Keep the verified capture source stable across grant renewal, and reset the old grant’s prompt, spool and read leases.
 - Bound detached witness work and apply Muse loss markers only to verified main-session hooks.
 
+## 0.55.1
+
+- Relicense the package under Apache-2.0 and include the release notice.
+
 ## 0.55.0
 
 - New entry `./accounts`: `createAccounts` keeps the families of an app
