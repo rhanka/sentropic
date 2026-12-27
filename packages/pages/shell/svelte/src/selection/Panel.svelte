@@ -49,6 +49,10 @@
 <svelte:window onkeydown={escape}/>
 {#if props.open}
   <aside bind:this={panel} class="st-review-panel" aria-label={props.labels?.panelTitle} tabindex="-1">
+    <header>
+      <h2>{active ? $translate('Fil nº ','Thread ')+review.number(active.threadId) : props.labels?.panelTitle}</h2>
+      <IconButton size="sm" aria-label={props.labels?.panelClose ?? $translate('Fermer','Close')} onclick={props.onClose}><X size={17}/></IconButton>
+    </header>
     {#if active}
       {#key active.threadId}
         <ReviewThreadView thread={active} {props} number={review.number(active.threadId)}
@@ -58,7 +62,6 @@
       <div class="tabs">
         <Tabs label={props.labels?.panelFilterGroup} items={tabs} controlled activeValue={String(closed)}
           onchange={v => closed = v === 'true'}/>
-        <IconButton size="sm" aria-label={props.labels?.panelClose ?? $translate('Fermer','Close')} onclick={props.onClose}><X size={16}/></IconButton>
       </div>
       <div class="scroll">
         {#each rows.filter(row => (row.state === 'closed') === closed) as row (row.threadId)}
@@ -90,6 +93,9 @@
 <style>
   aside {display:flex; flex-direction:column; height:100%; font-size:12px; border-left:1px solid var(--line);
     color:var(--st-semantic-text-primary); background:var(--st-semantic-surface-raised)}
+  header {display:flex; align-items:center; justify-content:space-between; padding:5px 10px 5px 14px; min-height:42px}
+  h2 {font:600 14px/1.3 "Site Inter",sans-serif}
+  button.summary {font-family:inherit}
   .tabs {display:flex; align-items:center; justify-content:space-between; padding-inline:10px;
     --st-component-tabs-tabPaddingBlock:10px; --st-component-tabs-tabPaddingInline:5px; --st-spacing-4:0px}
   .scroll {flex:1; min-height:0; overflow:auto; overscroll-behavior:contain}

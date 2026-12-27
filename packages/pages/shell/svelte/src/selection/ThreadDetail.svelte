@@ -2,7 +2,7 @@
   import { getContext, tick } from 'svelte';
   import { Button, CommentComposer, IconButton, resolveReviewLabels, type ThreadPanelProps } from '@sentropic/design-system-svelte';
   import type { ReviewThread } from '@sentropic/design-system-review-core';
-  import { ArrowLeft, CheckCheck, Undo2, X } from '@lucide/svelte';
+  import { ArrowLeft, CheckCheck, Undo2 } from '@lucide/svelte';
   import type { ReviewAnchor } from '../../../../core/src/review/anchor.ts';
   import { translate } from '../locale.ts';
   import { describeItem } from './labels.ts';
@@ -54,7 +54,6 @@
       {#if closed}<Undo2 size={14}/>{labels.reopen}{:else}<CheckCheck size={15}/>{labels.resolve}{/if}
     </Button>
   {/if}
-  <IconButton size="sm" aria-label={labels.panelClose} onclick={props.onClose}><X size={16}/></IconButton>
 </div>
 <span class="sr" role="status">{notice}</span>
 {#if error}<p role="alert">{error}</p>{/if}
@@ -94,11 +93,13 @@
 
 <style>
   .bar,.foot,.location {display:flex; align-items:center; gap:7px}
-  .bar {padding:5px 12px; border-block:1px solid var(--line)}
+  .bar {--st-component-button-anatomy-density-sm-controlHeight:32px; --st-component-button-anatomy-density-sm-fontSize:12px;
+    --st-component-button-anatomy-density-sm-paddingBlock:0px; padding:5px 12px; border-block:1px solid var(--line)}
   .bar :global(button:first-child) {margin-right:auto}
+  .bar :global(button.st-button--sm) {min-height:32px}
   .scroll {flex:1; min-height:0; overflow:auto; overscroll-behavior:contain}
   .anchor {background:var(--st-semantic-surface-subtle)}
-  .location {width:100%; text-align:left; background:none; border:0; cursor:pointer; overflow-wrap:anywhere;
+  .location {font-family:inherit; width:100%; text-align:left; background:none; border:0; cursor:pointer; overflow-wrap:anywhere;
     color:var(--muted); padding:10px 14px; font-size:12px; line-height:1.5}
   .location span:last-child {display:-webkit-box; -webkit-line-clamp:3; line-clamp:3; -webkit-box-orient:vertical; overflow:hidden}
   strong,details {display:block; padding:0 14px 10px; color:var(--muted); overflow-wrap:anywhere}
