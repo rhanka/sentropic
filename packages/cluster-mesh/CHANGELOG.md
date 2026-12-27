@@ -2,8 +2,9 @@
 
 ## 0.55.6
 
-- Export a read-only conductor view for h2a panels. Report the live seat holder and its terminal when the row's ancestry identifies a verified native terminal keeper, including hand-relaunched Muse sessions.
-- Stamp stdio presence with the kernel-observed birth of the published PID. Trust role proof continues to require an exact process identity.
+- Export a read-only conductor view for h2a panels. Report the live seat holder and its proven terminal, including hand-relaunched Muse sessions. Use one registry snapshot per call and emit no stderr diagnostics or trace spans.
+- Stamp direct stdio presence with the kernel-observed birth of the published PID. Refresh the local row before replacing its session ID so a change in procfs readability does not block reconnection.
+- Use the captured shim birth for central attachments. Preserve a valid seal across session refreshes and return a retryable error when the refresh cannot keep or regenerate it.
 
 ## 0.55.2
 
