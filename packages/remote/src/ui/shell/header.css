@@ -28,8 +28,12 @@
 }
 
 /* Detail stays in the accessible description, independently of available row width. */
-.remote-pane [data-row] .st-agentRow__toggle,
-.remote-pane [data-row] .st-agentRow .st-agentRow__role { display: none; }
+.remote-pane [data-row] .leaf .st-agentRow__toggle,
+.remote-pane [data-row] .unknownRole .st-agentRow__role { display: none; }
+.remote-pane [data-row] .st-agentRow__role { font-size: .8125rem; font-weight: 620; color: inherit; }
+.remote-pane [data-row] .st-agentRow__role::after { content: ' ·'; font-weight: 400; }
+.remote-pane [data-row] .line:not(.leaf) .st-agentRow { padding-inline-start: 0; }
+.remote-pane [data-row] .st-agentRow__toggle { flex: 0 0 24px; }
 .remote-pane [data-row] .st-agentRow {
   display: flex;
   min-height: 30px;
@@ -53,7 +57,7 @@
 .remote-pane [data-row] .st-chatSessionList__item .st-agentRow__name {
   flex: 1 1 auto;
   min-width: 0;
-  font: 500 var(--remote-chat-text-size, .75rem)/1.35 var(--st-font-sans);
+  font: 440 .8125rem/1.35 var(--st-font-sans);
 }
 .remote-pane [data-row] .st-chatSessionList__item :is(.st-chatSessionList__meta, .st-chatSessionList__last, .st-chatSessionList__end) {
   position: absolute;
