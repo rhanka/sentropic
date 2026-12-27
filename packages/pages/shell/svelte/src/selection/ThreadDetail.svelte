@@ -2,10 +2,11 @@
   import { getContext, tick } from 'svelte';
   import { Button, CommentComposer, IconButton, resolveReviewLabels, type ThreadPanelProps } from '@sentropic/design-system-svelte';
   import { canEditOrDeleteComment, type ReviewThread } from '@sentropic/design-system-review-core';
-  import { ArrowLeft, CheckCheck, Pencil, Trash, Undo2 } from '@lucide/svelte';
+  import { ArrowLeft, CheckCheck, Pencil, Trash, Undo2, X } from '@lucide/svelte';
   import type { ReviewAnchor } from '../../../../core/src/review/anchor.ts';
   import { translate } from '../locale.ts';
   import { describeItem, limitedLabel } from './labels.ts';
+  import { cycle } from './focus.ts';
   import Byline from './Byline.svelte';
   import Thumbnail from './Thumbnail.svelte';
 
@@ -130,9 +131,19 @@
         {/if}
       </div>
       {#if editing === message.id}
-        <CommentComposer author={props.currentUser} {labels} layout="floating" label={labels.editComment}
-          initialBody={message.body} submitLabel={labels.save} onCancel={cancel}
-          onSubmit={body => save(message.id,body)}/>
+        <div class="review-entry" role="dialog" tabindex="-1" aria-label={labels.editComment}
+          onkeydown={event => {
+            if (event.key === 'Escape') {
+              event.preventDefault();
+              if (!busy) cancel();
+            } else cycle(event);
+          }}>
+          <CommentComposer author={props.currentUser} {labels} layout="reply" trapFocus={false} label={labels.editComment}
+            initialBody={message.body} submitLabel={labels.save} onCancel={cancel}
+            onSubmit={body => save(message.id,body)}/>
+          <span>{$translate('Ctrl + Entrée','Ctrl + Enter')}</span>
+          <IconButton aria-label={labels.cancel} title={labels.cancel} disabled={busy} onclick={cancel}><X size={16}/></IconButton>
+        </div>
       {:else}
         <p class:mine>{message.body}</p>
         {#if deleting === message.id}
@@ -165,10 +176,11 @@
   .meta,.confirm {justify-content:space-between}
   .confirm {margin-block:8px; flex-wrap:wrap}
   .bar,.foot,.location {display:flex; align-items:center; gap:7px}
-  .bar {--st-component-button-anatomy-density-sm-controlHeight:32px; --st-component-button-anatomy-density-sm-fontSize:12px;
-    --st-component-button-anatomy-density-sm-paddingBlock:0px; padding:5px 12px; border-block:1px solid var(--line)}
+  .bar,.confirm {--st-component-button-anatomy-density-sm-controlHeight:32px; --st-component-button-anatomy-density-sm-fontSize:12px;
+    --st-component-button-anatomy-density-sm-paddingBlock:0px}
+  .bar {padding:5px 12px; border-block:1px solid var(--line)}
   .bar :global(button:first-child) {margin-right:auto}
-  .bar :global(button.st-button--sm) {min-height:32px}
+  :is(.bar,.confirm) :global(button.st-button--sm) {min-height:32px; white-space:nowrap}
   .scroll {flex:1; min-height:0; overflow:auto; overscroll-behavior:contain}
   .anchor {background:var(--st-semantic-surface-subtle)}
   .location {font-family:inherit; width:100%; text-align:left; background:none; border:0; cursor:pointer; overflow-wrap:anywhere;

@@ -9,6 +9,7 @@
   import { locate } from './geometry.ts';
   import { describe, describeItem, roleLabel } from './labels.ts';
   import { toggleElement } from './shapes.js';
+  import { cycle } from './focus.ts';
   import Thumbnail from './Thumbnail.svelte';
 
   let { pick = $bindable(), items, author, submit, close }: {
@@ -25,15 +26,6 @@
   onMount(() => {
     if (confirm) dialog.querySelector<HTMLButtonElement>('.confirm button')?.focus({ preventScroll:true });
   });
-  function cycle(event: KeyboardEvent) {
-    if (event.key !== 'Tab') return;
-    const stops = [...dialog.querySelectorAll<HTMLElement>('button:enabled,textarea:enabled,input:enabled,summary')]
-      .filter(el => el.tabIndex >= 0 && el.getClientRects().length);
-    const first = stops[0], last = stops.at(-1);
-    if (event.target !== (event.shiftKey ? first : last)) return;
-    event.preventDefault();
-    (event.shiftKey ? last : first)?.focus();
-  }
   let busy = $state(false);
   let confirm = $state(untrack(() => pick.anchor.kind === 'block' && matchMedia('(max-width:47.999rem)').matches));
   const depth = $derived(pick.choices.findIndex(item =>
@@ -94,7 +86,7 @@
       {/each}
     </details>
   {/if}
-  <div class="entry">
+  <div class="review-entry">
     <CommentComposer {author} layout="reply" trapFocus={false} autofocus
       labels={$locale === 'fr' ? REVIEW_LABELS_FR : undefined}
       anchorError={valid ? null : $translate('Réduisez la sélection.','Reduce the selection.')}
