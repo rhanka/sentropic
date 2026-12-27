@@ -147,19 +147,14 @@ binding or trust a pin obtained from the profile download itself.
    from the enrolled workstation. Check its Ed25519 key against the Secret.
    Verify the 100 ms bound on all eligible nodes. The default expiry is seven
    days from issue. Set `REMOTE_V1_EXPIRES_AT` to override it within 14 days.
-3. For a Remote-only release, use the plain command. If the live Deployments
-   `remote` and `pages` run in joint mode on the same digest, renew with the
-   joint image receipt and the joint command below.
+3. For a first joint release or any renewal of a joint installation, follow
+   the joint runbook for source verification, env inspection, migration and
+   the two-step rollout. Use the remaining steps here for Remote-only releases.
+   [Joint rollout runbook](k8s/joint/README.md)
 
 ```sh
 make -f packages/remote/Makefile render-remote-preprod TIER=preprod API_PORT=9221 UI_PORT=5421 MAILDEV_UI_PORT=1221 ENV=test-remote-cond5
 ```
-
-```sh
-REMOTE_DIGEST="$IMAGE_JOINT" make -f packages/remote/Makefile render-remote-preprod TIER=joint-preprod API_PORT=9221 UI_PORT=5421 MAILDEV_UI_PORT=1221 ENV=test-remote-cond5
-```
-
-Set `IMAGE_JOINT` to `sha256:<64 lowercase hex digits>` from the qualified joint image receipt. [Joint rollout runbook](k8s/joint/README.md)
 
 4. Inspect `activation.env` in the printed directory. Check the owner and sole
    allowlisted subject match. Confirm that every app container image in
@@ -294,10 +289,9 @@ Each credential is projected as a read-only file named after its key under
 `/run/remote/credentials`. The matching `*_REF` variable names the Secret, not the
 file.
 
-For a joint rollout, render the joint tier. The supplied digest pins both
-Deployments, and the activation ConfigMap is read by `remote`. The joint
-runbook covers rollout checks and the case where Pages is unready while
-Remote serves. [Joint rollout runbook](k8s/joint/README.md)
+For a joint activation, use the same joint release procedure. The supplied
+digest pins both Deployments, and only `remote` reads the activation ConfigMap.
+[Joint rollout runbook](k8s/joint/README.md)
 
 ## Workstation link question
 
