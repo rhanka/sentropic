@@ -7,7 +7,8 @@ import { HIDDEN, screened } from './masking.js';
 
 export const SEND_ANSWERS = true;
 export type Details = Pick<SxApproval, 'toolName' | 'target' | 'detail' | 'scope' | 'argsDigest' | 'requestId'>;
-type Description = { prompt: string; id?: string; content: Details; exact?: Details; options?: number };
+export type QuestionShape = { optionCount: number; multiSelect: boolean };
+type Description = { prompt: string; id?: string; content: Details; exact?: Details; questions?: QuestionShape[] };
 
 const digest = (value: string) => createHash('sha256').update(value).digest('hex');
 const identifier = /^[\x21\x23-\x5b\x5d-\x7e]{1,64}$/;
@@ -145,48 +146,65 @@ export function details(value: unknown, cwd: string): Description | null {
   const id = string(request.id);
   // Confirmation must never act on an edited command.
   if (raw !== json || name !== toolName) return { prompt, content, id };
-  const options = allowedInput(toolName, input);
-  if (!/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(id) || options === null) {
+  const questions = allowedInput(toolName, input);
+  if (!/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(id) || questions === null) {
     return { prompt, content, id };
   }
   // The page parses the full JSON before marking invisible characters. Only the notice may be shortened.
-  return { prompt, content, id, options, exact: { ...content, requestId: id, target: escapeInvisible(json), detail: summary } };
+  return { prompt, content, id, questions, exact: { ...content, requestId: id, target: escapeInvisible(json), detail: summary } };
 }
 
 const nonblank = (value: unknown) => !!string(value).trim();
 const flag = (value: unknown) => value === undefined || typeof value === 'boolean';
 const natural = (value: unknown) => Number.isSafeInteger(value) && Number(value) >= 0;
 
-// Zero denotes a permission, positive counts a single choice. Unknown or
-// ambiguous arguments retain only the screened terminal notice.
-function allowedInput(tool: string, data: Fields): number | null {
+function questionShape(value: unknown): QuestionShape | null {
+  const q = fields(value);
+  if (!only(q, 'header', 'question', 'multiSelect', 'options') || !flag(q.multiSelect) ||
+      !nonblank(q.question) || !nonblank(q.header) || !Array.isArray(q.options) ||
+      !q.options.length || q.options.length > 64) return null;
+  const labels = new Set<string>();
+  for (const option of q.options.map(fields)) {
+    if (!only(option, 'label', 'description') || !nonblank(option.label) ||
+        typeof option.description !== 'string') return null;
+    const label = string(option.label).trim();
+    // Commas would make the serialized list of selections ambiguous.
+    if (labels.has(label) || (q.multiSelect === true && label.includes(','))) return null;
+    labels.add(label);
+  }
+  return { optionCount: labels.size, multiSelect: q.multiSelect === true };
+}
+
+// An empty list denotes a permission. Unknown or ambiguous arguments
+// retain only the screened terminal notice.
+function allowedInput(tool: string, data: Fields): QuestionShape[] | null {
   switch (tool) {
     case 'Bash':
       return only(data, 'command', 'description', 'timeout', 'run_in_background', 'dangerouslyDisableSandbox') &&
         nonblank(data.command) && (data.description === undefined || typeof data.description === 'string') &&
         (data.timeout === undefined || natural(data.timeout)) && flag(data.run_in_background) &&
-        flag(data.dangerouslyDisableSandbox) ? 0 : null;
+        flag(data.dangerouslyDisableSandbox) ? [] : null;
     case 'Edit':
       return only(data, 'file_path', 'old_string', 'new_string', 'replace_all') && nonblank(data.file_path) &&
-        typeof data.old_string === 'string' && typeof data.new_string === 'string' && flag(data.replace_all) ? 0 : null;
+        typeof data.old_string === 'string' && typeof data.new_string === 'string' && flag(data.replace_all) ? [] : null;
     case 'Write':
-      return only(data, 'file_path', 'content') && nonblank(data.file_path) && typeof data.content === 'string' ? 0 : null;
+      return only(data, 'file_path', 'content') && nonblank(data.file_path) && typeof data.content === 'string' ? [] : null;
     case 'WebFetch':
       return only(data, 'url', 'prompt', 'offset') && nonblank(data.url) && nonblank(data.prompt) &&
-        (data.offset === undefined || natural(data.offset)) ? 0 : null;
+        (data.offset === undefined || natural(data.offset)) ? [] : null;
     case 'AskUserQuestion': {
-      if (!only(data, 'questions') || !Array.isArray(data.questions) || data.questions.length !== 1) return null;
-      const q = fields(data.questions[0]);
-      if (!only(q, 'header', 'question', 'multiSelect', 'options') || q.multiSelect !== false ||
-          !nonblank(q.question) || !nonblank(q.header) || !Array.isArray(q.options) ||
-          !q.options.length || q.options.length > 64) return null;
-      const labels = new Set<string>();
-      for (const option of q.options.map(fields)) {
-        if (!only(option, 'label', 'description') || !nonblank(option.label) ||
-            typeof option.description !== 'string') return null;
-        labels.add(string(option.label).trim());
+      if (!only(data, 'questions') || !Array.isArray(data.questions) ||
+          !data.questions.length || data.questions.length > 4) return null;
+      const texts = new Set<string>();
+      const shapes: QuestionShape[] = [];
+      for (const q of data.questions) {
+        const shape = questionShape(q);
+        const text = string(fields(q).question).trim();
+        if (!shape || texts.has(text)) return null;
+        texts.add(text);
+        shapes.push(shape);
       }
-      return labels.size === q.options.length ? labels.size : null;
+      return shapes;
     }
     default: return null;
   }

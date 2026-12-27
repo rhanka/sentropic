@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import type { ClaudeSession } from './claude-session.js';
 import type { TurnEvent } from './claude-turns.js';
 import type { LiveAsk } from './live-text.js';
-import { details, SEND_ANSWERS, unknown, type Details } from './approval.js';
+import { details, SEND_ANSWERS, unknown, type Details, type QuestionShape } from './approval.js';
 import type { SxPermission } from '../../trunk/index.js';
 import { screenedEvent } from './wire-screen.js';
 
@@ -123,7 +123,7 @@ export class WaitNotices {
     return this.#open?.requestId === id && now < (this.#open.expiresAt ?? 0) && !this.#wait?.ambiguous;
   }
 
-  match(session: ClaudeSession, file: LiveAsk, answer: SxPermission, now: number): number | null {
+  match(session: ClaudeSession, file: LiveAsk, answer: SxPermission, now: number): QuestionShape[] | null {
     const wait = this.#wait;
     if (!wait || !this.current(answer.requestId, now) || !waiting(session) || session.statusUpdatedAt !== wait.stamp ||
         session.waitingFor !== wait.reason || file.pid !== session.pid || file.session !== session.sessionId ||
@@ -132,7 +132,7 @@ export class WaitNotices {
     const request = details(file.asks[0], session.cwd);
     if (!request?.exact || request.id !== answer.requestId || request.exact.argsDigest !== answer.argsDigest ||
         signature(request) !== wait.signature) return null;
-    return request.options ?? null;
+    return request.questions ?? null;
   }
 
   end(): TurnEvent[] {
