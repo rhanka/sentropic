@@ -23,11 +23,11 @@ RUN npm run build \
     && node node_modules/esbuild/bin/esbuild apps/joint/src/games-worker.ts --bundle --packages=external --platform=node --format=esm --outfile=games-worker.mjs \
     && npm prune --omit=dev
 
-# Published by the CI of main e6819a744dd45a65c71a740205f2311f88710d8f.
+# Published by the CI of main 69f27f2940dbb7710400847eb20b9aa5976e21ca.
 # This commit and the digest below are the only pin, and change together: the image gate
 # compares the files with the digest, the browser gate runs the tests of the commit.
 # Runtime: /usr/bin/node only, no shell and no npm.
-FROM ghcr.io/rhanka/sentropic-apps-remote@sha256:8562bd3fdd141c430d45f9fee72aadedc1991baa4598b67650d908afdcb15c03
+FROM ghcr.io/rhanka/sentropic-apps-remote@sha256:7dc33401abc726aea2f555642dca4bc93d91050cfc6e692133b239c93c779601
 COPY --from=pages --chown=0:0 /app/package.json /srv/pages/package.json
 COPY --from=pages --chown=0:0 /app/node_modules /srv/pages/node_modules
 COPY --from=pages --chown=0:0 /app/dist /srv/pages/dist
