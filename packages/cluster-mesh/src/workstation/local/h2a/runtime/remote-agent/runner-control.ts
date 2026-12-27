@@ -167,10 +167,19 @@ function canonicalDigest(configDir: string): string {
  */
 type SocketAddress =
   | { readonly ok: true; readonly address: string; readonly fd?: number }
-  | { readonly ok: false; readonly reason: "socket-unavailable"; readonly message: string };
+  | { readonly ok: false; readonly reason: "socket-unavailable"; readonly message: string; readonly code?: string };
 
-function socketUnavailable(detail: string): SocketAddress {
-  return { ok: false, reason: "socket-unavailable", message: `${REMOTE_RUNNER_SOCKET_UNAVAILABLE}: ${detail}` };
+function systemErrorCode(error: unknown): string | undefined {
+  const code = (error as NodeJS.ErrnoException | undefined)?.code;
+  return typeof code === "string" ? code : undefined;
+}
+
+function socketUnavailable(detail: string, error?: unknown): SocketAddress {
+  const code = systemErrorCode(error);
+  return {
+    ok: false, reason: "socket-unavailable", message: `${REMOTE_RUNNER_SOCKET_UNAVAILABLE}: ${detail}`,
+    ...(code !== undefined ? { code } : {})
+  };
 }
 
 function resolveSocketAddress(socketPath: string): SocketAddress {
@@ -190,7 +199,7 @@ function resolveSocketAddress(socketPath: string): SocketAddress {
   try {
     fd = openSync(dir, constants.O_DIRECTORY | constants.O_NOFOLLOW);
   } catch (err) {
-    return socketUnavailable(`cannot open socket directory ${dir} (${(err as Error).message}): ${socketPath}`);
+    return socketUnavailable(`cannot open socket directory ${dir}`, err);
   }
   try {
     const info = fstatSync(fd);
@@ -212,7 +221,7 @@ function resolveSocketAddress(socketPath: string): SocketAddress {
     return { ok: true, address: alias, fd };
   } catch (err) {
     closeSocketFd(fd);
-    return socketUnavailable(`${(err as Error).message}: ${socketPath}`);
+    return socketUnavailable(systemErrorCode(err) ? "cannot verify the socket directory" : (err as Error).message, err);
   }
 }
 
@@ -401,7 +410,23 @@ export type RemoteRunnerControlResponse =
       readonly drained?: boolean;
       readonly timedOut?: RemoteDrainReport["timedOut"];
     }
-  | { readonly ok: false; readonly op: string; readonly reason: string; readonly message?: string };
+  | {
+      readonly ok: false;
+      readonly op: string;
+      readonly reason: string;
+      readonly message?: string;
+      readonly code?: string;
+    };
+
+function socketFailure(op: string, error: unknown): RemoteRunnerControlResponse {
+  const code = systemErrorCode(error);
+  return {
+    ok: false,
+    op,
+    reason: code === "ENOENT" ? "no-runner" : code === "ECONNREFUSED" ? "runner-gone" : "socket-error",
+    ...(code !== undefined ? { code } : {})
+  };
+}
 
 /** One request/response document per connection, newline-terminated JSON. */
 const CONTROL_MAX_BYTES = 64 * 1024;
@@ -423,6 +448,8 @@ export interface RemoteRunnerControlClientOptions extends RemoteRunnerRecordOpti
   readonly timeoutMs: number;
   readonly signal?: AbortSignal;
   readonly onProgress?: () => void;
+  /** Revalidate the captured target immediately before writing a stop order. */
+  readonly canSendStop?: () => boolean;
 }
 
 /**
@@ -450,7 +477,10 @@ export function sendRemoteRunnerControl(
   const resolved = resolveSocketAddress(socketPath);
   if (!resolved.ok) {
     // §4: no safe address is a refusal to surface, never an absent runner.
-    return Promise.resolve({ ok: false, op: request.op, reason: resolved.reason, message: resolved.message });
+    return Promise.resolve({
+      ok: false, op: request.op, reason: resolved.reason, message: REMOTE_RUNNER_SOCKET_UNAVAILABLE,
+      ...(resolved.code !== undefined ? { code: resolved.code } : {})
+    });
   }
   return new Promise<RemoteRunnerControlResponse>((resolve) => {
     let settled = false;
@@ -466,9 +496,9 @@ export function sendRemoteRunnerControl(
     let socket: Socket;
     try {
       socket = connect(resolved.address);
-    } catch {
+    } catch (err) {
       closeSocketFd(resolved.fd);
-      resolve({ ok: false, op: request.op, reason: "socket-error" });
+      resolve(socketFailure(request.op, err));
       return;
     }
     const timer = setTimeout(
@@ -481,7 +511,13 @@ export function sendRemoteRunnerControl(
 
     let buffered = "";
     socket.setEncoding("utf8");
-    socket.on("connect", () => socket.write(encodeControl(request)));
+    socket.on("connect", () => {
+      if (request.op === "stop" && options.canSendStop?.() === false) {
+        finish({ ok: false, op: request.op, reason: "runner-changed" });
+        return;
+      }
+      socket.write(encodeControl(request));
+    });
     socket.on("data", (chunk: string) => {
       options.onProgress?.();
       buffered += chunk;
@@ -498,13 +534,7 @@ export function sendRemoteRunnerControl(
       }
       finish(parsed as RemoteRunnerControlResponse);
     });
-    socket.on("error", (err: NodeJS.ErrnoException) => {
-      finish({
-        ok: false,
-        op: request.op,
-        reason: err.code === "ENOENT" ? "no-runner" : err.code === "ECONNREFUSED" ? "runner-gone" : "socket-error"
-      });
-    });
+    socket.on("error", (err) => finish(socketFailure(request.op, err)));
     socket.on("close", () => {
       finish({ ok: false, op: request.op, reason: "closed-without-answer" });
     });
@@ -999,11 +1029,16 @@ function groupIdOf(pid: number): number | undefined {
  * than signalled: no runner reached through a record may cost the caller its
  * own life (`refuseSelfSignal`).
  */
-export function killRunnerWorkerProcessGroup(pid: number | undefined, signal: NodeJS.Signals = "SIGKILL"): boolean {
+export function killRunnerWorkerProcessGroup(
+  pid: number | undefined,
+  signal: NodeJS.Signals = "SIGKILL",
+  stillOwnsPid?: () => boolean
+): boolean {
   if (pid === undefined || !Number.isInteger(pid) || pid <= 1) return false;
   if (refuseSelfSignal(pid) !== null) return false;
   const ownGroup = groupIdOf(process.pid);
   if (ownGroup !== undefined && ownGroup !== pid && groupIdOf(pid) === pid) {
+    if (stillOwnsPid && !stillOwnsPid()) return false;
     try {
       process.kill(-pid, signal);
       return true;
@@ -1011,6 +1046,7 @@ export function killRunnerWorkerProcessGroup(pid: number | undefined, signal: No
       // Fall back to the worker alone.
     }
   }
+  if (stillOwnsPid && !stillOwnsPid()) return false;
   try {
     process.kill(pid, signal);
     return true;

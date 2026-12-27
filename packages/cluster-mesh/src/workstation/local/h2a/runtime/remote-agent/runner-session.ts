@@ -22,7 +22,7 @@ import {
   type RemoteRunnerRecordOptions
 } from "./runner-control.js";
 import { disableRemoteControlServing } from "./serving-state.js";
-import { stopDetachedRunner } from "./runner-detached.js";
+import { stopDetachedRunner, type StopDetachedRunnerResult } from "./runner-detached.js";
 
 /** §2.3: the `off` acknowledgement deadline. */
 export const REMOTE_RUNNER_REVOKE_ACK_TIMEOUT_MS = 500 as const;
@@ -44,6 +44,8 @@ export interface RevokeSessionOnRunnerResult {
   readonly latchedClosed: boolean;
   /** The runner was stopped because it never acknowledged. */
   readonly stoppedRunner: boolean;
+  /** Evidence from the fallback stop, when attempted. */
+  readonly stop?: Pick<StopDetachedRunnerResult, "via" | "reason" | "evidence"> & { readonly code?: string };
 }
 
 /**
@@ -82,21 +84,27 @@ export async function revokeSessionOnRunner(
   } catch {
     // The latch itself failed; the caller still sees `acked: false`.
   }
-  let stoppedRunner = false;
+  let stopped: StopDetachedRunnerResult | undefined;
   if (options.root !== undefined) {
-    const stopped = await stopDetachedRunner({
+    stopped = await stopDetachedRunner({
       root: options.root,
       ...(options.configDir !== undefined ? { configDir: options.configDir } : {}),
       ...(options.env !== undefined ? { env: options.env } : {}),
       reason: "ack-timeout"
     });
-    stoppedRunner = stopped.stopped;
   }
+  const code = stopped?.response?.ok === false ? stopped.response.code : undefined;
   return {
     acked: false,
     reason: response.reason,
     latchedClosed,
-    stoppedRunner
+    stoppedRunner: stopped?.stopped ?? false,
+    ...(stopped && { stop: {
+      via: stopped.via,
+      ...(stopped.reason !== undefined ? { reason: stopped.reason } : {}),
+      ...(stopped.evidence !== undefined ? { evidence: stopped.evidence } : {}),
+      ...(code !== undefined ? { code } : {})
+    } })
   };
 }
 

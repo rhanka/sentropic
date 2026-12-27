@@ -28,6 +28,8 @@
   - [x] `packages/cluster-mesh/src/workstation/local/h2a/runtime/mcp/stdio.ts`
   - [x] `packages/cluster-mesh/src/workstation/local/h2a/runtime/mcp/sessions.ts`
   - [x] `packages/cluster-mesh/src/workstation/local/h2a/runtime/mcp/handlers.ts`
+  - [x] `packages/cluster-mesh/src/workstation/local/h2a/runtime/remote-agent/**`
+  - [x] `packages/cluster-mesh/tests/workstation/remote-kill-stop-proof.spec.ts`, `packages/cluster-mesh/tests/workstation/refused-up.spec.ts`, `packages/cluster-mesh/tests/workstation/local-h2a-remote-down-last-write.spec.ts`
   - [x] `packages/cluster-mesh/tests/workstation/conductor-view.spec.ts`
   - [x] `packages/cluster-mesh/tests/workstation/local-h2a-stdio-birth.spec.ts`
   - [x] `packages/cluster-mesh/tests/workstation/local-h2a-grant-reattach.spec.ts`
@@ -85,3 +87,9 @@
   - [x] Record the synthetic timings and the Git child-process boundary.
   - [x] Validate the signed central reconnect, both direct stdio transitions, and the existing election fixtures.
   - [x] Record the workstation retries and the lock-contention platform gate.
+- [x] **Lot 5 — Remote stop proof**
+  - [x] Merge `fix/remote-kill-stop-proof`: prove the exit of the original runner and signal a silent one.
+  - [x] Run its stop, refusal, module, lock and last-write specs on that branch.
+- [ ] **Lot 6 — Release gate**
+  - [ ] Rerun the merged specs and the typecheck, then the independent review.
+  - [ ] Verify the branch CI and obtain the owner's approval for the publication.

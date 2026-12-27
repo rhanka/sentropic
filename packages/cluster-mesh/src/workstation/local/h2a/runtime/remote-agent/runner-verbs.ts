@@ -21,6 +21,7 @@
  */
 
 import {
+  captureDetachedRunnerStopTarget,
   stopDetachedRunner,
   type StopDetachedRunnerResult
 } from "./runner-detached.js";
@@ -28,17 +29,15 @@ import type { RemoteRunnerControlResponse, RemoteRunnerRecordOptions } from "./r
 import { probeRunnerStatus, revokeSessionOnRunner, type RevokeSessionOnRunnerResult } from "./runner-session.js";
 import { setRemoteControlKillFlag } from "./service.js";
 
+export { captureDetachedRunnerStopTarget };
+
 /** The address every verb of this module acts on. All three are explicit. */
 export interface ReachDetachedRunnerOptions extends RemoteRunnerRecordOptions {
   readonly root: string;
 }
 
 /** What a `stop`-shaped verb reports about the runner it reached. */
-export interface ReachedRunnerStop {
-  readonly stopped: boolean;
-  readonly via: StopDetachedRunnerResult["via"];
-  readonly response?: RemoteRunnerControlResponse;
-}
+export interface ReachedRunnerStop extends Pick<StopDetachedRunnerResult, "stopped" | "via" | "response" | "reason" | "evidence"> {}
 
 /** What `off` additionally reports: the runner's own answer to the revoke. */
 export interface ReachedRunnerOff extends ReachedRunnerStop {
@@ -59,7 +58,8 @@ export interface ReachedRunnerStatus {
  */
 export async function reachDetachedRunnerStop(
   verb: "down" | "kill",
-  options: ReachDetachedRunnerOptions
+  options: ReachDetachedRunnerOptions,
+  target?: ReturnType<typeof captureDetachedRunnerStopTarget>
 ): Promise<ReachedRunnerStop> {
   const address = {
     root: options.root,
@@ -68,7 +68,8 @@ export async function reachDetachedRunnerStop(
   };
   const outcome = await stopDetachedRunner(
     { ...address, reason: verb },
-    verb === "kill" ? () => ({ killFlagFile: setRemoteControlKillFlag(options.root) }) : undefined
+    verb === "kill" ? () => ({ killFlagFile: setRemoteControlKillFlag(options.root) }) : undefined,
+    target
   );
   // §2.3: a stop that nobody confirmed still must not leave the workstation
   // serving. That is `stopDetachedRunner`'s own job now -- it closes the latch
@@ -78,7 +79,9 @@ export async function reachDetachedRunnerStop(
   return {
     stopped: outcome.stopped,
     via: outcome.via,
-    ...(outcome.response !== undefined ? { response: outcome.response } : {})
+    ...(outcome.response !== undefined ? { response: outcome.response } : {}),
+    ...(outcome.reason !== undefined ? { reason: outcome.reason } : {}),
+    ...(outcome.evidence !== undefined ? { evidence: outcome.evidence } : {})
   };
 }
 
@@ -102,7 +105,9 @@ export async function reachDetachedRunnerOff(
   });
   return {
     stopped: revoked.stoppedRunner,
-    via: revoked.stoppedRunner ? "socket" : "none",
+    via: revoked.stop?.via ?? "none",
+    ...(revoked.stop?.reason !== undefined ? { reason: revoked.stop.reason } : {}),
+    ...(revoked.stop?.evidence !== undefined ? { evidence: revoked.stop.evidence } : {}),
     runnerRevoke: revoked
   };
 }

@@ -110,7 +110,9 @@ describe.each(runnerHosts)('ending a slow worker with machine-id "%s"', machineI
     const pid = await slowWorker(600, machineId);
     const outcome = await stopDetachedRunner({ ...address(), reason: 'down' });
     await expectNothingLeft(pid);
-    expect(outcome).toMatchObject({ stopped: true, via: 'socket' });
+    expect(outcome).toMatchObject(outcome.response?.ok
+      ? { stopped: true, via: 'socket' }
+      : { stopped: true, via: 'none', evidence: 'process-exited' });
   }, 60_000);
 
   it('kill: no extra patience, but never inside a write', async () => {

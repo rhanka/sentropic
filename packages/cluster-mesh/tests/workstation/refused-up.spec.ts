@@ -179,8 +179,10 @@ it.each(['a1'.repeat(16), ''].flatMap(id =>
       });
       const result = await runner.stopDetachedRunner({ ...box, reason: 'kill' }, () => ({ killFlagFile: setRemoteControlKillFlag(box.root) }));
       expect(child.signalCode).toBeNull();
-      expect(result).toMatchObject(mode === 'exited' ? { stopped: true, via: 'socket', response: { reason: 'socket-error' } }
-        : { stopped: false, via: 'none', response: { reason: 'socket-error' } });
+      expect(result.response).toMatchObject({ reason: 'socket-error' });
+      expect(result).toMatchObject(mode === 'exited' || mode === 'successor'
+        ? { stopped: true, evidence: 'process-exited' }
+        : { stopped: false, reason: mode === 'alive' ? 'runner-still-running' : 'unconfirmed' });
     } finally {
       send.mockRestore();
       child.stdin.end();

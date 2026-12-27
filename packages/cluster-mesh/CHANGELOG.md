@@ -6,6 +6,7 @@
 - Stamp direct stdio presence with the kernel-observed birth of the published PID. Refresh the local row before replacing its session ID so a change in procfs readability does not block reconnection.
 - Use the captured shim birth for central attachments. Preserve a valid seal across session refreshes and return a retryable error when the refresh cannot keep or regenerate it.
 - Give central startup the existing bounded governance-lock wait when validating or capturing the legacy claim cutoff. Managed presence heartbeats publish timestamp-only updates without governance-lock disk syncs.
+- Verify the original detached Remote runner’s exit after a lost stop reply and report live or unconfirmed outcomes with the socket error code when available.
 
 ## 0.55.2
 
