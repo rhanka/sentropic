@@ -1504,6 +1504,59 @@ test('coincident threads have distinct pins and only the current selection is ou
   }
 });
 
+test('a concurrent edit preserves the draft and deleting the author’s message keeps the guest reply', async t => {
+  const {page} = await openCommentsProbe(t,{anchor:'aid',lifecycle:'open',selection:true});
+  const mine = polishCommentId;
+  const guest = '33333333-0000-4000-8000-000000000002';
+  const record = (commentId:string, text:string, principal:string, hash:string) => ({
+    kind:'comment-revision', commentId, threadId:polishThreadId, body:{text}, hash, parentCommentId:null,
+    provenance:{registration:{principal,registeredAt:Date.now()}},
+  });
+  let author = record(mine,'Original','camille','first');
+  const reply = record(guest,'Guest reply','guest','reply');
+  let removed = false;
+  await page.route('**/threads/*/comments**', route => route.fulfill({json:{
+    records:removed ? [reply] : [author,reply], nextCursor:null,
+  }}));
+  await page.route('**/'+mine+'/revisions', route => {
+    const {content,expected} = route.request().postDataJSON();
+    assert.equal(expected.revisionHash,author.hash);
+    if (author.hash === 'first') {
+      author = record(mine,'Another edit','camille','second');
+      return route.fulfill({status:409,json:{code:'conflict'}});
+    }
+    author = record(mine,content.body.text,'camille','third');
+    return route.fulfill({json:author});
+  });
+  await page.route('**/'+mine+'/lifecycle', route => {
+    assert.equal(route.request().postDataJSON().action,'tombstone');
+    removed = true;
+    return route.fulfill({json:{hash:'removed'}});
+  });
+  await page.reload();
+  await page.locator('button.st-review-pin').click();
+  const button = (name:string) => page.getByRole('button',{name,exact:true});
+  await button('Modifier le commentaire').click();
+  const box = page.getByRole('textbox',{name:'Modifier le commentaire'});
+  assert.equal(await box.inputValue(),'Original');
+  await box.fill('My edit');
+  await button('Enregistrer').click();
+  await page.getByText(/Ce commentaire a changé entre-temps/).waitFor();
+  assert.equal(await box.inputValue(),'My edit');
+  await button('Enregistrer').click();
+  await page.getByText('My edit',{exact:true}).waitFor();
+  await button('Supprimer le commentaire').click();
+  await button('Annuler').click();
+  assert.equal(removed,false);
+  await button('Supprimer le commentaire').click();
+  await button('Supprimer').click();
+  await page.getByText('My edit',{exact:true}).waitFor({state:'detached'});
+  await page.getByText('Guest reply',{exact:true}).waitFor();
+  assert.ok(removed);
+  assert.equal(await button('Supprimer le commentaire').count(),0);
+  assert.equal(await button('Modifier le commentaire').count(),0);
+});
+
 test('reader downloads on desktop and mobile report a stopped export', async t => {
   const {page} = await openCommentsProbe(t,{anchor:'aid',lifecycle:'open',artifacts:true,pageTitle:'Published page'});
   await page.route('**/export?*',route => {
