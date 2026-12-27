@@ -36,6 +36,7 @@
 - [ ] Check real signed-in phone and full CI at integration.
 
 ## Plan / Todo (lot-based)
+- [x] Use one responsive composer with IME handling and read-only session metadata.
 - [x] Follow the live end, page older turns and restore text anchors after Svelte layout.
 - [x] Share the delivery state and connect session subscriptions to the shell render surface.
 - [x] Verify the packed standalone pane against the exact DS pin and a single runtime.
