@@ -14,6 +14,7 @@ const manifest = JSON.parse(readFileSync(new URL('../../package.json', import.me
   bin?: Record<string, string>;
   files: readonly string[];
   engines?: { node?: string };
+  dependencies?: Record<string, string>;
   exports: Record<string, { types?: string; import?: string }>;
 };
 
@@ -44,8 +45,12 @@ describe('cluster-mesh workstation package surface', () => {
   });
 
   it('publishes the command of the local service with its unit, its plugin and its guide', () => {
-    expect(manifest.bin?.['cluster-mesh']).toBe('./dist/workstation/local/cli.js');
+    expect(manifest.bin?.['cluster-mesh']).toBe('./dist/workstation/cli.js');
     expect(manifest.files).toEqual(expect.arrayContaining(['assets/local', 'assets/memory-host', 'docs/memory-workstation.md']));
+  });
+
+  it('installs the SDK used by the Pages MCP command', () => {
+    expect(manifest.dependencies?.['@modelcontextprotocol/sdk']).toBe('^1.31.0');
   });
 
   it('exports every workstation subpath with dist import and types', () => {
