@@ -22,6 +22,8 @@ export interface ConversationProps {
   readonly fetcher: typeof fetch;
   readonly draft: Draft;
   readonly locale: Locale;
+  /** Current catalogue values, without defaults for fields the workstation did not share. */
+  metadata?(): { title?: string; model?: string; effort?: string; provider?: string };
   agent(): string;
   waiting(): boolean;
   answer(): void;
