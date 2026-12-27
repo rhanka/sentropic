@@ -13,7 +13,7 @@ overlay=$(cd "$(dirname "$0")/.." && pwd -P)/deploy/k8s/overlays/$tier
 issued='REMOTE_AUTH_ALLOWED_USER_IDS REMOTE_OWNER_USER_ID REMOTE_PINNED_NODE_ID REMOTE_UTC_ERROR_BOUND_MS REMOTE_V1_EXPIRES_AT'
 
 refuse() { echo "render-activation: $1" >&2; exit 2; }
-# joint-<tier> is the same tier with Pages in the pod: same namespace, same values.
+# joint-<tier> is the same tier with a Pages Deployment: same namespace, same values.
 case "$tier" in preprod|prod|joint-preprod|joint-prod) ;; *) refuse "unknown tier" ;; esac
 [ -f "$overlay/kustomization.yaml" ] || refuse "unknown tier '$tier'"
 [ -f "$values" ] || refuse "no values file '$values'"
