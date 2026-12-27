@@ -489,18 +489,19 @@ test('the shared header keeps comments accessible on phone and desktop', { timeo
   await page.locator('button.st-review-pin').first().waitFor({ timeout: 30_000 });
   const button = page.getByRole('button', { name: 'Commentaires, 1 fil ouvert', exact: true });
   const language = page.getByRole('button', { name: 'Changer la langue' });
-  const account = page.getByRole('button', { name: 'Mon compte (connecté)', exact: true });
-  for (const width of [360, 414, 600, 820, 1440]) {
+  const account = page.getByRole('button', { name: 'Menu', exact: true });
+  for (const width of [360, 390, 414, 600, 767, 768, 820, 1440]) {
     await page.setViewportSize({ width, height: 640 });
+    await (width < 768 ? account : language).waitFor();
     const buttonBox = await button.boundingBox();
-    const languageBox = await (width <= 640 ? account : language).boundingBox();
+    const languageBox = await (width < 768 ? account : language).boundingBox();
     const bar = await page.getByRole('banner').boundingBox();
     assert.ok(buttonBox && languageBox && bar);
-    assert.equal(bar.height, width <= 640 ? 64 : 80);
+    assert.equal(bar.height, width < 768 ? 64 : 80);
     assert.ok(buttonBox.x < languageBox.x);
-    if (width > 640) assert.ok(Math.abs(buttonBox.height - languageBox.height) <= 1);
+    if (width >= 768) assert.ok(Math.abs(buttonBox.height - languageBox.height) <= 1);
     assert.equal((await button.textContent())?.trim(), '1');
-    assert.equal(await page.getByText(title, { exact: true }).isVisible(), true);
+    assert.equal(await page.getByText(title, { exact: true }).isVisible(), width >= 768);
   }
   await button.click();
   await page.getByText('Great heading').waitFor({ timeout: 15_000 });
@@ -536,7 +537,7 @@ test('the header comments entry names a zero open-thread count in both locales',
     assert.equal(label, expected, `settled header name never observed (last: ${label ?? fallback})`);
   };
   await waitForLabel(button, 'Commentaires, 0 fil ouvert', 'Commentaires, chargement');
-  assert.equal(await page.locator('.comments-button .st-badge').count(), 0);
+  assert.equal(await page.locator('header [data-count]').count(), 0);
 
   await page.addInitScript(() => localStorage.setItem('locale', 'en'));
   await page.reload();
@@ -564,10 +565,10 @@ test('the header comments name shows no count while the first listing is still l
     assert.ok(!name.includes('0 fil'), `false zero count while loading: ${name}`);
   }
   assert.ok(seen.includes('Commentaires, chargement'), `loading name never observed: ${seen.join(' | ')}`);
-  assert.equal(await page.locator('.comments-button .st-badge').count(), 0);
+  assert.equal(await page.locator('header [data-count]').count(), 0);
   await page.locator('button.st-review-pin').first().waitFor({ timeout: 30_000 });
   assert.equal(await button.getAttribute('aria-label'), 'Commentaires, 3 fils ouverts');
-  const badge = page.locator('.comments-button .st-badge');
+  const badge = page.locator('header [data-count]');
   assert.equal(((await badge.textContent()) ?? '').trim(), '3');
 });
 
@@ -590,10 +591,10 @@ test('a delayed listing whose context settles first never exposes the plain head
     assert.ok(!name.includes('0 fil'), `false zero count while loading: ${name}`);
   }
   assert.ok(seen.includes('Commentaires, chargement'), `loading name never observed: ${seen.join(' | ')}`);
-  assert.equal(await page.locator('.comments-button .st-badge').count(), 0);
+  assert.equal(await page.locator('header [data-count]').count(), 0);
   await page.locator('button.st-review-pin').first().waitFor({ timeout: 30_000 });
   assert.equal(await button.getAttribute('aria-label'), 'Commentaires, 3 fils ouverts');
-  const badge = page.locator('.comments-button .st-badge');
+  const badge = page.locator('header [data-count]');
   assert.equal(((await badge.textContent()) ?? '').trim(), '3');
 
   const { page: failed } = await openCommentsProbe(t, { anchor: 'aid', lifecycle: 'open', byResourceFails: true });
@@ -632,7 +633,7 @@ test('the header comments entry names a zero count when the listing holds no thr
     label = await button.getAttribute('aria-label');
   }
   assert.equal(label, 'Commentaires, 0 fil ouvert');
-  assert.equal(await page.locator('.comments-button .st-badge').count(), 0);
+  assert.equal(await page.locator('header [data-count]').count(), 0);
 });
 
 test('the header comments entry shows a plain name when the comments listing fails', { timeout: 90_000 }, async (t) => {
@@ -651,7 +652,7 @@ test('the header comments entry shows a plain name when the comments listing fai
     label = await button.getAttribute('aria-label');
   }
   assert.equal(label, 'Commentaires');
-  assert.equal(await page.locator('.comments-button .st-badge').count(), 0);
+  assert.equal(await page.locator('header [data-count]').count(), 0);
   await page.getByText('Les commentaires ne sont pas disponibles.').waitFor({ timeout: 15_000 });
 });
 
@@ -671,7 +672,7 @@ test('the header comments entry shows a plain name when no client will list for 
     label = await button.getAttribute('aria-label');
   }
   assert.equal(label, 'Commentaires');
-  assert.equal(await page.locator('.comments-button .st-badge').count(), 0);
+  assert.equal(await page.locator('header [data-count]').count(), 0);
 
   const { page: mismatched } = await openCommentsProbe(t, { anchor: 'aid', lifecycle: 'open', releaseMismatch: true });
   await mismatched.frameLocator('iframe.published-page').getByRole('heading', { name: 'Published page' })
@@ -685,7 +686,7 @@ test('the header comments entry shows a plain name when no client will list for 
     otherLabel = await other.getAttribute('aria-label');
   }
   assert.equal(otherLabel, 'Commentaires');
-  assert.equal(await mismatched.locator('.comments-button .st-badge').count(), 0);
+  assert.equal(await mismatched.locator('header [data-count]').count(), 0);
 });
 
 test('the header opens sharing from the phone menu and desktop toolbar', { timeout: 120_000 }, async (t) => {
@@ -693,9 +694,9 @@ test('the header opens sharing from the phone menu and desktop toolbar', { timeo
   const { page } = await openCommentsProbe(t, {
     anchor: 'aid', lifecycle: 'open', viewport: { width: 360, height: 640 }, pageTitle: title, canShare: true });
   const share = page.getByRole('button', { name: 'Partager', exact: true });
-  const account = page.getByRole('button', { name: 'Mon compte (connecté)', exact: true });
+  const account = page.getByRole('button', { name: 'Menu', exact: true });
   const menu = page.getByRole('dialog', { name: 'Menu', exact: true });
-  for (const width of [360, 414, 600]) {
+  for (const width of [360, 390, 414, 600]) {
     await page.setViewportSize({ width, height: 640 });
     assert.equal(await share.count(), 0);
     await account.click();
@@ -705,6 +706,7 @@ test('the header opens sharing from the phone menu and desktop toolbar', { timeo
   }
   for (const width of [820, 1440]) {
     await page.setViewportSize({ width, height: 640 });
+    await share.waitFor();
     const comments = await page.getByRole('button', { name: /Commentaires/ }).boundingBox();
     const sharing = await share.boundingBox();
     const locale = await page.getByRole('button', { name: 'Changer la langue' }).boundingBox();
@@ -733,10 +735,11 @@ test('the Versions dialog returns focus to the page actions trigger', { timeout:
   await page.frameLocator('iframe.published-page').getByRole('heading', { name: 'Published page' })
     .waitFor({ timeout: 30_000 });
   const dialog = page.getByRole('dialog', { name: 'Versions de la page' });
-  const trigger = page.getByRole('button', { name: 'Actions de la page', exact: true });
+  const phone = () => page.viewportSize()!.width < 768;
   const close = async (escape: boolean) => {
+    const trigger = page.getByRole('button', { name: phone() ? 'Menu' : 'Actions de la page', exact: true });
     await trigger.click();
-    await page.getByRole('menuitem', { name: 'Versions', exact: true }).click();
+    await page.getByRole(phone() ? 'button' : 'menuitem', { name: 'Versions', exact: true }).click();
     await dialog.waitFor({ timeout: 15_000 });
     // While the version list loads the dialog is busy and dismissible=false,
     // so wait for the settled publish form before closing either way.
@@ -765,10 +768,11 @@ test('the publish dialog returns focus to the page actions trigger', { timeout: 
   await page.frameLocator('iframe.published-page').getByRole('heading', { name: 'Published page' })
     .waitFor({ timeout: 30_000 });
   const dialog = page.getByRole('dialog', { name: 'Publier une nouvelle version' });
-  const trigger = page.getByRole('button', { name: 'Actions de la page', exact: true });
+  const phone = () => page.viewportSize()!.width < 768;
   const close = async (escape: boolean) => {
+    const trigger = page.getByRole('button', { name: phone() ? 'Menu' : 'Actions de la page', exact: true });
     await trigger.click();
-    await page.getByRole('menuitem', { name: 'Publier une nouvelle version', exact: true }).click();
+    await page.getByRole(phone() ? 'button' : 'menuitem', { name: 'Publier une nouvelle version', exact: true }).click();
     await dialog.waitFor({ timeout: 15_000 });
     if (escape) await page.keyboard.press('Escape');
     else await dialog.getByRole('button', { name: 'Fermer', exact: true }).click();
