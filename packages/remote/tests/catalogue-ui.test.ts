@@ -360,3 +360,26 @@ test('Decisions opens only shared waiting sessions and folds on the last resolut
   assert.equal(f.root.querySelector('[role=separator]'), null);
   assert.doesNotMatch(f.root.textContent!, /Decisions unavailable|Tracking unavailable/);
 });
+
+test('opens the only answerable session in observe mode and restores an exact selection only within the tenant', async t => {
+  const f = browserFixture();
+  const app = mountRemote(f.root, f);
+  t.after(async () => { app.dispose(); await f.window.happyDOM.close(); });
+  const other = { ...work, sid: 'second', name: 'Second' };
+  function list(waiting: boolean) {
+    const socket = f.sockets.at(-1)!;
+    socket.ready();
+    socket.emit(snapshotPart(1, 'desk', 'a', [waiting ? { ...work, workStatus: 'waiting' } : work, other]));
+    assert.equal(socket.sent.some(frame => frame.t === 'term.open'), false);
+    socket.emit({ ...snapshotEnd(2, 'desk', 'a'), totalRows: 2 });
+    return socket.sent.filter(frame => frame.t === 'term.open').map(frame => [frame.sid, frame.mode]);
+  }
+  assert.deepEqual(list(true), [[work.sid, 'observe']]);
+  assert.ok(!f.sockets[0].sent.some(frame => frame.t === 'term.ctl'));
+  openConversation(f.root, 'Second').click();
+  app.reconnect();
+  assert.deepEqual(list(false), [[other.sid, 'observe']]);
+  app.switchTenant();
+  assert.deepEqual(list(false), []);
+  assert.ok(f.root.querySelector('.remote-select:not([hidden])'));
+});

@@ -122,6 +122,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   let opener: HTMLElement | undefined;
   // The open session left the list. The list names it, until the person opens one.
   let left: { readonly nodeId: string; readonly sid: string; readonly name: string } | undefined;
+  let autoSelect = true;
   let activeRow: { row: CatalogueRow; ch: number; nodeId: string; sid: string } | undefined;
   // Latest validated `conn.state` hint of the live connection (display hint only), and what the page goes by.
   let siteState: ConnState | undefined;
@@ -415,6 +416,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     syncPane();
     // Every hint re-evaluates the write controls (grant held / lease expiry).
     active?.hintUpdated();
+    if (stopped) { autoSelect = false; catalogue.forgetSelection(); }
     if (stopped) active?.restrict('killed');
     else if (hint.latches.quarantined) active?.restrict('node-quarantined');
     if (hasRestrictiveLatch(hint.latches)) {
@@ -514,6 +516,10 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
                 chat?.changed();
               }
               syncPane();
+              if (autoSelect && !activeRow && !drawer && !left && !options.stopping?.() && (!lastConnState || serves(lastConnState))) {
+                const preferred = catalogue.preferred();
+                if (preferred) open(preferred.nodeId, preferred.row);
+              }
             }
             credit.consumed(bytes);
           } else {
@@ -527,7 +533,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     }
   }
 
-  function switchTenant() { connectSocket(true, false); }
+  function switchTenant() { autoSelect = true; catalogue.forgetSelection(); connectSocket(true, false); }
 
   title.tabIndex = -1;
   switchTenant();

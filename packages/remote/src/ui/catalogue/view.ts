@@ -43,6 +43,7 @@ export function catalogueView(list: HTMLElement, open: (nodeId: string, row: Cat
   let groups: ChatSessionGroup[] = [];
   let active: { readonly nodeId: string; readonly sid: string; row: SessionRow; named: SessionRow; requests: number } | undefined;
 
+  let last: { nodeId: string; share: string } | undefined;
   const share = (row: SessionRow) => JSON.stringify([row.sid, row.generation, row.incarnation, row.shareRevision]);
   const isActive = (nodeId: string, sid: string) => active?.nodeId === nodeId && active.sid === sid;
   const idOf = (nodeId: string, sid: string) => entries.find((entry) => entry.nodeId === nodeId && entry.row.sid === sid)?.id;
@@ -168,7 +169,18 @@ export function catalogueView(list: HTMLElement, open: (nodeId: string, row: Cat
         }
       }
     },
+    /** Only restore the exact share seen on this page. Never persist a session identifier. */
+    forgetSelection() { last = undefined; },
+    preferred() {
+      if (quiet || active || pending.size || under || list.contains(doc.activeElement)) return;
+      const visible = entries.filter(entry => !entry.away && openable(entry.row));
+      const previous = visible.find(({ nodeId, row }) => nodeId === last?.nodeId && share(row) === last.share);
+      if (previous) return previous;
+      const waiting = visible.filter(entry => stateOf(entry) === 'waiting');
+      return waiting.length === 1 ? waiting[0] : undefined;
+    },
     setActive(target?: { readonly nodeId: string; readonly row: CatalogueRow }) {
+      if (target) last = { nodeId: target.nodeId, share: share(target.row) };
       active = target && { nodeId: target.nodeId, sid: target.row.sid, row: target.row, named: target.row, requests: 0 };
       draw();
     },

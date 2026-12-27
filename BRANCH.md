@@ -67,6 +67,8 @@
 - [x] Exercise keyboard, reconnect, lease and refusal scenarios in a test-only standalone controller next to the page.
 - [x] Reveal the active session through folded ancestors when returning to the drawer.
 - [x] Indent children beyond the conductor guide and centre the empty selection prompt without a card.
+- [x] Restore the last visible share in page memory or open the only waiting session in observe mode.
+- [x] Exercise changing roles and parent links with a live draft and keep stopped sessions closed.
 - [ ] Check direct sending, answers, session focus, pane metadata and bilingual visuals.
 - [x] Run 117 card cases against the shared shell including resync, held keys and all receipt orders.
 - [x] Check 54 draft, composer and session tests against the Svelte shell.

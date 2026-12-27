@@ -94,3 +94,27 @@ test('the phone bar focuses the active row and closing or reselecting returns fo
   }
   assert.equal(socket.sent.filter(record => record.t === 'term.open').length, 1);
 });
+
+test('a role and parent can appear and leave without replacing the conversation, focus or draft', async t => {
+  const { root, window, socket, field, write } = await head(t);
+  window.happyDOM.setInnerWidth(1440);
+  window.dispatchEvent(new window.Event('resize'));
+  write('Keep this text');
+  const parent = { ...work, sid: 'parent', name: 'Lead', role: 'conductor' };
+  const child = { ...work, role: 'reviewer', parentSid: 'parent' };
+  const original = openConversation(root, work.name!);
+  original.focus();
+  const id = original.dataset.sessionId;
+  for (const nested of [true, false]) {
+    socket.emit({ t: 'cat.delta', ch: 1, catSeq: nested ? 3 : 4, nodeId: 'desk',
+      upserts: nested ? [parent, child] : [work], removes: nested ? [] : [parent.sid] });
+    const row = openConversation(root, nested ? 'reviewer · Build review' : work.name!);
+    assert.equal(Boolean(row.closest('.agents')), nested);
+    same(root.ownerDocument.activeElement, row);
+    assert.equal(row.dataset.sessionId, id);
+    assert.equal(row.getAttribute('aria-current'), 'true');
+    same(root.querySelector('#conversation textarea'), field);
+    assert.equal(field.value, 'Keep this text');
+  }
+  assert.equal(socket.sent.filter(frame => frame.t === 'term.open').length, 1);
+});
