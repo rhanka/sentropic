@@ -1,11 +1,13 @@
-import { copyFileSync, mkdirSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, renameSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { findClaudeSession } from '../../../src/workstation/conversation/claude-session.js';
+import * as transcriptFile from '../../../src/workstation/conversation/transcript-file.js';
 import { fakeClaude, SESSION } from './fixtures.js';
 
 // Inject procfs races at individual paths, including on hosts running tests as root.
 const faults = vi.hoisted(() => new Map<string, string>());
+const beforeOpen = vi.hoisted(() => new Map<string, () => void>());
 vi.mock('node:fs/promises', async importOriginal => {
   const fs = await importOriginal<typeof import('node:fs/promises')>();
   return { ...fs,
@@ -23,9 +25,84 @@ vi.mock('node:fs/promises', async importOriginal => {
       if (faults.get(path) === 'foreign') info.uid++;
       return info;
     },
+    async open(...args: Parameters<typeof fs.open>) {
+      if (typeof args[0] === 'string') beforeOpen.get(args[0])?.();
+      return fs.open(...args);
+    },
   };
 });
-afterEach(() => faults.clear());
+afterEach(() => {
+  faults.clear();
+  beforeOpen.clear();
+  vi.restoreAllMocks();
+});
+
+function metadataPath(fake: ReturnType<typeof fakeClaude>) {
+  return join(fake.env.HOME, '.claude', 'sessions', `${fake.pid}.json`);
+}
+
+it('resamples a same-size in-place rewrite even when the first bytes are valid JSON', async () => {
+  const fake = fakeClaude(null);
+  const path = metadataPath(fake);
+  utimesSync(path, 1, 1);
+  const readRange = transcriptFile.readRange;
+  const read = vi.spyOn(transcriptFile, 'readRange').mockImplementationOnce(async (...args) => {
+    const bytes = await readRange(...args);
+    fake.setSession({ name: 'next' }); // Same length as the old name, demo.
+    utimesSync(path, 2, 2);
+    return bytes;
+  });
+  expect(await findClaudeSession(fake.pid, fake)).toMatchObject({ name: 'next' });
+  expect(read).toHaveBeenCalledTimes(2);
+});
+
+it('re-identifies a replacement renamed over the file between identify and open', async () => {
+  const fake = fakeClaude(null);
+  const path = metadataPath(fake);
+  const replacement = path + '.next';
+  fake.setSession({ name: 'replacement' });
+  copyFileSync(path, replacement);
+  fake.setSession({ name: 'original' });
+  const open = vi.fn().mockImplementationOnce(() => renameSync(replacement, path));
+  beforeOpen.set(path, open);
+
+  expect(await findClaudeSession(fake.pid, fake)).toMatchObject({ name: 'replacement' });
+  expect(open).toHaveBeenCalledTimes(2);
+});
+
+it.each(['truncated', 'empty'])('resamples a %s read', async kind => {
+  const fake = fakeClaude(null);
+  const readRange = transcriptFile.readRange;
+  const read = vi.spyOn(transcriptFile, 'readRange').mockImplementationOnce(async (...args) => {
+    const bytes = await readRange(...args);
+    return bytes.subarray(0, kind === 'empty' ? 0 : bytes.length - 1);
+  });
+
+  expect(await findClaudeSession(fake.pid, fake)).toMatchObject({ sessionId: SESSION });
+  expect(read).toHaveBeenCalledTimes(2);
+});
+
+it('returns the ordinary miss after three unstable samples', async () => {
+  const fake = fakeClaude(null);
+  const readRange = transcriptFile.readRange;
+  let rewrites = 0;
+  const read = vi.spyOn(transcriptFile, 'readRange').mockImplementation(async (...args) => {
+    fake.setSession({ name: 'demo' + '.'.repeat(++rewrites) });
+    return readRange(...args);
+  });
+
+  expect(await findClaudeSession(fake.pid, fake)).toBeNull();
+  expect(read).toHaveBeenCalledTimes(3);
+});
+
+it('refuses stable malformed JSON after the first sample', async () => {
+  const fake = fakeClaude(null);
+  writeFileSync(metadataPath(fake), '{');
+  const read = vi.spyOn(transcriptFile, 'readRange');
+
+  expect(await findClaudeSession(fake.pid, fake)).toBeNull();
+  expect(read).toHaveBeenCalledTimes(1);
+});
 
 function tree(nested = false) {
   const fake = fakeClaude(null);
