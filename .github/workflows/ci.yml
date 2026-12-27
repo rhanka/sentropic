@@ -1770,6 +1770,26 @@ jobs:
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: make -f apps/joint/Makefile interop-joint-image-remote ENV=test-ci-joint
 
+  # Games ships its own image. The shared site-login and feedback sources are build inputs.
+  validate-games:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    needs: [changes]
+    if: always() && !cancelled() && needs.changes.outputs.tested_tree != 'true' && (needs.changes.outputs.global == 'true' || needs.changes.outputs.auth_hono == 'true' || needs.changes.outputs.cluster_mesh == 'true')
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Setup Docker
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+      - name: Build and check the standalone Games image
+        run: make -f apps/games/Makefile test-isolation ENV=test-ci-games
+      - name: Test Games routes, storage and migrations
+        if: ${{ !cancelled() }}
+        run: make -f apps/games/Makefile test-games test-games-db ENV=test-ci-games
+
   # Remote gates: the package carries its own Makefile. One suite runs on the
   # three installation topologies (package lock, root workspace lock, packed
   # contracts and cluster-mesh candidates of this commit). The deployment gates
