@@ -1,10 +1,9 @@
 <script lang="ts">
   import ReviewCapture from './selection/ReviewCapture.svelte';
-  import { describe } from './selection/labels.ts';
   import { onMount, tick, untrack } from 'svelte';
   import { get } from 'svelte/store';
   import { Alert, Button, REVIEW_LABELS_FR, CommentComposer, CommentLayer, formatAnchorLabel, Notification, type CommentLayerComposerContext, type CommentLayerCreatePayload, type CommentLayerFrameSource, type ReviewMode } from '@sentropic/design-system-svelte';
-  import { encodeAnchor, type AnchorPayload } from '@sentropic/design-system-review-core';
+  import type { AnchorPayload } from '@sentropic/design-system-review-core';
   import type { Account, ReaderGate } from '../../../core/src/ports/pages.ts';
   import { artifactId, grantPageConsent, loginUrl, pageError, pages, requestCode, requestStatus, siteLogin } from './api.ts';
   import { locale, translate } from './locale.ts';
@@ -70,16 +69,25 @@
   const labels = $derived($locale === "fr" ? REVIEW_LABELS_FR : { dateLocale: "en" });
 
   let invoker: HTMLElement | undefined;
+  function rememberPin(pin: HTMLElement) {
+    if (!panelOpen) invoker = pin;
+  }
+  function commentsButton() {
+    return document.querySelector<HTMLElement>('.reader-surface .site-control[aria-expanded]:not([aria-haspopup])');
+  }
   function closePanel() {
     panelOpen = false;
     activeId = null;
-    invoker?.focus({ preventScroll:true });
+    const previous = invoker;
+    void tick().then(() => {
+      if (!panelOpen) (previous?.isConnected ? previous : commentsButton())?.focus({ preventScroll:true });
+    });
     invoker = undefined;
   }
   export function toggleComments() {
     if (composer || capture?.drafting()) return;
     if (panelOpen) return closePanel();
-    if (document.activeElement instanceof HTMLElement) invoker = document.activeElement;
+    invoker = commentsButton() ?? undefined;
     panelOpen = true;
   }
   function startLegacyCapture() {
@@ -134,11 +142,6 @@
   // both pins and the composer when the DS defaults to a generic block kind.
   function readerAnchorLabel(anchor: AnchorPayload | null): string {
     if (anchor?.t === 'element') {
-      if (anchor.aid?.startsWith("pages-")) {
-        const key = encodeAnchor(anchor);
-        const saved = comments.find(c => c.target.sectionKey === key)?.reviewAnchor;
-        if (saved) return describe(saved,get(translate)).slice(0,140);
-      }
       if (anchor.aid === 'heading') return get(translate)('Titre de la page', 'Page heading');
       return get(translate)('Bloc sélectionné', 'Selected block');
     }
@@ -823,7 +826,7 @@
         {@const version = gate.releaseId}
         <ReviewCapture bind:this={capture} frame={publishedFrame} origin={targetOrigin} source={anchorSource}
           {comments} author={currentUser} {canWrite} {pageId} post={createComment} {panelOpen} bind:activeId
-          {closePanel} {startLegacyCapture}>
+          {closePanel} {rememberPin} {startLegacyCapture}>
           {#snippet children(source,overlay)}
             {#snippet reviewedFrame()}
               {@render frame()}

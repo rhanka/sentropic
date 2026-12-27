@@ -37,7 +37,11 @@ const pages = getContext("pages-panel");
 import { tick, untrack }`],
             ['const key = thread.sectionKey ?? thread.threadId;', 'const key = thread.threadId;'],
             ['sectionKey: key,', 'sectionKey: first.thread.sectionKey,'],
-            ['layoutPinBox(first.box, totalComments, isCluster, frameSize, framePinSlot)', 'pages.pin(first.box, first.thread.sectionKey, frameSize)'],
+            ['layoutPinBox(first.box, totalComments, isCluster, frameSize, framePinSlot)', 'pages.pin(first.box, first.thread.threadId, frameSize)'],
+            ['const isCluster = items.length > 1;\n\t\tconst excerpt = anchorFormatter ? anchorFormatter(first.thread.anchor) : anchorExcerpt(first.thread.anchor, copy);',
+              'const isCluster = items.length > 1;\n\t\tconst excerpt = pages.label(first.thread.threadId) ?? (anchorFormatter ? anchorFormatter(first.thread.anchor) : anchorExcerpt(first.thread.anchor, copy));'],
+            ['onclick={(event) => handleFrameClusterActivate(pin, event)}',
+              'onclick={(event) => { pages.rememberPin(event.currentTarget); handleFrameClusterActivate(pin, event); }}'],
             ['{@const opened = threadsFloat', `{#if pages.highlight(pin.id)}
               <rect class="review-legacy-outline" x={pin.box.left} y={pin.box.top}
                 width={pin.box.width} height={pin.box.height} aria-hidden="true"/>

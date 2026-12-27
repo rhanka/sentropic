@@ -19,7 +19,7 @@ export function locate(items: Item[], anchor: ReviewAnchor): Location | undefine
 // Join the DS watch stream to portable annotations in the trusted shell.
 // The frame receives only an index in its own snapshot when revealing a pin.
 export function geometrySource(base: CommentLayerFrameSource, port: SelectionPort, frame: HTMLIFrameElement,
-  anchors: () => Map<string, ReviewAnchor>) {
+  anchorFor: (handle: number) => ReviewAnchor | undefined) {
   let items: Item[] | undefined;
   let snapshotLimited = false;
   let legacy: FrameSourceGeometry[] = [];
@@ -46,11 +46,13 @@ export function geometrySource(base: CommentLayerFrameSource, port: SelectionPor
   const source: CommentLayerFrameSource = {
     ...base,
     setWatch(entries) {
-      const known = anchors();
       watched = new Map();
       const limited = entries.slice(0,128);
-      const current = limited.filter(e => known.has(e.sectionKey));
-      for (const entry of current) watched.set(entry.handle, known.get(entry.sectionKey)!);
+      for (const {handle} of limited) {
+        const anchor = anchorFor(handle);
+        if (anchor) watched.set(handle,anchor);
+      }
+      const current = limited.filter(e => watched.has(e.handle));
       const admission = base.setWatch(limited.filter(e => !watched.has(e.handle)));
       return {
         accepted: [...admission.accepted,...current],

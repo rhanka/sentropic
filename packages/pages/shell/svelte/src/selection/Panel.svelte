@@ -11,7 +11,8 @@
   const review = getContext<{
     number: (id: string) => number;
     hover: (id?: string) => void;
-    reveal: (key?: string) => void;
+    reveal: (id: string) => void;
+    label: (id: string) => string | undefined;
   }>('pages-panel');
   let closed = $state(false);
   let panel = $state<HTMLElement>();
@@ -23,11 +24,11 @@
     label:(done ? $translate('Résolus','Resolved') : $translate('Ouverts','Open')) +
       ' (' + rows.filter(row => (row.state === 'closed') === done).length + ')',
   })));
-  const place = (row: ReviewThread) => props.formatAnchorLabel?.(row.anchor) || $translate('Page','Page');
+  const place = (row: ReviewThread) => review.label(row.threadId) || props.formatAnchorLabel?.(row.anchor) || $translate('Page','Page');
   function select(row?: ReviewThread) {
     review.hover();
     props.onSelect?.(row?.threadId ?? null);
-    if (row) review.reveal(row.sectionKey);
+    if (row) review.reveal(row.threadId);
   }
   function escape(event: KeyboardEvent) {
     if (!panel?.contains(event.target as Node) || event.key !== 'Escape' || event.defaultPrevented) return;
@@ -56,7 +57,7 @@
     {#if active}
       {#key active.threadId}
         <ReviewThreadView thread={active} {props} number={review.number(active.threadId)}
-          orphan={missing.has(active.threadId)} place={place(active)} back={() => select()} reveal={() => review.reveal(active.sectionKey)}/>
+          orphan={missing.has(active.threadId)} place={place(active)} back={() => select()} reveal={() => review.reveal(active.threadId)}/>
       {/key}
     {:else}
       <div class="tabs">
