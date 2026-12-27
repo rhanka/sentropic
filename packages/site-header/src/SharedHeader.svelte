@@ -79,18 +79,19 @@
           <BarControl {service} />
         {/each}
         {#if phone.current}
-          <PhoneDrawer {title} {accountName} {accountEmail} accountLabel={accountName ? namedAccountLabel : undefined}
+          <PhoneDrawer {title} {accountName} {accountEmail} {initials} {accountItems} accountLabel={namedAccountLabel}
+            menuTitle={t('Menu du site', 'Site menu')}
             closeLabel={t('Fermer', 'Close')} services={services.filter(service => !service.mobileBar)}
             groups={[
               { label: t('Apparence', 'Appearance'), items: appearance },
               { label: t('Langue', 'Language'), items: languages },
-              { label: t('Compte', 'Account'), items: accountItems },
             ]} />
         {:else}
-          <BarControl service={{ icon: dark ? Moon : Sun, label: nextMode.label, onclick: nextMode.onclick }} />
+          <BarControl service={{ icon: dark ? Moon : Sun, label: nextMode.label, onclick: nextMode.onclick }}
+            mutedSun={!dark} />
           <BarControl service={{ label: t('Changer la langue', 'Change language'), text: locale.toUpperCase(),
             icon: Globe, size: 14, items: languages }} />
-          <BarControl service={{ label: namedAccountLabel, icon: User, initials,
+          <BarControl {accountName} {accountEmail} service={{ label: namedAccountLabel, icon: User, initials,
             items: accountName ? accountItems : undefined, onclick: onSignIn }} />
         {/if}
       </div>
@@ -102,6 +103,7 @@
 <style>
   .site-bar {
     --st-font-sans: "Site Inter", system-ui, sans-serif;
+    --st-component-drawer-width: min(24rem, calc(100vw - 26px));
     --st-component-appHeader-height: calc(5rem - 1px);
     --st-spacing-4: 1.5rem;
     position: relative;

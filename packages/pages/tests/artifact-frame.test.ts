@@ -731,13 +731,43 @@ test('the header comments entry shows a plain name when no client will list for 
   assert.equal(await mismatched.locator('header [data-count]').count(), 0);
 });
 
+test('phone preferences and account actions follow the reader to desktop', async (t) => {
+  const { page } = await openCommentsProbe(t, {
+    anchor: 'aid', lifecycle: 'open', viewport: { width: 360, height: 800 },
+  });
+  await page.emulateMedia({ colorScheme: 'light' });
+  const menu = page.getByRole('button', { name: 'Menu', exact: true });
+  await menu.click();
+  const drawer = page.getByRole('dialog', { name: 'Menu du site' });
+  const identity = drawer.getByRole('button', { name: 'Compte de Camille' });
+  const logout = drawer.getByRole('button', { name: 'Se déconnecter' });
+  await logout.waitFor();
+  await identity.click();
+  assert.equal(await logout.count(), 0);
+  await identity.click();
+  await logout.waitFor();
+  await drawer.getByRole('button', { name: 'Sombre' }).click();
+  await page.locator('html[data-color-mode="dark"]').waitFor();
+  await menu.click();
+  await drawer.getByRole('button', { name: 'English' }).click();
+  await page.reload();
+  await page.locator('html[lang="en"][data-color-mode="dark"]').waitFor();
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.getByRole('button', { name: 'Account for Camille' }).press('Enter');
+  const signOut = page.getByRole('menuitem', { name: 'Sign out' });
+  assert.ok(await signOut.evaluate(item => item === document.activeElement));
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: 'Automatic' }).click();
+  await page.locator('html[data-color-mode="light"]').waitFor();
+});
+
 test('the header opens sharing from the phone menu and desktop toolbar', { timeout: 120_000 }, async (t) => {
   const title = 'A fairly long published page title for the header';
   const { page } = await openCommentsProbe(t, {
     anchor: 'aid', lifecycle: 'open', viewport: { width: 360, height: 640 }, pageTitle: title, canShare: true });
   const share = page.getByRole('button', { name: 'Partager', exact: true });
   const account = page.getByRole('button', { name: 'Menu', exact: true });
-  const menu = page.getByRole('dialog', { name: 'Menu', exact: true });
+  const menu = page.getByRole('dialog', { name: 'Menu du site', exact: true });
   for (const width of [360, 390, 414, 600]) {
     await page.setViewportSize({ width, height: 640 });
     assert.equal(await share.count(), 0);
