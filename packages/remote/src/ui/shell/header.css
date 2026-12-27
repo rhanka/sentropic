@@ -32,9 +32,13 @@
 .remote-pane [data-row] .unknownRole .st-agentRow__role { display: none; }
 .remote-pane [data-row] .st-agentRow__role { font-size: .8125rem; font-weight: 620; color: inherit; }
 .remote-pane [data-row] .st-agentRow__role::after { content: ' ·'; font-weight: 400; }
-.remote-pane [data-row] .agents { padding-inline-start: 20px; }
-.remote-pane [data-row] .agents::before { inset-inline-start: 12px; }
-.remote-pane [data-row] .line:not(.leaf) .st-agentRow { padding-inline-start: 0; }
+/* Centre the guide on the conductor chevron, with room for either a role or a plain title. */
+.remote-pane { --remote-toggle: 24px; }
+.remote-pane [data-row] .agents::before { left: calc(20px + var(--remote-toggle) / 2); z-index: 1; }
+.remote-pane [data-row] .agents .agents { margin-inline-start: 20px; }
+.remote-pane [data-row] .line:not(.leaf) .st-agentRow { padding-inline-start: 20px; }
+.remote-pane [data-row] .agents .leaf .st-agentRow { padding-inline-start: calc(29px + var(--remote-toggle)); }
+.remote-pane [data-row] .agents .line:not(.leaf) .st-agentRow { padding-inline-start: 40px; }
 .remote-pane [data-row] .st-agentRow__toggle { flex: 0 0 24px; }
 .remote-pane [data-row] .st-agentRow {
   display: flex;
@@ -92,8 +96,7 @@
     min-block-size: 44px;
     height: auto;
   }
-  #remote-root .remote-pane [data-row] .agents { padding-inline-start: 30px; }
-  #remote-root .remote-pane [data-row] .agents::before { inset-inline-start: 22px; }
+  #remote-root .remote-pane { --remote-toggle: 44px; }
   #remote-root .remote-pane .groupLine .disclose { flex-basis: 44px; }
   #remote-root .remote-pane .st-panelSection__header--banded {
     min-block-size: 47px;

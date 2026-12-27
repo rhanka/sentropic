@@ -142,7 +142,7 @@
     width: 85%; font-size: .6875rem; overflow-wrap: anywhere;
   }
   h1 { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .96875rem; line-height: 1.5rem; margin: 0; }
-  /* Keep the heading for navigation when the terminal controls already show the session name. */
+  /* Keep the heading for navigation when the header already shows the session name. */
   :global(#main-panel:has(> [slot=header-actions]:not([hidden]) .remote-name)) .timeline h1 {
     position: absolute; width: 1px; height: 1px; clip-path: inset(50%);
   }
