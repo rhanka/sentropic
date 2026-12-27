@@ -663,6 +663,127 @@ test('a returning phone gets the suppressed offer on rollback after control loss
   assert.equal(s.sent().length, 1);
 });
 
+for (const collision of [false, true]) test(`rollback replaces a handle refused by a ${collision ? 'display collision' : 'native claim'}`, async t => {
+  const s = site(t);
+  const a = await s.reading();
+  const b = s.phone('owner-b');
+  await b.bootstrap();
+  await b.tell(collision ? capabilities.on.record : { ...capabilities.on.record, producer: peerProducer });
+  const alias = cardWith(cards.bash, { requestId: '00000001-1111-4222-8333-999999999999' });
+  const first = await s.shown(a, cards.bash);
+  const second = await s.shown(b, collision ? alias : peerBash());
+  const release = Promise.withResolvers<void>();
+  s.state.hold = release.promise;
+  const pending = a.post({ ...yes.request.body, approvalId: first.data.approvalId });
+  await s.answerIntent;
+  try {
+    a.lose();
+    await b.take(epoch + 1);
+    assert.deepEqual(await replyOf(await b.post({ ...no.request.body, approvalId: second.data.approvalId },
+      { 'X-Remote-Epoch': '8', 'Idempotency-Key': '8:suppressed-0123456789abcdef' })), [409, { reason: 'already-claimed' }]);
+  } finally {
+    release.resolve();
+  }
+  assert.equal((await pending).status, 409);
+  const own = (await a.bootstrap()).events.at(-1).data.approvalId;
+  assert.match(String(own), handleShape);
+  assert.notEqual(own, first.data.approvalId, 'the claimant received a pre-dispatch refusal that locks its handle');
+  const fresh = (await b.bootstrap()).events.at(-1).data.approvalId;
+  assert.match(String(fresh), handleShape);
+  assert.notEqual(fresh, second.data.approvalId);
+  assert.deepEqual(s.sent(), []);
+});
+
+test('a parked suppressed view rereads the open request after rollback', async t => {
+  const s = site(t);
+  const a = await s.reading();
+  const b = s.phone('owner-b');
+  await b.bootstrap();
+  await b.tell({ ...capabilities.on.record, producer: peerProducer });
+  const peer = peerBash();
+  const first = await s.shown(a, cards.bash);
+  const second = await s.shown(b, peer);
+  const release = Promise.withResolvers<void>();
+  s.state.hold = release.promise;
+  const pending = a.post({ ...yes.request.body, approvalId: first.data.approvalId });
+  await s.answerIntent;
+  a.lose();
+  await b.take(epoch + 1);
+  b.drop();
+  assert.equal(b.feed().closed, true);
+  release.resolve();
+  assert.equal((await pending).status, 409);
+  b.back(epoch + 1);
+  assert.equal((await b.bootstrap(true)).continued, false);
+  b.again();
+  await b.tell({ ...capabilities.on.record, producer: peerProducer }, peer.started, peer.record);
+  const fresh = (await b.bootstrap()).events.at(-1).data.approvalId;
+  assert.match(String(fresh), handleShape);
+  assert.notEqual(fresh, second.data.approvalId);
+});
+
+test('a non-controller cannot suppress a sibling or mark a suppressed handle as used', async t => {
+  const s = site(t);
+  const a = await s.reading();
+  const b = s.phone('owner-b');
+  await b.bootstrap();
+  await b.tell({ ...capabilities.on.record, producer: peerProducer });
+  const first = await s.shown(a, cards.bash);
+  const second = await s.shown(b, peerBash());
+  const deny = { ...no.request.body, approvalId: second.data.approvalId };
+  const offers = [a.feed().offerRevision, b.feed().offerRevision];
+  assert.deepEqual(await replyOf(await b.post(deny)), [403, { reason: 'not-controller' }]);
+  assert.deepEqual([a.feed().offerRevision, b.feed().offerRevision], offers);
+  const release = Promise.withResolvers<void>();
+  s.state.hold = release.promise;
+  const pending = a.post({ ...yes.request.body, approvalId: first.data.approvalId });
+  await s.answerIntent;
+  try {
+    assert.deepEqual(await replyOf(await b.post(deny, { 'Idempotency-Key': '7:observer-0123456789abcdef' })),
+      [403, { reason: 'not-controller' }]);
+    a.lose();
+  } finally { release.resolve(); }
+  assert.equal((await pending).status, 409);
+  assert.equal((await b.bootstrap()).events.at(-1).data.approvalId, second.data.approvalId);
+});
+
+test('rollback replaces a suppressed handle whose POST was refused before permission lookup', async t => {
+  const s = site(t);
+  const a = s.phone('owner-a');
+  await a.bootstrap();
+  await a.tell(capabilities.on.record);
+  const b = s.phone('owner-b');
+  await b.take();
+  await b.bootstrap();
+  await b.tell({ ...capabilitiesWith({ literalInput: 'installed-qualified', readyForInput: true }), producer: peerProducer });
+  const answer = Promise.withResolvers<void>();
+  const input = Promise.withResolvers<void>();
+  s.state.hold = answer.promise;
+  s.state.inputHold = input.promise;
+  const message = b.post({ content: 'Continue' }, { 'Idempotency-Key': '7:message-0123456789abcdef' }, messagesPath);
+  await s.inputIntent;
+  const first = await s.shown(a, cards.bash);
+  const peer = await s.shown(b, peerBash());
+  b.lose();
+  await a.take(epoch + 1);
+  const pending = a.post({ ...yes.request.body, approvalId: first.data.approvalId },
+    { 'X-Remote-Epoch': '8', 'Idempotency-Key': '8:claim-0123456789abcdef' });
+  await s.answerIntent;
+  try {
+    a.lose('taken-back', epoch + 1);
+    await b.take(epoch + 2);
+    assert.deepEqual(await replyOf(await b.post({ ...no.request.body, approvalId: peer.data.approvalId },
+      { 'X-Remote-Epoch': '9', 'Idempotency-Key': '9:suppressed-0123456789abcdef' })), [409, { reason: 'in-progress' }]);
+    b.lose('taken-back', epoch + 2);
+  } finally { answer.resolve(); input.resolve(); }
+  assert.equal((await message).status, 409);
+  assert.equal((await pending).status, 409);
+  const fresh = (await b.bootstrap()).events.at(-1).data.approvalId;
+  assert.match(String(fresh), handleShape);
+  assert.notEqual(fresh, peer.data.approvalId);
+  assert.deepEqual(s.sent(), []);
+});
+
 test('an unconfirmed answer leaves the next message free', async t => {
   const s = site(t);
   const a = await s.reading(capabilitiesWith({ literalInput: 'installed-qualified', readyForInput: true }));
