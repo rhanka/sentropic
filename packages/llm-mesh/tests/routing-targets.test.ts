@@ -71,11 +71,23 @@ describe('explicitly selected canonical mapping tables', () => {
     }
   });
 
-  it('should inherit the GPT-6 Sol profile for GPT-6.1 Sol', () => {
+  it('preserves GPT-6 Sol capabilities for GPT-6.1 Sol with its own effort list', () => {
     const base = modelProfiles.find((profile) => profile.modelId === 'gpt-6-sol');
     const added = modelProfiles.find((profile) => profile.modelId === 'gpt-6.1-sol');
     expect(base).toBeDefined();
-    expect(added).toEqual({ ...base, modelId: 'gpt-6.1-sol', label: 'GPT-6.1 Sol' });
+    expect(added).toEqual({
+      ...base,
+      modelId: 'gpt-6.1-sol',
+      label: 'GPT-6.1 Sol',
+      capabilities: {
+        ...base?.capabilities,
+        reasoning: {
+          ...base?.capabilities.reasoning,
+          supportedEfforts: ['low', 'medium', 'high', 'xhigh', 'max'],
+          defaultEffort: 'medium',
+        },
+      },
+    });
   });
 
   it('declares GPT-6.2 Sol with verified context window and supported reasoning efforts', () => {
@@ -393,7 +405,7 @@ describe('explicitly selected canonical mapping tables', () => {
     }
   });
 
-  it('ensures every launch alias except the 5.5 families has a faithful Anthropic transport target', () => {
+  it('ensures every launch alias except the 5.5 and 5.6 families has a faithful Anthropic transport target', () => {
     for (const definition of STANDARD_ROUTE_DEFINITIONS) {
       const candidates = resolveCandidates(definition.requestedId);
       const faithfulTarget = faithfulAnthropicTargetFromCandidates(candidates);
@@ -401,6 +413,10 @@ describe('explicitly selected canonical mapping tables', () => {
         || definition.requestedId.startsWith('claude-opus-5-5-')
         || definition.requestedId === 'claude-sonnet-5-5'
         || definition.requestedId.startsWith('claude-sonnet-5-5-')
+        || definition.requestedId === 'claude-opus-5-6'
+        || definition.requestedId.startsWith('claude-opus-5-6-')
+        || definition.requestedId === 'claude-sonnet-5-6'
+        || definition.requestedId.startsWith('claude-sonnet-5-6-')
         || definition.requestedId === 'claude-haiku-5-5'
         || definition.requestedId.startsWith('claude-haiku-5-5-')) {
         expect(faithfulTarget).toBeUndefined();
@@ -815,6 +831,16 @@ describe('explicitly selected canonical mapping tables', () => {
     );
   });
 
+  it.each(['opus', 'sonnet'])('resolves Claude %s 5.6 aliases with the 5.5 routing policy', (family) => {
+    for (const suffix of ['', '-low', '-medium', '-high', '-xhigh', '-max']) {
+      const alias = `claude-${family}-5-6${suffix}`;
+      const previous = `claude-${family}-5-5${suffix}`;
+      expect(resolveCandidates(alias)).toHaveLength(4);
+      expect(resolveCandidates(alias)).toEqual(resolveCandidates(previous));
+      expect(createCanonicalTargetCandidatesResolver()(alias)).toEqual([]);
+    }
+  });
+
   it('routes claude-opus-5-5 through Wonder, Sol 6.2 and Neon without a faithful target', () => {
     for (const id of ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5'] as const) {
       expect(modelProfiles.find((p) => p.providerId === 'anthropic' && p.modelId === id)).toBeDefined();
@@ -1062,11 +1088,10 @@ describe('Mistral-hosted flash models (GLM 5.3 Flash, DeepSeek 4.1 Flash)', () =
         modelId,
         reasoningTier: 'advanced',
       });
-      // No documented model card: context window, max output and the effort
-      // ladder stay unknown (omitted), never guessed.
       expect(profile?.capabilities.contextWindowTokens, modelId).toBeUndefined();
       expect(profile?.capabilities.maxOutputTokens, modelId).toBeUndefined();
-      expect(profile?.capabilities.reasoning.supportedEfforts, modelId).toBeUndefined();
+      expect(profile?.capabilities.reasoning.supportedEfforts, modelId)
+        .toEqual(modelId === 'zai-glm-5-3-flash' ? ['low', 'high', 'max'] : undefined);
     }
   });
 

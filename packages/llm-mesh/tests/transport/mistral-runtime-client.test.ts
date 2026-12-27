@@ -460,6 +460,10 @@ describe('Mistral runtime client (mesh-side upstream transport)', () => {
     ['mistral-large-4', 'high', 'high'],
     ['mistral-large-4', 'xhigh', 'high'],
     ['mistral-large-4', 'max', 'high'],
+    ['mistral-small-2603', 'low', 'high'],
+    ['mistral-medium-3.5', 'medium', 'high'],
+    ['zai-glm-5-3-flash', 'medium', 'low'],
+    ['zai-glm-5-3-flash', 'xhigh', 'high'],
     ['zai-glm-5-3', 'low', 'low'],
     ['zai-glm-5-3', 'medium', 'low'],
     ['zai-glm-5-3', 'high', 'high'],
@@ -477,13 +481,8 @@ describe('Mistral runtime client (mesh-side upstream transport)', () => {
     });
   });
 
-  // GLM 5.3 Flash, DeepSeek 4.1 Flash, Mistral 5 Flash and Mistral 5 Nano
-  // (Mistral-hosted): no documented effort ladder, so a declared
-  // supportedEfforts stays absent and the requested effort passes through
-  // unclamped.
+  // Models without a documented effort ladder keep forwarding the request verbatim.
   it.each([
-    ['zai-glm-5-3-flash', 'medium'],
-    ['zai-glm-5-3-flash', 'xhigh'],
     ['deepseek-v4-1-flash-1017', 'medium'],
     ['deepseek-v4-1-flash-1017', 'xhigh'],
     ['mistral-5-flash', 'medium'],

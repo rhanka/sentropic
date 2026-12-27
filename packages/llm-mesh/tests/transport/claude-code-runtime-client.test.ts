@@ -96,7 +96,7 @@ describe('Claude CLI capability boundary', () => {
     ]);
   });
 
-  it.each(['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5'] as const)(
+  it.each(['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-opus-5-6', 'claude-sonnet-5-6'] as const)(
     'should forward supported effort levels for %s', async (modelId) => {
       for (const effort of ['low', 'medium', 'high', 'xhigh', 'max'] as const) {
         const { client, run } = fixture();

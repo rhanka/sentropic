@@ -337,7 +337,8 @@ The `claude-opus-5-5`, `claude-sonnet-5-5` and (owner mapping 2026-11-18,
 mirroring Sonnet 5.5) `claude-haiku-5-5` families are standard
 multi-candidate launch aliases (base/high/xhigh/max/medium/low): Muse
 contributor first, then Codex, then Cloud Code, with no Anthropic faithful
-target (no catalog profile exists for any of these families). Every launch alias
+target. Opus 5.6 and Sonnet 5.6 follow their 5.5 counterpart’s alias routing.
+Their Anthropic profiles are available for explicit Claude Code selection. Every launch alias
 carries Muse, Codex and Cloud Code candidates, so any single enrolled
 transport serves any requested id; `no-route` is returned only when no
 candidate transport holds a usable account. The Codex slot serves
