@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { SxPermission, SxWatch } from '../../trunk/index.js';
 import { deliver } from './answers.js';
-import { ClaudeMetadataChanged, claudeSource, sameClaudeSource, type ClaudeSession } from './claude-session.js';
+import { claudeSource, sameClaudeSource, type ClaudeSession } from './claude-session.js';
 import type { ClaudeTurns, TurnEvent } from './claude-turns.js';
 import type { TranscriptPage } from './snapshot.js';
 import type { LiveReader, LiveTextFiles } from './live-files.js';
@@ -56,7 +56,7 @@ export class ConversationStream {
   #conflicts = 0;
   #deliveredProducer?: string;
   #resync = false;
-  #updating = false; // Only a scheduled poll can retry an inconclusive gate.
+  #updating = false; // Only a scheduled poll can retry a contested share read.
   #handoffFailures = 0;
   #misses = 0;
   #slowPage?: { ino: number; reads: number };
@@ -191,7 +191,7 @@ export class ConversationStream {
     }
     (reserved ? this.#reservedReceipts : this.#receipts).push(screenedEvent(turnId, 'status',
       { status: 'delivery', metadata: { requestId, ...outcome } }));
-    if (!this.#updating && !this.#misses) await this.tick();
+    await this.tick();
   }
 
   detach(): void {
@@ -242,10 +242,6 @@ export class ConversationStream {
       if (handoff && allowed) this.#handoffFailures = 0;
     } catch (error) {
       if (this.#channel !== channel) return false;
-      if (error instanceof ClaudeMetadataChanged) {
-        this.#deferMetadata();
-        return false;
-      }
       if (error instanceof ShareUpdateInProgress || handoff) {
         this.#updating = true;
         if (!(error instanceof ShareUpdateInProgress) && ++this.#handoffFailures > READ_RETRIES) {
@@ -292,14 +288,8 @@ export class ConversationStream {
     this.#slowPage = undefined;
   }
 
-  #deferMetadata(): void {
-    this.#updating = true;
-    if (++this.#misses > READ_RETRIES) this.close('transcript-unavailable');
-  }
-
   async #miss(channel: ConversationChannel, error?: unknown): Promise<void> {
     if (this.#channel !== channel) return;
-    if (error instanceof ClaudeMetadataChanged) return this.#deferMetadata();
     const stop = sourceStop(error);
     if (stop) return this.close(stop.reason);
     this.#stopLive();
@@ -341,7 +331,7 @@ export class ConversationStream {
     return this.#channel === channel && !this.#updating;
   }
 
-  async #offer(channel: ConversationChannel, session: ClaudeSession, adapter: ClaudeAdapter): Promise<false | void> {
+  async #offer(channel: ConversationChannel, session: ClaudeSession, adapter: ClaudeAdapter): Promise<void> {
     const notices = this.#notices!;
     // A separate turn needs two independently authorized records. Recheck
     // after a slow file read, text delivery or the first handoff.
@@ -349,9 +339,9 @@ export class ConversationStream {
       if (!await this.#permitted(channel)) return;
       let latest;
       try { latest = await adapter.lookup(channel.pid, session); }
-      catch (error) { await this.#miss(channel, error); return false; }
+      catch (error) { return this.#miss(channel, error); }
       if (this.#channel !== channel) return;
-      if (!latest) { await this.#miss(channel); return false; }
+      if (!latest) return this.#miss(channel);
       if (!this.#sameSession(session, latest) || !sameClaudeSource(session, latest) ||
           !await this.#permitted(channel, claudeSource(latest)) ||
           !await this.#observe(channel, latest, false) || !this.#turns) return;
@@ -387,14 +377,6 @@ export class ConversationStream {
           record => this.#handoff(channel, current => channel.send(record, current) > 0));
         return;
       }
-      const prior = this.#session;
-      let next: ClaudeSession | null;
-      try { next = await adapter.lookup(channel.pid, prior); }
-      catch (error) { return await this.#miss(channel, error); }
-      if (this.#channel !== channel) return;
-      if (!next) return await this.#miss(channel);
-      if (!this.#sameSession(prior, next)) return;
-      if (!await this.#permitted(channel, claudeSource(next))) return;
       // Only the poll numbers receipts. A reply cannot interrupt the final
       // consent check between measuring and sending a provisional card.
       while (this.#reservedReceipts.length) {
@@ -407,6 +389,14 @@ export class ConversationStream {
         })) return;
       }
       if (this.#log.canSample && this.#receipts.length) this.#append(this.#receipts.splice(0, 8), null);
+      const prior = this.#session;
+      let next: ClaudeSession | null;
+      try { next = await adapter.lookup(channel.pid, prior); }
+      catch (error) { return await this.#miss(channel, error); }
+      if (this.#channel !== channel) return;
+      if (!next) return await this.#miss(channel);
+      if (!this.#sameSession(prior, next)) return;
+      if (!await this.#permitted(channel, claudeSource(next))) return;
       if (this.#notices && !await this.#observe(channel, next, true)) return;
       if (!next.transcript) {
         if (prior?.transcript) return await this.#miss(channel);
@@ -491,21 +481,19 @@ export class ConversationStream {
           this.#append(this.#turns.end(), step);
         }
       }
+      this.#misses = 0;
       if (caughtUp && this.#notices?.ready && this.#log.pending) await this.#drain(channel);
-      if (this.#updating) return;
       const moreText = await this.#sample(channel, caughtUp);
       await this.#drain(channel);
-      if (this.#updating) return;
       if (caughtUp && !moreText && this.#notices?.ready && !this.#resync && !this.#log.pending) {
-        if (await this.#offer(channel, next, adapter) === false) return;
+        await this.#offer(channel, next, adapter);
       }
       const history = this.#history;
       if (history && !this.#resync && this.#channel === channel) {
         await history.drain(channel,
-          async () => await this.#permitted(channel) && this.#history === history && !this.#resync,
+          async () => await this.#permitted(channel) && this.#history === history && !this.#misses && !this.#resync,
           record => this.#handoff(channel, current => channel.send(record, current) > 0));
       }
-      if (!this.#updating) this.#misses = 0;
     } finally { this.#running = false; }
     // The plugin can publish while the opening snapshot waits for credit.
     // Once it drains, make one fresh, authorized reading without waiting

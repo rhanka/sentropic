@@ -26,7 +26,6 @@ export async function isConversationAllowed(input: ExclusionsLocationOptions & S
   readonly source?: CaptureSource | null;
   readonly finishedSummary?: true;
   readonly findClaude?: FindClaude;
-  readonly deferClaudeMetadata?: boolean;
 }): Promise<boolean> {
   if (!isRemoteControlEnabled(input.env) || isRemoteControlKilledByEnv(input.env) ||
       resolveShareMode(input.env) !== SHARE_MODE_OPT_IN) return false;
@@ -58,7 +57,7 @@ export async function isConversationAllowed(input: ExclusionsLocationOptions & S
     if (!expectedClaude && !source) return true;
     if (!input.owner) return false;
     const expected = expectedClaude;
-    return await matchesClaude(input.owner, input.env ?? process.env, input.findClaude, source, expected, input.deferClaudeMetadata) &&
+    return await matchesClaude(input.owner, input.env ?? process.env, input.findClaude, source, expected) &&
       await check() && expectedClaude === expected;
   }
   if (!input.owner || input.finishedSummary || (source && (!("cli" in source) || source.cli !== tool))) return false;

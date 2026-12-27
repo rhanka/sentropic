@@ -173,7 +173,7 @@ export interface CatalogueProjector {
   captureInstalled?(sid: string, revision: string, binding: Binding): Promise<boolean>;
   /** Check the still-open identity and the current on-disk consent revision. */
   conversationAllowed(sid: string, shareRevision: string, generation: string, incarnation: string, tool?: Cli | null,
-    source?: CaptureSource | null, deferClaudeMetadata?: boolean): Promise<boolean>;
+    source?: CaptureSource | null): Promise<boolean>;
   conversationHandoff(sid: string, shareRevision: string, generation: string, incarnation: string,
     authorized: () => Promise<boolean>, tool?: Cli | null): Handoff;
   /** Reading comes back with an automatic start. Answering needs an agreement given since. */
@@ -1272,14 +1272,14 @@ export function createCatalogueProjector(
   }
 
   async function conversationAllowed(sid: string, shareRevision: string, generation: string, incarnation: string,
-    tool = captureTool(sid), source?: CaptureSource | null, deferClaudeMetadata = false) {
+    tool = captureTool(sid), source?: CaptureSource | null) {
     const owner = captureOwner(sid);
     const current = () => captureOwnerMatches(sid, owner) && captureTool(sid) === tool &&
       currentSession(sid, generation, incarnation, shareRevision);
     if (!current()) return false;
     return await isConversationAllowed({
       root, sid, shareRevision, configDir, env, aliases: sidAliases.get(sid) ?? [],
-      hostGeneration: generation, incarnation, tool, owner, findClaude: options.findConversation, source, deferClaudeMetadata
+      hostGeneration: generation, incarnation, tool, owner, findClaude: options.findConversation, source
     }) && current();
   }
 
@@ -1292,7 +1292,7 @@ export function createCatalogueProjector(
       if (tool === "claude" && !source) return;
       if (await authorized() && current() &&
           (!source || !("cli" in source) || await captureInstalled(sid, shareRevision, source)) &&
-          await conversationAllowed(sid, shareRevision, generation, incarnation, tool, source, true) && current()) {
+          await conversationAllowed(sid, shareRevision, generation, incarnation, tool, source) && current()) {
         dispatch(current);
       }
     });

@@ -23,7 +23,7 @@
   - `.h2a/REPORT-PAGES-CI.md`
   - `.h2a/REPORT-PAGES-CI2.md`
   - `.h2a/REPORT-PAGES-MERGE.md`
-  - `.h2a/REPORT-TRANSIENT-METADATA.md`
+  - `.h2a/REPORT-STABLE-METADATA.md`
   - `.h2a/REVIEW-PAGES-MCP.md`
   - `.github/workflows/ci.yml`
   - `scripts/ci/tool-locks.json`
@@ -77,8 +77,8 @@
   - [ ] Stage the merge resolutions from a writable Git worktree index.
 
 - [ ] **Lot 4 — Claude metadata rewrite recovery in cluster-mesh 0.55.3**
-  - [x] Preserve transient samples in `packages/cluster-mesh/src/workstation/conversation/claude-session.ts` and `packages/cluster-mesh/src/workstation/conversation/transcript-file.ts`.
-  - [x] Bound watch deferral in `packages/cluster-mesh/src/workstation/conversation/stream.ts` and refuse transient summary samples in `packages/cluster-mesh/src/workstation/conversation/summary.ts`.
-  - [x] Handle the proof result in `packages/cluster-mesh/src/workstation/local/h2a/runtime/remote-agent/catalogue-watch.ts`, `packages/cluster-mesh/src/workstation/local/h2a/runtime/remote-agent/conversation-consent.ts`, `packages/cluster-mesh/src/workstation/local/h2a/runtime/remote-agent/resume-shares.ts`, `packages/cluster-mesh/src/workstation/local/h2a/runtime/remote-agent/service.ts`, and `packages/cluster-mesh/src/workstation/local/h2a/runtime/remote-agent/terminal-bridge.ts`.
-  - [x] Add race coverage in `packages/cluster-mesh/tests/workstation/conversation/catalogue-recovery.spec.ts` and record the fix in `packages/cluster-mesh/CHANGELOG.md`, `BRANCH.md`, and `.h2a/REPORT-TRANSIENT-METADATA.md`.
+  - [x] Retry changed Claude metadata samples within `packages/cluster-mesh/src/workstation/conversation/claude-session.ts`, then return the ordinary miss if the sample stays unstable.
+  - [x] Cover metadata races in `packages/cluster-mesh/tests/workstation/conversation/claude-session.spec.ts` and the renewed pinned watch in `packages/cluster-mesh/tests/workstation/conversation/catalogue-recovery.spec.ts`.
+  - [x] Record the fix in `packages/cluster-mesh/CHANGELOG.md` and close out the review in `.h2a/REPORT-STABLE-METADATA.md`.
+  - [x] Pass cluster-mesh typecheck and the catalogue-recovery, stream, answers and claude-session specs sequentially in `ENV=test-pages-mcp`.
   - [ ] Run the cluster-mesh workstation tests in CI.
