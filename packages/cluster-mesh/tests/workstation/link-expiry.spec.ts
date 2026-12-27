@@ -170,6 +170,17 @@ it.each([
   expect(clock.remainingMs(epoch + 5000)).toBe(0);
 });
 
+it('returns zero for a malformed or elapsed deadline', () => {
+  const clock = createLeaseDeadlineClock({
+    wallNow: () => epoch, monoNow: () => 10_100, bootNow: () => 10_100,
+    readyServerTimeMs: epoch, bootWhenAuthWasSentMs: 10_000, monoWhenAuthWasSentMs: 10_000,
+    qualifiedClock: { bootTimeMs: 10_000, utcMs: epoch, utcErrorBoundMs: 10 },
+    authorityDeadlines: { stateExpiresAtMs: epoch + 200, authorityExpiresAtMs: epoch + 200 },
+  });
+  expect(clock.remainingMs(epoch + 300.5)).toBe(0);
+  expect(clock.remainingMs(epoch + 99)).toBe(0);
+});
+
 it('rejects a delayed summary and permission check from the previous catalogue watch', async () => {
   const catalogue = createEmptyCatalogueSource();
   const watches: Parameters<typeof catalogue.startWatch>[] = [];
