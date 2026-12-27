@@ -61,7 +61,9 @@ vi.mock('node:fs', async (original) => {
     if (pid) return { uid: proc.uids.get(Number(pid[1])) ?? process.geteuid?.() };
     return Reflect.apply(fs.statSync, fs, [path, ...options]);
   }) as typeof fs.statSync;
-  const overrides = { openSync: open, readFileSync: read, statSync: stat };
+  const readlink = ((path, ...options) => path === '/proc/self/ns/pid' ? 'pid:[10]'
+    : Reflect.apply(fs.readlinkSync, fs, [path, ...options])) as typeof fs.readlinkSync;
+  const overrides = { openSync: open, readFileSync: read, readlinkSync: readlink, statSync: stat };
   return { ...fs, ...overrides, default: { ...fs, ...overrides } };
 });
 
@@ -110,11 +112,11 @@ async function openSocket(name: string) {
   servers.push(server);
 }
 
-function writeOwner(name: string, pid: number, startTime: number) {
+function writeOwner(name: string, pid: number, startTime: number, pidNamespace = '10') {
   const path = join(socketDir, name);
   const { dev, ino } = statSync(path);
   writeFileSync(path + '.owner', JSON.stringify({
-    dev, ino, pid, startTime, bootId: proc.boot, pidNamespace: '10',
+    dev, ino, pid, startTime, bootId: proc.boot, pidNamespace,
     machineId: 'a1'.repeat(16), nsNet: '11', bootTimeMs: now - 4000,
   }), { mode: 0o600 });
 }
@@ -270,6 +272,13 @@ it('refuses a stale owner birth stamp', () => {
   expect(proc.environments).toEqual([]);
 });
 
+it('refuses a keeper in a different PID namespace with the same PID and birth stamp', () => {
+  const { opts, elected } = fixture();
+  writeOwner(socketName, keeper, 100, '11');
+  expect(conductorView(opts)).toEqual({ ...elected, reason: 'terminal-keeper-unverified' });
+  expect(proc.environments).toEqual([]);
+});
+
 it('refuses a socket replaced at the same path', async () => {
   const { opts, elected } = fixture();
   renameSync(join(socketDir, socketName), join(socketDir, 'previous.sock'));
@@ -335,6 +344,15 @@ it('returns a dormant claim reason with no conductor when the PID was already re
   const { opts } = fixture();
   proc.files.set(`/proc/${owner}/stat`, frame(owner, serve, 999));
   expect(conductorView(opts)).toEqual({ conductor: null, reason: 'claim-dormant', live: false, claimedBy: null });
+});
+
+it.each(['ENOENT', 'ESRCH', 'EACCES'])('does not elect an unobservable process (%s)', code => {
+  const { opts, elected } = fixture();
+  proc.files.delete('/proc/self/stat');
+  proc.files.set(`/proc/${owner}/stat`, () => { throw Object.assign(new Error('fixture proc entry is unavailable'), { code }); });
+  expect(conductorView(opts)).toEqual({ conductor: null, reason: 'claim-dormant', live: false, claimedBy: null });
+  // The mutable election still checks existence with signal 0 on platforms without procfs.
+  expect(conductorFor(opts)).toMatchObject({ conductor: elected.conductor, live: true });
 });
 
 function snapshot(root: string) {

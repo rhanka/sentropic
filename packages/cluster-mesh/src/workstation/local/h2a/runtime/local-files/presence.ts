@@ -137,14 +137,16 @@ function readBootTimeMs(): number | undefined {
  * JSON document (the session owns its own file, so writer contention is
  * not expected, but we keep the rename anyway for partial-write safety).
  */
-function writePresenceUnfenced(root: string, session: H2ASession, existing: H2ASession, canRenewWithoutGovernance: boolean): PresenceWriteResult | undefined;
-function writePresenceUnfenced(root: string, session: H2ASession): PresenceWriteResult;
+type PersistedPresence = PresenceWriteResult & { persistedSession: H2ASession };
+
+function writePresenceUnfenced(root: string, session: H2ASession, existing: H2ASession, canRenewWithoutGovernance: boolean): PersistedPresence | undefined;
+function writePresenceUnfenced(root: string, session: H2ASession): PersistedPresence;
 function writePresenceUnfenced(
   root: string,
   session: H2ASession,
   existing?: H2ASession,
   canRenewWithoutGovernance = false
-): PresenceWriteResult | undefined {
+): PersistedPresence | undefined {
   if (!isH2ASession(session)) {
     throw new TypeError("writePresence: argument is not a valid H2ASession");
   }
@@ -209,7 +211,7 @@ function writePresenceUnfenced(
     // our own partial publication behind for a future GC pass.
     try { unlinkSync(tmpPath); } catch { /* already renamed or best-effort */ }
   }
-  return { path: finalPath };
+  return { path: finalPath, persistedSession };
 }
 
 function presenceWithoutLiveness({ heartbeatAt, lastMcpActivityAt, ...rest }: H2ASession) {
@@ -504,7 +506,7 @@ export function hasLivePresenceOwner(
     // Empty-string guard: never blank out a name that is already correct.
     ...(patch.name ? { name: patch.name } : {})
   };
-  return writePresenceUnfenced(root, next, existing, canRenewWithoutGovernance && patch.state === undefined) ? next : undefined;
+  return writePresenceUnfenced(root, next, existing, canRenewWithoutGovernance && patch.state === undefined)?.persistedSession;
 }
 
 /**
@@ -738,8 +740,8 @@ export async function reapDeadInstancePresenceAsync(
   return reaped;
 }
 
-export function writePresence(...args: Parameters<typeof writePresenceUnfenced>): ReturnType<typeof writePresenceUnfenced> {
-  return withPresenceMutation(args[0], args[1].sessionId, args[1].instance, () => writePresenceUnfenced(...args));
+export function writePresence(root: string, session: H2ASession): PresenceWriteResult {
+  return withPresenceMutation(root, session.sessionId, session.instance, () => ({ path: writePresenceUnfenced(root, session).path }));
 }
 
 /** True when two rows name the same agent in the same workspace (canonical). */
@@ -987,9 +989,9 @@ function publishLocked(root: string, session: H2ASession, ifCurrent: boolean, pr
       ...(birth ? { winner: { row, birth } } : {}) };
   }
   if (previous?.attachmentSeal && !next.attachmentSeal) throw new SessionSealRetryError();
-  const written = writePresenceUnfenced(root, next);
+  const { path, persistedSession } = writePresenceUnfenced(root, next);
   for (const sessionId of superseded) deletePresenceUnfenced(root, sessionId);
-  return { ...written, superseded, ...(publishedSession ? { publishedSession } : {}) };
+  return { path, superseded, ...(publishedSession ? { publishedSession: persistedSession } : {}) };
 }
 
 export function writePresenceSuperseding(root: string, session: H2ASession, prepare?: PreparePresence): SupersedingWriteResult {
@@ -1005,7 +1007,7 @@ export async function writePresenceAsync(
   session: H2ASession,
   options?: { timeoutMs?: number; nonBlocking?: boolean; waitMs?: number; onLockAttempt?: PresenceLockAttempt }
 ): Promise<PresenceWriteResult> {
-  return withPresenceMutationAsync(root, session.sessionId, session.instance, () => writePresenceUnfenced(root, session), options);
+  return withPresenceMutationAsync(root, session.sessionId, session.instance, () => ({ path: writePresenceUnfenced(root, session).path }), options);
 }
 
 export async function writePresenceSupersedingAsync(

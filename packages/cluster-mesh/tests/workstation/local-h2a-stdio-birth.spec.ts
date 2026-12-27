@@ -5,6 +5,7 @@ import { PassThrough, Writable } from 'node:stream';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { registerProviderEvidence, resetInjectionsForTesting } from '../../src/workstation/local/h2a/inject-ports.js';
 import { listPresence } from '../../src/workstation/local/h2a/runtime/local-files/presence.js';
+import { handleSessionOpenAsync } from '../../src/workstation/local/h2a/runtime/mcp/handlers.js';
 import { SessionRegistry } from '../../src/workstation/local/h2a/runtime/mcp/sessions.js';
 import { runMcpStdio, type RunMcpStdioOptions } from '../../src/workstation/local/h2a/runtime/mcp/stdio.js';
 import { resolveLocalRepoBinding } from '../../src/workstation/local/h2a/runtime/onboarding-core.js';
@@ -136,6 +137,28 @@ it.each([false, true])('keeps the captured central shim birth with readable proc
     });
     const [row] = attachment.presence();
     expect(row!.startTime).toBe(declared);
+  } finally {
+    await attachment.close();
+  }
+});
+
+it.each([undefined, 'replacement'])('keeps the central shim birth when session_open uses ID %s', async sessionId => {
+  let server: Parameters<NonNullable<RunMcpStdioOptions['onServer']>>[0] | undefined;
+  const attachment = start('agy', {
+    centralAttachment: true, agentPid, agentStartTime: declared, onServer: value => { server = value; },
+  });
+  try {
+    await vi.waitFor(() => {
+      expect(attachment.presence()).toEqual([expect.objectContaining({ pid: agentPid, startTime: declared })]);
+    });
+    const [initial] = attachment.presence();
+    expect(await handleSessionOpenAsync(server!.sessions, {
+      instance: initial.instance, workspace: initial.workspace, sessionId, pid: process.pid, startTime: observed,
+    })).toMatchObject({ session: { pid: agentPid, startTime: declared } });
+    const [replacement] = attachment.presence();
+    expect(attachment.presence()).toHaveLength(1);
+    expect(replacement.sessionId).not.toBe(initial.sessionId);
+    if (sessionId) expect(replacement.sessionId).toBe(sessionId);
   } finally {
     await attachment.close();
   }

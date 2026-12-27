@@ -771,10 +771,11 @@ export class SessionRegistry {
     return (session: H2ASession, persisted?: H2ASession): H2ASession => {
       const prior = persisted?.attachmentSeal ? persisted : previous;
       const { attachmentSeal: _seal, startTime: requestedBirth, ...fields } = session;
+      const directObservation = observe && session.providerTransport !== "central";
       const birth = observe && session.pid !== undefined ? observe(session.pid) : requestedBirth;
       const startTime = birth ?? (prior?.attachmentSeal && prior.pid === session.pid ? prior.startTime : undefined);
       const row: H2ASession = startTime === undefined ? fields : { ...fields, startTime };
-      const sealed = observe && startTime === undefined ? row : sealSession(row, signer);
+      const sealed = directObservation && startTime === undefined ? row : sealSession(row, signer);
       if (sealed.attachmentSeal || !prior?.attachmentSeal) return sealed;
       const bootId = readKernelBootId() ?? row.bootId ?? prior.bootId;
       if (prior.instance !== row.instance || prior.sessionId !== row.sessionId ||
@@ -799,7 +800,7 @@ export class SessionRegistry {
   }
 
   private localPredecessor(row: H2ASession): SessionEntry | undefined {
-    if (!this.observeStartTime) return undefined;
+    if (!this.observeStartTime || row.providerTransport === "central") return undefined;
     for (const entry of this.entries.values()) {
       if (!entry.closed && entry.session.pid === row.pid && sameInstanceWorkspace(entry.session, row)) return entry;
     }

@@ -655,7 +655,9 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
       // refuses pid-less opens instead of naming the wrong owner.
       ...(options.agentPid !== undefined ? { defaultPid: options.agentPid } : {}),
       ...(options.centralAttachment && options.agentPid === undefined ? { requireExplicitPid: true } : {}),
-      ...(!options.centralAttachment && !options.participant ? { observeStartTime: (pid: number) => {
+      ...(options.centralAttachment ? { observeStartTime: (pid: number) =>
+        pid === options.agentPid ? options.agentStartTime : undefined
+      } : !options.participant ? { observeStartTime: (pid: number) => {
         if (!Number.isSafeInteger(pid) || pid <= 0 || pid !== autoOpenPid()) return undefined;
         const startTime = observeProcess(pid).startTime;
         if (startTime === undefined || observeProcess(pid).startTime !== startTime || pid !== autoOpenPid()) return undefined;

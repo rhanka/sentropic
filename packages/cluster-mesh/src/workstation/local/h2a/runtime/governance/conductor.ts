@@ -76,12 +76,12 @@ type ConductorElection = ConductorResolution & { readonly holder?: H2ASession };
 
 /** A candidate needs an owner that still exists: a stopped session whose dead
  * presence lingers inside its TTL must never keep the election (#936). Pid-less
- * legacy rows stay eligible, and an unreadable probe never kills one. */
+ * legacy rows stay eligible. The read-only view needs a visible process. */
 function liveOwner(session: H2ASession, bootId: string | null | undefined, bootTimeMs: number | null | undefined, readOnly = false): boolean {
   if (session.pid === undefined) return true;
   const epoch = { ...(bootId !== undefined ? { bootId } : {}), ...(bootTimeMs !== undefined ? { bootTimeMs } : {}) };
   const seen = observeProcess(session.pid);
-  const pidAlive = readOnly ? (pid: number) => !(pid === session.pid ? seen : observeProcess(pid)).absent : undefined;
+  const pidAlive = readOnly ? (pid: number) => (pid === session.pid ? seen : observeProcess(pid)).startTime !== undefined : undefined;
   return hasLivePresenceOwner(session, epoch, pidAlive) &&
     (seen.startTime === undefined || session.startTime === undefined || seen.startTime === session.startTime);
 }
