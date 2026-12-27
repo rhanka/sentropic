@@ -74,4 +74,5 @@
   - [x] Adapt browser interactions for the shared bar, scoped session rows and conversation actions.
   - [x] Validate the latest packed pane and bilingual composer with 112 targeted tests.
   - [ ] Run full browser-gate login, language, phone, grid, open and pane with the server in CI.
-  - [ ] Compare 1440, 390 and 360 in both themes. Check keyboard, touch and resize.
+  - [x] Bind the mount's public exports explicitly for NodeNext as well as the Svelte compiler.
+  - [x] Compare 1440, 390 and 360 in both themes. Check keyboard, touch and resize.

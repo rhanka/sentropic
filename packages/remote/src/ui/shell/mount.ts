@@ -1,13 +1,16 @@
 import { flushSync, mount, unmount } from 'svelte';
-import { localeOf } from '../i18n/text.ts';
-import Shell from './Shell.svelte';
+import { localeOf, type Locale } from '../i18n/text.ts';
+import type { ShellControls } from './Shell.svelte.js';
+import Shell from '#remote-composition';
 
 export { flushSync };
 
 /** One client root per authenticated account. No connection is opened before the slots exist. */
 export function mountShell(target: HTMLElement) {
   target.replaceChildren();
-  const component = mount(Shell, { target, props: { initialLocale: localeOf(target.ownerDocument) } });
+  const component = mount<{ initialLocale: Locale }, ShellControls>(Shell, {
+    target, props: { initialLocale: localeOf(target.ownerDocument) },
+  });
   flushSync();
   return {
     ...component.regions(),

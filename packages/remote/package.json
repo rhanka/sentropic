@@ -18,6 +18,10 @@
     "clusterMeshCandidate": "0.55.2"
   },
   "imports": {
+    "#remote-composition": {
+      "types": "./src/ui/shell/Shell.svelte.d.ts",
+      "browser": "./src/ui/shell/Shell.svelte"
+    },
     "#remote-shell": {
       "types": "./src/ui/shell/mount.ts",
       "browser": "./src/ui/shell/mount.ts",

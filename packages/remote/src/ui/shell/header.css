@@ -53,7 +53,7 @@
 .remote-pane [data-row] .st-chatSessionList__item .st-agentRow__name {
   flex: 1 1 auto;
   min-width: 0;
-  font: 500 .8125rem/1.35 var(--st-font-sans);
+  font: 500 var(--remote-chat-text-size, .75rem)/1.35 var(--st-font-sans);
 }
 .remote-pane [data-row] .st-chatSessionList__item :is(.st-chatSessionList__meta, .st-chatSessionList__last) {
   position: absolute;
@@ -74,3 +74,20 @@
 .remote-pane [data-tool="2"] { --tool-mark: url("/assets/tool-2.svg"); }
 .remote-pane [data-tool="3"] { --tool-mark: url("/assets/tool-3.svg"); }
 .remote-pane [data-tool="4"] { --tool-mark: url("/assets/tool-4.svg"); }
+
+/* Keep the compact content centred inside distinct finger targets. */
+@media (pointer: coarse) {
+  #remote-root .remote-pane :is(button, [role=separator]) {
+    min-block-size: 44px;
+    min-inline-size: 44px;
+  }
+  #remote-root .remote-pane [data-row] .st-agentRow,
+  #remote-root .remote-pane .groupLine {
+    min-block-size: 44px;
+    height: auto;
+  }
+  #remote-root .remote-pane .groupLine .disclose { flex-basis: 44px; }
+  #remote-root .remote-pane .st-panelSection__header--banded {
+    min-block-size: 47px;
+  }
+}

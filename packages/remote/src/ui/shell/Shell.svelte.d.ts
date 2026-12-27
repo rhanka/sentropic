@@ -27,7 +27,7 @@ interface ShellRegions {
   mainPanel: HTMLElement;
   conversation: HTMLElement;
 }
-interface ShellControls {
+export interface ShellControls {
   navigate(next: Navigation): void;
   returnToRail(target: Shortcut): void;
   setPane(props?: PortfolioPaneProps): void;
