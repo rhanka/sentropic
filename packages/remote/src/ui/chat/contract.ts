@@ -2,6 +2,18 @@ import type { Draft } from './drafts.ts';
 import type { Locale } from '../i18n/text.ts';
 import type { Questions, openTerminal } from '../terminal/view.ts';
 
+/** Local presentation only. The workstation protocol is still under review.
+ * The host supplies the settings for this exact share and owns the confirmed selection. */
+export interface SettingOption { readonly id: string; readonly label: string }
+export interface ModelSettings {
+  readonly models: readonly (SettingOption & { provider?: string; levels?: readonly SettingOption[] })[];
+  readonly modelId?: string;
+  readonly effortId?: string;
+  select?(selection: { model: string; effort?: string }): Promise<
+    { status: 'applied' | 'next' | 'unknown' } | { status: 'refused'; reason: string }
+  >;
+}
+
 /** Public instance exported by chat/Conversation.svelte. Release subscriptions in onDestroy. */
 export interface ConversationHandle {
   focus(): void;
@@ -23,7 +35,7 @@ export interface ConversationProps {
   readonly draft: Draft;
   readonly locale: Locale;
   /** Current catalogue values, without defaults for fields the workstation did not share. */
-  metadata?(): { title?: string; model?: string };
+  metadata?(): { title?: string; model?: string; settings?: ModelSettings };
   agent(): string;
   waiting(): boolean;
   panes(available: boolean, requests: number): void;

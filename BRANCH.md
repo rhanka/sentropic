@@ -49,6 +49,7 @@
 - [ ] Check real signed-in phone and full CI at integration.
 
 ## Plan / Todo (lot-based)
+- [x] Prepare typed per-model levels and accessible grouped pickers using the design system.
 - [x] Give the role intrinsic width and keep focus decoration off the message text only.
 - [x] Retire unused terminal, navigation and request messages from the shipped dictionary.
 - [x] Keep independent conversation readers for two tabs observing the same gate share.
