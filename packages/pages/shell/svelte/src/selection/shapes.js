@@ -58,21 +58,26 @@ function encode(item,points,share){
 }
 
 // Measure individual words so padding and gaps between words don't count.
-function touchesText(points,{node,box}){
+function touchesText(points,{node,box},check){
   // Only the frame has text ranges. Shell projections use the area threshold.
   if(!node) return false
   const range=node.ownerDocument.createRange()
   if(!range.getClientRects) return false
   const origin=node.getBoundingClientRect()
   function visit(element){
+    check()
+    const style=node.ownerDocument.defaultView.getComputedStyle(element)
+    if(element.hidden || style.display==='none' || style.visibility!=='visible') return false
     for(const child of (element.shadowRoot||element).childNodes){
+      check()
       if(child.nodeType===1 && visit(child)) return true
-      if(child.nodeType!==3 || !child.data.trim() ||
-          node.ownerDocument.defaultView.getComputedStyle(element).visibility!=='visible') continue
+      if(child.nodeType!==3) continue
       for(const word of child.data.matchAll(/\S+/gu)){
+        check()
         range.setStart(child,word.index)
         range.setEnd(child,word.index+word[0].length)
         for(const rect of range.getClientRects()){
+          check()
           if(coverage(points,{left:box.left+rect.left-origin.left,top:box.top+rect.top-origin.top,
             width:rect.width,height:rect.height})>1e-7) return true
         }
@@ -83,13 +88,18 @@ function touchesText(points,{node,box}){
   return visit(node)
 }
 
-function hitsElement(points,item,share=coverage(points,item.box)){
-  return share>=.15 || (share>1e-7 && touchesText(points,item))
+function hitsElement(points,item,share=coverage(points,item.box),check){
+  return share>=.15 || (share>1e-7 && check && touchesText(points,item,check))
 }
 
 export function saveShape(view,kind,points,context,image){
+  const deadline=performance.now()+24
+  let remaining=8192
+  function check(){
+    if(--remaining<0 || performance.now()>deadline) throw new RangeError('Drawing budget')
+  }
   const hits=candidates(view).map(item=>({item,share:coverage(points,item.box)}))
-    .filter(({item,share})=>hitsElement(points,item,share))
+    .filter(({item,share})=>hitsElement(points,item,share,check))
   if(!hits.length) return
   const {path,box}=commonBox(view,hits.map(hit=>hit.item))
   return {kind,context,image,container:{path,points:relative(points,box)},

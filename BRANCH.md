@@ -83,3 +83,4 @@
 - [x] Center multi-cell selections when the whole table fits above the mobile sheet.
 - [x] Keep structural hover labels short and apply the column coverage and selected-control rules.
 - [x] Distinguish limited snapshots from missing anchors throughout capture, geometry and the thread panel.
+- [x] Skip non-rendered subtrees in snapshot budgets and bound word measurements per drawing.

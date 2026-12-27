@@ -17,7 +17,9 @@ export function preview(view,points,asCanvas=false){
   ctx.scale(scale,scale)
   ctx.translate(-left,-top)
   const range=doc.createRange()
+  const deadline=performance.now()+24
   function paint(node){
+    if(performance.now()>deadline) throw new RangeError('Preview budget')
     const box=boxOf(node,view.origin),style=win.getComputedStyle(node)
     if(box.left+box.width<left || box.left>left+width || box.top+box.height<top || box.top>top+height ||
         style.visibility!=='visible' || style.display==='none') return
@@ -48,6 +50,7 @@ export function preview(view,points,asCanvas=false){
       ctx.textBaseline='middle'
       ctx.fillStyle=style.color
       for(const word of child.data.matchAll(/\S+/gu)){
+        if(performance.now()>deadline) throw new RangeError('Preview budget')
         range.setStart(child,word.index)
         range.setEnd(child,word.index+word[0].length)
         const rect=range.getBoundingClientRect()

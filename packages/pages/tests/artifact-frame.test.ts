@@ -1027,8 +1027,32 @@ test('the reader selects a table cell, widens it by keyboard and preserves the d
     return route.fulfill({status:403,json:{code:'denied'}});
   });
   await page.locator('button.st-review-pin').first().waitFor();
+  const frame = page.frameLocator('.published-page');
+  await frame.locator('body').evaluate(body => {
+    const hidden = document.createElement('div');
+    hidden.style.display = 'none';
+    for (let i=0;i<1100;i++) hidden.append(document.createElement('p'));
+    body.append(hidden);
+    for (const tag of ['script','style']) {
+      const node = document.createElement(tag);
+      node.textContent = '/*' + 'a'.repeat(510000) + '*/';
+      body.append(node);
+    }
+    for (let i=0;i<500;i++) {
+      const paragraph = document.createElement('p');
+      paragraph.textContent = 'Published content ' + i;
+      body.append(paragraph);
+    }
+  });
   await addFromBar(page);
-  await page.frameLocator('.published-page').getByText('Activity').click();
+  const table = await frame.locator('table').boundingBox();
+  assert.ok(table);
+  await page.mouse.move(table.x+20,table.y+1);
+  const hover = page.locator('.review-marks text');
+  await hover.waitFor();
+  assert.equal(await hover.textContent(),'Tableau');
+  assert.ok((await hover.boundingBox())!.y >= table.y);
+  await frame.getByText('Activity').click();
   const dialog = page.getByRole('dialog',{name:'Nouveau commentaire'});
   const field = dialog.getByRole('textbox');
   await field.waitFor();
