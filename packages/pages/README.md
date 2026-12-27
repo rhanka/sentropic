@@ -14,8 +14,11 @@ builds it with its standalone lock and records the port commit in the
   artifacts v1 migrations.
 - `shell/svelte/` contains the browser shell, its HTTP host, and the standalone entry point.
 - `tests/` contains the Node.js, PostgreSQL, and browser suites.
-- `deploy/` holds the ported deployment reference, runbooks, and database checks.
+- `deploy/` contains this repository's deployment reference and the
+  `unservable-releases.sql` preflight used by the reader database suite.
 
+The active preproduction and production installation manifests, Remote routing,
+and database move runbook stay in `sentropic-apps` until the deployment switch.
 Production uses `PAGES_ARTIFACTS=on` and `PAGES_COMMENTS=on`. The standalone
 image smoke scripts remain tied to the upstream deployment image and its
 container layout. The repository qualifies Pages in `apps/joint/tests/image/`.

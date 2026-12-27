@@ -79,7 +79,12 @@ for side in joint remote; do
 done
 
 set --
-[ "$JOINT_FUNCTIONS" != pages,remote ] || set -- --mount "type=bind,source=$prepared,target=/run-dir,readonly" \
+# In both peak gates a 256 KiB response must exceed the combined buffers on
+# loopback. Limit TCP buffers in this throwaway network namespace only.
+if [ "$suite" = tests/image/peak.test.ts ]; then
+  set -- --sysctl 'net.ipv4.tcp_wmem=4096 16384 65536' --sysctl 'net.ipv4.tcp_rmem=4096 32768 65536'
+fi
+[ "$JOINT_FUNCTIONS" != pages,remote ] || set -- "$@" --mount "type=bind,source=$prepared,target=/run-dir,readonly" \
   --mount "type=bind,source=$prepared/sql,target=/sql,readonly"
 # The log is a file of the server, with the SQL state of each error: the traffic suite reads it.
 docker run -d --name "$pg" --network none --tmpfs /var/lib/postgresql/data "$@" \
