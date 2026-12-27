@@ -1373,6 +1373,7 @@ test('a drawn column survives resize and reload, then loses its shape when a row
   await page.locator('button.st-review-pin').first().waitFor();
   await addFromBar(page);
   await page.getByRole('button', { name: 'Rectangle' }).click();
+  await frame.locator('html > canvas').waitFor();
   const start = await frame.getByText('Desktop').boundingBox();
   const end = await frame.getByText('Left pane').boundingBox();
   assert.ok(start && end);
@@ -1643,6 +1644,7 @@ test('reader rollback retains both the published block and the detailed drawing'
   await page.reload();
   await addFromBar(page);
   await page.getByRole('button',{name:'Rectangle'}).click();
+  await frame.locator('html > canvas').waitFor();
   const rect = await frame.getByText('Activity').boundingBox();
   assert.ok(rect);
   await page.mouse.move(rect.x+2,rect.y+1);
@@ -1694,6 +1696,7 @@ test('a drawing that only grazes empty cell padding excludes that cell', async t
   const cell = frame.getByText('Activity');
   await cell.evaluate(node => { (node.nextElementSibling as HTMLElement).style.paddingLeft = '30px'; });
   await page.getByRole('button',{name:'Rectangle'}).click();
+  await frame.locator('html > canvas').waitFor();
   const box = await cell.boundingBox();
   assert.ok(box);
   await page.mouse.move(box.x+2,box.y+1);
