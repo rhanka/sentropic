@@ -41,7 +41,7 @@
 - [x] `BR01-EX4` Align the Chat pair workflow archive and Remote Make pin with Chat UI. Use the Joint Dockerfile pin for both Joint gates. Roll back the Make and workflow edits with their package pins.
 - [x] `BR01-EX5` Refresh the P1 receipt and record the PR 1380 CI investigation. The receipt covers the release train's P1 closure. Roll back the generated receipt, history entry, and lock snapshot with the train inputs, and remove the CI report.
 - [x] `BR01-EX6` Apply Apache-2.0 headers to the Accounts files from PR 1376 and align Cluster Mesh at 0.55.1. Roll back the headers and pins together with the merge resolution and remove the merge report.
-- [ ] P1 receipt generation requires the corrected root lock at `HEAD` for recoverable provenance. This worktree review ends before the commit.
+- [x] Commit the corrected root lock before P1 receipt generation so the generator can recover its provenance.
 - [x] Preserve the incoming development plans in the main parents `69f27f2940dbb7710400847eb20b9aa5976e21ca:BRANCH.md` and `d4d57fe37fde6675faebcb2e5fc65f08c1ab393b:BRANCH.md`. This worktree uses one active plan for PR 1380.
 - [x] Preserve the PR 1376 development plan at `7ea786bf9ee3dd17581c1aa797247b4e2b8d80dd:BRANCH.md`.
 
@@ -71,7 +71,7 @@
 - [ ] **Lot 3 — Final validation**
   - [x] Check the Joint image pin.
   - [x] Validate Local Scheduler, MCP Platform, the scoped Remote relocation suite, and the Cluster Mesh stateful packed consumer in dedicated test lanes.
-  - [ ] Regenerate and verify the P1 pre-candidate manifest from the committed broker range and root lock.
+  - [x] Regenerate and verify the P1 pre-candidate manifest from the committed broker range and root lock.
   - [x] Recheck CI for PR 1380 and record findings in `.h2a/REPORT-TRAIN-CI.md`.
   - [ ] Complete the packed-consumer and workflow checks in a container environment with registry DNS and working Buildx.
   - [ ] Record owner authorization before starting the publish train.
