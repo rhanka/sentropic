@@ -83,6 +83,8 @@ describe('createSiteLogin — POST /auth/logout and authorizeWebSocket', () => {
     const headers = { cookie: `__Host-remote_session=${cookie}`, origin: PUBLIC_ORIGIN };
 
     await expect(handle.authorizeWebSocket(new Request(`${PUBLIC_ORIGIN}/ws/v1`, { headers }))).resolves.toEqual(session);
+    await expect(handle.readSessionForRestriction(new Request(`${PUBLIC_ORIGIN}/stop`, { headers })))
+      .resolves.toEqual({ status: 'verified', session });
 
     const logout = await handle.router.request('/auth/logout', { headers, method: 'POST' });
 
@@ -119,25 +121,28 @@ describe('createSiteLogin — POST /auth/logout and authorizeWebSocket', () => {
     const policy = createTestPolicy(setup.idp, setup.clock, { sessionRevocationStore: store });
     const peer = createSiteLogin(policy);
     await expect(peer.authorizeWebSocket(request)).resolves.toEqual(session);
+    await expect(peer.readSessionForRestriction(request)).resolves.toEqual({ status: 'verified', session });
 
     expect((await handle.router.request('/auth/logout', { headers, method: 'POST' })).status).toBe(303);
     expect(store.revoke).toHaveBeenCalledExactlyOnceWith(session.siteSessionId, session.expiresAt);
     await expect(peer.authorizeWebSocket(request)).resolves.toBeNull();
     const restarted = createSiteLogin(policy);
     await expect(restarted.readSession(request)).resolves.toBeNull();
+    await expect(restarted.readSessionForRestriction(request)).resolves.toBeNull();
     expect((await restarted.router.request('/auth/session', { headers })).status).toBe(401);
     expect(restarted.policy).not.toHaveProperty('sessionRevocationStore');
   });
 
   it('refuses session checks on a read error and lets the browser retry a failed logout', async () => {
     const store = { isRevoked: vi.fn(async () => false), revoke: vi.fn(async () => {}) };
-    const { login: handle, cookie, logoutEvents } = await login(store);
+    const { login: handle, cookie, logoutEvents, session } = await login(store);
     const headers = { cookie: `__Host-remote_session=${cookie}`, origin: PUBLIC_ORIGIN };
     const request = new Request(`${PUBLIC_ORIGIN}/ws/v1`, { headers });
     const logout = () => handle.router.request('/auth/logout', { headers, method: 'POST' });
     const unavailable = new Error('database unavailable');
     store.isRevoked.mockRejectedValue(unavailable);
 
+    await expect(handle.readSessionForRestriction(request)).resolves.toEqual({ status: 'unverified', session });
     await expect(handle.readSession(request)).resolves.toBeNull();
     await expect(handle.authorizeWebSocket(request)).resolves.toBeNull();
     expect((await handle.router.request('/auth/session', { headers })).status).toBe(503);
@@ -145,6 +150,9 @@ describe('createSiteLogin — POST /auth/logout and authorizeWebSocket', () => {
       purpose: 'operate-acquire', targetId: 'target', returnTo: '/',
     })).status).toBe(503);
     expect((await logout()).status).toBe(503);
+    store.isRevoked.mockClear();
+    await expect(handle.readSessionForRestriction(request)).resolves.toBeNull();
+    expect(store.isRevoked).not.toHaveBeenCalled();
     expect(store.revoke).not.toHaveBeenCalled();
     expect(logoutEvents).toHaveLength(1);
 
@@ -159,7 +167,7 @@ describe('createSiteLogin — POST /auth/logout and authorizeWebSocket', () => {
     expect(logoutEvents).toHaveLength(1);
   });
 
-  it('refuses an expired session on the WebSocket upgrade', async () => {
+  it('refuses an expired session on the WebSocket upgrade and on restriction reads', async () => {
     const { login: handle, cookie, setup } = await login();
     setup.clock.advance(8 * 60 * 60 * 1000 + 1);
 
@@ -170,6 +178,67 @@ describe('createSiteLogin — POST /auth/logout and authorizeWebSocket', () => {
         }),
       ),
     ).resolves.toBeNull();
+    await expect(handle.readSessionForRestriction(new Request(`${PUBLIC_ORIGIN}/stop`, {
+      headers: { cookie: `__Host-remote_session=${cookie}` },
+    }))).resolves.toBeNull();
+  });
+
+  it('returns an unverified restriction session when the store read times out', async () => {
+    const pending = Promise.withResolvers<boolean>();
+    const started = Promise.withResolvers<void>();
+    const store = { isRevoked: vi.fn(async () => false), revoke: vi.fn(async () => {}) };
+    const { login: handle, cookie, session } = await login(store);
+    store.isRevoked.mockImplementationOnce(() => {
+      started.resolve();
+      return pending.promise;
+    });
+    vi.useFakeTimers();
+    try {
+      const result = vi.fn();
+      const request = new Request(`${PUBLIC_ORIGIN}/stop`, { headers: { cookie: `__Host-remote_session=${cookie}` } });
+      void handle.readSessionForRestriction(request).then(result);
+      await started.promise;
+      await vi.advanceTimersByTimeAsync(1_999);
+      expect(result).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(result).toHaveBeenCalledWith({ status: 'unverified', session });
+    } finally {
+      pending.resolve(false);
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['logout', 'expiry'] as const)('refuses a restriction read when %s occurs during the store lookup', async (event) => {
+    const pending = Promise.withResolvers<boolean>();
+    const started = Promise.withResolvers<void>();
+    const store = { isRevoked: vi.fn(async () => false), revoke: vi.fn(async () => {}) };
+    const { login: handle, cookie, setup, session } = await login(store);
+    const headers = { cookie: `__Host-remote_session=${cookie}`, origin: PUBLIC_ORIGIN };
+    store.isRevoked.mockImplementationOnce(() => {
+      started.resolve();
+      return pending.promise;
+    });
+    const read = handle.readSessionForRestriction(new Request(`${PUBLIC_ORIGIN}/stop`, { headers }));
+    await started.promise;
+    if (event === 'logout') {
+      expect((await handle.router.request('/auth/logout', { headers, method: 'POST' })).status).toBe(303);
+      pending.resolve(false);
+    } else {
+      setup.clock.advance(session.expiresAt - setup.clock.now());
+      pending.reject(new Error('database unavailable'));
+    }
+    await expect(read).resolves.toBeNull();
+  });
+
+  it('refuses malformed and duplicate session cookies on restriction reads', async () => {
+    const { login: handle, cookie } = await login();
+    const request = (value: string) => new Request(`${PUBLIC_ORIGIN}/stop`, {
+      headers: { cookie: `__Host-remote_session=${value}` },
+    });
+    await expect(handle.readSessionForRestriction(request('malformed'))).resolves.toBeNull();
+    const duplicate = request(`${cookie}; __Host-remote_session=${cookie}`);
+    await expect(handle.readSessionForRestriction(duplicate)).resolves.toBeNull();
+    await expect(handle.readSession(duplicate)).resolves.toBeNull();
   });
 
   it.each(['isRevoked', 'revoke'] as const)('times out a stalled %s call and keeps the local revocation', async (method) => {

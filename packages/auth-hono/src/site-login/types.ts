@@ -186,6 +186,16 @@ export interface SiteLoginHandle {
   readonly policy: PublicSiteLoginPolicy;
   mount(root: Hono, routes?: SiteLoginMountSpec): void;
   readSession(request: Request): Promise<SiteLoginSession | null>;
+  /**
+   * Use only for actions that can only restrict access, such as an emergency stop.
+   * Never use for reading data, writing, granting, or reopening access.
+   * The host must verify owner identity and exact Origin before acting.
+   * Invalid, expired, duplicate, or known-revoked sessions return `null`.
+   * `verified` means the store reported no revocation or no store is configured.
+   * A store failure or timeout yields `unverified`, even for a signed-out cookie
+   * that has yet to expire if its revocation is unknown to this instance.
+   */
+  readSessionForRestriction(request: Request): Promise<{ status: 'verified' | 'unverified'; session: SiteLoginSession } | null>;
   authorizeWebSocket(request: Request): Promise<SiteLoginSession | null>;
   verifyExactOrigin(request: Request): boolean;
   /**
