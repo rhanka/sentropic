@@ -42,7 +42,7 @@ async function showing(key = 'bash', changes = {}, answersOff = false) {
 }
 
 it('offers exactly the complete requests in the examples, including invisible characters', async () => {
-  for (const key of ['bash', 'bashThatWidens', 'edit', 'write', 'webFetch', 'question']) {
+  for (const key of ['bash', 'bashThatWidens', 'edit', 'write', 'webFetch', 'question', 'twoQuestions', 'severalChoices']) {
     const expected = expectedCard(key);
     // The shared example carries the actual space and override alongside a typed escape.
     expected.target = expected.target.replaceAll('\u00a0', '\\u00a0').replaceAll('\u202e', '\\u202e');
@@ -131,6 +131,72 @@ it('each refusedByWorkstation gives its receipt, and leaves no file behind', asy
     expect(t.last(), name).toEqual(expected);
     expect(readdirSync(t.dir), name).toEqual(before);
   }
+});
+
+it.each(examples.questionForms)('publishes $name as one ordered answer file', async ({ card, multiSelect, answers }) => {
+  const ask = structuredClone(request(card));
+  if (multiSelect) ask.input.questions[0].multiSelect = true;
+  const t = await showing(card, { asks: [ask] });
+  const { requestId, argsDigest } = t.last();
+  expect(requestId).toBe(ask.id);
+  t.channel.withLease = async (_, publish) => {
+    publish();
+    expect(JSON.parse(readFileSync(t.path('answer'), 'utf8'))).toEqual({
+      v: 2, id: requestId, digest: argsDigest, decision: 'allow', answers,
+    });
+    renameSync(t.path('answer'), t.path('taken'));
+    return true;
+  };
+  await t.answer({ ...examples.answers[0].record, requestId, argsDigest, answers });
+  expect(t.last()).toEqual({ requestId, disposition: 'applied', reason: 'taken' });
+});
+
+it('keeps ambiguous or unknown question arguments on the terminal', () => {
+  const { input, ...ask } = request('twoQuestions');
+  const [first, second] = input.questions;
+  for (const questions of [
+    [first, { ...second, question: ' ' + first.question + ' ' }],
+    [first, { ...second, options: [second.options[0], { ...second.options[0], label: ' ' + second.options[0].label }] }],
+    [first, { ...second, options: [{ ...second.options[0], extra: true }] }],
+    [first, { ...second, extra: true }],
+    [{ ...first, multiSelect: true, options: [{ label: 'A, B', description: '' }, ...first.options] }],
+  ]) {
+    expect(details({ ...ask, input: { questions } }, '/work')?.exact).toBeUndefined();
+  }
+});
+
+it.each([
+  ['missing question', 'twoQuestions', [{ options: [0] }]],
+  ['extra question', 'question', [{ options: [0] }, { options: [0] }]],
+  ['duplicate index', 'severalChoices', [{ options: [0, 0] }]],
+  ['out-of-range index', 'severalChoices', [{ options: [0, 3] }]],
+  ['two single-choice options', 'question', [{ options: [0, 1] }]],
+  ['words on a command', 'bash', [{ options: [], words: 'Try this' }]],
+  ['options and words together', 'severalChoices', [{ options: [0], words: 'Try this' }]],
+  ['empty answer', 'question', [{ options: [] }]],
+  ['oversized text', 'question', [{ options: [], words: 'é'.repeat(4096) }]],
+] as const)('refuses %s before publication', async (_, card, answers) => {
+  const t = await showing(card);
+  const { requestId, argsDigest } = t.last();
+  const lease = vi.spyOn(t.channel, 'withLease');
+  await t.answer({ ...examples.answers[0].record, requestId, argsDigest, answers });
+  expect(t.last()).toEqual({ requestId, disposition: 'refused', reason: 'invalid-answer' });
+  expect(lease).not.toHaveBeenCalled();
+  expect(existsSync(t.path('answer'))).toBe(false);
+});
+
+it('retracts the v2 file when a v1-only plugin refuses it', async () => {
+  const t = await showing('question');
+  const record = answers.find((entry: any) => entry.card === 'question').record;
+  const result = t.answer(record);
+  await until(() => existsSync(t.path('answer')));
+  const file = JSON.parse(readFileSync(t.path('answer'), 'utf8'));
+  // The former hook will only rename a valid v1 file.
+  if (file.v === 1) renameSync(t.path('answer'), t.path('taken'));
+  await result;
+  expect(t.last()).toEqual({ requestId: record.requestId, disposition: 'refused', reason: 'not-taken' });
+  expect(existsSync(t.path('answer'))).toBe(false);
+  expect(existsSync(t.path('taken'))).toBe(false);
 });
 
 it('delivers every refusal after credit runs out, even with more than eight queued', async () => {
