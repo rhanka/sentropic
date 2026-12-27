@@ -2,9 +2,8 @@ import { scopedLaunchEnv } from "./scoped-temp.mjs";
 import { centralHttpRequest } from "./mcp-central-http.js";
 /** Lightweight auto-start. Spawn this installation with no conversation environment. */
 import { spawn, type ChildProcess } from "node:child_process";
-import { statSync } from "node:fs";
-import { userInfo } from "node:os";
-import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
+import { dirname, resolve } from "node:path";
+import { completeDaemonPath } from "./path-safety.js";
 // PORT-EDGE: inject (P8b)
 import { getH2aEntrypointPath, tryGetH2aPackageRoot } from "../inject-ports.js";
 import { centralMcpMarkerPath, readCentralClientMarker, readCentralMcpMarker, type CentralMcpMarker, type CentralMcpPathsOptions } from "./mcp-central-discovery.js";
@@ -15,29 +14,13 @@ import type { CentralEvictionOptions, CentralProbeOptions } from "./mcp-central.
 export function centralDaemonEnvironment(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   const filtered: NodeJS.ProcessEnv = {};
   for (const key of [
-    "PATH", "HOME", "XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME",
+    "HOME", "XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME",
     "XDG_STATE_HOME", "XDG_CACHE_HOME", "REMOTE_CLI_CONFIG_HOME", "TMPDIR",
     "LANG", "LC_ALL", "H2A_MCP_AUTHORITY", "DBUS_SESSION_BUS_ADDRESS", "H2A_VIBE_ENV_FILE",
     "H2A_MCP_CENTRAL_SYSTEMD_SCOPE", "H2A_MCP_CENTRAL_SYSTEMD_UNIT",
     "H2A_MCP_CENTRAL_QUIET_SCOPE_FALLBACK", "H2A_CENTRAL_MAX_OLD_SPACE_MB"
   ]) if (env[key] !== undefined) filtered[key] = env[key];
-  const uid = process.geteuid?.();
-  if (uid === undefined) return filtered;
-  let home = env.HOME;
-  if (!home || !isAbsolute(home)) {
-    try { home = userInfo().homedir; }
-    catch { return filtered; }
-  }
-  if (!isAbsolute(home) || home.includes(delimiter)) return filtered;
-  const entries = env.PATH?.split(delimiter) ?? [];
-  for (const bin of [join(home, ".local", "bin"), join(home, ".npm-global", "bin")]) {
-    if (entries.includes(bin)) continue;
-    try {
-      const info = statSync(bin);
-      if (info.isDirectory() && (info.uid === uid || info.uid === 0) && (info.mode & 0o022) === 0) entries.push(bin);
-    } catch { /* The optional bin directory is absent or inaccessible. */ }
-  }
-  if (entries.length) filtered.PATH = entries.join(delimiter);
+  filtered.PATH = completeDaemonPath(env);
   return filtered;
 }
 export async function ensureCentralForRoot(root: string, paths: CentralMcpPathsOptions & {
