@@ -25,7 +25,7 @@ PAGES_DB_SUITE = set -eu; mkdir -p /tmp/ws/packages; cp /repo/Makefile /tmp/ws/M
 	cp -a /site-header /tmp/ws/packages/site-header; cd /tmp/ws/packages/pages; rm -rf dist; npm ci --no-audit --no-fund; \
 	npm run build; exec node scripts/run-pages-tests.mjs --concurrency 1 --scope "$$SCOPE"
 
-.PHONY: check-pages-db-env test-pages-db
+.PHONY: test-pages-frame check-pages-db-env test-pages-db
 check-pages-db-env:
 	@case "$(ENV)" in *[!a-z0-9-]*) false;; test-?*|e2e-?*) ;; *) false;; esac || { echo 'A dedicated test ENV is required (ENV=test-...)' >&2; exit 1; }
 	@case "$(PAGES_TEST_APPARMOR)" in '') ;; unconfined) test -z "$${CI:-}";; *) false;; esac || { echo "PAGES_TEST_APPARMOR must be empty, or 'unconfined' outside CI" >&2; exit 1; }
@@ -71,3 +71,6 @@ test-pages-db: check-pages-db-env ## Run the Pages suites against a throwaway Po
 	[ "$$(total pass)" -gt 0 ] || { echo 'No test passed' >&2; exit 1; }; \
 	[ -n "$(strip $(SCOPE))" ] || [ "$$(total skipped)" = 2 ] || { echo "A full run skips exactly 2 tests, got $$(total skipped)" >&2; exit 1; }; \
 	echo "test-pages-db: $$(total pass) passed, $$(total skipped) skipped"
+
+test-pages-frame: ## Run the reader frame and comments browser tests
+	@$(MAKE) -C "$(dir $(PAGES_ROOT_MAKEFILE))" test-pages SCOPE=tests/artifact-frame.test.ts ENV="$(ENV)"

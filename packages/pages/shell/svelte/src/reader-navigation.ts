@@ -11,10 +11,12 @@ export type NavigationBinding = {
 export const NAVIGATE_TYPE = 'pages.navigate.v1';
 export const MAX_HASH_BYTES = 2048;
 
+export const OPEN_LINK_TYPE = 'pages.open-link.v1';
+export const MAX_LINK_LENGTH = 8192;
+
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const CONTROL = /[\u0000-\u001f\u007f-\u009f]/;
 const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
-const FIELDS: ReadonlySet<string> = new Set(['type', 'artifactId', 'hash']);
 
 type IncomingMessage = { source: unknown; origin: string; data: unknown };
 
@@ -45,12 +47,12 @@ function ownField(data: object, name: string): unknown {
   return descriptor.value;
 }
 
-function readFields(data: unknown): { type: unknown; artifactId: unknown; hash: unknown } | undefined {
+function readFields<Name extends string>(data: unknown, names: readonly Name[]): Record<Name, unknown> | undefined {
   if (!isPlainObject(data)) return;
   const keys = Reflect.ownKeys(data);
-  if (keys.length !== FIELDS.size) return;
-  for (const key of keys) if (typeof key !== 'string' || !FIELDS.has(key)) return;
-  return { type: ownField(data, 'type'), artifactId: ownField(data, 'artifactId'), hash: ownField(data, 'hash') };
+  if (keys.length !== names.length) return;
+  for (const key of keys) if (!(names as readonly unknown[]).includes(key)) return;
+  return Object.fromEntries(names.map((name) => [name, ownField(data, name)])) as Record<Name, unknown>;
 }
 
 function readHash(value: unknown): string | undefined {
@@ -65,7 +67,7 @@ function readHash(value: unknown): string | undefined {
 export function readNavigationRequest(event: IncomingMessage, binding: NavigationBinding): NavigationRequest | null {
   try {
     if (!boundToFrame(event, binding)) return null;
-    const fields = readFields(event.data);
+    const fields = readFields(event.data, ['type', 'artifactId', 'hash']);
     if (fields === undefined || fields.type !== NAVIGATE_TYPE) return null;
     const artifactId = fields.artifactId;
     if (typeof artifactId !== 'string' || !UUID.test(artifactId)) return null;
@@ -73,6 +75,27 @@ export function readNavigationRequest(event: IncomingMessage, binding: Navigatio
     return hash === undefined ? null : { artifactId, hash };
   } catch {
     return null; // hostile data: throwing getters, revoked proxies, trapping reflection
+  }
+}
+
+/**
+ * The address of a `pages.open-link.v1` request: an http(s) address of another site, without a name or a password,
+ * written as the browser reads it. null for anything else. The page can forge the request, so this is only an address
+ * the reader MAY open: the caller also needs a click.
+ */
+export function readLinkRequest(event: IncomingMessage, binding: NavigationBinding, siteHost: string): string | null {
+  try {
+    if (!boundToFrame(event, binding)) return null;
+    const fields = readFields(event.data, ['type', 'url']);
+    if (fields === undefined || fields.type !== OPEN_LINK_TYPE) return null;
+    if (typeof fields.url !== 'string' || fields.url.length > MAX_LINK_LENGTH) return null;
+    const url = new URL(fields.url);
+    if (url.href !== fields.url || (url.protocol !== 'https:' && url.protocol !== 'http:')) return null;
+    // The site and the published pages: their links keep to pages.navigate.v1, which asks first.
+    if (url.username || url.password || ('.' + url.hostname.replace(/\.$/, '')).endsWith('.' + siteHost)) return null;
+    return url.href;
+  } catch {
+    return null;
   }
 }
 
