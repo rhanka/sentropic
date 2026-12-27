@@ -111,7 +111,7 @@
     <Overlay {items} {hover} {pick} {active} anchors={[...anchors.values()]}/>
   {/if}
 {/snippet}
-<div class="reader-review" class:projected={!!active}>
+<div class="reader-review" class:projected={!!active} class:choosing={!!tool}>
   {#if tool}
     <Toolbar {tool} {change} {close} {invalid} drafting={!!pick}/>
   {/if}

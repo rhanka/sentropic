@@ -40,10 +40,10 @@
 - [x] Compare reader, server and mockup. Keep missing mutations and agent dispatch hidden.
 - [x] Preserve old pins and validate optional context, element coordinates and preview in D12.
 - [x] Integrate the shared selection modules into the isolated frame without changing CSP.
-- [ ] Provide keyboard controls, FR/EN labels, desktop panel and compact phone sheet.
+- [x] Provide keyboard controls, FR/EN labels, desktop panel and compact phone sheet.
 - [ ] Verify comments-d12-annotation.test.ts, artifact-frame.test.ts, reader-agent.test.ts and head-prefix.test.ts.
 - [ ] Check comments-ui.test.ts against PostgreSQL in CI. No local database or migration.
-- [ ] Inspect light and dark layouts at desktop and phone widths with fixture data.
+- [x] Inspect light and dark layouts at desktop and phone widths with fixture data.
 - [x] Prepare branch scope and local reader at 127.0.0.1:49162.
 - [x] Reuse the mockup DOM snapshot and table grid.
 - [x] Import blocks and text from 34b37c7ad7.
@@ -64,3 +64,4 @@
 - [x] Pass all 29 existing frame cases and three added reader cases.
 - [x] Keep plain comment bodies intact while escaping HTML delimiters in JSON.
 - [x] Test column creation, reload at 390 and 1024, removed rows, and compact thread replies.
+- [x] Use fa277cc800 geometry and verify English replies, resolution, reopening, text and lasso at two widths.
