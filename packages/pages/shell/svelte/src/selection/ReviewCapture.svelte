@@ -5,7 +5,7 @@
   import type { ReviewAnchor } from '../../../../core/src/review/anchor.ts';
   import type { ReaderRow, ReaderPost } from '../reader-comments.ts';
   import { locale, translate } from '../locale.ts';
-  import { selectionPort, type Item, type Pick, type SelectionPort, type Tool } from './port.ts';
+  import { selectionPort, type Box, type Item, type Pick, type SelectionPort, type Tool } from './port.ts';
   import { geometrySource, locate } from './geometry.ts';
   import { describeItem } from './labels.ts';
   import Toolbar from './Toolbar.svelte';
@@ -42,7 +42,18 @@
   const active = $derived(comments.find(row => row.threadId === selectedId)?.reviewAnchor);
   setContext('pages-panel', {
     number: (id: string) => threads.findIndex(row => row.threadId === id) + 1,
-    hover: (id?: string) => { hoveredId = id; },
+    hover: (id?: string) => { hoveredId = id; hover = undefined; },
+    highlight: (id: string) => !pick && !active && id === selectedId,
+    pin: (box: Box, key: string, size: { width: number; height: number }) => {
+      const path = anchors.get(key)?.elements[0].table?.path;
+      const target = path && items.find(item => item.path === path);
+      const edge = target ? target.box.left + target.box.width : box.left + box.width;
+      return {
+        left: Math.max(0, Math.min(size.width - 34, edge + 4)),
+        top: Math.max(0, Math.min(size.height - 30, box.top + Math.min(12, box.height / 2 - 14))),
+        width: 28, placement: 'outside',
+      };
+    },
     reveal: (key?: string) => {
       const handle = attached.findIndex(row => row.sectionKey === key);
       if (handle >= 0 && handle < 128) (enhanced ?? source)?.reveal(handle);
@@ -55,6 +66,8 @@
   $effect(() => {
     const base = source, node = frame;
     if (!base || !node) return;
+    const leave = () => { hover = undefined; };
+    node.addEventListener('pointerleave',leave);
     const connection = selectionPort(node,origin,base.release,message => {
       if (base.getPhase() !== 'bound') return;
       if (message.type === 'ready') {
@@ -66,7 +79,7 @@
       } else if (canWrite && tool) {
         invalid = message.type === 'invalid';
         if (message.type === 'cancel') closePanel();
-        if (message.type === 'hover') hover = { ...message.item, box: message.box };
+        if (message.type === 'hover' && !selectedId) hover = { ...message.item, box: message.box };
         if (message.type === 'pick') {
           hover = undefined;
           activeId = null;
@@ -77,6 +90,7 @@
     });
     const geometry = geometrySource(base,connection,node,() => anchors);
     return () => {
+      node.removeEventListener('pointerleave',leave);
       connection.close();
       port = enhanced = tool = pick = hover = undefined;
       items = [];
@@ -127,10 +141,10 @@
 <svelte:window onkeydown={keydown}/>
 {#snippet overlay()}
   {#if port}
-    <Overlay {items} {hover} {pick} {active} widen={() => editor?.step(1)} anchors={[...anchors.values()]}/>
+    <Overlay {items} hover={selectedId ? undefined : hover} {pick} {active} widen={() => editor?.step(1)}/>
   {/if}
 {/snippet}
-<div class="reader-review" class:projected={!!active || (!activeId && anchors.size > 0)} class:choosing={!!pick} class:drawing={tool === 'rect' || tool === 'lasso'}>
+<div class="reader-review" class:marked={threads.length > 0} class:choosing={!!pick}>
   {#if tool}
     <Toolbar {tool} {change} {invalid} drafting={!!pick}/>
     <span class="review-announcement" role="status">{hover ? describeItem(hover,$translate) : ''}</span>

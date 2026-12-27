@@ -28,6 +28,30 @@ const { metafile } = await build({
       });
       builder.onLoad({ filter: /\.svelte$/ }, async ({ path }) => {
         let source = await readFile(path, 'utf8');
+        if (path.endsWith('/@sentropic/design-system-svelte/dist/CommentLayer.svelte')) {
+          // Keep the published pin, reveal and collision handling. One thread
+          // gets one slot, even when two readers selected the same element.
+          const adaptations = [
+            ['<script>import { tick, untrack }', `<script>import { getContext } from "svelte";
+const pages = getContext("pages-panel");
+import { tick, untrack }`],
+            ['const key = thread.sectionKey ?? thread.threadId;', 'const key = thread.threadId;'],
+            ['sectionKey: key,', 'sectionKey: first.thread.sectionKey,'],
+            ['layoutPinBox(first.box, totalComments, isCluster, frameSize, framePinSlot)', 'pages.pin(first.box, first.thread.sectionKey, frameSize)'],
+            ['{@const opened = threadsFloat', `{#if pages.highlight(pin.id)}
+              <rect class="review-legacy-outline" x={pin.box.left} y={pin.box.top}
+                width={pin.box.width} height={pin.box.height} aria-hidden="true"/>
+            {/if}
+            {@const opened = threadsFloat`],
+            ['index={pin.primaryIndex}', `index={pin.primaryIndex}
+                onmouseenter={() => pages.hover(pin.id)} onmouseleave={() => pages.hover()}
+                onfocus={() => pages.hover(pin.id)} onblur={() => pages.hover()}`],
+          ];
+          for (const [before, after] of adaptations) {
+            if (!source.includes(before)) throw new Error('Recheck the Pages frame pins after updating the design system.');
+            source = source.replace(before, after);
+          }
+        }
         if (path.endsWith('/@sentropic/design-system-svelte/dist/Combobox.svelte')) {
           // The pinned component only supports local substring filtering and plain labels.
           const adaptations = [

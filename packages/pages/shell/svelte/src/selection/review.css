@@ -99,7 +99,18 @@
 }
 /* The DS flash is measured before the side pane resizes the frame. Our
    selected polygon or outline already follows the current viewport. */
-.reader-review.projected .st-review-layer__flash-rect {display:none}
+.reader-review .st-review-layer__flash-rect {display:none}
+.reader-review.marked iframe.published-page {width:calc(100% - 38px)}
+.reader-review .review-legacy-outline {stroke:var(--ink); stroke-width:1.5; fill:var(--wash)}
+.reader-review .st-review-layer__pin-slot button.st-review-pin {
+  background:var(--ink); color:var(--st-semantic-action-primaryText); border:0; padding:0;
+  border-radius:50%; width:28px; height:28px; box-shadow:none; font-size:13px;
+}
+.reader-review .st-review-pin > span {display:none}
+.reader-review button.st-review-pin::after {content:attr(data-pin-index)}
+.reader-review .st-review-layer__pin-slot button.st-review-pin:is(:hover,[data-active=true]) {
+  box-shadow:0 0 0 4px var(--wash)
+}
 .reader-review .reply .st-review-composer__send button {
   background:var(--ink); color:var(--st-semantic-action-primaryText); border-color:transparent
 }
