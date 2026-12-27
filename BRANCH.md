@@ -62,3 +62,4 @@
 - [x] Inspect the real reader on a table cell at 1440 and 390.
 - [x] Update accessible-name assertions for the localized published components.
 - [x] Pass all 29 existing frame cases and three added reader cases.
+- [x] Keep plain comment bodies intact while escaping HTML delimiters in JSON.

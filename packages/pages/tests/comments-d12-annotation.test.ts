@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createAnnotationRevision } from '@sentropic/comments';
-import { COMMENTS_CAPACITY } from '../server/comments/comments.ts';
+import { COMMENTS_CAPACITY, readerJson } from '../server/comments/comments.ts';
 import { ATTRIBUTION, BODY_CODEC, validateD1Creation } from '../server/comments/validate-d12.ts';
 const scope = { tenantId: 'pages-preprod', workspaceId: `personal:${'a'.repeat(64)}` };
 const pageId = '11111111-1111-4111-8111-111111111111';
@@ -95,4 +95,13 @@ test('reject wrong release, unchecked text, image, element, size and coordinate 
     assert.throws(() => validateD1Creation('annotation', annotation(text), ctx), /invalid-request/);
   }
   assert.throws(() => validateD1Creation('annotation', annotation('pin:1:' + JSON.stringify(selection())), ctx), /invalid-request/);
+});
+
+test('the reader escapes markup in JSON without altering stored plain text', async () => {
+  const original = { text: '</script><p>R&D</p>' };
+  const response = await readerJson(Response.json(original));
+  assert.equal(response.headers.get('x-content-type-options'), 'nosniff');
+  const wire = await response.text();
+  assert.doesNotMatch(wire, /[<>&]/);
+  assert.deepEqual(JSON.parse(wire), original);
 });
