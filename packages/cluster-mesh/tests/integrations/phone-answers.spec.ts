@@ -20,6 +20,17 @@ it('marks a French non-breaking space separately from a typed escape on the phon
   ] }]);
 });
 
+it('the existing phone parser accepts a single choice and declines expanded cards', () => {
+  for (const key of ['question', 'twoQuestions', 'severalChoices']) {
+    const ask = examples.cards[key].ask.asks[0];
+    const card = details(ask, '/work')!.exact!;
+    expect(JSON.parse(card.target)).toEqual(ask.input);
+    const parsed = askedOf(card.toolName, card.target, 'file', code => code);
+    if (key === 'question') expect(parsed?.options?.map(option => option.value)).toEqual(['0', '1', '2']);
+    else expect(parsed).toBeUndefined();
+  }
+});
+
 it.each(['cut', 'no receipt', 'lost link', 'unproved'])(
   'shows an unknown outcome in both languages and never resends the tap (%s)', async fault => {
     const { page } = examples.cards.bash;
