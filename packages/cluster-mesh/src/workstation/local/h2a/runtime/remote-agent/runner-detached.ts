@@ -184,6 +184,7 @@ export async function stopDetachedRunner(
 ): Promise<StopDetachedRunnerResult> {
   const before = readRemoteRunnerRecord(options);
   const worker = resolveDetachedRunnerIdentity(options, before);
+  const lockToken = worker?.token ?? before?.provenance?.token ?? (!before ? readRunnerLockOwner(options)?.token : undefined);
   const committed = durable?.() ?? {};
   const down = options.reason === "down";
   let revoked = 0;
@@ -213,7 +214,7 @@ export async function stopDetachedRunner(
     }
     withdraw();
   }
-  const outcome = await stopWorker(options, before, worker);
+  const outcome = await stopWorker(options, before, worker, lockToken);
   // The detached worker's stderr does not reach the person who typed down.
   const { response } = outcome;
   if (response?.ok === false && response.op === "stop" && response.reason === "handler-failed") {
@@ -247,21 +248,25 @@ export async function stopDetachedRunner(
 }
 
 async function stopWorker(
-  options: StopDetachedRunnerOptions, before: RemoteRunnerRecord | null, worker: LockRec | undefined
+  options: StopDetachedRunnerOptions, before: RemoteRunnerRecord | null, worker: LockRec | undefined,
+  lockToken: string | undefined
 ): Promise<StopDetachedRunnerResult> {
-  // The listener can already be bound while the address book is absent or stale.
+  if (!before && !lockToken) return { stopped: false, via: "none" };
+  // A listener can already be bound before publication; its lock token identifies it.
   const response = await sendRemoteRunnerControl(
     { ...options, timeoutMs: options.timeoutMs ?? REMOTE_RUNNER_STOP_TIMEOUT_MS },
-    { op: "stop", reason: options.reason }
+    { op: "stop", reason: options.reason, runnerId: before?.runnerId, lockToken }
   );
+  const unconfirmed = { stopped: false, via: "none", response } as const;
   if (response.ok && response.op === "stop" && response.running === false) {
+    if (before && response.runnerId !== undefined && response.runnerId !== before.runnerId) return unconfirmed;
     return { stopped: true, via: "socket", response };
   }
 
-  const unconfirmed = { stopped: false, via: "none", response } as const;
+  if (!response.ok && response.reason === "worker-mismatch") return unconfirmed;
   if (!before || !worker) return unconfirmed;
   const sameWorker = (identity: LockRec) => identity.pid === worker.pid && identity.token === worker.token &&
-    identity.boot === worker.boot && identity.ns === worker.ns && identity.start === worker.start;
+    identity.boot === worker.boot && identity.ns === worker.ns && identity.timeNs === worker.timeNs && identity.start === worker.start;
   const replaced = (address: RemoteRunnerRecord | null) => {
     if (address && (address.runnerId !== before.runnerId || address.pid !== worker.pid ||
         (address.provenance && !sameWorker(address.provenance)))) return true;
@@ -303,13 +308,12 @@ async function stopWorker(
     remoteControlLockPath(options.root),
     join(dirname(linkStatusFilePath(options.root)), ".lock")
   ];
-  const signalled = await signalBetweenWrites(worker, locks, () => {
+  const signalled = await signalBetweenWrites(worker, locks, () => killRunnerWorkerProcessGroup(pid, fallbackSignal, () => {
     const latest = readRemoteRunnerRecord(options);
     if (latest?.runnerId !== record.runnerId || latest.pid !== pid) return false;
     const current = resolveDetachedRunnerIdentity(options, latest);
-    if (!current || !sameWorker(current)) return false;
-    return killRunnerWorkerProcessGroup(pid, fallbackSignal);
-  });
+    return current !== undefined && sameWorker(current);
+  }));
   if ((signalled === false && response.ok) || replaced(readRemoteRunnerRecord(options))) return unconfirmed;
   if (!await endedWithin(worker, REMOTE_RUNNER_DEATH_WAIT_MS)) {
     return signalled === false ? unconfirmed : { stopped: false, via: "signal", response };

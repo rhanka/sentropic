@@ -385,7 +385,7 @@ export function runnerMayBeRunning(options: RemoteRunnerRecordOptions, cleanup?:
 /** The `{ op }` documents the control socket carries. No secrets, no shares. */
 export type RemoteRunnerControlRequest =
   | { readonly op: "status" }
-  | { readonly op: "stop"; readonly reason: string }
+  | { readonly op: "stop"; readonly reason: string; readonly runnerId?: string; readonly lockToken?: string }
   | { readonly op: "revoke-session"; readonly sid: string; readonly shareRevision?: string };
 
 export type RemoteRunnerControlResponse =
@@ -999,11 +999,15 @@ function groupIdOf(pid: number): number | undefined {
  * than signalled: no runner reached through a record may cost the caller its
  * own life (`refuseSelfSignal`).
  */
-export function killRunnerWorkerProcessGroup(pid: number | undefined, signal: NodeJS.Signals = "SIGKILL"): boolean {
+export function killRunnerWorkerProcessGroup(
+  pid: number | undefined, signal: NodeJS.Signals = "SIGKILL", stillWorker?: () => boolean
+): boolean {
   if (pid === undefined || !Number.isInteger(pid) || pid <= 1) return false;
   if (refuseSelfSignal(pid) !== null) return false;
   const ownGroup = groupIdOf(process.pid);
+  // The PID can still be reused between the final identity check and kill(2).
   if (ownGroup !== undefined && ownGroup !== pid && groupIdOf(pid) === pid) {
+    if (stillWorker && !stillWorker()) return false;
     try {
       process.kill(-pid, signal);
       return true;
@@ -1011,6 +1015,7 @@ export function killRunnerWorkerProcessGroup(pid: number | undefined, signal: No
       // Fall back to the worker alone.
     }
   }
+  if (stillWorker && !stillWorker()) return false;
   try {
     process.kill(pid, signal);
     return true;

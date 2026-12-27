@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process';
 import { endingWithService, findProgram, STOP_GRACE_MS, type ExitDecision, type ModuleLaunch, type ModuleSpec }
   from './module-process.js';
 import { LocalRefusal } from './server.js';
+import { completeDaemonPath } from './h2a/runtime/path-safety.js';
 
 type Env = Readonly<Record<string, string | undefined>>;
 
@@ -12,7 +13,8 @@ const STATUS_TIMEOUT_MS = 10_000;
  * `SENTROPIC_MESH_MESSAGING_NODE` chooses its Node: `path`, the default, as today, or `service`.
  */
 function h2a(env: Env, args: readonly string[], nodeArgs: readonly string[] = []): ModuleLaunch {
-  const command = findProgram('h2a', env.PATH);
+  const path = completeDaemonPath(env);
+  const command = findProgram('h2a', path);
   if (!command) throw new LocalRefusal('messaging-not-installed');
   const choice = env.SENTROPIC_MESH_MESSAGING_NODE ?? 'path';
   if (choice !== 'path' && choice !== 'service') throw new LocalRefusal('messaging-node-invalid');
@@ -20,11 +22,12 @@ function h2a(env: Env, args: readonly string[], nodeArgs: readonly string[] = []
     H2A_CENTRAL_WATCHDOG_TIMEOUT_MS: '5000',
     H2A_CENTRAL_WATCHDOG_MAX_FAILURES: '6',
     ...env,
+    PATH: path,
     H2A_MCP_CENTRAL: '1',
   };
   // The supervised central finds its own root. An inherited one could name another workspace.
   delete childEnv.H2A_ROOT;
-  const node = choice === 'service' ? process.execPath : findProgram('node', env.PATH);
+  const node = choice === 'service' ? process.execPath : findProgram('node', path);
   if (!node) throw new LocalRefusal('messaging-node-not-found');
   return { command: node, args: [...nodeArgs, command, ...args], env: childEnv };
 }
