@@ -1,228 +1,196 @@
-# Pages and Remote in one pod
+# Joint Remote and Pages release
 
-The overlays `joint-preprod` and `joint-prod` add this component to the overlay
-of their tier. The pod `remote` runs two containers from the same joint image,
-`remote` first and `pages` second.
-`tests/joint-manifests.test.ts` holds the closed list of what they add to Remote alone.
-
-- **Preprod only.** `joint-prod` is rendered and tested. Nobody applies it before the
-  owner opens Remote in production, and it needs more quota there too.
-- **Every release and every renewal of Remote now uses the joint tier.** The overlay
-  `preprod` removes Pages from the pod while the Service `pages` still points to it.
-- **Every roll cuts both functions** for some seconds. Release Pages with Remote's renewal.
-- **Rollout status waits for both containers.** The joint Service `remote` publishes
-  endpoints even when the pod is unready. The Service `pages` waits for pod readiness.
-  A failed `rollout status` does not mean Remote is down. Read `/functions` in both
-  containers and query Remote's public address directly.
-- Both containers share a network namespace and the pod's network policy, including
-  its PostgreSQL and port 443 egress. From Pages, port 9090 answers unauthenticated
-  health GETs only (`/livez`, `/startupz`, `/readyz`, `/readyz/control`, `/healthz/control`).
-  The same applies to the supervisor ports 9091 and 9092 (`/livez`, `/startupz`,
-  `/readyz`, `/functions`, `/heap`). Pages can read health and control state through
-  these endpoints and take no actions through them. This exposure is an accepted risk.
-- A compromised Pages container can reach Remote's public listener on localhost
-  8080 without going through Traefik. Remote's application authorization still
-  applies. When Remote restarts and releases 8080, a hostile Pages process can
-  bind it, receive public Remote traffic including session cookies and passkey
-  requests, and prevent Remote from binding on restart. The Remote Service
-  continues routing to the pod. Pages can also bind 9090 or 9091 whenever they are
-  free. This is a known limit of running both containers in one pod.
-  Pages cannot directly read Remote's projected credentials, process environment
-  or filesystem through its own mounts or process namespace. Neither container
-  receives a ServiceAccount token or shares a writable volume.
-- **Memory limits are 384Mi for Remote and 896Mi for Pages**, with worker heap
-  caps of 256 MB and 448 MB. Each container requests 128Mi. CPU limits are 500m
-  and 1000m, with requests of 100m and 50m, respectively. Pages-only memory use
-  under the 896Mi limit is unmeasured. Sample it during representative preprod
-  traffic, including uploads, while watching Pages for restarts.
-
-  ```bash
-  kubectl -n sentropic-apps-remote-preprod top pod -l app.kubernetes.io/name=remote --containers
-  ```
-- **Before applying any release of Remote**, ask the cluster who holds Pages:
-
-  ```bash
-  kubectl -n sentropic-apps-remote-preprod get service pages -o jsonpath='{.spec.selector}'
-  ```
-
-  If the answer names `remote`, use the joint render for renewals. Verify that
-  the Deployment lists `remote` then `pages`, each with its own name in
-  `JOINT_FUNCTIONS`. Use the plain render for the way back below.
+The joint overlays render one installation with Deployments `remote` and `pages`.
+Both use the same image digest. Each has one replica, `Recreate`, its own Service
+and readiness, a separate network namespace, and its own credentials. Combined
+limits are 1500m CPU and 1280Mi. Pages can reach its database, DNS, OIDC and object
+storage under its existing egress rules. Direct traffic between the pods is
+blocked. Traefik can reach Remote on 8080 and Pages on 8081. Public routes remain
+reachable through Traefik, and the health ports are local to each pod for checks.
 
 ## Before the roll
 
-stp-apps does this and what follows, with `bash`, in the terminal where the first block of
-`apps/pages/deploy/MOVE.md` (sentropic-apps) was pasted with `TIER=preprod`. It gives
-`NEW_NS`, `SENTROPIC`, `APPS`, `remove_pod`, `start_pages`, `check_home` and `public_mode`.
-
-**Before the first joint roll, line C of that file comes first**, because it reads the separate
-Deployment `pages`. It also ends the way back to the old home: the old Deployment, its routes and
-`pages_return` are deleted. The conductor accepted this on 22 December, since the content of
-preprod can be rebuilt. The rollback below keeps both functions on the same database.
+Use Bash in the operator terminal set up by [MOVE.md](https://github.com/rhanka/sentropic-apps/blob/main/apps/pages/deploy/MOVE.md)
+with `TIER=preprod`. This supplies `NEW_NS`, `SENTROPIC`, `APPS`, `SITE`,
+`start_pages`, `check_home` and `public_mode`. Finish the move through line C
+before taking over this release. Line C closes the return to the old namespace.
+Use this runbook for subsequent releases and Remote activation renewals.
+`joint-prod` is for rendering and qualification until the owner opens Remote
+in production and the tier has sufficient quota.
 
 ```bash
-cd "$SENTROPIC"                      # the merged commit that contains deploy/k8s/joint
-IMAGE_JOINT=sha256:...               # the joint image built from that same commit, not the one of line 2
-RELEASE='API_PORT=8768 UI_PORT=5168 MAILDEV_UI_PORT=1068 ENV=test-remote-joint'
-export REMOTE_OWNER_USER_ID=...      # as in the last activation of Remote
+cd "$SENTROPIC"
+IMAGE_JOINT=sha256:...               # qualified joint image
+RELEASE=(API_PORT=8768 UI_PORT=5168 MAILDEV_UI_PORT=1068 ENV=test-remote-joint)
+export REMOTE_OWNER_USER_ID=...      # from the activation receipt
 export REMOTE_PINNED_NODE_ID=...
 ROLLBACK_IMAGES="$HOME/remote-$TIER-before-joint.images"
+inspect_release() {
+  kubectl -n "$NEW_NS" get deployment remote pages \
+    -o jsonpath='{range .items[*]}{.metadata.name} {.spec.selector.matchLabels} {.spec.template.spec.containers[0].image} [{.spec.template.spec.containers[0].env[?(@.name=="JOINT_FUNCTIONS")].value}]{"\n"}{end}'
+}
+image_of() {
+  kubectl -n "$NEW_NS" get deployment "$1" -o jsonpath='{.spec.template.spec.containers[0].image}'
+}
+inspect_release
+kubectl -n "$NEW_NS" get resourcequota,limitrange
+kubectl -n "$NEW_NS" get networkpolicy -o yaml
+kubectl -n "$NEW_NS" get secret -o name pages-db pages-session pages-comments pages-admin pages-v1-s3
+kubectl -n "$NEW_NS" get secret pages-db -o go-template='{{range $name, $_ := .data}}{{$name}}{{"\n"}}{{end}}'
+```
+
+Check the following before proceeding.
+
+- Selectors are exactly `app.kubernetes.io/name: remote` and
+  `app.kubernetes.io/name: pages` on their respective Deployments. Both match
+  the live selectors. A plain apply can update both in place.
+- Preprod quota is at least 4 CPU, 3Gi limits memory, 1280Mi requests memory
+  and seven pods (request K1, item 7). The LimitRange must permit the Pages
+  CPU and memory limit-to-request ratios of 20 and 7. On 27 December it set
+  defaults only.
+- `pages-db` has `DATABASE_URL`, `PAGES_V0_IMPORT_COMPLETION_ID` and
+  `PAGES_V0_IMPORT_DIGEST`. PostgreSQL's platform policy admits Remote and
+  the existing Pages installation can reach PostgreSQL. The joint bundle
+  adds `joint-pages-to-postgres` for Pages on 5432 independently of the
+  platform policy. Check for extra policies granting ingress to either
+  application pod, since NetworkPolicies are additive.
+
+On the first roll Remote has no `JOINT_FUNCTIONS` and uses a digest from
+`sentropic-apps-remote`. Pages either has no `JOINT_FUNCTIONS` and uses
+`sentropic-apps-pages` (the 27 December preprod state), or has
+`JOINT_FUNCTIONS=pages` and uses `sentropic-apps-remote` (MOVE line 2).
+Record the verified full references once, in Remote/Pages order.
+
+```bash
+BEFORE=$(image_of remote) && PAGES_BEFORE=$(image_of pages) &&
+  (umask 077; set -o noclobber; printf '%s\n' "$BEFORE" "$PAGES_BEFORE" > "$ROLLBACK_IMAGES")
+```
+
+On the first and later renewals both Deployments already exist, show
+`[remote]` and `[pages]` respectively, and share a digest. Save that working
+joint digest separately and keep the original image pair
+for a return to standalone releases. Recover the original pair from the first
+roll's handoff if the file is missing. If the live state differs, stop before
+applying and identify the active Pages writer.
+
+```bash
+JOINT_BEFORE=$(image_of remote) && [ "$JOINT_BEFORE" = "$(image_of pages)" ] &&
+  PREVIOUS_JOINT=${JOINT_BEFORE##*@}
+```
+
+## Roll and check
+
+```bash
+REMOTE_DIGEST=$IMAGE_JOINT make -f packages/remote/Makefile render-remote-preprod TIER=joint-preprod "${RELEASE[@]}"
+BUNDLE=...                           # directory reported by Make
+kubectl apply --dry-run=server -f "$BUNDLE/rollout.yaml" -o yaml
+```
+
+Inspect the dry-run Deployments for one replica, `Recreate`, one container each,
+the same pinned image and the correct probes and credentials.
+Pause standalone Remote and Pages releases into this namespace before the
+joint apply. Use this bundle for renewals while it owns the release. It takes over
+`Deployment/pages`, `Service/pages`, `ConfigMap/pages-v0` (with its existing
+content hash), and policies `pages-egress` and `pages-traefik-ingress`. It
+replaces the ingress allowance for 8080/8081 with 8081 only. The platform
+continues to own routes `pages-site` and `pages-content`, their TLS Secrets,
+and Middleware `pages-content-permissions`.
+Existing Pages Secrets remain inputs. The standalone overlay has no other
+objects. Keep its old ReplicaSet for Kubernetes to garbage-collect as history.
+
+Run outside the backup window and when no Pages copy is running.
+
+```bash
+kubectl -n "$NEW_NS" delete job remote-migration --ignore-not-found --wait=true &&
+  kubectl apply --dry-run=server -f "$BUNDLE/migration.yaml" &&
+  kubectl apply -f "$BUNDLE/migration.yaml" &&
+  kubectl -n "$NEW_NS" wait --for=condition=complete job/remote-migration --timeout=600s &&
+  kubectl apply -f "$BUNDLE/rollout.yaml"
+```
+
+`Recreate` terminates the previous Pages pod before starting its replacement.
+Use the existing Deployment throughout. On expiry-only renewals with the same
+digest, only Remote rolls. Each rollout can be checked independently, including
+when the other one fails.
+
+```bash
 remote_public() {
   curl -sS --max-time 10 -H 'Accept: text/html' -o /dev/null \
     -w '%{http_code} %{redirect_url}\n' https://preprod.remote.sent-tech.ca/
 }
-
-kubectl -n "$NEW_NS" get secret -o name pages-db pages-session pages-comments pages-admin pages-v1-s3
-kubectl -n "$NEW_NS" get secret pages-db -o go-template='{{range $name, $_ := .data}}{{$name}}{{"\n"}}{{end}}'
-kubectl -n "$NEW_NS" get resourcequota
-kubectl -n "$NEW_NS" get limitrange -o yaml
-```
-
-Verify all five Secrets and the keys `DATABASE_URL`, `PAGES_V0_IMPORT_COMPLETION_ID`
-and `PAGES_V0_IMPORT_DIGEST`. Require a quota of at least `limits.cpu` 4, `limits.memory` 3Gi, `requests.memory`
-1280Mi and `pods` 7 (request K1, item 7). Stop if any check fails or the LimitRange
-rejects the container settings, including Pages' limit-to-request ratios of 20
-for CPU and 7 for memory. Preprod had defaults only on 27 December. A missing required
-Pages Secret blocks the Pages container while Remote can start. If `pages-db`
-or one of its keys is missing, the Pages checks can fail after startup.
-
-On the first roll, record the full live image references, in Remote/Pages order,
-before deleting the Pages Deployment. Inspect the settings alongside the images.
-
-```bash
-kubectl -n "$NEW_NS" get deployment remote pages \
-  -o jsonpath='{range .items[*]}{.metadata.name} {.spec.template.spec.containers[0].image} [{.spec.template.spec.containers[0].env[?(@.name=="JOINT_FUNCTIONS")].value}]{"\n"}{end}'
-```
-
-Require digest-pinned references. Remote must be on its last working plain
-release (Remote repository, `[]`). Pages can be standalone (Pages repository,
-`[]`, as in preprod on 27 December) or Pages-only joint (Remote repository,
-`[pages]`, after line 2). Save the references only after checking that output.
-
-```bash
-BEFORE=$(kubectl -n "$NEW_NS" get deployment remote -o jsonpath='{.spec.template.spec.containers[0].image}') &&
-  PAGES_BEFORE=$(kubectl -n "$NEW_NS" get deployment pages -o jsonpath='{.spec.template.spec.containers[0].image}') &&
-  (set -o noclobber; printf '%s\n' "$BEFORE" "$PAGES_BEFORE" > "$ROLLBACK_IMAGES")
-```
-
-Keep this file accessible to the next operator. On the first renewal after the
-roll and on later joint renewals, Remote already runs the joint image and there
-is no standalone Pages Deployment. Use the saved pair from before the first
-roll. If the file is missing, recover the exact pair from the first roll's
-handoff before proceeding. The live joint Remote image cannot boot in the plain
-overlay, which does not set `JOINT_FUNCTIONS`.
-
-## Roll
-
-```bash
-REMOTE_DIGEST=$IMAGE_JOINT make -f packages/remote/Makefile render-remote-preprod TIER=joint-preprod $RELEASE
-BUNDLE=...                           # the directory printed by the last line
-kubectl apply --dry-run=server -f "$BUNDLE/migration.yaml" -f "$BUNDLE/rollout.yaml"
-kubectl -n "$NEW_NS" delete job remote-migration --ignore-not-found --wait=true
-kubectl apply -f "$BUNDLE/migration.yaml" &&
-  kubectl -n "$NEW_NS" wait --for=condition=complete job/remote-migration --timeout=600s
-```
-
-Never while a Pages copy runs: the Job fails if another schema changes meanwhile.
-Expected: no error, then `condition met`. Otherwise stop: nothing has changed for users.
-On the first roll, stop standalone Pages before applying the joint bundle so
-only one Pages can write at a time. On joint renewals, `remove_pod` finds no
-standalone Pages pod, and `Recreate` stops the previous joint pod first.
-
-```bash
-remove_pod && kubectl apply -f "$BUNDLE/rollout.yaml" &&
-  kubectl -n "$NEW_NS" rollout status deployment/remote --timeout=180s
-```
-
-After the rollout, or if the wait times out, check each function:
-
-```bash
-kubectl -n "$NEW_NS" exec deployment/remote -c remote -- node -e \
-  'fetch("http://127.0.0.1:9091/functions").then((r) => r.text()).then(console.log)'
-kubectl -n "$NEW_NS" exec deployment/remote -c pages -- node -e \
-  'fetch("http://127.0.0.1:9092/functions").then((r) => r.text()).then(console.log)'
-kubectl -n "$NEW_NS" exec -i deployment/remote -c pages -- node --input-type=module - on remote \
-  < "$APPS/apps/pages/deploy/check-home.mjs"
-public_mode
-remote_public
-```
-
-Expected: `successfully rolled out`; `pages` and `remote` both `serving`, without restarts
-(after one, `lastRestart` gives its cause: `failure`, `memory`, `silence` or `start`);
-every check `yes`; public Pages returns `401` and public Remote returns `302`
-to `https://preprod.remote.sent-tech.ca/auth/login`. If Remote is `locked`, the owner unlocks it as usual,
-then read `/functions` again until it says `serving`: a locked Remote also looks ready.
-If Pages is unready while Remote serves, check the Pages status and events:
-
-```bash
-kubectl -n "$NEW_NS" describe pod -l app.kubernetes.io/name=remote
-kubectl -n "$NEW_NS" logs deployment/remote -c pages --tail=100
-remote_public
-```
-
-Remote's signed-out page should redirect to `/auth/login`. Pages stays out of
-its Service until the pod is ready. Restore any missing Pages Secret or key
-and rerun both checks. If Pages already started with incorrect Secret values,
-restart the pod during the maintenance window after correcting the Secret and
-confirming that the activation is still valid. A pod replacement briefly
-interrupts Remote. For an expired activation, render a fresh joint bundle.
-
-```bash
-kubectl -n "$NEW_NS" rollout restart deployment/remote
+check_function() {
+  kubectl -n "$NEW_NS" exec "deployment/$1" -c "$1" -- node -e \
+    'fetch("http://127.0.0.1:" + process.argv[1] + "/functions").then(async r => {
+      if (!r.ok) process.exitCode = 1;
+      console.log(await r.text());
+    }).catch(() => { process.exitCode = 1; })' "$2"
+}
 kubectl -n "$NEW_NS" rollout status deployment/remote --timeout=180s
+kubectl -n "$NEW_NS" rollout status deployment/pages --timeout=180s
+check_function remote 9091
+check_function pages 9092
+check_home "$NEW_NS" pages on remote
+remote_public
+public_mode                           # https://preprod.pages.sent-tech.ca/upload/publish
 ```
 
-Repeat the function and public address checks after the restart. If Pages still
-fails its checks, use the way back.
+Expect each function alone, `serving` without restarts, and every home check
+`yes`. An owner must unlock Remote if it reports `locked`. Public Remote
+returns 302 to `https://preprod.remote.sent-tech.ca/auth/login` and public Pages
+returns 401. If Pages stalls, inspect
+`kubectl -n "$NEW_NS" describe pod -l app.kubernetes.io/name=pages` and
+`kubectl -n "$NEW_NS" logs deployment/pages --tail=100`. Correct any missing
+keys and restart only Pages if its environment must be reloaded. Check Remote's
+public address independently. Sample Pages RSS and restarts during uploads in
+preprod, for example with `kubectl -n "$NEW_NS" top pod -l app.kubernetes.io/name=pages --containers`.
 
-## Preprod rehearsal: Pages not ready on purpose, Remote still answers through its public address
+## Rehearsal: Pages stopped on purpose, Remote still answers
 
-Start after both functions pass the rollout checks. The patch and its undo each
-cause a `Recreate` rollout. Public Pages is down from the first replacement
-until Pages is ready after the undo. Remote is briefly interrupted during each
-replacement. Keep the undo block ready and run it even if a check fails.
+Use a preprod maintenance window and keep the undo command ready. Wait until
+there are no Pages pods, then check that the Pages public address is unavailable
+and Remote still returns the same 302. Run the undo even if a check fails.
 
 ```bash
-NEW_NS=sentropic-apps-remote-preprod
-kubectl -n "$NEW_NS" patch deployment/remote --type=strategic \
-  -p '{"spec":{"template":{"spec":{"containers":[{"name":"pages","readinessProbe":{"httpGet":{"path":"/readiness-rehearsal"}}}]}}}}'
-kubectl -n "$NEW_NS" rollout status deployment/remote --timeout=90s
-kubectl -n "$NEW_NS" get pod -l app.kubernetes.io/name=remote \
-  -o jsonpath='{range .items[*].status.containerStatuses[*]}{.name}={.ready}{"\n"}{end}'
-for service in remote pages; do
-  kubectl -n "$NEW_NS" get endpointslice -l "kubernetes.io/service-name=$service" \
-    -o jsonpath='{range .items[*].endpoints[*]}{.targetRef.name}={.conditions.ready}{"\n"}{end}'
-done
+kubectl -n "$NEW_NS" scale deployment/pages --replicas=0 &&
+  kubectl -n "$NEW_NS" wait --for=delete pod -l app.kubernetes.io/name=pages --timeout=180s
+kubectl -n "$NEW_NS" get pod -l app.kubernetes.io/name=pages
 public_mode
 remote_public
 ```
 
-Expected for the replacement pod: rollout wait times out, `remote=true` and
-`pages=false`. The Remote EndpointSlice reports a ready endpoint. The Pages
-EndpointSlice has no ready endpoint and public Pages is unavailable.
-The public Remote request returns HTTP 302
-to `https://preprod.remote.sent-tech.ca/auth/login`.
-
-Undo the rehearsal and repeat the rollout checks:
+Undo the stop, then repeat the checks.
 
 ```bash
-kubectl -n "$NEW_NS" patch deployment/remote --type=strategic \
-  -p '{"spec":{"template":{"spec":{"containers":[{"name":"pages","readinessProbe":{"httpGet":{"path":"/readyz"}}}]}}}}'
-kubectl -n "$NEW_NS" rollout status deployment/remote --timeout=180s
+kubectl -n "$NEW_NS" scale deployment/pages --replicas=1 &&
+  kubectl -n "$NEW_NS" rollout status deployment/pages --timeout=180s
+check_function pages 9092
+check_home "$NEW_NS" pages on remote
 public_mode
 remote_public
 ```
 
-## Way back: one function per pod
+## Way back
 
-About two minutes. Same database and same files, so nothing is lost. Remote's links are
-cut once more. **Never `kubectl rollout undo`**: it brings back an activation whose expiry
-may have passed. The rendering issues a new one.
+Use a fresh activation, never `kubectl rollout undo`. Keep the current database,
+files and routes. If the first renewal fails and the previous joint release
+was healthy, use its saved digest. `Recreate` protects the existing Pages
+Deployment even if the failed apply only updated one Deployment. A failed
+migration must be resolved before any rollout.
 
-Use the full image references saved before the first joint roll, even if that
-roll failed after deleting `deployment/pages`. Select the Pages overlay by the
-recorded repository. Stop before applying anything if either reference is
-missing or invalid.
+```bash
+REMOTE_DIGEST=${PREVIOUS_JOINT:?missing prior joint digest} make -f packages/remote/Makefile render-remote-preprod TIER=joint-preprod "${RELEASE[@]}"
+BUNDLE=...                           # fresh bundle using the prior joint digest
+kubectl apply --dry-run=server -f "$BUNDLE/rollout.yaml" &&
+  kubectl apply -f "$BUNDLE/rollout.yaml"
+```
+
+Run both rollout and public checks again.
+
+To return to the pre-joint releases after a first roll, partial apply, or
+renewal, use the saved pair. Render the plain Remote bundle with the saved
+plain image. Select the external Pages overlay by its saved image repository.
+Run the blocks in order and stop if a command in an `&&` chain fails before
+retrying. Do not rerun the migration for an image rollback.
 
 ```bash
 read_rollback_images() {
@@ -236,26 +204,32 @@ read_rollback_images() {
   esac
   [[ ${PAGES_BEFORE##*@} =~ ^$digest$ ]]
 }
-
 read_rollback_images &&
-  REMOTE_DIGEST=${BEFORE##*@} make -f packages/remote/Makefile render-remote-preprod TIER=preprod $RELEASE
+  REMOTE_DIGEST=${BEFORE##*@} make -f packages/remote/Makefile render-remote-preprod TIER=preprod "${RELEASE[@]}"
 ```
 
-After a successful render, use the bundle it printed.
+```bash
+BUNDLE=...                           # fresh plain bundle
+kubectl apply --dry-run=server -f "$BUNDLE/rollout.yaml" &&
+  kubectl apply -f "$BUNDLE/rollout.yaml" &&
+  kubectl -n "$NEW_NS" rollout status deployment/remote --timeout=180s &&
+  start_pages "$PAGES_OVERLAY" on "${PAGES_BEFORE##*@}" &&
+  check_home "$NEW_NS" pages on remote
+```
+
+`start_pages` waits for the joint Pages pod to disappear before applying the
+standalone render, and restores the standalone ingress policy in place. It
+accepts the same templates on a retry if Pages was already stopped. Verify the
+platform's pre-existing PostgreSQL ingress allowance for standalone Pages
+before removing the joint policy.
 
 ```bash
-BUNDLE=...                           # the directory printed by the last line
-kubectl apply -f "$BUNDLE/rollout.yaml" &&
-  kubectl -n "$NEW_NS" rollout status deployment/remote --timeout=180s &&
-  start_pages "$PAGES_OVERLAY" on "${PAGES_BEFORE##*@}" && check_home "$NEW_NS" pages on remote
+kubectl -n "$NEW_NS" delete networkpolicy joint-pages-to-postgres --ignore-not-found
+check_home "$NEW_NS" pages on remote
 public_mode
 remote_public
 ```
 
-The plain rollout removes the second container and restores readiness gating
-on the Remote Service. Then Pages starts in its own pod and its Service
-selects that pod again. The migration is not run again.
-
-Expected: `successfully rolled out` twice, every check `yes`, public Pages returns
-`401`, and public Remote returns `302` to `https://preprod.remote.sent-tech.ca/auth/login`.
-If only Pages fails, repeat `start_pages` with the same overlay and recorded digest.
+Return ownership of the five Pages objects to the standalone release once the
+checks pass. If PostgreSQL checks fail after removal, restore just the
+`joint-pages-to-postgres` policy from the joint bundle before handoff.
