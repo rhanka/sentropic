@@ -1,5 +1,5 @@
-# Traefik also reaches Pages. 9091 stays out of the policy, like 9090: only the kubelet
-# reads it.
+# Traefik also reaches Pages. The pod policy leaves admin and probe ports
+# 9090, 9091 and 9092 closed to other pods.
 - op: add
   path: /spec/ingress/0/ports/-
   value: { protocol: TCP, port: 8081 }
