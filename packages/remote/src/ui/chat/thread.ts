@@ -11,6 +11,7 @@ import type { Block, Message, Permission, Tool } from './model.ts';
 import { askedOf, requestOf } from './request.ts';
 
 export interface Reading {
+  readonly revision?: unknown;
   readonly messages: readonly Message[];
   /** The one who answers: « Claude ». Empty when unknown. */
   readonly agent: string;
@@ -24,6 +25,11 @@ export interface Reading {
   /** What became of an answer that was given here. */
   readonly given?: (request: Permission) => Given | undefined;
 }
+
+export type RequestBlock = Extract<ChatBlock, { type: 'permission' }> & {
+  readonly delivery?: MessageKey;
+  readonly expiresAt?: number;
+};
 
 // How a turn ended, when that needs a word.
 const ENDS = new Map<string, MessageKey>([
@@ -115,12 +121,14 @@ export function threadView(parent: HTMLElement, older: (byHand: boolean) => void
   function permissionOf(message: Message, block: Permission, agent: string): ChatBlock {
     const waits = reading!.requests.includes(block);
     // Told again, a request has another card: it is a new one, also under the finger.
-    const id = number([message.key, block.key, block.card?.approvalId].join(' '));
+    const id = number(JSON.stringify([message.key, block.key, block.card?.approvalId, block.card?.argsDigest,
+      block.expiresAt, reading!.revision]));
     const { value: chosen, said = [], open = true, lost = false } = reading!.given?.(block) ?? {};
     const who = agent || t(doc, 'chat.agent');
     const shown = {
       type: 'permission', id, toolCallId: id, toolName: block.tool, choices: [], controlled: true, cancelValue: null, disabled: true,
-      detail: '', target: '', ...(said.length ? { status: t(doc, said, { agent: who }) } : {}),
+      detail: '', target: '', expiresAt: block.expiresAt,
+      ...(said.length ? { status: t(doc, said, { agent: who }), delivery: said[0] } : {}),
     } as const;
     if (!waits) return { ...shown, labels: { title: '', fallbackAction: '' } };
     // The workstation knows that the agent waits, and not for what. It then gives the reason of the agent as it is.
@@ -167,7 +175,8 @@ export function threadView(parent: HTMLElement, older: (byHand: boolean) => void
       // The answer that has not begun is the pulse of the agent. A silent turn is nothing to read.
       if (!blocks.length && !active && !message.gap && !ENDS.has(message.end ?? '')) return [];
       const notice = message.gap ? 'chat.gap' : undefined;
-      const from = [message.version, notice, active, agent, localeOf(doc), JSON.stringify(blocks.map((block) => block.type === 'permission' ? asks(block) : 0))].join();
+      const from = [message.version, notice, active, agent, localeOf(doc), next.revision,
+        JSON.stringify(blocks.map((block) => block.type === 'permission' ? asks(block) : 0))].join();
       const before = drawn.get(message.key);
       const now = before?.from === from ? before : { from, message: messageOf({ ...message, blocks }, active, agent, notice) };
       kept.set(message.key, now);

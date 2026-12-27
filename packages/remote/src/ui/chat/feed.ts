@@ -240,7 +240,9 @@ export function conversationFeed({ sid, fetcher, changed, receipt }: Options) {
     get older() { return older(); },
     get capabilities() { return (incoming ?? live).capabilities; },
     /** Whether this request can be answered here: the workstation shows its requests whole and takes the answers, and the site has this handle. */
-    takes: ({ card }: Permission) => card !== undefined && handles.has(card.approvalId) &&
+    takes: ({ card, expiresAt }: Permission) => card !== undefined && handles.has(card.approvalId) &&
+      !!card.approvalId.trim() && /^[a-f0-9]{64}$/i.test(card.argsDigest) &&
+      Number.isSafeInteger(word?.revision) && Number(word?.revision) >= 0 && Number.isFinite(expiresAt) && expiresAt > Date.now() &&
       word?.completePermissionContext === QUALIFIED && word.permissionResponse === QUALIFIED,
     /** The last turns are on their way: they show in one drawing. */
     get reading() { return incoming !== undefined; },

@@ -36,6 +36,7 @@
 - [ ] Check real signed-in phone and full CI at integration.
 
 ## Plan / Todo (lot-based)
+- [x] Validate live handles and cancel pending control acquisition on a revision change. Pass 29 feed tests.
 - [x] Mount the typed session with ChatThread and ChatTimeline and dispose it on session change.
 - [x] Show turns, tool results, exact arguments and user actions without editing read-only drafts.
 - [x] Use one responsive composer with IME handling and read-only session metadata.
