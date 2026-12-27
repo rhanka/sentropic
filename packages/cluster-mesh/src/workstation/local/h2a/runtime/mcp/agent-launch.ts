@@ -1,4 +1,4 @@
-import { isSystemTempPath, NO_HOST_TEMP_POLICY, scopedLaunchEnv } from "../scoped-temp.mjs";
+import { assertWorkPath, canonicalWorkPath, isSystemTempPath, NO_HOST_TEMP_POLICY, pathWithin, scopedLaunchEnv, scopedTempPath, workspaceRoot } from "../scoped-temp.mjs";
 import { digest as argumentsDigest } from "../handover/wire.js";
 import {
   MutationLockUnavailableError,
@@ -15,9 +15,10 @@ import type { LaneScopeRequestPort as LaneScopeRequest } from "../../inject-port
 // PORT-EDGE: inject (P8b)
 import { getH2aEntrypointPath } from "../../inject-ports.js";
 import { spawn, type SpawnSyncOptionsWithStringEncoding, type SpawnSyncReturns } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { accessSync, appendFileSync, closeSync, constants, existsSync, fstatSync, mkdirSync, openSync, readFileSync, realpathSync, statSync, type Stats } from "node:fs";
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { homedir } from "node:os";
 
 import { isOsTemporaryPath } from "../path-safety.js";
 import { WORKSPACE_OUTSIDE_STARTUP_CODE, workspaceOutsideStartupMessage } from "./workspace-scope.js";
@@ -678,6 +679,48 @@ function stripCallerWorkspaceEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return rest;
 }
 
+export function resolveCentralCliPath(request: H2aRunRequest, env: NodeJS.ProcessEnv, requesterPath?: string) {
+  const path = requesterPath ?? env.PATH;
+  const dirs = path ? path.split(delimiter).map(dir => resolve(request.workspace, dir)) : [];
+  if (requesterPath === undefined) {
+    const home = env.HOME && isAbsolute(env.HOME) ? env.HOME : homedir();
+    dirs.push(join(home, ".local", "bin"), join(home, ".npm-global", "bin"));
+  }
+  const search = [...new Set(dirs)];
+  const launchPath = search.join(delimiter);
+  if (search.some(dir => isExecutableFile(join(dir, request.profile)))) return { launchPath };
+  return { failure: { state: "not-started", launchId: request.name, code: "cli-command-not-found", retrySafe: true,
+    error: `${request.profile}: command not found (searched: ${launchPath || "(no directories)"})` } };
+}
+
+function outsideSystemTemp(path: string | undefined): string | undefined {
+  if (!path || !isAbsolute(path) || isSystemTempPath(path)) return;
+  const canonical = canonicalWorkPath(path);
+  if (!isSystemTempPath(canonical)) return canonical;
+}
+
+function agentLaunchEnv(env: NodeJS.ProcessEnv, cwd: string, request: H2aRunRequest) {
+  if (request.profile !== "muse") return scopedLaunchEnv(env, cwd, request.name);
+
+  // The runtime scopes temp again when it spawns Muse. Pass the external base
+  // through the scratchpad contract so both stages use it, including outer isolation.
+  const repo = workspaceRoot(cwd);
+  const scratchpad = outsideSystemTemp(env.H2A_SESSION_SCRATCHPAD);
+  if (scratchpad && !pathWithin(repo, scratchpad) && !pathWithin(repo, scopedTempPath(cwd, request.name, scratchpad))) {
+    return scopedLaunchEnv({ ...env, H2A_SESSION_SCRATCHPAD: scratchpad }, cwd, request.name);
+  }
+
+  const usableHome = outsideSystemTemp(env.HOME);
+  const parent = usableHome && !pathWithin(repo, usableHome) ? usableHome : dirname(repo);
+  const workspaceKey = createHash("sha256").update(repo).digest("hex");
+  const external = join(parent, ".h2a-muse-scratch", workspaceKey);
+  if (assertWorkPath(external) !== external || pathWithin(repo, external) ||
+      pathWithin(repo, scopedTempPath(cwd, request.name, external))) {
+    throw new Error(`h2a_run: Muse scratchpad must be outside the workspace (${repo})`);
+  }
+  return scopedLaunchEnv({ ...env, H2A_SESSION_SCRATCHPAD: external }, cwd, request.name);
+}
+
 export function executeH2aRunWithSpawn(
   request: H2aRunRequest,
   spawn: (command: string, args: string[], options: SpawnSyncOptionsWithStringEncoding) =>
@@ -704,7 +747,7 @@ export function executeH2aRunWithSpawn(
       encoding: "utf8",
       stdio: ["pipe", "pipe", "pipe"],
       shell: false,
-      env: { ...spawnEnv, ...scopedLaunchEnv(spawnEnv, invocation.cwd, request.name), H2A_RUN_LAUNCH_TOKEN: launchToken },
+      env: { ...spawnEnv, ...(!alreadySpawned ? agentLaunchEnv(spawnEnv, invocation.cwd, request) : {}), H2A_RUN_LAUNCH_TOKEN: launchToken },
       // Readiness + paste + activity + native RPCs + cleanup (agy includes start serialization queue).
       timeout: request.profile === "codex" || request.profile === "muse" ? 270_000 : request.profile === "agy" ? MCP_AGY_LAUNCH_BUDGET_MS : 180_000,
       maxBuffer: 1_048_576,
@@ -835,10 +878,11 @@ export async function executeH2aRunWithAsyncSpawn(
   spawnRuntime: typeof spawn = spawn,
   runtimeBudgetMs = launchBudgetMs(request),
   environment: NodeJS.ProcessEnv = process.env,
+  launchPath?: string,
 ): Promise<Record<string, unknown>> {
+  const baseEnv = stripCallerWorkspaceEnv(launchPath === undefined ? environment : { ...environment, PATH: launchPath });
   const invocation = buildH2aRunInvocation(request);
   const launchToken = request.launchAuthority?.token ?? randomUUID();
-  const baseEnv = stripCallerWorkspaceEnv(environment);
   const attestation = request.profile === "agy" && request.callerWorkspace
     ? issueCallerWorkspaceAttestation({ launchToken, launchId: request.name, profile: request.profile, workspace: request.workspace, callerWorkspace: request.callerWorkspace, env: baseEnv })
     : undefined;
@@ -847,12 +891,17 @@ export async function executeH2aRunWithAsyncSpawn(
     H2A_LANE_CONDUCTOR: request.delegation?.delegatorInstance,
     ...(attestation ? { H2A_RUN_CALLER_WORKSPACE_TOKEN: attestation.token } : {}),
   }, invocation.args[0] ?? "");
-  const laneEnv = { ...spawnEnv, ...scopedLaunchEnv(spawnEnv, invocation.cwd, request.name), H2A_RUN_LAUNCH_TOKEN: launchToken };
   let result: { status: number | null; signal?: NodeJS.Signals; stdout: string; stderr: string; timedOut: boolean };
   try {
+    const laneEnv: NodeJS.ProcessEnv = { ...spawnEnv, ...agentLaunchEnv(spawnEnv, invocation.cwd, request), H2A_RUN_LAUNCH_TOKEN: launchToken };
+    // The scope adapter uses PATH to start systemd-run. Apply the chosen PATH
+    // inside the verified lane so it can only affect the agent launch.
+    const scopedInvocation = launchPath !== undefined
+      ? { command: "/usr/bin/env", args: [`PATH=${laneEnv.PATH}`, invocation.command, ...invocation.args],
+          env: { ...laneEnv, PATH: environment.PATH } }
+      : { command: invocation.command, args: invocation.args, env: laneEnv };
     const child = spawnRuntime === spawn
-      ? await placeLaneInOwnScope({ runId: request.name, incarnation: launchToken, command: invocation.command,
-          args: invocation.args, cwd: invocation.cwd, env: laneEnv })
+      ? await placeLaneInOwnScope({ runId: request.name, incarnation: launchToken, cwd: invocation.cwd, ...scopedInvocation })
       : spawnRuntime(invocation.command, invocation.args, {
           cwd: invocation.cwd, shell: false, stdio: ["pipe", "pipe", "pipe"], env: laneEnv,
         });

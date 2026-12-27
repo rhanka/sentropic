@@ -39,6 +39,8 @@ export type CentralMcpAttachment = {
   host: SupportedCentralHost;
   flags: Record<string, string>;
   env: Record<string, string>;
+  /** Kept separate from the central session environment. */
+  launchPath?: string;
   resume?: boolean;
   expectedInstance?: string;
   lazy?: boolean;
@@ -80,6 +82,7 @@ export function captureCentralAttachment(root: string, workspace: string, flags:
   if (!isSupportedCentralHost(flags.host)) throw new Error("unsupported central attachment host");
   return {
     version: 2, id: randomUUID(), root, workspace, host: flags.host, shimProcessIdentity: currentIdentity(),
+    ...(env.PATH === undefined ? {} : { launchPath: env.PATH }),
     ...(isEphemeralAutoOpen(flags, env) ? { lazy: true } : {}),
     flags: Object.fromEntries(Object.entries(flags).filter(([key]) => FLAGS.has(key) && !(flags.host === "claude" && key === "wake"))),
     env: Object.fromEntries(CENTRAL_ATTACHMENT_ENV.flatMap(key => env[key] === undefined ? [] : [[key, env[key]!]]))
@@ -94,6 +97,7 @@ export function parseCentralAttachment(encoded: string, root: string): CentralMc
       !value.env || typeof value.env !== "object" || Array.isArray(value.env)) throw new Error("invalid central attachment context or unsupported state root");
   for (const [key, v] of Object.entries(value.flags)) if (!FLAGS.has(key) || typeof v !== "string") throw new Error("unsupported central attachment flag");
   for (const [key, v] of Object.entries(value.env)) if (!(CENTRAL_ATTACHMENT_ENV as readonly string[]).includes(key) || typeof v !== "string" || v.includes("\0")) throw new Error("unsupported central attachment environment");
+  if (value.launchPath !== undefined && (typeof value.launchPath !== "string" || value.launchPath.includes("\0"))) throw new Error("invalid central attachment launch PATH");
   if (value.flags.host !== value.host) throw new Error("central attachment host mismatch");
   const hasPresenceEnv = Boolean(
     value.env.H2A_NATIVE_PRESENCE_NAME ||
