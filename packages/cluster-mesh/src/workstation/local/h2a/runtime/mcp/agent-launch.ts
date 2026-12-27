@@ -1,4 +1,4 @@
-import { isSystemTempPath, NO_HOST_TEMP_POLICY, scopedLaunchEnv } from "../scoped-temp.mjs";
+import { canonicalWorkPath, isSystemTempPath, NO_HOST_TEMP_POLICY, pathWithin, scopedLaunchEnv, scopedTempPathInBase, workspaceRoot } from "../scoped-temp.mjs";
 import { digest as argumentsDigest } from "../handover/wire.js";
 import {
   MutationLockUnavailableError,
@@ -15,11 +15,12 @@ import type { LaneScopeRequestPort as LaneScopeRequest } from "../../inject-port
 // PORT-EDGE: inject (P8b)
 import { getH2aEntrypointPath } from "../../inject-ports.js";
 import { spawn, type SpawnSyncOptionsWithStringEncoding, type SpawnSyncReturns } from "node:child_process";
-import { randomUUID } from "node:crypto";
-import { accessSync, appendFileSync, closeSync, constants, existsSync, fstatSync, mkdirSync, openSync, readFileSync, realpathSync, statSync, type Stats } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { accessSync, appendFileSync, closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, rmdirSync, statSync, type Stats } from "node:fs";
+import { tmpdir } from "node:os";
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve } from "node:path";
 
-import { isOsTemporaryPath } from "../path-safety.js";
+import { isOsTemporaryPath, trustedDirectory } from "../path-safety.js";
 import { WORKSPACE_OUTSIDE_STARTUP_CODE, workspaceOutsideStartupMessage } from "./workspace-scope.js";
 import { assertAgyClaudeBuildAllowed, isAgyClaudeModel, normalizeAgyEffort, resolveAgyModel, resolveLaunchModelAlias } from "../agy-claude.js";
 import { issueCallerWorkspaceAttestation, MCP_AGY_LAUNCH_BUDGET_MS } from "../onboarding-core.js";
@@ -678,6 +679,64 @@ function stripCallerWorkspaceEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return rest;
 }
 
+function prepareMuseScratchpad(path: string): void {
+  try {
+    try {
+      mkdirSync(path, { mode: 0o700 });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    }
+    const info = lstatSync(path);
+    if (info.isDirectory() && (info.mode & 0o777) === 0o700 && info.uid === process.geteuid?.()) {
+      accessSync(path, constants.W_OK | constants.X_OK);
+      return;
+    }
+  } catch { /* Report the scratchpad contract below. */ }
+  throw new Error(`h2a_run: Muse scratchpad must be a writable directory owned by the daemon user with mode 0700 (${path})`);
+}
+
+function agentLaunchEnv(env: NodeJS.ProcessEnv, cwd: string, request: H2aRunRequest) {
+  if (request.profile !== "muse") return scopedLaunchEnv(env, cwd, request.name);
+
+  // The runtime scopes temp again when it spawns Muse. Pass the external base
+  // through the scratchpad contract so both stages use it, including outer isolation.
+  const repo = workspaceRoot(cwd);
+  const osTemp = tmpdir();
+  const resolvedOsTemp = canonicalWorkPath(osTemp);
+  const inSystemTemp = (path: string) => isSystemTempPath(path) || pathWithin(osTemp, path) || pathWithin(resolvedOsTemp, path);
+  const outsideSystemTemp = (path: string | undefined) => {
+    if (!path || !isAbsolute(path) || inSystemTemp(path)) return;
+    const canonical = canonicalWorkPath(path);
+    if (!inSystemTemp(canonical)) return canonical;
+  };
+  const home = outsideSystemTemp(env.HOME);
+  if (home && pathWithin(repo, home)) {
+    throw new Error(`h2a_run: Muse HOME must be outside the workspace (${repo})`);
+  }
+
+  const configured = outsideSystemTemp(env.H2A_SESSION_SCRATCHPAD);
+  const scratchpad = configured && !pathWithin(repo, configured) ? configured
+    : canonicalWorkPath(join(home ?? dirname(repo), ".h2a-muse-scratch", createHash("sha256").update(repo).digest("hex")));
+  if (inSystemTemp(scratchpad) || pathWithin(repo, scratchpad)) {
+    throw new Error(`h2a_run: Muse scratchpad must be outside the workspace (${repo})`);
+  }
+  const scoped = scopedTempPathInBase(scratchpad, request.name);
+  const resolvedScope = canonicalWorkPath(scoped);
+  if (inSystemTemp(scoped) || inSystemTemp(resolvedScope) || pathWithin(repo, resolvedScope)) {
+    throw new Error(`h2a_run: Muse scope must be outside the workspace and OS temp (${scoped})`);
+  }
+  let ancestor = scratchpad;
+  while (!existsSync(ancestor)) ancestor = dirname(ancestor);
+  if (trustedDirectory(ancestor) !== ancestor) {
+    throw new Error(`h2a_run: Muse scratchpad has an untrusted directory (${ancestor})`);
+  }
+  if (ancestor !== scratchpad) mkdirSync(dirname(scratchpad), { recursive: true, mode: 0o700 });
+  prepareMuseScratchpad(scratchpad);
+  prepareMuseScratchpad(join(scratchpad, ".h2a-tmp"));
+  prepareMuseScratchpad(scoped);
+  return scopedLaunchEnv({ ...env, HOME: home, H2A_SESSION_SCRATCHPAD: scratchpad }, cwd, request.name, scoped);
+}
+
 export function executeH2aRunWithSpawn(
   request: H2aRunRequest,
   spawn: (command: string, args: string[], options: SpawnSyncOptionsWithStringEncoding) =>
@@ -691,7 +750,7 @@ export function executeH2aRunWithSpawn(
   const attestation = !alreadySpawned && request.profile === "agy" && request.callerWorkspace
     ? issueCallerWorkspaceAttestation({ launchToken, launchId: request.name, profile: request.profile, workspace: request.workspace, callerWorkspace: request.callerWorkspace, env: baseEnv })
     : undefined;
-  const spawnEnv = ensureH2aRunEnvPath({
+  const spawnEnv = alreadySpawned ? {} : ensureH2aRunEnvPath({
     ...baseEnv,
     H2A_LANE_CONDUCTOR: request.delegation?.delegatorInstance,
     ...(attestation ? { H2A_RUN_CALLER_WORKSPACE_TOKEN: attestation.token } : {}),
@@ -704,7 +763,7 @@ export function executeH2aRunWithSpawn(
       encoding: "utf8",
       stdio: ["pipe", "pipe", "pipe"],
       shell: false,
-      env: { ...spawnEnv, ...scopedLaunchEnv(spawnEnv, invocation.cwd, request.name), H2A_RUN_LAUNCH_TOKEN: launchToken },
+      env: { ...spawnEnv, ...(!alreadySpawned ? agentLaunchEnv(spawnEnv, invocation.cwd, request) : {}), H2A_RUN_LAUNCH_TOKEN: launchToken },
       // Readiness + paste + activity + native RPCs + cleanup (agy includes start serialization queue).
       timeout: request.profile === "codex" || request.profile === "muse" ? 270_000 : request.profile === "agy" ? MCP_AGY_LAUNCH_BUDGET_MS : 180_000,
       maxBuffer: 1_048_576,
@@ -818,15 +877,24 @@ const durableLaunchReceipt = (workspace: string, name: string, token?: string) =
   try { const receipt = JSON.parse(readFileSync(join(workspace, ".h2a", "runs", name, "launch.json"), "utf8")); if (!token || receipt.token === token) return receipt; } catch { /* Absent or foreign receipt. */ } };
 
 /** Lazy: the published @sentropic/h2a artifact must not resolve the runtime package at startup. */
-async function placeLaneInOwnScope(lane: LaneScopeRequest) {
+async function placeLaneInOwnScope(lane: LaneScopeRequest, preSpawnFailure: () => void) {
+  let beforeSpawn = true;
   // PORT-EDGE: inject (P8)
-  const { loadLaneScopeAdapter } = await import("../../inject-ports.js");
-  const placement = await loadLaneScopeAdapter()
-    .then(adapter => adapter.launchLaneInScope(lane))
-    .catch(error => ({ ok: false as const, reason: `lane scope adapter unavailable: ${error.message}` }));
-  if (!placement.ok) throw Object.assign(new Error(`h2a_run: lane isolation unavailable (${placement.reason})`), {
-    code: "lane-isolation-unavailable",
-  });
+  const placement = await import("../../inject-ports.js")
+    .then(({ loadLaneScopeAdapter }) => loadLaneScopeAdapter())
+    .then(async adapter => {
+      beforeSpawn = false;
+      const result = await adapter.launchLaneInScope(lane);
+      beforeSpawn = !result.ok; // A refused placement leaves the runtime gate closed.
+      return result;
+    })
+    .catch(error => ({ ok: false as const, reason: `lane scope adapter unavailable: ${error instanceof Error ? error.message : String(error)}` }));
+  if (!placement.ok) {
+    if (beforeSpawn) preSpawnFailure();
+    throw Object.assign(new Error(`h2a_run: lane isolation unavailable (${placement.reason})`), {
+      code: "lane-isolation-unavailable",
+    });
+  }
   return placement.child;
 }
 
@@ -835,6 +903,7 @@ export async function executeH2aRunWithAsyncSpawn(
   spawnRuntime: typeof spawn = spawn,
   runtimeBudgetMs = launchBudgetMs(request),
   environment: NodeJS.ProcessEnv = process.env,
+  inheritPath = false,
 ): Promise<Record<string, unknown>> {
   const invocation = buildH2aRunInvocation(request);
   const launchToken = request.launchAuthority?.token ?? randomUUID();
@@ -842,17 +911,23 @@ export async function executeH2aRunWithAsyncSpawn(
   const attestation = request.profile === "agy" && request.callerWorkspace
     ? issueCallerWorkspaceAttestation({ launchToken, launchId: request.name, profile: request.profile, workspace: request.workspace, callerWorkspace: request.callerWorkspace, env: baseEnv })
     : undefined;
-  const spawnEnv = ensureH2aRunEnvPath({
+  const launchEnv = {
     ...baseEnv,
     H2A_LANE_CONDUCTOR: request.delegation?.delegatorInstance,
     ...(attestation ? { H2A_RUN_CALLER_WORKSPACE_TOKEN: attestation.token } : {}),
-  }, invocation.args[0] ?? "");
-  const laneEnv = { ...spawnEnv, ...scopedLaunchEnv(spawnEnv, invocation.cwd, request.name), H2A_RUN_LAUNCH_TOKEN: launchToken };
+  };
+  const spawnEnv = inheritPath ? launchEnv : ensureH2aRunEnvPath(launchEnv, invocation.args[0] ?? "");
   let result: { status: number | null; signal?: NodeJS.Signals; stdout: string; stderr: string; timedOut: boolean };
   try {
+    const laneEnv: NodeJS.ProcessEnv = { ...spawnEnv, ...agentLaunchEnv(spawnEnv, invocation.cwd, request), H2A_RUN_LAUNCH_TOKEN: launchToken };
+    const removeUnusedScope = () => {
+      if (request.profile === "muse" && laneEnv.TMPDIR) {
+        try { rmdirSync(laneEnv.TMPDIR); } catch { /* Preserve occupied scopes and the launch error. */ }
+      }
+    };
     const child = spawnRuntime === spawn
       ? await placeLaneInOwnScope({ runId: request.name, incarnation: launchToken, command: invocation.command,
-          args: invocation.args, cwd: invocation.cwd, env: laneEnv })
+          args: invocation.args, cwd: invocation.cwd, env: laneEnv }, removeUnusedScope)
       : spawnRuntime(invocation.command, invocation.args, {
           cwd: invocation.cwd, shell: false, stdio: ["pipe", "pipe", "pipe"], env: laneEnv,
         });
@@ -878,7 +953,10 @@ export async function executeH2aRunWithAsyncSpawn(
       child.stdout!.setEncoding("utf8").on("data", (data: string) => collect("stdout", data));
       child.stderr!.setEncoding("utf8").on("data", (data: string) => collect("stderr", data));
       child.stdin!.on("error", () => {}); // A refused runtime may close stdin first.
-      child.on("error", error => { clearTimeout(timer); clearTimeout(escalation); clearTimeout(closeDeadline); reject(error); });
+      child.on("error", error => {
+        if (spawnRuntime !== spawn && child.pid === undefined) removeUnusedScope();
+        clearTimeout(timer); clearTimeout(escalation); clearTimeout(closeDeadline); reject(error);
+      });
       child.on("close", (status, signal) => {
         clearTimeout(timer);
         clearTimeout(escalation);

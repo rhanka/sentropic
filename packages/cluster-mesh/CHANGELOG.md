@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.55.4
+
+- Complete the central daemon's PATH at startup and handover with eligible user bin directories. Agent launches inherit the daemon's PATH.
+- Use a private, writable scratchpad outside the worktree and system temp for Muse. Refuse launches with HOME inside the worktree.
+- Confirm a Remote stop with a lost socket reply only from the original worker's verified exit. Leave any successor alone and report the stop as unconfirmed.
+
 ## 0.55.2
 
 - Bind Remote conversation consent to the selected tool and source. Require a current matching owner for live reads of a pinned Claude conversation.

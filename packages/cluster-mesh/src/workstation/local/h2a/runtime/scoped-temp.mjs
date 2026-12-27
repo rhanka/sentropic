@@ -63,14 +63,18 @@ export function workspaceRoot(cwd = process.cwd()) {
   return workspace;
 }
 
-export function scopedTempPath(cwd = process.cwd(), scope = "h2a", scratchpad = process.env.H2A_SESSION_SCRATCHPAD) {
+export function scopedTempPathInBase(base, scope) {
   const segment = /^[a-zA-Z0-9_#-]{1,100}$/.test(scope)
     ? scope
     : createHash("sha256").update(scope).digest("hex");
+  return join(base, ".h2a-tmp", segment);
+}
+
+export function scopedTempPath(cwd = process.cwd(), scope = "h2a", scratchpad = process.env.H2A_SESSION_SCRATCHPAD) {
   const repo = workspaceRoot(cwd);
   if (scratchpad && !isAbsolute(scratchpad)) throw new Error("h2a: H2A_SESSION_SCRATCHPAD must be absolute");
   const base = scratchpad ? assertWorkPath(scratchpad) : join(repo, "tmp");
-  const path = assertWorkPath(join(base, ".h2a-tmp", segment));
+  const path = assertWorkPath(scopedTempPathInBase(base, scope));
   if (!pathWithin(scratchpad ? base : repo, path)) throw new Error(`h2a: temporary scope escapes its workspace: ${path}`);
   return path;
 }
@@ -89,8 +93,7 @@ export function scopedMkdtemp(prefix, cwd = process.cwd(), scope = "h2a", scratc
   return mkdtempSync(join(scopedTempDir(cwd, scope, scratchpad), prefix));
 }
 
-export function scopedTempEnv(cwd = process.cwd(), scope = "h2a", scratchpad = process.env.H2A_SESSION_SCRATCHPAD) {
-  const root = scopedTempDir(cwd, scope, scratchpad);
+function tempEnv(cwd, scope, scratchpad, root) {
   const env = {
     TMPDIR: root, TMP: root, TEMP: root,
     H2A_TEMP_WORKSPACE: assertWorkPath(cwd), H2A_TEMP_SCOPE: scope,
@@ -98,9 +101,17 @@ export function scopedTempEnv(cwd = process.cwd(), scope = "h2a", scratchpad = p
   return scratchpad ? { ...env, H2A_SESSION_SCRATCHPAD: scratchpad } : env;
 }
 
-/** @param {NodeJS.ProcessEnv} env */
-export function scopedLaunchEnv(env, cwd = process.cwd(), scope = "h2a") {
-  const temp = scopedTempEnv(cwd, scope, env.H2A_SESSION_SCRATCHPAD ?? "");
+export function scopedTempEnv(cwd = process.cwd(), scope = "h2a", scratchpad = process.env.H2A_SESSION_SCRATCHPAD) {
+  return tempEnv(cwd, scope, scratchpad, scopedTempDir(cwd, scope, scratchpad));
+}
+
+/**
+ * @param {NodeJS.ProcessEnv} env
+ * @param {string} [preparedDir] A scope the caller has already validated and created.
+ */
+export function scopedLaunchEnv(env, cwd = process.cwd(), scope = "h2a", preparedDir = undefined) {
+  const scratchpad = env.H2A_SESSION_SCRATCHPAD ?? "";
+  const temp = preparedDir === undefined ? scopedTempEnv(cwd, scope, scratchpad) : tempEnv(cwd, scope, scratchpad, preparedDir);
   let home = env.HOME;
   if (!home || !isAbsolute(home) || isSystemTempPath(home) || isSystemTempPath(canonicalWorkPath(home))) {
     home = assertWorkPath(join(temp.TMPDIR, "home"));

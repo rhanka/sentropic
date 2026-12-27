@@ -51,6 +51,7 @@ import { DriftSensor } from "./handover/unmanaged-install.js";
 import { acquirePreclaim } from "./handover/authority.js";
 import { classifyDurableProcFrame } from "./handover/proc-identity.js";
 import { centralConfigPath, centralSettings, isMemoryConfigured } from "./mcp-central-policy.js";
+import { completeDaemonPath } from "./path-safety.js";
 import { BrowserDriver, browserDisabled, readBrowserEndpoints } from "./browser/driver.js";
 import { isBrowserTool } from "./browser/tools.js";
 import {
@@ -410,7 +411,7 @@ function createCentralApp(
   // h2a_run launches still booting (background launches return before the
   // executor settles) are in-memory work an unmanaged quiesce must drain (R3).
   const makeRunExecutor = (env?: Readonly<NodeJS.ProcessEnv>, callerWorkspace?: string): H2aRunExecutor => {
-    const execute = options.runExecutor ?? createMcpRunExecutor(root, env, callerWorkspace);
+    const execute = options.runExecutor ?? createMcpRunExecutor(root, env, callerWorkspace, true);
     return async request => {
       launches++; drainRevision++;
       try { return await execute(request); } finally { launches--; drainRevision++; }
@@ -1235,7 +1236,8 @@ export async function startCentralMcpServer(
   const managedEntry = installation ? captureManagedEntry(installation) : undefined;
   // T8f (P13): prefer the registered package root over a prefix invented
   // from the (possibly overridden) entrypoint's neighbourhood.
-  const physicalPrefix = options.physicalPrefix ?? installation?.canonicalPrefix ?? physicalPrefixForEntry(entrypoint) ?? tryGetH2aPackageRoot() ?? dirname(dirname(entrypoint));
+  const installedPrefix = installation?.canonicalPrefix ?? physicalPrefixForEntry(entrypoint);
+  const physicalPrefix = options.physicalPrefix ?? installedPrefix ?? tryGetH2aPackageRoot() ?? dirname(dirname(entrypoint));
   const authority = await prepareAuthority({ directory, root, physicalPrefix, frame: identity });
   const stateDirectory = authority.stateDirectory;
   const pausePath = join(stateDirectory, "operator-stop.json");
@@ -1599,10 +1601,14 @@ export async function startCentralMcpServer(
         process.stderr.write("h2a central: invalid browser configuration; browser tools disabled\n");
         return [];
       });
+      // Explicit and supervised serve can enter without a parent-built daemon
+      // environment. Set it once before serving, including in-process Vibe.
+      const path = completeDaemonPath(env, installedPrefix && join(installedPrefix, "bin"));
+      if (env === process.env && path !== env.PATH) process.env.PATH = path;
       application = createCentralApp(root, () => sharedStore, endpoint, marker.generation, () => administration, () => participants, {
         precheck: options.precheck,
         ...(browserEndpoints.length ? { browserDriver: new BrowserDriver(browserEndpoints, root, () => endpoint) } : {}),
-        env: options.env,
+        env: path === env.PATH ? env : { ...env, PATH: path },
         endpointPinned: Boolean(explicitEndpoint), managedImage: Boolean(installation),
         idleTimeoutMs: options.idleTimeoutMs ?? 60_000, sessionLeaseMs: options.sessionLeaseMs ?? 90_000,
         maxAttachments: plan.manifest?.maxAttachments ?? 256,

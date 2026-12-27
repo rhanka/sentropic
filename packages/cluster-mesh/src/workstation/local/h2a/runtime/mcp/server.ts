@@ -445,8 +445,10 @@ export function createMcpRunExecutor(
   root: string,
   delegationEnv: Readonly<NodeJS.ProcessEnv> = process.env,
   callerWorkspace?: string,
+  central = false,
 ): H2aRunExecutor {
   return async request => {
+    const spawnEnv = delegationEnv === process.env ? process.env : { ...process.env, ...delegationEnv };
     // The journal may already hold child and brief admissions. Only a refusal
     // from this preflight proves that neither launcher could have started.
     // PORT-EDGE: inject (P8)
@@ -476,7 +478,6 @@ export function createMcpRunExecutor(
     const addedPaths = preflightResult?.trustedWorkspacesAdded ?? [];
     const needsCallerGrant = request.profile === "agy" && preflightResult?.coverage === "caller-workspace" && Boolean(resolvedCaller);
     const effectiveRequest = needsCallerGrant ? { ...request, callerWorkspace: resolvedCaller } : { ...request, callerWorkspace: undefined };
-    const spawnEnv = delegationEnv === process.env ? process.env : { ...process.env, ...delegationEnv };
     const writeOverrideAudit = (status: "started" | "failed" | "error", outcomeCode?: string) => {
       if (addedPaths.length === 0) return;
       const now = new Date().toISOString();
@@ -500,7 +501,7 @@ export function createMcpRunExecutor(
     let outcome: unknown;
     try {
       outcome = (request.profile !== "vibe" || !request.headless)
-        ? await executeH2aRunWithAsyncSpawn(effectiveRequest, undefined, undefined, spawnEnv)
+        ? await executeH2aRunWithAsyncSpawn(effectiveRequest, undefined, undefined, spawnEnv, central)
         : await (async () => {
             if (typeof runtime.launchVibeHeadless !== "function") throw new Error("h2a_run: runtime does not support headless Vibe");
             return runtime.launchVibeHeadless({

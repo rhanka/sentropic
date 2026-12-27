@@ -28,21 +28,21 @@ import { readdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 import { removeLockOfEndedProcess, withLocksAsync } from "../local-files/locks.js";
-import { endedInThisBoot, type LockIdent } from "../local-files/succession-lock.js";
+import { endedInThisBoot, type LockIdent, type LockRec } from "../local-files/succession-lock.js";
 import { resolveExclusionsLockPath } from "./exclusions.js";
 import { clearIdleTrunkPongAnchor, retireRunnerAuthority } from "./service.js";
 import {
-  clearRemoteRunnerRecord,
   killRunnerWorkerProcessGroup,
   readRemoteRunnerRecord,
   runnerMayBeRunning,
   refuseSelfSignal,
   sendRemoteRunnerControl,
   type RemoteRunnerControlResponse,
+  type RemoteRunnerRecord,
   type RemoteRunnerRecordOptions,
   type RunnerSelfSignalRefusal
 } from "./runner-control.js";
-import { liveRunnerIdentity, removeDeadRunnerLock } from "./runner-lock.js";
+import { liveRunnerIdentity, readRunnerLockOwner, removeDeadRunnerLock } from "./runner-lock.js";
 import { disableRemoteControlServing, readRemoteControlServingState } from "./serving-state.js";
 import { drainHandoffs } from "../../../../conversation/handoff.js";
 import { cancelAutomaticStart } from "../../../remote-setting.js";
@@ -153,7 +153,7 @@ async function signalBetweenWrites(
 }
 
 /** What a worker that was ended, and did not end itself, leaves behind. */
-function cleanUpEndedRunner(options: StopDetachedRunnerOptions, pid: number, runnerId: string, locks: readonly string[]): void {
+function cleanUpEndedRunner(options: StopDetachedRunnerOptions, pid: number, locks: readonly string[]): void {
   let inputLocks: string[] = [];
   try {
     const dir = inputLogDir(options.root);
@@ -163,7 +163,6 @@ function cleanUpEndedRunner(options: StopDetachedRunnerOptions, pid: number, run
   }
   for (const lock of [...locks, ...inputLocks]) removeLockOfEndedProcess(lock, pid);
   removeDeadRunnerLock(options);
-  clearRemoteRunnerRecord(options, runnerId);
   if (options.commitLocalStateOnly === true) return;
   // The write the worker did not get to.
   const state = readLinkStatusFile(options.root)?.state;
@@ -183,6 +182,7 @@ export async function stopDetachedRunner(
 ): Promise<StopDetachedRunnerResult> {
   const before = readRemoteRunnerRecord(options);
   const worker = resolveDetachedRunnerIdentity(options, before);
+  const lockToken = worker?.token ?? before?.provenance?.token ?? (!before ? readRunnerLockOwner(options)?.token : undefined);
   const committed = durable?.() ?? {};
   const down = options.reason === "down";
   let revoked = 0;
@@ -212,7 +212,7 @@ export async function stopDetachedRunner(
     }
     withdraw();
   }
-  const outcome = await stopWorker(options, worker);
+  const outcome = await stopWorker(options, before, worker, lockToken);
   // The detached worker's stderr does not reach the person who typed down.
   const { response } = outcome;
   if (response?.ok === false && response.op === "stop" && response.reason === "handler-failed") {
@@ -228,10 +228,8 @@ export async function stopDetachedRunner(
   }
   if (options.commitLocalStateOnly) return { ...outcome, ...committed, revokedShares: 0 };
   if (down || options.reason === "kill") {
-    const pending = runnerMayBeRunning(options, committed.killFlagFile ? "kill" : "down");
-    if (!outcome.stopped && pending && response?.ok === false && response.reason !== "handler-failed") {
-      const hint = down && before && !before.provenance ? " For an old address without a lock, run h2a remote kill." : "";
-      process.stderr.write(`Remote stop unconfirmed.${hint}\n`);
+    if (!outcome.stopped && runnerMayBeRunning(options) && response?.ok === false && response.reason !== "handler-failed") {
+      process.stderr.write("Remote stop unconfirmed.\n");
     }
   }
   if (down && !outcome.stopped) clearIdleTrunkPongAnchor(options.root, options);
@@ -246,38 +244,57 @@ export async function stopDetachedRunner(
 }
 
 async function stopWorker(
-  options: StopDetachedRunnerOptions, worker: LockIdent | null | undefined
+  options: StopDetachedRunnerOptions, before: RemoteRunnerRecord | null, worker: LockRec | undefined,
+  lockToken: string | undefined
 ): Promise<StopDetachedRunnerResult> {
-  // The listener can already be bound while the address book is absent or stale.
+  if (!before && !lockToken) return { stopped: false, via: "none" };
+  // A listener can already be bound before publication; its lock token identifies it.
   const response = await sendRemoteRunnerControl(
     { ...options, timeoutMs: options.timeoutMs ?? REMOTE_RUNNER_STOP_TIMEOUT_MS },
-    { op: "stop", reason: options.reason }
+    { op: "stop", reason: options.reason, runnerId: before?.runnerId, lockToken }
   );
+  const unconfirmed = { stopped: false, via: "none", response } as const;
   if (response.ok && response.op === "stop" && response.running === false) {
+    if (before && response.runnerId !== undefined && response.runnerId !== before.runnerId) return unconfirmed;
     return { stopped: true, via: "socket", response };
   }
 
-  // Only fallback signals need a verified process. Never infer a pid from a socket.
+  if (!response.ok && response.reason === "worker-mismatch") return unconfirmed;
+  if (!before || !worker) return unconfirmed;
+  const sameWorker = (identity: LockRec) => identity.pid === worker.pid && identity.token === worker.token &&
+    identity.boot === worker.boot && identity.ns === worker.ns && identity.timeNs === worker.timeNs && identity.start === worker.start;
+  const replaced = (address: RemoteRunnerRecord | null) => {
+    if (address && (address.runnerId !== before.runnerId || address.pid !== worker.pid ||
+        (address.provenance && !sameWorker(address.provenance)))) return true;
+    const owner = readRunnerLockOwner(options);
+    return owner !== null && (owner.pid !== worker.pid || owner.token !== worker.token);
+  };
+
+  // A socket failure can race with a successor publishing its own address.
+  // Only the worker captured before the request can be signalled or prove exit.
   const record = readRemoteRunnerRecord(options);
-  // The worker can remove both records and reset the socket on its way
-  // out. Neither event proves exit. Check the original process itself.
-  if (!record && worker && !response.ok && await endedWithin(worker, REMOTE_RUNNER_DEATH_WAIT_MS)) {
-    return { stopped: true, via: "socket", response };
-  }
+  if (replaced(record)) return unconfirmed;
   const target = resolveDetachedRunnerIdentity(options, record);
-  if (!record || !target) return { stopped: false, via: "none", response };
+  if (target && !sameWorker(target)) return unconfirmed;
+  if (!record || !target) {
+    if (!response.ok && await endedWithin(worker, REMOTE_RUNNER_DEATH_WAIT_MS) && !replaced(readRemoteRunnerRecord(options))) {
+      return { stopped: true, via: "socket", response };
+    }
+    return unconfirmed;
+  }
   // A record can name THIS process: a caller that hosts a runner itself, or an
   // `up` whose hand-off never spawned a separate worker, publishes its own pid.
   // Signalling it is the caller killing itself, so the refusal is NAMED here
   // rather than swallowed by a `kill` that returns `false`.
-  const { pid } = target;
+  const { pid } = worker;
   const selfRefusal = refuseSelfSignal(pid);
   if (selfRefusal !== null) {
     return { stopped: false, via: "none", response, refusal: selfRefusal };
   }
-  if (options.reason === "down" && (await endedWithin(target, REMOTE_RUNNER_LAST_WRITE_WAIT_MS))) {
+  if (options.reason === "down" && await endedWithin(worker, REMOTE_RUNNER_LAST_WRITE_WAIT_MS)) {
     // The stop was delivered over the socket; only its answer came too late.
-    cleanUpEndedRunner(options, pid, record.runnerId, []);
+    if (replaced(readRemoteRunnerRecord(options))) return unconfirmed;
+    cleanUpEndedRunner(options, pid, []);
     return { stopped: true, via: "socket", response };
   }
   const { fallbackSignal } = options;
@@ -286,17 +303,17 @@ async function stopWorker(
     remoteControlLockPath(options.root),
     join(dirname(linkStatusFilePath(options.root)), ".lock")
   ];
-  const signalled = await signalBetweenWrites(target, locks, () => {
+  const signalled = await signalBetweenWrites(worker, locks, () => killRunnerWorkerProcessGroup(pid, fallbackSignal, () => {
     const latest = readRemoteRunnerRecord(options);
     if (latest?.runnerId !== record.runnerId || latest.pid !== pid) return false;
     const current = resolveDetachedRunnerIdentity(options, latest);
-    if (!current || current.token !== target.token || current.start !== target.start || current.boot !== target.boot) return false;
-    return killRunnerWorkerProcessGroup(pid, fallbackSignal);
-  });
-  if (signalled === false) return { stopped: false, via: "none", response };
-  if (!await endedWithin(target, REMOTE_RUNNER_DEATH_WAIT_MS)) {
-    return { stopped: false, via: "signal", response };
+    return current !== undefined && sameWorker(current);
+  }));
+  if ((signalled === false && response.ok) || replaced(readRemoteRunnerRecord(options))) return unconfirmed;
+  if (!await endedWithin(worker, REMOTE_RUNNER_DEATH_WAIT_MS)) {
+    return signalled === false ? unconfirmed : { stopped: false, via: "signal", response };
   }
-  cleanUpEndedRunner(options, pid, record.runnerId, locks);
-  return { stopped: true, via: signalled === null ? "socket" : "signal", response };
+  if (replaced(readRemoteRunnerRecord(options))) return unconfirmed;
+  if (signalled !== false) cleanUpEndedRunner(options, pid, locks);
+  return { stopped: true, via: signalled ? "signal" : "socket", response };
 }

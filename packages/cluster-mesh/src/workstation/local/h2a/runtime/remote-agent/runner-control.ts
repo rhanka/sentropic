@@ -322,7 +322,7 @@ export function writeRemoteRunnerRecord(
   }
 }
 
-/** Remove the record — only while it still names the caller's own worker. */
+/** The worker removes its own record while it holds the runner slot. */
 export function clearRemoteRunnerRecord(
   options: RemoteRunnerRecordOptions,
   runnerId?: string
@@ -363,29 +363,24 @@ export function prepareRemoteRunnerSocketDir(socketPath: string): { readonly ok:
 
 // A missing address cannot prove a stop while the slot is held. A surviving
 // address alone warrants caution, never a signal.
-/** A legacy address can outlive its lock. Only an explicit kill can
- * discard one with a present PID, after committing the durable stop. */
-export function runnerMayBeRunning(options: RemoteRunnerRecordOptions, cleanup?: "down" | "kill"): boolean {
+export function runnerMayBeRunning(options: RemoteRunnerRecordOptions): boolean {
   const dead = deadRunnerLock(options);
   if (!dead && existsSync(resolveRunnerLockPath(options))) return true;
   const record = readRemoteRunnerRecord(options);
   if (!record) return existsSync(remoteRunnerRecordPath(options));
-  const ended = record.provenance
-    ? (dead?.token === record.provenance.token && dead.pid === record.pid) || runnerIdentityEnded(record.provenance)
-    : dead?.pid === record.pid || pidIsAbsent(record.pid);
-  // A different boot cannot name a local worker. Retire only the orphan
-  // address, without declaring a weak host's lock dead or signalling its PID.
-  const orphan = record.provenance
-    ? sameWeakRunnerHost(record.provenance, me()) && record.provenance.boot !== me().boot
-    : cleanup === "kill";
-  if (cleanup && (ended || orphan)) clearRemoteRunnerRecord(options, record.runnerId);
-  return !ended;
+  if (!record.provenance) return dead?.pid !== record.pid && !pidIsAbsent(record.pid);
+  const seen = record.provenance;
+  const self = me();
+  // A prior boot's address can be ignored even when a weak host identity
+  // would be insufficient to reclaim a runner lock.
+  if (sameWeakRunnerHost(seen, self) && seen.boot !== self.boot) return false;
+  return !(dead?.token === seen.token && dead.pid === record.pid) && !runnerIdentityEnded(seen);
 }
 
 /** The `{ op }` documents the control socket carries. No secrets, no shares. */
 export type RemoteRunnerControlRequest =
   | { readonly op: "status" }
-  | { readonly op: "stop"; readonly reason: string }
+  | { readonly op: "stop"; readonly reason: string; readonly runnerId?: string; readonly lockToken?: string }
   | { readonly op: "revoke-session"; readonly sid: string; readonly shareRevision?: string };
 
 export type RemoteRunnerControlResponse =
@@ -999,11 +994,15 @@ function groupIdOf(pid: number): number | undefined {
  * than signalled: no runner reached through a record may cost the caller its
  * own life (`refuseSelfSignal`).
  */
-export function killRunnerWorkerProcessGroup(pid: number | undefined, signal: NodeJS.Signals = "SIGKILL"): boolean {
+export function killRunnerWorkerProcessGroup(
+  pid: number | undefined, signal: NodeJS.Signals = "SIGKILL", stillWorker?: () => boolean
+): boolean {
   if (pid === undefined || !Number.isInteger(pid) || pid <= 1) return false;
   if (refuseSelfSignal(pid) !== null) return false;
   const ownGroup = groupIdOf(process.pid);
+  // The PID can still be reused between the final identity check and kill(2).
   if (ownGroup !== undefined && ownGroup !== pid && groupIdOf(pid) === pid) {
+    if (stillWorker && !stillWorker()) return false;
     try {
       process.kill(-pid, signal);
       return true;
@@ -1011,6 +1010,7 @@ export function killRunnerWorkerProcessGroup(pid: number | undefined, signal: No
       // Fall back to the worker alone.
     }
   }
+  if (stillWorker && !stillWorker()) return false;
   try {
     process.kill(pid, signal);
     return true;

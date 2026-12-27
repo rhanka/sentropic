@@ -137,8 +137,33 @@ it('does not replace a live address whose slot has disappeared', async () => {
   expect(open).not.toHaveBeenCalled();
 });
 
+it('refuses a stop addressed to a predecessor before shutting down the listener', async () => {
+  const box = setup();
+  const bind = control.startRemoteRunnerControlServer;
+  const listener = vi.spyOn(control, 'startRemoteRunnerControlServer').mockImplementationOnce(options => bind({ ...options, onAnswered() {} }));
+  onTestFinished(() => listener.mockRestore());
+  const open = () => ({ send() {}, close() {} });
+  const worker = await startRemoteRunnerWorker({ ...box, wiring: { ...productionUpWiring(box), connector: { open } } });
+  if (!worker.ok) throw new Error(worker.reason);
+  try {
+    const current = readRemoteRunnerRecord(box)!;
+    for (const predecessor of [
+      { ...current, runnerId: 'predecessor' },
+      { ...current, provenance: { ...current.provenance!, token: 'b'.repeat(32) } },
+    ]) {
+      expect(writeRemoteRunnerRecord(box, predecessor)).toBe(true);
+      const stopped = await stopDetachedRunner({ ...box, reason: 'kill', commitLocalStateOnly: true }, () => {
+        expect(writeRemoteRunnerRecord(box, current)).toBe(true);
+        return {};
+      });
+      expect(stopped).toMatchObject({ stopped: false, via: 'none', response: { reason: 'worker-mismatch' } });
+      expect(await control.sendRemoteRunnerControl({ ...box, timeoutMs: 1000 }, { op: 'status' })).toMatchObject({ ok: true, running: true });
+    }
+  } finally { worker.cleanup(); }
+});
+
 it.each(['a1'.repeat(16), ''].flatMap(id =>
-  ['exited', 'alive', 'wrong start', 'unknown start', 'wrong pid', 'successor'].map(mode => ({ id, mode }))))(
+  ['exited', 'exited with stale address', 'alive', 'wrong start', 'unknown start', 'wrong pid', 'successor', 'live successor'].map(mode => ({ id, mode }))))(
   'confirms a kill racing socket teardown only for the exact worker ($mode, machine-id "$id")', async ({ id, mode }) => {
     const box = setup();
     // me() caches the machine identity. Give each case a fresh reader and keep /proc real.
@@ -158,10 +183,17 @@ it.each(['a1'.repeat(16), ''].flatMap(id =>
     if (!slot.ok) throw new Error(slot.message);
     const child = spawn(process.execPath, ['-e', 'process.stdin.resume()'], { env: box.env });
     const exited = once(child, 'exit');
+    const next = mode === 'live successor' ? spawn(process.execPath, ['-e', 'process.stdin.resume()'], { env: box.env }) : undefined;
+    const nextExit = next && once(next, 'exit');
+    const signal = next && vi.spyOn(control, 'killRunnerWorkerProcessGroup').mockImplementation(() => {
+      // An exit after the fallback recheck can only prove the successor died.
+      next.stdin.end();
+      return false;
+    });
     const send = vi.spyOn(control, 'sendRemoteRunnerControl');
     try {
       const pid = child.pid!;
-      const lock = JSON.parse(readFileSync(slot.handle.path, 'utf8'));
+    const lock = JSON.parse(readFileSync(slot.handle.path, 'utf8'));
       expect(lock.provenance.hostKind).toBe(id ? 'machine-id' : 'weak');
       const start = procStartInfo(pid)?.start;
       expect(start).toBeTruthy();
@@ -170,21 +202,45 @@ it.each(['a1'.repeat(16), ''].flatMap(id =>
       writeFileSync(slot.handle.path, JSON.stringify(lock));
       expect(writeRemoteRunnerRecord(box, { pid, runnerId: 'worker', socketPath: join(box.base, 'control') })).toBe(true);
       send.mockImplementationOnce(async () => {
+        expect(() => readFileSync(remoteControlKillFlagFile(box.root), 'utf8')).not.toThrow();
         slot.handle.release();
-        control.clearRemoteRunnerRecord(box);
+        if (mode !== 'exited with stale address') control.clearRemoteRunnerRecord(box);
         if (mode === 'successor') writeRemoteRunnerRecord(box, { pid, runnerId: 'next', socketPath: join(box.base, 'next') });
-        if (mode !== 'alive') child.stdin.end();
-        if (!id && mode === 'exited') await exited;
+        if (next) {
+          const replacement = locks.acquireRunnerLock(box);
+          if (!replacement.ok) throw new Error(replacement.message);
+          onTestFinished(() => replacement.handle.release());
+          const nextPid = next.pid!;
+          const nextLock = JSON.parse(readFileSync(replacement.handle.path, 'utf8'));
+          nextLock.pid = nextLock.provenance.pid = nextPid;
+          nextLock.provenance.start = procStartInfo(nextPid)?.start;
+          writeFileSync(replacement.handle.path, JSON.stringify(nextLock));
+          expect(writeRemoteRunnerRecord(box, { pid: nextPid, runnerId: 'next', socketPath: join(box.base, 'next') })).toBe(true);
+          expect(runner.resolveDetachedRunnerIdentity(box)).toMatchObject({ pid: nextPid, token: nextLock.token });
+        } else if (mode !== 'alive') child.stdin.end();
+        if (mode === 'exited with stale address' || (!id && mode === 'exited')) await exited;
         return { ok: false, op: 'stop', reason: 'socket-error' };
       });
       const result = await runner.stopDetachedRunner({ ...box, reason: 'kill' }, () => ({ killFlagFile: setRemoteControlKillFlag(box.root) }));
       expect(child.signalCode).toBeNull();
-      expect(result).toMatchObject(mode === 'exited' ? { stopped: true, via: 'socket', response: { reason: 'socket-error' } }
+      expect(result).toMatchObject(mode.startsWith('exited') ? { stopped: true, via: 'socket', response: { reason: 'socket-error' } }
         : { stopped: false, via: 'none', response: { reason: 'socket-error' } });
+      if (mode === 'exited with stale address') {
+        expect(control.readRemoteRunnerRecord(box)).toMatchObject({ pid, runnerId: 'worker' });
+        expect(control.runnerMayBeRunning(box)).toBe(false);
+        expect(runner.resolveDetachedRunnerIdentity(box)).toBeUndefined();
+      }
+      if (next) {
+        expect(signal).not.toHaveBeenCalled();
+        expect(control.readRemoteRunnerRecord(box)).toMatchObject({ pid: next.pid, runnerId: 'next' });
+        expect([child.exitCode, next.exitCode]).toEqual([null, null]);
+      }
     } finally {
       send.mockRestore();
+      signal?.mockRestore();
       child.stdin.end();
-      await exited;
+      next?.stdin.end();
+      await Promise.all([exited, nextExit]);
     }
   });
 
@@ -252,13 +308,14 @@ it('keeps a kill committed during publication', async () => {
   } finally { if (worker.ok) worker.cleanup(); }
 });
 
-it('kill retires a legacy orphan without signalling its reused pid', async () => {
+it('kill preserves a legacy address with an unverified live pid', async () => {
   const box = setup();
-  writeRemoteRunnerRecord(box, { pid: process.pid, runnerId: 'legacy', socketPath: join(box.base, 'absent') });
+  const legacy = { pid: process.pid, runnerId: 'legacy', socketPath: join(box.base, 'absent') };
+  expect(writeRemoteRunnerRecord(box, legacy)).toBe(true);
   const result = await stopDetachedRunner({ ...box, reason: 'kill' }, () => ({ killFlagFile: setRemoteControlKillFlag(box.root) }));
   expect(result).toMatchObject({ stopped: false, via: 'none' });
-  expect(readRemoteRunnerRecord(box)).toBeNull();
-  expect(runRemoteControlVerb('down', box)).toMatchObject({ ok: true });
+  expect(readRemoteRunnerRecord(box)).toEqual(legacy);
+  expect(runRemoteControlVerb('down', box)).toMatchObject({ ok: false, reason: 'stop-unconfirmed' });
 });
 
 it.each(['kill', 'down'])('keeps a %s after spawn but before worker entry', async mode => {
