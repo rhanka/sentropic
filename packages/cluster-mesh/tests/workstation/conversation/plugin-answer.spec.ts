@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, renameSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, renameSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { expect, it, vi } from 'vitest';
 import { join } from 'node:path';
 import * as control from '../../../src/workstation/local/h2a/runtime/remote-agent/terminal-input.js';
@@ -129,6 +129,45 @@ it('revokes an outstanding ID before a second dispatch can read the marker', asy
   expect(existsSync(h.file(id + '.answer'))).toBe(true);
 });
 
+it.each([
+  { name: 'ExitPlanMode', card: 'plan', why: '' },
+  { name: 'a child request', card: 'bash', why: 'agent' },
+  { name: 'an MCP request', card: 'bash', why: 'mcp' },
+])(
+  'returns the native result for $name while the first directory stat is stalled', async ({ card, why }) => {
+    const { h, ask, run } = await terminalHost(card, why);
+    unlinkSync(h.file('want'));
+    const stat = h.engine.fs.stat;
+    let paused = false, release!: () => void;
+    const barrier = new Promise<void>(resolve => { release = resolve; });
+    h.engine.fs.stat = async (path, options) => {
+      if (!paused && path === h.dir) {
+        paused = true;
+        await barrier;
+      }
+      return stat(path, options);
+    };
+    const uuid = vi.spyOn(crypto, 'randomUUID');
+    try {
+      expect(ask().received).toEqual([true]);
+      h.state();
+      await h.advance(0);
+      expect(paused).toBe(true);
+      await h.advance(2000);
+      expect(await Promise.race([h.reply(), 'pending'])).toEqual({});
+      expect(readdirSync(h.dir)).toEqual([]);
+      expect(h.early).toEqual([]);
+      expect(uuid).not.toHaveBeenCalled();
+    } finally {
+      release();
+      await h.advance(0);
+      uuid.mockRestore();
+    }
+    expect(run).not.toHaveBeenCalled();
+    expect(h.calls).not.toContain('tool_input');
+    expect(readdirSync(h.dir)).toEqual([]);
+  });
+
 it.each(['prior decision', 'abort', 'reset', 'session end'])(
   'releases the native result on %s during a stalled first lookup', async why => {
     const prior = why === 'prior decision' ? { decision: { behavior: 'deny' } } : {};
@@ -153,7 +192,8 @@ it.each(['prior decision', 'abort', 'reset', 'session end'])(
     } finally { release(); }
     await h.advance(0);
     if (why === 'reset' || why === 'session end') {
-      expect(h.calls).not.toContain('tool_name');
+      expect(h.calls).not.toContain('prompt_id');
+      expect(h.calls).not.toContain('tool_input');
       expect(existsSync(h.file('ask'))).toBe(false);
     } else expect(h.read('ask').asks[0].id).toBeUndefined();
   });
@@ -425,7 +465,10 @@ it.each(['current', 'replaced', 'stale', 'expires during validation', 'wrong epo
     } finally { attempt.mockRestore(); }
   });
 
-it('carries one option through the framed link, lease callback, private files and original hook', async () => {
+it.each([
+  { outcome: 'applies the option', superseded: false },
+  { outcome: 'takes the option before a second request supersedes it', superseded: true },
+])('reports the handoff when the hook $outcome', async ({ superseded }) => {
   const create = control.createTerminalInput;
   const lease = vi.fn<control.TerminalInputModule['withChatLease']>(async (_ch, _record, dispatch) => {
     if (typeof dispatch !== 'function') return false;
@@ -450,8 +493,18 @@ it('carries one option through the framed link, lease callback, private files an
     await until(() => existsSync(h.file(requestId + '.answer')));
     expect(lease).toHaveBeenCalledWith(2, { sid, epoch: 7, grantExpiresAtMs, operation: 'sx.permission',
       decision: 'allow-once' }, expect.any(Function));
+    if (superseded) h.afterRename(() => {
+      if (!existsSync(h.file(requestId + '.taken'))) return;
+      h.afterRename(() => {});
+      // The receipt is visible before the rename continuation can return a decision.
+      h.permission();
+    });
     await h.advance(Math.max(125, Date.now() - h.now()));
-    expect(await result).toEqual({ decision: sample.claude });
+    expect(await result).toEqual(superseded ? {} : { decision: sample.claude });
+    if (superseded) {
+      expect(h.reply()).not.toBe(result);
+      expect(await h.reply()).toEqual({});
+    }
     await until(() => events().at(-1)?.status === 'delivery');
     expect(events().at(-1)!.metadata).toEqual({ disposition: 'applied', reason: 'taken', requestId });
     expect(client.getState()).toBe('ready');
