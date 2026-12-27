@@ -67,10 +67,11 @@ const installed = (tree: string, name: string) => [...joint.keys()]
   .filter((path) => path.startsWith(tree) && path.endsWith(`/node_modules/${name}/package.json`))
   .map((path) => `${path} ${JSON.parse(readFileSync(path, 'utf8')).version}`);
 
-test('each function tree holds one cluster-mesh, at the same version', () => {
-  for (const tree of ['/app', '/srv/pages']) {
+// Each function keeps the version of its own lock, as when they run in separate pods.
+test('each function tree holds one cluster-mesh, at the version of its lock', () => {
+  for (const [tree, version] of [['/app', '0.54.0'], ['/srv/pages', '0.45.0']]) {
     assert.deepEqual(installed(tree + '/', '@sentropic/cluster-mesh'),
-      [tree + '/node_modules/@sentropic/cluster-mesh/package.json 0.45.0']);
+      [`${tree}/node_modules/@sentropic/cluster-mesh/package.json ${version}`]);
   }
 });
 
