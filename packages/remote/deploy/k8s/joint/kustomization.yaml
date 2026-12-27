@@ -8,6 +8,6 @@ resources:
   - networkpolicies.yaml
 patches:
   - path: deployment.patch.yaml
-    target: { kind: Deployment, name: remote }
+    target: { kind: Deployment, name: ^remote$ }
   - path: networkpolicy.patch.yaml
-    target: { kind: NetworkPolicy, name: remote }
+    target: { kind: NetworkPolicy, name: ^remote$ }
