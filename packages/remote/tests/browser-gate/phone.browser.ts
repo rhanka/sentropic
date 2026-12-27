@@ -482,16 +482,11 @@ for (const pending of [false, true]) test('should reopen in observation after lo
     await send.tap();
     await desk.next('term.ctl', frame => frame.action === 'acquire');
   }
-  const count = desk.count('term.open');
-  const modes: string[] = [];
-  page.on('websocket', socket => socket.on('framesent', ({ payload }) => {
-    const frame = JSON.parse(String(payload));
-    if (frame.t === 'term.open') modes.push(frame.mode);
-  }));
+  const count = desk.all('term.open').length;
   await cut(session, () => page.getByText(fr('chat.feed.offline')).waitFor());
   await send.and(page.locator(':enabled')).waitFor();
-  assert.equal(desk.count('term.open'), count + 1);
-  assert.deepEqual(modes, ['observe']);
+  assert.equal(desk.all('term.open').length, count + 1);
+  assert.deepEqual(desk.all('term.open').map(frame => frame.mode), ['observe', 'observe']);
   assert.deepEqual([acquires(desk), desk.typed(), await input.inputValue()], [Number(pending), '', text]);
   desk.says.control = 'granted';
   await send.tap();
@@ -512,112 +507,64 @@ test('should say that a stop never left when control is held elsewhere', async (
   assert.deepEqual([await inSight(said), acquires(desk), desk.typed()], [true, 1, '']);
 });
 
-async function retake(t: TestContext, reply: 'granted' | 'refused-held') {
-  const session = await asking(t);
-  const { page, desk, key, offer, answer } = session;
-  await answer();
-  await desk.next('term.ctl', ({ action }) => action === 'acquire');
-  await key.and(page.locator(':enabled')).waitFor({ timeout: 5_000 });
-  const bar = page.locator('[slot=header-actions]');
-  await cut(session, () => bar.getByText(fr('terminal.resuming')).waitFor({ timeout: 5_000 }));
-  desk.says.control = 'later';
-  assert.equal(await key.isDisabled(), true, 'the replacement link has no control');
-  await offer('control.takeAgain').and(page.locator(':enabled')).tap({ timeout: 2_000 });
-  await desk.next('term.ctl', ({ action }) => action === 'acquire');
-  assert.equal(await key.isDisabled(), true, 'the keys wait for the workstation');
-  desk.replyToAcquire(reply);
-  return { ...session, bar };
-}
-
-test('should take control back on the first tap after the phone reconnects', async (t) => {
-  const { bar, desk, open } = await retake(t, 'granted');
-  await bar.getByText(fr('control.granted')).waitFor({ timeout: 5_000 });
-  assert.equal(desk.typed(), '');
-  await open();
-  assert.equal(desk.typed(), '1', 'only the new tap answers the question');
-});
-
-test('should explain a held control refusal after the phone reconnects and offer another try', async (t) => {
-  const { page, bar, desk, key, offer } = await retake(t, 'refused-held');
-  await bar.getByText(fr('control.refused-kept')).waitFor({ timeout: 5_000 });
-  await page.screenshot({ path: '/shots/phone-control-kept.png', animations: 'disabled' });
-  assert.equal(await key.isDisabled(), true);
-  assert.equal(desk.typed(), '');
-  assert.equal(await offer('control.takeAgain').isEnabled(), true);
-});
-
-test('should say that the keys wait for the terminal, next to them, when the workstation leaves before granting control', async (t) => {
-  const { desk, answer, closed } = await asking(t);
-  desk.says.control = 'later';
-  await answer();
-  await desk.next('term.ctl', ({ action }) => action === 'acquire');
-  desk.drop();
-  await closed('terminal.keys.wait');
-});
-
-/** A terminal under control, whose program writes more than what gets here: the workstation takes its keys no more, and tells why later. */
-async function flooded(t: TestContext, kind: 'recent' | 'older') {
-  const { page, desk } = await opened(t, undefined, short);
-  const bar = page.locator('[slot=header-actions]');
-  await bar.getByRole('button', { name: fr('control.take'), exact: true }).tap({ timeout: 5_000 });
-  const panel = page.locator('#terminal-panel');
-  const key = (name: string, state = 'enabled') => panel.getByRole('button', { name, exact: true }).and(page.locator(':' + state));
-  await key('Tab').waitFor({ timeout: 5_000 });
-  desk.output('One more line.\r\n');
-  await written(page, 'One more line.').waitFor({ timeout: 2_000 });
-  const { tell, screen } = desk.repair(400, kind);
-  return {
-    page, desk, key, said: (message: MessageKey) => panel.getByText(fr(message), { exact: true }),
-    async tell() { tell(); await key('Tab', 'disabled').waitFor({ timeout: 2_000 }); },
-    /** Its screen comes. One key more goes through the site with its number, under the same control. */
-    async goesOn(number: number) {
-      screen('The last line.\r\n');
-      await written(page, 'The last line.').waitFor({ timeout: 2_000 });
-      await bar.getByText(fr('control.granted')).waitFor({ timeout: 2_000 });
-      await key('Tab').tap({ timeout: 2_000 });
-      const { inSeq, epoch } = await desk.next('term.in', ({ dataB64 }) => dataB64 === 'CQ==');
-      assert.deepEqual([inSeq, epoch], [number, 1]);
-    },
-  };
-}
-
-test('should take a Ctrl-C alone in an endless scroll, and need no control again for it nor after it', async (t) => {
-  const { page, desk, key, said, tell, goesOn } = await flooded(t, 'recent');
-  await page.locator('#terminal-output').tap();
-  await page.keyboard.type('l');
-  const lost = said('terminal.inputMissed');
-  await lost.waitFor({ timeout: 2_000 });
-  await key('Tab', 'disabled').waitFor({ timeout: 2_000 });
-  const panel = page.locator('#terminal-panel');
-  await panel.getByRole('textbox', { name: fr('terminal.sendLine'), exact: true }).fill('yes');
-  // The program goes on: none of its lines opens a key, nor the way of a text that nobody would read there.
-  for (const line of ['It scrolls.', 'It scrolls on.', 'It never ends.']) {
-    desk.output(line + '\r\n');
-    await written(page, line).waitFor({ timeout: 2_000 });
-    assert.deepEqual([await key('Tab').count(), await key('Ctrl-C').count(), await key(fr('terminal.send'), 'disabled').count()], [0, 1, 1], line);
+for (const reply of ['granted', 'refused-held'] as const) test('should request control again after reconnect: ' + reply, async t => {
+  const session = await drafted(t);
+  const { desk, input, page, send, text } = session;
+  await send.tap();
+  await page.getByText(fr('chat.applied')).waitFor();
+  await input.fill('After reconnect');
+  await cut(session, () => page.getByText(fr('chat.feed.offline')).waitFor());
+  await send.and(page.locator(':enabled')).waitFor();
+  assert.equal(acquires(desk), 1);
+  desk.says.control = reply;
+  await send.tap();
+  if (reply === 'refused-held') {
+    await page.getByText(fr('terminal.send.refused')).waitFor();
+    assert.equal(desk.typed(), text + '\r');
+    assert.equal(await input.inputValue(), 'After reconnect');
+    desk.says.control = 'granted';
+    await send.tap();
   }
-  await page.screenshot({ path: '/shots/phone-endless.png', animations: 'disabled' });
-  assert.equal(await inSight(lost), true);
-  await key('Ctrl-C').tap({ timeout: 2_000 });
-  await tell();
-  await page.locator('#terminal-output').tap();
-  await page.keyboard.type('stop\r');
-  await page.keyboard.press('Control+c');
-  await desk.next('term.in', ({ inSeq }) => inSeq === 3);
-  await page.screenshot({ path: '/shots/phone-repair.png', animations: 'disabled' });
-  assert.equal(desk.typed(), '\x03\x03', 'its button, then the keyboard');
-  await goesOn(4);
+  await page.getByText(fr('chat.applied')).waitFor();
+  assert.equal(desk.typed(), text + '\rAfter reconnect\r');
+  assert.equal(acquires(desk), reply === 'granted' ? 2 : 3);
 });
 
-test('should lose the Ctrl-C alone, and say so, when an older workstation refuses it', async (t) => {
-  const { page, desk, key, said, tell, goesOn } = await flooded(t, 'older');
-  await tell();
-  await key('Ctrl-C').tap({ timeout: 2_000 });
-  const lost = said('terminal.interruptRefused');
-  await lost.waitFor({ timeout: 2_000 });
-  await page.screenshot({ path: '/shots/phone-repair-refused.png', animations: 'disabled' });
-  assert.deepEqual([await inSight(lost), await key('Ctrl-C').count(), desk.typed()], [true, 1, '']);
-  await goesOn(2);
+test('should block the draft if the workstation leaves before the grant', async t => {
+  const { desk, page, input, send, text } = await drafted(t);
+  desk.says.control = 'later';
+  await send.tap();
+  await desk.next('term.ctl', frame => frame.action === 'acquire');
+  desk.drop();
+  await send.and(page.locator(':disabled')).waitFor();
+  assert.equal(await input.inputValue(), text);
+  assert.equal(desk.typed(), '');
+});
+
+for (const kind of ['recent', 'older'] as const) test('should isolate the stop during output repair on a ' + kind + ' workstation', async t => {
+  const turn = tape('busy');
+  turn.user('Review the log.');
+  turn.words('Reading the log.');
+  const { page, desk, conversation } = await opened(t, turn.events, short);
+  const stop = conversation.getByRole('button', { name: fr('chat.stop'), exact: true });
+  await stop.waitFor();
+  const field = conversation.getByRole('textbox');
+  await field.fill('Unsent draft');
+  const repair = desk.repair(400, kind);
+  repair.tell();
+  await stop.tap();
+  const frame = await desk.next('term.in');
+  assert.deepEqual([frame.dataB64, frame.epoch], ['Aw==', 1]);
+  if (kind === 'older') await conversation.getByText(fr('chat.stopLate')).waitFor();
+  assert.equal(desk.typed(), kind === 'recent' ? '\x03' : '');
+  assert.equal(await field.inputValue(), 'Unsent draft');
+  repair.screen('The last line.\r\n');
+  turn.done();
+  desk.goOn(turn.events.slice(-1));
+  await sendOf(page).tap();
+  await conversation.getByText(fr('chat.applied')).waitFor();
+  assert.equal(acquires(desk), 1);
+  assert.equal(desk.typed(), (kind === 'recent' ? '\x03' : '') + 'Unsent draft\r');
 });
 
 test('should keep the text of the terminal when a question comes before control, and say so', async (t) => {
