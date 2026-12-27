@@ -132,7 +132,7 @@ export interface CreateLocalStoreOptions {
   /**
    * L2: when `true`, every mutating method refuses with a typed
    * `StorageReadonlyError` ("storage_readonly") instead of attempting a write.
-   * Read paths are unaffected. Default `false`.
+   * Registry reads report a torn snapshot without taking a lock. Default `false`.
    */
   readOnly?: boolean;
   /**
@@ -384,10 +384,10 @@ function appendJsonl(file: string, value: unknown): void {
  */
 function ensureSchemaSentinel(
   root: string,
-  options: { allowVersionMismatch: boolean }
+  options: { allowVersionMismatch: boolean; create?: boolean }
 ): void {
   const sentinelPath = join(root, H2A_STORE_SCHEMA_FILE);
-  if (!existsSync(sentinelPath)) {
+  if (options.create !== false && !existsSync(sentinelPath)) {
     const payload: H2AStoreSchemaSentinel = {
       version: H2A_STORE_SCHEMA_VERSION,
       createdAt: new Date().toISOString(),
@@ -513,7 +513,8 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
     // schema is a refusal, never a silent write); an absent one is left absent.
     if (existsSync(join(paths.root, H2A_STORE_SCHEMA_FILE))) {
       ensureSchemaSentinel(paths.root, {
-        allowVersionMismatch: options.allowVersionMismatch === true
+        allowVersionMismatch: options.allowVersionMismatch === true,
+        create: !readOnly
       });
     }
   }
@@ -576,7 +577,7 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
   function readRegistryRows<T>(file: string): T[] {
     const interrupted = (): RegistryReadInterruptedError => new RegistryReadInterruptedError(`Concurrent write interrupted registry/${file === paths.instances ? "instances.jsonl" : "keys.jsonl"} read`); const parseSnapshot = (fenced: boolean): T[] => { if (!existsSync(file)) return []; const lines = readFileSync(file, "utf8").split("\n").filter((line) => line.length > 0); return lines.map((line, index) => { try { return JSON.parse(line) as T; } catch (error) { if (!fenced && index === lines.length - 1) throw interrupted(); throw error; } }); }; // any syntax error on the last line only: fenced reparse below keeps it permanent if it subsists
     try { return parseSnapshot(false); } catch (error) {
-      if (!(error instanceof RegistryReadInterruptedError)) throw error;
+      if (readOnly || !(error instanceof RegistryReadInterruptedError)) throw error;
       try { return lock(registryLock, () => parseSnapshot(true), { ...lockOpts, timeoutMs: 0, reclaimStale: false }); }
       catch (locked) { if (locked instanceof LockTimeoutError) throw interrupted(); throw locked; }
     }

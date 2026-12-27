@@ -118,6 +118,8 @@ export interface OpenSessionRequest {
 export interface SessionRegistryOptions {
   /** Signer of the instance this server serves: seals its own central-attached rows. */
   readonly sealSigner?: () => H2ASendSigner | undefined;
+  /** Stdio process observer, called with the row PID under the publication lock. */
+  readonly observeStartTime?: (pid: number) => number | undefined;
   provider?: (request: OpenSessionRequest) => Pick<H2ASession, "providerEvidence" | "providerTransport" | "attachmentId">;
   /** Heartbeat interval (ms). Defaults to H2A_SESSION_DEFAULT_HEARTBEAT_INTERVAL_MS. */
   readonly heartbeatIntervalMs?: number;
@@ -317,6 +319,7 @@ export class SessionRegistry {
   private readonly heartbeatLockWaitMs: number;
   private readonly provider?: SessionRegistryOptions["provider"];
   private readonly sealSigner?: SessionRegistryOptions["sealSigner"];
+  private readonly observeStartTime?: SessionRegistryOptions["observeStartTime"];
   private readonly defaultPid?: number;
   private readonly requireExplicitPid: boolean;
   private readonly probe: (pid: number) => ProcessProbe;
@@ -338,6 +341,7 @@ export class SessionRegistry {
     this.heartbeatLockWaitMs = options.heartbeatLockWaitMs ?? 0;
     this.provider = options.provider;
     this.sealSigner = options.sealSigner;
+    this.observeStartTime = options.observeStartTime;
     this.defaultPid = options.defaultPid;
     this.requireExplicitPid = options.requireExplicitPid ?? false;
     this.probe = options.probe ?? probeProcess;
@@ -758,6 +762,33 @@ export class SessionRegistry {
     return requested ?? binding;
   }
 
+  private preparePublication(session: H2ASession) {
+    const observe = this.observeStartTime;
+    const signer = this.sealSigner?.();
+    if (!observe) return { session: sealSession(session, signer) };
+    return {
+      session,
+      prepare: ({ startTime: _startTime, attachmentSeal: _seal, ...row }: H2ASession) => {
+        const startTime = row.pid === undefined ? undefined : observe(row.pid);
+        return startTime === undefined ? row : sealSession({ ...row, startTime }, signer);
+      }
+    };
+  }
+
+  private publishOpen(row: H2ASession): H2ASession {
+    const { session, prepare } = this.preparePublication(row);
+    const written = writePresenceSuperseding(this.root, session, prepare);
+    this.acceptSuperseded(written);
+    return written.publishedSession ?? session;
+  }
+
+  private async publishOpenAsync(row: H2ASession): Promise<H2ASession> {
+    const { session, prepare } = this.preparePublication(row);
+    const written = await writePresenceSupersedingAsync(this.root, session, prepare ? { prepare } : undefined);
+    this.acceptSuperseded(written);
+    return written.publishedSession ?? session;
+  }
+
   open(request: OpenSessionRequest): H2ASession {
     if (typeof request.instance !== "string" || request.instance.length === 0) {
       throw new TypeError("SessionRegistry.open: 'instance' is required");
@@ -775,8 +806,7 @@ export class SessionRegistry {
     }
     const workspace = this.boundWorkspace(request, "SessionRegistry.open");
     const now = nowIso();
-    const session = sealSession(this.buildSession({ ...request, workspace }, sessionId, now), this.sealSigner?.());
-    this.acceptSuperseded(writePresenceSuperseding(this.root, session));
+    const session = this.publishOpen(this.buildSession({ ...request, workspace }, sessionId, now));
     const entry: SessionEntry = { session, lastActivityAt: now, lastHeartbeatMs: Date.parse(now) };
     if (workspace !== undefined) entry.workspaceBinding = workspace;
     if (this.autoHeartbeat) {
@@ -803,8 +833,7 @@ export class SessionRegistry {
     try {
       const workspace = this.boundWorkspace(request, "SessionRegistry.openAsync");
       const now = nowIso();
-      const session = sealSession(this.buildSession({ ...request, workspace }, sessionId, now), this.sealSigner?.());
-      this.acceptSuperseded(await writePresenceSupersedingAsync(this.root, session));
+      const session = await this.publishOpenAsync(this.buildSession({ ...request, workspace }, sessionId, now));
       const entry: SessionEntry = { session, lastActivityAt: now, lastHeartbeatMs: Date.parse(now) };
       if (workspace !== undefined) entry.workspaceBinding = workspace;
       if (this.autoHeartbeat) {
@@ -830,16 +859,15 @@ export class SessionRegistry {
   ): H2ASession {
     const workspace = this.boundWorkspace(request, "SessionRegistry.open");
     const now = nowIso();
-    const next = sealSession({
+    const next = this.publishOpen({
       ...this.applyRequest(entry.session, request),
       ...(workspace !== undefined ? { workspace } : {}),
       state: "live",
       heartbeatAt: now,
       lastMcpActivityAt: now
-    }, this.sealSigner?.());
+    });
     // Nothing is committed to the entry before the row is: a refused write
     // (live sibling) must not leave a name or workspace behind.
-    this.acceptSuperseded(writePresenceSuperseding(this.root, next));
     entry.session = next;
     if (workspace !== undefined) entry.workspaceBinding = workspace;
     entry.lastActivityAt = now;
@@ -854,14 +882,13 @@ export class SessionRegistry {
   ): Promise<H2ASession> {
     const workspace = this.boundWorkspace(request, "SessionRegistry.openAsync");
     const now = nowIso();
-    const next = sealSession({
+    const next = await this.publishOpenAsync({
       ...this.applyRequest(entry.session, request),
       ...(workspace !== undefined ? { workspace } : {}),
       state: "live",
       heartbeatAt: now,
       lastMcpActivityAt: now
-    }, this.sealSigner?.());
-    this.acceptSuperseded(await writePresenceSupersedingAsync(this.root, next));
+    });
     entry.session = next;
     if (workspace !== undefined) entry.workspaceBinding = workspace;
     entry.lastActivityAt = now;
