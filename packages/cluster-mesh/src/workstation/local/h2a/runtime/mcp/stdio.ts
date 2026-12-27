@@ -102,7 +102,7 @@ export interface RunMcpStdioOptions {
    * Absent in standalone mode, where this process IS the agent sidecar.
    */
   agentPid?: number;
-  /** Legacy attachment hint. Presence samples procfs at publication. */
+  /** Agent process start-time (conv-guard epoch) matching `agentPid`, when known. */
   agentStartTime?: number;
   /** Captured launch environment, never the daemon's environment. */
   sessionEnv?: NodeJS.ProcessEnv;
@@ -655,12 +655,12 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
       // refuses pid-less opens instead of naming the wrong owner.
       ...(options.agentPid !== undefined ? { defaultPid: options.agentPid } : {}),
       ...(options.centralAttachment && options.agentPid === undefined ? { requireExplicitPid: true } : {}),
-      observeStartTime: pid => {
+      ...(!options.centralAttachment && !options.participant ? { observeStartTime: (pid: number) => {
         if (!Number.isSafeInteger(pid) || pid <= 0 || pid !== autoOpenPid()) return undefined;
         const startTime = observeProcess(pid).startTime;
         if (startTime === undefined || observeProcess(pid).startTime !== startTime || pid !== autoOpenPid()) return undefined;
         return startTime;
-      }
+      } } : {})
     },
     notifications: {
       onError: (error) => {
@@ -956,6 +956,9 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
     if (options.agentPid !== undefined) return options.agentPid;
     return options.centralAttachment ? undefined : process.pid;
   }
+  function autoOpenStartTime(): number | undefined {
+    return options.centralAttachment ? options.agentStartTime : undefined;
+  }
   function traceOpen(row: H2ASession) {
     wakeTrace = createWakeTrace(sessionEnv, !!options.centralAttachment, row);
     if (!wakeTrace) return;
@@ -970,6 +973,7 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
     const lc = sidecarLaunchContext(cfg, delegatorTmuxSession);
     const binding = autoOpenWorkspaceBinding(cfg);
     const pid = autoOpenPid();
+    const startTime = autoOpenStartTime();
     const opened = server.sessions.open({
       ...sessionOpenRequest({
         instance: cfg.instance,
@@ -977,6 +981,7 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
         ...(cfg.workspace !== undefined ? { workspace: cfg.workspace } : {}),
         ...(cfg.name !== undefined ? { name: cfg.name } : {}),
         ...(pid !== undefined ? { pid } : {}),
+        ...(startTime !== undefined ? { startTime } : {}),
         interests: {
           scopes: [...(cfg.scopes ?? ["scope:default"])],
           negotiations: []
@@ -1034,6 +1039,7 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
     const delegatorTmuxSession = await currentTmuxSessionForSidecarAsync(sessionEnv);
     const lc = sidecarLaunchContext(cfg, delegatorTmuxSession);
     const pid = autoOpenPid();
+    const startTime = autoOpenStartTime();
     const openReq = {
       ...(await sessionOpenRequestAsync({
         instance: cfg.instance,
@@ -1041,6 +1047,7 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
         ...(cfg.workspace !== undefined ? { workspace: cfg.workspace } : {}),
         ...(cfg.name !== undefined ? { name: cfg.name } : {}),
         ...(pid !== undefined ? { pid } : {}),
+        ...(startTime !== undefined ? { startTime } : {}),
         interests: {
           scopes: [...(cfg.scopes ?? ["scope:default"])],
           negotiations: []
