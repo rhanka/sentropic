@@ -1,5 +1,5 @@
-// Optional annotation metadata, carried by the existing plain-text annotation
-// body. The comment body, visual binding and historical "pin" are unchanged.
+// Optional metadata encoded in the visual binding's opaque shape identifier.
+// The historical annotation marker and comment body remain plain text.
 export type Point = [number, number];
 export interface ElementRef {
   id: string; role: string; path: string; text: string;
