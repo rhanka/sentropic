@@ -39,6 +39,7 @@
 - [ ] Check real signed-in phone and full CI at integration.
 
 ## Plan / Todo (lot-based)
+- [x] Update composer action labels immediately on a locale change.
 - [x] Verify accessible status, selection and keyboard focus with the reference DS in 39 pane tests.
 - [ ] Integrate the first phone answers contract from d76dee4bb4. The answers team owns session, answers and i18n messages.
 - [x] Keep the session API intact and bind live revision checks to each mounted conversation.
