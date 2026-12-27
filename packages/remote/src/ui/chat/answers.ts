@@ -22,6 +22,7 @@ type Card = NonNullable<Permission['card']>;
 /** One tap on one card. What was on screen at that moment does not change any more. */
 interface Answer {
   readonly card: Card; readonly value: string;
+  readonly source?: string;
   step: Step; why: readonly MessageKey[];
   post?: AbortController; deadline?: ReturnType<typeof setTimeout>;
   afterEpoch?: number;
@@ -34,8 +35,9 @@ interface Context {
 /** What became of the answer to a request. */
 export interface Given {
   readonly value: string; readonly said: readonly MessageKey[];
-  /** `open`: nothing left, it can be answered. `lost`: only the terminal can answer it. */
+  /** `open`: another tap is allowed. `lost`: the reader should check the workstation. */
   readonly open: boolean; readonly lost: boolean;
+  readonly refused?: { readonly request: string };
 }
 
 /** `allow-once` and `deny` are the words of the site. Any other value is the place of one option of the question. */
@@ -66,7 +68,7 @@ export function sessionAnswers(sid: string, fetcher: typeof fetch, terminal: Pic
     const { approvalId, argsDigest } = answer.card;
     const { signal } = answer.post = new AbortController();
     turn(answer, 'sent');
-    // What has not left by then never does.
+    // Aborting the wait cannot tell us whether the answer already left.
     answer.deadline = setTimeout(() => { turn(answer, 'uncertain'); answer.post!.abort(); changed(); }, RECEIPT_MS);
     let reply: { readonly ok: boolean; readonly said: Fields } | undefined;
     let status = 0;
@@ -105,11 +107,11 @@ export function sessionAnswers(sid: string, fetcher: typeof fetch, terminal: Pic
   return {
     reconcile,
     /** One tap. Everything after it speaks of this card, also when another one takes its place on screen. */
-    choose({ card }: Permission, value: string) {
+    choose({ card, source }: Permission, value: string) {
       if (!card || !isHere(card, context().requests)) return;
       const before = cards.get(card.approvalId);
       if (before && !canAnswer(before.step)) return;
-      const answer: Answer = { card, value, step: 'asking', why: [] };
+      const answer: Answer = { card, source, value, step: 'asking', why: [] };
       cards.set(card.approvalId, answer);
       terminal.withControl(() => leave(answer), () => {
         if (answer.step !== 'asking') return;
@@ -129,12 +131,14 @@ export function sessionAnswers(sid: string, fetcher: typeof fetch, terminal: Pic
       }
       return false;
     },
-    /** Only the answer given on this very card. A request that is told again has another card, or none, and keeps no word of the one before. */
-    of({ card }: Permission): Given | undefined {
-      const answer = card && cards.get(card.approvalId);
+    /** The refusal remains readable if the same event is reread while its handle is withdrawn. */
+    of({ card, source }: Permission): Given | undefined {
+      const answer = card ? cards.get(card.approvalId) : source && [...cards.values()].find(answer =>
+        answer.step === 'refused' && answer.source === source);
       if (!answer) return undefined;
       const { value, step, why } = answer;
-      return { value, said: [SAID[step], ...why], open: canAnswer(step), lost: step === 'refused' || step === 'uncertain' };
+      return { value, said: [SAID[step], ...why], open: canAnswer(step), lost: step === 'refused' || step === 'uncertain',
+        ...(step === 'refused' ? { refused: { request: answer.card.request } } : {}) };
     },
     dispose() {
       for (const answer of cards.values()) { clearTimeout(answer.deadline); answer.post?.abort(); }
