@@ -92,6 +92,18 @@ export function sessionPane(host: HTMLElement, open: (key: string) => void,
   };
   shell.setPane(props);
   function focusSession(id?: string) {
+    if (id && id === active && collapsed().size) {
+      // Opening the drawer must also reveal an active child under a folded conductor.
+      function reveal(node: PaneItem): boolean {
+        if (node.key === id) return true;
+        if (!node.children.some(reveal)) return false;
+        collapsed().delete(node.key);
+        return true;
+      }
+      const before = collapsed().size;
+      props.nodes.some(reveal);
+      if (collapsed().size !== before) pane.update({});
+    }
     const buttons = Array.from(host.querySelectorAll<HTMLButtonElement>('[data-session-id]:not([aria-disabled])'));
     const target = buttons.find(b => b.dataset.sessionId === id) ?? buttons.find(b => b.dataset.sessionId === active) ?? buttons[0];
     target?.focus();
