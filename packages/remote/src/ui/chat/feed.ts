@@ -40,6 +40,10 @@ export function conversationFeed({ sid, fetcher, changed, receipt }: Options) {
   // What was told to this view: the word of the workstation on itself, and the handles of its requests. Nothing that was told to a
   // former one counts: another program can be there by now, and the site forgot these handles.
   let word: Fields | undefined;
+  let generation = 0;
+  // A complete replay may contain the same handle and revision. It must not
+  // inherit a gesture still waiting for the previous view's control grant.
+  const offerVersion = () => generation + '/' + (Number.isSafeInteger(word?.revision) ? word!.revision : '');
   let handles = new Set<unknown>();
   let cursor: string | undefined;
   let stop: (() => string | undefined) | undefined;
@@ -128,6 +132,7 @@ export function conversationFeed({ sid, fetcher, changed, receipt }: Options) {
   }
 
   function forgetWord() {
+    generation++;
     word = undefined;
     handles = new Set();
   }
@@ -245,7 +250,7 @@ export function conversationFeed({ sid, fetcher, changed, receipt }: Options) {
     /** Whether this request can be answered here: the workstation shows its requests whole and takes the answers, and the site has this handle. */
     takes(request: Permission) {
       const { card, expiresAt } = request;
-      revisions.set(request, () => word?.revision);
+      revisions.set(request, offerVersion);
       return card !== undefined && handles.has(card.approvalId) &&
         !!card.approvalId.trim() && /^[a-f0-9]{64}$/i.test(card.argsDigest) &&
         Number.isSafeInteger(word?.revision) && Number(word?.revision) >= 0 && Number.isFinite(expiresAt) && expiresAt > Date.now() &&
