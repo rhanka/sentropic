@@ -58,7 +58,9 @@
   - [x] Start block capture through Comments and retain all thread actions.
 - [ ] **Lot 3 — Validation and UAT**
   - [x] Match the reference controls and keep the account at the bottom of the phone menu.
-  - [ ] Exercise artifact-frame.test.ts, comments-ui.test.ts and static-page.test.ts with the updated mobile sign-in fixture.
-  - [ ] Compare 1440, 390 and 360 in both modes against the reference. Check keyboard, FR/EN, sharing and comment access.
-  - [ ] Verify typecheck, build and CI. No API, extension or database change.
+  - [x] Run artifact-frame.test.ts (29 passed) and static-page.test.ts (4 passed) with one browser at a time, local fixtures and a local test certificate.
+  - [x] Compare 1440, 390 and 360 in both modes against the approved Pages view. Check keyboard, FR/EN, sharing, read-only access, cancellation and comments.
+  - [x] Record the remaining raster differences (one blue level on the dark background and 27 pixels above two levels in the desktop moon icon).
+  - [x] Build the shell and check the reader and shared Svelte components offline. Verify Remote still uses the unchanged phone-menu files.
+  - [ ] Run comments-ui.test.ts with test-pages-db and the full locked package checks in CI. The offline run excludes PostgreSQL and uses cached Svelte 5.55.7.
   - [ ] Confirm reader behavior on a real signed-in phone before approval.
