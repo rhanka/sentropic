@@ -45,3 +45,4 @@
 - [ ] Check comments-ui.test.ts against PostgreSQL in CI. No local database or migration.
 - [ ] Inspect light and dark layouts at desktop and phone widths with fixture data.
 - [x] Prepare branch scope and local reader at 127.0.0.1:49162.
+- [x] Reuse the mockup DOM snapshot and table grid.
