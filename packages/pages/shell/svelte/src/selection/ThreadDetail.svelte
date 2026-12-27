@@ -148,7 +148,6 @@
         {/if}
       {/if}
     </div>
-    </div>
   {/each}
 </div>
 {#if closed}
