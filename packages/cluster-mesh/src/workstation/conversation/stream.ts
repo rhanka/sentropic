@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { SxPermission, SxWatch } from '../../trunk/index.js';
 import { deliver } from './answers.js';
-import type { ClaudeSession } from './claude-session.js';
+import { claudeSource, sameClaudeSource, type ClaudeSession } from './claude-session.js';
 import type { ClaudeTurns, TurnEvent } from './claude-turns.js';
 import type { TranscriptPage } from './snapshot.js';
 import type { LiveReader, LiveTextFiles } from './live-files.js';
@@ -9,7 +9,7 @@ import { History, PageHistory } from './history.js';
 import type { Follower } from './follower.js';
 import { READ_WINDOW_BYTES, sourceStop, type SourceStopped } from './transcript-file.js';
 import { ShareUpdateInProgress } from './read-gate.js';
-import type { Current } from './handoff.js';
+import type { CaptureSource, Current } from './handoff.js';
 import { ConversationJournal, type ConversationChannel } from './journal.js';
 import { waiting, WaitNotices } from './wait-notices.js';
 import { AdapterProjection, screenedEvent } from './wire-screen.js';
@@ -140,7 +140,7 @@ export class ConversationStream {
         !await this.#permitted(channel) || this.#channel !== channel) return;
     const live = this.#live ??= this.options.liveText.follow(this.#session.sessionId, !!this.#notices);
     await live.renew();
-    if (!caughtUp || !this.#log.needsSource || this.#channel !== channel) return;
+    if (!caughtUp || !this.#log.needsSource || !await this.#permitted(channel)) return;
     const update = await live.read();
     if (!update || this.#channel !== channel || !this.#turns ||
         (update.prompt === this.#blocked?.prompt && update.step === this.#blocked.step)) return;
@@ -228,11 +228,17 @@ export class ConversationStream {
     await Promise.allSettled([this.#retiring, this.#adapterRead]);
   }
 
-  async #permitted(channel: ConversationChannel, handoff?: () => Promise<boolean>): Promise<boolean> {
+  // Journal and history rotate with the reader. A fresh lookup can validate
+  // that reader, but must never supply a substitute identity for queued bytes.
+  get #source(): CaptureSource | null {
+    return this.#session ? claudeSource(this.#session) : this.#adapterFeed.source;
+  }
+
+  async #permitted(channel: ConversationChannel, source = this.#source, handoff?: () => Promise<boolean>): Promise<boolean> {
     if (this.#channel !== channel || this.#updating) return false;
     let allowed = false;
     try {
-      allowed = await (handoff ? handoff() : channel.allowed());
+      allowed = await (handoff ? handoff() : channel.allowed(source));
       if (handoff && allowed) this.#handoffFailures = 0;
     } catch (error) {
       if (this.#channel !== channel) return false;
@@ -250,12 +256,13 @@ export class ConversationStream {
   }
 
   async #handoff(channel: ConversationChannel, send: (current: Current) => boolean): Promise<boolean> {
-    return this.#permitted(channel, async () => {
+    const source = this.#source;
+    return this.#permitted(channel, source, async () => {
       let sent: boolean | undefined;
       try {
         await channel.handoff(current => {
           sent = this.#channel === channel && current() && send(current);
-        });
+        }, source);
       } catch (error) {
         // Pin setup failed without a decision. Cleanup failure after dispatch
         // cannot undo a send or turn a refusal into a retry.
@@ -334,7 +341,8 @@ export class ConversationStream {
       catch (error) { return this.#miss(channel, error); }
       if (this.#channel !== channel) return;
       if (!latest) return this.#miss(channel);
-      if (!this.#sameSession(session, latest) || latest.transcript?.ino !== session.transcript?.ino ||
+      if (!this.#sameSession(session, latest) || !sameClaudeSource(session, latest) ||
+          !await this.#permitted(channel, claudeSource(latest)) ||
           !await this.#observe(channel, latest, false) || !this.#turns) return;
       if (latest.statusUpdatedAt !== session.statusUpdatedAt || latest.waitingFor !== session.waitingFor) return;
       const event = notices.next(this.#turns.turnId, this.options.now(), candidate => this.#log.encodable(candidate));
@@ -357,11 +365,11 @@ export class ConversationStream {
     if (this.#openingReady) this.#readAfterSnapshot = false;
     this.#updating = false;
     try {
-      if (!await this.#permitted(channel)) return;
+      if (!await this.#permitted(channel, null)) return;
       const adapter = await this.#adapter;
       if (this.#channel !== channel) return;
       if (!isClaudeAdapter(adapter)) {
-        this.#adapterRead = this.#adapterFeed.tick(channel, adapter, () => this.#permitted(channel));
+        this.#adapterRead = this.#adapterFeed.tick(channel, adapter, binding => this.#permitted(channel, binding));
         try { await this.#adapterRead; } finally { this.#adapterRead = undefined; }
         await this.#drain(channel);
         await this.#adapterFeed.drainHistory(channel, () => this.#permitted(channel),
@@ -387,6 +395,7 @@ export class ConversationStream {
       if (this.#channel !== channel) return;
       if (!next) return await this.#miss(channel);
       if (!this.#sameSession(prior, next)) return;
+      if (!await this.#permitted(channel, claudeSource(next))) return;
       if (this.#notices && !await this.#observe(channel, next, true)) return;
       if (!next.transcript) {
         if (prior?.transcript) return await this.#miss(channel);
@@ -394,12 +403,12 @@ export class ConversationStream {
         this.#misses = 0;
         return;
       }
-      if (!await this.#permitted(channel)) return;
       // Pin the file as soon as it appears, even if this watch started before it existed.
       if (!prior?.transcript) this.#session = next;
-      const replaced = prior?.transcript && prior.transcript.ino !== next.transcript.ino;
+      const replaced = prior?.transcript && !sameClaudeSource(prior, next);
       if (this.#slowPage && this.#slowPage.ino !== next.transcript.ino) this.#resetSlowPage();
       if (!this.#turns || replaced || (this.#resync && this.#log.needsSource)) {
+        if (this.#notices && !await this.#permitted(channel, claudeSource(next))) return;
         let page;
         try { page = await adapter.snapshotView(next); }
         catch (error) { return await this.#miss(channel, error); }
@@ -442,6 +451,7 @@ export class ConversationStream {
       }
       let caughtUp = false;
       if (this.#log.needsSource && this.#follower) {
+        if (!await this.#permitted(channel)) return;
         const held = this.#follower.fragmentBytes;
         let result;
         try { result = await this.#follower.poll(READ_WINDOW_BYTES, 32); }
@@ -509,6 +519,8 @@ class AdapterFeed {
   #published = false;
   #history?: PageHistory<string>;
 
+  get source() { return this.#open?.qualified ? this.#open.binding : null; }
+
   constructor(readonly log: ConversationJournal, readonly now: () => number,
     readonly installed: (binding: Binding) => boolean, readonly inspect?: typeof readRoot) {}
 
@@ -544,7 +556,7 @@ class AdapterFeed {
       { status: 'gap', metadata: { reason, liveBoundary: 0 } })]);
   }
 
-  async tick(channel: ConversationChannel, adapter: Adapter | null, permitted: () => Promise<boolean>): Promise<void> {
+  async tick(channel: ConversationChannel, adapter: Adapter | null, permitted: (binding?: Binding) => Promise<boolean>): Promise<void> {
     const { root } = channel;
     if (!adapter || !root || root.pid !== channel.pid || root.sid !== channel.sid || root.identity !== channel.identity) {
       return this.#unavailable(adapter ? 'capture-owner-unavailable' : 'capture-unsupported');
@@ -554,14 +566,14 @@ class AdapterFeed {
     if (!prior && this.log.pending) return;
     try {
       const result = await probeRoot(adapter, root, prior?.binding ?? null, signal, this.inspect);
-      if (signal.aborted || !await permitted()) return;
+      if (signal.aborted || !await permitted(result.state === 'bound' ? result.binding : undefined)) return;
       if (result.state !== 'bound' || channel.bindingAllowed?.(result.binding) === false) {
         if (prior) await this.reset();
         if (await permitted()) this.#unavailable(result.state === 'bound' ? 'capture-refused' : `capture-${result.state}`);
         return;
       }
       const qualified = channel.captureInstalled ? await channel.captureInstalled(result.binding) : this.installed(result.binding);
-      if (signal.aborted || !await permitted()) return;
+      if (signal.aborted || !await permitted(result.binding)) return;
       if (prior && prior.qualified !== qualified) {
         await this.reset();
         if (!qualified && await permitted()) this.#unavailable('capture-unqualified', false, 'contract-only');
