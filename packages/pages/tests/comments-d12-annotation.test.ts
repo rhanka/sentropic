@@ -95,6 +95,9 @@ test('reject wrong release, unchecked text, image, element, size and coordinate 
     assert.throws(() => validateD1Creation('annotation', annotation(text), ctx), /invalid-request/);
   }
   assert.throws(() => validateD1Creation('annotation', annotation('pin:1:' + JSON.stringify(selection())), ctx), /invalid-request/);
+  const resized = selection();
+  resized.context.width = 390;
+  assert.throws(() => validateD1Creation('annotation', annotation(encodePin(resized)), ctx), /annotation context/);
 });
 
 test('the reader escapes markup in JSON without altering stored plain text', async () => {

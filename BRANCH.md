@@ -41,7 +41,7 @@
 - [x] Preserve old pins and validate optional context, element coordinates and preview in D12.
 - [x] Integrate the shared selection modules into the isolated frame without changing CSP.
 - [x] Provide keyboard controls, FR/EN labels, desktop panel and compact phone sheet.
-- [ ] Verify comments-d12-annotation.test.ts, artifact-frame.test.ts, reader-agent.test.ts and head-prefix.test.ts.
+- [x] Verify comments-d12-annotation.test.ts, artifact-frame.test.ts, reader-agent.test.ts and head-prefix.test.ts.
 - [ ] Check comments-ui.test.ts against PostgreSQL in CI. No local database or migration.
 - [x] Inspect light and dark layouts at desktop and phone widths with fixture data.
 - [x] Prepare branch scope and local reader at 127.0.0.1:49162.
@@ -66,3 +66,4 @@
 - [x] Test column creation, reload at 390 and 1024, removed rows, and compact thread replies.
 - [x] Use fa277cc800 geometry and verify English replies, resolution, reopening, text and lasso at two widths.
 - [x] Run 61 offline contract, listing, navigation, agent and protocol tests and share one browser per case.
+- [x] Reject inconsistent frame dimensions and pass the 61 contract and 33 reader tests.

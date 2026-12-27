@@ -66,14 +66,19 @@ export function validateD1Creation(kind: unknown, content: unknown, ctx: D12Ctx,
     if (typeof o1.digestFor !== 'function' || typeof o1.shapeId !== 'string') fail('o1 rule');
     if (bd.shapeId !== o1.shapeId || fr.digest !== o1.digestFor({ pageId: ctx.pageId, releaseId: ctx.releaseId, width: fr.width as number, height: fr.height as number })) fail('o1 values');
   } else if (!isStr(fr.digest) || !isStr(bd.shapeId)) fail('digest/shapeId strings');
-  validateBody(c.body, ctx.releaseId);
+  const marker = validateBody(c.body);
+  if (marker !== 'pin') {
+    const anchor = readAnchor(marker, ctx.releaseId);
+    if (!anchor || anchor.context.width !== fr.width || anchor.context.height !== fr.height) fail('annotation context');
+  }
   validateProvenance(c);
 }
-function validateBody(value: unknown, annotation?: string): void {
+function validateBody(value: unknown): string {
   const bo = obj(value, 'body'); exact(bo, ['text', 'codec']);
-  if (annotation !== undefined ? bo.text !== 'pin' && !readAnchor(bo.text, annotation) : !isStr(bo.text) || new TextEncoder().encode(bo.text).length > 8192) fail('body text');
+  if (!isStr(bo.text) || new TextEncoder().encode(bo.text).length > 8192) fail('body text');
   const co = obj(bo.codec, 'codec'); exact(co, ['format', 'codecId', 'specDigest', 'extensions']);
   if (!eq(co, BODY_CODEC)) fail('body codec O3');
+  return bo.text;
 }
 function validateProvenance(c: Record<string, unknown>): void {
   const pv = obj(c.provenance, 'provenance'); exact(pv, ['attribution']);
