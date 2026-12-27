@@ -62,26 +62,31 @@ the PTY input queue, the connection's step-up grant and the durable audit gate.
 
 The older `/messages/:messageId/approvals/:approvalId` address answers
 `400 invalid-request` after the origin, session and view checks, and sends
-nothing. One answer leaves per request across every view of a session
-instance. Resolution or turn end on any tracked display releases the live
-claim across views. The site retains a hash of the consumed native request
-until its latest advertised expiry, including reoffers under new displays.
+nothing. While the broker keeps its in-memory claims, one answer leaves per
+native request across all views of a session instance. A resolution or turn
+end on a tracked display releases its live claim. The site retains a hash of
+the consumed native request until its latest advertised expiry, including
+reoffers under new displays.
 There are 64 live claims per site session and 2,048 globally. Including
 retired IDs the bounds are 2,048 and 65,536 respectively. Capacity refuses
-new answers without evicting live claims. A claim, a replaced card, a
-resolution, a turn end or a newer capability revision seen by one view
-withdraws the handles of the other views of the session instance at once.
-Their stream readers get an `approval_offers` status with the handles that
-still stand. A handle withdrawn by another view's claim answers `409
-already-claimed`. When that claim is refused before dispatch, every view
-offers the still-open request again: the same handle if it was never used,
-otherwise a fresh one, which the page rereads from the bootstrap. Cards show
-the expiry the site enforces, the earlier of the first and the latest told.
+new answers without evicting live claims. A replacement, resolution, turn end
+or capability change withdraws the offer immediately in the view that sees it.
+Another tab withdraws its card when its own stream catches up. The workstation
+refuses a late answer for a request that has already ended. A broker claim can
+also suppress handles for the same native request across views. Their stream
+readers get an `approval_offers` status with the handles that still stand. A
+handle suppressed by another view's claim answers `409 already-claimed`.
+When that claim is refused before dispatch, eligible views reoffer the open
+request. A handle the site never saw used stays the same. The site replaces
+handles it refused with a non-retryable result before dispatch. If the page
+loses its POST, its card stays uncertain and directs the reader to the terminal.
+Cards show the expiry the site enforces, the earlier of the first and the latest told.
 The audit of an answer records no size, decision or option. An answer
 leaves only on a link that answers its pings, with room left for
 the receipt and fewer unread records than free slots; otherwise the site
-answers `503 unavailable` and keeps the request. For an answer, the card
-becomes tappable again and prompts the reader to retry in a moment. One record
+answers `503 unavailable` and keeps the request. The site's startup guard also
+returns this explicit refusal when it blocks an answer before dispatch. The
+card becomes tappable again and prompts the reader to retry in a moment. One record
 that arrives between two reads of the page does not refuse a tap. The site cannot see
 records already in flight against the remaining credit: the workstation
 reserves the receipt's record before it writes an answer and, without room,
@@ -95,8 +100,8 @@ counters. A missing native capability yields an explicit refusal.
 
 A 202 response means pending. Follow the matching `inputId` or `approvalId`
 in delivery status events or the bootstrap `receipts` array. Only the native
-source confirms delivery. A permission response says nothing about the tool
-result. Keep the draft on refusal. A lost link or 30 seconds without a receipt
+source confirms delivery to the workstation. A permission response says
+nothing about the tool result. Keep the draft on refusal. A lost link or 30 seconds without a receipt
 means uncertain. Never resend automatically. A late acknowledgement can
 reconcile a live receipt without a second effect or a second audit result.
 The site parks the phone channel for 30 seconds. A valid cursor on the same
@@ -104,13 +109,16 @@ authorized channel can restore an answer matcher whether timeout or disconnect
 came first. A different producer, an invalid cursor or a phone offline beyond
 parking leaves delivery unknown (`uncertain`). A new channel cannot inherit
 the old channel's receipts. The phone keeps the unknown outcome independently
-of any new card. Never offer a submitted request again.
+of any new card.
 
-The broker holds at most 2,048 command reservations and exposes the latest 64
-receipts for the current view. Completed entries expire after two minutes.
+The broker keeps reservations, claims and receipts in memory. It holds at most
+2,048 command reservations and exposes the latest 64 receipts for the current
+view. Completed entries expire after two minutes.
 Identical requests return the cached result. A concurrent request, a changed
-body or a conflicting decision returns 409. A restart invalidates old views.
-The workstation owns the durable consume-once fence. Reconciliation marks
+body or a conflicting decision returns 409. A broker restart invalidates old
+views and handles and can allow a fresh view to offer a request again. The
+workstation enforces single use. Revoking control leaves a short window before
+the workstation withdraws an already published answer file. Reconciliation marks
 orphaned intents uncertain and never dispatches commands. Audit rows contain
 operation and scope metadata only. No chat transcript is written to storage.
 

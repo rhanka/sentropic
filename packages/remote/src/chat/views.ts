@@ -20,7 +20,7 @@ interface Active {
   resume?: (cursor: string) => Checkpoint | undefined;
   /** The answers left without proof when this view was parked. */
   late?: Match[];
-  /** A card waited with a handle nobody used: the view that comes back has the conversation told again. */
+  /** An open request may need a fresh offer when the view comes back. */
   answerable?: boolean;
 }
 
@@ -57,7 +57,7 @@ export class ChatViews {
       if (id !== prior.binding) continue;
       if (cursor && prior.parkedUntil && prior.parkedUntil > now) {
         // The same phone on the same channel: the receipts of its answers still settle them. A card
-        // that waited with an unused handle is told again, with a new one, from the start.
+        // that may still be offered is told again, from the start, even if its offer was suppressed.
         const checkpoint = prior.resume?.(cursor);
         if (checkpoint) {
           late = prior.late ?? [];
