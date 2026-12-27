@@ -8,8 +8,10 @@ export type Intent = <K extends keyof ElementEvents>(type: K, detail: ElementEve
 /** The thread projection owns identities. Only local part numbers reach the document. */
 export function scrollSurface(log: HTMLElement, update: (next: ThreadProperties) => void,
   offer: (visible: boolean, news: boolean) => void) {
-  const events = new EventTarget();
-  const intent: Intent = (type, detail) => { events.dispatchEvent(new CustomEvent(type, { detail })); };
+  const doc = log.ownerDocument;
+  const win = doc.defaultView!;
+  const events = new win.EventTarget();
+  const intent: Intent = (type, detail) => { events.dispatchEvent(new win.CustomEvent(type, { detail })); };
   let reading: ThreadProperties | undefined;
   let asked: string | undefined;
   let rest: ReturnType<typeof setTimeout> | undefined;
@@ -58,7 +60,7 @@ export function scrollSurface(log: HTMLElement, update: (next: ThreadProperties)
     else measure();
     checkTop();
   }
-  const sizes = new ResizeObserver(resized);
+  const sizes = new win.ResizeObserver(resized);
   sizes.observe(log);
   if (log.firstElementChild) sizes.observe(log.firstElementChild);
   log.addEventListener('scroll', scrolled);
@@ -67,13 +69,13 @@ export function scrollSurface(log: HTMLElement, update: (next: ThreadProperties)
     hidden: false,
     addEventListener: events.addEventListener.bind(events),
     assign(next) {
-      const held = log.contains(document.activeElement);
+      const held = log.contains(doc.activeElement);
       news ||= !follow && reading?.messages.at(-1) !== next.messages.at(-1);
       reading = next;
       update(next);
       void tick().then(() => {
         if (disposed || reading !== next) return;
-        if (held && document.activeElement === document.body) log.focus({ preventScroll: true });
+        if (held && doc.activeElement === doc.body) log.focus({ preventScroll: true });
         resized();
       });
     },
