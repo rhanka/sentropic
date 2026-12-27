@@ -15,6 +15,11 @@
   <time datetime={message.createdAt} title={date.toLocaleString($locale)}>
     {date.toLocaleString($locale, today ? { timeStyle:'short' } : { dateStyle:'short', timeStyle:'short' })}
   </time>
+  {#if message.updatedAt}
+    <span title={$translate('Modifié le ','Edited ')+new Date(message.updatedAt).toLocaleString($locale)}>
+      {$translate('modifié','edited')}
+    </span>
+  {/if}
 </div>
 
 <style>
