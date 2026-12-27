@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 import type { childRights } from './child-rights.js';
 import type { Nickname, Row } from './rules.js';
 

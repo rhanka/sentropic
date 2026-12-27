@@ -1,3 +1,5 @@
+-- SPDX-License-Identifier: Apache-2.0
+
 -- A base as the first version of the tables has left it. This text never changes, and neither does the first step of tables.ts.
   create table person (
     id text primary key not null,
