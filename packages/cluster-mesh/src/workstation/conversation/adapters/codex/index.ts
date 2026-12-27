@@ -2,7 +2,7 @@
 
 import type { FileHandle } from 'node:fs/promises';
 import type { Adapter, Binding, Probe, Root } from '../contract.js';
-import { readRange, withFile } from '../../transcript-file.js';
+import { fileKey, readRange, withFile } from '../../transcript-file.js';
 import { discover, type Owner } from './process.js';
 import { digest, metadata } from './rollout.js';
 import { rolloutSource } from './source.js';
@@ -27,14 +27,14 @@ async function header(fd: FileHandle, size: number, signal: AbortSignal) {
 
 function sourceKey(root: Root, owner: Owner, head: string) {
   return digest(JSON.stringify([root.sid, root.identity, root.pid, root.start, root.uid,
-    owner.pid, owner.start, owner.boot, owner.executable, owner.file.path, owner.file.dev, owner.file.ino,
+    owner.pid, owner.start, owner.boot, owner.executable, owner.file.path, fileKey(owner.file),
     owner.nativeId, digest(head)]));
 }
 
 function sameOwner(a: Owner, b: Owner) {
   return a.pid === b.pid && a.start === b.start && a.boot === b.boot && a.executable === b.executable &&
     a.cwd === b.cwd && a.nativeId === b.nativeId &&
-    a.file.path === b.file.path && a.file.dev === b.file.dev && a.file.ino === b.file.ino;
+    a.file.path === b.file.path && fileKey(a.file) === fileKey(b.file);
 }
 
 function sameBinding(a: Binding, b: Binding) {

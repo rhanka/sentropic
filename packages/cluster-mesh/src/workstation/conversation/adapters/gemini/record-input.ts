@@ -2,7 +2,7 @@
 
 import { createHash } from 'node:crypto';
 import { isAbsolute, relative } from 'node:path';
-import { identifyFile, readRange, withFile } from '../../transcript-file.js';
+import { fileKey, identifyFile, readRange, withFile } from '../../transcript-file.js';
 
 export const MAX_RECORD_BYTES = 2 * 1024 * 1024;
 export type RecordFields = Record<string, unknown>;
@@ -45,7 +45,7 @@ export const nativeFiles: RecordFiles = async (path, signal) => {
   signal.throwIfAborted();
   if (!identity) return null;
   return {
-    key: `${identity.dev}:${identity.ino}`,
+    key: fileKey(identity),
     async read(readSignal) {
       readSignal.throwIfAborted();
       const data = await withFile(identity, async (handle, size, mtime) => {

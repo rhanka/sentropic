@@ -40,7 +40,9 @@ export function isClaudeAdapter(adapter: Adapter | null): adapter is ClaudeAdapt
 }
 
 export function sameBinding(a: Binding, b: Binding): boolean {
-  return a.cli === b.cli && a.pid === b.pid && a.start === b.start && a.cwd === b.cwd &&
+  return a.root.identity === b.root.identity && a.root.sid === b.root.sid && a.root.pid === b.root.pid &&
+    a.root.start === b.root.start && a.root.uid === b.root.uid &&
+    a.cli === b.cli && a.pid === b.pid && a.start === b.start && a.cwd === b.cwd &&
     a.nativeId === b.nativeId && a.sourceKey === b.sourceKey && a.version === b.version;
 }
 
@@ -60,5 +62,9 @@ export async function probeRoot(adapter: Adapter, root: Root, prior: Binding | n
   if (binding.cli !== adapter.cli || binding.root.pid !== root.pid || binding.root.sid !== root.sid ||
       binding.root.identity !== root.identity || binding.root.start !== root.start || binding.root.uid !== root.uid ||
       (prior && !sameBinding(prior, binding))) return { state: 'changed' };
-  return result;
+  // Native ports may reuse their own metadata objects on a later probe.
+  // Claude's adapter already owns its binding and uses it as a WeakMap key.
+  return isClaudeAdapter(adapter) ? result : {
+    state: 'bound', binding: Object.freeze({ ...binding, root: Object.freeze({ ...binding.root }) }),
+  };
 }

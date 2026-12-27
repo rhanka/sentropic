@@ -8,7 +8,7 @@ import { current } from './store.js';
 import { openSource } from './source.js';
 
 const defaults = { discover, list, read };
-const sourceKey = (owner: Owner) => digest(JSON.stringify([owner.directory, owner.identity]));
+const sourceKey = (owner: Owner) => digest(JSON.stringify([owner.directory, owner.storeKey, owner.identity]));
 
 function same(root: Root, left: Binding, right: Binding) {
   return left.cli === right.cli && left.root.sid === root.sid && left.root.identity === root.identity &&

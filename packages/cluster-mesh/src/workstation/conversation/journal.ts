@@ -4,7 +4,7 @@ import {
   TRUNK_DAY1_RECORD_MAX_BYTES, trunkRecordJcsBytes,
 } from '../../trunk/index.js';
 import type { RestoreSlice, TurnEvent } from './claude-turns.js';
-import type { Current, Handoff } from './handoff.js';
+import type { CaptureSource, Current, Handoff } from './handoff.js';
 import { SEND_ANSWERS } from './approval.js';
 import { screenedEvent } from './wire-screen.js';
 import type { Binding, Cli, Root } from './adapters/contract.js';
@@ -19,7 +19,7 @@ export interface ConversationChannel {
   readonly root?: Root | null;
   bindingAllowed?(binding: Binding): boolean;
   captureInstalled?(binding: Binding): Promise<boolean>;
-  allowed(): boolean | Promise<boolean>;
+  allowed(source: CaptureSource | null): boolean | Promise<boolean>;
   /** Absent when the agreement of this share does not cover answers. */
   withLease?(record: SxPermission, publish: () => void): Promise<boolean>;
   /** Revalidate inside the withdrawal barrier and dispatch at most once. */

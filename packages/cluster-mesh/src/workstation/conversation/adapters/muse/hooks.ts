@@ -69,6 +69,7 @@ export function createMuseHookSpool(owner: CaptureLease) {
     binding: { ...owner.binding, root: { ...owner.binding.root } },
     async verify(signal) { return !closed && await owner.verify(signal) && !closed; },
     async read({ before, after, limit }, signal) {
+      if (!await lease.verify(signal)) throw new Error('Muse hook spool unavailable');
       signal.throwIfAborted();
       if (closed || !Number.isSafeInteger(limit) || limit < 1 || limit > RETAINED_FRAMES) {
         throw new Error('Muse hook spool unavailable');

@@ -69,6 +69,10 @@ current native target for the supplied root from trusted local inventory.
   size marker for oversized text and a partial-history marker when a fully
   parsed main-session hook exceeds the wire frame limit. Oversized stdin is
   dropped because it cannot establish the hook's identity within the input bound.
+- Before issuing a Muse observer challenge, the launcher checks the local
+  grant for the existing selection. Without a grant the hook can establish
+  selection metadata only. Prompts, replies and loss markers must still match
+  that selection and grant after producer attestation and at publication.
 - Renewal keeps the verified selection and source key and resets the former
   revision's reads, pending prompt and spool. Detached witness work is bounded
   to eight frames and 256 KiB across running and queued work. Overload drops new

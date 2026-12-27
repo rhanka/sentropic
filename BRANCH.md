@@ -33,6 +33,7 @@
   - `packages/cluster-mesh/tests/modules/registry.spec.ts`, `packages/cluster-mesh/tests/packaging/fixtures/selected/package*.json`
   - `spec/SPEC_EVOL_REMOTE_FASTLANE.md`, `.h2a/REPORT-CAPTURE-FIX-2.md`
   - `packages/cluster-mesh/tests/workstation/auto-move.spec.ts`, `.h2a/REPORT-CAPTURE-CI2.md`, `.h2a/REPORT-CAPTURE-APACHE.md`
+  - `.h2a/REPORT-CAPTURE-BINDING.md`
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`, `docker-compose*.yml`, `.cursor/rules/**`, `plan/NN-BRANCH_*.md`
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
@@ -52,6 +53,7 @@
 - [x] `BR1375-EX8` — Address the four second-review blockers in the launcher and catalogue using synthetic regressions. Roll back the gate and launcher changes with their corresponding regressions.
 - [x] `BR1375-EX9` — Include the automatic move fixture and CI report for the source job repair. The fixture supplies synthetic owner evidence to the conversation gate. Revert the CI fixture changes together to restore the previous tests.
 - [x] `BR1375-EX10` — Merge the Apache-2.0 train, align the capture candidate pins at 0.55.2 and apply Apache-2.0 headers to new capture sources and tests. Revert the release metadata and pins together if the capture candidate is withdrawn.
+- [x] `BR1375-EX11` — Bind reads and delivery to the approved source and revision across the integrated adapters. Include the third review report and synthetic races. Revert the binding changes and regressions together to roll back.
 
 - [x] Adapter folders for Codex, Gemini, Antigravity, Vibe, Muse and OpenCode belong to the parallel lanes.
 - [ ] Qualify new CLI versions with installed evidence before advertising installed structured capture.
@@ -96,3 +98,9 @@
   - [x] Exercise the pinned finished summary in `conversation/pane.spec.ts`.
   - [x] Add regressions in `remote-capture/launch-selection.spec.ts` for in-flight renewal, witness overload and oversized unrelated Muse hooks.
   - [ ] Run cluster-mesh typecheck and focused specs in `ENV=test-capture-fix-2`.
+- [x] **Lot 5 — Source and grant binding**
+  - [x] Bind live, history, summary and cached content to the authorized source at read and handoff.
+  - [x] Fence Muse witness admission and publication across first consent and renewal.
+  - [x] Exercise synthetic source and replay races in `conversation/catalogue-recovery.spec.ts`, `conversation/pane.spec.ts`, `conversation/adapters.spec.ts`, `conversation/transcript.spec.ts` and `conversation/vibe-capture.spec.ts`.
+  - [x] Exercise queued and running witnesses, leases, summaries and wire delivery in `remote-capture/launch-selection.spec.ts` and `remote-capture/launcher.spec.ts`.
+  - [x] Run cluster-mesh typecheck and both workstation suites in `ENV=test-capture-binding`. Record results in `.h2a/REPORT-CAPTURE-BINDING.md`.

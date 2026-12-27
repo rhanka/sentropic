@@ -32,6 +32,19 @@ export interface ClaudeSession {
   readonly transcript: FileIdentity | null;
 }
 
+/** Local provenance only. Never retain a display name or hook content as identity. */
+export type ClaudeSource = Pick<ClaudeSession, 'pid' | 'procStart' | 'sessionId' | 'cwd' | 'transcript'>;
+
+export function claudeSource({ pid, procStart, sessionId, cwd, transcript }: ClaudeSession): ClaudeSource {
+  return { pid, procStart, sessionId, cwd, transcript };
+}
+
+export function sameClaudeSource(a: ClaudeSource, b: ClaudeSource): boolean {
+  return a.pid === b.pid && a.procStart === b.procStart && a.sessionId === b.sessionId && a.cwd === b.cwd &&
+    a.transcript?.path === b.transcript?.path && a.transcript?.dev === b.transcript?.dev &&
+    a.transcript?.ino === b.transcript?.ino && a.transcript?.birthtimeNs === b.transcript?.birthtimeNs;
+}
+
 export interface ClaudeSessionOptions {
   readonly env: Readonly<Record<string, string | undefined>>;
   readonly proc?: string;
