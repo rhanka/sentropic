@@ -40,15 +40,21 @@ function setup({ write = true, found = true, enabled = true, readOnly = false, r
         result: { status: 200, body: { permissions: { write } } } };
     },
   } as unknown as PagesArtifactHost;
-  const comments = { enabled, listArtifactComments: async () => ({ rows, truncated: rows.length > 3 }) };
+  const writes: unknown[] = [];
+  const comments = { enabled, listArtifactComments: async () => ({ rows, truncated: rows.length > 3, names: new Map([['human-principal', 'Ada']]) }),
+    writeArtifactThread: async (_actor: unknown, _pageId: string, command: { threadId: string }) => {
+      writes.push(command);
+      return { ok: true as const, state: 'open' as const, changed: true };
+    } };
   const route = createPagesArtifactRoutes(host, readOnly, false, null, comments);
   const rpc = async (method: string, params?: object) => {
     const response = await route(new Request(site + '/api/v1/mcp/apps/pages', { method: 'POST',
       headers: { ...sameOrigin(site), Authorization: 'Bearer fixture' } }), async (take) => take({ jsonrpc: '2.0', id: 1, method, params }, () => {}));
-    return (await response!.json()).result;
+    const answer = await response!.json();
+    return answer.result ?? { status: response!.status, ...answer };
   };
   const list = (args: Record<string, unknown>) => rpc('tools/call', { name: 'artifacts_comments_list', arguments: { artifactId, ...args } });
-  return { rpc, list };
+  return { rpc, list, writes };
 }
 
 test('tools/list shows the comments tool only with the read scope', async () => {
@@ -60,17 +66,20 @@ test('tools/list shows the comments tool only with the read scope', async () => 
 });
 
 test('owner lists oldest first, pages with the cursor and sees edits again', async () => {
-  const rows = [row(3), row(1), row(2, { principal: 'agent-principal' })];
+  const rows = [row(3), row(1), row(2, { principal: 'agent-principal', attribution: { variant: 'ai' }, archived: true })];
   const { list } = setup({ rows });
   const first = (await list({ limit: 2 })).structuredContent;
   assert.deepEqual(first.items.map((i: { body: string }) => i.body), ['c1', 'c2']);
-  assert.deepEqual(Object.keys(first.items[0]).sort(), ['anchor', 'archived', 'attribution', 'body', 'commentId', 'createdAt', 'editedAt',
-    'isOwner', 'principal', 'threadId', 'threadReleaseId', 'via']);
-  assert.equal(first.items[0].via, 'pages-browser-session');
+  assert.deepEqual(Object.keys(first.items[0]).sort(), ['anchor', 'archived', 'attribution', 'author', 'body', 'commentId', 'createdAt', 'editedAt',
+    'isOwner', 'principal', 'threadId', 'threadReleaseId', 'threadState', 'via']);
+  assert.deepEqual(first.items.map(({ author, via, threadState }: Record<string, string>) => [author, via, threadState]),
+    [['Ada', 'pages-browser-session', 'open'], ['Membre', 'pages-mcp', 'closed']]);
+  assert.equal(first.hasMore, true);
   assert.equal(first.truncated, false);
   const second = (await list({ since: first.nextCursor, limit: 2 })).structuredContent;
   assert.deepEqual(second.items.map((i: { body: string }) => i.body), ['c3']);
   assert.ok(second.nextCursor);
+  assert.equal(second.hasMore, false);
   // Polling again returns nothing newer than the overlap window, and an edit comes back.
   const hour = (n: number) => row(n, { createdAt: Date.UTC(2026, 0, 1) + n * 3_600_000 });
   const edited = [hour(1), { ...hour(2), editedAt: hour(2).createdAt + 3_600_000 }];
@@ -79,6 +88,37 @@ test('owner lists oldest first, pages with the cursor and sees edits again', asy
   assert.deepEqual(after.items.map((i: { commentId: string; editedAt: string | null }) => i.commentId), [hour(2).commentId]);
   assert.ok(after.items[0].editedAt);
   assert.equal((await setup().list({})).structuredContent.nextCursor, null);
+});
+
+test('the thread tools need the write scope, stop during the read-only cutover and refuse malformed calls', async () => {
+  const threadId = randomUUID();
+  const writeScopes = ['pages:artifacts:read', 'pages:artifacts:write'];
+  const names = ['artifacts_comments_reply', 'artifacts_comments_close', 'artifacts_comments_reopen'];
+  const listed = async (options: object) => (await setup(options).rpc('tools/list')).tools.map(({ name }: { name: string }) => name)
+    .filter((name: string) => names.includes(name));
+  assert.deepEqual(await listed({ scopes: writeScopes }), names);
+  assert.deepEqual(await listed({}), []);
+  assert.deepEqual(await listed({ scopes: writeScopes, readOnly: true }), []);
+  const send = (from: ReturnType<typeof setup>, name: string, args: object) => from.rpc('tools/call', { name, arguments: args });
+  const good = { artifactId, threadId, body: 'done', idempotencyKey: 'k1' };
+  for (const name of names) {
+    const args = name === names[0] ? good : { artifactId, threadId };
+    const reader = setup();
+    assert.deepEqual(await send(reader, name, args), { status: 403, code: 'insufficient_scope' });
+    const cutover = setup({ scopes: writeScopes, readOnly: true });
+    assert.deepEqual(await send(cutover, name, args), { status: 503, code: 'pages_read_only' });
+    const notMine = setup({ scopes: writeScopes, write: false });
+    assert.equal((await send(notMine, name, args)).structuredContent.error.code, 'not_found');
+    assert.deepEqual([reader.writes, cutover.writes, notMine.writes], [[], [], []]);
+  }
+  const owner = setup({ scopes: writeScopes });
+  for (const [name, args] of [[names[0], { ...good, body: '' }], [names[0], { ...good, body: 'é'.repeat(4097) }], [names[0], { ...good, idempotencyKey: '' }],
+    [names[0], { ...good, threadId: 'x' }], [names[0], { ...good, scope: 'x' }], [names[1], good], [names[2], { artifactId }]] as const) {
+    assert.deepEqual((await send(owner, name, args)).structuredContent, { code: 'invalid_request' }, JSON.stringify([name, args]).slice(0, 200));
+  }
+  assert.deepEqual(owner.writes, []);
+  for (const name of names) assert.equal((await send(owner, name, name === names[0] ? good : { artifactId, threadId })).isError, false);
+  assert.deepEqual(owner.writes, [{ threadId, reply: 'done', idempotencyKey: 'k1' }, { threadId, state: 'closed' }, { threadId, state: 'open' }]);
 });
 
 test('truncated is reported when the store bound cut the rows', async () => {
