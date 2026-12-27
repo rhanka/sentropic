@@ -1,4 +1,4 @@
-import type { Component, Snippet } from 'svelte';
+import type { Component } from 'svelte';
 import type { MenuActionItem } from '@sentropic/design-system-svelte';
 import type { User } from '@lucide/svelte';
 
@@ -34,8 +34,7 @@ export interface SharedHeaderProps {
   onSignOut: () => void | Promise<void>;
   onStop?: () => void;
   stopPending?: boolean;
-  services?: Snippet;
-  onShare?: () => void;
+  services?: HeaderService[];
 }
 
 declare const SharedHeader: Component<SharedHeaderProps>;

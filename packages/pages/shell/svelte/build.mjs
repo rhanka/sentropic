@@ -63,7 +63,7 @@ const componentImports = Object.keys(metafile.outputs['dist/shell.js'].inputs)
 await build({
   absWorkingDir: app,
   stdin: {
-    contents: [...componentImports, '@import "../site-header/src/phone-menu.css";', '@import "../site-header/src/bar.css";', '@import "./shell/svelte/src/style.css";'].join('\n'),
+    contents: [...componentImports, '@import "../site-header/src/bar.css";', '@import "./shell/svelte/src/style.css";'].join('\n'),
     loader: 'css',
     resolveDir: app,
   },
