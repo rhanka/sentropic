@@ -1,8 +1,8 @@
 import type { CommentLayerFrameSource, FrameSourceGeometry, FrameSourceGeometryListener } from '@sentropic/design-system-svelte';
 import type { ReviewAnchor, Point } from '../../../../core/src/review/anchor.ts';
 import type { Item, Box, SelectionPort } from './port.ts';
-import { resolveItem, bounds } from './blocks.js';
-import { project } from './shapes.js';
+import { resolveItem } from './blocks.js';
+import { locate as projectLocation } from './locations.js';
 
 export interface Location { box: Box; points?: Point[]; index: number }
 export function locate(items: Item[], anchor: ReviewAnchor): Location | undefined {
@@ -11,10 +11,9 @@ export function locate(items: Item[], anchor: ReviewAnchor): Location | undefine
   const item = resolveItem(view, saved);
   if (!item) return;
   const index = items.findIndex(i => i.path === item.path);
-  if (anchor.kind === 'block') return { box: item.box, index };
-  const points = project(view, anchor);
-  if (!points || points.some(p => p.some(n => !Number.isFinite(n) || Math.abs(n) > 1e7))) return;
-  return { box: bounds(points.map(([left,top]) => ({ left, top, width: 0, height: 0 }))), points, index };
+  const location = projectLocation(view, anchor.kind === "block" ? { anchor: saved } : { shape: anchor });
+  if (!location || location.points?.some(p => p.some(n => !Number.isFinite(n) || Math.abs(n) > 1e7))) return;
+  return { box: location.box, points: location.points, index };
 }
 
 // Join the DS watch stream to portable annotations in the trusted shell.

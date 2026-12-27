@@ -93,3 +93,5 @@
 }
 [data-color-mode=dark] iframe.published-page {color-scheme:dark}
 [data-color-mode=light] iframe.published-page {color-scheme:light}
+/* Pins have their own pointer targets. Do not let them steal a drawing stroke. */
+.reader-review.choosing .st-review-layer__frame-svg {visibility:hidden}

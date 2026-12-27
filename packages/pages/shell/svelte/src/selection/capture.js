@@ -16,10 +16,8 @@ export function brief(item) {
 }
 
 // The preview never leaves the frame as an arbitrary image file.
-async function thumbnail(view, points) {
-  const image = new Image()
-  image.src = preview(view, points)
-  await image.decode()
+function thumbnail(view, points) {
+  const image = preview(view, points, true)
   const canvas = document.createElement('canvas')
   canvas.width = 96
   canvas.height = 56
@@ -69,19 +67,20 @@ export function capture(options, send, signal) {
       elements:[{...brief(item),points:unit,share:1}]}
     commit(anchor, rect(item.box,view.origin), choices)
   }
-  async function pickArea(view, points, quote) {
+  function pickArea(view, points, quote) {
     const shape = saveShape(view, quote ? 'text' : kind, points, context())
     if (!shape || shape.elements.length > 32) return send({type:'invalid'})
     shape.elements = shape.elements.map(item => ({...item,...brief(item)}))
     if (quote) shape.quote = quote
     else {
-      try { shape.image = await thumbnail(view,points) } catch { return send({type:'invalid'}) }
+      try { shape.image = thumbnail(view,points) } catch { return send({type:'invalid'}) }
     }
     const box = bounds(points.map(([left,top]) => ({left,top,width:0,height:0})))
     if (!signal.aborted) commit(shape,rect(box,view.origin))
   }
   function readText() {
     const selection = selectedText(document.body)
+    if (selection) signal.addEventListener("abort", () => getSelection().removeAllRanges(), {once:true})
     if (!selection) return false
     const view = snapshot(document.body)
     const box = getSelection().getRangeAt(0).getBoundingClientRect()
@@ -121,7 +120,8 @@ export function capture(options, send, signal) {
   })
   if (!drawing) {
     listen('pointermove', event => {
-      if (!event.buttons && event.pointerType === 'mouse') outline(snapshot(document.body),event.composedPath()[0])
+      const node = event.composedPath()[0]
+      if (!event.buttons && event.pointerType === "mouse" && node !== hover) outline(snapshot(document.body),node)
     })
     return
   }

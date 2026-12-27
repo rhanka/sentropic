@@ -67,7 +67,7 @@
   let composer = $state<ReturnType<typeof CommentComposer>>();
   let capture = $state<ReturnType<typeof ReviewCapture>>();
   let activeId = $state<string | null>(null);
-  const labels = $derived($locale === "fr" ? REVIEW_LABELS_FR : undefined);
+  const labels = $derived($locale === "fr" ? REVIEW_LABELS_FR : { dateLocale: "en" });
 
   // The frame binding, write grant and release must all belong to this reader.
   export function commentAction() {

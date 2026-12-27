@@ -2,7 +2,7 @@ import {boxOf} from './blocks.js'
 
 // Paint the local reading surface, with native line breaks, into a bounded PNG.
 // No screen capture, cloned page, external image fetch or network fallback.
-export function preview(view,points){
+export function preview(view,points,asCanvas=false){
   const doc=view.root.ownerDocument, win=doc.defaultView
   const xs=points.map(p=>p[0]),ys=points.map(p=>p[1])
   const left=Math.min(...xs)-16,top=Math.min(...ys)-16
@@ -64,5 +64,5 @@ export function preview(view,points){
   ctx.fillStyle='rgba(254,203,55,.15)'
   ctx.fill()
   ctx.stroke()
-  return canvas.toDataURL()
+  return asCanvas ? canvas : canvas.toDataURL()
 }

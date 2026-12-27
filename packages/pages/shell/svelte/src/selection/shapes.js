@@ -125,6 +125,6 @@ export function summary(shape,t){
 
 export function agentMessage(row,description,messages){
   const {image,elements,...geometry}=row.shape||{}
-  return {description,messages,paths:elements || (row.anchor?[row.anchor]:[{path:'#'+row.block}]),
+  return {description,messages,paths:elements?.filter(el=>!el.excluded) || (row.anchor?[row.anchor]:[{path:'#'+row.block}]),
     ...(image?{geometry,image}:{})}
 }
