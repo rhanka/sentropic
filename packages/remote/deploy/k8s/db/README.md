@@ -571,9 +571,12 @@ with fresh passwords, update both credentials, then roll the Games process.
 
 ## Restore Games
 
-The joint overlays start Remote and Pages in separate containers. Use this
-procedure on a tier that has already qualified running Games alongside Remote
-in the `remote` container and provisioned its Games settings.
+The joint overlays start Remote and Pages in separate containers. The Games
+restore procedure cannot be used as written with the 384Mi `remote` container.
+Games alone can use 256 MiB of RSS, and running it alongside Remote can exceed
+the limit and restart both functions in that container. Use this procedure
+only on a tier with Games settings and a memory limit already qualified for
+running Games alongside Remote.
 
 1. Block traffic at the Games ingress. Apply the tier overlay with
    `JOINT_FUNCTIONS=remote` on the `remote` container. For a manually managed
