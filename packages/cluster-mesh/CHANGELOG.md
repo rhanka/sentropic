@@ -4,6 +4,10 @@
 
 - Add a Pages stdio MCP bridge and restricted local site publishing with signed uploads.
 
+## 0.55.1
+
+- Relicense the package under Apache-2.0 and include the release notice.
+
 ## 0.55.0
 
 - New entry `./accounts`: `createAccounts` keeps the families of an app

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 import type { DatabaseSync } from 'node:sqlite';
 import type { ChildRevision } from './child-rights.js';
 

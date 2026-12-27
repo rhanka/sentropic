@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 // Made-up people with their browsers, over the calls of the pages. Nobody here exists, and no name is needed: a person is two words of a closed list.
 import type { IncomingMessage } from 'node:http';
 import { DatabaseSync } from 'node:sqlite';

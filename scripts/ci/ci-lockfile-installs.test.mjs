@@ -87,7 +87,7 @@ test('should have exact versions and integrity for every frozen registry artifac
 test('should expose a prospective contracts lock only after publication or with candidate bytes', async () => {
   const root = new URL('../../', import.meta.url).pathname;
   const name = '@sentropic/contracts';
-  const version = '0.3.4';
+  const version = '0.3.5';
   const versions = lockedVersions(root);
   const locked = versions.get(name).get(version);
   assert.equal(locked.pendingPublication, true);
@@ -95,7 +95,7 @@ test('should expose a prospective contracts lock only after publication or with 
   const absent = { lookup: async () => ({ status: 'absent' }) };
   const published = { lookup: async () => ({ status: 'present', meta: { dist: locked.dist } }) };
   const mismatched = { lookup: async () => ({ status: 'present', meta: { dist: {} } }) };
-  for (const [registry, latest] of [[absent, '0.3.3'], [published, version], [mismatched, null]]) {
+  for (const [registry, latest] of [[absent, '0.3.4'], [published, version], [mismatched, null]]) {
     const frozen = await frozenRegistry(versions, [], { registry });
     try {
       const response = await readPackument(frozen);

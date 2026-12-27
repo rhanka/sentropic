@@ -10,5 +10,6 @@
   "dependencies": {
     "express": "^4.21.2",
     "nodemailer": "10.6.1"
-  }
+  },
+  "license": "Apache-2.0"
 }

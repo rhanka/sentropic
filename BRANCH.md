@@ -22,6 +22,7 @@
   - `.h2a/REPORT-PAGES-MCP.md`
   - `.h2a/REPORT-PAGES-CI.md`
   - `.h2a/REPORT-PAGES-CI2.md`
+  - `.h2a/REPORT-PAGES-MERGE.md`
   - `.h2a/REVIEW-PAGES-MCP.md`
   - `.github/workflows/ci.yml`
   - `scripts/ci/tool-locks.json`
@@ -40,7 +41,8 @@
 
 - [x] BR-PAGES-CI-EX1 adds the locked MCP SDK to the Node 22 and 24.15 source checks so they can test the Pages stdio bridge. Revert both SDK additions and the matching tool profile if the isolated source checks move to another runner.
 - [x] Live login and UAT deferred to the owner by request.
-- [x] Typecheck and both focused specs passed using the host network for disposable Docker runs.
+- [x] Retain the Pages branch plan after merging the Apache-2.0 train. The incoming release plan is available in `MERGE_HEAD:BRANCH.md` at `42f0c8bf54544066879c1cc2967e437e5ec88823`.
+- [x] Typecheck, both focused specs, and the retained memory P1 receipt verifier passed after the merge resolution on the default Docker network.
 - [ ] Staging blocked by the read-only worktree index directory.
 
 ## AI Flaky tests
@@ -70,4 +72,5 @@
 
 - [ ] **Lot 3 — Final validation**
   - [x] Run typecheck and focused specs via Make.
-  - [ ] Verify branch scope and stage the report and implementation.
+  - [x] Verify branch scope relative to the incoming merge parent.
+  - [ ] Stage the merge resolutions from a writable Git worktree index.

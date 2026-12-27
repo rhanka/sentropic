@@ -122,7 +122,7 @@ describe('static architectural and packaging guards (m-26, m-32(i), §6.1, §6.2
 
     const pkgJson = JSON.parse(readFileSync(path.join(pkgRoot, 'package.json'), 'utf8'));
     expect(pkgJson.dependencies).toEqual({});
-    expect(pkgJson.files).toEqual(['dist', 'README.md', 'LICENSE']);
+    expect(pkgJson.files).toEqual(['NOTICE', 'dist', 'README.md', 'LICENSE']);
     expect(Object.keys(pkgJson.exports)).toEqual(['.', './runner', './systemd']);
     expect(pkgJson.exports['./runner']).toEqual({ types: './dist/runner-public.d.ts', import: './dist/runner-public.js' });
     expect(pkgJson.exports['./systemd']).toEqual({ types: './dist/systemd/index.d.ts', import: './dist/systemd/index.js' });
