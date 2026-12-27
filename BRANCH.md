@@ -36,6 +36,7 @@
 - [ ] Check real signed-in phone and full CI at integration.
 
 ## Plan / Todo (lot-based)
+- [x] Verify the packed standalone pane against the exact DS pin and a single runtime.
 - [x] Apply compact band spacing and test resizing, focus and search in portfolio-pane.dom.spec.ts.
 - [x] Expose independent section state, focus, split storage, search and inactive filter.
 - [x] Present compact tree rows, tool marks and measured activity with accessible names.
@@ -44,7 +45,7 @@
 - [x] Share send, steer and stop buttons with ChatPanelShell.
 - [x] Lot 0 — Read server limitations, freeze source references and verify C1.
 - [ ] Lot 2 — Share the pane, composer actions and compact message actions.
-  - [ ] Expose typed component entry points and verify export-surface.spec.ts.
+  - [x] Expose typed component entry points and verify export-surface.spec.ts.
   - [ ] Check pane-activity, chat-panel-shell, composer-wired and message-actions DOM suites and candidate pack.
 - [ ] Lot 6 — Connect live and older messages, copying, draft reuse and send/interrupt.
   - [ ] Check chat-thread, chat-composer, chat-drafts, chat-ui, terminal-ui and conversation-head tests.
