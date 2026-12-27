@@ -696,15 +696,29 @@ it('keeps the last place for the first answer through a duplicate and ordinary o
 
 it.each(['expiry', 'answers.off', 'detach', 'close'])('releases receipt credit on %s', async cause => {
   const t = await stalled(6);
-  const expiry = t.now() + 500;
-  const reply = t.answer({ ...answers[0].record, grantExpiresAtMs: expiry });
-  await until(() => existsSync(t.path('answer')));
-  if (cause === 'expiry') t.now.mockReturnValue(expiry);
-  if (cause === 'answers.off') writeFileSync(join(t.dir, 'answers.off'), '');
-  if (cause === 'detach') t.stream.detach();
-  if (cause === 'close') t.stream.close();
-  await reply;
-  expect(existsSync(t.path('answer'))).toBe(false);
+  const budget = 500;
+  let published!: () => void;
+  const publication = new Promise<void>(resolve => { published = resolve; });
+  t.channel.withLease = async (_, send) => {
+    send(cause === 'expiry' ? budget : remainingMs);
+    published();
+    return true;
+  };
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'performance'] });
+  const reply = t.answer({ ...answers[0].record, grantExpiresAtMs: t.now() + budget });
+  try {
+    await Promise.race([publication, reply]);
+    expect(existsSync(t.path('answer'))).toBe(true);
+    if (cause === 'expiry') await vi.advanceTimersByTimeAsync(budget);
+    if (cause === 'answers.off') {
+      writeFileSync(join(t.dir, 'answers.off'), '');
+      await vi.advanceTimersByTimeAsync(50);
+    }
+    if (cause === 'detach') t.stream.detach();
+    if (cause === 'close') t.stream.close();
+    expect(existsSync(t.path('answer'))).toBe(false);
+    await reply;
+  } finally { vi.useRealTimers(); }
   if (cause === 'close' || cause === 'detach') {
     expect(t.sent).toHaveLength(6);
     const watch = { ...t.watch, sendLimitSeq: 1 };
@@ -712,7 +726,8 @@ it.each(['expiry', 'answers.off', 'detach', 'close'])('releases receipt credit o
     await t.poll();
     expect(t.sent).toHaveLength(cause === 'detach' ? 7 : 6);
   } else {
-    expect(metadata(t.sent[6])).toMatchObject({ disposition: 'refused' });
+    expect(metadata(t.sent[6])).toMatchObject({ disposition: 'refused',
+      reason: cause === 'expiry' ? 'control-lost' : 'not-taken' });
     if (cause === 'expiry') await t.answer({ ...answers[0].record, requestId: 'stale' });
     expect(t.sent).toHaveLength(8);
   }
