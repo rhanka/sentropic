@@ -1165,19 +1165,24 @@ Day-1 defaults keep the decision numbers used elsewhere. **1** offers a reversib
 
 [FAIT] **Status of the deviation.** This is an R2 timebox exception recorded for the `remote-preprod` cut of 18 December 2026, not a claim of conformance to the written v1 schema sentence, which is knowingly stale. The amendment owed before prod rewrites clause 17's « bounds generations to positive safe integers » to « generations are opaque non-empty strings minted by the workstation and carried verbatim, one identity per terminal instance », and states that `brokerGeneration` and `stateGeneration` remain canonical decimals — the two are different fields and the opaque rule never applies to them. Nothing else in sections 1 to 14 changes: the shared v1 schema, the JCS envelope, the `term.*` field sets and every bound on `stateGeneration` and `brokerGeneration` are untouched, and section 6's pinned SHA-256 above is unchanged by this section. The broker-side rows this section records are rows 10 and 11 of the cond5 contract ruling (opaque string on the wire, no lossy renumbering), together with amendment 4 of the Muse Wonder review.
 
-## Workstation capture admission in Cluster Mesh 0.55.0
+## Workstation capture admission in Cluster Mesh 0.55.2
 
 The native terminal remains listed while capture is unavailable. Capture describes an exact
 tool, terminal incarnation, process lifetime, selected native conversation and share revision.
 Before history or live publication, the workstation checks the current tool and local
-consent. A same-revision reader or a parked channel cannot select another native conversation.
+consent. A pinned Claude grant needs a current matching owner for live reads, even when
+terminal continuity holds the channel open after a missed inventory poll. Finished summaries
+use the cached summary for the verified finished row. Renewal keeps a verified launcher
+selection's source key and invalidates the old revision's content leases and buffers.
 Version 5 share records scope new non-Claude conversation grants to one tool and one source.
 Earlier consent and verified automatic Claude moves apply only to Claude. A new selection for
 another tool requires a fresh agreement. Terminal input remains behind the existing controller
 and native authority gates. Only the existing Claude approval path offers structured answers.
 
 Gemini and Antigravity readers require an authenticated launcher selection and a confined
-main transcript. Muse uses the launcher's bounded main-session hook spool. OpenCode uses an
+main transcript. Muse uses the launcher's bounded main-session hook spool. A loss marker
+requires a verified main-session hook. The launcher bounds detached witness count and bytes
+and discards expired queued witnesses. OpenCode uses an
 independently attested TUI selection and a pinned local read transport. A native hook or
 plugin can report its selection to the launcher. It cannot approve a share or qualify a
 capability. A qualified bit needs its own matching, current installed receipt. Fixture
