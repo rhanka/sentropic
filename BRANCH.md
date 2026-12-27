@@ -70,3 +70,4 @@
 - [x] Test repeated taps, 44 px level buttons, Escape and phone confirmation before keyboard entry.
 - [x] Pass 34 browser cases, 61 offline checks, four static page checks and a clean scoped Svelte check.
 - [x] Mark reader bodies and anchor text as untrusted in the tool contract.
+- [x] Bound snapshot depth, work and mutation frequency before projecting any document.

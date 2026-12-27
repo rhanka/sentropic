@@ -44,14 +44,18 @@ export function pathOf(root,node){
 
 // Logical positions, including holes left by rowspans. A grouped header can
 // contribute to several columns and a merged body cell can have several labels.
-export function tableGrid(table){
+export function tableGrid(table,check=()=>{}){
+  let slots=0
   const rows=[...table.rows], grid=rows.map(()=>[]), cells=new Map()
   for(const [r,row] of rows.entries()){
     let c=0
     for(const cell of row.cells){
+      check()
       while(grid[r][c]) c++
       const span=cell.rowSpan || row.parentElement.rows.length-row.sectionRowIndex
       const rowSpan=Math.min(span,row.parentElement.rows.length-row.sectionRowIndex)
+      slots+=rowSpan*cell.colSpan
+      if(slots>10000) throw new RangeError('Table budget')
       cells.set(cell,{row:r,column:c,rowSpan,columnSpan:cell.colSpan})
       for(let y=r;y<r+rowSpan;y++) for(let x=c;x<c+cell.colSpan;x++) grid[y][x]=cell
       c+=cell.colSpan
@@ -59,6 +63,7 @@ export function tableGrid(table){
   }
   const unique=nodes=>[...new Set(nodes.filter(Boolean))]
   for(const [cell,pos] of cells){
+    check()
     const {row:r,column:c,rowSpan,columnSpan}=pos
     const isHead=cell.closest('thead') || (r===0 && cell.localName==='th' && cell.scope!=='row')
     const columns=unique(grid.slice(0,r+1).flatMap(line=>line.slice(c,c+columnSpan))
@@ -95,15 +100,42 @@ function roleOf(node,children,root){
 }
 
 export function snapshot(root){
+  // Reject oversized trees before the first layout read, including hidden
+  // descendants that would otherwise still contribute to text or table work.
+  const deadline=performance.now()+24
+  let nodes=0, elements=0, chars=0
+  function check(){
+    if(performance.now()>deadline) throw new RangeError('Snapshot budget')
+  }
+  function count(node,depth){
+    check()
+    if(depth>64 || ++nodes>4000) throw new RangeError('Document budget')
+    if(node.nodeType===1 && ++elements>1000) throw new RangeError('Element budget')
+    chars+=node.nodeType===3 ? node.length : (node.id?.length||0)
+    if(chars>500000) throw new RangeError('Text budget')
+    if(node.shadowRoot) count(node.shadowRoot,depth+1)
+    for(let child=node.firstChild;child;child=child.nextSibling) count(child,depth+1)
+  }
+  try{
+    count(root,0)
+    return measure(root,check)
+  }catch{
+    // A partial view can make a duplicate look unique.
+    return {root,items:[],byNode:new Map(),origin:{left:0,top:0},limited:true}
+  }
+}
+
+function measure(root,check){
   const origin=root.getBoundingClientRect()
   const items=[], byNode=new Map(), tables=new Map()
   function visit(node){
+    check()
     const children=node.localName==='slot'?node.assignedElements({flatten:true}):(node.shadowRoot||node).children
     const role=roleOf(node,children,root)
     const box=boxOf(node,origin)
     if(role && box.width && box.height && node.ownerDocument.defaultView.getComputedStyle(node).visibility==='visible'){
       const item={node,role,box,text:labelOf(node),path:pathOf(root,node),id:node.id}
-      if(role==='table' && node.rows) tables.set(node,tableGrid(node))
+      if(role==='table' && node.rows) tables.set(node,tableGrid(node,check))
       const table=node.closest('table')
       const cell=tables.get(table)?.get(node)
       if(cell) item.table={...cell,path:pathOf(root,table)}
@@ -113,6 +145,7 @@ export function snapshot(root){
     if(role!=='img' && role!=='button') for(const child of children) visit(child)
   }
   for(const child of (root.shadowRoot||root).children) visit(child)
+  check()
   return {root,items,byNode,origin}
 }
 

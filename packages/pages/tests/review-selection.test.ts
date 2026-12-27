@@ -52,3 +52,25 @@ test('projection follows a labeled column and refuses ambiguous or removed cells
   assert.equal(locate([{ ...target, table:{ ...cell.table, rowHeader:'Search' } }],anchor),undefined);
   assert.equal(locate([],anchor), undefined);
 });
+
+import { snapshot } from '../shell/svelte/src/selection/blocks.js';
+
+test('large or deep documents yield no partial snapshot and perform no layout', () => {
+  let layouts = 0;
+  const measure = () => { layouts++; return box; };
+  const child = () => ({ nodeType:1, getBoundingClientRect:measure });
+  for (const [edge, count] of [['firstChild', 66], ['nextSibling', 1001]] as const) {
+    const root = child();
+    let node = { ...child() };
+    Object.assign(root, { firstChild:node });
+    for (let i = 0; i < count; i++) {
+      const next = child();
+      Object.assign(node, { [edge]:next });
+      node = next;
+    }
+    const view = snapshot(root as unknown as Element);
+    assert.equal(view.limited, true);
+    assert.deepEqual(view.items, []);
+    assert.equal(layouts, 0);
+  }
+});

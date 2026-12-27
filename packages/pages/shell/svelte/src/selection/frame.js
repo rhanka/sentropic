@@ -39,7 +39,14 @@ window.addEventListener('message', function bind(event) {
     if (!scheduled && watching) scheduled = requestAnimationFrame(refresh)
   }
   const resize = new ResizeObserver(queue)
-  const mutations = new MutationObserver(queue)
+  // Animation-driven attribute updates must not schedule a walk per frame.
+  let mutationTimer
+  const mutations = new MutationObserver(() => {
+    if (watching && !mutationTimer) mutationTimer = setTimeout(() => {
+      mutationTimer = undefined
+      queue()
+    },150)
+  })
   resize.observe(document.body)
   mutations.observe(document.body,{subtree:true,childList:true,characterData:true,attributes:true})
   window.addEventListener('resize',queue)
@@ -58,6 +65,9 @@ window.addEventListener('message', function bind(event) {
     } else if (data.type === 'close') {
       controller?.abort()
       resize.disconnect()
+      watching = false
+      clearTimeout(mutationTimer)
+      cancelAnimationFrame(scheduled)
       mutations.disconnect()
       window.removeEventListener('scroll',queue,true)
       window.removeEventListener('resize',queue)
