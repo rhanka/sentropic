@@ -110,7 +110,7 @@ test('nothing leaves for a session that waits for an answer, even when it starts
   await wait();
   const kept = says('terminal.send.refused');
   assert.deepEqual([typed(), field.value, main().disabled, hint()], [[], 'Yes', true, '']);
-  assert.match(field.closest('#conversation')!.textContent!, /Waiting for your answer/);
+  assert.match(field.closest('#conversation')!.textContent!, /This session is waiting for your answer on your workstation\./);
   list(4, 'idle');
   await wait();
   assert.deepEqual([main().disabled, hint()], [false, kept], 'it does not leave by itself later');
@@ -129,6 +129,8 @@ async function line(t: TestContext, story: readonly ChatEvent[] = []) {
   await page.wait(LONGEST_MS);
   // The controller still accepts input from standalone callers, outside the Remote page.
   const { panel } = page.surfaces[0];
+  page.root.ownerDocument.body.append(panel);
+  t.after(() => panel.remove());
   panel.hidden = false;
   const input = panel.querySelector<HTMLInputElement>(`input[aria-label="${says('terminal.sendLine')}"]`)!;
   const tap = () => input.form!.querySelector('button')!.click();

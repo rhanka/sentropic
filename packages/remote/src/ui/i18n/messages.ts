@@ -470,7 +470,7 @@ export const messages = {
   'chat.approval': { en: 'A permission is pending.', fr: 'Une autorisation est en attente.' },
   'chat.waiting': { en: 'This session is waiting for your answer on your workstation.', fr: 'Cette session attend ta réponse sur ton poste.' },
   'chat.busy': { en: 'Waiting for the agent to accept input.', fr: 'En attente que l’agent accepte ta saisie.' },
-  'chat.late': { en: 'Wait for the terminal to catch up.', fr: 'Attends que le terminal rattrape son retard.' },
+  'chat.late': { en: 'Wait for the workstation to catch up.', fr: 'Attends que le poste rattrape son retard.' },
   'chat.pending': { en: 'Waiting for workstation confirmation…', fr: 'En attente de confirmation du poste…' },
   'chat.sending': { en: 'Sending…', fr: 'Envoi…' },
   'chat.oversize': { en: 'Message too large for the connection. Shorten it and retry.', fr: 'Message trop long pour la connexion. Raccourcis-le puis réessaie.' },

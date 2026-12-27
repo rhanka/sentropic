@@ -41,10 +41,10 @@ test('one title, tool and accessible status survive updates without a second lin
 test('an absent workstation and its return leave the conversation mounted', async t => {
   const { root, state, socket } = await head(t);
   const field = root.querySelector('#conversation textarea');
-  socket.emit({ ...snapshotEnd(4, 'desk', 'b'), partCount: 0, totalRows: 0, offline: true });
+  socket.emit({ ...snapshotEnd(3, 'desk', 'b'), partCount: 0, totalRows: 0, offline: true });
   assert.equal(state(), says('work.unknown'));
-  socket.emit(snapshotPart(5, 'desk', 'c', [work]));
-  socket.emit(snapshotEnd(6, 'desk', 'c'));
+  socket.emit(snapshotPart(4, 'desk', 'c', [work]));
+  socket.emit(snapshotEnd(5, 'desk', 'c'));
   socket.emit({ ...opened, chatViewRef: 'v'.repeat(32) });
   assert.equal(state(), says('work.open'));
   same(root.querySelector('#conversation textarea'), field);
