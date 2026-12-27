@@ -84,3 +84,13 @@ await build({
     },
   }],
 });
+
+// Served only on the raw host alongside the unchanged pinned review agent.
+await build({
+  absWorkingDir: app,
+  entryPoints: ['shell/svelte/src/selection/frame.js'],
+  outfile: 'dist/selection.js',
+  bundle: true,
+  format: 'iife',
+  target: 'es2022',
+});
