@@ -4312,6 +4312,7 @@ jobs:
       - validate-pages
       - validate-remote
       - validate-joint
+      - validate-games
       - build-api-image
       - api-image-guards
       - build-api-tool-image
@@ -4435,7 +4436,7 @@ jobs:
       validate-chat-ui, validate-cited-source-viewer, validate-cowork-bridge, validate-oauth-verify,
       validate-mcp-auth, validate-mcp-platform, validate-connector-host, validate-auth-hono, validate-auth-client,
       validate-auth-ui, validate-cowork-desktop, validate-contracts, validate-events,
-      validate-chat-core, validate-chat-server, validate-comments, validate-live-speech, validate-pages, validate-remote, validate-joint, validate-skills, validate-flow,
+      validate-chat-core, validate-chat-server, validate-comments, validate-live-speech, validate-pages, validate-remote, validate-joint, validate-games, validate-skills, validate-flow,
       validate-artifacts, artifacts-qualification, validate-harness, validate-local-scheduler, build-api-image, api-image-guards, build-api-tool-image, api-tool-qualification, api-tool-registry-publish,
       test-api-unit-integration, test-api-sut, test-api-ai, build-ui, build-desktop, test-ui, build-ui-static, test-e2e, e2e-vscode, smoke-idp-screens,
       security-sast-sca, security-code-api, security-code-ui, security-iac, security-container, security-container-e2e, security-container-ui, security-container-api-tool, security-container-api, test-smoke-restore, validate-ci-capacity-metrics,

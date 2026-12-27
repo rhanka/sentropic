@@ -19,7 +19,7 @@ build-games-image: check-games-env
 
 test-games: check-games-env
 	@$(GAMES_BUILD) --target test -t "$(GAMES_TEST_IMAGE)" "$(GAMES_REPO)"
-	@docker run --rm --network none --read-only "$(GAMES_TEST_IMAGE)"
+	@docker run --rm --network none --read-only --tmpfs /tmp:rw,nosuid,nodev,noexec,size=16m,mode=1777 "$(GAMES_TEST_IMAGE)"
 
 test-games-db: check-games-env
 	@sh "$(GAMES_DIR)/tests/database.sh" "$(GAMES_REPO)" "sentropic-games-db-$(ENV)"

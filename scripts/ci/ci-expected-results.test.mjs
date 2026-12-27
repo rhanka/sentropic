@@ -95,7 +95,7 @@ test('should keep validators independent without static capacity mutexes', () =>
   const validators = Object.entries(workflow.jobs).filter(([name]) =>
     /^validate-/.test(name) && !['validate-publishable-manifests', 'validate-ci-capacity-metrics', 'validate-idp-sync'].includes(name)
     || name === 'memory-l5-qualification');
-  assert.equal(validators.length, 29);
+  assert.equal(validators.length, 30);
   assert.equal(independentValidators(workflow), true);
   for (const [name, job] of validators) {
     const consumers = ['validate-cluster-mesh', 'validate-llm-mesh', 'validate-llm-gateway'];
@@ -305,7 +305,9 @@ test('should authenticate current-attempt receipts and fail closed on API errors
 });
 
 test('should capture every capacity receipt using bounded job pages', async () => {
-  const script = workflow.jobs['ci-capacity-receipts'].steps
+  const receipts = workflow.jobs['ci-capacity-receipts'];
+  assert.ok(receipts.needs.includes('validate-games'));
+  const script = receipts.steps
     .find(step => step.name === 'Capture identified run and expanded job receipts').with.script;
   const execute = new (Object.getPrototypeOf(async function () {}).constructor)('require', 'context', 'github', 'process', script);
   const jobs = Array.from({ length: 61 }, (_, id) => ({ id }));
@@ -466,7 +468,7 @@ exec '${process.execPath}' '${script}' --expected-file "$expected" --executed-fi
     assert.notEqual(run(needs, executed.filter((row) => row.job !== 'changes')).status, 0);
     assert.notEqual(run(needs, executed.filter((row) => row !== member)).status, 0);
     assert.notEqual(run(needs, executed.map((row) => row === member ? ran(row.job, 'skipped') : row)).status, 0);
-    for (const job of ['validate-publishable-manifests', 'validate-ci-capacity-metrics']) {
+    for (const job of ['validate-publishable-manifests', 'validate-ci-capacity-metrics', 'validate-games']) {
       assert.notEqual(run({ ...needs, [job]: { result: 'skipped' } }).status, 0);
       assert.notEqual(run(needs, executed.map((row) => row.job === job ? ran(job, 'skipped') : row)).status, 0);
     }
