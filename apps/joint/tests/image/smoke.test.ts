@@ -16,6 +16,13 @@ const files = (side: string) => new Map(readFileSync(`/run-dir/${side}-files.jso
 const joint = files('joint');
 const remote = files('remote');
 
+test('the joint image contains no Games entry point or application tree', () => {
+  assert.ok(joint.has('/srv/joint/src/main.ts'));
+  assert.ok(joint.has('/srv/pages/server/app.ts'));
+  assert.deepEqual([...joint.keys()].filter((path) => !remote.has(path)
+    && /\/(?:games|games-worker\.(?:mjs|ts))(?:\/|$)/u.test(path)), []);
+});
+
 test('the published Remote image is the base, and none of its files changed', () => {
   const layers = image('remote').RootFS.Layers;
   assert.deepEqual(image('joint').RootFS.Layers.slice(0, layers.length), layers);
