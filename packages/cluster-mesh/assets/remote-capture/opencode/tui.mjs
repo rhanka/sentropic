@@ -9,15 +9,16 @@ async function tui(api) {
     if (closed || pending) return;
     pending = true;
     try {
-      const route = api.route.current;
-      const id = route.name === 'session' ? route.params.sessionID : undefined;
-      const session = id && api.state.session.get(id);
-      const witness = session && session.id === id && !session.parentID
-        ? { session: id, directory: session.directory }
-        : { session: null };
-      await send('opencode', witness);
-    } catch {
-      await send('opencode', { session: null });
+      await send('opencode', () => {
+        if (closed) return { session: null };
+        try {
+          const route = api.route.current;
+          const id = route.name === 'session' ? route.params.sessionID : undefined;
+          const session = id && api.state.session.get(id);
+          if (session && session.id === id && !session.parentID) return { session: id, directory: session.directory };
+        } catch { /* No verified main route. */ }
+        return { session: null };
+      });
     } finally {
       pending = false;
     }
@@ -27,7 +28,7 @@ async function tui(api) {
   api.lifecycle.onDispose(() => {
     closed = true;
     clearInterval(timer);
-    void send('opencode', { session: null });
+    void send('opencode', () => ({ session: null }));
   });
   void publish();
 }
