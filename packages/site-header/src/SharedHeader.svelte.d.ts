@@ -25,6 +25,7 @@ export interface SharedHeaderProps {
   logoSrc: string;
   brandHref?: string;
   accountName?: string;
+  accountEmail?: string;
   accountError?: string;
   locale: HeaderLocale;
   languagePreference?: HeaderLocale;

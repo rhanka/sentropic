@@ -1,50 +1,30 @@
 <script lang="ts">
-  import { createPhoneMenu } from './phone-menu.ts';
   import { tick } from 'svelte';
-  import { Globe, LogIn, LogOut, Power, User } from '@lucide/svelte';
-  import { AppHeader, Menu, MenuPopover, MenuTriggerButton, type MenuItem } from '@sentropic/design-system-svelte';
-  import type { HeaderLocale, SharedHeaderProps } from './SharedHeader.svelte.js';
+  import { MediaQuery } from 'svelte/reactivity';
+  import { Globe, LogIn, LogOut, Monitor, Moon, Power, Sun, User } from '@lucide/svelte';
+  import { AppHeader, deriveInitials, Menu, MenuPopover, MenuTriggerButton } from '@sentropic/design-system-svelte';
+  import BarControl from './BarControl.svelte';
+  import PhoneDrawer from './PhoneDrawer.svelte';
+  import type { HeaderAction, HeaderLocale, SharedHeaderProps } from './SharedHeader.svelte.js';
 
   let {
-    product, title, logoSrc, brandHref = '/', accountName, accountError, locale, languagePreference,
-    onLocaleChange, onSignIn, onSignOut, onStop, stopPending, services, onShare,
+    product, title, logoSrc, brandHref = '/', accountName, accountEmail, accountError, locale, languagePreference,
+    onLocaleChange, onSignIn, onSignOut, onStop, stopPending, services,
   }: SharedHeaderProps = $props();
 
-  let phoneHost = $state<HTMLElement>();
-  let phone = $state.raw<ReturnType<typeof createPhoneMenu>>();
+  const phone = new MediaQuery('(max-width: 767px)');
+  const systemDark = new MediaQuery('(prefers-color-scheme: dark)');
+  const modes = ['light', 'dark', 'auto'] as const;
+  type Mode = typeof modes[number];
+  const saved = localStorage.getItem('colorMode');
+  let mode = $state<Mode>(saved === 'light' || saved === 'dark' ? saved : 'auto');
+  const dark = $derived(mode === 'auto' ? systemDark.current : mode === 'dark');
+  $effect(() => { document.documentElement.dataset.colorMode = dark ? 'dark' : 'light'; });
 
-  $effect(() => {
-    if (!phoneHost) return;
-    const menu = createPhoneMenu(phoneHost.ownerDocument);
-    phone = menu;
-    phoneHost.append(menu.trigger, menu.panel);
-    return () => {
-      menu.close();
-      menu.trigger.remove();
-      menu.panel.remove();
-    };
-  });
-
-  $effect(() => {
-    if (!phoneHost || !phone) return;
-    phone.panel.ariaDescription = accountName ? namedAccountLabel : null;
-    phone.update({
-      accountLabel,
-      initials,
-      closeLabel: t('Fermer', 'Close'),
-      languageLabel: t('Langue', 'Language'),
-      languages: languages.map(item => ({
-        label: item.label,
-        pressed: item.selected,
-        icon: item.value === 'browser' ? 'globe' : undefined,
-        run: () => onLocaleChange(item.value === 'browser' ? undefined : item.value as HeaderLocale),
-      })),
-      share: onShare ? { label: t('Partager', 'Share'), icon: 'share', run: onShare } : undefined,
-      actions: accountName
-        ? [{ label: t('Se déconnecter', 'Sign out'), icon: 'logout', disabled: signingOut, run: () => pickAccount('logout') }]
-        : [{ label: t('Se connecter', 'Sign in'), icon: 'login', run: onSignIn }],
-    });
-  });
+  function changeMode(next: Mode) {
+    mode = next;
+    localStorage.setItem('colorMode', next);
+  }
 
   let localeTrigger = $state<HTMLElement | null>(null);
   let accountTrigger = $state<HTMLElement | null>(null);
@@ -58,20 +38,35 @@
   const namedAccountLabel = $derived(accountName
     ? t(`Compte de ${accountName}`, `Account for ${accountName}`)
     : accountLabel);
-  const initials = $derived(accountName?.split('@')[0].split(/[^\p{L}\p{N}]+/u)
-    .filter(Boolean).slice(0, 2).map(word => word[0]).join('').toUpperCase() ?? '');
-  const accountItems = $derived<MenuItem[]>(accountName
+  const initials = $derived(accountName && deriveInitials(accountName.split('@')[0]));
+  const accountItems = $derived<HeaderAction[]>(accountName
     ? [
-        ...(onStop ? [{ value: 'stop', label: t('Couper Remote', 'Stop Remote'), icon: Power,
-          disabled: stopPending }, { kind: 'divider' } as const] : []),
-        { value: 'logout', label: t('Se déconnecter', 'Sign out'), icon: LogOut, disabled: signingOut },
+        ...(onStop ? [{ value: 'stop', label: t('Couper Remote', 'Disconnect Remote'), icon: Power,
+          disabled: stopPending, onclick: onStop }] : []),
+        { value: 'logout', label: t('Se déconnecter', 'Sign out'), icon: LogOut, disabled: signingOut, onclick: signOut },
       ]
-    : [{ value: 'login', label: t('Se connecter', 'Sign in'), icon: LogIn }]);
-  const languages = $derived<MenuItem[]>([
-    { value: 'browser', label: t('Langue du navigateur', 'Browser language') },
-    { value: 'fr', label: 'Français' },
-    { value: 'en', label: 'English' },
+    : [{ value: 'login', label: t('Se connecter', 'Sign in'), icon: LogIn, onclick: onSignIn }]);
+  const languages = $derived<HeaderAction[]>([
+    { value: 'browser', label: t('Langue du navigateur', 'Browser language'), onclick: () => onLocaleChange() },
+    { value: 'fr', label: 'Français', onclick: () => onLocaleChange('fr') },
+    { value: 'en', label: 'English', onclick: () => onLocaleChange('en') },
   ].map(item => ({ ...item, selected: item.value === (languagePreference ?? 'browser') })));
+  const appearance = $derived<HeaderAction[]>(modes.map((value, index) => ({
+    value, selected: mode === value, onclick: () => changeMode(value),
+    label: [t('Clair', 'Light'), t('Sombre', 'Dark'), t('Automatique', 'Automatic')][index],
+    icon: [Sun, Moon, Monitor][index],
+  })));
+  const nextMode = $derived(appearance[(modes.indexOf(mode) + 1) % modes.length]);
+
+  async function signOut() {
+    if (signingOut) return;
+    signingOut = true;
+    try {
+      await onSignOut();
+    } finally {
+      signingOut = false;
+    }
+  }
 
   function triggerButton(trigger: HTMLElement | null) {
     return trigger?.querySelector('button');
@@ -105,13 +100,7 @@
     accountOpen = false;
     if (value === 'login') onSignIn();
     if (value === 'stop') onStop?.();
-    if (value !== 'logout' || signingOut) return;
-    signingOut = true;
-    try {
-      await onSignOut();
-    } finally {
-      signingOut = false;
-    }
+    if (value === 'logout') await signOut();
   }
 </script>
 
@@ -151,7 +140,6 @@
         onselect={pickAccount} />
     </MenuPopover>
   </div>
-  <div class="site-phone-host" bind:this={phoneHost}></div>
 {/snippet}
 
 <div class="site-bar">
@@ -162,7 +150,18 @@
     {#snippet actions()}
       <div class="controls">
         {@render services?.()}
-        {@render utilities()}
+        {#if phone.current}
+          <PhoneDrawer {title} {accountName} {accountEmail} accountLabel={accountName ? namedAccountLabel : undefined}
+            closeLabel={t('Fermer', 'Close')} services={[]}
+            groups={[
+              { label: t('Apparence', 'Appearance'), items: appearance },
+              { label: t('Langue', 'Language'), items: languages },
+              { label: t('Compte', 'Account'), items: accountItems },
+            ]} />
+        {:else}
+          <BarControl service={{ icon: dark ? Moon : Sun, label: nextMode.label, onclick: nextMode.onclick }} />
+          {@render utilities()}
+        {/if}
       </div>
     {/snippet}
   </AppHeader>
@@ -207,6 +206,4 @@
     .site-bar { --st-component-appHeader-height: calc(4rem - 1px); --st-spacing-4: 1rem; }
     .document-title, .site-header-popover { display: none; }
   }
-  .site-phone-host { display: none; }
-  @media (max-width: 640px) { .site-phone-host { display: block; } }
 </style>
