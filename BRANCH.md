@@ -16,6 +16,7 @@
   - `BRANCH.md`, `LICENSE`, `NOTICE`, `README.md`, `package.json`, `package-lock.json`, `**/package.json`, `**/package-lock.json`
   - `packages/*/LICENSE`, `packages/*/NOTICE`, `packages/*/README.md`, `packages/*/CHANGELOG.md`
   - `packages/cluster-mesh/src/memory/host-entry.ts`, `packages/cluster-mesh/src/modules/catalog.ts`
+  - `packages/cluster-mesh/src/accounts/**`, `packages/cluster-mesh/tests/accounts-*.spec.ts`, `packages/cluster-mesh/tests/fixtures/accounts/**`, `packages/cluster-mesh/tests/packaging/accounts-consumer.spec.ts`
   - `packages/artifacts/src/mcp-core.ts`, `packages/contracts/src/cluster-mesh-namespace.ts`, `packages/mcp-platform/src/tool-configuration.ts`, `api/src/services/mcp/cluster-registry.ts`
   - Release version assertions and packaging fixtures under `packages/*/tests/**` and `api/tests/**`
   - `packages/remote/Dockerfile`, `scripts/ci/consumer-boundaries.json`, `scripts/ci/consumer-contracts.test.mjs`, `scripts/ci/consumer-locks.json`, `scripts/ci/ci-lockfile-installs.test.mjs`
@@ -26,7 +27,7 @@
   - `**/vendor/**`, `**/THIRD-PARTY-NOTICES.md`, upstream code and assets
 - **Conditional Paths (allowed only with explicit exception)**
   - `api/drizzle/*.sql` (max 1 file), `.github/workflows/**`
-  - `docs/governance/SHA256SUMS`, `.h2a/REPORT-APACHE.md`, `.h2a/APACHE-THIRD-PARTY.md`, `.h2a/REPORT-TRAIN.md`, `.h2a/REPORT-TRAIN-CI.md`
+  - `docs/governance/SHA256SUMS`, `.h2a/REPORT-APACHE.md`, `.h2a/APACHE-THIRD-PARTY.md`, `.h2a/REPORT-TRAIN.md`, `.h2a/REPORT-TRAIN-CI.md`, `.h2a/REPORT-TRAIN-MERGE.md`
   - `tools/memory-mcp-l5/artifacts/pre-candidate-manifest.json`, `tools/memory-mcp-l5/artifacts/pre-candidate-manifest.json.sha256`, `tools/memory-mcp-l5/artifacts/archives/**`, `tools/memory-mcp-l5/artifacts/history/**`, `tools/memory-mcp-l5/artifacts/lock-snapshots/**`
   - `packages/remote/Makefile`, `apps/joint/Makefile`
 - **Exception process**
@@ -39,8 +40,10 @@
 - [x] `BR01-EX3` Accept the owner's follow-up request to prepare patch versions and qualify packages.
 - [x] `BR01-EX4` Align the Chat pair workflow archive and Remote Make pin with Chat UI. Use the Joint Dockerfile pin for both Joint gates. Roll back the Make and workflow edits with their package pins.
 - [x] `BR01-EX5` Refresh the P1 receipt and record the PR 1380 CI investigation. The receipt covers the release train's P1 closure. Roll back the generated receipt, history entry, and lock snapshot with the train inputs, and remove the CI report.
+- [x] `BR01-EX6` Apply Apache-2.0 headers to the Accounts files from PR 1376 and align Cluster Mesh at 0.55.1. Roll back the headers and pins together with the merge resolution and remove the merge report.
 - [ ] P1 receipt generation requires the corrected root lock at `HEAD` for recoverable provenance. This worktree review ends before the commit.
 - [x] Preserve the incoming development plans in the main parents `69f27f2940dbb7710400847eb20b9aa5976e21ca:BRANCH.md` and `d4d57fe37fde6675faebcb2e5fc65f08c1ab393b:BRANCH.md`. This worktree uses one active plan for PR 1380.
+- [x] Preserve the PR 1376 development plan at `7ea786bf9ee3dd17581c1aa797247b4e2b8d80dd:BRANCH.md`.
 
 ## AI Flaky tests
 
