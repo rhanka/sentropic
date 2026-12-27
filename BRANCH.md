@@ -72,3 +72,4 @@
 - [x] Mark reader bodies and anchor text as untrusted in the tool contract.
 - [x] Bound snapshot depth, work and mutation frequency before projecting any document.
 - [x] Use word-aware partial hits and move keyboard focus with each selection level.
+- [x] Compose the localized detail view from published avatars, buttons and reply composer.
