@@ -1,0 +1,20 @@
+{
+  "name": "@sentropic/games",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=26"
+  },
+  "dependencies": {
+    "@aws-sdk/client-s3": "3.1053.0",
+    "@hono/node-server": "2.1.13",
+    "hono": "4.13.23",
+    "jose": "5.10.0",
+    "pg": "8.23.1"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.1"
+  }
+}
