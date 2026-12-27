@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { EventEmitter } from 'node:events';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { PassThrough } from 'node:stream';
@@ -11,11 +11,13 @@ import { centralDaemonEnvironment } from '../../src/workstation/local/h2a/runtim
 import { startCentralMcpServer } from '../../src/workstation/local/h2a/runtime/mcp-central.js';
 import { createMcpRunExecutor } from '../../src/workstation/local/h2a/runtime/mcp/server.js';
 import type { H2aRunRequest } from '../../src/workstation/local/h2a/runtime/mcp/agent-launch.js';
+import { completeDaemonPath } from '../../src/workstation/local/h2a/runtime/path-safety.js';
 import { isSystemTempPath, pathWithin, scopedLaunchEnv } from '../../src/workstation/local/h2a/runtime/scoped-temp.mjs';
 import { askCentral, messagingModule } from '../../src/workstation/local/messaging.js';
 
-const { loadLaneScopeAdapter, launchLaneInScope, launchVibeHeadless, centralExecutor } = vi.hoisted(() => ({
+const { loadLaneScopeAdapter, launchLaneInScope, launchVibeHeadless, centralExecutor, probeH2aOnPath } = vi.hoisted(() => ({
   loadLaneScopeAdapter: vi.fn(), launchLaneInScope: vi.fn(), launchVibeHeadless: vi.fn(), centralExecutor: vi.fn(),
+  probeH2aOnPath: vi.fn(),
 }));
 vi.mock('node:fs', async importOriginal => {
   const fs = await importOriginal<typeof import('node:fs')>();
@@ -23,6 +25,7 @@ vi.mock('node:fs', async importOriginal => {
     ...fs,
     // The Docker fixture mount is shared. Model a private mount for this suite.
     statSync: new Proxy(fs.statSync, { apply(target, receiver, args) {
+      if (args[0] === '/fixture/bin/h2a') probeH2aOnPath();
       const info = Reflect.apply(target, receiver, args);
       if (args[0] === '/dev/shm' && privateFixtureMount) info.mode &= ~0o022;
       return info;
@@ -30,6 +33,19 @@ vi.mock('node:fs', async importOriginal => {
     readFileSync: new Proxy(fs.readFileSync, { apply(target, receiver, args) {
       return args[0] === '/etc/machine-id' ? 'f'.repeat(32) : Reflect.apply(target, receiver, args);
     } }),
+  };
+});
+vi.mock('node:child_process', async importOriginal => {
+  const childProcess = await importOriginal<typeof import('node:child_process')>();
+  const isFlock = (command: string) => command === '/usr/bin/flock' || command === '/bin/flock';
+  // The central has an isolated fixture root. Keep the PATH assertions
+  // independent of the test image's support for util-linux flock flags.
+  return {
+    ...childProcess,
+    spawn: (...args: Parameters<typeof childProcess.spawn>) =>
+      isFlock(args[0]) ? childProcess.spawn('/bin/true') : childProcess.spawn(...args),
+    spawnSync: (...args: Parameters<typeof childProcess.spawnSync>) =>
+      isFlock(args[0]) ? childProcess.spawnSync('/bin/true') : childProcess.spawnSync(...args),
   };
 });
 vi.mock('../../src/workstation/local/h2a/runtime/handover/admission.js', async importOriginal => ({
@@ -75,7 +91,7 @@ vi.mock('../../src/workstation/local/h2a/runtime/mcp/server.js', async importOri
 });
 vi.mock('../../src/workstation/local/h2a/inject-ports.js', async importOriginal => ({
   ...await importOriginal<object>(),
-  getH2aEntrypointPath: () => join(fixture, 'install/bin/h2a'),
+  getH2aEntrypointPath: () => join(home, '.npm-packages/bin/h2a'),
   loadH2aRuntime: async () => ({ checkProfileTrustPreflightSync: () => undefined, launchVibeHeadless }),
   loadLaneScopeAdapter,
 }));
@@ -134,6 +150,7 @@ afterEach(() => {
   privateFixtureMount = true;
   centralFetch = undefined;
   centralExecutor.mockClear();
+  probeH2aOnPath.mockClear();
   loadLaneScopeAdapter.mockReset();
   launchLaneInScope.mockReset();
   launchVibeHeadless.mockReset();
@@ -172,6 +189,7 @@ it('appends the resolved bin and refuses writable ancestors, including a sticky 
   symlinkSync(safe, join(home, '.local/bin'));
   symlinkSync(unsafe, join(home, '.npm-global'));
   expect(centralDaemonEnvironment(daemonEnv).PATH).toBe(`${daemonEnv.PATH}${delimiter}${safe}`);
+  expect(completeDaemonPath(daemonEnv, join(unsafe, 'bin'))).toBe(`${daemonEnv.PATH}${delimiter}${safe}`);
   privateFixtureMount = false;
   expect(centralDaemonEnvironment(daemonEnv).PATH).toBe(daemonEnv.PATH);
 });
@@ -206,15 +224,19 @@ it('finds the same launcher for supervised start and status with an incomplete P
 });
 
 it('completes PATH at central start and shares it with Codex and in-process Vibe', async () => {
-  const bin = join(home, '.local/bin');
-  mkdirSync(bin, { recursive: true, mode: 0o700 });
-  const entry = join(fixture, 'install/bin/h2a');
-  mkdirSync(join(fixture, 'install/bin'), { recursive: true });
-  symlinkSync(process.execPath, entry);
+  const prefix = join(home, '.npm-packages');
+  const installedBin = join(prefix, 'bin');
+  const bins = [join(home, '.local/bin'), join(home, '.npm-global/bin'), installedBin];
+  for (const bin of bins) mkdirSync(bin, { recursive: true, mode: 0o700 });
+  const dist = join(prefix, 'lib/node_modules/@sentropic/h2a/dist');
+  mkdirSync(dist, { recursive: true });
+  writeFileSync(join(dist, 'bin.js'), '#!/usr/bin/env node\n', { mode: 0o755 });
+  const entry = join(installedBin, 'h2a');
+  symlinkSync(join(dist, 'bin.js'), entry);
   vi.stubEnv('HOME', home);
   vi.stubEnv('REMOTE_CLI_CONFIG_HOME', home);
   vi.stubEnv('PATH', '/fixture/bin');
-  const path = `/fixture/bin:${bin}`;
+  const path = ['/fixture/bin', ...bins].join(delimiter);
   launchVibeHeadless.mockImplementationOnce(async ({ delegationEnv }, authorize) => {
     const before = process.env.PATH;
     authorize(workspace, workspace);
@@ -229,14 +251,17 @@ it('completes PATH at central start and shares it with Codex and in-process Vibe
   try {
     const initialized = await centralFetch!(new Request(central.endpoint, {
       method: 'POST',
-      headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', 'x-h2a-workspace': workspace },
+      headers: { host: new URL(central.endpoint).host, 'content-type': 'application/json',
+        accept: 'application/json, text/event-stream', 'x-h2a-workspace': workspace },
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize',
         params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'fixture', version: '1' } } }),
     }));
     expect(initialized.status, await initialized.text()).toBe(200);
     expect(centralExecutor).toHaveBeenCalledOnce();
     const execute = centralExecutor.mock.calls[0][0];
+    probeH2aOnPath.mockClear();
     await execute(request('codex'));
+    expect(probeH2aOnPath).not.toHaveBeenCalled();
     expect(launchLaneInScope).toHaveBeenCalledOnce();
     expect(launchLaneInScope.mock.calls[0][0]).toMatchObject({ command: process.execPath, env: { PATH: path } });
     expect(launchLaneInScope.mock.calls[0][0].args[0]).toBe(entry);
@@ -284,16 +309,44 @@ it('keeps the Muse scratchpad outside the resolved OS temp root', async () => {
   expect(pathWithin(actual, env.TMPDIR)).toBe(false);
 });
 
-it('removes a new Muse scope after confirmed pre-spawn failure and preserves a reused one', async () => {
+it.each(['workspace', 'OS temp'])('rejects a Muse scope inside the %s', async location => {
+  const scratch = join(fixture, 'scratch');
+  const scope = join(scratch, '.h2a-tmp/fixture');
+  mkdirSync(scope, { recursive: true, mode: 0o700 });
+  daemonEnv.H2A_SESSION_SCRATCHPAD = scratch;
+  if (location === 'workspace') {
+    workspace = scope;
+    mkdirSync(join(workspace, '.git'));
+  } else {
+    const alias = join(fixture, 'temp-link');
+    symlinkSync(join(scratch, '.h2a-tmp'), alias);
+    vi.stubEnv('TMPDIR', alias);
+  }
+  await expect(run('muse')).rejects.toThrow('Muse scope must be outside the workspace and OS temp');
+  expect(launchLaneInScope).not.toHaveBeenCalled();
+});
+
+it.each([false, true])('removes an empty Muse scope after confirmed pre-spawn failure (existing: %s)', async existing => {
   const scratch = join(home, 'scratch');
   const scope = join(scratch, '.h2a-tmp/fixture');
   daemonEnv.H2A_SESSION_SCRATCHPAD = scratch;
+  if (existing) mkdirSync(scope, { recursive: true, mode: 0o700 });
   loadLaneScopeAdapter.mockRejectedValueOnce(new Error('fixture adapter unavailable'));
   await expect(run('muse')).rejects.toThrow('fixture adapter unavailable');
   expect(existsSync(scope)).toBe(false);
-  mkdirSync(scope, { mode: 0o700 });
-  loadLaneScopeAdapter.mockRejectedValueOnce(new Error('fixture adapter unavailable'));
-  await expect(run('muse')).rejects.toThrow('fixture adapter unavailable');
-  expect(existsSync(scope)).toBe(true);
   expect(launchLaneInScope).not.toHaveBeenCalled();
+});
+
+it('preserves files added to a new Muse scope while placement is pending', async () => {
+  const scratch = join(home, 'scratch');
+  const marker = join(scratch, '.h2a-tmp/fixture/other-launch');
+  daemonEnv.H2A_SESSION_SCRATCHPAD = scratch;
+  launchLaneInScope.mockImplementationOnce(async ({ env }) => {
+    await Promise.resolve();
+    expect(join(env.TMPDIR, 'other-launch')).toBe(marker);
+    writeFileSync(marker, 'keep');
+    return { ok: false, reason: 'fixture placement refused' };
+  });
+  await expect(run('muse')).rejects.toThrow('fixture placement refused');
+  expect(readFileSync(marker, 'utf8')).toBe('keep');
 });

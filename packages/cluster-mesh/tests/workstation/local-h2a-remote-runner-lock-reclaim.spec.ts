@@ -12,7 +12,7 @@ import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as locks from '../../src/workstation/local/h2a/runtime/local-files/locks.js';
 import { makeLockRec, me, procStartInfo } from '../../src/workstation/local/h2a/runtime/local-files/succession-lock.js';
-import { killRunnerWorkerProcessGroup, readRemoteRunnerRecord, writeRemoteRunnerRecord } from '../../src/workstation/local/h2a/runtime/remote-agent/runner-control.js';
+import { killRunnerWorkerProcessGroup, readRemoteRunnerRecord, runnerMayBeRunning, writeRemoteRunnerRecord } from '../../src/workstation/local/h2a/runtime/remote-agent/runner-control.js';
 import { resolveDetachedRunnerIdentity, stopDetachedRunner } from '../../src/workstation/local/h2a/runtime/remote-agent/runner-detached.js';
 import {
   acquireRunnerLock,
@@ -205,28 +205,33 @@ it.each(['legacy', 'unknown start', 'unknown boot'])('withholds the signal with 
   expect(children[0]!.signalCode).toBeNull();
 });
 
-it.each(['down', 'kill'])('%s removes a dead address even after lock loss', async reason => {
+it.each(['down', 'kill'])('%s preserves a dead address even after lock loss', async reason => {
   const pid = await liveChild();
   const options = { ...address(), root: sandbox.root, reason };
   const stale = recorded(pid, { start: 'proc:1' });
   const record = { pid, runnerId: 'r', socketPath: join(sandbox.base, 'missing'), provenance: stale.provenance };
   writeRemoteRunnerRecord(options, record);
   await stopDetachedRunner(options);
-  expect(readRemoteRunnerRecord(options)).toBeNull();
+  expect(readRemoteRunnerRecord(options)).toEqual(record);
+  expect(runnerMayBeRunning(options)).toBe(false);
   leave(stale);
-  writeRemoteRunnerRecord(options, { pid, runnerId: 'old', socketPath: record.socketPath });
+  const legacy = { pid, runnerId: 'old', socketPath: record.socketPath };
+  writeRemoteRunnerRecord(options, legacy);
   await stopDetachedRunner(options);
-  expect(readRemoteRunnerRecord(options)).toBeNull();
+  expect(readRemoteRunnerRecord(options)).toEqual(legacy);
+  expect(runnerMayBeRunning(options)).toBe(false);
 });
 
-it.each(runnerHosts)('retires an orphan from an earlier boot without signalling the reused PID (%s)', async machineId => {
+it.each(runnerHosts)('ignores an address from an earlier boot without signalling the reused PID (%s)', async machineId => {
   runnerHost(machineId);
   const pid = await liveChild();
   const options = { ...address(), root: sandbox.root, reason: 'down' };
   const { provenance } = recorded(pid, { boot: '00000000-0000-4000-8000-000000000000' });
-  writeRemoteRunnerRecord(options, { pid, runnerId: 'r', socketPath: join(sandbox.base, 'missing'), provenance });
+  const record = { pid, runnerId: 'r', socketPath: join(sandbox.base, 'missing'), provenance };
+  writeRemoteRunnerRecord(options, record);
   await stopDetachedRunner(options);
-  expect(readRemoteRunnerRecord(options)).toBeNull();
+  expect(readRemoteRunnerRecord(options)).toEqual(record);
+  expect(runnerMayBeRunning(options)).toBe(false);
   expect(children[0]!.signalCode).toBeNull();
 });
 

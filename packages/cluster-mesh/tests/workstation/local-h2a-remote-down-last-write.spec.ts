@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { removeLockOfEndedProcess } from '../../src/workstation/local/h2a/runtime/local-files/locks.js';
 import { makeLockRec, procStartInfo } from '../../src/workstation/local/h2a/runtime/local-files/succession-lock.js';
-import { readRemoteRunnerRecord } from '../../src/workstation/local/h2a/runtime/remote-agent/runner-control.js';
+import { readRemoteRunnerRecord, runnerMayBeRunning } from '../../src/workstation/local/h2a/runtime/remote-agent/runner-control.js';
 import { stopDetachedRunner } from '../../src/workstation/local/h2a/runtime/remote-agent/runner-detached.js';
 import { acquireRunnerLock } from '../../src/workstation/local/h2a/runtime/remote-agent/runner-lock.js';
 import { linkStatusFilePath, readLinkStatusFile } from '../../src/workstation/local/h2a/runtime/remote-agent/trunk-client.js';
@@ -70,7 +70,7 @@ async function expectNothingLeft(pid: number): Promise<void> {
   ];
   expect(names.filter((name) => /lock|quarantine/.test(name))).toEqual([]);
   expect(link?.state).toBe('stopped');
-  expect(readRemoteRunnerRecord(address())).toBeNull();
+  expect(runnerMayBeRunning(address())).toBe(false);
   const next = acquireRunnerLock({ ...address(), waitMs: 0 });
   expect(next.ok, JSON.stringify(next)).toBe(true);
   if (next.ok) next.handle.release();
@@ -129,6 +129,8 @@ describe.each(runnerHosts)('ending a slow worker with machine-id "%s"', machineI
     while (!existsSync(lock) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 5));
     process.kill(pid, 'SIGSTOP');
     expect(existsSync(lock), 'the worker is frozen inside a write').toBe(true);
+    const record = readRemoteRunnerRecord(address());
+    expect(record).toMatchObject({ pid });
     const signal = vi.spyOn(process, 'kill');
     try {
       const outcome = await stopDetachedRunner({ ...address(), reason: 'down' });
@@ -136,5 +138,6 @@ describe.each(runnerHosts)('ending a slow worker with machine-id "%s"', machineI
       expect(signal).toHaveBeenCalledWith(-pid, 'SIGKILL');
     } finally { signal.mockRestore(); }
     await expectNothingLeft(pid);
+    expect(readRemoteRunnerRecord(address())).toEqual(record);
   }, 60_000);
 });
