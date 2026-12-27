@@ -40,7 +40,7 @@ describe('messaging module', () => {
     });
     expect(messagingModule({ ...env, H2A_CENTRAL_WATCHDOG_TIMEOUT_MS: '7000' }).launch().env.H2A_CENTRAL_WATCHDOG_TIMEOUT_MS)
       .toBe('7000');
-    expect(() => messagingModule({ PATH: '/nonexistent' }).launch())
+    expect(() => messagingModule({ HOME: root, PATH: '/nonexistent' }).launch())
       .toThrow(expect.objectContaining({ code: 'messaging-not-installed' }));
   });
 
