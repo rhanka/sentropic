@@ -19,7 +19,10 @@ import { absences } from './absence.ts';
 import { openable, statusLabels, statusSigns, statusTones } from './rows.ts';
 import { catalogueView } from './view.ts';
 import { draftBook } from '../chat/drafts.ts';
-import { sessionChat } from '../chat/session.ts';
+import type { ConversationHandle } from '../chat/contract.ts';
+import { mountShell } from '#remote-shell';
+import type { Shortcut } from '../shell/Shell.svelte.js';
+import type { ShellMount } from '#remote-shell';
 import { sessionEmptyState } from './empty.ts';
 import type { SiteConnection } from './empty.ts';
 
@@ -43,6 +46,7 @@ export interface ConnectionStateDetail {
 export type ConnState = ConnStateHint;
 
 export interface RemoteOptions {
+  shell?: ShellMount;
   fetchImpl?: typeof fetch;
   connect?: ConnectBrowser;
   terminal?: MountTerminal;
@@ -71,12 +75,11 @@ const defaultSchedule = (delayMs: number, callback: () => void) => {
 export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   const doc = root.ownerDocument;
   defineElements(doc.defaultView!);
-  const list = doc.createElement('aside');
-  list.className = 'st-appShell__navigationPanel st-navShell';
-  list.setAttribute('aria-labelledby', 'session-list-heading');
+  const shell = options.shell ?? mountShell(root);
+  const { list, nodes, body: workspace, mainPanel, conversation } = shell;
   const title = doc.createElement('h1');
   title.id = 'session-list-heading';
-  title.className = 'st-panelSection__heading st-typography--h4';
+  title.className = 'st-visually-hidden';
   setText(title, 'pane.title');
   const header = Object.assign(doc.createElement('div'), { className: 'st-navShell__header' });
   // Next to the title, on its line: a name that comes or goes moves nothing.
@@ -84,9 +87,6 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   header.append(title, station);
   const status = Object.assign(doc.createElement('p'), { className: 'st-navShell__subtitle' });
   status.setAttribute('role', 'status');
-  const mainPanel = doc.createElement('main');
-  mainPanel.className = 'st-appShell__main st-navShell__body';
-  mainPanel.id = 'main-panel';
   const detail = doc.createElement('div');
   detail.id = 'terminal-panel';
   detail.hidden = true;
@@ -95,9 +95,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   reconnect.hidden = true;
   const notice = Object.assign(doc.createElement('div'), { className: 'st-filterBar' });
   notice.append(status, reconnect);
-  list.append(header, notice);
-  const nodes = list.appendChild(doc.createElement('div'));
-  nodes.className = 'remote-pane';
+  list.prepend(header, notice);
   const empty = sessionEmptyState(doc);
   const bar = Object.assign(doc.createElement('div'), { slot: 'header-actions', className: 'st-filterBar', hidden: true });
   const caption = doc.createElement('strong');
@@ -111,31 +109,32 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   said.append(work, feedback, ' ', clock);
   const about = Object.assign(doc.createElement('div'), { className: 'remote-name' });
   about.append(caption, said);
-  const conversation = Object.assign(doc.createElement('section'), { id: 'conversation', hidden: true });
   const tabs = Object.assign(doc.createElement('div'), { className: 'st-contentSwitcher st-contentSwitcher--lg remote-tabs' });
   tabs.setAttribute('role', 'group');
-  mainPanel.append(empty.panel, bar, conversation, detail);
-  const workspace = Object.assign(doc.createElement('st-chat-code-workspace'), {
+  mainPanel.prepend(empty.panel, bar);
+  mainPanel.append(detail);
+  Object.assign(workspace, {
     layout: 'embedded', controlled: true, mainId: mainPanel.id, compactBreakpoint: 768, className: 'st-appShell__body',
   });
   list.slot = 'side-pane';
   empty.panel.slot = 'empty';
   detail.slot = 'terminal';
-  workspace.append(list, mainPanel);
-  root.classList.add('st-appShell__body');
-  root.replaceChildren(workspace);
 
   let connection: BrowserTransport | undefined;
   // The recoveries asked for on this connection and not answered yet, oldest first.
   let recoveryAsked: string[] = [];
   let active: ReturnType<typeof openTerminal> | undefined;
-  let chat: ReturnType<typeof sessionChat> | undefined;
+  let chat: ConversationHandle | undefined;
   let available = false;
   let pending = 0;
   let pane: 'conversation' | 'terminal' | undefined;
   // The person did something in the terminal before any conversation was known: it stays on screen.
   let kept = false;
   let drawer = false;
+  let collapsed = false;
+  let phoneClosed = false;
+  let lastTarget: Shortcut = 'portfolios';
+  let opener: HTMLElement | undefined;
   // The card of a request opened the terminal, and the person did nothing there but answer.
   let visit: 'opened' | 'answered' | undefined;
   let homeward: ReturnType<typeof setTimeout> | undefined;
@@ -165,7 +164,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   };
   const win = doc.defaultView;
   const schedule = options.schedule ?? defaultSchedule;
-  const catalogue = catalogueView(nodes, open);
+  const catalogue = catalogueView(nodes, open, shell);
   /** The workstation of the open session, and under no name the one that is missed when none is there. */
   const absent = absences(() => syncPane());
   const absence = (nodeId: string) => catalogue.announced ? absent.told(nodeId) : undefined;
@@ -202,7 +201,19 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     else if (ready) setText(status, 'sessions.loading');
     notice.classList.toggle('st-navShell__body', status.textContent !== '');
     station.textContent = station.title = catalogue.station;
-    list.hidden = Boolean(active) && !isWide() && !drawer;
+    if (isWide() && drawer) {
+      drawer = false;
+      catalogue.resetSearch();
+    }
+    list.hidden = isWide() ? collapsed : (Boolean(active) || phoneClosed) && !drawer;
+    workspace.dataset.rail = String(isWide() && collapsed);
+    workspace.dataset.drawer = String(drawer);
+    workspace.dataset.listHidden = String(list.hidden);
+    shell.navigate({
+      rail: isWide() && collapsed, drawer, show: showPane, close: hidePane,
+      portfolios: t(doc, 'pane.navigation'), activity: t(doc, 'pane.activityTabs'), search: t(doc, 'pane.search'),
+      waiting: catalogue.needsAnswer ? t(doc, 'work.waiting') : undefined,
+    });
     bar.hidden = !active;
     const dual = isWide() && (win?.innerWidth ?? 0) >= 1200;
     const current = pane ?? (available ? 'conversation' : 'terminal');
@@ -211,7 +222,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     mainPanel.dataset.split = String(!detail.hidden && !conversation.hidden);
     mainPanel.inert = drawer && !isWide();
     sessions.root.hidden = isWide();
-    dismiss.hidden = !drawer || isWide();
+    header.hidden = !station.textContent || drawer;
     tabs.hidden = dual;
     toggle.hidden = !dual;
     const session = catalogue.current();
@@ -268,7 +279,29 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   for (const sign of ['pointerdown', 'wheel', 'keydown', 'input', 'click']) detail.addEventListener(sign, stay, { capture: true, passive: true });
   const sessions = iconButton(bar, 'back', 'sessions.back', () => intent('st-pane-change', { pane: 'sessions', open: true }));
   sessions.root.classList.add('remote-back');
-  const dismiss = action(header, 'sessions.close', () => intent('st-pane-change', { pane: 'sessions', open: false }), 'ghost');
+  function showPane(target: Shortcut) {
+    lastTarget = target;
+    if (!drawer) opener = doc.activeElement as HTMLElement;
+    if (!isWide() && !drawer) catalogue.resetSearch();
+    shell.header()?.closeMenus();
+    if (isWide()) collapsed = false;
+    else drawer = true;
+    syncPane();
+    void shell.focusSection(target);
+  }
+
+  function hidePane() {
+    if (isWide()) collapsed = true;
+    else phoneClosed = true;
+    drawer = false;
+    catalogue.resetSearch();
+    syncPane();
+    if (isWide()) shell.returnToRail(lastTarget);
+    else if (opener?.isConnected && !opener.closest('[hidden]')) opener.focus();
+    else if (active) sessions.button.focus();
+    else shell.chrome.querySelector<HTMLButtonElement>('[aria-haspopup=dialog]')?.focus();
+    opener = undefined;
+  }
   const views = (['conversation', 'terminal'] as const).map((view) => {
     const tab = Object.assign(doc.createElement('button'), { type: 'button', className: 'st-contentSwitcher__option' });
     setText(tab, `pane.${view}`);
@@ -288,9 +321,8 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     visit = undefined;
     turnBack();
     if (change.pane === 'sessions') {
-      drawer = change.open;
-      syncPane();
-      (drawer ? list.querySelector<HTMLElement>('[aria-current]') ?? dismiss : sessions.button).focus();
+      if (change.open) showPane('portfolios');
+      else hidePane();
     } else if (change.pane === 'terminal' || change.pane === 'conversation') {
       const show = change.pane === 'terminal' ? change.open : !change.open;
       kept = false;
@@ -304,17 +336,6 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     if (!id || id !== (workspace as HTMLElement & { activeId?: string }).activeId) return;
     if (action === 'take') { stay(); active?.acquire(); }
     if (action === 'release') active?.release();
-  });
-  list.addEventListener('keydown', event => {
-    if (!drawer || isWide()) return;
-    if (event.key === 'Escape') { drawer = false; syncPane(); sessions.button.focus(); }
-    if (event.key !== 'Tab') return;
-    const stops = [...list.querySelectorAll<HTMLElement>('button, [tabindex]')]
-      .filter(el => el.tabIndex >= 0 && !el.matches(':disabled') && el.getClientRects().length);
-    if (doc.activeElement === (event.shiftKey ? stops[0] : stops.at(-1))) {
-      event.preventDefault();
-      (event.shiftKey ? stops.at(-1) : stops[0])?.focus();
-    }
   });
   wideQuery?.addEventListener('change', syncPane);
   win?.addEventListener('resize', syncPane);
@@ -341,7 +362,8 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     // A terminal that closed says to open it again from here. While everything is stopped, its row only leads back to it.
     const back = activeRow?.nodeId === nodeId && activeRow.sid === row.sid && (stopped || (!now?.ended && !now?.refused));
     if (!back && (!ready || stopped || !row.operable || row.excluded || row.instanceStatus === 'revoked')) return;
-    drawer = false;
+    if (drawer) catalogue.resetSearch();
+    drawer = phoneClosed = false;
     syncPane();
     if (back) { sessions.button.focus(); return; }
     left = undefined;
@@ -372,8 +394,12 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
         turnBack(true);
       },
     });
-    chat = sessionChat(conversation, {
+    chat = shell.openConversation({
       terminal: active, sid: row.sid, fetcher: options.fetchImpl ?? globalThis.fetch.bind(globalThis), draft: draft.conversation,
+      metadata: () => {
+        const session = catalogue.current();
+        return { title: session?.title, model: session?.model };
+      },
       agent: () => catalogue.current()?.agent ?? '',
       waiting: () => catalogue.current()?.state === 'waiting',
       answer() {
@@ -399,10 +425,10 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   function closeTerminal() {
     const row = activeRow;
     activeRow = undefined;
-    chat?.dispose();
+    if (chat) shell.closeConversation();
     chat = undefined;
     pane = undefined;
-    available = drawer = kept = false;
+    available = drawer = phoneClosed = kept = false;
     pending = 0;
     visit = undefined;
     turnBack();
@@ -622,6 +648,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     // This answer took a longer way than the list of the workstations: without one now, there is none.
     setSiteConnection(site: Partial<SiteConnection>) { empty.setSiteConnection(site); settle(); },
     localize() {
+      shell.localize();
       catalogue.localize();
       active?.localize();
       localizeTexts(root);
@@ -650,7 +677,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
       retireConnection();
       catalogue.dispose();
       options.onConnectionState?.('closed');
-      root.replaceChildren();
+      if (!options.shell) shell.dispose();
     },
   };
 }

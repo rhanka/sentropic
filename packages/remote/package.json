@@ -12,11 +12,21 @@
   },
   "config": {
     "chatUiCandidate": "1.4.1",
-    "chatUiSha256": "972bc2a42ecc8e1a056a90c708733574ad4f9384c6782e005d83a9a9d59405c6",
+    "chatUiSha256": "5a6c2c32dc793610c3a25e2c5a632559f90aef7115f6e51f27d8259fff3cc387",
+    "siteDsSha256": "a0c544e7f6231fa9379a481079b44cae498a1cd104e503c167fd696d0c9ea58e",
     "chatServerCandidate": "0.5.1",
     "clusterMeshCandidate": "0.55.2"
   },
   "imports": {
+    "#remote-composition": {
+      "types": "./src/ui/shell/Shell.svelte.d.ts",
+      "browser": "./src/ui/shell/Shell.svelte"
+    },
+    "#remote-shell": {
+      "types": "./src/ui/shell/mount.ts",
+      "browser": "./src/ui/shell/mount.ts",
+      "default": "./dist/shell-test.js"
+    },
     "#chat-server": {
       "types": "./.cm/chat-server.ts",
       "cluster-mesh-sources": "./.cm/chat-server.ts",
@@ -66,7 +76,7 @@
     "@sentropic/design-system-elements": "0.24.1",
     "@sentropic/design-system-react": "0.38.0",
     "@sentropic/pane-design-system-svelte": "npm:@sentropic/design-system-svelte@0.75.1",
-    "@sentropic/design-system-themes": "0.23.0",
+    "@sentropic/design-system-themes": "0.23.3",
     "@types/node": "22.19.17",
     "@types/pg": "8.23.1",
     "@types/ws": "8.18.2",

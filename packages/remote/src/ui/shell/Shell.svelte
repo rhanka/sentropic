@@ -1,11 +1,50 @@
 <script lang="ts">
-  import { flushSync } from 'svelte';
+  import { flushSync, untrack } from 'svelte';
+  import { Layers, ListChecks, Search } from '@lucide/svelte';
+  import { NavRail, PaneSign } from '@sentropic/design-system-svelte';
+  import type { Navigation, Shortcut } from './Shell.svelte.js';
+  import SharedHeader from '../../../../site-header/src/SharedHeader.svelte';
+  import type { SharedHeaderProps, HeaderControls } from '../../../../site-header/src/SharedHeader.svelte.js';
+  import PortfolioPane from '@sentropic/chat-ui/pane/PortfolioPane.svelte';
+  import type { PortfolioPaneProps } from '@sentropic/chat-ui/pane';
   import Conversation from '../chat/Conversation.svelte';
   import type { ConversationHandle, ConversationSession } from '../chat/contract.ts';
   import type { Locale } from '../i18n/text.ts';
 
   let { initialLocale }: { initialLocale: Locale } = $props();
-  let locale = $state<Locale>(initialLocale);
+  let locale = $state<Locale>(untrack(() => initialLocale));
+  let bar = $state.raw<SharedHeaderProps>();
+  let controls = $state.raw<HeaderControls>();
+  export function header() { return controls; }
+  export function setHeader(props: SharedHeaderProps) {
+    flushSync(() => { bar = props; });
+  }
+  let navigation = $state.raw<Navigation>();
+  let rail = $state.raw<ReturnType<typeof NavRail>>();
+  export function navigate(next: Navigation) {
+    if (navigation && navigation.drawer === next.drawer && navigation.rail === next.rail &&
+        navigation.waiting === next.waiting && navigation.portfolios === next.portfolios) return;
+    flushSync(() => { navigation = next; });
+  }
+  export function returnToRail(target: Shortcut) { rail?.focusItem(target); }
+  const shortcuts = $derived(navigation ? [
+    { label: navigation.portfolios, icon: Layers, mobileBar: true, phoneOnly: true, popup: 'dialog' as const,
+      onclick: () => navigation?.show('portfolios') },
+    { label: navigation.activity, icon: ListChecks, mobileBar: true, phoneOnly: true, popup: 'dialog' as const,
+      indicator: navigation.waiting, onclick: () => navigation?.show('activity') },
+  ] : []);
+  let pane = $state.raw<PortfolioPaneProps>();
+  let panel = $state.raw<ReturnType<typeof PortfolioPane>>();
+  let sections = $state(['portfolios', 'activity']);
+  let list: HTMLElement;
+  let nodes: HTMLDivElement;
+  let body: HTMLElement;
+  export function setPane(next?: PortfolioPaneProps) {
+    flushSync(() => { pane = next; });
+  }
+  export function focusSection(target: 'portfolios' | 'activity' | 'search') {
+    return panel?.focusSection(target);
+  }
   let session = $state.raw<ConversationSession>();
   let handle: ConversationHandle | undefined;
   let container: HTMLDivElement;
@@ -15,7 +54,7 @@
   let conversationPanel: HTMLElement;
 
   export function regions() {
-    return { container, chrome, workspace, mainPanel, conversation: conversationPanel };
+    return { container, chrome, workspace, body, list, nodes, mainPanel, conversation: conversationPanel };
   }
   export function localize(next: Locale) {
     locale = next;
@@ -31,13 +70,42 @@
   }
 </script>
 
+{#snippet search()}<Search size={16} aria-hidden="true" />{/snippet}
+{#snippet portfolios()}<Layers size={16} aria-hidden="true" />{/snippet}
+{#snippet activity()}<ListChecks size={16} aria-hidden="true" />{/snippet}
+{#snippet signal()}<PaneSign state="awaiting" labels={pane?.words?.signLabels} />{/snippet}
+
 {#snippet conversation(props: ConversationSession)}
   <Conversation {...props} {locale} ready={(view) => { handle = view; }} />
 {/snippet}
 
 <div bind:this={container} class="st-appShell st-appShell--workspace" data-panel-collapse="independent">
-  <div bind:this={chrome} class="st-appShell__topChrome"></div>
+  <div bind:this={chrome} class="st-appShell__topChrome">
+    {#if bar}<SharedHeader {...bar} services={shortcuts} bind:this={controls} />{/if}
+  </div>
   <div bind:this={workspace} class="st-appShell__body">
+    <st-chat-code-workspace bind:this={body} class="st-appShell__body">
+      {#if navigation?.rail}
+        <NavRail bind:this={rail} iconOnly label={navigation.portfolios}
+          items={[
+            { id: 'search', label: navigation.search, icon: search },
+            { id: 'portfolios', label: navigation.portfolios, icon: portfolios },
+            { id: 'activity', label: navigation.activity, icon: activity, description: navigation.waiting,
+              indicator: navigation.waiting ? signal : undefined },
+          ]}
+          onItemSelect={id => navigation?.show(id as Shortcut)} />
+      {/if}
+      <aside bind:this={list} class="st-appShell__navigationPanel st-navShell" aria-labelledby="session-list-heading">
+        <div bind:this={nodes} class="remote-pane">
+          {#if pane && !navigation?.rail}
+            {#key navigation?.drawer}
+            <PortfolioPane bind:this={panel} {...pane} bind:openSections={sections}
+              layout={navigation?.drawer ? 'drawer' : 'rail'} onClose={navigation?.close}
+              onDrawerClose={navigation?.close} />
+            {/key}
+          {/if}
+        </div>
+      </aside>
     <main bind:this={mainPanel} class="st-appShell__main st-navShell__body" id="main-panel">
       <section bind:this={conversationPanel} id="conversation" hidden>
         {#key session}
@@ -45,5 +113,6 @@
         {/key}
       </section>
     </main>
+    </st-chat-code-workspace>
   </div>
 </div>

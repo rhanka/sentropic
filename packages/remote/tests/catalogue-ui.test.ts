@@ -75,7 +75,8 @@ test('session navigation retains focus and marks only the selected workstation a
   socket.emit(snapshotPart(3, 'studio', 'b', [other]));
   socket.emit(snapshotEnd(4, 'studio', 'b'));
   const updated = () => button(fixture.root, other.name);
-  assert.equal(sessionText(updated()), 'Nightly runCodex', 'a sign has no word next to it');
+  assert.equal(sessionText(updated()), 'Nightly run', 'a sign has no word next to it');
+  assert.equal(updated().dataset.tool, '1', 'the tool has its local mark only');
   assert.equal(signOf(updated()), 'session open');
   assert.doesNotMatch(fixture.root.innerHTML, /desk|studio/, 'the identifier of a workstation is not its name');
   updated().focus();
@@ -194,14 +195,14 @@ test('a session that ends keeps its row and its last words, says so, and does no
   socket.ready();
   socket.emit(snapshotPart(1, 'desk', 'a', [{ ...work, summary: { ...summary, activity: 'working' } } as typeof work]));
   socket.emit(snapshotEnd(2, 'desk', 'a'));
-  assert.equal(sessionText(row()), 'Build reviewCodexOpus 5.6context left: 62%messages waiting:\u00a02Tests pass');
+  assert.equal(sessionText(row()), 'Build reviewOpus 5.6context left: 62%messages waiting:\u00a02Tests pass');
   assert.match(legend()!, /^Gateway, messages .* not live\.$/);
   openConversation(f.root, 'Build review').click();
   socket.emit(opened);
   change(3, { operable: false, workStatus: 'done', summary: { ...summary, activity: 'finished', state: 'unknown' } });
   assert.match(f.root.querySelector('aside [role="status"]')!.textContent!, /“Build review” ended/);
   assert.equal(f.surfaces[0].disposed, true);
-  assert.deepEqual([signOf(row()), sessionText(row()), legend()], ['finished', 'Build reviewCodexOpus 5.6Tests pass', undefined], 'nothing more is left of it');
+  assert.deepEqual([signOf(row()), sessionText(row()), legend()], ['finished', 'Build reviewOpus 5.6Tests pass', undefined], 'nothing more is left of it');
   assert.equal(row().getAttribute('aria-disabled'), 'true');
   row().click();
   assert.throws(() => openConversation(f.root, 'Build review'));

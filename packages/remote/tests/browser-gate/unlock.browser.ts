@@ -41,7 +41,7 @@ test('a fresh phone visit with the owner cookie can send a stop before the datab
   phone.setDefaultTimeout(3_000);
   await phone.setViewportSize({ width: 412, height: 900 });
   assert.equal((await phone.goto(origin + '/'))?.status(), 200);
-  await phone.getByRole('button', { name: messages['account.menu'].fr, exact: true }).click();
+  await phone.getByRole('button', { name: 'Menu', exact: true }).click();
   await phone.getByRole('button', { name: messages['stop.remote'].fr, exact: true }).click();
   const stop = phone.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/kill');
   await phone.getByRole('button', { name: messages['stop.confirm'].fr, exact: true }).click();
@@ -121,7 +121,7 @@ test('should take control from the signed-in session only when the workstation g
   const { live, page } = await liveBrowser(t);
   const desk = await workstation(t, live, ['shell-1'], 'state.active', { workspaceId: 'ws-live', name: 'Menu review' });
   desk.says.control = 'later';
-  await page.getByRole('button', { name: messages['pane.open'].fr + ' Menu review', exact: true }).click();
+  await page.locator('button[data-session-id]:not([aria-disabled])').and(page.getByRole('button', { name: 'Menu review', exact: true })).click();
   const popups: Page[] = [];
   page.on('popup', (popup) => popups.push(popup));
   assert.equal(desk.count('term.ctl'), 0);
@@ -161,7 +161,7 @@ test('should require a fresh request when the connection changes before the cont
   const { live, dropConnections, page } = await liveBrowser(t, {}, 'en-US');
   const desk = await workstation(t, live, ['shell-1'], 'state.active', { workspaceId: 'ws-live', name: 'Menu review' });
   desk.says.control = 'later';
-  await page.getByRole('button', { name: messages['pane.open'].en + ' Menu review', exact: true }).click();
+  await page.locator('button[data-session-id]:not([aria-disabled])').and(page.getByRole('button', { name: 'Menu review', exact: true })).click();
   const take = page.getByRole('button', { name: 'Take control', exact: true });
   await take.click();
   await desk.next('term.ctl', ({ action }) => action === 'acquire');

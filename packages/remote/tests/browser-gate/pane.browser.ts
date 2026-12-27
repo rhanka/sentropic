@@ -10,7 +10,7 @@ import { engineeringPane, signPane } from './pane-fixture.ts';
 
 const screen = { ...PHONE, viewport: { width: 360, height: 640 } };
 const phoneCapture = { ...PHONE, viewport: { width: 390, height: 844 } };
-const storage = 'sentropic.chat-ui.pane.split';
+const storage = 'sentropic.remote.pane.split';
 const shares = ['menu', 'terminal', 'tokens', 'checks', 'trace', 'dialog', 'keyboard', 'files'];
 const names = {
   en: ['Menu review', 'Terminal missing after reconnect', 'Clean up spacing tokens', 'Run the browser suite', 'Read the reconnect trace', 'Check dialog focus', 'Review keyboard navigation', 'Split the save tests'],
@@ -53,7 +53,7 @@ for (const [lang, theme] of [['en', 'light'], ['fr', 'dark']] as const) {
     const { page } = await paneFixture(t, lang, theme);
     const pane = page.locator('.remote-pane');
     const activity = pane.locator('[data-zone=activity]');
-    assert.equal(await page.getByText(lang === 'fr' ? 'Portefeuilles' : 'Portfolios', { exact: true }).count(), 1);
+    assert.equal(await pane.getByRole('button', { name: messages['pane.title'][lang], exact: true }).count(), 1);
     const split = pane.getByRole('separator');
     assert.equal(await split.getAttribute('aria-valuenow'), '30');
     assert.equal((await split.boundingBox())!.height, 44);
@@ -107,7 +107,7 @@ test('should resize by finger or keyboard, remember a gesture and scroll both zo
   const checkSize = async (percent: number) => {
     await page.waitForFunction(expected => {
       const host = document.querySelector(".remote-pane");
-      const panel = host?.querySelector("[data-zone=activity]");
+      const panel = host?.querySelector("[data-zone=activity]")?.closest('.st-panelSection');
       return host && panel && Math.abs(panel.getBoundingClientRect().height - host.getBoundingClientRect().height * expected / 100) < 1;
     }, percent);
     assert.equal(await share(), String(percent));
@@ -135,6 +135,42 @@ test('should resize by finger or keyboard, remember a gesture and scroll both zo
   await page.reload();
   await split.waitFor({ timeout: 5000 });
   await checkSize(25);
+});
+
+test('the two bands fold independently and the rail restores search and section focus', async t => {
+  const { page, row } = await paneFixture(t, 'en', 'light', 'desktop');
+  const pane = page.locator('.remote-pane');
+  const button = (name: string) => pane.getByRole('button', { name, exact: true });
+  const split = pane.getByRole('separator');
+  const tree = pane.locator('[data-zone=tree]');
+  const activity = pane.locator('[data-zone=activity]');
+  for (const [label, hidden, kept] of [
+    [messages['pane.title'].en, tree, activity],
+    [messages['pane.activityTabs'].en, activity, tree],
+  ] as const) {
+    await button(label).press('Enter');
+    await hidden.waitFor({ state: 'hidden' });
+    assert.equal(await kept.isVisible(), true);
+    assert.equal(await split.count(), 0);
+    await button(label).press('Enter');
+    await split.waitFor();
+    assert.equal(await split.getAttribute('aria-valuenow'), '30');
+  }
+  assert.equal((await row.boundingBox())!.height, 30);
+  await button(messages['sessions.close'].en).click();
+  await page.getByRole('button', { name: messages['pane.search'].en, exact: true }).press('Enter');
+  const search = pane.getByRole('searchbox');
+  await search.waitFor();
+  assert.ok(await search.evaluate(node => document.activeElement === node));
+  await search.fill(names.en[1]);
+  await row.waitFor({ state: 'hidden' });
+  assert.equal(await pane.locator('[data-session-id]').count(), 1);
+  await search.press('Escape');
+  await row.waitFor();
+  assert.equal(await pane.locator('[data-session-id]').count(), shares.length);
+  await button(messages['sessions.close'].en).click();
+  assert.ok(await page.getByRole('button', { name: messages['pane.search'].en, exact: true })
+    .evaluate(node => document.activeElement === node));
 });
 
 test('should render hostile share text literally under the site policy', async t => {
@@ -166,7 +202,7 @@ test('should open on tap, keep the drawer scope and return to the draft with Ent
   const pane = page.locator('.remote-pane');
   assert.equal((await desk.next('term.open')).sid, shares[0]);
   const thread = page.locator('#conversation').getByRole('log');
-  const draft = page.locator('st-chat-composer textarea');
+  const draft = page.locator('#conversation textarea');
   await thread.getByText('Escape restores focus to the menu button.').waitFor({ timeout: 5000 });
   assert.deepEqual(await thread.locator('.st-chatMessage__text').evaluateAll(nodes => [...new Set(nodes.map(node => getComputedStyle(node).fontSize))]), ['12px']);
   assert.equal(await draft.evaluate(node => getComputedStyle(node).fontSize), '12px');
@@ -189,7 +225,7 @@ test('should open on tap, keep the drawer scope and return to the draft with Ent
     assert.equal(await page.locator('#main-panel').evaluate(el => el.inert), true);
     await pane.getByRole('tab', { name: messages['pane.decisions'].en }).focus();
     await page.keyboard.press('Tab');
-    assert.equal(await page.locator('aside[slot=side-pane] > .st-navShell__header button:focus').count(), 1);
+    assert.equal(await pane.getByRole('dialog').locator('button:focus').count(), 1);
     if (returnBy === 'escape') await page.keyboard.press('Escape');
     else await row.press('Enter');
     assert.equal(await draft.inputValue(), 'Still writing');
@@ -213,9 +249,9 @@ test('should open on tap, keep the drawer scope and return to the draft with Ent
 test('should keep the header title, tabs and centered composer at the production text size', async t => {
   const { page, row } = await paneFixture(t, 'fr', 'light', 'desktop');
   await row.press('Enter');
-  const composer = page.locator('st-chat-composer textarea');
+  const composer = page.locator('#conversation textarea');
   await composer.waitFor();
-  const controls = page.locator('.remote-name > strong, .remote-tabs > button, st-chat-composer textarea');
+  const controls = page.locator('.remote-name > strong, .remote-tabs > button, #conversation textarea');
   assert.ok(await controls.count() >= 4);
   assert.deepEqual(await controls.evaluateAll(nodes => [...new Set(nodes.map(node => getComputedStyle(node).fontSize))]), ['12px']);
   const center = await composer.evaluate(node => {
@@ -285,7 +321,7 @@ test('should keep one-sided accents off rounded controls', async t => {
 for (const theme of ['light', 'dark'] as const) for (const device of ['phone', 'desktop'] as const) {
   test(`should show the development portfolio hierarchy on ${device} in French, ${theme}`, async t => {
     const { page, desk } = await paneFixture(t, "fr", theme, device);
-    await page.getByRole("button", { name: messages["pane.open"].fr + " " + names.fr[1], exact: true }).click();
+    await page.locator('button[data-session-id]:not([aria-disabled])').and(page.getByRole("button", { name: names.fr[1], exact: true })).click();
     assert.equal((await desk.next("term.open")).sid, shares[1]);
     await page.locator("#conversation").getByText(/La reprise garde le curseur/).waitFor({ timeout: 5000 });
     if (device === "phone") {
@@ -404,7 +440,7 @@ test('should show today’s workstation catalogue without enriching the received
 for (const theme of ['light', 'dark'] as const) {
   test(`should show all development session signs in the French drawer, ${theme}`, async t => {
     const { page, desk } = await paneFixture(t, 'fr', theme, 'phone');
-    await page.getByRole('button', { name: messages['pane.open'].fr + ' ' + names.fr[1], exact: true }).tap();
+    await page.locator('button[data-session-id]:not([aria-disabled])').and(page.getByRole('button', { name: names.fr[1], exact: true })).tap();
     assert.equal((await desk.next('term.open')).sid, shares[1]);
     await page.locator('#conversation').getByText(/La reprise garde le curseur/).waitFor();
     const back = page.getByRole('button', { name: messages['sessions.back'].fr, exact: true });

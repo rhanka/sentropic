@@ -1,8 +1,10 @@
 import type { CatalogueRecord, CatalogueRow } from '../../catalogue/read-model.ts';
 import type { ChatSessionGroup } from '../ds/contract.ts';
 import { paintSession } from '../ds/chat-session-list.ts';
+import type { ShellMount } from '#remote-shell';
 import { sessionPane } from './pane.ts';
 import { localeOf, t } from '../i18n/text.ts';
+import { measured } from './status.ts';
 import { agentOf, lineOf, stationOf } from './naming.ts';
 import type { SessionRow } from './naming.ts';
 import { closed, legendOf, nameOf, needsYou, openable, sessionGroups, stateOf, statusLabels, statusSigns, statusTones } from './rows.ts';
@@ -21,7 +23,7 @@ interface Slice {
 /** The end of a list. The site does not send the name of the workstation yet: see `BRANCH.md`. */
 type Ended = Extract<CatalogueRecord, { t: 'cat.snapshot.end' }> & { readonly workstationName?: unknown };
 
-export function catalogueView(list: HTMLElement, open: (nodeId: string, row: CatalogueRow) => void) {
+export function catalogueView(list: HTMLElement, open: (nodeId: string, row: CatalogueRow) => void, shell: ShellMount) {
   const doc = list.ownerDocument;
   const published = new Map<string, Slice>();
   const pending = new Map<string, { id: string; part: number; rows: Map<string, CatalogueRow> }>();
@@ -57,7 +59,7 @@ export function catalogueView(list: HTMLElement, open: (nodeId: string, row: Cat
     if (!entry || closed(entry)) return;
     const current = published.get(entry.nodeId)?.rows.get(entry.row.sid);
     if (current && ids.get(entry.nodeId)?.get(share(current)) === id) open(entry.nodeId, current);
-  }, paintSession);
+  }, paintSession, shell);
 
   const linked = () => [...published.values()].some((slice) => !slice.offline);
 
@@ -180,7 +182,8 @@ export function catalogueView(list: HTMLElement, open: (nodeId: string, row: Cat
     current() {
       if (!active) return undefined;
       const { nodeId, row, requests } = active;
-      return { title: nameOf(doc, active), agent: agentOf(row), state: stateOf({ row, away: published.get(nodeId)?.offline !== false, pending: requests }) };
+      const model = published.get(nodeId)?.offline === false ? measured(row).model : undefined;
+      return { title: nameOf(doc, active), model, agent: agentOf(row), state: stateOf({ row, away: published.get(nodeId)?.offline !== false, pending: requests }) };
     },
     /** The other sessions that wait for an answer. */
     get waiting() { return entries.filter((entry) => needsYou(entry) && !isActive(entry.nodeId, entry.row.sid)).length; },
@@ -212,6 +215,8 @@ export function catalogueView(list: HTMLElement, open: (nodeId: string, row: Cat
     /** The rows on screen, those of an absent workstation included. */
     get size() { return entries.length; },
     away(nodeId: string) { return published.get(nodeId)?.offline !== false; },
+    resetSearch: pane.resetSearch,
+    get needsAnswer() { return entries.some(needsYou); },
     get available() { return entries.some((entry) => !entry.away && openable(entry.row)); },
     row(nodeId: string, sid: string) { return published.get(nodeId)?.rows.get(sid); },
     /** This session, else the open one, else the first one. */
