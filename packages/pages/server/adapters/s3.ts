@@ -1,5 +1,5 @@
 import { createHash, createHmac } from 'node:crypto';
-import type { PageSummary } from '../../core/src/ports/pages.ts';
+import { byLastPublished, type PageSummary } from '../../core/src/ports/pages.ts';
 import type {
   PageMetadata,
   ReleaseReaderPort,
@@ -661,7 +661,8 @@ export function createPageStore(store: SiteObjectStorePort, options: PageStoreOp
           throw (failed as PromiseRejectedResult).reason;
         }
         await jsonPut(pageMetaKey(prefix, page.id), page);
-        const summary: PageSummary = { id: page.id, title: page.title, createdAt: page.createdAt };
+        const summary: PageSummary = { id: page.id, title: page.title, createdAt: page.createdAt,
+          ...(page.lastPublishedAt && { lastPublishedAt: page.lastPublishedAt }) };
         await jsonPut(indexKey, summary);
       }));
     },
@@ -672,7 +673,7 @@ export function createPageStore(store: SiteObjectStorePort, options: PageStoreOp
       );
       return settled
         .flatMap((result) => result.status === 'fulfilled' && result.value ? [result.value] : [])
-        .sort((a, b) => a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : a.id < b.id ? -1 : 1);
+        .sort(byLastPublished);
     },
     async listAllPages(admin: SiteActor): Promise<PageSummary[]> {
       if (!admin.admin) throw codedError('forbidden', 'Admin access is required to list all pages.');
@@ -682,7 +683,7 @@ export function createPageStore(store: SiteObjectStorePort, options: PageStoreOp
       );
       return settled
         .flatMap((result) => result.status === 'fulfilled' && result.value ? [result.value] : [])
-        .sort((a, b) => a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : a.id < b.id ? -1 : 1);
+        .sort(byLastPublished);
     },
     async deletePage(pageId: string, actor: SiteActor): Promise<void> {
       await withLock(pageLocks, pageId, async () => {
