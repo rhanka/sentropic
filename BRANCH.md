@@ -1,12 +1,12 @@
-# Feature: Joint Remote and Pages containers
+# Feature: Joint Remote and Pages Deployments
 
 ## Objective
 
-- [x] Run Remote and Pages from the same image in separate containers of the joint pod.
+- [x] Run Remote and Pages from the same image in separate pods of one release.
 
 ## Scope / Guardrails
 
-- [x] Use the isolated worktree on `feat/joint-two-containers` at `origin/main`.
+- [x] Use the existing isolated worktree on `feat/joint-two-containers`.
 - [x] Use Make for gates with `ENV=test-remote-two` last.
 - [x] Leave Git metadata untouched. Use no cluster access, database, browser or full suite.
 
@@ -16,13 +16,16 @@
   - `BRANCH.md`
   - `.h2a/REPORT-JOINT-TWO-CONTAINERS.md`
   - `packages/remote/deploy/k8s/joint/**`
+  - `packages/remote/deploy/k8s/overlays/joint-*/kustomization.yaml`
   - `packages/remote/deploy/README.md`
   - `packages/remote/deploy/ROLLBACK-r4.md`
   - `packages/remote/deploy/k8s/db/README.md`
   - `packages/remote/scripts/preprod-release.ts`
+  - `packages/remote/scripts/render-activation.sh`
   - `packages/remote/tests/joint-manifests.test.ts`
   - `packages/remote/tests/activation-render.test.ts`
   - `packages/remote/tests/overlay-contract.test.ts`
+  - `packages/remote/tests/fixtures/manifests/overlay.ts`
   - `packages/remote/Makefile`
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`, `docker-compose*.yml`, `.cursor/rules/**`, `plan/NN-BRANCH_*.md`
@@ -34,7 +37,8 @@
 
 ## Feedback Loop
 
-- [x] `BR2712-EX1` — The package Makefile exposes the focused joint manifest gate and documents the two-container release. Revert its target and comments with the corresponding manifest changes.
+- [x] `BR2712-EX1` — The package Makefile exposes the focused joint manifest gate. Revert its target and comments with the corresponding manifest changes.
+- [x] `BR2712-EX2` — Update joint overlay and activation comments and make the test fixture select Remote by name now that the render includes Pages. Revert these changes with the two-Deployment render.
 
 ## AI Flaky tests
 
@@ -54,10 +58,10 @@
 - [x] **Lot 0 — Baseline and constraints**
   - [x] Read startup, verify the branch with harness, and capture plain tier renders.
 - [x] **Lot 1 — Manifests, release and operations**
-  - [x] Split resources, settings and probes and scope unready endpoint publication to the joint Remote Service.
+  - [x] Split Deployments, policies, settings and probes while preserving the live Pages object identities.
   - [x] Verify closed lists and releases in `joint-manifests.test.ts`, `overlay-contract.test.ts` and `activation-render.test.ts`.
   - [x] Document rollout, diagnostics, rollback and sentropic-apps command gaps.
-  - [ ] Preprod UAT: check both functions, make Pages unready, check Remote's public address and restore Pages readiness.
+  - [ ] Preprod UAT: check both functions, stop Pages, check Remote's public address and restore Pages.
 - [x] **Lot 2 — Gates**
   - [x] Run `test-remote-manifests`, `typecheck-remote` and `test-remote-joint-manifests` in order.
   - [x] Compare plain render bytes and record scope, gate results and intended commits.
