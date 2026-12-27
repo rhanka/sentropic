@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 import type { Base } from './tables.js';
 
 /** An application-defined right listed in AccountsOptions.childRights. */

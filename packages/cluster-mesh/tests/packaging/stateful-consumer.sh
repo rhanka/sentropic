@@ -11,19 +11,19 @@ pack_candidate() {
     (cd "$source_root/packages/$1" && npm pack --pack-destination "$pack_dir" --silent)
   fi
 }
-for package in oauth-verify mcp-auth mcp-platform contracts cluster-mesh; do
+for package in oauth-verify mcp-auth mcp-platform contracts events cluster-mesh; do
   pack_candidate "$package"
 done
 sha256sum "$pack_dir"/*.tgz
-# Authorize the transitive candidates through the frozen installer's archive manifest: the platform
-# leaf and the candidate's same-PR @sentropic/contracts floor have no registry version before
-# publication. The consumer still declares only cluster-mesh as its runtime dependency.
+# Authorize the verified platform, contracts, and events candidates before publication.
+# The consumer declares only cluster-mesh as its runtime dependency.
 node --input-type=module -e '
   import fs from "node:fs";
   fs.writeFileSync(process.argv[1] + "/package.json", JSON.stringify({ private: true,
     overrides: { "@sentropic/mcp-platform": "file:" + process.argv[2],
-      "@sentropic/contracts": "file:" + process.argv[3] } }));
-' "$pack_dir" "$pack_dir"/sentropic-mcp-platform-*.tgz "$pack_dir"/sentropic-contracts-*.tgz
+      "@sentropic/contracts": "file:" + process.argv[3],
+      "@sentropic/events": "file:" + process.argv[4] } }));
+' "$pack_dir" "$pack_dir"/sentropic-mcp-platform-*.tgz "$pack_dir"/sentropic-contracts-*.tgz "$pack_dir"/sentropic-events-*.tgz
 cd "$consumer"
 npm init -y >/dev/null
 npm pkg set type=module >/dev/null
@@ -43,7 +43,8 @@ node --input-type=module -e '
   assert.equal(pkg.devDependencies["@sentropic/mcp-platform"], undefined);
   assert.equal(installed("@sentropic/mcp-platform"), JSON.parse(fs.readFileSync(process.argv[1])).version);
   assert.equal(installed("@sentropic/contracts"), JSON.parse(fs.readFileSync(process.argv[2])).version);
-' "$source_root/packages/mcp-platform/package.json" "$source_root/packages/contracts/package.json"
+  assert.equal(installed("@sentropic/events"), JSON.parse(fs.readFileSync(process.argv[3])).version);
+' "$source_root/packages/mcp-platform/package.json" "$source_root/packages/contracts/package.json" "$source_root/packages/events/package.json"
 node --input-type=module -e '
   import assert from "node:assert/strict";
   import fs from "node:fs";

@@ -12,7 +12,7 @@
 # Node image, no host npm/Node, the package tree copied into container scratch
 # so the worktree stays clean.
 #
-# Until auth-hono 0.19.3 publishes, compile that sibling in standalone scratch as well.
+# Compile the workspace Auth Hono candidate in standalone scratch as well.
 # Three installation topologies, one suite:
 #   standalone  the committed package lock, registry packages only;
 #   workspace   the committed root lock, hoisting and root overrides applied;
@@ -50,7 +50,7 @@ REMOTE_REPO_RUN = $(REMOTE_CONTAINER) \
 # GNU tar restores the mode of the archive root, which fails on the root-owned
 # /work tmpfs: the closure extracts into a directory the container user owns.
 REMOTE_PAGE_MOUNT = --mount "type=bind,source=$(REMOTE_CANDIDATES_DIR)/page,target=/candidates/page,readonly"
-REMOTE_PAGE_FILE := sentropic-chat-ui-1.4.0.tgz
+REMOTE_PAGE_FILE := sentropic-chat-ui-1.4.1.tgz
 REMOTE_PAGE_VERIFY = node -p "require(\"./package.json\").config.chatUiSha256 + \"  /candidates/page/$(REMOTE_PAGE_FILE)\"" | sha256sum -c -
 REMOTE_PAGE = $(REMOTE_PAGE_VERIFY); mkdir -p node_modules/@sentropic/chat-ui; \
 	tar -xzf /candidates/page/$(REMOTE_PAGE_FILE) -C node_modules/@sentropic/chat-ui --strip-components=1; \

@@ -9,5 +9,6 @@
       "svelte": "./src/SharedHeader.svelte",
       "default": "./src/SharedHeader.svelte"
     }
-  }
+  },
+  "license": "Apache-2.0"
 }

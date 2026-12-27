@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 import { createHash, randomBytes, randomInt, scryptSync, timingSafeEqual } from 'node:crypto';
 import { childRights, type ChildRight, type ChildState } from './child-rights.js';
 import { createParentalTransactions } from './parental-transactions.js';
