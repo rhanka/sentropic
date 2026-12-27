@@ -16,6 +16,7 @@
 ## Branch Scope Boundaries (MANDATORY)
 
 - **Allowed Paths (implementation scope)**:
+  - `.h2a/REPORT-PHONE-QUESTIONS.md`, `packages/cluster-mesh/tests/fixtures/ANSWER-EXAMPLES.json`, `packages/cluster-mesh/tests/integrations/phone-answers.spec.ts`
   - `packages/auth-hono/src/site-login/router.ts`, `packages/auth-hono/src/site-login/types.ts`, `packages/auth-hono/tests/site-login-logout.spec.ts`
   - `packages/auth-hono/README.md`, `packages/auth-hono/CHANGELOG.md`, `.h2a/REPORT-RESTRICTION-READ.md`
   - `packages/auth-hono/tests/site-login-step-up.spec.ts`, `packages/auth-hono/tests/site-login-postgres-revocation.spec.ts`, `packages/auth-hono/tests/site-login-package.spec.ts`, `.h2a/REPORT-AUTH-FIX0198.md`
@@ -125,3 +126,11 @@
   - [x] Admit Muse before reading observer input and trace the remaining witness producers.
   - [x] Cover same-session copies, missing evidence, renewal and delayed stdin in the synthetic conversation and remote-capture suites.
   - [x] Check types and run both suites in `ENV=test-capture-binding2`. Record results in `.h2a/REPORT-CAPTURE-BINDING2.md`.
+
+## Phone question answers
+
+- [x] Verify the worktree branch and base and confirm Claude Code's documented answer format.
+- [x] Validate ordered question answers on the workstation and in the plugin.
+- [x] Record the site route and request parser changes in the branch report.
+- [x] Run the cluster-mesh typecheck and three scoped fake-only specs.
+- [ ] Bump the cluster-mesh package version before release.

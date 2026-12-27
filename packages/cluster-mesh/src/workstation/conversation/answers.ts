@@ -1,5 +1,5 @@
-import type { SxDelivery, SxPermission } from '../../trunk/index.js';
-import { SEND_ANSWERS } from './approval.js';
+import { isSxRecord, TRUNK_DAY1_RECORD_MAX_BYTES, trunkRecordJcsBytes, type SxDelivery, type SxPermission } from '../../trunk/index.js';
+import { SEND_ANSWERS, type QuestionShape } from './approval.js';
 import { claudeSource, sameClaudeSource, type ClaudeSession } from './claude-session.js';
 import type { ConversationChannel } from './journal.js';
 import type { AnswerFile, LiveReader } from './live-files.js';
@@ -10,12 +10,15 @@ const refused = (reason: string): Outcome => ({ disposition: 'refused', reason }
 const lost = 'control-lost';
 const stale = 'stale-request';
 
-function valid(record: SxPermission, count: number): boolean {
+function valid(record: SxPermission, questions: QuestionShape[]): boolean {
   if (record.words !== undefined || (record.decision !== 'allow' && record.decision !== 'deny')) return false;
-  if (record.decision === 'deny' || count === 0) return !record.answers;
-  const [entry] = record.answers ?? [];
-  return !!entry && record.answers?.length === 1 && entry.words === undefined &&
-    entry.options.length === 1 && Number.isSafeInteger(entry.options[0]) && entry.options[0] >= 0 && entry.options[0] < count;
+  if (!isSxRecord(record) || trunkRecordJcsBytes(record).byteLength > TRUNK_DAY1_RECORD_MAX_BYTES) return false;
+  if (record.decision === 'deny' || !questions.length) return record.answers === undefined;
+  return record.answers?.length === questions.length && questions.every(({ optionCount, multiSelect }, i) => {
+    const { options, words } = record.answers![i]!;
+    if (words !== undefined) return options.length === 0;
+    return (multiSelect || options.length === 1) && options.every(index => index < optionCount);
+  });
 }
 
 /** Keep the deadline independent of a slow or lost host reply. Only the
@@ -66,11 +69,11 @@ export async function deliver(record: SxPermission, channel: ConversationChannel
   // The hook can refresh the same request by rename during the session lookup.
   const ask = await live.readAsk() ?? await live.readAsk();
   if (!ask || signal.aborted) return refused(stale);
-  const options = notices.match(latest, ask, record, now());
-  if (options === null) return refused(stale);
-  if (!valid(record, options)) return refused('invalid-answer');
+  const questions = notices.match(latest, ask, record, now());
+  if (questions === null) return refused(stale);
+  if (!valid(record, questions)) return refused('invalid-answer');
   const { requestId: id, argsDigest: digest, decision, answers } = record;
-  const body = JSON.stringify({ v: 1, id, digest, decision, answers });
+  const body = JSON.stringify({ v: 2, id, digest, decision, answers });
   const lease = channel.withLease.bind(channel);
   const current = () => !signal.aborted && notices.current(id, now()) && record.grantExpiresAtMs! > now();
   const renew = async () => await channel.allowed(source) && current() && lease(record, () => {});
