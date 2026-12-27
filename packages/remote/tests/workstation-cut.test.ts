@@ -6,7 +6,7 @@ import { AWAY_MS } from '../src/ui/terminal/view.ts';
 import { terminal } from './fixtures/broker/scenario.ts';
 import { address, browserFixture, button, opened, snapshotEnd, snapshotPart, work } from './fixtures/ui/browser.ts';
 import { joined } from './fixtures/ui/joined.ts';
-import { mountRemote } from '../src/ui/catalogue/index.ts';
+import { mountWithTerminal } from './fixtures/ui/standalone.ts';
 import { messages } from '../src/ui/i18n/messages.ts';
 
 const timeout = 5_000;
@@ -71,7 +71,7 @@ for (const code of ['audit-unavailable', 'broker-generation-unconfirmed', 'autho
 
 test('a site that holds keeps the terminal on screen, then goes on after what is there, with no key sent again', { timeout }, async t => {
   const f = browserFixture();
-  const app = mountRemote(f.root, f);
+  const app = mountWithTerminal(f.root, f);
   t.after(async () => { app.dispose(); await f.window.happyDOM.close(); });
   const [socket] = f.sockets;
   socket.ready();
@@ -121,7 +121,7 @@ test('a session withdrawn during the cut closes when the workstation returns', {
 
 test('a first capacity refusal still offers a retry while the original channel can open itself', { timeout }, async t => {
   const f = browserFixture();
-  const app = mountRemote(f.root, f);
+  const app = mountWithTerminal(f.root, f);
   t.after(async () => { app.dispose(); await f.window.happyDOM.close(); });
   const [socket] = f.sockets;
   socket.ready();
@@ -145,7 +145,7 @@ for (const [reason, key] of [
 ] as const) {
   test(`the terminal explains ${reason} in both languages and ignores late output`, { timeout }, async t => {
     const f = browserFixture();
-    const app = mountRemote(f.root, { ...f, autoReconnect: true });
+    const app = mountWithTerminal(f.root, { ...f, autoReconnect: true });
     t.after(async () => { app.dispose(); await f.window.happyDOM.close(); });
     const [socket] = f.sockets;
     socket.ready();
@@ -169,7 +169,7 @@ for (const [reason, key] of [
 test('a stop during the cut empties the screen, and the wait says nothing over it', { timeout }, async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const f = browserFixture();
-  const app = mountRemote(f.root, f);
+  const app = mountWithTerminal(f.root, f);
   t.after(async () => { app.dispose(); await f.window.happyDOM.close(); });
   const [socket] = f.sockets;
   socket.ready();
@@ -247,7 +247,7 @@ test('a page that reconnects while the workstation is away waits for it too', { 
 
 test('a cut in the middle of a full repaint starts it over on another channel', { timeout }, async t => {
   const f = browserFixture();
-  const app = mountRemote(f.root, f);
+  const app = mountWithTerminal(f.root, f);
   t.after(async () => { app.dispose(); await f.window.happyDOM.close(); });
   const [socket] = f.sockets;
   socket.ready();
@@ -272,7 +272,7 @@ test('a cut in the middle of a full repaint starts it over on another channel', 
 test('returning to the page or to the network reconnects at once, and only a waiting page', { timeout }, async t => {
   const f = browserFixture();
   const waits: (() => void)[] = [];
-  const app = mountRemote(f.root, { ...f, autoReconnect: true, schedule(_ms, retry) { waits.push(retry); return () => {}; } });
+  const app = mountWithTerminal(f.root, { ...f, autoReconnect: true, schedule(_ms, retry) { waits.push(retry); return () => {}; } });
   t.after(async () => { await f.window.happyDOM.close(); });
   const show = () => f.window.document.dispatchEvent(new f.window.Event('visibilitychange'));
   f.sockets[0].ready();
@@ -296,7 +296,7 @@ test('a try that fails as the network comes back is made again after a second, n
   const f = browserFixture();
   const waits: number[] = [];
   let retry = () => {};
-  const app = mountRemote(f.root, { ...f, autoReconnect: true, schedule(ms, run) { waits.push(ms); retry = run; return () => {}; } });
+  const app = mountWithTerminal(f.root, { ...f, autoReconnect: true, schedule(ms, run) { waits.push(ms); retry = run; return () => {}; } });
   t.after(async () => { app.dispose(); await f.window.happyDOM.close(); });
   f.sockets[0].ready();
   f.sockets[0].handlers.close();
@@ -318,7 +318,7 @@ test('a page tries its link again within four seconds while the person looks at 
   const f = browserFixture();
   const waits: number[] = [];
   let retry = () => {};
-  const app = mountRemote(f.root, { ...f, autoReconnect: true, schedule(ms, run) { waits.push(ms); retry = run; return () => {}; } });
+  const app = mountWithTerminal(f.root, { ...f, autoReconnect: true, schedule(ms, run) { waits.push(ms); retry = run; return () => {}; } });
   t.after(async () => { app.dispose(); await f.window.happyDOM.close(); });
   let sight = 'visible';
   Object.defineProperty(f.window.document, 'visibilityState', { get: () => sight });

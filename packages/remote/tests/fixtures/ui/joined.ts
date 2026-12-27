@@ -6,7 +6,7 @@ import { trunkRecordJcsBytes } from '#cluster-mesh/trunk';
 import type { BrowserFrame, BrowserRecord, TrunkRecord } from '../../../src/broker/protocol.ts';
 import { mountChatRoutes } from '../../../src/server/chat-routes.ts';
 import { chatStream } from '../../../src/server/chat-stream.ts';
-import { mountRemote } from '../../../src/ui/catalogue/index.ts';
+import { mountWithTerminal } from './standalone.ts';
 import type { BrowserHandlers, BrowserTransport } from '../../../src/ui/catalogue/transport.ts';
 import { QUIET_MS } from '../../../src/ui/chat/feed.ts';
 import type { ChatEvent } from '../../../src/ui/chat/reader.ts';
@@ -52,7 +52,7 @@ function workstation(s: Scenario) {
 }
 
 /**
- * The real page on the real broker; only the sockets and the workstation are played. With `events`
+ * The page and a standalone controller on the real broker; only the sockets and the workstation are played. With `events`
  * the workstation shares a conversation too, and the page reads it from the real routes.
  */
 export async function joined(t: TestContext, events?: readonly ChatEvent[]) {
@@ -82,7 +82,7 @@ export async function joined(t: TestContext, events?: readonly ChatEvent[]) {
     });
     return { send(record) { sent.push(record); peer?.send(record); return true; }, close: drop };
   };
-  const app = mountRemote(f.root, {
+  const app = mountWithTerminal(f.root, {
     connect, terminal: f.terminal, autoReconnect: true,
     fetchImpl: events ? chatRoutes(s) : async () => new Response(null, { status: 404 }),
     schedule(_delay, retry) { retries.push(retry); return () => { retries.length = 0; }; },

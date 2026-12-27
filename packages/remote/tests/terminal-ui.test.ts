@@ -8,7 +8,7 @@ import type { BrowserRecord } from '../src/broker/protocol.ts';
 import { messages } from '../src/ui/i18n/messages.ts';
 import { localizeTexts } from '../src/ui/i18n/text.ts';
 import { OPEN_TIMEOUT_MS, openTerminal } from '../src/ui/terminal/view.ts';
-import { mountRemote } from '../src/ui/catalogue/index.ts';
+import { mountWithTerminal } from './fixtures/ui/standalone.ts';
 import { mountPromptBar } from '../src/ui/terminal/prompt-bar.ts';
 import { createXterm, installOutputPolicy } from '../src/ui/terminal/xterm.ts';
 import type { MountTerminal, TerminalCallbacks, TerminalSurface } from '../src/ui/terminal/xterm.ts';
@@ -45,7 +45,7 @@ function library(t: TestContext, callbacks: Partial<TerminalCallbacks> = {}) {
 test('should replay output, guard paste and stop, and fence input loss at 390 px', async (t) => {
   const fixture = browserFixture();
   const stops: unknown[] = [];
-  const app = mountRemote(fixture.root, { ...fixture, async stopIfIncarnation(target) { stops.push(target); return 'stopped'; } });
+  const app = mountWithTerminal(fixture.root, { ...fixture, async stopIfIncarnation(target) { stops.push(target); return 'stopped'; } });
   t.after(async () => { app.dispose(); await fixture.window.happyDOM.close(); });
   assert.equal(fixture.window.innerWidth, mobileViewport.width);
   const [socket] = fixture.sockets;
@@ -201,10 +201,10 @@ test('should emit each keystroke and IME commit once and intercept native paste'
 function openings(t: TestContext, terminal: MountTerminal) {
   const f = browserFixture();
   // Unmount against the same document Svelte used to register its delegated listeners.
-  let app: ReturnType<typeof mountRemote> | undefined;
+  let app: ReturnType<typeof mountWithTerminal> | undefined;
   t.after(async () => { app?.dispose(); await f.window.happyDOM.close(); });
   around(t, f.window);
-  app = mountRemote(f.root, { ...f, terminal, autoReconnect: true });
+  app = mountWithTerminal(f.root, { ...f, terminal, autoReconnect: true });
   f.sockets[0].ready();
   f.sockets[0].emit(snapshotPart(1, 'desk', 'a', [work]));
   f.sockets[0].emit(snapshotEnd(2, 'desk', 'a'));
@@ -290,7 +290,7 @@ test('should leave alone a terminal that closes while something is on its way in
 
 test('should wait for input reconciliation after a remap and never send pending input again', async (t) => {
   const fixture = browserFixture();
-  const app = mountRemote(fixture.root, fixture);
+  const app = mountWithTerminal(fixture.root, fixture);
   t.after(async () => { app.dispose(); await fixture.window.happyDOM.close(); });
   const [socket] = fixture.sockets;
   socket.ready();
@@ -328,7 +328,7 @@ test('should guard disabled key-bar chips and focus terminal only when pane is v
   bar.dispose();
 
   const mobile = browserFixture();
-  const mobileApp = mountRemote(mobile.root, mobile);
+  const mobileApp = mountWithTerminal(mobile.root, mobile);
   t.after(async () => { mobileApp.dispose(); await mobile.window.happyDOM.close(); });
   mobile.sockets[0].ready();
   mobile.sockets[0].emit(snapshotPart(1, 'desk', 'm', [work]));
@@ -359,7 +359,7 @@ test('should guard disabled key-bar chips and focus terminal only when pane is v
   const desktop = browserFixture();
   desktop.window.happyDOM.setInnerWidth(1280);
   desktop.window.happyDOM.setInnerHeight(800);
-  const desktopApp = mountRemote(desktop.root, desktop);
+  const desktopApp = mountWithTerminal(desktop.root, desktop);
   t.after(async () => { desktopApp.dispose(); await desktop.window.happyDOM.close(); });
   desktop.sockets[0].ready();
   desktop.sockets[0].emit(snapshotPart(1, 'desk', 'd', [work]));
@@ -390,7 +390,7 @@ test('should guard disabled key-bar chips and focus terminal only when pane is v
 
 test('should render a broker-confirmed opt-out separately from a workstation disconnect', async (t) => {
   const fixture = browserFixture();
-  const app = mountRemote(fixture.root, { ...fixture });
+  const app = mountWithTerminal(fixture.root, { ...fixture });
   t.after(async () => { app.dispose(); await fixture.window.happyDOM.close(); });
   const [socket] = fixture.sockets;
   socket.ready();
@@ -410,7 +410,7 @@ test('should render a broker-confirmed opt-out separately from a workstation dis
 
   // The end that the workstation records is the one of the session itself.
   const other = browserFixture();
-  const otherApp = mountRemote(other.root, { ...other });
+  const otherApp = mountWithTerminal(other.root, { ...other });
   t.after(async () => { otherApp.dispose(); await other.window.happyDOM.close(); });
   other.sockets[0].ready();
   other.sockets[0].emit(snapshotPart(1, 'desk', 'p', [work]));
@@ -454,7 +454,7 @@ test('chat and terminal share one view, grant and revocation boundary', async (t
 
 test('gap recovery credits fragments but paints only a complete host screen without replies', async t => {
   const f = browserFixture();
-  const app = mountRemote(f.root, { ...f, autoReconnect: true });
+  const app = mountWithTerminal(f.root, { ...f, autoReconnect: true });
   t.after(async () => { app.dispose(); await f.window.happyDOM.close(); });
   const [socket] = f.sockets;
   socket.ready();
@@ -493,7 +493,7 @@ test('should name every way the broker ends control, and give the control back t
   // `lease-expired` and `clock-jump` are wire-only: no type of the page lists them.
   for (const state of ['released', 'taken-back', 'lost-link', 'idle-released', leaseExpiredLoss, clockJumpLoss] as const) {
     const f = browserFixture();
-    const app = mountRemote(f.root, f);
+    const app = mountWithTerminal(f.root, f);
     t.after(async () => { app.dispose(); await f.window.happyDOM.close(); });
     const [socket] = f.sockets;
     socket.ready();
@@ -548,7 +548,7 @@ test('an open grants its window at once, survives a cut and offers a retry when 
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const f = browserFixture();
   const reconnects: (() => void)[] = [];
-  const app = mountRemote(f.root, { ...f, autoReconnect: true, schedule(_delay, run) { reconnects.push(run); return () => {}; } });
+  const app = mountWithTerminal(f.root, { ...f, autoReconnect: true, schedule(_delay, run) { reconnects.push(run); return () => {}; } });
   t.after(async () => { app.dispose(); await f.window.happyDOM.close(); });
   const channel = (index: number, ch = 2) => f.sockets[index].sent.filter((record) => record.ch === ch).map((record) => record.t);
   const list = (index: number) => {
