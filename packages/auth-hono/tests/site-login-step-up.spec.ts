@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import type {
   ConsumedStepUpJtiRecord,
@@ -259,6 +259,278 @@ const consume = (
     userId: fixture.session.userId,
     ...overrides,
   });
+
+describe('site session revocation and step-up', () => {
+  const headers = (fixture: Fixture) => ({
+    cookie: `__Host-remote_session=${fixture.cookie}`,
+    origin: PUBLIC_ORIGIN,
+  });
+  const logout = (fixture: Fixture, peer = fixture.login) =>
+    peer.router.request('/auth/logout', { headers: headers(fixture), method: 'POST' });
+  const isAuthorized = (fixture: Fixture): boolean =>
+    fixture.login.isStepUpAuthorized(fixture.session.siteSessionId, connection('conn-A'));
+  const checkAuthorized = (fixture: Fixture): Promise<boolean> =>
+    fixture.login.checkStepUpAuthorized(fixture.session.siteSessionId, connection('conn-A'));
+
+  it('returns a boolean for local grants and denies both checks after local logout', async () => {
+    const fixture = await boot();
+    await completeStepUp(fixture);
+    expect((await consume(fixture)).ok).toBe(true);
+    expect(isAuthorized(fixture)).toBe(true);
+    await expect(checkAuthorized(fixture)).resolves.toBe(true);
+
+    expect((await logout(fixture)).status).toBe(303);
+    expect(isAuthorized(fixture)).toBe(false);
+    await expect(checkAuthorized(fixture)).resolves.toBe(false);
+  });
+
+  it('denies an existing grant after logout on another instance', async () => {
+    const revoked = new Set<string>();
+    const store = {
+      isRevoked: vi.fn(async (sid: string) => revoked.has(sid)),
+      revoke: async (sid: string) => { revoked.add(sid); },
+    };
+    const fixture = await boot({ sessionRevocationStore: store });
+    const peer = createSiteLogin(createTestPolicy(fixture.idp, fixture.clock, { sessionRevocationStore: store }));
+    await completeStepUp(fixture);
+    expect((await consume(fixture)).ok).toBe(true);
+    store.isRevoked.mockClear();
+    expect(isAuthorized(fixture)).toBe(false);
+    expect(store.isRevoked).not.toHaveBeenCalled();
+    await expect(
+      fixture.login.checkStepUpAuthorized(fixture.session.siteSessionId, connection('conn-B')),
+    ).resolves.toBe(false);
+    await expect(checkAuthorized(fixture)).resolves.toBe(true);
+    expect(store.isRevoked).toHaveBeenCalledExactlyOnceWith(fixture.session.siteSessionId);
+
+    expect((await logout(fixture, peer)).status).toBe(303);
+    await expect(checkAuthorized(fixture)).resolves.toBe(false);
+  });
+
+  it('denies a live grant when the revocation read fails or times out', async () => {
+    const store = {
+      isRevoked: vi.fn(async () => false),
+      revoke: async () => {},
+    };
+    const fixture = await boot({ sessionRevocationStore: store });
+    await completeStepUp(fixture);
+    expect((await consume(fixture)).ok).toBe(true);
+
+    store.isRevoked.mockRejectedValueOnce(new Error('store unavailable'));
+    await expect(checkAuthorized(fixture)).resolves.toBe(false);
+
+    const pending = Promise.withResolvers<boolean>();
+    store.isRevoked.mockReturnValueOnce(pending.promise);
+    vi.useFakeTimers();
+    try {
+      const result = vi.fn();
+      void checkAuthorized(fixture).then(result);
+      await vi.advanceTimersByTimeAsync(2_001);
+      expect(result).toHaveBeenCalledExactlyOnceWith(false);
+    } finally {
+      pending.resolve(false);
+      vi.useRealTimers();
+    }
+  });
+
+  it('refuses a grant when logout completes during durable proof consumption', async () => {
+    const started = Promise.withResolvers<void>();
+    const consumed = Promise.withResolvers<boolean>();
+    const fixture = await boot({
+      stepUpJtiStore: { markConsumed: () => { started.resolve(); return consumed.promise; } },
+    });
+    await completeStepUp(fixture);
+    const result = consume(fixture);
+    await started.promise;
+    try {
+      expect((await logout(fixture)).status).toBe(303);
+    } finally {
+      consumed.resolve(true);
+    }
+
+    await expect(result).resolves.toEqual({ code: 'step-up-required', ok: false });
+    expect(isAuthorized(fixture)).toBe(false);
+  });
+
+  it('records consumption before the revocation recheck even when that read fails', async () => {
+    const started = Promise.withResolvers<void>();
+    const pending = Promise.withResolvers<boolean>();
+    const store = { isRevoked: vi.fn(async () => false), revoke: async () => {} };
+    const fixture = await boot({ sessionRevocationStore: store });
+    await completeStepUp(fixture);
+    store.isRevoked.mockResolvedValueOnce(false).mockImplementationOnce(() => {
+      started.resolve();
+      return pending.promise;
+    });
+    const result = consume(fixture);
+    await started.promise;
+    try {
+      expect.soft(fixture.login.peekStepUpProof(fixture.session.siteSessionId)).toBeNull();
+    } finally {
+      pending.reject(new Error('store unavailable'));
+    }
+    await expect(result).resolves.toEqual({ code: 'step-up-store-unavailable', ok: false });
+    await expect(fixture.login.verifyStepUpProof(new Request(`${PUBLIC_ORIGIN}/`, { headers: headers(fixture) }), {
+      purpose: 'operate-acquire', targetId: TARGET,
+    })).resolves.toEqual({ code: 'step-up-already-consumed', ok: false });
+    await expect(checkAuthorized(fixture)).resolves.toBe(false);
+  });
+
+  it('waits for a slow single-use write when no revocation store is configured', async () => {
+    const pending = Promise.withResolvers<boolean>();
+    const markConsumed = vi.fn(() => pending.promise);
+    const fixture = await boot({ stepUpJtiStore: { markConsumed } });
+    await completeStepUp(fixture);
+    vi.useFakeTimers();
+    try {
+      const settled = vi.fn();
+      const result = consume(fixture).then(settled);
+      await vi.advanceTimersByTimeAsync(2_001);
+      expect(markConsumed).toHaveBeenCalledTimes(1);
+      expect(settled).not.toHaveBeenCalled();
+      pending.resolve(true);
+      await result;
+      expect(settled).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ ok: true }));
+      expect(isAuthorized(fixture)).toBe(true);
+    } finally {
+      pending.resolve(true);
+      vi.useRealTimers();
+    }
+  });
+
+  it('preserves the winning binding when concurrent requests consume the same proof', async () => {
+    const winnerWrite = Promise.withResolvers<boolean>();
+    const loserWrite = Promise.withResolvers<boolean>();
+    const bothStarted = Promise.withResolvers<void>();
+    const markConsumed = vi.fn(() => {
+      bothStarted.resolve();
+      return loserWrite.promise;
+    }).mockImplementationOnce(() => winnerWrite.promise);
+    const fixture = await boot({ stepUpJtiStore: { markConsumed } });
+    await completeStepUp(fixture);
+
+    const winnerBinding = connection('conn-A');
+    const loserBinding = connection('conn-B');
+    const winner = consume(fixture, { binding: winnerBinding });
+    const loser = consume(fixture, { binding: loserBinding });
+    await bothStarted.promise;
+    winnerWrite.resolve(true);
+    const winnerResult = await winner;
+    loserWrite.resolve(false);
+
+    expect(winnerResult).toMatchObject({ ok: true });
+    await expect(loser).resolves.toEqual({ code: 'step-up-already-consumed', ok: false });
+    await expect(consume(fixture, { binding: loserBinding })).resolves.toEqual({ code: 'step-up-required', ok: false });
+    await expect(consume(fixture, { binding: winnerBinding })).resolves.toEqual({ code: 'step-up-already-consumed', ok: false });
+    await expect(fixture.login.checkStepUpAuthorized(fixture.session.siteSessionId, winnerBinding)).resolves.toBe(true);
+    await expect(fixture.login.checkStepUpAuthorized(fixture.session.siteSessionId, loserBinding)).resolves.toBe(false);
+  });
+
+  it('times out durable proof consumption and records it when a retry confirms it', async () => {
+    const pending = Promise.withResolvers<boolean>();
+    const markConsumed = vi.fn(async () => false).mockImplementationOnce(() => pending.promise);
+    const fixture = await boot({
+      sessionRevocationStore: { isRevoked: async () => false, revoke: async () => {} },
+      stepUpJtiStore: { markConsumed },
+    });
+    await completeStepUp(fixture);
+    vi.useFakeTimers();
+    try {
+      const result = vi.fn();
+      void consume(fixture).then(result);
+      await vi.advanceTimersByTimeAsync(2_001);
+      expect(result).toHaveBeenCalledExactlyOnceWith({ code: 'step-up-store-unavailable', ok: false });
+      pending.resolve(true);
+      await vi.advanceTimersByTimeAsync(0);
+      await expect(checkAuthorized(fixture)).resolves.toBe(false);
+      expect(fixture.login.peekStepUpProof(fixture.session.siteSessionId)).not.toBeNull();
+
+      await expect(consume(fixture)).resolves.toEqual({ code: 'step-up-already-consumed', ok: false });
+      expect(markConsumed).toHaveBeenCalledTimes(2);
+      expect(fixture.login.peekStepUpProof(fixture.session.siteSessionId)).toBeNull();
+      await expect(fixture.login.verifyStepUpProof(new Request(`${PUBLIC_ORIGIN}/`, { headers: headers(fixture) }), {
+        purpose: 'operate-acquire', targetId: TARGET,
+      })).resolves.toEqual({ code: 'step-up-already-consumed', ok: false });
+      await expect(checkAuthorized(fixture)).resolves.toBe(false);
+    } finally {
+      pending.resolve(true);
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([true, false])('clears local grants when a logout write fails (committed: %s)', async (committed) => {
+    let revoked = false;
+    const store = {
+      isRevoked: async () => revoked,
+      revoke: vi.fn(async () => { revoked = true; }),
+    };
+    const onLogout = vi.fn();
+    const fixture = await boot({ onLogout, sessionRevocationStore: store });
+    await completeStepUp(fixture);
+    expect((await consume(fixture)).ok).toBe(true);
+    store.revoke.mockImplementationOnce(async () => {
+      revoked = committed;
+      throw new Error('write failed');
+    });
+
+    const failed = await logout(fixture);
+    expect(failed.status).toBe(503);
+    expect(failed.headers.get('set-cookie')).toBeNull();
+    await expect.soft(checkAuthorized(fixture)).resolves.toBe(false);
+    expect.soft(onLogout).toHaveBeenCalledExactlyOnceWith(fixture.session.siteSessionId, fixture.session);
+    expect.soft((await fixture.login.router.request('/auth/session', { headers: headers(fixture) })).status).toBe(401);
+
+    const retried = await logout(fixture);
+    expect(retried.status).toBe(303);
+    expect(retried.headers.get('set-cookie')).toContain('Max-Age=0');
+    expect(onLogout).toHaveBeenCalledTimes(1);
+    expect(store.revoke).toHaveBeenCalledTimes(committed ? 1 : 2);
+  });
+
+  it('returns a retryable 503 and confirms persistence on retry while the logout hook is stalled', async () => {
+    const reading = Promise.withResolvers<void>();
+    const revocationRead = Promise.withResolvers<boolean>();
+    const notification = Promise.withResolvers<void>();
+    const writing = Promise.withResolvers<void>();
+    const store = {
+      isRevoked: vi.fn(async () => false),
+      revoke: vi.fn(async () => { writing.resolve(); }),
+    };
+    const onLogout = vi.fn(() => notification.promise);
+    const fixture = await boot({ onLogout, sessionRevocationStore: store });
+    store.isRevoked.mockImplementationOnce(() => {
+      reading.resolve();
+      return revocationRead.promise;
+    });
+    vi.useFakeTimers();
+    try {
+      const responses = vi.fn<(response: Response) => void>();
+      void logout(fixture).then(responses);
+      await reading.promise;
+      await vi.advanceTimersByTimeAsync(2_001);
+      expect(responses).toHaveBeenCalledTimes(1);
+      const failed = responses.mock.calls[0]![0];
+      expect(failed.status).toBe(503);
+      expect(failed.headers.get('set-cookie')).toBeNull();
+      await expect(failed.json()).resolves.toEqual({ code: 'session_revocation_unavailable' });
+
+      void logout(fixture).then(responses);
+      await writing.promise;
+      await vi.advanceTimersByTimeAsync(0);
+      expect(responses).toHaveBeenCalledTimes(2);
+      const retried = responses.mock.calls[1]![0];
+      expect(retried.status).toBe(500);
+      expect(retried.headers.get('set-cookie')).toContain('Max-Age=0');
+      await expect(retried.json()).resolves.toEqual({ code: 'logout_hook_failed' });
+      expect(store.revoke).toHaveBeenCalledExactlyOnceWith(fixture.session.siteSessionId, fixture.session.expiresAt);
+      expect(onLogout).toHaveBeenCalledExactlyOnceWith(fixture.session.siteSessionId, fixture.session);
+    } finally {
+      revocationRead.resolve(false);
+      notification.resolve();
+      vi.useRealTimers();
+    }
+  });
+});
 
 describe('createSiteLogin — GET /auth/callback completes a step-up', () => {
   it('completes without an Origin header, reading __Host-remote_session_stepup and keeping the session', async () => {

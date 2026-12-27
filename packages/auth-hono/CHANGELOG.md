@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.19.8
+
+- Add `readSessionForRestriction` for the host's emergency stop only, including during revocation-store outages.
+- Let site-login consumers persist logout revocations across restarts with an injectable session revocation store and a PostgreSQL adapter. Store failures refuse session access and surface as a retryable logout failure.
+- With a revocation store configured, `isStepUpAuthorized` stays synchronous and returns `false`; such hosts must await `checkStepUpAuthorized`.
+
 ## 0.19.7
 
 - Relicense the package under Apache-2.0 and include the release notice.
