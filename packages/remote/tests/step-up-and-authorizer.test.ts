@@ -1787,7 +1787,7 @@ test('mobile UI through HTTP and the controlled broker answers a command once, a
   assert.match(card().textContent!, /Sent…/);
   status('view:receipt', 1, 'delivery', { requestId: 'native', disposition: 'applied', reason: 'taken' });
   await quiet();
-  assert.match(card().textContent!, /Answer handed to Codex\./);
+  assert.match(card().textContent!, /Answer delivered to your workstation\./);
   status('a', 3, 'approval_resolved', { displayId: 'card', outcome: 'allow' });
   await quiet();
   assert.equal(h.trunkFrames.filter(frame => frame.t === 'sx.permission').length, 1);

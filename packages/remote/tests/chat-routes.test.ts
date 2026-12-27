@@ -20,6 +20,7 @@ function setup(track = false, beforeWrite?: () => Promise<void>) {
   const session = { ...attachment, siteSessionId: 'session', expiresAt: 60_000 };
   const view = { ...attachment, ...terminal, chatViewRef: 'view', ch: 4, channelId: 'a', connectionId: 'c' };
   const feed = views.open(session, view, 0)!.feed;
+  feed.controllerEpoch = () => 7;
   let seq = 0;
   function status(status: string, metadata: object, turnId = 'view:' + seq, sequence = 1) {
     feed.receive({ sid: view.sid, producer: 'p', cliSeq: ++seq, kind: 'status',

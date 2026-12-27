@@ -168,7 +168,7 @@ export function createRemoteServer<Router>(options: Options<Router>) {
     startChat(session: BrowserSession, view: ChatView, feed: ChatFeed) {
       feed.controllerEpoch = () => broker.chatControllerEpoch(view);
       // One answer per request across the views of this session instance (spec 7.6).
-      feed.claimed = (told, now) => commands.claimed(view, told, now);
+      feed.claimed = (told, now, dispatchedOnly) => commands.claimed(view, told, now, dispatchedOnly);
       feed.retired = (messageId, displayId, requestIds) => commands.retire(view, messageId, displayId, requestIds);
       feed.told = change => commands.tell(view, change);
       commands.attach(view, feed);
