@@ -790,7 +790,7 @@ export function runRemoteControlVerb(
       const stoppedAgent = options.stopAgent?.(reason);
       const fenced = retireRunnerAuthority(options.root, options);
       const stopped = revokeAllSessionShares(options);
-      if (!runnerMayBeRunning(options, "down")) writeLinkStatusFile(options.root, { state: "stopped", reason, updatedAt: Date.now() });
+      if (!runnerMayBeRunning(options)) writeLinkStatusFile(options.root, { state: "stopped", reason, updatedAt: Date.now() });
       if (!latched) return { ok: false, verb, reason: "deny-unconfirmed", message: "Could not confirm that Remote stopped. A concurrent up may still open it. Retry remote down." };
       if (!cancelled || !fenced) return { ok: false, verb, reason: "deny-unconfirmed", message: "Cannot confirm removal of runner authority and automatic start." };
       if (!stopped.ok) return { ...stopped, verb };

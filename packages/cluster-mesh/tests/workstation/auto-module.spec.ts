@@ -8,7 +8,7 @@ import { expect, it, onTestFinished, vi } from 'vitest';
 import { runLocalCli } from '../../src/workstation/local/cli.js';
 import { LOCAL_MODULE_READY, ModuleProcess, type ModuleLaunch } from '../../src/workstation/local/module-process.js';
 import { disableRemoteModule, remoteModule, REMOTE_PAUSED, REMOTE_STANDBY } from '../../src/workstation/local/remote-module.js';
-import { clearRemoteRunnerRecord, readRemoteRunnerRecord, remoteRunnerSocketPath, startRemoteRunnerControlServer, writeRemoteRunnerRecord }
+import { clearRemoteRunnerRecord, readRemoteRunnerRecord, remoteRunnerSocketPath, startRemoteRunnerControlServer, writeRemoteRunnerRecord, type RemoteRunnerControlRequest }
   from '../../src/workstation/local/h2a/runtime/remote-agent/runner-control.js';
 import { acquireRunnerLock, resolveRunnerLockPath } from '../../src/workstation/local/h2a/runtime/remote-agent/runner-lock.js';
 import { reachDetachedRunnerStop } from '../../src/workstation/local/h2a/runtime/remote-agent/runner-verbs.js';
@@ -154,7 +154,7 @@ it.each(['intact', 'corrupt', 'corrupt with unreadable stop address', 'missing']
     await disableRemoteModule(box.env, stopped);
     expect(stopped).toHaveBeenCalledOnce();
     expect(readRemoteControlServingState(box.root)).toMatchObject({ serving: false, reason: 'down' });
-    expect(handle).toHaveBeenCalledExactlyOnceWith({ op: 'stop', reason: 'down' });
+    expect(handle).toHaveBeenCalledExactlyOnceWith({ op: 'stop', reason: 'down', runnerId: record.runnerId });
     expect(automaticStartEnabled(box.env)).toBe(false);
   } finally { control.server.close(); }
 });
@@ -194,7 +194,10 @@ for (const verb of ['down', 'kill'] as const) {
     const socketPath = remoteRunnerSocketPath(box);
     const slot = acquireRunnerLock(box);
     if (!slot.ok) throw new Error(slot.reason);
-    const handle = vi.fn(() => {
+    const handle = vi.fn((request: RemoteRunnerControlRequest) => {
+      if (request.op === 'stop' && request.runnerId !== undefined && request.runnerId !== 'B') {
+        return { ok: false as const, op: 'stop', reason: 'worker-mismatch' };
+      }
       slot.handle.release();
       return { ok: true as const, op: 'stop', running: false, runnerId: 'B', pid: process.pid };
     });
@@ -206,8 +209,18 @@ for (const verb of ['down', 'kill'] as const) {
         runnerId: state === 'published' ? 'B' : 'A', pid: state.startsWith('stale') ? 2147483647 : process.pid,
       })).toBe(true);
       const result = await reachDetachedRunnerStop(verb, box);
-      expect(handle).toHaveBeenCalledExactlyOnceWith({ op: 'stop', reason: verb });
-      expect(result).toMatchObject({ stopped: true, via: 'socket' });
+      const runnerId = state === 'missing' ? undefined : state === 'published' ? 'B' : 'A';
+      expect(handle).toHaveBeenCalledExactlyOnceWith({
+        op: 'stop', reason: verb, runnerId,
+        lockToken: state.startsWith('stale') ? undefined : slot.handle.owner.token,
+      });
+      if (runnerId === 'A') {
+        expect(result).toMatchObject({ stopped: false, via: 'none', response: { reason: 'worker-mismatch' } });
+        expect(slot.handle.held()).toBe(true);
+        expect(readRemoteRunnerRecord(box)?.runnerId).toBe('A');
+      } else {
+        expect(result).toMatchObject({ stopped: true, via: 'socket' });
+      }
       if (verb === 'kill') expect(remoteService.readRemoteControlKillFlag(box.root).kill).toBe(true);
       else expect(readRemoteControlServingState(box.root).serving).toBe(false);
     } finally { control.server.close(); slot.handle.release(); }
@@ -399,7 +412,7 @@ it.each(['record', 'lock', 'both', 'old pending list'])('a retry ignores a crash
     pid, hostname: hostname(), startedAt: new Date().toISOString(), token: 'dead',
   }));
   await disableRemoteModule(box.env);
-  expect(readRemoteRunnerRecord(box)).toBeNull();
+  expect(readRemoteRunnerRecord(box)).toEqual(state === 'lock' ? null : { runnerId: 'dead', socketPath: '/unused', pid });
   expect(readRemoteControlServingState(box.root).serving).toBe(false);
   expect(existsSync(box.setting + '.stop')).toBe(false);
 });

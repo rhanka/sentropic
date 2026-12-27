@@ -15,6 +15,7 @@
   - `BRANCH.md`
   - `.h2a/REPORT-LAUNCH-ENV2.md`
   - `.h2a/REPORT-LAUNCH-ENV3.md`
+  - `.h2a/REPORT-LAUNCH-ENV4.md`
   - `packages/cluster-mesh/**`
   - `package-lock.json`
   - `packages/remote/package.json`

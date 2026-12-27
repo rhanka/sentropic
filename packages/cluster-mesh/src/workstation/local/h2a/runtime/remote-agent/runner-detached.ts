@@ -32,7 +32,6 @@ import { endedInThisBoot, type LockIdent, type LockRec } from "../local-files/su
 import { resolveExclusionsLockPath } from "./exclusions.js";
 import { clearIdleTrunkPongAnchor, retireRunnerAuthority } from "./service.js";
 import {
-  clearRemoteRunnerRecord,
   killRunnerWorkerProcessGroup,
   readRemoteRunnerRecord,
   runnerMayBeRunning,
@@ -154,7 +153,7 @@ async function signalBetweenWrites(
 }
 
 /** What a worker that was ended, and did not end itself, leaves behind. */
-function cleanUpEndedRunner(options: StopDetachedRunnerOptions, pid: number, runnerId: string, locks: readonly string[]): void {
+function cleanUpEndedRunner(options: StopDetachedRunnerOptions, pid: number, locks: readonly string[]): void {
   let inputLocks: string[] = [];
   try {
     const dir = inputLogDir(options.root);
@@ -164,7 +163,6 @@ function cleanUpEndedRunner(options: StopDetachedRunnerOptions, pid: number, run
   }
   for (const lock of [...locks, ...inputLocks]) removeLockOfEndedProcess(lock, pid);
   removeDeadRunnerLock(options);
-  clearRemoteRunnerRecord(options, runnerId);
   if (options.commitLocalStateOnly === true) return;
   // The write the worker did not get to.
   const state = readLinkStatusFile(options.root)?.state;
@@ -230,10 +228,8 @@ export async function stopDetachedRunner(
   }
   if (options.commitLocalStateOnly) return { ...outcome, ...committed, revokedShares: 0 };
   if (down || options.reason === "kill") {
-    const pending = runnerMayBeRunning(options, committed.killFlagFile ? "kill" : "down");
-    if (!outcome.stopped && pending && response?.ok === false && response.reason !== "handler-failed") {
-      const hint = down && before && !before.provenance ? " For an old address without a lock, run h2a remote kill." : "";
-      process.stderr.write(`Remote stop unconfirmed.${hint}\n`);
+    if (!outcome.stopped && runnerMayBeRunning(options) && response?.ok === false && response.reason !== "handler-failed") {
+      process.stderr.write("Remote stop unconfirmed.\n");
     }
   }
   if (down && !outcome.stopped) clearIdleTrunkPongAnchor(options.root, options);
@@ -282,7 +278,6 @@ async function stopWorker(
   if (target && !sameWorker(target)) return unconfirmed;
   if (!record || !target) {
     if (!response.ok && await endedWithin(worker, REMOTE_RUNNER_DEATH_WAIT_MS) && !replaced(readRemoteRunnerRecord(options))) {
-      clearRemoteRunnerRecord(options, before.runnerId);
       return { stopped: true, via: "socket", response };
     }
     return unconfirmed;
@@ -299,7 +294,7 @@ async function stopWorker(
   if (options.reason === "down" && await endedWithin(worker, REMOTE_RUNNER_LAST_WRITE_WAIT_MS)) {
     // The stop was delivered over the socket; only its answer came too late.
     if (replaced(readRemoteRunnerRecord(options))) return unconfirmed;
-    cleanUpEndedRunner(options, pid, record.runnerId, []);
+    cleanUpEndedRunner(options, pid, []);
     return { stopped: true, via: "socket", response };
   }
   const { fallbackSignal } = options;
@@ -319,6 +314,6 @@ async function stopWorker(
     return signalled === false ? unconfirmed : { stopped: false, via: "signal", response };
   }
   if (replaced(readRemoteRunnerRecord(options))) return unconfirmed;
-  if (signalled !== false) cleanUpEndedRunner(options, pid, record.runnerId, locks);
+  if (signalled !== false) cleanUpEndedRunner(options, pid, locks);
   return { stopped: true, via: signalled ? "signal" : "socket", response };
 }

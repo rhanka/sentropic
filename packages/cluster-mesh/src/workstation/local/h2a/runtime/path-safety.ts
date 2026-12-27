@@ -16,16 +16,19 @@ export function trustedDirectory(candidate: string): string | undefined {
   } catch { /* Missing or inaccessible directory. */ }
 }
 
-export function completeDaemonPath(env: NodeJS.ProcessEnv): string {
+export function completeDaemonPath(env: NodeJS.ProcessEnv, installedBin?: string): string {
   const path = env.PATH ?? "/usr/bin:/bin";
   let home = env.HOME;
   if (!home || !isAbsolute(home)) {
     try { home = userInfo().homedir; }
-    catch { return path; }
+    catch { home = undefined; }
   }
-  if (!isAbsolute(home) || home.includes(delimiter)) return path;
+  const bins = home && isAbsolute(home) && !home.includes(delimiter)
+    ? [join(home, ".local", "bin"), join(home, ".npm-global", "bin")]
+    : [];
+  if (installedBin) bins.push(installedBin);
   const entries = path.split(delimiter);
-  for (const bin of [join(home, ".local", "bin"), join(home, ".npm-global", "bin")]) {
+  for (const bin of bins) {
     const resolved = trustedDirectory(bin);
     if (resolved && !resolved.includes(delimiter) && !entries.includes(resolved)) entries.push(resolved);
   }

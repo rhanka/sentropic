@@ -16,7 +16,7 @@ import type { LaneScopeRequestPort as LaneScopeRequest } from "../../inject-port
 import { getH2aEntrypointPath } from "../../inject-ports.js";
 import { spawn, type SpawnSyncOptionsWithStringEncoding, type SpawnSyncReturns } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { accessSync, appendFileSync, closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, rmSync, statSync, type Stats } from "node:fs";
+import { accessSync, appendFileSync, closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, rmdirSync, statSync, type Stats } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve } from "node:path";
 
@@ -679,11 +679,10 @@ function stripCallerWorkspaceEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return rest;
 }
 
-function prepareMuseScratchpad(path: string, onCreated?: (path: string) => void): void {
+function prepareMuseScratchpad(path: string): void {
   try {
     try {
       mkdirSync(path, { mode: 0o700 });
-      onCreated?.(path);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
     }
@@ -696,7 +695,7 @@ function prepareMuseScratchpad(path: string, onCreated?: (path: string) => void)
   throw new Error(`h2a_run: Muse scratchpad must be a writable directory owned by the daemon user with mode 0700 (${path})`);
 }
 
-function agentLaunchEnv(env: NodeJS.ProcessEnv, cwd: string, request: H2aRunRequest, onScopeCreated?: (path: string) => void) {
+function agentLaunchEnv(env: NodeJS.ProcessEnv, cwd: string, request: H2aRunRequest) {
   if (request.profile !== "muse") return scopedLaunchEnv(env, cwd, request.name);
 
   // The runtime scopes temp again when it spawns Muse. Pass the external base
@@ -721,6 +720,11 @@ function agentLaunchEnv(env: NodeJS.ProcessEnv, cwd: string, request: H2aRunRequ
   if (inSystemTemp(scratchpad) || pathWithin(repo, scratchpad)) {
     throw new Error(`h2a_run: Muse scratchpad must be outside the workspace (${repo})`);
   }
+  const scoped = scopedTempPathInBase(scratchpad, request.name);
+  const resolvedScope = canonicalWorkPath(scoped);
+  if (inSystemTemp(scoped) || inSystemTemp(resolvedScope) || pathWithin(repo, resolvedScope)) {
+    throw new Error(`h2a_run: Muse scope must be outside the workspace and OS temp (${scoped})`);
+  }
   let ancestor = scratchpad;
   while (!existsSync(ancestor)) ancestor = dirname(ancestor);
   if (trustedDirectory(ancestor) !== ancestor) {
@@ -729,8 +733,7 @@ function agentLaunchEnv(env: NodeJS.ProcessEnv, cwd: string, request: H2aRunRequ
   if (ancestor !== scratchpad) mkdirSync(dirname(scratchpad), { recursive: true, mode: 0o700 });
   prepareMuseScratchpad(scratchpad);
   prepareMuseScratchpad(join(scratchpad, ".h2a-tmp"));
-  const scoped = scopedTempPathInBase(scratchpad, request.name);
-  prepareMuseScratchpad(scoped, onScopeCreated);
+  prepareMuseScratchpad(scoped);
   return scopedLaunchEnv({ ...env, HOME: home, H2A_SESSION_SCRATCHPAD: scratchpad }, cwd, request.name, scoped);
 }
 
@@ -915,16 +918,13 @@ export async function executeH2aRunWithAsyncSpawn(
   };
   const spawnEnv = inheritPath ? launchEnv : ensureH2aRunEnvPath(launchEnv, invocation.args[0] ?? "");
   let result: { status: number | null; signal?: NodeJS.Signals; stdout: string; stderr: string; timedOut: boolean };
-  let createdScope: string | undefined;
-  let spawning = false;
-  const removeUnusedScope = () => {
-    if (createdScope) {
-      try { rmSync(createdScope, { recursive: true, force: true }); } catch { /* Preserve the launch error. */ }
-    }
-  };
   try {
-    const laneEnv: NodeJS.ProcessEnv = { ...spawnEnv, ...agentLaunchEnv(spawnEnv, invocation.cwd, request, path => { createdScope = path; }), H2A_RUN_LAUNCH_TOKEN: launchToken };
-    spawning = true;
+    const laneEnv: NodeJS.ProcessEnv = { ...spawnEnv, ...agentLaunchEnv(spawnEnv, invocation.cwd, request), H2A_RUN_LAUNCH_TOKEN: launchToken };
+    const removeUnusedScope = () => {
+      if (request.profile === "muse" && laneEnv.TMPDIR) {
+        try { rmdirSync(laneEnv.TMPDIR); } catch { /* Preserve occupied scopes and the launch error. */ }
+      }
+    };
     const child = spawnRuntime === spawn
       ? await placeLaneInOwnScope({ runId: request.name, incarnation: launchToken, command: invocation.command,
           args: invocation.args, cwd: invocation.cwd, env: laneEnv }, removeUnusedScope)
@@ -972,9 +972,6 @@ export async function executeH2aRunWithAsyncSpawn(
         } catch { /* A lost identity stays conservatively unresolved in the memo. */ }
       }
     });
-  } catch (error) {
-    if (!spawning) removeUnusedScope();
-    throw error;
   } finally {
     attestation?.cleanup();
   }
