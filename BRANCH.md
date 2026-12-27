@@ -21,6 +21,7 @@
   - `spec/SPEC_EVOL_CLUSTER_MESH_MCP_REGISTRY_ARTIFACTS.md`
   - `.h2a/REPORT-PAGES-MCP.md`
   - `.h2a/REPORT-PAGES-CI.md`
+  - `.h2a/REPORT-PAGES-CI2.md`
   - `.h2a/REVIEW-PAGES-MCP.md`
   - `.github/workflows/ci.yml`
   - `scripts/ci/tool-locks.json`

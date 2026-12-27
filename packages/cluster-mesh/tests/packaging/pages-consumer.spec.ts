@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -125,5 +126,23 @@ describe.skipIf(!enabled)('packed candidate pages consumer', () => {
       thrown: 'Cluster Mesh namespace /pages is disabled' });
     expect(probe.enabled).toEqual({ namespace: '/pages', enabled: true,
       router: { mount: '/pages', contextInjected: true, receiptsInjected: true } });
+  });
+
+  it('should initialize the installed Pages MCP command with the resolved SDK', () => {
+    const dir = fixtureDir(FIXTURE);
+    const result = spawnSync(process.execPath, [join(dir, 'node_modules/.bin/cluster-mesh'), 'pages', 'mcp'], {
+      cwd: dir,
+      env: { HOME: dir },
+      encoding: 'utf8',
+      input: JSON.stringify({
+        jsonrpc: '2.0', id: 1, method: 'initialize',
+        params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'consumer', version: '1.0.0' } },
+      }) + '\n',
+    });
+    expect(result.stderr).toBe('');
+    expect(result.status).toBe(0);
+    expect(JSON.parse(result.stdout)).toMatchObject({
+      jsonrpc: '2.0', id: 1, result: { serverInfo: { name: 'pages' }, capabilities: { tools: {} } },
+    });
   });
 });
