@@ -25,21 +25,18 @@ export interface CheckResult {
   readonly ready: boolean;
 }
 
-interface FunctionOptions {
+export interface FunctionSpec {
   readonly name: string;
   readonly entry: URL;
   readonly env: Readonly<Record<string, string>>;
   readonly memoryMb: number;
-  /** The supervisor ends the function above this heap (thread) or RSS (process) reading. */
+  /** The supervisor ends the thread above this heap reading. */
   readonly memoryCutMb: number;
   readonly stopGraceMs: number;
   /** `undefined` means that nothing answered. A refusal is still an answer. */
   readonly check: (target: CheckTarget) => Promise<CheckResult | undefined>;
+  readonly data: ThreadData;
 }
-
-export type ProcessFunction = FunctionOptions & { readonly kind: 'process'; readonly data?: never };
-export type ThreadFunction = FunctionOptions & { readonly kind?: 'thread'; readonly data: ThreadData };
-export type FunctionSpec = ProcessFunction | ThreadFunction;
 
 /** `failure`: the function ended by itself. In the other cases the supervisor ended it. */
 export type RestartCause = 'failure' | 'memory' | 'silence' | 'start';
@@ -50,20 +47,15 @@ export interface FunctionStatus {
   readonly restarts: number;
   /** Why the function was last started again. Absent while it never was. */
   readonly lastRestart?: RestartCause;
-  /** UTC timestamp of the next attempt after repeated Games failures. */
-  readonly nextRetryAt?: string;
-  readonly rss?: MemoryStatus;
 }
 
 /** Last reading and peak since the joint program started, in MiB. */
-export interface MemoryStatus {
+export interface HeapStatus {
   readonly usedMb: number;
   readonly peakMb: number;
   /** Above this, the supervisor ends the function. */
   readonly cutMb: number;
 }
-
-export type HeapStatus = MemoryStatus;
 
 /** An entry that dies says nothing more: the supervisor sees its exit. */
 export type FromThread =
