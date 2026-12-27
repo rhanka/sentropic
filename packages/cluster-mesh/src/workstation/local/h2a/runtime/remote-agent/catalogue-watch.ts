@@ -36,7 +36,7 @@ import {
 } from "./exclusions.js";
 import { readRemoteControlServingState } from "./serving-state.js";
 import { readShareAllowlist, UNCHECKED_SHARES, withShareGateDecision, type StoredShareOptInEntry } from "./share-allowlist.js";
-import { verifyAutomaticShares } from "./resume-shares.js";
+import { sameOwner, verifyAutomaticShares } from "./resume-shares.js";
 import { isConversationAllowed } from "./conversation-consent.js";
 import type { ClaudeSession } from "../../../../conversation/claude-session.js";
 import type { Binding, Cli } from "../../../../conversation/adapters/contract.js";
@@ -894,7 +894,7 @@ export function createCatalogueProjector(
               item.workStatus === "done" && finished.matches(item));
           const allowed = async () => visible() && await isConversationAllowed({
             root, sid, shareRevision, configDir, env, aliases: finished.aliases(sid),
-            hostGeneration: generation, incarnation
+            hostGeneration: generation, incarnation, finishedSummary: true
           }) && visible();
           const handoff: Handoff = dispatch => withHandoff(resolveExclusionsDir({ configDir, env }), root, async valid => {
             const current = () => visible() && valid();
@@ -1230,6 +1230,11 @@ export function createCatalogueProjector(
     return matches.length === 1 && matches[0]?.status === "running" ? matches[0] : undefined;
   }
 
+  function captureOwnerMatches(sid: string, owner: RemoteNativeSessionSnapshot | undefined): boolean {
+    const latest = captureOwner(sid);
+    return owner ? sameOwner(owner, latest) : latest === undefined;
+  }
+
   function captureTool(sid: string): Cli | null {
     const owner = captureOwner(sid);
     if (owner?.cliHost != null) return cliHost(owner.cliHost);
@@ -1266,18 +1271,22 @@ export function createCatalogueProjector(
 
   async function conversationAllowed(sid: string, shareRevision: string, generation: string, incarnation: string,
     tool = captureTool(sid)) {
-    const current = () => captureTool(sid) === tool && currentSession(sid, generation, incarnation, shareRevision);
+    const owner = captureOwner(sid);
+    const current = () => captureOwnerMatches(sid, owner) && captureTool(sid) === tool &&
+      currentSession(sid, generation, incarnation, shareRevision);
     if (!current()) return false;
     return await isConversationAllowed({
       root, sid, shareRevision, configDir, env, aliases: sidAliases.get(sid) ?? [],
-      hostGeneration: generation, incarnation, tool, owner: captureOwner(sid), findClaude: options.findConversation
+      hostGeneration: generation, incarnation, tool, owner, findClaude: options.findConversation
     }) && current();
   }
 
   function conversationHandoff(sid: string, shareRevision: string, generation: string, incarnation: string,
     authorized: () => Promise<boolean>, tool = captureTool(sid)): Handoff {
     return dispatch => withHandoff(resolveExclusionsDir({ configDir, env }), root, async valid => {
-      const current = () => captureTool(sid) === tool && currentSession(sid, generation, incarnation, shareRevision) && valid();
+      const owner = captureOwner(sid);
+      const current = () => captureOwnerMatches(sid, owner) && captureTool(sid) === tool &&
+        currentSession(sid, generation, incarnation, shareRevision) && valid();
       if (await conversationAllowed(sid, shareRevision, generation, incarnation, tool) && await authorized() && current()) {
         dispatch(current);
       }

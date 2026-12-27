@@ -61,8 +61,16 @@ current native target for the supplied root from trusted local inventory.
 - Gemini, Antigravity and Muse keep the witnessed selection across idle periods
   while the independent live checks agree. OpenCode also needs its current TUI
   heartbeat. Muse retains completed turns in memory for the grant. It shows a
-  size marker for oversized text and a partial-history marker for a hook that
-  exceeds transport bounds on an already bound and authorized selection.
+  size marker for oversized text and a partial-history marker when a fully
+  parsed main-session hook exceeds the wire frame limit. Oversized stdin is
+  dropped because it cannot establish the hook's identity within the input bound.
+- Renewal keeps the verified selection and source key and resets the former
+  revision's reads, pending prompt and spool. Detached witness work is bounded
+  to eight frames and 256 KiB across running and queued work. Overload drops new
+  frames. A witness expires after two seconds or when the launcher closes.
+  `producer` and `observe` must settle promptly on cancellation. The running
+  slot remains charged until the callback settles, and queued frames expire
+  independently.
 - `unavailable` means the native CLI was not started. A second launch for the
   same active target throws. Use `deactivateRemoteCapture` to retire capture
   without ending the native CLI. The host owns CLI process supervision when the

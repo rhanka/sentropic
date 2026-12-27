@@ -22,6 +22,7 @@ export async function isConversationAllowed(input: ExclusionsLocationOptions & S
   readonly aliases?: readonly string[];
   readonly tool?: Cli | null;
   readonly owner?: RemoteNativeSessionSnapshot;
+  readonly finishedSummary?: true;
   readonly findClaude?: FindClaude;
 }): Promise<boolean> {
   if (!isRemoteControlEnabled(input.env) || isRemoteControlKilledByEnv(input.env) ||
@@ -47,7 +48,8 @@ export async function isConversationAllowed(input: ExclusionsLocationOptions & S
   });
   if (!await check()) return false;
   if (tool === "claude") {
-    if (!expectedClaude || !input.owner) return true;
+    if (!expectedClaude || input.finishedSummary) return true;
+    if (!input.owner) return false;
     const expected = expectedClaude;
     return await claudeProof(input.owner, input.env ?? process.env, input.findClaude) === expected &&
       await check() && expectedClaude === expected;

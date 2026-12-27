@@ -41,10 +41,12 @@ export interface CaptureActivation {
     prefix?: readonly string[];
     env?: Readonly<Record<string, string>>;
   }>;
+  /** Observe the main selection and settle promptly when the signal aborts. */
   observe(pid: number, signal: AbortSignal): Promise<MainCaptureSession | null>;
   /** Attest the specific native hook invocation/TUI producer from a
    * kernel-authenticated peer. Reject tool subprocesses even if they can run
-   * the staged observer from the same cwd and inherit its socket environment. */
+   * the staged observer from the same cwd and inherit its socket environment.
+   * Settle promptly when the signal aborts. */
   producer(pid: number, child: number, entry: string, signal: AbortSignal): Promise<boolean>;
   /** Pinned private client with redirects disabled. OpenCode only. */
   get?: Get;

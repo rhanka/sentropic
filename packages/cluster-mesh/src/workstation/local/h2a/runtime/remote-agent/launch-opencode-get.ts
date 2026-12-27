@@ -31,4 +31,3 @@ export async function getPage(get: Get, path: unknown, id: string, signal: Abort
     return { body: Buffer.concat(chunks).toString("base64"), cursor: response.headers.get("x-next-cursor") };
   } finally { signal.removeEventListener("abort", cancel); cancel(); reader.releaseLock(); }
 }
-
