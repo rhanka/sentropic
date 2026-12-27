@@ -230,6 +230,7 @@ it.skipIf(!writerProfile).each(['delete', 'crash'] as const)('keeps election con
   } else {
     fixture.crash();
     expect(await fixture.closed).toEqual([null, 'SIGKILL']);
+    expect(existsSync(join(root, 'governance', '.lock'))).toBe(false);
     expect(readPresence(root, row.sessionId)?.heartbeatAt).toBe(beat);
     const dir = localStorePaths(root).presence;
     expect(readdirSync(dir)).toHaveLength(2);

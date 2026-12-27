@@ -51,6 +51,7 @@ import { publishState } from '../../src/workstation/local/h2a/runtime/handover/s
 import { sealSession } from '../../src/workstation/local/h2a/runtime/identity/session-seal.js';
 import { durableWorkspaceId } from '../../src/workstation/local/h2a/runtime/identity/workspace-id.js';
 import { listPresence, readPresence, writePresence } from '../../src/workstation/local/h2a/runtime/local-files/presence.js';
+import { localStorePaths, presenceFile } from '../../src/workstation/local/h2a/runtime/local-files/paths.js';
 import { createLocalStore } from '../../src/workstation/local/h2a/runtime/local-files/store.js';
 import { handleSessionOpenAsync } from '../../src/workstation/local/h2a/runtime/mcp/handlers.js';
 import { SessionRegistry } from '../../src/workstation/local/h2a/runtime/mcp/sessions.js';
@@ -269,9 +270,11 @@ describe('operator grant re-attach (rc.18)', () => {
 
   it('the session registry seals only the rows of the instance it signs for', () => {
     const f = fixture();
+    const observeStartTime = vi.fn(() => undefined);
     const sessions = new SessionRegistry(f.root, {
       autoHeartbeat: false,
       defaultPid: process.pid,
+      observeStartTime,
       provider: () => ({ providerTransport: 'central', attachmentId: 'att-1' }),
       sealSigner: () => f.grantee,
     });
@@ -280,9 +283,15 @@ describe('operator grant re-attach (rc.18)', () => {
     const renamed = sessions.open({ instance: f.grantee.instance, sessionId: 'sess:own', name: 'renamed' });
     expect(renamed.attachmentSeal).toEqual(own.attachmentSeal);
     expect(sessions.open({ instance: f.other.instance, sessionId: 'sess:other' }).attachmentSeal).toBeUndefined();
+    rmSync(presenceFile(localStorePaths(f.root), own.sessionId));
+    observeStartTime.mockClear();
+    const replacement = sessions.open({ instance: f.grantee.instance, sessionId: 'sess:replacement' });
+    expect(replacement.attachmentSeal?.by).toBe(f.grantee.instance);
+    // A central open must not refresh the swept predecessor before publishing.
+    expect(observeStartTime).toHaveBeenCalledExactlyOnceWith(process.pid);
   }, 30_000);
 
-  it('keeps the central grant elected after a signed reopen and heartbeat', async () => {
+  it('repairs a swept sealed row before its first heartbeat while preserving the central grant', async () => {
     const f = seated();
     // This single-writer fixture issues a real token without a platform flock.
     const directory = join(f.root, 'participant-test');
@@ -315,6 +324,8 @@ describe('operator grant re-attach (rc.18)', () => {
       const [row] = listPresence(f.root, { sweep: false });
       expect(f.elect()).toMatchObject({ conductor: f.grantee.instance, grantId: f.grant.grantId });
       machine.hideBirth = true;
+      rmSync(presenceFile(localStorePaths(f.root), row.sessionId));
+      expect(readPresence(f.root, row.sessionId)).toBeUndefined();
       expect(await handleSessionOpenAsync(server!.sessions, {
         instance: row.instance, sessionId: row.sessionId, name: 'reopened',
       })).toMatchObject({ session: { name: 'reopened', startTime: request.startTime, attachmentSeal: row.attachmentSeal } });

@@ -1,9 +1,10 @@
 import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 import type { H2ASession } from "../../session.js";
+import { readPidNamespaceId } from "../handover/proc-identity.js";
 import { readKernelBootId, readProcFrame } from "../local-files/presence.js";
 
-function readOwner(path: string, uid: number, bootId: string) {
+function readOwner(path: string, uid: number, bootId: string, pidNamespace: string) {
   try {
     const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     try {
@@ -12,7 +13,7 @@ function readOwner(path: string, uid: number, bootId: string) {
       const owner = JSON.parse(readFileSync(fd, "utf8"));
       if (owner?.bootId !== bootId || !Number.isSafeInteger(owner.pid) || owner.pid <= 1 ||
           !Number.isSafeInteger(owner.startTime) || owner.startTime <= 0 ||
-          typeof owner.pidNamespace !== "string" || !/^\d+$/.test(owner.pidNamespace)) return;
+          owner.pidNamespace !== pidNamespace) return;
       const socket = lstatSync(path.slice(0, -".owner".length));
       if (!socket.isSocket() || socket.uid !== uid || !Number.isSafeInteger(owner.dev) ||
           !Number.isSafeInteger(owner.ino) || socket.dev !== owner.dev || socket.ino !== owner.ino) return;
@@ -61,8 +62,10 @@ export function keeperTerminal(row: H2ASession): { terminal: string } | { reason
   const bootId = readKernelBootId();
   const rowUnverified = { reason: "terminal-row-unverified" };
   const keeperUnverified = { reason: "terminal-keeper-unverified" };
+  const pidNamespace = readPidNamespaceId();
   if (uid === undefined || !bootId || row.bootId !== bootId || row.mirroredAt !== undefined ||
       row.state !== "live" || row.pid === undefined || !Number.isSafeInteger(row.pid) || row.pid <= 1) return rowUnverified;
+  if (!pidNamespace) return keeperUnverified;
 
   try {
     const frame = (pid: number) => statSync(`/proc/${pid}`).uid === uid ? readProcFrame(pid, true) : undefined;
@@ -76,7 +79,7 @@ export function keeperTerminal(row: H2ASession): { terminal: string } | { reason
     if (!info.isDirectory() || info.uid !== uid || (info.mode & 0o7777) !== 0o700) return keeperUnverified;
     const owners = readdirSync(directory).filter(name => name.endsWith(".sock.owner")).flatMap(name => {
       const path = join(directory, name);
-      const owner = readOwner(path, uid, bootId);
+      const owner = readOwner(path, uid, bootId, pidNamespace);
       return owner ? [{ path, owner }] : [];
     });
     if (!owners.length) return keeperUnverified;
@@ -93,7 +96,7 @@ export function keeperTerminal(row: H2ASession): { terminal: string } | { reason
       if (!keeper) continue;
 
       const terminal = readTerminal(child.pid, uid);
-      const currentOwner = readOwner(keeper.path, uid, bootId);
+      const currentOwner = readOwner(keeper.path, uid, bootId, pidNamespace);
       const currentDir = lstatSync(directory);
       if (JSON.stringify(currentOwner) !== JSON.stringify(keeper.owner) ||
           currentDir.dev !== info.dev || currentDir.ino !== info.ino ||
