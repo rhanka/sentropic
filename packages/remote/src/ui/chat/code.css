@@ -114,6 +114,10 @@ st-chat-code-workspace > #main-panel {
 .remote-name[data-tool]::after { margin-left: .375rem; }
 #remote-root #main-panel:has(.remote-name) { padding: .75rem 0 0; gap: 0; }
 #remote-root #main-panel > [slot=empty] { padding-inline: .75rem; }
+#remote-root #main-panel > .remote-select {
+  place-self: center; width: fit-content; max-width: 100%; min-height: 0;
+  text-align: center; border: 0; border-radius: 0; box-shadow: none; background: transparent;
+}
 #conversation, #terminal-panel { min-block-size: 0; min-inline-size: 0; overflow: auto; }
 #remote-root {
   /* The same 12 px body and 11 px detail sizes used by the production chat. */
