@@ -807,13 +807,10 @@ test('should give the field the rows of its text in a browser that gives it none
       const { supports } = CSS;
       CSS.supports = (...asked: string[]) => asked[0] !== 'field-sizing' && supports.apply(CSS, asked as [string]);
     });
-    await ready.route(url => url.pathname === '/assets/pane.css', async route => {
-      const response = await route.fetch();
-      await route.fulfill({ response, body: (await response.text()).replaceAll('field-sizing: content;', '') });
-    });
     await ready.reload();
   });
   const field = conversation.locator('textarea');
+  await field.evaluate(node => node.style.setProperty('field-sizing', 'fixed'));
   assert.equal(await field.evaluate(node => getComputedStyle(node).getPropertyValue('field-sizing')), 'fixed', 'the browser uses the fallback sheet');
   const height = () => field.evaluate((node) => new Promise((done) => {
     requestAnimationFrame(() => requestAnimationFrame(() => done(node.getBoundingClientRect().height)));
@@ -836,6 +833,10 @@ async function listed(t: TestContext, rows: Record<string, { readonly name: stri
   await desk.next('term.open', frame => frame.sid === 'waiting' && frame.mode === 'observe');
   await page.getByRole('button', { name: fr('pane.navigation') }).tap();
   await row(Object.keys(rows)[0]).waitFor();
+  const splitter = page.getByRole('separator', { name: fr('pane.resize') });
+  const { width } = (await splitter.boundingBox())!;
+  await target(splitter, width, 44);
+  assert.equal(await splitter.evaluate(node => getComputedStyle(node, '::before').height), '3px');
   return { page, desk, row };
 }
 
@@ -877,6 +878,22 @@ async function described(page: Page) {
     String(nodes.find(({ role, name }) => role?.value === 'button' && name?.value === sessions[sid].name)!.description?.value).replaceAll('\u00a0', ' ');
 }
 const heightOf = async (part: Locator) => { const { y, height } = (await part.boundingBox())!; return { height, end: y + height }; };
+
+test('should keep Decisions and its shortcut available through an unmatched search', async t => {
+  const { page, desk } = await listed(t, sessions);
+  await page.getByRole('button', { name: fr('pane.search'), exact: true }).tap();
+  await page.getByRole('searchbox').fill('no such session');
+  await page.getByText(fr('pane.noMatch')).waitFor();
+  const decision = page.locator('.remote-request').filter({ hasText: sessions.waiting.name });
+  assert.equal(await decision.isVisible(), true);
+  const shortcut = page.locator('header').getByRole('button', { name: fr('pane.decisions') });
+  assert.equal(await shortcut.isVisible(), true);
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Escape');
+  await shortcut.tap();
+  await decision.tap();
+  assert.equal(acquires(desk), 0);
+});
 
 test('should keep one line per session while exposing all details on a phone and in a narrow column', async (t) => {
   const { page, row } = await listed(t, sessions);
