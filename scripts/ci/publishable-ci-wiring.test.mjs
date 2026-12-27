@@ -478,10 +478,14 @@ test('chat pair qualifies the core archive emitted by its guarded pack step', ()
 // Release train (BRDP-EX10): every cluster-mesh leaf imports its optional peers (release-matrix tuple).
 const CLUSTER_MESH_PEERS = ' PEERS=@sentropic/llm-mesh@0.38.22,@sentropic/llm-gateway@0.26.6,@sentropic/mcp-auth@0.2.1,@sentropic/auth-hono@0.17.0,@sentropic/artifacts@0.2.0,jose@5.10.0,@sentropic/comments@0.3.1,@sentropic/engram@0.36.0,@sentropic/auth-ui@0.9.0,@sentropic/design-system-svelte@0.34.75,@sentropic/chat-core@0.3.7';
 
-test('cluster-mesh qualification installs every declared optional Sentropic peer', () => {
+test('cluster-mesh qualification installs all optional Sentropic peers except the unpublished Bash peer', () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(root, 'packages/cluster-mesh/package.json'), 'utf8'));
+  // Remove this exception and add Bash to all three tuples when 0.1.0 is published.
+  const unpublishedPeer = '@sentropic/bash';
+  assert.equal(manifest.peerDependencies[unpublishedPeer], '0.1.0');
+  assert.equal(manifest.peerDependenciesMeta?.[unpublishedPeer]?.optional, true);
   const required = Object.keys(manifest.peerDependencies).filter((name) =>
-    name.startsWith('@sentropic/') && manifest.peerDependenciesMeta?.[name]?.optional);
+    name.startsWith('@sentropic/') && name !== unpublishedPeer && manifest.peerDependenciesMeta?.[name]?.optional);
   const steps = [
     { name: 'Cluster Mesh candidate install lane', run: recipe('ci-package-qualification').match(/install\) exec (.*) ;;/)?.[1] },
     jobs['publish-cluster-mesh'].steps.find((s) => s.run?.includes('make qualify-published-install PKG=')),

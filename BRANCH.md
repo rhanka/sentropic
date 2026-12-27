@@ -32,6 +32,7 @@ Join the session, the face and the hands of `stp` in one program, `cluster-mesh-
   - `packages/llm-mesh/package.json`, `packages/llm-mesh/CHANGELOG.md`, `packages/llm-gateway/package.json`, `packages/llm-gateway/CHANGELOG.md` (BR1340-EX1)
   - `packages/cluster-mesh/assets/remote-capture/gemini/gemini-extension.json`, `packages/cluster-mesh/src/memory/host-entry.ts`, `packages/cluster-mesh/src/modules/catalog.ts`, `packages/cluster-mesh/tests/modules/registry.spec.ts`, `packages/cluster-mesh/tests/workstation/package-surface.spec.ts` (BR1340-EX1)
   - `packages/cluster-mesh/packaging.mk`, `packages/cluster-mesh/tests/packaging/fixtures/selected/package.json`, `packages/cluster-mesh/tests/packaging/fixtures/selected/package-lock.json`, `packages/cluster-mesh/tests/packaging/prepare.sh`, `packages/cluster-mesh/tests/packaging/stp-chat-core.spec.ts`, `packages/cluster-mesh/tests/packaging/lock-integrity.spec.ts`, `packages/cluster-mesh/tests/packaging/check-lock-integrity.mjs` (BR1340-EX1)
+  - `api/tests/unit/gateway-package-version.test.ts`, `packages/cluster-mesh/tests/fixtures/train.ts`, `packages/remote/Makefile`, `.h2a/REPORT-STP-CI-FIX.md` (BR1340-EX2)
 - **Forbidden Paths (must not change in this branch)**:
   - `docker-compose*.yml`, `.cursor/rules/**`, `.github/**`
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
@@ -43,6 +44,7 @@ Join the session, the face and the hands of `stp` in one program, `cluster-mesh-
 
 ## Feedback Loop
 - [x] `BR1340-EX1` — Merge main and integrate stp with the current release train. Impact: release versions, package surface, runtime wiring, lock metadata, packaging fixtures and CI qualification for PR #1340. Rollback: revert the merge or the affected integration hunk before release.
+- [x] `BR1340-EX2` — Repair the remaining CI failures from the merge. Reason: stale version assertions, the unpublished optional Bash peer and missing LLM candidates in the frozen Remote install. Impact: test expectations, optional peer wiring coverage and the candidate archives shared by Remote's packed test and image build. Rollback: revert these CI repair edits together before release.
 - [x] `STPA-EX1` — `closed`: the frozen lock of the packed fixture repeats the manifest of cluster-mesh; its test asks for the new optional peer and program. Impact: test data only. Rollback: revert these lines with the manifest.
 - [ ] `STPA-EX2` — `acknowledge`: `candidateClosure` no longer follows the optional peers of a package that is itself only an optional peer. Reason: chat-core and chat-ui name each other as optional peers, so no candidate could be made. Impact: chat-core joins the 12 packages, whose order is unchanged; a cycle between required packages fails with the same message. Rollback: revert the commit.
 - [ ] `STPA-EX3` — `acknowledge`: chat-core 0.3.6 and cluster-mesh 0.50.0 everywhere the version is written, and the peer range starts at 0.3.4 (`STPA-FL21`). Reason: the bump check of the CI. Impact: numbers only, no publication from this branch; #1335 keeps 0.49.0. Rollback: revert the commit.
