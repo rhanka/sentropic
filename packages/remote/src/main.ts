@@ -3,6 +3,8 @@ import type { KeyObject } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { buildSiteLoginPolicy, createLiveAuth } from './auth/site-login-live.ts';
 import type { LiveAuth } from './auth/site-login-live.ts';
+import { PgSiteSessionRevocationStore } from './auth/site-session-revocation.ts';
+import type { SiteSessionRevocationStore } from '@sentropic/auth-hono/site-login';
 import { readFile } from 'node:fs/promises';
 import { extname, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -57,6 +59,7 @@ type Environment = Readonly<Record<string, string | undefined>>;
 
 const maxTimeboxMs = 14 * 24 * 60 * 60 * 1000;
 const pruneIntervalMs = 15 * 60 * 1000;
+const revocationPurgeIntervalMs = 5 * 60 * 1000;
 const shutdownTimeoutMs = 15_000;
 const isoUtcPattern = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/u;
 const secretRefPattern = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/u;
@@ -416,6 +419,11 @@ export interface MondayRuntimeDeps {
   readonly stepUpCeremony?: StepUpCeremonyBackend;
   readonly stepUpProofSource?: StepUpProofSource;
   readonly stepUpJtiStore?: StepUpJtiStore;
+  /**
+   * Test seam: an explicit durable revocation store beats the PostgreSQL
+   * one built from the application DSN in the live composition.
+   */
+  readonly sessionRevocationStore?: SiteSessionRevocationStore;
   readonly stepUpGate?: StepUpGatePort;
   readonly lookupApprovedKey?: Parameters<typeof createTrunkAdapter>[0]['lookup'];
   readonly controlStateStore?: ControlStateStore;
@@ -442,6 +450,8 @@ export interface MondayRemoteRuntime {
   readonly trunk: TrunkAdapter;
   readonly audit: BrokerAudit;
   readonly controlState: ControlStateStore;
+  /** The effective durable revocation store, when the live composition has one. */
+  readonly sessionRevocationStore?: SiteSessionRevocationStore;
   start(): Promise<{ readonly publicPort: number; readonly healthPort: number }>;
   stop(): Promise<void>;
 }
@@ -491,9 +501,13 @@ export function createMondayRemoteRuntime(
     },
   });
 
-  const dbConnectionString = !deps.stepUpJtiStore || !deps.controlStateStore
+  const needsRevocationDb = deps.useLiveAuth === true && deps.sessionRevocationStore === undefined;
+  const dbConnectionString = !deps.stepUpJtiStore || !deps.controlStateStore || needsRevocationDb
     ? readSecretFile(credentialFile('REMOTE_DB_URL_REF'), readCredential)
     : undefined;
+  if (needsRevocationDb && !dbConnectionString) {
+    throw new Error('Remote live auth requires a session revocation database');
+  }
 
   const jtiStore = deps.stepUpJtiStore ?? new PgStepUpJtiStore({
     connectionString: dbConnectionString,
@@ -506,6 +520,10 @@ export function createMondayRemoteRuntime(
     now: () => clock.now(),
     log,
   });
+  const revocationPgStore = needsRevocationDb
+    ? new PgSiteSessionRevocationStore({ connectionString: dbConnectionString, log })
+    : undefined;
+  const revocationStore = deps.sessionRevocationStore ?? revocationPgStore;
   // BLOCKER-5: production replaces the three placeholders at this composition
   // root with the pinned `@sentropic/auth-hono` backends. The JTI store
   // above doubles as the library's `stepUpJtiStore`, so both sides share one
@@ -551,6 +569,14 @@ export function createMondayRemoteRuntime(
       allowedUserIds: config.auth.allowedUserIds,
       allowedStepUpReturnPaths: config.auth.allowedStepUpReturnPaths,
       stepUpJtiStore: libraryJtiStore,
+      ...(revocationStore === undefined ? {} : { sessionRevocationStore: revocationStore }),
+      // The library verifies the cookie and tears down local state even
+      // when durable logout must be retried.
+      onLogout: (siteSessionId, session) => {
+        if (session.meshId !== config.base.meshId || session.tenantId !== config.tenantId ||
+            session.userId !== config.ownerUserId) return;
+        server.logout(siteSessionId, session.expiresAt);
+      },
       maxStepUpProofAgeSeconds: config.base.maxStepUpProofAge,
       now: () => clock.now(),
     }));
@@ -839,10 +865,8 @@ export function createMondayRemoteRuntime(
     tenantId: config.tenantId,
     ownerUserId: config.ownerUserId,
     audit,
-    onLogout: (siteSessionId, expiresAt) => {
-      liveAuth?.forgetSession(siteSessionId);
-      server.logout(siteSessionId, expiresAt);
-    },
+    // The live backend already runs the library's verified logout hook.
+    onLogout: liveAuth ? undefined : (siteSessionId, expiresAt) => server.logout(siteSessionId, expiresAt),
     kill: async ({ orderId, revokeKey, siteSessionId }): Promise<KillWireResult> => {
       const prior = controlState.receipt?.(orderId);
       let workstationAcked = false;
@@ -896,20 +920,23 @@ export function createMondayRemoteRuntime(
     database: {
       // Review #8: verify real table presence via to_regclass(), not SELECT 1.
       schemaCompatible: async () => {
-        const [jtiOk, ctlOk, enrollmentOk, workspacesOk] = await Promise.all([
+        const [jtiOk, ctlOk, enrollmentOk, workspacesOk, revocationOk] = await Promise.all([
           Promise.resolve(jtiStore.schemaCompatible ? jtiStore.schemaCompatible() : jtiStore.isReady()),
           Promise.resolve(controlState.schemaCompatible()),
           enrollment?.schemaCompatible() ?? true,
           workspaceAuthority?.schemaCompatible() ?? true,
+          revocationPgStore?.schemaCompatible() ?? true,
         ]);
-        return jtiOk === true && ctlOk === true && enrollmentOk === true && workspacesOk === true;
+        return jtiOk === true && ctlOk === true && enrollmentOk === true && workspacesOk === true &&
+          revocationOk === true;
       },
       isReady: async () => {
-        const [jtiOk, ctlOk] = await Promise.all([
+        const [jtiOk, ctlOk, revocationOk] = await Promise.all([
           Promise.resolve(jtiStore.isReady()),
           Promise.resolve(controlState.isReady()),
+          revocationPgStore?.isReady() ?? true,
         ]);
-        return jtiOk === true && ctlOk === true;
+        return jtiOk === true && ctlOk === true && revocationOk === true;
       },
     },
     audit: {
@@ -1083,6 +1110,7 @@ export function createMondayRemoteRuntime(
   mountStaticUi(app, config.uiDistDir, config.base.publicOrigin, siteLogin);
 
   let pruneTimer: ReturnType<typeof setInterval> | undefined;
+  let purgeTimer: ReturnType<typeof setInterval> | undefined;
   let sweepTimer: ReturnType<typeof setInterval> | undefined;
   let stopped: Promise<void> | undefined;
   let retryClaim: ReturnType<typeof setTimeout> | undefined;
@@ -1111,6 +1139,7 @@ export function createMondayRemoteRuntime(
     trunk,
     audit,
     controlState,
+    sessionRevocationStore: revocationStore,
     async start() {
       // The joint worker reports listening as soon as start resolves. Never
       // put an enrollment, lease or journal round trip on that path.
@@ -1123,6 +1152,20 @@ export function createMondayRemoteRuntime(
           void jtiStore.pruneExpired?.().catch(() => undefined);
         }, pruneIntervalMs);
         pruneTimer.unref();
+      }
+      if (revocationPgStore) {
+        // Host maintenance: drop revocations past the cookie expiry
+        // (minus the bounded clock skew) so the table stays bounded.
+        // A failed purge only delays cleanup; reads fail closed on
+        // their own store errors.
+        const purgeStore = revocationPgStore;
+        const purgeRevocations = () => {
+          void purgeStore.purgeExpired(clock.now())
+            .catch(() => log('Remote session-revocation purge failed'));
+        };
+        purgeRevocations();
+        purgeTimer = setInterval(purgeRevocations, revocationPurgeIntervalMs);
+        purgeTimer.unref();
       }
       // §4.3.2: the 1 s active deadline sweep, second line behind per-lease
       // timers — plus the clock-continuity check: clock uncertainty fences the
@@ -1144,6 +1187,10 @@ export function createMondayRemoteRuntime(
         if (pruneTimer) {
           clearInterval(pruneTimer);
           pruneTimer = undefined;
+        }
+        if (purgeTimer) {
+          clearInterval(purgeTimer);
+          purgeTimer = undefined;
         }
         if (sweepTimer) {
           clearInterval(sweepTimer);
@@ -1196,7 +1243,7 @@ export function createMondayRemoteRuntime(
         await jtiStore.close?.();
         await controlState.close?.();
         await brokerGeneration.close();
-      })();
+      })().finally(() => revocationPgStore?.close());
       return stopped;
     },
   };

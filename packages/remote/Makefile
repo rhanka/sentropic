@@ -58,7 +58,7 @@ REMOTE_PAGE = $(REMOTE_PAGE_VERIFY); mkdir -p node_modules/@sentropic/chat-ui; \
 REMOTE_STANDALONE = $(REMOTE_SERVER_TOOLS); $(REMOTE_PAGE)
 REMOTE_SERVER_TOOLS = set -eu; mkdir /work/pkg; tar -C "$$pkg" --exclude=./node_modules -cf - . | tar -C /work/pkg -xf -; cd /work/pkg; \
 	npm ci --no-audit --no-fund --loglevel=error >/dev/null; mesh=/cluster-mesh; $(REMOTE_BRIDGE_SOURCES); \
-	mkdir .auth; cp -R /auth-hono/dist /auth-hono/package.json .auth/; rm -rf node_modules/@sentropic/auth-hono; ln -s ../../.auth node_modules/@sentropic/auth-hono
+	mkdir .auth; cp -R /auth-hono/dist /auth-hono/package.json /auth-hono/assets .auth/; rm -rf node_modules/@sentropic/auth-hono; ln -s ../../.auth node_modules/@sentropic/auth-hono
 # The bridge uses type stripping. Emit the pinned trunk entry point and declarations
 # in scratch space. The mesh package gates typecheck it and packed Remote consumes
 # the same commit through the real public export without this source condition.
@@ -172,12 +172,12 @@ REMOTE_MANIFEST_TESTS += tests/joint-manifests.test.ts
 # Suites that read the repository outside this package. Their name does not match
 # the package test glob, so the three installation topologies never select them.
 REMOTE_REPOSITORY_TESTS := tests/repository/ci-workflow.repo-test.ts
-REMOTE_DB_TESTS := tests/audit-pg.test.ts tests/step-up-pg.test.ts tests/control-state-schema-pg.test.ts tests/migration-job-pg.test.ts tests/migration-job-heartbeat-pg.test.ts tests/migration-job-linkquery-pg.test.ts
+REMOTE_DB_TESTS := tests/audit-pg.test.ts tests/step-up-pg.test.ts tests/control-state-schema-pg.test.ts tests/migration-job-pg.test.ts tests/migration-job-heartbeat-pg.test.ts tests/migration-job-linkquery-pg.test.ts tests/session-revocation-pg.test.ts
 # Node applies the timeout to the whole file. The six server crash cases
 # include a real 60 s database lock on top of the real lease waits.
 # Exact TAP pass total of the DB leg, pinned so a silently skipped suite
 # cannot read green. Update together with any test change.
-REMOTE_DB_EXPECTED_PASS := 144
+REMOTE_DB_EXPECTED_PASS := 149
 # Published workstation runners use the DB gate's locked dependencies. Verify
 # the release archives before unpacking either one into container scratch.
 REMOTE_WORKSTATIONS = for version in 0.48.3 0.48.5 0.51.0; do \

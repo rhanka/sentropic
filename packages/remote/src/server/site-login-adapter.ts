@@ -117,9 +117,11 @@ export function createSiteLoginAdapter(options: SiteLoginAdapterOptions): SiteLo
             options.audit.record('upgrade-refused');
             return new Response(null, { status: 403, headers: { 'Cache-Control': 'no-store' } });
           }
-          const session = await verifyOwnerSession(request);
-          if (session) {
-            try { options.onLogout?.(session.siteSessionId, session.expiresAt); } catch { /* Best-effort teardown. */ }
+          if (options.onLogout) {
+            const session = await verifyOwnerSession(request);
+            if (session) {
+              try { options.onLogout(session.siteSessionId, session.expiresAt); } catch { /* Best-effort teardown. */ }
+            }
           }
         }
         await next();
