@@ -242,13 +242,6 @@ async function signIn(page) {
   await page.setViewportSize(viewport);
 }
 
-async function acquire(page, shell) {
-  await openTerminal(page, shell);
-  await takeControl(page);
-  await waitStatus(page, copy.granted, 20_000);
-  await assertInput(page);
-}
-
 async function success(page) {
   const popups = [];
   const opened = (popup) => popups.push(popup);
@@ -256,12 +249,12 @@ async function success(page) {
   const [bootstrap] = await Promise.all([
     page.waitForResponse(response => new URL(response.url()).pathname ===
       '/api/v1/chat/sessions/' + encodeURIComponent(shells.main.sid) + '/bootstrap'),
-    acquire(page, shells.main),
+    observe(page, shells.main),
   ]);
   assert.equal(bootstrap.status(), 200, 'chat bootstrap must reach the authenticated API through the edge');
   assert.equal(bootstrap.headers()['sentropic-chat-protocol'], '1');
   const viewport = page.viewportSize();
-  const terminal = await page.locator('#terminal-panel').elementHandle();
+  const composer = await page.locator(field).elementHandle();
   for (const width of [1440, 1024, 390]) {
     await page.setViewportSize({ width, height: 844 });
     // The Chromium resize event and ResizeObserver run after setViewportSize resolves.
@@ -270,67 +263,53 @@ async function success(page) {
     assert.equal(await page.locator('main#main-panel').count(), 1);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
   }
-  await page.getByRole('button', { name: 'Conversation', exact: true }).click();
-  const draft = page.locator('#conversation textarea');
+  const draft = page.locator(field);
   await draft.fill('unsent local text');
-  await page.getByRole('button', { name: 'Back to the sessions', exact: true }).click();
+  await page.getByRole('button', { name: 'Portfolios and conversations', exact: true }).click();
+  await sessionRow(page, shells.main).waitFor();
   await page.keyboard.press('Escape');
-  await page.getByRole('button', { name: 'Terminal', exact: true }).click();
-  assert.ok(await terminal.evaluate(node => node === document.getElementById('terminal-panel')));
-  await page.getByRole('button', { name: 'Conversation', exact: true }).click();
+  assert.ok(await composer.evaluate(node => node === document.querySelector('#conversation textarea')));
   assert.equal(await draft.inputValue(), 'unsent local text');
-  await draft.fill('');
-  await page.getByRole('button', { name: 'Terminal', exact: true }).click();
   await page.setViewportSize(viewport);
-  await assertInput(page);
-  const input = page.locator(field);
-  await input.fill('echo RC3-PROMPT-$((40+2))');
-  await input.press('Enter');
-  await assertVisibleOutput(page, 'RC3-PROMPT-42');
-  await typeInTerminal(page, 'echo RC3-KEYS-$((40+2))');
-  await assertVisibleOutput(page, 'RC3-KEYS-42');
-  // Agent CLIs draw in 24-bit and palette colours.
-  await typeInTerminal(page, String.raw`printf '\033[38;2;255;170;80mTRUE-%s\033[0m \033[32mGREEN-%s\033[0m\n' $((40+2)) $((40+2))`);
-  await assertVisibleOutput(page, 'TRUE-42', [255, 170, 80]);
-  await assertVisibleOutput(page, 'GREEN-42', [78, 154, 6]);
+  await submit(page, shells.main, 'RC3-PROMPT', true);
+  await submit(page, shells.main, 'RC3-KEYS', false, true);
+  // Shell colours are transport data. Conversation text must contain no control sequences.
+  await draft.fill(String.raw`printf '\033[38;2;255;170;80mTRUE-%s\033[0m \033[32mGREEN-%s\033[0m\n' $((40+2)) $((40+2))`);
+  await sendButton(page).click();
+  await page.getByRole('log').getByText('TRUE-42 GREEN-42', { exact: true }).waitFor();
+  assert.doesNotMatch(await page.getByRole('log').innerText(), /\x1b/);
   page.off('popup', opened);
   assert.deepEqual(popups, [], 'the signed-in owner needs no second passkey');
-  await page.screenshot({ path: join(artifacts, 'terminal.png'), fullPage: true });
+  await page.screenshot({ path: join(artifacts, 'conversation.png'), fullPage: true });
   assert.deepEqual(policyRefusals(), [], 'the restrictive content security policy refuses nothing the page needs');
 
-  await page.getByRole('button', { name: 'Release control', exact: true }).click();
-  await waitStatus(page, copy.released, 15_000);
-  await assertNoInput(page, shells.main);
-  await closeTerminal(page);
-  assert.ok((await eventsOf('term-close', shells.main.sid)).length > 0, 'the workstation saw the terminal close');
+  await release(page, shells.main);
 }
 
 async function refusal(page) {
   await gate({ refuse: true });
-  await openTerminal(page, shells.main);
-  // The session admits the request, and the workstation can still refuse it.
-  await takeControl(page);
-  await waitStatus(page, copy.refused, 30_000);
+  await observe(page, shells.main);
+  const before = await count('term-in', shells.main);
+  const draft = page.locator(field);
+  await draft.fill('echo MUST-NOT-ARRIVE');
+  await sendButton(page).click();
+  await page.getByText('Your text was not sent. It is still in the field.').waitFor();
   assert.equal((await eventsOf('term-ctl', shells.main.sid)).at(-1).refused, true);
-  await assertNoInput(page, shells.main);
   await gate({ refuse: false });
-  await closeTerminal(page);
+  assert.equal(await draft.inputValue(), 'echo MUST-NOT-ARRIVE');
+  assert.equal(await count('term-in', shells.main), before);
+  await release(page, shells.main);
 }
 
 async function concurrentTabs(first, second) {
-  await openTerminal(first, shells.main);
-  await acquire(second, shells.grant);
-  await assertNoInput(first, shells.main);
-  await takeControl(first);
-  await waitStatus(first, copy.granted, 20_000);
-  await assertInput(first);
-  await assertInput(second);
-  await first.getByRole('button', { name: 'Release control', exact: true }).click();
-  await waitStatus(first, copy.released, 15_000);
-  await assertNoInput(first, shells.main);
-  await assertInput(second);
-  assert.equal(await statusOf(second).textContent(), copy.granted, 'releasing one tab leaves the other in control');
-  await Promise.all([closeTerminal(first), closeTerminal(second)]);
+  await observe(first, shells.main);
+  await observe(second, shells.grant);
+  await submit(second, shells.grant, 'SECOND', true);
+  await assertDraftLocal(first, shells.main);
+  await submit(first, shells.main, 'FIRST', true);
+  await release(first, shells.main);
+  await submit(second, shells.grant, 'INDEPENDENT', false);
+  await release(second, shells.grant);
 }
 
 const latch = (page) => page.locator('.remote-latch-banner');
@@ -346,7 +325,7 @@ async function recover(page, action = 'Reopen with my passkey') {
 
 async function assertStopped(page, before) {
   await latch(page).getByText(/You stopped everything/).waitFor();
-  assert.equal(await page.locator('#terminal-output textarea:enabled').count(), 0);
+  assert.equal(await page.locator('#conversation textarea:enabled, #conversation .compose button:enabled').count(), 0);
   assert.deepEqual((await gate()).events.filter(({ t }) => t === 'term-in' || t === 'term-ctl'), before);
 }
 
@@ -390,41 +369,25 @@ async function challengeExpiry(first, second) {
 
 let grantedAt;
 async function grantInstall(page) {
-  await acquire(page, shells.grant);
+  await observe(page, shells.grant);
+  await submit(page, shells.grant, 'GRANT', true);
   grantedAt = Date.now();
-  const before = (await eventsOf('term-in', shells.grant.sid)).length;
-  await typeInTerminal(page, 'echo GRANT-$((40+2))');
-  await assertVisibleOutput(page, 'GRANT-42');
-  assert.ok((await eventsOf('term-in', shells.grant.sid)).length > before, 'the grant delivers input');
 }
 
-// Control outlives the proof that opened it, and comes back in one tap after a release.
+// A grant outlives its proof. Switching shares releases it, returning only observes.
 async function controlLasts(page) {
   await sleep(ttlMs + 10_000 - (Date.now() - grantedAt));
-  assert.equal(await statusOf(page).textContent(), copy.granted);
-  await assertInput(page);
-  await typeInTerminal(page, 'echo LASTS-$((40+2))');
-  await assertVisibleOutput(page, 'LASTS-42');
+  await submit(page, shells.grant, 'LASTS', false);
   console.log(`still in control ${Math.round((Date.now() - grantedAt) / 1000)} s after the passkey`);
-
-  await page.getByRole('button', { name: 'Release control', exact: true }).click();
-  await waitStatus(page, copy.released, 15_000);
-  await assertNoInput(page, shells.grant);
   let popups = 0;
   page.on('popup', () => { popups++; });
-  await page.getByRole('button', { name: 'Take control', exact: true }).click();
-  await waitStatus(page, copy.granted, 20_000);
-  await typeInTerminal(page, 'echo AGAIN-$((40+2))');
-  await assertVisibleOutput(page, 'AGAIN-42');
-
-  await page.getByRole('button', { name: 'Release control', exact: true }).click();
-  await waitStatus(page, copy.released, 15_000);
-  await page.locator(field).fill('echo ONE-TAP-$((40+2))');
-  await page.locator('#terminal-panel').getByRole('button', { name: copy.takeSend, exact: true }).click();
-  await assertVisibleOutput(page, 'ONE-TAP-42');
-  assert.equal(await page.locator(field).inputValue(), '', 'what left does not stay in the field');
+  for (const label of ['AGAIN', 'ONE-TAP']) {
+    await release(page, shells.grant);
+    await observe(page, shells.grant);
+    await submit(page, shells.grant, label, true, label === 'AGAIN');
+  }
   assert.equal(popups, 0, 'taking control back asks for no passkey');
-  await closeTerminal(page);
+  await release(page, shells.grant);
 }
 
 // ---------------------------------------------------------------------------

@@ -49,6 +49,7 @@
 - [ ] Check real signed-in phone and full CI at integration.
 
 ## Plan / Todo (lot-based)
+- [x] Qualify composer delivery, refusal, isolated tabs, release by switching and the signed-in lease in the candidate driver.
 - [x] Read the gate's real command result in the conversation and count input and control requests.
 - [x] Expose the candidate workstation's real shell output through a per-share conversation feed in the browser gate.
 - [x] Exercise answer refusal and uncertainty, delayed grants, one-line phone layout and real touch hit testing.
