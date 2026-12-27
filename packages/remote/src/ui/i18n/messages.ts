@@ -146,12 +146,10 @@ export const messages = {
   'pane.resize': { en: 'Resize activity area', fr: 'Redimensionner la zone d’activité' },
   'pane.decisions': { en: 'Decisions', fr: 'Décisions' },
   'pane.tracking': { en: 'Tracking', fr: 'Suivi' },
-  'pane.activityTabs': { en: 'Decisions and tracking', fr: 'Décisions et suivi' },
   'pane.decisionsUnavailable': { en: 'Decisions unavailable', fr: 'Décisions indisponibles' },
   'pane.trackingUnavailable': { en: 'Tracking unavailable', fr: 'Suivi indisponible' },
   'sessions.title': { en: 'Sessions', fr: 'Sessions' },
   'sessions.close': { en: 'Close', fr: 'Fermer' },
-  'sessions.back': { en: 'Back to the sessions', fr: 'Revenir aux sessions' },
   // An empty list says why, and what to do next.
   'sessions.loading': { en: 'Loading your sessions…', fr: 'Chargement de tes sessions…' },
   'sessions.none': {
@@ -232,12 +230,6 @@ export const messages = {
   'work.out-of-tokens': { en: 'out of tokens', fr: 'jetons épuisés' },
   'work.away': { en: 'workstation away', fr: 'poste absent' },
   'pane.conversation': { en: 'Conversation', fr: 'Conversation' },
-  'pane.terminal': { en: 'Terminal', fr: 'Terminal' },
-  'pane.hideTerminal': { en: 'Hide terminal', fr: 'Masquer le terminal' },
-  'pane.terminalOnly': { en: 'Terminal only', fr: 'Terminal uniquement' },
-  // The person stayed in the terminal when the conversation came.
-  'pane.chatReady': { en: 'Conversation ready', fr: 'Conversation prête' },
-  'pane.pending': { en: '{count} pending', fr: '{count} en attente' },
 
   // A workstation that is gone. The page waits for it, and never says that it will come back: after a while it says what to do there.
   'workstation.gone': { en: 'Your workstation is not connected any more. Waiting for its return.', fr: 'Ton poste n’est plus relié. On attend son retour.' },
@@ -451,7 +443,6 @@ export const messages = {
   'chat.answer.no': { en: 'No', fr: 'Non' },
   'chat.answer.none': { en: 'Do not answer', fr: 'Ne pas répondre' },
   'chat.answer.more': { en: 'More below', fr: 'Suite plus bas' },
-  'chat.answer.others': { en: 'Open other choices on the workstation', fr: 'Voir les autres choix du poste' },
   'chat.answer.sent': { en: 'Sent…', fr: 'Envoyé…' },
   'chat.answer.applied': { en: 'Answer handed to {agent}.', fr: 'Réponse remise à {agent}.' },
   'chat.answer.refused': { en: 'This answer was not taken. Answer in the terminal.', fr: 'Cette réponse n’a pas été prise. Réponds au terminal.' },
