@@ -67,8 +67,15 @@ if (runtimes.length !== 1) throw new Error(`the pane needs one Svelte runtime, f
 const used = Object.entries(output.inputs).filter(([, { bytesInOutput }]) => bytesInOutput > 0).map(([path]) => resolve(root, path));
 const roots = new Set(used.flatMap(path => path.match(/^.*\/node_modules\/@sentropic\/(?:pane-)?design-system-svelte(?=\/)/u)?.[0] ?? []));
 const ds = JSON.parse(await readFile(join(designSystem, 'package.json'), 'utf8'));
-if (roots.size !== 1 || !roots.has(resolve(designSystem)) || ds.name !== '@sentropic/design-system-svelte' || ds.version !== '0.75.1') {
-  throw new Error('Expected one design-system-svelte 0.75.1 in the pane, found ' + [...roots].join(', '));
+// The standalone build uses Remote's exact dependency pin. Candidate qualification
+// supplies a verified archive and a matching manifest in the isolated build tree.
+const remote = JSON.parse(await readFile(join(root, '../remote/package.json'), 'utf8'));
+const pin = remote.dependencies?.['@sentropic/pane-design-system-svelte'] ??
+  remote.devDependencies?.['@sentropic/pane-design-system-svelte'];
+const expected = /^npm:@sentropic\/design-system-svelte@(\d+\.\d+\.\d+)$/u.exec(pin)?.[1];
+if (!expected || roots.size !== 1 || !roots.has(resolve(designSystem)) ||
+    ds.name !== '@sentropic/design-system-svelte' || ds.version !== expected) {
+  throw new Error(`Expected one pinned design-system-svelte (${pin}) in the pane, found ${ds.version} at ${[...roots].join(', ')}`);
 }
 console.log('Pane design system:', ...roots, ds.version);
 const styled = used.filter((path) => sheets.has(path));
