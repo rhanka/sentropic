@@ -47,3 +47,4 @@
 - [x] Prepare branch scope and local reader at 127.0.0.1:49162.
 - [x] Reuse the mockup DOM snapshot and table grid.
 - [x] Import blocks and text from 34b37c7ad7.
+- [x] Import shapes from 34b37c7ad7.
