@@ -26,6 +26,17 @@ const commentsUnavailable = (cause: string | null = null) =>
   Response.json({ code: 'comments_unavailable', cause }, { status: 503 });
 const commentsMissing = () => Response.json({ code: 'not_found' }, { status: 404 });
 
+// Escape at the HTTP boundary, after hashing. Readers get the original plain
+// text when decoding JSON, including literal markup in code review comments.
+export async function readerJson(response: Response): Promise<Response> {
+  if (!response.body || !response.headers.get('content-type')?.startsWith('application/json')) return response;
+  const headers = new Headers(response.headers);
+  headers.delete('content-length');
+  headers.set('X-Content-Type-Options', 'nosniff');
+  const text = (await response.text()).replace(/[<>&]/g, c => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
+  return new Response(text, { status: response.status, headers });
+}
+
 function cursorSecret(value: string): string {
   if (/^[0-9a-f]{64}$/i.test(value) || /^[A-Za-z0-9_-]{43}$/.test(value) || /^[A-Za-z0-9+/]{43}=$/.test(value)) return value;
   throw new Error('COMMENTS_CURSOR_KEY must encode 32 bytes in hex or base64');
@@ -186,7 +197,7 @@ export function openPagesComments<Actor>(
     const page = await authority?.open(actor, pageId, release);
     if (!page || !authority) return commentsMissing();
     if (!page.consented) return Response.json({ code: 'forbidden' }, { status: 403 });
-    return page.withContext(() => routePage(request, tail, page, authority));
+    return readerJson(await page.withContext(() => routePage(request, tail, page, authority)));
   } };
 
   // Publisher read path: the same listing routes and fetchThreads assembler the
