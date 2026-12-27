@@ -159,8 +159,8 @@ test('word measurement is bounded across the stroke even if the clock stalls', t
       createRange:()=>({setStart() {}, setEnd() {}, getClientRects() { reads++; return []; }}),
     },
   };
-  const view = {root, items:[{node,box}]};
-  assert.throws(()=>saveShape(view,'rect',[[20,60],[21,60],[21,88],[20,88]],{},undefined),/Drawing budget/);
+  const view = {root:root as Element, items:[{...cell,node:node as unknown as Element,box}]};
+  assert.throws(()=>saveShape(view,'rect',[[20,60],[21,60],[21,88],[20,88]],anchor.context),/Drawing budget/);
   assert.ok(reads>0 && reads<=8192);
 });
 
