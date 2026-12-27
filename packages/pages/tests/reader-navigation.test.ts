@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { MAX_HASH_BYTES, NAVIGATE_TYPE, destinationPath, readNavigationRequest } from '../shell/svelte/src/reader-navigation.ts';
+import { MAX_HASH_BYTES, MAX_LINK_LENGTH, NAVIGATE_TYPE, OPEN_LINK_TYPE, destinationPath, readLinkRequest, readNavigationRequest } from '../shell/svelte/src/reader-navigation.ts';
 
 const FRAME = { contentWindow: 'frame' };
 const ORIGIN = 'https://r-7.o.example';
@@ -36,6 +36,22 @@ test('wrong-source-origin-rejected', () => {
   for (const over of unbound) assert.equal(read(message('#x'), over), null);
   const foreign = ['http://r-7.o.example', 'https://r-7.o.example:8443', 'https://r-7.o.example/', 'https://R-7.O.EXAMPLE', 'https://r-7.o.example.evil', 'https://r-7.o.exampl', ''];
   for (const origin of foreign) assert.equal(read(message('#x'), { origin }), null, origin);
+});
+
+test('link-request-names-another-site-and-comes-from-the-page', () => {
+  const link = (data: unknown, over: { source?: unknown; origin?: string; frame?: unknown; reading?: boolean } = {}) => readLinkRequest(
+    { source: over.source ?? FRAME, origin: over.origin ?? ORIGIN, data },
+    { frame: 'frame' in over ? over.frame : FRAME, targetOrigin: ORIGIN, reading: over.reading ?? true }, 'o.example');
+  const ask = (url: unknown) => ({ type: OPEN_LINK_TYPE, url });
+  for (const url of ['https://outside.example/', 'http://outside.example/a?b=1#c', 'https://notes-o.example/', 'https://o.example.evil/']) assert.equal(link(ask(url)), url);
+  const outside = ask('https://outside.example/');
+  for (const over of [{ source: {} }, { origin: 'https://other.o.example' }, { frame: null }, { reading: false }]) assert.equal(link(outside, over), null, JSON.stringify(over));
+  for (const data of [{ ...outside, features: 'popup' }, { type: OPEN_LINK_TYPE }, { ...outside, type: NAVIGATE_TYPE }, [outside], null]) assert.equal(link(data), null);
+  for (const url of ['https://o.example/', 'https://o.example./', 'https://r-7.o.example/', 'https://O.example/', 'https://user@outside.example/', 'https://:pass@outside.example/',
+    'javascript:alert(1)', 'data:text/html,x', 'blob:https://outside.example/x', 'about:blank', 'file:///etc/passwd', 'mailto:a@outside.example',
+    'outside.example', '//outside.example/', ' https://outside.example/', 'https://outside.example/\n', `https://outside.example/${'a'.repeat(MAX_LINK_LENGTH)}`, 7, null]) {
+    assert.equal(link(ask(url)), null, String(url).slice(0, 60));
+  }
 });
 
 test('inherited-value-never-supplies-a-field', () => {

@@ -87,7 +87,7 @@
   - [x] Record the synthetic timings and the Git child-process boundary.
   - [x] Validate the signed central reconnect, both direct stdio transitions, and the existing election fixtures.
   - [x] Record the workstation retries and the lock-contention platform gate.
-- [ ] **Lot 6 — Lease clock after eight hours**
+- [ ] **Lot 5 — Lease clock after eight hours**
   - [x] Refresh the lease clock at each authority renewal and keep the suspend check.
   - [ ] Run the merged workstation specs and `make typecheck-cluster-mesh`.
   - [ ] Verify the branch CI and obtain the owner approval for the publication.

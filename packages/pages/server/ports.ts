@@ -32,6 +32,9 @@ export type StoredObject = { contentType: string; bytes: Uint8Array };
 /** The raw host receives only this capability, scoped to release files. */
 export interface ReleaseReaderPort {
   getFile(pageId: string, releaseId: string, path: string): Promise<StoredObject | null>;
+  /** Bytes `start..endInclusive` of a release file when the store can serve a range; absent ⇒ whole-file reads. */
+  getFileRange?(pageId: string, releaseId: string, path: string, start: number,
+    endInclusive: number): Promise<StoredObject | null>;
 }
 
 export interface SiteObjectStorePort {

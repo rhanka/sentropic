@@ -173,6 +173,24 @@ test('v0-s3 lists only the caller pages, admins list everything', async () => {
   assert.deepEqual(all.map((row) => row.id).sort(), [PAGE_ID, 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'].sort());
 });
 
+test('v0-s3 lists the newest publication first and reads one summary per page', async () => {
+  const { pages, fake } = setup();
+  const ids = [1, 2, 3].map((n) => `${n}`.repeat(8) + '-1111-4111-8111-111111111111');
+  // Page 2 was stored before the field existed: it counts from its creation date.
+  for (const [id, createdAt, lastPublishedAt] of [
+    [ids[0], '2026-11-01T10:00:00.000Z', '2026-12-20T10:00:00.000Z'],
+    [ids[1], '2026-12-10T10:00:00.000Z', undefined],
+    [ids[2], '2026-11-05T10:00:00.000Z', '2026-11-06T10:00:00.000Z'],
+  ] as const) {
+    await pages.publishPage(pageMeta({ id, createdAt, ...(lastPublishedAt && { lastPublishedAt }) }), [releaseFile('index.html', '<h1>a</h1>')]);
+  }
+  fake.ops.length = 0;
+  const rows = await pages.listPages(actor());
+  assert.deepEqual(rows.map((row) => [row.id, row.lastPublishedAt]),
+    [[ids[0], '2026-12-20T10:00:00.000Z'], [ids[1], undefined], [ids[2], '2026-11-06T10:00:00.000Z']]);
+  assert.deepEqual(fake.ops.map(({ op }) => op).sort(), ['get', 'get', 'get', 'list']);
+});
+
 test('v0-s3 getFile validates ids and paths', async () => {
   const { clients } = setup();
   assert.equal(await clients.reader.getFile(PAGE_ID, RELEASE_ID, 'index.html'), null);
