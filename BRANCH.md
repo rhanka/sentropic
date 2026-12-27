@@ -1,45 +1,55 @@
-# Fix: joint image follows the preproduction Remote image
+# Feature: Port live Pages into packages/pages
 
 ## Objective
 
-- [x] Pin the joint image to the Remote image that preproduction runs, so that the shared Pages and Remote service does not move Remote back.
+- [x] Port Pages from `49261f0795650ab9303ccb3d39e6138e052d4283` and make `packages/pages` its single source.
 
 ## Scope / Guardrails
 
-- [x] Work on `fix/joint-remote-pin`, based on main `4d2f630a6b`.
-- [x] Change the pin and the stop contract it carries, nothing else.
+- [x] Use the existing uncommitted merge in the `feat/pages-port-live` worktree.
+- [x] Leave staging, commits, pushes, and container validation to the conductor.
 
 ## Branch Scope Boundaries (MANDATORY)
 
-- [x] **Allowed Paths (implementation scope)**:
+- [x] **Allowed Paths (implementation scope)**
   - [x] `BRANCH.md`
+  - [x] `packages/pages/**`
   - [x] `apps/joint/Dockerfile`
-  - [x] `apps/joint/image.mk`
   - [x] `apps/joint/tests/image/smoke.test.ts`
-  - [x] `packages/remote/scripts/candidate-gate.sh`
-  - [x] `packages/remote/tests/interop-gate/cases.ts`
-  - [x] `packages/remote/tests/interop-verdict.test.ts`
-- [x] **Forbidden Paths (must not change in this branch)**:
+- [x] **Forbidden Paths (must not change in this branch)**
   - [x] `Makefile`
   - [x] `docker-compose*.yml`
   - [x] `.cursor/rules/**`
-- [x] **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
+  - [x] `plan/NN-BRANCH_*.md`
+- [x] **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**
+  - [x] `api/drizzle/*.sql`
   - [x] `.github/workflows/**`
 
 ## Feedback Loop
 
-- [ ] `attention`: a check that reports a joint pin older than the deployed Remote image needs the deployment repository as its reference. Follow up there.
+- [ ] Record the conductor's Pages and joint image validation results.
 
 ## Orchestration Mode (AI-selected)
 
 - [x] **Mono-branch + cherry-pick**
+  - [x] Integrate in the existing worktree with one final test cycle.
 
 ## Plan / Todo (lot-based)
 
-- [x] **Lot 1 — Pin and stop contract**
-  - [x] Pin commit `69f27f2940` with digest `sha256:7dc33401`.
-  - [x] Remove the stop contract that only the former image needed.
-  - [x] Expect each function tree at the cluster-mesh version of its own lock.
-  - [x] Run `make -f packages/remote/Makefile test-remote SCOPE=tests/interop-verdict.test.ts ENV=test-joint-pin`.
-- [ ] **Lot 2 — CI**
-  - [ ] `validate-joint` passes, including the registry check of the commit and digest, the browser gate and the workstation gate.
+- [x] **Lot 0 — Baseline and constraints**
+  - [x] Verify the active branch and read the Pages port spec and reference trees.
+- [x] **Lot 1 — Reconcile Pages**
+  - [x] Resolve the merge and audit Pages against the full live tree.
+  - [x] Preserve upload admission and connection-loss behavior, the shared header, mobile sharing, and reader locale.
+  - [x] Carry the live reader streaming, favicon, links, page ordering, and comment workflows through their production callers.
+  - [x] Preserve the standalone dependency tree and the Apache-2.0 package metadata.
+- [x] **Lot 2 — Provenance and documentation**
+  - [x] Record `LIVE_SOURCE` and label the joint image.
+  - [x] Add image checks for the source pin and the running MCP tool list.
+  - [x] Update the Pages README and deliver the conflict and parity report.
+- [ ] **Lot 3 — Conductor validation**
+  - [ ] Build, typecheck, and lint Pages with `ENV=test-pages-port-live`.
+  - [ ] Run `make -f packages/pages/Makefile test-pages-db ENV=test-pages-port-live`.
+  - [ ] Run `make -f apps/joint/Makefile build-joint-image test-joint-image ENV=test-pages-port-live`.
+  - [ ] Run the joint heap and peak image gates.
+  - [ ] Verify comment editing, deletion, reply, close, reopen, export, mobile sharing, and locale in the browser.
