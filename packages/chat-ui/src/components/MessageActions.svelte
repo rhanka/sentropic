@@ -137,7 +137,7 @@
         {/if}
       </button>
     {/if}
-    {#if available.edit}
+    {#if available.edit && (!compact || onEdit)}
       <button
         class="chat-message-action-button inline-flex items-center rounded px-1.5 py-0.5 hover:bg-slate-100"
         type="button"
