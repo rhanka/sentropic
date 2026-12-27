@@ -1,12 +1,75 @@
-import { existsSync, lstatSync, readFileSync, readdirSync, renameSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { sample, SESSION, temporaryFolder } from './fixtures.js';
+import { fixtureGrant, sample, SESSION, temporaryFolder } from './fixtures.js';
 import { checkRegistration, host, modulePath, piece, pluginPackage } from './plugin-host.js';
 
 const chunks = [piece('one '), { kind: 'thinking', text: 'PRIVATE' }, piece('two '), { kind: 'stop' }];
 const request = { index: 0, turnId: 't', model: 'test', effort: 'high', messageCount: 3 };
 
 describe('Claude Code turn.step plugin', () => {
+  it('obtains exact Linux lifetime and file evidence for the test process and a synthetic transcript', async () => {
+    const h = host();
+    const parent = temporaryFolder() + "/a 'copy";
+    const transcript = parent + '/' + SESSION + '.jsonl';
+    mkdirSync(parent);
+    writeFileSync(transcript, '');
+    const file = lstatSync(transcript, { bigint: true });
+    const stat = readFileSync('/proc/self/stat', 'utf8');
+    const procStart = stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19];
+    h.engine.process.hookEnv = async () => ({ CLAUDE_PID: String(process.pid) });
+    let probe = '';
+    h.engine.process.run = async ([command, ...args]) => {
+      try {
+        probe = execFileSync(command!, args, { encoding: 'utf8' });
+        return { exitCode: 0, stdout: probe, stderr: '' };
+      } catch (error) { probe = String(error); throw error; }
+    };
+    h.submit({ transcript_path: transcript });
+    h.ask();
+    await h.run([piece('live ')]);
+    expect(existsSync(h.file('live')), probe).toBe(true);
+    expect(h.read()).toMatchObject({ pid: process.pid, procStart, transcriptPath: transcript,
+      fileKey: [file.dev, file.ino, file.birthtimeNs].join(':') });
+  });
+
+  it('does not inspect text or permission input until a reader requests it', async () => {
+    const h = host();
+    await h.run([piece('live '), { kind: 'tool' }], undefined, 'end');
+    h.permission();
+    h.state();
+    await h.advance(0);
+    expect(h.calls).not.toContain('text');
+    expect(h.calls).not.toContain('tool_input');
+    h.ask(true);
+    await h.advance(1000);
+    expect(h.read().text).toBe('live ');
+    expect(h.read('ask').asks[0].input.command).toBe('ls');
+  });
+
+  it.each([{ transcript_path: undefined }, { session_id: 'other-session' }, { prompt_id: 'other' },
+    { agent_id: 'child' }])('passes the stream through without a matching classic hook %j', async fields => {
+    const h = host();
+    h.ask();
+    h.submit(fields);
+    expect(await h.run(chunks)).toEqual([0, 1, 2, 3]);
+    await h.advance(200);
+    expect(existsSync(h.file('live'))).toBe(false);
+    expect(h.early).toEqual([]);
+  });
+
+  it('cannot retag a stalled prefix or retry under a renewed grant', async () => {
+    const h = host();
+    h.ask();
+    h.afterWrite(() => writeFileSync(h.file('want'), 'a'.repeat(64)));
+    await h.run([piece('former '), piece('grant ')]);
+    await h.advance(200);
+    expect(h.calls).toContain('write');
+    expect(existsSync(h.file('live'))).toBe(false);
+    await h.run([piece('fresh ')]);
+    expect(h.read()).toEqual(sample('fresh ', { grant: 'a'.repeat(64) }));
+  });
+
   it('registers literal events with inline hooks and passes $ only to top-level helpers', () => {
     checkRegistration(readFileSync(modulePath, 'utf8'));
     const check = (body: string) => () => checkRegistration(`export function register(on) { ${body} }`);
@@ -365,7 +428,7 @@ describe('Claude Code turn.step plugin', () => {
       expect(h.calls).not.toContain('rename');
       expect(lstatSync(path).isSymbolicLink()).toBe(true);
       expect(h.calls).not.toContain('write');
-      expect(readFileSync(h.file('want'), 'utf8')).toBe('');
+      expect(readFileSync(h.file('want'), 'utf8')).toBe(fixtureGrant);
     }
   });
 });
