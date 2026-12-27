@@ -34,14 +34,19 @@ describe('PostgreSQL site session revocation store', () => {
     }
   });
 
-  it('upserts only the ID and expiry and keeps the longest expiry on conflict', async () => {
-    const query = vi.fn<SiteSessionRevocationPgClient['query']>().mockResolvedValue({ rows: [] });
+  it('accepts repeated revocation and preserves the first stored expiry', async () => {
+    const storedExpiries = new Map<string | number, string | number>();
+    const query = vi.fn<SiteSessionRevocationPgClient['query']>(async (sql, [id, expiry]) => {
+      expect(sql).toMatch(/^INSERT INTO site_session_revocations \(site_session_id, expires_at_ms\)\s+VALUES \(\$1, \$2\)\s+ON CONFLICT \(site_session_id\) DO NOTHING$/);
+      expect(sql).not.toMatch(/\bUPDATE\b/i);
+      if (!storedExpiries.has(id)) storedExpiries.set(id, expiry);
+      return { rows: [] };
+    });
     const store = createPostgresSiteSessionRevocationStore({ query });
-    await store.revoke('session-id', 100.5);
-    expect(query).toHaveBeenCalledExactlyOnceWith(
-      expect.stringMatching(/VALUES \(\$1, \$2\)\s+ON CONFLICT \(site_session_id\) DO UPDATE\s+SET expires_at_ms = GREATEST\(/),
-      ['session-id', 101],
-    );
+    await expect(store.revoke('session-id', 100.5)).resolves.toBeUndefined();
+    await expect(store.revoke('session-id', 200)).resolves.toBeUndefined();
+    expect(query.mock.calls.map(([, values]) => values)).toEqual([['session-id', 101], ['session-id', 200]]);
+    expect(storedExpiries.get('session-id')).toBe(101);
   });
 
   it('checks the tombstone by ID and purges only rows through the supplied cutoff', async () => {

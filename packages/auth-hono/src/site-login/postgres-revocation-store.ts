@@ -29,8 +29,7 @@ export function createPostgresSiteSessionRevocationStore(
       await query(
         `INSERT INTO site_session_revocations (site_session_id, expires_at_ms)
          VALUES ($1, $2)
-         ON CONFLICT (site_session_id) DO UPDATE
-         SET expires_at_ms = GREATEST(site_session_revocations.expires_at_ms, EXCLUDED.expires_at_ms)`,
+         ON CONFLICT (site_session_id) DO NOTHING`,
         [siteSessionId, Math.ceil(expiresAt)],
       );
     },

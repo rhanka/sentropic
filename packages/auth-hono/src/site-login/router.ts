@@ -588,6 +588,7 @@ export const createSiteLogin = (input: SiteLoginPolicy): SiteLoginHandle => {
     if (!session) return errorResponse('unauthenticated', 401);
 
     const { siteSessionId, expiresAt } = session;
+    if (!revocations && isLocallyRevoked(siteSessionId)) return errorResponse('unauthenticated', 401);
     const now = policy.now();
     for (const [id, revocation] of localRevocations) {
       if (revocation.expiresAt <= now) localRevocations.delete(id);
@@ -597,11 +598,11 @@ export const createSiteLogin = (input: SiteLoginPolicy): SiteLoginHandle => {
     localRevocations.set(siteSessionId, local);
     clearStepUpState(siteSessionId);
 
-    // Retries share local teardown and only repeat it if the hook failed.
+    // Retries share the hook result, including a timeout or failure.
     const notify = policy.onLogout;
-    const notification = local.notification ??= notify
-      ? Promise.resolve().then(() => notify(siteSessionId, session)).then(() => true, () => false)
-      : Promise.resolve(true);
+    const runHook = () => Promise.resolve().then(() => notify?.(siteSessionId, session));
+    const notification = local.notification ??= (revocations ? withStoreDeadline(runHook) : runHook())
+      .then(() => true, () => false);
     let persisted = true;
     try {
       if (revocations && !await isDurablyRevoked(siteSessionId)) {
@@ -611,7 +612,6 @@ export const createSiteLogin = (input: SiteLoginPolicy): SiteLoginHandle => {
       persisted = false;
     }
     const notified = await notification;
-    if (!notified && local.notification === notification) delete local.notification;
     if (!persisted) return errorResponse('session_revocation_unavailable', 503);
 
     const headers = {
@@ -780,9 +780,13 @@ export const createSiteLogin = (input: SiteLoginPolicy): SiteLoginHandle => {
         userId: proof.userId,
       };
       try {
-        const fresh = await withStoreDeadline(() => jtiStore.markConsumed(proof.jti, record));
+        const markConsumed = () => jtiStore.markConsumed(proof.jti, record);
+        const fresh = await (revocations ? withStoreDeadline(markConsumed) : markConsumed());
         if (!fresh) return { code: 'step-up-already-consumed', ok: false };
-        if (await isSessionRevoked(input.siteSessionId)) return { code: 'step-up-required', ok: false };
+        // Acknowledged consumption remains single-use even if no grant is issued.
+        consumedRecordOf.set(proof.jti, record);
+        proofStore.delete(proof.jti);
+        if (revocations && await isSessionRevoked(input.siteSessionId)) return { code: 'step-up-required', ok: false };
       } catch {
         // A timed-out write may still consume the proof in the store.
         return { code: 'step-up-store-unavailable', ok: false };
@@ -790,11 +794,6 @@ export const createSiteLogin = (input: SiteLoginPolicy): SiteLoginHandle => {
       if (isLocallyRevoked(input.siteSessionId)) return { code: 'step-up-required', ok: false };
       if (expiresAt <= policy.now()) return { code: 'step-up-expired', ok: false };
 
-      // Record the consumed proof by `jti` (so replays are distinguished from
-      // an absent proof) and prune it from the live store: single-use per
-      // proof. The session's 8 h cap still bounds the authorization below.
-      consumedRecordOf.set(proof.jti, record);
-      proofStore.delete(proof.jti);
       const authorization: StepUpAuthorization = {
         binding: { kind: input.binding.kind, value: input.binding.value },
         expiresAt,

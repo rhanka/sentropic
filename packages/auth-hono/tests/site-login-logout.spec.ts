@@ -97,6 +97,9 @@ describe('createSiteLogin — POST /auth/logout and authorizeWebSocket', () => {
     await expect(
       handle.readSession(new Request(`${PUBLIC_ORIGIN}/auth/session`, { headers: { cookie: `__Host-remote_session=${cookie}` } })),
     ).resolves.toBeNull();
+    const repeated = await handle.router.request('/auth/logout', { headers, method: 'POST' });
+    expect(repeated.status).toBe(401);
+    expect(logoutEvents).toHaveLength(1);
   });
 
   it('keeps the logout GET route state-free', async () => {
