@@ -9,7 +9,7 @@
  * All reads are asynchronous: a slow disk must not hold the event loop of the
  * link. Nothing here writes.
  */
-import { constants, type BigIntStats } from 'node:fs';
+import { constants } from 'node:fs';
 import { lstat, realpath, open, type FileHandle } from 'node:fs/promises';
 
 export const READ_WINDOW_BYTES = 256 * 1024;
@@ -69,7 +69,7 @@ export async function identifyFile(path: string): Promise<FileIdentity | null> {
 /** Run `use` on the file while it is still the identified one. Null: replaced or gone. */
 export async function withFile<T>(
   file: FileIdentity,
-  use: (handle: FileHandle, size: number, mtimeMs: number, info: BigIntStats) => Promise<T>,
+  use: (handle: FileHandle, size: number, mtimeMs: number) => Promise<T>,
 ): Promise<T | null> {
   let handle: FileHandle;
   try {
@@ -86,7 +86,7 @@ export async function withFile<T>(
     }
     if (Number(stat.dev) !== file.dev || Number(stat.ino) !== file.ino ||
         (file.birthtimeNs !== undefined && String(stat.birthtimeNs) !== file.birthtimeNs)) return null;
-    return await use(handle, Number(stat.size), Number(stat.mtimeMs) + Number(stat.mtimeNs % 1000000n) / 1e6, stat);
+    return await use(handle, Number(stat.size), Number(stat.mtimeMs) + Number(stat.mtimeNs % 1000000n) / 1e6);
   } finally {
     await handle.close();
   }

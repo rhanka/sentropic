@@ -3,7 +3,7 @@
 ## 0.55.3
 
 - Add a Pages stdio MCP bridge and restricted local site publishing with signed uploads.
-- Retry pinned Claude watches when session metadata changes during a read and withdraw if instability persists.
+- Re-read Claude session metadata locally when the file changes during sampling, so a concurrent rewrite can complete without interrupting an open pinned watch.
 
 ## 0.55.2
 
