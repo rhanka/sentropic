@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import {
   closeSync, constants, fstatSync, linkSync, lstatSync, openSync, readSync, unlinkSync, writeFileSync,
   type Dir, type Stats,
@@ -5,7 +6,8 @@ import {
 import { lstat, mkdir, open, opendir, unlink, type FileHandle } from 'node:fs/promises';
 import { isAbsolute } from 'node:path';
 import { LIVE_BYTES, parseLiveAsk, parseLiveText, type LiveAsk, type LiveText } from './live-text.js';
-import { readRange } from './transcript-file.js';
+import { fileKey, readRange } from './transcript-file.js';
+import type { ClaudeSource } from './claude-session.js';
 
 const directory = constants.O_DIRECTORY | constants.O_NOFOLLOW;
 const file = constants.O_NOFOLLOW | constants.O_NONBLOCK;
@@ -60,18 +62,20 @@ export async function removePrivate(path: string, expected?: Stats, links = 1): 
   } catch { return false; }
 }
 
-// An empty .want leases text only. A single '?' also requests notices.
-// Never treat an arbitrary nonempty file as consent or replace it on takeover.
-async function requestMode(path: string, info: Stats, pinnedWant?: FileHandle) {
-  if (!privateFile(info)) return;
-  if (!info.size) return 'text';
-  if (info.size !== 1) return;
+// A stable, local digest lets a step resume across a link cut but not renewal.
+const GRANT_BYTES = 64;
+async function requestMode(path: string, info: Stats, pinnedWant?: FileHandle, grant?: string) {
+  // Reap abandoned pre-upgrade markers. They never authorize a read.
+  const retired = !pinnedWant && expired(info) && info.size <= 1;
+  if (!privateFile(info) || (!retired && info.size !== GRANT_BYTES && info.size !== GRANT_BYTES + 1)) return;
   const handle = pinnedWant ?? await open(path, file | constants.O_RDONLY);
   try {
     const current = pinnedWant ? info : await handle.stat();
-    if (same(info, current) && privateFile(current) && (await readRange(handle, 0, 2)).toString() === '?') {
-      return 'notices';
-    }
+    if (!same(info, current) || !privateFile(current)) return;
+    const raw = (await readRange(handle, 0, GRANT_BYTES + 2)).toString();
+    if (retired && (raw === '' || raw === '?')) return 'expired';
+    if (raw.length !== info.size || !/^[a-f0-9]{64}\??$/.test(raw) || (grant && !raw.startsWith(grant))) return;
+    return raw.endsWith('?') ? 'notices' : 'text';
   } finally { if (!pinnedWant) await handle.close(); }
 }
 
@@ -213,7 +217,7 @@ class Request {
   #issued = false;
   #scan?: Dir;
   #nextScan = 0;
-  constructor(readonly folder: string, readonly session: string) {}
+  constructor(readonly folder: string, readonly session: string, readonly grant: string) {}
 
   get path() { return pinned(this.#dir!) + '/' + this.session; }
 
@@ -221,7 +225,7 @@ class Request {
     if (!this.#want || !this.#dir || !owned(await this.#dir.stat(), 0o700)) return null;
     const info = await this.#want.stat();
     const path = this.path + '.want';
-    if (!await requestMode(path, info, this.#want)) return null;
+    if (!await requestMode(path, info, this.#want, this.grant)) return null;
     const entry = await lookup(path);
     return entry && same(entry, info) && entry.size === info.size ? info : null;
   }
@@ -230,7 +234,7 @@ class Request {
     if (!this.#want) return;
     const current = await this.current();
     if (this.notices) return;
-    if (current?.size) await this.#want.truncate(0);
+    if (current && current.size > GRANT_BYTES) await this.#want.truncate(GRANT_BYTES);
     await removeOrphanAsk(this.path);
   }
 
@@ -274,22 +278,23 @@ class Request {
       if (!this.users) return;
       this.#want = await open(path, file | constants.O_CREAT | constants.O_EXCL | constants.O_RDWR, 0o600);
       this.#issued = true;
+      await this.#want.writeFile(this.grant + (this.notices ? '?' : ''));
       current = await this.current();
       if (!current) return;
     }
     if (this.users && this.#want) {
-      if (this.notices && !current.size) await this.#want.write('?', 0);
-      if (!this.notices && current.size) await this.dropNotices();
+      if (this.notices && current.size === GRANT_BYTES) await this.#want.write('?', GRANT_BYTES);
+      if (!this.notices && current.size > GRANT_BYTES) await this.dropNotices();
       const now = new Date();
       await this.#want.utimes(now, now);
       await this.#sweep(this.#dir);
     }
   }
 
-  async read<T>(suffix: '.live' | '.ask', parse: (bytes: Buffer, session: string) => T | null): Promise<T | null> {
+  async read<T extends LiveText | LiveAsk>(suffix: '.live' | '.ask', parse: (bytes: Buffer, session: string) => T | null): Promise<T | null> {
     try {
       const want = await this.current();
-      if (!want || expired(want) || (suffix === '.ask' && !want.size)) return null;
+      if (!want || expired(want) || (suffix === '.ask' && want.size === GRANT_BYTES)) return null;
       const path = this.path + suffix;
       const handle = await open(path, file | constants.O_RDONLY);
       try {
@@ -300,9 +305,10 @@ class Request {
         if (!entry || !privateFile(entry) || !same(entry, info) || entry.mtimeMs !== info.mtimeMs) return null;
         const current = await this.current();
         const value = data.length === info.size && current && same(current, want) && !expired(current) &&
-          (suffix !== '.ask' || current.size === 1)
+          (suffix !== '.ask' || current.size === GRANT_BYTES + 1)
           ? parse(data, this.session) : null;
-        if (suffix === '.ask' && value && typeof value === 'object') this.#readings.set(value, info);
+        if (value?.grant !== this.grant) return null;
+        if (suffix === '.ask') this.#readings.set(value, info);
         return value;
       } finally { await handle.close(); }
     } catch { return null; }
@@ -315,11 +321,11 @@ class Request {
     // All readers share this guard, including after an unproved handoff.
     if (this.#published === id) return 'already-answered';
     try {
-      const marker = Buffer.alloc(1);
+      const marker = Buffer.alloc(GRANT_BYTES + 1);
       const want = lstatSync(this.path + '.want');
       const latest = lstatSync(this.path + '.ask');
-      if (!privateFile(want) || expired(want) || !same(want, fstatSync(this.#want.fd)) || want.size !== 1 ||
-          readSync(this.#want.fd, marker, 0, 1, 0) !== 1 || marker.toString() !== '?' ||
+      if (!privateFile(want) || expired(want) || !same(want, fstatSync(this.#want.fd)) || want.size !== marker.length ||
+          readSync(this.#want.fd, marker, 0, marker.length, 0) !== marker.length || marker.toString() !== this.grant + '?' ||
           !privateFile(latest) || !same(reading, latest) || latest.ctimeMs !== reading.ctimeMs ||
           latest.size !== reading.size || !owned(fstatSync(this.#dir.fd), 0o700)) return 'stale-request';
       if (!answersEnabled(pinned(this.#dir))) return 'stale-request';
@@ -374,10 +380,15 @@ export class LiveTextFiles {
     await Promise.all([...this.#requests.values()].map(request => request.pending));
   }
 
-  follow(session: string, notices = false): LiveReader {
-    const safe = sessionId.test(session);
-    const request = this.#requests.get(session) ?? new Request(safe ? this.#folder : '', session);
-    this.#requests.set(session, request);
+  follow(source: ClaudeSource, identity: string, notices = false): LiveReader {
+    const { sessionId: session, pid, procStart, transcript } = source;
+    const grant = createHash('sha256').update(identity).digest('hex');
+    const key = session + ':' + grant;
+    const safe = sessionId.test(session) && identity && transcript;
+    const request = this.#requests.get(key) ?? new Request(safe ? this.#folder : '', session, grant);
+    this.#requests.set(key, request);
+    const matches = (value: LiveText | LiveAsk | null) => value && transcript && value.pid === pid &&
+      value.procStart === procStart && value.transcriptPath === transcript.path && value.fileKey === fileKey(transcript);
     request.users++;
     if (notices) request.notices++;
     let closed = false;
@@ -388,20 +399,20 @@ export class LiveTextFiles {
       },
       read: async () => {
         const value = closed ? null : await request.read('.live', parseLiveText);
-        return closed ? null : value;
+        return !closed && matches(value) ? value : null;
       },
       readAsk: async () => {
         const value = closed || !notices ? null : await request.read('.ask', parseLiveAsk);
-        return closed ? null : value;
+        return !closed && matches(value) ? value : null;
       },
-      publish: (ask, id, body) => closed || !notices ? 'stale-request' : request.publish(ask, id, body),
+      publish: (ask, id, body) => closed || !notices || !matches(ask) ? 'stale-request' : request.publish(ask, id, body),
       close: () => {
         if (closed) return request.pending;
         closed = true;
         if (notices) request.notices--;
         if (--request.users === 0) {
           request.pending = request.pending.then(() => request.stop()).catch(() => {}).then(() => {
-            if (!request.users && this.#requests.get(session) === request) this.#requests.delete(session);
+            if (!request.users && this.#requests.get(key) === request) this.#requests.delete(key);
           });
         } else if (notices && !request.notices) {
           request.pending = request.pending.then(() => request.dropNotices()).catch(() => {});

@@ -982,7 +982,7 @@ jobs:
             @types/node hono@4.13.17 toml-eslint-parser@0.10.1 typescript@5.4.5 vitest@4.1.12 \
             @modelcontextprotocol/sdk@1.32.1 >/dev/null
           mkdir -p "$tmp/pkg"
-          cp -R packages/cluster-mesh/src packages/cluster-mesh/tests packages/cluster-mesh/scripts packages/cluster-mesh/package.json \
+          cp -R packages/cluster-mesh/src packages/cluster-mesh/tests packages/cluster-mesh/scripts packages/cluster-mesh/assets packages/cluster-mesh/package.json \
             packages/cluster-mesh/vitest.config.ts packages/cluster-mesh/tsconfig.json "$tmp/pkg/"
           ln -s "$tmp/tools/node_modules" "$tmp/pkg/node_modules"
           (
@@ -1045,7 +1045,7 @@ jobs:
             @types/node hono@4.13.17 toml-eslint-parser@0.10.1 typescript@5.4.5 vitest@4.1.12 \
             @modelcontextprotocol/sdk@1.32.1 >/dev/null
           mkdir -p "$tmp/pkg"
-          cp -R packages/cluster-mesh/src packages/cluster-mesh/tests packages/cluster-mesh/scripts packages/cluster-mesh/package.json \
+          cp -R packages/cluster-mesh/src packages/cluster-mesh/tests packages/cluster-mesh/scripts packages/cluster-mesh/assets packages/cluster-mesh/package.json \
             packages/cluster-mesh/vitest.config.ts packages/cluster-mesh/tsconfig.json "$tmp/pkg/"
           ln -s "$tmp/tools/node_modules" "$tmp/pkg/node_modules"
           (

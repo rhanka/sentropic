@@ -4,10 +4,18 @@ import { HIDDEN, screened } from './masking.js';
 import { extractText } from './wire-text.js';
 
 export const LIVE_BYTES = 65_536;
-export interface LiveText {
+interface Publication {
   v: 1;
   source: 'claude-code';
   session: string;
+  pid: number;
+  procStart: string;
+  transcriptPath: string;
+  fileKey: string;
+  grant: string;
+}
+
+export interface LiveText extends Publication {
   prompt: string;
   step: number;
   attempt: number;
@@ -16,24 +24,26 @@ export interface LiveText {
   end?: true;
 }
 
-export interface LiveAsk {
-  v: 1;
-  source: 'claude-code';
-  session: string;
-  pid?: number;
+export interface LiveAsk extends Publication {
   since: number;
   at: number;
   asks: unknown[];
 }
 
-const keys = new Set(['v', 'source', 'session', 'prompt', 'step', 'attempt', 'block', 'text', 'end']);
-const askKeys = new Set(['v', 'source', 'session', 'pid', 'since', 'at', 'asks']);
+const common = ['v', 'source', 'session', 'pid', 'procStart', 'transcriptPath', 'fileKey', 'grant'];
+const keys = new Set([...common, 'prompt', 'step', 'attempt', 'block', 'text', 'end']);
+const askKeys = new Set([...common, 'since', 'at', 'asks']);
 
 function envelope(bytes: Buffer, session: string, allowed: Set<string>) {
   if (!bytes.length || bytes.length > LIVE_BYTES) return null;
   try {
     const value = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
     if (value.v !== 1 || value.source !== 'claude-code' || value.session !== session ||
+        !Number.isSafeInteger(value.pid) || value.pid < 2 ||
+        typeof value.procStart !== 'string' || !/^\d+$/.test(value.procStart) ||
+        typeof value.transcriptPath !== 'string' || !value.transcriptPath.startsWith('/') ||
+        typeof value.fileKey !== 'string' || !/^\d+:\d+:\d+$/.test(value.fileKey) ||
+        typeof value.grant !== 'string' || !/^[a-f0-9]{64}$/.test(value.grant) ||
         Object.keys(value).some(key => !allowed.has(key))) return null;
     return value;
   } catch { return null; }
@@ -51,7 +61,6 @@ export function parseLiveText(bytes: Buffer, session: string): LiveText | null {
 export function parseLiveAsk(bytes: Buffer, session: string): LiveAsk | null {
   const value = envelope(bytes, session, askKeys);
   if (!value || !Number.isSafeInteger(value.since) || value.since <= 0 ||
-      ('pid' in value && (!Number.isSafeInteger(value.pid) || value.pid <= 1)) ||
       !Number.isSafeInteger(value.at) || value.at < value.since || !Array.isArray(value.asks)) return null;
   return value;
 }

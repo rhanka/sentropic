@@ -4,6 +4,13 @@
 
 - Add a Pages stdio MCP bridge and restricted local site publishing with signed uploads.
 
+## 0.55.2
+
+- Bind Remote conversation consent to the selected tool and source. Require a current matching owner for live reads of a pinned Claude conversation.
+- Ship opt-in capture witnesses for Gemini, Antigravity, Muse and OpenCode. Structured capture requires a verified installed capability and witness.
+- Keep the verified capture source stable across grant renewal, and reset the old grant’s prompt, spool and read leases.
+- Bound detached witness work and apply Muse loss markers only to verified main-session hooks.
+
 ## 0.55.1
 
 - Relicense the package under Apache-2.0 and include the release notice.

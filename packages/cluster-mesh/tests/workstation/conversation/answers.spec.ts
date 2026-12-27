@@ -4,7 +4,7 @@ import { expect, it, vi } from 'vitest';
 import { trunkRecordJcsBytes, type SxPermission } from '../../../src/trunk/index.js';
 import { details } from '../../../src/workstation/conversation/approval.js';
 import { shared, until } from './broker.js';
-import { answer, SESSION, user } from './fixtures.js';
+import { answer, liveProof, SESSION, user } from './fixtures.js';
 import { waiting } from './poll.js';
 
 const examples = JSON.parse(readFileSync(new URL('../../fixtures/ANSWER-EXAMPLES.json', import.meta.url), 'utf8'));
@@ -373,7 +373,7 @@ it('8,192 bytes leave with an id, 8,193 without, and the other terminal stays co
     await until(() => events().length === 5);
     const base = join(claude.env.HOME, '.config', 'sentropic', 'live-text', SESSION);
     await until(() => existsSync(base + '.want'));
-    writeFileSync(base + '.part', JSON.stringify({ ...cards.write.ask, pid: claude.pid, session: SESSION, at, since: at,
+    writeFileSync(base + '.part', JSON.stringify({ ...cards.write.ask, ...liveProof(claude), session: SESSION, at, since: at,
       asks: [{ ...request('write'), id, input: { file_path: '/work/big.txt', content } }] }), { mode: 0o600 });
     renameSync(base + '.part', base + '.ask');
     await until(() => events().length === 6);

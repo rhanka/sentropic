@@ -90,14 +90,18 @@ export class Broker {
   }
 }
 
-export async function shared(agreed: boolean | 'terminal', initial: string | { name: string; status: string } = 'demo',
+export async function shared(agreed: boolean | 'terminal',
+  initial: string | { name: string; status: string; pinnedAnonymous?: boolean } = 'demo',
   readBootMs?: () => number, workstation?: string,
   withRunner: boolean | TerminalControlPort = false, returned?: 'same' | 'moved' | 'renamed') {
   const port = typeof withRunner === 'object' ? withRunner : undefined;
-  const session = typeof initial === 'string' ? { name: initial } : initial;
+  const session = typeof initial === 'string' ? { name: initial, pinnedAnonymous: false } : initial;
   const claude = fakeClaude([aiTitle(session.name), user('u1', 'question'), answer('a1', 'answer'), turnEnd('e1')]);
   claude.setSession(session);
   const sandbox = createRemoteAgentSandbox();
+  // The pong anchor resolves the process runtime directory, unlike the keyring.
+  vi.stubEnv('XDG_RUNTIME_DIR', sandbox.env.XDG_RUNTIME_DIR);
+  cleanups.push(() => vi.unstubAllEnvs());
   cleanups.push(() => sandbox.dispose());
   // This folder can have the inode of the one just removed. Let the last sender of the test before it end.
   await until(() => drainHandoffs(sandbox.root, 'check'));
@@ -120,16 +124,27 @@ export async function shared(agreed: boolean | 'terminal', initial: string | { n
   const armed = returned && armRemote(sandbox.env, () => ({ root: sandbox.root, configDir: sandbox.configDir,
     clusterId: 'demo', pairing: '0'.repeat(64) }));
   const selected = () => !!armed && stillSelected(armed, sandbox.env);
-  if (returned) {
+  let proof: string | undefined;
+  if (returned || session.pinnedAnonymous) {
     chmodSync(claude.path, 0o600); // Claude writes a private file
-    const proof = await claudeProof(native, claude.env, pid => findClaudeSession(pid, claude));
+    proof = await claudeProof(native, claude.env, pid => findClaudeSession(pid, claude));
     expect(proof).toBeDefined();
+  }
+  if (returned) {
     share({ claudeProof: proof, ...(returned === 'renamed' && { sid: nativeCatalogueSid('old') }),
       ...(returned === 'moved' && { incarnation: 'i0' }) });
   }
-  const catalogue = createCatalogueProjector({ root: sandbox.root, ...where, readPresences: () => presences as never,
+  const cliPresence = { sessionId: 'main', host: 'claude', state: 'running',
+    launchContext: { nativePty: { session: native.id } } };
+  const findConversation = vi.fn((pid: number, prior?: Parameters<typeof findClaudeSession>[2]) =>
+    findClaudeSession(pid, claude, prior));
+  const findSession = vi.fn((pid: number) => findClaudeSession(pid, claude));
+  const onClose = vi.fn();
+  const catalogue = createCatalogueProjector({ root: sandbox.root, ...where,
+    readPresences: () => (presences.length ? presences.map(item => ({ host: 'claude', ...item })) :
+      session.pinnedAnonymous ? [] : [cliPresence]) as never,
     clock: { now: catalogueNow, setTimeout, clearTimeout: timer => clearTimeout(timer as NodeJS.Timeout) },
-    pollIntervalMs: 25, findConversation: (pid, prior) => findClaudeSession(pid, claude, prior), readNativeInventory,
+    pollIntervalMs: 25, findConversation, readNativeInventory,
     ...(returned && { automatic: { selected, withheld() {} } }) });
   const replay = {
     chunks: [] as { seq: number; data: string }[],
@@ -147,7 +162,7 @@ export async function shared(agreed: boolean | 'terminal', initial: string | { n
           return { ...native, state: { ...native }, chunks: replay.chunks.filter(c => c.seq > after), gap };
         }, resize: () => { replay.resizes++; }, close: () => undefined }) as never,
       conversation: createConversationModule({ env: claude.env, intervalMs: 5, readBootMs: readBootMs ?? (() => 100_000),
-        findSession: pid => findClaudeSession(pid, claude) }),
+        findSession, onClose }),
     },
   } as never);
   const broker = new Broker(!!withRunner);
@@ -175,7 +190,7 @@ export async function shared(agreed: boolean | 'terminal', initial: string | { n
   cleanups.push(() => { (runner ?? client).stop('test'); effects.dispose(); });
   if (!runner) client.start();
   // A fresh runner intentionally forgets every earlier opt-in.
-  const given = returned ? undefined : share();
+  const given = returned ? undefined : share({ claudeProof: proof });
   const revision = () => given ?? readShareOptIn({ ...where, sid })!.shareRevision;
   const attach = async () => {
     await until(() => client.getState() === 'ready');
@@ -191,5 +206,5 @@ export async function shared(agreed: boolean | 'terminal', initial: string | { n
   const watch = (producer: string | null = null, afterCliSeq = 0) => broker.say({ t: 'x-sx-watch', ch: 2, sid, producer, afterCliSeq,
     receivedThroughSeq: 0, receivedThroughBytes: 0, sendLimitSeq: 8, sendLimitBytes: 131_072 });
   return { broker, claude, client, sid, where, watch, native, replay, presences, catalogue, catalogueNow, readNativeInventory, runner, attach, bridge: effects.bridge,
-    root: sandbox.root, revision: revision(), contract: options.contract!, onAudit };
+    root: sandbox.root, revision: revision(), contract: options.contract!, onAudit, findConversation, findSession, onClose };
 }
