@@ -57,7 +57,7 @@ const LST2_BATCH_SIZE = 8;
 // `ui` binding on PAGE and carries no secondary binding. Anything else (including
 // structurally broken heads) hides the whole thread without throwing; the
 // annotation body is never consulted on read.
-function sectionOf(annotation: AnnotationHead | null, ownPage: ReturnType<typeof pageResource>): string | null {
+export function sectionOf(annotation: AnnotationHead | null, ownPage: ReturnType<typeof pageResource>): string | null {
   if (!annotation || !Array.isArray(annotation.secondary) || annotation.secondary.length !== 0) return null;
   if (!Array.isArray(annotation.visualAnchors) || annotation.visualAnchors.length !== 1) return null;
   const anchor = annotation.visualAnchors[0]?.anchor;
@@ -65,7 +65,7 @@ function sectionOf(annotation: AnnotationHead | null, ownPage: ReturnType<typeof
   return anchor.surfaceKey;
 }
 
-function renderVersionOf(annotation: AnnotationHead): string | null {
+export function renderVersionOf(annotation: AnnotationHead): string | null {
   const version = (annotation.visualAnchors[0]?.anchor as { renderVersion?: unknown } | undefined)?.renderVersion;
   return typeof version === 'string' ? version : null;
 }

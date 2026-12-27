@@ -1,9 +1,15 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { defaultTreeAdapter, parse } from 'parse5';
+import { defaultTreeAdapter, parse, type DefaultTreeAdapterTypes } from 'parse5';
 import { publishedIcon } from '../server/favicon.ts';
-import { injectReaderAgent } from '../server/router.ts';
+import { MAX_PREFIX, parseHeadPrefix } from '../server/head-prefix.ts';
+import { readerAgentInsertion } from '../server/router.ts';
+import { insertedBody } from '../server/stream.ts';
 const tag = '<script defer src="/_reader/agent.js"></script>';
+function injectReaderAgent(bytes: Buffer) {
+  const { offset, bytes: unit } = readerAgentInsertion(bytes);
+  return Buffer.concat([bytes.subarray(0, offset), unit, bytes.subarray(offset)]);
+}
 // Verbatim pre-fix injectReaderAgent, for full-parse offset equivalence.
 function injectOld(bytes: Buffer) {
   const prefix = bytes.subarray(0, 3).toString('hex');
@@ -20,6 +26,8 @@ function injectOld(bytes: Buffer) {
   const unit = Buffer.from(tag, utf16 ? 'utf16le' : 'ascii'); if (utf16 === 'utf-16be') unit.swap16();
   return Buffer.concat([bytes.subarray(0, offset), unit, bytes.subarray(offset)]);
 }
+const policy = '<meta http-equiv="Content-Security-Policy" content="script-src \'nonce-own\'">';
+// Unchanged expectations: a head known within the first 64 KiB gives the position of the full parse.
 // Edge corpus: fake </head>/<body> in scripts, styles, titles, comments, attributes; implicit heads; templates.
 const corpus = [
   '<!doctype html><head><title>t</title></head><body>x</body>', '<head><script>const t="</head>";</script></head><p>x', '<head><!-- </head> --></head><p>x',
@@ -42,7 +50,18 @@ const corpus = [
   '<head><script><!--<script></script></script></head><p>y', '<head><script>var s="<!--<script>";</script></head><p>y', '<head><meta content=a"b><title>t</title></head><p>x',
   "<head data-x=a'b><title>t</title></head><p>x", '<head><meta content=a"></head>"><title>t</title></head><p>x', '<head><template><svg><foreignObject><p>x</p></foreignObject></svg></template></head><p>y',
   '<head><template><math><annotation-xml encoding="text/html"><p></head></p></annotation-xml></math></template></head><p>y', '<head><template><svg><script>a</head></script></svg></template></head><p>y',
-  '<head><!--' + 'x'.repeat(70_000) + '--></head><p>y', '<head><title>t</title><body><p>x</p>' + 'z'.repeat(70_000),
+  '<head><title>t</title><body><p>x</p>' + 'z'.repeat(70_000),
+  `<head>${policy}<title>t</title></head><p>x`, `<head>${policy}<p>x`, `<head>${policy}<body>${'z'.repeat(70_000)}`, `<head>${policy}<p>${'z'.repeat(70_000)}`,
+];
+// 64 KiB fallback expectations: the head goes on beyond the window, so the full parse is not followed.
+// Each page is given as what precedes the tag and what follows it.
+const long = `<script>/*${'x'.repeat(70_000)}*/</script>`;
+const fallback = [
+  ['<head>', `<!--${'x'.repeat(70_000)}--></head><p>y`], ['<!doctype html><html lang="fr"><head data-x="a">', `<title>t</title>${long}</head><p>y`],
+  [`<head><title>t</title>${policy}`, `${long}</head><p>y`],
+  [`<head>${policy}<title>t</title><META CONTENT="img-src *" HTTP-EQUIV=" content-security-policy ">`, `<style>a{}</style>${long}</head><p>y`],
+  ['<head>', `<meta http-equiv="refresh" content="9">${long}${policy}</head><p>y`],
+  ['<!doctype html>', `<title>t</title>${long}<p>y`], ['', `<!--${'x'.repeat(70_000)}--><head></head><p>y`],
 ];
 const encoded = (s: string, e: 'utf-8' | 'utf-16le' | 'utf-16be') => {
   const body = Buffer.from(s, e === 'utf-8' ? 'utf8' : 'utf16le'); if (e === 'utf-16be') body.swap16();
@@ -57,14 +76,60 @@ test('injection bytes match the full-parse result on every corpus case and encod
   }
 });
 
-test('a ~4 MB body injects with a bounded heap delta', () => {
-  injectReaderAgent(Buffer.from('<head></head><p>warm</p>'));
-  const big = Buffer.from(`<head><title>t</title></head><body>${'<p>x</p>'.repeat(512 * 1024)}</body>`);
-  const before = process.memoryUsage().heapUsed; const out = injectReaderAgent(big);
-  const delta = process.memoryUsage().heapUsed - before;
-  assert(delta < 32 * 1024 * 1024, `heap delta ${(delta / 1048576).toFixed(1)} MiB`);
-  assert.equal(out.length, big.length + tag.length);
-  assert.equal(out.indexOf(Buffer.from(tag)), big.indexOf(Buffer.from('</head>')));
+test('a head that goes on beyond the window gets the tag at its start, or after the last CSP meta of the author', () => {
+  for (const [before, after] of fallback) {
+    for (const e of ['latin1', 'utf-8', 'utf-16le', 'utf-16be'] as const) {
+      const bytes = e === 'latin1' ? Buffer.from(before + after, e) : encoded(before + after, e);
+      const { offset } = readerAgentInsertion(bytes);
+      assert.equal(offset, e === 'latin1' ? before.length : encoded(before, e).length, `${e} ${before}`);
+    }
+  }
+});
+
+test('a page received in any chunks gets the bytes of the page read whole', async () => {
+  const cut = async (bytes: Buffer, size: number) => {
+    const out: Uint8Array[] = [];
+    const source = (async function* () { for (let at = 0; at < bytes.length; at += size) yield bytes.subarray(at, at + size); })();
+    for await (const chunk of insertedBody(source, readerAgentInsertion)) out.push(chunk);
+    return Buffer.concat(out);
+  };
+  const sources = [...corpus.filter((source) => source.length < 1000), 'x', fallback[2].join('')];
+  for (const source of sources) {
+    for (const bytes of [Buffer.from(source, 'latin1'), encoded(source, 'utf-8'), encoded(source, 'utf-16le'), encoded(source, 'utf-16be')]) {
+      const expected = injectReaderAgent(bytes);
+      // One byte, seven bytes, and a chunk that ends where the tag goes.
+      for (const size of [1, 7, Math.max(1, readerAgentInsertion(bytes).offset)]) assert.deepEqual(await cut(bytes, size), expected, source.slice(0, 80));
+    }
+  }
+  // A character cut by the end of the window, at each of its bytes.
+  for (const e of ['utf-8', 'utf-16le', 'utf-16be'] as const) {
+    for (let shift = 0; shift < 4; shift++) {
+      const bytes = encoded(`<head><title>${'x'.repeat(shift)}</title></head>${'\u{1f600}'.repeat(20_000)}`, e);
+      assert.deepEqual(await cut(bytes, 64 * 1024), injectOld(bytes), `${e} ${shift}`);
+    }
+  }
+});
+
+test('a head that ends with the window gets the tag at its end; one unit longer, right after its start', () => {
+  for (const e of ['utf-8', 'utf-16le', 'utf-16be'] as const) {
+    const wide = e === 'utf-8' ? 1 : 2;
+    const units = (MAX_PREFIX - (e === 'utf-8' ? 3 : 2)) / wide;
+    const page = (extra: number) => encoded(`<head><!--${'x'.repeat(units - '<head><!----></head>'.length + extra)}--></head><p>y</p>`, e);
+    assert.deepEqual(injectReaderAgent(page(0)), injectOld(page(0)), e);
+    const { offset } = readerAgentInsertion(page(1));
+    assert.equal(offset, MAX_PREFIX - units * wide + '<head>'.length * wide, e);
+  }
+});
+
+test('a 32 MiB page gives 64 KiB to the parser', () => {
+  const doc = parseHeadPrefix(`<p>${'x'.repeat(32 * 1024 * 1024)}`);
+  const ends: number[] = [];
+  const visit = (node: DefaultTreeAdapterTypes.Node) => {
+    if (node.sourceCodeLocation) ends.push(node.sourceCodeLocation.endOffset);
+    if ('childNodes' in node) node.childNodes.forEach(visit);
+  };
+  visit(doc);
+  assert.equal(Math.max(...ends), MAX_PREFIX);
 });
 
 test('publishedIcon finds the head icon without parsing the large body', async () => {
@@ -74,11 +139,11 @@ test('publishedIcon finds the head icon without parsing the large body', async (
 });
 
 test('consecutive scripts and styles in head terminate and match the full parse', { timeout: 10_000 }, () => {
-  const source = `<head>${'<script>a</script><style>b</style>'.repeat(4096)}</head><p>x</p>`;
+  const source = `<head>${'<script>a</script><style>b</style>'.repeat(1024)}</head><p>x</p>`;
   assert.deepEqual(injectReaderAgent(Buffer.from(source, 'latin1')), injectOld(Buffer.from(source, 'latin1')));
 });
 
-test('no head close beyond the 1 MiB cap uses the defined prefix fallback', { timeout: 30_000 }, () => {
+test('a head that closes beyond the window uses the defined prefix fallback', { timeout: 30_000 }, () => {
   const source = `<head><!--${'x'.repeat(2 * 1024 * 1024)}--></head><p>y</p>`;
   const out = injectReaderAgent(Buffer.from(source, 'latin1'));
   assert.equal(out.indexOf(Buffer.from(tag)), '<head>'.length);

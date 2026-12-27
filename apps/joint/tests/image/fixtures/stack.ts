@@ -9,7 +9,7 @@ import { createRequire } from 'node:module';
 import type { TestContext } from 'node:test';
 
 export const fromPages = createRequire('/srv/pages/server/app.ts');
-export const ports = { issuer: 18_081, storage: 18_082, pages: 8081, health: 9091 };
+export const ports = { issuer: 18_081, storage: 18_082, pages: 8081, health: Number(process.env.JOINT_HEALTH_PORT ?? 9091) };
 
 const { startFakeIdp } = await import(fromPages.resolve('/srv/pages/tests/fixtures/v0/oidc.ts'));
 const http = await import(fromPages.resolve('/srv/pages/tests/fixtures/v0/server-http.ts'));

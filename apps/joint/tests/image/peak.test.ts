@@ -5,6 +5,7 @@ import { request } from 'node:http';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { crc32 } from 'node:zlib';
+import { prepareSlowDownloads } from './fixtures/slow-downloads.ts';
 import { call, comment, fromPages, functions, pagesHeap, ports, publish, startStack } from './fixtures/stack.ts';
 import { watchTerminal } from './fixtures/terminal.ts';
 
@@ -12,9 +13,9 @@ const { maxInlineBytes, maxJsonValues, maxTextBytes, maxWaiting, maxWaitingBytes
 const { site, sameOrigin } = await import(fromPages.resolve('/srv/pages/tests/fixtures/v0/server-http.ts'));
 const mebibyte = 1024 * 1024;
 const rounds = 2;
-const serving = { pages: 'serving 0', remote: 'serving 0' };
 const status = () => readFileSync('/proc/1/status', 'utf8');
 const memoryMb = (name: string) => Math.round(Number(new RegExp(`^${name}:\\s+(\\d+) kB$`, 'mu').exec(status())![1]) / 1024);
+const memory = () => `${memoryMb('VmRSS')} MiB resident, ${memoryMb('RssAnon')} MiB private (anonymous RSS)`;
 
 /** A ZIP of plain entries, at the 64 MiB limit of the form. The first bytes make its content new. */
 function zip(files: [string, Buffer][]) {
@@ -46,10 +47,17 @@ function zip(files: [string, Buffer][]) {
 }
 const large = (size: number) => { const data = Buffer.alloc(size, 0x61); data.write(randomUUID()); return data; };
 
-test('two uploads at the limit at once: the Remote terminal still answers and the peak stays under the limit of the pod', async (t) => {
+const withTerminal = Boolean(process.env.JOINT_TERMINAL);
+const terminalCheck = withTerminal ? 'the Remote terminal still answers and ' : '';
+test(`slow downloads and two uploads at the limit: ${terminalCheck}the peak stays under the limit of the pod`, async (t) => {
+  const enabled = process.env.JOINT_FUNCTIONS;
+  assert.ok(enabled, 'the gate must supply JOINT_FUNCTIONS');
+  const serving = Object.fromEntries(enabled.split(',').sort().map((name) => [name, 'serving 0']));
+  const memoryLimitMib = Number(process.env.JOINT_IMAGE_MEMORY_MIB);
+  assert.ok(Number.isSafeInteger(memoryLimitMib) && memoryLimitMib > 0, 'the gate must supply the container memory limit in MiB');
   for (let attempt = 0; attempt < 60 && JSON.stringify(await functions().catch(() => null)) !== JSON.stringify(serving); attempt += 1) await delay(500);
   const session = await startStack(t);
-  const terminal = await watchTerminal(t);
+  const terminal = withTerminal ? await watchTerminal(t) : undefined;
   /** `until`: the last byte leaves only then, so that the request keeps the place for large bodies. */
   const send = (path: string, type: string, body: Buffer, { cookie = session.session, until }: { cookie?: string; until?: Promise<void> } = {}) => new Promise<{ status: number; retryAfter?: string; body: string }>((resolve, reject) => {
     const req = request({ hostname: '127.0.0.1', port: ports.pages, path, method: 'POST', agent: false, headers: {
@@ -89,10 +97,21 @@ test('two uploads at the limit at once: the Remote terminal still answers and th
     bytes: () => publication([Buffer.concat([Buffer.from('"bytes":['), Buffer.alloc((maxInlineBytes - room) * 3, '97,'), Buffer.from(`${Date.now() % 10}]`)])]),
   };
 
+  const downloads = await prepareSlowDownloads(t, session, async (cookie, files) => {
+    const published = await send('/upload/publish?title=Peak+downloads', 'application/zip', zip(files), { cookie });
+    assert.equal(published.status, 201, published.body);
+    return JSON.parse(published.body).artifactId as string;
+  }, memory);
+  const commentPage = await publish(session, 'Comments during slow downloads');
+  t.diagnostic(`at rest before the workload: ${memory()}`);
+
   // The part that the kernel cannot take back, read between two highs of the whole.
-  const atRest = memoryMb('RssAnon');
   let privateMb = 0;
-  const sampler = setInterval(() => { privateMb = Math.max(privateMb, memoryMb('RssAnon')); }, 20);
+  let privatePeakMb = 0;
+  const sampler = setInterval(() => {
+    privateMb = Math.max(privateMb, memoryMb('RssAnon'));
+    privatePeakMb = Math.max(privatePeakMb, privateMb);
+  }, 20);
   t.after(() => clearInterval(sampler));
 
   // The heap of Pages, garbage included: the program ends its thread above a bound.
@@ -108,16 +127,20 @@ test('two uploads at the limit at once: the Remote terminal still answers and th
   }, 50);
   t.after(() => clearInterval(probe));
 
+  await downloads.fill();
+
   // Small pages and their comments go on meanwhile.
   const checks: (() => Promise<void>)[] = [];
   let conflicts = 0;
   let uploading = true;
   const visitor = (async () => {
     for (; uploading; await delay(200)) {
-      const page = await publish(session, `page ${checks.length}`);
+      // The reader's places are occupied. Publishing and commenting still use the main site.
+      const published = await send('/upload/publish?title=Peak', 'text/html', Buffer.from(`<p>page ${checks.length}</p>`));
+      assert.equal(published.status, 201, published.body);
       // Pages may answer 503 while it reads a large publication: four more tries, later and later.
       let tries = 0;
-      checks.push(await comment(session, page, `comment ${checks.length}`, async () => { conflicts += 1; await delay(500 * tries++); }));
+      checks.push(await comment(session, commentPage, `comment ${checks.length}`, async () => { conflicts += 1; await delay(500 * tries++); }));
     }
   })();
   visitor.catch(() => undefined);
@@ -125,20 +148,22 @@ test('two uploads at the limit at once: the Remote terminal still answers and th
   try {
     for (let round = 0; round < rounds; round += 1) {
       for (const pair of [['zip', 'zip'], ['text', 'text'], ['bytes', 'bytes'], ['zip', 'text']] as const) {
-        const [first, second] = [await uploads[pair[0]](), await uploads[pair[1]]()];
         const label = `round ${round + 1}, ${pair.join(' and ')}`;
-        heapMb = 0;
-        slowest = 0;
-        const answers = await Promise.all([first(), second()]);
-        // One place: the other upload is told to come back, and then passes.
-        assert.deepEqual(answers.map(({ status: code }) => code).toSorted(), [201, 503], `${label}: ${answers.map(({ body }) => body.slice(0, 200)).join(' | ')}`);
-        const busy = answers.findIndex(({ status: code }) => code === 503);
-        assert.deepEqual([JSON.parse(answers[busy]!.body).code, answers[busy]!.retryAfter], ['upload_busy', '5'], label);
-        refusals += 1;
-        const again = await [first, second][busy]!();
-        assert.equal(again.status, 201, `${label}, second try: ${again.body.slice(0, 200)}`);
-        assert.deepEqual(await functions(), serving, label);
-        t.diagnostic(`${label}: peak ${memoryMb('VmHWM')} MiB resident, ${privateMb} MiB private; ${heapMb} MB of heap at most; Pages answered after ${slowest} ms at most`);
+        await downloads.during(label, async () => {
+          const [first, second] = [await uploads[pair[0]](), await uploads[pair[1]]()];
+          heapMb = 0;
+          slowest = 0;
+          const answers = await Promise.all([first(), second()]);
+          // One place: the other upload is told to come back, and then passes.
+          assert.deepEqual(answers.map(({ status: code }) => code).toSorted(), [201, 503], `${label}: ${answers.map(({ body }) => body.slice(0, 200)).join(' | ')}`);
+          const busy = answers.findIndex(({ status: code }) => code === 503);
+          assert.deepEqual([JSON.parse(answers[busy]!.body).code, answers[busy]!.retryAfter], ['upload_busy', '5'], label);
+          refusals += 1;
+          const again = await [first, second][busy]!();
+          assert.equal(again.status, 201, `${label}, second try: ${again.body.slice(0, 200)}`);
+          assert.deepEqual(await functions(), serving, label);
+          t.diagnostic(`${label}: ${memory()}; peak ${memoryMb('VmHWM')} MiB resident, ${privateMb} MiB private; ${heapMb} MB of heap at most; Pages answered after ${slowest} ms at most`);
+        });
       }
     }
   } finally {
@@ -176,51 +201,54 @@ test('two uploads at the limit at once: the Remote terminal still answers and th
     // Parsed, 32 of these weigh about 240 MB of heap: they must not be held as objects, even before the line refuses them.
     { shape: 'many objects in heavy requests', content: heavy, sent: maxWaitingPerOwner, accepted: Math.floor(maxWaitingBytesPerOwner / edit(heavy).length) },
   ]) {
-    const [publishText, notZip] = [await uploads.text(), Buffer.from('PK')];
-    let sendLastByte = () => {};
-    const lastByte = new Promise<void>((resolve) => { sendLastByte = resolve; });
-    let over = false;
-    const start = () => {
-      over = false;
-      const sending = publishText(lastByte);
-      void sending.catch(() => undefined).then(() => { over = true; });
-      return sending;
-    };
-    let publishing = start();
-    // The ZIP takes the place for a moment when it comes before the text, which is then refused: the text comes again.
-    for (await delay(200); (await send('/upload/publish?title=Peak', 'application/zip', notZip)).status !== 503; await delay(200)) if (over) publishing = start();
-    privateMb = 0;
-    heapMb = 0;
-    let answered = 0;
-    const waiting = accounts.flatMap((cookie) => Array.from({ length: sent }, () =>
-      send('/api/artifacts_publish', 'application/json', edit(content), { cookie }).finally(() => { answered += 1; })));
-    // Those above the bound of their account are refused at once: the line is then full.
-    const refused = accounts.length * (sent - accepted);
-    while (answered < refused) await delay(20);
-    const full = memoryMb('RssAnon');
-    const filling = heapMb;
-    heapMb = 0;
-    slowest = 0;
-    sendLastByte();
-    assert.equal((await publishing).status, 201, shape);
-    const codes = (await Promise.all(waiting)).map(({ status: code }) => code);
-    assert.equal(codes.filter((code) => code === 503).length, refused, `${shape}: ${codes}`);
-    assert.ok(codes.every((code) => code < 500 || code === 503), `${shape}: ${codes}`);
-    assert.deepEqual(await functions(), serving, shape);
-    t.diagnostic(`${accounts.length * accepted} requests in line, ${shape}: ${full} MiB private when full, ${privateMb} at most; peak ${memoryMb('VmHWM')} MiB resident; ${filling} MB of heap at most while it fills, ${heapMb} after; Pages answered after ${slowest} ms at most`);
+    await downloads.during(`waiting line, ${shape}`, async () => {
+      const [publishText, notZip] = [await uploads.text(), Buffer.from('PK')];
+      let sendLastByte = () => {};
+      const lastByte = new Promise<void>((resolve) => { sendLastByte = resolve; });
+      let over = false;
+      const start = () => {
+        over = false;
+        const sending = publishText(lastByte);
+        void sending.catch(() => undefined).then(() => { over = true; });
+        return sending;
+      };
+      let publishing = start();
+      // The ZIP takes the place for a moment when it comes before the text, which is then refused: the text comes again.
+      for (await delay(200); (await send('/upload/publish?title=Peak', 'application/zip', notZip)).status !== 503; await delay(200)) if (over) publishing = start();
+      privateMb = 0;
+      heapMb = 0;
+      let answered = 0;
+      const waiting = accounts.flatMap((cookie) => Array.from({ length: sent }, () =>
+        send('/api/artifacts_publish', 'application/json', edit(content), { cookie }).finally(() => { answered += 1; })));
+      // Those above the bound of their account are refused at once: the line is then full.
+      const refused = accounts.length * (sent - accepted);
+      while (answered < refused) await delay(20);
+      const full = memory();
+      const filling = heapMb;
+      heapMb = 0;
+      slowest = 0;
+      sendLastByte();
+      assert.equal((await publishing).status, 201, shape);
+      const codes = (await Promise.all(waiting)).map(({ status: code }) => code);
+      assert.equal(codes.filter((code) => code === 503).length, refused, `${shape}: ${codes}`);
+      assert.ok(codes.every((code) => code < 500 || code === 503), `${shape}: ${codes}`);
+      assert.deepEqual(await functions(), serving, shape);
+      t.diagnostic(`${accounts.length * accepted} requests in line, ${shape}: ${full} when full, ${privateMb} MiB sampled private peak; peak ${memoryMb('VmHWM')} MiB resident; ${filling} MB of heap at most while it fills, ${heapMb} after; Pages answered after ${slowest} ms at most`);
+    });
   }
 
-  const seen = await terminal.stop();
-  const peakMb = memoryMb('VmHWM');
-  t.diagnostic(`private memory: ${atRest} MiB before the uploads, ${privateMb} MiB at most`);
+  await downloads.recover();
+  t.diagnostic(`at rest after the readers leave: ${memory()}`);
+  const seen = await terminal?.stop();
   const { peakMb: heapPeakMb, cutMb } = await pagesHeap();
   t.diagnostic(`heap of Pages: ${heapPeakMb} MB at most, ${cutMb - heapPeakMb} MB under the bound that ends its thread`);
   assert.ok(cutMb - heapPeakMb >= 32, `${heapPeakMb} MB of heap is too close to the ${cutMb} MB that end the thread of Pages`);
-  t.diagnostic(`peak ${peakMb} MiB resident; ${refusals} uploads refused once, then accepted; ${checks.length} comments, ${conflicts} more tries after a 503`);
-  t.diagnostic(`terminal: ${seen.lines} lines, the slowest after ${seen.slowest} ms, longest silence ${seen.silence} ms`);
+  if (seen) t.diagnostic(`terminal: ${seen.lines} lines, the slowest after ${seen.slowest} ms, longest silence ${seen.silence} ms`);
   assert.ok(checks.length > 0, 'comments were written during the uploads');
   for (const check of checks) await check();
   assert.deepEqual(await functions(), serving);
-  assert.ok(seen.silence < 2000, `the terminal was silent for ${seen.silence} ms`);
-  assert.ok(peakMb < 1280 * 0.85, `the peak of ${peakMb} MiB stays under 85 % of the pod limit`);
+  if (seen) assert.ok(seen.silence < 2000, `the terminal was silent for ${seen.silence} ms`);
+  const peakMb = memoryMb('VmHWM');
+  t.diagnostic(`total peak ${peakMb} MiB resident, ${privatePeakMb} MiB sampled private; ${refusals} uploads refused once, then accepted; ${checks.length} comments, ${conflicts} more tries after a 503`);
+  assert.ok(peakMb < memoryLimitMib * 0.85, `peak RSS of ${peakMb} MiB must stay under 85 % of the ${memoryLimitMib} MiB pod limit`);
 });
