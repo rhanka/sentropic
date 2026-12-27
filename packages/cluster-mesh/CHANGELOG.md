@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.55.4
+
+- Resolve agent CLI commands using the requesting attachment's PATH, or the central daemon's PATH plus the usual user bin directories for older attachments. Report searched directories when a command is missing.
+- Use an external scoped scratchpad for Muse so its tool output stays outside the workspace and system temp.
+- Confirm the detached worker's exit when a durable Remote stop races with control socket teardown.
+
 ## 0.55.2
 
 - Bind Remote conversation consent to the selected tool and source. Require a current matching owner for live reads of a pinned Claude conversation.

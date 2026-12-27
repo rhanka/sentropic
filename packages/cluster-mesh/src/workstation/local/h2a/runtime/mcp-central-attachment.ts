@@ -65,7 +65,7 @@ export function openCentralAttachment(
   store: ReturnType<typeof createLocalStore>,
   context: CentralMcpAttachment | undefined,
   notify: (notification: Notification) => Promise<void>,
-  makeRunExecutor?: (env?: Readonly<NodeJS.ProcessEnv>, callerWorkspace?: string) => H2aRunExecutor,
+  makeRunExecutor?: (env?: Readonly<NodeJS.ProcessEnv>, callerWorkspace?: string, requesterPath?: string) => H2aRunExecutor,
   participant?: AttachmentParticipant,
   registry?: Pick<ComposeDaemonOptions, "lock" | "memory">,
   attachmentOptions?: {
@@ -143,7 +143,7 @@ export function openCentralAttachment(
     !key.startsWith("H2A_NATIVE_") && !key.startsWith("H2A_MCP_READY_")
   ));
   const env = { ...daemonEnvironment, ...context.env, H2A_ROOT: root };
-  const runExecutor = makeRunExecutor?.(env, workspace);
+  const runExecutor = makeRunExecutor?.(env, workspace, context.launchPath);
   const serving = runMcpServe({ ...context.flags, root, host: context.host }, {
     stdin: input, stdout: output, stderr: process.stderr,
     cwd: () => workspace,
