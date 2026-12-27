@@ -1,6 +1,7 @@
 import type { MessageKey } from '../i18n/messages.ts';
 import type { Reach } from './commands.ts';
 import type { Permission } from './model.ts';
+import type { QuestionAnswer } from './request.ts';
 import { sessionPath } from './reader.ts';
 import type { Fields } from './reader.ts';
 
@@ -19,9 +20,10 @@ const SAID: Readonly<Record<Step, MessageKey>> = {
 };
 const canAnswer = (step: Step) => step === 'unsent' || step === 'retry';
 type Card = NonNullable<Permission['card']>;
+export type AnswerValue = 'allow-once' | 'deny' | readonly QuestionAnswer[];
 /** One tap on one card. What was on screen at that moment does not change any more. */
 interface Answer {
-  readonly card: Card; readonly value: string;
+  readonly card: Card; readonly value: AnswerValue; readonly key: string;
   step: Step; why: readonly MessageKey[];
   post?: AbortController; deadline?: ReturnType<typeof setTimeout>;
   afterEpoch?: number;
@@ -33,14 +35,15 @@ interface Context {
 }
 /** What became of the answer to a request. */
 export interface Given {
-  readonly value: string; readonly said: readonly MessageKey[];
+  readonly value: AnswerValue; readonly said: readonly MessageKey[];
+  readonly request: string;
+  readonly applied: boolean;
   /** `open`: nothing left, it can be answered. `lost`: only the terminal can answer it. */
   readonly open: boolean; readonly lost: boolean;
 }
 
-/** `allow-once` and `deny` are the words of the site. Any other value is the place of one option of the question. */
-const decisionOf = (value: string) => value === 'allow-once' || value === 'deny' ? { decision: value }
-  : { decision: 'allow-once', answers: [{ options: [Number(value)] }] };
+const decisionOf = (value: AnswerValue) => typeof value === 'string' ? { decision: value }
+  : { decision: 'allow-once', answers: value };
 const isHere = ({ approvalId, argsDigest }: Card, requests: readonly Permission[]) =>
   requests.some(({ card }) => card?.approvalId === approvalId && card.argsDigest === argsDigest);
 
@@ -105,11 +108,11 @@ export function sessionAnswers(sid: string, fetcher: typeof fetch, terminal: Pic
   return {
     reconcile,
     /** One tap. Everything after it speaks of this card, also when another one takes its place on screen. */
-    choose({ card }: Permission, value: string) {
+    choose({ card, key }: Permission, value: AnswerValue) {
       if (!card || !isHere(card, context().requests)) return;
       const before = cards.get(card.approvalId);
       if (before && !canAnswer(before.step)) return;
-      const answer: Answer = { card, value, step: 'asking', why: [] };
+      const answer: Answer = { card, key, value: structuredClone(value), step: 'asking', why: [] };
       cards.set(card.approvalId, answer);
       terminal.withControl(() => leave(answer), () => {
         if (answer.step !== 'asking') return;
@@ -130,11 +133,14 @@ export function sessionAnswers(sid: string, fetcher: typeof fetch, terminal: Pic
       return false;
     },
     /** Only the answer given on this very card. A request that is told again has another card, or none, and keeps no word of the one before. */
-    of({ card }: Permission): Given | undefined {
-      const answer = card && cards.get(card.approvalId);
-      if (!answer) return undefined;
+    of({ card, key, argsDigest }: Permission): Given | undefined {
+      // A full reread can omit a consumed handle. Match its original display and digest.
+      const answer = card ? cards.get(card.approvalId) : argsDigest && [...cards.values()].reverse().find(
+        answer => answer.key === key && answer.card.argsDigest === argsDigest && typeof answer.value !== 'string');
+      if (!answer || (card?.argsDigest ?? argsDigest) !== answer.card.argsDigest) return undefined;
       const { value, step, why } = answer;
-      return { value, said: [SAID[step], ...why], open: canAnswer(step), lost: step === 'refused' || step === 'uncertain' };
+      return { value, request: answer.card.request, said: [SAID[step], ...why], applied: step === 'applied',
+        open: canAnswer(step), lost: step === 'refused' || step === 'uncertain' };
     },
     dispose() {
       for (const answer of cards.values()) { clearTimeout(answer.deadline); answer.post?.abort(); }
