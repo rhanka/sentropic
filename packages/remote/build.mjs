@@ -48,6 +48,7 @@ async function writePage(source, target) {
 await mkdir(distUi, { recursive: true });
 await mkdir(distAssets, { recursive: true });
 await rm(new URL('remote.css', distAssets), { force: true });
+await rm(new URL('app.css', distAssets), { force: true });
 // The legacy outcome return page was removed from the bundle: never ship stale artifacts.
 await rm(new URL('./dist/ui/step-up-return.html', import.meta.url), { force: true });
 await rm(new URL('./dist/ui/assets/step-up-return.js', import.meta.url), { force: true });
@@ -123,7 +124,11 @@ if (runtimes.length !== 1 || systems.size !== 1 || panes.length !== 1 ||
   throw new Error('Expected one client, one source pane and no additional Svelte design system: ' +
     [...runtimes, ...systems, ...panes].join(', '));
 }
-const css = pageInputs.filter(path => styles.has(path)).map(path => styles.get(path)).join('\n');
+// Include package-level CSS imports (notably icon rules) in the same fingerprinted stylesheet.
+const css = [
+  result.outputFiles.find(file => file.path.endsWith('/app.css'))?.text ?? '',
+  ...pageInputs.filter(path => styles.has(path)).map(path => styles.get(path)),
+].join('\n');
 for (const file of result.outputFiles) assertNoInlineStyle(file.text);
 await Promise.all([
   ...[0, 1, 2, 3, 4].map(async index => {
@@ -142,7 +147,8 @@ await Promise.all([
   writeAtomic(new URL('login.css', distAssets), await readFile(require.resolve('@sentropic/design-system-elements/login.css'))),
   writeAtomic(new URL('inter-license.txt', distAssets), await readFile(require.resolve('@fontsource-variable/inter/LICENSE'))),
   writeAtomic(new URL('inter.woff2', distAssets), await readFile(require.resolve('@fontsource-variable/inter/files/inter-latin-wght-normal.woff2'))),
-  ...result.outputFiles.map((file) => writeAtomic(file.path, file.path.endsWith('/app.js') ? `/*! Compiled with Svelte ${VERSION} */\n${file.text}` : file.contents)),
+  ...result.outputFiles.filter(file => !file.path.endsWith('/app.css')).map(file =>
+    writeAtomic(file.path, file.path.endsWith('/app.js') ? `/*! Compiled with Svelte ${VERSION} */\n${file.text}` : file.contents)),
   writeAtomic(new URL('chat-code.css', distAssets), await readFile(new URL('./src/ui/chat/code.css', import.meta.url))),
   writeAtomic(new URL('pane.css', distAssets), css),
   writeAtomic(new URL('base.css', distAssets), await readFile(new URL('./src/ui/shell/base.css', import.meta.url))),
