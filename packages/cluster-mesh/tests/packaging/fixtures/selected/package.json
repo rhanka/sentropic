@@ -14,7 +14,7 @@
     "@sentropic/llm-mesh": "0.38.21",
     "@sentropic/mcp-auth": "0.2.4",
     "@sentropic/artifacts": "0.2.37",
-    "@sentropic/auth-hono": "0.19.7",
+    "@sentropic/auth-hono": "0.19.8",
     "@sentropic/mcp-platform": "0.4.5",
     "hono": "4.13.17",
     "jose": "5.10.0",
