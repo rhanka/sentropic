@@ -5,7 +5,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { createMuseAdapter } from '../../../src/workstation/conversation/adapters/muse/index.js';
 import { createGeminiAdapter } from '../../../src/workstation/conversation/adapters/gemini/index.js';
 import { createAgyAdapter } from '../../../src/workstation/conversation/adapters/agy/index.js';
-import { spawnCapture } from '../../../src/workstation/local/h2a/runtime/remote-agent/launch-process.js';
+import { executableMatches, spawnCapture } from '../../../src/workstation/local/h2a/runtime/remote-agent/launch-process.js';
 import { launchKey } from '../../../src/workstation/local/h2a/runtime/remote-agent/launch-install.js';
 import { fakeOpenCodeReader } from './fake-opencode-reader.js';
 import { launchFixture } from './launch-fixture.js';
@@ -14,7 +14,7 @@ vi.mock('../../../src/workstation/local/h2a/runtime/remote-agent/launch-process.
   ...await importOriginal<object>(),
   bootId: async () => 'c6aa5039-ec55-426f-bfae-48c442994935',
   processStamp: async () => ({ uid: process.getuid!(), start: '10', tty: 1, state: 'S', group: 1, foreground: 1 }),
-  executableMatches: async () => true,
+  executableMatches: vi.fn(async () => true),
   descends: async () => true,
 }));
 
@@ -185,6 +185,48 @@ it('requires attestation beyond ancestry and preserves Muse capture when a tool 
   ] });
 });
 
+it.each([
+  { bound: 'count', queued: 7, bytes: 100 },
+  { bound: 'bytes', queued: 4, bytes: 60 * 1024 },
+])('enforces the $bound bound behind a disconnected and blocked witness', async ({ queued, bytes }) => {
+  const { box, prompt, stop, lease } = await muse();
+  let release!: () => void;
+  const blocked = new Promise<void>(resolve => { release = resolve; });
+  let entered!: (signal: AbortSignal) => void;
+  const active = new Promise<AbortSignal>(resolve => { entered = resolve; });
+  box.activation.producer.mockImplementationOnce(async (_pid, _child, _entry, signal) => {
+    entered(signal);
+    await blocked;
+    return true;
+  });
+  const delayed = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
+  const inspection = vi.mocked(executableMatches).mockClear();
+  const peer = box.child + 1;
+  try {
+    await prompt('blocked', { disconnect: active });
+    for (let i = 0; i < queued; i++) {
+      await prompt('x'.repeat(bytes), { peer, disconnect: delayed(20) });
+    }
+    let dropped = false;
+    const extra = prompt('y'.repeat(bytes), { peer }).then(() => { dropped = true; });
+    try {
+      await expect.poll(() => dropped, { timeout: 500 }).toBe(true);
+    } finally {
+      // Wait for both the extra socket and the later queued deadlines before
+      // returning control to the blocked producer.
+      await extra;
+      await delayed(2_000);
+    }
+    expect((await active).aborted).toBe(true);
+  } finally { release(); }
+  await prompt('next accepted prompt');
+  await stop('next accepted reply');
+  expect(inspection.mock.calls.some(([pid]) => pid === peer)).toBe(false);
+  expect(await (await lease()).read({ limit: 32 }, box.signal)).toMatchObject({ high: 2, frames: [
+    { payload: { prompt: 'next accepted prompt' } }, { payload: { last_assistant_message: 'next accepted reply' } },
+  ] });
+});
+
 it('ignores an attested Muse subagent Stop without resetting the main turn', async () => {
   const { box, prompt, stop, lease } = await muse();
   await prompt('main prompt');
@@ -196,7 +238,35 @@ it('ignores an attested Muse subagent Stop without resetting the main turn', asy
   ] });
 });
 
-it('shows Muse content and a gap when the prompt or packaged observer input exceeds its limit', async () => {
+async function packagedMuseStop(box: Awaited<ReturnType<typeof launchFixture>>, hook: object, bytes: number) {
+  const entry = box.activation.overlay.mock.calls[0]![0].entry;
+  const script = `
+    import { Readable } from 'node:stream';
+    const event = { ...JSON.parse(process.argv[2]), hook_event_name: 'Stop', last_assistant_message: '' };
+    event.last_assistant_message = 'x'.repeat(Number(process.argv[3]) - Buffer.byteLength(JSON.stringify(event)));
+    Object.defineProperty(process, 'stdin', { value: Readable.from([Buffer.from(JSON.stringify(event))]) });
+    await import(process.argv[1]);
+  `;
+  box.state.peer = box.child;
+  try {
+    const child = spawnCapture(process.execPath, ['--input-type=module', '-e', script, entry, JSON.stringify(hook), String(bytes)],
+      { env: box.spawn.mock.calls[0]![2].env, stdio: 'ignore' });
+    expect(await child.done).toEqual({ code: 0, signal: null });
+  } finally { box.state.peer = process.pid; }
+}
+
+it.each([65_536, 65_537])('ignores an unrelated Muse Stop with %i bytes of observer input', async bytes => {
+  const { box, hook, prompt, stop, lease } = await muse();
+  await prompt('main prompt');
+  const before = await lease();
+  await packagedMuseStop(box, { ...hook, agent_id: 'worker' }, bytes);
+  await stop('main reply');
+  expect(await before.read({ limit: 32 }, box.signal)).toMatchObject({ high: 2, frames: [
+    { payload: { prompt: 'main prompt' } }, { payload: { last_assistant_message: 'main reply' } },
+  ] });
+});
+
+it('shows Muse content and a gap when the prompt or the verified main frame exceeds its limit', async () => {
   const { box, hook, prompt, stop, lease } = await muse();
   await prompt('x'.repeat(13 * 1024));
   const selected = await lease();
@@ -212,19 +282,7 @@ it('shows Muse content and a gap when the prompt or packaged observer input exce
         { kind: 'text', text: 'reply to a large prompt' }, { kind: 'end' },
       ]);
       await prompt('next question');
-      const entry = box.activation.overlay.mock.calls[0]![0].entry;
-      const script = `
-        import { Readable } from 'node:stream';
-        const event = { ...JSON.parse(process.argv[2]), hook_event_name: 'Stop', last_assistant_message: 'x'.repeat(70 * 1024) };
-        Object.defineProperty(process, 'stdin', { value: Readable.from([Buffer.from(JSON.stringify(event))]) });
-        await import(process.argv[1]);
-      `;
-      box.state.peer = box.child;
-      try {
-        const child = spawnCapture(process.execPath, ['--input-type=module', '-e', script, entry, JSON.stringify(hook)],
-          { env: box.spawn.mock.calls[0]![2].env, stdio: 'ignore' });
-        expect(await child.done).toEqual({ code: 0, signal: null });
-      } finally { box.state.peer = process.pid; }
+      await packagedMuseStop(box, hook, 65_536);
       const lost = await source.poll(page.cursor);
       expect(lost).toMatchObject({ partial: true, items: [
         { kind: 'text', text: '[hidden: Muse hook too large]' }, { kind: 'end' },
@@ -291,4 +349,33 @@ it('serves a lease request from a separate fake process', async () => {
   box.context.authorizeReader = async peer => peer.pid === child.pid;
   expect(await child.done).toEqual({ code: 0, signal: null });
   expect(box.activation.get).toHaveBeenCalledOnce();
+});
+
+it('fences an in-flight OpenCode response across renewal of the same source', async () => {
+  const box = await fixture('opencode');
+  box.state.main = { id: 'ses_first', cwd: box.directory, main: true };
+  box.state.revision = 'share';
+  await box.start();
+  await box.witness({ session: 'ses_first', directory: box.directory });
+  const prior = await box.selection();
+  if (prior?.tool !== 'opencode') throw new Error('Expected the original OpenCode lease');
+  let reply!: (response: Response) => void;
+  const response = new Promise<Response>(resolve => { reply = resolve; });
+  let entered!: () => void;
+  const reading = new Promise<void>(resolve => { entered = resolve; });
+  box.activation.get.mockImplementationOnce(async () => { entered(); return response; });
+  const path = '/session/ses_first';
+  const stale = expect(prior.lease.get(path, box.signal)).rejects.toThrow();
+  try {
+    await reading;
+    box.state.revision = 'renewed';
+    const next = await box.ports.readRemoteCaptureSelection({ ...box.root,
+      identity: JSON.stringify([box.target.sid, box.target.generation, box.target.incarnation, 'renewed']) }, box.signal);
+    if (next?.tool !== 'opencode') throw new Error('Expected the renewed OpenCode lease');
+    expect(next.lease.binding.sourceKey).toBe(prior.lease.binding.sourceKey);
+    expect(await (await next.lease.get(path, box.signal)).json()).toEqual({ fixture: true });
+  } finally {
+    reply(Response.json({ old: true }));
+    await stale;
+  }
 });
