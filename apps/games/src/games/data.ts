@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 import { randomUUID } from 'node:crypto';
 import { createPostgresFeedbacksStorage, type FeedbacksPgExecutor } from '../../../../packages/cluster-mesh/src/feedbacks/postgres.ts';
 import { FeedbackError, normalizeFeedbackText } from '../../../../packages/cluster-mesh/src/feedbacks/contract.ts';
@@ -26,7 +28,7 @@ const feedbacks = (query: GamesQuery) =>
 const writeQueueLimit = 32;
 
 export function createGamesData(db: GamesDatabase, marks: Marks, readCatalog: (epoch: string) => Promise<CatalogUpdate | null>,
-  log: (message: string) => void): GamesData {
+  log: (message: string) => void): GamesData & { drain(): Promise<void> } {
   const opinions = feedbacks(db.query);
   let epoch: string | undefined;
   let replay = true;
@@ -226,6 +228,9 @@ export function createGamesData(db: GamesDatabase, marks: Marks, readCatalog: (e
   }
 
   return {
+    async drain() {
+      await Promise.allSettled([recovery, probe]);
+    },
     ready,
     find,
     declare: (userId) => write(async () => {

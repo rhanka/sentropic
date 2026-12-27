@@ -1,6 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+
 import { once } from 'node:events';
 import { createServer } from 'node:http';
-import type { AddressInfo } from 'node:net';
 import { getRequestListener } from '@hono/node-server';
 import { S3Client } from '@aws-sdk/client-s3';
 import pg from 'pg';
@@ -10,9 +11,6 @@ import { createGamesData, gamesDatabaseTimeouts, type GamesDatabase, type GamesQ
 import { createGamesLogin } from './games/login.ts';
 import { bucketMarks } from './games/marks.ts';
 import { gamesSettings } from './games/settings.ts';
-import type { FromThread, ToThread } from './protocol.ts';
-
-const send = (message: FromThread) => process.send?.(message, () => {});
 const log = (message: string) => process.stderr.write(message + '\n');
 
 function database(pool: pg.Pool): GamesDatabase {
@@ -49,8 +47,7 @@ async function run() {
     });
   } catch {
     log('Games settings refused');
-    send({ type: 'refused', reason: 'invalid Games settings' });
-    process.disconnect?.();
+    process.exitCode = 1;
     return;
   }
 
@@ -72,22 +69,32 @@ async function run() {
       res.destroy();
     });
   });
-  const stop = () => server.close();
-  process.on('message', (message: ToThread) => { if (message.type === 'stop') stop(); });
-  process.once('disconnect', () => {
-    stop();
-    server.closeAllConnections();
-    process.exit(1);
-  });
-  server.once('close', () => {
-    void Promise.allSettled(active).then(async () => {
-      s3.destroy();
-      await pool.end();
-    }).catch(() => log('Games shutdown failed')).finally(() => { process.channel?.unref(); });
-  });
+  let stopping = false;
+  const stop = () => {
+    if (stopping) return;
+    stopping = true;
+    const deadline = setTimeout(() => {
+      log('Games shutdown deadline exceeded');
+      process.exit(1);
+    }, 15_000);
+    server.close((error) => {
+      void Promise.allSettled(active).then(async () => {
+        await data.drain();
+        await pool.end();
+        if (error) throw error;
+      }).catch(() => {
+        log('Games shutdown failed');
+        process.exitCode = 1;
+      }).finally(() => {
+        s3.destroy();
+        clearTimeout(deadline);
+      });
+    });
+  };
+  process.on('SIGTERM', stop);
+  process.on('SIGINT', stop);
   server.listen(config.port, '0.0.0.0');
   await once(server, 'listening');
-  send({ type: 'listening', target: { port: (server.address() as AddressInfo).port, host: new URL(config.publicOrigin).host } });
 }
 
 void run().catch(() => {

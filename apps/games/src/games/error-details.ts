@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 export function gamesErrorDetails(error: unknown): string {
   if (!(error instanceof Error)) return 'unknown error';
   const type = error.constructor.name;

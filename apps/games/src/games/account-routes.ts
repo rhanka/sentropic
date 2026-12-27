@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 import type { Hono, Context } from 'hono';
 import { ownRatingDto, readJsonBody } from '../../../../packages/cluster-mesh/src/feedbacks/router-guards.ts';
 import { createFeedbacksWriteLimiter } from '../../../../packages/cluster-mesh/src/feedbacks/limiter.ts';

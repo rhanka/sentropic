@@ -1,3 +1,5 @@
+-- SPDX-License-Identifier: Apache-2.0
+
 -- Supply hex passwords through psql variables on stdin. Run as the tier operator.
 \set ON_ERROR_STOP on
 \set ECHO none
@@ -14,8 +16,8 @@ DO $$ BEGIN RAISE EXCEPTION 'Games roles: missing or short passwords'; END $$;
 
 DO $$
 BEGIN
-  IF current_database() <> 'remote' OR NOT (SELECT rolsuper FROM pg_roles WHERE rolname = current_user) THEN
-    RAISE EXCEPTION 'Games roles: connect as a superuser to remote';
+  IF current_database() <> 'games' OR NOT (SELECT rolsuper FROM pg_roles WHERE rolname = current_user) THEN
+    RAISE EXCEPTION 'Games roles: connect as a superuser to games';
   END IF;
 END
 $$;
@@ -27,11 +29,12 @@ WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = name)
 
 ALTER ROLE games_migration PASSWORD :'games_migration_password';
 ALTER ROLE games_runtime PASSWORD :'games_runtime_password' CONNECTION LIMIT 5;
-ALTER ROLE games_runtime IN DATABASE remote SET statement_timeout = '3s';
-ALTER ROLE games_runtime IN DATABASE remote SET idle_in_transaction_session_timeout = '3s';
-ALTER ROLE games_runtime IN DATABASE remote SET search_path = pg_catalog, games;
+ALTER ROLE games_runtime IN DATABASE games SET statement_timeout = '3s';
+ALTER ROLE games_runtime IN DATABASE games SET idle_in_transaction_session_timeout = '3s';
+ALTER ROLE games_runtime IN DATABASE games SET search_path = pg_catalog, games;
 
-GRANT CONNECT ON DATABASE remote TO games_migration, games_runtime;
+REVOKE ALL ON DATABASE games FROM PUBLIC;
+GRANT CONNECT ON DATABASE games TO games_migration, games_runtime;
 CREATE SCHEMA IF NOT EXISTS games AUTHORIZATION games_migration;
 REVOKE ALL ON SCHEMA games FROM PUBLIC;
 GRANT USAGE ON SCHEMA games TO games_runtime;
@@ -49,7 +52,7 @@ BEGIN
     WHERE rolname = ANY(games_roles)
       AND (rolsuper OR rolcreaterole OR rolcreatedb OR rolreplication OR rolbypassrls OR NOT rolcanlogin
            OR oid IN (SELECT member FROM pg_auth_members) OR oid IN (SELECT roleid FROM pg_auth_members)
-           OR has_database_privilege(oid, 'remote', 'CREATE') OR has_database_privilege(oid, 'remote', 'TEMP'));
+           OR has_database_privilege(oid, 'games', 'CREATE') OR has_database_privilege(oid, 'games', 'TEMP'));
   IF offenders IS NOT NULL THEN
     RAISE EXCEPTION 'Games roles: unexpected role attributes or grants on %', offenders;
   END IF;

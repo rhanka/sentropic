@@ -1,6 +1,9 @@
+// SPDX-License-Identifier: Apache-2.0
+
 import { deepEqual, equal, match, ok } from 'node:assert/strict';
 import { it } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
+import { decodeJwt, SignJWT } from 'jose';
 import { createGamesApp } from '../src/games/app.ts';
 import type { Account, GamesData } from '../src/games/ports.ts';
 import { createGamesLogin } from '../src/games/login.ts';
@@ -293,4 +296,65 @@ it('shows a safe page when the central passkey flow is refused', async () => {
   const { callback } = await signIn('alice', 'login-1', '/play', 'urn:sentropic:loa:passkey-fresh');
   equal(callback.status, 401);
   match(await callback.text(), /Back to games/u);
+});
+
+it('isolates two client registrations at the same issuer', async () => {
+  const idp = await createFakeIdp();
+  const sign = idp.signIdToken;
+  let audience = '';
+  idp.signIdToken = async (claims) => new SignJWT(decodeJwt(await sign(claims)))
+    .setProtectedHeader({ alg: 'EdDSA', kid: 'kid-1' })
+    .setAudience(audience)
+    .sign(idp.keyPair.privateKey);
+  const now = Date.now();
+  const site = (clientId: string, key: number) => {
+    const publicOrigin = `https://${clientId}.example`;
+    const login = createGamesLogin({
+      tenantId: 'sentropic', meshId: clientId, publicOrigin, issuer: ISSUER, clientId,
+      clientSecret: CLIENT_SECRET, sessionKey: Buffer.alloc(32, key), fetchImpl: idp.fetchImpl, now: () => now,
+    }, now);
+    const cookieName = '__Host-games_session';
+    const preauthName = `${cookieName}_preauth`;
+    const request = (path: string, cookie = '') => new Request(publicOrigin + path, { headers: { Cookie: cookie } });
+    return {
+      async start() {
+        const response = await login.route(request('/auth/login?return_to=https%3A%2F%2Fforeign.example'));
+        equal(response.status, 302);
+        const params = new URL(response.headers.get('location')!).searchParams;
+        equal(params.get('client_id'), clientId);
+        equal(params.get('redirect_uri'), publicOrigin + '/auth/callback');
+        return {
+          nonce: params.get('nonce'),
+          path: `/auth/callback?code=fake&state=${params.get('state')}`,
+          preauth: `${preauthName}=${readSetCookie(response, preauthName)}`,
+        };
+      },
+      finish: (path: string, cookie: string) => login.route(request(path, cookie)),
+      read: (cookie: string) => login.readSession(request('/', `${cookieName}=${cookie}`)),
+    };
+  };
+  const games = site('games', 1);
+  const peer = site('peer', 2);
+  for (const [client, other, ownAudience, crossedAudience] of [
+    [games, peer, 'games', 'peer'], [peer, games, 'peer', 'games'],
+  ] as const) {
+    const pending = await client.start();
+    const exchanges = idp.tokenRequests.length;
+    equal((await other.finish(pending.path, pending.preauth)).status, 400);
+    equal(idp.tokenRequests.length, exchanges);
+    idp.nextClaims = {
+      nonce: pending.nonce, acr: 'urn:sentropic:loa:bearer', amr: ['pwd'], auth_time: Math.floor(now / 1000),
+    };
+    audience = crossedAudience;
+    equal((await client.finish(pending.path, pending.preauth)).status, 502);
+    audience = ownAudience;
+    const result = await client.finish(pending.path, pending.preauth);
+    equal(result.status, 303);
+    equal(result.headers.get('location'), '/');
+    equal(idp.tokenRequests.at(-1)?.body.redirect_uri, `https://${ownAudience}.example/auth/callback`);
+    const cookie = readSetCookie(result, '__Host-games_session');
+    ok(cookie);
+    ok(await client.read(cookie));
+    equal(await other.read(cookie), null);
+  }
 });

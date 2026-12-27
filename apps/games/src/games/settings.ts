@@ -1,13 +1,11 @@
+// SPDX-License-Identifier: Apache-2.0
+
 import { isAbsolute } from 'node:path';
 
-export const gamesVariables = [
-  'GAMES_PUBLIC_ORIGIN', 'GAMES_OIDC_ISSUER', 'GAMES_OIDC_CLIENT_ID', 'GAMES_OIDC_CLIENT_SECRET',
-  'GAMES_SESSION_KEY', 'GAMES_MESH_ID', 'GAMES_TENANT_ID', 'GAMES_DATABASE_URL', 'GAMES_CATALOG_PATH',
-  'GAMES_S3_ENDPOINT', 'GAMES_S3_REGION', 'GAMES_S3_BUCKET', 'GAMES_S3_ACCESS_KEY_ID',
-  'GAMES_S3_SECRET_ACCESS_KEY', 'GAMES_MODERATOR_SUBJECTS',
-] as const;
-
 export function gamesSettings(env: NodeJS.ProcessEnv) {
+  if (Object.keys(env).some((name) => name.startsWith('JOINT_'))) {
+    throw new Error('Games cannot start with JOINT_* settings');
+  }
   const required = (key: string) => {
     const value = env[key];
     if (!value || value.trim() !== value) throw new Error(`Missing or invalid ${key}`);
@@ -27,7 +25,10 @@ export function gamesSettings(env: NodeJS.ProcessEnv) {
   const dsn = required('GAMES_DATABASE_URL');
   const db = new URL(dsn);
   if (!['postgres:', 'postgresql:'].includes(db.protocol) || db.username !== 'games_runtime' ||
-      !db.password || !db.hostname || db.pathname !== '/remote') throw new Error('Invalid GAMES_DATABASE_URL');
+      !db.password || !db.hostname || db.pathname !== '/games' ||
+      [...db.searchParams.keys()].some((name) => ['user', 'database', 'dbname', 'options'].includes(name.toLowerCase()))) {
+    throw new Error('Invalid GAMES_DATABASE_URL');
+  }
   const port = Number(env.GAMES_PORT ?? 8082);
   if (!Number.isInteger(port) || port < 1 || port > 65_535) throw new Error('Invalid GAMES_PORT');
   const publicOrigin = https('GAMES_PUBLIC_ORIGIN');

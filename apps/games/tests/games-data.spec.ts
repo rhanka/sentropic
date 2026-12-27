@@ -1,9 +1,10 @@
+// SPDX-License-Identifier: Apache-2.0
+
 import { deepEqual, equal, ok, rejects, throws } from 'node:assert/strict';
 import { it } from 'node:test';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { takeJointConfig } from '../src/config.ts';
 import { catalogSource, readGameIds } from '../src/games/catalog.ts';
 import * as storage from '../src/games/data.ts';
 import { createGamesData, type GamesDatabase, type GamesQuery } from '../src/games/data.ts';
@@ -272,17 +273,4 @@ it('validates the shipped catalog without normalizing game identifiers', () => {
   for (const games of [['ALIGNE'], ['aligne-4', 'aligne-4'], ['a_b']]) {
     throws(() => readGameIds(JSON.stringify({ ...list, games })), /Invalid Games catalog/u);
   }
-});
-
-it('passes Games settings only to Games and clears them from the supervisor environment', () => {
-  const env = {
-    JOINT_FUNCTIONS: 'pages,games,remote', GAMES_DATABASE_URL: 'games-placeholder-dsn',
-    GAMES_UNKNOWN: 'ignored', REMOTE_DB_URL: 'remote-placeholder-dsn',
-  };
-  const { functions: [pages, games, remote] } = takeJointConfig(env);
-  deepEqual(games?.env, { GAMES_PORT: '8082', GAMES_DATABASE_URL: 'games-placeholder-dsn' });
-  equal(pages?.env.GAMES_DATABASE_URL, undefined);
-  equal(remote?.env.GAMES_DATABASE_URL, undefined);
-  equal('GAMES_DATABASE_URL' in env, false);
-  equal('GAMES_UNKNOWN' in env, false);
 });

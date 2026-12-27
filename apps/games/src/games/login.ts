@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 import { createSiteLogin } from '../../../../packages/auth-hono/src/site-login/router.ts';
 import type { SiteLoginPolicy } from '../../../../packages/auth-hono/src/site-login/types.ts';
 import type { GamesLogin } from './ports.ts';
@@ -9,7 +11,7 @@ export function createGamesLogin(
   config: Pick<SiteLoginPolicy, 'publicOrigin' | 'meshId' | 'tenantId' | 'issuer' | 'clientId' | 'clientSecret' | 'sessionKey' | 'fetchImpl' | 'now'>,
   startedAt = Date.now(),
 ): GamesLogin {
-  // The durable site-login store will be supplied here when its optional port lands.
+  // Bind the durable store here after auth-hono 0.19.8 is available. See the Games README.
   const login = createSiteLogin({
     ...config, site: 'games', cookieName: '__Host-games_session', redirectUri: `${config.publicOrigin}/auth/callback`,
     requiredAcr: 'urn:sentropic:loa:bearer', requiredAmr: ['pwd'], requireAllowlist: false,

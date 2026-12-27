@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { Hono, type ErrorHandler, type MiddlewareHandler } from 'hono';
 import type { SiteLoginSession } from '../../../../packages/auth-hono/src/site-login/types.ts';

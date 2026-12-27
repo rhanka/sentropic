@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 import { open, stat } from 'node:fs/promises';
 
 const maxBytes = 300_000;

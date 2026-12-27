@@ -1,8 +1,9 @@
 #!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
 # Use PGHOST/PGDATABASE/PGUSER and a mounted PGPASSFILE in the Job.
 set -eu
 here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
-asset="$here/../../../../../cluster-mesh/assets/storage/postgres/feedbacks/001-ratings.sql"
+asset="$here/../../../packages/cluster-mesh/assets/storage/postgres/feedbacks/001-ratings.sql"
 # Materialize the canonical asset for the psql include before connecting.
 sql=$(mktemp)
 trap 'rm -f "$sql"' EXIT

@@ -29,14 +29,11 @@ function ask({ port, host }: CheckTarget, path: string, timeoutMs: number): Prom
  * `/healthz` tells whether the function answers (always 200); it touches no backend. A failed or
  * silent `/readyz` marks the function unavailable without restarting it.
  */
-async function checkHealthAndReadiness(target: CheckTarget, timeoutMs = checkTimeoutMs): Promise<CheckResult | undefined> {
+export async function checkPages(target: CheckTarget, timeoutMs = checkTimeoutMs): Promise<CheckResult | undefined> {
   if ((await ask(target, '/healthz', timeoutMs))?.status !== 200) return undefined;
   const ready = (await ask(target, '/readyz', timeoutMs))?.status === 200;
   return { state: ready ? 'serving' : 'unavailable', ready };
 }
-
-export const checkPages = checkHealthAndReadiness;
-export const checkGames = checkHealthAndReadiness;
 
 /** Remote stays ready while locked or without PostgreSQL, so that its emergency pages stay reachable. */
 export async function checkRemote(target: CheckTarget, timeoutMs = checkTimeoutMs): Promise<CheckResult | undefined> {

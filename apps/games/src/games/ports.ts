@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 import type { SiteLoginSession } from '../../../../packages/auth-hono/src/site-login/types.ts';
 import type { FeedbacksStorage } from '../../../../packages/cluster-mesh/src/feedbacks/storage.ts';
 

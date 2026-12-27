@@ -1,9 +1,11 @@
+-- SPDX-License-Identifier: Apache-2.0
+
 \set ON_ERROR_STOP on
 BEGIN;
 DO $$
 BEGIN
-  IF current_database() <> 'remote' OR current_user <> 'games_migration' THEN
-    RAISE EXCEPTION 'Games migration: connect to remote as games_migration';
+  IF current_database() <> 'games' OR current_user <> 'games_migration' THEN
+    RAISE EXCEPTION 'Games migration: connect to games as games_migration';
   END IF;
 END
 $$;
