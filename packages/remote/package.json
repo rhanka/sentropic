@@ -17,6 +17,11 @@
     "clusterMeshCandidate": "0.55.2"
   },
   "imports": {
+    "#remote-shell": {
+      "types": "./src/ui/shell/mount.ts",
+      "browser": "./src/ui/shell/mount.ts",
+      "default": "./dist/shell-test.js"
+    },
     "#chat-server": {
       "types": "./.cm/chat-server.ts",
       "cluster-mesh-sources": "./.cm/chat-server.ts",

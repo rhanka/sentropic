@@ -19,7 +19,9 @@ import { absences } from './absence.ts';
 import { openable, statusLabels, statusSigns, statusTones } from './rows.ts';
 import { catalogueView } from './view.ts';
 import { draftBook } from '../chat/drafts.ts';
-import { sessionChat } from '../chat/session.ts';
+import type { ConversationHandle } from '../chat/contract.ts';
+import { mountShell } from '#remote-shell';
+import type { ShellMount } from '#remote-shell';
 import { sessionEmptyState } from './empty.ts';
 import type { SiteConnection } from './empty.ts';
 
@@ -43,6 +45,7 @@ export interface ConnectionStateDetail {
 export type ConnState = ConnStateHint;
 
 export interface RemoteOptions {
+  shell?: ShellMount;
   fetchImpl?: typeof fetch;
   connect?: ConnectBrowser;
   terminal?: MountTerminal;
@@ -84,9 +87,8 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   header.append(title, station);
   const status = Object.assign(doc.createElement('p'), { className: 'st-navShell__subtitle' });
   status.setAttribute('role', 'status');
-  const mainPanel = doc.createElement('main');
-  mainPanel.className = 'st-appShell__main st-navShell__body';
-  mainPanel.id = 'main-panel';
+  const shell = options.shell ?? mountShell(root);
+  const { mainPanel, conversation } = shell;
   const detail = doc.createElement('div');
   detail.id = 'terminal-panel';
   detail.hidden = true;
@@ -111,10 +113,10 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   said.append(work, feedback, ' ', clock);
   const about = Object.assign(doc.createElement('div'), { className: 'remote-name' });
   about.append(caption, said);
-  const conversation = Object.assign(doc.createElement('section'), { id: 'conversation', hidden: true });
   const tabs = Object.assign(doc.createElement('div'), { className: 'st-contentSwitcher st-contentSwitcher--lg remote-tabs' });
   tabs.setAttribute('role', 'group');
-  mainPanel.append(empty.panel, bar, conversation, detail);
+  mainPanel.prepend(empty.panel, bar);
+  mainPanel.append(detail);
   const workspace = Object.assign(doc.createElement('st-chat-code-workspace'), {
     layout: 'embedded', controlled: true, mainId: mainPanel.id, compactBreakpoint: 768, className: 'st-appShell__body',
   });
@@ -122,14 +124,13 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   empty.panel.slot = 'empty';
   detail.slot = 'terminal';
   workspace.append(list, mainPanel);
-  root.classList.add('st-appShell__body');
-  root.replaceChildren(workspace);
+  shell.workspace.append(workspace);
 
   let connection: BrowserTransport | undefined;
   // The recoveries asked for on this connection and not answered yet, oldest first.
   let recoveryAsked: string[] = [];
   let active: ReturnType<typeof openTerminal> | undefined;
-  let chat: ReturnType<typeof sessionChat> | undefined;
+  let chat: ConversationHandle | undefined;
   let available = false;
   let pending = 0;
   let pane: 'conversation' | 'terminal' | undefined;
@@ -372,7 +373,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
         turnBack(true);
       },
     });
-    chat = sessionChat(conversation, {
+    chat = shell.openConversation({
       terminal: active, sid: row.sid, fetcher: options.fetchImpl ?? globalThis.fetch.bind(globalThis), draft: draft.conversation,
       agent: () => catalogue.current()?.agent ?? '',
       waiting: () => catalogue.current()?.state === 'waiting',
@@ -399,7 +400,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   function closeTerminal() {
     const row = activeRow;
     activeRow = undefined;
-    chat?.dispose();
+    if (chat) shell.closeConversation();
     chat = undefined;
     pane = undefined;
     available = drawer = kept = false;
@@ -622,6 +623,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     // This answer took a longer way than the list of the workstations: without one now, there is none.
     setSiteConnection(site: Partial<SiteConnection>) { empty.setSiteConnection(site); settle(); },
     localize() {
+      shell.localize();
       catalogue.localize();
       active?.localize();
       localizeTexts(root);
@@ -650,7 +652,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
       retireConnection();
       catalogue.dispose();
       options.onConnectionState?.('closed');
-      root.replaceChildren();
+      if (!options.shell) shell.dispose();
     },
   };
 }

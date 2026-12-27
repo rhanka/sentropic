@@ -22,6 +22,7 @@ import { messages } from '../i18n/messages.ts';
 import { localizeTexts, preferredLocale, setLabel, setText, shows, t } from '../i18n/text.ts';
 import type { Values } from '../i18n/text.ts';
 import type { MountTerminal } from '../terminal/xterm.ts';
+import { mountShell } from '#remote-shell';
 import { siteHeader } from './header.ts';
 
 export interface RemoteShellSessionInfo {
@@ -160,9 +161,8 @@ function mountRemoteShell(
   options: BootstrapRemoteShellOptions,
 ): { dispose(): void } {
   const doc = root.ownerDocument;
-  const container = Object.assign(doc.createElement('div'), { className: 'st-appShell st-appShell--workspace' });
-  container.dataset.panelCollapse = 'accordion';
-  const chrome = Object.assign(doc.createElement('div'), { className: 'st-appShell__topChrome' });
+  const shell = mountShell(root);
+  const { container, chrome, workspace } = shell;
   const header = siteHeader(doc, {
     email: session.email, organisation: readable(session.tenantId, session.userId),
     stop() {
@@ -199,11 +199,7 @@ function mountRemoteShell(
     recoveryRestart.hidden = next !== true;
     recoveryReconnect.hidden = next !== 'reconnect';
   }
-  const workspace = doc.createElement('div');
   chrome.append(header.root);
-  // mountRemote supplies the AppShell body, including the main-panel slot.
-  container.append(chrome);
-  root.replaceChildren(container);
   const viewport = doc.defaultView?.visualViewport;
   function fitViewport() {
     // Leave the browser's pan and zoom behavior available when the user magnifies the page.
@@ -303,6 +299,7 @@ function mountRemoteShell(
     enrollment?.dispose();
     remote?.dispose();
     remote = undefined;
+    shell.dispose();
     redirectToLogin(root);
   }
   // Whether it failed: the session then stays open, and the menu says so.
@@ -793,7 +790,6 @@ function mountRemoteShell(
   }
 
   chrome.append(status, notice, latchBanner);
-  container.append(workspace);
 
   const stepUp = options.stepUp ?? createBrowserStepUpClient({
     schedule: options.schedule,
@@ -801,8 +797,10 @@ function mountRemoteShell(
   });
   if (doc.location?.pathname === '/enrolment/approve') {
     const ref = new URLSearchParams(doc.location.search).get('ceremonyRef') ?? '';
+    shell.mainPanel.hidden = true;
     enrollment = enrollmentPage(workspace, ref, fetchFn);
   } else remote = mountRemote(workspace, {
+    shell,
     connect: options.connect, terminal: options.terminal, stopIfIncarnation: options.stopIfIncarnation,
     fetchImpl: fetchFn, autoReconnect: true, schedule: options.schedule,
     stopping: () => confirmedOn !== undefined || stops.pending !== undefined,
@@ -874,7 +872,7 @@ function mountRemoteShell(
       enrollment?.dispose();
       remote?.dispose();
       remote = undefined;
-      container.remove();
+      if (!signedOut) shell.dispose();
     },
   };
 }
