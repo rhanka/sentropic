@@ -361,8 +361,9 @@ function questionAnswers(input, answers) {
 }
 
 function decisionFor(ask, file, id, digest) {
-  if (!only(file, ['v', 'id', 'digest', 'decision', 'answers']) ||
-      file.v !== 2 || file.id !== id || file.digest !== digest) return
+  if (!only(file, ['v', 'id', 'digest', 'decision', 'answers', 'expiresAtMs']) ||
+      file.v !== 2 || file.id !== id || file.digest !== digest ||
+      !Number.isSafeInteger(file.expiresAtMs) || file.expiresAtMs <= 0) return
   const question = ask.tool === 'AskUserQuestion'
   const answers = question && questionAnswers(ask.input, file.answers)
   if (question && !answers) return
@@ -417,16 +418,24 @@ function response($, entry, workspace, prior, signal) {
         const raw = await $.fs.read(name + '.answer')
         if (!await privateForSession($, workspace, path.slice(0, -session.length - 1), ask.prompt) ||
             await file.answerPath(session) !== path) return cancel()
+        const answer = JSON.parse(raw)
+        const decision = decisionFor(ask, answer, id, digest)
+        if (!decision) return cancel()
         // A take-back and a new send can cross the sandbox probe. A stopped
         // workstation might also leave a file past its two-second deadline.
-        const age = await $.clock.now() - info.mtimeMs
-        if (!(age >= -1 && age < 2000)) return cancel()
         const current = await $.fs.stat(name + '.answer')
-        if (current.version !== info.version || current.isLink || !active() || stopped) return cancel()
-        const decision = decisionFor(ask, JSON.parse(raw), id, digest)
-        if (!decision) return cancel()
-        await $.fs.rename(name + '.answer', name + '.taken')
-        return cancel(active() ? decision : undefined)
+        if (current.version !== info.version || current.isLink) return cancel()
+        const now = await $.clock.now()
+        const age = now - info.mtimeMs
+        if (stopped || !active() || !(age >= -1 && age < 2000 && now < answer.expiresAtMs)) return cancel()
+        await $.fs.rename(name + '.answer', name + '.taking')
+        const takenAt = await time($)
+        if (stopped || !active() || takenAt === null ||
+            !(takenAt >= now && takenAt - info.mtimeMs < 2000 && takenAt < answer.expiresAtMs)) return cancel()
+        cancel(decision)
+        // Confirm only after the decision has been resolved. If this write
+        // fails, the workstation can report an uncertain handoff.
+        void $.fs.rename(name + '.taking', name + '.taken').catch(() => {})
       } catch { /* Missing, or the workstation took it back. */ }
       if (!stopped && !(timer = schedule($, 100, poll))) cancel()
     }

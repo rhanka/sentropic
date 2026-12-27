@@ -42,6 +42,8 @@
   - `.h2a/REPORT-CAPTURE-QUEUE.md`, `.h2a/REPORT-CAPTURE-HOOK.md`
   - `.h2a/REPORT-CAPTURE-TERMINAL.md`
   - `.h2a/REPORT-CAPTURE-AUTOANSWER.md`
+  - `packages/cluster-mesh/src/workstation/local/h2a/runtime/remote-agent/lease-deadline.ts`, `packages/cluster-mesh/src/workstation/local/h2a/runtime/remote-agent/terminal-input.ts`, `packages/cluster-mesh/tests/workstation/link-expiry.spec.ts`
+  - `packages/cluster-mesh/tests/fixtures/ANSWER-EXAMPLES-PHONE-V2.json`, `packages/cluster-mesh/tests/remote/sx.spec.ts`, `.h2a/REPORT-GRANT-END-3.md`
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`, `docker-compose*.yml`, `.cursor/rules/**`, `plan/NN-BRANCH_*.md`
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
@@ -107,14 +109,14 @@
 - [ ] **Lot 3 — Capture review**
   - [x] Cover consent and catalogue serving in `remote-capture/launcher.spec.ts`.
   - [x] Cover witness lifetime, producer authorization, unrelated hooks and oversized Muse events in `remote-capture/launch-selection.spec.ts`.
-  - [ ] Run cluster-mesh typecheck and the focused workstation specs in `ENV=test-capture-rework`.
+  - [x] Run cluster-mesh typecheck and the focused workstation specs in `ENV=test-capture-rework`.
   - [x] Document the h2a launcher contract and record deferred product choices in `.h2a/REPORT-CAPTURE-FIX.md`.
 - [ ] **Lot 4 — Second capture review**
   - [x] Resolve the main merge and align the capture candidate at 0.55.2.
   - [x] Add regressions in `conversation/catalogue-recovery.spec.ts` for a missed Claude inventory poll and in `remote-capture/launcher.spec.ts` for grant renewal.
   - [x] Exercise the pinned finished summary in `conversation/pane.spec.ts`.
   - [x] Add regressions in `remote-capture/launch-selection.spec.ts` for in-flight renewal, witness overload and oversized unrelated Muse hooks.
-  - [ ] Run cluster-mesh typecheck and focused specs in `ENV=test-capture-fix-2`.
+  - [x] Run cluster-mesh typecheck and focused specs in `ENV=test-capture-fix-2`.
 - [x] **Lot 5 — Source and grant binding**
   - [x] Bind live, history, summary and cached content to the authorized source at read and handoff.
   - [x] Fence Muse witness admission and publication across first consent and renewal.
@@ -134,3 +136,9 @@
 - [x] Record the site route and request parser changes in the branch report.
 - [x] Run the cluster-mesh typecheck and three scoped fake-only specs.
 - [ ] Bump the cluster-mesh package version before release.
+- [x] Enforce the phone grant deadline in the Claude hook and require confirmation for an applied receipt.
+- [x] Add synthetic coverage for malformed grants, expiry at the take and expiry during the rename.
+- [x] Publish a local deadline from the remaining lease authority and retain claimed answers through confirmation.
+- [x] Cover clock offsets, delayed confirmation, abandoned claims and the published v1 format.
+- [x] Refresh the live authority clock on renewal and retract unclaimed answers when their local budget expires.
+- [x] Run the grant-end regression suites.

@@ -45,6 +45,12 @@ the plugin took the answer. Check the terminal for the tool result. If
 delivery is unknown, check there before doing anything else. The phone
 does not resend the answer automatically.
 
+The workstation converts the remaining control authority to a deadline on
+its own wall clock. The plugin checks that deadline and the answer file's
+two-second age limit before and after claiming it. A backward wall-clock
+step during that window can extend eligibility by up to the two seconds
+of file age measured on that clock.
+
 To pause phone answers for all sessions using this workstation configuration,
 run these commands as the workstation user in the same environment as Remote.
 
