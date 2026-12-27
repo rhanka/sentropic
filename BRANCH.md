@@ -101,3 +101,4 @@
 - [x] Use the published bilingual label pack for old anchors and keep only the Pages-specific label overrides.
 - [x] Synchronize drawing gestures with the frame's actual capture surface before testing the hit area.
 - [x] Match the edit and post actions, keep retry and confirmation labels intact and stack numbered pins with room for the focus ring.
+- [x] Count sibling positions once per snapshot and reveal drawings beyond the first 128 threads within the existing projection budget.

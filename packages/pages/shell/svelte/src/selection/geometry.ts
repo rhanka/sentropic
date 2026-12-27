@@ -23,12 +23,18 @@ export function geometrySource(base: CommentLayerFrameSource, port: SelectionPor
   let items: Item[] | undefined;
   let snapshotLimited = false;
   let legacy: FrameSourceGeometry[] = [];
-  let watched = new Map<number, ReviewAnchor>();
+  const capacity = 128;
+  const drawings = new Map<number, ReviewAnchor>();
+  let watched: number[] = [];
+  let promoted: number | undefined;
   const listeners = new Set<FrameSourceGeometryListener>();
   function emit() {
-    const rows = [...legacy];
-    if (items) for (const [handle, anchor] of watched) {
-      const location = locate(items, anchor);
+    // A drawing selected from the list takes the last slot until the next
+    // selection. Leave the agent's original block subscription intact.
+    const active = promoted === undefined ? watched : [...watched.slice(0,-1),promoted];
+    const rows = legacy.slice(0,capacity-active.length);
+    if (items) for (const handle of active) {
+      const location = locate(items, drawings.get(handle)!);
       if (!location) {
         rows.push({ handle, state: snapshotLimited ? 'hidden' : 'missing' });
         continue;
@@ -46,17 +52,21 @@ export function geometrySource(base: CommentLayerFrameSource, port: SelectionPor
   const source: CommentLayerFrameSource = {
     ...base,
     setWatch(entries) {
-      watched = new Map();
-      const limited = entries.slice(0,128);
-      for (const {handle} of limited) {
+      drawings.clear();
+      promoted = undefined;
+      for (const {handle} of entries) {
         const anchor = anchorFor(handle);
-        if (anchor) watched.set(handle,anchor);
+        if (anchor) drawings.set(handle,anchor);
       }
-      const current = limited.filter(e => watched.has(e.handle));
-      const admission = base.setWatch(limited.filter(e => !watched.has(e.handle)));
+      // Extra drawings stay pending in the panel, never orphaned merely
+      // because their handle is beyond the frame's watch budget.
+      const limited = entries.slice(0,capacity);
+      const block = ({handle}: {handle:number}) => !drawings.has(handle);
+      watched = limited.filter(e => !block(e)).map(e => e.handle);
+      const admission = base.setWatch(limited.filter(block));
       return {
-        accepted: [...admission.accepted,...current],
-        dropped: [...admission.dropped,...entries.slice(128).map(({handle}) => ({handle, reason: 'over-budget' as const}))],
+        accepted: [...admission.accepted,...entries.filter(e => !block(e))],
+        dropped: [...admission.dropped,...entries.slice(capacity).filter(block).map(({handle}) => ({handle, reason: 'over-budget' as const}))],
       };
     },
     subscribeGeometry(listener) {
@@ -65,7 +75,12 @@ export function geometrySource(base: CommentLayerFrameSource, port: SelectionPor
       return () => { listeners.delete(listener); unsubscribe(); };
     },
     reveal(handle) {
-      const anchor = watched.get(handle);
+      const anchor = drawings.get(handle);
+      const next = anchor && !watched.includes(handle) ? handle : undefined;
+      if (next !== promoted) {
+        promoted = next;
+        emit();
+      }
       if (!anchor) return base.reveal(handle);
       const target = items && locate(items, anchor);
       if (!target || !items) return;

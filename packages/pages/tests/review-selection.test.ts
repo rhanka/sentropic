@@ -4,7 +4,9 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { parseSelection } from '../shell/svelte/src/selection/port.ts';
 import { snapshot } from '../shell/svelte/src/selection/blocks.js';
-import { locate } from '../shell/svelte/src/selection/geometry.ts';
+import { geometrySource, locate } from '../shell/svelte/src/selection/geometry.ts';
+import type { CommentLayerFrameSource, FrameSourceGeometry } from '@sentropic/design-system-svelte';
+import type { SelectionPort } from '../shell/svelte/src/selection/port.ts';
 import type { ReviewAnchor, Point } from '../core/src/review/anchor.ts';
 
 const points: Point[] = [[0,0],[1,0],[1,1],[0,1]];
@@ -117,6 +119,44 @@ test('projection follows a labeled column and refuses ambiguous or removed cells
   assert.equal(locate([target,moved],anchor), undefined);
   assert.equal(locate([{ ...target, table:{ ...cell.table, rowHeader:'Search' } }],anchor),undefined);
   assert.equal(locate([],anchor), undefined);
+});
+
+test('opening a drawing beyond the watch budget reveals it without increasing the active set', () => {
+  const entries = Array.from({length:130},(_,handle)=>({handle,sectionKey:'shared'}));
+  let revealed = -1;
+  const base = {
+    setWatch: () => ({accepted:[],dropped:[]}),
+    subscribeGeometry: () => () => {},
+  } as unknown as CommentLayerFrameSource;
+  const port = { reveal(index:number) { revealed = index; } } as SelectionPort;
+  const frame = {clientWidth:390,clientHeight:700} as HTMLIFrameElement;
+  const geometry = geometrySource(base,port,frame,()=>anchor);
+  const admission = geometry.source.setWatch(entries);
+  assert.deepEqual(admission.dropped,[]);
+  let rows: FrameSourceGeometry[] = [];
+  geometry.source.subscribeGeometry(next => { rows = next; });
+  geometry.update([{...cell,box}],false);
+  assert.equal(rows.length,128);
+  for (const handle of [129,128,0]) {
+    revealed = -1;
+    geometry.source.reveal(handle);
+    assert.equal(revealed,0);
+    assert.equal(rows.length,128);
+    assert.ok(rows.some(row=>row.handle===handle && row.state==='visible'));
+  }
+});
+
+test('snapshot paths count hidden siblings without walking backwards for each paragraph', () => {
+  const root = {getBoundingClientRect:()=>box};
+  const children = ['p','div','p','p'].map((localName,index)=>({
+    nodeType:1, localName, parentElement:root, parentNode:root, hidden:index<2,
+    children:[], getBoundingClientRect:()=>box, getAttribute:()=>null, closest:()=>null, innerText:'Paragraph',
+    get previousElementSibling(): never { throw new Error('Repeated sibling scan'); },
+  }));
+  children.forEach((child,i)=>Object.assign(child,{nextSibling:children[i+1]}));
+  Object.assign(root,{children,firstChild:children[0]});
+  const view = snapshot(root as unknown as Element);
+  assert.deepEqual(view.items.map(item=>(item as {path:string}).path),['p:nth-of-type(2)','p:nth-of-type(3)']);
 });
 
 test('large or deep documents yield no partial snapshot and perform no layout', () => {
