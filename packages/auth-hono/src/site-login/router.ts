@@ -281,6 +281,9 @@ export const createSiteLogin = (input: SiteLoginPolicy): SiteLoginHandle => {
     return session;
   };
 
+  const isSessionLiveLocally = (session: SiteLoginSession): boolean =>
+    session.expiresAt > policy.now() && !isLocallyRevoked(session.siteSessionId);
+
   const readSessionOrThrow = async (request: Request): Promise<SiteLoginSession | null> => {
     const session = await openSessionCookie(request);
     if (!session) return null;
@@ -289,7 +292,7 @@ export const createSiteLogin = (input: SiteLoginPolicy): SiteLoginHandle => {
     } catch {
       throw new SessionRevocationStoreError();
     }
-    return session.expiresAt > policy.now() && !isLocallyRevoked(session.siteSessionId) ? session : null;
+    return isSessionLiveLocally(session) ? session : null;
   };
 
   /** Shared IdP claim gate for both the login and the step-up callbacks. */
@@ -866,6 +869,18 @@ export const createSiteLogin = (input: SiteLoginPolicy): SiteLoginHandle => {
       } catch {
         return null;
       }
+    },
+    readSessionForRestriction: async (request) => {
+      const session = await openSessionCookie(request).catch(() => null);
+      if (!session || isLocallyRevoked(session.siteSessionId)) return null;
+
+      let status: 'verified' | 'unverified' = 'verified';
+      try {
+        if (await isDurablyRevoked(session.siteSessionId)) return null;
+      } catch {
+        status = 'unverified';
+      }
+      return isSessionLiveLocally(session) ? { status, session } : null;
     },
     readStepUpPendingAuthorization: async (source) =>
       openSealed<PendingStepUpAuthorization>(cookieValueOf(source, stepUpCookieName), 'stepup'),
