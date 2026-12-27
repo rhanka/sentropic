@@ -59,6 +59,7 @@ export function capture(options, send, signal) {
     send({type:'pick', anchor:compact, box, choices})
   }
   function pickBlock(view, node) {
+    if (view.limited) return send({type:'invalid'})
     const chain = levels(view, node).slice(0, 12)
     if (!chain.length) return
     const item = chain[Math.min(depth,chain.length-1)]
@@ -89,6 +90,7 @@ export function capture(options, send, signal) {
     return true
   }
   function outline(view, node) {
+    if (view.limited) return
     const chain = levels(view,node)
     if (hover !== node) depth = 0
     hover = node
@@ -102,7 +104,7 @@ export function capture(options, send, signal) {
     if (!['ArrowUp','ArrowDown','Enter'].includes(event.key)) return
     stop(event)
     const view = snapshot(document.body)
-    if (!view.items.length) return
+    if (!view.items.length) return send({type:'invalid'})
     const step = event.key === 'ArrowUp' ? -1 : 1
     if (event.altKey && hover) { depth -= step; outline(view,hover); return }
     if (event.key === 'Enter') return pickBlock(view, hover || view.items[0].node)
