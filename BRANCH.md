@@ -14,12 +14,15 @@
   - `packages/remote/src/ui/shell/**`
   - `packages/remote/src/ui/chat/**`
   - `packages/remote/tests/chat-*.test.ts`
+  - `packages/pages/**` (BR02-EX1, inherited only)
+  - `packages/site-header/**` (BR02-EX1, inherited only)
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`, `docker-compose*.yml`, `.cursor/rules/**`, `plan/NN-BRANCH_*.md`
   - `packages/remote/src/ui/session-controls/**`, `packages/remote/tests/stop-order-ui.test.ts`
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
   - `api/drizzle/*.sql`, `.github/workflows/**`
 - **Exception process**:
+  - [x] BR02-EX1. The conductor requested a merge of d76dee4bb4. Check C2 against the incoming parent and verify that Pages and site-header match base 03c2c0cda7 byte-for-byte. No edits allowed there. Revert the merge as a unit if integration fails.
   - [x] Record BR02-EXn with rationale, impact and rollback before expanding scope.
 
 ## Feedback Loop
@@ -36,6 +39,8 @@
 - [ ] Check real signed-in phone and full CI at integration.
 
 ## Plan / Todo (lot-based)
+- [x] Verify accessible status, selection and keyboard focus with the reference DS in 39 pane tests.
+- [ ] Integrate the first phone answers contract from d76dee4bb4. The answers team owns session, answers and i18n messages.
 - [x] Keep the session API intact and bind live revision checks to each mounted conversation.
 - [x] Classify both public primitives and cover local styles in 583 unit checks.
 - [x] Check stale cards, read-only states, ordered choices and delivery on the Svelte surface.
