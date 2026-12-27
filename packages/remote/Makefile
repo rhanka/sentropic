@@ -224,6 +224,7 @@ test-remote-joint-manifests: REMOTE_MANIFEST_TESTS := tests/joint-manifests.test
 test-remote-joint-manifests: REMOTE_MANIFEST_EXPECTED_PASS := 12
 test-remote-manifests test-remote-joint-manifests: render-remote-manifests
 	@bash "$(REMOTE_PACKAGE_DIR)/deploy/k8s/joint/pages-source.test.sh"
+	@bash "$(REMOTE_PACKAGE_DIR)/deploy/k8s/joint/README.test.sh"
 	@status=0; out=$$($(REMOTE_GATE_RUN) -e REMOTE_RENDERED_MANIFESTS=/render \
 		--mount "type=bind,source=$(REMOTE_REPO_DIR)/apps/joint/src,target=/apps/joint/src,readonly" \
 		--mount "type=bind,source=$(REMOTE_RENDER_DIR),target=/render,readonly" $(REMOTE_NODE_IMAGE) \
