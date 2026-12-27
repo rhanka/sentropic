@@ -217,8 +217,8 @@ describe('live text under the same consent, handoff and journal as finished text
         back.grant({ ...start, s: 2, receivedThroughSeq: 8, receivedThroughBytes: bytes,
           sendLimitSeq: 16, sendLimitBytes: bytes + 131072 });
       };
-      expect(back.attach({ ...channel, ch: 3, handoff: async send => {
-        await channel.handoff(send);
+      expect(back.attach({ ...channel, ch: 3, handoff: async (send, source) => {
+        await channel.handoff(send, source);
         if (during && rows().length === 8) await grant();
       } }, start, false)).toBe(true);
       await back.tick();

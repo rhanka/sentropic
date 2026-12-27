@@ -1,10 +1,12 @@
-import { writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { expect, it, vi } from 'vitest';
+import { expect, it, onTestFinished, vi } from 'vitest';
+import * as transcript from '../../../src/workstation/conversation/snapshot.js';
 import { findClaudeSession } from '../../../src/workstation/conversation/claude-session.js';
-import { clearShareOptIn } from '../../../src/workstation/local/h2a/runtime/remote-agent/share-allowlist.js';
+import { clearShareOptIn, resolveShareAllowlistFilePath } from '../../../src/workstation/local/h2a/runtime/remote-agent/share-allowlist.js';
+import { transcriptProof } from '../../../src/workstation/local/h2a/runtime/remote-agent/resume-shares.js';
 import { shared, until } from './broker.js';
-import { answer, turnEnd, user } from './fixtures.js';
+import { answer, fakeClaude, turnEnd, user } from './fixtures.js';
 import { wait } from './reader.js';
 
 it('refuses a fresh Claude watch on a held terminal when the pinned owner misses a poll', async () => {
@@ -26,7 +28,88 @@ it('refuses a fresh Claude watch on a held terminal when the pinned owner misses
   await until(() => gate.mock.calls.length > 0);
   expect(await gate.mock.results[0]?.value).toBe(false);
   expect(broker.of('sx.event')).toEqual([]);
-  expect(broker.of('term.closed')).toEqual([]);
+  expect(broker.of('term.close')).toEqual([]);
+});
+
+it.each([true, false])('rejects a different file under the same Claude session and owner (pinned=%s)', async pinnedAnonymous => {
+  const { broker, watch, findSession, onClose } =
+    await shared(true, { name: 'Synthetic', status: 'idle', pinnedAnonymous });
+  const other = fakeClaude([user('other', 'private alternate transcript')]);
+  const sample = await findClaudeSession(other.pid, other);
+  expect(sample?.transcript).toBeTruthy();
+  findSession.mockResolvedValueOnce(sample);
+  const reads = vi.spyOn(transcript, 'readPage');
+  onTestFinished(() => reads.mockRestore());
+  watch();
+  await until(() => onClose.mock.calls.length > 0 || broker.of('sx.event').length >= 2);
+  expect(findSession).toHaveBeenCalled();
+  expect(reads.mock.calls.some(([file]) => file.path === other.path)).toBe(false);
+  expect(JSON.stringify(broker.of('sx.event'))).not.toContain('private alternate transcript');
+  expect(broker.of('term.close')).toEqual([]);
+  watch();
+  await until(() => broker.of('sx.event').some(row => row.payload.data.delta === 'answer'));
+});
+
+it('rechecks the source of a buffered history page inside the handoff', async () => {
+  const { broker, catalogue, watch, claude, sid, where, findConversation, onClose } =
+    await shared(true, { name: 'Pinned', status: 'idle', pinnedAnonymous: true });
+  const other = fakeClaude([user('other', 'second selection')]);
+  const sample = (await findClaudeSession(other.pid, other))!;
+  const file = resolveShareAllowlistFilePath(where);
+  const updated = JSON.parse(readFileSync(file, 'utf8'));
+  updated.entries[0].claudeProof = transcriptProof(sample);
+  expect(updated.entries[0].claudeProof).toMatch(/^[a-f0-9]{64}$/);
+  let switchOnSend = false;
+  const handoff = catalogue.conversationHandoff;
+  vi.spyOn(catalogue, 'conversationHandoff').mockImplementation((...args) => {
+    const enqueue = handoff(...args);
+    return async (dispatch, source) => {
+      if (switchOnSend) {
+        // Keep the terminal and revision constant. A fresh independent proof
+        // now succeeds for the new file, while the buffered page is from A.
+        switchOnSend = false;
+        writeFileSync(file, JSON.stringify(updated));
+        findConversation.mockResolvedValue(sample);
+      }
+      return enqueue(dispatch, source);
+    };
+  });
+  for (let i = 0; i < 25; i++) claude.append(user('new' + i, 'recent'), answer('a' + i, 'ok'), turnEnd('e' + i));
+  watch();
+  await until(() => broker.of('sx.event').length === 8);
+  switchOnSend = true;
+  broker.say({ t: 'x-sx-history', ch: 2, sid, producer: broker.of('sx.event')[0]!.producer,
+    requestId: 'old-page', before: null });
+  await until(() => onClose.mock.calls.length > 0 || broker.of('x-sx-page').length > 0);
+  expect(switchOnSend).toBe(false);
+  expect(broker.of('x-sx-page')).toEqual([]);
+  expect(broker.of('term.close')).toEqual([]);
+});
+
+it('keeps a transiently selected transcript out of both live and finished summaries', async () => {
+  const { broker, claude, findConversation, readNativeInventory } =
+    await shared(true, { name: 'Pinned', status: 'idle', pinnedAnonymous: true });
+  const summaries = () => broker.of('x-sx-summary');
+  await until(() => summaries().at(-1)?.lastLine === 'answer');
+  const sessionId = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+  const other = fakeClaude(null);
+  other.setSession({ sessionId });
+  writeFileSync(join(dirname(other.path), sessionId + '.jsonl'),
+    user('other', 'private alternate summary', { sessionId }), { mode: 0o600 });
+  const sample = await findClaudeSession(other.pid, other);
+  expect(sample?.transcript).toBeTruthy();
+  const reads = vi.spyOn(transcript, 'readPage');
+  onTestFinished(() => reads.mockRestore());
+  // The catalogue gate looks up the owner by pid. Only the sampler sees the other selection.
+  findConversation.mockImplementation((...args) => args.length === 2 ? Promise.resolve(sample) :
+    findClaudeSession(args[0], claude));
+  findConversation.mockClear();
+  await until(() => findConversation.mock.calls.filter(args => args.length === 2).length >= 2);
+  readNativeInventory.mockResolvedValue({ complete: true, sessions: [] });
+  await until(() => summaries().at(-1)?.activity === 'finished');
+  expect(reads.mock.calls.some(([file]) => file.path === sample!.transcript!.path)).toBe(false);
+  expect(JSON.stringify(summaries())).not.toContain('private alternate summary');
+  expect(summaries().at(-1)?.lastLine).toBe('answer');
 });
 
 async function watched() {

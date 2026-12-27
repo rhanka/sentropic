@@ -53,6 +53,18 @@ it('keeps a pinned finished summary behind consent, never opens it, drops it on 
   expect(await catalogue.conversationAllowed(sid, revision, 'g1', 'i1')).toBe(false);
   const store = resolveShareAllowlistFilePath(where);
   const original = readFileSync(store);
+  const changed = JSON.parse(original.toString());
+  changed.entries[0].claudeProof = 'a'.repeat(64);
+  writeFileSync(store, JSON.stringify(changed));
+  const count = broker.of('x-sx-summary').length;
+  broker.say({ t: 'watch.stop', ch: 1 });
+  readNativeInventory.mockClear();
+  broker.say({ t: 'watch.start', ch: 1 });
+  await until(() => readNativeInventory.mock.calls.length >= 3);
+  expect(broker.of('x-sx-summary')).toHaveLength(count);
+  writeFileSync(store, original);
+  await until(() => broker.of('x-sx-summary').length > count);
+  expect(last()).toMatchObject({ activity: 'finished', lastLine: 'answer' });
   const before = broker.of('x-sx-summary').length;
   writeFileSync(store, '{');
   await until(() => catalogue.getProjection()?.rows.length === 0);
