@@ -47,12 +47,13 @@ live revision.
 
 ```bash
 source packages/remote/deploy/k8s/joint/release.sh
-setup_joint "${JOINT_RELEASE_DIR:-$HOME/remote-preprod-joint}" forward || exit 1
-kubectl -n "$NEW_NS" get deployment remote pages -o jsonpath='{range .items[*]}{.metadata.name} {.spec.selector.matchLabels} {.spec.template.spec.containers[0].image} [{.spec.template.spec.containers[0].env[?(@.name=="JOINT_FUNCTIONS")].value}]{"\n"}{end}'
-kubectl -n "$NEW_NS" get resourcequota,limitrange
-kubectl -n "$NEW_NS" get networkpolicy -o yaml
-kubectl -n "$NEW_NS" get secret -o name pages-db pages-session pages-comments pages-admin pages-v1-s3
-kubectl -n "$NEW_NS" get secret pages-db -o go-template='{{range $name, $_ := .data}}{{$name}}{{"\n"}}{{end}}'
+setup_joint "${JOINT_RELEASE_DIR:-$HOME/remote-preprod-joint}" forward && {
+  kubectl -n "$NEW_NS" get deployment remote pages -o jsonpath='{range .items[*]}{.metadata.name} {.spec.selector.matchLabels} {.spec.template.spec.containers[0].image} [{.spec.template.spec.containers[0].env[?(@.name=="JOINT_FUNCTIONS")].value}]{"\n"}{end}'
+  kubectl -n "$NEW_NS" get resourcequota,limitrange
+  kubectl -n "$NEW_NS" get networkpolicy -o yaml
+  kubectl -n "$NEW_NS" get secret -o name pages-db pages-session pages-comments pages-admin pages-v1-s3
+  kubectl -n "$NEW_NS" get secret pages-db -o go-template='{{range $name, $_ := .data}}{{$name}}{{"\n"}}{{end}}'
+}
 ```
 
 Check these before proceeding.
@@ -168,7 +169,7 @@ without needing variables from the forward terminal.
 
 ```bash
 source packages/remote/deploy/k8s/joint/release.sh
-setup_joint "${JOINT_RELEASE_DIR:-$HOME/remote-preprod-joint}" rollback || exit 1
+setup_joint "${JOINT_RELEASE_DIR:-$HOME/remote-preprod-joint}" rollback
 ```
 
 ### Previous joint release

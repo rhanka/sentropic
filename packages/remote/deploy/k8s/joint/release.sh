@@ -123,8 +123,8 @@ pages_source_gate() {
 
 prepare_joint_release() {
   local bundle
-  [[ ${JOINT_READY:-} == forward ]] &&
-    pages_source_gate && capture_previous_images &&
+  [[ ${JOINT_READY:-} == forward ]] || { joint_stop 'run setup_joint successfully for forward first'; return 1; }
+  pages_source_gate && capture_previous_images &&
     render_bundle joint-preprod "$IMAGE_JOINT" forward &&
     bundle=$(read_bundle forward) &&
     inspect_release "$bundle/rollout.yaml" "$IMAGE_JOINT" &&
@@ -154,8 +154,8 @@ apply_joint_rollout() (
 
 apply_joint_release() {
   local bundle
-  [[ ${JOINT_READY:-} == forward ]] &&
-    bundle=$(read_bundle forward) &&
+  [[ ${JOINT_READY:-} == forward ]] || { joint_stop 'run setup_joint successfully for forward first'; return 1; }
+  bundle=$(read_bundle forward) &&
     pages_source_gate && inspect_release "$bundle/rollout.yaml" "$IMAGE_JOINT" &&
     capture_previous_images &&
     kubectl -n "$NEW_NS" delete job remote-migration --ignore-not-found --wait=true &&
@@ -187,8 +187,8 @@ check_joint_release() {
 
 restore_joint_release() {
   local image configs bundle
-  [[ ${JOINT_READY:-} == rollback ]] &&
-    IFS= read -r image < "$JOINT_STATE/previous-joint.image" &&
+  [[ ${JOINT_READY:-} == rollback ]] || { joint_stop 'run setup_joint successfully for rollback first'; return 1; }
+  IFS= read -r image < "$JOINT_STATE/previous-joint.image" &&
     [[ ${image%@*} == ghcr.io/rhanka/sentropic-apps-remote ]] &&
     release_digest "${image##*@}" && configs=$(release_image_configs "$image") &&
     [[ $(release_image_kind "$configs") == joint ]] || { joint_stop 'missing or invalid previous joint image'; return 1; }
@@ -202,8 +202,8 @@ restore_joint_release() {
 
 restore_previous_pages() (
   local before pages overlay
-  [[ ${JOINT_READY:-} == rollback ]] &&
-    { IFS= read -r before && IFS= read -r pages; } < "$ROLLBACK_IMAGES" &&
+  [[ ${JOINT_READY:-} == rollback ]] || { joint_stop 'run setup_joint successfully for rollback first'; return 1; }
+  { IFS= read -r before && IFS= read -r pages; } < "$ROLLBACK_IMAGES" &&
     release_digest "${pages##*@}" || { joint_stop 'missing or invalid first-roll Pages image'; return 1; }
   case ${pages%@*} in
     ghcr.io/rhanka/sentropic-apps-pages) overlay="remote-$TIER" ;;
@@ -216,8 +216,8 @@ restore_previous_pages() (
 
 restore_plain_remote() {
   local before configs bundle
-  [[ ${JOINT_READY:-} == rollback ]] &&
-    IFS= read -r before < "$ROLLBACK_IMAGES" &&
+  [[ ${JOINT_READY:-} == rollback ]] || { joint_stop 'run setup_joint successfully for rollback first'; return 1; }
+  IFS= read -r before < "$ROLLBACK_IMAGES" &&
     [[ ${before%@*} == ghcr.io/rhanka/sentropic-apps-remote ]] &&
     release_digest "${before##*@}" && configs=$(release_image_configs "$before") &&
     [[ $(release_image_kind "$configs") == remote ]] || { joint_stop 'saved Remote image must be plain'; return 1; }
@@ -231,8 +231,8 @@ restore_plain_remote() {
 retire_joint_postgres_policy() (
   set -o pipefail
   local bundle policy
-  [[ ${JOINT_READY:-} == rollback ]] &&
-    bundle=$(read_bundle forward) &&
+  [[ ${JOINT_READY:-} == rollback ]] || { joint_stop 'run setup_joint successfully for rollback first'; return 1; }
+  bundle=$(read_bundle forward) &&
     policy=$(render_objects "$bundle/rollout.yaml" |
       jq -ce '.[] | select(.kind == "NetworkPolicy" and .metadata.name == "joint-pages-to-postgres")') ||
     return 1
