@@ -20,11 +20,18 @@
   - `.h2a/REPORT-CAPTURE-FIX.md`, `packages/cluster-mesh/README.md`
   - `packages/cluster-mesh/assets/remote-capture/**`, `packages/cluster-mesh/tests/workstation/remote-capture/**`
   - `packages/cluster-mesh/src/workstation/conversation/**`
-  - `packages/cluster-mesh/src/workstation/local/h2a/runtime/remote-agent/{catalogue-watch,terminal-bridge}.ts`
-  - `packages/cluster-mesh/src/workstation/local/h2a/runtime/remote-agent/{capture-launcher,conversation-consent,launch-*}.ts`
+  - `packages/cluster-mesh/src/workstation/local/h2a/runtime/remote-agent/capture-*.ts`, `packages/cluster-mesh/src/workstation/local/h2a/runtime/remote-agent/launch-*.ts`
+  - `packages/cluster-mesh/src/workstation/local/h2a/runtime/remote-agent/catalogue-watch.ts`, `packages/cluster-mesh/src/workstation/local/h2a/runtime/remote-agent/conversation-consent.ts`, `packages/cluster-mesh/src/workstation/local/h2a/runtime/remote-agent/resume-shares.ts`
+  - `packages/cluster-mesh/src/workstation/local/h2a/runtime/remote-agent/service.ts`, `packages/cluster-mesh/src/workstation/local/h2a/runtime/remote-agent/share-allowlist.ts`, `packages/cluster-mesh/src/workstation/local/h2a/runtime/remote-agent/terminal-bridge.ts`, `packages/cluster-mesh/src/workstation/local/h2a/runtime/remote-agent/up-native-effects.ts`
   - `packages/cluster-mesh/tests/workstation/conversation/**`
   - `packages/remote/src/ui/{chat/session.ts,catalogue/index.ts,i18n/messages.ts}` for capability status text
   - `packages/remote/tests/chat-ui.test.ts`
+  - `packages/cluster-mesh/tests/workstation/auto-start.spec.ts`, `packages/cluster-mesh/tests/workstation/package-surface.spec.ts`, `packages/cluster-mesh/tests/workstation/subpath-imports.spec.ts`, `packages/cluster-mesh/tests/remote/mixed-capture/**`
+  - `packages/cluster-mesh/tests/remote/trunk-operational-inventory.spec.ts`, `packages/cluster-mesh/tests/remote/trunk-ownership-closure.spec.ts`
+  - `package-lock.json`, `api/package-lock.json`, `packages/cluster-mesh/package.json`, `packages/remote/package.json`
+  - `packages/cluster-mesh/CHANGELOG.md`, `packages/cluster-mesh/src/memory/host-entry.ts`, `packages/cluster-mesh/src/modules/catalog.ts`
+  - `packages/cluster-mesh/tests/modules/registry.spec.ts`, `packages/cluster-mesh/tests/packaging/fixtures/selected/package*.json`
+  - `spec/SPEC_EVOL_REMOTE_FASTLANE.md`, `.h2a/REPORT-CAPTURE-FIX-2.md`
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`, `docker-compose*.yml`, `.cursor/rules/**`, `plan/NN-BRANCH_*.md`
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
@@ -34,12 +41,14 @@
 
 ## Feedback Loop
 
-- [x] `BRCAP-EX1` — Share lot: extend the listed remote-agent files and add the capture launcher and owner verifier. The local consent and native owner checks run before conversation reads or publication. Revert the Share lot together to restore the prior grant format.
-- [x] `BRCAP-EX2` — Integration lot: include cluster-mesh assets, package surfaces, versions, consumer fixture pins, locks and the Remote protocol text. Revert the package changes together to restore the 0.53.0 candidate.
-- [x] `BRCAP-EX3` — Launcher lots cover remote-agent launch modules, packaged observers, the named workstation specs and `.h2a/REPORT-LAUNCHER.md`. Revert the launcher lots together to restore the injected capture ports alone.
-- [x] `BRCAP-EX4` — `.github/workflows/ci.yml`: the two Node source checks stage `packages/cluster-mesh/assets`, which the launcher specs read. Impact: two copy lines. Rollback: revert them.
-- [x] `BRCAP-EX5` — Apply the 0.55.0 release exception to the feedbacks merge. Keep the contracts 0.3.4 requirement and admit feedbacks through the 0.55 release line. Restore main's 0.54.0 release metadata and module ranges together to roll back.
-- [x] `BRCAP-EX6` — Cover the capture review fixes in the launcher, consent and catalogue, with synthetic workstation specs and the public h2a handoff contract. Roll back the capture review changes together to restore the original launcher and serving behavior.
+- [x] `BR1375-EX1` — Share lot: extend the listed remote-agent files and add the capture launcher and owner verifier. The local consent and native owner checks run before conversation reads or publication. Revert the Share lot together to restore the prior grant format.
+- [x] `BR1375-EX2` — Integration lot: include cluster-mesh assets, package surfaces, versions, consumer fixture pins, locks and the Remote protocol text. Revert the package changes together to restore the 0.53.0 candidate.
+- [x] `BR1375-EX3` — Launcher lots cover remote-agent launch modules, packaged observers, the named workstation specs and `.h2a/REPORT-LAUNCHER.md`. Revert the launcher lots together to restore the injected capture ports alone.
+- [x] `BR1375-EX4` — `.github/workflows/ci.yml`: the two Node source checks stage `packages/cluster-mesh/assets`, which the launcher specs read. Impact: two copy lines. Rollback: revert them.
+- [x] `BR1375-EX5` — Apply the 0.55.0 release exception to the feedbacks merge. Keep the contracts 0.3.4 requirement and admit feedbacks through the 0.55 release line. Restore main's 0.54.0 release metadata and module ranges together to roll back.
+- [x] `BR1375-EX6` — Cover the capture review fixes in the launcher, consent and catalogue, with synthetic workstation specs and the public h2a handoff contract. Roll back the capture review changes together to restore the original launcher and serving behavior.
+- [x] `BR1375-EX7` — Integrate the accounts release and reserve cluster-mesh 0.55.2 for capture. Align the candidate, catalog and lock metadata. Roll back the capture candidate version and its pins together.
+- [x] `BR1375-EX8` — Address the four second-review blockers in the launcher and catalogue using synthetic regressions. Roll back the gate and launcher changes with their corresponding regressions.
 
 - [x] Adapter folders for Codex, Gemini, Antigravity, Vibe, Muse and OpenCode belong to the parallel lanes.
 - [ ] Qualify new CLI versions with installed evidence before advertising installed structured capture.
@@ -78,3 +87,9 @@
   - [x] Cover witness lifetime, producer authorization, unrelated hooks and oversized Muse events in `remote-capture/launch-selection.spec.ts`.
   - [ ] Run cluster-mesh typecheck and the focused workstation specs in `ENV=test-capture-rework`.
   - [x] Document the h2a launcher contract and record deferred product choices in `.h2a/REPORT-CAPTURE-FIX.md`.
+- [ ] **Lot 4 — Second capture review**
+  - [x] Resolve the main merge and align the capture candidate at 0.55.2.
+  - [x] Add regressions in `conversation/catalogue-recovery.spec.ts` for a missed Claude inventory poll and in `remote-capture/launcher.spec.ts` for grant renewal.
+  - [x] Exercise the pinned finished summary in `conversation/pane.spec.ts`.
+  - [x] Add regressions in `remote-capture/launch-selection.spec.ts` for in-flight renewal, witness overload and oversized unrelated Muse hooks.
+  - [ ] Run cluster-mesh typecheck and focused specs in `ENV=test-capture-fix-2`.
