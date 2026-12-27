@@ -36,6 +36,7 @@
 - [ ] Check real signed-in phone and full CI at integration.
 
 ## Plan / Todo (lot-based)
+- [x] Classify both public primitives and cover local styles in 583 unit checks.
 - [x] Check stale cards, read-only states, ordered choices and delivery on the Svelte surface.
 - [x] Render ordered single-choice questions and one-time permissions. Fold only on confirmed delivery.
 - [x] Guard new answer buttons from early taps, held keys and gestures started on another card.
