@@ -60,3 +60,4 @@
 - [x] Keep geometry in SVG attributes under the shell policy.
 - [x] Bind selection, author grants, release reset and post lifecycle.
 - [x] Inspect the real reader on a table cell at 1440 and 390.
+- [x] Update accessible-name assertions for the localized published components.

@@ -86,7 +86,7 @@ async function openReviewPage(t: TestContext, inlineScript = '', head = '', relo
     page, commentWrites,
     arm: () => addFromBar(page),
     heading: page.frameLocator('iframe.published-page').getByRole('heading', { name: 'Published page' }),
-    composer: page.getByRole('dialog', { name: 'Add comment' }),
+    composer: page.getByRole('dialog', { name: 'Ajouter un commentaire' }),
     changeRelease: () => { releaseId = 'b0000000-0000-4000-8000-000000000002'; },
     frameLoads: () => pageLoads,
     bridgeLoads: () => bridgeLoads,
@@ -99,7 +99,7 @@ test('the visible review frame opens a composer and rebinds after navigation', {
     await arm();
     await heading.click();
     await composer.getByRole('textbox').waitFor();
-    await composer.getByRole('button', { name: 'Cancel' }).click();
+    await composer.getByRole('button', { name: 'Annuler' }).click();
   };
   await pick();
   await page.frame({ url: raw + '/index.html' })!.goto(raw + '/index.html');
@@ -216,7 +216,7 @@ test('a same-realm ready and forged picks can only open an empty composer for an
   assert.equal(await composer.getByText('#forged-visible', { exact: true }).count(), 1);
   assert.equal(await composer.getByRole('textbox').inputValue(), '');
   assert.equal(await composer.getByRole('alert').count(), 0);
-  await composer.getByRole('button', { name: 'Cancel' }).click();
+  await composer.getByRole('button', { name: 'Annuler' }).click();
   await composer.waitFor({ state: 'hidden' });
   assert.deepEqual(commentWrites, []);
 });
@@ -394,13 +394,13 @@ test('the composer on a block without data-anchor-id shows a human label, never 
   await paragraph.waitFor({ timeout: 30_000 });
   await addFromBar(page);
   await paragraph.click();
-  const composer = page.getByRole('dialog', { name: 'Add comment' });
+  const composer = page.getByRole('dialog', { name: 'Ajouter un commentaire' });
   await composer.getByRole('textbox').waitFor({ timeout: 15_000 });
   // The aid-less element anchor carries only `p:nth-of-type(1)`: the reader
   // sees the neutral label instead.
   await composer.getByText('Bloc sélectionné', { exact: true }).waitFor({ timeout: 15_000 });
   assert.equal(await composer.getByText(/nth-of-type/).count(), 0);
-  await composer.getByRole('button', { name: 'Cancel' }).click();
+  await composer.getByRole('button', { name: 'Annuler' }).click();
   await composer.waitFor({ state: 'hidden' });
 });
 
@@ -410,12 +410,12 @@ test('an anchored thread never announces as orphan after reload', { timeout: 60_
   await heading.waitFor({ timeout: 30_000 });
   await page.locator('button.st-review-pin').first().waitFor({ timeout: 30_000 });
   await page.waitForTimeout(1500);
-  assert.ok(!/orphan/i.test(await liveText(page)), `unexpected orphan announcement: ${await liveText(page)}`);
+  assert.ok(!/orphan|orphelin/i.test(await liveText(page)), `unexpected orphan announcement: ${await liveText(page)}`);
   await page.reload();
   await heading.waitFor({ timeout: 30_000 });
   await page.locator('button.st-review-pin').first().waitFor({ timeout: 30_000 });
   await page.waitForTimeout(1500);
-  assert.ok(!/orphan/i.test(await liveText(page)), `orphan announcement after reload: ${await liveText(page)}`);
+  assert.ok(!/orphan|orphelin/i.test(await liveText(page)), `orphan announcement after reload: ${await liveText(page)}`);
 });
 
 test('a resolved thread stays reachable at desktop width after reload', { timeout: 90_000 }, async (t) => {
@@ -431,7 +431,7 @@ test('a resolved thread stays reachable at desktop width after reload', { timeou
   await page.getByRole('menuitem', { name: 'Tous les commentaires' }).click();
   await page.getByText('Great heading').waitFor({ timeout: 15_000 });
   await page.locator('button.st-review-panel__thread-card').first().click();
-  const reopen = page.getByRole('button', { name: 'Reopen', exact: true }).first();
+  const reopen = page.getByRole('button', { name: 'Réouvrir', exact: true }).first();
   await reopen.waitFor({ timeout: 15_000 });
   const answer = page.waitForResponse((response) => {
     const url = new URL(response.url());
@@ -439,7 +439,7 @@ test('a resolved thread stays reachable at desktop width after reload', { timeou
   });
   await reopen.click();
   assert.equal((await answer).status(), 200);
-  await page.getByRole('button', { name: 'Resolve', exact: true }).first().waitFor({ timeout: 15_000 });
+  await page.getByRole('button', { name: 'Résoudre', exact: true }).first().waitFor({ timeout: 15_000 });
 });
 
 test('a resolved thread stays reachable at phone width through the header button', { timeout: 90_000 }, async (t) => {
@@ -456,7 +456,7 @@ test('a resolved thread stays reachable at phone width through the header button
   await page.getByRole('menuitem', { name: 'Tous les commentaires' }).click();
   await page.getByText('Great heading').waitFor({ timeout: 15_000 });
   await page.locator('button.st-review-panel__thread-card').first().click();
-  const reopen = page.getByRole('button', { name: 'Reopen', exact: true }).first();
+  const reopen = page.getByRole('button', { name: 'Réouvrir', exact: true }).first();
   await reopen.waitFor({ timeout: 15_000 });
   const answer = page.waitForResponse((response) => {
     const url = new URL(response.url());
@@ -464,7 +464,7 @@ test('a resolved thread stays reachable at phone width through the header button
   });
   await reopen.click();
   assert.equal((await answer).status(), 200);
-  await page.getByRole('button', { name: 'Resolve', exact: true }).first().waitFor({ timeout: 15_000 });
+  await page.getByRole('button', { name: 'Résoudre', exact: true }).first().waitFor({ timeout: 15_000 });
 });
 
 test('the header Commentaires button opens the comments panel', { timeout: 60_000 }, async (t) => {
@@ -474,7 +474,7 @@ test('the header Commentaires button opens the comments panel', { timeout: 60_00
   await page.locator('button.st-review-pin').first().waitFor({ timeout: 30_000 });
   const button = page.getByRole('button', { name: /Commentaires/ });
   await button.waitFor({ timeout: 15_000 });
-  assert.equal(await page.getByRole('button', { name: 'Add comment' }).count(), 0);
+  assert.equal(await page.getByRole('button', { name: 'Ajouter un commentaire' }).count(), 0);
   assert.match((await button.textContent()) ?? '', /1/);
   assert.equal(await button.getAttribute('aria-expanded'), 'false');
   await button.click();
@@ -503,11 +503,11 @@ test('phone comments support keyboard capture and cancellation without a floatin
   assert.ok(await comments.evaluate(item => item === document.activeElement));
   await comments.press('ArrowUp');
   await page.keyboard.press('Enter');
-  await page.getByRole('button', { name: 'Cancel', exact: true }).click();
-  assert.equal(await page.getByRole('button', { name: 'Add comment' }).count(), 0);
+  await page.getByRole('button', { name: 'Annuler', exact: true }).click();
+  assert.equal(await page.getByRole('button', { name: 'Ajouter un commentaire' }).count(), 0);
   await addFromBar(page);
   await page.frameLocator('iframe.published-page').getByRole('heading', { name: 'Published page' }).click();
-  await page.getByRole('dialog', { name: 'Add comment' }).getByRole('textbox').waitFor();
+  await page.getByRole('dialog', { name: 'Ajouter un commentaire' }).getByRole('textbox').waitFor();
 });
 
 test('a viewer can list threads from the bar without an add action', async (t) => {
