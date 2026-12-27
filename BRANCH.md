@@ -11,6 +11,7 @@
 - **Allowed Paths (implementation scope)**:
   - `BRANCH.md`
   - `packages/chat-ui/**`
+  - `packages/remote/src/ui/shell/**`
   - `packages/remote/src/ui/chat/**`
   - `packages/remote/tests/chat-*.test.ts`
 - **Forbidden Paths (must not change in this branch)**:
@@ -35,6 +36,7 @@
 - [ ] Check real signed-in phone and full CI at integration.
 
 ## Plan / Todo (lot-based)
+- [x] Merge the SHELL conversation contract and mount at 192c44b6ae.
 - [x] Export typed pane and composer components and opt into compact message actions.
 - [x] Share send, steer and stop buttons with ChatPanelShell.
 - [x] Lot 0 — Read server limitations, freeze source references and verify C1.
