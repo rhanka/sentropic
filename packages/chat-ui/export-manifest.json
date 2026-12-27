@@ -183,6 +183,12 @@
       "exists": true,
       "_propSnapshot": "DEFERRED to A0b — requires svelte-check/compile step to extract prop types from .svelte files; not available in node-only vitest environment"
     },
+    "./components/ChatComposerActions.svelte": {
+      "kind": "svelte",
+      "file": "dist/components/ChatComposerActions.svelte",
+      "exists": true,
+      "_propSnapshot": "Props: labels, stopLabel?, showStopButton?, stopInFlight?, onStopAssistant?, primaryDisabled?, primaryShowsSteer?, onPrimaryAction?, renderStopIcon?, renderSteerIcon?, renderSendIcon?"
+    },
     "./components/ChatComposer.svelte": {
       "kind": "svelte",
       "file": "dist/components/ChatComposer.svelte",
@@ -199,7 +205,7 @@
       "kind": "svelte",
       "file": "dist/components/MessageActions.svelte",
       "exists": true,
-      "_propSnapshot": "DEFERRED to A0b — requires svelte-check/compile step to extract prop types from .svelte files; not available in node-only vitest environment"
+      "_propSnapshot": "Props: role, streamStatus?, isLastAssistantSegment?, isCopied?, compact?, feedbackVote?, labels?, onCopy?, onEdit?, onRegenerate?, onFeedback?"
     },
     "./components/ChatContextPicker.svelte": {
       "kind": "svelte",
@@ -341,6 +347,12 @@
       "kind": "ts",
       "file": "dist/utils/model-selection.js",
       "exports": ["ModelProviderId", "ModelCatalogProvider", "ModelCatalogModel", "ModelCatalogGroup", "ParsedModelKey", "parseModelSelectionKey", "formatModelSelectionKey", "groupModelsByProvider", "resolveFallbackModelOption", "getSelectedModelLabel", "computeModelSelectorWidthCh", "providerGroupLabel"]
+    },
+    "./pane/PortfolioPane.svelte": {
+      "kind": "svelte",
+      "file": "dist/pane/PortfolioPane.svelte",
+      "exists": true,
+      "_propSnapshot": "Props: PortfolioPaneProps"
     },
     "./pane": {
       "kind": "ts",

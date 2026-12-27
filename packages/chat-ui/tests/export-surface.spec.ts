@@ -87,6 +87,22 @@ describe('export-surface (c): store-shape — subscribe/set/update', () => {
 describe('export-surface (c2): placement component contracts stay synchronized', () => {
   const contracts = [
     {
+      subpath: './components/ChatComposerActions.svelte',
+      source: 'src/components/ChatComposerActions.svelte',
+      dts: 'src/components/ChatComposerActions.svelte.d.ts',
+      runtimeProps: ['stopLabel', 'onStopAssistant', 'onPrimaryAction'],
+      dtsProps: ['stopLabel?:', 'onStopAssistant?:', 'onPrimaryAction?:'],
+      snapshotTerms: ['stopLabel?', 'onStopAssistant?', 'onPrimaryAction?'],
+    },
+    {
+      subpath: './components/MessageActions.svelte',
+      source: 'src/components/MessageActions.svelte',
+      dts: 'src/components/MessageActions.svelte.d.ts',
+      runtimeProps: ['compact'],
+      dtsProps: ['compact?: boolean'],
+      snapshotTerms: ['compact?'],
+    },
+    {
       subpath: './components/ChatWidget.svelte',
       source: 'src/components/ChatWidget.svelte',
       dts: 'src/components/ChatWidget.svelte.d.ts',

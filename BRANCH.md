@@ -35,6 +35,7 @@
 - [ ] Check real signed-in phone and full CI at integration.
 
 ## Plan / Todo (lot-based)
+- [x] Export typed pane and composer components and opt into compact message actions.
 - [x] Share send, steer and stop buttons with ChatPanelShell.
 - [x] Lot 0 — Read server limitations, freeze source references and verify C1.
 - [ ] Lot 2 — Share the pane, composer actions and compact message actions.
