@@ -18,7 +18,7 @@ const name = 'Menu review';
 const fr = (key: MessageKey) => messages[key].fr;
 
 /** The session of `events` opened with a tap. `ready` comes before it, once the page is there. */
-async function opened(t: TestContext, events?: readonly ChatEvent[], ready: (page: Page) => Promise<void> = async () => {}) {
+async function opened(t: TestContext, events?: readonly ChatEvent[], ready: (page: Page) => Promise<unknown> = async () => {}) {
   const browser = await liveBrowser(t, {}, 'fr-CA', 'light', PHONE);
   const { live, page } = browser;
   await ready(page);
@@ -824,6 +824,9 @@ test('should give the field the rows of its text in a browser that gives it none
   await page.getByRole('button', { name: fr('pane.navigation') }).tap();
   await field.evaluate((node: HTMLTextAreaElement) => { node.value = 'one\ntwo'; node.dispatchEvent(new Event('input', { bubbles: true })); });
   await page.keyboard.press('Escape');
+  await page.locator('aside[slot=side-pane]').waitFor({ state: 'hidden' });
+  // ResizeObserver runs after the field becomes measurable again.
+  await page.waitForFunction(() => document.querySelector<HTMLTextAreaElement>('#conversation textarea')?.rows === 2);
   assert.equal(await height(), 60, 'two lines on returning from the drawer');
 });
 
@@ -974,7 +977,7 @@ test('should move for a session at work alone, tell red without its colour, and 
 });
 
 /** A session on the phone whose workstation tells no conversation. */
-async function unspoken(t: TestContext, ready?: (page: Page) => Promise<void>) {
+async function unspoken(t: TestContext, ready?: (page: Page) => Promise<unknown>) {
   const session = await opened(t, undefined, ready);
   const { live, page, desk, conversation } = session;
   await desk.next('x-sx-watch');
@@ -1022,7 +1025,7 @@ const READ_MS = 1_000;
  * A request on a short phone whose site takes an answer. The workstation and the site of these tests take none yet: here the first
  * one says that it does, each request has a handle, and what the page sends is kept in `sent`.
  */
-async function answering(t: TestContext, ask = command('make chart DAY=a'), title = ASKS, beforeOpen?: (page: Page) => Promise<void>) {
+async function answering(t: TestContext, ask = command('make chart DAY=a'), title = ASKS, beforeOpen?: (page: Page) => Promise<unknown>) {
   const events = saveMenuTest(ask);
   const sent: { readonly approvalId: string; readonly argsDigest: string; readonly decision: string }[] = [];
   const grant = past();
@@ -1260,7 +1263,7 @@ test('should answer a question by confirming a selected option, as the place tha
   await page.screenshot({ path: '/shots/phone-answer-question.png', animations: 'disabled' });
   assert.equal(await inSight(request), true);
   await request.getByText('SQLite', { exact: true }).tap();
-  assert.deepEqual(sent, [], 'choosing alone does not submit');
+  assert.equal(sent.length, 0, 'choosing alone does not submit');
   await request.getByRole('button', { name: words('fr').answer, exact: true }).tap();
   await request.getByText(fr('chat.answer.sent'), { exact: true }).waitFor({ timeout: 5_000 });
   await page.screenshot({ path: '/shots/phone-answer-question-sent.png', animations: 'disabled' });
@@ -1275,4 +1278,39 @@ test('should draw a sign that no one sees apart from the same letters typed in t
     'ls⟦caractère invisible U+3164⟧-a ⟦caractère invisible U+202E⟧# olleh');
   assert.equal(await inSight(code), true);
   await page.screenshot({ path: '/shots/phone-answer-signs.png', animations: 'disabled' });
+});
+
+for (const width of [1440, 390]) test('should preserve the role and the focused text position at ' + width, async t => {
+  const { live, page } = await liveBrowser(t, {}, 'fr-CA', 'light', { viewport: { width, height: 844 }, hasTouch: width === 390 });
+  await relay(page, { 'shell-1': { role: 'conductor' } });
+  await workstation(t, live, ['shell-1'], 'state.active', { workspaceId: 'ws-live', name: 'ds' }, menuReview());
+  const row = page.locator('button[data-session-id]').first();
+  await row.click();
+  const field = page.locator('#conversation textarea');
+  await field.fill('Focus');
+  const send = sendOf(page).and(page.locator(':enabled'));
+  await send.waitFor({ timeout: 5000 });
+  await page.evaluate(() => document.fonts.ready.then(() => {}));
+  for (const mode of ['light', 'dark']) {
+    await page.evaluate(value => document.documentElement.dataset.colorMode = value, mode);
+    const title = page.locator('.remote-name');
+    assert.equal(await title.getAttribute('title'), 'conductor · ds');
+    assert.ok(await title.evaluate(node => Array.from(node.children).every(part => part.scrollWidth <= part.clientWidth)));
+    await field.blur();
+    const box = await field.boundingBox();
+    if (width === 390) await field.tap();
+    else await field.click();
+    const outline = () => field.evaluate(node => {
+      const style = getComputedStyle(node);
+      return [style.outlineStyle, style.boxShadow, style.borderWidth];
+    });
+    assert.deepEqual(await outline(), ['none', 'none', '0px']);
+    await page.keyboard.press('Tab');
+    assert.ok(await send.evaluate(node => node === document.activeElement));
+    assert.equal(await send.evaluate(node => getComputedStyle(node).outlineStyle), 'solid');
+    await page.keyboard.press('Shift+Tab');
+    assert.ok(await field.evaluate(node => node === document.activeElement));
+    assert.deepEqual(await outline(), ['none', 'none', '0px']);
+    assert.deepEqual(await field.boundingBox(), box);
+  }
 });
