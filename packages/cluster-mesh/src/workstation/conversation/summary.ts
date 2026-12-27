@@ -8,14 +8,14 @@ import { freshPlugin, pane, type Loop, type PaneFacts } from './pane.js';
 import { MessageCounter } from './pane-messages.js';
 import { GatewaySample } from './pane-gateway.js';
 import { sourceStop } from './transcript-file.js';
-import { findClaudeSession, type ClaudeSession } from './claude-session.js';
+import { claudeSource, findClaudeSession, sameClaudeSource, type ClaudeSession } from './claude-session.js';
 import { readPage } from './snapshot.js';
 import { wellFormed } from './wire-text.js';
 import { screenedSummary } from './wire-screen.js';
 import { screened } from './masking.js';
-import type { Current, Handoff } from './handoff.js';
+import type { CaptureSource, Current, Handoff } from './handoff.js';
 import { createClaudeAdapter } from './adapters/claude/index.js';
-import { createRegistry, isClaudeAdapter, probeRoot, readRoot } from './adapters/registry.js';
+import { createRegistry, isClaudeAdapter, probeRoot, readRoot, sameBinding } from './adapters/registry.js';
 import type { Adapter, Binding as AdapterBinding, Cli, Source } from './adapters/contract.js';
 
 export interface SummaryTarget {
@@ -34,7 +34,7 @@ export interface SummaryTarget {
   readonly visible?: Current;
   readonly bindingAllowed?: (binding: AdapterBinding) => boolean;
   readonly captureInstalled?: (binding: AdapterBinding) => Promise<boolean>;
-  readonly allowed: () => Promise<boolean>;
+  readonly allowed: (source: CaptureSource | null) => Promise<boolean>;
   readonly handoff: Handoff;
 }
 
@@ -53,11 +53,10 @@ function label(text: string, max: number, ids: string[]): string {
   return Array.from(value).slice(0, max).join('');
 }
 
-type Binding = { session: ClaudeSession; cleared: boolean; revision: string; title?: PaneTitle; line?: string; boundary?: number };
+type Binding = { session: ClaudeSession; cleared: boolean; revision: string; identity?: string; title?: PaneTitle; line?: string; boundary?: number };
 
-function sameSource(a: ClaudeSession, b: ClaudeSession) {
-  return a.pid === b.pid && a.procStart === b.procStart && a.sessionId === b.sessionId && a.cwd === b.cwd &&
-    a.transcript?.ino === b.transcript?.ino && a.transcript?.dev === b.transcript?.dev;
+function sameSource(a: CaptureSource, b: CaptureSource) {
+  return 'cli' in a ? 'cli' in b && sameBinding(a, b) : !('cli' in b) && sameClaudeSource(a, b);
 }
 
 function emptySummary(session: ClaudeSession, target: SummaryTarget, name = 'Claude Code') {
@@ -85,7 +84,7 @@ async function summary(binding: Binding, target: SummaryTarget, polls: QuietPoll
       }
       return !('model' in facts);
     });
-  if (!page || page.retry) return null;
+  if (!page || page.retry || !await target.allowed(claudeSource(session))) return null;
   if (page.boundary < (binding.boundary ?? 0)) {
     binding.title = undefined;
     binding.line = undefined;
@@ -137,7 +136,12 @@ async function summary(binding: Binding, target: SummaryTarget, polls: QuietPoll
   return { ...projection, t: 'x-sx-summary', ch: 0, sid: target.sid, shareRevision: target.shareRevision, name, state, lastLine };
 }
 
-export type SummaryCache = Map<string, Record<string, unknown>>;
+// The local identity travels with the delivered record across watch restarts.
+// Keep it out of the wire record, including when projecting a finished row.
+const origin = Symbol('summary source');
+type Sample = { source: CaptureSource | null; record: Record<string, unknown> };
+type Cached = Record<string, unknown> & { [origin]: { identity?: string; source: CaptureSource | null } };
+export type SummaryCache = Map<string, Cached>;
 export type SummaryBindings = Map<string, Binding>;
 
 /** One per catalogue watch. Never wait for a summary in the projection path. */
@@ -186,43 +190,47 @@ export class SummaryPublisher {
     const prior = this.cache.get(sid);
     if (!prior) return;
     const { t, ch, shareRevision, name, lastLine, model, lastProgressAt } = prior;
-    this.cache.set(sid, { t, ch, sid, shareRevision, name, lastLine, model, lastProgressAt });
+    this.cache.set(sid, { t, ch, sid, shareRevision, name, lastLine, model, lastProgressAt, [origin]: prior[origin] });
   }
 
   private async publish(target: SummaryTarget) {
     this.#busy.add(target.sid);
     try {
-      if (!await this.authorized() || !await target.allowed()) {
+      const cached = this.cache.get(target.sid);
+      const prior = cached?.shareRevision === target.shareRevision && cached[origin].identity === target.identity
+        ? cached : undefined;
+      if (!await this.authorized() || !await target.allowed(target.finished ? prior?.[origin].source ?? null : null)) {
         this.#previous.delete(target.sid);
         this.clearSample(target.sid);
         return;
       }
-      const next = await this.read(target);
-      if (!next) return;
+      const sample = await this.read(target, prior);
+      if (!sample) return;
+      const { source, record: next } = sample;
       if (target.waiting && this.#samples.has(target.sid) && next.activity !== 'finished') {
         const count = await target.waiting(this.#samples.get(target.sid)!.messages);
         if (count !== undefined) next.messages = count;
       }
-      const prior = this.cache.get(target.sid);
+      const previous = source && prior?.[origin].source && sameSource(source, prior[origin].source) ? prior : undefined;
       const elapsed = Date.now() - (this.#measured.get(target.sid) ?? -Infinity);
-      const record = screenedSummary(minuteUpdate(prior, next, elapsed));
+      const record = screenedSummary(minuteUpdate(previous, next, elapsed));
       const stamp = JSON.stringify(record);
-      if (this.#previous.get(target.sid) === stamp || this.#stopped) return;
+      if ((this.#previous.get(target.sid) === stamp && (previous || !source)) || this.#stopped) return;
       // A rename can change during the transcript read or a slow inbox sample.
       const bound = this.#sessions.get(target.sid)?.session;
       if (bound?.nameSource === 'user' && this.#samples.has(target.sid)) {
         const adapter = await this.adapter(target);
         const current = isClaudeAdapter(adapter) && await adapter.lookup(target.pid, bound);
-        if (!current || !sameSource(bound, current) || current.nameSource !== 'user' ||
+        if (!current || !sameClaudeSource(bound, current) || current.nameSource !== 'user' ||
             (current.name && screened(current.name)) !== bound.name) return;
       }
       await target.handoff(current => {
-        if (!this.#stopped && this.send(record, current)) {
+        if (!this.#stopped && current() && this.send(record, current)) {
           this.#previous.set(target.sid, stamp);
-          this.cache.set(target.sid, record);
-          if (changedMeasures(prior, record)) this.#measured.set(target.sid, Date.now());
+          this.cache.set(target.sid, { ...record, [origin]: { identity: target.identity, source } });
+          if (changedMeasures(previous, record)) this.#measured.set(target.sid, Date.now());
         }
-      });
+      }, source);
     } catch { /* A busy or disappearing source can be rechecked next poll. */ }
     finally { this.#busy.delete(target.sid); }
   }
@@ -233,38 +241,39 @@ export class SummaryPublisher {
     return createRegistry(claude)(target.cliHost === undefined && this.find ? 'claude' : target.cliHost ?? null);
   }
 
-  private async nativeSummary(target: SummaryTarget, adapter: Adapter) {
+  private async nativeSummary(target: SummaryTarget, adapter: Adapter): Promise<Sample | null> {
     this.#sessions.delete(target.sid);
     this.clearSample(target.sid);
     const { identity, sid, pid, shareRevision } = target;
     if (!identity) return null;
     const { signal } = this.#controller;
     const base = { t: 'x-sx-summary', ch: 0, sid, shareRevision, state: 'unknown', name: toolNames[adapter.cli], lastLine: '' };
+    const unavailable = { source: null, record: base };
     const root = await readRoot(sid, identity, pid);
-    if (!root) return base;
+    if (!root) return unavailable;
     const result = await probeRoot(adapter, root, null, signal);
     if (result.state !== 'bound' || target.bindingAllowed?.(result.binding) === false ||
-        await target.captureInstalled?.(result.binding) === false) return base;
-    if (this.#stopped || !await target.allowed()) return null;
+        await target.captureInstalled?.(result.binding) === false) return unavailable;
+    if (this.#stopped || !await target.allowed(result.binding)) return null;
     let source: Source | undefined;
     try {
       source = await adapter.open(result.binding, signal);
+      if (this.#stopped || !await target.allowed(result.binding)) return null;
       const data = await source.summary();
       if ((await probeRoot(adapter, root, result.binding, signal)).state !== 'bound' ||
-          await target.captureInstalled?.(result.binding) === false) return base;
+          await target.captureInstalled?.(result.binding) === false) return unavailable;
       const ids = [sid, shareRevision, result.binding.nativeId];
-      return { ...base, state: data.state, name: label(screened(data.title ?? ''), 80, ids) || base.name,
-        lastLine: label(screened(data.line ?? ''), 160, ids) };
+      return { source: result.binding, record: { ...base, state: data.state,
+        name: label(screened(data.title ?? ''), 80, ids) || base.name,
+        lastLine: label(screened(data.line ?? ''), 160, ids) } };
     } catch {
-      return base;
+      return unavailable;
     } finally {
       await source?.close().catch(() => undefined);
     }
   }
 
-  private async read(target: SummaryTarget): Promise<Record<string, unknown> | null> {
-    const cached = this.cache.get(target.sid);
-    const prior = cached?.shareRevision === target.shareRevision ? cached : undefined;
+  private async read(target: SummaryTarget, prior?: Cached): Promise<Sample | null> {
     let finished = !!target.finished;
     if (!target.finished) {
       const adapter = await this.adapter(target);
@@ -274,13 +283,15 @@ export class SummaryPublisher {
       // A lookup that outlived its terminal must not restore a discarded binding.
       if (this.#stopped || target.visible?.() === false) return null;
       if (session) {
+        const source = claudeSource(session);
+        if (!await target.allowed(source) || this.#stopped || target.visible?.() === false) return null;
         const previous = this.#sessions.get(target.sid);
         const bound = previous?.session;
-        if (bound && (bound.sessionId !== session.sessionId || bound.procStart !== session.procStart)) {
+        if (bound && !sameClaudeSource(bound, session)) {
           this.#measured.delete(target.sid);
           this.cache.delete(target.sid);
         }
-        const key = JSON.stringify([target.shareRevision, session.sessionId, session.pid, session.procStart]);
+        const key = JSON.stringify([target.identity, target.shareRevision, source]);
         let sample = this.#samples.get(target.sid);
         if (sample?.key !== key) {
           sample = { key, messages: new MessageCounter(), gateway: new GatewaySample() };
@@ -288,10 +299,12 @@ export class SummaryPublisher {
         }
         const cleared = !!bound && (bound.sessionId !== session.sessionId ||
           (bound.procStart === session.procStart && !!previous?.cleared));
-        const keep = previous && previous.revision === target.shareRevision && sameSource(previous.session, session);
+        const keep = previous && previous.revision === target.shareRevision && previous.identity === target.identity &&
+          sameClaudeSource(previous.session, session);
         // No unscreened session title in the map shared across watches.
         const safe = { ...session, name: session.name && screened(session.name) };
-        const binding: Binding = { ...(keep ? previous : {}), session: safe, cleared, revision: target.shareRevision };
+        const binding: Binding = { ...(keep ? previous : {}), session: safe, cleared,
+          revision: target.shareRevision, identity: target.identity };
         // Leave room for a missed inventory, even if the next one is entirely different.
         this.#sessions.delete(target.sid);
         this.#sessions.set(target.sid, binding);
@@ -300,7 +313,7 @@ export class SummaryPublisher {
         this.#polls.set(target.sid, polls);
         const record = await summary(binding, target, polls);
         // Keep the cleared pane current across polls before the first new message.
-        if (!record) return cleared ? emptySummary(session, target) : null;
+        if (!record) return cleared ? { source, record: emptySummary(session, target) } : null;
         binding.cleared = false;
         if (target.jobs) {
           const jobs = await target.jobs();
@@ -308,8 +321,8 @@ export class SummaryPublisher {
         }
         const { native } = target;
         const route = session.route;
-        if (!native || !route || route.client !== native.id) return record;
-        return { ...record, ...await sample.gateway.sample(native.id, route.base, native.startedAt ?? 0, record.model) };
+        if (!native || !route || route.client !== native.id) return { source, record };
+        return { source, record: { ...record, ...await sample.gateway.sample(native.id, route.base, native.startedAt ?? 0, record.model) } };
       } else if (prior) {
         // Only the bound lookup can distinguish a lost process from a missed read.
         const bound = this.#sessions.get(target.sid)?.session;
@@ -320,11 +333,12 @@ export class SummaryPublisher {
       }
     }
     this.#samples.delete(target.sid);
-    if (!prior) return null;
+    const source = prior?.[origin].source;
+    if (!prior || !source || 'cli' in source) return null;
     this.#polls.delete(target.sid);
     const { t, ch, sid, shareRevision, name, lastLine, model, lastProgressAt } = prior;
-    return { t, ch, sid, shareRevision, name, lastLine, state: 'unknown',
+    return { source: { ...source, cached: true }, record: { t, ch, sid, shareRevision, name, lastLine, state: 'unknown',
       ...pane({ finished, model: finished ? model : undefined,
-        progress: finished && typeof lastProgressAt === 'number' ? lastProgressAt : undefined }) };
+        progress: finished && typeof lastProgressAt === 'number' ? lastProgressAt : undefined }) } };
   }
 }
