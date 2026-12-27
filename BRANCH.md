@@ -64,5 +64,6 @@
 - [ ] **Lot 5** Connect authorized rows, partial data, search, rail and drawer.
   - [x] Connect search, inactive filter, section controls, request indicators and available conversation metadata.
   - [x] Add desktop shortcuts, phone section actions, a contained drawer and focus return.
+  - [x] Serve five local tool symbols and keep unknown tools unnamed. Fit measured status into 30px rows.
   - [ ] Check catalogue-ui, browser-gate login, language, phone, grid, open and pane.
   - [ ] Compare 1440, 390 and 360 in both themes. Check keyboard, touch and resize.

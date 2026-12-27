@@ -167,7 +167,7 @@ export const messages = {
   },
   'sessions.unnamed': { en: 'Unnamed session', fr: 'Session sans nom' },
   // The name of last resort, « Claude, 14:51 ».
-  'sessions.startedAt': { en: '{agent}, {time}', fr: '{agent}, {time}' },
+  'sessions.startedAt': { en: 'Session started at {time}', fr: 'Session démarrée à {time}' },
   // Those with a red sign: they wait for an answer, are blocked or go no further.
   'sessions.needsYou': { en: 'Needs you', fr: 'Ont besoin de toi' },
   'sessions.others': { en: 'Other sessions', fr: 'Autres sessions' },
