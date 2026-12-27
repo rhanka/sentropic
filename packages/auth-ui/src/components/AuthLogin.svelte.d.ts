@@ -7,6 +7,13 @@ import type {
   AuthUiTransport,
 } from '../contracts.js';
 
+export interface PasskeyPresentation {
+  logoSrc: string;
+  message: string;
+  actionLabel: string;
+  optionsLabel: string;
+}
+
 export interface AuthLoginProps {
   transport: AuthUiTransport;
   labels?: Partial<AuthUiLabels>;
@@ -37,6 +44,8 @@ export interface AuthLoginProps {
    * Mirrors the `autoStartPasskey` prop in `AuthLogin.svelte`.
    */
   autoStartPasskey?: boolean;
+  /** Optional centered, branded passkey screen. */
+  passkeyPresentation?: PasskeyPresentation;
   /** Sealed OAuth `continue` parameter forwarded to the magic-link request endpoint. */
   oauthContinuation?: string;
   /** Relative `returnUrl` parameter forwarded when no `continue` is present. */
