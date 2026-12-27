@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: Apache-2.0
+*
+!apps/games/package.json
+!apps/games/package-lock.json
+!apps/games/build.mjs
+!apps/games/src
+!apps/games/tests/*.spec.ts
+!packages/auth-hono/src/site-login
+!packages/auth-hono/src/oauth/confidential-client.ts
+!packages/auth-hono/src/oauth/crypto-utils.ts
+!packages/auth-hono/tests/__fixtures__/site-login/fake-idp.ts
+!packages/cluster-mesh/src/feedbacks
+**/node_modules
