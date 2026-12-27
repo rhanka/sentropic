@@ -94,3 +94,4 @@
 - [x] Include the follow-up port's driver deadlines and slow-download image tests.
 - [x] Expose author edits, inline delete confirmation, moderation and localized edit dates.
 - [x] Assert the complete link, agent and selection script prefix in streaming and database fixtures.
+- [x] Verify the integrated reader build and Svelte types against the offline header and design system.
