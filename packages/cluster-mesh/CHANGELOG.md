@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.55.3
+
+- Add a Pages stdio MCP bridge and restricted local site publishing with signed uploads.
+- Re-read Claude session metadata locally when the file changes during sampling, so a concurrent rewrite can complete without interrupting an open pinned watch.
+
 ## 0.55.2
 
 - Bind Remote conversation consent to the selected tool and source. Require a current matching owner for live reads of a pinned Claude conversation.

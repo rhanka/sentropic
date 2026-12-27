@@ -8,7 +8,8 @@
  * file of that exact session. Only a confirmed stop or refusal ends a watch
  * immediately. An inconclusive lookup returns null.
  */
-import { readFile, stat, readlink } from 'node:fs/promises';
+import { lstat, readFile, stat, readlink } from 'node:fs/promises';
+import { setTimeout as delay } from 'node:timers/promises';
 import { localOrigin } from './pane-gateway.js';
 import { isAbsolute, join } from 'node:path';
 import { identifyFile, readRange, sourceStop, SourceStopped, withFile, type FileIdentity } from './transcript-file.js';
@@ -112,13 +113,33 @@ async function configDir(proc: string, pid: number, env: ClaudeSessionOptions['e
 
 /** Only the session's own directory is an authority. Never guess from siblings. */
 async function metadata(path: string): Promise<Record<string, unknown> | null> {
-  const file = await identifyFile(path);
-  if (!file) return null;
-  return withFile(file, async (handle, size) => {
-    if (size === 0 || size > 64 * 1024) return null;
-    const value = JSON.parse((await readRange(handle, 0, size)).toString('utf8'));
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (attempt === 2) await delay(2);
+    const file = await identifyFile(path);
+    if (!file) return null;
+    const sample = await withFile(file, async handle => {
+      const before = await handle.stat({ bigint: true });
+      const size = Number(before.size);
+      const bytes = size > 0 && size <= 64 * 1024 ? await readRange(handle, 0, size) : null;
+      if (bytes && bytes.length !== size) return null;
+
+      // Compare the current path with the open file, including same-size rewrites.
+      const after = await lstat(path, { bigint: true }).catch(error => {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+        throw error;
+      });
+      if (!after || after.dev !== before.dev || after.ino !== before.ino || after.birthtimeNs !== before.birthtimeNs ||
+          after.nlink !== 1n || after.size !== before.size || after.mtimeNs !== before.mtimeNs ||
+          after.ctimeNs !== before.ctimeNs) return null;
+      return { bytes };
+    });
+    // withFile also returns null if the pathname changed between identify and open.
+    if (!sample) continue;
+    if (!sample.bytes) return null;
+    const value = JSON.parse(sample.bytes.toString('utf8'));
     return value && typeof value === 'object' ? value : null;
-  });
+  }
+  return null;
 }
 
 type Candidate = Omit<ClaudeSession, 'transcript'> & { path: string };

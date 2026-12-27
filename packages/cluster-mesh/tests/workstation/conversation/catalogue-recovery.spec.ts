@@ -1,7 +1,9 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import * as transcript from '../../../src/workstation/conversation/snapshot.js';
+import * as transcriptFile from '../../../src/workstation/conversation/transcript-file.js';
 import { findClaudeSession } from '../../../src/workstation/conversation/claude-session.js';
 import { HISTORY_CONSENT } from '../../../src/workstation/conversation/consent.js';
 import { LiveTextFiles } from '../../../src/workstation/conversation/live-files.js';
@@ -87,7 +89,7 @@ it.each([
   ['preview', 'admitted'], ['permission', 'admitted'],
   ['preview', 'first marker read'], ['permission', 'first marker read'],
 ])('drops a queued Claude %s across paired renewal at %s', async (kind, pause) => {
-  const { broker, watch, claude, sid, where, native, revision, catalogue } =
+  const { broker, watch, claude, sid, where, native, revision, catalogue, onClose } =
     await shared(true, { name: 'Pinned', status: 'busy', pinnedAnonymous: true });
   const source = (await findClaudeSession(claude.pid, claude))!;
   claude.append(user('open', 'go', { promptId: 'prompt-1' }));
@@ -159,10 +161,37 @@ it.each([
     receivedThroughSeq: 0, receivedThroughBytes: 0, sendLimitSeq: 8, sendLimitBytes: 131_072 });
   await until(() => digest().endsWith('?') && digest() !== oldDigest);
 
+  const rewriteDuringProof = kind === 'permission' && pause === 'first marker read';
   if (kind === 'preview') {
     plugin.engine.session.info = info;
   } else {
-    claude.setSession({ status: 'waiting', waitingFor: 'permission prompt', statusUpdatedAt: Date.now() });
+    const waiting = { status: 'waiting', waitingFor: 'permission prompt', statusUpdatedAt: Date.now() };
+    if (rewriteDuringProof) {
+      // Channel 3 already owns the renewed marker. Inject the transition after
+      // the next unbound authorization read has sampled the old metadata size.
+      const proofRead = new AsyncLocalStorage<boolean>();
+      let samples = 0;
+      const readRange = transcriptFile.readRange;
+      const read = vi.spyOn(transcriptFile, 'readRange').mockImplementation(async (...args) => {
+        if (proofRead.getStore() && ++samples === 1) claude.setSession(waiting);
+        return readRange(...args);
+      });
+      const allowed = catalogue.conversationAllowed;
+      const gate = vi.spyOn(catalogue, 'conversationAllowed');
+      onTestFinished(() => { read.mockRestore(); gate.mockRestore(); });
+      const rewrittenProof = new Promise<boolean>(resolve => {
+        gate.mockImplementation(async (...args) => {
+          if (samples || args.length < 6 || args[5] != null) return allowed(...args);
+          const permitted = await proofRead.run(true, () => allowed(...args));
+          if (samples) resolve(permitted);
+          return permitted;
+        });
+      });
+      expect(await rewrittenProof).toBe(true);
+      expect(samples).toBe(2);
+    } else {
+      claude.setSession(waiting);
+    }
     plugin.state();
   }
   release();
@@ -170,8 +199,10 @@ it.each([
   expect.soft(existsSync(plugin.file(kind === 'preview' ? 'live' : 'ask'))).toBe(false);
   expect.soft(plugin.calls).not.toContain(kind === 'preview' ? 'text' : 'tool_input');
   const events = () => broker.of('sx.event').filter(row => row.ch === 3).map(row => row.payload.data);
-  const before = polls;
-  await until(() => polls >= before + 2);
+  if (!rewriteDuringProof) {
+    const before = polls;
+    await until(() => polls >= before + 2);
+  }
   expect.soft(JSON.stringify(events())).not.toContain(oldText.trim());
   expect.soft(JSON.stringify(events())).not.toContain(oldApproval);
   expect.soft(events().some(row => row.metadata?.toolName === 'Edit')).toBe(false);
@@ -183,10 +214,12 @@ it.each([
     claude.setSession({ status: 'waiting', waitingFor: 'permission prompt', statusUpdatedAt: Date.now() });
     plugin.permission();
     plugin.state();
-    await until(() => events().some(row => row.metadata?.toolName === 'Bash' && row.metadata.target === 'ls'));
+    await until(() => events().some(row => row.status === 'approval_required' &&
+      row.metadata?.toolName === 'Bash' && row.metadata.target === 'ls'));
     expect(plugin.read('ask').grant + '?').toBe(digest());
     expect(JSON.stringify(events())).not.toContain(oldApproval);
   }
+  if (rewriteDuringProof) expect(onClose.mock.calls.some(([ch]) => ch === 3)).toBe(false);
 });
 
 it('rechecks the source of a buffered history page inside the handoff', async () => {

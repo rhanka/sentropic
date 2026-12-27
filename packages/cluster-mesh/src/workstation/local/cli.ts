@@ -26,6 +26,7 @@ export interface LocalCliDeps {
   readonly uid: number;
   readonly out: (line: string) => void;
   readonly err: (line: string) => void;
+  readonly usageSuffix?: string;
   /** Runs `cluster-mesh memory ...`. */
   readonly memory: (argv: readonly string[], deps: LocalCliDeps) => Promise<number>;
   /** Ends `serve`. */
@@ -195,7 +196,7 @@ export async function runLocalCli(argv: readonly string[], overrides: Partial<Lo
     deps.err(`Failed: ${explain(error)}`);
     return FAILED;
   }
-  deps.err(USAGE_TEXT);
+  deps.err(USAGE_TEXT + (deps.usageSuffix ?? ''));
   return USAGE;
 }
 
