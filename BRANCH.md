@@ -90,3 +90,4 @@
 - [x] Pin the updated frame asset and declare the stroke budget regression fixture.
 - [x] Exercise canonical records through both reader bundles and both creation validators on rollback.
 - [x] Integrate the requested Pages port and keep its inherited joint image checks intact.
+- [x] Merge the live Pages port locally, including author actions, read limits, streaming and MCP writes.

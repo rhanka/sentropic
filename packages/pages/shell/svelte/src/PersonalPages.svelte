@@ -67,6 +67,7 @@
   }
   let publicationKey = '';
   const dateFormat = $derived(new Intl.DateTimeFormat($locale, { dateStyle: 'medium' }));
+  const dateTimeFormat = $derived(new Intl.DateTimeFormat($locale, { dateStyle: 'medium', timeStyle: 'short' }));
   const file = $derived(files[0]);
   const fileError = $derived(uploadFileError(file));
   $effect(() => {
@@ -190,7 +191,15 @@
               <Card class="page-card">
                 <h2><Link href={'/p/' + entry.id}>{entry.title}</Link></h2>
                 <p class="field-hint">
-                  <time datetime={entry.createdAt}>{dateFormat.format(Date.parse(entry.createdAt))}</time>
+                  {#if entry.lastPublishedAt}
+                    {$translate('Dernière version publiée le', 'Last version published on')}
+                    <time datetime={entry.lastPublishedAt}>{dateTimeFormat.format(Date.parse(entry.lastPublishedAt))}</time>
+                    <span class="page-created">· {$translate('page créée le', 'page created on')}
+                      <time datetime={entry.createdAt}>{dateFormat.format(Date.parse(entry.createdAt))}</time></span>
+                  {:else}
+                    {$translate('Page créée le', 'Page created on')}
+                    <time datetime={entry.createdAt}>{dateFormat.format(Date.parse(entry.createdAt))}</time>
+                  {/if}
                 </p>
                 <div class="page-actions">
                   <Button size="sm" variant="secondary" onclick={() => copy(entry)}>{$translate('Copier le lien', 'Copy link')}</Button>

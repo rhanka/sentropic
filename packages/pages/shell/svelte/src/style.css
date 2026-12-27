@@ -4,6 +4,8 @@
 * { box-sizing: border-box; }
 :root { color-scheme: light dark; }
 body { margin: 0; overflow-wrap: anywhere; }
+/* The longest entry of the page menu, « Télécharger les commentaires (Markdown) », is wider than the default. */
+.st-overflowMenu { --st-component-menu-maxWidth: min(22rem, calc(100vw - 1rem)); }
 
 .app-surface {
   min-height: 100svh;

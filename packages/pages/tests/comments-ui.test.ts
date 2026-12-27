@@ -285,6 +285,23 @@ test('reader creates, displays, closes and reopens a thread on a published page 
     await frPage.getByText('Vous', { exact: true }).waitFor({ timeout: 15_000 });
     assert.equal(await frPage.getByPlaceholder(/Rédigez le commentaire/).count(), 1);
     assert.equal(await frPage.getByRole('button', { name: 'Publier', exact: true }).count(), 1);
+    await frPage.getByRole('dialog').getByRole('button', {name:'Annuler',exact:true}).click();
+    // Nothing English is left in the comments: list, thread, reply, close, badge and accessible names.
+    const english = /\b(Comments?|Threads?|Resolved?|Reopen|Reply|Open|Mine|Edit|Delete|Cancel|Close|unread|Add|on behalf|submit)\b/;
+    const review = frPage.locator('.reader-review');
+    const words = () => review.evaluate((root) => [...root.querySelectorAll('*')].flatMap((node) => [
+      ...['aria-label', 'placeholder', 'title'].map((name) => node.getAttribute(name) ?? ''),
+      ...[...node.childNodes].filter(({ nodeType }) => nodeType === 3).map(({ textContent }) => textContent ?? ''),
+    ]).map((text) => text.trim()).filter(Boolean));
+    const noEnglish = async () => assert.deepEqual((await words()).filter((text) => english.test(text)), []);
+    await frPage.getByRole('heading', { name: 'Commentaires' }).waitFor();
+    for (const name of [/^Ouverts/, /^Résolus/]) assert.equal(await review.getByRole('tab', { name }).count(), 1, String(name));
+    await noEnglish();
+    await frPage.locator('button.summary').first().click();
+    await review.getByRole('button', { name: 'Résoudre', exact: true }).waitFor();
+    for (const name of ['Répondre', 'Tous les fils', 'Fermer le panneau de commentaires']) assert.equal(await review.getByRole('button', { name, exact: true }).count(), 1, name);
+
+    await noEnglish();
 
     // Framecheck evidence: create (3 posts), close and reopen (2 lifecycle
     // posts), the polish re-resolve and reopen (2 more lifecycle posts), one

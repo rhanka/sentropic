@@ -468,11 +468,18 @@ test('G1 threadReleaseId equals the releaseId returned by the artifacts publish 
     const text = `${stored ? 'recorded' : 'not recorded'} before the refusal`;
     const expected = [...await bodies(), text].toSorted();
     recorded = stored;
-    refused = (attempt) => attempt < 1 ? refusal : undefined;
+    refused = (attempt, write) => write && attempt === 0 ? refusal : undefined;
     sent.length = 0;
     await page.create({ body: text, sectionKey: 'hero' } as Parameters<typeof page.create>[0]);
     assert.equal(sent.length, 6, `${text}: two tries for each of the three writes`);
+    let failRead = true;
+    refused = (_attempt, write) => {
+      if (write || !failRead) return;
+      failRead = false;
+      return refusal;
+    };
     assert.deepEqual(await bodies(), expected, `${text}: read at the second try`);
+    assert.equal(sent.filter((request) => request.includes('/threads/by-resource')).length, 2);
     refused = () => undefined;
     assert.deepEqual(await bodies(), expected, text);
   }

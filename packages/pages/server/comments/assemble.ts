@@ -59,7 +59,7 @@ const LST2_BATCH_SIZE = 8;
 // `ui` binding on PAGE and carries no secondary binding. Anything else (including
 // structurally broken heads) hides the whole thread without throwing; the
 // annotation body is never consulted on read.
-function sectionOf(annotation: AnnotationHead | null, ownPage: ReturnType<typeof pageResource>): string | null {
+export function sectionOf(annotation: AnnotationHead | null, ownPage: ReturnType<typeof pageResource>): string | null {
   if (!annotation || !Array.isArray(annotation.secondary) || annotation.secondary.length !== 0) return null;
   if (!Array.isArray(annotation.visualAnchors) || annotation.visualAnchors.length !== 1) return null;
   const anchor = annotation.visualAnchors[0]?.anchor;
@@ -67,9 +67,15 @@ function sectionOf(annotation: AnnotationHead | null, ownPage: ReturnType<typeof
   return anchor.surfaceKey;
 }
 
-function renderVersionOf(annotation: AnnotationHead): string | null {
+export function renderVersionOf(annotation: AnnotationHead): string | null {
   const version = (annotation.visualAnchors[0]?.anchor as { renderVersion?: unknown } | undefined)?.renderVersion;
   return typeof version === 'string' ? version : null;
+}
+
+export function reviewAnchorOf(annotation: AnnotationHead) {
+  const release = renderVersionOf(annotation) ?? '';
+  // Preview builds wrote metadata into the body. Read those records too.
+  return readPin(annotation.visualAnchors[0].shapeId, release) ?? readPin(annotation.body?.text, release);
 }
 
 function visibleThreads(records: readonly CommentsHead[], ctx: D12Ctx): VisibleThread[] {
@@ -106,10 +112,7 @@ function assembleWithComments(visible: readonly VisibleThread[], comments: reado
       commentId: comment.commentId, threadId: thread.threadId, parentCommentId: comment.parentCommentId,
       text: comment.body.text, sectionKey, annotationHash: annotation.hash, structureHash: thread.hash,
     }));
-    const release = renderVersionOf(annotation) ?? '';
-    // Preview builds wrote metadata into the body. Read those records too.
-    const reviewAnchor = readPin(annotation.visualAnchors[0].shapeId, release) ??
-      readPin(annotation.body?.text, release);
+    const reviewAnchor = reviewAnchorOf(annotation);
     assembled.push({ threadId: thread.threadId, sectionKey, annotationId: annotation.annotationId,
       releaseId: renderVersionOf(annotation),
       ...(reviewAnchor ? { reviewAnchor } : {}),

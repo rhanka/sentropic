@@ -5,12 +5,15 @@ import { IncomingMessage } from 'node:http';
 import { syncBuiltinESMExports } from 'node:module';
 import { Socket } from 'node:net';
 import { test } from 'node:test';
+import { readerLinkScript } from '../server/reader-links.ts';
 import { createRawRouter } from '../server/router.ts';
+import { streamOf } from './fixtures/counting-store.ts';
 import { site } from './fixtures/v0/server-http.ts';
 
 const page = 'e3ac5ba5-8ee3-47a0-8f82-16ca40c85bbc';
 const path = '/_reader/agent.js';
-const tag = '<script defer src="/_reader/agent.js"></script><script defer src="/_reader/selection.js"></script>';
+const links = readerLinkScript(site);
+const tag = links + '<script defer src="/_reader/agent.js"></script><script defer src="/_reader/selection.js"></script>';
 const digest = '6e6aecdcbb531c6fb2d65740f07a8e9b7877015ace60f681e8e4db6df7d0cdc5';
 const html = '<!doctype html>\r\n<head><script>const text = "</head>";</script></head><p>Bonjour</p>';
 const image = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0, 0xff]);
@@ -29,7 +32,8 @@ function raw(commentsEnabled: boolean) {
       async raw(_id, input, grant) {
         const file = files.get(input.path.slice(1));
         return grant === 'test-grant' && file ? {
-          status: 200, bytes: file.bytes, headers: { 'Content-Type': file.contentType },
+          status: 200, stream: streamOf(file.bytes), permitted: async () => true, failed: false,
+          headers: { 'Content-Type': file.contentType },
         } : undefined;
       },
     },
@@ -52,11 +56,11 @@ test('serves exactly one deferred same-origin agent tag in each enabled HTML rel
   assert.equal((await get('/index.html', 'iframe', false)).status, 404);
 });
 
-test('preserves non-HTML bytes and leaves disabled HTML and the reserved route untouched', async () => {
+test('preserves non-HTML bytes; without comments a page gets the script for its links alone, and the reserved route nothing', async () => {
   const png = await raw(true)('/image.png');
   assert.deepEqual(Buffer.from(await png.arrayBuffer()), image);
   const get = raw(false);
-  assert.equal(await (await get('/index.html')).text(), html);
+  assert.equal(await (await get('/index.html')).text(), html.replace('</script></head>', `</script>${links}</head>`));
   assert.equal((await get(path, 'script')).status, 404);
   assert.equal((await get('/_reader/selection.js', 'script')).status, 404);
 });
