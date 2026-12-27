@@ -41,7 +41,7 @@ test('Remote image carries the built browser shell and production dependencies o
   const [, build, dependencies, runtime] = stages();
   // The shell is built from the committed lock, never copied from a host.
   const { chatUiCandidate, chatUiSha256 } = JSON.parse(read('package.json')).config;
-  assert.equal(chatUiCandidate, '1.4.0');
+  assert.equal(chatUiCandidate, '1.4.1');
   assert.match(chatUiSha256, /^[0-9a-f]{64}$/u);
   const page = 'sentropic-chat-ui-' + chatUiCandidate + '.tgz';
   assert.deepEqual(only(build, /^COPY --from=/iu), [`COPY --from=candidates /page/${page} /candidates/page/`]);

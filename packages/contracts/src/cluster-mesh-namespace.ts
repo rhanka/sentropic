@@ -708,7 +708,7 @@ export const CODE_GIT_N_N1_FIXTURE_DIGEST =
 
 export interface CodeGitNamespaceContractManifest {
   readonly packageName: '@sentropic/contracts';
-  readonly packageVersion: '0.3.4';
+  readonly packageVersion: '0.3.5';
   readonly namespace: typeof CODE_GIT_NAMESPACE;
   readonly namespaceContractVersion: typeof CLUSTER_MESH_NAMESPACE_CONTRACT_VERSION;
   readonly legacyNamespaceContractVersion: typeof CLUSTER_MESH_NAMESPACE_LEGACY_CONTRACT_VERSION;
@@ -724,7 +724,7 @@ export interface CodeGitNamespaceContractManifest {
 /** Public frozen R-C contract metadata and fixture digest manifest. */
 export const CODE_GIT_NAMESPACE_CONTRACT_MANIFEST: CodeGitNamespaceContractManifest = Object.freeze({
   packageName: '@sentropic/contracts',
-  packageVersion: '0.3.4',
+  packageVersion: '0.3.5',
   namespace: CODE_GIT_NAMESPACE,
   namespaceContractVersion: CLUSTER_MESH_NAMESPACE_CONTRACT_VERSION,
   legacyNamespaceContractVersion: CLUSTER_MESH_NAMESPACE_LEGACY_CONTRACT_VERSION,
