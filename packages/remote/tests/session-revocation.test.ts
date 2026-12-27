@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { test } from 'node:test';
 import { WebSocket } from 'ws';
+import { PgSiteSessionRevocationStore, type SessionRevocationPool } from '../src/auth/site-session-revocation.ts';
 import { liveRuntime } from './fixtures/live/runtime.ts';
 
 /**
@@ -22,6 +23,27 @@ class FlakyRevocationStore {
     if (this.fail) throw new Error('revocation store down');
     return this.revoked.has(siteSessionId);
   }
+}
+
+for (const [stage, failure] of [
+  ['SET search_path', new Error('connection lost during SET')],
+  ['revocation query', new Error('Query read timeout')],
+] as const) {
+  test(`revocation pool discards a client when ${stage} fails`, async () => {
+    const releases: unknown[] = [];
+    const query = (async (sql: string) => {
+      if ((sql === 'set search_path to pg_catalog, remote, pg_temp') === (stage === 'SET search_path')) {
+        throw failure;
+      }
+      return { rows: [], rowCount: 0, command: 'SET', oid: 0, fields: [] };
+    }) as SessionRevocationPool['query'];
+    const store = new PgSiteSessionRevocationStore({
+      pool: { query, async connect() { return { query, release: (error) => { releases.push(error); } }; } },
+    });
+    await assert.rejects(store.isRevoked('test-session'), (error) => error === failure);
+    assert.equal(releases.length, 1);
+    assert.equal(releases[0], failure, 'pg must discard the client');
+  });
 }
 
 test('store down at logout: sockets close, 503, retry persists, duplicate logout stays clean', async (t) => {

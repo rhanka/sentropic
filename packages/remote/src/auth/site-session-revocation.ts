@@ -14,9 +14,8 @@ import pg from 'pg';
  * The adapter addresses `site_session_revocations` unqualified, so every
  * checkout of this store's dedicated pool first puts the `remote` schema
  * on the session search path. The pool stays outside any long-lived
- * transaction (single autocommit statements), and its connect and query
- * timeouts match the library's two-second store deadline, so a timed-out
- * check releases the connection instead of lingering server-side.
+ * transaction (single autocommit statements). The pool bounds connection
+ * and query waits, and the library separately bounds the whole operation.
  *
  * Purge runs through `remote.remote_purge_expired_session_revocations`:
  * `remote_app` holds no table DELETE (see `deploy/sql/
@@ -75,11 +74,15 @@ export class PgSiteSessionRevocationStore implements SiteSessionRevocationStore 
         // a real pool takes the search path explicitly per checkout.
         if (!pool.connect) return pool.query(text, values);
         const checkedOut = await pool.connect();
+        let failure: Error | undefined;
         try {
           await checkedOut.query(searchPathSql);
           return await checkedOut.query(text, values);
+        } catch (error) {
+          failure = error instanceof Error ? error : new Error('Remote revocation query failed', { cause: error });
+          throw error;
         } finally {
-          checkedOut.release();
+          checkedOut.release(failure);
         }
       },
     };
