@@ -36,6 +36,7 @@
 - [ ] Check real signed-in phone and full CI at integration.
 
 ## Plan / Todo (lot-based)
+- [x] Present compact tree rows, tool marks and measured activity with accessible names.
 - [x] Merge the SHELL conversation contract and mount at 192c44b6ae.
 - [x] Export typed pane and composer components and opt into compact message actions.
 - [x] Share send, steer and stop buttons with ChatPanelShell.
