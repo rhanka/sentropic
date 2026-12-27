@@ -47,7 +47,7 @@
 - [ ] **Lot 1 — Shared controls**
   - [x] Pin published design-system-svelte 0.75.1 and matching themes.
   - [ ] Compose the service menus, account, language and appearance in site-header.
-  - [ ] Serve the licensed face under the shell policy.
+  - [x] Serve the licensed face under the shell policy.
 - [ ] **Lot 2 — Pages**
   - [ ] Move the title and page actions into the shared bar and preserve dialog focus.
   - [ ] Start block capture through Comments and retain all thread actions.
