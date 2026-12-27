@@ -49,7 +49,9 @@ describe('@sentropic/auth-hono/site-login package surface', () => {
     expect(built['PASSKEY_FRESH_ACR']).toBe('urn:sentropic:loa:passkey-fresh');
     expect(manifest.files).toContain('assets');
     const migration = built['siteSessionRevocationMigrationUrl'] as URL;
-    expect(readFileSync(migration, 'utf8')).toContain('CREATE TABLE IF NOT EXISTS site_session_revocations');
+    const sql = readFileSync(migration, 'utf8');
+    expect(sql).toContain('CREATE TABLE IF NOT EXISTS site_session_revocations');
+    expect(sql).toMatch(/CREATE INDEX IF NOT EXISTS site_session_revocations_expiry_idx\s+ON site_session_revocations \(expires_at_ms\)/);
   });
 
   it('points every export target at a file the build emits', () => {

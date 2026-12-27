@@ -187,8 +187,7 @@ export interface SiteLoginHandle {
   mount(root: Hono, routes?: SiteLoginMountSpec): void;
   readSession(request: Request): Promise<SiteLoginSession | null>;
   /**
-   * Use only for actions that can only restrict access, such as an emergency stop.
-   * Never use for reading data, writing, granting, or reopening access.
+   * Use only for the host's emergency stop. Never use for any other action.
    * The host must verify owner identity and exact Origin before acting.
    * Invalid, expired, duplicate, or known-revoked sessions return `null`.
    * `verified` means the store reported no revocation or no store is configured.

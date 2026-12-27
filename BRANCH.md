@@ -18,6 +18,7 @@
 - **Allowed Paths (implementation scope)**:
   - `packages/auth-hono/src/site-login/router.ts`, `packages/auth-hono/src/site-login/types.ts`, `packages/auth-hono/tests/site-login-logout.spec.ts`
   - `packages/auth-hono/README.md`, `packages/auth-hono/CHANGELOG.md`, `.h2a/REPORT-RESTRICTION-READ.md`
+  - `packages/auth-hono/tests/site-login-step-up.spec.ts`, `packages/auth-hono/tests/site-login-postgres-revocation.spec.ts`, `packages/auth-hono/tests/site-login-package.spec.ts`, `.h2a/REPORT-AUTH-FIX0198.md`
   - `BRANCH.md`, `.h2a/REPORT-CORE.md`, `.h2a/REPORT-MERGE-MAIN.md`
   - `.h2a/REPORT-CAPTURE-FIX.md`, `packages/cluster-mesh/README.md`
   - `packages/cluster-mesh/assets/remote-capture/**`, `packages/cluster-mesh/tests/workstation/remote-capture/**`
