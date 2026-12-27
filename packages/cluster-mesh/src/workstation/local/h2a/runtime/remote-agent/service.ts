@@ -481,12 +481,8 @@ export async function resolveNativeShareIdentity(
     return { ok: false, reason: "invalid-session", message: "Internal terminal cannot be shared." };
   }
   const tool = nativeShareTool(owner, options.root);
-  let proof: string | undefined;
-  try {
-    if (tool === null || tool === "claude") proof = await claudeProof(owner, options.env ?? process.env, options.findConversation);
-  } catch {
-    return { ok: false, reason: "invalid-session", message: "Cannot verify the selected Claude conversation." };
-  }
+  const proof = tool === null || tool === "claude"
+    ? await claudeProof(owner, options.env ?? process.env, options.findConversation) : undefined;
   if (proof) {
     const latest = await readNativeInventory({ env: options.env }).catch(() => null);
     const owners = latest?.complete && latest.sessions.filter(row => nativeCatalogueSid(row.id) === sid);
@@ -639,7 +635,7 @@ async function remoteOn(
     if (!next || !sameOwner(owner, next) ||
         (nativeShareTool(next, options.root) ?? tool) !== tool ||
         (tool !== "claude" && await captureProof(tool, sid, next, shareRevision) !== capture) ||
-        (identity.proof && await claudeProof(next, env, options.findConversation).catch(() => undefined) !== identity.proof)) {
+        (identity.proof && await claudeProof(next, env, options.findConversation) !== identity.proof)) {
       return { ok: false, verb: "on", reason: "invalid-session", message: "The selected conversation changed during confirmation." };
     }
   }

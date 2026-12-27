@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { lstatSync, type BigIntStats } from "node:fs";
 import { lstat } from "node:fs/promises";
-import { ClaudeMetadataChanged, findClaudeSession, sameClaudeSource, type ClaudeSession, type ClaudeSource } from "../../../../conversation/claude-session.js";
+import { findClaudeSession, sameClaudeSource, type ClaudeSession, type ClaudeSource } from "../../../../conversation/claude-session.js";
 import type { RemoteEnvironment } from "../../../remote-setting.js";
 import { isInternalCompanionNativeId } from "./catalogue.js";
 import type { RemoteNativeInventory, RemoteNativeInventoryReader, RemoteNativeSessionSnapshot } from "./catalogue-watch.js";
@@ -41,24 +41,19 @@ async function proofFor(owner: RemoteNativeSessionSnapshot, session: ClaudeSessi
 
 export async function claudeProof(owner: RemoteNativeSessionSnapshot, env: RemoteEnvironment, find?: FindClaude) {
   try { return await proofFor(owner, await findOwner(owner, env, find)); }
-  catch (error) {
-    if (error instanceof ClaudeMetadataChanged) throw error;
-  }
+  catch { return; }
 }
 
 /** Legacy terminal-scoped grants still require a live match for new bytes.
  * They can replay an already delivered summary during a missing lookup. */
 export async function matchesClaude(owner: RemoteNativeSessionSnapshot, env: RemoteEnvironment, find: FindClaude | undefined,
-  sampled: (ClaudeSource & { cached?: true }) | null | undefined, expected: string | undefined, deferMetadata = false) {
+  sampled: (ClaudeSource & { cached?: true }) | null | undefined, expected: string | undefined) {
   try {
     const current = await findOwner(owner, env, find);
     if (!current) return !expected && sampled?.cached === true;
     if (sampled && !sameClaudeSource(current, sampled)) return false;
     return !expected || await proofFor(owner, current) === expected;
-  } catch (error) {
-    if (deferMetadata && error instanceof ClaudeMetadataChanged) throw error;
-    return false;
-  }
+  } catch { return false; }
 }
 
 function owners(inventory: RemoteNativeInventory) {
