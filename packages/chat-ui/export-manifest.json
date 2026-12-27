@@ -352,7 +352,7 @@
       "kind": "svelte",
       "file": "dist/pane/PortfolioPane.svelte",
       "exists": true,
-      "_propSnapshot": "Props: PortfolioPaneProps"
+      "_propSnapshot": "Props: PortfolioPaneProps, openSections? (bindable), focusSection()"
     },
     "./pane": {
       "kind": "ts",
