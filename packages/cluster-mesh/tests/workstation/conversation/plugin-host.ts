@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { setImmediate } from 'node:timers/promises';
 import ts from 'typescript';
 import { afterEach } from 'vitest';
-import { SESSION, temporaryFolder } from './fixtures.js';
+import { fixtureGrant, fixtureSource, SESSION, temporaryFolder } from './fixtures.js';
 
 type Piece = { kind: string; index?: number; text?: string };
 type Hook = (host: unknown, event: unknown, next: (event: unknown) => AsyncGenerator<Piece>) => AsyncGenerator<Piece>;
@@ -88,9 +88,10 @@ export function host(failAt = -1, reject = false, root = temporaryFolder(), regi
   const dir = join(root, 'sentropic', 'live-text');
   mkdirSync(dir, { mode: 0o700, recursive: true });
   const file = (ext: string) => join(dir, SESSION + '.' + ext);
-  const ask = (notices = false) => {
-    writeFileSync(file('want'), notices ? '?' : '', { mode: 0o600 });
+  const ask = (notices = false, grant = fixtureGrant) => {
+    writeFileSync(file('want'), grant + (notices ? '?' : ''), { mode: 0o600 });
     utimesSync(file('want'), new Date(now), new Date(now));
+    now++; // A later dispatch can prove the marker preceded it.
   };
   const withdraw = () => { for (const name of readdirSync(dir)) unlinkSync(join(dir, name)); };
   const read = (ext = 'live') => JSON.parse(readFileSync(file(ext), 'utf8'));
@@ -99,12 +100,14 @@ export function host(failAt = -1, reject = false, root = temporaryFolder(), regi
   const requests: unknown[] = [];
   const timers: { at: number; run: () => void }[] = [];
   const faults = new Set<string>();
-  let now = Date.now();
+  let now = Date.now() + 1;
+  let arrival = () => now;
   let passed = false;
   let onWrite: () => void | Promise<void> = () => {};
   let onRename = () => {};
   let beforeList = () => {};
   let beforePiece: (index: number) => Promise<void> | void = () => {};
+  let afterYield: (index: number) => Promise<void> | void = () => {};
   const call = (name: string) => {
     if (!passed) early.push(name);
     if (calls.push(name) === failAt || faults.delete(name)) throw new Error(name);
@@ -120,8 +123,16 @@ export function host(failAt = -1, reject = false, root = temporaryFolder(), regi
     })();
   };
   let percentage: number | undefined;
+  const transcript = root.endsWith('/.config')
+    ? join(root, '..', '.claude', 'projects', '-work', SESSION + '.jsonl') : fixtureSource.transcript.path;
+  const probe = api('probe', (argv: string[]) => {
+    const path = argv.at(-1)!;
+    const { dev, ino, birthtimeNs } = path === fixtureSource.transcript.path
+      ? fixtureSource.transcript : lstatSync(path, { bigint: true });
+    return { exitCode: 0, stderr: '', stdout: ['777', dev, ino, birthtimeNs].join(':') + '\n' };
+  });
   const engine = {
-    process: { hookEnv: api('env', () => ({ CLAUDE_PID: '4242' })) },
+    process: { hookEnv: api('env', () => ({ CLAUDE_PID: '4242' })), run: probe },
     session: {
       id: api('id', () => SESSION), info: api('info', () => ({ promptId: 'prompt-1' })),
       usage: api('usage', (options: { breakdown: string }) => {
@@ -136,6 +147,7 @@ export function host(failAt = -1, reject = false, root = temporaryFolder(), regi
         call('timer');
         const timer = { at: now + ms, run };
         timers.push(timer);
+        timers.sort((a, b) => a.at - b.at);
         return { cancel() {
           const i = timers.indexOf(timer);
           if (i >= 0) timers.splice(i, 1);
@@ -200,7 +212,7 @@ export function host(failAt = -1, reject = false, root = temporaryFolder(), regi
     events.push(name);
     if (name === 'turn.step') step = hook;
     else observers.set(name, hook);
-  });
+  }, () => arrival());
 
   let reply: unknown;
   function fire(name: string, fields: object, answer: Promise<unknown> = Promise.resolve({}), signal?: AbortSignal) {
@@ -224,14 +236,23 @@ export function host(failAt = -1, reject = false, root = temporaryFolder(), regi
   const state = (status = 'waiting', waitingFor = 'permission prompt') =>
     fire('session.state', { status, waitingFor: status === 'waiting' ? waitingFor : undefined });
   const permission = (fields = {}, answer?: Promise<unknown>, signal?: AbortSignal) => fire('classic.PermissionRequest', {
-    session_id: SESSION, prompt_id: 'prompt-1', tool_name: 'Bash', tool_input: { command: 'ls' }, ...fields,
+    session_id: SESSION, transcript_path: transcript, prompt_id: 'prompt-1', tool_name: 'Bash', tool_input: { command: 'ls' }, ...fields,
   }, answer, signal);
+  let submitted = false;
+  function submit(fields = {}) {
+    submitted = true;
+    fire('classic.UserPromptSubmit', { session_id: SESSION, transcript_path: transcript, cwd: '/work', ...fields });
+  }
 
   let end = async () => {};
   let abort = () => {};
   // Feeding pieces leaves the stream open so the clock can advance during a step.
   async function run(pieces: Piece[], agentId?: string, exit?: 'break' | 'throw' | 'end') {
     await end();
+    if (!submitted && !agentId) {
+      submit();
+      await setImmediate(); // Complete the preceding hook before measuring turn.step dispatch.
+    }
     const stop = new AbortController();
     abort = () => stop.abort();
     let release!: () => void;
@@ -263,6 +284,7 @@ export function host(failAt = -1, reject = false, root = temporaryFolder(), regi
       for await (const part of step(engine, input, Object.assign(next, { signal: stop.signal }))) {
         passed = true;
         output.push(sent.indexOf(part));
+        await afterYield(output.length - 1);
         if (exit === 'break' && output.length === sent.length) break;
       }
     })();
@@ -279,11 +301,13 @@ export function host(failAt = -1, reject = false, root = temporaryFolder(), regi
   }
   return { fire, dir, file, ask, withdraw, read, calls, early, events, requests, run, advance, timers, faults,
     setUsage: (value?: number) => { percentage = value; },
-    permission, state, engine, reply: () => reply, now: () => now,
+    permission, submit, state, engine, reply: () => reply, now: () => now,
+    setClock(fn: () => number) { arrival = fn; engine.clock.now = async () => fn(); },
     start: (cwd: string, interactive: boolean) => fire('session.start', {
       cwd, isInteractive: interactive, surface: interactive ? 'terminal' : null,
     }),
     end: () => end(), abort: () => abort(), afterRename(fn: () => void) { onRename = fn; },
     beforePiece(fn: typeof beforePiece) { beforePiece = fn; },
+    afterYield(fn: typeof afterYield) { afterYield = fn; },
     beforeList(fn: () => void) { beforeList = fn; }, afterWrite(fn: typeof onWrite) { onWrite = fn; } };
 }

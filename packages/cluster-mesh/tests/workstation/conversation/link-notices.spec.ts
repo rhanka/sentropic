@@ -13,7 +13,7 @@ it.each([false, true])('requests a prompt on the link and checks consent at disp
   const events = () => broker.of('sx.event').map(event => event.payload.data);
   await until(() => events().length === 5);
   const plugin = host(-1, false, join(claude.env.HOME, '.config'));
-  expect(readFileSync(plugin.file('want'), 'utf8')).toBe('?');
+  expect(readFileSync(plugin.file('want'), 'utf8')).toMatch(/^[a-f0-9]{64}\?$/);
   let revoked = false;
   broker.beforeSend = record => {
     if (withdraw && record.t === 'sx.event' && record.payload.data.status === 'approval_required') {

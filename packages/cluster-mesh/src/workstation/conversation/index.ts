@@ -5,6 +5,8 @@
 import { LiveTextFiles } from './live-files.js';
 import { isSxRecord, isSxWatch } from '../../trunk/index.js';
 import { findClaudeSession } from './claude-session.js';
+import { createClaudeAdapter } from './adapters/claude/index.js';
+import { createRegistry } from './adapters/registry.js';
 import { bounded, type ConversationChannel } from './journal.js';
 import { ConversationStream, type CloseReason, type StreamOptions } from './stream.js';
 
@@ -23,6 +25,9 @@ export interface ConversationModule {
 export interface ConversationOptions {
   readonly env: Readonly<Record<string, string | undefined>>;
   readonly findSession?: StreamOptions['findSession'];
+  readonly adapterFor?: StreamOptions['adapterFor'];
+  readonly installed?: StreamOptions['installed'];
+  readonly inspectRoot?: StreamOptions['inspectRoot'];
   /** Local reason even when permission or credit forbids sending a gap. */
   readonly onClose?: (ch: number, reason: CloseReason) => void;
   readonly now?: () => number;
@@ -42,8 +47,9 @@ const SEND_WAIT_NOTICES = true;
 
 export function createConversationModule(options: ConversationOptions): ConversationModule {
   const now = options.now ?? Date.now;
-  const findSession: StreamOptions['findSession'] = options.findSession ??
-    ((pid, prior) => findClaudeSession(pid, { env: options.env }, prior));
+  const claude = createClaudeAdapter(options.findSession ??
+    ((pid, prior) => findClaudeSession(pid, { env: options.env }, prior)));
+  const adapterFor = options.adapterFor ?? createRegistry(claude);
   const live = new Map<number, ConversationStream>();
   type Stamp = { boot: number; mono: number };
   const parked = new Map<ConversationStream, Stamp>();
@@ -109,7 +115,9 @@ export function createConversationModule(options: ConversationOptions): Conversa
 
   function open(channel: ConversationChannel): ConversationStream {
     const stream = new ConversationStream(channel.identity, channel.sid, {
-      findSession, now, liveText, sendWaitNotices: SEND_WAIT_NOTICES, answers: !!channel.withLease,
+      adapterFor, cliHost: channel.cliHost === undefined && options.findSession ? 'claude' : channel.cliHost,
+      installed: options.installed, inspectRoot: options.inspectRoot,
+      now, liveText, sendWaitNotices: SEND_WAIT_NOTICES, answers: !!channel.withLease,
       onWithdrawn: reason => {
         for (const [ch, item] of live) if (item === stream) {
           live.delete(ch);
@@ -159,13 +167,14 @@ export function createConversationModule(options: ConversationOptions): Conversa
       }
       stopIfIdle();
     },
-    dispose() {
+    async dispose() {
       if (timer !== null) clearTimeout(timer);
       timer = null;
-      for (const stream of [...live.values(), ...parked.keys()]) stream.close();
+      const streams = [...live.values(), ...parked.keys()];
+      for (const stream of streams) stream.close();
       live.clear();
       parked.clear();
-      return liveText.settled();
+      await Promise.all([liveText.settled(), ...streams.map(stream => stream.settled())]);
     },
   };
 }

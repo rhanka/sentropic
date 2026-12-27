@@ -45,7 +45,7 @@ it('continues after a private key arrives after an ordinary preview', async () =
   const { stream, sent, closed, claude } = await opened(8, user('u', 'go', { promptId: 'prompt-1' }), true);
   try {
     const path = join(claude.env.HOME, '.config', 'sentropic', 'live-text', SESSION + '.live');
-    writeFileSync(path, JSON.stringify(sample('Intro ')), { mode: 0o600 });
+    writeFileSync(path, JSON.stringify(sample('Intro ', {}, claude)), { mode: 0o600 });
     await stream.tick();
     expect(sent.at(-1)?.payload.data.delta).toBe('Intro ');
     claude.append(answer('a', 'Intro -----BEGIN PRIVATE KEY-----\npretend body', null), answer('b', 'next'));
