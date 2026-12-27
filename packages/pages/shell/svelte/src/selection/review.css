@@ -1,4 +1,6 @@
 .reader-review {
+  --st-font-sans: "Site Inter",system-ui,sans-serif;
+  font-family:var(--st-font-sans);
   --line: var(--st-semantic-border-subtle);
   --ink: var(--st-semantic-action-primary);
   --wash: color-mix(in srgb,var(--ink) 14%,transparent);
@@ -22,6 +24,8 @@
 .reader-review .st-review-layer__frame { grid-area:1/1; min-height:0 }
 .reader-review .st-review-layer__flow { grid-area:2/1; margin:0 }
 .reader-review .st-review-layer__panel { grid-area:1/2/3; overflow:auto; min-height:0 }
+.reader-review .review-layer:has(.st-review-layer__panel--open) {display:contents}
+.reader-review:has(.st-review-layer__panel--open) .st-review-layer__frame {grid-area:2/1}
 @media(min-width:48rem){
   .reader-review .st-review-layer__panel--open {width:var(--panel)}
   .reader-review .st-review-panel {width:100%; min-height:100%; border-radius:0}
@@ -35,7 +39,7 @@
   grid-area:1/1;
   display:flex; align-items:center; justify-content:center; flex-wrap:wrap;
   background:var(--st-semantic-surface-subtle);
-  padding:6px 10px; gap:3px; border-bottom:1px solid var(--line);
+  padding:2px 10px; gap:3px; min-height:50px; font-size:12px; border-bottom:1px solid var(--line);
 }
 .review-tools > button,.review-draft nav button {
   background:none; border:0; padding:0 10px; height:44px;
@@ -78,18 +82,15 @@
 .review-marks text {font-size:13px; fill:var(--st-semantic-action-primaryText); stroke:var(--ink); stroke-width:6; paint-order:stroke; stroke-linejoin:round}
 @media(max-width:47.999rem){
   .reader-review {grid-template-columns:minmax(0,1fr); grid-template-rows:auto minmax(0,1fr) auto}
-  .reader-review .review-layer:has(.st-review-layer__panel--open) {
-    grid-template-columns:minmax(0,1fr);
-    grid-template-rows:minmax(0,1fr) auto 46%;
-  }
-  .reader-review .review-layer:has(.st-review-panel .bar) {grid-template-rows:minmax(0,1fr) auto 51%}
+  .reader-review:has(.st-review-layer__panel--open) {grid-template-rows:auto minmax(0,1fr) 46%}
+  .reader-review:has(.st-review-panel .bar) {grid-template-rows:auto minmax(0,1fr) 51%}
   .reader-review .st-review-layer__panel--open {grid-area:3/1}
   .review-draft {
     grid-area:3/1; width:100%; max-height:60dvh; border:0; border-top:1px solid var(--line);
     padding-bottom:env(safe-area-inset-bottom); box-shadow:0 -4px 14px #1234500a;
   }
-  .review-tools {font-size:12px; gap:1px; padding:4px}
-  .review-tools > button {padding-inline:5px; gap:3px}
+  .review-tools {gap:1px; padding:1px 4px}
+  .review-tools > button {padding-inline:7px; gap:4px}
   .review-tools [role=status] {order:1; width:100%; text-align:center; padding:3px}
   .review-draft button,.review-tools > button,.review-draft label {min-height:44px; min-width:44px}
   .review-draft .entry textarea.st-review-composer__textarea {font-size:16px}
@@ -104,16 +105,14 @@
 .reader-review .review-legacy-outline {stroke:var(--ink); stroke-width:1.5; fill:var(--wash)}
 .reader-review .st-review-layer__pin-slot button.st-review-pin {
   background:var(--ink); color:var(--st-semantic-action-primaryText); border:0; padding:0;
-  border-radius:50%; width:28px; height:28px; box-shadow:none; font-size:13px;
+  border-radius:50%; width:32px; height:32px; box-shadow:none; font-size:13px;
 }
 .reader-review .st-review-pin > span {display:none}
 .reader-review button.st-review-pin::after {content:attr(data-pin-index)}
 .reader-review .st-review-layer__pin-slot button.st-review-pin:is(:hover,[data-active=true]) {
   box-shadow:0 0 0 4px var(--wash)
 }
-.reader-review .reply .st-review-composer__send button {
-  background:var(--ink); color:var(--st-semantic-action-primaryText); border-color:transparent
-}
+.reader-review .reply textarea {font-size:16px}
 [data-color-mode=dark] iframe.published-page {color-scheme:dark}
 [data-color-mode=light] iframe.published-page {color-scheme:light}
 /* Pins have their own pointer targets. Do not let them steal a drawing stroke. */

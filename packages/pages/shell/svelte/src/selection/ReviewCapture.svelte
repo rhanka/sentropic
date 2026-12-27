@@ -49,9 +49,9 @@
       const target = path && items.find(item => item.path === path);
       const edge = target ? target.box.left + target.box.width : box.left + box.width;
       return {
-        left: Math.max(0, Math.min(size.width - 34, edge + 4)),
-        top: Math.max(0, Math.min(size.height - 30, box.top + Math.min(12, box.height / 2 - 14))),
-        width: 28, placement: 'outside',
+        left: Math.max(0, Math.min(size.width - 38, edge + 8)),
+        top: Math.max(0, Math.min(size.height - 34, box.top + Math.min(12, box.height / 2 - 16))),
+        width: 32, placement: 'outside',
       };
     },
     reveal: (key?: string) => {
