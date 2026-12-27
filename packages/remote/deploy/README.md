@@ -196,9 +196,17 @@ make -f packages/remote/Makefile render-remote-preprod API_PORT=9221 UI_PORT=542
   (`S3_ACCESS_KEY`, `S3_SECRET_KEY`, `S3_BUCKET`, `S3_REGION`, `S3_ENDPOINT`,
   `S3_PREFIX`) for upload and restore. Neither Secret reaches the app or migration Job.
 - Migrations run in the `remote-migration` Job, never at startup. It applies
-  `sql/step-up-schema.sql`, `sql/audit-schema.sql`, `sql/enrollment.sql` and
-  `sql/identity-tenancy.sql` in that order as `remote_migration`, then
-  proves the grants, the refusals and the writer DSN, and fails closed.
+  `sql/step-up-schema.sql`, `sql/audit-schema.sql`, `sql/enrollment.sql`,
+  `sql/identity-tenancy.sql` and `sql/session-revocations.sql` in that order
+  as `remote_migration`. The Job verifies the grants, the refusals and the
+  writer DSN before the rollout.
+- `sql/session-revocations.sql` creates `remote.site_session_revocations`
+  (the `@sentropic/auth-hono` 0.19.8 packaged schema) for durable logout
+  revocations. All instances accepting the same cookies use the same writer
+  primary and schema. `remote_app` has SELECT, INSERT and UPDATE on the table
+  and can execute `remote.remote_purge_expired_session_revocations(bigint)`.
+  The SECURITY DEFINER function runs as the existing NOLOGIN `remote_owner`
+  and preserves a five-second clock-skew window.
 - `REMOTE_AUDIT_DB_URL` is the DSN of `remote_audit_writer`, the INSERT-only role on
   `audit.events`. The application DSN is not a substitute: `remote_app` cannot
   append, so startup stays refused and the Job fails.
