@@ -1,11 +1,6 @@
-// The card of a request opens the terminal, where the person answers. What it opened closes again once that is done.
-// A conversation that is known after the person began something in the terminal does not take its place.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import type { TestContext } from 'node:test';
-import { BACK_MS } from '../src/ui/catalogue/index.ts';
 import type { ChatEvent, Fields } from '../src/ui/chat/reader.ts';
-import { address, button } from './fixtures/ui/browser.ts';
 import { conversation } from './fixtures/ui/conversation.ts';
 import { saveMenuTest } from './fixtures/ui/tape.ts';
 
@@ -15,50 +10,31 @@ const next = (at: number, data: Fields) => ({ ...asked.at(-1)!, sequence: asked.
 const over = (at: number, displayId = 'save') => next(at, { state: 'approval_resolved', displayId, outcome: 'cancelled' });
 const another = (at: number) => next(at, { ...asked.at(-1)!.data, displayId: 'other', target: 'reports/monthly.svg' });
 
-/** A person in front of the question, with control, on a page with room for the conversation or for the terminal. */
-async function answering(t: TestContext, by = 'Answer in the terminal') {
-  const page = await conversation(t, { story: asked });
-  const { root, window, wait, site } = page;
-  const tap = (name: string) => button(root, name).click();
-  tap(by);
-  if (by === 'Terminal') tap('Take control');
-  page.grant();
-  return {
-    ...page, tap,
-    /** What the person sees now. */
-    sees: () => ['conversation', 'terminal-panel'].filter((id) => !root.querySelector<HTMLElement>('#' + id)!.hidden).join(),
-    does: (type: string, on: string) => root.querySelector(on)!.dispatchEvent(new window.Event(type, { bubbles: true }) as unknown as Event),
-    /** The workstation tells this, and the page draws it. */
-    async told(...events: ChatEvent[]) { await site.tell(events); await wait(); },
-  };
+for (const locale of ['fr', 'en'] as const) {
+  test('a read-only card stays in the conversation across resolution, replacement and a cut in ' + locale, async t => {
+    const { site, root, socket, wait, field, write, typed } = await conversation(t, { story: asked, locale });
+    const chat = root.querySelector<HTMLElement>('#conversation')!;
+    const card = () => chat.querySelector('.st-chatPermission');
+    const instruction = locale === 'fr' ? 'Réponds sur ton poste.' : 'Answer on your workstation.';
+    write('Later');
+    for (const events of [[], [over(1), another(2)]]) {
+      await site.tell(events);
+      await wait();
+      assert.equal(chat.hidden, false);
+      assert.ok(card()?.textContent?.includes(instruction));
+      assert.equal(card()?.querySelector('button'), null);
+      assert.doesNotMatch(chat.textContent!, /terminal|autres choix|other choices/i);
+    }
+    await site.tell([over(3, 'other')]);
+    await wait();
+    assert.equal(card(), null);
+    socket.handlers.close();
+    await wait();
+    assert.equal(chat.hidden, false);
+    assert.equal(field.value, 'Later');
+    assert.equal(root.querySelector('#terminal-panel'), null);
+    assert.equal(socket.sent.some(record => record.t === 'term.ctl'), false);
+    assert.deepEqual(typed(), []);
+    assert.deepEqual(site.asked('answers'), []);
+  });
 }
-
-test('an answer given in the terminal that the card opened leads back to the conversation, once nothing is asked any more', async (t) => {
-  const { root, told, tap, sees, wait, typed } = await answering(t);
-  tap('1');
-  await wait(BACK_MS);
-  assert.equal(sees(), 'terminal-panel', 'the request still waits');
-  await told(over(1));
-  assert.equal(sees(), 'terminal-panel', 'the person sees that their answer was taken');
-  await wait(BACK_MS);
-  assert.equal(sees(), 'conversation');
-  assert.equal(root.ownerDocument.activeElement?.getAttribute('role'), 'log', 'no field opens the keyboard of a phone');
-  assert.deepEqual(typed(), ['1']);
-});
-
-test('keys that go on, or another request, keep the person in the terminal until the last answer', async (t) => {
-  const { told, tap, sees, wait } = await answering(t);
-  tap('↓');
-  await told(over(1));
-  await wait(BACK_MS - 1);
-  tap('Enter');
-  await wait(BACK_MS - 1);
-  assert.equal(sees(), 'terminal-panel', 'a finger that goes on tapping keys meets no other button');
-  await told(another(2));
-  await wait(BACK_MS);
-  assert.equal(sees(), 'terminal-panel');
-  tap('2');
-  await told(over(3, 'other'));
-  await wait(BACK_MS);
-  assert.equal(sees(), 'conversation');
-});
