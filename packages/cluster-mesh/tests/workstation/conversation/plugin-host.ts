@@ -88,9 +88,10 @@ export function host(failAt = -1, reject = false, root = temporaryFolder(), regi
   const dir = join(root, 'sentropic', 'live-text');
   mkdirSync(dir, { mode: 0o700, recursive: true });
   const file = (ext: string) => join(dir, SESSION + '.' + ext);
-  const ask = (notices = false) => {
-    writeFileSync(file('want'), fixtureGrant + (notices ? '?' : ''), { mode: 0o600 });
+  const ask = (notices = false, grant = fixtureGrant) => {
+    writeFileSync(file('want'), grant + (notices ? '?' : ''), { mode: 0o600 });
     utimesSync(file('want'), new Date(now), new Date(now));
+    now++; // A later dispatch can prove the marker preceded it.
   };
   const withdraw = () => { for (const name of readdirSync(dir)) unlinkSync(join(dir, name)); };
   const read = (ext = 'live') => JSON.parse(readFileSync(file(ext), 'utf8'));
@@ -99,12 +100,14 @@ export function host(failAt = -1, reject = false, root = temporaryFolder(), regi
   const requests: unknown[] = [];
   const timers: { at: number; run: () => void }[] = [];
   const faults = new Set<string>();
-  let now = Date.now();
+  let now = Date.now() + 1;
+  let arrival = () => now;
   let passed = false;
   let onWrite: () => void | Promise<void> = () => {};
   let onRename = () => {};
   let beforeList = () => {};
   let beforePiece: (index: number) => Promise<void> | void = () => {};
+  let afterYield: (index: number) => Promise<void> | void = () => {};
   const call = (name: string) => {
     if (!passed) early.push(name);
     if (calls.push(name) === failAt || faults.delete(name)) throw new Error(name);
@@ -144,6 +147,7 @@ export function host(failAt = -1, reject = false, root = temporaryFolder(), regi
         call('timer');
         const timer = { at: now + ms, run };
         timers.push(timer);
+        timers.sort((a, b) => a.at - b.at);
         return { cancel() {
           const i = timers.indexOf(timer);
           if (i >= 0) timers.splice(i, 1);
@@ -208,7 +212,7 @@ export function host(failAt = -1, reject = false, root = temporaryFolder(), regi
     events.push(name);
     if (name === 'turn.step') step = hook;
     else observers.set(name, hook);
-  });
+  }, () => arrival());
 
   let reply: unknown;
   function fire(name: string, fields: object, answer: Promise<unknown> = Promise.resolve({}), signal?: AbortSignal) {
@@ -280,6 +284,7 @@ export function host(failAt = -1, reject = false, root = temporaryFolder(), regi
       for await (const part of step(engine, input, Object.assign(next, { signal: stop.signal }))) {
         passed = true;
         output.push(sent.indexOf(part));
+        await afterYield(output.length - 1);
         if (exit === 'break' && output.length === sent.length) break;
       }
     })();
@@ -297,10 +302,12 @@ export function host(failAt = -1, reject = false, root = temporaryFolder(), regi
   return { fire, dir, file, ask, withdraw, read, calls, early, events, requests, run, advance, timers, faults,
     setUsage: (value?: number) => { percentage = value; },
     permission, submit, state, engine, reply: () => reply, now: () => now,
+    setClock(fn: () => number) { arrival = fn; engine.clock.now = async () => fn(); },
     start: (cwd: string, interactive: boolean) => fire('session.start', {
       cwd, isInteractive: interactive, surface: interactive ? 'terminal' : null,
     }),
     end: () => end(), abort: () => abort(), afterRename(fn: () => void) { onRename = fn; },
     beforePiece(fn: typeof beforePiece) { beforePiece = fn; },
+    afterYield(fn: typeof afterYield) { afterYield = fn; },
     beforeList(fn: () => void) { beforeList = fn; }, afterWrite(fn: typeof onWrite) { onWrite = fn; } };
 }

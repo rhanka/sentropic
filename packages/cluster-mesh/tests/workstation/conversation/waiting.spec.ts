@@ -79,7 +79,7 @@ it.each(['open', 'recent open', 'resume', 'recent resume', 'no plugin'])('shows 
   const resume = mode.endsWith('resume');
   if (resume) {
     await poll(2); // Already looked twice before the cut, with no delivery.
-    utimesSync(path('want'), new Date(h.now()), new Date(h.now()));
+    utimesSync(path('want'), new Date(h.now() - 1), new Date(h.now() - 1));
   }
   if (mode !== 'no plugin') {
     h.permission();
