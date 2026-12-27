@@ -113,6 +113,23 @@ awk -v dir="$sandbox" '
 cat "$sandbox/recovery.bash" "$sandbox/plain.bash" > "$sandbox/standalone.bash"
 cat "$sandbox/recovery.bash" "$sandbox/joint.bash" > "$sandbox/renewal.bash"
 
+# Paste each setup fence into Bash with errexit off, as in an operator shell.
+awk '/^prepare_joint_release$/{exit} {print}' "$sandbox/forward.bash" > "$sandbox/preflight.bash"
+JOINT_RELEASE_DIR="$sandbox/missing" NEW_NS="$NS" bash -s "$sandbox" <<'BASH'
+for block in preflight recovery; do
+  if source "$1/$block.bash" 2> "$1/stop"; then exit 1; fi
+  [[ $(<"$1/stop") == 'STOP: missing private release, MOVE or activation file' ]] || exit 1
+done
+for step in prepare_joint_release apply_joint_release restore_joint_release restore_previous_pages \
+  restore_plain_remote retire_joint_postgres_policy; do
+  "$step" > "$1/stop" 2>&1
+  [[ $? == 1 ]] || exit 1
+  output=$(<"$1/stop")
+  [[ $output == 'STOP: run setup_joint '* && $output != *$'\n'* ]] || exit 1
+done
+[[ ! -s $LOG ]]
+BASH
+
 # Compare the ordered calls that control the release and ingress.
 assert_calls() {
   awk '/^(source|inspect |env|render |preview |apply |delete |wait |workloads$|pages rollout$|pages pods$|pages serving$|pages-traefik-ingress$|joint-pages-to-postgres$|home$|public )/' "$LOG" |
@@ -136,7 +153,7 @@ forward() {
 export LIVE=$PAGES PAGES_MODE= REMOTE_LIVE=$PLAIN REMOTE_MODE= TARGET=$NEXT
 forward
 cat "$sandbox/recovery.bash" > "$sandbox/failure.bash"
-awk '/^prepare_joint_release$/{print; exit} /^source |^setup_joint /{print}' \
+awk '/^prepare_joint_release$/{print; exit} /^source |^setup_joint /{sub(/ && \{$/, ""); print}' \
   "$sandbox/forward.bash" > "$sandbox/capture.bash"
 mv "$HOME/remote-preprod-before-joint.images" "$sandbox/first-roll.images"
 if REMOTE_MODE=absent bash -eo pipefail "$sandbox/capture.bash"; then exit 1; fi
