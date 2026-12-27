@@ -168,8 +168,10 @@ for (const tier of renders ? ['preprod', 'prod'] as const : []) {
         from: [{ namespaceSelector: { matchLabels: { 'kubernetes.io/metadata.name': 'traefik' } } }],
         ports: [{ protocol: 'TCP', port }],
       }]);
-      const egress = selected.find(({ spec }) => spec.policyTypes.includes('Egress'))!.spec.egress;
-      const dns = egress.filter((rule) => rule.ports.some(({ port }) => port === 53));
+      const egressPolicies = selected.filter(({ spec }) => spec.policyTypes.includes('Egress'));
+      assert.deepEqual(egressPolicies.map(({ metadata }) => metadata.name), [name === 'remote' ? 'remote' : 'pages-egress']);
+      const egress = egressPolicies.flatMap(({ spec }) => spec.egress ?? []);
+      const dns = egress.filter((rule) => rule.ports?.some(({ port }) => port === 53));
       assert.equal(dns.length, 1);
       assert.deepEqual(dns[0].to, [{
         namespaceSelector: { matchLabels: { 'kubernetes.io/metadata.name': 'kube-system' } },
