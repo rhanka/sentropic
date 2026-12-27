@@ -63,7 +63,7 @@ export interface ThreadSurface extends ThreadMethods, Pick<EventTarget, 'addEven
 }
 
 /** The conversation on the ds thread. It hands over numbers of this page, never an identifier. */
-export function threadView(parent: HTMLElement, older: (byHand: boolean) => void, answer: () => void,
+export function threadView(parent: HTMLElement, older: (byHand: boolean) => void,
   choose: (request: Permission, value: string) => void = () => {}, surface?: ThreadSurface) {
   const doc = parent.ownerDocument;
   const mount = surfaceOf(parent);
@@ -90,7 +90,6 @@ export function threadView(parent: HTMLElement, older: (byHand: boolean) => void
     if (reading) render(reading);
   });
   listen(thread, 'st-thread-older', ({ byHand }) => older(byHand));
-  listen(thread, 'st-permission-fallback', answer);
   listen(thread, 'st-permission-choice', ({ toolCallId, value }) => {
     const card = [...drawn.values()].flatMap(({ message }) => message.blocks).find(({ id }) => id === toolCallId);
     if (card?.type !== 'permission' || card.disabled || ![...card.options ?? [], ...card.choices].some((choice) => choice.value === value)) return;

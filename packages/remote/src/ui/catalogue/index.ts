@@ -1,7 +1,6 @@
 import type { CatalogueRow } from '../../catalogue/read-model.ts';
 import type { ConnStateHint } from './conn-state.ts';
 import type { StopIfIncarnation } from '../session-controls/view.ts';
-import { iconButton } from '../ds/controls.ts';
 import { defineElements } from '../ds/elements.ts';
 import { sign } from '../ds/icons.ts';
 import { localeOf, localizeTexts, setText, t } from '../i18n/text.ts';
@@ -31,8 +30,6 @@ export const RECONNECT_DELAYS_MS = [1000, 2000, 4000, 8000, 15000] as const;
 const SEEN_DELAY_MS = 4_000;
 /** The site names the workstations it knows right after the connection. A silence as long means none. */
 export const ANNOUNCE_MS = 1_500;
-/** What the card of a request opened stays this long after the last key, and after the end of the request. */
-export const BACK_MS = 1_000;
 export type ConnectionState = 'connecting' | 'live' | 'reconnecting' | 'closed';
 
 export interface ConnectionStateDetail {
@@ -109,8 +106,6 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   said.append(work, feedback, ' ', clock);
   const about = Object.assign(doc.createElement('div'), { className: 'remote-name' });
   about.append(caption, said);
-  const tabs = Object.assign(doc.createElement('div'), { className: 'st-contentSwitcher st-contentSwitcher--lg remote-tabs' });
-  tabs.setAttribute('role', 'group');
   mainPanel.prepend(empty.panel, bar);
   mainPanel.append(detail);
   Object.assign(workspace, {
@@ -127,17 +122,11 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   let chat: ConversationHandle | undefined;
   let available = false;
   let pending = 0;
-  let pane: 'conversation' | 'terminal' | undefined;
-  // The person did something in the terminal before any conversation was known: it stays on screen.
-  let kept = false;
   let drawer = false;
   let collapsed = false;
   let phoneClosed = false;
   let lastTarget: Shortcut = 'portfolios';
   let opener: HTMLElement | undefined;
-  // The card of a request opened the terminal, and the person did nothing there but answer.
-  let visit: 'opened' | 'answered' | undefined;
-  let homeward: ReturnType<typeof setTimeout> | undefined;
   // The open session left the list. The list names it, until the person opens one.
   let left: { readonly nodeId: string; readonly sid: string; readonly name: string } | undefined;
   let activeRow: { row: CatalogueRow; ch: number; nodeId: string; sid: string } | undefined;
@@ -215,24 +204,12 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
       waiting: catalogue.needsAnswer ? t(doc, 'work.waiting') : undefined,
     });
     bar.hidden = !active;
-    const dual = isWide() && (win?.innerWidth ?? 0) >= 1200;
-    const current = pane ?? (available ? 'conversation' : 'terminal');
-    conversation.hidden = !active || (!dual && current === 'terminal');
-    detail.hidden = !active || (current === 'conversation' && (!dual || pane !== undefined));
-    mainPanel.dataset.split = String(!detail.hidden && !conversation.hidden);
+    conversation.hidden = !active;
     mainPanel.inert = drawer && !isWide();
-    sessions.root.hidden = isWide();
     header.hidden = !station.textContent || drawer;
-    tabs.hidden = dual;
-    toggle.hidden = !dual;
     const session = catalogue.current();
     const state = active?.snapshot();
     const quietChat = detail.hidden && available && hint?.controlFromSiteSession === true && serves(hint);
-    for (const { view, tab } of views) {
-      tab.setAttribute('aria-pressed', String(view === current));
-      tab.classList.toggle('st-contentSwitcher__option--selected', view === current);
-    }
-    setText(toggle, detail.hidden ? 'pane.terminal' : 'pane.hideTerminal');
     // Above the conversation, what the session does, as long as its terminal says nothing but who has control.
     const doing = detail.hidden && state?.resting && session?.state !== 'unknown' ? session?.state : undefined;
     const label = doing ? statusLabels(doc)[doing] : '';
@@ -242,43 +219,14 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     }
     feedback.classList.toggle('st-visually-hidden', doing !== undefined && !quietChat);
     // Beside its conversation a phone shows only the ways out of this bar. Here they are all of its buttons.
-    const terminalOnly = state?.mapped && conversation.hidden && chat?.none;
-    const came = kept && available && conversation.hidden;
-    const words = [(!quietChat || !state?.resting) && state?.status, terminalOnly && t(doc, 'pane.terminalOnly'),
-      came && t(doc, 'pane.chatReady'), !quietChat && pending && t(doc, 'pane.pending', { count: pending })].filter(Boolean).join(' · ');
+    const words = !quietChat && !state?.resting ? state?.status ?? '' : '';
     if (feedback.textContent !== words) feedback.textContent = words;
     caption.textContent = caption.title = session?.title ?? '';
     active?.renamed();
-    Object.assign(workspace, { activeId: activeRow && 'view-' + activeRow.ch, sessionActionDisabled: !state?.canAcquire && !state?.canRelease,
-      sessionActionLabel: t(doc, state?.epoch && !state.unsure ? 'control.release' : state?.take ?? 'control.take'), activePane: current, terminalOpen: !detail.hidden, sidePaneOpen: !list.hidden,
+    Object.assign(workspace, { activePane: 'conversation', sidePaneOpen: !list.hidden,
       pendingCount: pending, locale: localeOf(doc), title: caption.textContent });
     active?.visibilityChanged();
   };
-  function intent(type: string, detail: object) {
-    workspace.dispatchEvent(new doc.defaultView!.CustomEvent(type, { detail, bubbles: true, composed: true }));
-  }
-  /**
-   * What the card of a request opened closes once it has its answer. Not at once: the person sees that it was taken,
-   * and a finger that goes on tapping keys meets no button of the conversation.
-   */
-  function turnBack(again = false) {
-    const done = visit === 'answered' && chat?.settled && !active?.snapshot().unsure;
-    if (again || !done) { clearTimeout(homeward); homeward = undefined; }
-    if (done) homeward ??= setTimeout(() => {
-      const held = detail.contains(doc.activeElement);
-      intent('st-pane-change', { pane: 'terminal', open: false });
-      if (held) chat?.read();
-    }, BACK_MS);
-  }
-  /** Whoever began something in the terminal goes on there: a conversation that is known later says so, and takes nothing away. */
-  function stay() {
-    if (!active || available || pane) return;
-    pane = 'terminal';
-    kept = true;
-  }
-  for (const sign of ['pointerdown', 'wheel', 'keydown', 'input', 'click']) detail.addEventListener(sign, stay, { capture: true, passive: true });
-  const sessions = iconButton(bar, 'back', 'sessions.back', () => intent('st-pane-change', { pane: 'sessions', open: true }));
-  sessions.root.classList.add('remote-back');
   function showPane(target: Shortcut) {
     lastTarget = target;
     if (!drawer) opener = doc.activeElement as HTMLElement;
@@ -298,45 +246,10 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     syncPane();
     if (isWide()) shell.returnToRail(lastTarget);
     else if (opener?.isConnected && !opener.closest('[hidden]')) opener.focus();
-    else if (active) sessions.button.focus();
     else shell.chrome.querySelector<HTMLButtonElement>('[aria-haspopup=dialog]')?.focus();
     opener = undefined;
   }
-  const views = (['conversation', 'terminal'] as const).map((view) => {
-    const tab = Object.assign(doc.createElement('button'), { type: 'button', className: 'st-contentSwitcher__option' });
-    setText(tab, `pane.${view}`);
-    tab.setAttribute('aria-controls', view === 'terminal' ? detail.id : conversation.id);
-    tab.addEventListener('click', () => intent('st-pane-change', { pane: view, open: true }));
-    tabs.append(tab);
-    return { view, tab };
-  });
-  // Where both have their place side by side, only the terminal comes and goes.
-  const toggle = action(bar, 'pane.hideTerminal', () => intent('st-pane-change', { pane: 'terminal', open: detail.hidden }));
-  toggle.setAttribute('aria-controls', detail.id);
-  // The name and the state each have their line, also while they say nothing: the buttons under them stay under the finger.
-  bar.append(sessions.root, about, tabs, toolbar, toggle, empty.guide);
-  workspace.addEventListener('st-pane-change', event => {
-    const change = (event as CustomEvent).detail;
-    if (!active || typeof change?.open !== 'boolean') return;
-    visit = undefined;
-    turnBack();
-    if (change.pane === 'sessions') {
-      if (change.open) showPane('portfolios');
-      else hidePane();
-    } else if (change.pane === 'terminal' || change.pane === 'conversation') {
-      const show = change.pane === 'terminal' ? change.open : !change.open;
-      kept = false;
-      const opensBesideChat = isWide() && (win?.innerWidth ?? 0) >= 1200;
-      pane = show ? opensBesideChat ? undefined : 'terminal' : 'conversation';
-      syncPane();
-    }
-  });
-  workspace.addEventListener('st-session-action', event => {
-    const { id, action } = (event as CustomEvent).detail ?? {};
-    if (!id || id !== (workspace as HTMLElement & { activeId?: string }).activeId) return;
-    if (action === 'take') { stay(); active?.acquire(); }
-    if (action === 'release') active?.release();
-  });
+  bar.append(about, empty.guide);
   wideQuery?.addEventListener('change', syncPane);
   win?.addEventListener('resize', syncPane);
   // Back on this page or on the network: do not sit out the rest of the wait. This try can come before the network answers,
@@ -365,7 +278,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     if (drawer) catalogue.resetSearch();
     drawer = phoneClosed = false;
     syncPane();
-    if (back) { sessions.button.focus(); return; }
+    if (back) { chat?.read(); return; }
     left = undefined;
     const ch = nextChannel++;
     if (active) closeTerminal();
@@ -381,18 +294,10 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
       reopen: () => open(nodeId, catalogue.row(nodeId, row.sid) ?? row),
       getConnState: () => lastConnState, away: () => catalogue.away(nodeId), toolbar,
       absence: () => absence(nodeId),
-      sessionAction(action) {
-        if (activeRow !== current || drawer) return;
-        intent('st-session-action', { id: (workspace as HTMLElement & { activeId?: string }).activeId, action });
-      },
       focusChat() {
         if (!conversation.hidden && available) chat?.focus();
       },
       questions: () => chat?.questions,
-      acted(answer) {
-        if (visit) visit = answer ? 'answered' : undefined;
-        turnBack(true);
-      },
     });
     chat = shell.openConversation({
       terminal: active, sid: row.sid, fetcher: options.fetchImpl ?? globalThis.fetch.bind(globalThis), draft: draft.conversation,
@@ -402,23 +307,15 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
       },
       agent: () => catalogue.current()?.agent ?? '',
       waiting: () => catalogue.current()?.state === 'waiting',
-      answer() {
-        if (activeRow !== current) return;
-        const opens = detail.hidden;
-        intent('st-pane-change', { pane: 'terminal', open: true });
-        active?.answer();
-        if (opens) visit = 'opened';
-      },
       panes(supported, count) {
         available = supported;
         pending = count;
         catalogue.setRequests(count);
         syncPane();
-        turnBack();
       },
     });
     syncPane();
-    (isWide() ? toolbar.querySelector('button') : sessions.button)?.focus();
+    chat.read();
     active.start();
   }
 
@@ -427,11 +324,8 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     activeRow = undefined;
     if (chat) shell.closeConversation();
     chat = undefined;
-    pane = undefined;
-    available = drawer = phoneClosed = kept = false;
+    available = drawer = phoneClosed = false;
     pending = 0;
-    visit = undefined;
-    turnBack();
     toolbar.replaceChildren();
     if (ready) active?.release();
     active?.dispose();

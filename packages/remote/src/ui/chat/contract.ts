@@ -26,7 +26,6 @@ export interface ConversationProps {
   metadata?(): { title?: string; model?: string; effort?: string; provider?: string };
   agent(): string;
   waiting(): boolean;
-  answer(): void;
   panes(available: boolean, requests: number): void;
   /** Register synchronously on mount, before the terminal starts. */
   ready(handle: ConversationHandle): void;

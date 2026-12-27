@@ -26,7 +26,7 @@ function surface() {
     assign(next: ThreadProperties) { state = next; },
     hidden: false, atBottom: true, captureAnchor: () => null, restoreAnchor: () => false, scrollToLatest() {},
   });
-  const view = threadView(parent, () => {}, () => {}, (_, value) => answers.push(value), events);
+  const view = threadView(parent, () => {}, (_, value) => answers.push(value), events);
   function render(offer: Permission, overrides: Partial<Reading> = {}) {
     view.render({
       messages: [{ key: 'private-turn', role: 'assistant', blocks: [offer], version: '1' }],

@@ -10,12 +10,12 @@ import { browserFixture, button } from './fixtures/ui/browser.ts';
 import { same } from './fixtures/ui/same.ts';
 import { saveMenuTest, tape, menuReview } from './fixtures/ui/tape.ts';
 
-function mounted(t: TestContext, older = () => {}, answer = () => {}) {
+function mounted(t: TestContext, older = () => {}) {
   const { root, window } = browserFixture();
   t.after(() => window.happyDOM.close());
   defineElements(root.ownerDocument.defaultView!);
   root.ownerDocument.documentElement.lang = 'en';
-  const view = threadView(root, older, answer);
+  const view = threadView(root, older);
   const element = root.querySelector('st-chat-thread') as any;
   const render = (messages: readonly Message[], more: Partial<Reading> = {}) => view.render({ messages, agent: 'Claude', working: false, older: 'none', requests: [], ...more });
   return { root, view, element, render, line: (name: string) => button(root, name) };
@@ -122,8 +122,7 @@ const requestsIn = (messages: readonly Message[]) =>
   messages.flatMap(({ blocks }) => blocks).filter((block): block is Permission => block.type === 'permission');
 
 test('a request says what the agent waits for, and refers to the workstation', (t) => {
-  let answers = 0;
-  const { root, element, render, line } = mounted(t, undefined, () => { answers++; });
+  const { root, element, render } = mounted(t);
   const said = (toolName: string, detail: string, target: string, agent = 'Claude') => {
     const messages = turnsOf(saveMenuTest({ toolName, detail, target }));
     render(messages, { working: true, requests: requestsIn(messages), agent });
@@ -141,8 +140,7 @@ test('a request says what the agent waits for, and refers to the workstation', (
   assert.deepEqual(said('Bash', 'input needed', 'ls', ''), ['The agent is waiting for your permission', 'input needed', 'ls', terminal]);
   const { choices, controlled, cancelValue, disabled } = element.props.messages[1].blocks.at(-1);
   assert.deepEqual([choices, controlled, cancelValue, disabled], [[], true, null, true], 'it is not answered here');
-  assert.equal(line(terminal).closest('button'), null);
-  assert.equal(answers, 0);
+  assert.equal(root.querySelector('.st-chatPermission button'), null);
 });
 
 /** What a workstation sends of a text: up to 3,000 bytes, as they are written in its record. */
