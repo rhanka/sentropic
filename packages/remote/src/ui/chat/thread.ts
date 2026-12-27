@@ -1,5 +1,5 @@
 import { element, listen } from '../ds/contract.ts';
-import type { ChatArgument, ChatBlock, ChatMessage, ThreadAnchor } from '../ds/contract.ts';
+import type { ChatArgument, ChatBlock, ChatMessage, ThreadAnchor, ThreadMethods, ThreadProperties } from '../ds/contract.ts';
 import type { MessageKey } from '../i18n/messages.ts';
 import { localeOf, t } from '../i18n/text.ts';
 import type { Given } from './answers.ts';
@@ -49,10 +49,16 @@ export function subjectOf(args: string): string | undefined {
   return (line.length > LINE ? line.slice(0, LINE).join('').replace(/\\(?:u[0-9a-f]{0,3})?$/, '') : line.join('')) || undefined;
 }
 
+export interface ThreadSurface extends ThreadMethods, Pick<EventTarget, 'addEventListener'> {
+  assign(value: ThreadProperties): void;
+  hidden: boolean;
+}
+
 /** The conversation on the ds thread. It hands over numbers of this page, never an identifier. */
-export function threadView(parent: HTMLElement, older: (byHand: boolean) => void, answer: () => void, choose: (request: Permission, value: string) => void = () => {}) {
+export function threadView(parent: HTMLElement, older: (byHand: boolean) => void, answer: () => void,
+  choose: (request: Permission, value: string) => void = () => {}, surface?: ThreadSurface) {
   const doc = parent.ownerDocument;
-  const thread = element(parent, 'st-chat-thread');
+  const thread = surface ?? element(parent, 'st-chat-thread');
   const historyStatus = Object.assign(doc.createElement('span'), { className: 'st-visually-hidden' });
   historyStatus.setAttribute('role', 'status');
   parent.append(historyStatus);

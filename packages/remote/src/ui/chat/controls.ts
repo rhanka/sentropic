@@ -13,13 +13,31 @@ const SHARED: Readonly<Record<string, MessageKey>> = {
 /** The field has this many rows at most, where its browser cannot give it the height of its text: the sheet does it elsewhere. */
 const ROWS = 5;
 
-/** The field of the conversation, always open, and its one button: send, or stop the answer that goes on. `agent`: who reads it. */
-export function controls(parent: HTMLElement, commands: Commands, agent: () => string) {
-  const doc = parent.ownerDocument;
+/** Keep the visible button and the command's delivery status in sync, including after a reconnect. */
+export function controlState(doc: Document, commands: Commands, closed: boolean, hasStatus: boolean) {
   const label = (value: string) => {
     const key = SHARED[value] ?? `chat.${value}`;
     return Object.hasOwn(messages, key) ? t(doc, key as MessageKey) : '';
   };
+  const { draft, outcome, reach, running, stopping } = commands;
+  const reason = commands.blocked();
+  const reasonText = hasStatus ? '' : label(reason);
+  const hint = outcome === 'kept' && (reasonText || (hasStatus && reason === 'waiting')) ?
+    reasonText : label(outcome) || reasonText;
+  const actionKey: MessageKey = stopping ? 'chat.stopping' : running ? 'chat.stop' :
+    reach === 'asking' ? 'chat.sending' : 'chat.send';
+  return {
+    draft, running, actionKey, hint, disabled: closed && !draft, readOnly: closed || outcome === 'uncertain',
+    blocked: closed || reach === 'off' || reach === 'over' ||
+      (running ? stopping : reach === 'asking' || !!reason || !draft.trim()),
+  };
+}
+
+export type ControlState = ReturnType<typeof controlState>;
+
+/** The field of the conversation, always open, and its one button: send, or stop the answer that goes on. `agent`: who reads it. */
+export function controls(parent: HTMLElement, commands: Commands, agent: () => string) {
+  const doc = parent.ownerDocument;
   const composer = Object.assign(doc.createElement('st-chat-composer'), {
     slot: 'composer', preserveWhitespace: true, clearOnSubmit: false,
   });
@@ -62,21 +80,12 @@ export function controls(parent: HTMLElement, commands: Commands, agent: () => s
   composer.addEventListener('st-submit', event => commands.send((event as CustomEvent).detail.message));
   composer.addEventListener('st-stop', () => commands.stop());
 
-  /** The name of the button: an arrow or a square says the gesture, and the name what comes with it. */
-  function name(): MessageKey {
-    const { reach, running, stopping } = commands;
-    if (stopping) return 'chat.stopping';
-    if (reach === 'asking' && !running) return 'chat.sending';
-    return running ? 'chat.stop' : 'chat.send';
-  }
-
   function render(closed = false, hasStatus = false) {
     // A text that can no longer leave can still be copied.
-    input.disabled = closed && !commands.draft;
-    const reason = commands.blocked();
-    const { outcome, reach, running, stopping } = commands;
-    const busy = outcome === 'pending';
-    input.readOnly = closed || outcome === 'uncertain';
+    const { disabled, readOnly, running, actionKey: said, blocked, hint: status } = controlState(doc, commands, closed, hasStatus);
+    input.disabled = disabled;
+    const busy = commands.outcome === 'pending';
+    input.readOnly = readOnly;
     if (input.value !== commands.draft) {
       input.value = commands.draft;
       fit();
@@ -88,17 +97,13 @@ export function controls(parent: HTMLElement, commands: Commands, agent: () => s
       main.dataset.icon = glyph;
       main.replaceChildren(icon(doc, glyph));
     }
-    const said = name();
     setLabel(main, said);
     setLabel(main, said, 'title');
     const held = doc.activeElement === main;
-    main.disabled = closed || reach === 'off' || reach === 'over' ||
-      (running ? stopping : reach === 'asking' || !!reason || !input.value.trim());
+    main.disabled = blocked;
     // A closed button drops the keyboard: the next text can be written at once. A phone would open its own over the answer.
     if (held && main.disabled && !touch?.matches) input.focus();
-    const reasonText = hasStatus ? '' : label(reason);
-    hint.textContent = outcome === 'kept' && (reasonText || (hasStatus && reason === 'waiting')) ?
-      reasonText : label(outcome) || reasonText;
+    hint.textContent = status;
     Object.assign(composer, { value: input.value, busy: busy || running, stoppable: running, disabled: main.disabled, sendLabel: t(doc, said),
       stopLabel: t(doc, said), placeholder: input.placeholder, inputAriaLabel: input.placeholder, error: hint.textContent || undefined });
   }
