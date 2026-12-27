@@ -55,10 +55,10 @@ test('a sign has a name and a shape: a dot in its colour, or a drawing', (t) => 
   const sign = (row: Element) => row.querySelector('.st-chatSessionList__sign[role="img"]')!;
   assert.deepEqual([waiting, working, other].map((row) => sign(row).getAttribute('aria-label')), ['waits for you', 'at work', 'rebooting']);
   assert.deepEqual([waiting, working, other].map((row) => row.title), ['waits for you', 'at work', 'rebooting'], 'a mouse has its name too');
-  assert.ok(sign(waiting).querySelector('.st-statusDot__dot--error'));
-  assert.equal(sign(working).querySelector('svg')!.getAttribute('aria-hidden'), 'true');
-  same(sign(working).querySelector('.st-statusDot__dot'), null);
-  assert.ok(sign(other).querySelector('.st-statusDot__dot--neutral'), 'a word that the page does not know has no colour');
+  assert.equal(sign(waiting).getAttribute('data-glyph'), '●');
+  assert.equal(sign(working).getAttribute('data-glyph'), '▶');
+  assert.equal(sign(waiting).childElementCount, 0, 'one mark without a second ring');
+  assert.ok(sign(other).classList.contains('st-chatSessionList__sign--neutral'), 'an unknown word stays neutral');
 });
 
 test('a text of a session is never markup', (t) => {

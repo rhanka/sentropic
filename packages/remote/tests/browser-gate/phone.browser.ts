@@ -1022,9 +1022,9 @@ test('should keep one line per session while exposing all details on a phone and
 
 test('should move for a session at work alone, tell red without its colour, and open no session that is finished', async (t) => {
   const { page, desk, row } = await listed(t, sessions);
-  const ring = (sid: string) => row(sid).locator('.st-chatSessionList__sign .st-statusDot__dot').evaluate((node) => getComputedStyle(node).outlineStyle);
-  assert.deepEqual([await ring('waiting'), await ring('stuck'), await ring('stalled')], ['solid', 'solid', 'none']);
-  const moving = () => page.locator('aside[slot=side-pane]').evaluate((list) => list.getAnimations({ subtree: true })
+  const ring = (sid: string) => row(sid).locator('.st-chatSessionList__sign').evaluate((node) => getComputedStyle(node).outlineStyle);
+  assert.deepEqual([await ring('waiting'), await ring('stuck'), await ring('stalled')], ['none', 'none', 'none']);
+  const moving = () => page.locator('.remote-pane').evaluate((list) => list.getAnimations({ subtree: true })
     // The overflow shadow follows the finger. Only automatic motion should stop under reduced motion.
     .filter(animation => animation.timeline === document.timeline)
     .map(({ effect }) => (effect as KeyframeEffect).target!.closest('button')!.getAttribute('aria-label')));
