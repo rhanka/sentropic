@@ -97,3 +97,4 @@
 - [x] Verify the integrated reader build and Svelte types against the offline header and design system.
 - [x] Keep the entire hover label inside the table, including font ascent.
 - [x] Wait for review mode before offering capture and exercise two annotations with the same surface key.
+- [x] Exercise both download formats, phone labels and a stopped export in Chromium with and without the database.
