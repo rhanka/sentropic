@@ -23,7 +23,7 @@ export interface ConversationProps {
   readonly draft: Draft;
   readonly locale: Locale;
   /** Current catalogue values, without defaults for fields the workstation did not share. */
-  metadata?(): { title?: string; model?: string; effort?: string; provider?: string };
+  metadata?(): { title?: string; model?: string };
   agent(): string;
   waiting(): boolean;
   panes(available: boolean, requests: number): void;

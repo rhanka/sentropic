@@ -1,6 +1,8 @@
 import type { ChatQuestionAnswer, ChatQuestionField } from '@sentropic/design-system-svelte';
 import type { ChatChoice, ChatText } from '../ds/contract.ts';
 
+// Multiple groups, multi-select and free text await Sentropic's reviewed decoder.
+// RequestCard currently supplies one single-choice group with no free text.
 export type Question = {
   header: ChatText;
   question: ChatText;

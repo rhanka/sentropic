@@ -1,6 +1,6 @@
 <script lang="ts">
-  let { model, provider }: { model: string; provider?: string } = $props();
-  const family = $derived((provider || model).toLowerCase());
+  let { model }: { model: string } = $props();
+  const family = $derived(model.toLowerCase());
 </script>
 
 <style>mask { mask-type: alpha; }</style>

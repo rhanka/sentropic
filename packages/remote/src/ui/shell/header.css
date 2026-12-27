@@ -60,10 +60,10 @@
   box-shadow: none;
   background: transparent;
 }
-.remote-pane [data-row] .st-chatSessionList__item .st-agentRow__name {
+#remote-root .remote-pane [data-row] .st-chatSessionList__item .st-agentRow__name {
   flex: 1 1 auto;
   min-width: 0;
-  font: 440 .8125rem/1.35 var(--st-font-sans);
+  font: 400 .8125rem/1.35 var(--st-font-sans);
 }
 .remote-pane [data-row] .st-chatSessionList__item :is(.st-chatSessionList__meta, .st-chatSessionList__last, .st-chatSessionList__end) {
   position: absolute;

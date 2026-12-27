@@ -96,7 +96,7 @@ test('mobile chat keeps literal drafts through acquisition and only clears on th
   socket.emit({ ...address, t: 'term.ctl.state', state: 'granted', epoch: 7 });
   await paint();
   assert.equal(posts.length, 1);
-  assert.deepEqual(sources, ['submit']);
+  assert.deepEqual(sources, [], 'a draft never bubbles to the host');
   const [{ headers, data }] = posts;
   assert.deepEqual(data, { content: message, clientCapabilities: { serverToolApproval: true } });
   assert.equal(headers.get('x-remote-view'), view);
@@ -193,7 +193,7 @@ test('a read-only request cannot change the pane, acquire control or release a f
   f.root.ownerDocument.documentElement.lang = 'fr';
   f.app.localize();
   await f.paint();
-  button(f.root, 'J’ai vérifié, reprendre').click();
+  button(f.root, "J'ai vérifié sur mon poste, reprendre").click();
   await f.paint();
   assert.deepEqual([f.input.readOnly, f.input.value, f.posts.length], [false, 'pending', 1]);
 });
@@ -241,7 +241,7 @@ test('a lost response freezes the draft without reissuing the action', async t =
   button(f.root, 'Send message').click();
   assert.equal(f.posts.length, 1);
   assert.deepEqual([f.input.readOnly, f.root.textContent!.includes('You have control')], [true, false]);
-  button(f.root, 'I checked, resume').click();
+  button(f.root, 'I checked on my workstation, resume').click();
   await Promise.resolve();
   assert.deepEqual([f.input.readOnly, f.input.value, button(f.root, 'Send message').disabled], [false, 'pending', false]);
   assert.doesNotMatch(f.root.textContent!, /Delivery unknown/);

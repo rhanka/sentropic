@@ -109,7 +109,7 @@ export const messages = {
   // Control of a terminal, named after the states of the broker
   'control.take': { en: 'Take control', fr: 'Activer la saisie' },
   'control.takeAgain': { en: 'Take control again', fr: 'Réactiver la saisie' },
-  'control.checked': { en: 'I checked, resume', fr: 'J’ai vérifié, reprendre' },
+  'control.checked': { en: 'I checked on my workstation, resume', fr: "J'ai vérifié sur mon poste, reprendre" },
   'control.release': { en: 'Release control', fr: 'Rendre le contrôle' },
   'control.requesting': { en: 'Requesting control…', fr: 'Demande de contrôle…' },
   'control.releasing': { en: 'Releasing control…', fr: 'Libération du contrôle…' },
