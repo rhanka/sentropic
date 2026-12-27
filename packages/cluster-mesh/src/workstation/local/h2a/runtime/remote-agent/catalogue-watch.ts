@@ -35,25 +35,39 @@ import {
   type ShareAllowedResult
 } from "./exclusions.js";
 import { readRemoteControlServingState } from "./serving-state.js";
-import { readShareAllowlist, UNCHECKED_SHARES, withShareGateDecision } from "./share-allowlist.js";
-import { verifyAutomaticShares } from "./resume-shares.js";
+import { readShareAllowlist, UNCHECKED_SHARES, withShareGateDecision, type StoredShareOptInEntry } from "./share-allowlist.js";
+import { sameOwner, verifyAutomaticShares } from "./resume-shares.js";
 import { isConversationAllowed } from "./conversation-consent.js";
-import { findClaudeSession, type ClaudeSession } from "../../../../conversation/claude-session.js";
+import type { ClaudeSession } from "../../../../conversation/claude-session.js";
+import type { Binding, Cli } from "../../../../conversation/adapters/contract.js";
+import { projectCapture } from "./capture-identity.js";
+import { readLauncherCaptureEvidence } from "./capture-launcher.js";
+import { cliHost, sameBinding } from "../../../../conversation/adapters/registry.js";
 import { readLoops } from "../../../../conversation/pane-loops.js";
 import { preparePane, sweepPane } from "../../../../conversation/pane-file.js";
 import { FinishedRows } from "./finished-rows.js";
 import { JobQueue } from "../../../../conversation/pane-jobs.js";
 import { SummaryPublisher, type SummaryBindings, type SummarySink, type SummaryTarget } from "../../../../conversation/summary.js";
-import { withHandoff, type Handoff } from "../../../../conversation/handoff.js";
+import { withHandoff, type CaptureSource, type Handoff } from "../../../../conversation/handoff.js";
 import { readOpenOwner } from "../../../../shared/catalogue-open.js";
 import { CatalogueContinuity, denyMissingOwner } from "../../../../shared/catalogue-continuity.js";
+import { captureBindingProof, captureShareIdentity } from "./launch-share.js";
 
 export const CATALOGUE_DEFAULT_POLL_INTERVAL_MS = 2_000 as const;
 export const CATALOGUE_DEFAULT_COALESCE_WINDOW_MS = 250 as const;
 export const CATALOGUE_DEFAULT_PRESENCE_FRESHNESS_MS = 15_000 as const;
 
+function grantedCaptureTool(grant: StoredShareOptInEntry | undefined, generation?: string, incarnation?: string) {
+  if (!grant || grant.hostGeneration !== generation || grant.incarnation !== incarnation) return;
+  if (grant.captureConsent) return grant.captureConsent.tool;
+  if (grant.claudeProof && grant.liveChatRevision === grant.shareRevision && grant.historyRevision === grant.shareRevision) {
+    return "claude";
+  }
+}
+
 export interface RemoteNativeSessionSnapshot {
   readonly id: string;
+  readonly cliHost?: Cli | null;
   readonly generation: string;
   readonly incarnation: string;
   readonly pid?: number;
@@ -108,6 +122,7 @@ export type CatalogueEmitMessage = CatalogueProjection;
 export interface ResolvedOpenTarget {
   readonly pid?: number;
   readonly startedAt?: number;
+  readonly cliHost?: Cli | null;
   readonly ok: true;
   readonly sid: string;
   readonly nativeId: string;
@@ -153,11 +168,14 @@ export interface CatalogueProjector {
     frame?: { readonly shareRevision?: string }
   ): ShareAllowedResult;
   /** Check the current live grant at each synchronous read or enqueue. */
-  withLiveChatAllowed(sid: string, shareRevision: string, enqueue: () => void): ShareAllowedResult;
+  withLiveChatAllowed(sid: string, shareRevision: string, enqueue: () => void, tool?: Cli | null): ShareAllowedResult;
+  captureBindingAllowed?(sid: string, revision: string, binding: Binding): boolean;
+  captureInstalled?(sid: string, revision: string, binding: Binding): Promise<boolean>;
   /** Check the still-open identity and the current on-disk consent revision. */
-  conversationAllowed(sid: string, shareRevision: string, generation: string, incarnation: string): Promise<boolean>;
+  conversationAllowed(sid: string, shareRevision: string, generation: string, incarnation: string, tool?: Cli | null,
+    source?: CaptureSource | null): Promise<boolean>;
   conversationHandoff(sid: string, shareRevision: string, generation: string, incarnation: string,
-    authorized: () => Promise<boolean>): Handoff;
+    authorized: () => Promise<boolean>, tool?: Cli | null): Handoff;
   /** Reading comes back with an automatic start. Answering needs an agreement given since. */
   answersAllowed(shareRevision: string): boolean;
   onUnavailable(callback: (event: CatalogueUnavailableEvent) => void): () => void;
@@ -797,6 +815,14 @@ export function createCatalogueProjector(
       return !shareRes.ok || !serving.serving || !exclRes.ok || owner || rows.some(candidate => candidate.sessionId === sid)
         ? "hide" : false;
     }));
+    const grantsBySid = new Map(shareRes.ok ? shareRes.file.entries.map(entry => [entry.sid, entry]) : []);
+    const toolForRow = (row: CatalogueSessionRow) => {
+      const target = privateIndex.get(row.sessionId);
+      const owners = target && nativesById.get(target.nativeId);
+      const native = owners?.length === 1 ? owners[0]?.cliHost : undefined;
+      if (native != null) return cliHost(native) ?? undefined;
+      return row.host ?? grantedCaptureTool(grantsBySid.get(row.sessionId), row.generation, row.incarnation);
+    };
     const privacy = filterCatalogueForWire({
       candidates: rows.map((row) => ({
         sid: row.sessionId,
@@ -804,7 +830,7 @@ export function createCatalogueProjector(
         incarnation: row.incarnation ?? "",
         name: row.name ?? "",
         workspaceLabel: row.workspaceLabel ?? "",
-        cliHost: row.host ?? "",
+        cliHost: toolForRow(row) ?? "",
         workStatus: row.workStatus ?? "unknown",
         terminalHost: row.hostKind,
         startedAt: row.startedAt ?? nowIso,
@@ -830,6 +856,7 @@ export function createCatalogueProjector(
       if (!wire || (held && held !== wire.shareRevision)) return [];
       return [{
         ...row,
+        ...(toolForRow(row) !== undefined ? { host: toolForRow(row) } : {}),
         ...(row.name !== undefined ? { name: wire.name } : {}),
         ...(row.workspaceLabel !== undefined ? { workspaceLabel: wire.workspaceLabel } : {}),
         ...(wire.shareRevision !== undefined ? { shareRevision: wire.shareRevision } : {}),
@@ -866,15 +893,16 @@ export function createCatalogueProjector(
             !!latestProjection?.rows.some(item => finished.matches(item) && item.sessionId === sid) &&
             !!lastPublishedProjection?.rows.some(item => item.sessionId === sid && !item.operable &&
               item.workStatus === "done" && finished.matches(item));
-          const allowed = async () => visible() && await isConversationAllowed({
+          const allowed = async (source?: CaptureSource | null) => visible() && await isConversationAllowed({
             root, sid, shareRevision, configDir, env, aliases: finished.aliases(sid),
-            hostGeneration: generation, incarnation
+            hostGeneration: generation, incarnation, finishedSummary: true, source
           }) && visible();
-          const handoff: Handoff = dispatch => withHandoff(resolveExclusionsDir({ configDir, env }), root, async valid => {
+          const handoff: Handoff = (dispatch, source) => withHandoff(resolveExclusionsDir({ configDir, env }), root, async valid => {
             const current = () => visible() && valid();
-            if (await allowed() && await publisher.authorized() && current()) dispatch(current);
+            if (await publisher.authorized() && await allowed(source) && current()) dispatch(current);
           });
-          return [{ sid, pid: 0, shareRevision, finished: true, allowed, handoff }];
+          return [{ sid, pid: 0, shareRevision, finished: true, allowed, handoff,
+            identity: captureShareIdentity({ sid, generation, incarnation }, shareRevision) }];
         }
         const target = privateIndex.get(sid);
         if (target?.missingRevision || !row.operable || !shareRevision || !generation || !incarnation ||
@@ -885,7 +913,11 @@ export function createCatalogueProjector(
           latestProjection?.rows.some(item =>
           item.sessionId === sid && item.shareRevision === shareRevision && item.operable &&
           item.instanceStatus !== "revoked") === true;
-        return [{ sid, pid, shareRevision, visible,
+        const tool = captureTool(sid);
+        return [{ sid, pid, shareRevision, visible, cliHost: tool,
+          bindingAllowed: binding => captureBindingAllowed(sid, shareRevision, binding),
+          captureInstalled: binding => captureInstalled(sid, shareRevision, binding),
+          identity: captureShareIdentity({ sid, generation, incarnation }, shareRevision),
           env: env ?? process.env,
           sampledAt: now,
           jobs: async () => {
@@ -901,9 +933,10 @@ export function createCatalogueProjector(
           },
           loop: () => loops(winnerByNativeId.get(target.nativeId)?.session.instance),
           native: { id: target.nativeId, startedAt: nativesById.get(target.nativeId)?.[0]?.startedAt },
-          allowed: async () => visible() && await conversationAllowed(sid, shareRevision, generation, incarnation) && visible(),
+          allowed: async source => visible() &&
+            await conversationAllowed(sid, shareRevision, generation, incarnation, tool, source) && visible(),
           handoff: conversationHandoff(sid, shareRevision, generation, incarnation,
-            async () => visible() && await publisher.authorized() && visible()) }];
+            async () => visible() && await publisher.authorized() && visible(), tool) }];
       }));
     }
 
@@ -993,8 +1026,8 @@ export function createCatalogueProjector(
 
   function startWatch(emit: (message: CatalogueEmitMessage) => void, summary?: SummarySink, authorized?: () => Promise<boolean>): void {
     if (watching) return;
-    if (summary && authorized) summaries = new SummaryPublisher(options.findConversation ??
-      ((pid, prior) => findClaudeSession(pid, { env: env ?? process.env }, prior)), summary, authorized, finished.cache, bindings);
+    if (summary && authorized) summaries = new SummaryPublisher(options.findConversation,
+      summary, authorized, finished.cache, bindings);
     watching = true;
     continuity.start();
     watchCycleId += 1;
@@ -1113,6 +1146,7 @@ export function createCatalogueProjector(
     return {
       ok: true,
       sid,
+      cliHost: captureTool(sid),
       nativeId: owner.id,
       pid: owner.pid, startedAt: owner.startedAt,
       socketPath: owner.socketPath,
@@ -1130,7 +1164,8 @@ export function createCatalogueProjector(
     sid: string,
     enqueue: () => void,
     frame: { readonly shareRevision?: string } = {},
-    liveChat = false
+    liveChat = false,
+    tool?: Cli | null
   ): ShareAllowedResult {
     const aliases = sidAliases.get(sid) ?? [];
     const identity = privateIndex.get(sid);
@@ -1148,7 +1183,8 @@ export function createCatalogueProjector(
         sid,
         hostGeneration: identity.generation,
         incarnation: identity.incarnation,
-        ...(liveChat ? { liveChat: true } : {}),
+        ...(liveChat ? { liveChat: true, captureTool: tool,
+          captureCurrent: () => captureTool(sid) === tool } : {}),
         catalogueStale: () => identity.missingRevision
           ? !continuity.keeps(sid, identity, revision) : continuity.stale(),
         aliases,
@@ -1190,18 +1226,73 @@ export function createCatalogueProjector(
       target.generation === generation && target.incarnation === incarnation;
   }
 
-  async function conversationAllowed(sid: string, shareRevision: string, generation: string, incarnation: string) {
-    return currentSession(sid, generation, incarnation, shareRevision) && await isConversationAllowed({
+  function captureOwner(sid: string) {
+    const target = privateIndex.get(sid);
+    if (!target || target.ambiguous || target.missingRevision || !lastNativeInventory.complete) return;
+    const matches = lastNativeInventory.sessions.filter(row => row.id === target.nativeId);
+    return matches.length === 1 && matches[0]?.status === "running" ? matches[0] : undefined;
+  }
+
+  function captureOwnerMatches(sid: string, owner: RemoteNativeSessionSnapshot | undefined): boolean {
+    const latest = captureOwner(sid);
+    return owner ? sameOwner(owner, latest) : latest === undefined;
+  }
+
+  function captureTool(sid: string): Cli | null {
+    const owner = captureOwner(sid);
+    if (owner?.cliHost != null) return cliHost(owner.cliHost);
+    const host = latestProjection?.rows.find(row => row.sessionId === sid)?.host;
+    if (host !== undefined) return cliHost(host);
+    const shares = readShareAllowlist({ configDir, env });
+    const grant = shares.ok ? shares.file.entries.find(entry => entry.sid === sid) : undefined;
+    return owner ? grantedCaptureTool(grant, owner.generation, owner.incarnation) ?? null : null;
+  }
+
+  function captureBindingAllowed(sid: string, revision: string, binding: Binding): boolean {
+    const owner = captureOwner(sid);
+    if (!owner || binding.root.sid !== sid || owner.pid !== binding.root.pid || binding.cli !== captureTool(sid)) return false;
+    const shares = readShareAllowlist({ configDir, env });
+    const grant = shares.ok && shares.file.entries.find(entry => entry.sid === sid && entry.shareRevision === revision);
+    return !!grant && grant.captureConsent?.tool === binding.cli &&
+      grant.captureConsent.proof === captureBindingProof(binding, owner);
+  }
+
+  async function captureInstalled(sid: string, revision: string, binding: Binding): Promise<boolean> {
+    if (!captureBindingAllowed(sid, revision, binding)) return false;
+    const target = await resolveOpen(sid);
+    if (!target.ok || target.cliHost !== binding.cli || target.pid !== binding.root.pid) return false;
+    try {
+      const candidates = await readLauncherCaptureEvidence(target);
+      const evidence = candidates.length === 1 ? candidates[0] : undefined;
+      const observed = evidence?.binding;
+      return !!evidence && !!observed && sameBinding(observed, binding) &&
+        captureBindingAllowed(sid, revision, binding) &&
+        projectCapture(target, revision, evidence, clock.now())?.structuredDeltas === "installed-qualified";
+    } catch { return false; }
+  }
+
+  async function conversationAllowed(sid: string, shareRevision: string, generation: string, incarnation: string,
+    tool = captureTool(sid), source?: CaptureSource | null) {
+    const owner = captureOwner(sid);
+    const current = () => captureOwnerMatches(sid, owner) && captureTool(sid) === tool &&
+      currentSession(sid, generation, incarnation, shareRevision);
+    if (!current()) return false;
+    return await isConversationAllowed({
       root, sid, shareRevision, configDir, env, aliases: sidAliases.get(sid) ?? [],
-      hostGeneration: generation, incarnation
-    }) && currentSession(sid, generation, incarnation, shareRevision);
+      hostGeneration: generation, incarnation, tool, owner, findClaude: options.findConversation, source
+    }) && current();
   }
 
   function conversationHandoff(sid: string, shareRevision: string, generation: string, incarnation: string,
-    authorized: () => Promise<boolean>): Handoff {
-    return dispatch => withHandoff(resolveExclusionsDir({ configDir, env }), root, async valid => {
-      const current = () => currentSession(sid, generation, incarnation, shareRevision) && valid();
-      if (await conversationAllowed(sid, shareRevision, generation, incarnation) && await authorized() && current()) {
+    authorized: () => Promise<boolean>, tool = captureTool(sid)): Handoff {
+    return (dispatch, source) => withHandoff(resolveExclusionsDir({ configDir, env }), root, async valid => {
+      const owner = captureOwner(sid);
+      const current = () => captureOwnerMatches(sid, owner) && captureTool(sid) === tool &&
+        currentSession(sid, generation, incarnation, shareRevision) && valid();
+      if (tool === "claude" && !source) return;
+      if (await authorized() && current() &&
+          (!source || !("cli" in source) || await captureInstalled(sid, shareRevision, source)) &&
+          await conversationAllowed(sid, shareRevision, generation, incarnation, tool, source) && current()) {
         dispatch(current);
       }
     });
@@ -1215,10 +1306,12 @@ export function createCatalogueProjector(
     setInstanceStatus,
     resolveOpen,
     withShareAllowed,
-    withLiveChatAllowed(sid, shareRevision, enqueue) {
-      return withShareAllowed(sid, enqueue, { shareRevision }, true);
+    withLiveChatAllowed(sid, shareRevision, enqueue, tool = "claude") {
+      return withShareAllowed(sid, enqueue, { shareRevision }, true, tool);
     },
     conversationAllowed,
+    captureBindingAllowed,
+    captureInstalled,
     conversationHandoff,
     answersAllowed: shareRevision => (!kept || kept.ok) && !returned.has(shareRevision),
     onUnavailable,

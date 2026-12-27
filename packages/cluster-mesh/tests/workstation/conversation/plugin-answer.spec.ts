@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, renameSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, renameSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { expect, it, vi } from 'vitest';
 import { join } from 'node:path';
 import * as control from '../../../src/workstation/local/h2a/runtime/remote-agent/terminal-input.js';
@@ -9,13 +9,14 @@ import { host } from './plugin-host.js';
 
 const examples = JSON.parse(readFileSync(new URL('../../fixtures/ANSWER-EXAMPLES.json', import.meta.url), 'utf8'));
 
-async function trial(card = 'bash', why = '', earlier = {}, claude?: FakeClaude) {
+async function terminalHost(card = 'bash', why = '', earlier = {}, claude?: FakeClaude) {
   const h = host(-1, false, claude && join(claude.env.HOME, '.config'));
   if (!claude) h.ask(true);
   if (why === 'paused') writeFileSync(join(h.dir, 'answers.off'), '');
   const root = why === 'session' ? h.dir : temporaryFolder();
   const directories = why === 'added' ? [{ path: h.dir + '/..' }] : [];
-  const run = vi.fn(async () => {
+  const probe = h.engine.process.run;
+  const run = vi.fn(async (_argv: string[], _options: object) => {
     if (why === 'silent') throw new Error('sandbox unavailable');
     return { exitCode: 0, stdout: why === 'writable' ? 'yes' : 'no', stderr: '' };
   });
@@ -26,7 +27,8 @@ async function trial(card = 'bash', why = '', earlier = {}, claude?: FakeClaude)
   Object.assign(h.engine, {
     state: { get: async () => ({ value: { directories } }) },
     settings: { read: async () => ({ enabled: why !== 'off' }) },
-    process: { hookEnv: async () => ({ CLAUDE_PID: String(claude?.pid ?? 41234), CLAUDE_PROJECT_DIR: root }), run },
+    process: { hookEnv: async () => ({ CLAUDE_PID: String(claude?.pid ?? 41234), CLAUDE_PROJECT_DIR: root }),
+      run: (argv: string[], options: object) => argv[0] === '/usr/bin/env' ? probe(argv) : run(argv, options) },
   });
   const { tool, input } = examples.cards[card].ask.asks[0];
   h.start(root, why !== 'print');
@@ -35,18 +37,166 @@ async function trial(card = 'bash', why = '', earlier = {}, claude?: FakeClaude)
   const ask = () => h.permission({ tool_name: tool, tool_input: input, cwd: root,
     ...(why === 'agent' ? { agent_id: 'child' } : {}), ...(why === 'mcp' ? { mcp_server: 'demo' } : {}) },
     Promise.resolve(earlier), terminal.signal);
+  const advance = async () => { for (let i = 0; i < 8; i++) await h.advance(125); };
+  const answer = (file: object, id: string) => writeFileSync(h.file(id + '.answer'),
+    JSON.stringify({ ...file, id }), { mode: 0o600 });
+  return { h, advance, answer, run, ask, root, terminal };
+}
+
+async function trial(card = 'bash', why = '', earlier = {}, claude?: FakeClaude) {
+  const context = await terminalHost(card, why, earlier, claude);
+  const { h, ask, advance } = context;
   ask();
   if (why === 'two') ask();
   const result = h.reply();
   claude?.setSession({ status: 'waiting', statusUpdatedAt: h.now(), waitingFor: 'input needed' });
   h.state();
   await vi.waitFor(() => expect(existsSync(h.file('ask'))).toBe(true), { interval: 5 });
-  const advance = async () => { for (let i = 0; i < 8; i++) await h.advance(125); };
   if (!claude) await advance();
-  const answer = (file: object, id: string) => writeFileSync(h.file(id + '.answer'),
-    JSON.stringify({ ...file, id }), { mode: 0o600 });
-  return { h, result, advance, answer, run, ask, root, terminal };
+  return { ...context, result };
 }
+
+it.each([1, 2].flatMap(stall => [true, false].map(waitFirst => ({ stall, waitFirst }))))(
+  'counts both requests while marker read $stall is stalled (wait first = $waitFirst)', async ({ stall, waitFirst }) => {
+    const { h, ask, answer } = await terminalHost();
+    const { id } = examples.cards.bash.ask.asks[0];
+    const allow = examples.answers[0].file.content;
+    const uuid = vi.spyOn(crypto, 'randomUUID').mockReturnValue(id);
+    let release!: () => void;
+    const barrier = new Promise<void>(resolve => { release = resolve; });
+    const read = h.engine.fs.read;
+    let calls = 0, paused = false;
+    h.engine.fs.read = async path => {
+      if (path === h.file('want') && ++calls === stall) {
+        paused = true;
+        await barrier;
+      }
+      return read(path);
+    };
+    try {
+      if (waitFirst) h.state();
+      ask();
+      const first = h.reply();
+      ask();
+      const second = h.reply();
+      if (!waitFirst) h.state();
+      await h.advance(0);
+      expect(paused).toBe(true);
+      answer(allow, id);
+      await h.advance(100);
+      expect(await Promise.all([first, second])).toEqual([{}, {}]);
+      expect(existsSync(h.file('ask'))).toBe(false);
+      expect(existsSync(h.file(id + '.taken'))).toBe(false);
+      expect(uuid).not.toHaveBeenCalled();
+    } finally { release(); uuid.mockRestore(); }
+    await h.advance(100);
+    expect(h.read('ask').asks.map((r: { id?: string }) => r.id)).toEqual([undefined, undefined]);
+    expect(existsSync(h.file(id + '.taken'))).toBe(false);
+    h.state('busy');
+    ask();
+    h.state();
+    await until(() => existsSync(h.file('ask')) && !!h.read('ask').asks[0].id);
+    const fresh = h.read('ask').asks[0].id;
+    expect(fresh).not.toBe(id);
+    answer(allow, fresh);
+    await h.advance(100);
+    expect(await h.reply()).toEqual({ decision: { behavior: 'allow' } });
+    expect(existsSync(h.file(fresh + '.taken'))).toBe(true);
+  });
+
+it('revokes an outstanding ID before a second dispatch can read the marker', async () => {
+  const { h, ask, result, answer } = await trial();
+  const { id } = h.read('ask').asks[0];
+  answer(examples.answers[0].file.content, id);
+  let release!: () => void;
+  const barrier = new Promise<void>(resolve => { release = resolve; });
+  const read = h.engine.fs.read;
+  let paused = false;
+  h.engine.fs.read = async path => {
+    if (path === h.file('want')) { paused = true; await barrier; }
+    return read(path);
+  };
+  try {
+    ask();
+    await h.advance(100);
+    expect(paused).toBe(true);
+    expect(await Promise.all([result, h.reply()])).toEqual([{}, {}]);
+    expect(existsSync(h.file('ask'))).toBe(false);
+    expect(existsSync(h.file(id + '.taken'))).toBe(false);
+  } finally { release(); }
+  await h.advance(100);
+  expect(h.read('ask').asks.every((r: { id?: string }) => !r.id)).toBe(true);
+  expect(existsSync(h.file(id + '.answer'))).toBe(true);
+});
+
+it.each([
+  { name: 'ExitPlanMode', card: 'plan', why: '' },
+  { name: 'a child request', card: 'bash', why: 'agent' },
+  { name: 'an MCP request', card: 'bash', why: 'mcp' },
+])(
+  'returns the native result for $name while the first directory stat is stalled', async ({ card, why }) => {
+    const { h, ask, run } = await terminalHost(card, why);
+    unlinkSync(h.file('want'));
+    const stat = h.engine.fs.stat;
+    let paused = false, release!: () => void;
+    const barrier = new Promise<void>(resolve => { release = resolve; });
+    h.engine.fs.stat = async (path, options) => {
+      if (!paused && path === h.dir) {
+        paused = true;
+        await barrier;
+      }
+      return stat(path, options);
+    };
+    const uuid = vi.spyOn(crypto, 'randomUUID');
+    try {
+      expect(ask().received).toEqual([true]);
+      h.state();
+      await h.advance(0);
+      expect(paused).toBe(true);
+      await h.advance(2000);
+      expect(await Promise.race([h.reply(), 'pending'])).toEqual({});
+      expect(readdirSync(h.dir)).toEqual([]);
+      expect(h.early).toEqual([]);
+      expect(uuid).not.toHaveBeenCalled();
+    } finally {
+      release();
+      await h.advance(0);
+      uuid.mockRestore();
+    }
+    expect(run).not.toHaveBeenCalled();
+    expect(h.calls).not.toContain('tool_input');
+    expect(readdirSync(h.dir)).toEqual([]);
+  });
+
+it.each(['prior decision', 'abort', 'reset', 'session end'])(
+  'releases the native result on %s during a stalled first lookup', async why => {
+    const prior = why === 'prior decision' ? { decision: { behavior: 'deny' } } : {};
+    const { h, ask, terminal } = await terminalHost('bash', '', prior);
+    const read = h.engine.fs.read;
+    let paused = false, release!: () => void;
+    const barrier = new Promise<void>(resolve => { release = resolve; });
+    h.engine.fs.read = async path => {
+      paused = true;
+      await barrier;
+      return read(path);
+    };
+    try {
+      expect(ask().received).toEqual([true]);
+      h.state();
+      await h.advance(0);
+      expect(paused).toBe(true);
+      if (why === 'abort') terminal.abort();
+      if (why === 'reset') h.state('idle');
+      if (why === 'session end') expect(h.fire('session.end', {}).unchanged).toBe(true);
+      expect(await h.reply()).toEqual(prior);
+    } finally { release(); }
+    await h.advance(0);
+    if (why === 'reset' || why === 'session end') {
+      expect(h.calls).not.toContain('prompt_id');
+      expect(h.calls).not.toContain('tool_input');
+      expect(existsSync(h.file('ask'))).toBe(false);
+    } else expect(h.read('ask').asks[0].id).toBeUndefined();
+  });
 
 it('each answer of the examples gives Claude its decision', async () => {
   for (const { card, file, claude } of examples.answers) {
@@ -147,10 +297,11 @@ it.each([['plan', ''], ['toolOutsideTheList', ''], ['bash', 'mcp'], ['bash', 'pa
     expect(run).not.toHaveBeenCalled();
   });
 
-it('releases a terminal request with no reader and never assigns it an ID later', async () => {
+it.each([false, true])('releases a terminal request without a notice reader (text lease=%s)', async textLease => {
   const h = host();
   h.start(temporaryFolder(), true);
   await h.advance(0);
+  if (textLease) h.ask();
   h.permission();
   h.state();
   await h.advance(0);
@@ -158,7 +309,8 @@ it('releases a terminal request with no reader and never assigns it an ID later'
   expect(existsSync(h.file('ask'))).toBe(false);
   h.ask(true);
   await h.advance(1000);
-  expect(h.read('ask').asks[0].id).toBeUndefined();
+  if (textLease) expect(h.read('ask').asks[0].id).toBeUndefined();
+  else expect(existsSync(h.file('ask'))).toBe(false);
 });
 
 it('retires the pending hook when the terminal session ends without an idle transition', async () => {
@@ -313,7 +465,10 @@ it.each(['current', 'replaced', 'stale', 'expires during validation', 'wrong epo
     } finally { attempt.mockRestore(); }
   });
 
-it('carries one option through the framed link, lease callback, private files and original hook', async () => {
+it.each([
+  { outcome: 'applies the option', superseded: false },
+  { outcome: 'takes the option before a second request supersedes it', superseded: true },
+])('reports the handoff when the hook $outcome', async ({ superseded }) => {
   const create = control.createTerminalInput;
   const lease = vi.fn<control.TerminalInputModule['withChatLease']>(async (_ch, _record, dispatch) => {
     if (typeof dispatch !== 'function') return false;
@@ -338,8 +493,18 @@ it('carries one option through the framed link, lease callback, private files an
     await until(() => existsSync(h.file(requestId + '.answer')));
     expect(lease).toHaveBeenCalledWith(2, { sid, epoch: 7, grantExpiresAtMs, operation: 'sx.permission',
       decision: 'allow-once' }, expect.any(Function));
+    if (superseded) h.afterRename(() => {
+      if (!existsSync(h.file(requestId + '.taken'))) return;
+      h.afterRename(() => {});
+      // The receipt is visible before the rename continuation can return a decision.
+      h.permission();
+    });
     await h.advance(Math.max(125, Date.now() - h.now()));
-    expect(await result).toEqual({ decision: sample.claude });
+    expect(await result).toEqual(superseded ? {} : { decision: sample.claude });
+    if (superseded) {
+      expect(h.reply()).not.toBe(result);
+      expect(await h.reply()).toEqual({});
+    }
     await until(() => events().at(-1)?.status === 'delivery');
     expect(events().at(-1)!.metadata).toEqual({ disposition: 'applied', reason: 'taken', requestId });
     expect(client.getState()).toBe('ready');

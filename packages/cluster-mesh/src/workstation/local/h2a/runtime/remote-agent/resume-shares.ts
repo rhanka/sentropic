@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { lstatSync, type BigIntStats } from "node:fs";
 import { lstat } from "node:fs/promises";
-import { findClaudeSession, type ClaudeSession } from "../../../../conversation/claude-session.js";
+import { findClaudeSession, sameClaudeSource, type ClaudeSession, type ClaudeSource } from "../../../../conversation/claude-session.js";
 import type { RemoteEnvironment } from "../../../remote-setting.js";
 import { isInternalCompanionNativeId } from "./catalogue.js";
 import type { RemoteNativeInventory, RemoteNativeInventoryReader, RemoteNativeSessionSnapshot } from "./catalogue-watch.js";
@@ -11,8 +11,16 @@ import { nativeCatalogueSid } from "./wire-ids.js";
 export type FindClaude = (pid: number) => Promise<ClaudeSession | null>;
 
 function findOwner(owner: RemoteNativeSessionSnapshot, env: RemoteEnvironment, find?: FindClaude) {
-  if (!owner.pid || owner.pid <= 1 || !Number.isSafeInteger(owner.pid)) return null;
+  if ((owner.cliHost && owner.cliHost !== "claude") || !owner.pid || owner.pid <= 1 || !Number.isSafeInteger(owner.pid)) return null;
   return find ? find(owner.pid) : findClaudeSession(owner.pid, { env });
+}
+
+/** Also usable after exit, from the identity retained with a delivered summary. */
+export function transcriptProof(session: ClaudeSource, birth = session.transcript?.birthtimeNs) {
+  const file = session.transcript;
+  if (!file || !birth || birth === "0") return;
+  return createHash("sha256").update(JSON.stringify([session.sessionId, session.cwd,
+    file.path, String(file.dev), String(file.ino), birth])).digest("hex");
 }
 
 /** No transcript bytes or display names. Only a checked, live session can name the file. */
@@ -20,9 +28,9 @@ function fingerprint(session: ClaudeSession, stat: BigIntStats): string | undefi
   const file = session.transcript;
   if (!file || !stat.isFile() || Number(stat.uid) !== process.getuid?.() || (stat.mode & 0o022n) ||
       stat.nlink !== 1n || stat.birthtimeNs <= 0n ||
-      Number(stat.dev) !== file.dev || Number(stat.ino) !== file.ino) return;
-  return createHash("sha256").update(JSON.stringify([session.sessionId, session.cwd,
-    file.path, String(stat.dev), String(stat.ino), String(stat.birthtimeNs)])).digest("hex");
+      String(stat.dev) !== String(file.dev) || String(stat.ino) !== String(file.ino) ||
+      (file.birthtimeNs !== undefined && file.birthtimeNs !== String(stat.birthtimeNs))) return;
+  return transcriptProof(session, String(stat.birthtimeNs));
 }
 
 async function proofFor(owner: RemoteNativeSessionSnapshot, session: ClaudeSession | null) {
@@ -34,6 +42,18 @@ async function proofFor(owner: RemoteNativeSessionSnapshot, session: ClaudeSessi
 export async function claudeProof(owner: RemoteNativeSessionSnapshot, env: RemoteEnvironment, find?: FindClaude) {
   try { return await proofFor(owner, await findOwner(owner, env, find)); }
   catch { return; }
+}
+
+/** Legacy terminal-scoped grants still require a live match for new bytes.
+ * They can replay an already delivered summary during a missing lookup. */
+export async function matchesClaude(owner: RemoteNativeSessionSnapshot, env: RemoteEnvironment, find: FindClaude | undefined,
+  sampled: (ClaudeSource & { cached?: true }) | null | undefined, expected: string | undefined) {
+  try {
+    const current = await findOwner(owner, env, find);
+    if (!current) return !expected && sampled?.cached === true;
+    if (sampled && !sameClaudeSource(current, sampled)) return false;
+    return !expected || await proofFor(owner, current) === expected;
+  } catch { return false; }
 }
 
 function owners(inventory: RemoteNativeInventory) {
@@ -121,7 +141,7 @@ export async function verifyAutomaticShares(inventory: RemoteNativeInventory, op
     const before = initial.get(grant.sid);
     if (!before || grant.shareRevision !== before.shareRevision || grant.claudeProof !== before.claudeProof ||
         grant.hostGeneration !== before.hostGeneration || grant.incarnation !== before.incarnation) return;
-    if (options.captureOnly && grant.claudeProof) return;
+    if (options.captureOnly && (grant.claudeProof || grant.captureConsent)) return;
     const exact = first.bySid.get(grant.sid);
     const proof = grant.claudeProof ?? (options.captureOnly && exact ? first.evidence.get(exact) : undefined);
     if (options.captureOnly && !proof) return;

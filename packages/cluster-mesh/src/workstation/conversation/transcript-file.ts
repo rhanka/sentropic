@@ -31,6 +31,12 @@ export interface FileIdentity {
   readonly path: string;
   readonly dev: number;
   readonly ino: number;
+  readonly birthtimeNs?: string;
+}
+
+/** A path or inode alone can be reused between selection and open. */
+export function fileKey(file: { dev: number | bigint; ino: number | bigint; birthtimeNs?: string | bigint }) {
+  return [file.dev, file.ino, file.birthtimeNs].join(':');
 }
 
 /** A definite stop is different from a missing or incomplete file. */
@@ -49,11 +55,11 @@ export function sourceStop(error: unknown): SourceStopped | undefined {
 /** A regular file of this user, reached without following a final link. */
 export async function identifyFile(path: string): Promise<FileIdentity | null> {
   try {
-    const stat = await lstat(path);
-    if (!stat.isFile() || stat.uid !== process.getuid?.() || stat.nlink !== 1 || await realpath(path) !== path) {
+    const stat = await lstat(path, { bigint: true });
+    if (!stat.isFile() || Number(stat.uid) !== process.getuid?.() || stat.nlink !== 1n || await realpath(path) !== path) {
       throw new SourceStopped('access-refused');
     }
-    return { path, dev: stat.dev, ino: stat.ino };
+    return { path, dev: Number(stat.dev), ino: Number(stat.ino), birthtimeNs: String(stat.birthtimeNs) };
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
     throw error;
@@ -73,13 +79,14 @@ export async function withFile<T>(
     throw error;
   }
   try {
-    const stat = await handle.stat();
-    if (stat.nlink === 0) return null; // unlinked between open and stat
-    if (!stat.isFile() || stat.uid !== process.getuid?.() || stat.nlink !== 1 || await realpath(file.path) !== file.path) {
+    const stat = await handle.stat({ bigint: true });
+    if (stat.nlink === 0n) return null; // unlinked between open and stat
+    if (!stat.isFile() || Number(stat.uid) !== process.getuid?.() || stat.nlink !== 1n || await realpath(file.path) !== file.path) {
       throw new SourceStopped('access-refused');
     }
-    if (stat.dev !== file.dev || stat.ino !== file.ino) return null;
-    return await use(handle, stat.size, stat.mtimeMs);
+    if (Number(stat.dev) !== file.dev || Number(stat.ino) !== file.ino ||
+        (file.birthtimeNs !== undefined && String(stat.birthtimeNs) !== file.birthtimeNs)) return null;
+    return await use(handle, Number(stat.size), Number(stat.mtimeMs) + Number(stat.mtimeNs % 1000000n) / 1e6);
   } finally {
     await handle.close();
   }
