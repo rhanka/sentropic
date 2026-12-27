@@ -14,7 +14,7 @@ import { createPagesReader } from '../server/v1/reader.ts';
 import { createPagesSharing, principalOf } from '../server/v1/sharing.ts';
 import { startFakeIdp } from './fixtures/v0/oidc.ts';
 import { importEmptyPreprod } from './fixtures/v0/empty-import.ts';
-import { client, cookie, grantName, nonceName, rawBase, sameOrigin, signIn, site, streamPublish } from './fixtures/v0/server-http.ts';
+import { client, cookie, grantName, nonceName, rawBase, sameOrigin, signIn, site, streamPublish, withoutLinkScript } from './fixtures/v0/server-http.ts';
 
 const databaseUrl = process.env.DATABASE_URL;
 const storageScopeId = 'pages-preprod';
@@ -343,12 +343,12 @@ test('stable and pinned readers share atomic activation across servers and enfor
       return { raw, host, headers };
     }
     const pinned = await activate(original, original, 'pinned', true);
-    assert.equal(pinned.raw.body, '<h1>Page A</h1>');
+    assert.equal(withoutLinkScript(pinned.raw.body), '<h1>Page A</h1>');
     // The consent granted on the pinned release covers the new stable release of
     // the same artifact: the reader is not asked again (consent is keyed on the
     // pages.read scope version, not on the release id).
     const stable = await activate(id, latest, 'stable', false);
-    assert.equal(stable.raw.body, '<h1>Page B</h1>');
+    assert.equal(withoutLinkScript(stable.raw.body), '<h1>Page B</h1>');
     assert.match(f.reads.at(-1)!, /Credential=reader\//);
     const legacyPinned = await get(`/p/${id}?releaseId=${original}&view=page`);
     assert.equal(legacyPinned.headers.location, `/p/${original}?view=page`);
