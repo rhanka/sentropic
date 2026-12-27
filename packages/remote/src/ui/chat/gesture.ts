@@ -2,10 +2,11 @@
 // cannot start on an older card or follow a moving button into view.
 const CALM_MS = 700;
 
-export function guardAnswers(root: HTMLElement) {
+export function guardAnswers(root: HTMLElement, disabled = false) {
+  const win = root.ownerDocument.defaultView!;
   const since = new Map<Element, number>();
   let press: { target: Element; start: number } | undefined;
-  const observer = new IntersectionObserver(entries => {
+  const observer = win.IntersectionObserver && new win.IntersectionObserver(entries => {
     for (const { target, isIntersecting, time } of entries) {
       if (isIntersecting) {
         if (!since.has(target)) since.set(target, time);
@@ -16,17 +17,17 @@ export function guardAnswers(root: HTMLElement) {
   function observe() {
     for (const button of observed) {
       if (root.contains(button)) continue;
-      observer.unobserve(button);
+      observer?.unobserve?.(button);
       since.delete(button);
       observed.delete(button);
     }
     for (const button of root.querySelectorAll('button')) {
       if (observed.has(button)) continue;
-      observer.observe(button);
+      observer?.observe(button);
       observed.add(button);
     }
   }
-  const mutations = new MutationObserver(observe);
+  const mutations = new win.MutationObserver(observe);
   mutations.observe(root, { childList: true, subtree: true });
   observe();
 
@@ -48,9 +49,15 @@ export function guardAnswers(root: HTMLElement) {
   root.addEventListener('pointerdown', begin, true);
   root.addEventListener('keydown', begin, true);
   root.addEventListener('click', click, true);
-  return { destroy() {
+  return { update(next: boolean) {
+    if (disabled && !next) {
+      press = undefined;
+      for (const button of since.keys()) since.set(button, win.performance.now());
+    }
+    disabled = next;
+  }, destroy() {
     mutations.disconnect();
-    observer.disconnect();
+    observer?.disconnect();
     root.removeEventListener('pointerdown', begin, true);
     root.removeEventListener('keydown', begin, true);
     root.removeEventListener('click', click, true);

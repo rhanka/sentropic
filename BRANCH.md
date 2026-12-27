@@ -41,6 +41,7 @@
 - [ ] Check real signed-in phone and full CI at integration.
 
 ## Plan / Todo (lot-based)
+- [x] Enforce the guard again when controls return and present confirmed answers in the session language.
 - [x] Prepare ordered fields and reject partial, mixed or invalid entries without enabling unsupported answers.
 - [x] Update composer action labels immediately on a locale change.
 - [x] Verify accessible status, selection and keyboard focus with the reference DS in 39 pane tests.
