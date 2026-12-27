@@ -1,0 +1,54 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { parseSelection } from '../shell/svelte/src/selection/port.ts';
+import { locate } from '../shell/svelte/src/selection/geometry.ts';
+import type { ReviewAnchor, Point } from '../core/src/review/anchor.ts';
+
+const points: Point[] = [[0,0],[1,0],[1,1],[0,1]];
+const cell = {
+  id: '', role: 'cell', text: 'Activity', path: '#table > tr > td',
+  table: {
+    path: '#table', row: 1, column: 1, rowSpan: 1, columnSpan: 1,
+    rowHeader: 'Reply', columnHeader: 'Desktop', columnKey: '', rowKey: '',
+  },
+};
+const box = { left: 20, top: 60, width: 100, height: 28 };
+const anchor: ReviewAnchor = {
+  kind: 'rect', context: { version:'v1', width:390, height:700, theme:'light', zoom:1 },
+  container: { path:'#table', points }, elements:[{ ...cell, share:1, points }],
+};
+const pick = { type:'pick', serial:1, anchor, box, choices:[] };
+const parse = (data: unknown, serial: number | null = 1) => parseSelection(JSON.stringify(data),'v1',serial,'rect',390,700);
+
+test('only an armed, bounded selection from the active viewport can open a draft', () => {
+  assert.equal(parse(pick)?.type, 'pick');
+  assert.equal(parse(pick,null), undefined);
+  assert.equal(parse(pick,2), undefined);
+  for (const data of [
+    { ...pick, body:'untrusted' }, { ...pick, type:'submit' }, { ...pick, choices:[null] },
+    { ...pick, box:{ ...box, top:-30 } }, { ...pick, box:{ ...box, width:-1 } },
+    { ...pick, box:{ ...box, left:390 } }, { ...pick, box:{ ...box, x:0 } },
+    { ...pick, anchor:{ ...anchor, kind:'block' } },
+    { ...pick, anchor:{ ...anchor, context:{ ...anchor.context, version:'v2' } } },
+    { ...pick, anchor:{ ...anchor, context:{ ...anchor.context, width:1440 } } },
+    { ...pick, anchor:{ ...anchor, image:'<svg/>' } },
+    { type:'view', items:[{ ...cell, box, html:'<input>' }] },
+    { type:'view', items:[{ ...cell, box:{ ...box, top:Infinity } }] },
+    { type:'view', items:[null] }, { type:'ready', extra:0 }, { type:'cancel', serial:1, body:'x' },
+    { type:'hover', serial:1, item:{ ...cell, role:'a'.repeat(100) }, box },
+  ]) assert.equal(parse(data), undefined);
+  assert.equal(parseSelection('{', 'v1', 1, 'rect',390,700),undefined);
+  assert.equal(parseSelection(pick, 'v1', 1, 'rect',390,700),undefined);
+  assert.equal(parseSelection(' '.repeat(510001), 'v1', 1, 'rect',390,700),undefined);
+});
+
+test('projection follows a labeled column and refuses ambiguous or removed cells', () => {
+  const target = { ...cell, box };
+  assert.deepEqual(locate([target],anchor)?.box, box);
+  const moved = { ...target, path:'#table > tr > td:nth-child(3)', table:{ ...cell.table, column:2 },
+    box:{ ...box, left:120, top:170, height:56 } };
+  assert.deepEqual(locate([moved],anchor)?.box, moved.box);
+  assert.equal(locate([target,moved],anchor), undefined);
+  assert.equal(locate([{ ...target, table:{ ...cell.table, rowHeader:'Search' } }],anchor),undefined);
+  assert.equal(locate([],anchor), undefined);
+});

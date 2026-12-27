@@ -260,6 +260,7 @@ const polishThreadId = '22222222-0000-4000-8000-000000000001';
 const polishCommentId = '33333333-0000-4000-8000-000000000001';
 
 type PolishAnchor = 'aid' | 'sel';
+const probeBrowsers = new WeakMap<TestContext, Browser>();
 
 async function openCommentsProbe(t: TestContext, options: {
   anchor: PolishAnchor;
@@ -286,8 +287,13 @@ async function openCommentsProbe(t: TestContext, options: {
   // Answer the context with a different release, so no listing is issued.
   releaseMismatch?: boolean;
 }) {
-  const browser = await chromium.launch(await browserOptions(t));
-  t.after(() => browser.close());
+  let browser = probeBrowsers.get(t);
+  if (!browser) {
+    const instance = await chromium.launch(await browserOptions(t));
+    probeBrowsers.set(t, instance);
+    t.after(() => instance.close());
+    browser = instance;
+  }
   const page = await browser.newPage({ locale: 'fr-CA', viewport: options.viewport });
   if (options.viewport) await page.setViewportSize(options.viewport);
   page.setDefaultTimeout(8000);

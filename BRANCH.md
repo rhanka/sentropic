@@ -65,3 +65,4 @@
 - [x] Keep plain comment bodies intact while escaping HTML delimiters in JSON.
 - [x] Test column creation, reload at 390 and 1024, removed rows, and compact thread replies.
 - [x] Use fa277cc800 geometry and verify English replies, resolution, reopening, text and lasso at two widths.
+- [x] Run 61 offline contract, listing, navigation, agent and protocol tests and share one browser per case.
