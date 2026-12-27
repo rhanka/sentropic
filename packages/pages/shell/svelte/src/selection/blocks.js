@@ -155,6 +155,9 @@ export function levels(view,start){
   for(let node=start;node && node!==view.root;node=parent(node)){
     const item=view.byNode.get(node)
     if(!item) continue
+    if(item.role==='group' && (result.length || !item.text)) continue
+    if(['section','card'].includes(item.role) && !node.getAttribute('aria-label') &&
+      !node.getAttribute('aria-labelledby') && !node.querySelector(':scope > :is(h1,h2,h3,h4,h5,h6)')) continue
     if(item.table) cell=item
     if(item.role==='table' && cell){
       const {path,column,columnSpan}=cell.table
@@ -164,6 +167,7 @@ export function levels(view,start){
         text:cell.table.columnHeader || matches.map(n=>n.text).join(' ')})
     }
     result.push(item)
+    if(item.role==='table' || (!cell && item.role!=='row' && !node.closest('table'))) break
   }
   return result
 }

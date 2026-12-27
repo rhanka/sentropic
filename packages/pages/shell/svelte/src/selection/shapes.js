@@ -57,8 +57,39 @@ function encode(item,points,share){
   return {...descriptor(item),share,points:relative(points,item.box)}
 }
 
+// Measure individual words so padding and gaps between words don't count.
+function touchesText(points,{node,box}){
+  // Only the frame has text ranges. Shell projections use the area threshold.
+  if(!node) return false
+  const range=node.ownerDocument.createRange()
+  if(!range.getClientRects) return false
+  const origin=node.getBoundingClientRect()
+  function visit(element){
+    for(const child of (element.shadowRoot||element).childNodes){
+      if(child.nodeType===1 && visit(child)) return true
+      if(child.nodeType!==3 || !child.data.trim() ||
+          node.ownerDocument.defaultView.getComputedStyle(element).visibility!=='visible') continue
+      for(const word of child.data.matchAll(/\S+/gu)){
+        range.setStart(child,word.index)
+        range.setEnd(child,word.index+word[0].length)
+        for(const rect of range.getClientRects()){
+          if(coverage(points,{left:box.left+rect.left-origin.left,top:box.top+rect.top-origin.top,
+            width:rect.width,height:rect.height})>1e-7) return true
+        }
+      }
+    }
+    return false
+  }
+  return visit(node)
+}
+
+function hitsElement(points,item,share=coverage(points,item.box)){
+  return share>=.15 || (share>1e-7 && touchesText(points,item))
+}
+
 export function saveShape(view,kind,points,context,image){
-  const hits=candidates(view).map(item=>({item,share:coverage(points,item.box)})).filter(hit=>hit.share>1e-7)
+  const hits=candidates(view).map(item=>({item,share:coverage(points,item.box)}))
+    .filter(({item,share})=>hitsElement(points,item,share))
   if(!hits.length) return
   const {path,box}=commonBox(view,hits.map(hit=>hit.item))
   return {kind,context,image,container:{path,points:relative(points,box)},
@@ -69,12 +100,14 @@ export function saveShape(view,kind,points,context,image){
 // geometry and image for review. Extra context need not intersect the stroke.
 export function toggleElement(shape,item,points){
   const index=shape.elements.findIndex(el=>el.path===item.path)
+  if(index<0 && shape.elements.length>=32) return shape
   const elements=shape.elements.slice()
   if(index<0) elements.push(encode(item,points,coverage(points,item.box)))
   else {
     const entry=elements[index]
-    if(!entry.excluded && elements.filter(e=>!e.excluded).length===1) return shape
-    elements[index]={...entry,excluded:!entry.excluded}
+    if(!entry.excluded && entry.share && elements.filter(e=>!e.excluded && e.share).length===1) return shape
+    if(!entry.share) elements.splice(index,1)
+    else elements[index]={...entry,excluded:!entry.excluded}
   }
   return {...shape,elements}
 }
@@ -105,26 +138,23 @@ export function project(view,shape){
   // different content, even if the old selector still exists.
   if(targets.some(item=>coverage(polygon,item.box)<1e-7)) return
   const tables=new Set(targets.map(item=>item.table?.path).filter(Boolean))
-  if(view.items.some(item=>tables.has(item.table?.path) && !targets.includes(item) && coverage(polygon,item.box)>.001)) return
+  if(view.items.some(item=>tables.has(item.table?.path) && !targets.includes(item) && hitsElement(polygon,item))) return
   return polygon
 }
 
 export function summary(shape,t){
   const selected=shape.elements.filter(el=>!el.excluded)
+  const partial=el=>el.share>0 && el.share<1-1e-7
+  const label=(text,part)=>text+(part?t(' en partie',' (partial)'):'')
   const table=selected[0]?.table
   if(table && selected.every(el=>el.table?.path===table.path)){
-    const columns=[...new Set(selected.map(el=>el.table.columnHeader || String(el.table.column+1)))]
+    const groups=Map.groupBy(selected,el=>el.table.columnHeader || String(el.table.column+1))
+    const columns=Array.from(groups,([name,cells])=>label(name,cells.some(partial)))
     const rows=new Set(selected.flatMap(({table})=>Array.from({length:table.rowSpan},(_,i)=>table.row+i)))
     const names=new Intl.ListFormat(t('fr','en')).format(columns)
     return t('Tableau : colonne','Table: column')+(columns.length>1?'s ':' ')+names+
       ', '+rows.size+t(' ligne',' row')+(rows.size>1?'s':'')+
       (rows.size===1 && table.rowHeader?' · '+table.rowHeader:'')
   }
-  return selected.map(el=>el.text.slice(0,65)||el.role).join(' · ')
-}
-
-export function agentMessage(row,description,messages){
-  const {image,elements,...geometry}=row.shape||{}
-  return {description,messages,paths:elements?.filter(el=>!el.excluded) || (row.anchor?[row.anchor]:[{path:'#'+row.block}]),
-    ...(image?{geometry,image}:{})}
+  return selected.map(el=>label(el.text.slice(0,65)||el.role,partial(el))).join(' · ')
 }

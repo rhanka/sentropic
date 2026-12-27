@@ -11,7 +11,7 @@
     ['block', MousePointer2, $translate('Bloc','Block')],
     ['text', Highlighter, $translate('Texte','Text')],
     ['lasso', Lasso, $translate('Cercler','Lasso')],
-    ['rect', SquareDashed, 'Rectangle'],
+    ['rect', SquareDashed, $translate('Rectangle','Rectangle')],
   ] as const);
   const hint = $derived(invalid ? $translate('Sélectionnez une zone plus précise.','Select a smaller area.') :
     drafting ? $translate('Mode commentaire','Comment mode') :
