@@ -398,6 +398,34 @@ describe('site session revocation and step-up', () => {
     }
   });
 
+  it('preserves the winning binding when concurrent requests consume the same proof', async () => {
+    const winnerWrite = Promise.withResolvers<boolean>();
+    const loserWrite = Promise.withResolvers<boolean>();
+    const bothStarted = Promise.withResolvers<void>();
+    const markConsumed = vi.fn(() => {
+      bothStarted.resolve();
+      return loserWrite.promise;
+    }).mockImplementationOnce(() => winnerWrite.promise);
+    const fixture = await boot({ stepUpJtiStore: { markConsumed } });
+    await completeStepUp(fixture);
+
+    const winnerBinding = connection('conn-A');
+    const loserBinding = connection('conn-B');
+    const winner = consume(fixture, { binding: winnerBinding });
+    const loser = consume(fixture, { binding: loserBinding });
+    await bothStarted.promise;
+    winnerWrite.resolve(true);
+    const winnerResult = await winner;
+    loserWrite.resolve(false);
+
+    expect(winnerResult).toMatchObject({ ok: true });
+    await expect(loser).resolves.toEqual({ code: 'step-up-already-consumed', ok: false });
+    await expect(consume(fixture, { binding: loserBinding })).resolves.toEqual({ code: 'step-up-required', ok: false });
+    await expect(consume(fixture, { binding: winnerBinding })).resolves.toEqual({ code: 'step-up-already-consumed', ok: false });
+    await expect(fixture.login.checkStepUpAuthorized(fixture.session.siteSessionId, winnerBinding)).resolves.toBe(true);
+    await expect(fixture.login.checkStepUpAuthorized(fixture.session.siteSessionId, loserBinding)).resolves.toBe(false);
+  });
+
   it('times out durable proof consumption and records it when a retry confirms it', async () => {
     const pending = Promise.withResolvers<boolean>();
     const markConsumed = vi.fn(async () => false).mockImplementationOnce(() => pending.promise);
