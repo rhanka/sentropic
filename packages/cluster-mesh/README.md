@@ -80,6 +80,13 @@ conversation keeps the existing grant. When capture is unavailable, the session 
 | Muse | Start with the packaged observers and a launcher-owned hook spool. Capture covers the spool's lifetime. |
 | OpenCode | Start with the packaged TUI plugin and a paired, authenticated read-only server transport. The current TUI route must agree with the server session. |
 
+For Claude previews and permission details, update the packaged `claude-live-text`
+hook and workstation reader together. The hook uses the classic event's session
+and transcript path plus the Claude PID. Its sandboxed metadata probe needs
+Linux procfs and Node on the system path (`/usr/local/bin:/usr/bin:/bin`).
+If the process, file or share cannot be verified, the reader waits for the
+verified transcript and leaves approvals in the terminal.
+
 Gemini, Antigravity, Muse and OpenCode depend on h2a's trusted capture handoff.
 Use the [launcher contract](assets/remote-capture/README.md) to wire launch, consent and serving.
 The packaged observers require installed evidence for structured chat, and fixture evidence
