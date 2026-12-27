@@ -585,7 +585,9 @@ test('the migration Job is the single executable owner of all five reviewed SQL 
   // The latch is rewritten in place by remote_app and never deleted, and the
   // consumed-proof table has no DELETE either: the purge function is the only
   // deletion path.
-  for (const statement of ['DELETE FROM remote.v1_control_state', 'TRUNCATE remote.v1_control_state', 'DELETE FROM remote.step_up_jti', 'DELETE FROM remote.site_session_revocations', 'TRUNCATE remote.site_session_revocations']) {
+  for (const statement of ['DELETE FROM remote.v1_control_state', 'TRUNCATE remote.v1_control_state', 'DELETE FROM remote.step_up_jti',
+    'UPDATE remote.site_session_revocations SET expires_at_ms = 0 WHERE false', 'DELETE FROM remote.site_session_revocations',
+    'TRUNCATE remote.site_session_revocations']) {
     assert.ok(script.includes(statement), 'missing app probe: ' + statement);
   }
 });

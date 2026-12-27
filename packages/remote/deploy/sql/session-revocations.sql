@@ -54,9 +54,9 @@ alter function remote.remote_purge_expired_session_revocations(bigint) owner to 
 revoke all on function remote.remote_purge_expired_session_revocations(bigint) from public;
 revoke all on remote.site_session_revocations from public;
 
--- Least-privilege grants for remote_app: SELECT, INSERT, UPDATE (the
--- adapter's idempotent upsert) and EXECUTE on the purge function — no
--- DELETE, no TRUNCATE. The ACL is rebuilt on replay so a stray earlier
+-- Least-privilege grants for remote_app: SELECT, INSERT (the adapter uses
+-- ON CONFLICT DO NOTHING) and EXECUTE on the purge function. The ACL
+-- is rebuilt on replay so a stray earlier
 -- grant cannot survive. There is no separate purge LOGIN role in this
 -- deployment: the owning role `remote_owner` is the purge role, reached
 -- only through the function above.
@@ -65,7 +65,7 @@ begin
   if exists (select 1 from pg_roles where rolname = 'remote_app') then
     revoke all on remote.site_session_revocations from remote_app;
     revoke all on function remote.remote_purge_expired_session_revocations(bigint) from remote_app;
-    grant select, insert, update on remote.site_session_revocations to remote_app;
+    grant select, insert on remote.site_session_revocations to remote_app;
     grant execute on function remote.remote_purge_expired_session_revocations(bigint) to remote_app;
   end if;
 end
@@ -86,7 +86,7 @@ $$;
 do $$
 declare
   platform_roles text[] := '{}';
-  app_privileges text[] := array['SELECT', 'INSERT', 'UPDATE'];
+  app_privileges text[] := array['SELECT', 'INSERT'];
   leaking record;
 begin
   for leaking in

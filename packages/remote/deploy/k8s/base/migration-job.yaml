@@ -235,11 +235,12 @@ spec:
               # must never be deleted: a role that could empty it would erase the
               # kill and quarantine record. The consumed-proof table has no
               # DELETE either: the purge function is the only deletion path.
-              # Probe the three refusals.
+              # Probe the destructive statements.
               app_url="$$(cat "$$APP_URL_FILE")"
               for statement in 'DELETE FROM remote.v1_control_state' \
                                'TRUNCATE remote.v1_control_state' \
                                'DELETE FROM remote.step_up_jti' \
+                               'UPDATE remote.site_session_revocations SET expires_at_ms = 0 WHERE false' \
                                'DELETE FROM remote.site_session_revocations' \
                                'TRUNCATE remote.site_session_revocations'; do
                 expect_denied "$$app_url" "$$statement"
@@ -273,7 +274,7 @@ spec:
                 "select count(*) from pg_tables where schemaname = 'remote' and tablename = 'site_session_revocations'")"
               [ "$$revocations" = "1" ] || { printf 'session-revocation migration incomplete: %s of 1 table present\n' "$$revocations" >&2; exit 1; }
               revocation_matrix="$$(psql "$$migration_url" -v ON_ERROR_STOP=1 -tA -c \
-                "select count(*) from (values ('select', not has_table_privilege('remote_app', 'remote.site_session_revocations', 'SELECT')), ('insert', not has_table_privilege('remote_app', 'remote.site_session_revocations', 'INSERT')), ('update', not has_table_privilege('remote_app', 'remote.site_session_revocations', 'UPDATE')), ('delete', has_table_privilege('remote_app', 'remote.site_session_revocations', 'DELETE')), ('truncate', has_table_privilege('remote_app', 'remote.site_session_revocations', 'TRUNCATE')), ('owner', pg_get_userbyid((select relowner from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'remote' and c.relname = 'site_session_revocations')) <> 'remote_owner'), ('writer-select', has_table_privilege('remote_audit_writer', 'remote.site_session_revocations', 'SELECT')), ('writer-insert', has_table_privilege('remote_audit_writer', 'remote.site_session_revocations', 'INSERT')), ('writer-delete', has_table_privilege('remote_audit_writer', 'remote.site_session_revocations', 'DELETE')), ('writer-execute', has_function_privilege('remote_audit_writer', 'remote.remote_purge_expired_session_revocations(bigint)', 'EXECUTE'))) violations(name, holds) where holds")"
+                "select count(*) from (values ('select', not has_table_privilege('remote_app', 'remote.site_session_revocations', 'SELECT')), ('insert', not has_table_privilege('remote_app', 'remote.site_session_revocations', 'INSERT')), ('update', has_table_privilege('remote_app', 'remote.site_session_revocations', 'UPDATE')), ('delete', has_table_privilege('remote_app', 'remote.site_session_revocations', 'DELETE')), ('truncate', has_table_privilege('remote_app', 'remote.site_session_revocations', 'TRUNCATE')), ('owner', pg_get_userbyid((select relowner from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'remote' and c.relname = 'site_session_revocations')) <> 'remote_owner'), ('writer-select', has_table_privilege('remote_audit_writer', 'remote.site_session_revocations', 'SELECT')), ('writer-insert', has_table_privilege('remote_audit_writer', 'remote.site_session_revocations', 'INSERT')), ('writer-delete', has_table_privilege('remote_audit_writer', 'remote.site_session_revocations', 'DELETE')), ('writer-execute', has_function_privilege('remote_audit_writer', 'remote.remote_purge_expired_session_revocations(bigint)', 'EXECUTE'))) violations(name, holds) where holds")"
               [ "$$revocation_matrix" = "0" ] || { printf 'session-revocation grants do not hold\n' >&2; exit 1; }
               expect_denied "$$writer_url" 'SELECT site_session_id FROM remote.site_session_revocations LIMIT 0'
               expect_denied "$$writer_url" 'SELECT remote.remote_purge_expired_session_revocations(0)'

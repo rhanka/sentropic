@@ -205,10 +205,13 @@ make -f packages/remote/Makefile render-remote-preprod API_PORT=9221 UI_PORT=542
 - `sql/session-revocations.sql` creates `remote.site_session_revocations`
   (the `@sentropic/auth-hono` 0.19.8 packaged schema) for durable logout
   revocations. All instances accepting the same cookies use the same writer
-  primary and schema. `remote_app` has SELECT, INSERT and UPDATE on the table
+  primary and schema. `remote_app` has SELECT and INSERT on the table
   and can execute `remote.remote_purge_expired_session_revocations(bigint)`.
   The SECURITY DEFINER function runs as the existing NOLOGIN `remote_owner`
-  and preserves a five-second clock-skew window.
+  and preserves a five-second clock-skew window. Apply the grants only with
+  an auth-hono artifact that uses `ON CONFLICT DO NOTHING` for revocations.
+  Run one Remote instance until already-open connections are rechecked
+  across instances.
 - `REMOTE_AUDIT_DB_URL` is the DSN of `remote_audit_writer`, the INSERT-only role on
   `audit.events`. The application DSN is not a substitute: `remote_app` cannot
   append, so startup stays refused and the Job fails.
