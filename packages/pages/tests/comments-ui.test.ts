@@ -16,7 +16,7 @@ import { startStorage } from './fixtures/v0/storage-http.ts';
 import { client, publishAndRead, readPublishedPage, signIn, site } from './fixtures/v0/server-http.ts';
 
 const databaseUrl = process.env.DATABASE_URL;
-const agentTag = '<script defer src="/_reader/agent.js"></script>';
+const agentTag = '<script defer src="/_reader/agent.js"></script><script defer src="/_reader/selection.js"></script>';
 const pageHtml = '<!doctype html><title>Comments UI</title>' +
   '<h1 data-anchor-id="heading">Published page</h1><p data-anchor-id="intro">Intro paragraph</p>';
 const commentedHtml = pageHtml.replace('<!doctype html>', '<!doctype html>' + agentTag);

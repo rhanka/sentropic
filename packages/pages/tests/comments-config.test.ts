@@ -17,7 +17,7 @@ import { startFakeIdp } from './fixtures/v0/oidc.ts';
 import { startStorage } from './fixtures/v0/storage-http.ts';
 import { client, publishAndRead, readPublishedPage, signIn, site, rawBase, sameOrigin, testHtml } from './fixtures/v0/server-http.ts';
 
-const commentedHtml = testHtml.replace('<!doctype html>', '<!doctype html><script defer src="/_reader/agent.js"></script>');
+const commentedHtml = testHtml.replace('<!doctype html>', '<!doctype html><script defer src="/_reader/agent.js"></script><script defer src="/_reader/selection.js"></script>');
 
 test('comments capacity matches CP0 D5 and is frozen', () => {
   assert.deepEqual(COMMENTS_CAPACITY, {

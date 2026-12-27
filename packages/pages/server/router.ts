@@ -297,7 +297,7 @@ export function injectReaderAgent(bytes: Buffer) {
   const position = head?.sourceCodeLocation?.endTag?.startOffset ?? head?.sourceCodeLocation?.startTag?.endOffset ??
     root?.sourceCodeLocation?.startTag?.endOffset ?? doctype?.sourceCodeLocation?.endOffset ?? 0;
   const offset = bom + position * (utf16 ? 2 : 1);
-  const tag = Buffer.from(`<script defer src="${readerAgentPath}"></script>`, utf16 ? 'utf16le' : 'ascii');
+  const tag = Buffer.from(`<script defer src="${readerAgentPath}"></script><script defer src="/_reader/selection.js"></script>`, utf16 ? 'utf16le' : 'ascii');
   if (utf16 === 'utf-16be') tag.swap16();
   return Buffer.concat([bytes.subarray(0, offset), tag, bytes.subarray(offset)]);
 }
@@ -329,6 +329,7 @@ export function createRawRouter(site: string, options: RawOptions & { commentsEn
   if (agent && createHash('sha256').update(agent).digest('hex') !== readerAgentDigest) {
     throw new Error('Pages reader agent digest mismatch');
   }
+  const selection = agent ? readFileSync(new URL('../dist/selection.js', import.meta.url)) : undefined;
   const document = (route: Route) => route.req.headersDistinct['sec-fetch-dest']?.includes('document');
   // A service worker would outlive the reader grant and could replay cached bytes after
   // expiry or revocation. Browsers mark its script fetches with Service-Worker: script
@@ -430,6 +431,8 @@ export function createRawRouter(site: string, options: RawOptions & { commentsEn
       case 'GET /_reader/bridge.js': return new Response(bridge, { headers: { 'Content-Type': 'text/javascript; charset=utf-8' } });
       case `GET ${readerAgentPath}`: return agent
         ? new Response(agent, { headers: { 'Content-Type': 'text/javascript; charset=utf-8' } }) : notFound();
+      case 'GET /_reader/selection.js': return selection
+        ? new Response(selection, { headers: { 'Content-Type': 'text/javascript; charset=utf-8' } }) : notFound();
       case 'GET /_reader/nonce': return newNonce();
       case 'POST /_reader/activate': {
         const note: ReaderNote = { pageId: id };

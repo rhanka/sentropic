@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { defaultTreeAdapter, parse } from 'parse5';
 import { publishedIcon } from '../server/favicon.ts';
 import { injectReaderAgent } from '../server/router.ts';
-const tag = '<script defer src="/_reader/agent.js"></script>';
+const tag = '<script defer src="/_reader/agent.js"></script><script defer src="/_reader/selection.js"></script>';
 // Verbatim pre-fix injectReaderAgent, for full-parse offset equivalence.
 function injectOld(bytes: Buffer) {
   const prefix = bytes.subarray(0, 3).toString('hex');

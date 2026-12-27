@@ -10,7 +10,7 @@ import { site } from './fixtures/v0/server-http.ts';
 
 const page = 'e3ac5ba5-8ee3-47a0-8f82-16ca40c85bbc';
 const path = '/_reader/agent.js';
-const tag = '<script defer src="/_reader/agent.js"></script>';
+const tag = '<script defer src="/_reader/agent.js"></script><script defer src="/_reader/selection.js"></script>';
 const digest = '6e6aecdcbb531c6fb2d65740f07a8e9b7877015ace60f681e8e4db6df7d0cdc5';
 const html = '<!doctype html>\r\n<head><script>const text = "</head>";</script></head><p>Bonjour</p>';
 const image = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0, 0xff]);
@@ -58,6 +58,7 @@ test('preserves non-HTML bytes and leaves disabled HTML and the reserved route u
   const get = raw(false);
   assert.equal(await (await get('/index.html')).text(), html);
   assert.equal((await get(path, 'script')).status, 404);
+  assert.equal((await get('/_reader/selection.js', 'script')).status, 404);
 });
 
 test('serves the pinned agent bytes on the raw script route', async () => {
@@ -67,6 +68,9 @@ test('serves the pinned agent bytes on the raw script route', async () => {
   assert.equal(response.headers.get('content-type'), 'text/javascript; charset=utf-8');
   assert.equal(createHash('sha256').update(Buffer.from(await response.arrayBuffer())).digest('hex'), digest);
   assert.equal((await get(path, 'document')).status, 403);
+  assert.equal((await get('/_reader/selection.js', 'document')).status, 403);
+  const extension = await get('/_reader/selection.js', 'script');
+  assert.deepEqual(Buffer.from(await extension.arrayBuffer()), fs.readFileSync(new URL('../dist/selection.js', import.meta.url)));
 });
 
 test('rejects a changed agent at startup', (t) => {
