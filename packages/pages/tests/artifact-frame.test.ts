@@ -1127,6 +1127,9 @@ test('a drawn column survives resize and reload, then loses its shape when a row
     const heading = await frame.getByText('Desktop').boundingBox();
     assert.ok(shape && heading && Math.abs(shape.x - heading.x) < 5 && Math.abs(shape.width - heading.width) < 10);
   }
+  const marker = await page.locator("button.st-review-pin").boundingBox();
+  const selected = await polygon.boundingBox();
+  assert.ok(marker && selected && marker.x >= selected.x && marker.x + marker.width <= selected.x + selected.width);
   await page.locator('button.st-review-pin').click();
   await page.getByText('Check this column').waitFor();
   await frame.getByText('Activity').evaluate(cell => cell.closest('tr')?.remove());
