@@ -1,3 +1,5 @@
+-- SPDX-License-Identifier: Apache-2.0
+
 CREATE TABLE IF NOT EXISTS site_session_revocations (
   site_session_id text PRIMARY KEY,
   expires_at_ms bigint NOT NULL

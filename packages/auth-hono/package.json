@@ -1,9 +1,9 @@
 {
   "name": "@sentropic/auth-hono",
-  "version": "0.19.4",
+  "version": "0.19.8",
   "description": "Reusable Hono authentication route factories, contracts, and server-side auth helpers for Sentropic-compatible apps.",
   "type": "module",
-  "license": "MIT",
+  "license": "Apache-2.0",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/rhanka/sentropic.git",
@@ -79,6 +79,7 @@
   },
   "files": [
     "assets",
+    "NOTICE",
     "dist",
     "src",
     "CHANGELOG.md",

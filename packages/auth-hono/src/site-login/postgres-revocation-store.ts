@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 import { withStoreDeadline } from './store-deadline.js';
 import type { SiteSessionRevocationStore } from './types.js';
 

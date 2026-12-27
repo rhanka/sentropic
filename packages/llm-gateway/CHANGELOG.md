@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.26.5
+
+- Relicense the package under Apache-2.0 and include the release notice.
+
 ## Unreleased
 
 - 0.26.4: Accept the directly requested `gpt-6.3-astra` id. The gateway holds

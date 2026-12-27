@@ -28,6 +28,14 @@ async function backwards(content: string, scan?: number) {
 }
 
 describe('bounded transcript reads', () => {
+  it('checks the birth time on the opened descriptor even when path, device and inode match', async () => {
+    const source = await file('synthetic\n');
+    const earlier = { ...source, birthtimeNs: String(BigInt(source.birthtimeNs!) - 1n) };
+    let read = false;
+    expect(await withFile(earlier, async () => { read = true; })).toBeNull();
+    expect(read).toBe(false);
+  });
+
   it('gives every line once, newest first, whatever its place in the read windows', async () => {
     const rows = [10, READ_WINDOW_BYTES - 1, READ_WINDOW_BYTES, READ_WINDOW_BYTES + 1, 1, 3 * READ_WINDOW_BYTES, 5]
       .map((size, index) => String(index).repeat(size) + '\n');
