@@ -1,11 +1,10 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import type { CheckTarget, FunctionSpec, FunctionState, FunctionStatus, HeapStatus, RestartCause } from './protocol.ts';
-import { startProcess, startThread } from './runtime.ts';
+import { startThread } from './runtime.ts';
 
 export const defaultTimings = {
   /** Delay before each restart; the last one repeats. */
   restartDelaysMs: [1_000, 5_000, 30_000] as readonly number[],
-  gamesRetryMs: 600_000,
   /** A function that served this long starts again from the first delay. */
   stableMs: 60_000,
   checkEveryMs: 5_000,
@@ -41,14 +40,11 @@ function supervise(spec: FunctionSpec, timings: Timings, log: Log) {
   let pendingCause: RestartCause | undefined;
   let cutFor: RestartCause | undefined;
   let failures = 0;
-  const kind = spec.kind ?? 'thread';
-  const memoryKind = kind === 'process' ? 'RSS' : 'heap';
   const memory = { usedMb: 0, peakMb: 0, cutMb: spec.memoryCutMb };
-  type Runtime = ReturnType<typeof startThread> | ReturnType<typeof startProcess>;
+  type Runtime = ReturnType<typeof startThread>;
   let running: Runtime | undefined;
   let exited: Promise<number> = Promise.resolve(0);
   let restartTimer: NodeJS.Timeout | undefined;
-  let nextRetryAt: string | undefined;
   let stopping = false;
   const final = () => state === 'refused' || state === 'superseded';
 
@@ -61,9 +57,8 @@ function supervise(spec: FunctionSpec, timings: Timings, log: Log) {
   }
 
   function cut(current: Runtime, cause: RestartCause, why: string) {
-    const processMemoryCut = kind === 'process' && cause === 'memory';
-    if (running !== current || cutFor || (!processMemoryCut && (stopping || final()))) return;
-    log(`joint: ${spec.name} ${why}, its ${kind} is ended`);
+    if (running !== current || cutFor || stopping || final()) return;
+    log(`joint: ${spec.name} ${why}, its thread is ended`);
     cutFor = cause;
     current.terminate();
   }
@@ -77,12 +72,9 @@ function supervise(spec: FunctionSpec, timings: Timings, log: Log) {
     restarts += 1;
     pendingCause = cause;
     failures += 1;
-    const throttled = spec.name === 'games' && failures >= 5;
-    const wait = throttled ? timings.gamesRetryMs
-      : timings.restartDelaysMs[Math.min(failures - 1, timings.restartDelaysMs.length - 1)]!;
-    nextRetryAt = throttled ? new Date(Date.now() + wait).toISOString() : undefined;
+    const wait = timings.restartDelaysMs[Math.min(failures - 1, timings.restartDelaysMs.length - 1)]!;
     enter('restarting');
-    log(`joint: ${spec.name} ${kind} ended, restart in ${wait} ms`);
+    log(`joint: ${spec.name} thread ended, restart in ${wait} ms`);
     restartTimer = setTimeout(launch, wait);
   }
 
@@ -119,16 +111,16 @@ function supervise(spec: FunctionSpec, timings: Timings, log: Log) {
 
   async function watchMemory(current: Runtime) {
     let reported = false;
-    const watching = () => running === current && !cutFor && (kind === 'process' || (!stopping && !final()));
+    const watching = () => running === current && !cutFor && !stopping && !final();
     while (watching()) {
       try {
         const usedMb = await current.measure();
         if (!watching()) return;
         Object.assign(memory, { usedMb: Math.round(usedMb), peakMb: Math.max(memory.peakMb, Math.round(usedMb)) });
-        if (usedMb > spec.memoryCutMb) cut(current, 'memory', `holds ${Math.round(usedMb)} MB of ${memoryKind}, more than ${spec.memoryCutMb} MB`);
+        if (usedMb > spec.memoryCutMb) cut(current, 'memory', `holds ${Math.round(usedMb)} MB of heap, more than ${spec.memoryCutMb} MB`);
       } catch (error) {
         if (!watching()) return;
-        if (!reported) log(`joint: ${spec.name} ${memoryKind} could not be read, trying again: ${describeError(error)}`);
+        if (!reported) log(`joint: ${spec.name} heap could not be read, trying again: ${describeError(error)}`);
         reported = true;
       }
       await delay(timings.heapEveryMs, undefined, { ref: false });
@@ -137,14 +129,11 @@ function supervise(spec: FunctionSpec, timings: Timings, log: Log) {
 
   function launch() {
     restartTimer = undefined;
-    nextRetryAt = undefined;
     let current: Runtime;
     try {
-      current = spec.kind === 'process'
-        ? startProcess(spec, (error) => log(`joint: ${spec.name} process group could not be ended: ${describeError(error)}`))
-        : startThread(spec);
+      current = startThread(spec);
     } catch (error) {
-      log(`joint: ${spec.name} ${kind} could not be created: ${describeError(error)}`);
+      log(`joint: ${spec.name} thread could not be created: ${describeError(error)}`);
       died();
       return;
     }
@@ -171,7 +160,7 @@ function supervise(spec: FunctionSpec, timings: Timings, log: Log) {
       if (message.type === 'superseded') { enter('superseded'); leave(); }
     });
     current.onError((error) => {
-      log(`joint: ${spec.name} ${kind} failed: ${describeError(error)}`);
+      log(`joint: ${spec.name} thread failed: ${describeError(error)}`);
       // Node ends a thread itself when it reaches its limit before the supervisor sees it.
       if ((error as NodeJS.ErrnoException).code === 'ERR_WORKER_OUT_OF_MEMORY') cutFor ??= 'memory';
     });
@@ -187,11 +176,9 @@ function supervise(spec: FunctionSpec, timings: Timings, log: Log) {
 
   return {
     launch,
-    killProcessGroup() { if (kind === 'process') running?.terminate(); },
     settled: () => settled,
     status: (): FunctionStatus => ({
       state, ready, restarts, ...(lastRestart ? { lastRestart } : {}),
-      ...(nextRetryAt ? { nextRetryAt } : {}), ...(kind === 'process' ? { rss: { ...memory } } : {}),
     }),
     heap: (): HeapStatus => ({ ...memory }),
     /** Resolves to `false` when the function had to be cut or ended with an error. */
@@ -199,13 +186,12 @@ function supervise(spec: FunctionSpec, timings: Timings, log: Log) {
       stopping = true;
       ready = false;
       if (restartTimer) clearTimeout(restartTimer);
-      nextRetryAt = undefined;
       const current = running;
       if (!current) { if (!final()) enter('stopped'); return true; }
       let cut = false;
       const limit = setTimeout(() => {
         cut = true;
-        log(`joint: ${spec.name} did not stop in time, its ${kind} is ended`);
+        log(`joint: ${spec.name} did not stop in time, its thread is ended`);
         current.terminate();
       }, spec.stopGraceMs);
       current.stop();
@@ -222,18 +208,16 @@ export function createSupervisor(specs: readonly FunctionSpec[], { timings, log 
   timings?: Partial<Timings>; log?: Log;
 } = {}) {
   const functions = specs.map((spec) => ({ spec, supervised: supervise(spec, { ...defaultTimings, ...timings }, log) }));
-  const core = functions.filter(({ spec }) => spec.name !== 'games');
   let stopped: Promise<boolean> | undefined;
   return {
     start() { for (const { supervised } of functions) supervised.launch(); },
-    killProcessGroups() { for (const { supervised } of functions) supervised.killProcessGroup(); },
-    /** Every core function has started, refused, or failed once. */
-    started: () => core.every(({ supervised }) => supervised.settled()),
-    ready: () => stopped === undefined && core.some(({ supervised }) => supervised.status().ready),
+    /** Every function has started, refused, or failed once. */
+    started: () => functions.every(({ supervised }) => supervised.settled()),
+    ready: () => stopped === undefined && functions.some(({ supervised }) => supervised.status().ready),
     status: (): Record<string, FunctionStatus> =>
       Object.fromEntries(functions.map(({ spec, supervised }) => [spec.name, supervised.status()])),
     heap: (): Record<string, HeapStatus> => Object.fromEntries(
-      functions.filter(({ spec }) => spec.kind !== 'process').map(({ spec, supervised }) => [spec.name, supervised.heap()])),
+      functions.map(({ spec, supervised }) => [spec.name, supervised.heap()])),
     /** Stops every function together. Resolves to `true` when all of them stopped by themselves. */
     stop() {
       stopped ??= Promise.all(functions.map(({ supervised }) => supervised.stop())).then((clean) => clean.every(Boolean));
