@@ -232,6 +232,8 @@ export function captureLegacyClaimCutoff(root: string, now: () => number = Date.
   mkdirSync(root, { recursive: true, mode: 0o700 });
   const canonical = safeRealpath(root);
   if (!canonical) throw new Error("claim-journal-unavailable");
+  // First capture writes the cutoff file in place. Even complete bytes may
+  // still be awaiting fsync, so validate an existing cutoff under this lock too.
   return withGovernanceLock(canonical, () => {
     const existing = readLegacyClaimCutoff(canonical);
     if (existing) {
@@ -317,7 +319,7 @@ export function captureLegacyClaimCutoff(root: string, now: () => number = Date.
     }
     syncDirectory(govDir);
     return cutoff;
-  });
+  }, GOVERNANCE_MUTATION_LOCK_WAIT_MS);
 }
 
 /**

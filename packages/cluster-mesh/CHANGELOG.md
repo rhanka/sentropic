@@ -5,6 +5,7 @@
 - Export a read-only conductor view for h2a panels. Report the live seat holder and its proven terminal, including hand-relaunched Muse sessions. Use one registry snapshot per call and emit no stderr diagnostics or trace spans.
 - Stamp direct stdio presence with the kernel-observed birth of the published PID. Refresh the local row before replacing its session ID so a change in procfs readability does not block reconnection.
 - Use the captured shim birth for central attachments. Preserve a valid seal across session refreshes and return a retryable error when the refresh cannot keep or regenerate it.
+- Give central startup the existing bounded governance-lock wait when validating or capturing the legacy claim cutoff. Managed presence heartbeats publish timestamp-only updates without governance-lock disk syncs.
 
 ## 0.55.2
 

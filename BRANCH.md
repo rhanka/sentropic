@@ -20,6 +20,9 @@
   - [x] `packages/cluster-mesh/src/workstation/local/h2a/runtime/identity/muse-addresses.ts`
   - [x] `packages/cluster-mesh/src/workstation/local/h2a/runtime/identity/muse-provider-launch.ts`
   - [x] `packages/cluster-mesh/src/workstation/local/h2a/runtime/identity/keeper-terminal.ts`
+  - [x] `packages/cluster-mesh/src/workstation/local/h2a/runtime/handover/mutation.js`
+  - [x] `packages/cluster-mesh/src/workstation/local/h2a/runtime/local-files/presence.ts`
+  - [x] `packages/cluster-mesh/tests/workstation/central-disk-waits.spec.ts`, `packages/cluster-mesh/tests/workstation/fixtures/central-disk-waits.mjs`
   - [x] `packages/cluster-mesh/src/workstation/local/h2a/runtime/local-files/presence.ts`
   - [x] `packages/cluster-mesh/src/workstation/local/h2a/runtime/local-files/store.ts`
   - [x] `packages/cluster-mesh/src/workstation/local/h2a/runtime/mcp/stdio.ts`
