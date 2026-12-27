@@ -108,8 +108,8 @@ st-chat-code-workspace > #main-panel {
 #main-panel .remote-name > strong, .remote-name > span:first-of-type {
   white-space: pre; overflow: hidden; text-overflow: ellipsis;
 }
-.remote-name > strong { flex: 0 1 auto; max-width: 100%; }
-.remote-name > strong:has(+ span:not(:empty)) { max-width: 45%; }
+.remote-name > strong:has(+ span:not(:empty)) { flex: none; }
+.remote-name > span:first-of-type { min-width: 0; }
 .remote-work { display: flex; flex: none; order: 3; margin-left: .375rem; }
 .remote-name[data-tool]::after { margin-left: .375rem; }
 #remote-root #main-panel:has(.remote-name) { padding: .75rem 0 0; gap: 0; }

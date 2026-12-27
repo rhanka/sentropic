@@ -540,7 +540,7 @@ test('should block the draft if the workstation leaves before the grant', async 
   assert.equal(desk.typed(), '');
 });
 
-for (const kind of ['recent', 'older'] as const) test('should isolate the stop during output repair with a workstation that is ' + kind + '', async t => {
+for (const kind of ['recent', 'older'] as const) test('should isolate the stop during output repair with a workstation that is ' + kind, async t => {
   const turn = tape('busy');
   turn.user('Review the log.');
   turn.words('Reading the log.');
@@ -791,7 +791,10 @@ test('should fit one session header and composer with separate touch targets at 
   const field = conversation.getByRole('textbox');
   assert.equal(await field.getAttribute('placeholder'), words('fr').write);
   await field.fill('Focus');
-  assert.ok(await field.evaluate(node => parseFloat(getComputedStyle(node).paddingLeft) >= 8));
+  assert.deepEqual(await field.evaluate(node => {
+    const style = getComputedStyle(node);
+    return [style.outlineStyle, style.borderWidth, style.boxShadow];
+  }), ['none', '0px', 'none']);
   await target(sendOf(page), 32, 32, true);
   for (const action of [words('fr').copy, words('fr').edit]) {
     await target(conversation.getByRole('button', { name: action, exact: true }), 26, 24);
