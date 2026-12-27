@@ -45,7 +45,7 @@
 ## Plan / Todo (lot-based)
 - [x] **Lot 0 — Baseline** Check branch, freeze the approved mockup and inspect existing reader tests.
 - [ ] **Lot 1 — Shared controls**
-  - [ ] Pin published design-system-svelte 0.75.1 and matching themes.
+  - [x] Pin published design-system-svelte 0.75.1 and matching themes.
   - [ ] Compose the service menus, account, language and appearance in site-header.
   - [ ] Serve the licensed face under the shell policy.
 - [ ] **Lot 2 — Pages**
