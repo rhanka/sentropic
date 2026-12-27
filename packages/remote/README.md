@@ -58,7 +58,17 @@ the PTY input queue, the connection's step-up grant and the durable audit gate.
 | Path | JSON body | Workstation record |
 | --- | --- | --- |
 | `/sessions/:sessionId/messages` | Literal `content`, optional `clientCapabilities.serverToolApproval` boolean | `sx.input` with the key as `inputId` |
-| `/sessions/:sessionId/answers` | The card's `approvalId` handle and `argsDigest`, a `decision` of `allow-once` or `deny`, and for one single-choice question an optional `answers` of one option index | `sx.permission` with `allow` (one use) or `deny`, the private request ID, the controller epoch and the end of the grant |
+| `/sessions/:sessionId/answers` | The card's `approvalId` handle and `argsDigest`, a `decision` of `allow-once` or `deny`, and `answers` when allowing an `AskUserQuestion` card | `sx.permission` with `allow` (one use) or `deny`, the private request ID, the controller epoch and the end of the grant |
+
+`answers` contains one entry per question in the card's order, for one to
+four questions. Each entry has `options` with zero-based indexes into that
+question's original options. Single choice accepts one index, and multiple
+choice accepts up to 16 distinct indexes. To write an answer, use
+`{ "options": [], "words": "…" }`. Tabs and line feeds are permitted and
+spacing is preserved. The complete encoded record must fit in 8,192 bytes.
+The broker forwards free text in `answers[].words` on one-time allows with
+an empty `options` array in that entry. The submitting page keeps the entry
+in memory and shows it with the delivery result.
 
 The older `/messages/:messageId/approvals/:approvalId` address answers
 `400 invalid-request` after the origin, session and view checks, and sends
@@ -77,7 +87,7 @@ already-claimed`. When that claim is refused before dispatch, every view
 offers the still-open request again: the same handle if it was never used,
 otherwise a fresh one, which the page rereads from the bootstrap. Cards show
 the expiry the site enforces, the earlier of the first and the latest told.
-The audit of an answer records no size, decision or option. An answer
+The audit of an answer omits its text, options, decision and size. An answer
 leaves only on a link that answers its pings, with room left for
 the receipt and fewer unread records than free slots; otherwise the site
 answers `503 unavailable` and keeps the request. For an answer, the card
