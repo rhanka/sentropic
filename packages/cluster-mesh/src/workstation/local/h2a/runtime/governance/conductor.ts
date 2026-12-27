@@ -1,7 +1,7 @@
 import { canonicalAddress, listPresence } from "../local-files/index.js";
 import { hasLivePresenceOwner } from "../local-files/presence.js";
 import { observeProcess } from "../handover/admission.js";
-import { createLocalStore } from "../local-files/store.js";
+import { createLocalStore, type LocalStore } from "../local-files/store.js";
 import { legacyPathWorkspaceId } from "../identity/workspace-id.js";
 import { keeperTerminal } from "../identity/keeper-terminal.js";
 import { readTrustMachineId, resolveLocalRepoBinding, safeRealpath, type LocalRepoBinding } from "../onboarding-core.js";
@@ -141,9 +141,10 @@ export function conductorFor(opts: ConductorForOptions): ConductorResolution {
 }
 
 /**
- * Read the live seat and its proven terminal without mutating the store.
- * Resolves each distinct repository path at most once. Cache for 30 seconds
- * and call off the UI thread.
+ * Read the live seat and its proven terminal without store writes, stderr
+ * diagnostics, trace spans, or signals to session processes. Repository binding
+ * still runs Git child processes that the existing timeout can terminate.
+ * Call off the UI thread.
  */
 export function conductorView(opts: ConductorForOptions): ConductorView {
   const { conductor, reason, live, claimedBy, holder } = readConductor(opts, { sweep: false });
@@ -187,12 +188,19 @@ function electConductor(opts: ConductorForOptions, sessions: readonly H2ASession
     return b && !b.isLinkedWorktree && b.targetReal === b.repoMainRoot && b.workspaceId === targetId && b.gitCommonDir === common;
   }) : local;
 
+  let store: LocalStore | undefined;
+  const viewRegistry = readOnly ? {
+    getStore: () => store ??= createLocalStore({
+      root, initialize: false, readOnly: true, registrySnapshot: true,
+      allowVersionMismatch: true, disableConsentHistoryMaintenance: true,
+    })
+  } : {};
   // Read registry lazily (only if there are candidates; avoids I/O on empty)
   // Build a map: canonical(instance) → roles[]
   const rolesMap = new Map<string, string[]>();
-  if (inWorkspace.length > 0) {
+  if (!readOnly && inWorkspace.length > 0) {
     try {
-      const store = createLocalStore({ root, initialize: false, readOnly, allowVersionMismatch: true, disableConsentHistoryMaintenance: true });
+      const store = createLocalStore({ root, initialize: false, allowVersionMismatch: true, disableConsentHistoryMaintenance: true });
       for (const reg of store.listInstances()) {
         rolesMap.set(canonicalAddress(reg.id), reg.roles ?? []);
       }
@@ -202,7 +210,7 @@ function electConductor(opts: ConductorForOptions, sessions: readonly H2ASession
   }
 
   // Build candidates
-  const candidates: ConductorCandidate[] = inWorkspace.map((s) => ({
+  const candidates: ConductorCandidate[] = readOnly ? [] : inWorkspace.map((s) => ({
     instance: s.instance,
     ...(s.host !== undefined ? { host: s.host } : {}),
     ...(s.name !== undefined ? { name: s.name } : {}),
@@ -211,7 +219,7 @@ function electConductor(opts: ConductorForOptions, sessions: readonly H2ASession
     heartbeatAt: s.heartbeatAt
   }));
 
-  const result = { ...empty, candidates, live: candidates.length > 0 };
+  const result = { ...empty, candidates, live: inWorkspace.length > 0 };
   try {
     const { events, revision, cutoff } = claimJournal(root);
     const cutoffLineCount = cutoff?.lineCount;
@@ -244,7 +252,7 @@ function electConductor(opts: ConductorForOptions, sessions: readonly H2ASession
       const isLegacyEntry = idx >= 0 && isQualifiedLegacyClaim(events[idx]!, idx, cutoff);
       if (isLegacyEntry) {
         const sup = isLegacyClaimSupersededByGrant({
-          root, events, workspaceId: targetId, legacyIds: aliases, gitCommonDir: common, claimAt: c.at, cutoffLineCount, readOnly
+          root, events, workspaceId: targetId, legacyIds: aliases, gitCommonDir: common, claimAt: c.at, cutoffLineCount, ...viewRegistry
         });
         if (sup.error) return { ...result, standing: rawStanding, revision, reason: sup.error };
         if (sup.superseded) continue;
@@ -258,7 +266,7 @@ function electConductor(opts: ConductorForOptions, sessions: readonly H2ASession
     });
     const grantEval = resolveActiveOperatorGrant({
       root, events, workspaceId: targetId, legacyIds: aliases, gitCommonDir: common,
-      inWorkspace, now: now ?? Date.now(), cutoffLineCount, readOnly
+      inWorkspace, now: now ?? Date.now(), cutoffLineCount, ...viewRegistry
     });
     if (grantEval.error) return { ...snapshot, reason: grantEval.error };
     const grantResult = () => ({

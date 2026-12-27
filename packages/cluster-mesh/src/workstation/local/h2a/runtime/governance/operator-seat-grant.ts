@@ -334,6 +334,7 @@ export function isLegacyClaimSupersededByGrant(input: {
   readonly claimAt: string;
   readonly cutoffLineCount?: number;
   readonly readOnly?: boolean;
+  readonly getStore?: () => LocalStore;
 }): { readonly superseded: boolean; readonly error?: string } {
   const workspaceIds = new Set([input.workspaceId, ...input.legacyIds].map(canonicalAddress));
   const common = normalizeGitCommonDir(input.gitCommonDir);
@@ -344,7 +345,7 @@ export function isLegacyClaimSupersededByGrant(input: {
     ev.at > input.claimAt
   );
   if (laterGrants.length === 0) return { superseded: false };
-  const store = createLocalStore({ root: input.root, initialize: false, readOnly: input.readOnly === true, allowVersionMismatch: true, disableConsentHistoryMaintenance: true });
+  const store = input.getStore?.() ?? createLocalStore({ root: input.root, initialize: false, readOnly: input.readOnly === true, allowVersionMismatch: true, disableConsentHistoryMaintenance: true });
   for (const grant of laterGrants) {
     if (!verifyGrantRow(grant, store)) return { superseded: false, error: "operator-grant-invalid" };
   }
@@ -483,12 +484,13 @@ export function resolveActiveOperatorGrant(input: {
   readonly now: number;
   readonly cutoffLineCount?: number;
   readonly readOnly?: boolean;
+  readonly getStore?: () => LocalStore;
 }): GrantResolutionOutcome {
   const scopeEvents = scopedGrantEvents(input);
   if (scopeEvents.length === 0) return {};
 
   let store: LocalStore | undefined;
-  const getStore = () => (store ??= createLocalStore({ root: input.root, initialize: false, readOnly: input.readOnly === true, allowVersionMismatch: true, disableConsentHistoryMaintenance: true }));
+  const getStore = input.getStore ?? (() => (store ??= createLocalStore({ root: input.root, initialize: false, readOnly: input.readOnly === true, allowVersionMismatch: true, disableConsentHistoryMaintenance: true })));
 
   const collected = collectLiveGrants(scopeEvents, getStore, input.now);
   if ("error" in collected) return { error: collected.error };

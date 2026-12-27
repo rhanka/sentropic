@@ -58,6 +58,15 @@ export interface PresenceWriteResult {
   readonly path: string;
 }
 
+export class SessionSealRetryError extends Error {
+  readonly code = "session_seal_unavailable";
+  readonly retryable = true;
+
+  constructor() {
+    super("Could not preserve the session seal. Retry the session open.");
+  }
+}
+
 /**
  * Reports which writer lock a presence update took or was refused, as it
  * happens. `nonBlocking` answers a refusal with "nothing to do", which a
@@ -943,7 +952,7 @@ function liveForeignOwner(row: H2ASession, session: H2ASession): boolean {
   return observed.startTime !== undefined || defaultPidAlive(row.pid);
 }
 
-type PreparePresence = (session: H2ASession) => H2ASession;
+type PreparePresence = (session: H2ASession, previous: H2ASession | undefined) => H2ASession;
 
 /**
  * Publish `session` and extinguish every older row for the same instance +
@@ -952,7 +961,8 @@ type PreparePresence = (session: H2ASession) => H2ASession;
 function publishLocked(root: string, session: H2ASession, ifCurrent: boolean, prepare?: PreparePresence): SupersedingWriteResult {
   const { sessions, warnings } = listPresenceWithDiagnostics(root, { includeExpired: true, sweep: false });
   const rows = sessions.filter(row => row.sessionId !== session.sessionId && sameInstanceWorkspace(row, session));
-  const publishedSession = prepare?.(session);
+  const previous = sessions.find(row => row.sessionId === session.sessionId);
+  const publishedSession = prepare?.(session, previous);
   const next = publishedSession ?? session;
   const conflict = rows.find((row) => liveForeignOwner(row, next));
   if (conflict) {
@@ -965,6 +975,7 @@ function publishLocked(root: string, session: H2ASession, ifCurrent: boolean, pr
     return { path: presenceFile(localStorePaths(root), session.sessionId), superseded,
       ...(birth ? { winner: { row, birth } } : {}) };
   }
+  if (previous?.attachmentSeal && !next.attachmentSeal) throw new SessionSealRetryError();
   const written = writePresenceUnfenced(root, next);
   for (const sessionId of superseded) deletePresenceUnfenced(root, sessionId);
   return { ...written, superseded, ...(publishedSession ? { publishedSession } : {}) };

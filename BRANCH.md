@@ -6,10 +6,9 @@
 
 ## Scope / Guardrails
 
-- [x] Work in `tmp/conductor-view` on `feat/cluster-mesh-conductor-view`.
+- [x] Work in `tmp/conductor-perf` on `feat/conductor-view-single-read` at base `304c573897`.
 - [x] Use synthetic stores and procfs fixtures.
-- [x] Run the requested Make checks serially on `ENV=test-conductor-view` with the disk and container gates.
-- [x] Commit in slices of at most 150 lines.
+- [x] Run the requested Make checks serially on `ENV=test-conductor-perf` with more than 42000 MB free on `/home` before each run.
 
 ## Branch Scope Boundaries (MANDATORY)
 
@@ -25,8 +24,10 @@
   - [x] `packages/cluster-mesh/src/workstation/local/h2a/runtime/local-files/store.ts`
   - [x] `packages/cluster-mesh/src/workstation/local/h2a/runtime/mcp/stdio.ts`
   - [x] `packages/cluster-mesh/src/workstation/local/h2a/runtime/mcp/sessions.ts`
+  - [x] `packages/cluster-mesh/src/workstation/local/h2a/runtime/mcp/handlers.ts`
   - [x] `packages/cluster-mesh/tests/workstation/conductor-view.spec.ts`
   - [x] `packages/cluster-mesh/tests/workstation/local-h2a-stdio-birth.spec.ts`
+  - [x] `packages/cluster-mesh/tests/workstation/local-h2a-grant-reattach.spec.ts`
   - [x] `packages/cluster-mesh/tests/workstation/package-surface.spec.ts`
   - [x] `packages/cluster-mesh/tests/modules/registry.spec.ts`
   - [x] `packages/cluster-mesh/package.json`, `packages/cluster-mesh/CHANGELOG.md`
@@ -73,3 +74,11 @@
   - [x] Keep caller process declarations out of presence and leave role proof unchanged.
   - [x] Run `make test-cluster-mesh` for `local-h2a-stdio-birth.spec.ts`, `conductor-view.spec.ts`, and `local-h2a-session-open-pid.spec.ts`.
   - [x] Run the final `make typecheck-cluster-mesh`.
+- [x] **Lot 4 — Conductor review follow-up**
+  - [x] Restrict birth observation to direct stdio and restore the central shim birth hint.
+  - [x] Preserve seals across refreshes or return a retryable error and keep the row.
+  - [x] Refresh locally held rows before opening a replacement ID and retain strict foreign-owner checks.
+  - [x] Read one quiet registry snapshot per view and omit candidate enrichment.
+  - [x] Record the synthetic timings and the Git child-process boundary.
+  - [x] Validate the signed central reconnect, both direct stdio transitions, and the existing election fixtures.
+  - [x] Record the workstation retries and the lock-contention platform gate.
