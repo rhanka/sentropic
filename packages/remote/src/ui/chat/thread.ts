@@ -3,6 +3,8 @@ import type { ChatArgument, ChatBlock, ChatMessage, ThreadAnchor, ThreadMethods,
 import type { MessageKey } from '../i18n/messages.ts';
 import { localeOf, t } from '../i18n/text.ts';
 import type { Given } from './answers.ts';
+import { revisionOf } from './feed.ts';
+import { surfaceOf } from './surface.ts';
 import type { OlderState } from './history.ts';
 import { spotIn } from './line.ts';
 import type { Spot } from './line.ts';
@@ -64,14 +66,15 @@ export interface ThreadSurface extends ThreadMethods, Pick<EventTarget, 'addEven
 export function threadView(parent: HTMLElement, older: (byHand: boolean) => void, answer: () => void,
   choose: (request: Permission, value: string) => void = () => {}, surface?: ThreadSurface) {
   const doc = parent.ownerDocument;
-  const thread = surface ?? element(parent, 'st-chat-thread');
+  const mount = surfaceOf(parent);
+  const thread = surface ?? mount?.thread ?? element(parent, 'st-chat-thread');
   const historyStatus = Object.assign(doc.createElement('span'), { className: 'st-visually-hidden' });
   historyStatus.setAttribute('role', 'status');
   parent.append(historyStatus);
   const numbers = new Map<string, string>();
   const unfolded = new Set<string>();
   const asked = new Map<string, { readonly from: string; readonly args: readonly ChatArgument[] }>();
-  const cards = new Map<string, Permission>();
+  const cards = new Map<string, { request: Permission; revision: unknown }>();
   let drawn = new Map<string, { readonly from: string; readonly message: ChatMessage }>();
   let reading: Reading | undefined;
   // The calls of the answers that have just left the screen. Another answer can tell one of them again: it is the same, and stays open.
@@ -91,7 +94,12 @@ export function threadView(parent: HTMLElement, older: (byHand: boolean) => void
   listen(thread, 'st-permission-choice', ({ toolCallId, value }) => {
     const card = [...drawn.values()].flatMap(({ message }) => message.blocks).find(({ id }) => id === toolCallId);
     if (card?.type !== 'permission' || card.disabled || ![...card.options ?? [], ...card.choices].some((choice) => choice.value === value)) return;
-    choose(cards.get(toolCallId)!, value);
+    const offer = cards.get(toolCallId);
+    if (!offer) return;
+    const { request, revision } = offer;
+    const current = () => revisionOf(request) === revision && request.expiresAt > Date.now();
+    if (mount) mount.answer(current, () => choose(request, value));
+    else if (current()) choose(request, value);
   });
 
   /** What an open call asks: the same list as long as nothing is added to it. */
@@ -137,7 +145,7 @@ export function threadView(parent: HTMLElement, older: (byHand: boolean) => void
     const title = t(doc, asks ?? (known || block.detail !== 'input needed' ? 'chat.ask.permission' : 'chat.ask.answer'), { agent: who });
     const asked = reading!.answerable?.includes(block) && block.card && askedOf(block.tool, block.card.request, t(doc, 'chat.file'), (code) => t(doc, 'chat.unseen', { code }));
     if (asked) {
-      cards.set(id, block);
+      cards.set(id, { request: block, revision: revisionOf(block) });
       const choices = asked.options ? [{ value: 'deny', label: t(doc, 'chat.answer.none') }]
         : [{ value: 'allow-once', label: t(doc, 'chat.answer.once') }, { value: 'deny', label: t(doc, 'chat.answer.no') }];
       return { ...shown, ...asked, choices, disabled: !open, ...(open ? {} : { chosen }),
@@ -162,6 +170,7 @@ export function threadView(parent: HTMLElement, older: (byHand: boolean) => void
   }
 
   function render(next: Reading) {
+    if (next.requests.length && next.revision === undefined) next = { ...next, revision: revisionOf(next.requests[0]) };
     const { messages, agent, working, requests, answerable, given } = next;
     const names = new Set(messages.map(({ key }) => key));
     gone = new Map(reading?.messages.filter(({ key }) => !names.has(key)).flatMap((message) =>

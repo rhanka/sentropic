@@ -36,6 +36,7 @@
 - [ ] Check real signed-in phone and full CI at integration.
 
 ## Plan / Todo (lot-based)
+- [x] Keep the session API intact and bind live revision checks to each mounted conversation.
 - [x] Classify both public primitives and cover local styles in 583 unit checks.
 - [x] Check stale cards, read-only states, ordered choices and delivery on the Svelte surface.
 - [x] Render ordered single-choice questions and one-time permissions. Fold only on confirmed delivery.

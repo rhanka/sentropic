@@ -92,7 +92,7 @@
   textarea {
     box-sizing: border-box; field-sizing: content; resize: none; width: 100%; display: block;
     font: 400 .75rem/1.25rem var(--st-font-sans); color: inherit; background: transparent; border: 0;
-    padding: .625rem 0; min-height: 2.5rem;
+    padding: .625rem 0; min-height: 2.5rem; max-height: min(9rem, calc(var(--remote-viewport-height, 100dvh) * .3));
   }
   textarea:focus-visible { outline: 2px solid var(--st-semantic-border-interactive); outline-offset: -2px; }
   .compose :global(.chat-composer-footer > div > .flex), .compose :global(.ml-auto), .model {

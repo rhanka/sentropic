@@ -7,7 +7,7 @@ import type { Draft } from './drafts.ts';
 import { conversationFeed } from './feed.ts';
 import type { Message, Permission } from './model.ts';
 import type { FeedState, Fields } from './reader.ts';
-import { threadView, type ThreadSurface } from './thread.ts';
+import { threadView } from './thread.ts';
 
 /** A site that says nothing for this long about a new session has no conversation to show. */
 const DISCOVERY_MS = 5000;
@@ -34,8 +34,7 @@ const requestsOf = (message?: Message) =>
   (message?.blocks ?? []).filter((block): block is Permission => block.type === 'permission' && !block.outcome && block.expiresAt > Date.now());
 
 /** The conversation of the open session, and the field to answer. A cut takes nothing off the screen. */
-export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft, agent, waiting, answer, panes }: Options,
-  surface?: { thread: ThreadSurface; composer: typeof controls }) {
+export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft, agent, waiting, answer, panes }: Options) {
   const doc = parent.ownerDocument;
   const win = doc.defaultView!;
   const banner = Object.assign(doc.createElement('p'), { slot: 'status' });
@@ -57,17 +56,14 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
   const given = answers(sid, fetcher, terminal, () => ({
     requests: parent.closest('[hidden], [inert]') ? [] : asking(feed.messages).filter(feed.takes), revision: feed.capabilities?.revision,
   }), draw);
-  let drawnRevision: unknown;
-  const log = threadView(parent, (byHand) => void feed.askOlder(byHand), answer, (request, value) => {
-    if (drawnRevision === feed.capabilities?.revision) given.choose(request, value);
-  }, surface?.thread);
+  const log = threadView(parent, (byHand) => void feed.askOlder(byHand), answer, given.choose);
   const actions = commands(sid, fetcher, terminal, draft, () => {
     const turn = current(feed.messages.at(-1));
     // Nobody answers what the screen does not show yet.
     const state = feed.unseen ? 'connecting' : stateNow(!feed.messages.length);
     return { state, capabilities: feed.capabilities, requests: requestsOf(turn).length, waiting: waiting(), turn };
   }, draw, () => log.latest());
-  const panel = (surface?.composer ?? controls)(parent, actions, agent);
+  const panel = controls(parent, actions, agent);
 
   /** What waits for the person when this message is the last one: its requests, or without them the word of the list. */
   function asked(last?: Message): readonly string[] {
@@ -78,10 +74,7 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
 
   function heard(data: Fields) {
     if (data.state === 'capabilities') {
-      if (revision !== undefined && data.revision !== revision) {
-        given.keep([]);
-        actions.fenceRevision();
-      }
+      if (revision !== undefined && data.revision !== revision) actions.fenceRevision();
       revision = data.revision;
     }
     actions.reconcile(data);
@@ -120,9 +113,7 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
     // A cut is not an answer: what is on screen stays there.
     if (state !== 'connecting' && state !== 'offline') available = state === 'live';
     say(state, !messages.length);
-    drawnRevision = feed.capabilities?.revision;
-    log.keep(undefined, () => log.render({ messages, agent: agent(), working: turn !== undefined, older, requests,
-      answerable, given: given.of, revision: drawnRevision }));
+    log.keep(undefined, () => log.render({ messages, agent: agent(), working: turn !== undefined, older, requests, answerable, given: given.of }));
     panel.render(state === 'closed', !messages.length && banner.textContent !== '');
     panes(available, requests.length);
     clearTimeout(expiry);
