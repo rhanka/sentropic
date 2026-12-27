@@ -485,6 +485,151 @@ test('a live offer update withdraws the old controls and rereads a fresh handle 
   assert.deepEqual(f.posts().map(post => post.body.approvalId), [approvalId]);
 });
 
+test('a refused card keeps its details through a cut, a reread and a rollback', async t => {
+  const f = await reading(t, cards.bash);
+  f.take();
+  const args = f.text('.st-chatPermission .st-chatArgument');
+  assert.ok(args.some(text => text?.includes('make test')));
+  f.site.next.writes.push(Response.json({ reason: 'already-claimed' }, { status: 409 }));
+  await f.tap(YES);
+  const check = () => {
+    assert.deepEqual([f.said(), f.buttons(), f.text('.st-chatPermission .st-chatArgument')], [REFUSED, [THERE], args]);
+    assert.deepEqual(f.text('.st-chatPermission__reason'), [cards.bash.page.data.data.detail]);
+  };
+  check();
+  await f.site.cut();
+  await f.wait();
+  check();
+  await f.wait(250);
+  await f.back([], [but(cards.bash, { approvalId: undefined })]);
+  check();
+  const fresh = 'x'.repeat(32);
+  const events = [{ type: 'status', streamId: 'view:1', sequence: 1, data: able }, ...turnOf(but(cards.bash, { approvalId: fresh }))];
+  f.site.next.bootstrap = { events: events.map(({ type, ...row }) => ({ ...row, eventType: type })) };
+  await f.site.say({ state: 'approval_offers', approvalIds: [fresh] });
+  await f.wait();
+  check();
+  await f.wait(2_000);
+  check();
+  await f.wait(QUIET_MS);
+  assert.deepEqual([f.said(), f.buttons()], ['', [YES, 'Non', OTHERS]]);
+  await f.tap(YES);
+  assert.deepEqual(f.posts().map(post => post.body.approvalId), [cards.bash.page.data.data.approvalId, fresh]);
+});
+
+for (const post of ['untouched', 'in flight', 'lost']) test(`rollback reuses a card with its ${post} answer state`, async t => {
+  const f = await reading(t, cards.bash);
+  f.take();
+  const { approvalId } = cards.bash.page.data.data;
+  const reply = Promise.withResolvers<Response>();
+  if (post !== 'untouched') {
+    f.site.next.writes.push(reply.promise);
+    await f.tap(YES);
+    assert.equal(f.said(), SENT);
+  }
+  await f.say({ state: 'approval_offers', approvalIds: [] });
+  assert.deepEqual(f.buttons(), [THERE]);
+  if (post === 'lost') {
+    reply.reject(new Error('lost POST'));
+    await f.wait();
+    assert.equal(f.said(), UNCERTAIN);
+  }
+  await f.say({ state: 'approval_offers', approvalIds: [approvalId] });
+  await f.wait(250);
+  assert.equal(f.site.asked('bootstrap').length, 1, 'a known card needs no reread');
+  if (post === 'untouched') assert.deepEqual(f.buttons(), [YES, 'Non', OTHERS]);
+  else if (post === 'lost') {
+    assert.equal(f.said(), UNCERTAIN);
+    assert.deepEqual(f.buttons().filter(name => !name?.startsWith('(')), [THERE]);
+  } else {
+    assert.equal(f.said(), SENT);
+    reply.resolve(Response.json({ approvalId, disposition: 'pending' }, { status: 202 }));
+    await f.tell(told(examples.answers[0].receipt.page));
+    assert.equal(f.said(), APPLIED);
+    return;
+  }
+  await f.tap(YES);
+  assert.deepEqual(f.posts().map(post => post.body.approvalId), [approvalId]);
+});
+
+for (const rereading of [false, true]) test(`an untouched card expires while ${rereading ? 'rereading' : 'offline'}`, async t => {
+  const expiresAt = cards.bash.page.data.data.expiresAt - 3_600_000 + (rereading ? 300 : 100);
+  const f = await reading(t, but(cards.bash, { expiresAt }));
+  assert.deepEqual(f.buttons(), [YES, 'Non', OTHERS]);
+  if (rereading) {
+    const events = [{ type: 'status', streamId: 'view:1', sequence: 1, data: able },
+      ...turnOf(but(cards.bash, { expiresAt, approvalId: 'x'.repeat(32) }))];
+    f.site.next.bootstrap = { events: events.map(({ type, ...row }) => ({ ...row, eventType: type })) };
+    await f.site.signal('stream_ready', { data: { resync: true } });
+    await f.wait();
+    await f.advance(250);
+    assert.equal(f.site.asked('bootstrap').length, 2);
+  } else {
+    await f.site.cut();
+    await f.wait();
+  }
+  assert.deepEqual(f.buttons(), [THERE]);
+  await f.advance(rereading ? 49 : 99);
+  assert.deepEqual(f.buttons(), [THERE]);
+  await f.advance(1);
+  assert.deepEqual([f.buttons(), f.text('.st-chatPermission')], [[], []]);
+});
+
+test('an unavailable feed clears an open card immediately', async t => {
+  const f = await reading(t, cards.bash);
+  assert.deepEqual(f.buttons(), [YES, 'Non', OTHERS]);
+  await f.say({ ...able, structuredDeltas: 'unavailable' });
+  assert.deepEqual([f.buttons(), f.text('.st-chatPermission')], [[], []]);
+  await f.site.cut();
+  await f.wait();
+  assert.deepEqual([f.buttons(), f.text('.st-chatPermission')], [[], []]);
+});
+
+test('English uses the same neutral text for site and workstation refusals', async t => {
+  for (const refusal of ['already-claimed', 'stale-request', 'workstation']) await t.test(refusal, async t => {
+    const f = await reading(t, cards.bash);
+    f.take();
+    f.root.ownerDocument.documentElement.lang = 'en';
+    localizeTexts(f.root);
+    await f.say(able);
+    if (refusal !== 'workstation') f.site.next.writes.push(Response.json({ reason: refusal }, { status: 409 }));
+    await f.tap('Yes, this time');
+    if (refusal === 'workstation') {
+      const { receipt } = examples.refusedByWorkstation.find(({ card }: any) => card === 'bash');
+      await f.tell(told(receipt.page));
+    }
+    assert.deepEqual([f.said(), f.buttons()], ['This request may already have an answer. Check on your workstation.', ['Answer in the terminal']]);
+  });
+});
+
+test('English distinguishes delivery from an unknown result', async t => {
+  for (const delivered of [false, true]) await t.test(delivered ? 'delivered' : 'unknown', async t => {
+    const f = await reading(t, cards.bash);
+    f.take();
+    f.root.ownerDocument.documentElement.lang = 'en';
+    localizeTexts(f.root);
+    await f.say(able);
+    await f.tap('Yes, this time');
+    await f.tell(told(delivered ? examples.answers[0].receipt.page : unconfirmed.workstation.page));
+    assert.equal(f.said(), delivered ? 'Answer delivered to your workstation.' : 'Result unknown. Check this session on your workstation.');
+    assert.equal(f.posts().length, 1);
+  });
+});
+
+test('a replacement or turn end removes a refused card', async t => {
+  for (const ends of [false, true]) await t.test(ends ? 'turn end' : 'replacement', async t => {
+    const f = await reading(t, cards.bash);
+    f.take();
+    f.site.next.writes.push(Response.json({ reason: 'stale-request' }, { status: 409 }));
+    await f.tap(YES);
+    const event = turnOf(but(cards.bash, { approvalId: 'x'.repeat(32) })).at(-1)!;
+    await f.tell({ ...event, sequence: event.sequence + 1,
+      ...(ends ? { type: 'done', data: { finishReason: 'stop' } } : {}) });
+    assert.deepEqual([f.said(), f.buttons()], ['', ends ? [] : [YES, 'Non', OTHERS]]);
+    assert.equal(f.text('.st-chatPermission').length, ends ? 0 : 1);
+  });
+});
+
 test('two taps before the page draws again send one answer, and a key that is held down none', async (t) => {
   for (const control of [true, false]) await t.test(control ? 'with control' : 'before control comes', async (t) => {
     const f = await reading(t, cards.bash);
