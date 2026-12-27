@@ -1765,6 +1765,9 @@ jobs:
       - name: Two large uploads at once beside a live Remote terminal
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: make -f apps/joint/Makefile peak-joint-image ENV=test-ci-joint
+      - name: The same peak with Pages alone in its own pod limits
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: make -f apps/joint/Makefile peak-joint-image-pages ENV=test-ci-joint
       # As in validate-remote: only the failures recorded in expected-failures.json may remain.
       - name: Hold Remote inside the joint program with the published h2a client
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -3056,6 +3059,8 @@ jobs:
       # Reads what the browser gate leaves, so it comes before the h2a client.
       - name: Two large uploads at once beside a live Remote terminal
         run: make -f apps/joint/Makefile peak-joint-image ENV=test-ci-joint
+      - name: The same peak with Pages alone in its own pod limits
+        run: make -f apps/joint/Makefile peak-joint-image-pages ENV=test-ci-joint
       # As in validate-remote: only the failures recorded in expected-failures.json may remain.
       - name: Hold Remote inside the joint program with the published h2a client
         run: make -f apps/joint/Makefile interop-joint-image-remote ENV=test-ci-joint
