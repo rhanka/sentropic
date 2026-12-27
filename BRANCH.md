@@ -49,6 +49,7 @@
 - [ ] Check real signed-in phone and full CI at integration.
 
 ## Plan / Todo (lot-based)
+- [x] Give Remote actions distinct touch targets, inset the field and keep only session roles bold.
 - [x] Keep Decisions and the phone shortcut independent of catalogue search, including live removals.
 - [x] Merge SHELL cf57a92db3 and verify the two assembly digests.
 - [x] Replace workstation links with bilingual instructions on read-only requests.

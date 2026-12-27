@@ -94,7 +94,7 @@ test('should replay output, guard paste and stop, and fence input loss at 390 px
   assert.doesNotMatch(fixture.root.textContent!, /resend/i);
   callbacks.key('x');
   assert.equal(input().length, 1);
-  button(fixture.root, 'I checked, resume').click();
+  button(fixture.root, 'I checked on my workstation, resume').click();
   socket.emit({ ...address, t: 'term.ctl.state', state: 'granted', epoch: 2 });
   callbacks.paste('\x1b[201~echo unsafe');
   assert.equal(input().length, 1);

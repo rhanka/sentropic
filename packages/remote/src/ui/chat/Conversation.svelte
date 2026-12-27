@@ -127,6 +127,13 @@
   }
   .status :global(p) { margin: .5rem; text-align: center; font-size: .8125rem; }
   .status :global(p:empty) { display: none; }
+  @media (any-pointer: coarse) {
+    .timeline :global(.compact:has(.chat-message-action-button)) { gap: 18px; }
+    .timeline :global(.chat-message-action-button) { position: relative; }
+    .timeline :global(.chat-message-action-button)::after {
+      content: ''; position: absolute; inset: -10px -9px; min-width: 44px; min-height: 44px;
+    }
+  }
   .timeline { position: relative; min-height: 0; }
   .timeline :global(.st-chatThread) { height: 100%; box-sizing: border-box; overflow-anchor: none; }
   .timeline :global(.st-chatThread__list) { flex: none; }

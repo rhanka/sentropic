@@ -39,18 +39,15 @@
     focus();
     input.setSelectionRange(value.length, value.length);
   }
-  function send(source: 'keyboard' | 'submit') {
+  function send() {
     if (composing || state.running || state.blocked || commands.blocked()) return;
-    input.dispatchEvent(new input.ownerDocument.defaultView!.CustomEvent('st-submit', {
-      bubbles: true, composed: true, detail: { message: input.value, source },
-    }));
     commands.send(input.value);
     if (!touch()) focus();
   }
   function key(event: KeyboardEvent) {
     if (event.target !== input || event.key !== 'Enter' || event.shiftKey || event.isComposing || composing || touch()) return;
     event.preventDefault();
-    if (!event.repeat) send('keyboard');
+    if (!event.repeat) send();
   }
   function fit() {
     if (!input || input.ownerDocument.defaultView!.CSS?.supports?.('field-sizing', 'content')) return;
@@ -82,14 +79,13 @@
     {/snippet}
     {#snippet renderLeftControls()}
       {#if model}
-        <span class="model" title={model}><ModelMark {model} provider={info?.provider}/><span>{model}</span></span>
+        <span class="model" title={model}><ModelMark {model}/><span>{model}</span></span>
       {/if}
-      {#if info?.effort}<span class="effort">{info.effort}</span>{/if}
     {/snippet}
     {#snippet renderRightActions()}
       <ChatComposerActions labels={actionLabels}
         showStopButton={state.running} stopLabel={label} stopInFlight={state.blocked}
-        onStopAssistant={() => commands.stop()} primaryDisabled={state.running || state.blocked} onPrimaryAction={() => send('submit')}>
+        onStopAssistant={() => commands.stop()} primaryDisabled={state.running || state.blocked} onPrimaryAction={send}>
         {#snippet renderStopIcon()}<Square size={16} fill="currentColor"/>{/snippet}
         {#snippet renderSendIcon()}<Send size={16}/>{/snippet}
       </ChatComposerActions>
@@ -106,7 +102,7 @@
   textarea {
     box-sizing: border-box; field-sizing: content; resize: none; width: 100%; display: block;
     font: 400 .75rem/1.25rem var(--st-font-sans); color: inherit; background: transparent; border: 0;
-    padding: .625rem 0; min-height: 2.5rem; max-height: min(9rem, calc(var(--remote-viewport-height, 100dvh) * .3));
+    padding: .625rem .5rem; min-height: 2.5rem; max-height: min(9rem, calc(var(--remote-viewport-height, 100dvh) * .3));
   }
   textarea:focus-visible { outline: 2px solid var(--st-semantic-border-interactive); outline-offset: -2px; }
   .compose :global(.chat-composer-footer > div > .flex), .compose :global(.ml-auto), .model {
@@ -119,10 +115,18 @@
   }
   .compose :global(button:disabled) { opacity: .6; cursor: default; }
   .compose :global(.chat-composer-stop-button) { color: inherit; background: var(--st-semantic-surface-subtle); }
-  .model, .effort, p { margin: 0; font-size: .6875rem; color: var(--st-semantic-text-secondary); }
+  .model, p { margin: 0; font-size: .6875rem; color: var(--st-semantic-text-secondary); }
   .model { min-width: 0; padding-left: .5rem; }
-  .model span, .effort { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .model span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .model :global(svg) { flex: none; }
+  @media (any-pointer: coarse) {
+    /* Start below the field so its last line remains selectable. */
+    .compose :global(.ml-auto) { gap: 12px; }
+    .compose :global(button) { position: relative; }
+    .compose :global(button)::after {
+      content: ''; position: absolute; inset: 0 -6px -12px; min-width: 44px; min-height: 44px;
+    }
+  }
   @supports (-webkit-touch-callout: none) {
     @media (pointer: coarse) { textarea:focus { font-size: 1rem; } }
   }
