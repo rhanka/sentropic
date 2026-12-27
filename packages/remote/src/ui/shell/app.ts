@@ -22,7 +22,6 @@ import { messages } from '../i18n/messages.ts';
 import { localizeTexts, preferredLocale, setLabel, setText, shows, t } from '../i18n/text.ts';
 import type { Values } from '../i18n/text.ts';
 import type { MountTerminal } from '../terminal/xterm.ts';
-import { mountShell } from '#remote-shell';
 import { siteHeader } from './header.ts';
 
 export interface RemoteShellSessionInfo {
@@ -161,9 +160,7 @@ function mountRemoteShell(
   options: BootstrapRemoteShellOptions,
 ): { dispose(): void } {
   const doc = root.ownerDocument;
-  const shell = mountShell(root);
-  const { container, chrome, workspace } = shell;
-  const header = siteHeader(doc, {
+  const header = siteHeader(root, {
     email: session.email, organisation: readable(session.tenantId, session.userId),
     stop() {
       // Pressed again while a stop is on its way: the same one leaves at once, and the card says where it is.
@@ -179,6 +176,8 @@ function mountRemoteShell(
     },
     signOut,
   });
+  const { shell } = header;
+  const { container, chrome, workspace } = shell;
   const status = doc.createElement('p');
   status.setAttribute('role', 'status');
   // What a person closed, or has to look at, with the passkey that opens it again: a stop, a quarantine.
@@ -199,7 +198,6 @@ function mountRemoteShell(
     recoveryRestart.hidden = next !== true;
     recoveryReconnect.hidden = next !== 'reconnect';
   }
-  chrome.append(header.root);
   const viewport = doc.defaultView?.visualViewport;
   function fitViewport() {
     // Leave the browser's pan and zoom behavior available when the user magnifies the page.
@@ -882,11 +880,6 @@ if (typeof document !== 'undefined') {
   const mountPoint = document.getElementById('remote-root');
   if (mountPoint) {
     document.documentElement.lang = preferredLocale(window);
-    // Select the matching Entropic palette before the terminal reads its colours.
-    const scheme = window.matchMedia('(prefers-color-scheme: dark)');
-    const applyTheme = () => { document.documentElement.dataset.colorMode = scheme.matches ? 'dark' : 'light'; };
-    applyTheme();
-    scheme.addEventListener('change', applyTheme);
     void bootstrapRemoteShell(mountPoint);
   }
 }

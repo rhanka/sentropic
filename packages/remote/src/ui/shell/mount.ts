@@ -9,6 +9,8 @@ export function mountShell(target: HTMLElement) {
   flushSync();
   return {
     ...component.regions(),
+    header: component.header,
+    setHeader: component.setHeader,
     openConversation: component.openConversation,
     closeConversation: component.closeConversation,
     localize: () => component.localize(localeOf(target.ownerDocument)),
