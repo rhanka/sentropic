@@ -137,6 +137,31 @@ it('does not replace a live address whose slot has disappeared', async () => {
   expect(open).not.toHaveBeenCalled();
 });
 
+it('refuses a stop addressed to a predecessor before shutting down the listener', async () => {
+  const box = setup();
+  const bind = control.startRemoteRunnerControlServer;
+  const listener = vi.spyOn(control, 'startRemoteRunnerControlServer').mockImplementationOnce(options => bind({ ...options, onAnswered() {} }));
+  onTestFinished(() => listener.mockRestore());
+  const open = () => ({ send() {}, close() {} });
+  const worker = await startRemoteRunnerWorker({ ...box, wiring: { ...productionUpWiring(box), connector: { open } } });
+  if (!worker.ok) throw new Error(worker.reason);
+  try {
+    const current = readRemoteRunnerRecord(box)!;
+    for (const predecessor of [
+      { ...current, runnerId: 'predecessor' },
+      { ...current, provenance: { ...current.provenance!, token: 'b'.repeat(32) } },
+    ]) {
+      expect(writeRemoteRunnerRecord(box, predecessor)).toBe(true);
+      const stopped = await stopDetachedRunner({ ...box, reason: 'kill', commitLocalStateOnly: true }, () => {
+        expect(writeRemoteRunnerRecord(box, current)).toBe(true);
+        return {};
+      });
+      expect(stopped).toMatchObject({ stopped: false, via: 'none', response: { reason: 'worker-mismatch' } });
+      expect(await control.sendRemoteRunnerControl(box, { op: 'status' })).toMatchObject({ ok: true, running: true });
+    }
+  } finally { worker.cleanup(); }
+});
+
 it.each(['a1'.repeat(16), ''].flatMap(id =>
   ['exited', 'exited with stale address', 'alive', 'wrong start', 'unknown start', 'wrong pid', 'successor', 'live successor'].map(mode => ({ id, mode }))))(
   'confirms a kill racing socket teardown only for the exact worker ($mode, machine-id "$id")', async ({ id, mode }) => {
