@@ -27,7 +27,7 @@ import { Clock } from './fixtures/broker/scenario.ts';
 
 // The messages that the workstation, the site and the page agree on. No lane changes them alone.
 const file = readFileSync(new URL('./fixtures/ANSWER-EXAMPLES.json', import.meta.url));
-assert.equal(createHash('sha256').update(file).digest('hex'), '5d6191462dfcf76951c5284ca14ceb6704f77bc404eca31d18f3264fc276a845');
+assert.equal(createHash('sha256').update(file).digest('hex'), 'f6f1277b31662d693d532c8fadcbf925c7c71a0910d6860c9a48df62c3a44358');
 const examples = JSON.parse(String(file));
 const { about, cards, capabilities } = examples;
 const sid: string = about.sid;
@@ -47,6 +47,18 @@ function cardWith(card: any, metadata: object) {
   const changed = clone(card);
   Object.assign(changed.record.payload.data.metadata, metadata);
   return changed;
+}
+
+// The same native request has a different display, turn and journal producer in each watch.
+const peerProducer = '1928374655abcdef';
+const peerDisplay = 'ask:1798135200000:9101';
+function peerBash() {
+  const peer = cardWith(cards.bash, { displayId: peerDisplay, toolCallId: peerDisplay });
+  for (const record of [peer.started, peer.record]) {
+    record.producer = peerProducer;
+    record.payload.turnId = peerDisplay;
+  }
+  return peer;
 }
 /** The capability snapshot of the examples with other values. */
 function capabilitiesWith(metadata: object, turnId = capabilities.on.record.payload.turnId) {
@@ -83,14 +95,24 @@ function site(t: TestContext) {
   const controlState = new InMemoryControlStateStore({ now: () => clock.now() });
   const rows: BrokerReceipt[] = [];
   const logs: BrokerReceipt[] = [];
-  const state = { auditing: 'ok' as 'ok' | 'throw', hold: undefined as Promise<void> | undefined };
+  const state = { auditing: 'ok' as 'ok' | 'throw', hold: undefined as Promise<void> | undefined,
+    inputHold: undefined as Promise<void> | undefined };
+  const answerIntent = Promise.withResolvers<void>();
+  const inputIntent = Promise.withResolvers<void>();
   const audit = new BrokerAudit({
     log: row => logs.push(row), metric: () => {},
     audit: {
       isReady: () => state.auditing === 'ok',
       async append(row) {
         if (state.auditing === 'throw') throw new Error('audit storage is gone');
-        if (row.event === 'sx-permission-intent' && state.hold) await state.hold;
+        if (row.event === 'sx-permission-intent' && state.hold) {
+          answerIntent.resolve();
+          await state.hold;
+        }
+        if (row.event === 'sx-input-intent' && state.inputHold) {
+          inputIntent.resolve();
+          await state.inputHold;
+        }
         rows.push(row);
       },
     },
@@ -136,7 +158,7 @@ function site(t: TestContext) {
     start(session, view, feed) {
       feeds.set(view.chatViewRef, feed);
       feed.controllerEpoch = () => broker.chatControllerEpoch(view);
-      feed.claimed = (told, now) => store.claimed(view, told, now);
+      feed.claimed = (told, now, dispatchedOnly) => store.claimed(view, told, now, dispatchedOnly);
       feed.retired = (messageId, displayId, requestIds) => store.retire(view, messageId, displayId, requestIds);
       feed.told = change => store.tell(view, change);
       store.attach(view, feed);
@@ -194,13 +216,13 @@ function site(t: TestContext) {
       /** The phone loses its socket: its terminal and its view are parked for 30 s. */
       drop() { conn.disconnect(); },
       /** The same phone dials again and takes its terminal back, without control, then asks for its view. */
-      back() {
+      back(held = epoch) {
         conn = broker.connectBrowser(session, socket, conn.connectionId)!;
         assert.ok(conn);
-        conn.receive({ t: 'resume', ch: 2, nodeId: 'ws-1', sid, generation: 1, incarnation: 'inc-1', epoch,
+        conn.receive({ t: 'resume', ch: 2, nodeId: 'ws-1', sid, generation: 1, incarnation: 'inc-1', epoch: held,
           lastAckedInSeq: 0, afterSeq: null, receivedSegBytes: 0 } as any);
-        opened(epoch);
-        trunk.receive({ t: 'term.in.synced', ch, sid, epoch, syncedThroughInSeq: 0, evicted: false } as any);
+        opened(held);
+        trunk.receive({ t: 'term.in.synced', ch, sid, epoch: held, syncedThroughInSeq: 0, evicted: false } as any);
       },
       /** The workstation tells the conversation again from its start, as to a view without a cursor. */
       again() { cliSeq = 0; },
@@ -287,6 +309,7 @@ function site(t: TestContext) {
 
   return {
     clock, broker, controlState, state, rows, logs, frames, sessions, phone, reading, shown,
+    answerIntent: answerIntent.promise, inputIntent: inputIntent.promise,
     disconnect: () => trunk.disconnect(),
     /** The workstation misses a pong: the site tells its pages that it is away, and keeps the leases. */
     quiet: (on: boolean) => trunk.quiet(on),
@@ -376,12 +399,14 @@ const refusals: Record<string, (s: Site, a: Phone, approvalId: string) => Promis
     const response = await b.post({ ...yes.request.body, approvalId: other.data.approvalId },
       { 'X-Remote-Epoch': String(epoch + 1), 'Idempotency-Key': `${epoch + 1}:phone-b-0123456789abcdef` });
     assert.equal(response.status, 202);
+    b.lose('taken-back', epoch + 1);
+    await a.take(epoch + 2);
   },
   async 'the same tap is still being handled'(s, a, approvalId) {
     const release = Promise.withResolvers<void>();
     s.state.hold = release.promise;
     const first = a.post({ ...yes.request.body, approvalId });
-    await new Promise(resolve => setTimeout(resolve, 5));
+    await s.answerIntent;
     return async () => {
       release.resolve();
       assert.equal((await first).status, 202);
@@ -405,7 +430,9 @@ test('each refusedBySite sends nothing', async t => {
     const done = await refusals[name]?.(s, a, approvalId);
     const sent = s.sent();
     const audited = s.answerRows().length;
-    const response = await a.post(body.approvalId ? { ...body, approvalId } : body, {}, path ?? answersPath);
+    const later: Record<string, string> = name === 'another phone answered' ? { 'X-Remote-Epoch': String(epoch + 2),
+      'Idempotency-Key': `${epoch + 2}:late-0123456789abcdef` } : {};
+    const response = await a.post(body.approvalId ? { ...body, approvalId } : body, later, path ?? answersPath);
     assert.deepEqual(await replyOf(response), [reply.status, reply.body]);
     assert.deepEqual(s.sent(), sent, 'the refused answer never reaches the workstation');
     assert.equal(s.answerRows().length, audited, 'and writes no audit line');
@@ -506,7 +533,7 @@ test('two phones, opposite choices: one record', async t => {
   const deny = { ...no.request.body, approvalId: theirs.data.approvalId };
   // B can borrow neither the handle nor the view of A, and without its own grant it cannot answer.
   assert.deepEqual(await replyOf(await b.post(allow, { 'Idempotency-Key': '7:borrowed-0123456789abcdef' })),
-    [409, { reason: 'stale-request' }]);
+    [403, { reason: 'not-controller' }]);
   assert.deepEqual(await replyOf(await b.post(allow, { 'X-Remote-View': a.ref, 'Idempotency-Key': '7:borrowed-view-0123456789' })),
     [403, { reason: 'view' }]);
   assert.deepEqual(await replyOf(await b.post(deny, { 'Idempotency-Key': '7:ungranted-0123456789abcdef' })),
@@ -514,7 +541,7 @@ test('two phones, opposite choices: one record', async t => {
   await a.take();
   assert.equal((await a.post(allow)).status, 202);
   assert.deepEqual(await replyOf(await b.post(deny, { 'Idempotency-Key': '7:phone-b-0123456789abcdef' })),
-    [409, { reason: 'already-claimed' }], 'the claim withdrew the handle of B at once');
+    [403, { reason: 'not-controller' }]);
   assert.equal((await b.bootstrap()).events.at(-1).data.approvalId, undefined, 'B shows no button any more');
   // Control moves to B: the request stays answered once, and the old epoch of A cannot act.
   await a.tell(yes.resolved.record); // only A has seen the resolution
@@ -522,10 +549,12 @@ test('two phones, opposite choices: one record', async t => {
   await b.take(epoch + 1);
   // B's original handle, epoch 8 and a fresh key, before B receives its own closure:
   // the resolution A saw has ended the offer in every view.
+  assert.deepEqual(await replyOf(await b.post(allow, { 'X-Remote-Epoch': String(epoch + 1), 'Idempotency-Key': '8:borrowed-0123456789abcdef' })),
+    [409, { reason: 'stale-request' }]);
   assert.deepEqual(await replyOf(await b.post(deny, { 'X-Remote-Epoch': String(epoch + 1), 'Idempotency-Key': '8:phone-b-0123456789abcdef' })),
     [409, { reason: 'stale-request' }]);
   assert.deepEqual(await replyOf(await a.post(allow, { 'Idempotency-Key': '7:delayed-a-0123456789abcd' })),
-    [409, { reason: 'stale-request' }]);
+    [403, { reason: 'not-controller' }]);
   assert.deepEqual(s.sent(), [recordOf(yes.record)]);
 });
 
@@ -543,15 +572,45 @@ test('a consumed UUID cannot return on another turn after display retirement', a
   assert.deepEqual(s.sent(), [recordOf(yes.record)]);
 });
 
-for (const action of ['claimed', 'replaced', 'invalidated', 'resolved']) {
-  test('withdraw a sibling offer on the stream when ' + action, async t => {
+for (const resolvedFirst of [false, true]) test(`a late opposite answer from a different watch sends nothing (${resolvedFirst ? 'resolved' : 'claimed'})`, async t => {
+  const s = site(t);
+  const a = await s.reading();
+  const b = s.phone('owner-b');
+  await b.bootstrap();
+  await b.tell({ ...capabilities.on.record, producer: peerProducer });
+  const peer = peerBash();
+  assert.equal(peer.record.payload.data.metadata.requestId, cards.bash.record.payload.data.metadata.requestId);
+  assert.notEqual(peer.record.producer, cards.bash.record.producer);
+  const first = await s.shown(a, cards.bash);
+  const second = await s.shown(b, peer);
+  assert.notEqual(first.data.displayId, second.data.displayId);
+  assert.notEqual(first.data.approvalId, second.data.approvalId);
+  assert.equal((await a.post({ ...yes.request.body, approvalId: first.data.approvalId })).status, 202);
+  await a.tell(yes.receipt.record, yes.resolved.record);
+  a.lose();
+  await b.take(epoch + 1);
+  const deny = { ...no.request.body, approvalId: second.data.approvalId };
+  const later = { 'X-Remote-Epoch': String(epoch + 1) };
+  const resolved = clone(yes.resolved.record);
+  resolved.producer = peerProducer;
+  resolved.payload.turnId = peerDisplay;
+  resolved.payload.data.metadata.displayId = peerDisplay;
+  if (resolvedFirst) await b.tell(resolved);
+  assert.deepEqual(await replyOf(await b.post(deny, { ...later, 'Idempotency-Key': '8:stale-0123456789abcdef' })),
+    [409, { reason: resolvedFirst ? 'stale-request' : 'already-claimed' }]);
+  assert.deepEqual(s.sent(), [recordOf(yes.record)]);
+  assert.deepEqual(s.answerRows().map(row => [row.phase, row.outcome]), [['intent', undefined], ['outcome', 'applied']]);
+});
+
+for (const shared of [true, false]) for (const action of ['claimed', 'replaced', 'invalidated', 'resolved']) {
+  test(`sibling ${action} on ${shared ? 'matching' : 'independent'} watch identities`, async t => {
     const s = site(t);
     const a = await s.reading();
     const b = s.phone('owner-b');
     await b.bootstrap();
-    await b.tell(capabilities.on.record);
+    await b.tell(shared ? capabilities.on.record : { ...capabilities.on.record, producer: peerProducer });
     const { data: { approvalId } } = await s.shown(a, cards.bash);
-    const original = await s.shown(b, cards.bash);
+    const original = await s.shown(b, shared ? cards.bash : peerBash());
     const read = await b.stream();
     const update = read();
     if (action === 'claimed') assert.equal((await a.post({ ...yes.request.body, approvalId })).status, 202);
@@ -564,11 +623,16 @@ for (const action of ['claimed', 'replaced', 'invalidated', 'resolved']) {
     if (action === 'resolved') await a.tell(yes.resolved.record);
     s.clock.advance(25_000); // an unchanged reader gets only a heartbeat
     const frame = await update;
+    if (!shared && action !== 'claimed') {
+      assert.doesNotMatch(frame, /approval_offers/);
+      assert.equal((await b.bootstrap()).events.at(-1).data.approvalId, original.data.approvalId);
+      return;
+    }
     assert.match(frame, /"state":"approval_offers","approvalIds":\[\]/);
     assert.ok(!frame.includes(yes.record.requestId));
     assert.equal((await b.bootstrap()).events.at(-1).data.approvalId, undefined);
     assert.equal((await b.post({ ...no.request.body, approvalId: original.data.approvalId },
-      { 'Idempotency-Key': '7:other-0123456789abcdef' })).status, 409);
+      { 'Idempotency-Key': '7:other-0123456789abcdef' })).status, 403);
   });
 }
 
@@ -579,7 +643,7 @@ test('a returning phone gets the suppressed offer on rollback after control loss
   const release = Promise.withResolvers<void>();
   s.state.hold = release.promise;
   const first = a.post({ ...yes.request.body, approvalId });
-  await tick();
+  await s.answerIntent;
   const b = s.phone('owner-b');
   await b.bootstrap();
   await b.tell(capabilities.on.record);
