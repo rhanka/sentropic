@@ -202,6 +202,12 @@ MCP client
   -> acted receipt
 ```
 
+## Workstation central launch environment
+
+Central startup and handover retain the daemon's PATH entries in order, then append missing `~/.local/bin` and `~/.npm-global/bin` entries. Each addition must be an absolute directory owned by the daemon user or root with group and other write permissions clear. MCP attachments carry no requester PATH. Agent launchers and headless Vibe inherit the daemon PATH, and the login shell can apply its usual startup configuration and command lookup.
+
+Muse uses a writable external scratchpad owned by the daemon user with mode 0700. A HOME that resolves inside the worktree stops the launch with a configuration error.
+
 ## HTTP roots and frozen facade boundaries
 
 ### Product API and `apps/auth-idp`
