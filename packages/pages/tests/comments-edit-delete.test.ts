@@ -8,7 +8,7 @@ import { startReaderStack } from './fixtures/v0/reader-stack.ts';
 import { publishAndRead, readPublishedPage, site, testHtml } from './fixtures/v0/server-http.ts';
 
 const databaseUrl = process.env.DATABASE_URL;
-const expectedHtml = testHtml.replace('<!doctype html>', '<!doctype html><script defer src="/_reader/agent.js"></script>');
+const expectedHtml = testHtml.replace('<!doctype html>', '<!doctype html><script defer src="/_reader/agent.js"></script><script defer src="/_reader/selection.js"></script>');
 const answer = ({ status, body }: { status: number; body: string }) => [status, status === 200 ? 'ok' : JSON.parse(body).code];
 
 test('a person edits and deletes their own comments: rights are checked on the server',
@@ -137,11 +137,11 @@ test('the page offers edit and delete on one\'s own comments only, in French',
     const { call, sign, port } = await startReaderStack(t, 'pages_comment_edit_ui');
     const owner = await sign('owner');
     const html = '<!doctype html><title>Edit</title><h1 data-anchor-id="heading">Published page</h1>';
-    const { artifactId, post } = await publishAndRead(call, owner, html, html.replace('<!doctype html>', '<!doctype html><script defer src="/_reader/agent.js"></script>'));
+    const { artifactId, post } = await publishAndRead(call, owner, html, html.replace('<!doctype html>', '<!doctype html><script defer src="/_reader/agent.js"></script><script defer src="/_reader/selection.js"></script>'));
     const guestCookie = await sign('guest');
     assert.equal((await post('/api/artifacts_set_access', { pageId: artifactId, email: 'guest@example.test', role: 'commenter' })).status, 204);
     await readPublishedPage(call, guestCookie, artifactId, { grantConsent: true,
-      expectedHtml: html.replace('<!doctype html>', '<!doctype html><script defer src="/_reader/agent.js"></script>') });
+      expectedHtml: html.replace('<!doctype html>', '<!doctype html><script defer src="/_reader/agent.js"></script><script defer src="/_reader/selection.js"></script>') });
     const mine = await commentsClient(call, owner, artifactId);
     const guest = await commentsClient(call, guestCookie, artifactId);
     const first = await mine.create('Texte de départ');

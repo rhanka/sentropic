@@ -7,7 +7,6 @@ import { Socket } from 'node:net';
 import { test } from 'node:test';
 import { readerLinkScript } from '../server/reader-links.ts';
 import { createRawRouter } from '../server/router.ts';
-import { streamOf } from './fixtures/counting-store.ts';
 import { site } from './fixtures/v0/server-http.ts';
 
 const page = 'e3ac5ba5-8ee3-47a0-8f82-16ca40c85bbc';
@@ -32,7 +31,7 @@ function raw(commentsEnabled: boolean) {
       async raw(_id, input, grant) {
         const file = files.get(input.path.slice(1));
         return grant === 'test-grant' && file ? {
-          status: 200, stream: streamOf(file.bytes), permitted: async () => true, failed: false,
+          status: 200, stream: (async function* () { yield file.bytes; })(), permitted: async () => true, failed: false,
           headers: { 'Content-Type': file.contentType },
         } : undefined;
       },

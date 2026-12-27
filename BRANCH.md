@@ -93,3 +93,4 @@
 - [x] Merge the live Pages port locally, including author actions, read limits, streaming and MCP writes.
 - [x] Include the follow-up port's driver deadlines and slow-download image tests.
 - [x] Expose author edits, inline delete confirmation, moderation and localized edit dates.
+- [x] Assert the complete link, agent and selection script prefix in streaming and database fixtures.
