@@ -2,11 +2,11 @@
   import { createPhoneMenu } from './phone-menu.ts';
   import { tick } from 'svelte';
   import { Globe, LogIn, LogOut, Power, User } from '@lucide/svelte';
-  import { Header, Menu, MenuPopover, MenuTriggerButton, type MenuItem } from '@sentropic/design-system-svelte';
+  import { AppHeader, Menu, MenuPopover, MenuTriggerButton, type MenuItem } from '@sentropic/design-system-svelte';
   import type { HeaderLocale, SharedHeaderProps } from './SharedHeader.svelte.js';
 
   let {
-    product, logoSrc, brandHref = '/', accountName, accountError, locale, languagePreference,
+    product, title, logoSrc, brandHref = '/', accountName, accountError, locale, languagePreference,
     onLocaleChange, onSignIn, onSignOut, onStop, stopPending, services, onShare,
   }: SharedHeaderProps = $props();
 
@@ -154,58 +154,59 @@
   <div class="site-phone-host" bind:this={phoneHost}></div>
 {/snippet}
 
-<Header class="site-header" label={t('En-tête Sentropic ', 'Sentropic header: ') + product} logo={brand}
-  navigation={services} actions={utilities} />
-{#if accountError}<p class="site-header-error" role="alert">{accountError}</p>{/if}
+<div class="site-bar">
+  <AppHeader logo={brand}>
+    {#snippet nav()}
+      {#if title}<span class="document-title" {title}>{title}</span>{/if}
+    {/snippet}
+    {#snippet actions()}
+      <div class="controls">
+        {@render services?.()}
+        {@render utilities()}
+      </div>
+    {/snippet}
+  </AppHeader>
+  {#if accountError}<p role="alert">{accountError}</p>{/if}
+</div>
 <svelte:window onkeydowncapture={restoreFocusOnEscape} />
 
 <style>
-  :global(.st-header.site-header) {
-    box-sizing: border-box;
-    background: color-mix(in srgb, var(--st-semantic-surface-default) 96%, transparent);
-    border-bottom: 1px solid var(--st-semantic-border-subtle);
-    box-shadow: none;
-    height: 5rem;
-    padding: 0 1.5rem;
-    z-index: 30;
+  .site-bar {
+    --st-font-sans: "Site Inter", system-ui, sans-serif;
+    --st-component-appHeader-height: calc(5rem - 1px);
+    --st-spacing-4: 1.5rem;
+    position: relative;
+    min-width: 0;
   }
-  :global(.site-header .st-header__navigation) {
-    flex: 1 1 auto;
-    justify-content: flex-start;
-    gap: var(--st-spacing-2);
-  }
-  :global(.site-header .st-header__actions) { gap: var(--st-spacing-2); }
-  :global(.st-menu.site-header-menu) { border: 0; border-radius: 0; box-shadow: none; }
-  .site-brand, .trigger { display: inline-flex; align-items: center; }
+  .controls { display: flex; align-items: center; gap: .5rem; }
   .site-brand {
-    gap: 0.75rem;
+    display: inline-flex;
+    align-items: center;
+    gap: .75rem;
     color: var(--st-semantic-text-primary);
     text-decoration: none;
   }
   .site-brand img { flex: none; object-fit: contain; }
-  :global([data-color-mode=dark]) .site-brand img { filter: brightness(2.8); }
-  .site-brand-copy { display: grid; gap: 0.08rem; line-height: 1; }
+  :global([data-color-mode=dark]) .site-brand img { filter: brightness(0) invert(1); }
+  .site-brand-copy { display: grid; gap: .08rem; line-height: 1; }
   .site-brand-copy strong { font-size: 1rem; font-weight: 760; }
-  .site-brand-copy span { color: var(--st-semantic-text-secondary); font-size: 0.75rem; font-weight: 650; }
-  .account-initials { font-size: 1rem; font-weight: 750; }
-  .site-header-error {
-    position: absolute;
-    inset-inline-end: 1rem;
-    z-index: 31;
-    padding: 0.5rem;
-    color: var(--st-semantic-text-primary);
-    background: var(--st-semantic-surface-raised);
+  .site-brand-copy span { color: var(--st-semantic-text-secondary); font-size: .75rem; font-weight: 650; }
+  .document-title {
+    margin-inline: auto;
+    max-width: 100%;
+    font-weight: 650;
+    line-height: 1.25;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  @media (min-width: 1101px) {
+    .document-title { position: absolute; left: 50%; transform: translateX(-50%); max-width: calc(100% - 48rem); }
+  }
+  @media (max-width: 767px) {
+    .site-bar { --st-component-appHeader-height: calc(4rem - 1px); --st-spacing-4: 1rem; }
+    .document-title, .site-header-popover { display: none; }
   }
   .site-phone-host { display: none; }
-  @media (max-width: 640px) {
-    .site-phone-host { display: block; }
-    .site-header-popover { display: none; }
-    :global(.st-header.site-header) { height: 4rem; min-height: 4rem; padding: 0 1rem; position: static; }
-  }
-  @media (max-width: 360px) {
-    :global(.st-header.site-header) { gap: var(--st-spacing-2); padding-inline: 0.75rem; }
-    :global(.site-header .st-header__navigation), :global(.site-header .st-header__actions) {
-      gap: var(--st-spacing-1);
-    }
-  }
+  @media (max-width: 640px) { .site-phone-host { display: block; } }
 </style>

@@ -21,6 +21,7 @@ export interface HeaderService {
 
 export interface SharedHeaderProps {
   product: 'Pages' | 'Remote';
+  title?: string;
   logoSrc: string;
   brandHref?: string;
   accountName?: string;
