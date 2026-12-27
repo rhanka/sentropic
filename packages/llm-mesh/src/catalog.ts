@@ -263,13 +263,18 @@ export const providerProfiles = {
 const modelCapabilities = (
   providerId: ProviderId,
   reasoningTier: ReasoningTier,
-  options: { vision?: boolean; modalities?: ModelCapabilities['modalities'] } = {},
+  options: {
+    vision?: boolean;
+    modalities?: ModelCapabilities['modalities'];
+    reasoning?: Pick<ModelCapabilities['reasoning'], 'supportedEfforts' | 'defaultEffort'>;
+  } = {},
 ): ModelCapabilities => ({
   ...providerProfiles[providerId].capabilities,
   modalities: options.modalities ?? (options.vision
     ? visionModalities : providerProfiles[providerId].capabilities.modalities),
   reasoning: {
     ...providerProfiles[providerId].capabilities.reasoning,
+    ...options.reasoning,
     support:
       providerProfiles[providerId].capabilities.reasoning.support === 'unsupported' ||
       reasoningTier === 'none'
@@ -338,7 +343,13 @@ const museModelCapabilities = (modelId: string): ModelCapabilities => {
   const base = modelCapabilities('muse', 'advanced', { vision: true });
   return {
     ...base,
-    reasoning: { ...base.reasoning, supportedEfforts: MUSE_REASONING_EFFORTS[modelId] },
+    reasoning: {
+      ...base.reasoning,
+      supportedEfforts: MUSE_REASONING_EFFORTS[modelId],
+      ...(modelId !== 'muse-wonder-full-1.0' && {
+        defaultEffort: modelId.startsWith('muse-spark-') ? 'high' : 'max',
+      }),
+    },
   };
 };
 
@@ -349,7 +360,10 @@ export const modelProfiles = [
     label: 'GPT-5.6 Sol',
     reasoningTier: 'advanced',
     defaultTaskHints: ['chat', 'structured', 'summary'],
-    capabilities: modelCapabilities('openai', 'advanced', { vision: true }),
+    capabilities: modelCapabilities('openai', 'advanced', {
+      vision: true,
+      reasoning: { supportedEfforts: ['none', 'low', 'medium', 'high', 'xhigh', 'max'], defaultEffort: 'medium' },
+    }),
   },
   // Direct OpenAI Responses API (HTTP 200) and Codex availability verified
   // by conductor real calls on 2026-09-26; capabilities copied from gpt-5.6
@@ -361,7 +375,10 @@ export const modelProfiles = [
     label: 'GPT-6 Sol',
     reasoningTier: 'advanced',
     defaultTaskHints: ['chat', 'structured', 'summary'],
-    capabilities: modelCapabilities('openai', 'advanced', { vision: true }),
+    capabilities: modelCapabilities('openai', 'advanced', {
+      vision: true,
+      reasoning: { supportedEfforts: ['none', 'low', 'medium', 'high', 'xhigh', 'max'], defaultEffort: 'medium' },
+    }),
   },
   // Codex availability unverified; capabilities and task hints inherited
   // from gpt-6-sol (unverified);
@@ -372,7 +389,10 @@ export const modelProfiles = [
     label: 'GPT-6.1 Sol',
     reasoningTier: 'advanced',
     defaultTaskHints: ['chat', 'structured', 'summary'],
-    capabilities: modelCapabilities('openai', 'advanced', { vision: true }),
+    capabilities: modelCapabilities('openai', 'advanced', {
+      vision: true,
+      reasoning: { supportedEfforts: ['low', 'medium', 'high', 'xhigh', 'max'], defaultEffort: 'medium' },
+    }),
   },
   // Verified 2026-11-21:
   // - Context window: 1,050,000 tokens (922k max input, 128k max output) per OpenAI
@@ -405,7 +425,10 @@ export const modelProfiles = [
     label: 'GPT-6 Astra',
     reasoningTier: 'advanced',
     defaultTaskHints: ['chat', 'structured', 'summary'],
-    capabilities: modelCapabilities('openai', 'advanced', { vision: true }),
+    capabilities: modelCapabilities('openai', 'advanced', {
+      vision: true,
+      reasoning: { supportedEfforts: ['low', 'medium', 'high', 'xhigh', 'max'] },
+    }),
   },
   {
     providerId: 'openai',
@@ -415,18 +438,17 @@ export const modelProfiles = [
     defaultTaskHints: ['chat', 'structured', 'summary'],
     capabilities: modelCapabilities('openai', 'advanced', { vision: true }),
   },
-  // Owner request (2026-12-13): GPT-6.3-Astra is a directly requestable id on
-  // the same OpenAI Codex account transport as gpt-6.2-astra. The repository
-  // holds no primary vendor evidence for 6.3, so the profile inherits the
-  // gpt-6.2-astra capabilities (unverified) and declares no context window /
-  // max output / effort ladder (unknown) rather than inventing numbers.
+  // OpenAI documents the Responses API effort levels for GPT-6.3 Astra.
   {
     providerId: 'openai',
     modelId: 'gpt-6.3-astra',
     label: 'GPT-6.3-Astra',
     reasoningTier: 'advanced',
     defaultTaskHints: ['chat', 'structured', 'summary'],
-    capabilities: modelCapabilities('openai', 'advanced', { vision: true }),
+    capabilities: modelCapabilities('openai', 'advanced', {
+      vision: true,
+      reasoning: { supportedEfforts: ['low', 'medium', 'high', 'xhigh', 'max'], defaultEffort: 'medium' },
+    }),
   },
   {
     providerId: 'openai',
@@ -434,7 +456,10 @@ export const modelProfiles = [
     label: 'GPT-5.6 Terra',
     reasoningTier: 'advanced',
     defaultTaskHints: ['chat', 'structured'],
-    capabilities: modelCapabilities('openai', 'advanced', { vision: true }),
+    capabilities: modelCapabilities('openai', 'advanced', {
+      vision: true,
+      reasoning: { supportedEfforts: ['none', 'low', 'medium', 'high', 'xhigh', 'max'], defaultEffort: 'medium' },
+    }),
   },
   {
     providerId: 'openai',
@@ -442,7 +467,10 @@ export const modelProfiles = [
     label: 'GPT-6.1 Terra',
     reasoningTier: 'advanced',
     defaultTaskHints: ['chat', 'structured'],
-    capabilities: modelCapabilities('openai', 'advanced', { vision: true }),
+    capabilities: modelCapabilities('openai', 'advanced', {
+      vision: true,
+      reasoning: { supportedEfforts: ['none', 'low', 'medium', 'high', 'xhigh', 'max'], defaultEffort: 'medium' },
+    }),
   },
   {
     providerId: 'openai',
@@ -450,7 +478,10 @@ export const modelProfiles = [
     label: 'GPT-5.6 Luna',
     reasoningTier: 'advanced',
     defaultTaskHints: ['chat', 'summary'],
-    capabilities: modelCapabilities('openai', 'advanced', { vision: true }),
+    capabilities: modelCapabilities('openai', 'advanced', {
+      vision: true,
+      reasoning: { supportedEfforts: ['none', 'low', 'medium', 'high', 'xhigh', 'max'], defaultEffort: 'medium' },
+    }),
   },
   // Direct OpenAI Responses API (HTTP 200) and Codex availability verified
   // by conductor real calls on 2026-09-26; capabilities copied from gpt-5.6
@@ -466,7 +497,8 @@ export const modelProfiles = [
       ...modelCapabilities('openai', 'advanced', { vision: true }),
       reasoning: {
         ...modelCapabilities('openai', 'advanced', { vision: true }).reasoning,
-        supportedEfforts: ['low', 'medium', 'high', 'xhigh', 'max'],
+        supportedEfforts: ['none', 'low', 'medium', 'high', 'xhigh', 'max'],
+        defaultEffort: 'medium',
       },
     },
   },
@@ -476,7 +508,10 @@ export const modelProfiles = [
     label: 'GPT-5.5',
     reasoningTier: 'advanced',
     defaultTaskHints: ['chat', 'structured', 'summary'],
-    capabilities: modelCapabilities('openai', 'advanced', { vision: true }),
+    capabilities: modelCapabilities('openai', 'advanced', {
+      vision: true,
+      reasoning: { supportedEfforts: ['none', 'low', 'medium', 'high', 'xhigh'], defaultEffort: 'medium' },
+    }),
   },
   {
     providerId: 'openai',
@@ -484,7 +519,10 @@ export const modelProfiles = [
     label: 'GPT-5.4 Nano',
     reasoningTier: 'standard',
     defaultTaskHints: ['chat'],
-    capabilities: modelCapabilities('openai', 'standard', { vision: true }),
+    capabilities: modelCapabilities('openai', 'standard', {
+      vision: true,
+      reasoning: { supportedEfforts: ['none', 'low', 'medium', 'high', 'xhigh'], defaultEffort: 'none' },
+    }),
   },
   {
     providerId: 'openai',
@@ -503,6 +541,11 @@ export const modelProfiles = [
     capabilities: {
       ...modelCapabilities('gemini', 'advanced', { modalities: gemini37Modalities }),
       contextWindowTokens: 1_000_000,
+      reasoning: {
+        ...modelCapabilities('gemini', 'advanced').reasoning,
+        supportedEfforts: ['low', 'medium', 'high'],
+        defaultEffort: 'medium',
+      },
       maxOutputTokens: 65_536,
     },
   },
@@ -515,6 +558,11 @@ export const modelProfiles = [
     capabilities: {
       ...modelCapabilities('gemini', 'advanced', { modalities: gemini37Modalities }),
       contextWindowTokens: 1_000_000,
+      reasoning: {
+        ...modelCapabilities('gemini', 'advanced').reasoning,
+        supportedEfforts: ['low', 'medium', 'high'],
+        defaultEffort: 'medium',
+      },
       maxOutputTokens: 65_536,
     },
   },
@@ -531,6 +579,7 @@ export const modelProfiles = [
       reasoning: {
         ...modelCapabilities('gemini', 'advanced', { modalities: gemini37Modalities }).reasoning,
         supportedEfforts: ['low', 'medium', 'high'],
+        defaultEffort: 'medium',
       },
     },
   },
@@ -547,6 +596,7 @@ export const modelProfiles = [
       reasoning: {
         ...modelCapabilities('gemini', 'advanced', { modalities: gemini37Modalities }).reasoning,
         supportedEfforts: ['low', 'medium', 'high', 'xhigh'],
+        defaultEffort: 'high',
       },
     },
   },
@@ -571,6 +621,7 @@ export const modelProfiles = [
       reasoning: {
         ...modelCapabilities('gemini', 'advanced', { modalities: gemini37Modalities }).reasoning,
         supportedEfforts: ['low', 'medium', 'high', 'xhigh'],
+        defaultEffort: 'high',
       },
     },
   },
@@ -587,6 +638,7 @@ export const modelProfiles = [
       reasoning: {
         ...modelCapabilities('gemini', 'advanced', { modalities: gemini37Modalities }).reasoning,
         supportedEfforts: ['low', 'medium', 'high', 'xhigh'],
+        defaultEffort: 'high',
       },
     },
   },
@@ -603,6 +655,7 @@ export const modelProfiles = [
       reasoning: {
         ...modelCapabilities('gemini', 'advanced', { modalities: gemini37Modalities }).reasoning,
         supportedEfforts: ['low', 'medium', 'high'],
+        defaultEffort: 'medium',
       },
     },
   },
@@ -612,7 +665,10 @@ export const modelProfiles = [
     label: 'Gemini 3.5 Flash',
     reasoningTier: 'advanced',
     defaultTaskHints: ['chat', 'structured', 'summary'],
-    capabilities: modelCapabilities('gemini', 'advanced', { vision: true }),
+    capabilities: modelCapabilities('gemini', 'advanced', {
+      vision: true,
+      reasoning: { supportedEfforts: ['low', 'medium', 'high'], defaultEffort: 'medium' },
+    }),
   },
   {
     providerId: 'gemini',
@@ -620,7 +676,10 @@ export const modelProfiles = [
     label: 'Gemini 3.1 Flash Lite',
     reasoningTier: 'standard',
     defaultTaskHints: ['chat'],
-    capabilities: modelCapabilities('gemini', 'standard', { vision: true }),
+    capabilities: modelCapabilities('gemini', 'standard', {
+      vision: true,
+      reasoning: { supportedEfforts: ['low', 'medium', 'high'] },
+    }),
   },
   {
     providerId: 'anthropic',
@@ -628,7 +687,10 @@ export const modelProfiles = [
     label: 'Sonnet 5',
     reasoningTier: 'advanced',
     defaultTaskHints: ['chat', 'structured'],
-    capabilities: modelCapabilities('anthropic', 'advanced', { vision: true }),
+    capabilities: modelCapabilities('anthropic', 'advanced', {
+      vision: true,
+      reasoning: { supportedEfforts: ['low', 'medium', 'high', 'xhigh', 'max'], defaultEffort: 'medium' },
+    }),
   },
   {
     providerId: 'anthropic',
@@ -636,7 +698,10 @@ export const modelProfiles = [
     label: 'Opus 5',
     reasoningTier: 'advanced',
     defaultTaskHints: ['chat', 'structured', 'summary'],
-    capabilities: modelCapabilities('anthropic', 'advanced', { vision: true }),
+    capabilities: modelCapabilities('anthropic', 'advanced', {
+      vision: true,
+      reasoning: { supportedEfforts: ['low', 'medium', 'high', 'xhigh', 'max'], defaultEffort: 'medium' },
+    }),
   },
   {
     // Superseded by Opus 5 as the default Opus, but still explicitly selectable
@@ -647,13 +712,18 @@ export const modelProfiles = [
     label: 'Opus 4.8',
     reasoningTier: 'advanced',
     defaultTaskHints: ['chat', 'structured', 'summary'],
-    capabilities: modelCapabilities('anthropic', 'advanced', { vision: true }),
+    capabilities: modelCapabilities('anthropic', 'advanced', {
+      vision: true,
+      reasoning: { supportedEfforts: ['low', 'medium', 'high', 'xhigh', 'max'], defaultEffort: 'medium' },
+    }),
   },
   // Verified 2026-11-22 against Anthropic platform docs and Claude Code CLI 2.1.330:
   // all three Claude 5.5 models have 1M context, 128K max output, adaptive thinking,
   // and accept low/medium/high/xhigh/max efforts (`none` is unsupported and rejected).
   // Gateway launch-alias rows for these ids remain alias-only (Muse/Codex/Cloud/GLM)
   // via GATEWAY_ALIAS_ONLY_CLAUDE_MODEL_IDS in routing-targets.ts.
+  // Anthropic documents the same limits and effort range for Opus and Sonnet 5.6.
+  // The catalogue reflects the mesh Claude Code runner's medium default.
   {
     providerId: 'anthropic',
     modelId: 'claude-opus-5-5',
@@ -667,6 +737,24 @@ export const modelProfiles = [
       reasoning: {
         ...modelCapabilities('anthropic', 'advanced', { vision: true }).reasoning,
         supportedEfforts: ['low', 'medium', 'high', 'xhigh', 'max'],
+        defaultEffort: 'medium',
+      },
+    },
+  },
+  {
+    providerId: 'anthropic',
+    modelId: 'claude-opus-5-6',
+    label: 'Opus 5.6',
+    reasoningTier: 'advanced',
+    defaultTaskHints: ['chat', 'structured', 'summary'],
+    capabilities: {
+      ...modelCapabilities('anthropic', 'advanced', { vision: true }),
+      contextWindowTokens: 1_000_000,
+      maxOutputTokens: 128_000,
+      reasoning: {
+        ...modelCapabilities('anthropic', 'advanced', { vision: true }).reasoning,
+        supportedEfforts: ['low', 'medium', 'high', 'xhigh', 'max'],
+        defaultEffort: 'medium',
       },
     },
   },
@@ -683,6 +771,24 @@ export const modelProfiles = [
       reasoning: {
         ...modelCapabilities('anthropic', 'advanced', { vision: true }).reasoning,
         supportedEfforts: ['low', 'medium', 'high', 'xhigh', 'max'],
+        defaultEffort: 'medium',
+      },
+    },
+  },
+  {
+    providerId: 'anthropic',
+    modelId: 'claude-sonnet-5-6',
+    label: 'Sonnet 5.6',
+    reasoningTier: 'advanced',
+    defaultTaskHints: ['chat', 'structured'],
+    capabilities: {
+      ...modelCapabilities('anthropic', 'advanced', { vision: true }),
+      contextWindowTokens: 1_000_000,
+      maxOutputTokens: 128_000,
+      reasoning: {
+        ...modelCapabilities('anthropic', 'advanced', { vision: true }).reasoning,
+        supportedEfforts: ['low', 'medium', 'high', 'xhigh', 'max'],
+        defaultEffort: 'medium',
       },
     },
   },
@@ -699,6 +805,7 @@ export const modelProfiles = [
       reasoning: {
         ...modelCapabilities('anthropic', 'advanced', { vision: true }).reasoning,
         supportedEfforts: ['low', 'medium', 'high', 'xhigh', 'max'],
+        defaultEffort: 'medium',
       },
     },
   },
@@ -708,7 +815,10 @@ export const modelProfiles = [
     label: 'Fable 5',
     reasoningTier: 'advanced',
     defaultTaskHints: ['chat', 'structured', 'summary'],
-    capabilities: modelCapabilities('anthropic', 'advanced', { vision: true }),
+    capabilities: modelCapabilities('anthropic', 'advanced', {
+      vision: true,
+      reasoning: { supportedEfforts: ['low', 'medium', 'high', 'xhigh', 'max'], defaultEffort: 'medium' },
+    }),
   },
   {
     providerId: 'anthropic',
@@ -716,7 +826,10 @@ export const modelProfiles = [
     label: 'Fable 5.1',
     reasoningTier: 'advanced',
     defaultTaskHints: ['chat', 'structured', 'summary'],
-    capabilities: modelCapabilities('anthropic', 'advanced', { vision: true }),
+    capabilities: modelCapabilities('anthropic', 'advanced', {
+      vision: true,
+      reasoning: { supportedEfforts: ['low', 'medium', 'high', 'xhigh', 'max'], defaultEffort: 'medium' },
+    }),
   },
   {
     providerId: 'anthropic',
@@ -724,7 +837,10 @@ export const modelProfiles = [
     label: 'Fable 5.2',
     reasoningTier: 'advanced',
     defaultTaskHints: ['chat', 'structured', 'summary'],
-    capabilities: modelCapabilities('anthropic', 'advanced', { vision: true }),
+    capabilities: modelCapabilities('anthropic', 'advanced', {
+      vision: true,
+      reasoning: { supportedEfforts: ['low', 'medium', 'high', 'xhigh', 'max'], defaultEffort: 'medium' },
+    }),
   },
   {
     providerId: 'mistral',
@@ -732,7 +848,10 @@ export const modelProfiles = [
     label: 'Mistral Small 4',
     reasoningTier: 'standard',
     defaultTaskHints: ['chat'],
-    capabilities: modelCapabilities('mistral', 'standard', { vision: true }),
+    capabilities: modelCapabilities('mistral', 'standard', {
+      vision: true,
+      reasoning: { supportedEfforts: ['none', 'high'] },
+    }),
   },
   {
     providerId: 'mistral',
@@ -759,6 +878,7 @@ export const modelProfiles = [
       reasoning: {
         ...modelCapabilities('mistral', 'advanced', { vision: true }).reasoning,
         supportedEfforts: ['low', 'medium', 'high'],
+        defaultEffort: 'high',
       },
     },
   },
@@ -775,6 +895,10 @@ export const modelProfiles = [
     capabilities: {
       ...modelCapabilities('mistral', 'advanced', { vision: true }),
       contextWindowTokens: 262_144,
+      reasoning: {
+        ...modelCapabilities('mistral', 'advanced').reasoning,
+        supportedEfforts: ['none', 'high'],
+      },
     },
   },
   // Z.ai GLM 5.3 hosted by Mistral: third-party open-weight coding model
@@ -798,20 +922,16 @@ export const modelProfiles = [
       },
     },
   },
-  // Z.ai GLM 5.3 Flash hosted by Mistral (owner request 2026-12-01): fast
-  // tier of the GLM 5.3 family on the same Mistral API wire. No model card
-  // verified at declaration time: context window, max output and the effort
-  // ladder stay unknown (omitted), so requested efforts pass through
-  // unclamped. Structured Outputs + Function Calling per the Mistral API;
-  // same `mistral-vibe` account transport as the native fleet or a direct
-  // MISTRAL_API_KEY. Stable alias `glm-5.3-flash` (routing-targets.ts).
+  // Mistral documents the effort levels for this hosted GLM ID.
   {
     providerId: 'mistral',
     modelId: 'zai-glm-5-3-flash',
     label: 'GLM 5.3 Flash (Mistral)',
     reasoningTier: 'advanced',
     defaultTaskHints: ['chat', 'structured'],
-    capabilities: modelCapabilities('mistral', 'advanced'),
+    capabilities: modelCapabilities('mistral', 'advanced', {
+      reasoning: { supportedEfforts: ['low', 'high', 'max'] },
+    }),
   },
   // DeepSeek 4.1 Flash hosted by Mistral (owner request 2026-12-01): fast
   // reasoning model served on the Mistral API wire under
@@ -880,7 +1000,10 @@ export const modelProfiles = [
     label: 'Gemini 3.5 Flash (GCP)',
     reasoningTier: 'advanced',
     defaultTaskHints: [],
-    capabilities: modelCapabilities('gcp', 'advanced', { vision: true }),
+    capabilities: modelCapabilities('gcp', 'advanced', {
+      vision: true,
+      reasoning: { supportedEfforts: ['low', 'medium', 'high'], defaultEffort: 'medium' },
+    }),
   },
   {
     providerId: 'gcp',
@@ -888,7 +1011,10 @@ export const modelProfiles = [
     label: 'Gemini 3.1 Flash Lite (GCP)',
     reasoningTier: 'standard',
     defaultTaskHints: [],
-    capabilities: modelCapabilities('gcp', 'standard', { vision: true }),
+    capabilities: modelCapabilities('gcp', 'standard', {
+      vision: true,
+      reasoning: { supportedEfforts: ['low', 'medium', 'high'] },
+    }),
   },
   {
     providerId: 'gcp',
