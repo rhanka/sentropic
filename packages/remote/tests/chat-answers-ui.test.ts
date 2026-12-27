@@ -11,7 +11,7 @@ import { conversation } from './fixtures/ui/conversation.ts';
 
 // The messages that the workstation, the site and this page agree on. No lane changes them alone.
 const file = readFileSync(new URL('./fixtures/ANSWER-EXAMPLES.json', import.meta.url));
-assert.equal(createHash('sha256').update(file).digest('hex'), '5d6191462dfcf76951c5284ca14ceb6704f77bc404eca31d18f3264fc276a845');
+assert.equal(createHash('sha256').update(file).digest('hex'), 'f6f1277b31662d693d532c8fadcbf925c7c71a0910d6860c9a48df62c3a44358');
 const examples = JSON.parse(String(file));
 const { cards, limits, unconfirmed } = examples;
 /** What a workstation says of itself: it takes no answer, or it does. */
@@ -22,9 +22,9 @@ const OTHERS = 'Voir les autres choix du poste';
 const THERE = 'Répondre dans le terminal';
 const NOTHING = 'Rien n’est parti.';
 const SENT = 'Envoyé…';
-const APPLIED = 'Réponse remise à Codex.';
-const REFUSED = 'Cette réponse n’a pas été prise. Réponds au terminal.';
-const UNCERTAIN = 'Envoyée, sans confirmation. Regarde le terminal.';
+const APPLIED = 'Réponse transmise au poste.';
+const REFUSED = 'Cette demande a peut-être déjà une réponse. Vérifie sur ton poste.';
+const UNCERTAIN = 'Résultat inconnu. Vérifie cette session sur ton poste.';
 
 const told = ({ event, data }: any): ChatEvent => ({ type: event, ...data });
 /** The turn of a card. The two cards of 8 KiB have a record only: the site gives the first one a handle. */
@@ -40,7 +40,8 @@ const but = ({ page, ...card }: any, more: object) => ({ ...card, page: { ...pag
 /** The page in French, an hour before the requests end, on a screen where all that is drawn is in sight. */
 async function reading(t: TestContext, ...story: any[]) {
   let now = 10_000;
-  t.mock.method(Date, 'now', () => cards.bash.page.data.data.expiresAt - 3_600_000);
+  let date = cards.bash.page.data.data.expiresAt - 3_600_000;
+  t.mock.method(Date, 'now', () => date);
   t.mock.method(performance, 'now', () => now);
   const f = await conversation(t, { says: able, story: story.flatMap(turnOf), before({ root, window }) {
     root.ownerDocument.documentElement.lang = 'fr';
@@ -62,6 +63,7 @@ async function reading(t: TestContext, ...story: any[]) {
     posts: () => f.site.asked('answers'),
     take() { button(f.root, 'Activer la saisie').click(); f.grant(); },
     pass(ms: number) { now += ms; },
+    advance(ms: number) { date += ms; return f.wait(ms); },
     /** A finger comes down and up on one button, once the card is no longer new. */
     async tap(name: string) {
       now += limits.pageGuardMs;
@@ -167,13 +169,15 @@ test('each reply and receipt, in any order, ends on the same words', async (t) =
     f.site.next.writes.push(promise);
     await f.tap(YES);
     assert.equal(f.said(), SENT);
+    const old = button(f.root, YES);
     for (const { reply, page, bootstrap } of order) {
       if (reply) { resolve(Response.json(reply)); await f.wait(); }
       if (page) await f.tell(told(page));
       if (bootstrap) await f.back([bootstrap]);
     }
-    assert.deepEqual([f.said(), f.buttons()], [words, ['(' + YES + ')', '(Non)', words === APPLIED ? OTHERS : THERE]]);
-    await f.tap(YES);
+    assert.deepEqual([f.said(), f.buttons()], [words, words === REFUSED ? [THERE] : ['(' + YES + ')', '(Non)', words === APPLIED ? OTHERS : THERE]]);
+    if (words === REFUSED) f.fire(YES, 'click', 0, old);
+    else await f.tap(YES);
     assert.equal(f.posts().length, 1);
   });
 });
@@ -182,10 +186,12 @@ test('the buttons come back only after retryable site replies', async (t) => {
   const after = async (t: TestContext, reply: object | number, reacquire = false) => {
     const f = await reading(t, cards.bash);
     f.take();
+    const old = button(f.root, YES);
     f.site.next.writes.push(reply);
     await f.tap(YES);
     const said = f.said();
-    await f.tap(YES);
+    if (f.buttons().some(label => label === YES || label === `(${YES})`)) await f.tap(YES);
+    else f.fire(YES, 'click', 0, old);
     if (reacquire) {
       assert.equal(f.posts().length, 1, 'a fresh epoch is required');
       f.socket.emit({ ...address, t: 'term.ctl.state', state: 'released', epoch: 7 });
@@ -196,15 +202,33 @@ test('the buttons come back only after retryable site replies', async (t) => {
   };
   const open: string[] = [];
   for (const { name, reply, button: end } of examples.refusedBySite) await t.test(name, async (t) => {
-    const f = await after(t, Response.json(reply.body, { status: reply.status }), reply.body.reason === 'reacquire-control');
-    if (end === 'back') open.push(reply.body.reason);
-    if (reply.status === 503 && reply.body.reason === 'unavailable') {
+    const { reason } = reply.body;
+    const response = Response.json(reply.body, { status: reply.status });
+    if (reason === 'stale-request' || reason === 'already-claimed') {
+      const f = await reading(t, cards.bash);
+      f.take();
+      const old = button(f.root, YES);
+      f.site.next.writes.push(response);
+      await f.tap(YES);
+      assert.deepEqual([f.said(), f.buttons(), f.posts().length], [REFUSED, [THERE], 1]);
+      f.fire(YES, 'click', 0, old);
+      await f.say({ state: 'approval_offers', approvalIds: [] });
+      assert.deepEqual([f.said(), f.buttons(), f.posts().length], [REFUSED, [THERE], 1]);
+      await f.tell(told(examples.answers[0].resolved.page));
+      assert.deepEqual([f.text('.st-chatPermission'), f.posts().length], [[], 1]);
+      return;
+    }
+    const f = await after(t, response, reason === 'reacquire-control');
+    // The frozen example labels the older UI. Remote now allows a new tap after this refusal.
+    const answerable = end === 'back' || (reply.status === 503 && reason === 'unavailable');
+    if (answerable) open.push(reason);
+    if (reply.status === 503 && reason === 'unavailable') {
       assert.equal(f.first, 'Pas envoyé. Réessaie dans un instant.');
       assert.deepEqual(f.posts().map(({ body }) => body.approvalId), Array(2).fill(cards.bash.page.data.data.approvalId));
     } else {
       assert.equal(f.first.startsWith(end === 'back' ? NOTHING : REFUSED), true, f.first);
     }
-    assert.equal(f.posts().length, end === 'back' ? 2 : 1);
+    assert.equal(f.posts().length, answerable ? 2 : 1);
     assert.equal(new Set(f.posts().map(({ headers }) => headers.get('Idempotency-Key'))).size, f.posts().length, 'another tap is another answer');
   });
   assert.deepEqual(open, ['not-controller', 'reacquire-control', 'not-ready', 'unavailable']);
@@ -212,18 +236,30 @@ test('the buttons come back only after retryable site replies', async (t) => {
     const f = await after(t, Response.json({ reason: 'unavailable' }, { status: 409 }));
     assert.deepEqual([f.first, f.posts().length], [REFUSED, 1]);
   });
+  await t.test('a marked guard refusal keeps the card answerable without sending again by itself', async (t) => {
+    const f = await reading(t, cards.bash);
+    f.take();
+    f.site.next.writes.push(Response.json({ reason: 'unavailable' }, { status: 503, headers: { 'Retry-After': '2' } }));
+    await f.tap(YES);
+    await f.wait(2_000);
+    assert.deepEqual([f.said(), f.buttons(), f.posts().length], ['Pas envoyé. Réessaie dans un instant.', [YES, 'Non', OTHERS], 1]);
+    await f.tap(YES);
+    assert.equal(f.posts().length, 2);
+  });
   for (const { name, card, receipt } of examples.refusedByWorkstation) await t.test(name, async (t) => {
     const f = await reading(t, cards[card]);
     f.take();
     const choice = card === 'question' ? 'SQLite' : YES;
     await f.tap(choice);
+    const old = button(f.root, choice);
     await f.tell(told(receipt.page));
-    assert.deepEqual([f.said(), f.buttons().at(-1), f.buttons().at(-2)!.startsWith('(')], [REFUSED, THERE, true]);
-    await f.tap(choice);
+    assert.deepEqual([f.said(), f.buttons()], [REFUSED, [THERE]]);
+    assert.ok(f.text('.st-chatPermission .st-chatArgument').length);
+    f.fire(choice, 'click', 0, old);
     assert.equal(f.posts().length, 1);
   });
   const cut = { then: (_: unknown, fail: (error: Error) => void) => fail(new Error('cut')) };
-  for (const reply of [500, 413, Response.json({}, { status: 409 }), Response.json(null, { status: 503 }), cut]) await t.test('without a reason', async (t) => {
+  for (const reply of [500, 413, Response.json({}, { status: 409 }), Response.json(null, { status: 503 }), new Response(null, { status: 503 }), cut]) await t.test('without a reason', async (t) => {
     const f = await after(t, reply);
     assert.deepEqual([f.first, f.posts().length], [UNCERTAIN, 1]);
   });
@@ -406,6 +442,20 @@ test('after a cut the page is never offered its answer again, and a request that
     await f.tell(told(receipt.page));
     assert.equal(f.text('[slot=status]').includes(UNCERTAIN), false);
     assert.equal(f.said(), '', 'proof never attaches to the new card');
+  });
+  await t.test('a fresh watch without the original receipt leaves the result unknown', async (t) => {
+    const f = await reading(t, cards.bash);
+    f.take();
+    await f.tap(YES);
+    await f.link();
+    const retold = but(cards.bash, { approvalId: undefined, displayId: 'ask:1798135200000:9101' });
+    const events = [{ type: 'status', streamId: 'view:new', sequence: 1, data: able }, ...turnOf(retold)];
+    f.site.next.bootstrap = { events: events.map(({ type, ...row }) => ({ ...row, eventType: type })) };
+    await f.site.signal('stream_ready', { data: { resync: true } });
+    await f.wait(1_000);
+    await f.wait(limits.siteWaitMs);
+    assert.ok(f.text('[slot=status]').includes(UNCERTAIN));
+    assert.deepEqual([f.said(), f.buttons(), f.posts().length], ['', [THERE], 1]);
   });
   await t.test('the conversation is told again: the card that waits comes back with a new handle, answered once', async (t) => {
     const f = await reading(t, cards.bash);
