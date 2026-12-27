@@ -56,6 +56,7 @@
 - [ ] Check real signed-in phone and full CI at integration.
 
 ## Plan / Todo (lot-based)
+- [x] Exercise real summary changes with permissions, a selected question and an existing grant, including offline removal and stable send geometry.
 - [x] Show the last answer's short model name only in a live conversation without host settings.
 - [x] Merge fcb4f3fb20 and preserve answer outcomes, expiry and reread behavior on the conversation surface.
 - [x] Check focus with the enabled send action at 1440 and 390 in both themes and wait for fallback layout.

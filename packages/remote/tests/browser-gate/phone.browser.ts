@@ -18,11 +18,12 @@ const name = 'Menu review';
 const fr = (key: MessageKey) => messages[key].fr;
 
 /** The session of `events` opened with a tap. `ready` comes before it, once the page is there. */
-async function opened(t: TestContext, events?: readonly ChatEvent[], ready: (page: Page) => Promise<unknown> = async () => {}) {
+async function opened(t: TestContext, events?: readonly ChatEvent[], ready: (page: Page) => Promise<unknown> = async () => {},
+  shareRevision?: string) {
   const browser = await liveBrowser(t, {}, 'fr-CA', 'light', PHONE);
   const { live, page } = browser;
   await ready(page);
-  const desk = await workstation(t, live, ['shell-1'], 'state.active', { workspaceId: 'ws-live', name }, events);
+  const desk = await workstation(t, live, ['shell-1'], 'state.active', { workspaceId: 'ws-live', name, ...(shareRevision && { shareRevision }) }, events);
   await page.locator('button[data-session-id]:not([aria-disabled])').and(page.getByRole('button', { name, exact: true })).tap();
   const conversation = page.locator('#conversation');
   const thread = conversation.getByRole('log');
@@ -1025,7 +1026,8 @@ const READ_MS = 1_000;
  * A request on a short phone whose site takes an answer. The workstation and the site of these tests take none yet: here the first
  * one says that it does, each request has a handle, and what the page sends is kept in `sent`.
  */
-async function answering(t: TestContext, ask = command('make chart DAY=a'), title = ASKS, beforeOpen?: (page: Page) => Promise<unknown>) {
+async function answering(t: TestContext, ask = command('make chart DAY=a'), title = ASKS, beforeOpen?: (page: Page) => Promise<unknown>,
+  shareRevision?: string) {
   const events = saveMenuTest(ask);
   const sent: { readonly approvalId: string; readonly argsDigest: string; readonly decision: string }[] = [];
   const grant = past();
@@ -1072,7 +1074,7 @@ async function answering(t: TestContext, ask = command('make chart DAY=a'), titl
       }).observe(document.body, { childList: true, subtree: true });
       addEventListener('pointerdown', ({ timeStamp }) => { document.body.dataset.late = String(timeStamp - came); }, true);
     });
-  });
+  }, shareRevision);
   const { page, desk, conversation } = session;
   const request = conversation.locator('.st-chatRequest').filter({ hasText: title });
   const yes = request.getByRole('button', { name: words('fr').allow });
@@ -1254,12 +1256,17 @@ test('should scroll a long command to its last word with the answer still in rea
   assert.deepEqual(await yes.boundingBox(), place, 'the decision stays in reach');
 });
 
-test('should answer a question by confirming a selected option, as the place that it has in the list', async (t) => {
+function databaseQuestion() {
   const options = [
     { label: 'PostgreSQL (Recommended)', description: 'The one of the site: the tests take two minutes more.' }, { label: 'SQLite', description: 'Nothing to install.' }, { label: 'None', description: '' },
   ];
   const target = JSON.stringify({ questions: [{ question: 'Which base do the tests use?', header: 'Base', multiSelect: false, options }] });
-  const { page, request, sent } = await answering(t, { toolName: 'AskUserQuestion', target, detail: 'Which base do the tests use?' }, fr('chat.ask.question').replace('{agent}', fr('chat.agent')));
+  return { toolName: 'AskUserQuestion', target, detail: 'Which base do the tests use?' };
+}
+const questionTitle = fr('chat.ask.question').replace('{agent}', fr('chat.agent'));
+
+test('should answer a question by confirming a selected option, as the place that it has in the list', async (t) => {
+  const { page, request, sent } = await answering(t, databaseQuestion(), questionTitle);
   await page.screenshot({ path: '/shots/phone-answer-question.png', animations: 'disabled' });
   assert.equal(await inSight(request), true);
   await request.getByText('SQLite', { exact: true }).tap();
@@ -1313,4 +1320,53 @@ for (const width of [1440, 390]) test('should preserve the role and the focused 
     assert.deepEqual(await outline(), ['none', 'none', '0px']);
     assert.deepEqual(await field.boundingBox(), box);
   }
+});
+
+for (const width of [390, 1440]) test('should update only the last answer model beside an open request at ' + width, async t => {
+  const question = width === 1440;
+  const { page, desk, live, conversation, request, sent, yes } = await answering(t,
+    question ? databaseQuestion() : command('make chart'), question ? questionTitle : ASKS, undefined, 'a'.repeat(22));
+  await page.setViewportSize({ width, height: 844 });
+  await page.evaluate(() => document.fonts.ready.then(() => {}));
+  if (question) await request.getByText('SQLite', { exact: true }).tap();
+  const card = await request.elementHandle();
+  const field = conversation.getByRole('textbox');
+  await field.fill('My draft');
+  await field.evaluate((el: HTMLTextAreaElement) => el.setSelectionRange(3, 3));
+  const model = conversation.getByRole('group', { name: 'Modèle de la dernière réponse', exact: true });
+  const update = async (id?: string) => {
+    desk.summary('shell-1', id);
+    // Advance the broker's coalescing clock until the notice has crossed the socket.
+    const timer = setInterval(() => live.clock.advance(1000), 50);
+    try {
+      if (id) await model.getByText(id.includes('opus') ? 'Opus 4.6' : 'Sonnet 4.5', { exact: true }).waitFor();
+      else await model.waitFor({ state: 'detached' });
+    } finally { clearInterval(timer); }
+  };
+  const send = sendOf(page);
+  for (const mode of ['light', 'dark']) {
+    await page.evaluate(value => document.documentElement.dataset.colorMode = value, mode);
+    assert.equal(await model.count(), 0);
+    const place = await send.boundingBox();
+    assert.ok(place);
+    await update('claude-opus-4-6[1m]');
+    assert.equal(await model.getAttribute('title'), 'Modèle de la dernière réponse');
+    assert.ok(await model.locator('svg').isVisible());
+    assert.ok(await model.evaluate(el => !el.closest('button,[role=button]') && el.tabIndex < 0));
+    assert.deepEqual(await send.boundingBox(), place);
+    await update('claude-sonnet-4-5');
+    assert.deepEqual(await send.boundingBox(), place);
+    assert.ok(await request.evaluate((el, before) => el === before, card));
+    if (question) assert.equal(await request.getByRole('radio', { name: /SQLite/ }).isChecked(), true);
+    else assert.ok(await yes.isEnabled());
+    assert.deepEqual(await field.evaluate((el: HTMLTextAreaElement) =>
+      [el === document.activeElement, el.value, el.selectionStart, el.selectionEnd]), [true, 'My draft', 3, 3]);
+    assert.deepEqual([desk.all('term.ctl'), sent, desk.typed()], [[], [], '']);
+    await page.screenshot({ path: '/shots/model-' + width + '-' + mode + '.png', animations: 'disabled' });
+    await update();
+  }
+  await update('claude-opus-4-6');
+  desk.drop();
+  await model.waitFor({ state: 'detached' });
+  assert.equal(await field.inputValue(), 'My draft');
 });

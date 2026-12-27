@@ -155,6 +155,22 @@ test('mobile chat keeps literal drafts through acquisition and only clears on th
   assert.equal(window.localStorage.length + window.sessionStorage.length, 0);
 });
 
+test('a model change keeps the existing write grant for the next send', async t => {
+  const f = await fixture(t);
+  f.grant();
+  f.edit('still mine');
+  const share = { ...work, summary: { model: 'claude-sonnet-4-5' } };
+  f.socket.emit(snapshotPart(3, 'desk', 'b', [share]));
+  f.socket.emit(snapshotEnd(4, 'desk', 'b'));
+  await f.paint();
+  assert.equal(f.root.querySelector('.compose [title="Model of the last answer"]')?.textContent?.trim(), 'Sonnet 4.5');
+  assert.equal(f.posts.length, 0);
+  button(f.root, 'Send message').click();
+  await f.paint();
+  assert.equal(f.socket.sent.filter(frame => frame.t === 'term.ctl').length, 1);
+  assert.deepEqual(f.posts.map(post => post.headers.get('x-remote-epoch')), ['7']);
+});
+
 test('a definite refusal keeps an editable draft', async t => {
   const f = await fixture(t, 409);
   f.grant();
