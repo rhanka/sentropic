@@ -33,6 +33,11 @@ const id = 'b0000000-0000-4000-8000-000000000001';
 const raw = `https://${id}.${rawBase}`;
 const attackerUrl = `${raw}/attacker.html`;
 
+async function addFromBar(page: import('playwright-core').Page) {
+  await page.getByRole('button', { name: /Commentaires/ }).click();
+  await page.getByRole('menuitem', { name: 'Ajouter un commentaire' }).click();
+}
+
 async function openReviewPage(t: TestContext, inlineScript = '', head = '', reloadHead?: string) {
   const browser = await chromium.launch(await browserOptions(t));
   t.after(() => browser.close());
@@ -79,7 +84,7 @@ async function openReviewPage(t: TestContext, inlineScript = '', head = '', relo
   await page.goto(`${site}/p/${id}`);
   return {
     page, commentWrites,
-    arm: () => page.getByRole('button', { name: 'Add comment' }).click(),
+    arm: () => addFromBar(page),
     heading: page.frameLocator('iframe.published-page').getByRole('heading', { name: 'Published page' }),
     composer: page.getByRole('dialog', { name: 'Add comment' }),
     changeRelease: () => { releaseId = 'b0000000-0000-4000-8000-000000000002'; },
@@ -260,6 +265,7 @@ async function openCommentsProbe(t: TestContext, options: {
   anchor: PolishAnchor;
   lifecycle: 'open' | 'closed';
   commentsEnabled?: boolean;
+  canComment?: boolean;
   tall?: boolean;
   viewport?: { width: number; height: number };
   pageTitle?: string;
@@ -310,7 +316,7 @@ async function openCommentsProbe(t: TestContext, options: {
       }
       const contextRelease = options.releaseMismatch ? 'b0000000-0000-4000-8000-000000000002' : id;
       return route.fulfill({ json: {
-        releaseId: contextRelease, principal: 'camille', canComment: true, lifecycle: true,
+        releaseId: contextRelease, principal: 'camille', canComment: options.canComment ?? true, lifecycle: true,
         scope: polishScope, resource: resource(),
         bodyCodec: { format: 'text', codecId: 'plain-v1', specDigest: 'd', extensions: [] },
         attribution: { variant: 'authenticated-human', assertionClass: 'human', evidence: 'reader-consent' },
@@ -386,7 +392,7 @@ test('the composer on a block without data-anchor-id shows a human label, never 
   const { page } = await openCommentsProbe(t, { anchor: 'sel', lifecycle: 'open' });
   const paragraph = page.frameLocator('iframe.published-page').getByText('Intro paragraph');
   await paragraph.waitFor({ timeout: 30_000 });
-  await page.getByRole('button', { name: 'Add comment' }).click();
+  await addFromBar(page);
   await paragraph.click();
   const composer = page.getByRole('dialog', { name: 'Add comment' });
   await composer.getByRole('textbox').waitFor({ timeout: 15_000 });
@@ -422,6 +428,7 @@ test('a resolved thread stays reachable at desktop width after reload', { timeou
   await page.waitForTimeout(1500);
   assert.equal(await page.locator('button.st-review-pin').count(), 0);
   await page.getByRole('button', { name: /Commentaires/ }).click();
+  await page.getByRole('menuitem', { name: 'Tous les commentaires' }).click();
   await page.getByText('Great heading').waitFor({ timeout: 15_000 });
   await page.locator('button.st-review-panel__thread-card').first().click();
   const reopen = page.getByRole('button', { name: 'Reopen', exact: true }).first();
@@ -446,6 +453,7 @@ test('a resolved thread stays reachable at phone width through the header button
   await page.waitForTimeout(1500);
   assert.equal(await page.locator('button.st-review-pin').count(), 0);
   await page.getByRole('button', { name: /Commentaires/ }).click();
+  await page.getByRole('menuitem', { name: 'Tous les commentaires' }).click();
   await page.getByText('Great heading').waitFor({ timeout: 15_000 });
   await page.locator('button.st-review-panel__thread-card').first().click();
   const reopen = page.getByRole('button', { name: 'Reopen', exact: true }).first();
@@ -466,18 +474,51 @@ test('the header Commentaires button opens the comments panel', { timeout: 60_00
   await page.locator('button.st-review-pin').first().waitFor({ timeout: 30_000 });
   const button = page.getByRole('button', { name: /Commentaires/ });
   await button.waitFor({ timeout: 15_000 });
-  // One open thread: the DS badge carries the count into the button name.
+  assert.equal(await page.getByRole('button', { name: 'Add comment' }).count(), 0);
   assert.match((await button.textContent()) ?? '', /1/);
   assert.equal(await button.getAttribute('aria-expanded'), 'false');
   await button.click();
-  await page.getByText('Great heading').waitFor({ timeout: 15_000 });
   assert.equal(await button.getAttribute('aria-expanded'), 'true');
+  await page.getByRole('menuitem', { name: 'Tous les commentaires' }).click();
+  await page.getByText('Great heading').waitFor({ timeout: 15_000 });
+  assert.equal(await button.getAttribute('aria-expanded'), 'false');
 
   const { page: plain } = await openCommentsProbe(t, { anchor: 'aid', lifecycle: 'open', commentsEnabled: false });
   await plain.frameLocator('iframe.published-page').getByRole('heading', { name: 'Published page' })
     .waitFor({ timeout: 30_000 });
   await plain.waitForTimeout(1500);
   assert.equal(await plain.getByRole('button', { name: /Commentaires/ }).count(), 0);
+});
+
+test('phone comments support keyboard capture and cancellation without a floating button', async (t) => {
+  const { page } = await openCommentsProbe(t, {
+    anchor: 'aid', lifecycle: 'open', viewport: { width: 360, height: 800 },
+  });
+  await page.locator('button.st-review-pin').first().waitFor();
+  const comments = page.getByRole('button', { name: /Commentaires/ });
+  await comments.press('ArrowUp');
+  const add = page.getByRole('menuitem', { name: 'Ajouter un commentaire' });
+  assert.ok(await add.evaluate(item => item === document.activeElement));
+  await page.keyboard.press('Escape');
+  assert.ok(await comments.evaluate(item => item === document.activeElement));
+  await comments.press('ArrowUp');
+  await page.keyboard.press('Enter');
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+  assert.equal(await page.getByRole('button', { name: 'Add comment' }).count(), 0);
+  await addFromBar(page);
+  await page.frameLocator('iframe.published-page').getByRole('heading', { name: 'Published page' }).click();
+  await page.getByRole('dialog', { name: 'Add comment' }).getByRole('textbox').waitFor();
+});
+
+test('a viewer can list threads from the bar without an add action', async (t) => {
+  const { page } = await openCommentsProbe(t, { anchor: 'aid', lifecycle: 'open', canComment: false });
+  await page.locator('button.st-review-pin').first().waitFor();
+  await page.getByRole('button', { name: /Commentaires/ }).click();
+  const list = page.getByRole('menuitem', { name: 'Tous les commentaires' });
+  await list.waitFor();
+  assert.equal(await page.getByRole('menuitem', { name: 'Ajouter un commentaire' }).count(), 0);
+  await list.click();
+  await page.getByText('Great heading').waitFor();
 });
 
 test('the shared header keeps comments accessible on phone and desktop', { timeout: 120_000 }, async (t) => {
@@ -504,6 +545,7 @@ test('the shared header keeps comments accessible on phone and desktop', { timeo
     assert.equal(await page.getByText(title, { exact: true }).isVisible(), width >= 768);
   }
   await button.click();
+  await page.getByRole('menuitem', { name: 'Tous les commentaires' }).click();
   await page.getByText('Great heading').waitFor({ timeout: 15_000 });
 
   await language.click();

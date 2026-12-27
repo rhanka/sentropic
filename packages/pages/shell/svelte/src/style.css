@@ -123,6 +123,9 @@ p { margin: 0; }
   background: #fff;
 }
 .reader-review { display: grid; grid-template-rows: minmax(0, 1fr) auto; place-self: stretch; min-height: 0; }
+/* In 0.75.1 controls="none" only covers popovers. Keep panel mode and its
+   capture prompt, cancel and composer. Standalone documents have no bar. */
+.site-bar ~ .reader .reader-review .st-review-layer__flow > button:first-child { display: none; }
 .reader-error, .header-feedback {
   position: absolute;
   inset-inline: var(--st-spacing-4);

@@ -316,7 +316,7 @@ export async function startPagesFixture(t: TestContext) {
       await page.getByRole('button', { name: 'Menu', exact: true }).click();
       const menu = page.getByRole('dialog', { name: 'Menu', exact: true });
       await menu.getByRole('button', { name: 'Se déconnecter', exact: true }).waitFor();
-      assert.equal(await menu.getAttribute('aria-description'), accountName);
+      await menu.getByText(users[actor].displayName, { exact: true }).waitFor();
       await menu.getByRole('button', { name: 'Fermer', exact: true }).click();
     },
     status(origin: string, path: string) {
