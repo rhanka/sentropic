@@ -1,5 +1,5 @@
 import { enrollmentPage } from './enrollment.ts';
-import { mountRemote } from '../catalogue/index.ts';
+import { mountRemote, type RemoteOptions } from '../catalogue/index.ts';
 import type { ConnState } from '../catalogue/index.ts';
 import { readable } from '../catalogue/naming.ts';
 import type { ConnectBrowser } from '../catalogue/transport.ts';
@@ -35,6 +35,7 @@ export interface RemoteShellSessionInfo {
 export interface BootstrapRemoteShellOptions {
   readonly fetchImpl?: typeof fetch;
   readonly connect?: ConnectBrowser;
+  readonly modelSettings?: RemoteOptions['modelSettings'];
   readonly terminal?: MountTerminal;
   readonly stopIfIncarnation?: StopIfIncarnation;
   readonly stepUp?: StepUpClientPort;
@@ -800,7 +801,7 @@ function mountRemoteShell(
   } else remote = mountRemote(workspace, {
     shell,
     connect: options.connect, terminal: options.terminal, stopIfIncarnation: options.stopIfIncarnation,
-    fetchImpl: fetchFn, autoReconnect: true, schedule: options.schedule,
+    fetchImpl: fetchFn, autoReconnect: true, schedule: options.schedule, modelSettings: options.modelSettings,
     stopping: () => confirmedOn !== undefined || stops.pending !== undefined,
     onRecoverChallenge,
     onRecoverRefused,

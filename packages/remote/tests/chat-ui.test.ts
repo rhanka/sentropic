@@ -1,6 +1,7 @@
 import { openConversation } from './fixtures/ui/browser.ts';
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
+import type { ModelSettings } from '../src/ui/chat/contract.ts';
 import { mountRemote } from '../src/ui/catalogue/index.ts';
 import { QUIET_MS } from '../src/ui/chat/feed.ts';
 import { address, browserFixture, button, opened, snapshotEnd, snapshotPart, work } from './fixtures/ui/browser.ts';
@@ -15,7 +16,7 @@ const approval = { state: 'approval_required', approvalId: 'alias', displayId: '
   expiresAt: Date.now() + 60000 };
 const view = 'v'.repeat(32);
 
-async function fixture(t: TestContext, reply = 202) {
+async function fixture(t: TestContext, reply = 202, settings?: ModelSettings) {
   const f = browserFixture();
   const posts: { path: string; headers: Headers; data: any }[] = [];
   let stream: ReadableStreamDefaultController<Uint8Array>;
@@ -39,7 +40,8 @@ async function fixture(t: TestContext, reply = 202) {
       },
     }), { headers: { 'content-type': 'text/event-stream' } });
   };
-  const app = mountRemote(f.root, { ...f, fetchImpl });
+  const app = mountRemote(f.root, { ...f, fetchImpl, modelSettings: (node, share) =>
+    node === 'desk' && share.sid === work.sid ? settings : undefined });
   t.after(async () => { app.dispose(); await f.window.happyDOM.close(); });
   const [socket] = f.sockets;
   socket.ready();
@@ -64,8 +66,50 @@ async function fixture(t: TestContext, reply = 202) {
   return { ...f, app, socket, edit, input, grant, emit, posts, paint, read, card };
 }
 
+test('model and effort menus require a session action and never send draft input', async t => {
+  const picks: unknown[] = [];
+  const { root, edit, input, posts, paint, socket } = await fixture(t, 202, {
+    modelId: 'first', effortId: 'fast',
+    models: [
+      { id: 'first', label: 'First', provider: 'A', levels: [{ id: 'fast', label: 'Quick' }, { id: 'high', label: 'High' }] },
+      { id: 'second', label: 'Second', provider: 'B', levels: [{ id: 'other', label: 'Other' }] },
+    ],
+    async select(choice) {
+      picks.push(choice);
+      return choice.effort ? { status: 'refused', reason: 'Busy' } : { status: 'next' };
+    },
+  });
+  edit('keep this draft');
+  const before = socket.sent.length;
+  async function options(label: string) {
+    root.querySelector<HTMLButtonElement>('button[aria-label="' + label + '"]')!.click();
+    await paint();
+    return [...root.ownerDocument.querySelectorAll<HTMLElement>('[role=option]')];
+  }
+  const levels = await options('Effort · Quick');
+  assert.deepEqual(levels.map(item => item.textContent?.trim()), ['Quick', 'High']);
+  levels[1].click();
+  await paint();
+  assert.match(root.textContent!, /Change refused. Busy/);
+  const models = await options('Model · First');
+  assert.deepEqual(models.map(item => item.textContent?.trim()), ['First', 'Second']);
+  models[1].click();
+  await paint();
+  assert.match(root.textContent!, /Applies to the next message/);
+  assert.ok(root.querySelector('[aria-label="Model · First"]'), 'only the host can confirm a new selection');
+  assert.deepEqual(picks, [{ model: 'first', effort: 'high' }, { model: 'second' }]);
+  assert.deepEqual([input.value, posts.length, socket.sent.length], ['keep this draft', 0, before]);
+});
+
+test('unknown read-only settings show no picker', async t => {
+  const { root } = await fixture(t, 202, { models: [] });
+  assert.match(root.querySelector('.compose')!.textContent!, /Unknown/);
+  assert.equal(root.querySelector('.compose [aria-haspopup=listbox]'), null);
+});
+
 test('mobile chat keeps literal drafts through acquisition and only clears on the native receipt', async t => {
   const { root, posts, edit, input, socket, surfaces, window, emit, paint } = await fixture(t);
+  assert.equal(root.querySelector('.compose [aria-haspopup=listbox], .compose .setting'), null);
   const message = '  café 👋  ';
   const send = button(root, 'Send message');
   assert.ok(send.disabled);

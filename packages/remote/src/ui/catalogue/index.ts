@@ -1,3 +1,4 @@
+import type { ModelSettings } from '../chat/contract.ts';
 import type { CatalogueRow } from '../../catalogue/read-model.ts';
 import type { ConnStateHint } from './conn-state.ts';
 import type { StopIfIncarnation } from '../session-controls/view.ts';
@@ -45,6 +46,7 @@ export type ConnState = ConnStateHint;
 
 export interface RemoteOptions {
   shell?: ShellMount;
+  modelSettings?(nodeId: string, share: CatalogueRow): ModelSettings | undefined;
   fetchImpl?: typeof fetch;
   connect?: ConnectBrowser;
   terminal?: MountTerminal;
@@ -303,7 +305,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
       terminal: active, sid: row.sid, fetcher: options.fetchImpl ?? globalThis.fetch.bind(globalThis), draft: draft.conversation,
       metadata: () => {
         const session = catalogue.current();
-        return { title: session?.title, model: session?.model };
+        return { title: session?.title, settings: options.modelSettings?.(nodeId, row) };
       },
       agent: () => catalogue.current()?.agent ?? '',
       waiting: () => catalogue.current()?.state === 'waiting',
