@@ -386,6 +386,128 @@ test('NEW-BLOCKER-1: a stale step-up auth_time is refused even with a fresh logi
   assert.equal(result.reason, 'step-up-expired');
 });
 
+const appOrigin = 'https://preprod.remote.sent-tech.ca';
+const logoutRequest = (cookie: string): [string, RequestInit] => [
+  appOrigin + '/auth/logout',
+  { method: 'POST', headers: { origin: appOrigin, cookie: `${cookieName}=${cookie}` } },
+];
+
+function mountAuth(live: ReturnType<typeof createLiveAuth>): Hono {
+  const app = new Hono();
+  live.backend.mount(app, { path: '/auth', stepUp: { method: 'POST', path: '/auth/step-up' } });
+  return app;
+}
+
+/** In-memory durable revocation store shared across simulated processes. */
+function memoryRevocationStore() {
+  const rows = new Map<string, number>();
+  return {
+    rows,
+    async revoke(siteSessionId: string, expiresAt: number): Promise<void> {
+      rows.set(siteSessionId, Math.max(rows.get(siteSessionId) ?? 0, expiresAt));
+    },
+    async isRevoked(siteSessionId: string): Promise<boolean> {
+      const expiresAt = rows.get(siteSessionId);
+      return expiresAt !== undefined && expiresAt > nowMs;
+    },
+  };
+}
+
+test('buildSiteLoginPolicy forwards the revocation store and the public handle redacts it', () => {
+  const store = memoryRevocationStore();
+  const policy = buildSiteLoginPolicy(policyInput({ sessionRevocationStore: store, onLogout: () => {} }));
+  assert.equal(policy.sessionRevocationStore, store, 'the store reaches the library policy');
+  assert.equal(typeof policy.onLogout, 'function', 'the logout hook reaches the library policy');
+  const live = createLiveAuth(policy);
+  assert.equal('sessionRevocationStore' in live.handle.policy, false,
+    'the store must not leak through the public policy view');
+});
+
+test('durable revocation: a logout in one process refuses the cookie in a fresh process with the same keys', async () => {
+  const store = memoryRevocationStore();
+  const { cookie } = await sealedSessionCookie();
+  const first = createLiveAuth(buildSiteLoginPolicy(policyInput({ sessionRevocationStore: store })));
+  assert.ok(await first.backend.authorizeWebSocket(sessionRequest(cookie)), 'the cookie opens before logout');
+  const logout = await mountAuth(first).request(...logoutRequest(cookie));
+  assert.equal(logout.status, 303, 'logout answers through the library route');
+
+  // A fresh process: same session keys, same durable store, empty local state.
+  const second = createLiveAuth(buildSiteLoginPolicy(policyInput({ sessionRevocationStore: store })));
+  assert.equal(await second.backend.authorizeWebSocket(sessionRequest(cookie)), null,
+    'the signed-out cookie must not open a socket after restart');
+  const session = await mountAuth(second).request(appOrigin + '/auth/session', {
+    headers: { cookie: `${cookieName}=${cookie}` },
+  });
+  assert.equal(session.status, 401, 'the signed-out cookie must not read a session after restart');
+});
+
+test('store down at logout: 503, local teardown still runs, cookie kept, retry succeeds', async () => {
+  const inner = memoryRevocationStore();
+  const flaky = {
+    fail: false,
+    inner,
+    async revoke(siteSessionId: string, expiresAt: number): Promise<void> {
+      if (flaky.fail) throw new Error('revocation store down');
+      return inner.revoke(siteSessionId, expiresAt);
+    },
+    async isRevoked(siteSessionId: string): Promise<boolean> {
+      if (flaky.fail) throw new Error('revocation store down');
+      return inner.isRevoked(siteSessionId);
+    },
+  };
+  const tornDown: string[] = [];
+  const live = createLiveAuth(buildSiteLoginPolicy(policyInput({
+    sessionRevocationStore: flaky,
+    onLogout: (siteSessionId) => { tornDown.push(siteSessionId); },
+  })));
+  const { cookie } = await sealedSessionCookie();
+  assert.ok(await live.backend.authorizeWebSocket(sessionRequest(cookie)), 'claims noted before the outage');
+  assert.ok(live.claims.get('sess-live-1'));
+
+  flaky.fail = true;
+  const app = mountAuth(live);
+  const down = await app.request(...logoutRequest(cookie));
+  assert.equal(down.status, 503, 'an uncertain durable write must answer 503');
+  assert.match(await down.text(), /session_revocation_unavailable/u);
+  assert.deepEqual(tornDown, ['sess-live-1'], 'local broker teardown runs even when the store is down');
+  assert.equal(live.claims.get('sess-live-1'), undefined, 'claims are dropped even when the store is down');
+  assert.ok(!down.headers.getSetCookie().some((header) =>
+    header.startsWith(cookieName + '=') && /max-age=0/iu.test(header)),
+  'the cookie stays available for retry');
+
+  flaky.fail = false;
+  const retry = await app.request(...logoutRequest(cookie));
+  assert.equal(retry.status, 303, 'the retry persists the revocation once the store answers');
+  assert.deepEqual(tornDown, ['sess-live-1'], 'shared local teardown does not repeat on retry');
+  assert.equal(await inner.isRevoked('sess-live-1'), true, 'the retry recorded the durable revocation');
+});
+
+test('already revoked in the store: logout still runs local teardown', async () => {
+  const store = memoryRevocationStore();
+  await store.revoke('sess-live-1', nowMs + 8 * 60 * 60_000);
+  const tornDown: string[] = [];
+  const live = createLiveAuth(buildSiteLoginPolicy(policyInput({
+    sessionRevocationStore: store,
+    onLogout: (siteSessionId) => { tornDown.push(siteSessionId); },
+  })));
+  const { cookie } = await sealedSessionCookie();
+  const logout = await mountAuth(live).request(...logoutRequest(cookie));
+  assert.equal(logout.status, 303, 'a retry after a successful durable write confirms logout');
+  assert.deepEqual(tornDown, ['sess-live-1'],
+    'teardown runs for a verified cookie even when the store already says revoked');
+});
+
+test('step-up checks deny a durably revoked session after restart', async () => {
+  const store = memoryRevocationStore();
+  await store.revoke('sess-live-1', nowMs + 8 * 60 * 60_000);
+  const live = createLiveAuth(buildSiteLoginPolicy(policyInput({ sessionRevocationStore: store })));
+  const binding = { kind: 'connection', value: 'conn-1' } as const;
+  assert.equal(live.handle.isStepUpAuthorized('sess-live-1', binding), false,
+    'the synchronous check always denies with a store configured');
+  assert.equal(await live.handle.checkStepUpAuthorized('sess-live-1', binding), false,
+    'the asynchronous check consults the durable store and denies');
+});
+
 test('BLOCKER-5: session-key files hold base64 of exactly 32 bytes', () => {
   const good = Buffer.from(randomBytes(32)).toString('base64');
   assert.equal(decodeSessionKeyFile(good, 'REMOTE_SESSION_KEY_REF').length, 32);

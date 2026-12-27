@@ -17,7 +17,7 @@ const origin = preprodConfig.REMOTE_PUBLIC_ORIGIN;
 
 export const siteKeys = () => ({ ...generateKeyPairSync('ed25519'), sessionKey: randomBytes(32).toString('base64') });
 
-export async function liveRuntime(t: TestContext, env: Record<string, string> = {}, database?: { app: string; writer: string },
+export async function liveRuntime(t: Pick<TestContext, 'after'>, env: Record<string, string> = {}, database?: { app: string; writer: string },
   overrides: MondayRuntimeDeps = {}, keys = siteKeys(), previousCookie?: string) {
   const clock = overrides.clock instanceof Clock ? overrides.clock : new Clock();
   clock.advance(Date.now());
@@ -38,11 +38,16 @@ export async function liveRuntime(t: TestContext, env: Record<string, string> = 
   });
   const consumed = new Set<string>();
   const consumeOnce = async (jti: string) => !consumed.has(jti) && Boolean(consumed.add(jti));
+  const revoked = new Set<string>();
   const runtime = provider.serving(() => createMondayRemoteRuntime(config, {
     lookupApprovedKey: database ? undefined : approvedKey(config),
     useLiveAuth: true, readCredential, clock, host: '127.0.0.1', log: () => {}, termInBatchMs: 0,
     auditSink: database ? undefined : { isReady: () => true, append: async (_receipt: BrokerReceipt) => {} },
     stepUpJtiStore: database ? undefined : { consumeOnce, markConsumed: consumeOnce, isReady: () => true },
+    sessionRevocationStore: database ? undefined : {
+      async revoke(siteSessionId) { revoked.add(siteSessionId); },
+      async isRevoked(siteSessionId) { return revoked.has(siteSessionId); },
+    },
     controlStateStore: new InMemoryControlStateStore({ now: clock.now }),
     brokerGeneration: fakeClaimedBrokerGeneration(clock),
     qualifiedClock: { sample: () => ({ bootTimeMs: 1_000, utcMs: clock.now(), utcErrorBoundMs: 10 }) },

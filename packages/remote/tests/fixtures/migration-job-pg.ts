@@ -153,6 +153,7 @@ export function migrationJobFixture(suffix: keyof typeof fixtureDatabases) {
   const boundEnrollment = bind(readFileSync(new URL('enrollment.sql', sqlDir), 'utf8'));
   const boundAudit = bind(auditSchema);
   const boundIdentity = bind(readFileSync(new URL('identity-tenancy.sql', sqlDir), 'utf8'));
+  const boundRevocations = bind(readFileSync(new URL('session-revocations.sql', sqlDir), 'utf8'));
 
   function url(role?: string, database = dbName): string {
     const target = new URL(superuserUrl!);
@@ -275,6 +276,7 @@ export function migrationJobFixture(suffix: keyof typeof fixtureDatabases) {
       await client.query(boundAudit);
       await client.query(boundEnrollment);
       await client.query(boundIdentity);
+      await client.query(boundRevocations);
     });
   }
 
