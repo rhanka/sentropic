@@ -19,7 +19,8 @@ const USAGE_TEXT = `Usage: cluster-mesh <command>
   doctor                             check the folders, the service and its modules
   enable|disable|restart <module>    module: memory or messaging
   disable|restart remote             enable from a paired terminal with h2a remote autostart --confirm autostart
-  memory <command>                   commands of the memory module`;
+  memory <command>                   commands of the memory module
+  pages login|mcp|publish <path>      Pages sign-in, stdio MCP, and private local publication`;
 
 export interface LocalCliDeps {
   readonly env: Readonly<Record<string, string | undefined>>;
@@ -180,6 +181,7 @@ export async function runLocalCli(argv: readonly string[], overrides: Partial<Lo
   const [command, ...args] = argv;
   try {
     if (command === 'memory') return await deps.memory(args, deps);
+    if (command === 'pages') return await (await import('../pages/cli.js')).runPagesCli(args, deps.out, deps.err);
     if (command === 'serve' && args.length === 0) return await serve(deps);
     if (command === 'doctor' && args.length === 0) return await doctor(deps);
     if (command === 'status' && (args.length === 0 || (args.length === 1 && args[0] === '--json'))) {

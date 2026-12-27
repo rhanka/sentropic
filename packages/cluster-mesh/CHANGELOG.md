@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.55.3
+
+- Add a Pages stdio MCP bridge and restricted local site publishing with signed uploads.
+
 ## 0.55.0
 
 - New entry `./accounts`: `createAccounts` keeps the families of an app
