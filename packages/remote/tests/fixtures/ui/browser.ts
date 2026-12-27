@@ -50,7 +50,7 @@ export function browserFixture() {
   const root = window.document.createElement('main');
   window.document.body.append(root);
   const sockets: SocketFixture[] = [];
-  const surfaces: (TerminalSurface & { chunks: Uint8Array[]; disposed: boolean; focusCount: number; callbacks: TerminalCallbacks })[] = [];
+  const surfaces: (TerminalSurface & { panel: HTMLElement; chunks: Uint8Array[]; disposed: boolean; focusCount: number; callbacks: TerminalCallbacks })[] = [];
   return {
     window, root: root as unknown as HTMLElement,
     connect(handlers: BrowserHandlers) {
@@ -61,7 +61,8 @@ export function browserFixture() {
     sockets, surfaces,
     terminal(host: HTMLElement, callbacks: TerminalCallbacks) {
       const surface = {
-        callbacks, cols: 42, rows: 18, chunks: [] as Uint8Array[], disposed: false, focusCount: 0,
+        // Inspect the controller in isolation for tests with an existing lease.
+        panel: host.closest('section')!.parentElement!, callbacks, cols: 42, rows: 18, chunks: [] as Uint8Array[], disposed: false, focusCount: 0,
         write(bytes: Uint8Array, _reply: ((data: string) => void) | undefined, done: () => void) {
           this.chunks.push(bytes);
           done();

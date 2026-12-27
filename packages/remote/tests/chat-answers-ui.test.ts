@@ -18,8 +18,6 @@ const { cards, limits, unconfirmed } = examples;
 const [never, able] = [examples.capabilities.off, examples.capabilities.on].map(({ page }: any) => page.data.data);
 
 const YES = 'Autoriser une fois';
-const OTHERS = 'Voir les autres choix du poste';
-const THERE = 'Afficher le poste';
 const NOTHING = 'Rien n’est parti.';
 const SENT = 'Envoyé…';
 const APPLIED = 'Réponse transmise au poste.';
@@ -61,11 +59,11 @@ async function reading(t: TestContext, ...story: any[]) {
   return {
     ...f, text, fire,
     /** The buttons of the card. One in brackets does not answer. */
-    buttons: () => [...f.root.querySelectorAll<HTMLButtonElement>('.st-chatRequest button, #conversation button.elsewhere')]
+    buttons: () => [...f.root.querySelectorAll<HTMLButtonElement>('.st-chatRequest button')]
       .map(node => node.disabled ? '(' + node.textContent!.trim() + ')' : node.textContent!.trim()),
     said: () => text('.st-chatPermission:not(.resolved) .st-chatPermission__status, .st-chatQuestion:not(.resolved) [role=status], .st-chatQuestion [role=alert], [data-part] > p[role=status]').map(s => s!.trim()).join(' + '),
     posts: () => f.site.asked('answers'),
-    take() { button(f.root, 'Activer la saisie').click(); f.grant(); },
+    take() { button(f.surfaces[0].panel, 'Activer la saisie').click(); f.grant(); },
     pass(ms: number) { now += ms; },
     /** A finger comes down and up on one button, once the card is no longer new. */
     async tap(name: string) {
@@ -108,7 +106,7 @@ async function reading(t: TestContext, ...story: any[]) {
 }
 
 test('each card of the examples shows every field and its buttons', async (t) => {
-  const permission = [YES, 'Refuser', OTHERS];
+  const permission = [YES, 'Refuser'];
   const { content } = JSON.parse(cards.largest.record.payload.data.metadata.target);
   const shown: Record<string, [string[], string[]]> = {
     bash: [['make test SCOPE=tests/a.test.ts', 'description: Lance les tests d’un fichier', 'timeout: 120000'], permission],
@@ -117,7 +115,7 @@ test('each card of the examples shows every field and its buttons', async (t) =>
     edit: [['replace_all: true', 'Fichier: /work/project/src/a.ts', '- const a = 1;\n+ const a = 2;\n+ const b = 3;\n'], permission],
     write: [['Fichier: /work/project/src/b.ts', 'content: export const b = 1;\n'], permission],
     webFetch: [['url: https://example.com/doc?page=2', 'prompt: Donne la version actuelle'], permission],
-    question: [['Base: Quelle base pour les tests ?'], ['Répondre', 'Ne pas répondre', OTHERS]],
+    question: [['Base: Quelle base pour les tests ?'], ['Répondre', 'Ne pas répondre']],
     largest: [['Fichier: /work/project/big.txt', 'content: ' + content], permission],
   };
   const { root, tell, buttons, text } = await reading(t);
@@ -129,7 +127,7 @@ test('each card of the examples shows every field and its buttons', async (t) =>
       const value = [...arg.querySelectorAll('code')].map(part => part.textContent!.replace(/^− /, '- ')).join('\n');
       return label ? label + ': ' + value : value;
     });
-    assert.deepEqual([args, buttons()], shown[name] ?? [[], [THERE]], name);
+    assert.deepEqual([args, buttons()], shown[name] ?? [[], []], name);
     assert.equal(text('.st-chatRequest__actions[role=group]').length, shown[name] ? 1 : 0, name);
     assert.equal(root.querySelectorAll('.st-chatRequest input:checked').length, 0);
     if (name === 'question') {
@@ -145,12 +143,15 @@ test('each card of the examples shows every field and its buttons', async (t) =>
 test('one tap sends one answer, as the examples write it, and it keeps its line once the card is gone', async (t) => {
   for (const { name, card, request, replies, receipt, resolved } of examples.answers) await t.test(name, async (t) => {
     const f = await reading(t, cards[card]);
-    f.take();
     const { decision, answers } = request.body;
     const label = decision === 'allow-once' ? answers ? ['PostgreSQL', 'SQLite', 'Aucune'][answers[0].options[0]] : YES : card === 'question' ? 'Ne pas répondre' : 'Refuser';
     f.site.next.writes.push(Response.json(replies[0].body, { status: replies[0].status }));
     await f.tap(label);
-    assert.deepEqual([f.said(), f.buttons().filter((other) => !other!.startsWith('('))], [SENT, [OTHERS]], 'the choice is locked, the terminal is not');
+    assert.equal(f.posts().length, 0);
+    assert.equal(f.socket.sent.filter(row => row.t === 'term.ctl' && row.action === 'acquire').length, 1);
+    f.grant();
+    await f.wait();
+    assert.deepEqual([f.said(), f.buttons().filter((other) => !other!.startsWith('('))], [SENT, []], 'no second action while in flight');
     await f.tap(label);
     const [{ body, headers }, ...more] = f.posts();
     assert.deepEqual([body, more], [request.body, []]);
@@ -193,7 +194,7 @@ test('each reply and receipt, in any order, ends on the same words', async (t) =
       if (page) await f.tell(told(page));
       if (bootstrap) await f.back([bootstrap]);
     }
-    assert.deepEqual([f.said(), f.buttons()], [words, words === APPLIED ? [] : ['(' + YES + ')', '(Refuser)', THERE]]);
+    assert.deepEqual([f.said(), f.buttons()], [words, words === APPLIED ? [] : ['(' + YES + ')', '(Refuser)']]);
     await f.tap(YES);
     assert.equal(f.posts().length, 1);
   });
@@ -229,7 +230,7 @@ test('the buttons come back for three reasons only', async (t) => {
     f.take();
     await f.tap(card === 'question' ? 'SQLite' : YES);
     await f.tell(told(receipt.page));
-    assert.deepEqual([f.said(), f.buttons().at(-1), f.buttons().at(-2)!.startsWith('(')], [REFUSED, THERE, true]);
+    assert.deepEqual([f.said(), f.buttons()], [REFUSED, ['(' + YES + ')', '(Refuser)']]);
   });
   const cut = { then: (_: unknown, fail: (error: Error) => void) => fail(new Error('cut')) };
   for (const reply of [500, 413, Response.json({}, { status: 409 }), Response.json(null, { status: 503 }), cut]) await t.test('without a reason', async (t) => {
@@ -239,7 +240,7 @@ test('the buttons come back for three reasons only', async (t) => {
   const noWay = [404, 400, new Response('Not found', { status: 404 }), new Response('<p>Bad request</p>', { status: 400 }), Response.json({}, { status: 404 }), Response.json({ error: 'invalid' }, { status: 400 })];
   for (const reply of noWay) await t.test('the site has no way for it, or cannot read it', async (t) => {
     const f = await after(t, reply);
-    assert.deepEqual([f.first, f.buttons().at(-1), f.posts().length], [REFUSED, THERE, 1]);
+    assert.deepEqual([f.first, f.buttons(), f.posts().length], [REFUSED, ['(' + YES + ')', '(Refuser)'], 1]);
   });
   await t.test('nothing comes back', async (t) => {
     const f = await after(t, new Promise<Response>(() => {}));
@@ -276,8 +277,8 @@ test('nothing leaves for a card that is not there any more, nor after control wa
   const ways: Record<string, (f: Awaited<ReturnType<typeof reading>>) => unknown> = {
     'another card takes its place': (f) => f.tell(...turnOf(cards.edit)),
     'it is over': (f) => f.tell({ type: 'status', ...data }),
-    'the terminal is on screen': (f) => button(f.root, 'Terminal').click(),
-    'the terminal answers': (f) => button(f.root, OTHERS).click(),
+    'the page is inert': (f) => f.root.setAttribute('inert', ''),
+    'the conversation is hidden': (f) => f.root.querySelector<HTMLElement>('#conversation')!.hidden = true,
     'control is refused': (f) => f.socket.emit({ ...address, t: 'term.ctl.state', state: 'refused-held' }),
     'the link falls': (f) => f.site.cut(),
     'another link takes its place': (f) => f.link(),
@@ -287,7 +288,7 @@ test('nothing leaves for a card that is not there any more, nor after control wa
   for (const [name, happens] of Object.entries(ways)) await t.test(name, async (t) => {
     const f = await reading(t, cards.bash);
     await f.tap(YES);
-    assert.deepEqual([f.said(), f.buttons()], ['Demande de contrôle…', ['(' + YES + ')', '(Refuser)', OTHERS]]);
+    assert.deepEqual([f.said(), f.buttons()], ['Demande de contrôle…', ['(' + YES + ')', '(Refuser)']]);
     await happens(f);
     await f.wait();
     f.grant();
@@ -299,9 +300,9 @@ test('nothing leaves for a card that is not there any more, nor after control wa
 /** What the terminal has to catch up, and the next record of its program. */
 const delays: Record<string, (f: Awaited<ReturnType<typeof reading>>) => number> = {
   'the workstation refused a key'(f) {
-    button(f.root, 'Terminal').click();
+    f.surfaces[0].panel.hidden = false;
     f.surfaces[0].callbacks.key('l');
-    button(f.root, 'Conversation').click();
+    f.surfaces[0].panel.hidden = true;
     f.socket.emit({ t: 'term.in.ack', ch: 2, inSeq: 1, result: 'refused', reason: 'channel-not-ready' });
     return 1;
   },
@@ -321,7 +322,7 @@ for (const [why, happens] of Object.entries(delays)) test(`an answer given while
   f.socket.emit({ ...address, t: 'term.out', firstSeq: seq, lastSeq: seq, seg: 0, segLast: true, dataB64: 'eA==' });
   await f.wait(250);
   assert.deepEqual(f.posts(), []);
-  assert.deepEqual(now, [NOTHING + ' Attends que le terminal rattrape son retard.', [YES, 'Refuser', OTHERS]]);
+  assert.deepEqual(now, [NOTHING + ' Attends que le poste rattrape son retard.', [YES, 'Refuser']]);
 });
 
 test('a card has its buttons only while the workstation says that it takes an answer, and with a whole handle', async (t) => {
@@ -330,7 +331,9 @@ test('a card has its buttons only while the workstation says that it takes an an
   let bare = '';
   await t.test('no handle: the card that is answered in the terminal', async (t) => {
     const f = await reading(t, but(cards.bash, { approvalId: undefined }));
-    assert.deepEqual(f.buttons(), [THERE]);
+    assert.deepEqual(f.buttons(), []);
+    assert.match(f.root.textContent!, /Réponds sur ton poste\./);
+    assert.doesNotMatch(f.root.textContent!, /Voir les autres choix|Afficher le poste/);
     bare = drawn(f);
   });
   for (const more of [{ approvalId: '' }, { argsDigest: '' }]) await t.test('half a handle', async (t) => assert.equal(drawn(await reading(t, but(cards.bash, more))), bare));
@@ -353,17 +356,17 @@ test('a card has its buttons only while the workstation says that it takes an an
 
 test('nothing counts that was told to a former link: neither the word of the workstation, nor a handle', async (t) => {
   const f = await reading(t, cards.bash);
-  assert.deepEqual(f.buttons(), [YES, 'Refuser', OTHERS]);
+  assert.deepEqual(f.buttons(), [YES, 'Refuser']);
   await f.link();
-  assert.deepEqual(f.buttons(), [THERE], 'the card is on screen, and nobody says that it can be answered');
+  assert.deepEqual(f.buttons(), [], 'the card is on screen, and nobody says that it can be answered');
   await f.say({ ...able, revision: 4 });
-  assert.deepEqual(f.buttons(), [THERE], 'the site forgot its handle');
+  assert.deepEqual(f.buttons(), [], 'the site forgot its handle');
   await f.tell(...turnOf(cards.bash));
-  assert.deepEqual(f.buttons(), [YES, 'Refuser', OTHERS], 'until it gives it again, also with the same words');
+  assert.deepEqual(f.buttons(), [YES, 'Refuser'], 'until it gives it again, also with the same words');
   await f.back([], [but(cards.bash, { approvalId: 'x'.repeat(32) })]);
-  assert.deepEqual(f.buttons(), [YES, 'Refuser', OTHERS]);
+  assert.deepEqual(f.buttons(), [YES, 'Refuser']);
   await f.back([], [but(cards.bash, { approvalId: 'x'.repeat(32) })]);
-  assert.deepEqual(f.buttons(), [YES, 'Refuser', OTHERS], 'the same words, told again to the same link');
+  assert.deepEqual(f.buttons(), [YES, 'Refuser'], 'the same words, told again to the same link');
 });
 
 test('a request that is told again keeps no word of the card that was tapped', async (t) => {
@@ -375,7 +378,7 @@ test('a request that is told again keeps no word of the card that was tapped', a
     await f.tell(told(receipt.page));
     assert.equal(f.said(), APPLIED);
     await f.back([receipt.bootstrap], [but(cards.bash, more)]);
-    assert.deepEqual([f.said(), f.buttons()], ['', more.approvalId ? [YES, 'Refuser', OTHERS] : [THERE]]);
+    assert.deepEqual([f.said(), f.buttons()], ['', more.approvalId ? [YES, 'Refuser'] : []]);
     await f.tell(told(resolved.page));
     assert.deepEqual(f.text('.st-chatPermission'), [], 'also once it is over');
   });
