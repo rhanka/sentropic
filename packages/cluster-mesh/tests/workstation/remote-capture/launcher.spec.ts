@@ -100,7 +100,7 @@ it('shares and renews a launcher selection through real consent, catalogue evide
   const adapter = (await createRegistry()('muse'))!;
   const probe = await adapter.probe(servingRoot, null, signal);
   if (probe.state !== 'bound') throw new Error('Serving probe failed');
-  const catalogue = createCatalogueProjector({ ...local, readPresences: () => [], readNativeInventory });
+  const catalogue = createCatalogueProjector({ ...local, readPresences: () => [], readNativeInventory, pollIntervalMs: 10 });
   onTestFinished(() => catalogue.stopWatch());
   catalogue.startWatch(() => {});
   await expect.poll(() => catalogue.getProjection()?.rows[0]?.shareRevision).toBe(shareRevision);
