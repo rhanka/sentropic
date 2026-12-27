@@ -31,9 +31,16 @@ const EXPECTED_EXPORTS = [
 ] as const;
 
 describe('cluster-mesh workstation package surface', () => {
-  it('declares version 0.54.1 and preserves the node:sqlite engines floor', () => {
-    expect(manifest.version).toBe('0.54.1');
+  it('declares version 0.55.0 and preserves the node:sqlite engines floor', () => {
+    expect(manifest.version).toBe('0.55.0');
     expect(manifest.engines?.node).toBe('>=24.15.0 <25.0.0 || >=25.9.0');
+  });
+
+  it.each(['accounts', 'feedbacks'])('publishes the %s entry with its types', (entry) => {
+    expect(manifest.exports[`./${entry}`]).toEqual({
+      types: `./dist/${entry}/index.d.ts`,
+      import: `./dist/${entry}/index.js`,
+    });
   });
 
   it('publishes the command of the local service with its unit, its plugin and its guide', () => {
