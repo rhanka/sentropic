@@ -114,7 +114,7 @@ export function snapshotEnd(catSeq: number, nodeId: string, snapId: string, trun
   return { t: 'cat.snapshot.end', ch: 1, catSeq, nodeId, snapId, partCount: 1, totalRows: 1, truncatedRows } as const;
 }
 
-export const address = { ch: 2, sid: work.sid, incarnation: 'fixture-instance', generation: 3 };
+export const address = { ch: 2, sid: work.sid, incarnation: 'fixture-instance', generation: '3' };
 /** A program that has written nothing yet. */
 export const opened = {
   ...address, t: 'term.opened', status: 'live', latestSeq: 0, gap: false, modePrefix: '',
@@ -162,7 +162,7 @@ export async function assertCspCleanHtml(
         assert.equal(name.startsWith('on'), false, `Inline event handler attribute forbidden: ${name}`);
         assert.notEqual(name, 'style', 'Inline style attribute forbidden');
         if (name === 'href' || name === 'src' || name === 'action') {
-          const val = attr.value.trim().toLowerCase();
+          const val = (attr.value ?? '').trim().toLowerCase();
           assert.equal(val.startsWith('javascript:') || val.startsWith('data:'), false, `Unsafe URL scheme in ${name}`);
         }
       }

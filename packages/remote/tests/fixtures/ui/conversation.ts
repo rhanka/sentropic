@@ -22,7 +22,9 @@ export async function conversation(t: TestContext, { says = readOnly, story = []
   const watched = new Map<Element, () => void>();
   if (old) {
     Object.defineProperty(f.window, 'CSS', { value: { supports: () => false } });
-    f.window.ResizeObserver = function (heard: () => void) { return { observe: (node: Element) => watched.set(node, heard), disconnect() {} }; } as never;
+    Object.defineProperty(f.window, 'ResizeObserver', { value: function (heard: () => void) {
+      return { observe: (node: Element) => watched.set(node, heard), disconnect() {} };
+    } });
   }
   if (phone) f.window.matchMedia = ((query: string) => ({ matches: query.includes('coarse'), addEventListener() {}, removeEventListener() {} })) as never;
   const site = conversationSite();

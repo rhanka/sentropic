@@ -47,7 +47,7 @@
       {#if content}
         {#key locale}
           <MessageActions compact role="user" isCopied={copied} onCopy={copy}
-            labels={key => key === 'common.copy' ? labels.copy : labels.edit}
+            labels={(key: string) => key === 'common.copy' ? labels.copy : labels.edit}
             onEdit={reuse ? () => reuse?.(content) : undefined}/>
         {/key}
         <span role="status" class="st-visually-hidden">{feedback}</span>

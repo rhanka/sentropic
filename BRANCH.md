@@ -109,4 +109,5 @@
   - [x] Recheck terminal-ui with the locked DOM and conversation-head session focus with SHELL.
 - [x] Lot 7 — Show only qualified requests and confirmed answers.
   - [x] Check chat-answers-ui, chat-request and card interactions with pending and stale data.
+  - [x] Declare pending requests before dependent shortcuts and align the fixture with the broker generation type.
   - [ ] Enable grouped responses only after the reviewed server decoder lands.

@@ -27,12 +27,6 @@
     flushSync(() => { navigation = next; });
   }
   export function returnToRail(target: Shortcut) { rail?.focusItem(target); }
-  const shortcuts = $derived(navigation ? [
-    { label: navigation.portfolios, icon: Layers, mobileBar: true, phoneOnly: true, popup: 'dialog' as const,
-      onclick: () => navigation?.show('portfolios') },
-    ...(pending.length ? [{ label: navigation.activity, icon: ListChecks, mobileBar: true, phoneOnly: true, popup: 'dialog' as const,
-      indicator: navigation.waiting, onclick: () => navigation?.show('activity') }] : []),
-  ] : []);
   let pane = $state.raw<PortfolioPaneProps>();
   let panel = $state.raw<ReturnType<typeof PortfolioPane>>();
   let sections = $state(['portfolios']);
@@ -43,6 +37,12 @@
     ]);
   }
   const pending = $derived(requests(pane?.nodes ?? []));
+  const shortcuts = $derived(navigation ? [
+    { label: navigation.portfolios, icon: Layers, mobileBar: true, phoneOnly: true, popup: 'dialog' as const,
+      onclick: () => navigation?.show('portfolios') },
+    ...(pending.length ? [{ label: navigation.activity, icon: ListChecks, mobileBar: true, phoneOnly: true, popup: 'dialog' as const,
+      indicator: navigation.waiting, onclick: () => navigation?.show('activity') }] : []),
+  ] : []);
   let list: HTMLElement;
   let nodes: HTMLDivElement;
   let body: HTMLElement;
