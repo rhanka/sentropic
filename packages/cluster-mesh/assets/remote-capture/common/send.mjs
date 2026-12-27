@@ -33,7 +33,10 @@ export async function send(tool, witness) {
         let frame = JSON.stringify(message) + '\n';
         if (Buffer.byteLength(frame) > 65536) {
           if (tool !== 'muse') return finish();
-          frame = JSON.stringify({ ...message, witness: { capture_gap: true } }) + '\n';
+          const { session_id, cwd, hook_event_name, agent_id, agent_type } = witness;
+          frame = JSON.stringify({ ...message,
+            witness: { session_id, cwd, hook_event_name, agent_id, agent_type, capture_gap: true } }) + '\n';
+          if (Buffer.byteLength(frame) > 65536) return finish();
         }
         socket.removeAllListeners('data');
         socket.write(frame);
@@ -50,7 +53,7 @@ export async function forward(tool, fields) {
     for await (const chunk of process.stdin) {
       size += chunk.length;
       if (size > 65536) {
-        if (tool === 'muse') await send(tool, { capture_gap: true });
+        // The bounded stdin prefix cannot establish the event's full identity.
         return;
       }
       chunks.push(chunk);

@@ -52,15 +52,20 @@ export function launchSelection(input: {
   let turn = 0;
   let prompt: string | undefined;
 
-  function clear() {
+  function resetGrant() {
     selectedLifetime.abort();
-    active = undefined;
-    transcript = undefined;
+    selectedLifetime = new AbortController();
     spool?.close();
     spool = undefined;
     prompt = undefined;
     revision = null;
     turn = sequence = 0;
+  }
+
+  function clear() {
+    resetGrant();
+    active = undefined;
+    transcript = undefined;
   }
 
   async function current(signal: AbortSignal, observation?: { selected: MainCaptureSession | null }) {
@@ -85,10 +90,14 @@ export function launchSelection(input: {
   async function authorized(signal: AbortSignal) {
     const before = await current(signal);
     if (!before) return null;
+    const grant = selectedLifetime;
     const next = await input.authorize(before.binding, signal);
-    if (active !== before || signal.aborted) return null;
-    if (revision !== null && next !== revision) { clear(); return null; }
-    revision = next;
+    if (active !== before || signal.aborted || (grant !== selectedLifetime && next !== revision)) return null;
+    if (next !== revision) {
+      if (!next) { clear(); return null; }
+      resetGrant();
+      revision = next;
+    }
     return next ? { before, revision: next, signal: selectedLifetime.signal } : null;
   }
 
@@ -99,18 +108,19 @@ export function launchSelection(input: {
       clear();
       return;
     }
-    if (input.tool === "muse" && event.capture_gap === true) {
-      const access = await authorized(signal);
-      if (!access) return;
-      prompt = undefined;
-      await publish(access.before.binding, [{ hook_event_name: "CaptureGap" }], signal);
-      return;
-    }
     const selected = await input.observe(signal);
     if (!selected || selected.cwd !== input.binding.cwd || !await match(input.tool, selected, event)) return;
     if (signal.aborted) return;
     const prior = await current(signal, { selected });
     if (signal.aborted) return;
+    if (input.tool === "muse" && event.capture_gap === true) {
+      if (!prior) return;
+      const access = await authorized(signal);
+      if (!access || access.before !== prior || access.signal.aborted || signal.aborted) return;
+      prompt = undefined;
+      await publish(access, [{ hook_event_name: "CaptureGap" }], signal);
+      return;
+    }
     if (prior?.binding.nativeId !== selected.id) {
       clear();
       const instance = randomUUID();
@@ -121,7 +131,6 @@ export function launchSelection(input: {
         ? recordSourceKey(input.binding.root.sid, instance, fileKey!, file.path)
         : instance;
       const binding = { ...input.binding, nativeId: selected.id, sourceKey };
-      selectedLifetime = new AbortController();
       active = { binding, bootId: input.bootId, originAgentSessionId: selected.originAgentSessionId,
         ...(file && (input.tool === "gemini" || input.tool === "agy")
         ? { owner: { binding, directory: file.directory, path: file.path, fileKey, instance, hook: event } } : {}) };
@@ -130,7 +139,7 @@ export function launchSelection(input: {
     if (input.tool !== "muse") return;
     const access = await authorized(signal);
     if (!access) { prompt = undefined; return; }
-    const { binding } = access.before;
+    if (access.signal.aborted || signal.aborted) return;
     if (event.hook_event_name === "UserPromptSubmit") {
       prompt = typeof event.prompt === "string" ? screenMuseText(event.prompt) : undefined;
       return;
@@ -138,14 +147,20 @@ export function launchSelection(input: {
     const user = prompt;
     prompt = undefined;
     if (user === undefined || typeof event.last_assistant_message !== "string") return;
-    await publish(binding, [
+    await publish(access, [
       { hook_event_name: "UserPromptSubmit", prompt: user },
       { hook_event_name: "Stop", last_assistant_message: event.last_assistant_message },
     ], signal);
   }
 
-  async function publish(binding: Binding, events: Record<string, unknown>[], signal: AbortSignal) {
-    spool ??= createMuseHookSpool({ binding, verify: async check => (await authorized(check))?.before.binding === binding });
+  async function publish(access: NonNullable<Awaited<ReturnType<typeof authorized>>>,
+    events: Record<string, unknown>[], signal: AbortSignal) {
+    const { binding } = access.before;
+    if (access.signal.aborted) return;
+    spool ??= createMuseHookSpool({ binding, verify: async check => {
+      const current = await authorized(check);
+      return current?.signal === access.signal && !access.signal.aborted;
+    } });
     const pending = spool;
     const frames = events.map((event, index) => ({
       sequence: sequence + index + 1, turn: turn + 1,
