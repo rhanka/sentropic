@@ -2,6 +2,10 @@ import type { ReviewAnchor, ElementRef } from '../../../../core/src/review/ancho
 import { summary } from './shapes.js';
 
 type Translate = (fr: string, en: string) => string;
+export const limitedLabel = (t: Translate) => t(
+  'Vue limitée pour ce document. Repères indisponibles.',
+  'Limited view for this document. Anchors unavailable.');
+
 export function roleLabel(role: string, t: Translate) {
   const labels: Record<string,string> = {
     cell:t('Cellule','Cell'), columnheader:t('En-tête','Header'), rowheader:t('En-tête','Header'),

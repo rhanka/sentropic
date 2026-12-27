@@ -5,7 +5,7 @@
   import { ArrowLeft, CheckCheck, Undo2 } from '@lucide/svelte';
   import type { ReviewAnchor } from '../../../../core/src/review/anchor.ts';
   import { translate } from '../locale.ts';
-  import { describeItem } from './labels.ts';
+  import { describeItem, limitedLabel } from './labels.ts';
   import Byline from './Byline.svelte';
   import Thumbnail from './Thumbnail.svelte';
 
@@ -13,7 +13,7 @@
     thread: ReviewThread; props: ThreadPanelProps; number: number; place: string;
     orphan: boolean; back: () => void; reveal: () => void;
   } = $props();
-  const lookup = getContext<(key?: string) => { anchor: ReviewAnchor; missing: boolean } | undefined>('pages-review');
+  const lookup = getContext<(key?: string) => { anchor: ReviewAnchor; missing: boolean; limited: boolean } | undefined>('pages-review');
   const saved = $derived(lookup(thread.sectionKey));
   const labels = $derived(resolveReviewLabels(props.labels));
   const closed = $derived(thread.state === 'closed');
@@ -59,8 +59,9 @@
 {#if error}<p role="alert">{error}</p>{/if}
 <div class="scroll" bind:this={messages}>
   <div class="anchor">
-    {#if orphan || saved?.missing}<strong role="status">{$translate('Repère à revoir','Anchor needs review')}</strong>{/if}
-    <button class="location" disabled={orphan || saved?.missing} onclick={reveal}>
+    {#if saved?.limited}<strong role="status">{limitedLabel($translate)}</strong>
+    {:else if orphan || saved?.missing}<strong role="status">{$translate('Repère à revoir','Anchor needs review')}</strong>{/if}
+    <button class="location" disabled={orphan || saved?.limited || saved?.missing} onclick={reveal}>
       <span class="number">{number}</span><span>{place}</span>
     </button>
     {#if saved?.anchor.image}

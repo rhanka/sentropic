@@ -27,13 +27,13 @@ window.addEventListener('message', function bind(event) {
       if (length > 500000 || items.length >= 1000) {
         // Never project against a partial snapshot with potentially missing duplicates.
         nodes = []
-        send({type:'view',serial,items:[]})
+        send({type:'view',serial,items:[],limited:true})
         return
       }
       nodes.push(item.node)
       items.push(entry)
     }
-    send({type:'view',serial,items})
+    send({type:'view',serial,items,limited:view.limited})
   }
   function queue() {
     if (!scheduled && watching) scheduled = requestAnimationFrame(refresh)

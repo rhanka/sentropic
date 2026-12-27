@@ -1155,6 +1155,17 @@ test('a drawn column survives resize and reload, then loses its shape when a row
   await page.getByText('Check this column').waitFor();
   await polygon.waitFor();
   assert.equal(await page.locator('details').getAttribute('open'),null);
+  await frame.locator('body').evaluate(body => {
+    const excess = document.createElement('div');
+    excess.id = 'excess';
+    for (let i=0;i<1001;i++) excess.append(document.createElement('span'));
+    body.append(excess);
+  });
+  await page.locator('.anchor').getByText(/Vue limitée/).waitFor();
+  assert.equal(await page.getByText('Repère à revoir').count(),0);
+  assert.ok(await page.locator('.anchor .location').isDisabled());
+  await frame.locator('#excess').evaluate(node => node.remove());
+  await polygon.waitFor();
   await frame.getByText('Activity').evaluate(cell => cell.closest('tr')?.remove());
   await polygon.waitFor({ state: 'detached' });
   await page.getByText('Repère à revoir').waitFor();

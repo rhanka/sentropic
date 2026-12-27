@@ -92,6 +92,11 @@ test('a viewport belongs to the current watch and requires bounded elements', ()
     parseSelection(JSON.stringify({ type:'view', serial, items }),'v1',null,'rect',390,700,watch);
   const item = { ...cell, box };
   assert.equal(view(1,[item],1)?.type,'view');
+  const constrained = (limited: unknown, items: unknown[]) => parseSelection(
+    JSON.stringify({ type:'view', serial:1, limited, items }), 'v1', null, 'block',390,700,1);
+  assert.deepEqual(constrained(true,[]),{type:'view',items:[],limited:true});
+  assert.equal(constrained('yes',[]),undefined);
+  assert.equal(constrained(true,[item]),undefined);
   assert.equal(view(1,[item],null),undefined);
   assert.equal(view(1,[item],2),undefined);
   for (const bad of [null,{ ...item, html:'x' },{ ...item, box:{ ...box, top:Infinity } }]) {
