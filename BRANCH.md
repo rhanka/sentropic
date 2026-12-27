@@ -48,3 +48,4 @@
 - [x] Reuse the mockup DOM snapshot and table grid.
 - [x] Import blocks and text from 34b37c7ad7.
 - [x] Import shapes from 34b37c7ad7.
+- [x] Import preview from 34b37c7ad7.
