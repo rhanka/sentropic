@@ -57,7 +57,10 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
   const given = answers(sid, fetcher, terminal, () => ({
     requests: parent.closest('[hidden], [inert]') ? [] : asking(feed.messages).filter(feed.takes), revision: feed.capabilities?.revision,
   }), draw);
-  const log = threadView(parent, (byHand) => void feed.askOlder(byHand), answer, given.choose, surface?.thread);
+  let drawnRevision: unknown;
+  const log = threadView(parent, (byHand) => void feed.askOlder(byHand), answer, (request, value) => {
+    if (drawnRevision === feed.capabilities?.revision) given.choose(request, value);
+  }, surface?.thread);
   const actions = commands(sid, fetcher, terminal, draft, () => {
     const turn = current(feed.messages.at(-1));
     // Nobody answers what the screen does not show yet.
@@ -75,7 +78,10 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
 
   function heard(data: Fields) {
     if (data.state === 'capabilities') {
-      if (revision !== undefined && data.revision !== revision) actions.fenceRevision();
+      if (revision !== undefined && data.revision !== revision) {
+        given.keep([]);
+        actions.fenceRevision();
+      }
       revision = data.revision;
     }
     actions.reconcile(data);
@@ -114,7 +120,9 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
     // A cut is not an answer: what is on screen stays there.
     if (state !== 'connecting' && state !== 'offline') available = state === 'live';
     say(state, !messages.length);
-    log.keep(undefined, () => log.render({ messages, agent: agent(), working: turn !== undefined, older, requests, answerable, given: given.of }));
+    drawnRevision = feed.capabilities?.revision;
+    log.keep(undefined, () => log.render({ messages, agent: agent(), working: turn !== undefined, older, requests,
+      answerable, given: given.of, revision: drawnRevision }));
     panel.render(state === 'closed', !messages.length && banner.textContent !== '');
     panes(available, requests.length);
     clearTimeout(expiry);
