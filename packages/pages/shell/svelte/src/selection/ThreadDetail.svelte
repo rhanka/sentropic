@@ -100,7 +100,7 @@
   .anchor {background:var(--st-semantic-surface-subtle)}
   .location {width:100%; text-align:left; background:none; border:0; cursor:pointer; overflow-wrap:anywhere;
     color:var(--muted); padding:10px 14px; font-size:12px; line-height:1.5}
-  .location span:last-child {display:-webkit-box; -webkit-line-clamp:3; -webkit-box-orient:vertical; overflow:hidden}
+  .location span:last-child {display:-webkit-box; -webkit-line-clamp:3; line-clamp:3; -webkit-box-orient:vertical; overflow:hidden}
   strong,details {display:block; padding:0 14px 10px; color:var(--muted); overflow-wrap:anywhere}
   strong {padding-top:10px}
   summary {cursor:pointer}

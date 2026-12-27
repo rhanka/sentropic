@@ -1,6 +1,6 @@
 <script lang="ts">
   import { tick, setContext, type Snippet } from 'svelte';
-  import { encodeAnchor, type CollaborationActor } from '@sentropic/design-system-review-core';
+  import { encodeAnchor, groupCommentsIntoThreads, type CollaborationActor } from '@sentropic/design-system-review-core';
   import type { CommentLayerFrameSource } from '@sentropic/design-system-svelte';
   import type { ReviewAnchor } from '../../../../core/src/review/anchor.ts';
   import type { ReaderRow, ReaderPost } from '../reader-comments.ts';
@@ -33,7 +33,19 @@
     }
     return map;
   });
-  const active = $derived(panelOpen ? comments.find(row => row.threadId === activeId)?.reviewAnchor : undefined);
+  const threads = $derived(groupCommentsIntoThreads(comments));
+  const attached = $derived(threads.filter(row => row.anchor?.t === 'element' && row.sectionKey));
+  let hoveredId = $state<string>();
+  const selectedId = $derived(hoveredId ?? (panelOpen ? activeId : null));
+  const active = $derived(comments.find(row => row.threadId === selectedId)?.reviewAnchor);
+  setContext('pages-panel', {
+    number: (id: string) => threads.findIndex(row => row.threadId === id) + 1,
+    hover: (id?: string) => { hoveredId = id; },
+    reveal: (key?: string) => {
+      const handle = attached.findIndex(row => row.sectionKey === key);
+      if (handle >= 0 && handle < 128) (enhanced ?? source)?.reveal(handle);
+    },
+  });
   setContext("pages-review", (key?: string) => {
     const anchor = key ? anchors.get(key) : undefined;
     return anchor ? {anchor, missing: !!port && !locate(items,anchor)} : undefined;

@@ -19,11 +19,11 @@ const { metafile } = await build({
   plugins: [{
     name: 'svelte',
     setup(builder) {
-      // 0.75.1 ThreadPanel has no thread layout / selection preview slot.
-      // Wrap just its local import. The wrapper renders the published thread.
-      builder.onResolve({ filter: /^\.\/CommentThread\.svelte$/ }, ({ importer }) => {
-        if (importer.endsWith('/@sentropic/design-system-svelte/dist/ThreadPanel.svelte')) {
-          return { path: fileURLToPath(new URL('./src/selection/ReviewThread.svelte', import.meta.url)) };
+      // CommentLayer 0.75.1 has no panel slot. Keep its watch stream and
+      // lifecycle callbacks, substituting only the Pages panel.
+      builder.onResolve({ filter: /^\.\/ThreadPanel\.svelte$/ }, ({ importer }) => {
+        if (importer.endsWith('/@sentropic/design-system-svelte/dist/CommentLayer.svelte')) {
+          return { path: fileURLToPath(new URL('./src/selection/Panel.svelte', import.meta.url)) };
         }
       });
       builder.onLoad({ filter: /\.svelte$/ }, async ({ path }) => {
@@ -55,6 +55,9 @@ const { metafile } = await build({
     },
   }],
 });
+if (!metafile.outputs['dist/shell.js'].inputs['shell/svelte/src/selection/Panel.svelte']?.bytesInOutput) {
+  throw new Error('Recheck the Pages panel binding after updating the design system.');
+}
 for (const asset of ['inter-latin-wght-normal.woff2', 'Inter-LICENSE.txt']) {
   await copyFile(new URL('../../../site-header/src/fonts/' + asset, import.meta.url),
     new URL('../../dist/' + asset, import.meta.url));

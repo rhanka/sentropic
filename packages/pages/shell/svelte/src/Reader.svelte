@@ -129,8 +129,8 @@
         const saved = comments.find(c => c.target.sectionKey === key)?.reviewAnchor;
         if (saved) return describe(saved,get(translate)).slice(0,140);
       }
-      if (!anchor.aid) return get(translate)('Bloc sélectionné', 'Selected block');
-      return anchor.aid.length > 139 ? `#${anchor.aid.slice(0, 138)}…` : `#${anchor.aid}`;
+      if (anchor.aid === 'heading') return get(translate)('Titre de la page', 'Page heading');
+      return get(translate)('Bloc sélectionné', 'Selected block');
     }
     return formatAnchorLabel(anchor, 140);
   }
@@ -821,7 +821,7 @@
             <CommentLayer bind:this={layer} class="review-layer" mode={reviewMode} frame={reviewedFrame}
               anchorSource={source} {comments} {labels} target={{ kind: 'artifact', id: pageId }} artifactVersion={version}
               {currentUser} formatAnchorLabel={readerAnchorLabel}
-              canComment={canWrite} {panelOpen} composer={readerComposer}
+              canComment={canWrite} activeThreadId={activeId} {panelOpen} composer={readerComposer}
               onPanelClose={() => { panelOpen = false; activeId = null; }}
               onSelect={(threadId) => { activeId = threadId; if (threadId) panelOpen = true; }}
               onCreate={canWrite ? createComment : undefined} onReply={canWrite ? replyComment : undefined}
