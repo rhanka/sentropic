@@ -8,7 +8,7 @@ import { action } from '../session-controls/view.ts';
 import type { RecoveryChallenge } from '../step-up/port.ts';
 import { readRecoveryChallenge } from '../step-up/port.ts';
 import { openTerminal } from '../terminal/view.ts';
-import { createXterm } from '../terminal/xterm.ts';
+import { conversationParser } from '../terminal/xterm.ts';
 import type { MountTerminal } from '../terminal/xterm.ts';
 import { hasRestrictiveLatch, isRecoveryOp, readConnStateHint, resumes, serves, stoppedHere } from './conn-state.ts';
 import type { RecoveryOp } from './conn-state.ts';
@@ -84,8 +84,8 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   header.append(title, station);
   const status = Object.assign(doc.createElement('p'), { className: 'st-navShell__subtitle' });
   status.setAttribute('role', 'status');
+  // Use the shared channel controller off the page. Only the conversation mounts here.
   const detail = doc.createElement('div');
-  detail.id = 'terminal-panel';
   detail.hidden = true;
   const renew = () => { connectSocket(true, Boolean(options.autoReconnect)); };
   const reconnect = action(list, 'link.reconnect', renew);
@@ -96,24 +96,15 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   const empty = sessionEmptyState(doc);
   const bar = Object.assign(doc.createElement('div'), { slot: 'header-actions', className: 'st-filterBar', hidden: true });
   const caption = doc.createElement('strong');
-  const toolbar = Object.assign(doc.createElement('div'), { className: 'st-filterBar' });
-  // The one place that says the state of the open session, whatever is shown under it.
-  const feedback = doc.createElement('small');
-  feedback.setAttribute('role', 'status');
-  const clock = doc.createElement('small');
-  const work = Object.assign(doc.createElement('div'), { className: 'remote-work' });
-  const said = Object.assign(doc.createElement('div'), { className: 'remote-state' });
-  said.append(work, feedback, ' ', clock);
+  const work = Object.assign(doc.createElement('span'), { className: 'remote-work' });
   const about = Object.assign(doc.createElement('div'), { className: 'remote-name' });
-  about.append(caption, said);
+  about.append(caption, work);
   mainPanel.prepend(empty.panel, bar);
-  mainPanel.append(detail);
   Object.assign(workspace, {
     layout: 'embedded', controlled: true, mainId: mainPanel.id, compactBreakpoint: 768, className: 'st-appShell__body',
   });
   list.slot = 'side-pane';
   empty.panel.slot = 'empty';
-  detail.slot = 'terminal';
 
   let connection: BrowserTransport | undefined;
   // The recoveries asked for on this connection and not answered yet, oldest first.
@@ -208,19 +199,11 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     mainPanel.inert = drawer && !isWide();
     header.hidden = !station.textContent || drawer;
     const session = catalogue.current();
-    const state = active?.snapshot();
-    const quietChat = detail.hidden && available && hint?.controlFromSiteSession === true && serves(hint);
-    // Above the conversation, what the session does, as long as its terminal says nothing but who has control.
-    const doing = detail.hidden && state?.resting && session?.state !== 'unknown' ? session?.state : undefined;
+    const doing = session?.state;
     const label = doing ? statusLabels(doc)[doing] : '';
-    // The sign of a session at work moves: it is drawn once.
-    if (work.textContent !== label) {
-      work.replaceChildren(...doing ? [sign(doc, statusTones[doing], statusSigns[doing]), Object.assign(doc.createElement('span'), { textContent: label })] : []);
+    if (work.firstElementChild?.getAttribute('aria-label') !== label) {
+      work.replaceChildren(...doing ? [sign(doc, statusTones[doing], statusSigns[doing], label)] : []);
     }
-    feedback.classList.toggle('st-visually-hidden', doing !== undefined && !quietChat);
-    // Beside its conversation a phone shows only the ways out of this bar. Here they are all of its buttons.
-    const words = !quietChat && !state?.resting ? state?.status ?? '' : '';
-    if (feedback.textContent !== words) feedback.textContent = words;
     caption.textContent = caption.title = session?.title ?? '';
     active?.renamed();
     Object.assign(workspace, { activePane: 'conversation', sidePaneOpen: !list.hidden,
@@ -285,14 +268,13 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     const current = activeRow = { row, ch, nodeId, sid: row.sid };
     catalogue.setActive({ nodeId, row });
     const draft = drafts.of(nodeId, row);
-    detail.hidden = false;
     active = openTerminal(detail, {
       ch, nodeId, sid: row.sid, title: () => catalogue.current()?.title ?? '', send, draft: draft.terminal,
       nextChannel: () => current.ch = nextChannel++,
-      terminal: options.terminal ?? createXterm, stopIfIncarnation: options.stopIfIncarnation,
-      close: closeTerminal, reconnect: renew, clock, forget: () => drafts.forget(nodeId, row.sid),
+      terminal: options.terminal ?? conversationParser, stopIfIncarnation: options.stopIfIncarnation,
+      close: closeTerminal, reconnect: renew, forget: () => drafts.forget(nodeId, row.sid),
       reopen: () => open(nodeId, catalogue.row(nodeId, row.sid) ?? row),
-      getConnState: () => lastConnState, away: () => catalogue.away(nodeId), toolbar,
+      getConnState: () => lastConnState, away: () => catalogue.away(nodeId),
       absence: () => absence(nodeId),
       focusChat() {
         if (!conversation.hidden && available) chat?.focus();
@@ -326,12 +308,10 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     chat = undefined;
     available = drawer = phoneClosed = false;
     pending = 0;
-    toolbar.replaceChildren();
     if (ready) active?.release();
     active?.dispose();
     active = undefined;
     catalogue.setActive(undefined);
-    detail.hidden = true;
     syncPane();
     if (ready && row) send({ t: 'term.close', ch: row.ch, sid: row.sid });
     if (row && !catalogue.focus(row.nodeId, row.sid)) title.focus();
