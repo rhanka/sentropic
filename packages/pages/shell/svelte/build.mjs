@@ -48,6 +48,10 @@ const { metafile } = await build({
     },
   }],
 });
+for (const asset of ['inter-latin-wght-normal.woff2', 'Inter-LICENSE.txt']) {
+  await copyFile(new URL('../../../site-header/src/fonts/' + asset, import.meta.url),
+    new URL('../../dist/' + asset, import.meta.url));
+}
 for (const asset of ['SENT-logo-squared.svg', 'favicon.ico']) {
   await copyFile(new URL('./assets/' + asset, import.meta.url), new URL('../../dist/' + asset, import.meta.url));
 }
@@ -59,11 +63,12 @@ const componentImports = Object.keys(metafile.outputs['dist/shell.js'].inputs)
 await build({
   absWorkingDir: app,
   stdin: {
-    contents: [...componentImports, '@import "../site-header/src/phone-menu.css";', '@import "./shell/svelte/src/style.css";'].join('\n'),
+    contents: [...componentImports, '@import "../site-header/src/phone-menu.css";', '@import "../site-header/src/bar.css";', '@import "./shell/svelte/src/style.css";'].join('\n'),
     loader: 'css',
     resolveDir: app,
   },
   outfile: 'dist/shell.css',
+  external: ['/inter-latin-wght-normal.woff2'],
   bundle: true,
   plugins: [{
     name: 'svelte-css',

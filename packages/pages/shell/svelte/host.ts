@@ -7,6 +7,8 @@ const assets = new Map([
   ['/shell.js', 'text/javascript; charset=utf-8'],
   ['/favicon.ico', 'image/x-icon'],
   ['/shell.css', 'text/css; charset=utf-8'],
+  ['/inter-latin-wght-normal.woff2', 'font/woff2'],
+  ['/Inter-LICENSE.txt', 'text/plain; charset=utf-8'],
   ['/SENT-logo-squared.svg', 'image/svg+xml'],
 ]);
 
@@ -14,7 +16,7 @@ export function createShell(siteOrigin: string, rawBase: string, mode: 'pg0' | '
   const site = new URL(siteOrigin);
   const rawHost = mode === 'v0' ? site.host : `${rawBase}${site.port ? ':' + site.port : ''}`;
   const rawOrigin = (id: string) => `https://${id}.${rawHost}`;
-  const csp = (id?: string) => `default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; frame-src ${id ? rawOrigin(id) : "'none'"}; frame-ancestors 'none'; base-uri 'none'; form-action 'self'`;
+  const csp = (id?: string) => `default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self'; connect-src 'self'; frame-src ${id ? rawOrigin(id) : "'none'"}; frame-ancestors 'none'; base-uri 'none'; form-action 'self'`;
 
   function artifactId(host = ''): string | undefined {
     const suffix = '.' + site.host;
