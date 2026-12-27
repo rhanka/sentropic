@@ -137,6 +137,71 @@ test('should classify root lock changes as root lock/toolchain', () => {
   assert.equal(verdict.kind, 'root-lock-toolchain');
 });
 
+test('should recognize standalone locks only when the registered owner validates them', () => {
+  for (const slug of ['remote', 'pages']) {
+    const file = `packages/${slug}/package-lock.json`;
+    const manifest = { ...lib(slug, '0.1.0'), private: true };
+    const packages = [{ slug, published: manifest, candidate: manifest }];
+    assert.equal(classifyFileArea(file), 'package-support');
+    assert.equal(isPackageSupportFile(file, slug), true);
+    assert.equal(classifyCompatibility({ files: [file], packages }).kind, 'internal-fix');
+    const boundaries = { components: [{ slug, kind: 'library', private: true,
+      validation: null, validationLocks: ['standalone'] }], boundaries: [] };
+    assert.equal(classifyCompatibility({ files: [file], packages, boundaries }).kind, 'unknown');
+  }
+  for (const file of ['packages/comments/package-lock.json', 'packages/unregistered/package-lock.json',
+    'packages/mcp-connector-airtable/package-lock.json', 'packages/remote/tools/package-lock.json']) {
+    assert.equal(classifyCompatibility({ files: [file] }).kind, 'unknown', file);
+  }
+});
+
+test('should narrow a root lock diff only for an isolated, private, validated workspace entry', () => {
+  const dir = 'packages/remote';
+  const manifest = { ...lib('remote', '0.1.0'), private: true };
+  const packages = [{ slug: 'remote', published: manifest, candidate: manifest }];
+  const graph = { workspaceDirs: [dir, 'api', 'ui'], consumers: new Map() };
+  const base = { lockfileVersion: 3, packages: { '': {}, [dir]: { dependencies: { hono: '4.9.0' } } } };
+  const head = { ...base, packages: { ...base.packages, [dir]: { dependencies: { hono: '4.9.1' } } } };
+  const rootLock = { base, head, graph };
+  const input = { files: ['package-lock.json'], packages, rootLock };
+  const scoped = classifyCompatibility(input);
+  assert.equal(scoped.kind, 'internal-fix');
+  assert.equal(scoped.rootLockOwner, 'remote');
+  for (const other of ['packages/remote/package-lock.json', 'packages/remote/src/main.ts']) {
+    assert.equal(classifyCompatibility({ ...input, files: [...input.files, other] }).kind, 'internal-fix');
+  }
+  for (const other of ['package.json', 'scripts/ci/check.mjs', 'ui/src/app.ts', 'packages/unregistered/src/index.ts']) {
+    assert.equal(classifyCompatibility({ ...input, files: [...input.files, other] }).kind, 'root-lock-toolchain', other);
+  }
+  assert.equal(classifyCompatibility({ ...input, files: [...input.files, 'packages/remote/unknown.bin'] }).kind, 'unknown');
+  assert.equal(classifyCompatibility({ ...input, packages: [] }).kind, 'root-lock-toolchain');
+  assert.equal(classifyCompatibility({ ...input,
+    packages: [{ ...packages[0], candidate: lib('remote', '0.1.0') }] }).kind, 'root-lock-toolchain');
+  for (const changed of [
+    { ...head, lockfileVersion: 2 },
+    { ...head, packages: { ...head.packages, '': { dependencies: { hono: '4.9.1' } } } },
+    { ...head, packages: { ...head.packages, 'node_modules/hono': { version: '4.9.1' } } },
+    { ...head, packages: { ...head.packages, api: { version: '0.1.0' } } },
+    { ...head, packages: { '': {} } },
+    base,
+    null,
+  ]) {
+    assert.equal(classifyCompatibility({ ...input, rootLock: { ...rootLock, head: changed } }).kind,
+      'root-lock-toolchain', JSON.stringify(changed));
+  }
+  for (const appDir of ['api', 'ui']) {
+    const consumers = new Map([[dir, new Set([appDir])]]);
+    assert.equal(classifyCompatibility({ ...input, rootLock: { ...rootLock, graph: { ...graph, consumers } } }).kind,
+      'root-lock-toolchain', appDir);
+    const link = { resolved: dir, link: true };
+    const baseWithConsumer = { ...base, packages: { ...base.packages,
+      'node_modules/@sentropic/remote': link, [appDir]: { dependencies: { '@sentropic/remote': '*' } } } };
+    const headWithConsumer = { ...head, packages: { ...baseWithConsumer.packages, [dir]: head.packages[dir] } };
+    assert.equal(classifyCompatibility({ ...input,
+      rootLock: { ...rootLock, base: baseWithConsumer, head: headWithConsumer } }).kind, 'root-lock-toolchain', appDir);
+  }
+});
+
 test('should classify api, deployment runtime and security paths as runtime/security', () => {
   for (const file of ['api/src/routes/x.ts', 'deploy/idp-sync/run.mjs', '.security/audit-allowlist.json']) {
     const verdict = classifyCompatibility({ files: [file], packages: [] });

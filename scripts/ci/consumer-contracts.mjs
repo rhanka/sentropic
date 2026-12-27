@@ -10,6 +10,7 @@ import { createRequire } from 'node:module';
 import fs from 'node:fs';
 import path from 'node:path';
 import { workflowExpected } from './ci-expected-results.mjs';
+import { buildGraph, expandWorkspaces, readJson } from './ci-affected-set-graph.mjs';
 
 const isPlainObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 
@@ -18,6 +19,20 @@ const loadYaml = () => {
   if (!toolDir) throw new Error('CI_EXPECTED_TOOL_DIR is not set: pinned yaml is unavailable');
   return createRequire(path.join(toolDir, 'package.json'))('yaml');
 };
+
+function readRootLockEvidence(filesFile) {
+  if (!filesFile) return null;
+  // consumer-contracts-verify archives the base lock beside the file list.
+  try {
+    const base = readJson(path.join(path.dirname(filesFile), 'base/package-lock.json'));
+    const head = readJson('package-lock.json');
+    const root = process.cwd();
+    const graph = buildGraph(root, expandWorkspaces(readJson('package.json').workspaces, root));
+    return { base, head, graph };
+  } catch {
+    return null; // Missing or unreadable evidence keeps the full requirement.
+  }
+}
 
 // Proves the live workflow actually selects every consumer the change
 // requires. Unknown evidence, an unselected required job, an unwired test or
@@ -304,11 +319,12 @@ if (process.argv[1] && import.meta.url.endsWith('/consumer-contracts.mjs') && pr
     const changes = JSON.parse(read('--changes') ?? process.env.VERIFY_CHANGES_JSON ?? '{}');
     const tuplesRaw = read('--tuples') ?? (read('--tuples-file') === undefined
       ? undefined : fs.readFileSync(read('--tuples-file'), 'utf8'));
-    const { kind, reasons } = classifyCompatibility({ files, packages, boundaries });
+    const rootLock = files.includes('package-lock.json') ? readRootLockEvidence(read('--files-file')) : null;
+    const { kind, reasons, rootLockOwner } = classifyCompatibility({ files, packages, boundaries, rootLock });
     const slugs = packages
-      .filter((entry) => files.some((file) => file === `packages/${entry.slug}/package.json`
+      .filter((entry) => entry.slug === rootLockOwner || files.some((file) => file === `packages/${entry.slug}/package.json`
         || file.startsWith(`packages/${entry.slug}/src/`)
-        || isPackageSupportFile(file, entry.slug)
+        || isPackageSupportFile(file, entry.slug, boundaries)
         || file === `${entry.slug}/package.json` || file === `apps/${entry.slug}/package.json`)
         || JSON.stringify(entry.published ?? null) !== JSON.stringify(entry.candidate ?? null))
       .map((entry) => entry.slug);

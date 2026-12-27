@@ -8,6 +8,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { computeLanes } from './ci-affected-set-lanes.mjs';
+import { selectAffected } from './ci-affected-set.mjs';
 import { classifyCompatibility } from './compatibility-classifier.mjs';
 import {
   contractTestsFor,
@@ -425,4 +426,57 @@ test('should require only the owning validation for a private zero-edge package'
     workflow, changes: { remote: 'false', api: 'false' } });
   assert.equal(missing.ok, false);
   assert.ok(missing.problems.some((p) => p.includes('validate-remote') && p.includes('not selected')));
+});
+
+test('should verify standalone locks against dispatch and reject a missing owning job', () => {
+  for (const slug of ['pages', 'remote']) {
+    const dir = `packages/${slug}`;
+    const files = [`${dir}/package-lock.json`];
+    const graph = { workspaceDirs: [dir], consumers: new Map() };
+    const manifest = { name: `@sentropic/${slug}`, version: '0.1.0', private: true };
+    const packages = [{ slug, published: manifest, candidate: manifest }];
+    const { kind } = classifyCompatibility({ files, packages, boundaries });
+    const changes = computeLanes(selectAffected({ graph, changedFiles: files }), { boundaries });
+    const job = `validate-${slug}`;
+    const workflow = { jobs: { changes: {}, 'ci-gate': { needs: [job] },
+      [job]: { if: `needs.changes.outputs.${slug} == 'true'` } } };
+    const input = { kind, slugs: [slug], boundaries, workflow, changes };
+    const verdict = verifyDispatch(input);
+    assert.equal(verdict.ok, true, verdict.problems.join('\n'));
+    assert.deepEqual(jobs(verdict), [`validate-${slug}`]);
+    const missed = verifyDispatch({ ...input, changes: { ...changes, [slug]: 'false' } });
+    assert.equal(missed.ok, false);
+    assert.ok(missed.problems.includes(`required consumer validate-${slug} is not selected for this change`));
+  }
+});
+
+test('should retain required app jobs when a root lock diff reaches app dependencies', () => {
+  const integration = { 'test-api-unit-integration': 'api', 'test-api-sut': 'api', 'test-ui': 'ui' };
+  const gates = { 'validate-remote': 'remote', ...integration };
+  const workflow = { jobs: { changes: {}, 'ci-gate': { needs: Object.keys(gates) },
+    ...Object.fromEntries(Object.entries(gates).map(([job, flag]) =>
+      [job, { if: `needs.changes.outputs.${flag} == 'true'` }])) } };
+  const dir = 'packages/remote';
+  const files = ['package-lock.json'];
+  const graph = { workspaceDirs: [dir, 'api', 'ui'], consumers: new Map() };
+  const manifest = { name: '@sentropic/remote', version: '0.1.0', private: true };
+  const packages = [{ slug: 'remote', published: manifest, candidate: manifest }];
+  const base = { packages: { '': {}, [dir]: { version: '0.1.0' } } };
+  const head = { packages: { ...base.packages, [dir]: { version: '0.1.1' } } };
+  const scoped = classifyCompatibility({ files, packages, boundaries, rootLock: { base, head, graph } });
+  const changes = computeLanes(selectAffected({ graph, changedFiles: files, baseLock: base, headLock: head }),
+    { boundaries });
+  const input = { slugs: [scoped.rootLockOwner], boundaries, workflow, changes };
+  const narrow = verifyDispatch({ ...input, kind: scoped.kind });
+  assert.deepEqual(jobs(narrow), ['validate-remote']);
+  assert.equal(narrow.ok, true);
+
+  const appGraph = { ...graph, consumers: new Map([[dir, new Set(['api', 'ui'])]]) };
+  const full = classifyCompatibility({ files, packages, boundaries, rootLock: { base, head, graph: appGraph } });
+  const verdict = verifyDispatch({ ...input, kind: full.kind });
+  assert.equal(verdict.selection, 'full');
+  assert.equal(verdict.ok, false);
+  for (const job of Object.keys(integration)) {
+    assert.ok(verdict.problems.includes(`required consumer ${job} is not selected for this change`));
+  }
 });
