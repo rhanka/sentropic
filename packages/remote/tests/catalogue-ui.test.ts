@@ -353,6 +353,13 @@ test('Decisions opens only shared waiting sessions and folds on the last resolut
   const decisions = () => [...f.root.querySelectorAll<HTMLButtonElement>('.remote-request')];
   assert.equal(decisions().length, 1);
   assert.match(decisions()[0].textContent!, /Build review/);
+  f.root.querySelector<HTMLButtonElement>('button.search')!.click();
+  await f.window.happyDOM.waitUntilComplete();
+  const search = f.root.querySelector<HTMLInputElement>('input[type=search]')!;
+  search.value = 'no such session';
+  search.dispatchEvent(new f.window.Event('input', { bubbles: true }));
+  assert.equal(f.root.querySelector('[data-session-id]'), null);
+  assert.equal(decisions().length, 1);
   decisions()[0].click();
   assert.equal(socket.sent.filter(frame => frame.t === 'term.open' && frame.sid === work.sid).length, 1);
   socket.emit({ t: 'cat.delta', ch: 1, catSeq: 3, nodeId: 'desk', upserts: [work], removes: [] });

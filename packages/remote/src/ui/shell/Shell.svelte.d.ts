@@ -4,7 +4,7 @@ import type { Locale } from '../i18n/text.ts';
 
 import type { SharedHeaderProps, HeaderControls } from '../../../../site-header/src/SharedHeader.svelte.js';
 
-import type { PortfolioPaneProps } from '@sentropic/chat-ui/pane';
+import type { PaneItem, PortfolioPaneProps } from '@sentropic/chat-ui/pane';
 
 export type Shortcut = 'portfolios' | 'activity' | 'search';
 export interface Navigation {
@@ -30,7 +30,7 @@ interface ShellRegions {
 export interface ShellControls {
   navigate(next: Navigation): void;
   returnToRail(target: Shortcut): void;
-  setPane(props?: PortfolioPaneProps): void;
+  setPane(props?: PortfolioPaneProps, visible?: PaneItem[]): void;
   focusSection(target: 'portfolios' | 'activity' | 'search'): Promise<void> | undefined;
   header(): HeaderControls | undefined;
   setHeader(props: SharedHeaderProps): void;

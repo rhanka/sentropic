@@ -64,7 +64,7 @@ export function sessionPane(host: HTMLElement, open: (key: string) => void,
       props = { ...props, ...patch };
       const nodes = filter(props.nodes);
       shell.setPane({ ...props, nodes, expanded: expanded(), showInactive: inactive,
-        emptyLabel: !nodes.length && props.nodes.length ? t(doc, 'pane.noMatch') : props.emptyLabel });
+        emptyLabel: !nodes.length && props.nodes.length ? t(doc, 'pane.noMatch') : props.emptyLabel }, props.nodes);
     },
   };
   let props: PortfolioPaneProps = {
