@@ -321,8 +321,8 @@ it.each(['request', 'state'])('publishes once asked, with %s first, refreshes an
 
 it('waits for a same-revision reader, respects the lease and never reuses a previous request', async () => {
   const h = host();
-  const since = h.now();
   h.ask();
+  const since = h.now();
   h.permission();
   h.state();
   await h.advance(0);

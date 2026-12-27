@@ -9,7 +9,7 @@ import { host } from './plugin-host.js';
 
 const examples = JSON.parse(readFileSync(new URL('../../fixtures/ANSWER-EXAMPLES.json', import.meta.url), 'utf8'));
 
-async function trial(card = 'bash', why = '', earlier = {}, claude?: FakeClaude) {
+async function terminalHost(card = 'bash', why = '', earlier = {}, claude?: FakeClaude) {
   const h = host(-1, false, claude && join(claude.env.HOME, '.config'));
   if (!claude) h.ask(true);
   if (why === 'paused') writeFileSync(join(h.dir, 'answers.off'), '');
@@ -37,18 +37,126 @@ async function trial(card = 'bash', why = '', earlier = {}, claude?: FakeClaude)
   const ask = () => h.permission({ tool_name: tool, tool_input: input, cwd: root,
     ...(why === 'agent' ? { agent_id: 'child' } : {}), ...(why === 'mcp' ? { mcp_server: 'demo' } : {}) },
     Promise.resolve(earlier), terminal.signal);
+  const advance = async () => { for (let i = 0; i < 8; i++) await h.advance(125); };
+  const answer = (file: object, id: string) => writeFileSync(h.file(id + '.answer'),
+    JSON.stringify({ ...file, id }), { mode: 0o600 });
+  return { h, advance, answer, run, ask, root, terminal };
+}
+
+async function trial(card = 'bash', why = '', earlier = {}, claude?: FakeClaude) {
+  const context = await terminalHost(card, why, earlier, claude);
+  const { h, ask, advance } = context;
   ask();
   if (why === 'two') ask();
   const result = h.reply();
   claude?.setSession({ status: 'waiting', statusUpdatedAt: h.now(), waitingFor: 'input needed' });
   h.state();
   await vi.waitFor(() => expect(existsSync(h.file('ask'))).toBe(true), { interval: 5 });
-  const advance = async () => { for (let i = 0; i < 8; i++) await h.advance(125); };
   if (!claude) await advance();
-  const answer = (file: object, id: string) => writeFileSync(h.file(id + '.answer'),
-    JSON.stringify({ ...file, id }), { mode: 0o600 });
-  return { h, result, advance, answer, run, ask, root, terminal };
+  return { ...context, result };
 }
+
+it.each([1, 2].flatMap(stall => [true, false].map(waitFirst => ({ stall, waitFirst }))))(
+  'counts both requests while marker read $stall is stalled (wait first = $waitFirst)', async ({ stall, waitFirst }) => {
+    const { h, ask, answer } = await terminalHost();
+    const { id } = examples.cards.bash.ask.asks[0];
+    const allow = examples.answers[0].file.content;
+    const uuid = vi.spyOn(crypto, 'randomUUID').mockReturnValue(id);
+    let release!: () => void;
+    const barrier = new Promise<void>(resolve => { release = resolve; });
+    const read = h.engine.fs.read;
+    let calls = 0, paused = false;
+    h.engine.fs.read = async path => {
+      if (path === h.file('want') && ++calls === stall) {
+        paused = true;
+        await barrier;
+      }
+      return read(path);
+    };
+    try {
+      if (waitFirst) h.state();
+      ask();
+      const first = h.reply();
+      ask();
+      const second = h.reply();
+      if (!waitFirst) h.state();
+      await h.advance(0);
+      expect(paused).toBe(true);
+      answer(allow, id);
+      await h.advance(100);
+      expect(await Promise.all([first, second])).toEqual([{}, {}]);
+      expect(existsSync(h.file('ask'))).toBe(false);
+      expect(existsSync(h.file(id + '.taken'))).toBe(false);
+      expect(uuid).not.toHaveBeenCalled();
+    } finally { release(); uuid.mockRestore(); }
+    await h.advance(100);
+    expect(h.read('ask').asks.map((r: { id?: string }) => r.id)).toEqual([undefined, undefined]);
+    expect(existsSync(h.file(id + '.taken'))).toBe(false);
+    h.state('busy');
+    ask();
+    h.state();
+    await until(() => existsSync(h.file('ask')) && !!h.read('ask').asks[0].id);
+    const fresh = h.read('ask').asks[0].id;
+    expect(fresh).not.toBe(id);
+    answer(allow, fresh);
+    await h.advance(100);
+    expect(await h.reply()).toEqual({ decision: { behavior: 'allow' } });
+    expect(existsSync(h.file(fresh + '.taken'))).toBe(true);
+  });
+
+it('revokes an outstanding ID before a second dispatch can read the marker', async () => {
+  const { h, ask, result, answer } = await trial();
+  const { id } = h.read('ask').asks[0];
+  answer(examples.answers[0].file.content, id);
+  let release!: () => void;
+  const barrier = new Promise<void>(resolve => { release = resolve; });
+  const read = h.engine.fs.read;
+  let paused = false;
+  h.engine.fs.read = async path => {
+    if (path === h.file('want')) { paused = true; await barrier; }
+    return read(path);
+  };
+  try {
+    ask();
+    await h.advance(100);
+    expect(paused).toBe(true);
+    expect(await Promise.all([result, h.reply()])).toEqual([{}, {}]);
+    expect(existsSync(h.file('ask'))).toBe(false);
+    expect(existsSync(h.file(id + '.taken'))).toBe(false);
+  } finally { release(); }
+  await h.advance(100);
+  expect(h.read('ask').asks.every((r: { id?: string }) => !r.id)).toBe(true);
+  expect(existsSync(h.file(id + '.answer'))).toBe(true);
+});
+
+it.each(['prior decision', 'abort', 'reset', 'session end'])(
+  'releases the native result on %s during a stalled first lookup', async why => {
+    const prior = why === 'prior decision' ? { decision: { behavior: 'deny' } } : {};
+    const { h, ask, terminal } = await terminalHost('bash', '', prior);
+    const read = h.engine.fs.read;
+    let paused = false, release!: () => void;
+    const barrier = new Promise<void>(resolve => { release = resolve; });
+    h.engine.fs.read = async path => {
+      paused = true;
+      await barrier;
+      return read(path);
+    };
+    try {
+      expect(ask().received).toEqual([true]);
+      h.state();
+      await h.advance(0);
+      expect(paused).toBe(true);
+      if (why === 'abort') terminal.abort();
+      if (why === 'reset') h.state('idle');
+      if (why === 'session end') expect(h.fire('session.end', {}).unchanged).toBe(true);
+      expect(await h.reply()).toEqual(prior);
+    } finally { release(); }
+    await h.advance(0);
+    if (why === 'reset' || why === 'session end') {
+      expect(h.calls).not.toContain('tool_name');
+      expect(existsSync(h.file('ask'))).toBe(false);
+    } else expect(h.read('ask').asks[0].id).toBeUndefined();
+  });
 
 it('each answer of the examples gives Claude its decision', async () => {
   for (const { card, file, claude } of examples.answers) {
