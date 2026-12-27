@@ -1,14 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { EventEmitter } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { delimiter, join } from 'node:path';
 import { PassThrough } from 'node:stream';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import {
-  captureCentralAttachment,
-  parseCentralAttachment,
-} from '../../src/workstation/local/h2a/runtime/mcp-central-context.js';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { captureCentralAttachment, parseCentralAttachment } from '../../src/workstation/local/h2a/runtime/mcp-central-context.js';
+import { centralDaemonEnvironment } from '../../src/workstation/local/h2a/runtime/mcp-central-start.js';
 import { createMcpRunExecutor } from '../../src/workstation/local/h2a/runtime/mcp/server.js';
 import type { H2aRunRequest } from '../../src/workstation/local/h2a/runtime/mcp/agent-launch.js';
 import { isSystemTempPath, pathWithin, scopedLaunchEnv } from '../../src/workstation/local/h2a/runtime/scoped-temp.mjs';
@@ -35,50 +33,30 @@ vi.mock('../../src/workstation/local/h2a/runtime/governance/vibe-delegation.js',
 }));
 
 let fixture: string;
-let executableRoot: string;
 let workspace: string;
 let home: string;
-let daemonBin: string;
-let requesterBin: string;
 let daemonEnv: NodeJS.ProcessEnv;
 
-function executable(dir: string, name: string) {
-  mkdirSync(dir, { recursive: true });
-  // /dev/shm is often mounted noexec, even when a fixture has the executable bit.
-  const target = join(mkdtempSync(join(executableRoot, 'bin-')), name);
-  writeFileSync(target, '#!/bin/sh\nexit 0\n', { mode: 0o700 });
-  symlinkSync(target, join(dir, name));
-}
-
-function attachmentPath(path?: string) {
-  const attachment = captureCentralAttachment(fixture, workspace, { host: 'claude' }, {
-    CLAUDE_CODE_SESSION_ID: 'fixture-session', ...(path === undefined ? {} : { PATH: path }),
+function run(profile: H2aRunRequest['profile'], headless = false) {
+  return createMcpRunExecutor(fixture, daemonEnv, workspace, true)({
+    profile, workspace, name: 'fixture', prompt: 'fixture prompt', background: true,
+    gateway: 'off', headless, h2aSidecar: false,
   });
-  return parseCentralAttachment(Buffer.from(JSON.stringify(attachment)).toString('base64url'), fixture).launchPath;
 }
 
-async function run(profile: H2aRunRequest['profile'], requesterPath?: string, headless = false) {
-  const execute = createMcpRunExecutor(fixture, daemonEnv, workspace, { requesterPath: attachmentPath(requesterPath) });
-  return execute({ profile, workspace, name: 'fixture', prompt: 'fixture prompt', background: true,
-    gateway: 'off', headless, h2aSidecar: false });
-}
-
-async function launch(profile: H2aRunRequest['profile'], requesterPath?: string) {
-  const outcome = await run(profile, requesterPath);
+async function launch(profile: H2aRunRequest['profile']) {
+  const outcome = await run(profile);
   expect(launchLaneInScope, JSON.stringify(outcome)).toHaveBeenCalledOnce();
   return launchLaneInScope.mock.calls[0][0];
 }
 
 beforeEach(() => {
   fixture = mkdtempSync('/dev/shm/cluster-mesh-launch-env-');
-  executableRoot = mkdtempSync(join(process.cwd(), 'launch-execs-'));
   workspace = join(fixture, 'workspace');
   home = join(fixture, 'home');
-  daemonBin = join(fixture, 'daemon', 'bin');
-  requesterBin = join(fixture, 'requester', 'bin');
   mkdirSync(join(workspace, '.git'), { recursive: true });
   mkdirSync(home);
-  daemonEnv = { HOME: home, PATH: daemonBin };
+  daemonEnv = { HOME: home, PATH: '/fixture/bin' };
   launchLaneInScope.mockImplementation(async () => {
     const child = Object.assign(new EventEmitter(), {
       stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),
@@ -93,105 +71,81 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.unstubAllEnvs();
   launchLaneInScope.mockReset();
   launchVibeHeadless.mockReset();
   rmSync(fixture, { recursive: true, force: true });
-  rmSync(executableRoot, { recursive: true, force: true });
 });
 
-describe('central CLI launch environment', () => {
-  it('uses the transmitted requester PATH for the lane', async () => {
-    executable(requesterBin, 'codex');
-    const path = [requesterBin, daemonBin].join(delimiter);
-    const lane = await launch('codex', path);
-    expect(lane).toMatchObject({
-      command: '/usr/bin/env', env: { PATH: daemonBin },
-    });
-    expect(lane.args.slice(0, 2)).toEqual([`PATH=${path}`, process.execPath]);
+it('keeps even a long requester PATH out of the attachment', () => {
+  const attachment = captureCentralAttachment(fixture, workspace, { host: 'claude' }, {
+    CLAUDE_CODE_SESSION_ID: 'fixture-session', PATH: 'bin:'.repeat(10_000),
   });
+  expect(Object.keys(attachment).sort()).toEqual(['env', 'flags', 'host', 'id', 'root', 'shimProcessIdentity', 'version', 'workspace']);
+  expect(parseCentralAttachment(Buffer.from(JSON.stringify(attachment)).toString('base64url'), fixture).env)
+    .toEqual({ CLAUDE_CODE_SESSION_ID: 'fixture-session' });
+});
 
-  it.each(['.local', '.npm-global'])('completes the central PATH with %s/bin when no path was transmitted', async prefix => {
-    executable(join(home, prefix, 'bin'), 'codex');
-    const lane = await launch('codex');
-    expect(lane.args[0]).toBe(
-      `PATH=${[daemonBin, join(home, '.local/bin'), join(home, '.npm-global/bin')].join(delimiter)}`,
-    );
-  });
+it('appends only eligible bin directories and preserves the original entries in order', () => {
+  const before = ['relative', '', '/usr/bin', '/usr/bin'].join(delimiter);
+  const bins = [join(home, '.local/bin'), join(home, '.npm-global/bin')];
+  for (const bin of bins) mkdirSync(bin, { recursive: true, mode: 0o700 });
+  const env = centralDaemonEnvironment({ HOME: home, PATH: before });
+  expect(env.PATH).toBe([before, ...bins].join(delimiter));
+  expect(centralDaemonEnvironment(env)).toEqual(env);
+  chmodSync(bins[0], 0o775);
+  rmSync(bins[1], { recursive: true });
+  writeFileSync(bins[1], '');
+  expect(centralDaemonEnvironment({ HOME: home, PATH: before }).PATH).toBe(before);
+});
 
-  it('refuses a missing executable with the searched directories before starting a lane', async () => {
-    executable(join(home, '.npm-global/bin'), 'codex');
-    mkdirSync(join(requesterBin, 'codex'), { recursive: true });
-    const path = [requesterBin, daemonBin].join(delimiter);
-    expect(await run('codex', path)).toMatchObject({
-      state: 'not-started', code: 'cli-command-not-found',
-      error: `codex: command not found (searched: ${path})`,
-    });
-    expect(await run('codex', '')).toMatchObject({
-      state: 'not-started', error: 'codex: command not found (searched: (no directories))',
-    });
-    expect(launchLaneInScope).not.toHaveBeenCalled();
-  });
+it('passes the daemon PATH to the launcher even when no CLI is on it', async () => {
+  mkdirSync(join(home, '.local/bin'), { recursive: true });
+  daemonEnv = centralDaemonEnvironment(daemonEnv);
+  const lane = await launch('codex');
+  expect(lane).toMatchObject({ command: process.execPath, env: { PATH: daemonEnv.PATH } });
+  expect(lane.args[0]).toBe('/fixture/entry.js');
+});
 
-  it('reports the complete daemon search when the requester did not transmit a PATH', async () => {
-    const dirs = [daemonBin, join(home, '.local/bin'), join(home, '.npm-global/bin')];
-    expect(await run('codex')).toMatchObject({
-      state: 'not-started', error: `codex: command not found (searched: ${dirs.join(delimiter)})`,
-    });
-    expect(launchLaneInScope).not.toHaveBeenCalled();
+it('lets headless Vibe inherit the daemon PATH through authorization and spawn', async () => {
+  mkdirSync(join(home, '.npm-global/bin'), { recursive: true });
+  daemonEnv = centralDaemonEnvironment(daemonEnv);
+  vi.stubEnv('PATH', daemonEnv.PATH);
+  launchVibeHeadless.mockImplementationOnce(async ({ delegationEnv }, authorize) => {
+    const before = process.env.PATH;
+    authorize(workspace, workspace);
+    await Promise.resolve();
+    return { before, inherited: process.env.PATH, delegation: delegationEnv.PATH };
   });
+  expect(await run('vibe', true)).toEqual({ before: daemonEnv.PATH, inherited: daemonEnv.PATH, delegation: daemonEnv.PATH });
+  expect(launchLaneInScope).not.toHaveBeenCalled();
+});
 
-  it('starts the Vibe supervisor with the requester PATH and restores it before yielding', async () => {
-    executable(requesterBin, 'vibe');
-    const centralPath = process.env.PATH;
-    launchVibeHeadless.mockImplementationOnce(async (_request, authorize) => {
-      const centralPathBeforeAuthorization = process.env.PATH;
-      authorize(workspace, workspace);
-      const supervisorPath = process.env.PATH;
-      await Promise.resolve();
-      return { centralPathBeforeAuthorization, supervisorPath, centralPathAfterSpawn: process.env.PATH };
-    });
-    expect(await run('vibe', requesterBin, true)).toEqual({
-      centralPathBeforeAuthorization: centralPath, supervisorPath: requesterBin, centralPathAfterSpawn: centralPath,
-    });
-    expect(launchLaneInScope).not.toHaveBeenCalled();
-  });
+it.each(['workspace', '/tmp'])('puts Muse temp outside an ineligible scratchpad under %s', async base => {
+  daemonEnv.H2A_SESSION_SCRATCHPAD = join(base === 'workspace' ? workspace : base, 'scratch');
+  const { env } = await launch('muse');
+  expect(pathWithin(workspace, env.TMPDIR)).toBe(false);
+  expect(isSystemTempPath(env.TMPDIR)).toBe(false);
+  expect([env.TMP, env.TEMP, env.H2A_LAUNCH_TMPDIR]).toEqual(Array(3).fill(env.TMPDIR));
+  expect(statSync(env.TMPDIR).mode & 0o777).toBe(0o700);
+  expect(pathWithin(env.H2A_SESSION_SCRATCHPAD, scopedLaunchEnv(env, workspace, 'native-muse').TMPDIR)).toBe(true);
+});
 
-  it('keeps Muse temp outside the worktree when its inherited scratchpad is inside it', async () => {
-    executable(daemonBin, 'muse');
-    daemonEnv.H2A_SESSION_SCRATCHPAD = join(workspace, 'scratch');
-    const { env } = await launch('muse');
-    expect(pathWithin(workspace, env.TMPDIR)).toBe(false);
-    expect(isSystemTempPath(env.TMPDIR)).toBe(false);
-    expect(env.TMP).toBe(env.TMPDIR);
-    expect(env.TEMP).toBe(env.TMPDIR);
-    expect(env.H2A_LAUNCH_TMPDIR).toBe(env.TMPDIR);
-    expect(statSync(env.TMPDIR).mode & 0o777).toBe(0o700);
-    expect(existsSync(daemonEnv.H2A_SESSION_SCRATCHPAD)).toBe(false);
-    const nested = scopedLaunchEnv(env, workspace, 'native-muse');
-    expect(pathWithin(env.H2A_SESSION_SCRATCHPAD, nested.TMPDIR)).toBe(true);
-    expect(pathWithin(workspace, nested.TMPDIR)).toBe(false);
-  });
+it.each([0o755, 0o500])('refuses a reused Muse scope with mode %i', async mode => {
+  const scratch = join(fixture, 'scratch');
+  const scope = join(scratch, '.h2a-tmp/fixture');
+  mkdirSync(scope, { recursive: true, mode: 0o700 });
+  chmodSync(scope, mode);
+  daemonEnv.H2A_SESSION_SCRATCHPAD = scratch;
+  await expect(run('muse')).rejects.toThrow('Muse scratchpad must be a writable directory owned by the daemon user with mode 0700');
+  expect(launchLaneInScope).not.toHaveBeenCalled();
+  chmodSync(scope, 0o700);
+  expect((await launch('muse')).env.TMPDIR).toBe(scope);
+});
 
-  it('reuses a configured external scratchpad for Muse', async () => {
-    executable(daemonBin, 'muse');
-    daemonEnv.H2A_SESSION_SCRATCHPAD = join(fixture, 'external-scratch');
-    const { env } = await launch('muse');
-    expect(env.H2A_SESSION_SCRATCHPAD).toBe(daemonEnv.H2A_SESSION_SCRATCHPAD);
-    expect(env.TMPDIR).toBe(join(daemonEnv.H2A_SESSION_SCRATCHPAD, '.h2a-tmp/fixture'));
-  });
-
-  it('replaces a configured scratchpad under the system temp directory for Muse', async () => {
-    executable(daemonBin, 'muse');
-    daemonEnv.H2A_SESSION_SCRATCHPAD = '/tmp/fixture-muse-scratch';
-    const { env } = await launch('muse');
-    expect(isSystemTempPath(env.H2A_SESSION_SCRATCHPAD)).toBe(false);
-    expect(isSystemTempPath(env.TMPDIR)).toBe(false);
-    expect(pathWithin(workspace, env.TMPDIR)).toBe(false);
-  });
-
-  it('keeps the usual workspace scope for other profiles', async () => {
-    executable(daemonBin, 'codex');
-    const { env } = await launch('codex');
-    expect(env.TMPDIR).toBe(join(workspace, 'tmp/.h2a-tmp/fixture'));
-  });
+it('refuses a Muse HOME that resolves inside the worktree', async () => {
+  symlinkSync(workspace, join(fixture, 'home-link'));
+  daemonEnv.HOME = join(fixture, 'home-link');
+  await expect(run('muse')).rejects.toThrow('Muse HOME must be outside the workspace');
+  expect(launchLaneInScope).not.toHaveBeenCalled();
 });
