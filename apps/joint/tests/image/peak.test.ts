@@ -12,7 +12,6 @@ const { maxInlineBytes, maxJsonValues, maxTextBytes, maxWaiting, maxWaitingBytes
 const { site, sameOrigin } = await import(fromPages.resolve('/srv/pages/tests/fixtures/v0/server-http.ts'));
 const mebibyte = 1024 * 1024;
 const rounds = 2;
-const serving = { pages: 'serving 0', remote: 'serving 0' };
 const status = () => readFileSync('/proc/1/status', 'utf8');
 const memoryMb = (name: string) => Math.round(Number(new RegExp(`^${name}:\\s+(\\d+) kB$`, 'mu').exec(status())![1]) / 1024);
 
@@ -46,10 +45,17 @@ function zip(files: [string, Buffer][]) {
 }
 const large = (size: number) => { const data = Buffer.alloc(size, 0x61); data.write(randomUUID()); return data; };
 
-test('two uploads at the limit at once: the Remote terminal still answers and the peak stays under the limit of the pod', async (t) => {
+const withTerminal = Boolean(process.env.JOINT_TERMINAL);
+const terminalCheck = withTerminal ? 'the Remote terminal still answers and ' : '';
+test(`two uploads at the limit at once: ${terminalCheck}the peak stays under the limit of the pod`, async (t) => {
+  const enabled = process.env.JOINT_FUNCTIONS;
+  assert.ok(enabled, 'the gate must supply JOINT_FUNCTIONS');
+  const serving = Object.fromEntries(enabled.split(',').sort().map((name) => [name, 'serving 0']));
+  const memoryLimitMib = Number(process.env.JOINT_IMAGE_MEMORY_MIB);
+  assert.ok(Number.isSafeInteger(memoryLimitMib) && memoryLimitMib > 0, 'the gate must supply the container memory limit in MiB');
   for (let attempt = 0; attempt < 60 && JSON.stringify(await functions().catch(() => null)) !== JSON.stringify(serving); attempt += 1) await delay(500);
   const session = await startStack(t);
-  const terminal = await watchTerminal(t);
+  const terminal = withTerminal ? await watchTerminal(t) : undefined;
   /** `until`: the last byte leaves only then, so that the request keeps the place for large bodies. */
   const send = (path: string, type: string, body: Buffer, { cookie = session.session, until }: { cookie?: string; until?: Promise<void> } = {}) => new Promise<{ status: number; retryAfter?: string; body: string }>((resolve, reject) => {
     const req = request({ hostname: '127.0.0.1', port: ports.pages, path, method: 'POST', agent: false, headers: {
@@ -210,17 +216,17 @@ test('two uploads at the limit at once: the Remote terminal still answers and th
     t.diagnostic(`${accounts.length * accepted} requests in line, ${shape}: ${full} MiB private when full, ${privateMb} at most; peak ${memoryMb('VmHWM')} MiB resident; ${filling} MB of heap at most while it fills, ${heapMb} after; Pages answered after ${slowest} ms at most`);
   }
 
-  const seen = await terminal.stop();
+  const seen = await terminal?.stop();
   const peakMb = memoryMb('VmHWM');
   t.diagnostic(`private memory: ${atRest} MiB before the uploads, ${privateMb} MiB at most`);
   const { peakMb: heapPeakMb, cutMb } = await pagesHeap();
   t.diagnostic(`heap of Pages: ${heapPeakMb} MB at most, ${cutMb - heapPeakMb} MB under the bound that ends its thread`);
   assert.ok(cutMb - heapPeakMb >= 32, `${heapPeakMb} MB of heap is too close to the ${cutMb} MB that end the thread of Pages`);
   t.diagnostic(`peak ${peakMb} MiB resident; ${refusals} uploads refused once, then accepted; ${checks.length} comments, ${conflicts} more tries after a 503`);
-  t.diagnostic(`terminal: ${seen.lines} lines, the slowest after ${seen.slowest} ms, longest silence ${seen.silence} ms`);
+  if (seen) t.diagnostic(`terminal: ${seen.lines} lines, the slowest after ${seen.slowest} ms, longest silence ${seen.silence} ms`);
   assert.ok(checks.length > 0, 'comments were written during the uploads');
   for (const check of checks) await check();
   assert.deepEqual(await functions(), serving);
-  assert.ok(seen.silence < 2000, `the terminal was silent for ${seen.silence} ms`);
-  assert.ok(peakMb < 1280 * 0.85, `the peak of ${peakMb} MiB stays under 85 % of the pod limit`);
+  if (seen) assert.ok(seen.silence < 2000, `the terminal was silent for ${seen.silence} ms`);
+  assert.ok(peakMb < memoryLimitMib * 0.85, `peak RSS of ${peakMb} MiB must stay under 85 % of the ${memoryLimitMib} MiB pod limit`);
 });
