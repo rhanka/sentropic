@@ -106,7 +106,10 @@ function assembleWithComments(visible: readonly VisibleThread[], comments: reado
       commentId: comment.commentId, threadId: thread.threadId, parentCommentId: comment.parentCommentId,
       text: comment.body.text, sectionKey, annotationHash: annotation.hash, structureHash: thread.hash,
     }));
-    const reviewAnchor = readPin(annotation.body?.text, renderVersionOf(annotation) ?? "");
+    const release = renderVersionOf(annotation) ?? '';
+    // Preview builds wrote metadata into the body. Read those records too.
+    const reviewAnchor = readPin(annotation.visualAnchors[0].shapeId, release) ??
+      readPin(annotation.body?.text, release);
     assembled.push({ threadId: thread.threadId, sectionKey, annotationId: annotation.annotationId,
       releaseId: renderVersionOf(annotation),
       ...(reviewAnchor ? { reviewAnchor } : {}),

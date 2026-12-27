@@ -66,9 +66,9 @@ export function validateD1Creation(kind: unknown, content: unknown, ctx: D12Ctx,
     if (typeof o1.digestFor !== 'function' || typeof o1.shapeId !== 'string') fail('o1 rule');
     if (bd.shapeId !== o1.shapeId || fr.digest !== o1.digestFor({ pageId: ctx.pageId, releaseId: ctx.releaseId, width: fr.width as number, height: fr.height as number })) fail('o1 values');
   } else if (!isStr(fr.digest) || !isStr(bd.shapeId)) fail('digest/shapeId strings');
-  const marker = validateBody(c.body);
-  if (marker !== 'pin') {
-    const anchor = readAnchor(marker, ctx.releaseId);
+  if (validateBody(c.body) !== 'pin') fail('annotation marker');
+  if (isStr(bd.shapeId) && bd.shapeId.startsWith('pin:')) {
+    const anchor = readAnchor(bd.shapeId, ctx.releaseId);
     if (!anchor || anchor.context.width !== fr.width || anchor.context.height !== fr.height) fail('annotation context');
   }
   validateProvenance(c);

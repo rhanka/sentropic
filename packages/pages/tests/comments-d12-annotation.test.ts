@@ -58,24 +58,29 @@ const selection = (): ReviewAnchor => {
     container: { path: '#chapter', points }, image: 'A'.repeat(1792),
   };
 };
-function annotation(text: string) {
-  return { ...base(), body: { text, codec: { ...BODY_CODEC, extensions: [] } } };
+function annotation(shapeId: string, text = 'pin') {
+  const data = base();
+  const [binding] = data.visualAnchors as object[];
+  return { ...data, visualAnchors:[{...binding,shapeId}], body: { text, codec: { ...BODY_CODEC, extensions: [] } } };
 }
 test('an optional reader annotation round trips through canonical storage and the old listing', () => {
   const text = encodePin(selection());
   assert.doesNotMatch(text, /[<>&]/);
   validateD1Creation('annotation', annotation(text), ctx);
   assert.ok(canon(annotation(text)));
-  const listed = (body: string) => assembleThreads([
-    { kind: 'annotation-revision', ...annotation(body) },
+  const listed = (shape: string, body = 'pin') => assembleThreads([
+    { kind: 'annotation-revision', ...annotation(shape,body) },
     { kind: 'thread-structure-revision', annotationId: base().annotationId, threadId: 't' },
     { kind: 'comment-revision', threadId: 't', body: { text: 'Original comment' } },
   ] as unknown as CommentsHead[], ctx)[0];
   assert.deepEqual(listed(text).reviewAnchor, selection());
+  assert.deepEqual(listed('pick',text).reviewAnchor, selection());
+  assert.throws(() => validateD1Creation('annotation', annotation('pick',text),ctx), /annotation marker/);
   for (const legacy of ['pin', 'pin:1:bad']) {
-    assert.equal(listed(legacy).reviewAnchor, undefined);
-    assert.equal(listed(legacy).rows[0].text, 'Original comment');
+    assert.equal(listed('pick',legacy).reviewAnchor, undefined);
+    assert.equal(listed('pick',legacy).rows[0].text, 'Original comment');
   }
+  assert.equal(listed('pin:1:bad').reviewAnchor,undefined);
 });
 
 test('reject wrong release, unchecked text, image, element, size and coordinate fields', () => {

@@ -1023,7 +1023,9 @@ test('the reader selects a table cell, widens it by keyboard and preserves the d
   const { page } = await openCommentsProbe(t, {anchor:'aid',lifecycle:'open',selection:true});
   const posts: string[] = [];
   await page.route('**/annotations', route => {
-    posts.push(route.request().postDataJSON().content.body.text);
+    const {content} = route.request().postDataJSON();
+    assert.equal(content.body.text,'pin');
+    posts.push(content.visualAnchors[0].shapeId);
     return route.fulfill({status:403,json:{code:'denied'}});
   });
   await page.locator('button.st-review-pin').first().waitFor();
@@ -1111,7 +1113,7 @@ test('a drawn column survives resize and reload, then loses its shape when a row
   const errors: string[] = [];
   page.on('pageerror', error => errors.push(error.message));
   const writes: string[] = [];
-  let annotation: { body: { text: string } } | undefined;
+  let annotation: { body: { text: string }; visualAnchors: { shapeId: string }[] } | undefined;
   let thread: object | undefined;
   let comment: object | undefined;
   await page.route('**/api/comments/**', route => {
@@ -1152,7 +1154,8 @@ test('a drawn column survives resize and reload, then loses its shape when a row
   await page.locator('.review-draft').waitFor({ state: 'hidden' });
   assert.deepEqual(writes, ['/annotations', '/threads', '/']);
   assert.ok(annotation);
-  const pin = JSON.parse(annotation.body.text.slice(6));
+  assert.equal(annotation.body.text,'pin');
+  const pin = JSON.parse(annotation.visualAnchors[0].shapeId.slice(6));
   assert.equal(pin.context.version, id);
   assert.equal(pin.elements.length, 3);
   assert.equal(pin.image.length, 1792);

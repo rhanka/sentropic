@@ -273,9 +273,9 @@ export function openReaderComments(pageId: string, releaseId: string, context: C
         anchor: { kind: 'ui', resource, source, surfaceKey: payload.sectionKey, renderVersion: context.releaseId },
         frame: { width, height, digest: await frameDigest(width, height) },
         shape: { kind: 'box', x: 0, y: 0, width, height },
-        shapeId: 'pick',
+        shapeId: payload.reviewAnchor ? encodePin(payload.reviewAnchor) : 'pick',
       }],
-      body: { text: payload.reviewAnchor ? encodePin(payload.reviewAnchor) : 'pin', codec: context.bodyCodec },
+      body: { text: 'pin', codec: context.bodyCodec },
       provenance: { attribution: context.attribution },
     };
     const annotationRecord = await post('/annotations', envelope('annotation', annotationId, annotation));

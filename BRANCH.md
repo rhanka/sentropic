@@ -85,3 +85,4 @@
 - [x] Distinguish limited snapshots from missing anchors throughout capture, geometry and the thread panel.
 - [x] Skip non-rendered subtrees in snapshot budgets and bound word measurements per drawing.
 - [x] Restore the invoking pin or header control and join geometry, labels and reveal by thread.
+- [x] Write the historical pin marker and keep bounded drawing metadata in the visual binding.
