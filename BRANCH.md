@@ -77,3 +77,4 @@
 - [x] Open list and permitted tools directly and retain the header invoker across languages.
 - [x] Place one numbered pin per thread beside the table and limit saved outlines to hover, focus or selection.
 - [x] Pin the companion digest, bind the configured parent origin and reject stale watches.
+- [x] Verify direct access, focus, tab counts, pin placement and reflow in 34 reader cases.

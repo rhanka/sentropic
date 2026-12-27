@@ -104,11 +104,11 @@ test('reader creates, displays, closes and reopens a thread on a published page 
     await page.goto(`${site}/p/${artifactId}`);
     await heading.waitFor({ timeout: 30_000 });
     await page.getByRole('button', { name: /Comments/ }).click();
-    const addComment = page.getByRole('menuitem', { name: 'Add comment' });
+    const addComment = page.getByRole('button', { name: 'Block', exact:true, pressed:true });
     await addComment.waitFor({ timeout: 30_000 });
 
     // Create a thread on the heading block from the composer (human submit).
-    await addComment.click();
+    assert.equal(await page.getByRole('menuitem').count(), 0);
     await heading.click();
     const composer = page.getByRole('dialog', { name: 'New comment' });
     await composer.getByRole('textbox').waitFor({ timeout: 15_000 });
@@ -175,9 +175,9 @@ test('reader creates, displays, closes and reopens a thread on a published page 
     assert.ok(!/orphan/i.test((await page.locator('.st-review-layer__sr-live').textContent()) ?? ''),
       'resolved thread announced as orphan after reload');
     await page.getByRole('button', { name: /Comments/ }).click();
-    await page.getByRole('menuitem', { name: 'All comments' }).click();
+    await page.getByRole('tab', { name: 'Resolved (1)' }).click();
     await page.getByText('Great heading').waitFor({ timeout: 15_000 });
-    await page.locator('button.st-review-panel__thread-card').first().click();
+    await page.locator('button.summary').first().click();
     answer = lifecycleAnswer('restore');
     await page.getByRole('button', { name: 'Reopen', exact: true }).first().click();
     assert.equal((await answer).status(), 200);
@@ -207,7 +207,8 @@ test('reader creates, displays, closes and reopens a thread on a published page 
     await page.getByRole('button', { name: 'Close comments panel' }).click();
     assert.equal(await page.getByText('Second thought').count(), 0);
     await page.getByRole('button', { name: /Comments/ }).click();
-    await page.getByRole('menuitem', { name: 'All comments' }).click();
+    await page.getByRole('tab', { name: 'Open (1)' }).waitFor();
+    await page.getByText('1 reply').click();
     await page.getByText('Second thought').waitFor({ timeout: 15_000 });
     await page.getByRole('button', { name: 'Close comments panel' }).click();
     assert.equal(await page.getByText('Second thought').count(), 0);
@@ -223,9 +224,9 @@ test('reader creates, displays, closes and reopens a thread on a published page 
     await page.getByText('Great heading').waitFor({ timeout: 15_000 });
     await page.getByText('Second thought').waitFor({ timeout: 15_000 });
 
-    // R2-N3: the <48rem bottom sheet dismisses through the Drawer close
+    // R2-N3: the <48rem bottom sheet dismisses through its close
     // control and reopens from the same pin.
-    await page.getByRole('button', { name: 'Close', exact: true }).click();
+    await page.getByRole('button', { name: 'Close comments panel', exact: true }).click();
     assert.equal(await page.getByText('Second thought').count(), 0);
     await pin.click();
     await page.getByText('Second thought').waitFor({ timeout: 15_000 });
@@ -257,7 +258,8 @@ test('reader creates, displays, closes and reopens a thread on a published page 
     await viewerPin.waitFor({ timeout: 30_000 });
     assert.equal(await viewerPage.getByRole('button', { name: 'Add comment' }).count(), 0);
     await viewerPage.getByRole('button', { name: /Comments/ }).click();
-    await viewerPage.getByRole('menuitem', { name: 'All comments' }).waitFor();
+    await viewerPage.getByRole('tab', { name: 'Open (1)' }).waitFor();
+    assert.equal(await viewerPage.locator('.review-tools').count(),0);
     assert.equal(await viewerPage.getByRole('menuitem', { name: 'Add comment' }).count(), 0);
     await viewerPage.keyboard.press('Escape');
     await viewerPin.click();
@@ -278,7 +280,7 @@ test('reader creates, displays, closes and reopens a thread on a published page 
     await frPage.goto(`${site}/p/${artifactId}`);
     await frHeading.waitFor({ timeout: 30_000 });
     await frPage.getByRole('button', { name: /Commentaires/ }).click();
-    await frPage.getByRole('menuitem', { name: 'Ajouter un commentaire' }).click();
+    await frPage.getByRole('button', { name: 'Bloc', pressed:true, exact:true }).waitFor();
     await frHeading.click();
     await frPage.getByText('Vous', { exact: true }).waitFor({ timeout: 15_000 });
     assert.equal(await frPage.getByPlaceholder(/Rédigez le commentaire/).count(), 1);
@@ -373,7 +375,7 @@ test('reader composer on a block without data-anchor-id shows a human label, not
     await page.goto(`${site}/p/${artifactId}`);
     await frame.getByRole('heading', { name: 'Published page' }).waitFor({ timeout: 30_000 });
     await page.getByRole('button', { name: /Comments/ }).click();
-    await page.getByRole('menuitem', { name: 'Add comment' }).click();
+    await page.getByRole('button', { name: 'Block', pressed:true, exact:true }).waitFor();
     await frame.getByText('Plain block').click();
     const composer = page.getByRole('dialog', { name: 'New comment' });
     await composer.getByRole('textbox').waitFor({ timeout: 15_000 });
