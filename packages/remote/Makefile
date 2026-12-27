@@ -51,8 +51,12 @@ REMOTE_REPO_RUN = $(REMOTE_CONTAINER) \
 # /work tmpfs: the closure extracts into a directory the container user owns.
 REMOTE_PAGE_MOUNT = --mount "type=bind,source=$(REMOTE_CANDIDATES_DIR)/page,target=/candidates/page,readonly"
 REMOTE_PAGE_FILE := sentropic-chat-ui-1.4.1.tgz
-REMOTE_PAGE_VERIFY = node -p "require(\"./package.json\").config.chatUiSha256 + \"  /candidates/page/$(REMOTE_PAGE_FILE)\"" | sha256sum -c -
-REMOTE_PAGE = $(REMOTE_PAGE_VERIFY); mkdir -p node_modules/@sentropic/chat-ui; \
+# Supply the verified site archive alongside chat-ui until the shared release is published.
+REMOTE_SITE_FILE := site-ds.tgz
+REMOTE_PAGE_VERIFY = node -p "require(\"./package.json\").config.chatUiSha256 + \"  /candidates/page/$(REMOTE_PAGE_FILE)\"" | sha256sum -c -; \
+	node -p "require(\"./package.json\").config.siteDsSha256 + \"  /candidates/page/$(REMOTE_SITE_FILE)\"" | sha256sum -c -
+REMOTE_PAGE = $(REMOTE_PAGE_VERIFY); mkdir -p node_modules/@sentropic/chat-ui node_modules/@sentropic/pane-design-system-svelte; \
+	tar -xzf /candidates/page/$(REMOTE_SITE_FILE) -C node_modules/@sentropic/pane-design-system-svelte; \
 	tar -xzf /candidates/page/$(REMOTE_PAGE_FILE) -C node_modules/@sentropic/chat-ui --strip-components=1; \
 	test "$$(node -p "require(\"./package.json\").config.chatUiCandidate")" = "$$(node -p "require(\"./node_modules/@sentropic/chat-ui/package.json\").version")"
 REMOTE_STANDALONE = $(REMOTE_SERVER_TOOLS); $(REMOTE_PAGE)
@@ -125,7 +129,7 @@ pack-remote-candidates: check-remote-env remote-page-candidate
 		for sibling in contracts cluster-mesh auth-hono; do (cd /repo/packages/$$sibling && npm pack --silent --pack-destination /candidates >/dev/null); done; \
 		cp -R /repo/packages/chat-server /work/chat-server; ln -s /repo/node_modules /work/node_modules; \
 		(cd /work/chat-server && /work/node_modules/.bin/tsc -p tsconfig.json && npm pack --silent --pack-destination /candidates >/dev/null); \
-		cd /repo/packages/remote; $(REMOTE_PAGE_VERIFY); sha256sum /candidates/*.tgz /candidates/page/$(REMOTE_PAGE_FILE)'
+		cd /repo/packages/remote; $(REMOTE_PAGE_VERIFY); sha256sum /candidates/*.tgz /candidates/page/$(REMOTE_PAGE_FILE) /candidates/page/$(REMOTE_SITE_FILE)'
 
 # Packed-consumer topology: npm resolves the exact archives this commit would
 # publish, together, into an isolated copy of Remote; every other package comes
