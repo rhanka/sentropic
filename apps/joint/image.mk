@@ -8,6 +8,7 @@
 #   make -f apps/joint/Makefile browser-joint-image-remote interop-joint-image-remote ENV=test-joint-image
 #   make -f apps/joint/Makefile traffic-joint-image [TRAFFIC_MINUTES=120] [JOINT_TRAFFIC_FUNCTIONS=pages,remote] ENV=test-joint-image
 #   make -f apps/joint/Makefile peak-joint-image ENV=test-joint-image   (after browser-joint-image-remote)
+#   make -f apps/joint/Makefile peak-joint-image-pages ENV=test-joint-image
 #   make -f apps/joint/Makefile scan-joint-image ENV=test-joint-image
 # The gates run JOINT_IMAGE as built or pulled, never a rebuild.
 ENV ?= test
@@ -17,6 +18,7 @@ TRAFFIC_MINUTES ?= 2
 # What the traffic gate starts: `pages`, or `pages,remote` after test-joint-image-remote.
 JOINT_TRAFFIC_FUNCTIONS ?= pages
 JOINT_IMAGE_FUNCTIONS = pages
+JOINT_PAGES_ALONE_PEAK =
 JOINT_IMAGE_REPO := $(abspath $(dir $(lastword $(MAKEFILE_LIST)))/../..)
 JOINT_IMAGE_DOCKERFILE := $(JOINT_IMAGE_REPO)/apps/joint/Dockerfile
 JOINT_IMAGE_PG := postgres:17-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
@@ -27,10 +29,11 @@ JOINT_REMOTE_IMAGE = $(JOINT_IMAGE_REMOTE)
 JOINT_IMAGE_GATE = JOINT_STACK="sentropic-joint-$(ENV)" JOINT_STACK_RUN_DIR="$(JOINT_IMAGE_REPO)/tmp/joint-image-$(ENV)" \
 	JOINT_REPO="$(JOINT_IMAGE_REPO)" JOINT_IMAGE="$(JOINT_IMAGE)" JOINT_PG_IMAGE="$(JOINT_IMAGE_PG)" \
 	REMOTE_PUBLISHED_IMAGE="$(JOINT_IMAGE_REMOTE)" TRAFFIC_MINUTES="$(TRAFFIC_MINUTES)" \
+	JOINT_PAGES_ALONE_PEAK="$(JOINT_PAGES_ALONE_PEAK)" \
 	JOINT_TERMINAL="$(JOINT_TERMINAL)" JOINT_FUNCTIONS="$(JOINT_IMAGE_FUNCTIONS)" REMOTE_PREPARED_DIR="$(JOINT_IMAGE_REPO)/tmp/remote-candidate-run-$(ENV)" \
 	sh "$(JOINT_IMAGE_REPO)/apps/joint/tests/image/fixtures/gate.sh"
 
-.PHONY: check-joint-image-env build-joint-image test-joint-image heap-joint-image traffic-joint-image test-joint-image-remote browser-joint-image-remote interop-joint-image-remote peak-joint-image scan-joint-image joint-image-id
+.PHONY: check-joint-image-env build-joint-image test-joint-image heap-joint-image traffic-joint-image test-joint-image-remote browser-joint-image-remote interop-joint-image-remote peak-joint-image peak-joint-image-pages scan-joint-image joint-image-id
 check-joint-image-env:
 	@case "$(ENV)" in test-*|e2e-*) ;; *) echo 'A dedicated test ENV is required (ENV=test-joint-*)' >&2; exit 1;; esac
 	@test -n "$(JOINT_IMAGE_REMOTE)" || { echo 'The Dockerfile must pin the published Remote image by digest' >&2; exit 1; }
@@ -82,6 +85,13 @@ test-joint-image-remote browser-joint-image-remote interop-joint-image-remote: c
 peak-joint-image: JOINT_IMAGE_FUNCTIONS = pages,remote
 peak-joint-image: JOINT_TERMINAL = 1
 peak-joint-image: check-joint-image-env
+	@$(JOINT_IMAGE_GATE) tests/image/peak.test.ts
+
+# The same Pages workload under the limits of the Pages-only pod.
+peak-joint-image-pages: JOINT_IMAGE_FUNCTIONS = pages
+peak-joint-image-pages: JOINT_TERMINAL =
+peak-joint-image-pages: JOINT_PAGES_ALONE_PEAK = 1
+peak-joint-image-pages: check-joint-image-env
 	@$(JOINT_IMAGE_GATE) tests/image/peak.test.ts
 
 # The container scan of the repository, with its register: it reads sentropic-joint:latest.

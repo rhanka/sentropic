@@ -13,6 +13,7 @@
 # JOINT_TERMINAL=1 adds a page that watches a terminal of Remote: run browser-joint-image-remote
 # first, which leaves the key of the workstation and the certificates.
 # JOINT_FUNCTIONS=pages,filling-remote puts a fixture that fills its memory in its place.
+# JOINT_PAGES_ALONE_PEAK=1 uses the limits and settings of the Pages-only pod for the peak suite.
 set -eu
 
 suite=$1
@@ -23,14 +24,24 @@ run=$JOINT_STACK_RUN_DIR
 prepared=$REMOTE_PREPARED_DIR
 database=postgres://pages:pages@127.0.0.1:5432/pages
 node="--entrypoint /usr/bin/node"
+health_port=
 
 case "$JOINT_FUNCTIONS" in
-  pages) limits='--cpus 0.5 --memory 700m --memory-swap 700m' ;;
+  pages)
+    if [ "${JOINT_PAGES_ALONE_PEAK:-}" = 1 ]; then
+      cpus=1
+      memory_mib=896
+      health_port=9092
+    else
+      cpus=0.5
+      memory_mib=700
+    fi ;;
   pages,remote)
-    limits='--cpus 1.5 --memory 1280m --memory-swap 1280m'
+    cpus=1.5
+    memory_mib=1280
     [ -s "$prepared/pod.env" ] || { echo "nothing prepared in $prepared: run test-joint-image-remote first" >&2; exit 1; }
     [ -z "$JOINT_TERMINAL" ] || [ -s "$prepared/gate/tls.key" ] || { echo "no certificate in $prepared: run browser-joint-image-remote first" >&2; exit 1; } ;;
-  pages,filling-remote) limits='--cpus 1.5 --memory 1280m --memory-swap 1280m' ;;
+  pages,filling-remote) cpus=1.5; memory_mib=1280 ;;
   *) echo "unknown functions: $JOINT_FUNCTIONS" >&2; exit 2 ;;
 esac
 # A suite that hangs ends here. Measured: 3 s for the smoke, the asked minutes plus 9 s per
@@ -110,15 +121,20 @@ set -- --network "container:$pg" --read-only --user 1000:1000 -e "DATABASE_URL=$
 docker run --rm "$@" $node "$JOINT_IMAGE" /srv/joint/tests/image/fixtures/prepare.ts > "$run/pod.env"
 
 start_app() {
-  # shellcheck disable=SC2086
   docker run -d --name "$app" --network "container:$pg" --read-only --user 1000:1000 --cap-drop ALL \
-    --security-opt no-new-privileges $limits "$@" --env-file "$run/pod.env" "$JOINT_IMAGE" >/dev/null
+    --security-opt no-new-privileges --cpus "$cpus" --memory "${memory_mib}m" --memory-swap "${memory_mib}m" \
+    "$@" --env-file "$run/pod.env" "$JOINT_IMAGE" >/dev/null
 }
 # The suite keeps its own arguments: the image gets others.
 app_with() (
   set --
   case "$JOINT_FUNCTIONS" in
-    pages) start_app ;;
+    pages)
+      if [ -n "$health_port" ]; then
+        unset UV_THREADPOOL_SIZE
+        set -- -e "JOINT_HEALTH_PORT=$health_port" -e JOINT_PAGES_MEMORY_MB=448 -e UV_THREADPOOL_SIZE
+      fi
+      start_app "$@" ;;
     pages,remote)
       [ -z "$JOINT_TERMINAL" ] || set -- -e NODE_EXTRA_CA_CERTS=/remote-gate/ca.crt --mount "type=bind,source=$prepared/gate/ca.crt,target=/remote-gate/ca.crt,readonly"
       start_app "$@" --env-file "$prepared/pod.env" \
@@ -133,9 +149,13 @@ if [ -n "$JOINT_TERMINAL" ]; then
     --mount "type=bind,source=$JOINT_REPO/packages/remote/tests,target=/app/tests,readonly" \
     --mount "type=bind,source=$JOINT_REPO/packages/remote/deploy/requests,target=/app/deploy/requests,readonly"
 fi
+if [ -n "$health_port" ]; then
+  set -- "$@" -e "JOINT_HEALTH_PORT=$health_port"
+fi
 app_with
 # shellcheck disable=SC2086
 timeout "$limit" docker run --rm --name "$runner" --pid "container:$app" "$@" $node -e "TRAFFIC_MINUTES=$TRAFFIC_MINUTES" \
+  -e "JOINT_TERMINAL=$JOINT_TERMINAL" -e "JOINT_IMAGE_MEMORY_MIB=$memory_mib" \
   --mount "type=bind,source=$JOINT_REPO,target=/repo,readonly" --mount "type=bind,source=$run,target=/run-dir,readonly" \
   "$JOINT_IMAGE" --disable-warning=ExperimentalWarning --test-reporter=spec "/srv/joint/$suite"
 
