@@ -11,6 +11,7 @@ const deepExports = (await import('../../scripts/h2a-deep-exports.mjs')) as unkn
 
 const manifest = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as {
   version: string;
+  license: string;
   bin?: Record<string, string>;
   files: readonly string[];
   engines?: { node?: string };
@@ -34,6 +35,11 @@ describe('cluster-mesh workstation package surface', () => {
   it('declares version 0.55.2 and preserves the node:sqlite engines floor', () => {
     expect(manifest.version).toBe('0.55.2');
     expect(manifest.engines?.node).toBe('>=24.15.0 <25.0.0 || >=25.9.0');
+  });
+
+  it('declares Apache-2.0 and includes the release notice', () => {
+    expect(manifest.license).toBe('Apache-2.0');
+    expect(manifest.files).toEqual(expect.arrayContaining(['LICENSE', 'NOTICE']));
   });
 
   it.each(['accounts', 'feedbacks'])('publishes the %s entry with its types', (entry) => {

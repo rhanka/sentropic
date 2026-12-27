@@ -1,9 +1,9 @@
 {
   "name": "@sentropic/chat-ui",
-  "version": "1.4.0",
+  "version": "1.4.1",
   "description": "Svelte chat views, normalized snapshot/command ports, renderer registry and presentation helpers. Client execution lives in @sentropic/chat-core/runtime.",
   "type": "module",
-  "license": "MIT",
+  "license": "Apache-2.0",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/rhanka/sentropic.git",
@@ -244,6 +244,7 @@
     }
   },
   "files": [
+    "NOTICE",
     "dist",
     "src",
     "README.md",
