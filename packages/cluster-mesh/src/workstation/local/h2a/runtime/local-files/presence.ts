@@ -7,6 +7,7 @@ import {
 } from '../handover/mutation.js';
 import { execFileSync } from "node:child_process";
 import { isAbsolute, join, resolve } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import {
   closeSync,
   lstatSync,
@@ -136,12 +137,13 @@ function readBootTimeMs(): number | undefined {
  * JSON document (the session owns its own file, so writer contention is
  * not expected, but we keep the rename anyway for partial-write safety).
  */
- function writePresenceUnfenced(root: string, session: H2ASession, updateOnly: true): PresenceWriteResult | undefined;
+function writePresenceUnfenced(root: string, session: H2ASession, existing: H2ASession, canRenewWithoutGovernance: boolean): PresenceWriteResult | undefined;
 function writePresenceUnfenced(root: string, session: H2ASession): PresenceWriteResult;
 function writePresenceUnfenced(
   root: string,
   session: H2ASession,
-  updateOnly = false
+  existing?: H2ASession,
+  canRenewWithoutGovernance = false
 ): PresenceWriteResult | undefined {
   if (!isH2ASession(session)) {
     throw new TypeError("writePresence: argument is not a valid H2ASession");
@@ -171,6 +173,12 @@ function writePresenceUnfenced(
   const paths = localStorePaths(root);
   ensurePresenceDir(paths);
   const finalPath = presenceFile(paths, session.sessionId);
+  // Classify the bytes we will publish: stamping a boot or normalizing a
+  // launch context can turn a timestamp patch into a governance write.
+  // Managed claim validation and deletes already share the presence lock.
+  // An unmanaged store needs governance exclusion even for a heartbeat.
+  const heartbeatOnly = canRenewWithoutGovernance && existing !== undefined &&
+    isDeepStrictEqual(presenceWithoutLiveness(existing), presenceWithoutLiveness(persistedSession));
   const tmpPath = `${finalPath}.tmp-${process.pid}-${Date.now()}-${randomBytes(6).toString("hex")}`;
   const fd = openSync(tmpPath, "wx");
   try {
@@ -181,8 +189,8 @@ function writePresenceUnfenced(
     }
     // An update never recreates its target: a superseding owner may have deleted
     // the row during our lock wait. Only ENOENT confirms absence; other errors throw.
-    const renamed = withGovernanceLock(root, () => {
-      if (updateOnly) {
+    const publish = () => {
+      if (existing) {
         try { lstatSync(finalPath); } catch (err) {
           if ((err as NodeJS.ErrnoException).code === "ENOENT") return false;
           throw err;
@@ -190,7 +198,8 @@ function writePresenceUnfenced(
       }
       renameSync(tmpPath, finalPath);
       return true;
-    }, PRESENCE_GOVERNANCE_WAIT_MS);
+    };
+    const renamed = heartbeatOnly ? publish() : withGovernanceLock(root, publish, PRESENCE_GOVERNANCE_WAIT_MS);
     if (!renamed) return undefined;
     // Keep addressing evidence independently of TTL, explicit close and reap.
     // Best-effort only: a failed hint must not prevent activation or heartbeat.
@@ -201,6 +210,10 @@ function writePresenceUnfenced(
     try { unlinkSync(tmpPath); } catch { /* already renamed or best-effort */ }
   }
   return { path: finalPath };
+}
+
+function presenceWithoutLiveness({ heartbeatAt, lastMcpActivityAt, ...rest }: H2ASession) {
+  return rest;
 }
 
 /** Read a presence file by session id. Returns undefined if absent or malformed. */
@@ -443,9 +456,7 @@ export function hasLivePresenceOwner(
 }
 
 /**
- * Mutate a session's `heartbeatAt` (or `state`) on disk by reading,
- * patching, and re-writing. The session owns its file so this is safe
- * without a lock for V1 (DEC-051 acknowledges this constraint).
+ * Read, patch and publish an existing session inside the caller's writer turn.
  */
  function updatePresenceUnfenced(
   root: string,
@@ -464,7 +475,8 @@ export function hasLivePresenceOwner(
      * Pass only a non-empty value; omit to keep the current name.
      */
     name?: string;
-  }
+  },
+  canRenewWithoutGovernance: boolean
 ): H2ASession | undefined {
   const existing = readPresence(root, sessionId);
   if (!existing) return undefined;
@@ -492,8 +504,7 @@ export function hasLivePresenceOwner(
     // Empty-string guard: never blank out a name that is already correct.
     ...(patch.name ? { name: patch.name } : {})
   };
-  // Undefined sends the caller through its republish and supersession check.
-  return writePresenceUnfenced(root, next, true) ? next : undefined;
+  return writePresenceUnfenced(root, next, existing, canRenewWithoutGovernance && patch.state === undefined) ? next : undefined;
 }
 
 /**
@@ -1039,8 +1050,9 @@ export async function deletePresenceAsync(
   }, { ...options, requireMutationLock });
 }
 
-export function updatePresence(...args: Parameters<typeof updatePresenceUnfenced>): ReturnType<typeof updatePresenceUnfenced> {
-  return withPresenceMutation(args[0], args[1], () => readPresence(args[0], args[1])?.instance, () => updatePresenceUnfenced(...args));
+export function updatePresence(root: string, sessionId: string, patch: Parameters<typeof updatePresenceUnfenced>[2]): H2ASession | undefined {
+  return withPresenceMutation(root, sessionId, () => readPresence(root, sessionId)?.instance,
+    (canRenewWithoutGovernance: boolean) => updatePresenceUnfenced(root, sessionId, patch, canRenewWithoutGovernance));
 }
 
 export async function updatePresenceAsync(
@@ -1053,7 +1065,7 @@ export async function updatePresenceAsync(
     root,
     sessionId,
     () => readPresence(root, sessionId)?.instance,
-    () => updatePresenceUnfenced(root, sessionId, typeof patch === "function" ? patch() : patch),
+    (canRenewWithoutGovernance: boolean) => updatePresenceUnfenced(root, sessionId, typeof patch === "function" ? patch() : patch, canRenewWithoutGovernance),
     options
   );
 }
