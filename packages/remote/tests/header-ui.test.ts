@@ -42,12 +42,14 @@ test('a language is chosen in the bar, and given back to the browser', (t) => {
   const { documentElement } = window.document;
   Object.defineProperty(window.navigator, 'languages', { value: ['en-US'], configurable: true });
   assert.deepEqual(pressed(), ['true', 'false', 'false'], 'a detected language is not a choice');
+  window.localStorage.setItem('locale', 'en');
   speak(root, 'fr');
-  assert.deepEqual([documentElement.lang, window.localStorage.getItem('locale'), opener('language-choices').textContent?.trim()], ['fr', 'fr', 'FR']);
+  assert.deepEqual([documentElement.lang, window.localStorage.getItem('sentropic.remote.locale'), opener('language-choices').textContent?.trim()], ['fr', 'fr', 'FR']);
   assert.deepEqual(pressed(), ['false', 'true', 'false']);
   assert.equal(panel('language-choices').hidden, true);
   speak(root, 'browser');
-  assert.deepEqual([documentElement.lang, window.localStorage.getItem('locale'), opener('language-choices').textContent?.trim()], ['en', null, 'EN']);
+  assert.deepEqual([documentElement.lang, window.localStorage.getItem('sentropic.remote.locale'), opener('language-choices').textContent?.trim()], ['en', null, 'EN']);
+  assert.equal(window.localStorage.getItem('locale'), 'en', 'Pages keeps its own choice');
   assert.deepEqual(calls, ['localize', 'localize']);
   header.dispose();
 });

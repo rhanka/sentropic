@@ -37,9 +37,10 @@ test('a row says its name, then its sign, what no sign says, its tool, its figur
   }));
   const row = button(list, 'Session a');
   const said = row.getAttribute('aria-describedby')!.split(' ').map((id) => doc.getElementById(id)!).map((node) => node.getAttribute('aria-label') ?? node.textContent);
-  assert.deepEqual(said, ['waits for you', 'out of tokens', 'Claude', 'Opus 5.6', 'served by GPT-5.4', 'Atelier', 'context left: 62%', 'quota left: 57%', 'Which version?',
+  assert.deepEqual(said, ['waits for you', 'out of tokens', 'Opus 5.6', 'served by GPT-5.4', 'Atelier', 'context left: 62%', 'quota left: 57%', 'Which version?',
     'last progress 14:20', '2 requests', 'New']);
-  assert.doesNotMatch(row.textContent!, /waits for you/, 'a sign has no word next to it');
+  assert.equal(row.dataset.tool, '0');
+  assert.doesNotMatch(row.textContent!, /waits for you|Claude/, 'a sign has no word next to it');
   assert.equal(row.querySelector('.st-visually-hidden')!.textContent, 'last progress ', 'nor has the hour');
   only(session('a'));
   assert.equal(row.querySelector('.st-chatSessionList__title')!.textContent, 'Session a');
@@ -66,7 +67,8 @@ test('a text of a session is never markup', (t) => {
   const texts = { title: markup, note: markup, agent: markup, model: markup, served: markup, detail: markup, preview: markup, relativeTime: markup };
   draw([{ id: 'all', label: '', sessions: [session('a', { status: markup, facts: [markup], ...texts })] }], { legend: markup });
   same(list.querySelector('img'), null);
-  assert.equal(list.textContent!.split(markup).length - 1, 10);
+  assert.equal(list.textContent!.split(markup).length - 1, 9);
+  assert.equal(list.querySelectorAll('[data-tool]').length, 0, 'unknown tools cannot supply an image');
 });
 
 test('what holds for the figures of all sessions is said once, under them, and only while a row has some', (t) => {
