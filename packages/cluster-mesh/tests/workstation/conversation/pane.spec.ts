@@ -39,8 +39,9 @@ it('accepts only the last main turn, prefers a human and rounds progress down', 
   await until(() => last()?.activity === 'waiting_background');
 });
 
-it('keeps a confirmed exit behind consent, never opens it, drops it on withdrawal', async () => {
-  const { broker, catalogue, readNativeInventory, sid, where, revision } = await shared(true);
+it('keeps a pinned finished summary behind consent, never opens it, drops it on withdrawal', async () => {
+  const { broker, catalogue, readNativeInventory, sid, where, revision } =
+    await shared(true, { name: 'demo', status: 'idle', pinnedAnonymous: true });
   const last = () => broker.of('x-sx-summary').at(-1);
   await until(() => last()?.activity === 'idle');
   readNativeInventory.mockResolvedValue({ complete: true, sessions: [] });
