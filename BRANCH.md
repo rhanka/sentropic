@@ -57,3 +57,4 @@
 - [x] Admit a single in-viewport pick per arm on a dedicated channel.
 - [x] Project annotations in the shell without disclosing saved content to the document.
 - [x] Add the localized compact composer, preview and element checklist.
+- [x] Keep geometry in SVG attributes under the shell policy.
