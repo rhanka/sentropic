@@ -1189,3 +1189,96 @@ test('phone selection keeps a compact sheet until confirmation and supports repe
   await field.press('Escape');
   await sheet.waitFor({ state: 'hidden' });
 });
+
+test('coincident threads have distinct pins and only the current selection is outlined', async t => {
+  const { page } = await openCommentsProbe(t, { anchor:'aid', lifecycle:'open', selection:true, openThreads:2 });
+  const pins = page.locator('button.st-review-pin');
+  await pins.nth(1).waitFor();
+  const outline = page.locator('.review-legacy-outline');
+  assert.equal(await outline.count(),0);
+  assert.deepEqual(await pins.evaluateAll(nodes => nodes.map(node => node.dataset.pinIndex)),['1','2']);
+  await pins.nth(1).hover();
+  await outline.waitFor();
+  await page.mouse.move(0,0);
+  await outline.waitFor({state:'detached'});
+  await pins.nth(1).click();
+  await page.getByRole('heading',{name:'Fil nº 2'}).waitFor();
+  await outline.waitFor();
+  assert.equal(await page.locator('.message .mine').innerText(),'Great heading');
+  assert.equal(await page.getByText('#heading').count(),0);
+  assert.equal(await page.getByRole('button',{name:/Supprimer|Modifier|Transmettre/}).count(),0);
+  await page.getByRole('button',{name:'Tous les fils'}).click();
+  await page.getByRole('tab',{name:'Ouverts (2)'}).waitFor();
+  await page.locator('.summary').first().hover();
+  await outline.waitFor();
+  await page.mouse.move(0,0);
+  await outline.waitFor({state:'detached'});
+  for (const name of ['Cercler','Rectangle','Texte','Bloc']) {
+    const tool = page.getByRole('button',{name,exact:true});
+    await tool.click();
+    assert.equal(await tool.getAttribute('aria-pressed'),'true');
+    assert.equal(await page.locator('.review-tools [aria-pressed=true]').count(),1);
+    assert.equal(await page.locator('.summary').count(),2);
+  }
+});
+
+test('a drawing that only grazes empty cell padding excludes that cell', async t => {
+  const { page } = await openCommentsProbe(t, { anchor:'aid', lifecycle:'open', selection:true });
+  await page.locator('button.st-review-pin').waitFor();
+  await addFromBar(page);
+  const frame = page.frameLocator('.published-page');
+  const cell = frame.getByText('Activity');
+  await cell.evaluate(node => { (node.nextElementSibling as HTMLElement).style.paddingLeft = '30px'; });
+  await page.getByRole('button',{name:'Rectangle'}).click();
+  const box = await cell.boundingBox();
+  assert.ok(box);
+  await page.mouse.move(box.x+2,box.y+1);
+  await page.mouse.down();
+  await page.mouse.move(box.x+box.width+3,box.y+box.height-1,{steps:6});
+  await page.mouse.up();
+  const draft = page.getByRole('dialog',{name:'Nouveau commentaire'});
+  await draft.locator('summary').click();
+  const checked = draft.locator('input:checked');
+  assert.equal(await checked.count(),1);
+  assert.match(await checked.evaluate(node => node.closest('label')!.innerText),/Desktop \/ Reply/);
+});
+
+test('the reply icon retains a failed draft and posts exactly once on retry', async t => {
+  const { page } = await openCommentsProbe(t, { anchor:'aid', lifecycle:'open', selection:true });
+  await page.addInitScript(() => localStorage.setItem('locale','en'));
+  await page.reload();
+  let attempts = 0;
+  let posted: { threadId: string; body: { text: string } } | undefined;
+  await page.route('**/api/comments/**', async route => {
+    const request = route.request();
+    if (request.method() === 'POST') {
+      if (++attempts === 1) return route.fulfill({status:403,json:{code:'denied'}});
+      posted = request.postDataJSON().content;
+      return route.fulfill({json:{hash:'reply'}});
+    }
+    if (posted && new URL(request.url()).pathname.endsWith('/comments')) {
+      const registration = { principal:'camille',registeredAt:Date.now() };
+      return route.fulfill({json:{records:[
+        {kind:'comment-revision',hash:'ch1',commentId:polishCommentId,threadId:posted.threadId,
+          body:{text:'Great heading'},provenance:{registration:{principal:'another',registeredAt:1}}},
+        {...posted,kind:'comment-revision',hash:'reply',provenance:{registration}},
+      ],nextCursor:null}});
+    }
+    return route.fallback();
+  });
+  await page.locator('button.st-review-pin').click();
+  const field = page.getByLabel('Reply to thread');
+  const send = page.getByRole('button',{name:'Reply',exact:true});
+  await field.fill('Please check on mobile.');
+  await send.click();
+  await page.getByRole('alert').waitFor();
+  assert.equal(await field.inputValue(),'Please check on mobile.');
+  await send.click();
+  await page.getByText('Please check on mobile.').waitFor();
+  assert.equal(posted?.body.text,'Please check on mobile.');
+  assert.equal(attempts,2);
+  assert.equal(await page.locator('.message .mine').count(),1);
+  assert.equal(await field.inputValue(),'');
+  await page.getByRole('button',{name:'All threads'}).click();
+  await page.getByText('1 reply').waitFor();
+});
