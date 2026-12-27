@@ -58,6 +58,7 @@
 - [x] Project only visible waiting sessions into Decisions and fold the band without requests.
 - [x] Exercise first-answer acquisition, disabled gestures, expiry and loss of offer without fallback controls.
 - [x] Assert a single literal post after a grant, including stale fallback events and frozen drafts.
+- [x] Retire tests for the removed automatic switch back from the terminal.
 - [ ] Check direct sending, answers, session focus, pane metadata and bilingual visuals.
 - [x] Run 117 card cases against the shared shell including resync, held keys and all receipt orders.
 - [x] Check 54 draft, composer and session tests against the Svelte shell.
