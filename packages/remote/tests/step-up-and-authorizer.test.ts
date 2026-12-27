@@ -1684,6 +1684,7 @@ test('mobile UI through HTTP and the controlled broker keeps a permission on the
   assert.equal(f.root.querySelector('[data-role=user] .st-chatMessage__text')?.textContent, text);
   assert.equal(f.root.querySelector('[data-role=assistant] .st-chatMessage__text')?.textContent, 'é🌐');
   f.root.querySelector<HTMLButtonElement>('#conversation button[aria-expanded]')!.click();
+  await paint();
   assert.equal([...f.root.querySelectorAll('#conversation pre')].at(-1)?.textContent, 'ok', 'the result of the tool opens under its line');
   const metadata = { displayId: 'card', requestId: 'native', argsDigest: 'a'.repeat(64), toolCallId: 'c',
     toolName: 'edit', target: 'README', detail: 'Update documentation', scope: 'file', expiresAt: Date.now() + 60000 };
