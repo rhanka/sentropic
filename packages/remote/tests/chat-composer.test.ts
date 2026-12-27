@@ -127,8 +127,10 @@ async function line(t: TestContext, story: readonly ChatEvent[] = []) {
   const page = await conversation(t, { story });
   // A conversation where nothing was said is known as empty a little later.
   await page.wait(LONGEST_MS);
-  button(page.root, says('pane.terminal')).click();
-  const input = page.root.querySelector<HTMLInputElement>(`input[aria-label="${says('terminal.sendLine')}"]`)!;
+  // The controller still accepts input from standalone callers, outside the Remote page.
+  const { panel } = page.surfaces[0];
+  panel.hidden = false;
+  const input = panel.querySelector<HTMLInputElement>(`input[aria-label="${says('terminal.sendLine')}"]`)!;
   const tap = () => input.form!.querySelector('button')!.click();
   input.value = 'In the other folder';
   tap();
@@ -291,11 +293,7 @@ test('a stop without effect says so, and gives the field back', async (t) => {
 
 const givenUp: Readonly<Record<string, (page: Awaited<ReturnType<typeof conversation>>) => void | Promise<void>>> = {
   'somebody else has control': ({ socket }) => socket.emit({ ...address, t: 'term.ctl.state', state: 'refused-held' }),
-  'the person goes and answers Claude': async ({ root, site, wait }) => {
-    await site.tell(saveMenuTest());
-    await wait();
-    button(root, root.querySelector('st-chat-thread') ? says('chat.ask.terminal') : 'Open the workstation view').click();
-  },
+  'the connection loses authorization': ({ socket }) => socket.emit({ ...address, t: 'term.ctl.state', state: 'refused-step-up-required', reason: 'step-up-required' }),
   'the link is cut': ({ socket }) => socket.handlers.close(),
   'the workstation takes no key': ({ grant, socket }) => { grant(); socket.emit({ t: 'term.in.ack', ch: 2, inSeq: 1, result: 'refused' }); },
 };
@@ -352,7 +350,7 @@ test('while the workstation takes no key a text stays and says what it waits for
 });
 
 test('while the whole screen comes after a cut a text stays and says what it waits for, a stop says that it did not leave, and nothing leaves by itself', async (t) => {
-  const { main, write, enter, grant, typed, hint, field, socket, site, wait, root } = await conversation(t, { story: menuReview() });
+  const { main, write, enter, grant, typed, hint, field, socket, site, wait, surfaces } = await conversation(t, { story: menuReview() });
   /** The terminal opens again after a cut. Some of its output is lost: its whole screen comes after what the person does. */
   const repaired = async (seq: number, ask: () => void) => {
     socket.emit({ ...opened, chatViewRef: 'v'.repeat(32), gap: true, latestSeq: seq });
@@ -366,7 +364,7 @@ test('while the whole screen comes after a cut a text stays and says what it wai
     assert.deepEqual([typed(), field.value], [[], 'Now the month']);
     return said;
   };
-  button(root, says('control.take')).click();
+  button(surfaces[0].panel, says('control.take')).click();
   grant();
   write('Now the month');
   assert.deepEqual(await repaired(9, enter), [true, says('chat.late')]);
