@@ -27,7 +27,7 @@ let refusesAcquire = false;
 let publish: (() => void) | undefined;
 // The read model takes rows in ascending session id order only.
 const sessions = [
-  { sid: 'gate-grant-shell', name: 'Gate grant shell', workspaceId: 'ws-gate-grant' },
+  { sid: 'gate-grant-shell', name: 'Gate shell', workspaceId: 'ws-gate-grant' },
   { sid: 'gate-shell', name: 'Gate shell', workspaceId: 'ws-gate' },
 ];
 /** With it, the workstation shares only the sessions of this workspace. */

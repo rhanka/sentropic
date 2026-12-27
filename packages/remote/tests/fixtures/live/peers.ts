@@ -56,7 +56,7 @@ export async function workstation(t: TestContext, live: LiveRuntime, sids: reado
   let resumeHint: 'cursor marker' | 'gap flag' | undefined;
   let typed = '';
   let refusal: string | undefined;
-  let grant = () => {};
+  let replyToAcquire = (_state: 'granted' | 'refused-held') => {};
   /** What it answers to who asks for control, and to a key. `later`: once `grant` is called. */
   const says: { control: 'granted' | 'refused-held' | 'later'; key: 'applied' | 'uncertain' } = { control: 'granted', key: 'applied' };
   const send = (frame: Wire) => socket.send(encodeRecord({ v: 1, s: ++seq, ...frame }, 32_768), { binary: true });
@@ -114,7 +114,7 @@ export async function workstation(t: TestContext, live: LiveRuntime, sids: reado
       } else open(resumeHint === 'gap flag');
     } else if (frame.t === 'term.ctl' && frame.action === 'acquire') {
       const decide = (state: string) => send({ t: 'term.ctl.state', ch, sid, ...identity, state, ...(state === 'granted' ? { epoch: ++epoch } : {}) });
-      if (says.control === 'later') grant = () => decide('granted');
+      if (says.control === 'later') replyToAcquire = decide;
       else decide(says.control);
     } else if (frame.t === 'term.in') {
       const taken = takes(frame.dataB64);
@@ -135,7 +135,8 @@ export async function workstation(t: TestContext, live: LiveRuntime, sids: reado
     onResume(hint: typeof resumeHint) { resumeHint = hint; },
     recheck() { send({ t: 'cat.delta', ch: 1, catSeq: ++catSeq, nodeId, upserts: [], removes: [] }); },
     says,
-    grant: () => grant(),
+    grant: () => replyToAcquire('granted'),
+    replyToAcquire: (state: 'granted' | 'refused-held') => replyToAcquire(state),
     /** Everything that was typed in its terminals, also what `next` went past. */
     typed: () => typed,
     /** A page opens a terminal, and its program can write: the site ends the link of a workstation that writes before its first credit. */
@@ -208,8 +209,8 @@ export async function tab(t: TestContext, live: LiveRuntime, sid: string) {
     mode: 'observe', afterSeq: null, receivedSegBytes: 0, cols: 80, rows: 24 });
   observe(2);
   const opened = await received.next('term.opened');
-  const acquire = (acquireChallengeId?: unknown) => {
-    send({ t: 'term.ctl', ch: 2, sid, ...identity, action: 'acquire', ...(acquireChallengeId ? { acquireChallengeId } : {}) });
+  const acquire = () => {
+    send({ t: 'term.ctl', ch: 2, sid, ...identity, action: 'acquire' });
   };
   return {
     received,
@@ -224,16 +225,12 @@ export async function tab(t: TestContext, live: LiveRuntime, sid: string) {
     type(epoch: number, inSeq: number) {
       send({ t: 'term.in', ch: 2, sid, ...identity, epoch, inSeq, ackThrough: 0, origin: 'user', dataB64: 'YQ==' });
     },
-    /** Asks for control and starts the ceremony, up to the provider's prompt. */
-    async startCeremony() {
+    /** Asks for control once and answers the broker's verdict: the sign-in session alone authorizes it. */
+    async acquireGranted() {
       acquire();
-      const challenge = await received.next('term.ctl.state');
-      assert.equal(challenge.state, 'refused-step-up-required');
-      const start = await live.request('/auth/step-up/start', { method: 'POST', body: new URLSearchParams({ startTicket: String(challenge.startTicket) }) });
-      assert.equal(start.status, 303, 'the ceremony starts');
-      return { id: challenge.acquireChallengeId, location: start.headers.get('location')! };
+      const grant = await received.next('term.ctl.state');
+      assert.equal(grant.state, 'granted', JSON.stringify(grant));
+      return grant;
     },
-    /** Retries the held challenge and answers the broker's verdict. */
-    async retry(id: unknown) { acquire(id); return received.next('term.ctl.state'); },
   };
 }

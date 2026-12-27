@@ -1,6 +1,6 @@
 import type { SxDelivery, SxPermission } from '../../trunk/index.js';
 import { SEND_ANSWERS } from './approval.js';
-import type { ClaudeSession } from './claude-session.js';
+import { claudeSource, sameClaudeSource, type ClaudeSession } from './claude-session.js';
 import type { ConversationChannel } from './journal.js';
 import type { AnswerFile, LiveReader } from './live-files.js';
 import type { WaitNotices } from './wait-notices.js';
@@ -57,14 +57,12 @@ export async function deliver(record: SxPermission, channel: ConversationChannel
   reserve: () => boolean,
 ): Promise<Outcome> {
   if (!SEND_ANSWERS || !channel.withLease || !record.epoch || !record.grantExpiresAtMs ||
-      record.grantExpiresAtMs <= now() || signal.aborted || !await channel.allowed()) return refused(lost);
+      record.grantExpiresAtMs <= now() || signal.aborted || !await channel.allowed(session && claudeSource(session))) return refused(lost);
   if (!live || !notices || !session || !notices.current(record.requestId, now())) return refused(stale);
   const latest = await find(channel.pid, session);
-  if (!latest || latest.pid !== session.pid || latest.procStart !== session.procStart ||
-      latest.cwd !== session.cwd || latest.sessionId !== session.sessionId ||
-      latest.transcript?.ino !== session.transcript?.ino || latest.transcript?.dev !== session.transcript?.dev) {
-    return refused(stale);
-  }
+  if (!latest || !sameClaudeSource(latest, session)) return refused(stale);
+  const source = claudeSource(session);
+  if (!await channel.allowed(source)) return refused(lost);
   // The hook can refresh the same request by rename during the session lookup.
   const ask = await live.readAsk() ?? await live.readAsk();
   if (!ask || signal.aborted) return refused(stale);
@@ -75,7 +73,8 @@ export async function deliver(record: SxPermission, channel: ConversationChannel
   const body = JSON.stringify({ v: 1, id, digest, decision, answers });
   const lease = channel.withLease.bind(channel);
   const current = () => !signal.aborted && notices.current(id, now()) && record.grantExpiresAtMs! > now();
-  const renew = async () => await channel.allowed() && current() && lease(record, () => {});
+  const renew = async () => await channel.allowed(source) && current() && lease(record, () => {});
+  if (!await channel.allowed(source)) return refused(lost);
   return new Promise<Outcome>(resolve => {
     let settled = false;
     const failed = () => { settled = true; resolve(refused(lost)); };

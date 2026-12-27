@@ -10,6 +10,7 @@ export interface ControlLatchSet {
 /** What the page reads of `conn.state`. */
 export type ConnStateHint = Omit<ConnState, 'control' | 'latches' | 'reason' | 'recoveryAvailable'> & {
   readonly latches: ControlLatchSet;
+  readonly controlFromSiteSession?: boolean;
   /** The number of the stop that the site writes, or has written. */
   readonly orderId?: string;
 };
@@ -49,6 +50,7 @@ export function readConnStateHint(frame: {
   readonly lastStop?: unknown;
   readonly control?: unknown;
   readonly controlGrant?: unknown;
+  readonly controlFromSiteSession?: unknown;
   readonly grantExpiresAtMs?: unknown;
   readonly latches?: unknown;
   readonly brokerFencePending?: unknown;
@@ -77,6 +79,7 @@ export function readConnStateHint(frame: {
     ...(lastStop && { lastStop }),
     ...(isOrderId(orderId) && { orderId }),
     controlGrant: frame.controlGrant,
+    controlFromSiteSession: frame.controlFromSiteSession === true,
     // A stop has its number before it is written, and its latch only after.
     latches: isOrderId(orderId) && !persisted ? { ...latches, killed: true } : latches,
     brokerFencePending: frame.brokerFencePending,
@@ -98,7 +101,8 @@ export function hasRestrictiveLatch(latches: ControlLatchSet): boolean {
 export function stoppedHere(said?: ConnStateHint): ConnStateHint {
   return {
     t: 'conn.state', ch: 0, controlGrant: false, brokerFencePending: false, stateGeneration: null, ...said,
-    mode: 'restricted', persisted: false, latches: { killed: true, quarantined: said?.latches.quarantined === true },
+    mode: 'restricted', persisted: false, controlFromSiteSession: false,
+    latches: { killed: true, quarantined: said?.latches.quarantined === true },
   };
 }
 

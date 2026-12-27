@@ -59,6 +59,7 @@ installed-memory-locked:
 	    cp tools/memory-mcp-l5/artifacts/pre-candidate-manifest.json "$(INSTALLED_DIR)/artifacts/pre-candidate-manifest.json"; \
 	    rm -rf packages/cluster-mesh/dist; \
 	    $(MAKE) build-cluster-mesh API_PORT=$(API_PORT) UI_PORT=$(UI_PORT) MAILDEV_UI_PORT=$(MAILDEV_UI_PORT) ENV=$(ENV); \
+	    $(MAKE) pack-contracts MANIFEST_SEVERITY=block PACK_DESTINATION="$(INSTALLED_DIR)/artifacts" ENV=$(ENV); \
 	    $(MAKE) engram-e2-postgres-up API_PORT=$(API_PORT) UI_PORT=$(UI_PORT) MAILDEV_UI_PORT=$(MAILDEV_UI_PORT) ENV=$(ENV); \
 	    $(ARTIFACTS_COMPOSE) run --rm --no-deps -u "$$(id -u):$$(id -g)" -e HOME=/tmp -e npm_config_cache=/tmp/npm-cache \
 	      qualification sh -lc 'set -eu; rm -rf $(INSTALLED_DIR)/pack; mkdir -p $(INSTALLED_DIR)/pack; \
@@ -70,7 +71,9 @@ installed-memory-locked:
 	        tar -tzf $(INSTALLED_DIR)/artifacts/sentropic-cluster-mesh-$(INSTALLED_MESH_VERSION).tgz | LC_ALL=C sort | sha256sum | cut -d" " -f1 > $(INSTALLED_DIR)/artifacts/mesh-file-list.sha256; \
         cp packages/cluster-mesh/tests/engram-memory/installed-memory.mjs packages/cluster-mesh/tests/engram-memory/installed-hydration.mjs packages/cluster-mesh/tests/engram-memory/installed-memory-types.ts $(INSTALLED_DIR)/consumer/; \
 	        printf "%s\n" "{\"name\":\"engram-e10-installed-consumer\",\"version\":\"1.0.0\",\"private\":true,\"type\":\"module\",\"dependencies\":{\"@sentropic/engram\":\"file:../artifacts/sentropic-engram-0.21.3.tgz\",\"@sentropic/cluster-mesh\":\"file:../artifacts/sentropic-cluster-mesh-$(INSTALLED_MESH_VERSION).tgz\",\"pg\":\"8.22.0\"},\"devDependencies\":{\"typescript\":\"5.4.5\",\"@types/node\":\"22.20.1\"}}" > $(INSTALLED_DIR)/consumer/package.json; \
-	        cd $(INSTALLED_DIR)/consumer && node /workspace/scripts/ci/locked-consumer.mjs --package-lock-only --ignore-scripts --no-audit --no-fund \
+	        cd $(INSTALLED_DIR)/consumer; set -- ../artifacts/sentropic-contracts-*.tgz; test "$$#" -eq 1; test -f "$$1"; \
+	        npm pkg set "overrides.@sentropic/contracts=file:$$1"; \
+	        node /workspace/scripts/ci/locked-consumer.mjs --package-lock-only --ignore-scripts --no-audit --no-fund \
 	          && npm ci --ignore-scripts --no-audit --no-fund'; \
 	    pg_image="$$($(ARTIFACTS_COMPOSE) ps -q postgres | xargs -r docker inspect --format '{{.Image}}' 2>/dev/null)"; \
 	    test -n "$$pg_image" || { echo 'postgres image identity is required'; exit 1; }; \

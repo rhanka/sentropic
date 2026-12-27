@@ -1,9 +1,9 @@
 #!/usr/bin/env node
-// RC3 browser gate driver: a real Chromium against the candidate image through
+// A real Chromium against the candidate image through
 // the tier edge, with the identity provider on its own origin.
-//   sign-in, success (plus a visible terminal), refusal, cancellation, two tabs at once, then
-//   challenge expiry and control outliving its passkey proof, waited for together on two pages.
-// Every ceremony that ends without control, and every release, must leave the keys disabled:
+//   sign-in, enrollment, signed-in control, refusal, independent tabs, lease
+//   duration, and the separate passkey ceremony that can lift a stop.
+// Every request that ends without control, and every release, must leave the keys disabled:
 // the field stays open, and nothing typed may reach the workstation before control is taken.
 //
 // Started by scripts/candidate-gate.sh. One PASS line per ceremony; a failure
@@ -21,16 +21,11 @@ const control = 'http://127.0.0.1:7443/';
 const artifacts = join(process.env.REMOTE_JOB_RUN_DIR, 'gate');
 const shells = {
   main: { sid: 'gate-shell', name: 'Gate shell', workspace: 'Gate Workspace' },
-  grant: { sid: 'gate-grant-shell', name: 'Gate grant shell', workspace: 'Grant Workspace' },
+  grant: { sid: 'gate-grant-shell', name: 'Gate shell', workspace: 'Grant Workspace' },
 };
 
 // Verified UI copy (src/ui/i18n/messages.ts).
 const copy = {
-  prompt: 'Confirm with your passkey to take control',
-  pending: 'Checking your passkey…',
-  expired: 'Your confirmation expired. Confirm with your passkey to take control',
-  timeout: 'Passkey confirmation timed out. Start again.',
-  detached: 'Checking your passkey… No window? Start again.',
   granted: 'You have control',
   released: 'Viewing only',
   refused: 'Someone recently used this terminal locally. Try again in a moment.',
@@ -38,7 +33,7 @@ const copy = {
   takeSend: 'Take control and send',
 };
 
-// The acquire challenge and the passkey proof both live 300 s.
+// The recovery challenge and the passkey proof both live 300 s.
 const ttlMs = 300_000;
 const ttlWaitMs = ttlMs + 120_000;
 
@@ -69,6 +64,9 @@ assert.notEqual(origin, issuerOrigin);
 // ---------------------------------------------------------------------------
 
 const statusOf = (page) => page.locator('#terminal-panel > section p[role="status"]').first();
+const workspaceHeading = (page, shell) => page.getByRole('button', { name: shell.workspace, exact: true });
+const workspaceSessions = (page, shell) => workspaceHeading(page, shell).locator('..').getByRole('list');
+const sessionRow = (page, shell) => workspaceSessions(page, shell).getByRole('button', { name: shell.name, exact: true });
 
 async function waitStatus(page, expected, timeout) {
   const values = [expected].flat();
@@ -82,24 +80,13 @@ async function waitStatus(page, expected, timeout) {
 
 async function openTerminal(page, shell) {
   await page.goto(`${origin}/`, { waitUntil: 'domcontentloaded' });
-  await page.getByRole('button', { name: shell.name, exact: true }).click();
+  await workspaceSessions(page, shell).getByRole('button', { name: 'Open conversation ' + shell.name, exact: true }).click();
   await waitStatus(page, copy.released, 30_000);
   await assertNoInput(page, shell);
 }
 
 async function takeControl(page) {
-  const opened = page.waitForEvent('popup', { timeout: 15_000 });
   await page.getByRole('button', { name: 'Take control', exact: true }).click();
-  const popup = await opened;
-  watch(popup, 'popup');
-  // The popup receives the ticket on the Remote origin over the checked-opener
-  // handoff, then leaves for the identity provider.
-  await popup.getByRole('button', { name: 'Sign in with passkey' }).waitFor({ timeout: 30_000 });
-  assert.equal(new URL(popup.url()).origin, issuerOrigin, 'the passkey is confirmed on the provider origin');
-  // The prompt stands until the first retry, 2 s in, learns the challenge is pending, or
-  // until the provider cuts the popup from this page, which then reads it as closed.
-  await waitStatus(page, [copy.prompt, copy.pending, copy.detached], 15_000);
-  return popup;
 }
 
 async function confirmPasskey(popup) {
@@ -244,20 +231,23 @@ async function signIn(page) {
   assert.equal(new URL(page.url()).origin, issuerOrigin, 'sign-in happens on the provider origin');
   await checkLogin(browser, page.url(), artifacts);
   await page.getByRole('button', { name: 'Sign in with passkey' }).click();
-  await page.getByRole('button', { name: shells.main.name, exact: true }).waitFor({ timeout: 30_000 });
+  await sessionRow(page, shells.main).waitFor({ timeout: 30_000 });
   assert.equal(page.url(), `${origin}/`);
   assert.equal(await page.locator('.st-appShell--workspace').count(), 1);
   assert.equal(await page.locator('.remote-signin, .remote-cta').count(), 0);
-  // The label comes from cm_identity: the workstation only sends the workspace id. A row shows it
-  // because the sessions are in two workspaces.
-  for (const { name, workspace } of Object.values(shells)) {
-    const label = page.getByRole('button', { name, exact: true }).getByText(workspace, { exact: true });
-    assert.equal(await label.isVisible(), true, `the row of ${name} names ${workspace}`);
+  // The workstation sends workspace IDs. The labels from cm_identity distinguish the same-named rows.
+  for (const shell of Object.values(shells)) {
+    assert.equal(await workspaceHeading(page, shell).isVisible(), true, `${shell.workspace} is visible`);
+    assert.equal(await sessionRow(page, shell).isVisible(), true, `${shell.name} is listed under ${shell.workspace}`);
   }
+  const sameNamedRows = page.getByRole('button', { name: shells.main.name, exact: true });
+  assert.equal(await sameNamedRows.count(), 2);
   // With one workspace alone, the row still shows its session, the state and the tool; a name that tells nothing apart stays out.
-  const [row, other] = [shells.main, shells.grant].map(({ name }) => page.getByRole('button', { name, exact: true }));
+  const row = sessionRow(page, shells.main);
+  const other = sessionRow(page, shells.grant);
   await gate({ workspace: 'ws-gate' });
   await other.waitFor({ state: 'detached', timeout: 5_000 });
+  assert.equal(await sameNamedRows.count(), 1);
   for (const text of [shells.main.name, 'gate-host']) {
     assert.equal(await row.getByText(text, { exact: true }).isVisible(), true, `the only row shows ${text}`);
   }
@@ -265,7 +255,8 @@ async function signIn(page) {
   // Nobody has read the state of this session yet: it is open, and the page says no more.
   assert.equal(await row.getByRole('img', { name: 'session open', exact: true }).isVisible(), true, 'the only row shows the sign named session open');
   assert.equal(await row.and(page.getByRole('button', { description: /^session open\b/ })).count(), 1, 'the only row says that it is open');
-  assert.equal(await page.getByText(shells.main.workspace, { exact: true }).count(), 0);
+  assert.equal(await row.getByText(shells.main.workspace, { exact: true }).count(), 0);
+  assert.equal(await page.getByRole('button', { name: shells.main.workspace, exact: true }).count(), 1);
   await page.screenshot({ path: join(artifacts, 'one-workspace.png') });
   await gate({});
   await other.waitFor({ timeout: 5_000 });
@@ -284,12 +275,12 @@ async function signIn(page) {
     await page.locator('#language-choices').getByText(language, { exact: true }).click();
   };
   await speak('Français');
-  await page.getByText('Tout arrêter', { exact: true }).waitFor();
   assert.ok(await page.locator('header.st-appChrome').evaluate((header) =>
     header.scrollWidth <= header.clientWidth &&
     header.querySelector('.st-appChrome__brand').getBoundingClientRect().right <=
       header.querySelector('.st-appHeader__actions').getBoundingClientRect().left));
   await page.getByRole('button', { name: 'Compte', exact: true }).click();
+  await page.getByRole('button', { name: 'Tout arrêter : contrôle à distance', exact: true }).waitFor();
   await page.getByRole('button', { name: 'Se déconnecter', exact: true }).waitFor();
   await page.keyboard.press('Escape');
   await speak('English');
@@ -298,12 +289,15 @@ async function signIn(page) {
 
 async function acquire(page, shell) {
   await openTerminal(page, shell);
-  await confirmPasskey(await takeControl(page));
+  await takeControl(page);
   await waitStatus(page, copy.granted, 20_000);
   await assertInput(page);
 }
 
 async function success(page) {
+  const popups = [];
+  const opened = (popup) => popups.push(popup);
+  page.on('popup', opened);
   const [bootstrap] = await Promise.all([
     page.waitForResponse(response => new URL(response.url()).pathname ===
       '/api/v1/chat/sessions/' + encodeURIComponent(shells.main.sid) + '/bootstrap'),
@@ -344,6 +338,8 @@ async function success(page) {
   await typeInTerminal(page, String.raw`printf '\033[38;2;255;170;80mTRUE-%s\033[0m \033[32mGREEN-%s\033[0m\n' $((40+2)) $((40+2))`);
   await assertVisibleOutput(page, 'TRUE-42', [255, 170, 80]);
   await assertVisibleOutput(page, 'GREEN-42', [78, 154, 6]);
+  page.off('popup', opened);
+  assert.deepEqual(popups, [], 'the signed-in owner needs no second passkey');
   await page.screenshot({ path: join(artifacts, 'terminal.png'), fullPage: true });
   assert.deepEqual(policyRefusals(), [], 'the restrictive content security policy refuses nothing the page needs');
 
@@ -357,8 +353,8 @@ async function success(page) {
 async function refusal(page) {
   await gate({ refuse: true });
   await openTerminal(page, shells.main);
-  // The proof itself succeeds; the workstation refuses the acquire afterwards.
-  await confirmPasskey(await takeControl(page));
+  // The session admits the request, and the workstation can still refuse it.
+  await takeControl(page);
   await waitStatus(page, copy.refused, 30_000);
   assert.equal((await eventsOf('term-ctl', shells.main.sid)).at(-1).refused, true);
   await assertNoInput(page, shells.main);
@@ -366,60 +362,75 @@ async function refusal(page) {
   await closeTerminal(page);
 }
 
+async function concurrentTabs(first, second) {
+  await openTerminal(first, shells.main);
+  await acquire(second, shells.grant);
+  await assertNoInput(first, shells.main);
+  await takeControl(first);
+  await waitStatus(first, copy.granted, 20_000);
+  await assertInput(first);
+  await assertInput(second);
+  await first.getByRole('button', { name: 'Release control', exact: true }).click();
+  await waitStatus(first, copy.released, 15_000);
+  await assertNoInput(first, shells.main);
+  await assertInput(second);
+  assert.equal(await statusOf(second).textContent(), copy.granted, 'releasing one tab leaves the other in control');
+  await Promise.all([closeTerminal(first), closeTerminal(second)]);
+}
+
+const latch = (page) => page.locator('.remote-latch-banner');
+async function recover(page, action = 'Reopen with my passkey') {
+  const opened = page.waitForEvent('popup', { timeout: 15_000 });
+  await page.getByRole('button', { name: action, exact: true }).click();
+  const popup = await opened;
+  watch(popup, 'recovery');
+  await popup.getByRole('button', { name: 'Sign in with passkey' }).waitFor({ timeout: 30_000 });
+  assert.equal(new URL(popup.url()).origin, issuerOrigin);
+  return popup;
+}
+
+async function assertStopped(page, before) {
+  await latch(page).getByText(/You stopped everything/).waitFor();
+  assert.equal(await page.locator('#terminal-output textarea:enabled').count(), 0);
+  assert.deepEqual((await gate()).events.filter(({ t }) => t === 'term-in' || t === 'term-ctl'), before);
+}
+
 async function cancellation(page) {
-  await openTerminal(page, shells.main);
-  const acquires = (await eventsOf('term-ctl', shells.main.sid)).length;
-  const popup = await takeControl(page);
+  await page.getByRole('button', { name: 'Account', exact: true }).click();
+  await page.getByRole('button', { name: 'Stop all remote control', exact: true }).click();
+  await page.getByRole('button', { name: 'Confirm stop all', exact: true }).click();
+  const before = (await gate()).events.filter(({ t }) => t === 'term-in' || t === 'term-ctl');
+  await assertStopped(page, before);
+  const popup = await recover(page);
   await popup.close();
-  await waitStatus(page, copy.detached, 15_000);
-  await assertNoInput(page, shells.main);
-  assert.equal((await eventsOf('term-ctl', shells.main.sid)).length, acquires, 'a cancelled ceremony never asks the workstation');
-  await closeTerminal(page);
+  await page.getByRole('button', { name: 'Start again', exact: true }).waitFor();
+  await assertStopped(page, before);
 }
 
-// Two tabs confirm at once. One browser holds one ceremony: the later tab replaces
-// the earlier one, whose passkey then proves nothing, and which must be able to
-// start over while the other tab keeps its control.
-async function concurrentTabs(replaced, current) {
-  await openTerminal(replaced, shells.main);
-  await openTerminal(current, shells.grant);
-  const acquires = (await eventsOf('term-ctl', shells.main.sid)).length;
-  const popup = await takeControl(replaced);
-  await confirmPasskey(await takeControl(current));
-  await waitStatus(current, copy.granted, 20_000);
-
-  // The done page of the current tab has just woken this one up for nothing.
-  const callback = popup.waitForResponse((response) => new URL(response.url()).pathname === '/auth/callback', { timeout: 20_000 });
-  await popup.getByRole('button', { name: 'Sign in with passkey' }).click();
-  assert.equal((await callback).status(), 400, 'the replaced ceremony is refused');
-  assert.equal(popup.isClosed(), false, 'a refusal never closes as a done page does');
-  await assertNoInput(replaced, shells.main);
-  await popup.close();
-  await waitStatus(replaced, copy.detached, 15_000);
-  assert.equal((await eventsOf('term-ctl', shells.main.sid)).length, acquires, 'a refused ceremony never asks the workstation');
-
-  await confirmPasskey(await takeControl(replaced));
-  await waitStatus(replaced, copy.granted, 20_000);
-  await assertInput(replaced);
-  await assertInput(current);
-  assert.equal(await statusOf(current).textContent(), copy.granted, 'the recovery leaves the other tab in control');
-  await Promise.all([closeTerminal(replaced), closeTerminal(current)]);
-}
-
-// The popup stays at the provider until the challenge lapses: the client timer
-// or the broker's `step-up-expired` settles first, and control is never granted.
-async function challengeExpiry(page) {
-  await openTerminal(page, shells.main);
-  const acquires = (await eventsOf('term-ctl', shells.main.sid)).length;
-  const popup = await takeControl(page);
-  const startedAt = Date.now();
-  await waitStatus(page, [copy.expired, copy.timeout], ttlWaitMs);
-  console.log(`challenge expired after ${Math.round((Date.now() - startedAt) / 1000)} s`);
-  if (!popup.isClosed()) await popup.close();
-  await sleep(2_000);
-  await assertNoInput(page, shells.main);
-  assert.equal((await eventsOf('term-ctl', shells.main.sid)).length, acquires, 'an expired challenge never asks the workstation');
-  await closeTerminal(page);
+async function challengeExpiry(first, second) {
+  const before = (await gate()).events.filter(({ t }) => t === 'term-in' || t === 'term-ctl');
+  await second.goto(origin);
+  await assertStopped(second, before);
+  const replaced = await recover(first, 'Start again');
+  const pending = second.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/reactivate' && response.status() === 202);
+  const active = await recover(second);
+  const challenge = (await pending).request().postDataJSON();
+  const expiresAfter = Date.now() + ttlMs + 1_000;
+  const callback = replaced.waitForResponse(response => new URL(response.url()).pathname === '/auth/callback');
+  await replaced.getByRole('button', { name: 'Sign in with passkey' }).click();
+  assert.equal((await callback).status(), 400, 'a superseded passkey cannot lift the stop');
+  assert.equal(replaced.isClosed(), false, 'a refusal never closes as a done page does');
+  await replaced.close();
+  await assertStopped(first, before);
+  // Leave the surviving confirmation unused until it expires.
+  await second.getByText(/confirmation (timed out|has expired)|confirmation pass expired|The site changed during the check/i)
+    .waitFor({ timeout: ttlWaitMs });
+  if (!active.isClosed()) await active.close();
+  await sleep(Math.max(0, expiresAfter - Date.now()));
+  const expired = await second.request.post(origin + '/api/v1/reactivate', { headers: { origin }, data: challenge });
+  assert.equal(expired.status(), 409);
+  assert.equal((await expired.json()).code, 'refused-state-changed');
+  await assertStopped(second, before);
 }
 
 let grantedAt;
@@ -495,12 +506,11 @@ try {
   await run('enrollment', second, enroll);
   await run('success', page, success);
   await run('refusal', page, refusal);
-  await run('cancellation', page, cancellation);
   await run('concurrent-tabs', page, (first) => concurrentTabs(first, second));
-  // A browser holds one step-up ceremony at a time (one `__Host-…_stepup` cookie):
-  // the grant is in place before the next ceremony opens, then both proofs lapse together.
   await run('grant-install', second, grantInstall);
-  await Promise.all([run('challenge-expiry', page, challengeExpiry), run('control-lasts', second, controlLasts)]);
+  await run('control-lasts', second, controlLasts);
+  await run('cancellation', page, cancellation);
+  await run('challenge-expiry', page, (first) => challengeExpiry(first, second));
   assert.equal((await eventsOf('issuer-saw-cookie')).length, 0, 'no Remote cookie reaches the identity provider');
   assert.equal((await eventsOf('issuer-refused')).length, 0);
   assert.deepEqual(policyRefusals(), []);

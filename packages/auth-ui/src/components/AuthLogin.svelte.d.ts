@@ -28,6 +28,15 @@ export interface AuthLoginProps {
    * Per-client policy: show the one-click e-mail magic-link sign-in form as primary flow.
    */
   magicLinkSignIn?: boolean;
+  /**
+   * Opt-in: start the passkey ceremony once on mount (WebAuthn supported and
+   * `magicLinkSignIn` false) instead of waiting for a tap on the passkey button.
+   * At most one automatic attempt per OAuth continuation per tab (sessionStorage
+   * marker); on failure or cancellation the screen and its button stay available
+   * and no further automatic attempt is made. Defaults to false.
+   * Mirrors the `autoStartPasskey` prop in `AuthLogin.svelte`.
+   */
+  autoStartPasskey?: boolean;
   /** Sealed OAuth `continue` parameter forwarded to the magic-link request endpoint. */
   oauthContinuation?: string;
   /** Relative `returnUrl` parameter forwarded when no `continue` is present. */

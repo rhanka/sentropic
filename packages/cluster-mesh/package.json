@@ -1,9 +1,9 @@
 {
   "name": "@sentropic/cluster-mesh",
-  "version": "0.53.0",
+  "version": "0.55.2",
   "description": "Injectable Cluster Mesh control-plane contracts, namespace modules, and single-instance runtime.",
   "type": "module",
-  "license": "MIT",
+  "license": "Apache-2.0",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/rhanka/sentropic.git",
@@ -25,28 +25,41 @@
       "import": "./dist/compile/contract/index.js"
     },
     "./ui/WorkspaceMembersScreen.svelte": {
-      "types": "./ui/WorkspaceMembersScreen.svelte.d.ts", "svelte": "./ui/WorkspaceMembersScreen.svelte", "import": "./ui/WorkspaceMembersScreen.svelte"
+      "types": "./ui/WorkspaceMembersScreen.svelte.d.ts",
+      "svelte": "./ui/WorkspaceMembersScreen.svelte",
+      "import": "./ui/WorkspaceMembersScreen.svelte"
     },
     "./ui/MembershipDecisionsScreen.svelte": {
-      "types": "./ui/MembershipDecisionsScreen.svelte.d.ts", "svelte": "./ui/MembershipDecisionsScreen.svelte", "import": "./ui/MembershipDecisionsScreen.svelte"
+      "types": "./ui/MembershipDecisionsScreen.svelte.d.ts",
+      "svelte": "./ui/MembershipDecisionsScreen.svelte",
+      "import": "./ui/MembershipDecisionsScreen.svelte"
     },
     "./ui/AdminUsersScreen.svelte": {
-      "types": "./ui/AdminUsersScreen.svelte.d.ts", "svelte": "./ui/AdminUsersScreen.svelte", "import": "./ui/AdminUsersScreen.svelte"
+      "types": "./ui/AdminUsersScreen.svelte.d.ts",
+      "svelte": "./ui/AdminUsersScreen.svelte",
+      "import": "./ui/AdminUsersScreen.svelte"
     },
     "./ui/management": {
-      "types": "./ui/management-transport.ts", "import": "./ui/management-transport.ts"
+      "types": "./ui/management-transport.ts",
+      "import": "./ui/management-transport.ts"
     },
     "./ui/management-ports": {
-      "types": "./ui/management-ports.ts", "import": "./ui/management-ports.ts"
+      "types": "./ui/management-ports.ts",
+      "import": "./ui/management-ports.ts"
     },
     "./ui/auth-flow": {
-      "types": "./ui/auth-flow.ts", "import": "./ui/auth-flow.ts"
+      "types": "./ui/auth-flow.ts",
+      "import": "./ui/auth-flow.ts"
     },
     "./ui/LoginScreen.svelte": {
-      "types": "./ui/LoginScreen.svelte.d.ts", "svelte": "./ui/LoginScreen.svelte", "import": "./ui/LoginScreen.svelte"
+      "types": "./ui/LoginScreen.svelte.d.ts",
+      "svelte": "./ui/LoginScreen.svelte",
+      "import": "./ui/LoginScreen.svelte"
     },
     "./ui/RegistrationScreen.svelte": {
-      "types": "./ui/RegistrationScreen.svelte.d.ts", "svelte": "./ui/RegistrationScreen.svelte", "import": "./ui/RegistrationScreen.svelte"
+      "types": "./ui/RegistrationScreen.svelte.d.ts",
+      "svelte": "./ui/RegistrationScreen.svelte",
+      "import": "./ui/RegistrationScreen.svelte"
     },
     "./speech": {
       "types": "./dist/speech/index.d.ts",
@@ -55,6 +68,10 @@
     "./session-archive": {
       "types": "./dist/session-archive/index.d.ts",
       "import": "./dist/session-archive/index.js"
+    },
+    "./accounts": {
+      "types": "./dist/accounts/index.d.ts",
+      "import": "./dist/accounts/index.js"
     },
     ".": {
       "types": "./dist/index.d.ts",
@@ -99,6 +116,18 @@
     "./comments": {
       "types": "./dist/integrations/comments/index.d.ts",
       "import": "./dist/integrations/comments/index.js"
+    },
+    "./feedbacks": {
+      "types": "./dist/feedbacks/index.d.ts",
+      "import": "./dist/feedbacks/index.js"
+    },
+    "./loaders/feedbacks": {
+      "types": "./dist/loaders/feedbacks/index.d.ts",
+      "import": "./dist/loaders/feedbacks/index.js"
+    },
+    "./compose/feedbacks": {
+      "types": "./dist/compose/feedbacks.d.ts",
+      "import": "./dist/compose/feedbacks.js"
     },
     "./comments/hono": {
       "types": "./dist/hono/comments-router.d.ts",
@@ -295,6 +324,10 @@
     "./trunk": {
       "types": "./dist/trunk/index.d.ts",
       "import": "./dist/trunk/index.js"
+    },
+    "./workstation/capture-launcher": {
+      "types": "./dist/workstation/local/h2a/runtime/remote-agent/capture-launcher.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/remote-agent/capture-launcher.js"
     },
     "./workstation/profile": {
       "types": "./dist/workstation/profile/index.d.ts",
@@ -1338,6 +1371,7 @@
     }
   },
   "files": [
+    "NOTICE",
     "ui",
     "dist",
     "examples/memory-mcp-stdio.mjs",
@@ -1347,6 +1381,7 @@
     "scripts/install-lane-pilot.sh",
     "contracts",
     "assets/claude-live-text",
+    "assets/remote-capture",
     "assets/local",
     "assets/memory-host",
     "assets/storage",
@@ -1386,7 +1421,7 @@
   "dependencies": {
     "@hono/mcp": "0.3.2",
     "@hono/node-server": "2.1.6",
-    "@sentropic/contracts": "^0.3.3",
+    "@sentropic/contracts": "^0.3.5",
     "@sentropic/engram-live": "0.2.0-pre.1",
     "@sentropic/events": "^0.2.0",
     "@sentropic/mcp-platform": ">=0.4.0 <0.5.0",
@@ -1410,18 +1445,42 @@
     "jose": "^5.10.0 || ^6.1.0"
   },
   "peerDependenciesMeta": {
-    "@sentropic/design-system-svelte": { "optional": true },
-    "@sentropic/auth-ui": { "optional": true },
-    "svelte": { "optional": true },
-    "@sentropic/engram": { "optional": true },
-    "@sentropic/comments": { "optional": true },
-    "@sentropic/llm-mesh": { "optional": true },
-    "@sentropic/llm-gateway": { "optional": true },
-    "@sentropic/mcp-auth": { "optional": true },
-    "@sentropic/auth-hono": { "optional": true },
-    "@sentropic/artifacts": { "optional": true },
-    "@modelcontextprotocol/sdk": { "optional": true },
-    "jose": { "optional": true }
+    "@sentropic/design-system-svelte": {
+      "optional": true
+    },
+    "@sentropic/auth-ui": {
+      "optional": true
+    },
+    "svelte": {
+      "optional": true
+    },
+    "@sentropic/engram": {
+      "optional": true
+    },
+    "@sentropic/comments": {
+      "optional": true
+    },
+    "@sentropic/llm-mesh": {
+      "optional": true
+    },
+    "@sentropic/llm-gateway": {
+      "optional": true
+    },
+    "@sentropic/mcp-auth": {
+      "optional": true
+    },
+    "@sentropic/auth-hono": {
+      "optional": true
+    },
+    "@sentropic/artifacts": {
+      "optional": true
+    },
+    "@modelcontextprotocol/sdk": {
+      "optional": true
+    },
+    "jose": {
+      "optional": true
+    }
   },
   "devDependencies": {
     "@sentropic/engram": "0.36.0",
