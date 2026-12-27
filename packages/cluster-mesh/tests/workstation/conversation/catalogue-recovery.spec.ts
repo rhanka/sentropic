@@ -1,10 +1,11 @@
-import { readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import * as transcript from '../../../src/workstation/conversation/snapshot.js';
 import { findClaudeSession } from '../../../src/workstation/conversation/claude-session.js';
+import { HISTORY_CONSENT } from '../../../src/workstation/conversation/consent.js';
 import { LiveTextFiles } from '../../../src/workstation/conversation/live-files.js';
-import { clearShareOptIn, resolveShareAllowlistFilePath } from '../../../src/workstation/local/h2a/runtime/remote-agent/share-allowlist.js';
+import { clearShareOptIn, resolveShareAllowlistFilePath, setShareOptIn } from '../../../src/workstation/local/h2a/runtime/remote-agent/share-allowlist.js';
 import { transcriptProof } from '../../../src/workstation/local/h2a/runtime/remote-agent/resume-shares.js';
 import { shared, until } from './broker.js';
 import { answer, fakeClaude, turnEnd, user } from './fixtures.js';
@@ -80,6 +81,83 @@ it('streams only the authorized Claude copy before either transcript has an answ
   expect(wire).not.toContain('foreign copy');
   for (const local of [claude.path, other.path, owner.read().grant, owner.read().fileKey]) expect(wire).not.toContain(local);
   expect(readFileSync(claude.path, 'utf8')).not.toContain('authorized preview');
+});
+
+it.each(['preview', 'permission'] as const)('drops a queued Claude %s when the paired grant is renewed', async kind => {
+  const { broker, watch, claude, sid, where, native, revision, catalogue } =
+    await shared(true, { name: 'Pinned', status: 'busy', pinnedAnonymous: true });
+  const source = (await findClaudeSession(claude.pid, claude))!;
+  claude.append(user('open', 'go', { promptId: 'prompt-1' }));
+  const plugin = host(-1, false, join(claude.env.HOME, '.config'));
+  plugin.engine.clock.now = async () => Date.now(); // Match the paired reader's lease clock.
+  const digest = () => existsSync(plugin.file('want')) ? readFileSync(plugin.file('want'), 'utf8') : '';
+  watch();
+  await until(() => digest().endsWith('?'));
+  const oldDigest = digest();
+  const oldText = 'queued preview from the original grant ';
+  const oldApproval = 'old-grant-file.txt';
+  const info = plugin.engine.session.info;
+  let entered = false;
+  let release!: () => void;
+  const lookup = new Promise<void>(resolve => { release = resolve; });
+  onTestFinished(() => release());
+  if (kind === 'preview') {
+    plugin.engine.session.info = async () => {
+      entered = true;
+      await lookup;
+      return info();
+    };
+    expect(await plugin.run([piece(oldText), { kind: 'tool', index: 1 }], undefined, 'end')).toEqual([0, 1]);
+    expect(entered).toBe(true);
+    expect(existsSync(plugin.file('live'))).toBe(false);
+  } else {
+    plugin.permission({ tool_name: 'Edit', tool_input: { file_path: '/work/' + oldApproval } });
+    await plugin.advance(0);
+    expect(plugin.calls).toContain('tool_name');
+    expect(plugin.calls).not.toContain('tool_input');
+    expect(existsSync(plugin.file('ask'))).toBe(false);
+  }
+
+  broker.say({ t: 'term.close', ch: 2, sid });
+  expect(clearShareOptIn(sid, where).ok).toBe(true);
+  const renewed = setShareOptIn({ ...where, sid, hostGeneration: native.generation, incarnation: native.incarnation,
+    liveChat: true, historyConsent: HISTORY_CONSENT, claudeProof: transcriptProof(source)! });
+  if (!renewed.ok) throw new Error(renewed.message);
+  const freshRevision = renewed.entry.shareRevision;
+  expect(freshRevision).not.toBe(revision);
+  await until(() => catalogue.getProjection()?.rows[0]?.shareRevision === freshRevision);
+  broker.say({ t: 'term.open', ch: 3, sid, mode: 'observe', afterSeq: null, receivedSegBytes: 0, shareRevision: freshRevision });
+  await until(() => broker.of('term.opened').some(row => row.ch === 3));
+  const follow = LiveTextFiles.prototype.follow;
+  let polls = 0;
+  const readerSpy = vi.spyOn(LiveTextFiles.prototype, 'follow').mockImplementation(function (this: LiveTextFiles, ...args) {
+    const reader = follow.apply(this, args);
+    const read = kind === 'preview' ? 'read' : 'readAsk';
+    return { ...reader, [read]: async () => { const value = await reader[read](); polls++; return value; } };
+  });
+  onTestFinished(() => readerSpy.mockRestore());
+  broker.say({ t: 'x-sx-watch', ch: 3, sid, producer: null, afterCliSeq: 0,
+    receivedThroughSeq: 0, receivedThroughBytes: 0, sendLimitSeq: 8, sendLimitBytes: 131_072 });
+  await until(() => digest().endsWith('?') && digest() !== oldDigest);
+
+  if (kind === 'preview') {
+    plugin.engine.session.info = info;
+    release();
+  } else {
+    claude.setSession({ status: 'waiting', waitingFor: 'permission prompt', statusUpdatedAt: Date.now() });
+    plugin.state();
+  }
+  await plugin.advance(0);
+  expect.soft(existsSync(plugin.file(kind === 'preview' ? 'live' : 'ask'))).toBe(false);
+  expect.soft(plugin.calls).not.toContain(kind === 'preview' ? 'text' : 'tool_input');
+  const events = () => broker.of('sx.event').filter(row => row.ch === 3).map(row => row.payload.data);
+  const before = polls;
+  await until(() => polls >= before + 2);
+  expect.soft(JSON.stringify(events())).not.toContain(oldText.trim());
+  expect.soft(JSON.stringify(events())).not.toContain(oldApproval);
+  expect.soft(events().some(row => row.metadata?.toolName === 'Edit')).toBe(false);
+  await plugin.run([piece('fresh preview after renewal ')]);
+  await until(() => events().some(row => row.delta === 'fresh preview after renewal '));
 });
 
 it('rechecks the source of a buffered history page inside the handoff', async () => {

@@ -7,9 +7,20 @@ const passed = { received: [true], unchanged: true };
 const request = { prompt: 'prompt-1', agent: null, tool: 'Bash', input: { command: 'ls' } };
 const tool = { kind: 'tool', index: 1 };
 
+async function queueSentence(h: ReturnType<typeof host>, text: string) {
+  h.ask();
+  const info = h.engine.session.info;
+  h.engine.session.info = async () => {
+    h.withdraw(); // Remove the same-revision marker after admission, before publication.
+    return info();
+  };
+  try { await h.run([piece(text), tool], undefined, 'end'); }
+  finally { h.engine.session.info = info; }
+}
+
 it.each(['write', 'rename', 'busy parts'])('retries the sentence immediately under a text-only lease (%s)', async fault => {
   const h = host();
-  await h.run([piece('Check'), tool], undefined, 'end');
+  await queueSentence(h, 'Check');
   h.ask();
   if (fault === 'busy parts') {
     // Both exclusive names of the first attempt are still in use.
@@ -31,7 +42,7 @@ it.each(['write', 'rename', 'busy parts'])('retries the sentence immediately und
 
 it('bounds a retry of an oversized sentence without publishing any of it', async () => {
   const h = host();
-  await h.run([piece('🌱'.repeat(16_384)), tool], undefined, 'end');
+  await queueSentence(h, '🌱'.repeat(16_384));
   h.ask();
   const encode = vi.spyOn(TextEncoder.prototype, 'encode');
   try {
@@ -45,11 +56,15 @@ it('bounds a retry of an oversized sentence without publishing any of it', async
 
 it.each(['late lease', 'write', 'rename'])('publishes the sentence before the notice after a missed replay (%s)', async fault => {
   const h = host();
-  await h.run([piece('First'), tool], undefined, 'end');
+  await queueSentence(h, 'First');
   if (fault === 'late lease') {
-    // The marker appears between the check for text and the one for notices.
+    h.ask();
+    // Disconnect after admitting the request, then reconnect for the retry.
     let checks = 0;
-    h.beforeList(() => { if (++checks === 2) h.ask(true); });
+    h.beforeList(() => {
+      if (++checks === 2) h.withdraw();
+      if (checks === 4) h.ask(true);
+    });
   } else {
     h.ask(true);
     h.faults.add(fault);
@@ -66,7 +81,7 @@ it.each(['late lease', 'write', 'rename'])('publishes the sentence before the no
 
 it('leaves a linked text file alone, sends the notice and recovers at the next refresh', async () => {
   const h = host();
-  await h.run([piece('Check'), tool], undefined, 'end');
+  await queueSentence(h, 'Check');
   symlinkSync(h.file('want'), h.file('live'));
   h.ask(true);
   expect(h.permission()).toEqual(passed);
@@ -99,8 +114,11 @@ it('repairs a stranded prefix before the first notice, without rewriting the sen
 
 it.each(['answered', 'abort', 'step', 'withdrawal'])('retires a stalled replay on %s', async why => {
   const h = host();
-  await h.run([piece('Before'), tool], undefined, 'end');
+  await queueSentence(h, 'Before');
+  h.ask();
   expect(h.permission()).toEqual(passed);
+  await h.advance(0);
+  h.withdraw();
   expect(h.state()).toEqual(passed);
   await h.advance(0);
   expect(h.calls).not.toContain('write');
@@ -169,8 +187,9 @@ it('drops the finished file when the lease expires and restores it only under a 
 it.each([{ agent_id: 'child' }, { prompt_id: 'other' }, { session_id: 'wrong-session' }])(
   'does not lend a finished step to a different request %j', async fields => {
     const h = host();
-    await h.run([piece('Main only'), tool], undefined, 'end');
+    await queueSentence(h, 'Main only');
     if ('agent_id' in fields) await h.run([piece('Private'), tool], 'child', 'end');
+    h.ask();
     h.permission(fields);
     h.state();
     await h.advance(0);
@@ -179,7 +198,8 @@ it.each([{ agent_id: 'child' }, { prompt_id: 'other' }, { session_id: 'wrong-ses
     expect(existsSync(h.file('live'))).toBe(false);
     h.state('busy');
     h.withdraw();
-    await h.run([piece('Next'), tool], undefined, 'end');
+    await queueSentence(h, 'Next');
+    h.ask();
     h.permission();
     h.state();
     await h.advance(0);
@@ -299,12 +319,14 @@ it.each(['request', 'state'])('publishes once asked, with %s first, refreshes an
   expect(h.timers).toHaveLength(0);
 });
 
-it('waits for a late reader, respects the lease and never reuses a previous request', async () => {
+it('waits for a same-revision reader, respects the lease and never reuses a previous request', async () => {
   const h = host();
   const since = h.now();
+  h.ask();
   h.permission();
   h.state();
   await h.advance(0);
+  h.withdraw();
   await h.advance(600_000);
   expect(h.calls).not.toContain('write');
   h.ask(true);
