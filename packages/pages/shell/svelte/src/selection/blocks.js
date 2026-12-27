@@ -116,3 +116,48 @@ export function snapshot(root){
   return {root,items,byNode,origin}
 }
 
+export function levels(view,start){
+  const result=[]
+  let cell
+  for(let node=start;node && node!==view.root;node=parent(node)){
+    const item=view.byNode.get(node)
+    if(!item) continue
+    if(item.table) cell=item
+    if(item.role==='table' && cell){
+      const {path,column,columnSpan}=cell.table
+      const matches=view.items.filter(({table:t})=>t?.path===path && t.column<column+columnSpan && t.column+t.columnSpan>column)
+      // Clip spanning headers to the chosen column's horizontal extent.
+      result.push({...cell,role:'column',box:{...cell.box,top:item.box.top,height:item.box.height},
+        text:cell.table.columnHeader || matches.map(n=>n.text).join(' ')})
+    }
+    result.push(item)
+  }
+  return result
+}
+
+export function descriptor({id,role,text,path,table}){
+  return {id,role,text,path,table}
+}
+
+export function resolveItem(view,saved){
+  const matches=view.items.filter(item=>{
+    if(saved.role!=='column' && item.role!==saved.role) return false
+    if(saved.id && saved.role!=='column') return item.id===saved.id
+    const t=saved.table, next=item.table
+    if(t){
+      if(!next || t.path!==next.path || t.columnSpan!==next.columnSpan) return false
+      const sameColumn=t.columnKey ? t.columnKey===next.columnKey :
+        t.columnHeader ? t.columnHeader===next.columnHeader : t.column===next.column
+      if(!sameColumn) return false
+      if(saved.role==='column') return next.row===t.row && (!t.rowKey || t.rowKey===next.rowKey)
+      if(t.rowSpan!==next.rowSpan) return false
+      if(t.rowKey && (t.columnKey || t.columnHeader)) return t.rowKey===next.rowKey
+      if(t.rowHeader!==next.rowHeader) return false
+      if(t.rowHeader && t.columnHeader) return true
+    }
+    return item.text===saved.text && !!saved.text
+  })
+  if(matches.length!==1) return
+  if(saved.role==='column') return levels(view,matches[0].node).find(i=>i.role==='column')
+  return matches[0]
+}
