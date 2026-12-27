@@ -1395,9 +1395,9 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
             decision: decision === "allow" ? "allow-once" : "deny"
           }, publish);
         },
-        allowed: async () => !chState.closed &&
-          await catalogue.conversationAllowed?.(chState.sid, shareRevision, generation, incarnation, chState.cliHost) === true &&
-          await chState.ctx.authorized() && !chState.closed,
+        allowed: async source => !chState.closed && await chState.ctx.authorized() && !chState.closed &&
+          await catalogue.conversationAllowed?.(chState.sid, shareRevision, generation, incarnation, chState.cliHost, source) === true &&
+          !chState.closed,
         handoff: catalogue.conversationHandoff(chState.sid, shareRevision, generation, incarnation,
           async () => !chState.closed && await chState.ctx.authorized() && !chState.closed, chState.cliHost),
         send: (event, current) => (chState.closed ? 0 : chState.ctx.sendMeasured(event, current))

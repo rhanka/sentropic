@@ -136,11 +136,15 @@ export async function shared(agreed: boolean | 'terminal',
   }
   const cliPresence = { sessionId: 'main', host: 'claude', state: 'running',
     launchContext: { nativePty: { session: native.id } } };
+  const findConversation = vi.fn((pid: number, prior?: Parameters<typeof findClaudeSession>[2]) =>
+    findClaudeSession(pid, claude, prior));
+  const findSession = vi.fn((pid: number) => findClaudeSession(pid, claude));
+  const onClose = vi.fn();
   const catalogue = createCatalogueProjector({ root: sandbox.root, ...where,
     readPresences: () => (presences.length ? presences.map(item => ({ host: 'claude', ...item })) :
       session.pinnedAnonymous ? [] : [cliPresence]) as never,
     clock: { now: catalogueNow, setTimeout, clearTimeout: timer => clearTimeout(timer as NodeJS.Timeout) },
-    pollIntervalMs: 25, findConversation: (pid, prior) => findClaudeSession(pid, claude, prior), readNativeInventory,
+    pollIntervalMs: 25, findConversation, readNativeInventory,
     ...(returned && { automatic: { selected, withheld() {} } }) });
   const replay = {
     chunks: [] as { seq: number; data: string }[],
@@ -158,7 +162,7 @@ export async function shared(agreed: boolean | 'terminal',
           return { ...native, state: { ...native }, chunks: replay.chunks.filter(c => c.seq > after), gap };
         }, resize: () => { replay.resizes++; }, close: () => undefined }) as never,
       conversation: createConversationModule({ env: claude.env, intervalMs: 5, readBootMs: readBootMs ?? (() => 100_000),
-        findSession: pid => findClaudeSession(pid, claude) }),
+        findSession, onClose }),
     },
   } as never);
   const broker = new Broker(!!withRunner);
@@ -202,5 +206,5 @@ export async function shared(agreed: boolean | 'terminal',
   const watch = (producer: string | null = null, afterCliSeq = 0) => broker.say({ t: 'x-sx-watch', ch: 2, sid, producer, afterCliSeq,
     receivedThroughSeq: 0, receivedThroughBytes: 0, sendLimitSeq: 8, sendLimitBytes: 131_072 });
   return { broker, claude, client, sid, where, watch, native, replay, presences, catalogue, catalogueNow, readNativeInventory, runner, attach, bridge: effects.bridge,
-    root: sandbox.root, revision: revision(), contract: options.contract!, onAudit };
+    root: sandbox.root, revision: revision(), contract: options.contract!, onAudit, findConversation, findSession, onClose };
 }
