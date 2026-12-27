@@ -60,6 +60,7 @@
 - [x] Assert a single literal post after a grant, including stale fallback events and frozen drafts.
 - [x] Retire tests for the removed automatic switch back from the terminal.
 - [x] Cover read-only replacement, resolution and disconnect in both locales.
+- [x] Assert one responsive heading across widths and workstation updates.
 - [ ] Check direct sending, answers, session focus, pane metadata and bilingual visuals.
 - [x] Run 117 card cases against the shared shell including resync, held keys and all receipt orders.
 - [x] Check 54 draft, composer and session tests against the Svelte shell.
