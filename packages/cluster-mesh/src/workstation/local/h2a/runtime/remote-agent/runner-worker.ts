@@ -174,6 +174,10 @@ async function startWorker(
         request: RemoteRunnerControlRequest
       ): Promise<RemoteRunnerControlResponse> => {
         if (request.op !== "stop") return handleWorkerControl(request, runnerId);
+        if ((request.runnerId !== undefined && request.runnerId !== runnerId) ||
+            (request.lockToken !== undefined && request.lockToken !== claim.handle.owner.token)) {
+          return { ok: false, op: "stop", reason: "worker-mismatch" };
+        }
         // H9 (review amendment 11): drain BEFORE answering, so the answer is
         // only sent once the runner lock is released and the record is cleared.
         // A `down` that answered while the old worker still held either would
