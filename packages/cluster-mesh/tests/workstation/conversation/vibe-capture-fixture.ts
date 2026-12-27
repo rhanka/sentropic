@@ -32,7 +32,7 @@ export function fixture(entries: unknown[], layout: 'generation' | 'log' = 'gene
   const journal = layout === 'log' ? 'logs/' + name : 'journal/0000000000000004.jsonl';
   const files = new Map<string, { key: string; bytes: Buffer }>();
   const owner = { pid: root.pid, start: root.start, cwd: '/fixture', nativeId, version: '3.2.7', directory,
-    identity: 'lease-1' };
+    identity: 'lease-1', storeKey: 'store-1' };
   let discovery: () => Promise<typeof owner | 'ambiguous' | 'ended'> = async () => owner;
   const adapter = createVibeAdapter({
     discover: () => discovery(),
