@@ -10,19 +10,19 @@
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
   - `BRANCH.md`
-  - `packages/pages/shell/svelte/src/**`
-  - `packages/pages/shell/svelte/build.mjs`
-  - `packages/pages/core/src/review/**`
-  - `packages/pages/server/comments/**`
-  - `packages/pages/server/v1/comments-tool.ts`
-  - `packages/pages/server/router.ts`
-  - `packages/pages/tests/*.test.ts`
+  - `packages/pages/**`
+  - `apps/joint/Dockerfile`
+  - `apps/joint/image.mk`
+  - `apps/joint/tests/image/**`
+  - `packages/remote/scripts/candidate-gate.sh`
+  - `packages/remote/tests/interop-gate/cases.ts`
+  - `packages/remote/tests/interop-verdict.test.ts`
 - **Forbidden Paths (must not change in this branch)**:
-  - `Makefile`, `docker-compose*.yml`, `.cursor/rules/**`, `plan/NN-BRANCH_*.md`, `packages/remote/**`
+  - `Makefile`, `docker-compose*.yml`, `.cursor/rules/**`, `plan/NN-BRANCH_*.md`, `packages/remote/src/**`
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
   - `api/drizzle/*.sql`, `.github/workflows/**`
 - **Exception process**:
-  - [x] Record BR01-EXn with rationale, impact and rollback before expanding scope.
+  - [x] BR01-EX1: Merge the requested Pages port including inherited joint image and Remote test changes only. No independent Remote or joint changes. Revert the integration merge to roll back.
 
 ## Feedback Loop
 - [x] Use published Svelte components only. Pages is private. No publication.
@@ -89,3 +89,4 @@
 - [x] Use real design system block anchors for rollback, including after changing a selection level.
 - [x] Pin the updated frame asset and declare the stroke budget regression fixture.
 - [x] Exercise canonical records through both reader bundles and both creation validators on rollback.
+- [x] Integrate the requested Pages port and keep its inherited joint image checks intact.
