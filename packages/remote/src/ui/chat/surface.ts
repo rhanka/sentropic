@@ -7,7 +7,7 @@ interface Surface {
   thread: ThreadSurface;
   composer(parent: HTMLElement, commands: Commands): {
     focus(): void;
-    render(closed?: boolean, hasStatus?: boolean): void;
+    render(closed: boolean, hasStatus: boolean, live: boolean): void;
   };
   answer(current: () => boolean, choose: () => void): void;
 }

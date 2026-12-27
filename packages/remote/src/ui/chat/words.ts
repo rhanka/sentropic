@@ -2,6 +2,7 @@ import type { Locale } from '../i18n/text.ts';
 
 const labels = {
   en: {
+    lastModel: 'Model of the last answer',
     model: 'Model', effort: 'Effort', unknownSetting: 'Unknown',
     applied: 'Setting applied.', next: 'Applies to the next message.', declined: 'Change refused.',
     unconfirmed: 'Setting unknown. Check your workstation.',
@@ -11,6 +12,7 @@ const labels = {
     unknown: 'Request', alternative: 'Or write your answer',
   },
   fr: {
+    lastModel: 'Modèle de la dernière réponse',
     model: 'Modèle', effort: 'Effort', unknownSetting: 'Inconnu',
     applied: 'Réglage appliqué.', next: 'Au prochain message.', declined: 'Modification refusée.',
     unconfirmed: 'Réglage inconnu. Vérifie sur ton poste.',
