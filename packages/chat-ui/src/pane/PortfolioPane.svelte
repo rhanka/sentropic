@@ -21,8 +21,8 @@
   const activityId = $props.id();
   let split = $state(untrack(() => loadSplit(splitStorage)));
   const divided = $derived(openSections.includes('portfolios') && openSections.includes('activity'));
-  let portfolios: { focus(): void };
-  let activitySection: { focus(): void };
+  let portfolios = $state<{ focus(): void }>();
+  let activitySection = $state<{ focus(): void }>();
 
   export async function focusSection(target: 'portfolios' | 'activity' | 'search') {
     const id = target === 'search' ? 'portfolios' : target;

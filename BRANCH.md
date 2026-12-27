@@ -36,6 +36,7 @@
 - [ ] Check real signed-in phone and full CI at integration.
 
 ## Plan / Todo (lot-based)
+- [x] Use typed reactive bindings and verify the banded DS candidate with svelte-check.
 - [x] Validate live handles and cancel pending control acquisition on a revision change. Pass 29 feed tests.
 - [x] Mount the typed session with ChatThread and ChatTimeline and dispose it on session change.
 - [x] Show turns, tool results, exact arguments and user actions without editing read-only drafts.
