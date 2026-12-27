@@ -1396,7 +1396,7 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
           }, publish);
         },
         allowed: async source => !chState.closed && await chState.ctx.authorized() && !chState.closed &&
-          await catalogue.conversationAllowed?.(chState.sid, shareRevision, generation, incarnation, chState.cliHost, source) === true &&
+          await catalogue.conversationAllowed?.(chState.sid, shareRevision, generation, incarnation, chState.cliHost, source, true) === true &&
           !chState.closed,
         handoff: catalogue.conversationHandoff(chState.sid, shareRevision, generation, incarnation,
           async () => !chState.closed && await chState.ctx.authorized() && !chState.closed, chState.cliHost),
