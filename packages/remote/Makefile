@@ -74,7 +74,7 @@ REMOTE_BRIDGE_SOURCES = mkdir -p .cm/hono .cm/runtime; \
 		--allowJs --rootDir "$$mesh/src" --outDir .cm "$$mesh/src/trunk/index.ts" \
 		"$$mesh/src/workstation/local/h2a/runtime/remote-agent/index.ts"; \
 	export NODE_OPTIONS=--conditions=cluster-mesh-sources
-REMOTE_SUITE = if [ -n "$$SCOPE" ]; then set -f; set -- $$SCOPE; set +f; \
+REMOTE_SUITE = node build.mjs --test-shell; if [ -n "$$SCOPE" ]; then set -f; set -- $$SCOPE; set +f; \
 	node --disable-warning=ExperimentalWarning --test --test-concurrency=2 -- "$$@"; else npm run test; fi
 
 .PHONY: remote-auth-candidate
