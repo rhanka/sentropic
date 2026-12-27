@@ -1,8 +1,8 @@
 <script lang="ts">
   import { getContext, tick } from 'svelte';
   import { Button, CommentComposer, IconButton, resolveReviewLabels, type ThreadPanelProps } from '@sentropic/design-system-svelte';
-  import type { ReviewThread } from '@sentropic/design-system-review-core';
-  import { ArrowLeft, CheckCheck, Undo2 } from '@lucide/svelte';
+  import { canEditOrDeleteComment, type ReviewThread } from '@sentropic/design-system-review-core';
+  import { ArrowLeft, CheckCheck, Pencil, Trash, Undo2 } from '@lucide/svelte';
   import type { ReviewAnchor } from '../../../../core/src/review/anchor.ts';
   import { translate } from '../locale.ts';
   import { describeItem, limitedLabel } from './labels.ts';
@@ -22,6 +22,42 @@
   let busy = $state(false);
   let error = $state('');
   let notice = $state('');
+  let editing = $state<string>();
+  let deleting = $state<string>();
+  function cancel() {
+    const id = editing ?? deleting;
+    editing = deleting = undefined;
+    error = '';
+    void tick().then(() => {
+      const row = Array.from(messages.querySelectorAll<HTMLElement>('[data-comment-id]'))
+        .find(node => node.dataset.commentId === id);
+      row?.querySelector('button')?.focus();
+    });
+  }
+  async function save(id: string, body: string) {
+    if (busy || !props.onEditComment || closed) throw new Error($translate('Modification impossible.','Editing unavailable.'));
+    busy = true;
+    try {
+      await props.onEditComment(id,body);
+      cancel();
+    } finally { busy = false; }
+  }
+  async function remove(id: string) {
+    if (busy || !props.onDeleteComment || deleting !== id) return;
+    busy = true;
+    error = '';
+    try {
+      await props.onDeleteComment(id);
+      deleting = undefined;
+      if (thread.comments.length === 1 && thread.comments[0].id === id) back();
+    } catch (cause) {
+      error = cause instanceof Error ? cause.message : $translate('Suppression impossible.','Deletion failed.');
+    } finally { busy = false; }
+  }
+  function confirm(id: string) {
+    deleting = id;
+    void tick().then(() => messages.querySelector<HTMLButtonElement>('.confirm button')?.focus());
+  }
   async function change() {
     if (busy || !action) return;
     busy = true;
@@ -50,7 +86,7 @@
 <div class="bar">
   <IconButton size="sm" aria-label={labels.panelAllThreads} title={labels.panelAllThreads} onclick={back}><ArrowLeft size={16}/></IconButton>
   {#if action}
-    <Button size="sm" variant="secondary" disabled={busy} onclick={change}>
+    <Button size="sm" variant="secondary" disabled={busy || !!editing || !!deleting} onclick={change}>
       {#if closed}<Undo2 size={14}/>{labels.reopen}{:else}<CheckCheck size={15}/>{labels.resolve}{/if}
     </Button>
   {/if}
@@ -76,16 +112,49 @@
   </div>
   {#each thread.comments as message (message.id)}
     {@const mine = message.author.id === props.currentUser.actorId}
-    <div class="message">
-      <Byline {message} {mine}/>
-      <p class:mine>{message.body}</p>
+    {@const own = !closed && canEditOrDeleteComment(message,props.currentUser)}
+    <div class="message" data-comment-id={message.id}>
+      <div class="meta">
+        <Byline {message} {mine}/>
+        {#if !editing && !deleting && (own || props.canModerate)}
+          <div class="controls">
+            {#if own && props.onEditComment}
+              <IconButton size="sm" disabled={busy} aria-label={labels.editComment} title={labels.editComment}
+                onclick={() => { editing = message.id; error = ''; }}><Pencil size={14}/></IconButton>
+            {/if}
+            {#if props.onDeleteComment}
+              <IconButton size="sm" disabled={busy} aria-label={labels.deleteComment} title={labels.deleteComment}
+                onclick={() => confirm(message.id)}><Trash size={14}/></IconButton>
+            {/if}
+          </div>
+        {/if}
+      </div>
+      {#if editing === message.id}
+        <CommentComposer author={props.currentUser} {labels} layout="floating" label={labels.editComment}
+          initialBody={message.body} submitLabel={labels.save} onCancel={cancel}
+          onSubmit={body => save(message.id,body)}/>
+      {:else}
+        <p class:mine>{message.body}</p>
+        {#if deleting === message.id}
+          <div class="confirm">
+            <span>{$translate('Supprimer ce message ?', 'Delete this message?')}</span>
+            <div class="controls">
+              <Button size="sm" variant="ghost" disabled={busy} onclick={cancel}>{labels.cancel}</Button>
+              <Button size="sm" variant="danger" disabled={busy} onclick={() => remove(message.id)}>
+                {$translate('Supprimer','Delete')}
+              </Button>
+            </div>
+          </div>
+        {/if}
+      {/if}
+    </div>
     </div>
   {/each}
 </div>
 {#if closed}
   <div class="foot"><CheckCheck size={16}/>{$translate('Fil résolu','Resolved thread')}</div>
 {:else if props.onReply}
-  <div class="reply">
+  <div class="reply" hidden={!!editing || !!deleting}>
     <CommentComposer author={props.currentUser} {labels} layout="reply" autofocus={false} trapFocus={false}
       label={labels.replyLabel} placeholder={labels.replyPlaceholder} submitLabel={labels.replySubmit}
       clearOnSubmit onSubmit={reply}/>
@@ -93,6 +162,9 @@
 {/if}
 
 <style>
+  .meta,.controls,.confirm {display:flex; align-items:center; gap:4px}
+  .meta,.confirm {justify-content:space-between}
+  .confirm {margin-block:8px; flex-wrap:wrap}
   .bar,.foot,.location {display:flex; align-items:center; gap:7px}
   .bar {--st-component-button-anatomy-density-sm-controlHeight:32px; --st-component-button-anatomy-density-sm-fontSize:12px;
     --st-component-button-anatomy-density-sm-paddingBlock:0px; padding:5px 12px; border-block:1px solid var(--line)}

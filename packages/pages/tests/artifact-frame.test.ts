@@ -1472,7 +1472,9 @@ test('coincident threads have distinct pins and only the current selection is ou
   await outline.waitFor();
   assert.equal(await page.locator('.message .mine').innerText(),'Great heading');
   assert.equal(await page.getByText('#heading').count(),0);
-  assert.equal(await page.getByRole('button',{name:/Supprimer|Modifier|Transmettre/}).count(),0);
+  assert.equal(await page.getByRole('button',{name:'Modifier le commentaire'}).count(),1);
+  assert.equal(await page.getByRole('button',{name:'Supprimer le commentaire'}).count(),1);
+  assert.equal(await page.getByRole('button',{name:/Transmettre/}).count(),0);
   await page.locator('.st-review-panel header button').click();
   await page.locator('.st-review-panel').waitFor({state:'detached'});
   assert.ok(await pins.nth(1).evaluate(node => document.activeElement === node));

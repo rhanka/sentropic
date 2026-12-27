@@ -1,6 +1,6 @@
 <script lang="ts">
   import { Alert, Modal } from '@sentropic/design-system-svelte';
-  import { Copy, Ellipsis, ExternalLink, History, Link2, MessageSquare, Trash2 } from '@lucide/svelte';
+  import { Copy, Download, Ellipsis, ExternalLink, History, Link2, MessageSquare, Trash2 } from '@lucide/svelte';
   import SharedHeader, { type HeaderService } from '@sentropic/site-header';
   import type { ReaderGate } from '../../../core/src/ports/pages.ts';
   import { artifactId, artifactPublication, downloadComments, loginUrl, logout, pageError, pages, siteLogin, type SiteAccount } from './api.ts';
@@ -116,9 +116,9 @@
         window.open(page.href, '_blank', 'noopener');
       } },
     ...(gate?.commentsEnabled && account?.artifacts ? [
-      { value: 'comments-markdown', label: $translate('Télécharger les commentaires (Markdown)', 'Download the comments (Markdown)'),
+      { value: 'comments-markdown', icon: Download, label: $translate('Télécharger les commentaires (Markdown)', 'Download the comments (Markdown)'),
         disabled: pageActionBusy, onclick: () => saveComments('markdown') },
-      { value: 'comments-json', label: $translate('Télécharger les commentaires (JSON)', 'Download the comments (JSON)'),
+      { value: 'comments-json', icon: Download, label: $translate('Télécharger les commentaires (JSON)', 'Download the comments (JSON)'),
         disabled: pageActionBusy, onclick: () => saveComments('json') },
     ] : []),
     ...(artifactId && gate?.owner?.isYou && (account?.artifacts || !account?.readOnly) ? [{

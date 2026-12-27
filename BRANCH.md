@@ -92,3 +92,4 @@
 - [x] Integrate the requested Pages port and keep its inherited joint image checks intact.
 - [x] Merge the live Pages port locally, including author actions, read limits, streaming and MCP writes.
 - [x] Include the follow-up port's driver deadlines and slow-download image tests.
+- [x] Expose author edits, inline delete confirmation, moderation and localized edit dates.
