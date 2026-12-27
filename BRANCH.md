@@ -39,6 +39,8 @@
   - [x] `packages/cluster-mesh/tests/packaging/fixtures/selected/package.json`
   - [x] `packages/cluster-mesh/tests/packaging/fixtures/selected/package-lock.json`
   - [x] `packages/remote/package.json`, `package-lock.json`, `api/package-lock.json`
+  - [x] `packages/cluster-mesh/src/workstation/local/h2a/runtime/remote-agent/lease-deadline.ts`, `packages/cluster-mesh/src/workstation/local/h2a/runtime/remote-agent/terminal-input.ts`, `packages/cluster-mesh/src/workstation/local/h2a/runtime/remote-agent/up-native-effects.ts`
+  - [x] `packages/cluster-mesh/tests/workstation/link-expiry.spec.ts`, `packages/cluster-mesh/tests/workstation/fixtures/control-link.ts`
 - [x] **Forbidden Paths (must not change in this branch)**:
   - [x] `Makefile`, `docker-compose*.yml`, `.cursor/rules/**`, `plan/NN-BRANCH_*.md`
 - [x] **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
@@ -85,3 +87,7 @@
   - [x] Record the synthetic timings and the Git child-process boundary.
   - [x] Validate the signed central reconnect, both direct stdio transitions, and the existing election fixtures.
   - [x] Record the workstation retries and the lock-contention platform gate.
+- [ ] **Lot 6 — Lease clock after eight hours**
+  - [x] Refresh the lease clock at each authority renewal and keep the suspend check.
+  - [ ] Run the merged workstation specs and `make typecheck-cluster-mesh`.
+  - [ ] Verify the branch CI and obtain the owner approval for the publication.
