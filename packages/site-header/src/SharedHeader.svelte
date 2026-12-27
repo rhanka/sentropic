@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import { MediaQuery } from 'svelte/reactivity';
   import { Globe, LogIn, LogOut, Monitor, Moon, Power, Sun, User } from '@lucide/svelte';
   import { AppHeader, deriveInitials } from '@sentropic/design-system-svelte';
@@ -15,15 +16,16 @@
   const systemDark = new MediaQuery('(prefers-color-scheme: dark)');
   const modes = ['light', 'dark', 'auto'] as const;
   type Mode = typeof modes[number];
+  const modeKey = untrack(() => product === 'Remote' ? 'sentropic.remote.colorMode' : 'colorMode');
   let saved: string | null = null;
-  try { saved = localStorage.getItem('colorMode'); } catch { /* browser preferences only */ }
+  try { saved = localStorage.getItem(modeKey); } catch { /* browser preferences only */ }
   let mode = $state<Mode>(saved === 'light' || saved === 'dark' ? saved : 'auto');
   const dark = $derived(mode === 'auto' ? systemDark.current : mode === 'dark');
   $effect(() => { document.documentElement.dataset.colorMode = dark ? 'dark' : 'light'; });
 
   function changeMode(next: Mode) {
     mode = next;
-    try { localStorage.setItem('colorMode', next); } catch { /* this page only */ }
+    try { localStorage.setItem(modeKey, next); } catch { /* this page only */ }
   }
 
   let language = $state.raw<ReturnType<typeof BarControl>>();

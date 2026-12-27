@@ -68,5 +68,6 @@
   - [x] Add desktop shortcuts, phone section actions, a contained drawer and focus return.
   - [x] Serve five local tool symbols and keep unknown tools unnamed. Fit measured status into 30px rows.
   - [x] Update fixture commands for the single available row and verify marks, names and literal untrusted strings.
+  - [x] Isolate Remote language, theme and split preferences from Pages. Keep search folds independent.
   - [ ] Check catalogue-ui, browser-gate login, language, phone, grid, open and pane.
   - [ ] Compare 1440, 390 and 360 in both themes. Check keyboard, touch and resize.

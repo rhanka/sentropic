@@ -41,7 +41,9 @@ export function sessionPane(host: HTMLElement, open: (key: string) => void,
   const selection = () => ({ selectedKey: selected, scopeLabel: selected && labels.get(selected) || '' });
   let query = '';
   let inactive = true;
-  const expanded = () => [...aliases.values()].filter(key => query || !folded.has(key));
+  const searchFolded = new Set<string>();
+  const collapsed = () => query ? searchFolded : folded;
+  const expanded = () => [...aliases.values()].filter(key => !collapsed().has(key));
   const hidden = new Set<string>();
   function filter(nodes: PaneItem[], match = false): PaneItem[] {
     return nodes.flatMap(node => {
@@ -60,17 +62,21 @@ export function sessionPane(host: HTMLElement, open: (key: string) => void,
     },
   };
   let props: PortfolioPaneProps = {
+    splitStorage: {
+      getItem: () => doc.defaultView?.localStorage.getItem('sentropic.remote.pane.split') ?? null,
+      setItem: (_, value) => doc.defaultView?.localStorage.setItem('sentropic.remote.pane.split', value),
+    },
     layout: 'rail', nodes: [], words: words(doc), scope: null, scopeLabel: '', activeTab: 'decisions',
     decisions: [], tracking: [], sourceState: 'unavailable',
     onToggle(key, show) {
-      if (show) folded.delete(key); else folded.add(key);
+      if (show) collapsed().delete(key); else collapsed().add(key);
       pane.update({ expanded: expanded() });
     },
-    onSearch(value) { query = value.trim().toLocaleLowerCase(); pane.update({}); },
+    onSearch(value) { searchFolded.clear(); query = value.trim().toLocaleLowerCase(); pane.update({}); },
     onInactive(value) { inactive = value; pane.update({}); },
     onExpandAll(show) {
-      folded.clear();
-      if (!show) for (const key of aliases.values()) folded.add(key);
+      collapsed().clear();
+      if (!show) for (const key of aliases.values()) collapsed().add(key);
       pane.update({});
     },
     onSelect(key) { selected = key; pane.update(selection()); },
@@ -133,7 +139,7 @@ export function sessionPane(host: HTMLElement, open: (key: string) => void,
         }
       }
       aliases = next;
-      for (const key of folded) if (!labels.has(key)) folded.delete(key);
+      for (const set of [folded, searchFolded]) for (const key of set) if (!labels.has(key)) set.delete(key);
       if (props.activeId && active !== props.activeId) selected = props.activeId;
       active = props.activeId;
       if (selected && !labels.has(selected)) selected = null;

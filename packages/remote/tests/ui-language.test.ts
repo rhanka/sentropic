@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import ts from 'typescript';
+import { words } from '../src/ui/chat/words.ts';
 import { messages } from '../src/ui/i18n/messages.ts';
 import { chosenLocale, preferredLocale, rememberLocale } from '../src/ui/i18n/text.ts';
 import { bootstrapRemoteShell } from '../src/ui/shell/app.ts';
@@ -117,8 +118,15 @@ test('the scan finds a text written outside the catalogue', () => {
   assert.deepEqual(writtenTexts('sample.ts', "setText(p, 'stop.noAnswer'); p.textContent = t(doc, 'stop.noAnswer'); p.className = 'st-alert st-alert--error'; throw new TypeError('Not a node'); throw Error('Invalid frame');"), []);
 });
 
+test('the conversation catalogue provides the same nonempty fields in both languages', () => {
+  assert.deepEqual(Object.keys(words('en')).sort(), Object.keys(words('fr')).sort());
+  for (const lang of ['en', 'fr'] as const) {
+    for (const text of Object.values(words(lang))) assert.ok(text.trim());
+  }
+});
+
 test('no visible text is written outside the catalogue', () => {
-  const files = readdirSync(uiRoot, { recursive: true, encoding: 'utf8' }).filter((path) => /(?<!\.d)\.ts$/.test(path) && !path.startsWith('i18n/'));
+  const files = readdirSync(uiRoot, { recursive: true, encoding: 'utf8' }).filter((path) => /(?<!\.d)\.ts$/.test(path) && !path.startsWith('i18n/') && path !== 'chat/words.ts');
   assert.ok(files.length > 15, 'the scan reads the page');
   assert.deepEqual(files.flatMap((path) => writtenTexts(path, readFileSync(new URL(path, uiRoot), 'utf8'))), []);
 });
@@ -206,7 +214,7 @@ test('a screen never mixes the two languages, before and after a change of langu
   state([], { mode: 'full' });
   oneLanguage('a stop that is lifted');
   button(root, messages['account.menu'].fr).click();
-  button(root, messages['stop.all'].fr).click();
+  button(root, messages['stop.remote'].fr).click();
   button(root, messages['stop.confirm'].fr).click();
   oneLanguage('stopping');
   await settle();
@@ -224,9 +232,9 @@ test('a screen never mixes the two languages, before and after a change of langu
   openConversation(root, messages['sessions.unnamed'].fr).click();
   oneLanguage('session without a name');
   assert.equal(root.querySelector('#terminal-heading')!.textContent, messages['sessions.unnamed'].fr);
-  assert.equal(root.querySelector('st-chat-thread [role=log]')!.getAttribute('aria-label'), messages['pane.conversation'].fr);
+  assert.equal(root.querySelector('#conversation [role=log]')!.getAttribute('aria-label'), messages['pane.conversation'].fr);
   socket.handlers.close({ code: 1006 });
   oneLanguage('disconnected');
   assert.ok(checked > 200, `${checked} texts of the catalogue were on screen`);
-  assert.equal(window.localStorage.getItem('locale'), 'fr', 'the last choice is remembered');
+  assert.equal(window.localStorage.getItem('sentropic.remote.locale'), 'fr', 'the last choice is remembered');
 });
