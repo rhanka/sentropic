@@ -38,7 +38,7 @@
 
 ## Plan / Todo (lot-based)
 - [x] Compare reader, server and mockup. Keep missing mutations and agent dispatch hidden.
-- [ ] Preserve old pins and validate optional context, element coordinates and preview in D12.
+- [x] Preserve old pins and validate optional context, element coordinates and preview in D12.
 - [ ] Integrate the shared selection modules into the isolated frame without changing CSP.
 - [ ] Provide keyboard controls, FR/EN labels, desktop panel and compact phone sheet.
 - [ ] Verify comments-d12-annotation.test.ts, artifact-frame.test.ts, reader-agent.test.ts and head-prefix.test.ts.
@@ -49,3 +49,4 @@
 - [x] Import blocks and text from 34b37c7ad7.
 - [x] Import shapes from 34b37c7ad7.
 - [x] Import preview from 34b37c7ad7.
+- [x] Cap metadata at 8 KiB and previews at 96 × 56 without a migration.
