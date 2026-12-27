@@ -10,11 +10,13 @@ FROM ghcr.io/rhanka/base/node-dev:26@sha256:11975b72663ddc26496810c2619c41b4cdd3
 ENV npm_config_cache=/tmp/npm-cache
 COPY --chown=65532:65532 packages/remote/package.json packages/remote/package-lock.json packages/remote/build.mjs ./
 COPY packages/remote/src ./src
-COPY packages/site-header/src/phone-menu.ts packages/site-header/src/phone-menu.css /site-header/src/
-COPY --from=candidates /page/sentropic-chat-ui-1.4.1.tgz /candidates/page/
+COPY packages/site-header/src /site-header/src
+COPY --from=candidates /page/sentropic-chat-ui-1.4.1.tgz /page/site-ds.tgz /candidates/page/
 RUN npm ci --ignore-scripts --no-audit --no-fund \
   && node -p "require('./package.json').config.chatUiSha256 + '  /candidates/page/sentropic-chat-ui-1.4.1.tgz'" | sha256sum -c - \
-  && mkdir -p node_modules/@sentropic/chat-ui \
+  && node -p "require('./package.json').config.siteDsSha256 + '  /candidates/page/site-ds.tgz'" | sha256sum -c - \
+  && mkdir -p node_modules/@sentropic/chat-ui node_modules/@sentropic/pane-design-system-svelte \
+  && tar -xzf /candidates/page/site-ds.tgz -C node_modules/@sentropic/pane-design-system-svelte \
   && tar -xzf /candidates/page/sentropic-chat-ui-1.4.1.tgz -C node_modules/@sentropic/chat-ui --strip-components=1 \
   && node build.mjs
 

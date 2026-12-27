@@ -39,16 +39,20 @@ test('Remote image builds and runs on the two mandated Node 26 bases', () => {
 
 test('Remote image carries the built browser shell and production dependencies only', () => {
   const [, build, dependencies, runtime] = stages();
+  assert.deepEqual(only(build, /^COPY packages\/site-header/u), ['COPY packages/site-header/src /site-header/src']);
   // The shell is built from the committed lock, never copied from a host.
-  const { chatUiCandidate, chatUiSha256 } = JSON.parse(read('package.json')).config;
+  const { chatUiCandidate, chatUiSha256, siteDsSha256 } = JSON.parse(read('package.json')).config;
   assert.equal(chatUiCandidate, '1.4.1');
   assert.match(chatUiSha256, /^[0-9a-f]{64}$/u);
+  assert.match(siteDsSha256, /^[0-9a-f]{64}$/u);
   const page = 'sentropic-chat-ui-' + chatUiCandidate + '.tgz';
-  assert.deepEqual(only(build, /^COPY --from=/iu), [`COPY --from=candidates /page/${page} /candidates/page/`]);
+  assert.deepEqual(only(build, /^COPY --from=/iu), [`COPY --from=candidates /page/${page} /page/site-ds.tgz /candidates/page/`]);
   assert.deepEqual(only(build, /^RUN\b/iu), [
     'RUN npm ci --ignore-scripts --no-audit --no-fund ' +
       `&& node -p "require('./package.json').config.chatUiSha256 + '  /candidates/page/${page}'" | sha256sum -c - ` +
-      '&& mkdir -p node_modules/@sentropic/chat-ui ' +
+      `&& node -p "require('./package.json').config.siteDsSha256 + '  /candidates/page/site-ds.tgz'" | sha256sum -c - ` +
+      '&& mkdir -p node_modules/@sentropic/chat-ui node_modules/@sentropic/pane-design-system-svelte ' +
+      '&& tar -xzf /candidates/page/site-ds.tgz -C node_modules/@sentropic/pane-design-system-svelte ' +
       `&& tar -xzf /candidates/page/${page} -C node_modules/@sentropic/chat-ui --strip-components=1 && node build.mjs`,
   ]);
   assert.deepEqual(only(dependencies, /^ENV\b/iu), ['ENV npm_config_omit=dev npm_config_ignore_scripts=true npm_config_replace_registry_host=never']);
@@ -74,7 +78,7 @@ test('Remote image context is an allowlist', () => {
   const rules = read('Dockerfile.dockerignore').split('\n').filter((line) => line && !line.startsWith('#'));
   assert.equal(rules[0], '*', 'everything is excluded first');
   assert.ok(rules.slice(1).every((rule) => rule.startsWith('!') && !rule.includes('*')), 'then exact inputs only');
-  for (const input of ['packages/remote/src', 'packages/remote/deploy/sql', 'packages/remote/package-lock.json']) {
+  for (const input of ['packages/site-header/src', 'packages/remote/src', 'packages/remote/deploy/sql', 'packages/remote/package-lock.json']) {
     assert.ok(rules.includes('!' + input), input);
   }
 });

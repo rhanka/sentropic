@@ -1,3 +1,4 @@
+import { flushSync } from '#remote-shell';
 import { openConversation } from './fixtures/ui/browser.ts';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -318,7 +319,8 @@ test('should keep split-pane open on desktop, update cat.delta badges in-place, 
   desktop.sockets[0].emit(snapshotEnd(2, 'desk', 's1'));
   assert.match(desktop.root.textContent!, /sentropic/);
   const sign = () => button(desktop.root, row.name!).querySelector('.st-chatSessionList__sign[role="img"]')!.getAttribute('aria-label');
-  assert.match(desktop.root.textContent!, /Build review.*Claude/s);
+  assert.equal(button(desktop.root, row.name!).dataset.tool, '0');
+  assert.doesNotMatch(desktop.root.textContent!, /Claude/);
   assert.equal(sign(), 'session open');
   openConversation(desktop.root, row.name!).click();
   desktop.sockets[0].emit(opened);
@@ -399,7 +401,7 @@ test('should reconnect with bounded backoff, confirm Stop all, and build CSP-cle
   fixture.sockets.at(-1)!.handlers.close();
   assert.equal(delays.at(-1), 1000);
   button(fixture.root, messages['account.menu'].en).click();
-  button(fixture.root, 'Stop all').click();
+  button(fixture.root, 'Disconnect Remote').click();
   assert.equal(calls.some((call) => call.url === '/api/v1/kill'), false);
   button(fixture.root, 'Confirm stop all').click();
   await new Promise((resolve) => setTimeout(resolve, 0));
@@ -583,7 +585,7 @@ test('should re-probe /auth/session on every reconnect and redirect to login whe
   assert.equal(cancelled, true);
   assert.equal(fixture.surfaces[0].disposed, true);
   assert.deepEqual(fixture.redirects, ['/auth/login']);
-  assert.doesNotMatch(fixture.root.textContent!, /Stop all|Sign out/);
+  assert.doesNotMatch(fixture.root.textContent!, /Disconnect Remote|Sign out/);
   assert.equal(fixture.sockets.length, 2);
 });
 test('should re-probe /auth/session immediately on server auth close codes and fail closed', async (t) => {
@@ -646,13 +648,13 @@ test('should disarm Stop all confirmation on reconnect so stale arming cannot tr
   t.after(async () => { shell.dispose(); await fixture.window.happyDOM.close(); });
   fixture.sockets[0].ready();
   button(fixture.root, messages['account.menu'].en).click();
-  button(fixture.root, 'Stop all').click();
+  button(fixture.root, 'Disconnect Remote').click();
   const confirmPanel = fixture.root.querySelector<HTMLElement>('[role="group"][aria-label="Confirm stop all"]')!;
   assert.equal(confirmPanel.hidden, false);
 
   fixture.sockets[0].handlers.close();
   assert.equal(confirmPanel.hidden, true);
-  assert.equal(button(fixture.root, 'Stop all').disabled, false);
+  assert.equal(button(fixture.root, 'Disconnect Remote').disabled, false);
   button(fixture.root, 'Confirm stop all').click();
   await new Promise((resolve) => setTimeout(resolve, 0));
   assert.equal(calls.some((call) => call.url === '/api/v1/kill'), false);
@@ -742,11 +744,12 @@ test('AppChrome says that no workstation is there, then copies the command that 
   });
   const shell = await bootstrapRemoteShell(root, { fetchImpl, connect: fixture.connect, terminal: fixture.terminal });
   t.after(async () => { shell.dispose(); await window.happyDOM.close(); });
-  const header = root.querySelector<HTMLElement>('.st-appShell--workspace header.st-appChrome')!;
+  const header = root.querySelector<HTMLElement>('.st-appShell--workspace header.st-appHeader')!;
   assert.match(header.textContent!, /SentropicRemote/);
   const account = header.querySelector<HTMLElement>('#account-actions')!;
   assert.equal(account.hidden, true);
   button(header, 'Account').click();
+  flushSync();
   assert.equal(account.hidden, false);
   assert.match(account.textContent!, /owner@sent-tech\.ca.*Sign out/);
   button(header, 'Account').click();

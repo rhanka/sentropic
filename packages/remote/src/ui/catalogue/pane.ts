@@ -1,4 +1,6 @@
-import { mountPortfolioPane } from '@sentropic/chat-ui/pane';
+import { mountShell } from '#remote-shell';
+import type { ShellMount } from '#remote-shell';
+import type { PortfolioPaneProps } from '@sentropic/chat-ui/pane';
 import type { PaneItem, PaneWords } from '@sentropic/chat-ui/pane';
 import type { ChatSession, SessionListProperties } from '../ds/contract.ts';
 import { paneSignLabels } from '../i18n/messages.ts';
@@ -6,13 +8,20 @@ import { localeOf, t } from '../i18n/text.ts';
 
 function words(doc: Document): PaneWords {
   return {
-    title: '', navigation: t(doc, 'sessions.title'), expand: t(doc, 'pane.expand'), collapse: t(doc, 'pane.collapse'),
+    title: t(doc, 'pane.title'), navigation: t(doc, 'sessions.title'), expand: t(doc, 'pane.expand'), collapse: t(doc, 'pane.collapse'),
     open: t(doc, 'pane.open'), resize: t(doc, 'pane.resize'), decisions: t(doc, 'pane.decisions'), tracking: t(doc, 'pane.tracking'),
+    search: t(doc, 'pane.search'), close: t(doc, 'sessions.close'), more: t(doc, 'pane.more'),
+    expandAll: t(doc, 'pane.expandAll'), collapseAll: t(doc, 'pane.collapseAll'), inactive: t(doc, 'pane.inactive'),
     activityTabs: t(doc, 'pane.activityTabs'),
     decisionsUnavailable: t(doc, 'pane.decisionsUnavailable'), trackingUnavailable: t(doc, 'pane.trackingUnavailable'),
     signLabels: paneSignLabels[localeOf(doc)],
   };
 }
+
+// The catalogue supplies a tool identifier, never an image URL.
+const marks = new Map([
+  ['claude', '0'], ['codex', '1'], ['muse', '2'], ['agy', '3'], ['antigravity', '3'], ['vibe', '4'],
+]);
 
 const item = (kind: PaneItem['kind'], key: string, label: string): PaneItem => ({
   kind, key, label, role: null, status: null, childCount: 0, pinned: false, own: null, decision: null, children: [],
@@ -20,7 +29,8 @@ const item = (kind: PaneItem['kind'], key: string, label: string): PaneItem => (
 
 /** One tree per connection. The catalogue alone knows what a local row number can open. */
 export function sessionPane(host: HTMLElement, open: (key: string) => void,
-  paint: (button: HTMLButtonElement, row: ChatSession, props: SessionListProperties) => void) {
+  paint: (button: HTMLButtonElement, row: ChatSession, props: SessionListProperties) => void, parent?: ShellMount) {
+  const shell = parent ?? mountShell(host);
   const doc = host.ownerDocument;
   let serial = 0;
   let aliases = new Map<string, string>();
@@ -29,19 +39,52 @@ export function sessionPane(host: HTMLElement, open: (key: string) => void,
   const folded = new Set<string>();
   let labels = new Map<string, string>();
   const selection = () => ({ selectedKey: selected, scopeLabel: selected && labels.get(selected) || '' });
-  const expanded = () => [...aliases.values()].filter(key => !folded.has(key));
-  const pane = mountPortfolioPane(host, {
+  let query = '';
+  let inactive = true;
+  const searchFolded = new Set<string>();
+  const collapsed = () => query ? searchFolded : folded;
+  const expanded = () => [...aliases.values()].filter(key => !collapsed().has(key));
+  const hidden = new Set<string>();
+  function filter(nodes: PaneItem[], match = false): PaneItem[] {
+    return nodes.flatMap(node => {
+      const found = match || node.label.toLocaleLowerCase().includes(query);
+      if (node.kind === 'agent') return found && (inactive || !hidden.has(node.key)) ? [node] : [];
+      const children = filter(node.children, found);
+      return children.length ? [{ ...node, children }] : [];
+    });
+  }
+  const pane = {
+    update(patch: Partial<PortfolioPaneProps>) {
+      props = { ...props, ...patch };
+      const nodes = filter(props.nodes);
+      shell.setPane({ ...props, nodes, expanded: expanded(), showInactive: inactive,
+        emptyLabel: !nodes.length && props.nodes.length ? t(doc, 'pane.noMatch') : props.emptyLabel });
+    },
+  };
+  let props: PortfolioPaneProps = {
+    splitStorage: {
+      getItem: () => doc.defaultView?.localStorage.getItem('sentropic.remote.pane.split') ?? null,
+      setItem: (_, value) => doc.defaultView?.localStorage.setItem('sentropic.remote.pane.split', value),
+    },
     layout: 'rail', nodes: [], words: words(doc), scope: null, scopeLabel: '', activeTab: 'decisions',
     decisions: [], tracking: [], sourceState: 'unavailable',
     onToggle(key, show) {
-      if (show) folded.delete(key); else folded.add(key);
+      if (show) collapsed().delete(key); else collapsed().add(key);
       pane.update({ expanded: expanded() });
+    },
+    onSearch(value) { searchFolded.clear(); query = value.trim().toLocaleLowerCase(); pane.update({}); },
+    onInactive(value) { inactive = value; pane.update({}); },
+    onExpandAll(show) {
+      collapsed().clear();
+      if (!show) for (const key of aliases.values()) collapsed().add(key);
+      pane.update({});
     },
     onSelect(key) { selected = key; pane.update(selection()); },
     onTabChange(activeTab) { pane.update({ activeTab }); },
     onOpenConversation: open,
     openOnActivate: true,
-  });
+  };
+  shell.setPane(props);
   function focusSession(id?: string) {
     const buttons = Array.from(host.querySelectorAll<HTMLButtonElement>('[data-session-id]:not([aria-disabled])'));
     const target = buttons.find(b => b.dataset.sessionId === id) ?? buttons.find(b => b.dataset.sessionId === active) ?? buttons[0];
@@ -49,12 +92,16 @@ export function sessionPane(host: HTMLElement, open: (key: string) => void,
     return !!target;
   }
   return {
+    resetSearch() {
+      if (query) { query = ''; pane.update({}); }
+    },
     assign(props: SessionListProperties) {
       const nodes: PaneItem[] = [];
       const groups = new Map<string, PaneItem>();
       const next = new Map<string, string>();
       const focused = doc.activeElement?.closest<HTMLElement>('[data-session-id]')?.dataset.sessionId;
       labels = new Map();
+      hidden.clear();
       function group(parent: PaneItem[], kind: 'shared' | 'workspace', identity: string, label: string) {
         const known = groups.get(identity);
         if (known) return known;
@@ -77,14 +124,22 @@ export function sessionPane(host: HTMLElement, open: (key: string) => void,
           const parent = row.workspaceName ? group(station.children, 'workspace',
             JSON.stringify([row.stationId, published, published ? null : row.id]), row.workspaceName) : station;
           const session = item('agent', row.id, row.title);
+          if (row.status === 'finished' || row.status === 'idle') hidden.add(row.id);
+          if (row.status === 'waiting') station.decision = parent.decision = session.own = 'awaiting';
           session.canOpen = !row.disabled;
-          session.renderSession = button => paint(button, row, props);
+          session.renderSession = button => {
+            paint(button, { ...row, agent: undefined }, props);
+            button.setAttribute('aria-label', row.title);
+            const mark = marks.get(row.agent?.toLowerCase() ?? '');
+            if (mark) button.dataset.tool = mark;
+            else delete button.dataset.tool;
+          };
           labels.set(row.id, row.title);
           parent.children.push(session);
         }
       }
       aliases = next;
-      for (const key of folded) if (!labels.has(key)) folded.delete(key);
+      for (const set of [folded, searchFolded]) for (const key of set) if (!labels.has(key)) set.delete(key);
       if (props.activeId && active !== props.activeId) selected = props.activeId;
       active = props.activeId;
       if (selected && !labels.has(selected)) selected = null;
@@ -93,6 +148,6 @@ export function sessionPane(host: HTMLElement, open: (key: string) => void,
       if (focused && !host.contains(doc.activeElement)) focusSession(focused);
     },
     focusSession,
-    dispose: () => { void pane.unmount(); },
+    dispose() { if (parent) parent.setPane(); else shell.dispose(); },
   };
 }

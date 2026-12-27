@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { flushSync } from '#remote-shell';
 import { Window } from 'happy-dom';
 import type { BrowserFrame, BrowserRecord } from '../../../src/broker/protocol.ts';
 import type { CatalogueRow } from '../../../src/catalogue/read-model.ts';
@@ -40,9 +41,11 @@ export function browserFixture() {
   if (!globalThis.document) {
     const realm = new Window({ url: 'https://remote.example/' });
     for (const key of ['window', 'document', 'Node', 'Text', 'Comment', 'Element', 'HTMLElement', 'HTMLMediaElement',
+      'HTMLButtonElement', 'HTMLInputElement', 'HTMLTextAreaElement', 'ResizeObserver', 'Event', 'KeyboardEvent',
       'SVGElement', 'DocumentFragment', 'MutationObserver', 'CustomEvent'] as const) {
       Object.defineProperty(globalThis, key, { configurable: true, writable: true, value: realm[key] });
     }
+    Object.defineProperty(globalThis, 'matchMedia', { configurable: true, value: realm.matchMedia.bind(realm) });
   }
   const root = window.document.createElement('main');
   window.document.body.append(root);
@@ -76,21 +79,28 @@ export function browserFixture() {
 
 /** A button by its name or by its visible words: a name can say more than them. */
 export function button(root: HTMLElement, label: string): HTMLButtonElement {
-  const element = [...root.querySelectorAll('button')].find((item) => [item.getAttribute('aria-label'), item.textContent].includes(label));
+  // Recovery and stop-order scenarios use the command name from before the shared bar.
+  if (label === 'Stop all') label = 'Disconnect Remote';
+  flushSync();
+  const element = [...root.querySelectorAll('button')].find((item) => [item.getAttribute('aria-label'), item.textContent?.trim()].includes(label));
   if (!element) throw new Error('Missing button ' + label);
   return element;
 }
 
-/** The separate control on a live session, in the language the page is showing. */
+/** Only an available row can open its conversation. Scoped to the list, even when names collide. */
 export function openConversation(root: HTMLElement, label: string): HTMLButtonElement {
-  const action = root.ownerDocument.documentElement.lang.startsWith('fr') ? 'Ouvrir la conversation' : 'Open conversation';
-  return button(root, action + ' ' + label);
+  const row = [...root.querySelectorAll<HTMLButtonElement>('button[data-session-id]:not([aria-disabled])')]
+    .find(button => button.getAttribute('aria-label') === label);
+  if (!row) throw new Error('Missing available session ' + label);
+  return row;
 }
 
 /** Chooses a language in the header, as a person does. */
 export function speak(root: HTMLElement, choice: 'fr' | 'en' | 'browser'): void {
   root.querySelector<HTMLButtonElement>('button[aria-controls="language-choices"]')!.click();
-  root.querySelectorAll<HTMLButtonElement>('#language-choices button')[['fr', 'en', 'browser'].indexOf(choice)].click();
+  flushSync();
+  root.querySelectorAll<HTMLButtonElement>('#language-choices button')[['browser', 'fr', 'en'].indexOf(choice)].click();
+  flushSync();
 }
 
 export const work: CatalogueRow = { sid: 'session-1', name: 'Build review', operable: true, workStatus: 'working', cliHost: 'Codex' };

@@ -65,7 +65,7 @@ assert.notEqual(origin, issuerOrigin);
 
 const statusOf = (page) => page.locator('#terminal-panel > section p[role="status"]').first();
 const workspaceHeading = (page, shell) => page.getByRole('button', { name: shell.workspace, exact: true });
-const workspaceSessions = (page, shell) => workspaceHeading(page, shell).locator('..').getByRole('list');
+const workspaceSessions = (page, shell) => workspaceHeading(page, shell).locator('xpath=ancestor::li[1]').getByRole('list');
 const sessionRow = (page, shell) => workspaceSessions(page, shell).getByRole('button', { name: shell.name, exact: true });
 
 async function waitStatus(page, expected, timeout) {
@@ -80,7 +80,7 @@ async function waitStatus(page, expected, timeout) {
 
 async function openTerminal(page, shell) {
   await page.goto(`${origin}/`, { waitUntil: 'domcontentloaded' });
-  await workspaceSessions(page, shell).getByRole('button', { name: 'Open conversation ' + shell.name, exact: true }).click();
+  await sessionRow(page, shell).and(page.locator('button[data-session-id]:not([aria-disabled])')).click();
   await waitStatus(page, copy.released, 30_000);
   await assertNoInput(page, shell);
 }
@@ -242,15 +242,15 @@ async function signIn(page) {
   }
   const sameNamedRows = page.getByRole('button', { name: shells.main.name, exact: true });
   assert.equal(await sameNamedRows.count(), 2);
-  // With one workspace alone, the row still shows its session, the state and the tool; a name that tells nothing apart stays out.
+  // Unknown tools carry no approved symbol and cannot contribute a label.
   const row = sessionRow(page, shells.main);
   const other = sessionRow(page, shells.grant);
   await gate({ workspace: 'ws-gate' });
   await other.waitFor({ state: 'detached', timeout: 5_000 });
   assert.equal(await sameNamedRows.count(), 1);
-  for (const text of [shells.main.name, 'gate-host']) {
-    assert.equal(await row.getByText(text, { exact: true }).isVisible(), true, `the only row shows ${text}`);
-  }
+  assert.equal(await row.getByText(shells.main.name, { exact: true }).isVisible(), true);
+  assert.equal(await row.getAttribute('data-tool'), null);
+  assert.doesNotMatch(await row.innerText(), /gate-host/);
   // The state is one sign: it is on screen, and its name is the first thing that a screen reader says after the one of the row.
   // Nobody has read the state of this session yet: it is open, and the page says no more.
   assert.equal(await row.getByRole('img', { name: 'session open', exact: true }).isVisible(), true, 'the only row shows the sign named session open');
@@ -275,12 +275,12 @@ async function signIn(page) {
     await page.locator('#language-choices').getByText(language, { exact: true }).click();
   };
   await speak('Français');
-  assert.ok(await page.locator('header.st-appChrome').evaluate((header) =>
+  assert.ok(await page.locator('header.st-appHeader').evaluate((header) =>
     header.scrollWidth <= header.clientWidth &&
-    header.querySelector('.st-appChrome__brand').getBoundingClientRect().right <=
+    header.querySelector('.st-appHeader__logo').getBoundingClientRect().right <=
       header.querySelector('.st-appHeader__actions').getBoundingClientRect().left));
   await page.getByRole('button', { name: 'Compte', exact: true }).click();
-  await page.getByRole('button', { name: 'Tout arrêter : contrôle à distance', exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Couper Remote', exact: true }).waitFor();
   await page.getByRole('button', { name: 'Se déconnecter', exact: true }).waitFor();
   await page.keyboard.press('Escape');
   await speak('English');
@@ -316,7 +316,7 @@ async function success(page) {
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
   }
   await page.getByRole('button', { name: 'Conversation', exact: true }).click();
-  const draft = page.locator('st-chat-composer textarea');
+  const draft = page.locator('#conversation textarea');
   await draft.fill('unsent local text');
   await page.getByRole('button', { name: 'Back to the sessions', exact: true }).click();
   await page.keyboard.press('Escape');
@@ -397,7 +397,7 @@ async function assertStopped(page, before) {
 
 async function cancellation(page) {
   await page.getByRole('button', { name: 'Account', exact: true }).click();
-  await page.getByRole('button', { name: 'Stop all remote control', exact: true }).click();
+  await page.getByRole('button', { name: 'Disconnect Remote', exact: true }).click();
   await page.getByRole('button', { name: 'Confirm stop all', exact: true }).click();
   const before = (await gate()).events.filter(({ t }) => t === 'term-in' || t === 'term-ctl');
   await assertStopped(page, before);

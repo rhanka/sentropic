@@ -100,7 +100,7 @@ export const startOf = (doc: Document, row: SessionRow, now?: Date) => hourOf(do
 
 /**
  * The one name of a session: the one a person gave, else the title of its conversation, else its
- * workspace, else its tool and its start. A name that only repeats the workspace or the tool is
+ * workspace, else the time it started. A name that only repeats the workspace or the tool is
  * not one, and no identifier is ever shown (R1).
  */
 export function titleOf(doc: Document, row: SessionRow, now?: Date): { readonly title: string; readonly given: boolean } {
@@ -110,5 +110,5 @@ export function titleOf(doc: Document, row: SessionRow, now?: Date): { readonly 
   if (name && !same(name, workspace) && !same(name, agent)) return { title: name, given: true };
   const start = startOf(doc, row, now);
   return { given: false, title: readable(row.summary?.name, row.sid) || workspace ||
-    (agent && start ? t(doc, 'sessions.startedAt', { agent, time: start }) : t(doc, 'sessions.unnamed')) };
+    (start ? t(doc, 'sessions.startedAt', { time: start }) : t(doc, 'sessions.unnamed')) };
 }
