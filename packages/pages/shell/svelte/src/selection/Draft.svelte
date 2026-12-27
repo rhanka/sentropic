@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { CommentComposer, IconButton, REVIEW_LABELS_FR } from '@sentropic/design-system-svelte';
+  import { Button, CommentComposer, IconButton, REVIEW_LABELS_FR } from '@sentropic/design-system-svelte';
+  import { untrack } from 'svelte';
   import type { CollaborationActor } from '@sentropic/design-system-review-core';
   import { X } from '@lucide/svelte';
   import { locale, translate } from '../locale.ts';
@@ -21,6 +22,18 @@
   const text = $derived(describe(anchor,$translate));
   const valid = $derived(validAnchor(anchor,anchor.context.version) && new TextEncoder().encode(encodePin(anchor)).length <= 8192);
   let busy = $state(false);
+  let confirm = $state(untrack(() => pick.anchor.kind === 'block' && matchMedia('(max-width:47.999rem)').matches));
+  const depth = $derived(pick.choices.findIndex(item =>
+    anchor.elements[0].role === item.role && anchor.elements[0].path === item.path));
+  export function step(delta: number) {
+    const next = pick.choices[depth + delta];
+    if (!busy && next) level(next);
+  }
+  export function back() {
+    if (busy) return;
+    if (depth > 0) step(-1);
+    else close();
+  }
   function level(item: ElementRef) {
     const points = anchor.container.points;
     pick = { ...pick, anchor: { ...anchor, container:{path:item.path,points}, elements:[{...item,points,share:1}] } };
@@ -44,16 +57,21 @@
     <nav aria-label={$translate('Niveau du bloc','Block level')}>
       {#each pick.choices as item, i}
         {#if i}›{/if}
-        <button disabled={busy} aria-pressed={anchor.elements[0].role === item.role && anchor.elements[0].path === item.path}
+        <button disabled={busy} aria-pressed={depth === i}
           onclick={() => level(item)}>{roleLabel(item.role,$translate)}</button>
       {/each}
     </nav>
   {/if}
+  {#if confirm}
+    <div class="confirm"><span>{text}</span>
+      <Button size="sm" onclick={() => confirm = false}>{$translate('Commenter','Comment')}</Button>
+    </div>
+  {:else}
   <div class="quote">{text}</div>
   {#if anchor.image}
+    <Thumbnail image={anchor.image} label={text}/>
     <details>
       <summary>{$translate('Modifier la sélection','Edit selection')}</summary>
-      <Thumbnail image={anchor.image} label={text}/>
       {#each items as item}
         {@const hit = anchor.elements.find(e => e.path === item.path)}
         <label><input type="checkbox" disabled={busy || !where} checked={!!hit && !hit.excluded}
@@ -65,8 +83,9 @@
     <CommentComposer {author} layout="reply" trapFocus={false} autofocus
       labels={$locale === 'fr' ? REVIEW_LABELS_FR : undefined}
       anchorError={valid ? null : $translate('Réduisez la sélection.','Reduce the selection.')}
-      submitLabel={$translate('Publier','Post')} onCancel={close} onSubmit={send}/>
+      submitLabel={$translate('Publier','Post')} onCancel={back} onSubmit={send}/>
     <span>{$translate('Ctrl + Entrée','Ctrl + Enter')}</span>
     <IconButton aria-label={cancel} title={cancel} disabled={busy} onclick={close}><X size={16}/></IconButton>
   </div>
+  {/if}
 </div>

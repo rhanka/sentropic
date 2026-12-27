@@ -95,3 +95,6 @@
 [data-color-mode=light] iframe.published-page {color-scheme:light}
 /* Pins have their own pointer targets. Do not let them steal a drawing stroke. */
 .reader-review.choosing .st-review-layer__frame-svg {visibility:hidden}
+.review-draft > canvas {margin:8px 14px 0}
+.review-draft .confirm {display:flex; align-items:center; justify-content:space-between; gap:8px; padding:8px 14px}
+.review-widen {pointer-events:auto; cursor:zoom-out; background:none; border:0; width:100%; height:100%}
