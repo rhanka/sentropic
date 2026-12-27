@@ -7,7 +7,7 @@
   import { locale, translate } from '../locale.ts';
   import { selectionPort, type Box, type Item, type Pick, type SelectionPort, type Tool } from './port.ts';
   import { geometrySource, locate } from './geometry.ts';
-  import { describeItem } from './labels.ts';
+  import { hoverLabel } from './labels.ts';
   import Toolbar from './Toolbar.svelte';
   import Overlay from './Overlay.svelte';
   import Draft from './Draft.svelte';
@@ -147,7 +147,7 @@
 <div class="reader-review" class:marked={threads.length > 0} class:choosing={!!pick}>
   {#if tool}
     <Toolbar {tool} {change} {invalid} drafting={!!pick}/>
-    <span class="review-announcement" role="status">{hover ? describeItem(hover,$translate) : ''}</span>
+    <span class="review-announcement" role="status">{hover ? hoverLabel(hover,$translate) : ''}</span>
   {:else if panelOpen && canWrite && !port}
     <div class="review-tools">
       <button onclick={startLegacyCapture}>{$translate('Bloc','Block')}</button>

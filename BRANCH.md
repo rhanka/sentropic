@@ -81,3 +81,4 @@
 - [x] Match the reference header, split toolbar, responsive sheet proportions and numbered circles.
 - [x] Cover coincident pins, single active tool, grazed margins, manual edit limits and English reply retry.
 - [x] Center multi-cell selections when the whole table fits above the mobile sheet.
+- [x] Keep structural hover labels short and apply the column coverage and selected-control rules.

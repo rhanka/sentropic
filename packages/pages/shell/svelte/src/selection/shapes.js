@@ -149,7 +149,7 @@ export function summary(shape,t){
   const table=selected[0]?.table
   if(table && selected.every(el=>el.table?.path===table.path)){
     const groups=Map.groupBy(selected,el=>el.table.columnHeader || String(el.table.column+1))
-    const columns=Array.from(groups,([name,cells])=>label(name,cells.some(partial)))
+    const columns=Array.from(groups,([name,cells])=>label(name,cells.some(cell=>cell.share<.9)))
     const rows=new Set(selected.flatMap(({table})=>Array.from({length:table.rowSpan},(_,i)=>table.row+i)))
     const names=new Intl.ListFormat(t('fr','en')).format(columns)
     return t('Tableau : colonne','Table: column')+(columns.length>1?'s ':' ')+names+
