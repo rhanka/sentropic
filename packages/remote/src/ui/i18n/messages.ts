@@ -33,9 +33,8 @@ export const messages = {
   'link.reconnect': { en: 'Reconnect', fr: 'Reconnecter' },
 
   // Stop everything
-  'stop.remote': { en: 'Stop Remote', fr: 'Couper Remote' },
-  'stop.all': { en: 'Stop all', fr: 'Tout arrêter' },
-  'stop.allName': { en: 'Stop all remote control', fr: 'Tout arrêter : contrôle à distance' },
+  'stop.remote': { en: 'Disconnect Remote', fr: 'Couper Remote' },
+  'stop.allName': { en: 'Disconnect Remote', fr: 'Couper Remote' },
   'stop.confirm': { en: 'Confirm stop all', fr: 'Confirmer l’arrêt' },
   'stop.cancel': { en: 'Cancel', fr: 'Annuler' },
   // The stop is one of the site alone: nothing is said of the workstation.

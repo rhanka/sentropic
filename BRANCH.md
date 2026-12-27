@@ -57,6 +57,7 @@
   - [x] Add persistent busy actions, dismiss and restore methods to shared controls.
   - [x] Retire the old phone-menu binding and stylesheet.
   - [x] Bind SharedHeader to the signed-in account, locale and stop order lifecycle.
+  - [x] Mount the shared bar in the account root and remove the unused phone menu.
   - [ ] Rebuild SharedHeader and check Pages artifact-frame.test.ts.
 - [ ] **Lot 4** Check account actions, stop retry and focus in header-ui and live-shell-ui.
 - [ ] **Lot 5** Connect authorized rows, partial data, search, rail and drawer.
