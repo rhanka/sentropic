@@ -13,11 +13,14 @@ Restrict the joint host to Pages and Remote. Build and qualify a standalone Game
 - **Allowed Paths (implementation scope)**:
   - `BRANCH.md`
   - `.h2a/REPORT-GAMES-EXTRACT.md`
+  - `.h2a/REPORT-JOINT-CI-FIX.md`
   - `apps/joint/**`
   - `apps/games/**`
   - `packages/remote/deploy/k8s/db/README.md`
   - `packages/remote/deploy/k8s/db/games/**`
   - `packages/remote/equivalence.json`
+  - `scripts/ci/ci-expected-results.test.mjs`
+  - `scripts/security/sca-gate.test.mjs`
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`
   - `docker-compose*.yml`
@@ -25,11 +28,15 @@ Restrict the joint host to Pages and Remote. Build and qualify a standalone Game
   - `plan/NN-BRANCH_*.md`
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
   - `.github/workflows/ci.yml`
+  - `apps/games/Makefile`
 - **Exception process**:
   - [x] Record BR01-EX1 and its impact and rollback in the feedback loop.
+  - [x] Record BR01-EX2 and BR01-EX3 before editing the workflow and Games Makefile.
 
 ## Feedback Loop
 - [x] BR01-EX1 permits editing `.github/workflows/ci.yml` to select and run the build-only Games validation job. The job has read-only repository permissions. Rollback removes its job and path selection.
+- [x] BR01-EX2 permits editing `.github/workflows/ci.yml` to include Games in the required verdict and capacity capture. This makes cleanup wait for Games and lets a selected Games failure block the verdict. Rollback reverts the two workflow dependency entries.
+- [x] BR01-EX3 permits editing `apps/games/Makefile` to mount bounded writable scratch space for test fixtures. The Games test container keeps a read-only root and no external network. Rollback reverts the test-only mount.
 - [ ] Deferred pending owner authorization and the auth-hono 0.19.8 release. See the extraction report for policy, revocation, deployment and publication follow-ups.
 
 ## AI Flaky tests

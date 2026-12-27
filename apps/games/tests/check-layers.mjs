@@ -30,7 +30,8 @@ const allowed = (path) => !/(^|\/)(?:\.\.|\.wh\.[^/]*|\.env(?:\.[^/]*)?|\.npmrc|
   && (imageDirs.has(path) || path === bundle || path === 'srv/games/node_modules/.package-lock.json'
     || dependencyRoots.some((root) => path === root || path.startsWith(root + '/')));
 assert.ok(allowed(bundle));
-for (const marker of ['app/src/main.ts', 'srv/pages/dist/shell.js', 'srv/games/node_modules/hono/.env']) {
+for (const marker of ['app/src/main.ts', 'srv/pages/dist/shell.js', 'srv/games/node_modules/hono/.env',
+  'srv/games/node_modules/.bin', 'srv/games/node_modules/@esbuild']) {
   assert.equal(allowed(marker), false);
 }
 
@@ -55,7 +56,7 @@ try {
     const listing = run('tar', ['-tf', layerPath]);
     for (const path of listing.trimEnd().split('\n').map((path) => path.replace(/^\.\//u, '').replace(/\/$/u, ''))) {
       if (path === '' || path === '.') continue;
-      assert.ok(allowed(path), 'Unexpected path in a standalone Games layer');
+      assert.ok(allowed(path), `Unexpected path in a standalone Games layer: ${JSON.stringify(path)}`);
       entries.add(path);
     }
   }
