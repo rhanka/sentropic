@@ -8,6 +8,7 @@ import type { ChatEvent } from '../src/ui/chat/reader.ts';
 import { localizeTexts } from '../src/ui/i18n/text.ts';
 import { address, button, opened } from './fixtures/ui/browser.ts';
 import { conversation } from './fixtures/ui/conversation.ts';
+import { phoneV2 } from './fixtures/phone-answers-v2.ts';
 
 // The messages that the workstation, the site and this page agree on. No lane changes them alone.
 const file = readFileSync(new URL('./fixtures/ANSWER-EXAMPLES.json', import.meta.url));
@@ -25,6 +26,7 @@ const SENT = 'Envoyé…';
 const APPLIED = 'Réponse remise à Codex.';
 const REFUSED = 'Cette réponse n’a pas été prise. Réponds au terminal.';
 const UNCERTAIN = 'Envoyée, sans confirmation. Regarde le terminal.';
+const SEND = 'Envoyer les réponses';
 
 const told = ({ event, data }: any): ChatEvent => ({ type: event, ...data });
 /** The turn of a card. The two cards of 8 KiB have a record only: the site gives the first one a handle. */
@@ -54,16 +56,33 @@ async function reading(t: TestContext, ...story: any[]) {
   const text = (selector: string) => [...f.root.querySelectorAll(selector)].map((node) => node.textContent);
   const fire = (name: string, type: string, detail = 0, on = button(f.root, name)) =>
     void on.dispatchEvent(new f.window.MouseEvent(type, { bubbles: true, detail }) as unknown as Event);
+  const fields = () => [...f.root.querySelectorAll<HTMLFieldSetElement>('.st-chatPermission fieldset')];
+  const select = (index: number, option: number) => {
+    const input = fields()[index].querySelectorAll<HTMLInputElement>('input')[option];
+    input.checked = true;
+    input.dispatchEvent(new f.window.Event('change', { bubbles: true }) as unknown as Event);
+  };
+  const send = async () => {
+    f.root.querySelector('.st-chatPermission form')?.dispatchEvent(new f.window.Event('submit', { cancelable: true }) as unknown as Event);
+    await f.wait();
+  };
   return {
-    ...f, text, fire,
+    ...f, text, fire, fields, select, send,
     /** The buttons of the card. One in brackets does not answer. */
-    buttons: () => [...f.root.querySelectorAll('.st-chatPermission button')].map((node) => node.getAttribute('aria-disabled') ? `(${node.textContent})` : node.textContent),
+    buttons: () => [...f.root.querySelectorAll<HTMLButtonElement>('.st-chatPermission button')]
+      .map((node) => node.disabled || node.getAttribute('aria-disabled') ? `(${node.textContent})` : node.textContent),
     said: () => text('.st-chatPermission__status').join(' + '),
     posts: () => f.site.asked('answers'),
     take() { button(f.root, 'Activer la saisie').click(); f.grant(); },
     pass(ms: number) { now += ms; },
     /** A finger comes down and up on one button, once the card is no longer new. */
     async tap(name: string) {
+      const choice = ['PostgreSQL', 'SQLite', 'Aucune'].indexOf(name);
+      if (choice !== -1) {
+        if (!fields()[0]?.disabled) select(0, choice);
+        await send();
+        return;
+      }
       now += limits.pageGuardMs;
       fire(name, 'pointerdown');
       fire(name, 'click', 1);
@@ -101,7 +120,7 @@ test('each card of the examples shows every field and its buttons', async (t) =>
     edit: [['replace_all: true', 'Fichier: /work/project/src/a.ts', '- const a = 1;\n+ const a = 2;\n+ const b = 3;\n'], permission],
     write: [['Fichier: /work/project/src/b.ts', 'content: export const b = 1;\n'], permission],
     webFetch: [['url: https://example.com/doc?page=2', 'prompt: Donne la version actuelle'], permission],
-    question: [['Base: Quelle base pour les tests ?'], ['PostgreSQL', 'SQLite', 'Aucune', 'Ne pas répondre', OTHERS]],
+    question: [[], ['(' + SEND + ')', 'Ne pas répondre', OTHERS]],
     largest: [['Fichier: /work/project/big.txt', 'content: ' + content], permission],
   };
   const { root, tell, buttons, text } = await reading(t);
@@ -112,7 +131,7 @@ test('each card of the examples shows every field and its buttons', async (t) =>
       part.children.length ? [...part.children].map(lineOf).join('\n') : part.textContent).join(': '));
     assert.deepEqual([args, buttons()], shown[name] ?? [[], [THERE]], name);
     assert.equal(text('.st-chatPermission__actions, .st-chatPermission__status').length, shown[name] ? 2 : 0, name);
-    if (name === 'question') assert.deepEqual(text('.st-chatPermission__request > p'), ['La même qu’en production', 'Plus rapide, moins fidèle', 'Des objets en mémoire']);
+    if (name === 'question') assert.deepEqual(text('.st-chatPermission fieldset > div > span'), ['La même qu’en production', 'Plus rapide, moins fidèle', 'Des objets en mémoire']);
     // The third one is typed in the command, as six letters: it has no mark.
     const signs = [...root.querySelectorAll('.st-chatPermission [role=img]')].map((sign) => sign.textContent + ' = ' + sign.getAttribute('aria-label'));
     assert.deepEqual(signs, name === 'bashThatWidens' ? ['\\u00a0 = caractère invisible U+00A0', '\\r = caractère invisible U+000D', '\\u202e = caractère invisible U+202E'] : [], name);
@@ -139,8 +158,60 @@ test('one tap sends one answer, as the examples write it, and it keeps its line 
     await f.tell(told(receipt.page));
     assert.equal(f.said(), APPLIED);
     await f.tell(told(resolved.page));
-    assert.deepEqual([f.text('.st-chatPermission'), f.buttons()], [[APPLIED], []]);
+    assert.deepEqual(f.buttons(), []);
+    assert.equal(f.said(), APPLIED);
+    if (answers) assert.deepEqual(f.text('.st-chatPermission__answers dd'), [label]);
+    else assert.deepEqual(f.text('.st-chatPermission'), [APPLIED]);
     assert.doesNotMatch(f.root.innerHTML, new RegExp([body.approvalId, body.argsDigest, 'ask:'].join('|')), 'what names the request stays out of the page');
+  });
+});
+
+test('phone v2 shows a whole form with exclusive Other, then retains the exact submitted entry', async t => {
+  const { name, card: which } = phoneV2.questionForms.find(({ multiSelect }: any) => multiSelect);
+  const source = phoneV2.cards[which];
+  const target = JSON.parse(source.page.data.data.target);
+  target.questions[0].multiSelect = true;
+  target.questions[0].options[0].label = '<b>A\u202e\u200b</b>';
+  target.questions[1].options[0].label = 'A, B';
+  const card = but(source, { target: JSON.stringify(target) });
+  const words = ' <img src=x>\u2066\n\tanswer ';
+  for (const outcome of ['applied', 'refused', 'lost']) await t.test(name + ' ' + outcome, async t => {
+    const f = await reading(t, card);
+    f.take();
+    const [first, second] = f.fields();
+    assert.deepEqual([first.querySelector('input')!.type, second.querySelector('input')!.type], ['checkbox', 'radio']);
+    assert.equal(first.querySelector('b'), null);
+    assert.ok(first.textContent!.includes('<b>A\\u202e\\u200b</b>'));
+    assert.match(second.textContent!, /A, B/);
+    f.select(0, 2);
+    f.select(0, 0);
+    await f.send();
+    assert.equal(f.posts().length, 0, 'both groups need an answer');
+    f.select(1, 0);
+    f.select(1, 3);
+    assert.equal(second.querySelector('input')!.checked, false);
+    const text = second.querySelector('textarea')!;
+    text.value = words;
+    text.dispatchEvent(new f.window.Event('input', { bubbles: true }) as unknown as Event);
+    const { approvalId } = card.page.data.data;
+    const response = outcome === 'applied' ? Response.json({ approvalId, disposition: 'applied' })
+      : outcome === 'refused' ? Response.json({ approvalId, disposition: 'refused' })
+        : { then: (_: unknown, fail: (error: Error) => void) => fail(new Error('cut')) };
+    f.site.next.writes.push(response);
+    await f.send();
+    await f.send();
+    const [post] = f.posts();
+    assert.equal(f.posts().length, 1);
+    assert.deepEqual(post.body.answers, [{ options: [0, 2] }, { options: [], words }]);
+    assert.equal(post.query, '');
+    assert.ok(!f.said().includes('img'));
+    assert.equal(f.root.querySelector('.st-chatPermission img'), null);
+    if (outcome === 'applied') {
+      assert.deepEqual(f.text('.st-chatPermission__answers dd'), ['<b>A\\u202e\\u200b</b>', 'Aucune', ' <img src=x>\\u2066\n\tanswer ']);
+    } else {
+      assert.equal(f.fields()[1].querySelector('textarea')!.value, words);
+      assert.equal(f.fields()[1].disabled, true);
+    }
   });
 });
 
