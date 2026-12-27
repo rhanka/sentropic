@@ -201,3 +201,15 @@ export const artifactPublication = {
     await mutate('/api/artifacts_delete', { ...input, confirmationRef });
   },
 };
+
+/** Saves the file of all the comments of a page. Fetched first, so a refusal is an error here and never a saved file. */
+export async function downloadComments(pageId: string, format: 'markdown' | 'json') {
+  const response = await send(`/api/comments/${encodeURIComponent(pageId)}/export?format=${format}`);
+  await check(response);
+  const url = URL.createObjectURL(await response.blob());
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = `commentaires-${pageId}.${format === 'json' ? 'json' : 'md'}`;
+  link.click();
+  URL.revokeObjectURL(url);
+}
