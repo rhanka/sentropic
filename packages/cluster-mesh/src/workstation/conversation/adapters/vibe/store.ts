@@ -30,7 +30,7 @@ function generation(value: unknown): string {
 }
 
 export async function current(owner: Owner, read: Read, signal: AbortSignal) {
-  const file = await read(join(owner.directory, 'CURRENT'), 4096, signal);
+  const file = await read(join(owner.directory, 'CURRENT'), 4096, signal, owner);
   if (!file) return null;
   const pointer = obj(body(file.bytes));
   if (pointer.store_format !== FORMAT || pointer.session_id !== owner.nativeId) throw new Error('Unbound Vibe store');
@@ -47,7 +47,7 @@ export async function load(owner: Owner, ports: Ports, signal: AbortSignal, prio
   let budget = LIMIT;
   async function required(path: string): Promise<File> {
     signal.throwIfAborted();
-    const value = await ports.read(path, budget, signal);
+    const value = await ports.read(path, budget, signal, owner);
     if (!value || value.bytes.length > budget) throw new Error('Vibe publication unavailable');
     budget -= value.bytes.length;
     return value;
@@ -98,7 +98,7 @@ export async function load(owner: Owner, ports: Ports, signal: AbortSignal, prio
   for (const hash of chunks) {
     if (!hex(hash)) throw new Error('Invalid Vibe chunk');
     const prefix = join(directory, 'chunks', hash);
-    const compressed = await ports.read(prefix + '.json.gz', budget, signal);
+    const compressed = await ports.read(prefix + '.json.gz', budget, signal, owner);
     const bytes = compressed ? gunzipSync(compressed.bytes, { maxOutputLength: Math.max(1, budget) })
       : (await required(prefix + '.json')).bytes;
     if (compressed) budget -= bytes.length;

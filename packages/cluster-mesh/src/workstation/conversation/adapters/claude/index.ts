@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
-import { findClaudeSession, readRoot, type ClaudeSession } from '../../claude-session.js';
+import { findClaudeSession, readRoot, sameClaudeSource, type ClaudeSession } from '../../claude-session.js';
 import type { ClaudeTurns, TurnEvent } from '../../claude-turns.js';
 import { Follower } from '../../follower.js';
 import { screened } from '../../masking.js';
 import { readPage, type TranscriptPage } from '../../snapshot.js';
-import { READ_WINDOW_BYTES, sourceStop } from '../../transcript-file.js';
+import { fileKey, READ_WINDOW_BYTES, sourceStop } from '../../transcript-file.js';
 import type { Adapter, Binding, Item, Page, Probe, Source } from '../contract.js';
 
 type Lookup = (pid: number, prior: ClaudeSession | null) => Promise<ClaudeSession | null>;
@@ -104,7 +104,11 @@ function openSource(session: ClaudeSession, signal: AbortSignal, check: () => Pr
   };
 }
 
-export function createClaudeAdapter(lookup: Lookup, inspect: typeof readRoot = readRoot): ClaudeAdapter {
+export function createClaudeAdapter(find: Lookup, inspect: typeof readRoot = readRoot): ClaudeAdapter {
+  const lookup: Lookup = async (pid, prior) => {
+    const session = await find(pid, prior);
+    return session && Object.freeze({ ...session, transcript: session.transcript && Object.freeze({ ...session.transcript }) });
+  };
   const sessions = new WeakMap<Binding, ClaudeSession>();
   return {
     cli: 'claude', lookup, snapshotView, followView,
@@ -126,10 +130,10 @@ export function createClaudeAdapter(lookup: Lookup, inspect: typeof readRoot = r
       if (!await current()) return { state: 'changed' };
       if (!session?.transcript) return { state: 'absent' };
       if (session.status === 'ended' || session.status === 'exited') return { state: 'ended' };
-      const binding: Binding = { root, cli: 'claude', pid: session.pid, start: session.procStart, cwd: session.cwd,
-        nativeId: session.sessionId, sourceKey: `${session.transcript.dev}:${session.transcript.ino}`, version: 'claude-jsonl-v1' };
-      if (prior && (prior.start !== binding.start || prior.pid !== binding.pid || prior.cwd !== binding.cwd ||
-          prior.nativeId !== binding.nativeId || prior.sourceKey !== binding.sourceKey)) return { state: 'changed' };
+      const binding: Binding = Object.freeze({ root: Object.freeze({ ...root }), cli: 'claude', pid: session.pid,
+        start: session.procStart, cwd: session.cwd, nativeId: session.sessionId,
+        sourceKey: fileKey(session.transcript), version: 'claude-jsonl-v1' });
+      if (prior && !sameClaudeSource(sessions.get(prior)!, session)) return { state: 'changed' };
       sessions.set(binding, session);
       return { state: 'bound', binding };
     },

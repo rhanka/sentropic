@@ -4,16 +4,17 @@ import { constants } from 'node:fs';
 import { access, lstat, readdir, readFile, readlink, realpath, stat } from 'node:fs/promises';
 import { delimiter, dirname, isAbsolute, join } from 'node:path';
 import type { Probe, Root } from '../contract.js';
-import { identifyFile } from '../../transcript-file.js';
+import { fileKey, identifyFile } from '../../transcript-file.js';
+import type { Store } from './files.js';
 import { children, foregroundVibe, gone, MAX_PROCESSES, processAt } from './proc-tree.js';
 
 export const VERSION = '3.2.7';
 const UUID = '[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}';
 const leasePath = new RegExp(`^(/.+)/active/(${UUID})\\.lock$`);
 
-export type Owner = {
+export type Owner = Store & {
   pid: number; start: string; cwd: string; nativeId: string; version: string;
-  directory: string; identity: string;
+  identity: string;
 };
 export type Discovery = Owner | Exclude<Probe['state'], 'bound'>;
 export type Discover = (root: Root, signal: AbortSignal) => Promise<Discovery>;
@@ -96,14 +97,14 @@ export const discover: Discover = async (root, signal) => {
         if (held.dev !== lock.dev || held.ino !== lock.ino) continue;
         const nativeId = match[2]!;
         const directory = join(match[1]!, 'unified', nativeId);
-        const stored = await lstat(directory).catch(error => { if (gone(error)) return null; throw error; });
+        const stored = await lstat(directory, { bigint: true }).catch(error => { if (gone(error)) return null; throw error; });
         if (!stored) continue;
-        if (!stored.isDirectory() || stored.uid !== root.uid || (stored.mode & 0o077) ||
+        if (!stored.isDirectory() || Number(stored.uid) !== root.uid || (stored.mode & 0o077n) ||
           await realpath(directory) !== directory) return 'refused';
         const confirmed = await processAt(pid, root.uid, signal);
         if (!confirmed || confirmed.start !== server.start || confirmed.parent !== tui.pid) return 'changed';
         owners.push({ pid: tui.pid, start: tui.start!, cwd, nativeId, version: VERSION, directory,
-          identity: JSON.stringify([boot, pid, server.start, lock.dev, lock.ino, stored.dev, stored.ino]) });
+          storeKey: fileKey(stored), identity: JSON.stringify([boot, pid, server.start, fileKey(lock)]) });
       }
     }
     const confirmed = await foregroundVibe(root, signal);
