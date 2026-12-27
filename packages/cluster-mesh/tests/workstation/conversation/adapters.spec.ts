@@ -3,7 +3,7 @@
 import { existsSync } from 'node:fs';
 import { expect, it, vi } from 'vitest';
 import { createRegistry, cliHost } from '../../../src/workstation/conversation/adapters/registry.js';
-import type { Adapter, Caps, Page, Root, Source } from '../../../src/workstation/conversation/adapters/contract.js';
+import type { Adapter, Caps, Cli, Page, Root, Source } from '../../../src/workstation/conversation/adapters/contract.js';
 import type { ConversationChannel } from '../../../src/workstation/conversation/journal.js';
 import { ConversationStream } from '../../../src/workstation/conversation/stream.js';
 import { permitsConversation } from '../../../src/workstation/conversation/wire-screen.js';
@@ -13,26 +13,26 @@ const caps: Caps = { history: true, follow: true, pieces: false, waits: true, co
 const next = (items: Page['items'] = [], cursor = 'live-1', before?: string): Page =>
   ({ items, cursor, before, partial: before !== undefined });
 
-function fixture(adapterAvailable = true, installed = true) {
+function fixture(adapterAvailable = true, installed = true, cli: Exclude<Cli, 'claude'> = 'codex') {
   const snapshot = vi.fn<Source['snapshot']>().mockResolvedValue(next());
   const poll = vi.fn<Source['poll']>().mockResolvedValue(next());
   const close = vi.fn<Source['close']>().mockResolvedValue(undefined);
   const source: Source = { snapshot, poll, close, caps: () => ({ ...caps }), summary: async () => ({ state: 'idle' }) };
-  const binding = { cli: 'codex', root, pid: 24, start: '120', cwd: '/tmp/example', nativeId: 'native-thread',
+  const binding = { cli, root, pid: 24, start: '120', cwd: '/tmp/example', nativeId: 'native-thread',
     sourceKey: '42:23', version: 'fixture' } as const;
-  const adapter: Adapter = { cli: 'codex', probe: vi.fn(async () => ({ state: 'bound', binding })),
+  const adapter: Adapter = { cli, probe: vi.fn(async () => ({ state: 'bound', binding })),
     open: vi.fn(async () => source) };
   const inspectRoot = vi.fn(async () => root as Root | null);
   const allowed = vi.fn(() => true);
   const records: Record<string, any>[] = [];
   const stream = new ConversationStream(root.identity, root.sid, {
-    adapterFor: async host => host === 'codex' && adapterAvailable ? adapter : null,
-    cliHost: 'codex', inspectRoot, installed: () => installed, now: () => 1, onWithdrawn: vi.fn(),
+    adapterFor: async host => host === cli && adapterAvailable ? adapter : null,
+    cliHost: cli, inspectRoot, installed: () => installed, now: () => 1, onWithdrawn: vi.fn(),
   });
   const watch = { v: 1, t: 'x-sx-watch', s: 1, ch: 2, sid: root.sid, producer: null, afterCliSeq: 0,
     receivedThroughSeq: 0, receivedThroughBytes: 0, sendLimitSeq: 8, sendLimitBytes: 131072 } as const;
   const channel: ConversationChannel = {
-    ...root, root, ch: 2, cliHost: 'codex', allowed,
+    ...root, root, ch: 2, cliHost: cli, allowed,
     handoff: async dispatch => dispatch(() => allowed()),
     send(record) {
       expect(permitsConversation({ ...record, ch: 2 })).toBe(true);
@@ -41,8 +41,35 @@ function fixture(adapterAvailable = true, installed = true) {
     },
   };
   expect(stream.attach(channel, watch, false)).toBe(true);
-  return { records, stream, adapter, inspectRoot, allowed, snapshot, poll, close, binding };
+  return { records, stream, adapter, inspectRoot, allowed, snapshot, poll, close, binding, channel };
 }
+
+it.each(['codex', 'vibe', 'gemini', 'agy', 'muse', 'opencode'] as const)(
+  'checks the exact %s reader before snapshot and again when buffered history leaves', async cli => {
+    const { stream, channel, binding, snapshot, records } = fixture(true, true, cli);
+    const permit = vi.fn<ConversationChannel['allowed']>(source => !source ||
+      ('cli' in source && source.sourceKey === binding.sourceKey && source.root.identity === root.identity));
+    channel.allowed = permit;
+    snapshot.mockImplementation(async before => {
+      expect.soft(permit.mock.calls.at(-1)?.[0]).toEqual(binding);
+      return before ? next([{ kind: 'user', key: 'old', turn: 'old', text: 'old page' }]) : next([], 'live', 'earlier');
+    });
+    await stream.tick();
+    expect(records).toHaveLength(1);
+    // A new selection would pass a source-free check after the page was read.
+    let checked = false;
+    channel.handoff = async (dispatch, source) => {
+      checked = true;
+      expect.soft(source).toEqual(binding);
+      if (!source || ('cli' in source && source.sourceKey === 'new')) dispatch(() => true);
+    };
+    stream.history({ v: 1, t: 'x-sx-history', ch: 2, s: 2, sid: root.sid, producer: stream.producer,
+      requestId: 'older', before: null });
+    await vi.waitFor(() => expect(checked).toBe(true));
+    expect(snapshot).toHaveBeenLastCalledWith('earlier');
+    expect(records).toHaveLength(1);
+    stream.close();
+  });
 
 it('selects only known hosts and loads each adapter present in the tree', async () => {
   const registry = createRegistry();
