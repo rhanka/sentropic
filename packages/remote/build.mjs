@@ -63,8 +63,14 @@ const client = {
   name: 'svelte',
   setup(host) {
     // Siblings live outside Remote in the image. Always use Remote's client runtime and icons.
-    host.onResolve({ filter: /^(svelte|@lucide\/svelte)(\/|$)/ }, ({ path, kind, pluginData }) =>
-      pluginData === 'local' ? undefined : host.resolve(path, { kind, resolveDir: app, pluginData: 'local' }));
+    const resolved = new Map();
+    host.onResolve({ filter: /^(svelte|@lucide\/svelte)(\/|$)/ }, async ({ path, kind, pluginData }) => {
+      if (pluginData === 'local') return;
+      const key = kind + ':' + path;
+      if (!resolved.has(key)) resolved.set(key, host.resolve(path, { kind, resolveDir: app, pluginData: 'local' }));
+      const { path: file, errors, sideEffects } = await resolved.get(key);
+      return { path: file, errors, sideEffects };
+    });
     host.onResolve({ filter: /^esm-env$/ }, () => ({ path: 'esm-env', namespace: 'constants', sideEffects: false }));
     host.onLoad({ filter: /.*/, namespace: 'constants' }, () => ({ contents: 'export const BROWSER = true, DEV = false, NODE = false;' }));
     host.onLoad({ filter: /\.svelte$/ }, async ({ path }) => {

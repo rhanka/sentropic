@@ -18,6 +18,7 @@
   - `packages/remote/build.mjs`
   - `packages/remote/package.json`
   - `packages/remote/package-lock.json`
+  - `package-lock.json`
   - `packages/remote/Makefile`
   - `packages/remote/Dockerfile`
   - `packages/remote/Dockerfile.dockerignore`
@@ -39,6 +40,7 @@
   - [x] Record BR02-EXn with rationale, impact and rollback before expanding scope.
 
 ## Feedback Loop
+- [x] BR02-EX1 Align the Remote workspace lock with the standalone lock for the published Pages theme. Revert both lock entries with the manifest to roll back.
 - [x] Use verified local candidates only. Defer publication pins and integration of stop confirmation to the conductor.
 
 ## AI Flaky tests
@@ -55,7 +57,7 @@
 - [x] **Lot 3** Define the Svelte mount, named conversation snippet and typed registration.
   - [x] Wire the shell before the first catalogue read.
   - [x] Compile Svelte templates as DOM trees and guard against duplicate runtime and embedded pane imports.
-  - [ ] Compile one client with external CSS and verify image-contract.test.ts.
+  - [x] Compile one client with external CSS and verify image-contract.test.ts.
   - [x] Add persistent busy actions, dismiss and restore methods to shared controls.
   - [x] Retire the old phone-menu binding and stylesheet.
   - [x] Bind SharedHeader to the signed-in account, locale and stop order lifecycle.
