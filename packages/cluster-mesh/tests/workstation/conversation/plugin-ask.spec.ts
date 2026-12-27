@@ -1,6 +1,6 @@
 import { existsSync, lstatSync, readdirSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { expect, it, vi } from 'vitest';
-import { sample, SESSION } from './fixtures.js';
+import { liveProof, sample, SESSION } from './fixtures.js';
 import { host, piece } from './plugin-host.js';
 
 const passed = { received: [true], unchanged: true };
@@ -281,7 +281,7 @@ it.each(['request', 'state'])('publishes once asked, with %s first, refreshes an
   (first === 'state' ? h.permission : h.state)();
   await h.advance(0);
   const since = h.now();
-  const current = () => ({ v: 1, source: 'claude-code', session: SESSION, pid: 4242, since, at: h.now(), asks: [request] });
+  const current = () => ({ v: 1, source: 'claude-code', session: SESSION, ...liveProof(), since, at: h.now(), asks: [request] });
   expect(h.read('ask')).toEqual(current());
   expect(lstatSync(h.file('ask')).mode & 0o777).toBe(0o600);
   expect(existsSync(h.file('part'))).toBe(false);
