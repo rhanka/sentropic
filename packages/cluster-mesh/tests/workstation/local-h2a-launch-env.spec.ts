@@ -1,31 +1,83 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { EventEmitter } from 'node:events';
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { PassThrough } from 'node:stream';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { captureCentralAttachment, parseCentralAttachment } from '../../src/workstation/local/h2a/runtime/mcp-central-context.js';
 import { centralDaemonEnvironment } from '../../src/workstation/local/h2a/runtime/mcp-central-start.js';
+import { startCentralMcpServer } from '../../src/workstation/local/h2a/runtime/mcp-central.js';
 import { createMcpRunExecutor } from '../../src/workstation/local/h2a/runtime/mcp/server.js';
 import type { H2aRunRequest } from '../../src/workstation/local/h2a/runtime/mcp/agent-launch.js';
 import { isSystemTempPath, pathWithin, scopedLaunchEnv } from '../../src/workstation/local/h2a/runtime/scoped-temp.mjs';
+import { askCentral, messagingModule } from '../../src/workstation/local/messaging.js';
 
-const { launchLaneInScope, launchVibeHeadless } = vi.hoisted(() => ({
-  launchLaneInScope: vi.fn(), launchVibeHeadless: vi.fn(),
+const { loadLaneScopeAdapter, launchLaneInScope, launchVibeHeadless, centralExecutor } = vi.hoisted(() => ({
+  loadLaneScopeAdapter: vi.fn(), launchLaneInScope: vi.fn(), launchVibeHeadless: vi.fn(), centralExecutor: vi.fn(),
 }));
+vi.mock('node:fs', async importOriginal => {
+  const fs = await importOriginal<typeof import('node:fs')>();
+  return {
+    ...fs,
+    // The Docker fixture mount is shared. Model a private mount for this suite.
+    statSync: new Proxy(fs.statSync, { apply(target, receiver, args) {
+      const info = Reflect.apply(target, receiver, args);
+      if (args[0] === '/dev/shm' && privateFixtureMount) info.mode &= ~0o022;
+      return info;
+    } }),
+    readFileSync: new Proxy(fs.readFileSync, { apply(target, receiver, args) {
+      return args[0] === '/etc/machine-id' ? 'f'.repeat(32) : Reflect.apply(target, receiver, args);
+    } }),
+  };
+});
 vi.mock('../../src/workstation/local/h2a/runtime/handover/admission.js', async importOriginal => ({
   ...await importOriginal<object>(),
-  currentIdentity: () => ({
-    machineId: 'f'.repeat(32), bootId: '12345678-1234-1234-1234-123456789abc',
-    pidNamespace: '10', nsNet: '11', pid: 42, startTime: 123,
-  }),
+  // Supply a fixture authority on CI images outside the central's Node support window.
+  prepareAuthority: async ({ directory, root, frame }: {
+    directory: string; root: string; frame: { machineId: string; bootId: string; pidNamespace: string; nsNet: string };
+  }) => {
+    mkdirSync(directory, { mode: 0o700, recursive: true });
+    const { machineId, bootId, pidNamespace, nsNet } = frame;
+    return {
+      directory, stateDirectory: directory, frame, rootKey: Buffer.alloc(32, 1), lockKey: Buffer.alloc(32, 2),
+      authKeyReference: 'authentication-key.json',
+      domain: {
+        schemaVersion: 1, revision: 1, uid: process.getuid!(), prefixId: `sha256:${'a'.repeat(64)}`,
+        namespaceId: '12345678-1234-1234-1234-123456789abc', canonicalRoot: root,
+        canonicalMarkerLocation: join(directory, 'marker.json'), lockSecretReference: 'lock-key.json',
+        processFrame: { machineId, bootId, pidNamespace, nsNet },
+      },
+    };
+  },
 }));
+vi.mock('../../src/workstation/local/h2a/runtime/handover/authenticated-http.js', async importOriginal => {
+  const original = await importOriginal<typeof import('../../src/workstation/local/h2a/runtime/handover/authenticated-http.js')>();
+  return {
+    ...original,
+    createAuthenticatedServer: (auth: unknown, fetch: typeof centralFetch, getHealth: () => unknown) => {
+      centralFetch = fetch;
+      return original.createAuthenticatedServer(auth, fetch, getHealth);
+    },
+  };
+});
+vi.mock('../../src/workstation/local/h2a/runtime/mcp/server.js', async importOriginal => {
+  const original = await importOriginal<typeof import('../../src/workstation/local/h2a/runtime/mcp/server.js')>();
+  return {
+    ...original,
+    createMcpRunExecutor: (...args: Parameters<typeof original.createMcpRunExecutor>) => {
+      const execute = original.createMcpRunExecutor(...args);
+      centralExecutor(execute);
+      return execute;
+    },
+  };
+});
 vi.mock('../../src/workstation/local/h2a/inject-ports.js', async importOriginal => ({
   ...await importOriginal<object>(),
-  getH2aEntrypointPath: () => '/fixture/entry.js',
+  getH2aEntrypointPath: () => join(fixture, 'install/bin/h2a'),
   loadH2aRuntime: async () => ({ checkProfileTrustPreflightSync: () => undefined, launchVibeHeadless }),
-  loadLaneScopeAdapter: async () => ({ launchLaneInScope }),
+  loadLaneScopeAdapter,
 }));
 vi.mock('../../src/workstation/local/h2a/runtime/governance/vibe-delegation.js', async importOriginal => ({
   ...await importOriginal<object>(),
@@ -36,12 +88,18 @@ let fixture: string;
 let workspace: string;
 let home: string;
 let daemonEnv: NodeJS.ProcessEnv;
+let privateFixtureMount = true;
+let centralFetch: ((request: Request) => Response | Promise<Response>) | undefined;
 
-function run(profile: H2aRunRequest['profile'], headless = false) {
-  return createMcpRunExecutor(fixture, daemonEnv, workspace, true)({
+function request(profile: H2aRunRequest['profile'], headless = false): H2aRunRequest {
+  return {
     profile, workspace, name: 'fixture', prompt: 'fixture prompt', background: true,
     gateway: 'off', headless, h2aSidecar: false,
-  });
+  };
+}
+
+function run(profile: H2aRunRequest['profile']) {
+  return createMcpRunExecutor(fixture, daemonEnv, workspace, true)(request(profile));
 }
 
 async function launch(profile: H2aRunRequest['profile']) {
@@ -55,8 +113,9 @@ beforeEach(() => {
   workspace = join(fixture, 'workspace');
   home = join(fixture, 'home');
   mkdirSync(join(workspace, '.git'), { recursive: true });
-  mkdirSync(home);
+  mkdirSync(home, { mode: 0o700 });
   daemonEnv = { HOME: home, PATH: '/fixture/bin' };
+  loadLaneScopeAdapter.mockResolvedValue({ launchLaneInScope });
   launchLaneInScope.mockImplementation(async () => {
     const child = Object.assign(new EventEmitter(), {
       stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),
@@ -72,6 +131,10 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.unstubAllEnvs();
+  privateFixtureMount = true;
+  centralFetch = undefined;
+  centralExecutor.mockClear();
+  loadLaneScopeAdapter.mockReset();
   launchLaneInScope.mockReset();
   launchVibeHeadless.mockReset();
   rmSync(fixture, { recursive: true, force: true });
@@ -99,26 +162,86 @@ it('appends only eligible bin directories and preserves the original entries in 
   expect(centralDaemonEnvironment({ HOME: home, PATH: before }).PATH).toBe(before);
 });
 
-it('passes the daemon PATH to the launcher even when no CLI is on it', async () => {
-  mkdirSync(join(home, '.local/bin'), { recursive: true });
-  daemonEnv = centralDaemonEnvironment(daemonEnv);
-  const lane = await launch('codex');
-  expect(lane).toMatchObject({ command: process.execPath, env: { PATH: daemonEnv.PATH } });
-  expect(lane.args[0]).toBe('/fixture/entry.js');
+it('appends the resolved bin and refuses writable ancestors, including a sticky mount', () => {
+  const safe = join(home, 'tools');
+  const unsafe = join(home, 'shared');
+  mkdirSync(safe, { mode: 0o700 });
+  mkdirSync(join(unsafe, 'bin'), { recursive: true, mode: 0o700 });
+  chmodSync(unsafe, 0o775);
+  mkdirSync(join(home, '.local'), { mode: 0o700 });
+  symlinkSync(safe, join(home, '.local/bin'));
+  symlinkSync(unsafe, join(home, '.npm-global'));
+  expect(centralDaemonEnvironment(daemonEnv).PATH).toBe(`${daemonEnv.PATH}${delimiter}${safe}`);
+  privateFixtureMount = false;
+  expect(centralDaemonEnvironment(daemonEnv).PATH).toBe(daemonEnv.PATH);
 });
 
-it('lets headless Vibe inherit the daemon PATH through authorization and spawn', async () => {
-  mkdirSync(join(home, '.npm-global/bin'), { recursive: true });
-  daemonEnv = centralDaemonEnvironment(daemonEnv);
-  vi.stubEnv('PATH', daemonEnv.PATH);
+it('keeps the default search path only when PATH is absent', () => {
+  expect(centralDaemonEnvironment({ HOME: home }).PATH).toBe('/usr/bin:/bin');
+  expect(centralDaemonEnvironment({ HOME: home, PATH: '' }).PATH).toBe('');
+  const bin = join(home, '.local/bin');
+  mkdirSync(bin, { recursive: true, mode: 0o700 });
+  expect(centralDaemonEnvironment({ HOME: home }).PATH).toBe(`/usr/bin:/bin:${bin}`);
+  expect(centralDaemonEnvironment({ HOME: home, PATH: '' }).PATH).toBe(`:${bin}`);
+});
+
+it('finds the same launcher for supervised start and status with an incomplete PATH', async () => {
+  const executables = mkdtempSync(join(tmpdir(), 'mesh-msg-exec-'));
+  onTestFinished(() => rmSync(executables, { recursive: true, force: true }));
+  const bin = join(home, '.npm-global/bin');
+  mkdirSync(bin, { recursive: true, mode: 0o700 });
+  writeFileSync(join(executables, 'h2a'), `if (process.argv.slice(2).join(' ') === 'central status --json' &&
+    process.env.PATH.split(':').includes(${JSON.stringify(bin)})) console.log('{"running":true}');`, { mode: 0o755 });
+  symlinkSync(join(executables, 'h2a'), join(bin, 'h2a'));
+  const initial = join(fixture, 'system-bin');
+  mkdirSync(initial);
+  writeFileSync(join(executables, 'setpriv'), '#!/bin/sh\nshift 3\nexec "$@"\n', { mode: 0o755 });
+  symlinkSync(join(executables, 'setpriv'), join(initial, 'setpriv'));
+  symlinkSync(process.execPath, join(initial, 'node'));
+  const env = { HOME: home, PATH: initial };
+  expect(messagingModule(env).launch()).toMatchObject({
+    command: join(initial, 'node'), args: ['--max-old-space-size=1024', join(bin, 'h2a'), 'mcp-central-serve', '--supervised'],
+  });
+  expect(await askCentral(env, new AbortController().signal)).toBe('standby');
+});
+
+it('completes PATH at central start and shares it with Codex and in-process Vibe', async () => {
+  const bin = join(home, '.local/bin');
+  mkdirSync(bin, { recursive: true, mode: 0o700 });
+  const entry = join(fixture, 'install/bin/h2a');
+  mkdirSync(join(fixture, 'install/bin'), { recursive: true });
+  symlinkSync(process.execPath, entry);
+  vi.stubEnv('HOME', home);
+  vi.stubEnv('REMOTE_CLI_CONFIG_HOME', home);
+  vi.stubEnv('PATH', '/fixture/bin');
+  const path = `/fixture/bin:${bin}`;
   launchVibeHeadless.mockImplementationOnce(async ({ delegationEnv }, authorize) => {
     const before = process.env.PATH;
     authorize(workspace, workspace);
     await Promise.resolve();
     return { before, inherited: process.env.PATH, delegation: delegationEnv.PATH };
   });
-  expect(await run('vibe', true)).toEqual({ before: daemonEnv.PATH, inherited: daemonEnv.PATH, delegation: daemonEnv.PATH });
-  expect(launchLaneInScope).not.toHaveBeenCalled();
+  const central = await startCentralMcpServer({
+    root: fixture, runtimeBase: fixture, reapOrphanIdentityWorkers: () => ({ reaped: [], failed: [], changed: [] }),
+    autoHandover: { enabled: false },
+  });
+  if (central.kind !== 'started') throw new Error('Expected a fresh central');
+  try {
+    const initialized = await centralFetch!(new Request(central.endpoint, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', 'x-h2a-workspace': workspace },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize',
+        params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'fixture', version: '1' } } }),
+    }));
+    expect(initialized.status, await initialized.text()).toBe(200);
+    expect(centralExecutor).toHaveBeenCalledOnce();
+    const execute = centralExecutor.mock.calls[0][0];
+    await execute(request('codex'));
+    expect(launchLaneInScope).toHaveBeenCalledOnce();
+    expect(launchLaneInScope.mock.calls[0][0]).toMatchObject({ command: process.execPath, env: { PATH: path } });
+    expect(launchLaneInScope.mock.calls[0][0].args[0]).toBe(entry);
+    expect(await execute(request('vibe', true))).toEqual({ before: path, inherited: path, delegation: path });
+  } finally { await central.stop(); }
 });
 
 it.each(['workspace', '/tmp'])('puts Muse temp outside an ineligible scratchpad under %s', async base => {
@@ -147,5 +270,30 @@ it('refuses a Muse HOME that resolves inside the worktree', async () => {
   symlinkSync(workspace, join(fixture, 'home-link'));
   daemonEnv.HOME = join(fixture, 'home-link');
   await expect(run('muse')).rejects.toThrow('Muse HOME must be outside the workspace');
+  expect(launchLaneInScope).not.toHaveBeenCalled();
+});
+
+it('keeps the Muse scratchpad outside the resolved OS temp root', async () => {
+  const actual = join(fixture, 'os-temp');
+  const alias = join(fixture, 'os-temp-link');
+  mkdirSync(join(actual, 'scratch'), { recursive: true, mode: 0o700 });
+  symlinkSync(actual, alias);
+  vi.stubEnv('TMPDIR', alias);
+  daemonEnv.H2A_SESSION_SCRATCHPAD = join(actual, 'scratch');
+  const { env } = await launch('muse');
+  expect(pathWithin(actual, env.TMPDIR)).toBe(false);
+});
+
+it('removes a new Muse scope after confirmed pre-spawn failure and preserves a reused one', async () => {
+  const scratch = join(home, 'scratch');
+  const scope = join(scratch, '.h2a-tmp/fixture');
+  daemonEnv.H2A_SESSION_SCRATCHPAD = scratch;
+  loadLaneScopeAdapter.mockRejectedValueOnce(new Error('fixture adapter unavailable'));
+  await expect(run('muse')).rejects.toThrow('fixture adapter unavailable');
+  expect(existsSync(scope)).toBe(false);
+  mkdirSync(scope, { mode: 0o700 });
+  loadLaneScopeAdapter.mockRejectedValueOnce(new Error('fixture adapter unavailable'));
+  await expect(run('muse')).rejects.toThrow('fixture adapter unavailable');
+  expect(existsSync(scope)).toBe(true);
   expect(launchLaneInScope).not.toHaveBeenCalled();
 });
