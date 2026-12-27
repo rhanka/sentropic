@@ -40,9 +40,10 @@ Keep the existing owner, projected credentials and step-up return path
 decision API through the [edge rules](requests/sentropic-remote.md).
 Preserve the query string on login.
 
-Run the rendered migration Job before rolling the app. The Job applies
-`enrollment.sql` and `identity-tenancy.sql` after the control and audit schemas,
-under the owner role.
+Wait for the rendered migration Job to reach Complete and confirm
+`session-revocation grants verified` in its log before rolling the app.
+After the control and audit schemas, the Job applies `enrollment.sql` and
+`identity-tenancy.sql` under the owner role, then applies `session-revocations.sql`.
 Recreate a completed Job to pick up the new ConfigMap. Remote uses
 `REMOTE_DB_URL_REF=remote-db-app` and `REMOTE_AUDIT_BACKEND=postgres` with
 `REMOTE_AUDIT_DB_URL_REF=remote-audit`. Inspect `audit.events` for
@@ -160,8 +161,9 @@ make -f packages/remote/Makefile render-remote-preprod API_PORT=9221 UI_PORT=542
    prepared ([tenant guide](k8s/db/README.md), steps a–d),
    the platform applies only `migration.yaml` first. Wait for a new
    `remote-migration` Job to reach Complete and retain its log. Require
-   `grants verified`, `control-state grants verified` and
-   `r4 privilege matrix and reconciliation barrier verified`. Stop on failure.
+   `grants verified`, `control-state grants verified`,
+   `r4 privilege matrix and reconciliation barrier verified` and
+   `session-revocation grants verified`. Stop on failure.
 6. After platform approval apply `rollout.yaml` and verify the running digest,
    startup and readiness. Rehearse rollback and check the Pages canaries.
    Never apply the directory as a unit.
