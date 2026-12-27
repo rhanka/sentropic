@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.38.23
+
+- Add Claude Opus 5.6 and Sonnet 5.6 catalogue profiles and launch aliases.
+- Publish verified model-specific reasoning efforts and optional default effort metadata.
+
 ## 0.38.22
 
 - Support owner-scoped direct Mistral API key enrollment and exact-model routing for stp.

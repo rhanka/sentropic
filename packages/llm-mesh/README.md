@@ -25,6 +25,18 @@ commitment remain outside this package. CLI enrollment uses an encrypted local
 keyring; portal mode remains injection-only. Override the CLI keyring directory
 with `SENTROPIC_LLM_MESH_KEYRING_DIR` when runtime isolation requires it.
 
+## Model reasoning
+
+Read `getModelProfile(providerId, modelId)?.capabilities.reasoning` for the
+model’s supported mesh efforts and its optional `defaultEffort`. An absent
+`supportedEfforts` means no effort list is declared. Check
+`support === "unsupported"` for models such as GPT-4.1 Nano. A declared
+`none` effort is an explicit choice on a model that has reasoning controls.
+
+Claude Opus 5.6 (`claude-opus-5-6`) and Sonnet 5.6 (`claude-sonnet-5-6`)
+are Anthropic catalogue profiles for explicit Claude Code selection. Their
+unqualified gateway aliases follow the Opus and Sonnet 5.5 routing rules.
+
 ## Live speech contract (v1)
 
 `@sentropic/llm-mesh/speech` exports the provider-neutral duplex contract; the

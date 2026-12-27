@@ -45,7 +45,10 @@ export interface StructuredOutputCapabilities {
 }
 
 export interface ReasoningCapabilities {
+  /** Omitted when no model-specific mesh effort list is declared. */
   supportedEfforts?: readonly import('./generation.js').ReasoningEffort[];
+  /** Default from the provider documentation or the mesh runner, always in supportedEfforts. */
+  defaultEffort?: import('./generation.js').ReasoningEffort;
   support: CapabilitySupport;
   tier: ReasoningTier;
   controls: CapabilitySupport;
