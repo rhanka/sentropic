@@ -5,6 +5,7 @@ import { PassThrough, Writable } from 'node:stream';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { registerProviderEvidence, resetInjectionsForTesting } from '../../src/workstation/local/h2a/inject-ports.js';
 import { listPresence } from '../../src/workstation/local/h2a/runtime/local-files/presence.js';
+import { SessionRegistry } from '../../src/workstation/local/h2a/runtime/mcp/sessions.js';
 import { runMcpStdio, type RunMcpStdioOptions } from '../../src/workstation/local/h2a/runtime/mcp/stdio.js';
 import { resolveLocalRepoBinding } from '../../src/workstation/local/h2a/runtime/onboarding-core.js';
 import { verifyConductorRoleProofSync } from '../../src/workstation/local/h2a/runtime/trust/role-proof.js';
@@ -124,9 +125,8 @@ it.each([true, false])('role proof sees the published stamp when procfs is reada
   }
 });
 
-it.each([false, true])('checks the central attachment PID for recycling before publishing (%s)', async recycled => {
-  let reads = 0;
-  proc.birth.set(agentPid, () => observed + (recycled ? reads++ : 0) + 1);
+it.each([false, true])('keeps the captured central shim birth with readable procfs (%s)', async readable => {
+  if (readable) proc.birth.set(agentPid, () => observed);
   const attachment = start('agy', { centralAttachment: true, agentPid, agentStartTime: declared });
   try {
     await vi.waitFor(() => {
@@ -135,28 +135,52 @@ it.each([false, true])('checks the central attachment PID for recycling before p
       ]);
     });
     const [row] = attachment.presence();
-    expect(row!.startTime).toBe(recycled ? undefined : observed + 1);
+    expect(row!.startTime).toBe(declared);
   } finally {
     await attachment.close();
   }
 });
 
-it('ignores process fields declared by an MCP caller and stamps the stdio process', async () => {
+it.each([false, true])('ignores declared process fields and reopens when the first observation was readable (%s)', async readable => {
+  if (!readable) proc.birth.delete(process.pid);
   let server: Parameters<NonNullable<RunMcpStdioOptions['onServer']>>[0] | undefined;
   const attachment = start('vibe', { autoOpen: undefined, onServer: value => { server = value; } });
   try {
     const args = { instance: attachment.instance, sessionId: 'fixture-open', pid: agentPid, startTime: declared };
-    expect(server!.callTool('h2a_session_open', args)).toMatchObject({ session: { pid: process.pid, startTime: observed } });
-    expect(attachment.presence()).toEqual([
-      expect.objectContaining({ pid: process.pid, startTime: observed }),
-    ]);
+    expect(server!.callTool('h2a_session_open', args)).toMatchObject({
+      session: { pid: process.pid, sessionId: args.sessionId, ...(readable ? { startTime: observed } : {}) },
+    });
+    expect(attachment.presence()[0]?.startTime).toBe(readable ? observed : undefined);
+
+    if (readable) proc.birth.delete(process.pid);
+    else proc.birth.set(process.pid, () => observed);
     const reconnect = { ...args, sessionId: 'fixture-reconnect' };
-    expect(server!.callTool('h2a_session_open', reconnect)).toMatchObject({ session: { pid: process.pid, startTime: observed } });
-    proc.birth.delete(process.pid);
-    server!.callTool('h2a_session_open', reconnect);
+    expect(server!.callTool('h2a_session_open', reconnect)).toMatchObject({
+      session: { pid: process.pid, sessionId: reconnect.sessionId, ...(!readable ? { startTime: observed } : {}) },
+    });
     expect(attachment.presence()).toEqual([expect.objectContaining({ pid: process.pid, sessionId: reconnect.sessionId })]);
-    expect(attachment.presence()[0]).not.toHaveProperty('startTime');
+    expect(attachment.presence()[0]?.startTime).toBe(readable ? undefined : observed);
+    if (!readable) {
+      proc.birth.delete(process.pid);
+      expect(server!.callTool('h2a_session_open', reconnect)).toMatchObject({
+        session: { pid: process.pid, sessionId: reconnect.sessionId },
+      });
+      expect(attachment.presence()).toEqual([expect.objectContaining({ pid: process.pid, sessionId: reconnect.sessionId })]);
+      expect(attachment.presence()[0]).not.toHaveProperty('startTime');
+    }
   } finally {
     await attachment.close();
   }
+});
+
+it('still refuses an unstamped row owned by another registry', async () => {
+  const root = join(scratch, 'foreign');
+  const options = { autoHeartbeat: false, observeStartTime: (pid: number) => proc.birth.get(pid)?.() };
+  const held = new SessionRegistry(root, options);
+  const other = new SessionRegistry(root, options);
+  const instance = 'muse:fixture:aaaaaaaaaaaa';
+  proc.birth.delete(process.pid);
+  await held.openAsync({ instance, sessionId: 'held' });
+  proc.birth.set(process.pid, () => observed);
+  await expect(other.openAsync({ instance, sessionId: 'other' })).rejects.toThrow('session_concurrent_instance_conflict');
 });
