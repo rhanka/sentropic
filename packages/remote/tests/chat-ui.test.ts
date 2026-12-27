@@ -45,7 +45,8 @@ async function fixture(t: TestContext, reply = 202, settings?: ModelSettings) {
   t.after(async () => { app.dispose(); await f.window.happyDOM.close(); });
   const [socket] = f.sockets;
   socket.ready();
-  socket.emit(snapshotPart(1, 'desk', 'a', [work]));
+  const share = { ...work, summary: { model: 'claude-opus-4-6[1m]' } };
+  socket.emit(snapshotPart(1, 'desk', 'a', [share]));
   socket.emit(snapshotEnd(2, 'desk', 'a'));
   openConversation(f.root, work.name!).click();
   socket.emit({ ...opened, chatViewRef: view });
@@ -80,6 +81,7 @@ test('model and effort menus require a session action and never send draft input
     },
   });
   edit('keep this draft');
+  assert.equal(root.querySelector('.compose [title="Model of the last answer"]'), null);
   const before = socket.sent.length;
   async function options(label: string) {
     root.querySelector<HTMLButtonElement>('button[aria-label="' + label + '"]')!.click();
@@ -449,11 +451,14 @@ test('a session explains missing conversation data only after discovery', async 
 
 test('discovery timeout keeps the draft until a qualified live snapshot arrives', async t => {
   const f = await fixture(t);
+  const model = () => f.root.querySelector('.compose [aria-label="Model of the last answer"]');
+  assert.equal(model()?.textContent?.trim(), 'Opus 4.6');
   f.grant();
   f.edit('retained');
   f.emit({ reason: 'unsupported' }, 'ping');
   await f.paint();
   assert.match(f.root.textContent!, /no conversation available here/);
+  assert.equal(model(), null);
   assert.ok(button(f.root, 'Send message').disabled);
   assert.equal(f.root.querySelector('#terminal-panel'), null);
   // Pings are separate from the ordered journal. Start a new capabilities stream.
@@ -462,6 +467,7 @@ test('discovery timeout keeps the draft until a qualified live snapshot arrives'
   assert.ok(button(f.root, 'Send message').disabled);
   f.emit(caps, 'status', 'view:ready', 1);
   await f.paint();
+  assert.equal(model()?.textContent?.trim(), 'Opus 4.6');
   assert.equal(button(f.root, 'Send message').disabled, false);
   assert.equal(f.input.value, 'retained');
   assert.equal(f.surfaces.length, 1);

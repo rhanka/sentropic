@@ -122,7 +122,7 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
     const shown = pending.filter(block => open.includes(block) || given.of(block)?.refused);
     log.keep(undefined, () => log.render({ messages, agent: agent(), working: turn !== undefined, older,
       requests: shown, answerable, given: given.of }));
-    panel.render(state === 'closed', !messages.length && banner.textContent !== '');
+    panel.render(state === 'closed', !messages.length && banner.textContent !== '', state === 'live');
     panes(available, requests.length);
     clearTimeout(expiry);
     const next = Math.min(...open.map(({ expiresAt }) => expiresAt));

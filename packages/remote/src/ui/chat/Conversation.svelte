@@ -56,9 +56,10 @@
         actions = commands;
         return {
           focus: () => composer?.focus(),
-          render(closed = false, hasStatus = false) {
-            info = props.metadata?.();
+          render(closed, hasStatus, live) {
+            const metadata = props.metadata?.();
             const state = props.terminal.snapshot();
+            info = live && !state.refused ? metadata : { ...metadata, model: undefined };
             unsure = state.unsure && state.canAcquire;
             unavailable = state.refused || commands.blocked() === 'unavailable';
             refresh = () => { controls = controlState(parent.ownerDocument, commands, closed, hasStatus); };

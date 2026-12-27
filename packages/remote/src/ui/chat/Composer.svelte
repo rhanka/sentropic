@@ -8,6 +8,7 @@
   import type { Commands } from './commands.ts';
   import type { ControlState } from './controls.ts';
   import type { ConversationProps } from './contract.ts';
+  import ModelMark from './ModelMark.svelte';
   import ModelSettings from './ModelSettings.svelte';
   import { words } from './words.ts';
   type Props = Pick<ConversationProps, 'locale'> & {
@@ -79,6 +80,11 @@
     {#snippet renderLeftControls()}
       {#if info?.settings}
         <ModelSettings {locale} settings={info.settings} locked={state.running || state.disabled || state.readOnly || !!commands.blocked()}/>
+      {:else if info?.model}
+        {@const label = words(locale).lastModel}
+        <span class="model" role="group" aria-label={label} title={label}>
+          <ModelMark model={info.model}/><span>{info.model}</span>
+        </span>
       {/if}
     {/snippet}
     {#snippet renderRightActions()}
@@ -114,7 +120,10 @@
   }
   .compose :global(.ml-auto button:disabled) { opacity: .6; cursor: default; }
   .compose :global(.chat-composer-stop-button) { color: inherit; background: var(--st-semantic-surface-subtle); }
-  p { margin: 0; font-size: .6875rem; color: var(--st-semantic-text-secondary); }
+  .model, p { margin: 0; font-size: .6875rem; color: var(--st-semantic-text-secondary); }
+  .model { display: flex; align-items: center; gap: .375rem; min-width: 0; padding-left: .5rem; }
+  .model span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .model :global(svg) { flex: none; }
   @media (any-pointer: coarse) {
     /* Start below the field so its last line remains selectable. */
     .compose :global(.ml-auto) { gap: 12px; }
