@@ -6,8 +6,7 @@ PAGES_NODE_IMAGE ?= node:22.22.1-alpine3.23@sha256:8094c002d08262dba12645a3b4a15
 #   make -f packages/pages/Makefile test-pages-db [SCOPE="tests/x.test.ts"] [PAGES_NODE_IMAGE=...] ENV=test-...
 # It runs the same suite as the root test-pages, with one throwaway PostgreSQL.
 # Without SCOPE every tests/*.test.ts file runs, so a new database suite joins
-# the gate without a list to maintain, including the live page-list, comments
-# and database home checks. A skip is a failure, except for the two
+# the gate without a list to maintain. A skip is a failure, except for the two
 # tests that start their own containers: the test container has no Docker.
 ENV ?=
 SCOPE ?=

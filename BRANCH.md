@@ -6,8 +6,9 @@
 
 ## Scope / Guardrails
 
-- [x] Use the existing uncommitted merge in the `feat/pages-port-live` worktree.
+- [x] Carry the committed Pages port forward in the `feat/pages-port-live` worktree.
 - [x] Leave staging, commits, pushes, and container validation to the conductor.
+- [x] Keep the active Pages installation files in `sentropic-apps` until the switch.
 
 ## Branch Scope Boundaries (MANDATORY)
 
@@ -15,7 +16,7 @@
   - [x] `BRANCH.md`
   - [x] `packages/pages/**`
   - [x] `apps/joint/Dockerfile`
-  - [x] `apps/joint/tests/image/smoke.test.ts`
+  - [x] `apps/joint/tests/image/**`
 - [x] **Forbidden Paths (must not change in this branch)**
   - [x] `Makefile`
   - [x] `docker-compose*.yml`
@@ -48,8 +49,8 @@
   - [x] Add image checks for the source pin and the running MCP tool list.
   - [x] Update the Pages README and deliver the conflict and parity report.
 - [ ] **Lot 3 — Conductor validation**
-  - [ ] Build, typecheck, and lint Pages with `ENV=test-pages-port-live`.
-  - [ ] Run `make -f packages/pages/Makefile test-pages-db ENV=test-pages-port-live`.
+  - [x] Typecheck and lint Pages with `ENV=test-pages-port`.
+  - [x] Run `make -f packages/pages/Makefile test-pages-db ENV=test-pages-port` (512 passed; the one failing test was restored to its live version, then 8 of 8).
   - [ ] Run `make -f apps/joint/Makefile build-joint-image test-joint-image ENV=test-pages-port-live`.
-  - [ ] Run the joint heap and peak image gates.
+  - [ ] Run the joint heap gate and both peak image gates with the slow-download workload.
   - [ ] Verify comment editing, deletion, reply, close, reopen, export, mobile sharing, and locale in the browser.
