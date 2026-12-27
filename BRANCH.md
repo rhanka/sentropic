@@ -4,13 +4,19 @@
 - [x] Use the approved pane, conversation, composer and request cards with real session data.
 
 ## Scope / Guardrails
-- [x] Work offline in remote-chat on feat/remote-site-chat with ENV=test-remote-chat last. No service ports.
+- [x] Work offline in remote-chat on feat/remote-site-chat with ENV=test-remote-chat last. Loopback synthetic preview only.
 - [x] Preserve command, answer and request protocols, drafts, CSP and reconnect behavior.
 
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
   - `BRANCH.md`
   - `packages/chat-ui/**`
+  - `packages/remote/src/ui/catalogue/**`
+  - `packages/remote/src/ui/i18n/messages.ts`
+  - `packages/remote/src/ui/terminal/view.ts`
+  - `packages/remote/package.json`
+  - `packages/remote/build.mjs`
+  - `packages/remote/tests/**`
   - `packages/remote/src/ui/shell/**`
   - `packages/remote/src/ui/chat/**`
   - `packages/remote/tests/chat-*.test.ts`
@@ -25,6 +31,7 @@
 - **Exception process**:
   - [x] BR02-EX1. The conductor requested integration of phone answers. Check C2 against the approved parent and verify that Pages and site-header match base 03c2c0cda7 byte-for-byte. No edits allowed there. Revert the merge as a unit if integration fails.
   - [x] BR02-EX2. Adapt the conversation test fixture to the Svelte surface, retaining compatibility with the DOM host. No runtime change. Revert with its tests.
+  - [x] BR02-EX3. Assemble SHELL, pin both candidates and expose the existing session channel without its terminal view for Remote. Roll back the assembly series together. No changes to server checks or stop orders.
   - [x] Record BR02-EXn with rationale, impact and rollback before expanding scope.
 
 ## Feedback Loop
@@ -41,6 +48,8 @@
 - [ ] Check real signed-in phone and full CI at integration.
 
 ## Plan / Todo (lot-based)
+- [x] Merge SHELL cf57a92db3 and verify the two assembly digests.
+- [ ] Check direct sending, answers, session focus, pane metadata and bilingual visuals.
 - [x] Run 117 card cases against the shared shell including resync, held keys and all receipt orders.
 - [x] Check 54 draft, composer and session tests against the Svelte shell.
 - [x] Fence pending approvals across a replay even if both the revision and the handle repeat.
