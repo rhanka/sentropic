@@ -332,9 +332,12 @@ async function assertStopped(page, before) {
 async function cancellation(page) {
   await page.getByRole('button', { name: 'Account', exact: true }).click();
   await page.getByRole('button', { name: 'Disconnect Remote', exact: true }).click();
+  // Stopping retires the current link. Only its replacement can carry a recovery challenge.
+  const replacement = page.waitForEvent('websocket', { timeout: 15_000 }).then(socket => socket.waitForEvent('framereceived'));
   await page.getByRole('button', { name: 'Confirm stop all', exact: true }).click();
   const before = (await gate()).events.filter(({ t }) => t === 'term-in' || t === 'term-ctl');
   await assertStopped(page, before);
+  await replacement;
   const popup = await recover(page);
   await popup.close();
   await page.getByRole('button', { name: 'Start again', exact: true }).waitFor();

@@ -49,6 +49,7 @@
 - [ ] Check real signed-in phone and full CI at integration.
 
 ## Plan / Todo (lot-based)
+- [x] Wait for the replacement connection before starting a recovery challenge after stop.
 - [x] Offer per-session settings only from an explicit host, with no terminal fallback.
 - [x] Prepare typed per-model levels and accessible grouped pickers using the design system.
 - [x] Give the role intrinsic width and keep focus decoration off the message text only.
