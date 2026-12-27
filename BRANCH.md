@@ -25,6 +25,7 @@
   - `packages/remote/tests/live-shell-ui.test.ts`
   - `packages/remote/tests/catalogue-ui.test.ts`
   - `packages/remote/tests/image-contract.test.ts`
+  - `packages/remote/tests/asset-fingerprints.test.ts`
   - `packages/remote/tests/browser-gate/**`
   - `packages/remote/tests/fixtures/ui/**`
 - **Forbidden Paths (must not change in this branch)**:
@@ -51,6 +52,7 @@
 - [x] **Lot 1** Verify scope and base Pages 03c2c0cda7. Compare stp-apps and retain stop-order-ui and step-up-recovery-ui.
 - [x] **Lot 3** Define the Svelte mount, named conversation snippet and typed registration.
   - [x] Wire the shell before the first catalogue read.
+  - [x] Compile Svelte templates as DOM trees and guard against duplicate runtime and embedded pane imports.
   - [ ] Compile one client with external CSS and verify image-contract.test.ts.
   - [ ] Bind SharedHeader and check Pages artifact-frame.test.ts.
 - [ ] **Lot 4** Check account actions, stop retry and focus in header-ui and live-shell-ui.
