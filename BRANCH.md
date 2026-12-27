@@ -49,6 +49,7 @@
 - [ ] Check real signed-in phone and full CI at integration.
 
 ## Plan / Todo (lot-based)
+- [x] Exercise answer refusal and uncertainty, delayed grants, one-line phone layout and real touch hit testing.
 - [x] Restore read positions synchronously across a missing part, load failure, late offer and repair.
 - [x] Exercise reacquisition and stop during screen repair and verify observation at the workstation.
 - [x] Verify first send, duplicate taps, withheld grants, uncertain input, explicit retry and observe-only reopening.
