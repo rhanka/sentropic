@@ -17,4 +17,4 @@ credential or network access is held by this package.
 
 ## License
 
-MIT — see `LICENSE`.
+Apache-2.0. See [LICENSE](LICENSE).
