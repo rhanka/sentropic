@@ -1,9 +1,12 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import * as transcript from '../../../src/workstation/conversation/snapshot.js';
+import * as transcriptFile from '../../../src/workstation/conversation/transcript-file.js';
 import { findClaudeSession } from '../../../src/workstation/conversation/claude-session.js';
 import { HISTORY_CONSENT } from '../../../src/workstation/conversation/consent.js';
+import { PageHistory } from '../../../src/workstation/conversation/history.js';
 import { LiveTextFiles } from '../../../src/workstation/conversation/live-files.js';
 import { clearShareOptIn, resolveShareAllowlistFilePath, setShareOptIn } from '../../../src/workstation/local/h2a/runtime/remote-agent/share-allowlist.js';
 import { transcriptProof } from '../../../src/workstation/local/h2a/runtime/remote-agent/resume-shares.js';
@@ -33,6 +36,93 @@ it('refuses a fresh Claude watch on a held terminal when the pinned owner misses
   expect(broker.of('sx.event')).toEqual([]);
   expect(broker.of('term.close')).toEqual([]);
 });
+
+it.each(['recovers', 'exhausts retries', 'refuses stable invalid JSON', 'refuses revocation'])(
+  'handles a pinned Claude metadata rewrite on the same watch and %s', async outcome => {
+    const { broker, catalogue, claude, findSession, onClose, sid, watch, where } =
+      await shared(true, { name: 'Pinned', status: 'idle', pinnedAnonymous: true });
+    for (let i = 0; i < 25; i++) claude.append(user('q' + i, 'question'), answer('a' + i, 'answer'), turnEnd('e' + i));
+    const events = () => broker.of('sx.event').filter(row => row.ch === 2);
+    const pages = () => broker.of('x-sx-page').filter(row => row.ch === 2);
+    watch();
+    await until(() => events().length === 8);
+    const { producer } = events()[0]!;
+    const persistent = outcome === 'exhausts retries';
+    const proofRead = new AsyncLocalStorage<boolean>();
+    let releaseRead!: () => void;
+    let releasePoll!: () => void;
+    const firstRead = new Promise<void>(resolve => { releaseRead = resolve; });
+    const nextPoll = new Promise<void>(resolve => { releasePoll = resolve; });
+    let checks = 0;
+    let rewrites = 0;
+    const allowed = catalogue.conversationAllowed;
+    const gate = vi.spyOn(catalogue, 'conversationAllowed').mockImplementation(async (...args) => {
+      if (args.length < 6 || args[5] != null) return allowed(...args);
+      if (++checks === 2 && !persistent) await nextPoll;
+      return proofRead.run(true, () => allowed(...args));
+    });
+    const readRange = transcriptFile.readRange;
+    const read = vi.spyOn(transcriptFile, 'readRange').mockImplementation(async (...args) => {
+      if (proofRead.getStore() && (!rewrites || persistent)) {
+        // readRange receives the metadata handle and the size already sampled by withFile.
+        if (++rewrites === 1) await firstRead;
+        claude.setSession({ name: 'Pinned ' + '.'.repeat(rewrites) });
+      }
+      return readRange(...args);
+    });
+    const history = vi.spyOn(PageHistory.prototype, 'request');
+    onTestFinished(() => {
+      releaseRead();
+      releasePoll();
+      read.mockRestore();
+      gate.mockRestore();
+      history.mockRestore();
+    });
+
+    const quiet = () => {
+      expect(events()).toHaveLength(8);
+      expect(pages()).toEqual([]);
+      expect(broker.of('sx.permission')).toEqual([]);
+      expect(findSession).not.toHaveBeenCalled();
+    };
+    await until(() => rewrites === 1);
+    findSession.mockClear();
+    broker.say({ t: 'x-sx-history', ch: 2, sid, producer, requestId: 'during-rewrite', before: null });
+    await until(() => history.mock.results.some(result => result.value === true));
+    quiet();
+    releaseRead();
+
+    if (persistent) {
+      await until(() => onClose.mock.calls.length > 0);
+      expect(rewrites).toBe(4);
+      expect(onClose.mock.calls).toEqual([[2, 'transcript-unavailable']]);
+      quiet();
+      return;
+    }
+    await until(() => checks === 2 || onClose.mock.calls.length > 0);
+    expect(checks).toBe(2);
+    expect(onClose).not.toHaveBeenCalled();
+    quiet();
+    if (outcome === 'refuses stable invalid JSON') {
+      writeFileSync(join(claude.env.HOME, '.claude', 'sessions', `${claude.pid}.json`), '{"');
+    }
+    if (outcome === 'refuses revocation') expect(clearShareOptIn(sid, where).ok).toBe(true);
+    releasePoll();
+
+    if (outcome === 'recovers') {
+      await until(() => pages().at(-1)?.last);
+      expect(pages()[0]).toMatchObject({ producer, requestId: 'during-rewrite' });
+      expect(findSession).toHaveBeenCalled();
+      expect(broker.of('term.opened')).toHaveLength(1);
+      expect(onClose).not.toHaveBeenCalled();
+    } else {
+      await until(() => onClose.mock.calls.length > 0);
+      expect(onClose.mock.calls).toEqual([[2, 'access-refused']]);
+      expect(checks).toBe(2);
+      quiet();
+    }
+  },
+);
 
 it.each([true, false])('rejects a different file under the same Claude session and owner (pinned=%s)', async pinnedAnonymous => {
   const { broker, watch, findSession, onClose } =
