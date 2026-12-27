@@ -13,8 +13,7 @@ test('reserve before waiting, return only matching receipts and never retain pro
   assert.doesNotMatch(JSON.stringify(row), /private/);
   assert.deepEqual(reserve('private'), refuse(409, 'in-progress'));
   assert.deepEqual(reserve('changed'), refuse(409, 'conflict'));
-  // Another tab has a channel of its own.
-  const tab = { ...view, chatViewRef: 'tab-b', channelId: 'b' };
+  const tab = { ...view, chatViewRef: 'tab-b' };
   assert.deepEqual(reserve('private', tab), refuse(409, 'conflict'));
   const pending = store.complete(row, { status: 202, receipt: { inputId: '7.nonce', disposition: 'pending' } });
   assert.deepEqual(reserve('private'), pending);
@@ -23,8 +22,7 @@ test('reserve before waiting, return only matching receipts and never retain pro
   const result = store.complete(row, { status: 200, receipt: { inputId: '7.nonce', disposition: 'uncertain' } });
   assert.deepEqual(reserve('private'), result);
   assert.deepEqual(store.receipts(view, 1), [result.receipt]);
-  // The view that takes the channel back after a cut keeps the receipts of its commands.
-  assert.deepEqual(store.receipts({ ...view, chatViewRef: 'tab-a-again' }, 1), [result.receipt]);
+  assert.deepEqual(store.receipts({ ...view, chatViewRef: 'tab-a-again' }, 1), []);
   assert.deepEqual(store.receipts(view, 120_001), []);
   assert.deepEqual(new VolatileCommands().receipts(view, 1), []);
 });
@@ -130,9 +128,9 @@ test('answers fail closed when the site holds too many, and one site session hol
   assert.ok('digest' in third);
   assert.equal(store.claim(third, request('display-2', 'alias-2'), 120_000), 'full');
   const shared = new VolatileCommands();
-  for (let i = 0; i < 64; i++) assert.ok('digest' in shared.reserve(view, 'messages', 'key-' + i, [i], 0, 'one-session'));
-  assert.deepEqual(shared.reserve(view, 'messages', 'key-64', [64], 0, 'one-session'), refuse(503, 'capacity'));
-  assert.ok('digest' in shared.reserve(view, 'messages', 'key-64', [64], 0, 'another-session'));
+  for (let i = 0; i < 64; i++) assert.ok('digest' in shared.reserve(view, 'sx.permission', 'key-' + i, [i], 0, 'one-session'));
+  assert.deepEqual(shared.reserve(view, 'sx.permission', 'key-64', [64], 0, 'one-session'), refuse(503, 'capacity'));
+  assert.ok('digest' in shared.reserve(view, 'sx.permission', 'key-64', [64], 0, 'another-session'));
 });
 
 test('offer changes reach the other live views of the same session instance only', () => {
@@ -155,12 +153,12 @@ test('offer changes reach the other live views of the same session instance only
   const row = store.reserve(view, 'approvals', 'a', [], 0);
   assert.ok('digest' in row);
   assert.equal(store.claim(row, request('display', 'uuid'), 0), 'won');
-  store.tell(view, { kind: 'revision', revision: 4 });
+  store.tell(view, { kind: 'revision', producer: 'p', revision: 4 });
   store.retire(view, 'message', 'display');
   b.closed = true;
   store.restore(view, 5);
   assert.deepEqual(heard.get('tab-a'), [{ restore: 5 }], 'the claimant view only reconsiders on rollback');
-  assert.deepEqual(heard.get('tab-b'), [{ kind: 'claimed', requestId: 'uuid' }, { kind: 'revision', revision: 4 },
+  assert.deepEqual(heard.get('tab-b'), [{ kind: 'claimed', requestId: 'uuid' }, { kind: 'revision', producer: 'p', revision: 4 },
     { kind: 'retired', messageId: 'message', displayId: 'display' }], 'a closed view hears nothing more');
   assert.deepEqual(heard.get('other-instance'), []);
 });

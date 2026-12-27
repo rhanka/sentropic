@@ -45,9 +45,9 @@ export function createCommands(clock: BrokerClock, store: CommandStore,
     if (input && 'status' in input) return input;
     const target = approval ? [approval.approvalId, body.decision, body.argsDigest, body.answers]
       : [body.content, body.clientCapabilities];
-    // A site session holds a bounded share of the rows: one viewer cannot take those of the others.
+    // A site session holds a bounded share of answer reservations.
     const row = store.reserve(view, approval ? 'sx.permission' : 'sx.input', key, [epoch, revision, ...target], clock.now(),
-      session.siteSessionId);
+      approval ? session.siteSessionId : undefined);
     if ('status' in row) return row;
     const reject = (error: Reply) => {
       const claimed = !!row.claim;

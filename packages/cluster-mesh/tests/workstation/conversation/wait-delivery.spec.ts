@@ -73,7 +73,7 @@ it('never lets a request overtake the remaining encoded pieces or survive a conf
   const { poll, put, path, kinds, claude, stream, producer, sent, watch } = await waiting();
   put();
   const sentence = 'a'.repeat(7500);
-  writeFileSync(path('live'), JSON.stringify(sample(sentence, { end: true })), { mode: 0o600 });
+  writeFileSync(path('live'), JSON.stringify(sample(sentence, { end: true }, claude)), { mode: 0o600 });
   await poll();
   expect(kinds().map(k => k.length)).toEqual([7000]);
   await poll();
@@ -122,12 +122,12 @@ it('does not deliver content that expired while the handoff was pending', async 
 });
 
 it('respects an active prefix while the final live rename is late', async () => {
-  const { put, poll, path, kinds } = await waiting();
+  const { put, poll, path, kinds, claude } = await waiting();
   put();
-  writeFileSync(path('live'), JSON.stringify(sample('I will check')), { mode: 0o600 });
+  writeFileSync(path('live'), JSON.stringify(sample('I will check', {}, claude)), { mode: 0o600 });
   await poll();
   expect(kinds()).toEqual(['I will ']);
-  writeFileSync(path('live'), JSON.stringify(sample('I will check', { end: true })));
+  writeFileSync(path('live'), JSON.stringify(sample('I will check', { end: true }, claude)));
   await poll();
   expect(kinds()).toEqual(['I will ', 'check', required]);
 });
@@ -136,7 +136,7 @@ it('samples the next live block even when the file just finished a previous bloc
   const { put, poll, path, kinds, claude } = await waiting();
   claude.append(answer('a', 'First', null));
   put();
-  writeFileSync(path('live'), JSON.stringify(sample('Second', { block: 1, end: true })), { mode: 0o600 });
+  writeFileSync(path('live'), JSON.stringify(sample('Second', { block: 1, end: true }, claude)), { mode: 0o600 });
   await poll(2);
   expect(kinds()).toEqual(['First', '\n\nSecond', required]);
 });

@@ -36,6 +36,7 @@ COMMENTS="$(train_version comments)"
 MPLATFORM="$(train_version mcp-platform)"
 ARTIFACTS="$(train_version artifacts)"
 AUTH_UI="$(train_version auth-ui)"
+EVENTS="$(train_version events)"
 MCP_AUTH="$(train_version mcp-auth)"
 OAUTH_VERIFY="$(train_version oauth-verify)"
 rm -rf "$work"
@@ -182,12 +183,17 @@ oauth_verify_spec="$(src @sentropic/oauth-verify "$OAUTH_VERIFY")"
 export CM_OAUTH_VERIFY_SPEC="$oauth_verify_spec"
 selected_oauth_verify=""
 case "$oauth_verify_spec" in file:*) selected_oauth_verify="@sentropic/oauth-verify=$oauth_verify_spec" ;; esac
+events_spec="$(src @sentropic/events "$EVENTS")"
+selected_events=""
+case "$events_spec" in file:*) selected_events="@sentropic/events=$events_spec" ;; esac
+export CM_EVENTS_SPEC="$events_spec"
 export CM_CONTRACTS_SPEC="$contracts_spec"
 # Archive manifests authorize transitive workspace/sibling candidates for every frozen install.
 node --input-type=module -e '
   import fs from "node:fs";
   const overrides = { "@sentropic/mcp-platform": "file:" + process.argv[2] };
   if (process.argv[3].startsWith("file:")) overrides["@sentropic/oauth-verify"] = process.argv[3];
+  if (process.env.CM_EVENTS_SPEC.startsWith("file:")) overrides["@sentropic/events"] = process.env.CM_EVENTS_SPEC;
   if (process.env.CM_CONTRACTS_SPEC.startsWith("file:")) overrides["@sentropic/contracts"] = process.env.CM_CONTRACTS_SPEC;
   for (const dir of [process.argv[1], process.argv[1] + "/src"]) {
     fs.writeFileSync(dir + "/package.json", JSON.stringify({ private: true, overrides }));
@@ -214,6 +220,9 @@ consumer() {
       [platform]: platformSpec };
     if ((process.env.CM_OAUTH_VERIFY_SPEC ?? "").startsWith("file:")) {
       overrides["@sentropic/oauth-verify"] = process.env.CM_OAUTH_VERIFY_SPEC;
+    }
+    if (process.env.CM_EVENTS_SPEC.startsWith("file:")) {
+      overrides["@sentropic/events"] = process.env.CM_EVENTS_SPEC;
     }
     if (process.env.CM_CONTRACTS_SPEC.startsWith("file:")) {
       overrides["@sentropic/contracts"] = process.env.CM_CONTRACTS_SPEC;
@@ -307,6 +316,7 @@ consumer "$work/selected" "@sentropic/llm-mesh=$mesh_spec" \
   "@sentropic/auth-ui=$auth_ui_spec" \
   "@sentropic/comments=$comments_spec" \
   "@sentropic/mcp-auth=$(src @sentropic/mcp-auth "$MCP_AUTH")" \
+  $selected_events \
   $selected_oauth_verify \
   "@sentropic/mcp-platform=$(src @sentropic/mcp-platform "$MPLATFORM")" \
   "@sentropic/artifacts=$artifacts_spec"

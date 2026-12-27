@@ -17,7 +17,7 @@ export interface Reservation {
   readonly digest: string;
   readonly view: string;
   /** The terminal channel of the view: a view that resumes it keeps the receipts of its answers. */
-  readonly lineage: string;
+  readonly lineage?: string;
   readonly owner?: string;
   readonly scope: string;
   readonly createdAt: number;
@@ -55,7 +55,7 @@ export type OfferChange =
   | { readonly kind: 'claimed'; readonly requestId: string }
   | { readonly kind: 'card'; readonly messageId: string; readonly displayId: string; readonly sequence: number }
   | { readonly kind: 'retired'; readonly messageId: string; readonly displayId?: string }
-  | { readonly kind: 'revision'; readonly revision: number };
+  | { readonly kind: 'revision'; readonly producer: string; readonly revision: number };
 
 /** A live view of a session instance: it withdraws or restores its own handles. */
 export interface Peer {
@@ -115,6 +115,10 @@ export class VolatileCommands implements CommandStore {
     return this.#hash([view.tenantId, view.userId, view.meshId, view.nodeId, view.sid, view.generation, view.incarnation]);
   }
 
+  #lineage(view: ChatView, scope: string) {
+    return this.#hash([scope, view.connectionId, view.channelId, view.enrolmentRef, view.shareRevision]);
+  }
+
   // A reply is kept two minutes for the same key. A claim is not: it stays until its request ends.
   #expire(now: number) {
     for (const [key, row] of this.#rows) {
@@ -146,7 +150,8 @@ export class VolatileCommands implements CommandStore {
     if (this.#rows.size >= this.#limit) return refuse(503, 'capacity');
     const held = owner === undefined ? undefined : this.#hash([owner]);
     if (held && [...this.#rows.values()].filter(row => row.owner === held).length >= PER_OWNER) return refuse(503, 'capacity');
-    const row = { scope, digest, view: view.chatViewRef, lineage: this.#hash([scope, view.connectionId, view.channelId]),
+    const row = { scope, digest, view: view.chatViewRef,
+      ...(route === 'sx.permission' ? { lineage: this.#lineage(view, scope) } : {}),
       ...(held ? { owner: held } : {}), createdAt: now };
     this.#rows.set(index, row);
     return row;
@@ -260,10 +265,10 @@ export class VolatileCommands implements CommandStore {
 
   receipts(view: ChatView, now: number): Receipt[] {
     this.#expire(now);
-    const lineage = this.#hash([this.#scope(view), view.connectionId, view.channelId]);
+    const lineage = this.#lineage(view, this.#scope(view));
     const receipts: Receipt[] = [];
     for (const row of this.#rows.values()) {
-      if (row.lineage === lineage && row.reply?.receipt) receipts.push(row.reply.receipt);
+      if ((row.view === view.chatViewRef || row.lineage === lineage) && row.reply?.receipt) receipts.push(row.reply.receipt);
     }
     return receipts.slice(-64);
   }

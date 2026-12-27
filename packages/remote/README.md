@@ -77,8 +77,8 @@ already-claimed`. When that claim is refused before dispatch, every view
 offers the still-open request again: the same handle if it was never used,
 otherwise a fresh one, which the page rereads from the bootstrap. Cards show
 the expiry the site enforces, the earlier of the first and the latest told.
-The audit of an answer records no size, decision or option. An answer or a
-message leaves only on a link that answers its pings, with room left for
+The audit of an answer records no size, decision or option. An answer
+leaves only on a link that answers its pings, with room left for
 the receipt and fewer unread records than free slots; otherwise the site
 answers `503 unavailable` and keeps the request. For an answer, the card
 becomes tappable again and prompts the reader to retry in a moment. One record
@@ -177,6 +177,29 @@ A suite that reads files above this package lives in `tests/repository` under th
 
 ## Dependencies
 
+### Browser archive provenance
+
+The `validate-remote` job in `.github/workflows/ci.yml` uses its checked-out
+commit for both the server and the page. `pack-remote-candidates` depends on
+`remote-page-candidate`, which invokes the guarded root `pack-chat-ui` build.
+It compiles the pane with Remote's standalone lock and writes
+`tmp/remote-candidates/page/sentropic-chat-ui-1.4.1.tgz`. The revision that changes the archive digest also contains the matching chat-ui sources.
+
+Remote pins the version in `config.chatUiCandidate` and the archive SHA-256 in
+`config.chatUiSha256`. Make and the Dockerfile check the digest before extraction.
+For an update, run `make pack-chat-ui PACK_DESTINATION=tmp/check-page-a ENV=test-remote-pane`
+and repeat with a second empty destination. Verify the digests agree, then
+update the pin, archive name and source revision together. The runtime image
+takes only the built browser files from the build stage.
+
+Once the pane is published, install the exact `@sentropic/chat-ui` version in
+Remote's devDependencies and regenerate both locks. Remove the temporary archive,
+digest and extraction steps. The direct `@sentropic/pane-design-system-svelte`
+alias selects 0.75.1 for the browser while Cluster Mesh retains its optional
+peer range for 0.34.
+
+### Server packages
+
 - `tests/image-contract.test.ts` requires exact pins that match registry entries in
   the package lock. `@sentropic/cluster-mesh` therefore stays on the published
   0.30.18 until 0.32.0 is published. The Remote manifest pins the required
@@ -203,6 +226,14 @@ by this package's wiring.
 
 [`deploy/README.md`](deploy/README.md) is the deploy contract. The platform request
 and the rollback runbook are linked from it.
+
+## Workstation link question
+
+After a cut, a workstation that supports it asks the site whether its previous
+link is closed instead of waiting 47 s. `REMOTE_TRUNK_LINK_QUERY` (`on` by
+default, or `off`, read at boot) turns the offer off without a new image. See
+[Workstation link question](deploy/README.md#workstation-link-question) for the
+rule and the rollback.
 
 ## Control readiness and database outages
 

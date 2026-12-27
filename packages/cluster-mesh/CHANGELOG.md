@@ -1,7 +1,74 @@
 # Changelog
 
+## 0.55.2
+
+- Bind Remote conversation consent to the selected tool and source. Require a current matching owner for live reads of a pinned Claude conversation.
+- Ship opt-in capture witnesses for Gemini, Antigravity, Muse and OpenCode. Structured capture requires a verified installed capability and witness.
+- Keep the verified capture source stable across grant renewal, and reset the old grant’s prompt, spool and read leases.
+- Bound detached witness work and apply Muse loss markers only to verified main-session hooks.
+
+## 0.55.1
+
+- Relicense the package under Apache-2.0 and include the release notice.
+
+## 0.55.0
+
+- New entry `./accounts`: `createAccounts` keeps the families of an app
+  where children play, on an SQLite base of that app. An adult answers
+  for each child, and two people play together only while one agreement
+  holds between them: a yes on each side, and one no ends it for both.
+  It gives the calls of the pages, and three answers for the service of
+  the app: `who`, `agreement` and `isLive`.
+- Managed accounts mode keeps sign-in, recovery, erasure and connections
+  available alongside host-owned child creation and pairing. Active children
+  can renew a notice without losing devices or agreements. The host configures
+  right names and can use a distinct session cookie on a shared origin.
+- A child never signs in: an adult opens the child's device with six
+  digits. Two adults agree with six digits one way and two back, so
+  digits that somebody overhears open nothing.
+- No e-mail, name, birth date or free text is kept, and nothing of an
+  agreement that a person has ended. An erasure asks the parent's code.
+- `withdrawAll` is for a base that can be older than a no, a copy that is
+  put back for instance: no device and no yes comes back with it. `again` in
+  `GET /family` then asks each adult for the agreements that were in force,
+  until all of them are given again or refused.
+- `erasedIn` and `eraseAgain` are for the marks of the erasures, which the
+  app keeps beside its copies: whoever is erased does not come back with a
+  copy. A mark is the id, drawn, and nothing else.
+- Erasure records every affected family member. Restore can replay suspension
+  marks, and code recovery requires a fresh sign-in and ends family agreements.
+- `createStopList` says who may close the whole app, one person of a list
+  alone, and who may open it again, two different ones. It never asks the
+  base. The app gives it a sign-in of a minute at most, by `authTime`,
+  however long the session of the site lives. While the app is closed,
+  `onlyKnown` lets in only the adults whose first visit is over, and
+  `letIn` says who. No person is created and no device of a child is
+  opened, whatever the call.
+- Creating a child grants no play, score or star access. Version 5 of the
+  accounts database clears legacy same-family agreements because those rows
+  could have been created automatically. Explicit agreements across families
+  remain in the database.
+- The host can use `accounts.parental` for dated notice acceptance, confirmation
+  and pairing transactions, revision checks, and independent score and star
+  grants and withdrawals. Recovery clears grants along with sessions.
+- No new dependency, and nothing changes for the other entries.
+
+## 0.54.1
+
+- Allow feedbacks hosts to opt in to ignoring unknown fields on rating writes.
+
+## 0.54.0
+
+- Add `/feedbacks` for app-scoped ratings and optional moderated text, with
+  per-target aggregates, public approved text, and account export and erasure.
+- Ship the feedbacks router, loader, composition entry and memory and PostgreSQL
+  storage adapters. Require `@sentropic/contracts` 0.3.4 for the namespace.
+
 ## 0.53.0
 
+- The default relaunch probe gives a live central about 25 seconds on an unsaturated host when pings time out.
+- `h2a remote down` stops catalogue streaming while keeping the link open long enough to send its goodbye.
+- Keep central health probes alive through ping timeouts and retries so a relaunch can detect an unresponsive owner.
 - Remote can start again by itself after a login, a crash or an update. This is
   off by default. Turn it on once in a local terminal with
   `h2a remote autostart --confirm autostart`. The worker then runs under the
@@ -44,6 +111,15 @@
   `${XDG_CONFIG_HOME:-$HOME/.config}/sentropic/h2a/remote-control/share-allowlist.json`,
   install the older version everywhere, run a fresh interactive `h2a remote up`
   and share the sessions again.
+- Separate clones of the same repository can each have a conductor. Verified
+  callers read and claim their own clone's seat. Sessions in ordinary
+  subfolders no longer hide that seat. Only a session at the main root
+  can hold it. A conductor in an outer
+  clone cannot delegate into a nested copy. Headless Vibe refuses delegation
+  if it finds a `.git` entry in the target folder or a parent but cannot
+  identify the clone. Revoke and reconcile now reject
+  subfolders and linked worktrees. Use the main checkout root or omit the path
+  when the seat is unambiguous.
 
 ## 0.52.0
 

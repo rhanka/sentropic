@@ -1,0 +1,52 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "name": "sentropic-remote-capture",
+            "type": "command",
+            "command": "node \"${extensionPath}/hooks/capture.mjs\"",
+            "timeout": 1000
+          }
+        ]
+      }
+    ],
+    "BeforeAgent": [
+      {
+        "hooks": [
+          {
+            "name": "sentropic-remote-capture",
+            "type": "command",
+            "command": "node \"${extensionPath}/hooks/capture.mjs\"",
+            "timeout": 1000
+          }
+        ]
+      }
+    ],
+    "AfterAgent": [
+      {
+        "hooks": [
+          {
+            "name": "sentropic-remote-capture",
+            "type": "command",
+            "command": "node \"${extensionPath}/hooks/capture.mjs\"",
+            "timeout": 1000
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "name": "sentropic-remote-capture",
+            "type": "command",
+            "command": "node \"${extensionPath}/hooks/capture.mjs\"",
+            "timeout": 1000
+          }
+        ]
+      }
+    ]
+  }
+}

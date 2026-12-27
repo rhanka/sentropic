@@ -26,5 +26,6 @@
     "svelte-check": "4.7.6",
     "typescript": "5.9.3",
     "vite": "7.3.8"
-  }
+  },
+  "license": "Apache-2.0"
 }

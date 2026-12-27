@@ -59,9 +59,11 @@ export class ChatViews {
         // The same phone on the same channel: the receipts of its answers still settle them. A card
         // that waited with an unused handle is told again, with a new one, from the start.
         const checkpoint = prior.resume?.(cursor);
-        if (checkpoint) late = prior.late ?? [];
-        if (prior.answerable) retold = true;
-        else resume = checkpoint;
+        if (checkpoint) {
+          late = prior.late ?? [];
+          if (prior.answerable) retold = true;
+          else resume = checkpoint;
+        }
       }
       if (resume) replayThrough = prior.receivedThrough ?? 0;
       this.remove(prior.view);

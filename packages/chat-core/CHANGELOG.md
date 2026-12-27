@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.6
+
+- Relicense the package under Apache-2.0 and include the release notice.
+
 ## 0.3.5
 
 - Add `createAgentSession` and `mapMessages` under `@sentropic/chat-core/agent`. Node hosts can run bounded text turns, supply a streaming transport and replay committed events by sequence.

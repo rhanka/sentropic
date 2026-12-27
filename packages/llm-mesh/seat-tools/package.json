@@ -4,5 +4,5 @@
   "private": true,
   "description": "Owner-machine seat helpers (inspect only). No runtime dependencies.",
   "type": "module",
-  "license": "MIT"
+  "license": "Apache-2.0"
 }

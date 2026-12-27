@@ -24,6 +24,7 @@ interface Answer {
   readonly card: Card; readonly value: string;
   step: Step; why: readonly MessageKey[];
   post?: AbortController; deadline?: ReturnType<typeof setTimeout>;
+  afterEpoch?: number;
 }
 interface Context {
   /** The requests that wait for an answer now, on a screen where the person sees them. */
@@ -43,8 +44,8 @@ const decisionOf = (value: string) => value === 'allow-once' || value === 'deny'
 const isHere = ({ approvalId, argsDigest }: Card, requests: readonly Permission[]) =>
   requests.some(({ card }) => card?.approvalId === approvalId && card.argsDigest === argsDigest);
 
-/** The answers given on the cards of the conversation: each one leaves once, for the card that was tapped, or never. */
-export function answers(sid: string, fetcher: typeof fetch, terminal: Pick<Reach, 'snapshot' | 'withControl'>, context: () => Context, changed: () => void) {
+/** Answer state shared by the cards and the session status. */
+export function sessionAnswers(sid: string, fetcher: typeof fetch, terminal: Pick<Reach, 'snapshot' | 'withControl'>, context: () => Context, changed: () => void) {
   const cards = new Map<string, Answer>();
 
   function turn(answer: Answer, step: Step, why: readonly MessageKey[] = []) {
@@ -83,6 +84,7 @@ export function answers(sid: string, fetcher: typeof fetch, terminal: Pick<Reach
     if (reply?.ok) reconcile(reply.said);
     else if (changes(answer)) {
       const reason = reply?.said.reason;
+      if (reason === 'reacquire-control') answer.afterEpoch = epoch;
       if (status === 503 && reason === 'unavailable') turn(answer, 'retry');
       else if (BACK.has(reason)) turn(answer, 'unsent', BACK.get(reason));
       else turn(answer, typeof reason === 'string' || NO_WAY.includes(status) ? 'refused' : 'uncertain');
@@ -104,14 +106,16 @@ export function answers(sid: string, fetcher: typeof fetch, terminal: Pick<Reach
     reconcile,
     /** One tap. Everything after it speaks of this card, also when another one takes its place on screen. */
     choose({ card }: Permission, value: string) {
-      if (!card || !isHere(card, context().requests) || !canAnswer(cards.get(card.approvalId)?.step ?? 'unsent')) return;
+      if (!card || !isHere(card, context().requests)) return;
+      const before = cards.get(card.approvalId);
+      if (before && !canAnswer(before.step)) return;
       const answer: Answer = { card, value, step: 'asking', why: [] };
       cards.set(card.approvalId, answer);
       terminal.withControl(() => leave(answer), () => {
         if (answer.step !== 'asking') return;
         turn(answer, 'unsent', terminal.snapshot().catchingUp ? ['chat.late'] : []);
         changed();
-      });
+      }, before?.afterEpoch);
       changed();
     },
     /** A card that left before its answer did keeps it for good. */
@@ -138,4 +142,11 @@ export function answers(sid: string, fetcher: typeof fetch, terminal: Pick<Reach
     },
   };
 }
-export type Answers = ReturnType<typeof answers>;
+
+export type Answers = Omit<ReturnType<typeof sessionAnswers>, 'detachedUnknown'>;
+/** The answers given on the cards of the conversation. */
+export function answers(sid: string, fetcher: typeof fetch, terminal: Pick<Reach, 'snapshot' | 'withControl'>,
+  context: () => Context, changed: () => void): Answers {
+  const { detachedUnknown: _, ...cards } = sessionAnswers(sid, fetcher, terminal, context, changed);
+  return cards;
+}
