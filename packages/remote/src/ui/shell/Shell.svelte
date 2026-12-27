@@ -36,7 +36,8 @@
       ...requests(node.children),
     ]);
   }
-  const pending = $derived(requests(pane?.nodes ?? []));
+  let catalogue = $state.raw<PaneItem[]>([]);
+  const pending = $derived(requests(catalogue));
   const shortcuts = $derived(navigation ? [
     { label: navigation.portfolios, icon: Layers, mobileBar: true, phoneOnly: true, popup: 'dialog' as const,
       onclick: () => navigation?.show('portfolios') },
@@ -46,10 +47,11 @@
   let list: HTMLElement;
   let nodes: HTMLDivElement;
   let body: HTMLElement;
-  export function setPane(next?: PortfolioPaneProps) {
+  export function setPane(next?: PortfolioPaneProps, visible: PaneItem[] = []) {
     const hadRequests = pending.length > 0;
     flushSync(() => {
       pane = next;
+      catalogue = visible;
       const hasRequests = pending.length > 0;
       if (hasRequests !== hadRequests) {
         sections = hasRequests ? [...sections, 'activity'] : sections.filter(id => id !== 'activity');
