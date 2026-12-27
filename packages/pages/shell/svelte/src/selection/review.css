@@ -26,6 +26,10 @@
   .reader-review .st-review-layer__panel--open {width:var(--panel)}
   .reader-review .st-review-panel {width:100%; min-height:100%; border-radius:0}
 }
+.reader-review .number {
+  background:var(--ink); color:var(--st-semantic-action-primaryText); border-radius:50%;
+  width:22px; height:22px; flex:none; display:grid; place-items:center; font-weight:650;
+}
 .review-tools,.review-draft { color:var(--st-semantic-text-primary); font-size:.8125rem }
 .review-tools {
   grid-area:1/1;
@@ -72,6 +76,12 @@
 .review-marks text {font-size:13px; fill:var(--st-semantic-action-primaryText); stroke:var(--ink); stroke-width:6; paint-order:stroke; stroke-linejoin:round}
 @media(max-width:47.999rem){
   .reader-review {grid-template-columns:minmax(0,1fr); grid-template-rows:auto minmax(0,1fr) auto}
+  .reader-review .review-layer:has(.st-review-layer__panel--open) {
+    grid-template-columns:minmax(0,1fr);
+    grid-template-rows:minmax(0,1fr) auto 46%;
+  }
+  .reader-review .review-layer:has(.st-review-panel .bar) {grid-template-rows:minmax(0,1fr) auto 51%}
+  .reader-review .st-review-layer__panel--open {grid-area:3/1}
   .review-draft {
     grid-area:3/1; width:100%; max-height:60dvh; border:0; border-top:1px solid var(--line);
     padding-bottom:env(safe-area-inset-bottom); box-shadow:0 -4px 14px #1234500a;
@@ -88,7 +98,7 @@
 /* The DS flash is measured before the side pane resizes the frame. Our
    selected polygon or outline already follows the current viewport. */
 .reader-review.projected .st-review-layer__flash-rect {display:none}
-.reader-review .st-review-thread__reply .st-review-composer__send button {
+.reader-review .reply .st-review-composer__send button {
   background:var(--ink); color:var(--st-semantic-action-primaryText); border-color:transparent
 }
 [data-color-mode=dark] iframe.published-page {color-scheme:dark}
