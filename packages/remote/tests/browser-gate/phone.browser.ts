@@ -1,7 +1,6 @@
 // A real conversation read on a phone, with one finger: each test starts from what a person could not do
 // on the page of a real trial. 412 px wide, on the page as it is built and served.
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import type { Locator, Page } from 'playwright';
@@ -556,7 +555,7 @@ for (const kind of ['recent', 'older'] as const) test('should isolate the stop d
   const frame = await desk.next('term.in');
   // Chat stops with Space + Escape, never with the removed raw Ctrl-C shortcut.
   assert.deepEqual([frame.dataB64, frame.epoch], ['IBs=', 1]);
-  await conversation.getByText(fr('chat.stopUnsent')).waitFor();
+  await conversation.getByText(fr('chat.stopLate')).waitFor();
   assert.equal(desk.typed(), '');
   assert.equal(await field.inputValue(), 'Unsent draft');
   repair.tell();
@@ -622,10 +621,11 @@ test('should keep the answer to a long request in reach, and all of its text', a
   const description = request.locator('.st-chatPermission__desc');
   assert.ok((await description.textContent())!.includes(detail));
   assert.equal(await description.locator('code').textContent(), command);
-  const scroller = request.locator('pre');
-  const { x, y, width, height } = (await scroller.boundingBox())!;
-  await swipe(page, { x: x + width / 2, y: y + height - 10 }, { y: 20 - height });
-  assert.ok(await scroller.evaluate(node => node.scrollTop) > 0);
+  for (const [part, vertical] of [[description.locator('p'), true], [description.locator('pre'), false]] as const) {
+    const { x, y, width, height } = (await part.boundingBox())!;
+    await swipe(page, { x: x + width - 16, y: y + height / 2 }, vertical ? { y: -height / 2 } : { x: 32 - width });
+    assert.ok(await part.evaluate((node, down) => down ? node.scrollTop > 0 : node.scrollLeft > 0, vertical));
+  }
   assert.equal(await inSight(request.getByText(fr('chat.ask.terminal'))), true);
 });
 
@@ -743,7 +743,21 @@ async function relay(page: Page, rows: Record<string, object>) {
   await page.reload();
 }
 
-test('should show only the name of a session at work, what it does, its two views and one field around its conversation, on a phone of 360 px', async (t) => {
+// Test the actual hit area, including the transparent part outside the artwork.
+async function target(part: Locator, drawnWidth: number, drawnHeight: number, below = false) {
+  const hit = await part.evaluate((node, below) => {
+    const r = node.getBoundingClientRect();
+    const x = r.x + r.width / 2 - 22;
+    const y = below ? r.top : r.y + r.height / 2 - 22;
+    for (const dx of [1, 22, 43]) for (const dy of [1, 22, 43]) {
+      if (!node.contains(document.elementFromPoint(x + dx, y + dy))) return [dx, dy, node.className];
+    }
+    return [r.width, r.height];
+  }, below);
+  assert.deepEqual(hit, [drawnWidth, drawnHeight]);
+}
+
+test('should fit one session header and composer with separate touch targets at 360 px', async (t) => {
   // The words of the approved drawing: the sides and the heights below are its own.
   const turn = tape('week');
   turn.user('Le menu perd le focus après Échap. Peux-tu vérifier la navigation au clavier ?');
@@ -764,29 +778,26 @@ test('should show only the name of a session at work, what it does, its two view
   desk.goOn(answer);
   await conversation.getByText('Les trois vérifications passent.').waitFor({ timeout: 5_000 });
   const bar = page.locator('[slot=header-actions]');
-  const [title, work, tabs] = [bar.locator('strong'), bar.getByText(fr('work.working')), bar.getByRole('group')];
-  await work.waitFor({ timeout: 5_000 });
+  const title = bar.locator('strong');
+  const work = bar.getByRole('img', { name: fr('work.working') });
+  await work.waitFor();
   await page.screenshot({ path: '/shots/phone-conversation-360.png', animations: 'disabled' });
-  const buttons = await bar.getByRole('button').evaluateAll((all) => all.map((button) => button.getAttribute('aria-label') ?? button.textContent));
-  assert.deepEqual(buttons, [fr('sessions.back'), fr('pane.conversation'), fr('pane.terminal')], 'nothing else above it');
-  assert.equal(await conversation.getByRole('textbox').getAttribute('placeholder'), 'Message à Claude');
-
-  const field = conversation.locator('.chat-composer-surface');
-  const sides = async (part: Locator) => {
-    const { x, y, width, height } = (await part.boundingBox())!;
-    const [left, top, right, bottom] = [x, y, x + width, y + height].map(Math.round);
-    return { left, top, right, bottom };
-  };
-  const [back, views, asked, writes, send] = await Promise.all(
-    [bar.getByRole('button').first(), tabs, conversation.locator('.st-chatMessage__bubble').first(), field, field.getByRole('button')].map(sides));
-  assert.deepEqual([views.left, views.right, asked.right, writes.left, writes.right], [12, 348, 348, 12, 348], 'the same sides from top to bottom');
-  const chrome = await sides(page.locator('header.st-appHeader'));
-  assert.deepEqual([chrome.top, chrome.bottom], [0, 64], 'the shared 64 px header includes its border');
-  assert.deepEqual([views.bottom - chrome.bottom <= 100, asked.top - chrome.bottom <= 116, writes.top, writes.bottom],
-    [true, true, 728, 784], 'the session header keeps its budget and the composer stays at the bottom');
-  for (const { left, top, right, bottom } of [back, send]) assert.deepEqual([right - left, bottom - top], [44, 44]);
-  const [name, does] = [await sides(title), await sides(work)];
-  assert.deepEqual([name.left >= back.right, name.bottom <= does.top, does.bottom <= views.top], [true, true, true], 'its name, then what it does, then the views');
+  assert.equal(await bar.getByRole('button').count(), 0);
+  assert.equal(await title.innerText(), name);
+  const text = (await title.boundingBox())!;
+  const dot = (await work.boundingBox())!;
+  assert.ok(Math.abs(text.y + text.height / 2 - dot.y - dot.height / 2) < 2);
+  assert.equal((await page.locator('header.st-appHeader').boundingBox())!.height, 64);
+  const field = conversation.getByRole('textbox');
+  assert.equal(await field.getAttribute('placeholder'), words('fr').write);
+  await field.fill('Focus');
+  assert.ok(await field.evaluate(node => parseFloat(getComputedStyle(node).paddingLeft) >= 8));
+  await target(sendOf(page), 32, 32, true);
+  for (const action of [words('fr').copy, words('fr').edit]) {
+    await target(conversation.getByRole('button', { name: action, exact: true }), 26, 24);
+  }
+  const box = (await field.boundingBox())!;
+  assert.ok(box.x >= 8 && box.x + box.width <= 352 && box.y + box.height > 700);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 360);
 });
 
@@ -796,8 +807,10 @@ test('should give the field the rows of its text in a browser that gives it none
       const { supports } = CSS;
       CSS.supports = (...asked: string[]) => asked[0] !== 'field-sizing' && supports.apply(CSS, asked as [string]);
     });
-    const sheet = readFileSync(new URL('../../src/ui/chat/code.css', import.meta.url), 'utf8').replace('field-sizing: content;', '');
-    await ready.route(url => url.pathname === '/assets/chat-code.css', (route) => route.fulfill({ contentType: 'text/css', body: sheet }));
+    await ready.route(url => url.pathname === '/assets/pane.css', async route => {
+      const response = await route.fetch();
+      await route.fulfill({ response, body: (await response.text()).replaceAll('field-sizing: content;', '') });
+    });
     await ready.reload();
   });
   const field = conversation.locator('textarea');
@@ -807,12 +820,11 @@ test('should give the field the rows of its text in a browser that gives it none
   }));
   const heights = [];
   for (const text of ['', 'one\ntwo\nthree', 'a line\n'.repeat(9), 'one']) { await field.fill(text); heights.push(await height()); }
-  assert.deepEqual(heights, [44, 74, 110, 44], 'one row, three, five at most, then one');
-  const view = (key: MessageKey) => page.getByRole('button', { name: fr(key), exact: true }).tap();
-  await view('pane.terminal');
-  await field.evaluate((node: HTMLTextAreaElement) => { node.value = 'one\ntwo'; node.dispatchEvent(new Event('input')); });
-  await view('pane.conversation');
-  assert.equal(await height(), 56, 'a text that came while the terminal was on screen');
+  assert.deepEqual(heights, [40, 80, 120, 40], 'one row, three, five at most, then one');
+  await page.getByRole('button', { name: fr('pane.navigation') }).tap();
+  await field.evaluate((node: HTMLTextAreaElement) => { node.value = 'one\ntwo'; node.dispatchEvent(new Event('input', { bubbles: true })); });
+  await page.keyboard.press('Escape');
+  assert.equal(await height(), 60, 'two lines on returning from the drawer');
 });
 
 /** The list on a phone of 360 px. */
@@ -993,9 +1005,14 @@ const READ_MS = 1_000;
 async function answering(t: TestContext, ask = command('make chart DAY=a'), title = ASKS, beforeOpen?: (page: Page) => Promise<void>) {
   const events = saveMenuTest(ask);
   const sent: { readonly approvalId: string; readonly argsDigest: string; readonly decision: string }[] = [];
+  const grant = past();
   let reply = { status: 202, disposition: 'pending' };
   const session = await opened(t, events, async (page) => {
     await short(page);
+    page.on('websocket', socket => socket.on('framereceived', ({ payload }) => {
+      const frame = JSON.parse(String(payload));
+      if (frame.t === 'term.ctl.state' && frame.state === 'granted') grant.open();
+    }));
     await page.route('**/answers', async (route) => {
       const { approvalId } = sent[sent.push(route.request().postDataJSON()) - 1];
       await route.fulfill({ status: reply.status, json: { approvalId, disposition: reply.disposition } });
@@ -1035,10 +1052,7 @@ async function answering(t: TestContext, ask = command('make chart DAY=a'), titl
   const { page, desk, conversation } = session;
   const request = conversation.locator('.st-chatRequest').filter({ hasText: title });
   const yes = request.getByRole('button', { name: words('fr').allow });
-  const bar = page.locator('[slot=header-actions]');
-  const above = (key: MessageKey) => bar.getByRole('button', { name: fr(key), exact: true });
-  const granted = () => page.locator('#terminal-panel')
-    .getByText(fr('control.granted'), { exact: true }).waitFor({ state: 'attached', timeout: 5_000 });
+  const granted = () => grant.answered;
   let [last, at] = ['save', events.length];
   const over = () => ({ type: 'status', streamId: 'report', sequence: ++at, data: { state: 'approval_resolved', displayId: last, outcome: 'cancelled' } }) as ChatEvent;
   await request.waitFor({ timeout: 5_000 });
@@ -1055,14 +1069,6 @@ async function answering(t: TestContext, ask = command('make chart DAY=a'), titl
       desk.goOn([before, { ...events.at(-1)!, sequence: ++at, data: { ...events.at(-1)!.data, ...command('make chart DAY=' + name), displayId: name, toolCallId: name } } as ChatEvent]);
       await request.getByText('make chart DAY=' + name, { exact: true }).waitFor({ timeout: 5_000 });
     },
-    /** Control without an answer: the card is new under the finger on returning to the conversation. */
-    async take() {
-      await above('pane.terminal').tap();
-      await above('control.take').tap({ timeout: 5_000 });
-      await granted();
-      await above('pane.conversation').tap();
-      await page.waitForTimeout(READ_MS);
-    },
     late: () => page.evaluate(() => Number(document.body.dataset.late)),
   };
 }
@@ -1073,6 +1079,7 @@ test('should take control and send one answer for a double tap, and keep its lin
   assert.equal(await inSight(request), true, 'from its title to its last button');
   answers({ status: 200, disposition: 'applied' });
   desk.says.control = 'later';
+  await target(conversation.getByRole('button', { name: fr('chat.stop'), exact: true }), 32, 32, true);
   const { x, y } = await middle(yes);
   await page.touchscreen.tap(x, y);
   await page.touchscreen.tap(x, y);
@@ -1091,9 +1098,22 @@ test('should take control and send one answer for a double tap, and keep its lin
   assert.equal(await inSight(said), true, 'the line stays when the card goes');
 });
 
+for (const disposition of ['applied', 'refused', 'uncertain']) test('should deny once and show ' + disposition, async t => {
+  const { request, desk, answers, sent, conversation, page } = await answering(t);
+  answers({ status: 200, disposition });
+  const deny = request.getByRole('button', { name: words('fr').deny });
+  const { x, y } = await middle(deny);
+  await page.touchscreen.tap(x, y);
+  const labels = words('fr');
+  const status = disposition === 'applied' ? labels.delivered : disposition === 'refused' ? labels.refused : labels.uncertain;
+  await conversation.getByText(status, { exact: true }).waitFor();
+  await page.touchscreen.tap(x, y);
+  assert.equal(acquires(desk), 1);
+  assert.deepEqual(sent.map(answer => answer.decision), ['deny']);
+});
+
 test('should send nothing when B replaces A under the finger: pressed at 260 ms, released at 900 ms', async (t) => {
-  const { page, context, yes, sent, next, take, late } = await answering(t);
-  await take();
+  const { page, context, yes, sent, next, late } = await answering(t);
   const finger = await context.newCDPSession(page);
   const { x, y } = await middle(yes);
   const down = () => finger.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
@@ -1166,13 +1186,14 @@ for (const step of ['before the acquire reaches the server', 'before the worksta
 });
 
 test('should send nothing later when control is refused', async (t) => {
-  const { page, desk, request, yes, sent, take } = await answering(t);
+  const { page, desk, request, yes, sent } = await answering(t);
   desk.says.control = 'refused-held';
   await yes.tap();
   await request.getByText(fr('chat.answer.unsent'), { exact: true }).waitFor({ timeout: 5_000 });
   await page.screenshot({ path: '/shots/phone-answer-refused.png', animations: 'disabled' });
   desk.says.control = 'granted';
-  await take();
+  await page.waitForTimeout(READ_MS);
+  assert.equal(acquires(desk), 1);
   assert.deepEqual(sent, []);
   await yes.tap();
   await request.getByText(fr('chat.answer.sent'), { exact: true }).waitFor({ timeout: 5_000 });
@@ -1193,20 +1214,21 @@ test('should send nothing when the key typed first: the card goes', async (t) =>
   assert.equal(await conversation.getByText(fr('chat.answer.unsent'), { exact: true }).isVisible(), true);
 });
 
-test('should say that a long request goes on, next to its answer, until its end was seen', async (t) => {
+test('should scroll a long command to its last word with the answer still in reach', async (t) => {
   const { page, request, yes } = await answering(t, command('make chart DAY=1 && '.repeat(200) + 'echo LAST'));
-  const more = request.getByText(fr('chat.answer.more'), { exact: true });
-  const frame = request.getByRole('group', { name: 'Bash', exact: true }).first();
-  await more.waitFor({ timeout: 5_000 });
-  await page.screenshot({ path: '/shots/phone-answer-long.png', animations: 'disabled' });
-  assert.deepEqual([await inSight(request), await yes.getAttribute('aria-disabled')], [true, null]);
+  const frame = request.locator('pre');
+  assert.equal(await inSight(request), true);
+  assert.equal(await yes.isEnabled(), true);
+  assert.ok((await frame.textContent())!.endsWith('echo LAST'));
   const place = await yes.boundingBox();
   const { x, y, width, height } = (await frame.boundingBox())!;
-  for (let pull = 0; pull < 30 && await more.isVisible(); pull++) await swipe(page, { x: x + width / 2, y: y + height - 10 }, { y: 20 - height });
-  await page.screenshot({ path: '/shots/phone-answer-long-end.png', animations: 'disabled' });
-  assert.equal(await more.isVisible(), false);
-  assert.ok(await frame.evaluate((node) => node.scrollHeight - node.clientHeight - node.scrollTop) < 24, 'only its end takes the words away');
-  assert.deepEqual(await yes.boundingBox(), place, 'and no button moves');
+  const left = () => frame.evaluate(node => node.scrollWidth - node.clientWidth - node.scrollLeft);
+  assert.ok(await left() > 24);
+  await swipe(page, { x: x + width - 12, y: y + height / 2 }, { x: 24 - width });
+  assert.ok(await frame.evaluate(node => node.scrollLeft > 0));
+  await frame.evaluate(node => node.scrollLeft = node.scrollWidth);
+  assert.ok(await left() < 1);
+  assert.deepEqual(await yes.boundingBox(), place, 'the decision stays in reach');
 });
 
 test('should answer a question by confirming a selected option, as the place that it has in the list', async (t) => {
