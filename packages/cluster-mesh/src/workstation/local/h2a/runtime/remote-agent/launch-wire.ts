@@ -46,8 +46,9 @@ function readSizedFrame(socket: Socket, limit = LIMIT): Promise<{ value: unknown
 
 export const frame = (value: unknown) => JSON.stringify(value) + "\n";
 
-export async function listenCapture(context: CapturePortsContext, path: string, generation: string,
-  handle: (request: unknown, peer: PeerCredentials, signal: AbortSignal, bytes: number) => Promise<unknown>) {
+export async function listenCapture<T = undefined>(context: CapturePortsContext, path: string, generation: string,
+  handle: (request: unknown, peer: PeerCredentials, signal: AbortSignal, bytes: number, admission?: T) => Promise<unknown>,
+  admit?: (signal: AbortSignal) => Promise<T>) {
   const sockets = new Set<Socket>();
   const server = createServer(socket => {
     socket.on("error", () => socket.destroy());
@@ -59,13 +60,16 @@ export async function listenCapture(context: CapturePortsContext, path: string, 
     void (async () => {
       const peer = context.peerCredentials(socket);
       if (!peer || peer.uid !== process.getuid?.() || !Number.isSafeInteger(peer.pid) || peer.pid <= 1) return;
+      // Bind this connection before the observer can supply a valid frame.
+      const admission = await admit?.(lifetime.signal);
+      if (lifetime.signal.aborted) return;
       const challenge = randomUUID();
       const incoming = readSizedFrame(socket);
       socket.write(frame({ v: 2, generation, challenge }));
       const { value, bytes } = await incoming;
       const request = value as { generation?: unknown; challenge?: unknown; v?: unknown } | null;
       if (request?.v !== 2 || request.generation !== generation || request.challenge !== challenge) return;
-      const result = frame(await handle(request, peer, lifetime.signal, bytes) ?? null);
+      const result = frame(await handle(request, peer, lifetime.signal, bytes, admission) ?? null);
       if (Buffer.byteLength(result) <= REPLY_LIMIT && !lifetime.signal.aborted) {
         socket.end(result, () => socket.destroy());
       }

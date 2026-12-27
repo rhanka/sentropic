@@ -6,7 +6,7 @@ import type { CaptureActivation, RemoteCaptureContext } from "./launch-context.j
 import type { LaunchRegistration } from "./launch-registration.js";
 import { captureEvidence } from "./launch-evidence.js";
 import { bootId, descends, executableMatches, processStamp } from "./launch-process.js";
-import { launchSelection } from "./launch-selection.js";
+import { launchSelection, type Grant } from "./launch-selection.js";
 import { combineSignals, listenCapture } from "./launch-wire.js";
 import { getPage } from "./launch-opencode-get.js";
 import { matchesAsset } from "./launch-install.js";
@@ -27,6 +27,7 @@ export async function startSupervisor(context: RemoteCaptureContext, directory: 
   let selection: ReturnType<typeof launchSelection> | undefined;
   const queued = new Map<AbortSignal, () => Promise<void>>();
   let witnessing = false;
+  let admitting = 0;
   let witnessBytes = 0;
   let rpc: Awaited<ReturnType<typeof listenCapture>> | undefined;
   let monitor: ReturnType<typeof setInterval> | undefined;
@@ -43,16 +44,27 @@ export async function startSupervisor(context: RemoteCaptureContext, directory: 
     void run().finally(() => { witnessing = false; nextWitness(); });
   }
 
-  const witness = await listenCapture(context, join(directory, "w"), generation, (raw, peer, _request, bytes) => {
+  async function admit(signal: AbortSignal) {
+    if (admitting + queued.size + Number(witnessing) >= WITNESS_COUNT) return null;
+    admitting++;
+    try { return await selection?.admit(signal) ?? null; }
+    finally { admitting--; }
+  }
+  const witness = await listenCapture<Grant | null>(context, join(directory, "w"), generation, (raw, peer, _request, bytes, admission) => {
     const frame = raw as { tool: unknown; witness: unknown };
     if (!pid || !selection || frame.tool !== tool || !Object.hasOwn(frame, "witness") ||
-        lifetime.signal.aborted || queued.size + Number(witnessing) >= WITNESS_COUNT ||
+        lifetime.signal.aborted || admission?.signal.aborted || admitting + queued.size + Number(witnessing) >= WITNESS_COUNT ||
         witnessBytes + bytes > WITNESS_BYTES) return Promise.resolve(null);
     const active = selection;
     const child = pid;
+    if (tool === "muse" && !admission && frame.witness && typeof frame.witness === "object") {
+      // Discovery needs only the hook identity. Never queue pre-consent text.
+      const { session_id, cwd, hook_event_name, agent_id, agent_type, capture_gap } = frame.witness as Record<string, unknown>;
+      frame.witness = { session_id, cwd, hook_event_name, agent_id, agent_type, capture_gap };
+    }
     // The observer can leave after sending its frame. Bound launcher work
     // separately from the observer's acknowledgement deadline.
-    const signal = combineSignals([lifetime.signal, AbortSignal.timeout(2000)]);
+    const signal = combineSignals([lifetime.signal, AbortSignal.timeout(2000), ...(admission ? [admission.signal] : [])]);
     witnessBytes += bytes;
     return new Promise<null>(resolve => {
       const finish = () => {
@@ -72,7 +84,7 @@ export async function startSupervisor(context: RemoteCaptureContext, directory: 
             : await executableMatches(peer.pid, handler, context.cwd);
           if (origin && !signal.aborted && await descends(peer.pid, child, root.uid) && !signal.aborted &&
               await activation.producer(peer.pid, child, entry, signal) === true && !signal.aborted) {
-            await active.accept(frame.witness, signal);
+            await active.accept(frame.witness, signal, admission);
           }
         } catch {
           // A failed observer cannot affect the native CLI.
@@ -80,7 +92,7 @@ export async function startSupervisor(context: RemoteCaptureContext, directory: 
       });
       nextWitness();
     });
-  });
+  }, tool === "muse" ? admit : undefined);
 
   function close() {
     return closing ??= (async () => {

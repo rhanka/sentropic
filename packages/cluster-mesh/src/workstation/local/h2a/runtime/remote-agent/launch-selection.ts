@@ -7,7 +7,7 @@ import { fields, recordSourceKey, within } from "../../../../conversation/adapte
 import type { RecordOwner } from "../../../../conversation/adapters/gemini/record-owner.js";
 import { createMuseHookSpool, screenMuseText } from "../../../../conversation/adapters/muse/hooks.js";
 import { SESSION_ID } from "../../../../conversation/adapters/opencode/messages.js";
-import { identifyFile } from "../../../../conversation/transcript-file.js";
+import { fileKey, identifyFile } from "../../../../conversation/transcript-file.js";
 import type { CaptureTool, MainCaptureSession } from "./launch-context.js";
 
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
@@ -19,6 +19,8 @@ export interface SelectionMetadata {
   originAgentSessionId?: string;
 }
 
+export type Grant = { before: SelectionMetadata; revision: string; signal: AbortSignal };
+
 async function match(tool: CaptureTool, selected: MainCaptureSession, event: Record<string, unknown>) {
   const { id, cwd, transcript } = selected;
   if (tool === "opencode") return SESSION_ID.test(id) && event.session === id && event.directory === cwd;
@@ -28,13 +30,20 @@ async function match(tool: CaptureTool, selected: MainCaptureSession, event: Rec
   if (!transcript || !within(transcript.directory, transcript.path) || event.cwd !== cwd) return false;
   const file = await identifyFile(transcript.path);
   if (!file || file.dev !== transcript.dev || file.ino !== transcript.ino) return false;
-  if (tool === "gemini") return uuid.test(id) && event.session_id === id && event.transcript_path === file.path &&
-    file.path.endsWith(".jsonl") && ["SessionStart", "BeforeAgent", "AfterAgent"].includes(String(event.hook_event_name));
-  return /^[a-zA-Z0-9_-]{1,128}$/.test(id) && event.conversationId === id && event.rootConversationId === id &&
-    event.transcriptPath === file.path && file.path === join(transcript.directory, "brain", id, ".system_generated/logs/transcript.jsonl") &&
-    ["SessionStart", "PreInvocation", "PostInvocation", "Stop"].includes(String(event.hookEventName)) &&
-    Array.isArray(event.workspacePaths) && event.workspacePaths.some(path => typeof path === "string" &&
-      (path === cwd || within(path, cwd)));
+  const pin = { directory: transcript.directory, path: file.path, fileKey: fileKey(file) };
+  if (tool === "gemini") {
+    const { hook_event_name, session_id, transcript_path } = event;
+    if (!uuid.test(id) || session_id !== id || transcript_path !== file.path || !file.path.endsWith(".jsonl") ||
+        typeof hook_event_name !== "string" || !["SessionStart", "BeforeAgent", "AfterAgent"].includes(hook_event_name)) return false;
+    return { ...pin, hook: { cwd, hook_event_name, session_id, transcript_path } };
+  }
+  const { hookEventName, conversationId, rootConversationId, transcriptPath, workspacePaths } = event;
+  const workspace = Array.isArray(workspacePaths) && workspacePaths.find(path =>
+    typeof path === "string" && (path === cwd || within(path, cwd)));
+  if (!workspace || !/^[a-zA-Z0-9_-]{1,128}$/.test(id) || conversationId !== id || rootConversationId !== id ||
+      transcriptPath !== file.path || file.path !== join(pin.directory, "brain", id, ".system_generated/logs/transcript.jsonl") ||
+      typeof hookEventName !== "string" || !["SessionStart", "PreInvocation", "PostInvocation", "Stop"].includes(hookEventName)) return false;
+  return { ...pin, hook: { cwd, hookEventName, conversationId, rootConversationId, transcriptPath, workspacePaths: [workspace] } };
 }
 
 export function launchSelection(input: {
@@ -46,7 +55,6 @@ export function launchSelection(input: {
 }) {
   let active: SelectionMetadata | undefined;
   let selectedLifetime = new AbortController();
-  let transcript: MainCaptureSession["transcript"];
   let expires = 0;
   let spool: ReturnType<typeof createMuseHookSpool> | undefined;
   let revision: string | null = null;
@@ -67,7 +75,6 @@ export function launchSelection(input: {
   function clear() {
     resetGrant();
     active = undefined;
-    transcript = undefined;
   }
 
   async function current(signal: AbortSignal, observation?: { selected: MainCaptureSession | null }) {
@@ -78,10 +85,9 @@ export function launchSelection(input: {
     if (active !== before || signal.aborted) return null;
     if (!selected || selected.id !== before.binding.nativeId || selected.cwd !== before.binding.cwd ||
         selected.originAgentSessionId !== before.originAgentSessionId ||
-        (before.owner && (!file || !transcript || file.path !== transcript.path || file.ino !== transcript.ino ||
-          file.dev !== transcript.dev || selected.transcript?.directory !== transcript.directory ||
-          selected.transcript?.path !== transcript.path || selected.transcript?.ino !== transcript.ino ||
-          selected.transcript?.dev !== transcript.dev)) ||
+        (before.owner && (!file || fileKey(file) !== before.owner.fileKey ||
+          selected.transcript?.directory !== before.owner.directory || selected.transcript.path !== file.path ||
+          selected.transcript.ino !== file.ino || selected.transcript.dev !== file.dev)) ||
         (input.tool === "opencode" && performance.now() >= expires)) {
       clear();
       return null;
@@ -91,7 +97,11 @@ export function launchSelection(input: {
 
   async function authorized(signal: AbortSignal) {
     const before = await current(signal);
-    if (!before) return null;
+    return before && checkGrant(before, signal);
+  }
+
+  async function checkGrant(before: SelectionMetadata, signal: AbortSignal): Promise<Grant | null> {
+    if (signal.aborted || active !== before) return null;
     const grant = selectedLifetime;
     const next = await input.authorize(before.binding, signal);
     if (active !== before || signal.aborted || (grant !== selectedLifetime && next !== revision)) return null;
@@ -103,7 +113,13 @@ export function launchSelection(input: {
     return next ? { before, revision: next, signal: selectedLifetime.signal } : null;
   }
 
-  async function accept(raw: unknown, signal: AbortSignal) {
+  // No process inspection here. The authenticated producer and independently
+  // observed selection must still match before any content can be used.
+  async function admit(signal: AbortSignal) {
+    return active ? checkGrant(active, signal) : null;
+  }
+
+  async function accept(raw: unknown, signal: AbortSignal, admission?: Grant | null) {
     const event = fields(raw);
     if (!event || signal.aborted) return;
     if (input.tool === "opencode" && event.session === null) {
@@ -111,37 +127,32 @@ export function launchSelection(input: {
       return;
     }
     const selected = await input.observe(signal);
-    if (!selected || selected.cwd !== input.binding.cwd || !await match(input.tool, selected, event)) return;
-    if (signal.aborted) return;
+    if (!selected || selected.cwd !== input.binding.cwd) return;
+    const matched = await match(input.tool, selected, event);
+    if (!matched || signal.aborted) return;
     const prior = await current(signal, { selected });
     if (signal.aborted) return;
-    if (input.tool === "muse" && event.capture_gap === true) {
-      if (!prior) return;
-      const access = await authorized(signal);
-      if (!access || access.before !== prior || access.signal.aborted || signal.aborted) return;
+    if (admission && prior !== admission.before) return;
+    if (input.tool === "muse" && event.capture_gap === true && !prior) return;
+    if (prior?.binding.nativeId !== selected.id) {
+      clear();
+      const instance = randomUUID();
+      const sourceKey = matched === true ? instance :
+        recordSourceKey(input.binding.root.sid, instance, matched.fileKey, matched.path);
+      const binding = { ...input.binding, nativeId: selected.id, sourceKey };
+      active = { binding, bootId: input.bootId, originAgentSessionId: selected.originAgentSessionId,
+        ...(matched === true ? {} : { owner: { ...matched, binding, instance } }) };
+    }
+    if (input.tool === "opencode") expires = performance.now() + routeTtl;
+    if (input.tool !== "muse" || !admission) return;
+    const access = await authorized(signal);
+    if (!access || access.before !== admission.before || access.revision !== admission.revision ||
+        access.signal !== admission.signal || access.signal.aborted || signal.aborted) return;
+    if (event.capture_gap === true) {
       prompt = undefined;
       await publish(access, [{ hook_event_name: "CaptureGap" }], signal);
       return;
     }
-    if (prior?.binding.nativeId !== selected.id) {
-      clear();
-      const instance = randomUUID();
-      const file = selected.transcript;
-      transcript = file;
-      const fileKey = file && `${file.dev}:${file.ino}`;
-      const sourceKey = file && (input.tool === "gemini" || input.tool === "agy")
-        ? recordSourceKey(input.binding.root.sid, instance, fileKey!, file.path)
-        : instance;
-      const binding = { ...input.binding, nativeId: selected.id, sourceKey };
-      active = { binding, bootId: input.bootId, originAgentSessionId: selected.originAgentSessionId,
-        ...(file && (input.tool === "gemini" || input.tool === "agy")
-        ? { owner: { binding, directory: file.directory, path: file.path, fileKey, instance, hook: event } } : {}) };
-    }
-    if (input.tool === "opencode") expires = performance.now() + routeTtl;
-    if (input.tool !== "muse") return;
-    const access = await authorized(signal);
-    if (!access) { prompt = undefined; return; }
-    if (access.signal.aborted || signal.aborted) return;
     if (event.hook_event_name === "UserPromptSubmit") {
       prompt = typeof event.prompt === "string" ? screenMuseText(event.prompt) : undefined;
       return;
@@ -155,7 +166,7 @@ export function launchSelection(input: {
     ], signal);
   }
 
-  async function publish(access: NonNullable<Awaited<ReturnType<typeof authorized>>>,
+  async function publish(access: Grant,
     events: Record<string, unknown>[], signal: AbortSignal) {
     const { binding } = access.before;
     if (access.signal.aborted) return;
@@ -173,5 +184,5 @@ export function launchSelection(input: {
     sequence += frames.length;
     turn++;
   }
-  return { clear, current, accept, authorized, spool: () => spool };
+  return { clear, current, admit, accept, authorized, spool: () => spool };
 }
