@@ -267,14 +267,34 @@ st-chat-thread { display: block; min-inline-size: 0; }
 .st-chatSessionList__title { color: var(--st-semantic-text-primary); font-size: var(--remote-chat-text-size); font-weight: 550; grid-area: 1 / 2; }
 .st-chatSessionList__sign, .st-chatSessionList__end { align-items: center; align-self: start; display: flex; font-size: .875rem; min-block-size: 1lh; }
 .st-chatSessionList__sign { grid-area: 1 / 1; inline-size: 1rem; justify-content: center; }
-.st-chatSessionList__sign > svg { block-size: 1rem; inline-size: 1rem; }
-.st-chatSessionList__sign--info { color: var(--st-semantic-feedback-info); }
-.st-chatSessionList__sign--pause > svg { stroke-width: 3; }
-.st-chatSessionList__sign--play > svg { fill: currentColor; }
-@media (prefers-reduced-motion: no-preference) {
-  .st-chatSessionList__sign--play > svg { animation: st-chatSessionList-play 2s ease-in-out infinite; }
+/* Match compact PaneSign for the DOM rows and their session header. */
+.st-chatSessionList__sign {
+  --sign-light: var(--st-pane-sign-grey, #687486);
+  --sign-dark: var(--st-pane-sign-grey, #bdb3ba);
+  color: var(--sign-light);
 }
-@keyframes st-chatSessionList-play { 50% { opacity: .35; } }
+.st-chatSessionList__sign::before { content: attr(data-glyph); font: 1rem/1 system-ui, sans-serif; }
+.st-chatSessionList__sign--more::before { font-size: 10px; letter-spacing: -1px; }
+.st-chatSessionList__sign--error {
+  --sign-light: var(--st-pane-sign-red, #d83033);
+  --sign-dark: var(--st-pane-sign-red, #ff4b4b);
+}
+.st-chatSessionList__sign--warning {
+  --sign-light: var(--st-pane-sign-orange, #b56209);
+  --sign-dark: var(--st-pane-sign-orange, #ff9a1f);
+}
+.st-chatSessionList__sign--play {
+  --sign-light: var(--st-pane-sign-green, #1b8a45);
+  --sign-dark: var(--st-pane-sign-green, #3ec46d);
+}
+[data-color-mode=dark] .st-chatSessionList__sign { color: var(--sign-dark); }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-color-mode=light]) .st-chatSessionList__sign { color: var(--sign-dark); }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .st-chatSessionList__sign--play::before { animation: st-chatSessionList-play 2.25s ease-in-out infinite; }
+}
+@keyframes st-chatSessionList-play { 50% { transform: scale(.88); } }
 .st-chatSessionList__end { gap: var(--st-spacing-2, .5rem); grid-area: 1 / 3; white-space: nowrap; }
 .st-chatSessionList__end:empty { display: none; }
 .st-chatSessionList__unread {

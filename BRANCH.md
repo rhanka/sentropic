@@ -63,6 +63,7 @@
 - [x] Assert one responsive heading across widths and workstation updates.
 - [x] Test drafts on the single composer and retain separate controller submission coverage.
 - [x] Cover delayed delivery, distinct question actions, sequential reconnect frames and standalone form activation.
+- [x] Match compact status glyphs and single marks in the pane and header.
 - [ ] Check direct sending, answers, session focus, pane metadata and bilingual visuals.
 - [x] Run 117 card cases against the shared shell including resync, held keys and all receipt orders.
 - [x] Check 54 draft, composer and session tests against the Svelte shell.

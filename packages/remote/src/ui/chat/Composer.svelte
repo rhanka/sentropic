@@ -100,7 +100,7 @@
 <style>
   .compose { min-width: 0; padding: .5rem; border-top: 1px solid var(--st-semantic-border-subtle); }
   .compose :global(.chat-composer-surface) {
-    border-radius: .25rem; padding: 0 .5rem; background: var(--st-semantic-surface-default);
+    border-radius: 0; padding: 0 .5rem; background: var(--st-semantic-surface-default);
     min-width: 0; overflow-y: auto; overflow-x: hidden;
   }
   textarea {
