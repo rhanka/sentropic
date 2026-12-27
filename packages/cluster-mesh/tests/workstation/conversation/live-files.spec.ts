@@ -5,7 +5,7 @@ import {
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { LiveTextFiles } from '../../../src/workstation/conversation/live-files.js';
-import { answer, fakeClaude, sample, SESSION, temporaryFolder, turnEnd, user } from './fixtures.js';
+import { answer, fakeClaude, fixtureGrant, fixtureSource, liveProof, sample, SESSION, temporaryFolder, turnEnd, user } from './fixtures.js';
 import { Reader, start, until, wait } from './reader.js';
 
 const fault = vi.hoisted(() => ({ remove: (_path: string) => {}, move: (_to: string) => {} }));
@@ -23,7 +23,7 @@ function setup(notices = false) {
   const dir = join(root, 'sentropic', 'live-text');
   const file = (ext: string) => join(dir, SESSION + '.' + ext);
   const files = new LiveTextFiles({ XDG_CONFIG_HOME: root });
-  const reader = files.follow(SESSION, notices);
+  const reader = files.follow(fixtureSource, 'fixture', notices);
   const write = (raw: string | Buffer) => writeFileSync(file('live'), raw, { mode: 0o600 });
   return { root, dir, file, files, reader, write };
 }
@@ -34,7 +34,7 @@ describe('exclusive answer files', () => {
     const { reader, file, dir } = setup(true);
     await reader.renew();
     writeFileSync(file('ask'), JSON.stringify({ v: 1, source: 'claude-code', session: SESSION,
-      since: 1, at: 1, asks: [] }), { mode: 0o600 });
+      ...liveProof(), since: 1, at: 1, asks: [] }), { mode: 0o600 });
     const ask = await reader.readAsk();
     const receipt = reader.publish(ask!, id, 'choice');
     if (typeof receipt === 'string') throw new Error(receipt);
@@ -106,12 +106,41 @@ describe('exclusive answer files', () => {
 });
 
 describe('one private request per followed Claude session', () => {
+  it.each(['', '?'])('replaces only expired pre-upgrade requests (%j)', async marker => {
+    const { reader, dir, file } = setup();
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    writeFileSync(file('want'), marker, { mode: 0o600 });
+    try {
+      await reader.renew();
+      expect(readFileSync(file('want'), 'utf8')).toBe(marker);
+      utimesSync(file('want'), 1, 1);
+      await reader.renew();
+      expect(readFileSync(file('want'), 'utf8')).toBe(fixtureGrant);
+    } finally { await reader.close(); }
+  });
+
+  it('requires independent producer, transcript and grant evidence on both content files', async () => {
+    const { reader, write, file } = setup(true);
+    await reader.renew();
+    try {
+      for (const bad of [{ pid: undefined }, { pid: 4243 }, { procStart: '776' }, { transcriptPath: undefined },
+        { transcriptPath: '/other/' + SESSION + '.jsonl' }, { fileKey: '1:3:1700000000123456789' },
+        { fileKey: '1:2:1700000000123456788' }, { grant: undefined }, { grant: 'a'.repeat(64) }]) {
+        write(JSON.stringify(sample('foreign ', bad)));
+        writeFileSync(file('ask'), JSON.stringify({ v: 1, source: 'claude-code', session: SESSION, ...liveProof(),
+          since: 1, at: 1, asks: [], ...bad }), { mode: 0o600 });
+        expect(await reader.read()).toBeNull();
+        expect(await reader.readAsk()).toBeNull();
+      }
+    } finally { await reader.close(); }
+  });
+
   it('reads a completed text and a bounded request only under the same private lease', async () => {
     const { dir, reader, write, file } = setup(true);
     mkdirSync(dir, { mode: 0o700, recursive: true });
     const ask = file('ask');
     const replace = (raw: string | Buffer) => writeFileSync(ask, raw, { mode: 0o600 });
-    const value = { v: 1, source: 'claude-code', session: SESSION, since: 100, at: 105,
+    const value = { v: 1, source: 'claude-code', session: SESSION, ...liveProof(), since: 100, at: 105,
       asks: [{ prompt: 'prompt-1', agent: null, tool: 'Bash', input: { command: 'ls' } }] };
     const raw = JSON.stringify(value);
     replace(raw);
@@ -154,8 +183,8 @@ describe('one private request per followed Claude session', () => {
       writeFileSync(join(dir, name), '{}', { mode: 0o600 });
       utimesSync(join(dir, name), 0, 0);
     }
-    writeFileSync(join(dir, 'new-session.want'), '?', { mode: 0o600 });
-    writeFileSync(join(dir, 'text-only.want'), '', { mode: 0o600 });
+    writeFileSync(join(dir, 'new-session.want'), fixtureGrant + '?', { mode: 0o600 });
+    writeFileSync(join(dir, 'text-only.want'), fixtureGrant, { mode: 0o600 });
     await reader.renew();
     await reader.close();
     expect(readdirSync(dir).sort()).toEqual(['new-session.ask', 'new-session.want', 'text-only.want']);
@@ -164,20 +193,20 @@ describe('one private request per followed Claude session', () => {
   it('enables notices only for their readers and drops the request when the last one leaves', async () => {
     const { reader, file, files, write } = setup();
     await reader.renew();
-    expect(readFileSync(file('want'), 'utf8')).toBe('');
-    const one = files.follow(SESSION, true);
-    const two = files.follow(SESSION, true);
+    expect(readFileSync(file('want'), 'utf8')).toBe(fixtureGrant);
+    const one = files.follow(fixtureSource, 'fixture', true);
+    const two = files.follow(fixtureSource, 'fixture', true);
     try {
       await one.renew();
       write(JSON.stringify(sample('live ')));
       await one.close();
-      expect(readFileSync(file('want'), 'utf8')).toBe('?');
-      const value = { v: 1, source: 'claude-code', session: SESSION, since: 100, at: 105, asks: [] };
+      expect(readFileSync(file('want'), 'utf8')).toBe(fixtureGrant + '?');
+      const value = { v: 1, source: 'claude-code', session: SESSION, ...liveProof(), since: 100, at: 105, asks: [] };
       writeFileSync(file('ask'), JSON.stringify(value), { mode: 0o600 });
       expect(await two.readAsk()).toEqual(value);
       expect(await reader.readAsk()).toBeNull();
       await two.close();
-      expect(readFileSync(file('want'), 'utf8')).toBe('');
+      expect(readFileSync(file('want'), 'utf8')).toBe(fixtureGrant);
       expect(existsSync(file('ask'))).toBe(false);
       expect(await reader.read()).toEqual(sample('live '));
     } finally { await one.close(); await two.close(); await reader.close(); }
@@ -195,7 +224,7 @@ describe('one private request per followed Claude session', () => {
     const first = new Reader(module, fake, 3);
     first.grant();
     await until(() => existsSync(join(dir, SESSION + '.want')));
-    writeFileSync(join(dir, SESSION + '.live'), JSON.stringify(sample('discarded ')), { mode: 0o600 });
+    writeFileSync(join(dir, SESSION + '.live'), JSON.stringify(sample('discarded ', {}, fake)), { mode: 0o600 });
     await until(() => first.text === 'discarded ');
     module.detach(3);
     await until(() => readdirSync(dir).length === 0);
@@ -218,7 +247,7 @@ describe('one private request per followed Claude session', () => {
     expect(lstatSync(dir).mode & 0o777).toBe(0o700);
     expect(lstatSync(file('want')).mode & 0o777).toBe(0o600);
     utimesSync(file('want'), 1, 1);
-    const second = files.follow(SESSION);
+    const second = files.follow(fixtureSource, 'fixture');
     await second.renew();
     expect(lstatSync(file('want')).mtimeMs).toBeGreaterThan(Date.now() - 10_000);
     write(JSON.stringify(sample('safe ')));
@@ -232,7 +261,7 @@ describe('one private request per followed Claude session', () => {
 
   it.each(['close', 'expiry'])('lets the newest program serve until %s, then restores the older reader', async why => {
     const { root, file, reader, write } = setup();
-    const newer = new LiveTextFiles({ XDG_CONFIG_HOME: root }).follow(SESSION);
+    const newer = new LiveTextFiles({ XDG_CONFIG_HOME: root }).follow(fixtureSource, 'fixture');
     try {
       await reader.renew();
       await newer.renew();
@@ -270,7 +299,7 @@ describe('one private request per followed Claude session', () => {
 
   it('leaves the serving program’s files intact when the displaced reader exits', async () => {
     const { root, file, reader, write } = setup(true);
-    const newer = new LiveTextFiles({ XDG_CONFIG_HOME: root }).follow(SESSION, true);
+    const newer = new LiveTextFiles({ XDG_CONFIG_HOME: root }).follow(fixtureSource, 'fixture', true);
     await reader.renew();
     await newer.renew();
     write(JSON.stringify(sample('still mine ')));
@@ -304,12 +333,12 @@ describe('one private request per followed Claude session', () => {
     old('elsewhere.txt');
     chmodSync(old('insecure.live'), 0o644);
     old('in-use-id.live', JSON.stringify(sample('keep ', { session: 'in-use-id' })));
-    writeFileSync(join(dir, 'in-use-id.want'), '', { mode: 0o600 });
+    writeFileSync(join(dir, 'in-use-id.want'), fixtureGrant, { mode: 0o600 });
     const keep = readdirSync(dir);
     old('ended-id-0.67d7b090-76ea-411a-a0e4-b092c2717e6b.part', 'interrupted');
     for (let i = 0; i < 12; i++) {
       const session = 'ended-id-' + i;
-      if (i) old(session + '.want');
+      if (i) old(session + '.want', fixtureGrant);
       old(session + '.live', JSON.stringify(sample('old ', { session })));
       old(session + '.part', 'partial');
     }
@@ -331,7 +360,7 @@ describe('one private request per followed Claude session', () => {
       writeFileSync(path(session), Buffer.alloc(70_000), { mode: 0o600 });
       if (session !== 'new-session') utimesSync(path(session), 1, 1);
     }
-    writeFileSync(join(dir, 'active-id.want'), suffix === 'ask' ? '?' : '', { mode: 0o600 });
+    writeFileSync(join(dir, 'active-id.want'), fixtureGrant + (suffix === 'ask' ? '?' : ''), { mode: 0o600 });
     try { await reader.renew(); } finally { await reader.close(); }
     expect(existsSync(path('old-session'))).toBe(false);
     expect(existsSync(path('new-session'))).toBe(true);

@@ -158,7 +158,7 @@ it('reports a full disk separately from an unavailable ceremony', async () => {
 it('never reports zero grants from a newer or damaged share file', async () => {
   const box = pairedBox();
   expect(setShareOptIn({ ...box, sid: nativeCatalogueSid('test'), hostGeneration: '1', incarnation: 'a' }).ok).toBe(true);
-  writeFileSync(resolveShareAllowlistFilePath(box), '{"version":5,"entries":[]}');
+  writeFileSync(resolveShareAllowlistFilePath(box), '{"version":6,"entries":[]}');
   const line = remoteControlStatusLine(readRemoteControlStatus(box));
   expect(line).toContain('Cannot read the share list. Sharing is blocked.');
   expect(line).not.toContain('shares=0');

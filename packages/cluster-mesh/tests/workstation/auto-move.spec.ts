@@ -30,7 +30,7 @@ async function reboot(scope = 'history') {
 }
 
 it.each(['terminal', 'live', 'history'])('moves only the %s grant even if the original name was reused', async scope => {
-  const { box, before, grant, moved, inventory, target, options, sid } = await reboot(scope);
+  const { box, before, grant, moved, inventory, target, options, sid, owner } = await reboot(scope);
   const allowed = await verifyAutomaticShares(inventory, options);
   const after = moved()!;
   expect(grant()).toBeUndefined();
@@ -44,7 +44,7 @@ it.each(['terminal', 'live', 'history'])('moves only the %s grant even if the or
   expect(withShareGateDecision({ ...box, ...before }, send).allowed).toBe(false);
   expect(withShareGateDecision({ ...box, ...after, shareRevision: before.shareRevision }, send).allowed).toBe(false);
   expect(withShareGateDecision({ ...box, ...after }, send).allowed).toBe(true);
-  expect(await isConversationAllowed({ ...box, ...after })).toBe(scope === 'history');
+  expect(await isConversationAllowed({ ...box, ...after, owner, findClaude: options.find })).toBe(scope === 'history');
   expect(send).toHaveBeenCalledOnce();
   expect(await verifyAutomaticShares(inventory, options)).toEqual(allowed);
   expect(moved()).toEqual(after);

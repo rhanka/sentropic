@@ -12,6 +12,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 
 const PKG_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
@@ -32,7 +33,20 @@ const BANNED_PURE_NODE_BUILTINS = [
   /^node:http$/,
 ];
 
-const IMPORT_RE = /(?:import|export)\s+(?:type\s+)?(?:[\s\S]*?\s+from\s+)?['"]([^'"]+)['"]|import\(\s*['"]([^'"]+)['"]\s*\)/g;
+function runtimeImports(file: string): string[] {
+  const imports: string[] = [];
+  const source = ts.createSourceFile(file, readFileSync(file, 'utf8'), ts.ScriptTarget.Latest, true);
+  function visit(node: ts.Node) {
+    let spec: ts.Node | undefined;
+    if (ts.isImportDeclaration(node) && !node.importClause?.isTypeOnly) spec = node.moduleSpecifier;
+    if (ts.isExportDeclaration(node) && !node.isTypeOnly) spec = node.moduleSpecifier;
+    if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) spec = node.arguments[0];
+    if (spec && ts.isStringLiteralLike(spec)) imports.push(spec.text);
+    ts.forEachChild(node, visit);
+  }
+  visit(source);
+  return imports;
+}
 
 function collectTransitiveImports(entryRel: string): { files: string[]; externals: string[] } {
   const queue = [resolve(PKG_ROOT, entryRel)];
@@ -43,11 +57,7 @@ function collectTransitiveImports(entryRel: string): { files: string[]; external
     const file = queue.shift()!;
     if (seen.has(file) || !existsSync(file)) continue;
     seen.add(file);
-    const source = readFileSync(file, 'utf8');
-    let match: RegExpExecArray | null;
-    IMPORT_RE.lastIndex = 0;
-    while ((match = IMPORT_RE.exec(source)) !== null) {
-      const spec = match[1] ?? match[2]!;
+    for (const spec of runtimeImports(file)) {
       if (spec.startsWith('./') || spec.startsWith('../')) {
         const candidate = resolve(dirname(file), spec.replace(/\.js$/, '.ts'));
         const indexCandidate = resolve(dirname(file), spec.replace(/\.js$/, ''), 'index.ts');
@@ -64,6 +74,7 @@ function collectTransitiveImports(entryRel: string): { files: string[]; external
 const SUBPATH_CLASSIFICATION = [
   { name: './workstation/consent', entry: 'src/workstation/consent/index.ts', runtime: 'browser-safe', pure: true },
   { name: './workstation/consent/tty', entry: 'src/workstation/consent/tty-posix.ts', runtime: 'node-only', pure: false },
+  { name: './workstation/capture-launcher', entry: 'src/workstation/local/h2a/runtime/remote-agent/capture-launcher.ts', runtime: 'node-only', pure: false },
   { name: './workstation/process-pilot', entry: 'src/workstation/process-pilot/index.ts', runtime: 'browser-safe', pure: true },
   { name: './workstation/terminal', entry: 'src/workstation/terminal/index.ts', runtime: 'browser-safe', pure: true },
   { name: './workstation/catalogue-privacy', entry: 'src/workstation/catalogue-privacy/index.ts', runtime: 'node-only', pure: true },
