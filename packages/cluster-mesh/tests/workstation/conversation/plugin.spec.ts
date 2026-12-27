@@ -229,6 +229,7 @@ describe('Claude Code turn.step plugin', () => {
     const slow = host(-1, false, root);
     const fast = host(-1, false, root);
     slow.ask();
+    await fast.advance(1); // Both hosts observe the write on the preceding tick.
     if (initial === 'busy') writeFileSync(slow.file('part'), 'held', { mode: 0o600 });
     if (initial === 'existing') {
       writeFileSync(slow.file('live'), JSON.stringify(sample('old text ')), { mode: 0o600 });
