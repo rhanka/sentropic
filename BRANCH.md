@@ -100,3 +100,4 @@
 - [x] Exercise both download formats, phone labels and a stopped export in Chromium with and without the database.
 - [x] Use the published bilingual label pack for old anchors and keep only the Pages-specific label overrides.
 - [x] Synchronize drawing gestures with the frame's actual capture surface before testing the hit area.
+- [x] Match the edit and post actions, keep retry and confirmation labels intact and stack numbered pins with room for the focus ring.

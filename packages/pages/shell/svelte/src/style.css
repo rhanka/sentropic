@@ -144,6 +144,10 @@ main.reader .reader-error {
      actions (such as the sign-in button) stay clickable. */
   pointer-events: none;
 }
+main.reader .reader-error .st-alert__actions {
+  flex: none;
+  white-space: nowrap;
+}
 main.reader .reader-error button,
 main.reader .reader-error a {
   pointer-events: auto;

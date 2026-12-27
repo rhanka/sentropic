@@ -496,6 +496,13 @@ test('comments that cannot be read are never shown as an empty list, and a butto
   const { page, listings } = await openCommentsProbe(t, { anchor: 'aid', lifecycle: 'open', failedListings: 2 });
   await page.getByText(loadFailure).waitFor({ timeout: 30_000 });
   assert.equal(listings(), 2, 'one automatic retry, not a loop');
+  await page.setViewportSize({width:320,height:844});
+  const retry = page.getByRole('button', { name: 'Réessayer' });
+  assert.ok(await retry.evaluate(button => {
+    const label = document.createRange();
+    label.selectNodeContents(button);
+    return label.getBoundingClientRect().height < 24 && button.getBoundingClientRect().right <= innerWidth;
+  }));
   await page.getByRole('button', { name: 'Commentaires', exact: true }).click();
   await page.getByRole('button', { name: 'Réessayer' }).waitFor();
   assert.equal(await page.getByText('Aucun fil').count(), 0, 'a failed reading is not an empty list');
@@ -1469,6 +1476,9 @@ test('coincident threads have distinct pins and only the current selection is ou
   const outline = page.locator('.review-legacy-outline');
   assert.equal(await outline.count(),0);
   assert.deepEqual(await pins.evaluateAll(nodes => nodes.map(node => node.dataset.pinIndex)),['1','2']);
+  const [first, second] = await pins.evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect()));
+  assert.ok(second.top >= first.bottom + 4, 'leave room for the active ring between numbered pins');
+  assert.equal(first.left, second.left, 'keep coincident pins in the same margin');
   await pins.nth(1).hover();
   await outline.waitFor();
   await page.mouse.move(0,0);
@@ -1540,13 +1550,27 @@ test('a concurrent edit preserves the draft and deleting the author’s message 
   await button('Modifier le commentaire').click();
   const box = page.getByRole('textbox',{name:'Modifier le commentaire'});
   assert.equal(await box.inputValue(),'Original');
+  const save = button('Enregistrer');
+  assert.equal(await save.innerText(),'');
+  assert.equal(await save.locator('svg').count(),1);
+  const hint = page.getByText('Ctrl + Entrée',{exact:true});
+  const center = async (node:typeof save) => node.evaluate(el => {
+    const rect = el.getBoundingClientRect();
+    return rect.y + rect.height / 2;
+  });
+  assert.ok(Math.abs(await center(save)-await center(hint)) < 1);
+  await save.hover();
+  await page.getByRole('tooltip',{name:'Enregistrer'}).waitFor();
   await box.fill('My edit');
   await button('Enregistrer').click();
   await page.getByText(/Ce commentaire a changé entre-temps/).waitFor();
   assert.equal(await box.inputValue(),'My edit');
-  await button('Enregistrer').click();
+  await box.press('Control+Enter');
   await page.getByText('My edit',{exact:true}).waitFor();
   await button('Supprimer le commentaire').click();
+  const height = async (name:string) => (await button(name).boundingBox())!.height;
+  assert.equal(await height('Supprimer'),await height('Résoudre'));
+  assert.equal(await height('Annuler'),await height('Résoudre'));
   await button('Annuler').click();
   assert.equal(removed,false);
   await button('Supprimer le commentaire').click();

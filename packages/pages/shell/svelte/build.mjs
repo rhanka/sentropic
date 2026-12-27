@@ -40,6 +40,10 @@ import { tick, untrack }`],
             ['const key = thread.sectionKey ?? thread.threadId;', 'const key = thread.threadId;'],
             ['sectionKey: key,', 'sectionKey: first.thread.sectionKey,'],
             ['layoutPinBox(first.box, totalComments, isCluster, frameSize, framePinSlot)', 'pages.pin(first.box, first.thread.threadId, frameSize)'],
+            // Stack back up from the bottom instead of shifting onto the page.
+            // The numbered discs are 32px tall, with a 4px active ring.
+            ['else spreadPins(rects, frameSize);', 'else stackPins(rects, frameSize, 36, null);'],
+            ['height={framePinSlot}', 'height={Math.max(32, framePinSlot)}'],
             ['const isCluster = items.length > 1;\n\t\tconst excerpt = anchorFormatter ? anchorFormatter(first.thread.anchor) : anchorExcerpt(first.thread.anchor, copy);',
               'const isCluster = items.length > 1;\n\t\tconst excerpt = pages.label(first.thread.threadId) ?? (anchorFormatter ? anchorFormatter(first.thread.anchor) : anchorExcerpt(first.thread.anchor, copy));'],
             ['onclick={(event) => handleFrameClusterActivate(pin, event)}',
