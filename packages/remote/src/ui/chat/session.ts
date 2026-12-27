@@ -1,6 +1,6 @@
 import { setText } from '../i18n/text.ts';
 import type { Questions, openTerminal } from '../terminal/view.ts';
-import { answers } from './answers.ts';
+import { sessionAnswers } from './answers.ts';
 import { commands } from './commands.ts';
 import { controls } from './controls.ts';
 import type { Draft } from './drafts.ts';
@@ -28,8 +28,9 @@ interface Options {
 
 /** The turn that goes on: its end has not been told, also while nothing comes. */
 const current = (last?: Message) => last?.end === undefined ? last : undefined;
-const requestsOf = (message?: Message) =>
-  (message?.blocks ?? []).filter((block): block is Permission => block.type === 'permission' && !block.outcome && block.expiresAt > Date.now());
+const waitingIn = (message?: Message) =>
+  (message?.blocks ?? []).filter((block): block is Permission => block.type === 'permission' && !block.outcome);
+const requestsOf = (message?: Message) => waitingIn(message).filter(block => block.expiresAt > Date.now());
 
 /** The conversation of the open session, and the field to answer. A cut takes nothing off the screen. */
 export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft, agent, waiting, panes }: Options) {
@@ -52,7 +53,7 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
   const feed = conversationFeed({ sid, fetcher, changed, receipt: heard });
   /** The requests that wait. Of what was asked before a cut, nobody knows whether it still does. */
   const asking = (messages: readonly Message[]) => stateNow(!messages.length) === 'live' && !feed.reading ? requestsOf(current(messages.at(-1))) : [];
-  const given = answers(sid, fetcher, terminal, () => ({
+  const given = sessionAnswers(sid, fetcher, terminal, () => ({
     requests: parent.closest('[hidden], [inert]') ? [] : asking(feed.messages).filter(feed.takes), revision: feed.capabilities?.revision,
   }), draw);
   const log = threadView(parent, (byHand) => void feed.askOlder(byHand), given.choose);
@@ -93,6 +94,8 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
   function say(state: FeedState, empty: boolean) {
     banner.toggleAttribute('data-empty', empty);
     if (terminal.snapshot().refused) setText(banner, 'chat.feed.unavailable');
+    else if (state === 'live' && given.detachedUnknown(feed.messages.flatMap(message =>
+      message.blocks.filter((block): block is Permission => block.type === 'permission')))) setText(banner, 'chat.answer.uncertain');
     else if (state === 'live' && !empty) banner.textContent = '';
     else if (state === 'live' && waiting()) setText(banner, 'chat.waiting');
     else if (state === 'live' && feed.reading) setText(banner, 'chat.feed.connecting');
@@ -113,12 +116,17 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
     // A cut is not an answer: what is on screen stays there.
     if (state !== 'connecting' && state !== 'offline') available = state === 'live';
     say(state, !messages.length);
-    log.keep(undefined, () => log.render({ messages, agent: agent(), working: turn !== undefined, older, requests, answerable, given: given.of }));
+    const now = Date.now();
+    const pending = waitingIn(turn);
+    const open = available ? pending.filter(block => block.expiresAt > now) : [];
+    const shown = pending.filter(block => open.includes(block) || given.of(block)?.refused);
+    log.keep(undefined, () => log.render({ messages, agent: agent(), working: turn !== undefined, older,
+      requests: shown, answerable, given: given.of }));
     panel.render(state === 'closed', !messages.length && banner.textContent !== '');
     panes(available, requests.length);
     clearTimeout(expiry);
-    const next = Math.min(...requests.map(({ expiresAt }) => expiresAt));
-    if (Number.isFinite(next)) expiry = setTimeout(draw, Math.min(next - Date.now() + 1, 2 ** 31 - 1));
+    const next = Math.min(...open.map(({ expiresAt }) => expiresAt));
+    if (Number.isFinite(next)) expiry = setTimeout(draw, Math.min(next - now, 2 ** 31 - 1));
   }
 
   const unsubscribe = terminal.subscribe((snapshot) => {

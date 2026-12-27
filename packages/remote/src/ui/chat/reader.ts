@@ -73,7 +73,8 @@ export function connectChat(fetcher: typeof fetch, sid: string, view: string, co
     const get = (endpoint: string, accept: string) => {
       const { headers, ...options } = requestOptions(view);
       return fetcher(sessionPath(sid) + endpoint, { ...options, signal: request.signal,
-        headers: { ...headers, Accept: accept, 'X-Remote-Server-Tool-Approval': '1', ...(cursor ? { 'Last-Event-ID': cursor } : {}) } });
+        headers: { ...headers, Accept: accept, 'X-Remote-Server-Tool-Approval': '1',
+          ...(cursor ? { 'Last-Event-ID': cursor } : {}) } });
     };
     const check = (response: Response) => {
       if (stopped) return false;

@@ -41,7 +41,9 @@ export function guardAnswers(root: HTMLElement, disabled = false) {
     // Assistive technologies can send a click without a preceding key or pointer.
     const start = press?.target === button ? press.start : event.detail ? -Infinity : event.timeStamp;
     press = undefined;
-    if (start - (since.get(button) ?? Infinity) < CALM_MS) {
+    // A controlled card locks on click, before the session sees the intent.
+    // Ignore events behind a drawer before the card can enter that state.
+    if (root.closest('[hidden], [inert]') || start - (since.get(button) ?? Infinity) < CALM_MS) {
       event.preventDefault();
       event.stopImmediatePropagation();
     }
