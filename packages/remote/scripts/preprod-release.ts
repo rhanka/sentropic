@@ -26,18 +26,24 @@ export function release(render: string, digest: string, now = Date.now()) {
   const migration = [take('NetworkPolicy', 'remote-migration'), take('ConfigMap', sql), job];
 
   const deployment = take('Deployment', 'remote');
-  const [container] = deployment.spec.template.spec.containers;
-  assert.equal(container.image, repository + '@sha256:' + '0'.repeat(64));
-  container.image = repository + '@' + digest;
-  const config = take('ConfigMap', container.envFrom[0].configMapRef.name);
-  const env = Object.fromEntries(container.env.map(({ name, value }: { name: string; value?: string }) => [name, value]));
-  // Pages in the same pod (deploy/k8s/joint): two more objects, for a pod that runs both functions.
-  const pages = resources.some(r => r.kind === 'Service' && r.metadata.name === 'pages');
-  assert.equal(env.JOINT_FUNCTIONS, pages ? 'pages,remote' : undefined, 'Service pages needs a pod with both functions');
+  const containers = deployment.spec.template.spec.containers;
+  const [remote, pages] = containers;
+  const joint = resources.some(r => r.kind === 'Service' && r.metadata.name === 'pages');
+  assert.deepEqual(containers.map(({ name }: { name: string }) => name), joint ? ['remote', 'pages'] : ['remote']);
+  const settings = (container: typeof remote) =>
+    Object.fromEntries(container.env.map(({ name, value }: { name: string; value?: string }) => [name, value]));
+  const env = settings(remote);
+  assert.deepEqual(containers.map(container => settings(container).JOINT_FUNCTIONS),
+    joint ? ['remote', 'pages'] : [undefined], 'Service pages needs a pod with both functions');
+  for (const container of containers) {
+    assert.equal(container.image, repository + '@sha256:' + '0'.repeat(64));
+    container.image = repository + '@' + digest;
+  }
+  const config = take('ConfigMap', remote.envFrom[0].configMapRef.name);
   const rollout = [
     take('NetworkPolicy', 'remote'), config,
-    ...(pages ? [take('ConfigMap', container.envFrom[1].configMapRef.name)] : []),
-    take('Service', 'remote'), ...(pages ? [take('Service', 'pages')] : []), deployment,
+    ...(joint ? [take('ConfigMap', pages.envFrom[0].configMapRef.name)] : []),
+    take('Service', 'remote'), ...(joint ? [take('Service', 'pages')] : []), deployment,
   ];
   assert.equal(resources.length, 0, 'unexpected objects in the activation');
   assert.equal(config.immutable, true);

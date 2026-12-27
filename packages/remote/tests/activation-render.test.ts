@@ -101,12 +101,14 @@ if (renders) test('preprod release with Pages in the pod adds its two objects an
   assert.deepEqual(rollout.map(r => r.kind + '/' + r.metadata.name.replace(/-[a-z0-9]{10}$/u, '')), ['NetworkPolicy/remote',
     'ConfigMap/remote-config', 'ConfigMap/pages-v0', 'Service/remote', 'Service/pages', 'Deployment/remote']);
   const original = parseAllDocuments(input).map(doc => doc.toJS());
-  const [container] = original.find(({ kind }) => kind === 'Deployment').spec.template.spec.containers;
-  container.image = container.image.replace(/sha256:0+$/u, digest);
+  const containers = original.find(({ kind }) => kind === 'Deployment').spec.template.spec.containers;
+  for (const container of containers) container.image = container.image.replace(/sha256:0+$/u, digest);
+  assert.deepEqual(rollout.at(-1).spec.template.spec.containers.map(({ image }) => image),
+    Array(2).fill('ghcr.io/rhanka/sentropic-apps-remote@' + digest));
   for (const object of rollout) {
     assert.deepEqual(object, original.find(r => r.kind === object.kind && r.metadata.name === object.metadata.name));
   }
   // The Service `pages` may only move to a pod that runs both functions.
-  assert.throws(() => release(input.replace('value: pages,remote', 'value: remote'), digest, now), /both functions/);
+  assert.throws(() => release(input.replace('value: pages', 'value: remote'), digest, now), /both functions/);
   assert.throws(() => release(input.replace(/^  name: pages$/mu, '  name: other'), digest, now));
 });
