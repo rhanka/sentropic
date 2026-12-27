@@ -1,5 +1,4 @@
-# The base keeps Remote first, with its credentials and its public and admin ports.
-# One replica and Recreate keep the Remote fence and the Pages single writer.
+# Remote and Pages each keep one replica and Recreate.
 - op: add
   path: /spec/template/spec/containers/0/ports/-
   value: { name: joint-health, containerPort: 9091 }
@@ -24,50 +23,3 @@
 - op: replace
   path: /spec/template/spec/containers/0/livenessProbe/httpGet/port
   value: joint-health
-- op: add
-  path: /spec/template/spec/containers/-
-  value:
-    name: pages
-    # Copy the Remote image below so both start with the same render pin.
-    securityContext:
-      allowPrivilegeEscalation: false
-      readOnlyRootFilesystem: true
-      capabilities:
-        drop: [ALL]
-    ports:
-      - { name: pages, containerPort: 8081 }
-      - { name: pages-health, containerPort: 9092 }
-    envFrom:
-      - configMapRef: { name: pages-v0 }
-      - secretRef: { name: pages-session }
-      - secretRef: { name: pages-admin }
-      - secretRef: { name: pages-v1-s3, optional: true }
-      - secretRef: { name: pages-db, optional: true }
-      - secretRef: { name: pages-comments }
-    env:
-      - name: PAGES_SESSION_DATABASE_URL
-        valueFrom: { secretKeyRef: { name: pages-db, key: DATABASE_URL, optional: true } }
-      - { name: JOINT_FUNCTIONS, value: pages }
-      - { name: JOINT_HEALTH_PORT, value: "9092" }
-      - { name: JOINT_PAGES_MEMORY_MB, value: "448" }
-    resources:
-      requests: { cpu: 50m, memory: 128Mi }
-      limits: { cpu: 1000m, memory: 896Mi }
-    startupProbe:
-      httpGet: { path: /startupz, port: pages-health }
-      periodSeconds: 2
-      timeoutSeconds: 3
-      failureThreshold: 30
-    readinessProbe:
-      httpGet: { path: /readyz, port: pages-health }
-      periodSeconds: 5
-      timeoutSeconds: 2
-      failureThreshold: 2
-    livenessProbe:
-      httpGet: { path: /livez, port: pages-health }
-      periodSeconds: 10
-      timeoutSeconds: 2
-      failureThreshold: 3
-- op: copy
-  from: /spec/template/spec/containers/0/image
-  path: /spec/template/spec/containers/1/image

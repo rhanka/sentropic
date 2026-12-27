@@ -1,16 +1,11 @@
-# Pages and Remote in separate containers of the pod `remote`. Applied over the
-# overlay of a tier by ../overlays/joint-<tier>. README.md: roll and way back.
+# Remote and Pages share an image and release, with one Deployment per function.
 apiVersion: kustomize.config.k8s.io/v1alpha1
 kind: Component
 resources:
+  - pages.yaml
   - service.yaml
+  - pages-egress.yaml
+  - networkpolicies.yaml
 patches:
   - path: deployment.patch.yaml
     target: { kind: Deployment, name: remote }
-  - path: networkpolicy.patch.yaml
-    target: { kind: NetworkPolicy, name: ^remote$ }
-  - target: { kind: Service, name: ^remote$ }
-    patch: |-
-      - op: add
-        path: /spec/publishNotReadyAddresses
-        value: true
