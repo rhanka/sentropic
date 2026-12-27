@@ -17,17 +17,17 @@
   let column: HTMLDivElement;
   let status: HTMLDivElement;
   let height = $state(0);
-  let composer: Composer;
-  let surface: ReturnType<typeof scrollSurface>;
+  let composer = $state.raw<Composer>();
+  let surface = $state.raw<ReturnType<typeof scrollSurface>>();
   let session: ReturnType<typeof sessionChat> | undefined;
-  let actions: Commands;
-  let refresh: () => void;
+  let actions = $state.raw<Commands>();
+  let refresh = $state.raw<() => void>();
   let controls = $state.raw<ControlState>();
   let info = $state.raw<ReturnType<NonNullable<ConversationProps['metadata']>>>();
   let thread = $state.raw<ThreadProperties>();
   let jump = $state(false);
   let news = $state(false);
-  let jumpButton: HTMLButtonElement;
+  let jumpButton = $state.raw<HTMLButtonElement>();
 
   function item(message: ChatMessage): ChatTimelineItem {
     const key = message.id;
@@ -42,7 +42,7 @@
 
   onMount(() => {
     const log = column.querySelector<HTMLElement>('[role="log"]')!;
-    surface = scrollSurface(log, next => thread = next, (visible, changed) => {
+    const current = surface = scrollSurface(log, next => thread = next, (visible, changed) => {
       if (!visible && jumpButton && document.activeElement === jumpButton) log.focus({ preventScroll: true });
       jump = visible;
       news = changed;
@@ -55,7 +55,7 @@
           focus: () => composer?.focus(),
           render(closed = false, hasStatus = false) {
             info = props.metadata?.();
-            refresh = () => { controls = controlState(parent.ownerDocument, actions, closed, hasStatus); };
+            refresh = () => { controls = controlState(parent.ownerDocument, commands, closed, hasStatus); };
             refresh();
           },
         };
@@ -63,7 +63,7 @@
     });
     props.ready(session);
     return () => {
-      surface.dispose();
+      current.dispose();
       session?.dispose();
       session = undefined;
     };
@@ -72,8 +72,8 @@
 </script>
 
 {#snippet renderTurn(entry: ChatTimelineItem)}
-  <Turn turn={entry.message} locale={props.locale} {surface}
-    reuse={controls?.readOnly ? undefined : text => composer.reuse(text)}/>
+  {#if surface}<Turn turn={entry.message} locale={props.locale} {surface}
+    reuse={controls?.readOnly ? undefined : text => composer?.reuse(text)}/>{/if}
 {/snippet}
 
 <div class="column" bind:this={column} bind:clientHeight={height}>
@@ -81,7 +81,7 @@
   <div class="timeline">
     <ChatThread autoScroll={false} label={messages['pane.conversation'][props.locale]} tabindex={0}>
       {#if thread?.hasOlder}
-        <button type="button" class="older" disabled={thread.loadingOlder} onclick={() => surface.older(true)}>
+        <button type="button" class="older" disabled={thread.loadingOlder} onclick={() => surface?.older(true)}>
           {thread.loadingOlder ? thread.labels.loadingOlder : thread.labels.older}
         </button>
       {/if}
@@ -91,10 +91,10 @@
     </ChatThread>
     {#if jump && thread}
       <button type="button" class="latest" bind:this={jumpButton}
-        onclick={() => surface.thread.scrollToLatest({ focus: true })}>{news ? thread.labels.newActivity : thread.labels.latest}</button>
+        onclick={() => surface?.thread.scrollToLatest({ focus: true })}>{news ? thread.labels.newActivity : thread.labels.latest}</button>
     {/if}
   </div>
-  {#if controls}
+  {#if controls && actions && refresh}
     <Composer bind:this={composer} state={controls} commands={actions} {refresh} {height} {info} locale={props.locale}/>
   {/if}
 </div>
