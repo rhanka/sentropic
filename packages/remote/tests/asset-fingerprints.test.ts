@@ -5,7 +5,6 @@ import { appendFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, w
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { liveRuntime } from './fixtures/live/runtime.ts';
 
 // Keep mutated inputs and repeated builds isolated from the other UI suites.
 function fixture(t: TestContext) {
@@ -23,6 +22,7 @@ function fixture(t: TestContext) {
 test('should fingerprint every asset in the shell and both passkey pages with its served bytes', async (t) => {
   const { dir, build } = fixture(t);
   build();
+  const { liveRuntime } = await import('./fixtures/live/runtime.ts');
   const { request } = await liveRuntime(t, { REMOTE_UI_DIST_DIR: join(dir, 'dist/ui') });
   for (const [path, count] of [['/', 7], ['/auth/step-up/blank', 4], ['/auth/step-up/done', 4]] as const) {
     const page = await request(path);
@@ -47,6 +47,10 @@ test('should change only the affected asset URL when a bundle input changes', (t
   const urls = () => readFileSync(join(dir, 'dist/ui/index.html'), 'utf8').match(/\/assets\/[^"]+/gu)!;
   build();
   const before = urls();
+  const css = readFileSync(join(dir, 'dist/ui/assets/pane.css'), 'utf8');
+  assert.match(css, /\.st-appHeader\b/u);
+  assert.match(css, /\.st-panelSection__disclosure\b/u);
+  assert.match(css, /\.st-icon\b/u);
   appendFileSync(join(dir, 'src/ui/shell/app.ts'), '\nconsole.info("second build");\n');
   build();
   const changed = urls().filter(url => !before.includes(url));
