@@ -52,3 +52,4 @@
 - [x] Cap metadata at 8 KiB and previews at 96 × 56 without a migration.
 - [x] Verify seven D12 cases including canonical hashing and old comments.
 - [x] Serialize block and text picks with bounded shape thumbnails.
+- [x] Build the companion independently of the pinned agent.
