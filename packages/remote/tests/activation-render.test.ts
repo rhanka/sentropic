@@ -16,7 +16,7 @@ const values = (activation: number) => readEnv(new URL(`./fixtures/manifests/act
 function rendered(activation: number, tier: string) {
   const path = join(renders!, `activation-${activation}`, `${tier}.yaml`);
   const documents = parseAllDocuments(readFileSync(path, 'utf8')).map((document) => document.toJS());
-  const deployment = documents.find(({ kind }) => kind === 'Deployment');
+  const deployment = documents.find(({ kind, metadata }) => kind === 'Deployment' && metadata.name === 'remote');
   const [container] = deployment.spec.template.spec.containers;
   const reference = container.envFrom[0].configMapRef;
   const config = appConfig(documents);
@@ -89,7 +89,7 @@ if (renders) test('preprod release pins only the app and isolates the migration 
   assert.throws(() => release(input.replaceAll('remote-preprod', 'remote-prod'), digest, now));
 });
 
-if (renders) test('preprod release with Pages in the pod adds its two objects and leaves the migration alone', async () => {
+if (renders) test('joint preprod release pins both Deployments and preserves the migration', async () => {
   const { release } = await import('../scripts/preprod-release.ts');
   const issued = (tier: string) => readFileSync(join(renders, 'activation-1', tier + '.yaml'), 'utf8')
     .replaceAll('owner-from-the-receipt', 'one-owner').replaceAll('node-from-the-receipt', 'one-node');
@@ -98,17 +98,21 @@ if (renders) test('preprod release with Pages in the pod adds its two objects an
   const now = Date.parse(values(1).REMOTE_V1_EXPIRES_AT) - 86_400_000;
   const { migration, rollout } = release(input, digest, now);
   assert.deepEqual(migration, release(issued('preprod'), digest, now).migration);
-  assert.deepEqual(rollout.map(r => r.kind + '/' + r.metadata.name.replace(/-[a-z0-9]{10}$/u, '')), ['NetworkPolicy/remote',
-    'ConfigMap/remote-config', 'ConfigMap/pages-v0', 'Service/remote', 'Service/pages', 'Deployment/remote']);
+  assert.deepEqual(rollout.map(r => r.kind + '/' + r.metadata.name.replace(/-[a-z0-9]{10}$/u, '')), [
+    'NetworkPolicy/remote', 'NetworkPolicy/pages-traefik-ingress', 'NetworkPolicy/pages-egress', 'NetworkPolicy/joint-pages-to-postgres',
+    'ConfigMap/remote-config', 'ConfigMap/pages-v0', 'Service/remote', 'Service/pages', 'Deployment/remote', 'Deployment/pages',
+  ]);
   const original = parseAllDocuments(input).map(doc => doc.toJS());
-  const containers = original.find(({ kind }) => kind === 'Deployment').spec.template.spec.containers;
-  for (const container of containers) container.image = container.image.replace(/sha256:0+$/u, digest);
-  assert.deepEqual(rollout.at(-1).spec.template.spec.containers.map(({ image }) => image),
+  const deployments = (resources: any[]) => resources.filter(({ kind }) => kind === 'Deployment');
+  for (const deployment of deployments(original)) {
+    const [container] = deployment.spec.template.spec.containers;
+    container.image = container.image.replace(/sha256:0+$/u, digest);
+  }
+  assert.deepEqual(deployments(rollout).map(r => r.spec.template.spec.containers[0].image),
     Array(2).fill('ghcr.io/rhanka/sentropic-apps-remote@' + digest));
   for (const object of rollout) {
     assert.deepEqual(object, original.find(r => r.kind === object.kind && r.metadata.name === object.metadata.name));
   }
-  // The Service `pages` may only move to a pod that runs both functions.
-  assert.throws(() => release(input.replace('value: pages', 'value: remote'), digest, now), /both functions/);
+  assert.throws(() => release(input.replace('value: pages', 'value: remote'), digest, now), /JOINT_FUNCTIONS/);
   assert.throws(() => release(input.replace(/^  name: pages$/mu, '  name: other'), digest, now));
 });

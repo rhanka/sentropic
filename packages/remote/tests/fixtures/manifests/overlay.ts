@@ -21,7 +21,7 @@ export function overlayConfig(tier: string) {
 
 /** The ConfigMap the application reads: the one its Deployment names. */
 export function appConfig(documents: any[]) {
-  const pod = documents.find(({ kind }) => kind === 'Deployment')?.spec.template.spec;
+  const pod = documents.find(({ kind, metadata }) => kind === 'Deployment' && metadata.name === 'remote')?.spec.template.spec;
   const name = pod?.containers[0].envFrom[0].configMapRef.name;
   return documents.find(({ kind, metadata }) => kind === 'ConfigMap' && metadata.name === name);
 }

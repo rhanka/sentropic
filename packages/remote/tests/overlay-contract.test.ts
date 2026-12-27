@@ -18,14 +18,14 @@ const alone = {
   kinds: [] as string[],
   containers: ['remote'],
 };
-// Pages in the same pod (deploy/k8s/joint). tests/joint-manifests.test.ts holds the
+// Pages in its own Deployment (deploy/k8s/joint). tests/joint-manifests.test.ts holds the
 // exact list of what it adds; here Remote's own contract must still hold in full.
 const joint: typeof alone = {
   budget: { ...alone.budget, limits: { cpu: '500m', memory: '384Mi' } },
   ports: [...alone.ports, { name: 'joint-health', containerPort: 9091 }],
   probes: 'joint-health',
-  kinds: ['ConfigMap', 'Service'],
-  containers: ['remote', 'pages'],
+  kinds: ['ConfigMap', 'Deployment', 'NetworkPolicy', 'NetworkPolicy', 'NetworkPolicy', 'Service'],
+  containers: ['remote'],
 };
 const tiers = {
   preprod: 'https://preprod.remote.sent-tech.ca',
@@ -69,7 +69,7 @@ function readRender(path: string) {
 function workload(resources) {
   return {
     resources,
-    deployment: resources.find(({ kind }) => kind === 'Deployment'),
+    deployment: resources.find(({ kind, metadata }) => kind === 'Deployment' && metadata.name === 'remote'),
     service: resources.find(({ kind, metadata }) => kind === 'Service' && metadata.name === 'remote'),
     job: resources.find(({ kind }) => kind === 'Job'),
     config: appConfig(resources),
@@ -236,7 +236,9 @@ function checkOverlay(resources, tier: string, namespace: string, origin: string
   assert.deepEqual(resources
     .filter((resource) => resource.kind === 'NetworkPolicy')
     .map((resource) => resource.metadata.name).sort(),
-    ['remote', 'remote-migration']);
+    shape === joint
+      ? ['joint-pages-to-postgres', 'pages-egress', 'pages-traefik-ingress', 'remote', 'remote-migration']
+      : ['remote', 'remote-migration']);
   // The edge route objects are platform-authored from the platform request:
   // nothing in the render may compete with them.
   assert.ok(!resources.some((resource) =>
@@ -335,7 +337,7 @@ for (const [tier, origin] of Object.entries(tiers)) {
       checkOverlay(readRender(join(renderDirectory, tier + '.yaml')), tier, namespace, origin);
     });
 
-    test(tier + ' Kustomize render with Pages in the pod satisfies the Remote deployment contract', () => {
+    test(tier + ' Kustomize render with a Pages Deployment satisfies the Remote deployment contract', () => {
       checkOverlay(readRender(join(renderDirectory, 'joint-' + tier + '.yaml')), tier, namespace, origin, joint);
     });
   }
@@ -351,7 +353,7 @@ for (const { change, violation } of negativeFixtures) {
     assert.deepEqual(violations(resources, namespace), [violation]);
   });
 
-  if (renderDirectory) test('rejects manifest fixture with Pages in the pod - ' + violation, () => {
+  if (renderDirectory) test('rejects manifest fixture with a Pages Deployment - ' + violation, () => {
     const resources = readRender(join(renderDirectory, 'joint-preprod.yaml'));
     change(workload(resources));
     assert.deepEqual(violations(resources, 'sentropic-apps-remote-preprod', joint), [violation]);

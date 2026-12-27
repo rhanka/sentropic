@@ -167,7 +167,7 @@ REMOTE_MANIFEST_TESTS := tests/activation-render.test.ts tests/copy-manifests.te
 # Exact pass total, as for the database legs. Update with any test change.
 REMOTE_MANIFEST_EXPECTED_PASS := 122
 REMOTE_PIPELINE_TESTS := tests/pipeline.test.ts tests/workflow-contract.test.ts
-# Both functions in one pod (deploy/k8s/joint).
+# Separate Remote and Pages Deployments (deploy/k8s/joint).
 REMOTE_MANIFEST_TESTS += tests/joint-manifests.test.ts
 # Suites that read the repository outside this package. Their name does not match
 # the package test glob, so the three installation topologies never select them.
@@ -401,7 +401,7 @@ test-remote-interop: check-env
 		INTEROP_STRICT="$(INTEROP_STRICT)" sh "$(REMOTE_PACKAGE_DIR)/scripts/candidate-gate.sh" interop
 
 # A fresh directory for each issue. No Secret values or cluster access.
-# TIER=joint-preprod pins the given digest on both containers (deploy/k8s/joint/README.md).
+# TIER=joint-preprod pins the given digest on both Deployments (deploy/k8s/joint/README.md).
 .PHONY: render-remote-preprod
 render-remote-preprod: check-env
 	@set -eu; umask 077; \
