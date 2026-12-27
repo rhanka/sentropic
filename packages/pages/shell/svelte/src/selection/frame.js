@@ -6,10 +6,10 @@ import {elementRef} from '../../../../core/src/review/anchor.ts'
 // agent binds. The document never receives comments, old page text or images.
 window.addEventListener('message', function bind(event) {
   if (event.source !== parent || parent === window || event.data !== 'pages.selection.v1' ||
-      event.ports.length !== 1 || event.origin === 'null') return
+      event.ports.length !== 1 || event.origin !== pagesParentOrigin) return
   window.removeEventListener('message',bind)
   const [port] = event.ports
-  let controller, scheduled = 0, watching = false, nodes = []
+  let controller, serial, scheduled = 0, watching = false, nodes = []
   const send = data => port.postMessage(JSON.stringify(data))
   function refresh() {
     scheduled = 0
@@ -27,13 +27,13 @@ window.addEventListener('message', function bind(event) {
       if (length > 500000 || items.length >= 1000) {
         // Never project against a partial snapshot with potentially missing duplicates.
         nodes = []
-        send({type:'view',items:[]})
+        send({type:'view',serial,items:[]})
         return
       }
       nodes.push(item.node)
       items.push(entry)
     }
-    send({type:'view',items})
+    send({type:'view',serial,items})
   }
   function queue() {
     if (!scheduled && watching) scheduled = requestAnimationFrame(refresh)
@@ -53,6 +53,7 @@ window.addEventListener('message', function bind(event) {
   window.addEventListener('scroll',queue,true)
   port.onmessage = ({data}) => {
     if (data.type === 'watch') {
+      serial = data.serial
       watching = data.enabled
       queue()
     } else if (data.type === 'reveal') nodes[data.index]?.scrollIntoView({block:'center'})
