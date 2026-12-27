@@ -13,6 +13,24 @@
   let trigger = $state<HTMLButtonElement | null>(null);
   let open = $state(false);
 
+  let panel: HTMLDivElement;
+  export function close(restore = true) {
+    if (!open) return false;
+    open = false;
+    if (restore) trigger?.focus();
+    return true;
+  }
+  export function restoreAccount(reopen: boolean) {
+    trigger?.focus();
+    if (reopen) {
+      open = true;
+      void tick().then(() => panel?.querySelector('button')?.focus());
+    }
+  }
+  function outside(event: Event) {
+    if (open && service.panelId && !trigger?.parentElement?.contains(event.target as Node)) close(false);
+  }
+
   function select(value: string) {
     const item = service.items?.find(item => item.value === value);
     trigger?.focus();
@@ -25,20 +43,24 @@
     event.preventDefault();
     open = true;
     await tick();
-    const items = trigger?.parentElement?.querySelectorAll<HTMLElement>('[role="menuitem"]:not(:disabled)');
+    const items = trigger?.parentElement?.querySelectorAll<HTMLElement>(service.panelId ? '.actions button:enabled' : '[role="menuitem"]:not(:disabled)');
     if (items?.length) items[event.key === 'ArrowUp' ? items.length - 1 : 0].focus();
   }
 </script>
 
 <svelte:window onkeydowncapture={event => {
-  if (open && event.key === 'Escape') trigger?.focus();
+  if (open && event.key === 'Escape') close();
 }} />
+
+<svelte:document onpointerdown={outside} onfocusin={outside} />
 
 <span class="bar-control">
   <button type="button" bind:this={trigger} class="site-control"
     class:wide={!!service.count || !!service.text} class:language={!!service.text}
     title={service.label} aria-label={service.accessibleName ?? service.label}
-    aria-haspopup={service.items ? 'menu' : service.popup}
+    aria-controls={service.panelId}
+    aria-description={service.indicator}
+    aria-haspopup={service.items && !service.panelId ? 'menu' : service.popup}
     aria-expanded={service.items ? open : service.expanded}
     onkeydown={navigate}
     onclick={() => {
@@ -52,13 +74,33 @@
     {:else}
       <service.icon size={service.size ?? 16} aria-hidden="true" />
     {/if}
+    {#if service.indicator}<span class="indicator" aria-hidden="true"></span>{/if}
     {#if service.count}<span aria-hidden="true" data-count>{service.count}</span>{/if}
     {#if service.text}
       <span aria-hidden="true">{service.text}</span>
       <ChevronDown size={12} strokeWidth={2.35} aria-hidden="true" />
     {/if}
   </button>
-  {#if service.items}
+  {#if service.panelId && service.items}
+    <div bind:this={panel} id={service.panelId} class="actions" hidden={!open}>
+      {#if accountName}
+        <div class="summary">
+          <strong>{accountName}</strong>
+          {#if accountEmail && accountEmail !== accountName}<span>{accountEmail}</span>{/if}
+        </div>
+      {/if}
+      {#each service.items as action (action.value)}
+        <button type="button" disabled={action.disabled} aria-busy={action.busy} aria-pressed={action.selected}
+          onclick={() => {
+            if (!action.keepOpen) close();
+            action.onclick();
+          }}>
+          {#if typeof action.icon === 'function'}<action.icon size={16} aria-hidden="true" />{/if}
+          {action.label}
+        </button>
+      {/each}
+    </div>
+  {:else if service.items}
     <MenuPopover label={service.label} placement="bottom-end" {trigger} bind:open>
       {#if accountName}
         <div class="summary">
@@ -72,7 +114,28 @@
 </span>
 
 <style>
-  .bar-control { display: inline-flex; }
+  .bar-control { display: inline-flex; position: relative; }
+  .indicator { position: absolute; top: .2rem; right: .2rem; width: .45rem; height: .45rem;
+    border-radius: 50%; background: var(--st-semantic-status-error, #cd2634); }
+  .actions {
+    position: absolute;
+    z-index: 20;
+    inset: calc(100% + .5rem) 0 auto auto;
+    width: max-content;
+    min-width: 12rem;
+    max-width: calc(100vw - 5rem);
+    max-height: calc(100dvh - 5rem);
+    overflow: auto;
+    padding: .25rem;
+    border: 1px solid var(--st-semantic-border-subtle);
+    border-radius: var(--st-radius-md);
+    background: var(--st-semantic-surface-raised);
+    box-shadow: 0 8px 24px #0002;
+  }
+  .actions button { display: flex; align-items: center; gap: .5rem; min-height: 44px; width: 100%;
+    padding: .5rem .75rem; background: transparent; color: inherit; font: inherit; font-size: .875rem; cursor: pointer; }
+  .actions button:is(:hover, :focus-visible, [aria-pressed="true"]) { background: var(--st-semantic-surface-subtle); }
+  .actions button[aria-pressed="true"]::after { content: '✓'; margin-inline-start: auto; }
   .sun { display: flex; opacity: .65; }
   .summary {
     display: grid;

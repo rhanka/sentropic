@@ -54,6 +54,7 @@
   - [x] Wire the shell before the first catalogue read.
   - [x] Compile Svelte templates as DOM trees and guard against duplicate runtime and embedded pane imports.
   - [ ] Compile one client with external CSS and verify image-contract.test.ts.
+  - [x] Add persistent busy actions, dismiss and restore methods to shared controls.
   - [ ] Bind SharedHeader and check Pages artifact-frame.test.ts.
 - [ ] **Lot 4** Check account actions, stop retry and focus in header-ui and live-shell-ui.
 - [ ] **Lot 5** Connect authorized rows, partial data, search, rail and drawer.
