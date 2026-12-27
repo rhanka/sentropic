@@ -104,6 +104,6 @@ export async function liveBrowser(t: TestContext, overrides: MondayRuntimeDeps =
   const confirmPasskey = (target: Page) => target.getByRole('button', { name: 'Passkey', exact: true }).click();
   await page.goto(origin + '/');
   await confirmPasskey(page);
-  await page.locator('header.st-appChrome').waitFor();
+  await page.locator('#remote-root .st-appShell__topChrome header').waitFor();
   return { live, restart, dropConnections, page, context, origin, provider, confirmPasskey };
 }

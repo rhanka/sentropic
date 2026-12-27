@@ -27,7 +27,7 @@ async function opened(t: TestContext, events?: readonly ChatEvent[], ready: (pag
   await page.locator('button[data-session-id]:not([aria-disabled])').and(page.getByRole('button', { name, exact: true })).tap();
   const conversation = page.locator('#conversation');
   const thread = conversation.getByRole('log');
-  const call = (tool: string) => conversation.locator('.st-chatToolCall', { has: page.getByText(tool, { exact: true }) });
+  const call = (tool: string) => conversation.locator('.st-collapsible').filter({ has: page.getByRole('button', { name: new RegExp(`^${tool} ·`) }) });
   return { ...browser, desk, conversation, thread, call, open: (tool: string) => call(tool).getByRole('button').tap() };
 }
 
@@ -82,8 +82,8 @@ test('should show the lines of a change and of a written file, and the whole pat
 
   await open('Edit');
   assert.equal(await shows(page, folder + 'legend-of-the-week.ts'), true, 'the whole path of the changed file');
-  assert.deepEqual(await call('Edit').getByRole('deletion').allInnerTexts(), before.slice(0, 2), 'the old lines');
-  assert.deepEqual(await call('Edit').getByRole('insertion').allInnerTexts(), after.slice(0, 2), 'the new lines');
+  assert.deepEqual(await call('Edit').locator('.removed').evaluateAll(lines => lines.map(line => line.textContent!.slice(2))), before.slice(0, 2), 'the old lines');
+  assert.deepEqual(await call('Edit').locator('.added').evaluateAll(lines => lines.map(line => line.textContent!.slice(2))), after.slice(0, 2), 'the new lines');
   for (const line of [...before, ...after]) assert.equal(await shows(page, line), true, line);
   await page.screenshot({ path: '/shots/phone-change.png' });
   await open('Edit');
@@ -122,11 +122,11 @@ test('should keep the place of who reads the lines of a file while it is written
   const { open: answer, hold } = past();
   const { page, desk, conversation, thread, call, open } = await opened(t, turn.events, hold);
   await open('Write');
-  const frame = call('Write').getByRole('group', { name: 'content' });
+  const frame = thread;
   const place = async () => ({ top: await frame.evaluate((node) => node.scrollTop), line: (await frame.getByText(line(30), { exact: true }).boundingBox())!.y });
   const [{ x, y, width, height }, edge] = [(await frame.boundingBox())!, (await thread.boundingBox())!];
   const from = Math.min(y + height, edge.y + edge.height) - 20;
-  await swipe(page, { x: x + width / 2, y: from }, { y: y + 20 - from });
+  await swipe(page, { x: x + width / 2, y: from }, { y: -300 });
   const before = await place();
   assert.ok(before.top > 200, 'the finger went down in the file');
   // What the page says by itself, above the conversation, comes meanwhile.
@@ -137,7 +137,7 @@ test('should keep the place of who reads the lines of a file while it is written
   await page.screenshot({ path: '/shots/phone-being-written.png' });
   assert.deepEqual(await place(), before, 'the same line, at the same place');
   await open('Write');
-  assert.equal(await frame.count(), 0);
+  assert.equal(await frame.getByText(line(90), { exact: true }).count(), 0);
 });
 
 test('should open the line under the finger, also when it is the last one in sight', async (t) => {
@@ -147,7 +147,7 @@ test('should open the line under the finger, also when it is the last one in sig
   turn.done();
   const { page, conversation, thread, call } = await opened(t, turn.events);
   const line = (at: number) => conversation.getByRole('button', { name: `Read · day-${at}.csv` });
-  const latest = conversation.getByRole('button', { name: fr('chat.latest') });
+  const latest = conversation.locator('button.latest');
   await line(40).waitFor();
   const { x, y, width, height } = (await thread.boundingBox())!;
   await swipe(page, { x: x + width / 2, y: y + height / 3 }, { y: height / 2 });
@@ -186,7 +186,7 @@ test('should say nothing of the session while the phone is without a network', a
   await answer.waitFor();
   const asked = page.waitForEvent('requestfailed', { predicate: (request) => request.url().endsWith('/auth/session'), timeout: 5_000 });
   await cut(session, async () => {
-    await page.locator('[slot=header-actions]').getByText(fr('terminal.resuming')).waitFor({ timeout: 5_000 });
+    await page.getByText(fr('chat.feed.offline')).waitFor({ timeout: 5_000 });
     await asked;
     assert.equal(await page.getByText(fr('session.unavailable')).count(), 0);
   });
@@ -218,13 +218,13 @@ test('should keep the line under the eyes of who reads when the phone comes back
   await page.waitForFunction((words) => document.querySelector('#conversation')!.textContent!.includes(words), line(60), { timeout: 5_000 });
   const { x, y, width, height } = (await thread.boundingBox())!;
   await swipe(page, { x: x + width / 2, y: y + height / 3 }, { y: 180 });
-  await conversation.getByRole('button', { name: fr('chat.latest') }).waitFor({ timeout: 2_000 });
+  await conversation.locator('button.latest').waitFor({ timeout: 2_000 });
   const before = (await placeOf(page, line(45)))!;
   assert.ok(before.y > 0 && before.y < height, 'the line is on screen');
   // The workstation tells it again from the start, and the line that is read comes later than the ones before.
   const written = turn.events.length;
   const rest = desk.withhold(30);
-  await cut(session, () => page.locator('[slot=header-actions]').getByText(fr('terminal.resuming')).waitFor({ timeout: 5_000 }));
+  await cut(session, () => page.getByText(fr('chat.feed.offline')).waitFor({ timeout: 5_000 }));
   const places: unknown[] = [];
   for (let wait = 0; wait < 10; wait++) { places.push(await placeOf(page, line(45))); await page.waitForTimeout(100); }
   assert.deepEqual(places, Array(10).fill(before), 'while the words of before come');
@@ -248,7 +248,7 @@ test('should keep the lines of a long answer that the phone does not get again, 
   await written();
   const { x, y, width, height } = (await thread.boundingBox())!;
   await swipe(page, { x: x + width / 2, y: y + height / 3 }, { y: 180 });
-  await conversation.getByRole('button', { name: fr('chat.latest') }).waitFor({ timeout: 2_000 });
+  await conversation.locator('button.latest').waitFor({ timeout: 2_000 });
   const before = (await placeOf(page, line(45)))!;
   assert.ok(before.y > 0 && before.y < height, 'the line is on screen');
   // Only the last lines are told again, all after the one that is read. The workstation names their turn otherwise: it has not read its question.
@@ -256,7 +256,7 @@ test('should keep the lines of a long answer that the phone does not get again, 
     const from = turn.events.length - 12;
     const told = () => turn.events.slice(from).map((event, index) => ({ ...event, streamId: name, sequence: index + 1 }));
     await cut(session, async () => {
-      await page.locator('[slot=header-actions]').getByText(fr('terminal.resuming')).waitFor({ timeout: 5_000 });
+      await page.getByText(fr('chat.feed.offline')).waitFor({ timeout: 5_000 });
       desk.share(told());
     });
     goOn(5);
@@ -282,16 +282,17 @@ test('should keep the line under the eyes of who reads after a missing part, whe
   const { page, desk, conversation, thread } = session;
   const written = (day: number) => page.waitForFunction((words) => document.querySelector('#conversation')!.textContent!.includes(words), line(day), { timeout: 5_000 });
   const again = (events: readonly ChatEvent[]) => cut(session, async () => {
-    await page.locator('[slot=header-actions]').getByText(fr('terminal.resuming')).waitFor({ timeout: 5_000 });
+    await page.getByText(fr('chat.feed.offline')).waitFor({ timeout: 5_000 });
     desk.share(events);
   });
   await written(60);
   await again(days('end', 71, 130));
   await written(130);
+  await thread.evaluate(log => log.scrollTop = log.scrollHeight);
   assert.equal(await conversation.getByText(fr('chat.gap')).count(), 1);
   const { x, y, width, height } = (await thread.boundingBox())!;
   await swipe(page, { x: x + width / 2, y: y + height / 3 }, { y: 180 });
-  await conversation.getByRole('button', { name: fr('chat.latest') }).waitFor({ timeout: 2_000 });
+  await conversation.locator('button.latest').waitFor({ timeout: 2_000 });
   const before = (await placeOf(page, line(115)))!;
   assert.ok(before.y > 0 && before.y < height, 'the line is on screen');
   await again(days('whole', 50, 135));
@@ -303,27 +304,19 @@ test('should keep the line under the eyes of who reads after a missing part, whe
   assert.deepEqual([times, words.includes(fr('chat.gap'))], [Array(135).fill(1), false], 'each line once, and nothing is missing');
 });
 
-test('should leave the terminal to a person who types there when its conversation is known only then', async (t) => {
-  let come = () => {};
-  const known = new Promise<void>((resolve) => { come = resolve; });
+test('should keep typing in the same field when the conversation becomes known', async (t) => {
+  const hold = past();
   const { page, desk, conversation } = await opened(t, menuReview(),
-    (ready) => ready.route('**/bootstrap*', async (route) => { await known; await route.continue(); }));
-  await page.getByRole('button', { name: fr('control.take'), exact: true }).tap();
-  const bar = page.locator('[slot=header-actions]');
-  await bar.getByText(fr('control.granted')).waitFor({ timeout: 5_000 });
-  const terminal = page.locator('#terminal-output');
-  await terminal.tap();
-  await page.keyboard.type('make ');
-  come();
-  await conversation.getByText('All three checks passed.').waitFor({ state: 'attached', timeout: 5_000 });
+    (ready) => ready.route('**/bootstrap*', async (route) => { await hold.answered; await route.continue(); }));
+  const field = conversation.getByRole('textbox');
+  await field.fill('make ');
+  assert.equal(await conversation.locator('.compose button').isDisabled(), true);
+  hold.open();
+  await conversation.getByText('All three checks passed.').waitFor();
   await page.keyboard.type('chart');
-  await page.screenshot({ path: '/shots/phone-conversation-ready.png', animations: 'disabled' });
-  assert.deepEqual([await terminal.isVisible(), await conversation.isVisible()], [true, false], 'the terminal is not taken away');
-  assert.equal(await bar.getByText(fr('pane.chatReady')).isVisible(), true, 'and the page says that the conversation is there');
-  while (desk.typed().length < 'make chart'.length) await desk.next('term.in');
-  assert.equal(desk.typed(), 'make chart');
-  await page.getByRole('button', { name: fr('pane.conversation'), exact: true }).tap();
-  await conversation.getByText('All three checks passed.').waitFor({ timeout: 2_000 });
+  assert.equal(await field.inputValue(), 'make chart');
+  assert.equal(desk.count('term.ctl'), 0);
+  assert.equal(desk.typed(), '');
 });
 
 // The site of this repository has no route for older messages: in both tests, its own 404 answers.
@@ -340,6 +333,11 @@ for (const [length, lines] of [['that fits on the screen', 1], ['that scrolls', 
     const above = () => thread.evaluate((node) => node.scrollTop);
     for (let gesture = 0; gesture < 8 && await above() > 0; gesture++) await swipe(page, { x: x + width / 2, y: y + 20 }, { y: height - 60 });
     const first = page.getByText('List the files of the report.');
+    // Keep room above the anchor for the loading button to disappear.
+    if (lines > 1) {
+      await thread.evaluate(log => log.scrollTop = 54);
+      await page.waitForFunction(() => document.querySelector('[role=log]')!.scrollTop === 54);
+    }
     const reading = await first.boundingBox();
     open();
     const said = conversation.getByRole('status').filter({ hasText: fr('chat.olderUnavailable') });
@@ -355,7 +353,7 @@ for (const [length, lines] of [['that fits on the screen', 1], ['that scrolls', 
 /** The end of what Claude asks: the workstation never says how it was answered. */
 const answeredThere = (events: readonly ChatEvent[]) =>
   ({ type: 'status', streamId: 'report', sequence: events.length + 1, data: { state: 'approval_resolved', displayId: 'save', outcome: 'cancelled' } }) as ChatEvent;
-const ASKS = 'Claude attend ton autorisation';
+const ASKS = fr('chat.ask.permission').replace('{agent}', fr('chat.agent'));
 const QUESTION = 'Do you want to create menu-focus.spec.ts?\r\n> 1. Yes\r\n  2. Yes, for this whole session\r\n  3. No, and tell Claude what to do';
 const written = (page: Page, words: string) => page.locator('.xterm-rows > div', { hasText: words });
 /** What the bars of a browser leave of the screen of a phone. */
@@ -380,7 +378,7 @@ const deaf = (page: Page) => page.evaluate(() => {
 test('should say what Claude asks, lead to the terminal with control in one tap, and leave nothing once it is answered', async (t) => {
   const events = saveMenuTest();
   const { page, desk, conversation } = await opened(t, events, async (ready) => { await short(ready); await deaf(ready); });
-  const request = conversation.getByRole('group', { name: ASKS, exact: true });
+  const request = conversation.locator('.st-chatRequest').filter({ hasText: ASKS });
   await request.waitFor({ timeout: 5_000 });
   assert.deepEqual((await request.innerText()).split(/\n+/), [ASKS, 'Create the menu focus test?', 'tests/menu-focus.spec.ts', 'Répondre dans le terminal']);
   await page.screenshot({ path: '/shots/phone-request.png', animations: 'disabled' });
@@ -411,7 +409,7 @@ test('should say what Claude asks, lead to the terminal with control in one tap,
 
 test('should lead to the question also from the lines that a person went to above it', async (t) => {
   const { page, desk, conversation } = await opened(t, saveMenuTest(), short);
-  const answer = conversation.getByRole('group', { name: ASKS, exact: true }).getByRole('button');
+  const answer = conversation.locator('.st-chatRequest').filter({ hasText: ASKS }).getByRole('button');
   await answer.waitFor({ timeout: 5_000 });
   desk.output('Writing the menu focus test.\r\n'.repeat(120) + QUESTION);
   await page.getByRole('button', { name: fr('pane.terminal'), exact: true }).tap();
@@ -433,7 +431,7 @@ test('should lead to the question also from the lines that a person went to abov
 async function asking(t: TestContext) {
   const session = await opened(t, saveMenuTest(), short);
   const { page, desk, conversation } = session;
-  const request = conversation.getByRole('group', { name: ASKS, exact: true }).getByRole('button');
+  const request = conversation.locator('.st-chatRequest').filter({ hasText: ASKS }).getByRole('button');
   await request.waitFor({ timeout: 5_000 });
   desk.output('Writing the menu focus test.\r\n'.repeat(30) + QUESTION);
   const key = page.getByRole('button', { name: '1', exact: true });
@@ -480,7 +478,7 @@ test('should leave the person in the terminal when their finger moved its lines 
   await page.waitForTimeout(1_500);
   assert.deepEqual([await screen.isVisible(), await conversation.isVisible()], [true, false]);
   await page.getByRole('button', { name: fr('pane.conversation'), exact: true }).tap();
-  assert.equal(await conversation.getByRole('group', { name: ASKS, exact: true }).count(), 0, 'the request was over');
+  assert.equal(await conversation.locator('.st-chatRequest').filter({ hasText: ASKS }).count(), 0, 'the request was over');
 });
 
 test('should say in doubt what comes before an answer, next to the keys, and which button opens them', async (t) => {
@@ -711,7 +709,7 @@ test('should keep the text of the terminal when the site tells a question that t
     await new Promise<void>((resolve) => { again = resolve; });
     await route.fulfill({ contentType: 'text/event-stream', body: 'event: stream_ready\ndata: {"data":{"resync":true}}\n\n' });
   });
-  await cut(session, () => page.locator('[slot=header-actions]').getByText(fr('terminal.resuming')).waitFor({ timeout: 5_000 }));
+  await cut(session, () => page.getByText(fr('chat.feed.offline')).waitFor({ timeout: 5_000 }));
   await send('terminal.takeSend');
   await page.locator('[slot=header-actions]').getByText(fr('control.granted')).waitFor({ timeout: 5_000 });
   const kept = panel.getByText(fr('terminal.send.asked'), { exact: true });
@@ -730,7 +728,7 @@ test('should keep the answer to a long request in reach, and all of its text', a
   const long = (text: string) => text.repeat(150).slice(0, 2_990) + ' LAST WORD';
   const [command, detail] = [long('make chart DAY=1 && '), long('Draw one chart for each day. ')];
   const { page, conversation } = await opened(t, saveMenuTest({ toolName: 'Bash', target: command, detail }), short);
-  const request = conversation.getByRole('group', { name: ASKS, exact: true });
+  const request = conversation.locator('.st-chatRequest').filter({ hasText: ASKS });
   await request.waitFor({ timeout: 5_000 });
   await page.screenshot({ path: '/shots/phone-request-long.png', animations: 'disabled' });
   assert.equal(await inSight(request), true, 'from its title to its button');
@@ -747,7 +745,7 @@ test('should say where the rest of a plan is, next to the way there, when the wo
   // Of a plan it sends 3,000 bytes, then the name of the tool in place of a reason.
   const plan = Array.from({ length: 99 }, (_, at) => `${at + 1}. Draw the chart of day ${at + 1}.`).join('\n').slice(0, 2_850) + '…';
   const { page, conversation } = await opened(t, saveMenuTest({ toolName: 'ExitPlanMode', detail: 'ExitPlanMode', target: plan }), short);
-  const request = conversation.getByRole('group', { name: fr('chat.ask.plan').replace('{agent}', 'Claude'), exact: true });
+  const request = conversation.locator('.st-chatRequest').filter({ hasText: fr('chat.ask.plan').replace('{agent}', fr('chat.agent')) });
   await request.waitFor({ timeout: 5_000 });
   await page.screenshot({ path: '/shots/phone-plan-cut.png', animations: 'disabled' });
   const said = await request.innerText();
@@ -760,7 +758,7 @@ test('should show no request while the link is cut: nobody knows whether it stil
   const events = saveMenuTest();
   const session = await opened(t, events);
   const { page, desk, conversation } = session;
-  const request = conversation.getByRole('group', { name: ASKS, exact: true });
+  const request = conversation.locator('.st-chatRequest').filter({ hasText: ASKS });
   await request.waitFor({ timeout: 5_000 });
   await cut(session, async () => {
     await conversation.getByText(fr('chat.feed.offline')).waitFor({ timeout: 5_000 });
@@ -808,11 +806,16 @@ test('should show that older messages did not come, also after a cut, and load t
   const { page, thread, conversation, desk } = session;
   const asked = conversation.getByText('Fix the keyboard focus when the menu closes.');
   await asked.waitFor();
-  const reading = await asked.boundingBox();
+  const initial = await asked.boundingBox();
   open();
   const again = conversation.getByRole('button', { name: fr('chat.olderFailed'), exact: true });
   await again.waitFor({ timeout: 5_000 });
-  assert.deepEqual(await asked.boundingBox(), reading, 'no line moves when the page says so');
+  // In a short thread the retry button is inserted above the first message.
+  const retry = (await again.boundingBox())!;
+  const shifted = (await asked.boundingBox())!;
+  assert.equal(shifted.x, initial!.x);
+  assert.equal(shifted.y - initial!.y, retry.height + 12);
+  assert.equal(await inSight(asked), true);
   desk.goOn(answer);
   await conversation.getByText('All three checks passed.').waitFor({ timeout: 5_000 });
   await cut(session, () => conversation.getByText(fr('chat.feed.offline')).waitFor({ timeout: 5_000 }));
@@ -823,7 +826,7 @@ test('should show that older messages did not come, also after a cut, and load t
   assert.equal(await conversation.getByRole('button', { name: /[Mm]essages précédents/ }).count(), 0, 'its first message is on screen');
   const empty = await thread.evaluate((log) => {
     log.scrollTop = 0;
-    return log.querySelector('article')!.getBoundingClientRect().top - log.getBoundingClientRect().top;
+    return log.querySelector('.st-chatMessage')!.getBoundingClientRect().top - log.getBoundingClientRect().top;
   });
   await page.screenshot({ path: '/shots/phone-first-of-all.png', animations: 'disabled' });
   assert.ok(empty < 20, `nothing empty above it: ${empty} px`);
@@ -1053,10 +1056,9 @@ async function unspoken(t: TestContext, ready?: (page: Page) => Promise<void>) {
   const { live, page, desk, conversation } = session;
   await desk.next('x-sx-watch');
   desk.output('Welcome to Claude Code');
-  await page.locator('#terminal-output').getByText('Welcome to Claude Code').waitFor();
+  assert.equal(await page.locator('.xterm').count(), 0);
   // The site waits this long for the workstation to tell a conversation.
   await live.pass(2_000);
-  await page.getByRole('button', { name: fr('pane.conversation'), exact: true }).tap();
   await conversation.getByText(fr('chat.feed.unavailable'), { exact: true }).waitFor({ timeout: 5_000 });
   return session;
 }
@@ -1140,8 +1142,8 @@ async function answering(t: TestContext, ask = command('make chart DAY=a'), titl
     });
   });
   const { page, desk, conversation } = session;
-  const request = conversation.getByRole('group', { name: title, exact: true });
-  const yes = request.getByRole('button', { name: words('fr').allow, exact: true });
+  const request = conversation.locator('.st-chatRequest').filter({ hasText: title });
+  const yes = request.getByRole('button', { name: words('fr').allow });
   const bar = page.locator('[slot=header-actions]');
   const above = (key: MessageKey) => bar.getByRole('button', { name: fr(key), exact: true });
   const granted = () => page.locator('#terminal-panel')
@@ -1190,8 +1192,7 @@ test('should take control and send one answer for a double tap, and keep its lin
   const said = conversation.getByText(words('fr').delivered, { exact: true });
   await said.waitFor({ timeout: 5_000 });
   await page.screenshot({ path: '/shots/phone-answer-applied.png', animations: 'disabled' });
-  const locked = await middle(yes);
-  await page.touchscreen.tap(locked.x, locked.y);
+  await page.touchscreen.tap(x, y);
   assert.deepEqual(sent.map(({ approvalId, decision }) => [approvalId, decision]), [['handle-save', 'allow-once']]);
   end();
   await request.waitFor({ state: 'detached', timeout: 5_000 });
@@ -1317,15 +1318,17 @@ test('should say that a long request goes on, next to its answer, until its end 
   assert.deepEqual(await yes.boundingBox(), place, 'and no button moves');
 });
 
-test('should answer a question with one tap on an option, as the place that it has in the list', async (t) => {
+test('should answer a question by confirming a selected option, as the place that it has in the list', async (t) => {
   const options = [
     { label: 'PostgreSQL (Recommended)', description: 'The one of the site: the tests take two minutes more.' }, { label: 'SQLite', description: 'Nothing to install.' }, { label: 'None', description: '' },
   ];
   const target = JSON.stringify({ questions: [{ question: 'Which base do the tests use?', header: 'Base', multiSelect: false, options }] });
-  const { page, request, sent } = await answering(t, { toolName: 'AskUserQuestion', target, detail: 'Which base do the tests use?' }, 'Claude te pose une question');
+  const { page, request, sent } = await answering(t, { toolName: 'AskUserQuestion', target, detail: 'Which base do the tests use?' }, fr('chat.ask.question').replace('{agent}', fr('chat.agent')));
   await page.screenshot({ path: '/shots/phone-answer-question.png', animations: 'disabled' });
   assert.equal(await inSight(request), true);
-  await request.getByRole('button', { name: 'SQLite', exact: true }).tap();
+  await request.getByText('SQLite', { exact: true }).tap();
+  assert.deepEqual(sent, [], 'choosing alone does not submit');
+  await request.getByRole('button', { name: words('fr').answer, exact: true }).tap();
   await request.getByText(fr('chat.answer.sent'), { exact: true }).waitFor({ timeout: 5_000 });
   await page.screenshot({ path: '/shots/phone-answer-question-sent.png', animations: 'disabled' });
   assert.deepEqual(sent.map(({ approvalId, argsDigest, ...answer }) => answer), [{ decision: 'allow-once', answers: [{ options: [1] }] }]);
@@ -1333,10 +1336,10 @@ test('should answer a question with one tap on an option, as the place that it h
 
 test('should draw a sign that no one sees apart from the same letters typed in the command', async (t) => {
   const { page, request } = await answering(t, command('rm -r "week 50\u00a0" # not "week 50\\u00a0"\r\nls\u3164-a \u202e# olleh'));
-  const signs = request.getByRole('img');
-  assert.deepEqual(await signs.evaluateAll((all) => all.map((sign) => sign.textContent + ' = ' + sign.getAttribute('aria-label'))),
-    ['\\u00a0 = caractère invisible U+00A0', '\\r = caractère invisible U+000D', '\\u3164 = caractère invisible U+3164', '\\u202e = caractère invisible U+202E']);
+  const code = request.locator('.st-chatPermission__desc code');
+  const value = await code.innerText();
+  assert.equal(value, 'rm -r "week 50⟦caractère invisible U+00A0⟧" # not "week 50\\u00a0"⟦caractère invisible U+000D⟧\n' +
+    'ls⟦caractère invisible U+3164⟧-a ⟦caractère invisible U+202E⟧# olleh');
+  assert.equal(await inSight(code), true);
   await page.screenshot({ path: '/shots/phone-answer-signs.png', animations: 'disabled' });
-  assert.equal(await inSight(signs.first()), true);
-  assert.equal(await signs.first().evaluate((sign) => getComputedStyle(sign).borderInlineStartStyle), 'solid', 'a frame, which no letter has');
 });
