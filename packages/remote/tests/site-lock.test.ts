@@ -6,7 +6,7 @@ import { RemoteBroker } from '../src/broker/broker.ts';
 import type { BrowserFrame, TrunkFrame } from '../src/broker/protocol.ts';
 import { InMemoryControlStateStore } from '../src/server/control-state-store.ts';
 import type { RecoveryOp } from '../src/ports/remote.ts';
-import { mountRemote } from '../src/ui/catalogue/index.ts';
+import { mountWithTerminal } from './fixtures/ui/standalone.ts';
 import { messages } from '../src/ui/i18n/messages.ts';
 import type { MessageKey } from '../src/ui/i18n/messages.ts';
 import { attachment, b64, Clock, Socket, terminal } from './fixtures/broker/scenario.ts';
@@ -93,7 +93,7 @@ function page(t: TestContext, site: ReturnType<typeof start>) {
   const queue: (() => void)[] = [];
   const retries: (() => void)[] = [];
   const now = { site, cut() {}, asked: [] as string[] };
-  const app = mountRemote(f.root, {
+  const app = mountWithTerminal(f.root, {
     terminal: f.terminal, autoReconnect: true, fetchImpl: async () => new Response(null, { status: 404 }),
     schedule(_delay, retry) { retries.push(retry); return () => { retries.length = 0; }; },
     connect(handlers) {
@@ -115,7 +115,7 @@ function page(t: TestContext, site: ReturnType<typeof start>) {
   });
   t.after(async () => { app.dispose(); await f.window.happyDOM.close(); });
   const pump = () => { for (let next = queue.shift(); next; next = queue.shift()) next(); };
-  const bar = f.root.querySelector<HTMLElement>('[slot=header-actions]')!;
+  const bar = () => f.root.querySelector<HTMLElement>('#terminal-panel')!;
   return {
     ...f, now, pump,
     opens() { openConversation(f.root, NAME).click(); pump(); },
@@ -123,9 +123,9 @@ function page(t: TestContext, site: ReturnType<typeof start>) {
     /** The line of the list, above the rows that the site does not confirm. */
     list: () => f.root.querySelector<HTMLElement>('[slot=side-pane] [role=status]')?.textContent ?? '',
     shown: () => ({
-      status: bar.querySelector('[role=status]')!.textContent!.split(' · ')[0],
+      status: bar().querySelector('[role=status]')!.textContent!.split(' · ')[0],
       text: Buffer.concat(f.surfaces.at(-1)!.chunks).toString(),
-      open: [...bar.querySelectorAll<HTMLButtonElement>(':scope > .st-filterBar button')]
+      open: [...bar().querySelectorAll<HTMLButtonElement>('section > .st-filterBar button')]
         .filter((node) => !node.closest('[hidden]') && !node.disabled).map((node) => node.textContent),
     }),
   };

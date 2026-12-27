@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
-import { mountRemote } from '../src/ui/catalogue/index.ts';
+import { mountWithTerminal } from './fixtures/ui/standalone.ts';
 import { messages } from '../src/ui/i18n/messages.ts';
 import { address, browserFixture, button, openConversation, opened, snapshotEnd, snapshotPart, work } from './fixtures/ui/browser.ts';
 
 function openSession(t: TestContext) {
   const fixture = browserFixture();
-  const app = mountRemote(fixture.root, fixture);
+  const app = mountWithTerminal(fixture.root, fixture);
   t.after(async () => { app.dispose(); await fixture.window.happyDOM.close(); });
   let popups = 0;
   Object.defineProperty(fixture.window, 'open', { value() { popups++; return null; } });
