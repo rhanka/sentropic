@@ -26,9 +26,9 @@
     try { localStorage.setItem('colorMode', next); } catch { /* this page only */ }
   }
 
-  let language: ReturnType<typeof BarControl> | undefined;
-  let account: ReturnType<typeof BarControl> | undefined;
-  let drawer: ReturnType<typeof PhoneDrawer> | undefined;
+  let language = $state.raw<ReturnType<typeof BarControl>>();
+  let account = $state.raw<ReturnType<typeof BarControl>>();
+  let drawer = $state.raw<ReturnType<typeof PhoneDrawer>>();
   export function closeMenus() {
     for (const control of [drawer, account, language]) control?.close(false);
   }
@@ -44,7 +44,9 @@
   const namedAccountLabel = $derived(accountName
     ? product === 'Remote' ? t('Compte', 'Account') : t(`Compte de ${accountName}`, `Account for ${accountName}`)
     : t('Se connecter', 'Sign in'));
-  const initials = $derived(accountName && deriveInitials(accountName.split('@')[0]));
+  const initials = $derived(accountName && deriveInitials(
+    product === 'Remote' ? accountName.split('@')[0].replace(/[^\p{L}\p{N}]+/gu, ' ') : accountName.split('@')[0]
+  ));
   const accountItems = $derived<HeaderAction[]>(accountName
     ? [
         ...(onStop ? [{ value: 'stop', label: t('Couper Remote', 'Disconnect Remote'), icon: Power,

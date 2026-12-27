@@ -2,6 +2,8 @@ import { flushSync, mount, unmount } from 'svelte';
 import { localeOf } from '../i18n/text.ts';
 import Shell from './Shell.svelte';
 
+export { flushSync };
+
 /** One client root per authenticated account. No connection is opened before the slots exist. */
 export function mountShell(target: HTMLElement) {
   target.replaceChildren();

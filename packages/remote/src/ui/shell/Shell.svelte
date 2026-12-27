@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { flushSync } from 'svelte';
+  import { flushSync, untrack } from 'svelte';
   import { Layers, ListChecks, Search } from '@lucide/svelte';
   import { NavRail, PaneSign } from '@sentropic/design-system-svelte';
   import type { Navigation, Shortcut } from './Shell.svelte.js';
@@ -12,15 +12,15 @@
   import type { Locale } from '../i18n/text.ts';
 
   let { initialLocale }: { initialLocale: Locale } = $props();
-  let locale = $state<Locale>(initialLocale);
+  let locale = $state<Locale>(untrack(() => initialLocale));
   let bar = $state.raw<SharedHeaderProps>();
-  let controls: HeaderControls | undefined;
+  let controls = $state.raw<HeaderControls>();
   export function header() { return controls; }
   export function setHeader(props: SharedHeaderProps) {
     flushSync(() => { bar = props; });
   }
   let navigation = $state.raw<Navigation>();
-  let rail: ReturnType<typeof NavRail> | undefined;
+  let rail = $state.raw<ReturnType<typeof NavRail>>();
   export function navigate(next: Navigation) {
     if (navigation && navigation.drawer === next.drawer && navigation.rail === next.rail &&
         navigation.waiting === next.waiting && navigation.portfolios === next.portfolios) return;
@@ -34,7 +34,7 @@
       indicator: navigation.waiting, onclick: () => navigation?.show('activity') },
   ] : []);
   let pane = $state.raw<PortfolioPaneProps>();
-  let panel: ReturnType<typeof PortfolioPane> | undefined;
+  let panel = $state.raw<ReturnType<typeof PortfolioPane>>();
   let sections = $state(['portfolios', 'activity']);
   let list: HTMLElement;
   let nodes: HTMLDivElement;

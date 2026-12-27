@@ -13,7 +13,8 @@
   let trigger = $state<HTMLButtonElement | null>(null);
   let open = $state(false);
 
-  let panel: HTMLDivElement;
+  let panel = $state.raw<HTMLDivElement>();
+  const indicatorId = $props.id();
   export function close(restore = true) {
     if (!open) return false;
     open = false;
@@ -30,6 +31,22 @@
   function outside(event: Event) {
     if (open && service.panelId && !trigger?.parentElement?.contains(event.target as Node)) close(false);
   }
+
+  $effect(() => {
+    if (!open || !trigger || !service.panelId) return;
+    const owner = trigger.ownerDocument;
+    function escape(event: KeyboardEvent) {
+      if (event.key === 'Escape') close();
+    }
+    owner.addEventListener('keydown', escape, true);
+    owner.addEventListener('pointerdown', outside);
+    owner.addEventListener('focusin', outside);
+    return () => {
+      owner.removeEventListener('keydown', escape, true);
+      owner.removeEventListener('pointerdown', outside);
+      owner.removeEventListener('focusin', outside);
+    };
+  });
 
   function select(value: string) {
     const item = service.items?.find(item => item.value === value);
@@ -49,17 +66,15 @@
 </script>
 
 <svelte:window onkeydowncapture={event => {
-  if (open && event.key === 'Escape') close();
+  if (!service.panelId && open && event.key === 'Escape') close();
 }} />
-
-<svelte:document onpointerdown={outside} onfocusin={outside} />
 
 <span class="bar-control">
   <button type="button" bind:this={trigger} class="site-control"
     class:wide={!!service.count || !!service.text} class:language={!!service.text}
     title={service.label} aria-label={service.accessibleName ?? service.label}
     aria-controls={service.panelId}
-    aria-description={service.indicator}
+    aria-describedby={service.indicator ? indicatorId : undefined}
     aria-haspopup={service.items && !service.panelId ? 'menu' : service.popup}
     aria-expanded={service.items ? open : service.expanded}
     onkeydown={navigate}
@@ -74,7 +89,7 @@
     {:else}
       <service.icon size={service.size ?? 16} aria-hidden="true" />
     {/if}
-    {#if service.indicator}<span class="indicator" aria-hidden="true"></span>{/if}
+    {#if service.indicator}<span class="indicator" aria-hidden="true"></span><span hidden id={indicatorId}>{service.indicator}</span>{/if}
     {#if service.count}<span aria-hidden="true" data-count>{service.count}</span>{/if}
     {#if service.text}
       <span aria-hidden="true">{service.text}</span>
@@ -95,7 +110,7 @@
             if (!action.keepOpen) close();
             action.onclick();
           }}>
-          {#if typeof action.icon === 'function'}<action.icon size={16} aria-hidden="true" />{/if}
+          {#if typeof action.icon === 'function'}<span aria-hidden="true"><action.icon size={16} /></span>{/if}
           {action.label}
         </button>
       {/each}
