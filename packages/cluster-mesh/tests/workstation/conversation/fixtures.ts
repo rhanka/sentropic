@@ -1,5 +1,6 @@
 /** Synthetic transcripts only. The record shapes follow Claude Code 2.1.357. */
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { appendFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach } from 'vitest';
@@ -7,8 +8,18 @@ import { afterEach } from 'vitest';
 export const SESSION = '11111111-2222-4333-8444-555555555555';
 export const aiTitle = (aiTitle: string, sessionId = SESSION) =>
   JSON.stringify({ type: 'ai-title', aiTitle, sessionId }) + '\n';
-export const sample = (text: string, more = {}) => ({
-  v: 1, source: 'claude-code', session: SESSION, prompt: 'prompt-1', step: 0, attempt: 0, block: 0, text, ...more,
+export const fixtureGrant = createHash('sha256').update('fixture').digest('hex');
+export const fixtureSource = { pid: 4242, procStart: '777', cwd: '/work', sessionId: SESSION,
+  transcript: { path: '/synthetic/' + SESSION + '.jsonl', dev: 1, ino: 2, birthtimeNs: '1700000000123456789' } };
+export function liveProof(claude?: FakeClaude) {
+  const transcriptPath = claude?.path ?? fixtureSource.transcript.path;
+  const { dev, ino, birthtimeNs } = claude ? lstatSync(transcriptPath, { bigint: true }) : fixtureSource.transcript;
+  const grant = claude ? readFileSync(join(claude.env.HOME, '.config', 'sentropic', 'live-text', SESSION + '.want'),
+    'utf8').slice(0, 64) : fixtureGrant;
+  return { pid: 4242, procStart: '777', transcriptPath, fileKey: [dev, ino, birthtimeNs].join(':'), grant };
+}
+export const sample = (text: string, more = {}, claude?: FakeClaude) => ({
+  v: 1, source: 'claude-code', session: SESSION, ...liveProof(claude), prompt: 'prompt-1', step: 0, attempt: 0, block: 0, text, ...more,
 } as const);
 const folders: string[] = [];
 afterEach(() => { for (const folder of folders.splice(0)) rmSync(folder, { recursive: true, force: true }); });

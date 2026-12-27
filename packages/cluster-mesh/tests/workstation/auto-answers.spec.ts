@@ -9,7 +9,7 @@ import { disableRemoteModule } from '../../src/workstation/local/remote-module.j
 import { automaticStartEnabled } from '../../src/workstation/local/remote-setting.js';
 import { nativeCatalogueSid } from '../../src/workstation/local/h2a/runtime/remote-agent/wire-ids.js';
 import { shared, until } from './conversation/broker.js';
-import { SESSION, user } from './conversation/fixtures.js';
+import { liveProof, SESSION, user } from './conversation/fixtures.js';
 
 const { cards, answers: [{ record: tap }] } =
   JSON.parse(readFileSync(new URL('../fixtures/ANSWER-EXAMPLES.json', import.meta.url), 'utf8'));
@@ -36,7 +36,7 @@ async function cameBack(returned: 'same' | 'moved' | 'renamed' = 'same') {
   const answer = `${base}.${tap.requestId}.answer`;
   const taken = `${base}.${tap.requestId}.taken`;
   const refresh = () => {
-    writeFileSync(base + '.part', JSON.stringify({ ...cards.bash.ask, pid: claude.pid, session: SESSION, since: at, at: Date.now() }),
+    writeFileSync(base + '.part', JSON.stringify({ ...cards.bash.ask, ...liveProof(claude), session: SESSION, since: at, at: Date.now() }),
       { mode: 0o600 });
     renameSync(base + '.part', base + '.ask');
   };
