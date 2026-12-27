@@ -2,6 +2,9 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { test, type TestContext } from 'node:test';
 import { encodeAnchor, FRAME_PROTOCOL } from '@sentropic/design-system-review-core';
+import { createAnnotationRevision, createCommentRevision, createThreadStructureRevision } from '@sentropic/comments';
+import { validateD1Creation, BODY_CODEC, ATTRIBUTION } from '../server/comments/validate-d12.ts';
+import { COMMENTS_CAPACITY } from '../server/comments/comments.ts';
 import { chromium, type Browser } from 'playwright-core';
 import { rawCsp } from '../server/router.ts';
 import { createShell } from '../shell/svelte/host.ts';
@@ -1267,6 +1270,104 @@ test('coincident threads have distinct pins and only the current selection is ou
     assert.equal(await page.locator('.review-tools [aria-pressed=true]').count(),1);
     assert.equal(await page.locator('.summary').count(),2);
   }
+});
+
+// Set PAGES_ROLLBACK_ROOT to a built, unmodified apps/pages at sentropic-apps
+// 21fef8969c (#145 + #146). Ordinary runs exercise the same round trip locally.
+test('reader rollback retains both the published block and the detailed drawing', async t => {
+  const previous = process.env.PAGES_ROLLBACK_ROOT;
+  const live = previous ? await import(previous + '/server/comments/validate-d12.ts') : {validateD1Creation};
+  const {page} = await openCommentsProbe(t,{anchor:'aid',lifecycle:'open',selection:true});
+  const annotations: ReturnType<typeof createAnnotationRevision>[] = [];
+  const threads: ReturnType<typeof createThreadStructureRevision>[] = [];
+  const comments: ReturnType<typeof createCommentRevision>[] = [];
+  const ctx = {scope:polishScope, pageId:id, releaseId:id};
+  const reader = {
+    readAnnotationHead:(key:string) => annotations.find(a=>a.annotationId===key) ?? null,
+    readThreadHead:(key:string) => threads.find(a=>a.threadId===key) ?? null,
+  };
+  let rolledBack = false;
+  if (previous) await page.route('**/shell.{js,css}', async route => {
+    if (!rolledBack) return route.fallback();
+    const path = new URL(route.request().url()).pathname;
+    return route.fulfill({body:await readFile(previous+'/dist'+path),
+      contentType:path.endsWith('.js') ? 'text/javascript' : 'text/css'});
+  });
+  await page.route('**/api/comments/**', async route => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname;
+    if (path.endsWith('/context')) return route.fulfill({json:{
+      ...ctx, principal:'camille',canComment:true,lifecycle:true,bodyCodec:BODY_CODEC,attribution:ATTRIBUTION,
+      resource:{scope:polishScope,namespace:'artifacts',kind:'artifact',id},
+    }});
+    if (request.method()==='POST') {
+      const {content,scope} = request.postDataJSON();
+      const kind = path.endsWith('/annotations') ? 'annotation' : path.endsWith('/threads') ? 'thread' : 'comment';
+      for (const validate of [validateD1Creation, live.validateD1Creation]) {
+        await validate(kind,content,ctx,undefined,reader);
+      }
+      const input = {...content,scope,provenance:{...content.provenance,
+        registration:{principal:'camille',registeredAt:Date.now()}}};
+      const record = kind==='annotation' ? createAnnotationRevision(null,input,COMMENTS_CAPACITY)
+        : kind==='thread' ? createThreadStructureRevision(null,input,COMMENTS_CAPACITY)
+        : createCommentRevision(null,input,COMMENTS_CAPACITY);
+      if (record.kind==='annotation-revision') annotations.push(record);
+      if (record.kind==='thread-structure-revision') threads.push(record);
+      if (record.kind==='comment-revision') comments.push(record);
+      return route.fulfill({json:record});
+    }
+    if (path.endsWith('/threads/by-resource')) return route.fulfill({json:{records:[...annotations,...threads],nextCursor:null}});
+    if (path.endsWith('/comments')) return route.fulfill({json:{
+      records:comments.filter(c=>path.endsWith('/'+c.threadId+'/comments')), nextCursor:null,
+    }});
+    return route.fallback();
+  });
+  const frame = page.frameLocator('.published-page');
+  const pins = page.locator('button.st-review-pin');
+  await page.reload();
+  await addFromBar(page);
+  await page.getByRole('button',{name:'Rectangle'}).click();
+  const rect = await frame.getByText('Activity').boundingBox();
+  assert.ok(rect);
+  await page.mouse.move(rect.x+2,rect.y+1);
+  await page.mouse.down();
+  await page.mouse.move(rect.x+rect.width-2,rect.y+rect.height-1,{steps:4});
+  await page.mouse.up();
+  const draft = page.getByRole('dialog').getByRole('textbox');
+  await draft.fill('Before rollback');
+  await draft.press('Control+Enter');
+  await pins.first().waitFor();
+  const original = JSON.stringify(annotations[0]);
+  assert.equal(annotations[0].body.text,'pin');
+  assert.match(annotations[0].visualAnchors[0].shapeId,/^pin:1:/);
+
+  rolledBack = true;
+  await page.reload();
+  await pins.first().click();
+  await page.getByText('Before rollback',{exact:true}).first().waitFor();
+  await page.reload();
+  await pins.first().waitFor();
+  if (previous) await page.getByRole('button',{name:'Ajouter un commentaire'}).click();
+  else await addFromBar(page);
+  await frame.getByText('Intro paragraph').click();
+  await draft.fill('During rollback');
+  await draft.press('Control+Enter');
+  await pins.nth(1).waitFor();
+  assert.equal(annotations[1].body.text,'pin');
+  if (previous) assert.equal(annotations[1].visualAnchors[0].shapeId,'pick');
+
+  rolledBack = false;
+  await page.reload();
+  await pins.nth(1).waitFor();
+  assert.equal(await pins.count(),2);
+  await pins.nth(1).click();
+  await page.getByText('During rollback',{exact:true}).waitFor();
+  await pins.first().click();
+  await page.getByText('Before rollback',{exact:true}).waitFor();
+  await page.locator('.review-marks polygon').waitFor();
+  await page.locator('.anchor summary').click();
+  await page.locator('.anchor canvas').waitFor();
+  assert.equal(JSON.stringify(annotations[0]),original);
 });
 
 test('a drawing that only grazes empty cell padding excludes that cell', async t => {
