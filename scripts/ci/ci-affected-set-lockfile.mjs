@@ -4,6 +4,7 @@
 // package-lock.json diff back to the workspaces concerned by walking the
 // lockfile's own dependency graph upwards. Node only, zero Python.
 import { DEPENDENCY_FIELDS } from './ci-affected-set-graph.mjs';
+import { isDeepStrictEqual } from 'node:util';
 
 // Root manifest diff: root overrides / dependencies / devDependencies / peer /
 // optional changes affect every workspace => select everything. A `workspaces`
@@ -30,7 +31,7 @@ export function rootManifestAffected(baseManifest, headManifest) {
 // their resolved workspace directory. Root-level dependency fields
 // (overrides, devDependencies, ...) changing => select everything. A changed
 // entry that reaches no workspace => select everything.
-export function lockfileAffected(baseLock, headLock, graph) {
+export function lockfileAffected(baseLock, headLock, graph, { workspaceEntryOnly = false } = {}) {
   if (baseLock === null || headLock === null) {
     throw new Error('lockfile missing on base or head');
   }
@@ -38,6 +39,14 @@ export function lockfileAffected(baseLock, headLock, graph) {
   const headPackages = headLock.packages ?? {};
   const baseRoot = basePackages[''] ?? {};
   const headRoot = headPackages[''] ?? {};
+  if (workspaceEntryOnly) {
+    const { packages: before, ...baseMetadata } = baseLock;
+    const { packages: after, ...headMetadata } = headLock;
+    if (!before || !after || !isDeepStrictEqual(baseMetadata, headMetadata)
+      || !isDeepStrictEqual(before[''], after[''])) {
+      return { all: true, workspaces: new Set(), reason: 'root lock metadata changed or is missing' };
+    }
+  }
   for (const field of ['overrides', 'devDependencies', 'dependencies', 'peerDependencies', 'optionalDependencies']) {
     if (JSON.stringify(baseRoot[field] ?? null) !== JSON.stringify(headRoot[field] ?? null)) {
       return { all: true, workspaces: new Set(), reason: `root ${field} changed` };
@@ -98,6 +107,10 @@ export function lockfileAffected(baseLock, headLock, graph) {
   for (const key of keys) {
     if (key === '') continue;
     if (JSON.stringify(basePackages[key] ?? null) === JSON.stringify(headPackages[key] ?? null)) continue;
+    if (workspaceEntryOnly && (!workspaceKeys.has(key) || !basePackages[key] || !headPackages[key]
+      || basePackages[key].link || headPackages[key].link)) {
+      return { all: true, workspaces: new Set(), reason: `not an existing workspace lock entry: ${key}` };
+    }
     // Walk upwards from the changed entry to every workspace entry that
     // transitively consumes it. Workspace-to-workspace propagation beyond
     // the first workspace is handled by the manifest graph (affectedClosure).
@@ -111,7 +124,9 @@ export function lockfileAffected(baseLock, headLock, graph) {
       seen.add(current);
       if (workspaceKeys.has(current)) {
         reachedWorkspaces.add(current);
-        continue;
+        // The stricter consumer check also follows base lock consumers past
+        // the workspace boundary, even if an edge disappeared in head.
+        if (!workspaceEntryOnly) continue;
       }
       for (const consumer of consumersOf(current)) {
         if (!seen.has(consumer)) queue.push(consumer);

@@ -16,6 +16,7 @@
 ## Branch Scope Boundaries (MANDATORY)
 
 - **Allowed Paths (implementation scope)**:
+  - [x] `scripts/ci/**`, `.h2a/REPORT-CI-LOCK.md` under BR1384-EX1.
   - `packages/auth-hono/src/site-login/router.ts`, `packages/auth-hono/src/site-login/types.ts`, `packages/auth-hono/tests/site-login-logout.spec.ts`
   - `packages/auth-hono/README.md`, `packages/auth-hono/CHANGELOG.md`, `.h2a/REPORT-RESTRICTION-READ.md`
   - `packages/auth-hono/tests/site-login-step-up.spec.ts`, `packages/auth-hono/tests/site-login-postgres-revocation.spec.ts`, `packages/auth-hono/tests/site-login-package.spec.ts`, `.h2a/REPORT-AUTH-FIX0198.md`
@@ -49,6 +50,8 @@
   - Record reason, impact and rollback in the feedback loop before expanding the scope.
 
 ## Feedback Loop
+
+- [x] `BR1384-EX1` — Repair consumer-contract classification for validated standalone locks and the Remote-only workspace lock entry. Impact covers CI scripts, their tests and the verification report. Revert the classifier and guard changes with their regressions to roll back.
 
 - [x] `BR1375-EX1` — Share lot: extend the listed remote-agent files and add the capture launcher and owner verifier. The local consent and native owner checks run before conversation reads or publication. Revert the Share lot together to restore the prior grant format.
 - [x] `BR1375-EX2` — Integration lot: include cluster-mesh assets, package surfaces, versions, consumer fixture pins, locks and the Remote protocol text. Revert the package changes together to restore the 0.53.0 candidate.
@@ -85,6 +88,11 @@
 - [ ] Perform UAT on the integrated branch at the commit under qualification.
 
 ## Plan / Todo (lot-based)
+
+- [x] **PR 1384 — Consumer lock classification**
+  - [x] Verify branch and reproduce the lock classification failure.
+  - [x] Cover owning validation and full-selection cases in the existing CI suites.
+  - [x] Verify dispatch for the real PR range and record results.
 
 - [ ] **Auth-hono 0.19.8 — Restriction-only session reads**
   - [x] Add and document restriction-only reads on `feat/auth-hono-revocation-store`.

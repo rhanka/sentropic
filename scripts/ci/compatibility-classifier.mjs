@@ -5,6 +5,8 @@
 // full blocking integration downstream; this module never invents coverage.
 // Runs behind root Make targets in $(LLM_MESH_NODE_IMAGE); never on the host.
 import fs from 'node:fs';
+import { affectedClosure } from './ci-affected-set-graph.mjs';
+import { lockfileAffected } from './ci-affected-set-lockfile.mjs';
 import {
   classifyDependencyValue,
   dependencyFloor,
@@ -45,6 +47,9 @@ const knownLibrarySlugs = (boundaries) => new Set(
   (boundaries?.components ?? []).filter((row) => row.kind === 'library').map((row) => row.slug),
 );
 
+const validatesLock = (boundaries, slug, lock) => boundaries.components.some((row) =>
+  row.slug === slug && row.kind === 'library' && row.validation && row.validationLocks?.includes(lock));
+
 const isOwnedPrivateLibrary = (slug, published, candidate, boundaries) => {
   if (published?.private !== true || candidate?.private !== true) return false;
   const component = boundaries?.components?.find((row) => row.slug === slug);
@@ -52,15 +57,16 @@ const isOwnedPrivateLibrary = (slug, published, candidate, boundaries) => {
   return !(boundaries.boundaries ?? []).some((row) => row.package === slug);
 };
 
-export function isPackageSupportFile(file, slug = null) {
+export function isPackageSupportFile(file, slug = null, boundaries = defaultBoundaries()) {
   if (typeof file !== 'string') return false;
   const match = file.match(/^packages\/([^/]+)\/(.+)$/);
   if (!match) return false;
   if (slug !== null && match[1] !== slug) return false;
-  return SUPPORT_REST(match[2], match[1]);
+  return SUPPORT_REST(match[2], match[1])
+    || (match[2] === 'package-lock.json' && validatesLock(boundaries, match[1], 'standalone'));
 }
 
-export function classifyFileArea(file, knownPackages = null) {
+export function classifyFileArea(file, knownPackages = null, boundaries = defaultBoundaries()) {
   if (typeof file !== 'string' || file.length === 0) return 'unknown';
   if (file.endsWith('.md') || file === 'LICENSE' || file.startsWith('.track/')) return 'unrelated';
   if (file === 'package.json' || file === 'package-lock.json') return 'root-lock';
@@ -87,8 +93,8 @@ export function classifyFileArea(file, knownPackages = null) {
   if (DOC.test(rest)) return 'package-doc';
   const known = knownPackages instanceof Set
     ? knownPackages
-    : Array.isArray(knownPackages) ? new Set(knownPackages) : knownLibrarySlugs(defaultBoundaries());
-  if (known.has(slug) && SUPPORT_REST(rest, slug)) return 'package-support';
+    : Array.isArray(knownPackages) ? new Set(knownPackages) : knownLibrarySlugs(boundaries);
+  if (known.has(slug) && isPackageSupportFile(file, slug, boundaries)) return 'package-support';
   return 'unknown';
 }
 
@@ -131,14 +137,14 @@ const manifestPaths = (slug, scope) => scope === 'application'
   ? [`${slug}/package.json`, `apps/${slug}/package.json`]
   : [`packages/${slug}/package.json`];
 
-export function classifyPackageChange({ slug, scope = 'library', files = [], published = null, candidate = null, semver = loadSemver(), boundaries = null } = {}) {
+export function classifyPackageChange({ slug, scope = 'library', files = [], published = null, candidate = null, semver = loadSemver(), boundaries = defaultBoundaries() } = {}) {
   if (!isPlainObject(published) || !isPlainObject(candidate)) {
     return { kind: 'unknown', reasons: [`${slug}: missing manifest evidence`] };
   }
   const manifests = manifestPaths(slug, scope);
   const owned = files.filter((file) => manifests.includes(file)
     || file.startsWith(`packages/${slug}/src/`)
-    || isPackageSupportFile(file, slug));
+    || isPackageSupportFile(file, slug, boundaries));
   if (scope === 'application') {
     const appRoots = [`${slug}/src/`, `apps/${slug}/src/`];
     if (files.some((file) => appRoots.some((root) => file.startsWith(root)))) {
@@ -156,7 +162,7 @@ export function classifyPackageChange({ slug, scope = 'library', files = [], pub
   if (!srcChanged && !manifestChanged) return { kind: 'internal-fix', reasons: [`${slug}: no functional change`] };
   // A private standalone library with zero consumer edges and an owning
   // validation is never published to npm, so edits do not require a semver bump.
-  if (isOwnedPrivateLibrary(slug, published, candidate, boundaries ?? defaultBoundaries())) {
+  if (isOwnedPrivateLibrary(slug, published, candidate, boundaries)) {
     return { kind: 'internal-fix', reasons: [`${slug}: private package with owning validation and zero consumer edges`] };
   }
   const bump = bumpKind(published, candidate, semver);
@@ -172,13 +178,25 @@ export function classifyPackageChange({ slug, scope = 'library', files = [], pub
   return { kind, reasons };
 }
 
-export function classifyCompatibility({ files = [], packages = [], semver = loadSemver(), boundaries = null } = {}) {
+function scopedRootLockOwner({ base, head, graph }, packages, boundaries) {
+  if (!isPlainObject(base?.packages) || !isPlainObject(head?.packages) || !graph) return null;
+  const affected = lockfileAffected(base, head, graph, { workspaceEntryOnly: true });
+  if (affected.all || affected.workspaces.size !== 1) return null;
+  const [dir] = affected.workspaces;
+  if (affectedClosure(graph, affected.workspaces).size !== 1) return null;
+  const owner = packages.find(({ slug }) => dir === `packages/${slug}`);
+  return owner && validatesLock(boundaries, owner.slug, 'root')
+    && isOwnedPrivateLibrary(owner.slug, owner.published, owner.candidate, boundaries)
+    ? owner.slug : null;
+}
+
+export function classifyCompatibility({ files = [], packages = [], semver = loadSemver(), boundaries = null, rootLock = null } = {}) {
   if (!Array.isArray(files) || files.length === 0) {
     return { kind: 'unknown', reasons: ['missing file evidence: changed file list is required'] };
   }
   const resolvedBoundaries = boundaries ?? defaultBoundaries();
   const known = knownLibrarySlugs(resolvedBoundaries);
-  const areas = files.map((file) => classifyFileArea(file, known));
+  const areas = files.map((file) => classifyFileArea(file, known, resolvedBoundaries));
   const strange = files.filter((file, index) => areas[index] === 'unknown');
   if (strange.length > 0) {
     return { kind: 'unknown', reasons: strange.map((file) => `unrecognized change area: ${file}`) };
@@ -191,8 +209,28 @@ export function classifyCompatibility({ files = [], packages = [], semver = load
   if (areas.includes('runtime-security') || (areas.includes('deployment') && !deploymentOnly)) {
     kinds.push({ kind: 'runtime-security', reasons: ['runtime, security, e2e, host, or mixed deployment change'] });
   }
-  if (areas.includes('root-lock') || areas.includes('toolchain')) {
+  let rootLockOwner = rootLock && files.includes('package-lock.json')
+    ? scopedRootLockOwner(rootLock, packages, resolvedBoundaries) : null;
+  if (rootLockOwner && files.some((file, index) => file !== 'package-lock.json'
+    && !['unrelated', 'package-doc'].includes(areas[index])
+    && !file.startsWith(`packages/${rootLockOwner}/`))) {
+    rootLockOwner = null;
+  }
+  const standaloneLockChanged = files.some((file, index) =>
+    areas[index] === 'package-support' && /^packages\/[^/]+\/package-lock\.json$/.test(file));
+  const mixedStandaloneLock = standaloneLockChanged && files.some((file, index) => {
+    const slug = /^packages\/([^/]+)\//.exec(file)?.[1];
+    return areas[index] === 'ui' || areas[index] === 'shared-asset'
+      || (slug && !known.has(slug) && areas[index] !== 'unrelated' && areas[index] !== 'package-doc');
+  });
+  if (areas.includes('toolchain') || (areas.includes('root-lock') && !rootLockOwner)) {
     kinds.push({ kind: 'root-lock-toolchain', reasons: ['root lock, toolchain, image input, or workflow change'] });
+  }
+  if (mixedStandaloneLock) {
+    kinds.push({ kind: 'root-lock-toolchain', reasons: ['standalone lock mixed with application or unregistered package changes'] });
+  }
+  if (rootLockOwner) {
+    kinds.push({ kind: 'internal-fix', reasons: [`root lock change confined to ${rootLockOwner}'s workspace entry`] });
   }
   for (const entry of packages) kinds.push(classifyPackageChange({ ...entry, files, semver, boundaries: resolvedBoundaries }));
   if (deploymentOnly && kinds.every((entry) => entry.kind === 'internal-fix')) {
@@ -211,7 +249,8 @@ export function classifyCompatibility({ files = [], packages = [], semver = load
   if (winner.kind === 'internal-fix' && uiConfined) {
     return { kind: 'ui-only', reasons: ['functional changes confined to ui/'] };
   }
-  return { kind: winner.kind, reasons: kinds.flatMap((row) => row.reasons) };
+  return { kind: winner.kind, reasons: kinds.flatMap((row) => row.reasons),
+    ...(rootLockOwner ? { rootLockOwner } : {}) };
 }
 
 if (process.argv[1] && import.meta.url.endsWith('/compatibility-classifier.mjs') && process.argv.includes('--check')) {
