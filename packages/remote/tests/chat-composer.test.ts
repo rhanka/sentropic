@@ -13,22 +13,26 @@ import { saveMenuTest, tape, menuReview } from './fixtures/ui/tape.ts';
 
 const says = (key: keyof typeof messages) => messages[key].en;
 const nameOf = (node: Element) => node.getAttribute('aria-label');
+const iconOf = (node: HTMLButtonElement) => node.dataset.icon ??
+  (node.querySelector('svg rect') ? 'stop' : node.querySelector('svg path') ? 'send' : '');
 /** A turn that goes on. */
 const working = () => { const turn = tape('go'); turn.user('Check the menu focus.'); turn.words('I am reading the file.'); return turn; };
 
 test('one tap takes control and writes in the terminal, where this session is answered', async (t) => {
   const { field, main, write, hint, grant, typed, applied, site, socket, root } = await conversation(t, { story: menuReview() });
   assert.deepEqual([field.disabled, nameOf(main()), main().disabled], [false, says('chat.send'), true], 'nothing to send yet');
-  const thread = root.querySelector('st-chat-thread')!;
-  const ends = t.mock.method(thread, 'scrollToLatest').mock;
+  const thread = root.querySelector<HTMLElement>('#conversation [role=log]')!;
+  Object.defineProperty(thread, 'scrollHeight', { configurable: true, value: 800 });
+  thread.scrollTop = 120;
   write('Now the month');
   main().focus();
   main().click();
+  await Promise.resolve();
   assert.equal(nameOf(main()), says('chat.sending'));
   assert.equal(socket.sent.filter((record) => record.t === 'term.ctl').length, 1);
-  assert.equal(ends.callCount(), 0);
+  assert.equal(thread.scrollTop, 120);
   grant();
-  assert.deepEqual([typed(), field.value, ends.callCount()], [['Now the month'], 'Now the month', 1], 'who writes reads the answer');
+  assert.deepEqual([typed(), field.value, thread.scrollTop], [['Now the month'], 'Now the month', 800], 'who writes reads the answer');
   await applied(1);
   await applied(2);
   assert.deepEqual([typed(), field.value, hint()], [['Now the month', '\r'], '', says('chat.applied')]);
@@ -38,12 +42,14 @@ test('one tap takes control and writes in the terminal, where this session is an
   assert.equal(main().textContent, '', 'an arrow says it');
 });
 
-test('the field says who reads it, as the list names them', async (t) => {
+test('the input has a stable accessible name without leaking the host provider', async (t) => {
   const { field, socket, wait } = await conversation(t);
-  assert.deepEqual([field.placeholder, nameOf(field)], ['Message to Codex', 'Message to Codex']);
+  const expected = field.closest('.compose') ? 'Write a message…' : 'Message to Codex';
+  assert.deepEqual([field.placeholder, nameOf(field)], [expected, expected]);
   socket.emit({ t: 'cat.delta', ch: 1, catSeq: 3, nodeId: 'desk', removes: [], upserts: [{ ...work, cliHost: undefined }] });
   await wait();
-  assert.deepEqual([field.placeholder, nameOf(field)], [says('chat.message'), says('chat.message')]);
+  const generic = field.closest('.compose') ? 'Write a message…' : says('chat.message');
+  assert.deepEqual([field.placeholder, nameOf(field)], [generic, generic]);
 });
 
 test('the field has one row until its text needs more, also where the sheet cannot do it', async (t) => {
@@ -113,7 +119,7 @@ test('nothing leaves for a session that waits for an answer, even when it starts
   assert.deepEqual(typed(), [], 'a permission has come, and the screen does not show it yet');
   await wait(QUIET_MS);
   assert.equal(hint(), says('chat.approval'));
-  assert.deepEqual([typed(), field.value, main().dataset.icon], [[], 'Yes', 'stop']);
+  assert.deepEqual([typed(), field.value, iconOf(main())], [[], 'Yes', 'stop']);
 });
 
 /** A text in the field of the terminal: its tap has asked for control. */
@@ -225,7 +231,7 @@ test('while the agent works a square takes the place of the arrow: it stops the 
   const { main, write, enter, grant, typed, applied, site, wait, field, hint } = await conversation(t, { story: turn.events });
   const told = turn.events.length;
   write('Only the last week');
-  assert.deepEqual([main().dataset.icon, nameOf(main()), enter()], ['stop', says('chat.stop'), true]);
+  assert.deepEqual([iconOf(main()), nameOf(main()), enter()], ['stop', says('chat.stop'), true]);
   main().click();
   grant();
   assert.deepEqual(typed(), [' \x1b'], 'its key, and not the text');
@@ -236,7 +242,7 @@ test('while the agent works a square takes the place of the arrow: it stops the 
   turn.done('cancelled');
   await site.tell(turn.events.slice(told));
   await wait(STOP_MS);
-  assert.deepEqual([main().dataset.icon, main().getAttribute('aria-label'), main().disabled], ['send', says('chat.send'), false]);
+  assert.deepEqual([iconOf(main()), main().getAttribute('aria-label'), main().disabled], ['send', says('chat.send'), false]);
   assert.deepEqual([field.value, hint(), typed().length], ['Only the last week', '', 2]);
 });
 
@@ -288,7 +294,7 @@ const givenUp: Readonly<Record<string, (page: Awaited<ReturnType<typeof conversa
   'the person goes and answers Claude': async ({ root, site, wait }) => {
     await site.tell(saveMenuTest());
     await wait();
-    button(root, says('chat.ask.terminal')).click();
+    button(root, root.querySelector('st-chat-thread') ? says('chat.ask.terminal') : 'Open the workstation view').click();
   },
   'the link is cut': ({ socket }) => socket.handlers.close(),
   'the workstation takes no key': ({ grant, socket }) => { grant(); socket.emit({ t: 'term.in.ack', ch: 2, inSeq: 1, result: 'refused' }); },
@@ -312,8 +318,9 @@ test('a stop that meets a text on its way says that this text kept it here', asy
   grant();
   await site.tell(working().events);
   await wait();
-  assert.equal(main().dataset.icon, 'stop');
+  assert.equal(iconOf(main()), 'stop');
   main().click();
+  await Promise.resolve();
   assert.deepEqual([hint(), typed()], [says('chat.stopBehind'), ['Now the month']], 'its return waits, and the stop did not leave');
 });
 
@@ -325,18 +332,22 @@ test('while the workstation takes no key a text stays and says what it waits for
   grant();
   socket.emit({ t: 'term.in.ack', ch: 2, inSeq: 1, result: 'refused', reason: 'channel-not-ready' });
   enter();
+  await Promise.resolve();
   assert.deepEqual([main().disabled, hint(), typed()], [true, says('chat.late'), ['Now the month']]);
   await site.tell(working().events);
   await wait();
   main().click();
+  await Promise.resolve();
   assert.equal(hint(), says('chat.stopLate'));
   // The program writes on, then its whole screen comes.
   socket.emit(out(1));
   socket.emit({ t: 'term.gap', ch: 2, fromSeq: 8, toSeq: 8 });
   socket.emit({ ...opened, chatViewRef: 'v'.repeat(32), gap: true, latestSeq: 9 });
   socket.emit(out(9));
+  await Promise.resolve();
   assert.deepEqual([typed().length, field.value], [1, 'Now the month']);
   main().click();
+  await Promise.resolve();
   assert.deepEqual([typed().slice(1), hint()], [[' \x1b'], ''], 'asked for again, it goes');
 });
 
@@ -348,6 +359,7 @@ test('while the whole screen comes after a cut a text stays and says what it wai
     socket.emit({ ...address, t: 'term.in.synced', epoch: 7, syncedThroughInSeq: 0, evicted: false });
     await wait();
     ask();
+    await Promise.resolve();
     const said = [main().disabled, hint()];
     socket.emit({ ...address, t: 'term.out', firstSeq: seq, lastSeq: seq, seg: 0, segLast: true, dataB64: 'eA==' });
     await wait();
@@ -361,6 +373,7 @@ test('while the whole screen comes after a cut a text stays and says what it wai
   await site.tell(working().events);
   assert.deepEqual(await repaired(19, () => main().click()), [false, says('chat.stopLate')]);
   main().click();
+  await Promise.resolve();
   assert.deepEqual([typed(), hint()], [[' \x1b'], ''], 'asked for again, it goes');
 });
 

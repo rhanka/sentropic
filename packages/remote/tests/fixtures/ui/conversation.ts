@@ -39,15 +39,15 @@ export async function conversation(t: TestContext, { says = readOnly, story = []
   await site.say(says);
   await site.tell(story);
   await wait(QUIET_MS);
-  const composer = f.root.querySelector('st-chat-composer')!;
+  const composer = f.root.querySelector('st-chat-composer, #conversation .compose')!;
   const field = composer.querySelector('textarea')!;
   return {
     ...f, site, socket, field, wait,
     main: () => composer.querySelector('button')!,
     hint: () => composer.querySelector('p')!.textContent,
-    write(text: string) { field.value = text; field.dispatchEvent(new f.window.Event('input') as unknown as Event); },
+    write(text: string) { field.value = text; field.dispatchEvent(new f.window.Event('input', { bubbles: true }) as unknown as Event); },
     enter() {
-      const event = new f.window.KeyboardEvent('keydown', { key: 'Enter', cancelable: true });
+      const event = new f.window.KeyboardEvent('keydown', { key: 'Enter', cancelable: true, bubbles: true });
       field.dispatchEvent(event as unknown as Event);
       return event.defaultPrevented;
     },

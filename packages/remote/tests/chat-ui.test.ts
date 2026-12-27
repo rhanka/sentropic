@@ -52,10 +52,10 @@ async function fixture(t: TestContext, reply = 202) {
   const read = async () => { await new Promise(resolve => setTimeout(resolve, QUIET_MS + 20)); await paint(); };
   const card = () => f.root.querySelector('.st-chatPermission');
   await read();
-  const input = f.root.querySelector('st-chat-composer textarea') as HTMLTextAreaElement;
+  const input = f.root.querySelector('#conversation textarea') as HTMLTextAreaElement;
   function edit(value: string) {
     input.value = value;
-    input.dispatchEvent(new f.window.Event('input'));
+    input.dispatchEvent(new f.window.Event('input', { bubbles: true }));
   }
   function grant() {
     button(f.root, 'Take control').click();
@@ -67,7 +67,7 @@ async function fixture(t: TestContext, reply = 202) {
 test('mobile chat keeps literal drafts through panes and only clears on the native receipt', async t => {
   const { root, posts, edit, input, socket, surfaces, grant, window, emit, paint } = await fixture(t);
   const message = '  café 👋  ';
-  const send = root.querySelector<HTMLButtonElement>('st-chat-composer button')!;
+  const send = button(root, 'Send message');
   assert.ok(send.disabled);
   edit(message);
   const sources: string[] = [];
@@ -84,10 +84,10 @@ test('mobile chat keeps literal drafts through panes and only clears on the nati
   button(root, 'Conversation').click();
   assert.equal(input.value, message);
   assert.equal(surfaces.length, 1);
-  input.dispatchEvent(new window.Event('compositionstart'));
-  input.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter' }));
-  input.dispatchEvent(new window.Event('compositionend'));
-  input.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', shiftKey: true }));
+  input.dispatchEvent(new window.Event('compositionstart', { bubbles: true }));
+  input.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  input.dispatchEvent(new window.Event('compositionend', { bubbles: true }));
+  input.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', shiftKey: true, bubbles: true }));
   assert.equal(posts.length, 0);
   send.click();
   send.click();
@@ -126,13 +126,22 @@ test('a permission without CLI-supplied choices stays read-only on the phone', a
   same(f.card(), null, 'words that look like a request are words');
   f.emit(approval);
   await f.paint();
-  const [message] = (f.root.querySelector('st-chat-thread') as any).props.messages;
-  assert.deepEqual([message.role, message.status], ['assistant', 'processing']);
-  const block = message.blocks.at(-1);
-  assert.deepEqual([block.controlled, block.cancelValue, block.disabled, block.target, block.choices], [true, null, true, approval.target, []]);
-  assert.doesNotMatch(JSON.stringify(block), /argsDigest|alias/, 'what only the workstation needs stays out of the page');
   const card = f.card()!;
-  assert.deepEqual([...card.querySelectorAll('button')].map((button) => button.textContent), ['Answer in the terminal']);
+  const legacy = f.root.querySelector('st-chat-thread') as any;
+  if (legacy) {
+    const [message] = legacy.props.messages;
+    assert.deepEqual([message.role, message.status], ['assistant', 'processing']);
+    const block = message.blocks.at(-1);
+    assert.deepEqual([block.controlled, block.cancelValue, block.disabled, block.target, block.choices], [true, null, true, approval.target, []]);
+    assert.doesNotMatch(JSON.stringify(block), /argsDigest|alias/, 'what only the workstation needs stays out of the page');
+    assert.deepEqual([...card.querySelectorAll('button')].map((button) => button.textContent), ['Answer in the terminal']);
+  } else {
+    assert.match(card.textContent!, /README/);
+    assert.match(card.textContent!, /Answer on the workstation/);
+    assert.doesNotMatch(card.outerHTML, /argsDigest|alias|a{64}/);
+    assert.equal(card.querySelectorAll('button, input').length, 0);
+    assert.ok(button(f.root, 'Open the workstation view'));
+  }
   for (const value of ['allow', 'allow-once', 'allow-always', 'deny']) {
     card.dispatchEvent(new f.window.CustomEvent('st-permission-choice', {
       bubbles: true, detail: { approvalId: approval.approvalId, toolCallId: approval.toolCallId, value },
@@ -142,7 +151,7 @@ test('a permission without CLI-supplied choices stays read-only on the phone', a
   f.edit('yes');
   f.input.dispatchEvent(new f.window.KeyboardEvent('keydown', { key: 'Enter' }));
   assert.equal(f.posts.length, 0);
-  assert.equal(f.root.querySelector<HTMLElement>('st-chat-composer button')!.dataset.icon, 'stop');
+  assert.ok(button(f.root, 'Stop the answer').querySelector('svg'));
   assert.match(f.root.textContent!, /A permission is pending/);
   // A matching display outcome is not a phone delivery receipt.
   f.emit({ state: 'approval_resolved', displayId: approval.displayId, outcome: 'allow' });
@@ -171,7 +180,7 @@ test('a request that was answered, whose date has passed or whose turn is over i
   f.emit({ finishReason: 'stop' }, 'done');
   await f.paint();
   same(f.card(), null);
-  assert.equal(f.root.querySelector('article')!.textContent, 'I need your permission.');
+  assert.equal(f.root.querySelector('.st-chatMessage__text')!.textContent, 'I need your permission.');
   assert.equal(f.posts.length, 0);
 });
 
@@ -179,7 +188,7 @@ test('one gesture leads from a request to the terminal, with control asked for',
   const f = await fixture(t);
   f.emit(approval);
   await f.read();
-  const answer = f.card()!.querySelector('button')!;
+  const answer = f.root.querySelector<HTMLButtonElement>('.st-chatPermission button, #conversation button.elsewhere')!;
   const terminal = f.root.querySelector<HTMLElement>('#terminal-panel')!;
   const moves: string[] = [];
   Object.assign(f.surfaces[0], { settle() { moves.push('settle'); }, toEnd() { moves.push('end'); } });
@@ -213,7 +222,7 @@ test('in doubt, the tap on a request says next to the keys what comes first and 
   const key = button(f.root, '1');
   const said = () => key.closest('.st-chatComposer')!.previousElementSibling!.textContent;
   const asked = () => f.socket.sent.filter(({ t }) => t === 'term.ctl').length;
-  f.card()!.querySelector('button')!.click();
+  f.root.querySelector<HTMLButtonElement>('.st-chatPermission button, #conversation button.elsewhere')!.click();
   assert.equal(said(), 'The keys are closed: your last input is not confirmed. Check it in the terminal, then select “I checked, resume” at the top of this page.');
   assert.deepEqual([asked(), key.disabled], [1, true], 'the doubt holds until the person has looked');
   f.root.ownerDocument.documentElement.lang = 'fr';
@@ -227,7 +236,7 @@ test('a request of a session that was closed leads nowhere, also not in the next
   const f = await fixture(t);
   f.emit(approval);
   await f.read();
-  const answer = f.card()!.querySelector('button')!;
+  const answer = f.root.querySelector<HTMLButtonElement>('.st-chatPermission button, #conversation button.elsewhere')!;
   f.socket.emit({ t: 'cat.delta', ch: 1, catSeq: 3, nodeId: 'desk', upserts: [{ ...work, sid: 'session-2', name: 'Another work' }], removes: [] });
   openConversation(f.root, 'Another work').click();
   f.socket.emit({ ...opened, ch: 3, sid: 'session-2' });
@@ -267,6 +276,7 @@ test('a lost response freezes the draft without reissuing the action', async t =
   assert.equal(f.posts.length, 1);
   assert.deepEqual([f.input.readOnly, f.root.textContent!.includes('You have control')], [true, false]);
   button(f.root, 'I checked, resume').click();
+  await Promise.resolve();
   assert.deepEqual([f.input.readOnly, f.input.value, button(f.root, 'Send message').disabled], [false, 'pending', false]);
   assert.doesNotMatch(f.root.textContent!, /Delivery unknown/);
   assert.equal(f.posts.length, 1, 'the text waits for the person');
@@ -287,7 +297,10 @@ test('pane and session intents preserve the selection and Escape never answers a
   button(f.root, 'Back to the sessions').click();
   const list = f.root.querySelector('aside')!;
   assert.equal(list.hidden, false);
-  list.dispatchEvent(new f.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  // The shared Drawer listens on its Svelte window, distinct from the fixture document.
+  if (list.querySelector('.st-drawer')) window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  else list.dispatchEvent(new f.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  await f.paint();
   assert.equal(list.hidden, true);
   assert.equal(f.posts.length, 0);
   assert.equal(f.input.value, 'same session');
@@ -305,7 +318,7 @@ test('a replaced share clears the selection, writer and draft', async t => {
   assert.ok(f.card());
   f.socket.emit({ t: 'cat.delta', ch: 1, catSeq: 3, nodeId: 'desk',
     upserts: [{ ...work, shareRevision: 'replacement' }], removes: [] });
-  same(f.root.querySelector('st-chat-composer'), null);
+  same(f.root.querySelector('#conversation textarea'), null);
   same(f.card(), null);
   assert.equal(f.surfaces[0].disposed, true);
   const channel = f.socket.sent.filter(record => record.ch === address.ch);
@@ -362,9 +375,11 @@ test('should keep an editable draft when control renewal receives no release rep
   assert.deepEqual(f.socket.sent.filter(frame => frame.t === 'term.ctl').at(-1),
     { ...address, t: 'term.ctl', action: 'release', epoch: 7 });
   t.mock.timers.tick(OPEN_TIMEOUT_MS - 1);
+  await Promise.resolve();
   assert.equal(send.getAttribute('aria-label'), 'Sending…');
   t.mock.timers.tick(1);
   t.mock.timers.reset();
+  await Promise.resolve();
   assert.equal(send.getAttribute('aria-label'), 'Send message');
   assert.equal(send.disabled, false);
   assert.equal(f.input.readOnly, false);
