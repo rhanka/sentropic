@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 import { describe, expect, it, vi } from 'vitest';
 import { createAccounts, eraseAgain, type Nickname } from '../src/accounts/index.js';
 import { Adult, Browser, families, Home } from './fixtures/accounts/homes.js';

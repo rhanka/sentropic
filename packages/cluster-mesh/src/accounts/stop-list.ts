@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 import { digest } from './rules.js';
 
 export interface StopListOptions {
