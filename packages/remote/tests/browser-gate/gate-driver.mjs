@@ -3,8 +3,7 @@
 // the tier edge, with the identity provider on its own origin.
 //   sign-in, enrollment, signed-in control, refusal, independent tabs, lease
 //   duration, and the separate passkey ceremony that can lift a stop.
-// Every request that ends without control, and every release, must leave the keys disabled:
-// the field stays open, and nothing typed may reach the workstation before control is taken.
+// A draft stays local until an explicit submission. Reopening only observes.
 //
 // Started by scripts/candidate-gate.sh. One PASS line per ceremony; a failure
 // prints the page console and the gate events and exits nonzero.
@@ -22,15 +21,6 @@ const artifacts = join(process.env.REMOTE_JOB_RUN_DIR, 'gate');
 const shells = {
   main: { sid: 'gate-shell', name: 'Gate shell', workspace: 'Gate Workspace' },
   grant: { sid: 'gate-grant-shell', name: 'Gate shell', workspace: 'Grant Workspace' },
-};
-
-// Verified UI copy (src/ui/i18n/messages.ts).
-const copy = {
-  granted: 'You have control',
-  released: 'Viewing only',
-  refused: 'Someone recently used this terminal locally. Try again in a moment.',
-  send: 'Send',
-  takeSend: 'Take control and send',
 };
 
 // The recovery challenge and the passkey proof both live 300 s.
@@ -63,74 +53,50 @@ assert.notEqual(origin, issuerOrigin);
 // Page helpers
 // ---------------------------------------------------------------------------
 
-const statusOf = (page) => page.locator('#terminal-panel > section p[role="status"]').first();
 const workspaceHeading = (page, shell) => page.getByRole('button', { name: shell.workspace, exact: true });
 const workspaceSessions = (page, shell) => workspaceHeading(page, shell).locator('xpath=ancestor::li[1]').getByRole('list');
 const sessionRow = (page, shell) => workspaceSessions(page, shell).getByRole('button', { name: shell.name, exact: true });
 
-async function waitStatus(page, expected, timeout) {
-  const values = [expected].flat();
-  await page.waitForFunction(
-    (wanted) => wanted.includes(document.querySelector('#terminal-panel > section p[role="status"]')?.textContent),
-    values, { timeout, polling: 100 },
-  ).catch(async () => {
-    throw new Error(`the status is ${JSON.stringify(await statusOf(page).textContent())}, expected ${JSON.stringify(values)}`);
-  });
+const field = '#conversation textarea';
+const sendButton = page => page.getByRole('button', { name: 'Send message', exact: true });
+const count = async (type, shell) => (await eventsOf(type, shell.sid)).length;
+const acquisitions = async shell => (await eventsOf('term-ctl', shell.sid)).filter(event => event.action === 'acquire').length;
+
+async function observe(page, shell) {
+  await page.goto(origin, { waitUntil: 'domcontentloaded' });
+  const before = await acquisitions(shell);
+  await sessionRow(page, shell).click();
+  await page.getByRole('log').getByText('Ready to receive messages.').waitFor();
+  assert.equal(await page.locator(field).count(), 1);
+  assert.equal(await page.locator('.xterm').count(), 0);
+  assert.equal((await eventsOf('term-open', shell.sid)).at(-1).mode, 'observe');
+  await assertDraftLocal(page, shell);
+  assert.equal(await acquisitions(shell), before);
 }
 
-async function openTerminal(page, shell) {
-  await page.goto(`${origin}/`, { waitUntil: 'domcontentloaded' });
-  await sessionRow(page, shell).and(page.locator('button[data-session-id]:not([aria-disabled])')).click();
-  await waitStatus(page, copy.released, 30_000);
-  await assertNoInput(page, shell);
+async function assertDraftLocal(page, shell) {
+  const before = await count('term-in', shell);
+  await page.locator(field).fill('echo MUST-NOT-ARRIVE');
+  await page.locator(field).press('Shift+Enter');
+  await sleep(200);
+  assert.equal(await count('term-in', shell), before);
+  await page.locator(field).fill('');
 }
 
-async function takeControl(page) {
-  await page.getByRole('button', { name: 'Take control', exact: true }).click();
+async function release(page, shell) {
+  const closed = await count('term-close', shell);
+  const other = shell === shells.main ? shells.grant : shells.main;
+  await sessionRow(page, other).click();
+  await sessionRow(page, other).and(page.locator('[aria-current=true]')).waitFor();
+  await page.getByRole('log').getByText('Ready to receive messages.').waitFor();
+  assert.ok(await count('term-close', shell) > closed);
+  await assertDraftLocal(page, other);
 }
 
 async function confirmPasskey(popup) {
   const closed = popup.waitForEvent('close', { timeout: 20_000 });
   await popup.getByRole('button', { name: 'Sign in with passkey' }).click();
   await closed;
-}
-
-async function closeTerminal(page) {
-  await page.getByRole('button', { name: 'Close terminal', exact: true }).click();
-  await page.locator('#terminal-panel > section').waitFor({ state: 'detached', timeout: 15_000 });
-}
-
-/** Types into the terminal itself, as a person would: click, then keys. */
-async function typeInTerminal(page, line) {
-  await page.locator('#terminal-output').click();
-  await page.keyboard.type(line);
-  await page.keyboard.press('Enter');
-}
-
-const field = '.st-chatComposer input';
-const sendButton = '.st-chatComposer form button';
-const keys = '.st-chatComposer [role="group"] button';
-
-/** In control: the keys work, and the field sends at once. */
-async function assertInput(page) {
-  await page.waitForFunction(([send, name, all]) => {
-    const buttons = [...document.querySelectorAll(all)];
-    return buttons.length > 0 && buttons.every((button) => !button.disabled) && document.querySelector(send)?.textContent === name;
-  }, [sendButton, copy.send, keys], { timeout: 10_000 });
-}
-
-/** Without control the keys are disabled, the field says that it takes control first, and writing reaches nobody. */
-async function assertNoInput(page, shell) {
-  const disabled = await page.locator(keys).evaluateAll((nodes) => nodes.map((node) => node.disabled));
-  assert.ok(disabled.length > 0 && disabled.every(Boolean), 'the keys are disabled');
-  assert.equal(await page.locator(sendButton).textContent(), copy.takeSend);
-  assert.equal(await page.locator('#terminal-output textarea').evaluate((node) => node.readOnly), true, 'the terminal keyboard is read-only');
-  const before = (await eventsOf('term-in', shell.sid)).length;
-  await page.locator(field).fill('echo MUST-NOT-ARRIVE');
-  await typeInTerminal(page, 'echo MUST-NOT-ARRIVE');
-  await sleep(1_000);
-  assert.equal((await eventsOf('term-in', shell.sid)).length, before, 'nothing written without control reaches the workstation');
-  await page.locator(field).fill('');
 }
 
 const channels = (color) => color.match(/[\d.]+/gu).slice(0, 3).map(Number);
@@ -143,41 +109,30 @@ function contrast(...colors) {
   return (light + 0.05) / (dark + 0.05);
 }
 
-/** The output is on screen: laid out, inside the terminal, fixed-pitch and readable. */
-async function assertVisibleOutput(page, marker, color) {
-  await page.waitForFunction(
-    (text) => [...document.querySelectorAll('#terminal-output .xterm-rows > div')].some((row) => row.textContent.includes(text)),
-    marker, { timeout: 30_000, polling: 200 },
-  ).catch(() => { throw new Error(`${marker} never reached the terminal screen`); });
-  const layout = await page.evaluate((text) => {
-    const box = (node) => { const { x, y, width, height } = node.getBoundingClientRect(); return { x, y, width, height }; };
-    const rows = [...document.querySelectorAll('#terminal-output .xterm-rows > div')];
-    const row = rows.findLast((candidate) => candidate.textContent.includes(text));
-    const span = [...row.querySelectorAll('span')].find((candidate) => candidate.textContent.includes(text)) ?? row;
-    return {
-      screen: box(document.querySelector('#terminal-output')), row: box(row), text: box(span),
-      lastRow: box(rows.at(-1)),
-      tops: new Set(rows.map((candidate) => Math.round(candidate.getBoundingClientRect().y))).size, rows: rows.length,
-      color: getComputedStyle(span).color, family: getComputedStyle(span).fontFamily, space: getComputedStyle(span).whiteSpace,
-      background: getComputedStyle(document.querySelector('#terminal-output .xterm-scrollable-element')).backgroundColor,
-      panel: getComputedStyle(document.querySelector('#terminal-output')).backgroundColor,
-      foreground: getComputedStyle(document.querySelector('#terminal-output')).color,
-      mono: getComputedStyle(document.documentElement).getPropertyValue('--st-font-mono').trim(),
-    };
-  }, marker);
-  console.log(`terminal layout ${JSON.stringify(layout)}`);
-  assert.ok(layout.screen.width > 200 && layout.screen.height > 100, 'the terminal has a size');
-  assert.ok(layout.text.width > 0 && layout.row.height >= 10, 'the output row has a size');
-  assert.equal(layout.tops, layout.rows, 'the rows do not overlap');
-  assert.ok(layout.row.y >= layout.screen.y && layout.row.y + layout.row.height <= layout.screen.y + layout.screen.height + 1, 'the output is inside the terminal');
-  assert.ok(contrast(layout.color, layout.background) >= 4.5, `the text is readable: ${layout.color} on ${layout.background}`);
-  assert.ok(layout.lastRow.y + layout.lastRow.height <= layout.screen.y + layout.screen.height + 1, 'the bottom row fits');
-  assert.equal(layout.background, layout.panel, 'xterm matches the inverse panel');
-  assert.ok(channels(layout.foreground).every((value, i) => value > channels(layout.panel)[i]), 'light terminal text on dark');
-  assert.equal(layout.family.replace(/["' ]/gu, ''), layout.mono.replace(/["' ]/gu, ''));
-  assert.match(layout.family, /mono|courier/iu, 'the terminal font is fixed-pitch');
-  assert.match(layout.space, /pre/u, 'the terminal keeps its spaces');
-  if (color) assert.deepEqual(channels(layout.color), color, `${marker} keeps its colour`);
+/** The real shell evaluated the expression. Its result is visible in the conversation. */
+async function submit(page, shell, label, acquire, keyboard = false) {
+  const before = await acquisitions(shell);
+  const writes = await count('term-in', shell);
+  const input = page.locator(field);
+  await input.fill('echo ' + label + '-$((40+2))');
+  if (keyboard) await input.press('Enter');
+  else await sendButton(page).click();
+  const result = page.getByRole('log').getByText(label + '-42', { exact: true });
+  await result.waitFor();
+  assert.equal(await acquisitions(shell), before + Number(acquire));
+  assert.equal(await count('term-in', shell), writes + 2, 'one command and its return');
+  assert.equal(await input.inputValue(), '');
+  const colors = await result.evaluate(node => {
+    const box = node.getBoundingClientRect();
+    const log = node.closest('[role=log]').getBoundingClientRect();
+    let background;
+    for (let el = node; el; el = el.parentElement) {
+      const color = getComputedStyle(el).backgroundColor;
+      if (color !== 'rgba(0, 0, 0, 0)') { background = color; break; }
+    }
+    return { text: getComputedStyle(node).color, background, visible: box.top >= log.top && box.bottom <= log.bottom };
+  });
+  assert.ok(colors.visible && contrast(colors.text, colors.background) >= 4.5);
 }
 
 // ---------------------------------------------------------------------------
