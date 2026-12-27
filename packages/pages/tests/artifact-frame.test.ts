@@ -757,8 +757,12 @@ test('phone preferences and account actions follow the reader to desktop', async
   const signOut = page.getByRole('menuitem', { name: 'Sign out' });
   assert.ok(await signOut.evaluate(item => item === document.activeElement));
   await page.keyboard.press('Escape');
-  await page.getByRole('button', { name: 'Automatic' }).click();
+  const appearance = page.getByRole('button', { name: 'Appearance: Dark', exact: true });
+  assert.equal(await appearance.getAttribute('title'), 'Appearance: Dark');
+  await appearance.click();
   await page.locator('html[data-color-mode="light"]').waitFor();
+  await page.getByRole('button', { name: 'Appearance: Automatic', exact: true }).click();
+  await page.getByRole('button', { name: 'Appearance: Light', exact: true }).waitFor();
 });
 
 test('the header opens sharing from the phone menu and desktop toolbar', { timeout: 120_000 }, async (t) => {

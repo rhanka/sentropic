@@ -48,7 +48,13 @@
     label: [t('Clair', 'Light'), t('Sombre', 'Dark'), t('Automatique', 'Automatic')][index],
     icon: [Sun, Moon, Monitor][index],
   })));
-  const nextMode = $derived(appearance[(modes.indexOf(mode) + 1) % modes.length]);
+  const modeIndex = $derived(modes.indexOf(mode));
+  const modeLabel = $derived(appearance[modeIndex].label);
+  const appearanceLabel = $derived(t(
+    `Apparence : ${mode === 'light' ? 'claire' : modeLabel.toLowerCase()}`,
+    `Appearance: ${modeLabel}`,
+  ));
+  const nextMode = $derived(appearance[(modeIndex + 1) % modes.length]);
 
   async function signOut() {
     if (signingOut) return;
@@ -87,7 +93,7 @@
               { label: t('Langue', 'Language'), items: languages },
             ]} />
         {:else}
-          <BarControl service={{ icon: dark ? Moon : Sun, label: nextMode.label, onclick: nextMode.onclick }}
+          <BarControl service={{ icon: dark ? Moon : Sun, label: appearanceLabel, onclick: nextMode.onclick }}
             mutedSun={!dark} />
           <BarControl service={{ label: t('Changer la langue', 'Change language'), text: locale.toUpperCase(),
             icon: Globe, size: 14, items: languages }} />

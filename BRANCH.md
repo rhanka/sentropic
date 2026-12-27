@@ -4,7 +4,7 @@
 - [x] Keep Comments in the bar at every width and move phone sharing into the menu.
 
 ## Scope / Guardrails
-- [x] Work only in sites-bar-real on feat/pages-site-bar. Use Make with ENV=test-pages-site-bar last, offline fixtures and no service ports.
+- [x] Work on feat/pages-site-bar. Use Make with ENV=test-pages-site-bar last, offline fixtures and no service ports.
 - [x] Keep the existing review surfaces, permissions and version binding. Leave the rendered Remote bar unchanged.
 
 ## Branch Scope Boundaries (MANDATORY)
