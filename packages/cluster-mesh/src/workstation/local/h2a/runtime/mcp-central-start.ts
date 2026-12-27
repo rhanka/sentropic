@@ -2,9 +2,9 @@ import { scopedLaunchEnv } from "./scoped-temp.mjs";
 import { centralHttpRequest } from "./mcp-central-http.js";
 /** Lightweight auto-start. Spawn this installation with no conversation environment. */
 import { spawn, type ChildProcess } from "node:child_process";
-import { closeSync, existsSync, mkdirSync, openSync } from "node:fs";
-import { homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { statSync } from "node:fs";
+import { userInfo } from "node:os";
+import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 // PORT-EDGE: inject (P8b)
 import { getH2aEntrypointPath, tryGetH2aPackageRoot } from "../inject-ports.js";
 import { centralMcpMarkerPath, readCentralClientMarker, readCentralMcpMarker, type CentralMcpMarker, type CentralMcpPathsOptions } from "./mcp-central-discovery.js";
@@ -21,6 +21,23 @@ export function centralDaemonEnvironment(env: NodeJS.ProcessEnv = process.env): 
     "H2A_MCP_CENTRAL_SYSTEMD_SCOPE", "H2A_MCP_CENTRAL_SYSTEMD_UNIT",
     "H2A_MCP_CENTRAL_QUIET_SCOPE_FALLBACK", "H2A_CENTRAL_MAX_OLD_SPACE_MB"
   ]) if (env[key] !== undefined) filtered[key] = env[key];
+  const uid = process.geteuid?.();
+  if (uid === undefined) return filtered;
+  let home = env.HOME;
+  if (!home || !isAbsolute(home)) {
+    try { home = userInfo().homedir; }
+    catch { return filtered; }
+  }
+  if (!isAbsolute(home) || home.includes(delimiter)) return filtered;
+  const entries = env.PATH?.split(delimiter) ?? [];
+  for (const bin of [join(home, ".local", "bin"), join(home, ".npm-global", "bin")]) {
+    if (entries.includes(bin)) continue;
+    try {
+      const info = statSync(bin);
+      if (info.isDirectory() && (info.uid === uid || info.uid === 0) && (info.mode & 0o022) === 0) entries.push(bin);
+    } catch { /* The optional bin directory is absent or inaccessible. */ }
+  }
+  if (entries.length) filtered.PATH = entries.join(delimiter);
   return filtered;
 }
 export async function ensureCentralForRoot(root: string, paths: CentralMcpPathsOptions & {

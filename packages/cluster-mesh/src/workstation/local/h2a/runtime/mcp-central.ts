@@ -51,6 +51,7 @@ import { DriftSensor } from "./handover/unmanaged-install.js";
 import { acquirePreclaim } from "./handover/authority.js";
 import { classifyDurableProcFrame } from "./handover/proc-identity.js";
 import { centralConfigPath, centralSettings, isMemoryConfigured } from "./mcp-central-policy.js";
+import { centralDaemonEnvironment } from "./mcp-central-start.js";
 import { BrowserDriver, browserDisabled, readBrowserEndpoints } from "./browser/driver.js";
 import { isBrowserTool } from "./browser/tools.js";
 import {
@@ -409,8 +410,8 @@ function createCentralApp(
   let unresolvedEffects = 0;
   // h2a_run launches still booting (background launches return before the
   // executor settles) are in-memory work an unmanaged quiesce must drain (R3).
-  const makeRunExecutor = (env?: Readonly<NodeJS.ProcessEnv>, callerWorkspace?: string, requesterPath?: string): H2aRunExecutor => {
-    const execute = options.runExecutor ?? createMcpRunExecutor(root, env, callerWorkspace, { requesterPath });
+  const makeRunExecutor = (env?: Readonly<NodeJS.ProcessEnv>, callerWorkspace?: string): H2aRunExecutor => {
+    const execute = options.runExecutor ?? createMcpRunExecutor(root, env, callerWorkspace, true);
     return async request => {
       launches++; drainRevision++;
       try { return await execute(request); } finally { launches--; drainRevision++; }
@@ -1599,10 +1600,14 @@ export async function startCentralMcpServer(
         process.stderr.write("h2a central: invalid browser configuration; browser tools disabled\n");
         return [];
       });
+      // Explicit and supervised serve can enter without a parent-built daemon
+      // environment. Set it once before serving, including in-process Vibe.
+      const path = centralDaemonEnvironment(env).PATH;
+      if (env === process.env && path !== undefined && path !== env.PATH) process.env.PATH = path;
       application = createCentralApp(root, () => sharedStore, endpoint, marker.generation, () => administration, () => participants, {
         precheck: options.precheck,
         ...(browserEndpoints.length ? { browserDriver: new BrowserDriver(browserEndpoints, root, () => endpoint) } : {}),
-        env: options.env,
+        env: path === env.PATH ? env : { ...env, PATH: path },
         endpointPinned: Boolean(explicitEndpoint), managedImage: Boolean(installation),
         idleTimeoutMs: options.idleTimeoutMs ?? 60_000, sessionLeaseMs: options.sessionLeaseMs ?? 90_000,
         maxAttachments: plan.manifest?.maxAttachments ?? 256,

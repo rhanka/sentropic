@@ -1,9 +1,9 @@
 # Feature: Cluster Mesh launch environment
 
 ## Objective
-- Resolve local CLI launches using the requester's PATH or the daemon PATH with user bin directories.
-- Keep Muse temporary output outside its workspace and the system temporary directory.
-- Confirm the detached Remote worker's exit if its control socket closes during a durable stop.
+- Complete the daemon PATH at startup and handover. Keep PATH out of MCP attachments.
+- Require a private external scratchpad and a HOME outside the worktree for Muse.
+- Use only the original Remote worker's verified exit to confirm an unanswered stop.
 
 ## Scope / Guardrails
 - Use the existing isolated `tmp/rc25` worktree and disposable Make test targets with ENV last.
@@ -13,10 +13,11 @@
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
   - `BRANCH.md`
-  - `.h2a/REPORT-LAUNCH-ENV.md`
+  - `.h2a/REPORT-LAUNCH-ENV2.md`
   - `packages/cluster-mesh/**`
   - `package-lock.json`
   - `packages/remote/package.json`
+  - `spec/SPEC_EVOL_CLUSTER_MESH_CENTRAL_CONTROL_PLANE.md`
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`
   - `docker-compose*.yml`
@@ -39,15 +40,9 @@
 - Use automated fixtures in `ENV=test-cluster-mesh-launch-env`.
 
 ## Plan / Todo (lot-based)
-- [x] **Lot 0 — Baseline & constraints**
-  - [x] Verify the branch with harness and confirm the 0.55.2 baseline.
-  - [x] Identify focused Make targets and shared runtime copies.
-- [x] **Lot 1 — Launch environment**
-  - [x] Preserve requester PATH across the central attachment and verify executable availability before launch.
-  - [x] Select an external scoped scratchpad for Muse.
-  - [x] Add `tests/workstation/local-h2a-launch-env.spec.ts` with fixture-only coverage.
-  - [x] Cover lost Remote stop replies with a live worker, an exited worker, and a stale address in `tests/workstation/refused-up.spec.ts`.
-- [x] **Lot 2 — Version and verification**
-  - [x] Bump Cluster Mesh to 0.55.4 and align the root lock and candidate pins.
-  - [x] Run focused launch, Remote stop and package specs plus Cluster Mesh type checking.
-  - [x] Write `.h2a/REPORT-LAUNCH-ENV.md` with validation and cross-repository copy details.
+- [x] Verify the branch with harness and retain the 0.55.4 release pins.
+- [x] Use the completed daemon PATH for central launches and leave CLI lookup to the runtime.
+- [x] Validate reused Muse scratchpads and reject HOME inside the worktree in `tests/workstation/local-h2a-launch-env.spec.ts`.
+- [x] Check the original runner after a lost reply and cover a live successor in `tests/workstation/refused-up.spec.ts`.
+- [ ] Run the focused launch and Remote stop specs and Cluster Mesh type checking above the 40000M disk floor.
+- [x] Record verification in `.h2a/REPORT-LAUNCH-ENV2.md`.
