@@ -53,3 +53,4 @@
 - [x] Verify seven D12 cases including canonical hashing and old comments.
 - [x] Serialize block and text picks with bounded shape thumbnails.
 - [x] Build the companion independently of the pinned agent.
+- [x] Verify the separate raw script route and unchanged agent bytes in thirteen checks.
