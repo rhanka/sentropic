@@ -3,9 +3,11 @@ import { relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 import { compile } from 'svelte/compiler';
+import { requireTranslated, translateComments } from './comment-labels.mjs';
 
 const app = fileURLToPath(new URL('../../', import.meta.url));
 const styles = new Map();
+const translated = new Set();
 
 const { metafile } = await build({
   absWorkingDir: app,
@@ -35,6 +37,7 @@ const { metafile } = await build({
             source = source.replace(before, after);
           }
         }
+        source = translateComments(path, source, translated);
         if (path.endsWith('/@sentropic/design-system-svelte/dist/Modal.svelte')) {
           // Let controls such as the Combobox dismiss their popup first on Escape.
           const keydown = 'if (!open) return;\n    if (event.key === "Escape")';
@@ -48,6 +51,7 @@ const { metafile } = await build({
     },
   }],
 });
+requireTranslated(translated);
 for (const asset of ['SENT-logo-squared.svg', 'favicon.ico']) {
   await copyFile(new URL('./assets/' + asset, import.meta.url), new URL('../../dist/' + asset, import.meta.url));
 }
