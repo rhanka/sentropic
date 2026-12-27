@@ -91,7 +91,7 @@ it('takes a challenged witness from the packaged observer in a fake process', as
   const env = box.spawn.mock.calls[0]![2].env;
   const staged = box.activation.overlay.mock.calls[0]![0].directory;
   const entry = join(staged, 'common/send.mjs');
-  const source = 'const { send } = await import(process.argv[1]); await send("opencode", JSON.parse(process.argv[2]));';
+  const source = 'const { send } = await import(process.argv[1]); await send("opencode", () => JSON.parse(process.argv[2]));';
   box.state.peer = box.child;
   try {
     const child = spawnCapture(process.execPath, ['--input-type=module', '-e', source, entry,

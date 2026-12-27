@@ -8,7 +8,7 @@ import { ConversationJournal } from '../../../src/workstation/conversation/journ
 import { findClaudeSession } from '../../../src/workstation/conversation/claude-session.js';
 import { ShareUpdateInProgress } from '../../../src/workstation/conversation/read-gate.js';
 import { ConversationStream } from '../../../src/workstation/conversation/stream.js';
-import { answer, fakeClaude, sample, SESSION, toolResult, toolUse, turnEnd, user } from './fixtures.js';
+import { answer, fakeClaude, liveProof, sample, SESSION, toolResult, toolUse, turnEnd, user } from './fixtures.js';
 import { idle, Reader, start, until, wait } from './reader.js';
 import { opened } from './poll.js';
 import { host, piece } from './plugin-host.js';
@@ -148,8 +148,9 @@ describe('live text under the same consent, handoff and journal as finished text
     const dir = join(test.claude.env.HOME, '.config', 'sentropic', 'live-text');
     const want = join(dir, SESSION + '.want');
     expect(existsSync(want)).toBe(true);
+    const proof = liveProof(test.claude);
     const put = (text: string, more = {}) =>
-      writeFileSync(join(dir, SESSION + '.live'), JSON.stringify(sample(text, more)), { mode: 0o600 });
+      writeFileSync(join(dir, SESSION + '.live'), JSON.stringify(sample(text, { ...proof, ...more })), { mode: 0o600 });
     const deltas = () => test.sent.filter(e => e.kind === 'content_delta').map(e => e.payload.data.delta);
     return { ...test, dir, want, put, deltas };
   }
@@ -169,7 +170,7 @@ describe('live text under the same consent, handoff and journal as finished text
       await stream.tick();
       expect(existsSync(want)).toBe(true);
       await h.advance(200);
-      expect(h.read()).toEqual(sample('on the train '));
+      expect(h.read()).toEqual(sample('on the train ', {}, claude));
       await stream.tick();
       expect(deltas()).toEqual(['on the ', 'train ']);
       await h.end();
@@ -290,7 +291,7 @@ describe('live text under the same consent, handoff and journal as finished text
     const first = new Reader(module, claude);
     first.grant();
     await until(() => existsSync(join(dir, SESSION + '.want')));
-    writeFileSync(join(dir, SESSION + '.live'), JSON.stringify(sample('hello 🌻 ')), { mode: 0o600 });
+    writeFileSync(join(dir, SESSION + '.live'), JSON.stringify(sample('hello 🌻 ', {}, claude)), { mode: 0o600 });
     await until(() => first.text === 'hello 🌻 ');
     const last = first.events.at(-1)!;
     module.detach(2);
@@ -501,7 +502,7 @@ describe('live text under the same consent, handoff and journal as finished text
     const dir = join(claude.env.HOME, '.config', 'sentropic', 'live-text');
     const want = join(dir, SESSION + '.want');
     const put = (text: string, step: number, attempt = 0) =>
-      writeFileSync(join(dir, SESSION + '.live'), JSON.stringify(sample(text, { step, attempt })), { mode: 0o600 });
+      writeFileSync(join(dir, SESSION + '.live'), JSON.stringify(sample(text, { step, attempt }, claude)), { mode: 0o600 });
     const first = new Reader(module, claude);
     let held = false;
     const send = first.channel.handoff;

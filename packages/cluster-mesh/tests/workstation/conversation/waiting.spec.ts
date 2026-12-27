@@ -380,10 +380,10 @@ it('upgrades a late observation and keeps one card and its original expiry throu
 it('releases a complete live sentence first, then lets the file confirm it and carry the result', async () => {
   const { put, path, claude, poll, kinds, sent } = await waiting();
   const sentence = 'Let me check';
-  writeFileSync(path('live'), JSON.stringify(sample('Let me ch')), { mode: 0o600 });
+  writeFileSync(path('live'), JSON.stringify(sample('Let me ch', {}, claude)), { mode: 0o600 });
   await poll();
   put();
-  writeFileSync(path('live'), JSON.stringify(sample(sentence, { end: true })));
+  writeFileSync(path('live'), JSON.stringify(sample(sentence, { end: true }, claude)));
   await poll();
   expect(kinds()).toEqual(['Let me ', 'check', required]);
   claude.setSession({ status: 'busy' });
