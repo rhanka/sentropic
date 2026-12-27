@@ -2,9 +2,9 @@
 
 ## 0.55.4
 
-- Resolve agent CLI commands using the requesting attachment's PATH, or the central daemon's PATH plus the usual user bin directories for older attachments. Report searched directories when a command is missing.
-- Use an external scoped scratchpad for Muse so its tool output stays outside the workspace and system temp.
-- Confirm the detached worker's exit when a durable Remote stop races with control socket teardown.
+- Complete the central daemon's PATH at startup and handover with eligible user bin directories. Agent launches inherit the daemon's PATH.
+- Use a private, writable scratchpad outside the worktree and system temp for Muse. Refuse launches with HOME inside the worktree.
+- Confirm a Remote stop with a lost socket reply only from the original worker's verified exit. Leave any successor alone and report the stop as unconfirmed.
 
 ## 0.55.2
 
