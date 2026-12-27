@@ -683,8 +683,12 @@ it.each([
       expect(h.reply()).not.toBe(result);
       expect(await h.reply()).toEqual({});
     }
-    await until(() => events().at(-1)?.status === 'delivery');
-    expect(events().at(-1)!.metadata).toEqual({ disposition: 'applied', reason: 'taken', requestId });
+    await vi.waitFor(() => expect(events().at(-1)?.status).toBe('delivery'), { timeout: 2500 });
+    expect(events().at(-1)!.metadata).toEqual(superseded || expired
+      ? { disposition: 'uncertain', reason: 'unproved', requestId }
+      : { disposition: 'applied', reason: 'taken', requestId });
+    expect(existsSync(claim)).toBe(false);
+    expect(existsSync(confirmation)).toBe(false);
     expect(client.getState()).toBe('ready');
   } finally { factory.mockRestore(); }
 });
