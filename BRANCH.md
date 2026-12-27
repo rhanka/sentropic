@@ -80,3 +80,4 @@
 - [x] Verify direct access, focus, tab counts, pin placement and reflow in 34 reader cases.
 - [x] Match the reference header, split toolbar, responsive sheet proportions and numbered circles.
 - [x] Cover coincident pins, single active tool, grazed margins, manual edit limits and English reply retry.
+- [x] Center multi-cell selections when the whole table fits above the mobile sheet.

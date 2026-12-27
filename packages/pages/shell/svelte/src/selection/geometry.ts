@@ -65,7 +65,18 @@ export function geometrySource(base: CommentLayerFrameSource, port: SelectionPor
       const anchor = watched.get(handle);
       if (!anchor) return base.reveal(handle);
       const target = items && locate(items, anchor);
-      if (target) port.reveal(target.index);
+      if (!target || !items) return;
+      // Center the whole column when it fits above the phone sheet. Centering
+      // its first cell alone can leave the bottom of the drawing hidden.
+      const first = anchor.elements[0];
+      if (first.table && (first.role === 'column' || anchor.elements.length > 1)) {
+        const table = items.findIndex(item => item.path === first.table?.path);
+        if (table >= 0 && items[table].box.height <= frame.clientHeight) {
+          port.reveal(table);
+          return;
+        }
+      }
+      port.reveal(target.index);
     },
   };
   return { source, update(next: Item[]) { items = next; emit(); } };
