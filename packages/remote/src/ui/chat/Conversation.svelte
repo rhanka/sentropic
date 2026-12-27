@@ -135,7 +135,7 @@
     }
   }
   .timeline { position: relative; min-height: 0; }
-  .timeline :global(.st-chatThread) { height: 100%; box-sizing: border-box; overflow-anchor: none; }
+  .timeline :global(.st-chatThread) { height: 100%; box-sizing: border-box; overflow-anchor: none; scroll-behavior: auto; }
   .timeline :global(.st-chatThread__list) { flex: none; }
   .timeline :global(.st-chatMessage__body), .timeline :global(.st-chatMessage__bubble) { width: 100%; box-sizing: border-box; }
   .timeline :global(.st-chatMessage__bubble) { font-size: .75rem; line-height: 1rem; overflow-wrap: anywhere; }

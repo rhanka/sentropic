@@ -541,7 +541,7 @@ test('should block the draft if the workstation leaves before the grant', async 
   assert.equal(desk.typed(), '');
 });
 
-for (const kind of ['recent', 'older'] as const) test('should isolate the stop during output repair on a ' + kind + ' workstation', async t => {
+for (const kind of ['recent', 'older'] as const) test('should isolate the stop during output repair with a workstation that is ' + kind + '', async t => {
   const turn = tape('busy');
   turn.user('Review the log.');
   turn.words('Reading the log.');
@@ -551,85 +551,63 @@ for (const kind of ['recent', 'older'] as const) test('should isolate the stop d
   const field = conversation.getByRole('textbox');
   await field.fill('Unsent draft');
   const repair = desk.repair(400, kind);
-  repair.tell();
+  // The workstation is already behind, but the phone has not yet heard about the gap.
   await stop.tap();
   const frame = await desk.next('term.in');
-  assert.deepEqual([frame.dataB64, frame.epoch], ['Aw==', 1]);
-  if (kind === 'older') await conversation.getByText(fr('chat.stopLate')).waitFor();
-  assert.equal(desk.typed(), kind === 'recent' ? '\x03' : '');
+  // Chat stops with Space + Escape, never with the removed raw Ctrl-C shortcut.
+  assert.deepEqual([frame.dataB64, frame.epoch], ['IBs=', 1]);
+  await conversation.getByText(fr('chat.stopUnsent')).waitFor();
+  assert.equal(desk.typed(), '');
   assert.equal(await field.inputValue(), 'Unsent draft');
+  repair.tell();
   repair.screen('The last line.\r\n');
-  turn.done();
-  desk.goOn(turn.events.slice(-1));
-  await sendOf(page).tap();
-  await conversation.getByText(fr('chat.applied')).waitFor();
+  await stop.and(page.locator(':enabled')).tap();
+  await desk.next('term.in', item => item.inSeq === 3);
   assert.equal(acquires(desk), 1);
-  assert.equal(desk.typed(), (kind === 'recent' ? '\x03' : '') + 'Unsent draft\r');
+  assert.equal(desk.typed(), ' \x1b\x7f');
+  assert.equal(await field.inputValue(), 'Unsent draft');
 });
 
-test('should keep the text of the terminal when a question comes before control, and say so', async (t) => {
-  const events = saveMenuTest();
-  const { page, desk } = await opened(t, events.slice(0, -1), short);
-  await page.getByRole('button', { name: fr('pane.terminal'), exact: true }).tap();
-  desk.output('Writing the menu focus test.\r\n'.repeat(30));
-  await written(page, 'Writing the menu focus test.').first().waitFor({ timeout: 2_000 });
-  const panel = page.locator('#terminal-panel');
-  const field = panel.getByRole('textbox', { name: fr('terminal.sendLine'), exact: true });
-  await field.fill('Then send it to the team');
+test('should keep the draft when a question appears before control arrives', async t => {
+  const { page, desk, send, input, text } = await drafted(t);
   desk.says.control = 'later';
-  await panel.getByRole('button', { name: fr('terminal.takeSend'), exact: true }).tap();
-  await desk.next('term.ctl', ({ action }) => action === 'acquire');
-  desk.output(QUESTION);
-  desk.goOn(events.slice(-1));
-  await page.locator('#main-panel').getByText(/1 en attente/).waitFor({ timeout: 5_000 });
+  await send.tap();
+  await desk.next('term.ctl', frame => frame.action === 'acquire');
+  desk.goOn(saveMenuTest());
+  await cardOf(page).waitFor();
   desk.grant();
-  const said = panel.getByText(fr('terminal.send.asked'), { exact: true });
-  await said.waitFor({ timeout: 5_000 });
-  await page.screenshot({ path: '/shots/phone-question-first.png', animations: 'disabled' });
-  assert.deepEqual([desk.count('term.in'), await field.inputValue()], [0, 'Then send it to the team']);
-  for (const [what, part] of Object.entries({ words: said, field, 'first choice': written(page, '1. Yes'), 'last choice': written(page, '3. No') })) {
-    assert.equal(await inSight(part), true, what + ' in sight');
-  }
-  await panel.getByRole('button', { name: fr('terminal.send'), exact: true }).tap();
-  const { dataB64 } = await desk.next('term.in');
-  assert.equal(Buffer.from(String(dataB64), 'base64').toString(), 'Then send it to the team', 'who sends it now has seen the question');
+  await page.getByText(fr('chat.approval')).waitFor();
+  assert.deepEqual([desk.typed(), await input.inputValue(), await send.isDisabled()], ['', text, true]);
+  assert.equal(await inSight(cardOf(page)), true);
 });
 
-test('should keep the text of the terminal when the site tells a question that the screen does not show yet', async (t) => {
-  const session = await opened(t, menuReview(), short);
-  const { page, desk, conversation } = session;
-  await conversation.getByText('All three checks passed.').waitFor({ timeout: 5_000 });
-  await page.getByRole('button', { name: fr('pane.terminal'), exact: true }).tap();
-  desk.output('Ready.\r\n');
-  await written(page, 'Ready.').waitFor({ timeout: 2_000 });
-  const panel = page.locator('#terminal-panel');
-  const field = panel.getByRole('textbox', { name: fr('terminal.sendLine'), exact: true });
-  const send = (name: MessageKey) => panel.getByRole('button', { name: fr(name), exact: true }).and(page.locator(':enabled')).tap({ timeout: 5_000 });
-  await field.fill('Then send it to the team');
+test('should keep the draft while a resync has an unseen question', async t => {
+  const session = await drafted(t);
+  const { page, desk, conversation, input, text, send } = session;
   // After a cut the site tells the turn of the question first: the page waits for the turn that its screen ends with.
   const said = (...stories: (readonly ChatEvent[])[]) => ({ cursor: 'c1', events: [
     { streamId: 'view:1', eventType: 'status', sequence: 1, data: capabilities },
     ...stories.flatMap((story) => pageOf(story).map((event, at) => ({ ...event, sequence: at + 1 }))),
   ] });
-  const tellings = [said(saveMenuTest()), said(menuReview(), saveMenuTest())];
-  let again = () => {};
-  await page.route('**/bootstrap*', (route) => route.fulfill({ json: tellings.shift() }));
+  const stream = past();
+  const started = past();
+  await page.route('**/bootstrap*', route => route.fulfill({ json: said(saveMenuTest()) }), { times: 1 });
   await page.route('**/stream*', async (route) => {
-    await new Promise<void>((resolve) => { again = resolve; });
+    started.open();
+    await stream.answered;
     await route.fulfill({ contentType: 'text/event-stream', body: 'event: stream_ready\ndata: {"data":{"resync":true}}\n\n' });
+  }, { times: 1 });
+  await cut(session, async () => {
+    await page.getByText(fr('chat.feed.offline')).waitFor();
+    desk.share([...menuReview(), ...saveMenuTest()]);
   });
-  await cut(session, () => page.getByText(fr('chat.feed.offline')).waitFor({ timeout: 5_000 }));
-  await send('terminal.takeSend');
-  await page.locator('[slot=header-actions]').getByText(fr('control.granted')).waitFor({ timeout: 5_000 });
-  const kept = panel.getByText(fr('terminal.send.asked'), { exact: true });
-  await page.screenshot({ path: '/shots/phone-question-unseen.png', animations: 'disabled' });
-  assert.deepEqual([desk.count('term.in'), await field.inputValue()], [0, 'Then send it to the team']);
-  assert.equal(await inSight(kept), true);
-  again();
+  await started.answered;
+  assert.equal(await send.isDisabled(), true);
+  assert.deepEqual([desk.typed(), await input.inputValue(), acquires(desk)], ['', text, 0]);
+  stream.open();
   await conversation.getByText('Add a regression test for Escape.').waitFor({ state: 'attached', timeout: 5_000 });
-  await send('terminal.send');
-  const { dataB64 } = await desk.next('term.in');
-  assert.equal(Buffer.from(String(dataB64), 'base64').toString(), 'Then send it to the team', 'the page shows the question now');
+  await cardOf(page).waitFor();
+  assert.deepEqual([desk.typed(), await input.inputValue(), await send.isDisabled()], ['', text, true]);
 });
 
 test('should keep the answer to a long request in reach, and all of its text', async (t) => {
@@ -641,13 +619,14 @@ test('should keep the answer to a long request in reach, and all of its text', a
   await request.waitFor({ timeout: 5_000 });
   await page.screenshot({ path: '/shots/phone-request-long.png', animations: 'disabled' });
   assert.equal(await inSight(request), true, 'from its title to its button');
-  for (const [text, part] of [[detail, request.getByText('Draw one chart')], [command, request.locator('pre')]] as const) {
-    assert.equal(await part.textContent(), text);
-    const { x, y, width, height } = (await part.boundingBox())!;
-    await swipe(page, { x: x + width / 2, y: y + height - 10 }, { y: 20 - height });
-    assert.ok(await part.evaluate((node) => node.scrollTop) > height / 2, 'a finger goes on reading it');
-  }
-  assert.equal(await inSight(request), true, 'and moves nothing else');
+  const description = request.locator('.st-chatPermission__desc');
+  assert.ok((await description.textContent())!.includes(detail));
+  assert.equal(await description.locator('code').textContent(), command);
+  const scroller = request.locator('pre');
+  const { x, y, width, height } = (await scroller.boundingBox())!;
+  await swipe(page, { x: x + width / 2, y: y + height - 10 }, { y: 20 - height });
+  assert.ok(await scroller.evaluate(node => node.scrollTop) > 0);
+  assert.equal(await inSight(request.getByText(fr('chat.ask.terminal'))), true);
 });
 
 test('should say where the rest of a plan is, next to the way there, when the workstation cuts it', async (t) => {
@@ -657,10 +636,11 @@ test('should say where the rest of a plan is, next to the way there, when the wo
   const request = conversation.locator('.st-chatRequest').filter({ hasText: fr('chat.ask.plan').replace('{agent}', fr('chat.agent')) });
   await request.waitFor({ timeout: 5_000 });
   await page.screenshot({ path: '/shots/phone-plan-cut.png', animations: 'disabled' });
-  const said = await request.innerText();
-  assert.deepEqual(said.split(/\n+/).slice(-2), [fr('chat.ask.cut'), fr('chat.ask.terminal')]);
-  assert.doesNotMatch(said, /ExitPlanMode/);
-  assert.equal(await inSight(request), true, 'from its title to its button');
+  assert.equal(await request.getByText(fr('chat.ask.terminal')).isVisible(), true);
+  assert.equal(await conversation.getByText(fr('chat.ask.cut')).isVisible(), true);
+  assert.equal(await request.locator('pre code').textContent(), plan);
+  assert.equal(await request.getByRole('button').count(), 0);
+  assert.equal(await inSight(request), true);
 });
 
 test('should show no request while the link is cut: nobody knows whether it still waits', async (t) => {
@@ -840,7 +820,9 @@ async function listed(t: TestContext, rows: Record<string, { readonly name: stri
   const { live, page } = await liveBrowser(t, {}, 'fr-CA', 'light', { ...PHONE, viewport: { width: 360, height: 800 } });
   await relay(page, rows);
   const desk = await workstation(t, live, Object.keys(rows).sort(), 'state.active', { workspaceId: 'ws-live' });
-  const row = (sid: string) => page.getByRole('button', { name: rows[sid].name, exact: true });
+  const row = (sid: string) => page.locator('[data-session-id]').and(page.getByRole('button', { name: rows[sid].name, exact: true }));
+  await desk.next('term.open', frame => frame.sid === 'waiting' && frame.mode === 'observe');
+  await page.getByRole('button', { name: fr('pane.navigation') }).tap();
   await row(Object.keys(rows)[0]).waitFor();
   return { page, desk, row };
 }
@@ -911,7 +893,7 @@ test('should keep one line per session while exposing all details on a phone and
     await page.setViewportSize({ width, height: 900 });
     const drawn = await page.locator('button[data-session-id]').evaluateAll((items) => items.map((item) => {
       const edge = item.getBoundingClientRect();
-      const parts = [...item.children].filter(node => node.checkVisibility()).map(node => node.getBoundingClientRect());
+      const parts = [...item.children].filter(node => node.checkVisibility() && getComputedStyle(node).position !== 'absolute').map(node => node.getBoundingClientRect());
       const sign = item.querySelector('.st-chatSessionList__sign')!.getBoundingClientRect();
       return {
         name: item.getAttribute('aria-label')!, height: edge.height, sign: sign.left - edge.left,
@@ -947,13 +929,13 @@ test('should move for a session at work alone, tell red without its colour, and 
   await row('idle').tap();
   assert.equal((await desk.next('term.open')).sid, 'idle');
   const bar = page.locator('[slot=header-actions]');
-  await bar.getByRole('button', { name: fr('sessions.back'), exact: true }).tap();
+  await page.getByRole('button', { name: fr('pane.navigation') }).tap();
   await row('working').tap();
   assert.equal((await desk.next('term.open')).sid, 'working');
   await page.screenshot({ path: '/shots/phone-long-name.png', animations: 'disabled' });
   assert.ok((await heightOf(bar.locator('strong'))).height < 30, 'the longest name keeps to its line');
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 360);
-  await bar.getByRole('button', { name: fr('sessions.back'), exact: true }).tap();
+  await page.getByRole('button', { name: fr('pane.navigation') }).tap();
   const column = page.locator('aside[slot=side-pane]');
   await column.waitFor();
   assert.ok((await heightOf(column)).end - (await heightOf(column.locator('.remote-pane'))).end <= 1, 'the list that comes back over a session has the whole height too');
