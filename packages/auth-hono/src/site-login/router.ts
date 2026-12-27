@@ -782,7 +782,7 @@ export const createSiteLogin = (input: SiteLoginPolicy): SiteLoginHandle => {
         const markConsumed = () => jtiStore.markConsumed(proof.jti, record);
         const fresh = await (revocations ? withStoreDeadline(markConsumed) : markConsumed());
         // Acknowledged consumption remains single-use even if no grant is issued.
-        consumedRecordOf.set(proof.jti, record);
+        if (fresh || !consumedRecordOf.has(proof.jti)) consumedRecordOf.set(proof.jti, record);
         proofStore.delete(proof.jti);
         if (!fresh) return { code: 'step-up-already-consumed', ok: false };
         if (revocations && await isSessionRevoked(input.siteSessionId)) return { code: 'step-up-required', ok: false };
