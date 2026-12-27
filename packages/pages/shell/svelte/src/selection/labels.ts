@@ -18,6 +18,14 @@ export function describeItem(item: ElementRef, t: Translate) {
   return [roleLabel(item.role,t),context || item.text.slice(0,86)].filter(Boolean).join(' · ');
 }
 
+export function hoverLabel(item: ElementRef, t: Translate) {
+  if (item.role === 'table') return roleLabel(item.role,t);
+  if (!['row','column','section','card'].includes(item.role)) return describeItem(item,t);
+  const name = Array.from(item.role === 'column' ? item.table?.columnHeader ?? '' : item.text)
+    .slice(0,40).join('');
+  return [roleLabel(item.role,t),name].filter(Boolean).join(' · ');
+}
+
 export function describe(anchor: ReviewAnchor, t: Translate) {
   if (anchor.kind === 'block') return describeItem(anchor.elements[0],t);
   if (anchor.kind === 'text') return '“' + anchor.quote + '”';

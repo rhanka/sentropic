@@ -1,4 +1,5 @@
-import { toggleElement } from '../shell/svelte/src/selection/shapes.js';
+import { summary, toggleElement } from '../shell/svelte/src/selection/shapes.js';
+import { hoverLabel } from '../shell/svelte/src/selection/labels.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { parseSelection } from '../shell/svelte/src/selection/port.ts';
@@ -21,6 +22,23 @@ const anchor: ReviewAnchor = {
 };
 const pick = { type:'pick', serial:1, anchor, box, choices:[] };
 const parse = (data: unknown, serial: number | null = 1) => parseSelection(JSON.stringify(data),'v1',serial,'rect',390,700);
+
+test('structural hover labels omit table contents and keep names within 40 characters', () => {
+  const fr = (s: string) => s;
+  assert.equal(hoverLabel({...cell,role:'table'},fr),'Tableau');
+  assert.equal(hoverLabel({...cell,role:'column'},fr),'Colonne · Desktop');
+  assert.equal(hoverLabel({...cell,role:'section',text:'é'.repeat(60)},fr),'Section · '+'é'.repeat(40));
+});
+
+test('a column is complete when every retained cell reaches 90 percent', () => {
+  for (const share of [.85,.9,.97]) {
+    const shape = {...anchor, elements:[anchor.elements[0],{...anchor.elements[0],share,path:'#second'}]};
+    const label = () => summary(shape,(fr:string) => fr);
+    assert.equal(label().includes('en partie'),share === .85);
+    shape.elements[1].excluded = true;
+    assert.doesNotMatch(label(),/en partie/);
+  }
+});
 
 test('the table edge yields to cell interiors and neighbouring text', async () => {
   const { tableEdge } = await import(new URL('../shell/svelte/src/selection/blocks.js', import.meta.url).href);

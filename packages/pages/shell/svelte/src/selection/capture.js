@@ -42,6 +42,17 @@ const precision = (_, value) => typeof value === 'number' ? Math.round(value * 1
 const rect = ({left,top,width,height}, origin) =>
   ({left:left+origin.left, top:top+origin.top, width, height})
 
+// Preserve full matching text on saved descriptors. Hover only uses explicit names.
+function hoverRef(item) {
+  const ref = brief(item)
+  if (['table','row','section','card'].includes(item.role)) {
+    const node = item.node
+    const title = node.querySelector(':scope > :is(h1,h2,h3,h4,h5,h6,th[scope="row"])')
+    ref.text = (node.getAttribute('aria-label') || title?.innerText || '').trim().slice(0,80)
+  }
+  return ref
+}
+
 export function capture(options, send, signal) {
   const {kind, version, theme, locale} = options
   const drawing = kind === 'rect' || kind === 'lasso'
@@ -124,7 +135,7 @@ export function capture(options, send, signal) {
     hover = node
     depth = Math.max(0,Math.min(index,chain.length-1))
     const item = chain[depth]
-    if (item) send({type:'hover',box:rect(item.box,view.origin),item:brief(item)})
+    if (item) send({type:'hover',box:rect(item.box,view.origin),item:hoverRef(item)})
   }
   listen('keydown', event => {
     if (event.key === 'Escape') { stop(event); send({type:'cancel'}); return }

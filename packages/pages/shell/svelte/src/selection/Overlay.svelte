@@ -3,7 +3,7 @@
   import { translate } from '../locale.ts';
   import type { Item, Pick } from './port.ts';
   import { locate } from './geometry.ts';
-  import { describeItem } from './labels.ts';
+  import { hoverLabel } from './labels.ts';
 
   let { items, hover, pick, active, widen }: {
     widen: () => void;
@@ -27,8 +27,8 @@
       </foreignObject>
     {/if}
     {#if hover}
-      <text aria-hidden="true" x={Math.max(4,outline.left)} y={outline.top > 24 ? outline.top - 6 : outline.top + 15}>
-        {describeItem(hover,$translate)}
+      <text aria-hidden="true" x={Math.max(4,outline.left)} y={Math.max(16,outline.top + 16)}>
+        {hoverLabel(hover,$translate)}
       </text>
     {/if}
   {/if}

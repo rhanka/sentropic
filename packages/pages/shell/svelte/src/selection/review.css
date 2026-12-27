@@ -1,3 +1,11 @@
+.reader-surface .site-control[aria-expanded=true]:not([aria-haspopup]):not(:focus-visible) {
+  background:var(--st-component-selectableRow-selectedBackground);
+  border-color:var(--st-semantic-border-subtle);
+  box-shadow:none;
+}
+.reader-surface :is(.st-review-composer__quote,.st-review-thread__anchor,.st-review-md__quote) {
+  border-radius:0;
+}
 .reader-review {
   --st-font-sans: "Site Inter",system-ui,sans-serif;
   font-family:var(--st-font-sans);
