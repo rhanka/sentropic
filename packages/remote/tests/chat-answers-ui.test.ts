@@ -17,14 +17,14 @@ const { cards, limits, unconfirmed } = examples;
 /** What a workstation says of itself: it takes no answer, or it does. */
 const [never, able] = [examples.capabilities.off, examples.capabilities.on].map(({ page }: any) => page.data.data);
 
-const YES = 'Oui, cette fois';
+const YES = 'Autoriser une fois';
 const OTHERS = 'Voir les autres choix du poste';
-const THERE = 'Répondre dans le terminal';
+const THERE = 'Afficher le poste';
 const NOTHING = 'Rien n’est parti.';
 const SENT = 'Envoyé…';
-const APPLIED = 'Réponse remise à Codex.';
-const REFUSED = 'Cette réponse n’a pas été prise. Réponds au terminal.';
-const UNCERTAIN = 'Envoyée, sans confirmation. Regarde le terminal.';
+const APPLIED = 'Réponse transmise au poste.';
+const REFUSED = 'Réponse refusée. Vérifie la session sur ton poste.';
+const UNCERTAIN = 'Résultat inconnu. Vérifie cette session sur ton poste.';
 
 const told = ({ event, data }: any): ChatEvent => ({ type: event, ...data });
 /** The turn of a card. The two cards of 8 KiB have a record only: the site gives the first one a handle. */
@@ -42,9 +42,10 @@ async function reading(t: TestContext, ...story: any[]) {
   let now = 10_000;
   t.mock.method(Date, 'now', () => cards.bash.page.data.data.expiresAt - 3_600_000);
   t.mock.method(performance, 'now', () => now);
-  const f = await conversation(t, { says: able, story: story.flatMap(turnOf), before({ root, window }) {
+  const f = await conversation(t, { locale: 'fr', says: able, story: story.flatMap(turnOf), before({ root, window }) {
     root.ownerDocument.documentElement.lang = 'fr';
     localizeTexts(root);
+    t.mock.method(window.performance, 'now', () => now);
     window.IntersectionObserver = class {
       observe: (target: unknown) => void;
       constructor(run: any) { this.observe = (target) => run([{ target, isIntersecting: true, intersectionRatio: 1, time: now }]); }
@@ -52,19 +53,34 @@ async function reading(t: TestContext, ...story: any[]) {
     } as any;
   } });
   const text = (selector: string) => [...f.root.querySelectorAll(selector)].map((node) => node.textContent);
-  const fire = (name: string, type: string, detail = 0, on = button(f.root, name)) =>
-    void on.dispatchEvent(new f.window.MouseEvent(type, { bubbles: true, detail }) as unknown as Event);
+  const fire = (name: string, type: string, detail = 0, on = button(f.root, name)) => {
+    const event = new f.window.MouseEvent(type, { bubbles: true, cancelable: true, detail });
+    Object.defineProperty(event, 'timeStamp', { value: now });
+    on.dispatchEvent(event as unknown as Event);
+  };
   return {
     ...f, text, fire,
     /** The buttons of the card. One in brackets does not answer. */
-    buttons: () => [...f.root.querySelectorAll('.st-chatPermission button')].map((node) => node.getAttribute('aria-disabled') ? `(${node.textContent})` : node.textContent),
-    said: () => text('.st-chatPermission__status').join(' + '),
+    buttons: () => [...f.root.querySelectorAll<HTMLButtonElement>('.st-chatRequest button, #conversation button.elsewhere')]
+      .map(node => node.disabled ? '(' + node.textContent!.trim() + ')' : node.textContent!.trim()),
+    said: () => text('.st-chatPermission:not(.resolved) .st-chatPermission__status, .st-chatQuestion:not(.resolved) [role=status], .st-chatQuestion [role=alert], [data-part] > p[role=status]').map(s => s!.trim()).join(' + '),
     posts: () => f.site.asked('answers'),
     take() { button(f.root, 'Activer la saisie').click(); f.grant(); },
     pass(ms: number) { now += ms; },
     /** A finger comes down and up on one button, once the card is no longer new. */
     async tap(name: string) {
       now += limits.pageGuardMs;
+      if (f.root.querySelector('.st-chatRequest summary')) {
+        f.root.querySelector<HTMLElement>('.st-chatRequest summary')!.click();
+        assert.equal(f.root.querySelectorAll('.st-chatRequest button').length, 0);
+        return;
+      }
+      const option = [...f.root.querySelectorAll('label')].find(label => label.textContent?.includes(name));
+      if (option) {
+        option.querySelector('input')!.click();
+        await f.wait();
+        name = 'Répondre';
+      }
       fire(name, 'pointerdown');
       fire(name, 'click', 1);
       await f.wait();
@@ -92,29 +108,36 @@ async function reading(t: TestContext, ...story: any[]) {
 }
 
 test('each card of the examples shows every field and its buttons', async (t) => {
-  const permission = [YES, 'Non', OTHERS];
+  const permission = [YES, 'Refuser', OTHERS];
   const { content } = JSON.parse(cards.largest.record.payload.data.metadata.target);
   const shown: Record<string, [string[], string[]]> = {
-    bash: [['command: make test SCOPE=tests/a.test.ts', 'description: Lance les tests d’un fichier', 'timeout: 120000'], permission],
+    bash: [['make test SCOPE=tests/a.test.ts', 'description: Lance les tests d’un fichier', 'timeout: 120000'], permission],
     bashThatWidens: [['dangerouslyDisableSandbox: true', 'run_in_background: true',
       'command: printf \'a\\u00a0b\' > out.txt\\r\necho "\\u00a0 📦" \\u202e# fin', 'description: Écrit un fichier'], permission],
     edit: [['replace_all: true', 'Fichier: /work/project/src/a.ts', '- const a = 1;\n+ const a = 2;\n+ const b = 3;\n'], permission],
     write: [['Fichier: /work/project/src/b.ts', 'content: export const b = 1;\n'], permission],
     webFetch: [['url: https://example.com/doc?page=2', 'prompt: Donne la version actuelle'], permission],
-    question: [['Base: Quelle base pour les tests ?'], ['PostgreSQL', 'SQLite', 'Aucune', 'Ne pas répondre', OTHERS]],
+    question: [['Base: Quelle base pour les tests ?'], ['Répondre', 'Ne pas répondre', OTHERS]],
     largest: [['Fichier: /work/project/big.txt', 'content: ' + content], permission],
   };
   const { root, tell, buttons, text } = await reading(t);
-  const lineOf = (line: Element) => ({ DEL: '- ', INS: '+ ' }[line.tagName] ?? '') + line.textContent;
   for (const [name, card] of Object.entries<any>(cards)) {
     await tell(...turnOf(card));
-    const args = [...root.querySelectorAll('.st-chatPermission .st-chatArgument')].map((arg) => [...arg.children].map((part) =>
-      part.children.length ? [...part.children].map(lineOf).join('\n') : part.textContent).join(': '));
+    const args = [...root.querySelectorAll('.st-chatPermission:not(:has([data-fallback])) .st-chatPermission__desc, .argument, .st-chatQuestion legend')].map(arg => {
+      if (arg.tagName === 'LEGEND') return [...arg.children].slice(0, 2).map(child => child.textContent).join(': ');
+      const label = arg.querySelector('strong, .st-chatPermission__reason')?.textContent;
+      const value = [...arg.querySelectorAll('code')].map(part => part.textContent!.replace(/^− /, '- ')).join('\n');
+      return label ? label + ': ' + value : value;
+    });
     assert.deepEqual([args, buttons()], shown[name] ?? [[], [THERE]], name);
-    assert.equal(text('.st-chatPermission__actions, .st-chatPermission__status').length, shown[name] ? 2 : 0, name);
-    if (name === 'question') assert.deepEqual(text('.st-chatPermission__request > p'), ['La même qu’en production', 'Plus rapide, moins fidèle', 'Des objets en mémoire']);
+    assert.equal(text('.st-chatRequest__actions[role=group]').length, shown[name] ? 1 : 0, name);
+    assert.equal(root.querySelectorAll('.st-chatRequest input:checked').length, 0);
+    if (name === 'question') {
+      assert.deepEqual(text('.st-chatQuestion__row .st-chatQuestion__stack > span:first-child'), ['PostgreSQL', 'SQLite', 'Aucune']);
+      assert.deepEqual(text('.st-chatQuestion__row .st-chatQuestion__meta'), ['La même qu’en production', 'Plus rapide, moins fidèle', 'Des objets en mémoire']);
+    }
     // The third one is typed in the command, as six letters: it has no mark.
-    const signs = [...root.querySelectorAll('.st-chatPermission [role=img]')].map((sign) => sign.textContent + ' = ' + sign.getAttribute('aria-label'));
+    const signs = [...root.querySelectorAll('.st-chatPermission mark')].map((sign) => sign.textContent + ' = ' + sign.getAttribute('aria-label'));
     assert.deepEqual(signs, name === 'bashThatWidens' ? ['\\u00a0 = caractère invisible U+00A0', '\\r = caractère invisible U+000D', '\\u202e = caractère invisible U+202E'] : [], name);
   }
 });
@@ -124,7 +147,7 @@ test('one tap sends one answer, as the examples write it, and it keeps its line 
     const f = await reading(t, cards[card]);
     f.take();
     const { decision, answers } = request.body;
-    const label = decision === 'allow-once' ? answers ? ['PostgreSQL', 'SQLite', 'Aucune'][answers[0].options[0]] : YES : card === 'question' ? 'Ne pas répondre' : 'Non';
+    const label = decision === 'allow-once' ? answers ? ['PostgreSQL', 'SQLite', 'Aucune'][answers[0].options[0]] : YES : card === 'question' ? 'Ne pas répondre' : 'Refuser';
     f.site.next.writes.push(Response.json(replies[0].body, { status: replies[0].status }));
     await f.tap(label);
     assert.deepEqual([f.said(), f.buttons().filter((other) => !other!.startsWith('('))], [SENT, [OTHERS]], 'the choice is locked, the terminal is not');
@@ -137,7 +160,7 @@ test('one tap sends one answer, as the examples write it, and it keeps its line 
     await f.tell(told(receipt.page));
     assert.equal(f.said(), APPLIED);
     await f.tell(told(resolved.page));
-    assert.deepEqual([f.text('.st-chatPermission'), f.buttons()], [[APPLIED], []]);
+    assert.deepEqual([f.said(), f.buttons()], [APPLIED, []]);
     assert.doesNotMatch(f.root.innerHTML, new RegExp([body.approvalId, body.argsDigest, 'ask:'].join('|')), 'what names the request stays out of the page');
   });
 });
@@ -170,7 +193,7 @@ test('each reply and receipt, in any order, ends on the same words', async (t) =
       if (page) await f.tell(told(page));
       if (bootstrap) await f.back([bootstrap]);
     }
-    assert.deepEqual([f.said(), f.buttons()], [words, ['(' + YES + ')', '(Non)', words === APPLIED ? OTHERS : THERE]]);
+    assert.deepEqual([f.said(), f.buttons()], [words, words === APPLIED ? [] : ['(' + YES + ')', '(Refuser)', THERE]]);
     await f.tap(YES);
     assert.equal(f.posts().length, 1);
   });
@@ -264,12 +287,12 @@ test('nothing leaves for a card that is not there any more, nor after control wa
   for (const [name, happens] of Object.entries(ways)) await t.test(name, async (t) => {
     const f = await reading(t, cards.bash);
     await f.tap(YES);
-    assert.deepEqual([f.said(), f.buttons()], ['Demande de contrôle…', ['(' + YES + ')', '(Non)', OTHERS]]);
+    assert.deepEqual([f.said(), f.buttons()], ['Demande de contrôle…', ['(' + YES + ')', '(Refuser)', OTHERS]]);
     await happens(f);
     await f.wait();
     f.grant();
     await f.wait(250);
-    assert.deepEqual([f.posts(), f.text('.st-chatPermission__status')[0]], [[], NOTHING]);
+    assert.deepEqual([f.posts(), f.said()], [[], NOTHING]);
   });
 });
 
@@ -298,12 +321,12 @@ for (const [why, happens] of Object.entries(delays)) test(`an answer given while
   f.socket.emit({ ...address, t: 'term.out', firstSeq: seq, lastSeq: seq, seg: 0, segLast: true, dataB64: 'eA==' });
   await f.wait(250);
   assert.deepEqual(f.posts(), []);
-  assert.deepEqual(now, [NOTHING + ' Attends que le terminal rattrape son retard.', [YES, 'Non', OTHERS]]);
+  assert.deepEqual(now, [NOTHING + ' Attends que le terminal rattrape son retard.', [YES, 'Refuser', OTHERS]]);
 });
 
 test('a card has its buttons only while the workstation says that it takes an answer, and with a whole handle', async (t) => {
   const { completePermissionContext, permissionResponse, ...unsaid } = able;
-  const drawn = (f: Awaited<ReturnType<typeof reading>>) => f.root.querySelector('.st-chatPermission')!.outerHTML;
+  const drawn = (f: Awaited<ReturnType<typeof reading>>) => f.root.querySelector('.st-chatPermission')!.outerHTML.replaceAll(/st-chatPermission-c\d+/g, 'id');
   let bare = '';
   await t.test('no handle: the card that is answered in the terminal', async (t) => {
     const f = await reading(t, but(cards.bash, { approvalId: undefined }));
@@ -330,17 +353,17 @@ test('a card has its buttons only while the workstation says that it takes an an
 
 test('nothing counts that was told to a former link: neither the word of the workstation, nor a handle', async (t) => {
   const f = await reading(t, cards.bash);
-  assert.deepEqual(f.buttons(), [YES, 'Non', OTHERS]);
+  assert.deepEqual(f.buttons(), [YES, 'Refuser', OTHERS]);
   await f.link();
   assert.deepEqual(f.buttons(), [THERE], 'the card is on screen, and nobody says that it can be answered');
   await f.say({ ...able, revision: 4 });
   assert.deepEqual(f.buttons(), [THERE], 'the site forgot its handle');
   await f.tell(...turnOf(cards.bash));
-  assert.deepEqual(f.buttons(), [YES, 'Non', OTHERS], 'until it gives it again, also with the same words');
+  assert.deepEqual(f.buttons(), [YES, 'Refuser', OTHERS], 'until it gives it again, also with the same words');
   await f.back([], [but(cards.bash, { approvalId: 'x'.repeat(32) })]);
-  assert.deepEqual(f.buttons(), [YES, 'Non', OTHERS]);
+  assert.deepEqual(f.buttons(), [YES, 'Refuser', OTHERS]);
   await f.back([], [but(cards.bash, { approvalId: 'x'.repeat(32) })]);
-  assert.deepEqual(f.buttons(), [YES, 'Non', OTHERS], 'the same words, told again to the same link');
+  assert.deepEqual(f.buttons(), [YES, 'Refuser', OTHERS], 'the same words, told again to the same link');
 });
 
 test('a request that is told again keeps no word of the card that was tapped', async (t) => {
@@ -352,7 +375,7 @@ test('a request that is told again keeps no word of the card that was tapped', a
     await f.tell(told(receipt.page));
     assert.equal(f.said(), APPLIED);
     await f.back([receipt.bootstrap], [but(cards.bash, more)]);
-    assert.deepEqual([f.said(), f.buttons()], ['', more.approvalId ? [YES, 'Non', OTHERS] : [THERE]]);
+    assert.deepEqual([f.said(), f.buttons()], ['', more.approvalId ? [YES, 'Refuser', OTHERS] : [THERE]]);
     await f.tell(told(resolved.page));
     assert.deepEqual(f.text('.st-chatPermission'), [], 'also once it is over');
   });
@@ -367,7 +390,7 @@ test('two taps before the page draws again send one answer, and a key that is he
     f.fire(YES, 'click');
     await f.wait();
     assert.deepEqual([f.posts(), f.said()], [[], '']);
-    for (const name of [YES, YES, 'Non']) { f.fire(name, 'pointerdown'); f.fire(name, 'click', 1); }
+    for (const name of [YES, YES, 'Refuser']) { f.fire(name, 'pointerdown'); f.fire(name, 'click', 1); }
     if (!control) f.grant();
     await f.wait();
     assert.deepEqual(f.posts().map(({ body }) => body.decision), ['allow-once']);

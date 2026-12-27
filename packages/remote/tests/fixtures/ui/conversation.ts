@@ -14,10 +14,11 @@ export const readOnly = { ...capabilities, readyForInput: false, literalInput: '
  * The conversation of an open session, without control. `before`: what the person does there while no conversation is known yet.
  * `old`: a browser whose sheets cannot give a field the height of its text.
  */
-export async function conversation(t: TestContext, { says = readOnly, story = [], phone = false, old = false, before }:
-  { says?: Fields; story?: readonly ChatEvent[]; phone?: boolean; old?: boolean; before?: (page: ReturnType<typeof browserFixture>) => void } = {}) {
+export async function conversation(t: TestContext, { says = readOnly, story = [], phone = false, old = false, locale, before }:
+  { says?: Fields; story?: readonly ChatEvent[]; phone?: boolean; old?: boolean; locale?: 'fr' | 'en'; before?: (page: ReturnType<typeof browserFixture>) => void } = {}) {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const f = browserFixture();
+  if (locale) f.root.ownerDocument.documentElement.lang = locale;
   const watched = new Map<Element, () => void>();
   if (old) {
     Object.defineProperty(f.window, 'CSS', { value: { supports: () => false } });

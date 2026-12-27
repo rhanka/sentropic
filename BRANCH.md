@@ -41,6 +41,7 @@
 - [ ] Check real signed-in phone and full CI at integration.
 
 ## Plan / Todo (lot-based)
+- [x] Run 117 card cases against the shared shell including resync, held keys and all receipt orders.
 - [x] Check 54 draft, composer and session tests against the Svelte shell.
 - [x] Fence pending approvals across a replay even if both the revision and the handle repeat.
 - [x] Enforce the guard again when controls return and present confirmed answers in the session language.
