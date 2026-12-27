@@ -1,5 +1,5 @@
 import { draw } from './draw.js'
-import { descriptor, snapshot, levels, bounds } from './blocks.js'
+import { descriptor, snapshot, levels, bounds, tableEdge } from './blocks.js'
 import { corners, saveShape } from './shapes.js'
 import { preview } from './preview.js'
 import { selectedText, selectWord } from './text.js'
@@ -89,12 +89,40 @@ export function capture(options, send, signal) {
     pickArea(view,corners([start,[start[0]+box.width,start[1]+box.height]],'rect'),selection.quote)
     return true
   }
-  function outline(view, node) {
+  let target, edge, tables = []
+  function pointer(event, click) {
+    const start = event.composedPath()[0]
+    const [x,y] = point(event)
+    let view
+    if (click || target !== start) {
+      view = snapshot(document.body)
+      tables = view.items.filter(item => item.role === 'table').map(item => item.node)
+    }
+    const touch = event.pointerType === 'touch'
+    const next = kind === 'block' && tableEdge(tables,x,y,touch ? undefined : edge)
+    if (!click && start === target && next === edge) return
+    view ??= snapshot(document.body)
+    // Project the border onto its adjacent cell to keep the full level path.
+    let node = start
+    if (next) {
+      const {left,right,top,bottom} = next.getBoundingClientRect()
+      const inside = document.elementFromPoint(Math.max(left+2,Math.min(x,right-2)),
+        Math.max(top+2,Math.min(y,bottom-2)))
+      node = next.contains(inside) ? inside : next
+    }
+    if (touch || next !== edge || node !== hover) {
+      depth = next ? Math.max(0,levels(view,node).findIndex(item => item.node === next)) : 0
+    }
+    target = start
+    edge = next
+    if (click) pickBlock(view,node)
+    else outline(view,node,depth)
+  }
+  function outline(view, node, index = hover === node ? depth : 0) {
     if (view.limited) return
     const chain = levels(view,node)
-    if (hover !== node) depth = 0
     hover = node
-    depth = Math.max(0,Math.min(depth,chain.length-1))
+    depth = Math.max(0,Math.min(index,chain.length-1))
     const item = chain[depth]
     if (item) send({type:'hover',box:rect(item.box,view.origin),item:brief(item)})
   }
@@ -110,6 +138,7 @@ export function capture(options, send, signal) {
     if (event.key === 'Enter') return pickBlock(view, hover || view.items[0].node)
     keyboard = (keyboard + step + view.items.length) % view.items.length
     const item = view.items[keyboard]
+    target = edge = undefined
     item.node.scrollIntoView({block:'nearest'})
     outline(snapshot(document.body),item.node)
   })
@@ -118,12 +147,14 @@ export function capture(options, send, signal) {
     if (drawing) return
     const node = event.composedPath()[0]
     if (kind === 'text' && getSelection().isCollapsed) selectWord(node,event,locale)
-    if (!readText() && kind === 'block') pickBlock(snapshot(document.body),node)
+    if (!readText() && kind === 'block') {
+      if (event.detail) pointer(event,true)
+      else pickBlock(snapshot(document.body),node)
+    }
   })
   if (!drawing) {
     listen('pointermove', event => {
-      const node = event.composedPath()[0]
-      if (!event.buttons && event.pointerType === "mouse" && node !== hover) outline(snapshot(document.body),node)
+      if (!event.buttons && event.pointerType === "mouse") pointer(event,false)
     })
     return
   }

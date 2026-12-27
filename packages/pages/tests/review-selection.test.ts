@@ -22,6 +22,31 @@ const anchor: ReviewAnchor = {
 const pick = { type:'pick', serial:1, anchor, box, choices:[] };
 const parse = (data: unknown, serial: number | null = 1) => parseSelection(JSON.stringify(data),'v1',serial,'rect',390,700);
 
+test('the table edge yields to cell interiors and neighbouring text', async () => {
+  const { tableEdge } = await import(new URL('../shell/svelte/src/selection/blocks.js', import.meta.url).href);
+  const table = {
+    getBoundingClientRect: () => ({ left:20, right:120, top:60, bottom:100 }),
+    ownerDocument: {
+      caretPositionFromPoint: () => ({ offsetNode:{ nodeType:3, length:4 }, offset:2 }),
+      createRange: () => ({
+        setStart() {}, setEnd() {},
+        getClientRects: () => [{ left:40, right:60, top:45, bottom:57 }],
+      }),
+    },
+  };
+  const hit = (x: number, y: number, previous?: typeof table) => tableEdge([table],x,y,previous);
+  for (const [x,y] of [[16,80],[124,80],[70,56],[70,104],[24,80],[70,50]]) {
+    assert.equal(hit(x,y),table);
+  }
+  assert.equal(hit(70,80),undefined);
+  assert.equal(hit(25,80),undefined);
+  assert.equal(hit(25,80,table),table);
+  assert.equal(hit(9,80),undefined);
+  assert.equal(hit(9,80,table),table);
+  assert.equal(hit(7,80,table),undefined);
+  assert.equal(hit(50,56,table),undefined);
+});
+
 test('only an armed, bounded selection from the active viewport can open a draft', () => {
   assert.equal(parse(pick)?.type, 'pick');
   assert.equal(parse(pick,null), undefined);
