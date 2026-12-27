@@ -1034,6 +1034,10 @@ test('the reader selects a table cell, widens it by keyboard and preserves the d
   assert.equal(posts.length,1);
   assert.equal(JSON.parse(posts[0].slice(6)).elements[0].role,'column');
   await field.press('Escape');
+  assert.equal(await dialog.getByRole('button',{name:'Ligne'}).getAttribute('aria-pressed'),'true');
+  await field.press('Escape');
+  assert.equal(await dialog.getByRole('button',{name:'Cellule'}).getAttribute('aria-pressed'),'true');
+  await field.press('Escape');
   await dialog.waitFor({state:'hidden'});
 });
 
@@ -1130,4 +1134,30 @@ test('a drawn column survives resize and reload, then loses its shape when a row
   await page.getByText('Repère à revoir').waitFor();
   await page.locator('details canvas').waitFor();
   assert.deepEqual(errors, []);
+});
+
+test('phone selection keeps a compact sheet until confirmation and supports repeated taps', async t => {
+  const { page } = await openCommentsProbe(t, {
+    anchor: 'aid', lifecycle: 'open', selection: true, viewport: { width: 390, height: 844 },
+  });
+  await page.locator('button.st-review-pin').waitFor();
+  await addFromBar(page);
+  await page.frameLocator('.published-page').getByText('Activity').click();
+  const sheet = page.getByRole('dialog', { name: 'Nouveau commentaire' });
+  const confirm = sheet.getByRole('button', { name: 'Commenter', exact: true });
+  await confirm.waitFor();
+  assert.equal(await sheet.getByRole('textbox').count(), 0);
+  for (const name of ['Cellule', 'Ligne', 'Colonne', 'Tableau']) {
+    const box = await sheet.getByRole('button', { name }).boundingBox();
+    assert.ok(box && box.width >= 44 && box.height >= 44);
+  }
+  await page.locator('button.review-widen').click();
+  assert.equal(await sheet.getByRole('button', { name: 'Ligne' }).getAttribute('aria-pressed'), 'true');
+  await confirm.click();
+  const field = sheet.getByRole('textbox');
+  await field.waitFor();
+  assert.ok(await field.evaluate(node => document.activeElement === node));
+  await field.press('Alt+ArrowDown');
+  await field.press('Escape');
+  await sheet.waitFor({ state: 'hidden' });
 });

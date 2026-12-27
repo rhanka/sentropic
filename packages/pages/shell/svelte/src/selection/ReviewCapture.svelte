@@ -21,6 +21,7 @@
   let enhanced = $state.raw<CommentLayerFrameSource>();
   let tool = $state<Tool>();
   let pick = $state.raw<Pick>();
+  let editor = $state<ReturnType<typeof Draft>>();
   let hover = $state.raw<Item>();
   let items = $state.raw<Item[]>([]);
   let invalid = $state(false);
@@ -89,12 +90,10 @@
   }
   function keydown(event: KeyboardEvent) {
     if (!tool || event.defaultPrevented) return;
-    if (event.key === 'Escape') { event.preventDefault(); close(); }
+    if (event.key === 'Escape') { event.preventDefault(); if (editor) editor.back(); else close(); }
     if (pick && event.altKey && ['ArrowUp','ArrowDown'].includes(event.key)) {
       event.preventDefault();
-      const buttons = Array.from(document.querySelectorAll<HTMLButtonElement>('.review-draft nav button'));
-      const index = buttons.findIndex(button => button.ariaPressed === 'true');
-      buttons[index + (event.key === 'ArrowUp' ? 1 : -1)]?.click();
+      editor?.step(event.key === 'ArrowUp' ? 1 : -1);
     }
   }
   async function submit(body: string) {
@@ -108,15 +107,15 @@
 <svelte:window onkeydown={keydown}/>
 {#snippet overlay()}
   {#if port}
-    <Overlay {items} {hover} {pick} {active} anchors={[...anchors.values()]}/>
+    <Overlay {items} {hover} {pick} {active} widen={() => editor?.step(1)} anchors={[...anchors.values()]}/>
   {/if}
 {/snippet}
-<div class="reader-review" class:projected={!!active} class:choosing={!!tool}>
+<div class="reader-review" class:projected={!!active || (!activeId && anchors.size > 0)} class:choosing={!!tool}>
   {#if tool}
     <Toolbar {tool} {change} {close} {invalid} drafting={!!pick}/>
   {/if}
   {@render children(enhanced ?? source,overlay)}
   {#if pick && canWrite}
-    <Draft bind:pick {items} {author} {submit} {close}/>
+    <Draft bind:this={editor} bind:pick {items} {author} {submit} {close}/>
   {/if}
 </div>

@@ -67,3 +67,4 @@
 - [x] Use fa277cc800 geometry and verify English replies, resolution, reopening, text and lasso at two widths.
 - [x] Run 61 offline contract, listing, navigation, agent and protocol tests and share one browser per case.
 - [x] Reject inconsistent frame dimensions and pass the 61 contract and 33 reader tests.
+- [x] Test repeated taps, 44 px level buttons, Escape and phone confirmation before keyboard entry.

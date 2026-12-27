@@ -5,7 +5,8 @@
   import { locate } from './geometry.ts';
   import { describe, describeItem } from './labels.ts';
 
-  let { items, hover, pick, active, anchors }: {
+  let { items, hover, pick, active, anchors, widen }: {
+    widen: () => void;
     items: Item[]; hover?: Item; pick?: Pick; active?: ReviewAnchor; anchors: ReviewAnchor[];
   } = $props();
   const selected = $derived(pick?.anchor ?? active);
@@ -25,6 +26,11 @@
   {/each}
   {#if outline}
     <rect x={outline.left} y={outline.top} width={outline.width} height={outline.height}/>
+    {#if pick && pick.choices.length > 1}
+      <foreignObject x={outline.left} y={outline.top} width={outline.width} height={outline.height}>
+        <button class="review-widen" tabindex="-1" aria-label={$translate('Élargir','Widen')} onclick={widen}></button>
+      </foreignObject>
+    {/if}
     {#if hover}
       <text x={Math.max(4,outline.left)} y={outline.top > 24 ? outline.top - 6 : outline.top + 15}>
         {describeItem(hover,$translate)}
