@@ -419,3 +419,22 @@ Owner, 2026-10-19, verbatim:
 > H1: il faut prevoir les 2 - pour une app sentropic donnée, permettre du stockage d'artefact en sous-domaine ou un autre domaine
 
 Every Sentropic app must be able to configure artifact storage/views on an app subdomain **or** a distinct domain through the same Sentropic-managed package contract. This replaces an exclusive A/B choice; neither capability is optional in the common mechanism. The [hosting amendment](SPEC_PROPOSAL_ARTIFACT_VIEW_HOSTING.md) specifies configuration, storage/origin/link continuity, security per mode and qualification requirements. Concrete domain names per app/environment and GO for exact DNS/TLS changes remain open. Reader business rights (Data=C) remain binding; API transport and execution-origin mechanics remain proposals independently of domain placement.
+
+## 16. Pages CLI connection
+
+Cluster-mesh 0.55.3 exposes `cluster-mesh pages login`, `cluster-mesh pages mcp`, and
+`cluster-mesh pages publish <path>`. The stdio server forwards `tools/list` and `tools/call` to
+`https://pages.sent-tech.ca/api/v1/mcp/apps/pages`. Pages owns discovery, tool schemas, and invocation authorization.
+
+The login command uses the existing workstation PKCE S256 flow with the public `h2a-cli` client,
+`https://auth.sent-tech.ca`, a numeric IPv4 loopback callback, and a Pages-audience token. It
+requests `pages:artifacts:read pages:artifacts:write offline_access`. The workstation credential
+store writes the Pages session to a private directory with a 0600 token file, and the existing refresh
+lock serializes rotation across CLI sessions. Renewed credentials are used for the next request.
+
+Private local publication accepts a standalone HTML file or a site directory with root `index.html`.
+It creates a fresh artifact, checks for restricted access and zero grants, streams each file to its
+signed upload URL, commits the staged uploads with their SHA-256 digests, and publishes an assets-only
+bundle with a null expected release. The command checks the ACL again before displaying the stable URL
+and release ID. File contents remain on the disk-to-storage data path and are never sent through the
+MCP tool arguments or CLI output.
