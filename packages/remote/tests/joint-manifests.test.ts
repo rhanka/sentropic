@@ -44,6 +44,8 @@ function withPages(documents: any[], tier: keyof typeof tiers) {
   const { container, pod } = podOf(documents);
   const { configMap, settings } = tiers[tier];
   const namespace = 'sentropic-apps-remote-' + tier;
+  const remotePolicy = documents.find((document) => key(document) === 'NetworkPolicy/remote');
+  remotePolicy.spec.egress[0].to[0].podSelector = { matchLabels: { 'k8s-app': 'kube-dns' } };
   container.ports.push({ name: 'joint-health', containerPort: 9091 });
   container.env.push(
     { name: 'JOINT_FUNCTIONS', value: 'remote' },
@@ -155,13 +157,42 @@ for (const tier of renders ? ['preprod', 'prod'] as const : []) {
       return [metadata.name, container.ports.find(({ name }: any) => name === targetPort).containerPort];
     });
     assert.deepEqual(Object.fromEntries(reached), { remote: 8080, pages: 8081 });
+
+    const policies = documents.filter(({ kind }) => kind === 'NetworkPolicy');
+    for (const [name, port] of [['remote', 8080], ['pages', 8081]] as const) {
+      const labels = podOf(documents, name).deployment.spec.template.metadata.labels;
+      const selected = policies.filter(({ spec }) => Object.entries(spec.podSelector.matchLabels ?? {})
+        .every(([key, value]) => labels[key] === value));
+      const ingress = selected.filter(({ spec }) => spec.policyTypes.includes('Ingress')).flatMap(({ spec }) => spec.ingress);
+      assert.deepEqual(ingress, [{
+        from: [{ namespaceSelector: { matchLabels: { 'kubernetes.io/metadata.name': 'traefik' } } }],
+        ports: [{ protocol: 'TCP', port }],
+      }]);
+      const egress = selected.find(({ spec }) => spec.policyTypes.includes('Egress'))!.spec.egress;
+      const dns = egress.filter((rule) => rule.ports.some(({ port }) => port === 53));
+      assert.equal(dns.length, 1);
+      assert.deepEqual(dns[0].to, [{
+        namespaceSelector: { matchLabels: { 'kubernetes.io/metadata.name': 'kube-system' } },
+        podSelector: { matchLabels: { 'k8s-app': 'kube-dns' } },
+      }]);
+    }
   });
 
-  test(`joint-${tier}: each function has its own settings, credentials and share of the memory`, () => {
+  test(`joint-${tier}: each function has its own settings, credentials and share of the memory`, async () => {
+    const { takeJointConfig } = await import('../../../apps/joint/src/config.ts');
     const documents = read('joint-' + tier);
     const { pod, container: remote } = podOf(documents);
     const { pod: pagesPod, container: pages } = podOf(documents, 'pages');
     assert.equal(remote.image, pages.image);
+    const total = (kind: string, unit: string, suffix: string) => [remote, pages].reduce((sum, container) => {
+      const quantity = container.resources[kind][unit];
+      assert.match(quantity, new RegExp(`^[0-9]+${suffix}$`, 'u'));
+      return sum + Number.parseInt(quantity, 10);
+    }, 0);
+    assert.equal(total('limits', 'cpu', 'm'), 1500);
+    assert.equal(total('limits', 'memory', 'Mi'), 1280);
+    assert.equal(total('requests', 'cpu', 'm'), 150);
+    assert.equal(total('requests', 'memory', 'Mi'), 256);
     for (const spec of [pod, pagesPod]) {
       assert.equal(spec.automountServiceAccountToken, false);
       assert.ok(!spec.hostNetwork && !spec.shareProcessNamespace);
@@ -179,7 +210,15 @@ for (const tier of renders ? ['preprod', 'prod'] as const : []) {
       .projected.sources.map(({ secret }: any) => secret.name));
     assert.deepEqual(files, ['remote-oidc', 'remote-session', 'remote-refresh', 'remote-db-app', 'remote-audit', 'remote-audit', 'remote-pinned-node']);
     for (const [container, limit, heap] of [[remote, 384, 256], [pages, 896, 448]]) {
-      const env = Object.fromEntries(container.env.map(({ name, value }: any) => [name, value]));
+      // Secret values are provisioned at runtime. The supervisor takes the
+      // rendered ConfigMap and env, with a stub for each named reference.
+      const env = Object.fromEntries(container.env.map(({ name, value, valueFrom }: any) =>
+        [name, valueFrom ? 'fixture' : value]));
+      const config = takeJointConfig({ ...configOf(container).data, ...env });
+      assert.deepEqual(config.functions.map(({ name, memoryMb }) => [name, memoryMb]), [[container.name, heap]]);
+      assert.deepEqual(config.unknown, []);
+      assert.equal(config.healthPort, container.name === 'pages' ? 9092 : 9091);
+      if (container.name === 'pages') assert.equal(config.functions[0].port, 8081);
       const heapValue = Number(env[`JOINT_${container.name.toUpperCase()}_MEMORY_MB`]);
       assert.equal(heapValue, heap);
       assert.equal(container.resources.limits.memory, `${limit}Mi`);

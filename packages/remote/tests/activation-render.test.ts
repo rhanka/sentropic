@@ -99,8 +99,9 @@ if (renders) test('joint preprod release pins both Deployments and preserves the
   const { migration, rollout } = release(input, digest, now);
   assert.deepEqual(migration, release(issued('preprod'), digest, now).migration);
   assert.deepEqual(rollout.map(r => r.kind + '/' + r.metadata.name.replace(/-[a-z0-9]{10}$/u, '')), [
-    'NetworkPolicy/remote', 'NetworkPolicy/pages-traefik-ingress', 'NetworkPolicy/pages-egress', 'NetworkPolicy/joint-pages-to-postgres',
+    'NetworkPolicy/remote', 'NetworkPolicy/pages-egress', 'NetworkPolicy/joint-pages-to-postgres',
     'ConfigMap/remote-config', 'ConfigMap/pages-v0', 'Service/remote', 'Service/pages', 'Deployment/remote', 'Deployment/pages',
+    'NetworkPolicy/pages-traefik-ingress',
   ]);
   const original = parseAllDocuments(input).map(doc => doc.toJS());
   const deployments = (resources: any[]) => resources.filter(({ kind }) => kind === 'Deployment');

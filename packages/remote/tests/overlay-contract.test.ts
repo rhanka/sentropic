@@ -76,6 +76,41 @@ function workload(resources) {
   };
 }
 
+function podSecurityViolations(deployment, name: string) {
+  const pod = deployment?.spec.template.spec;
+  const container = pod?.containers.find((entry) => entry.name === name);
+  const problems: string[] = [];
+  if (!pod || !container) return [`${name}: missing application pod`];
+  if (pod.hostNetwork || pod.hostPID || pod.hostIPC || pod.shareProcessNamespace
+      || pod.initContainers?.length || pod.containers.length !== 1
+      || container.ports?.some(({ hostPort }) => hostPort !== undefined)) {
+    problems.push(`${name}: pod must use isolated namespaces and one container without host ports`);
+  }
+  const { runAsNonRoot, runAsUser, runAsGroup, seccompProfile } = pod.securityContext ?? {};
+  const security = container.securityContext;
+  if (runAsNonRoot !== true || runAsUser !== 1000 || runAsGroup !== 1000
+      || seccompProfile?.type !== 'RuntimeDefault' || security?.privileged
+      || security?.allowPrivilegeEscalation !== false || security?.readOnlyRootFilesystem !== true
+      || security?.capabilities?.drop?.join(',') !== 'ALL' || security?.capabilities?.add?.length
+      || security?.runAsUser === 0 || security?.runAsGroup === 0 || security?.runAsNonRoot === false
+      || (security?.seccompProfile && security.seccompProfile.type !== 'RuntimeDefault')) {
+    problems.push(`${name}: application security context must restrict privileges`);
+  }
+  if (name === 'pages') {
+    if (pod.automountServiceAccountToken !== false || ![undefined, 'default'].includes(pod.serviceAccountName)
+        || pod.enableServiceLinks !== false) problems.push('pages: use the default identity without API token or service links');
+    if (deployment.spec.replicas !== 1 || deployment.spec.strategy?.type !== 'Recreate') {
+      problems.push('pages: use one replica with Recreate');
+    }
+    const secrets = [...(container.envFrom ?? []).flatMap(({ secretRef }) => secretRef?.name ?? []),
+      ...(container.env ?? []).flatMap(({ valueFrom }) => valueFrom?.secretKeyRef?.name ?? [])];
+    if (pod.volumes?.length || container.volumeMounts?.length || secrets.some((secret) => !secret.startsWith('pages-'))) {
+      problems.push('pages: use only Pages environment Secrets and no volumes');
+    }
+  }
+  return problems;
+}
+
 function violations(resources, namespace: string, shape = alone): string[] {
   const problems: string[] = [];
   const { deployment, job, config } = workload(resources);
@@ -199,8 +234,10 @@ function violations(resources, namespace: string, shape = alone): string[] {
     }
   }
 
-  const privatePorts = new Set([9090, '9090', 9091, '9091', ...(container?.ports ?? [])
-    .filter(({ containerPort }) => [9090, 9091].includes(containerPort)).map(({ name }) => name)]);
+  const privatePortNumbers = [9090, 9091, ...(shape === joint ? [9092] : [])];
+  const privatePorts = new Set([...privatePortNumbers, ...privatePortNumbers.map(String),
+    ...resources.filter(({ kind }) => kind === 'Deployment').flatMap(({ spec }) => spec.template.spec.containers)
+      .flatMap(({ ports }) => (ports ?? []).filter(({ containerPort }) => privatePortNumbers.includes(containerPort)).map(({ name }) => name))]);
   for (const resource of resources) {
     if (resource.metadata.namespace === 'sentropic') problems.push('forbidden namespace sentropic');
     else if (resource.metadata.namespace !== namespace) problems.push('resource is outside the overlay namespace');
@@ -220,6 +257,9 @@ function violations(resources, namespace: string, shape = alone): string[] {
 
 function checkOverlay(resources, tier: string, namespace: string, origin: string, shape = alone) {
   assert.deepEqual(violations(resources, namespace, shape), []);
+  for (const deployment of resources.filter(({ kind }) => kind === 'Deployment')) {
+    assert.deepEqual(podSecurityViolations(deployment, deployment.metadata.name), []);
+  }
   // Monday adds the edge, the pod perimeter and the pre-deploy migration next
   // to the workload. The shared SQL ConfigMap is generated from `deploy/sql`
   // and only reaches the Job, never the app container, so it is absent from the
@@ -342,6 +382,29 @@ for (const [tier, origin] of Object.entries(tiers)) {
     });
   }
 }
+
+if (renderDirectory) test('rejects security regressions in each joint Deployment', () => {
+  const resources = readRender(join(renderDirectory, 'joint-preprod.yaml'));
+  for (const name of ['remote', 'pages']) {
+    const original = resources.find(({ kind, metadata }) => kind === 'Deployment' && metadata.name === name);
+    for (const [violation, change] of [
+      ['pod must use isolated namespaces and one container without host ports', (pod) => { pod.hostNetwork = true; }],
+      ['application security context must restrict privileges', (pod) => { pod.containers[0].securityContext.privileged = true; }],
+    ] as const) {
+      const deployment = structuredClone(original);
+      change(deployment.spec.template.spec);
+      assert.deepEqual(podSecurityViolations(deployment, name), [`${name}: ${violation}`]);
+    }
+  }
+  const pages = resources.find(({ kind, metadata }) => kind === 'Deployment' && metadata.name === 'pages');
+  const pod = pages.spec.template.spec;
+  pod.automountServiceAccountToken = true;
+  pod.containers[0].envFrom.push({ secretRef: { name: 'remote-db-migration' } });
+  assert.deepEqual(podSecurityViolations(pages, 'pages'), [
+    'pages: use the default identity without API token or service links',
+    'pages: use only Pages environment Secrets and no volumes',
+  ]);
+});
 
 for (const { change, violation } of negativeFixtures) {
   test('rejects manifest fixture - ' + violation, () => {
