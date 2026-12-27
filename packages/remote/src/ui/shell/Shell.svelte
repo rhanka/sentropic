@@ -1,12 +1,12 @@
 <script lang="ts">
   import { flushSync, untrack } from 'svelte';
-  import { Layers, ListChecks, Search } from '@lucide/svelte';
+  import { ChevronRight, Layers, ListChecks, Search } from '@lucide/svelte';
   import { NavRail, PaneSign } from '@sentropic/design-system-svelte';
   import type { Navigation, Shortcut } from './Shell.svelte.js';
   import SharedHeader from '../../../../site-header/src/SharedHeader.svelte';
   import type { SharedHeaderProps, HeaderControls } from '../../../../site-header/src/SharedHeader.svelte.js';
   import PortfolioPane from '@sentropic/chat-ui/pane/PortfolioPane.svelte';
-  import type { PortfolioPaneProps } from '@sentropic/chat-ui/pane';
+  import type { PaneItem, PortfolioPaneProps } from '@sentropic/chat-ui/pane';
   import Conversation from '../chat/Conversation.svelte';
   import type { ConversationHandle, ConversationSession } from '../chat/contract.ts';
   import type { Locale } from '../i18n/text.ts';
@@ -30,17 +30,31 @@
   const shortcuts = $derived(navigation ? [
     { label: navigation.portfolios, icon: Layers, mobileBar: true, phoneOnly: true, popup: 'dialog' as const,
       onclick: () => navigation?.show('portfolios') },
-    { label: navigation.activity, icon: ListChecks, mobileBar: true, phoneOnly: true, popup: 'dialog' as const,
-      indicator: navigation.waiting, onclick: () => navigation?.show('activity') },
+    ...(pending.length ? [{ label: navigation.activity, icon: ListChecks, mobileBar: true, phoneOnly: true, popup: 'dialog' as const,
+      indicator: navigation.waiting, onclick: () => navigation?.show('activity') }] : []),
   ] : []);
   let pane = $state.raw<PortfolioPaneProps>();
   let panel = $state.raw<ReturnType<typeof PortfolioPane>>();
-  let sections = $state(['portfolios', 'activity']);
+  let sections = $state(['portfolios']);
+  function requests(nodes: PaneItem[]): PaneItem[] {
+    return nodes.flatMap(node => [
+      ...(node.kind === 'agent' && node.canOpen && node.own === 'awaiting' ? [node] : []),
+      ...requests(node.children),
+    ]);
+  }
+  const pending = $derived(requests(pane?.nodes ?? []));
   let list: HTMLElement;
   let nodes: HTMLDivElement;
   let body: HTMLElement;
   export function setPane(next?: PortfolioPaneProps) {
-    flushSync(() => { pane = next; });
+    const hadRequests = pending.length > 0;
+    flushSync(() => {
+      pane = next;
+      const hasRequests = pending.length > 0;
+      if (hasRequests !== hadRequests) {
+        sections = hasRequests ? [...sections, 'activity'] : sections.filter(id => id !== 'activity');
+      }
+    });
   }
   export function focusSection(target: 'portfolios' | 'activity' | 'search') {
     return panel?.focusSection(target);
@@ -75,6 +89,16 @@
 {#snippet activity()}<ListChecks size={16} aria-hidden="true" />{/snippet}
 {#snippet signal()}<PaneSign state="awaiting" labels={pane?.words?.signLabels} />{/snippet}
 
+{#snippet decisions()}
+  {#each pending as item (item.key)}
+    <button type="button" class="remote-request" onclick={() => pane?.onOpenConversation?.(item.key)}>
+      <PaneSign compact state="halted" labels={{ halted: navigation?.waiting }}/>
+      <span>{[item.role, item.label].filter(Boolean).join(' · ')}</span>
+      <ChevronRight size={14} aria-hidden="true" />
+    </button>
+  {/each}
+{/snippet}
+
 {#snippet conversation(props: ConversationSession)}
   <Conversation {...props} {locale} ready={(view) => { handle = view; }} />
 {/snippet}
@@ -90,16 +114,16 @@
           items={[
             { id: 'search', label: navigation.search, icon: search },
             { id: 'portfolios', label: navigation.portfolios, icon: portfolios },
-            { id: 'activity', label: navigation.activity, icon: activity, description: navigation.waiting,
-              indicator: navigation.waiting ? signal : undefined },
+            ...(pending.length ? [{ id: 'activity', label: navigation.activity, icon: activity, description: navigation.waiting,
+              indicator: signal }] : []),
           ]}
           onItemSelect={id => navigation?.show(id as Shortcut)} />
       {/if}
       <aside bind:this={list} class="st-appShell__navigationPanel st-navShell" aria-labelledby="session-list-heading">
-        <div bind:this={nodes} class="remote-pane">
+        <div bind:this={nodes} class="remote-pane" class:noRequests={!pending.length}>
           {#if pane && !navigation?.rail}
             {#key navigation?.drawer}
-            <PortfolioPane bind:this={panel} {...pane} bind:openSections={sections}
+            <PortfolioPane bind:this={panel} {...pane} answerPanel={decisions} bind:openSections={sections}
               layout={navigation?.drawer ? 'drawer' : 'rail'} onClose={navigation?.close}
               onDrawerClose={navigation?.close} />
             {/key}

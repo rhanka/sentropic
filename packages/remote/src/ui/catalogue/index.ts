@@ -193,7 +193,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     workspace.dataset.listHidden = String(list.hidden);
     shell.navigate({
       rail: isWide() && collapsed, drawer, show: showPane, close: hidePane,
-      portfolios: t(doc, 'pane.navigation'), activity: t(doc, 'pane.activityTabs'), search: t(doc, 'pane.search'),
+      portfolios: t(doc, 'pane.navigation'), activity: t(doc, 'pane.decisions'), search: t(doc, 'pane.search'),
       waiting: catalogue.needsAnswer ? t(doc, 'work.waiting') : undefined,
     });
     bar.hidden = !active;

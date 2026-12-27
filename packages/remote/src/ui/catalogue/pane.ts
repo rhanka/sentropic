@@ -12,7 +12,7 @@ function words(doc: Document): PaneWords {
     open: t(doc, 'pane.open'), resize: t(doc, 'pane.resize'), decisions: t(doc, 'pane.decisions'), tracking: t(doc, 'pane.tracking'),
     search: t(doc, 'pane.search'), close: t(doc, 'sessions.close'), more: t(doc, 'pane.more'),
     expandAll: t(doc, 'pane.expandAll'), collapseAll: t(doc, 'pane.collapseAll'), inactive: t(doc, 'pane.inactive'),
-    activityTabs: t(doc, 'pane.activityTabs'),
+    activityTabs: t(doc, 'pane.decisions'),
     decisionsUnavailable: t(doc, 'pane.decisionsUnavailable'), trackingUnavailable: t(doc, 'pane.trackingUnavailable'),
     signLabels: paneSignLabels[localeOf(doc)],
   };
