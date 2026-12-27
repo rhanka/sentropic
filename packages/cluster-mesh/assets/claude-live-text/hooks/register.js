@@ -2,74 +2,101 @@ const SEND_ANSWERS = true
 const answerable = ['Bash', 'Edit', 'Write', 'WebFetch', 'AskUserQuestion']
 
 // The engine records what we yield. Even inspecting a piece must come second.
-export function register(on) {
+export function register(on, clock = Date.now) {
+  // The only synchronous work before native delivery is local bookkeeping.
+  // A clock sampled through an async host call could already belong to a new grant.
+  let sequence = 0
+  function arrive() {
+    const order = ++sequence
+    let at
+    try { at = clock() } catch {}
+    return { order, at: Number.isSafeInteger(at) && at > 0 ? at : 0 }
+  }
   let current
   let submitted
   let workspace
+  let session
   const pane = { chain: Promise.resolve(), facts: {} }
   on('session.start', ($, e, next) => {
+    const stamp = arrive()
     const result = next(e)
+    session = stamp
     submitted = undefined
-    updatePane($, pane, 'start', e)
+    updatePane($, pane, 'start', stamp, e)
     workspace = undefined
+    reset()
+    current?.stop()
+    current = undefined
     if (SEND_ANSWERS) void Promise.resolve().then(() => {
-      reset()
-      if (e.isInteractive && e.surface === 'terminal') workspace = e.cwd
+      if (session === stamp && e.isInteractive && e.surface === 'terminal') workspace = e.cwd
     }).catch(() => {})
     return result
   })
   on('classic.Stop', ($, e, next) => {
+    const stamp = arrive()
     const result = next(e)
-    updatePane($, pane, 'stop', e)
+    updatePane($, pane, 'stop', stamp, e)
     return result
   })
   on('classic.Interrupt', ($, e, next) => {
+    const stamp = arrive()
     const result = next(e)
-    updatePane($, pane, 'interrupt', e)
+    updatePane($, pane, 'interrupt', stamp, e)
     return result
   })
   on('classic.StopFailure', ($, e, next) => {
+    const stamp = arrive()
     const result = next(e)
-    updatePane($, pane, 'failure', e)
+    updatePane($, pane, 'failure', stamp, e)
     return result
   })
   on('classic.UserPromptSubmit', ($, e, next) => {
+    const stamp = arrive()
     const result = next(e)
     // turn.step has an index and agentId, but no classic hook envelope.
     // Freeze the main prompt evidence before an asynchronous step can flush.
     submitted = Promise.resolve().then(() => e.agent_id == null ? {
       session: e.session_id, path: e.transcript_path, prompt: e.prompt_id,
     } : undefined).catch(() => undefined)
-    if (pane.active || pane.path) updatePane($, pane, 'prompt', e)
+    if (pane.active || pane.path) updatePane($, pane, 'prompt', stamp, e)
     return result
   })
   on('classic.PostCompact', ($, e, next) => {
+    const stamp = arrive()
     const result = next(e)
-    updatePane($, pane, 'compact', e)
+    updatePane($, pane, 'compact', stamp, e)
     return result
   })
   on('session.measure', ($, e, next) => {
+    const stamp = arrive()
     const result = next(e)
-    updatePane($, pane, 'measure', e)
+    updatePane($, pane, 'measure', stamp, e)
     return result
   })
-  on('session.end', async ($, e, next) => {
+  on('session.end', ($, e, next) => {
+    const stamp = arrive()
     const result = next(e)
+    session = stamp
     submitted = undefined
     workspace = undefined
-    if (SEND_ANSWERS) await Promise.resolve().then(reset)
-    await updatePane($, pane, 'end', e)
+    reset()
+    current?.stop()
+    current = undefined
+    updatePane($, pane, 'end', stamp, e)
     return result
   })
   on('turn.step', async function* ($, e, next) {
+    const owner = session
     const origin = submitted
     let observer, finished
     try {
       for await (const piece of next(e)) {
+        const stamp = arrive()
         yield piece
+        if (owner !== session) continue
         try {
           if (pane.active && e.agentId === undefined && ['text', 'thinking', 'tool'].includes(piece.kind)) {
-            updatePane($, pane, 'piece')
+            updatePane($, pane, 'piece', stamp)
           }
           if (observer === null || e.agentId !== undefined) continue
           if (!observer) {
@@ -77,7 +104,7 @@ export function register(on) {
             current?.stop()
             current = observer = follow($, e.index, next.signal, origin)
           }
-          await observer.see(piece)
+          observer.see(piece, stamp)
         } catch {
           // A missed piece invalidates the prefix. Keep passing the original stream.
           observer?.stop()
@@ -89,7 +116,7 @@ export function register(on) {
       // available to the wait even if its final write has already settled.
       finished = observer?.done()
     } finally {
-      if (!observer && current) {
+      if (owner === session && !observer && current) {
         // Even an empty or interrupted main step supersedes its predecessor.
         try { if (e.agentId === undefined) reset() } catch {}
       } else if (!finished) {
@@ -99,76 +126,85 @@ export function register(on) {
     }
   })
 
-  let wait, pending = [], epoch = 0
-  function discard(requests) {
-    const file = requests[0]?.file
-    for (const request of requests.splice(0)) request.remote?.cancel()
-    void file?.clear().catch(() => {})
+  // Membership is determined by dispatch order, never by the order of I/O.
+  // State fields must wait until dispatch returns. Save the counter at that
+  // boundary so a queued reset cannot swallow the next synchronous dispatch.
+  let dispatched = 0, first = 1, requests = [], wait, outstanding
+
+  function retire(batch) {
+    if (!batch || requests !== batch) return
+    requests = null
+    for (const entry of batch) {
+      entry.remote?.cancel()
+      if (entry.remote === outstanding) outstanding = undefined
+    }
+    void batch[0]?.file.clear().catch(() => {})
   }
 
-  function reset() {
-    const old = wait
-    epoch++
-    discard(old?.requests ?? pending)
+  function reset(through = dispatched) {
+    retire(requests)
+    first = through + 1
+    requests = []
+    try { wait?.timer?.cancel() } catch {}
     wait = undefined
-    pending = []
     if (current?.done()) {
       current.stop()
       current = undefined
     }
-    if (!old) return
-    try { old.timer?.cancel() } catch {}
   }
 
   // Claude checks literal names and inline handlers before loading the module.
-  // Dispatch first. Only a terminal request with no earlier decision can wait.
   on('classic.PermissionRequest', ($, e, next) => {
+    const entry = { stamp: arrive(), number: ++dispatched }
     const result = next(e)
+    // Even an ungranted or stalled second dispatch invalidates the first.
+    outstanding?.cancel()
     const terminal = SEND_ANSWERS && workspace
-    let dispatched
-    const observed = Promise.resolve().then(async () => {
-      dispatched = epoch
-      const at = time($)
-      const file = publication($, '.ask', () => {
-        const requests = wait?.requests ?? pending
-        if (requests[0]?.file === file) discard(requests)
-      })
-      const grant = await file.admit()
-      if (dispatched !== epoch) return
-      // The request can arrive on either side of the state change.
-      // Two entries prove ambiguity for the rest of this wait.
-      const requests = wait?.requests ?? pending
-      if (!grant) return discard(requests)
-      if (requests.length && requests[0].grant !== grant) discard(requests)
-      if (requests.length >= 2) return
-      const agent = e.agent_id ?? null
-      // Read the original hook input only inside a granted offer or publication.
-      const ask = { prompt: e.prompt_id, agent, tool: e.tool_name,
-        get input() { return agent === null ? e.tool_input : {} } }
-      const entry = { session: e.session_id, ask, at, file, grant,
-        proof: producer($, { session: e.session_id, path: e.transcript_path }) }
-      if (requests.length) requests[0].remote?.cancel()
-      else if (terminal && agent === null && !e.mcp_server && answerable.includes(ask.tool)) {
-        entry.remote = response($, entry, terminal, result, next.signal)
-      }
-      requests.push(entry)
-      if (wait) refresh(wait)
-      return entry
-    }).catch(() => { if (dispatched === epoch) reset() })
-    return terminal ? observed.then(entry => entry?.remote?.result ?? result).catch(() => result) : result
+    let remote
+    try {
+      if (terminal) remote = response($, entry, terminal, result, next.signal)
+    } catch { /* Native decisions still win if the host lacks cancellation. */ }
+    outstanding = entry.remote = remote
+
+    void Promise.resolve().then(async () => {
+      const batch = requests
+      const index = entry.number - first
+      if (!batch || index < 0 || index >= 2) return remote?.cancel()
+      if (index !== 0 || entry.number !== dispatched) remote?.cancel()
+      if (index !== 0) void batch[0]?.file.clear().catch(() => {})
+      entry.file = publication($, '.ask', entry.stamp, () => retire(batch))
+      batch.push(entry)
+      try {
+        const grant = await entry.file.binding
+        if (requests !== batch) return
+        if (!grant || batch.some(other => other.grant && other.grant !== grant)) return retire(batch)
+        const agent = e.agent_id ?? null
+        const tool = e.tool_name
+        if (agent !== null || e.mcp_server || !answerable.includes(tool)) remote?.cancel()
+        // No tool field is inspected until the original dispatch is admitted.
+        // Only a notice reader may cause the input getter to run.
+        entry.ask = { prompt: e.prompt_id, agent, tool,
+          get input() { return agent === null ? e.tool_input : {} } }
+        entry.session = e.session_id
+        entry.proof = producer($, { session: entry.session, path: e.transcript_path })
+        entry.grant = grant
+        if (wait) refresh(wait)
+      } catch { retire(batch) }
+    }).catch(() => remote?.cancel())
+    return remote?.result ?? result
   })
   on('session.state', ($, e, next) => {
+    const stamp = arrive()
+    const owner = session
+    const through = dispatched
     const result = next(e)
     void Promise.resolve().then(() => {
-      if (e.status !== 'waiting' || !['permission prompt', 'input needed'].includes(e.waitingFor)) return reset()
+      if (session !== owner) return
+      if (e.status !== 'waiting' || !['permission prompt', 'input needed'].includes(e.waitingFor)) return reset(through)
       if (wait) return
-      wait = {
-        since: time($), requests: pending,
-        now: () => time($), later: run => schedule($, 1000, run),
-      }
-      pending = []
+      wait = { since: stamp.at, now: () => time($), later: run => schedule($, 1000, run) }
       refresh(wait)
-    }).catch(reset)
+    }).catch(() => reset(through))
     return result
   })
 
@@ -178,49 +214,46 @@ export function register(on) {
     item.busy = true
     void publish(item).catch(() => {}).then(() => {
       item.busy = false
-      if (wait !== item) return
+      if (wait !== item || !requests) return
       if (item.dirty) { item.dirty = false; return refresh(item) }
       item.timer = item.later(() => { if (wait === item) refresh(item) })
     })
   }
 
   async function publish(item) {
-    const since = await item.since
-    if (!since || !item.requests.length) return
-    const requests = item.requests.slice()
-    const { file } = requests[0]
-    const active = () => wait === item && requests[0] === item.requests[0] && requests.length === item.requests.length
-    if (!await file.admit() || !active()) return
-    if (requests.length > 1) await file.clear()
-    const first = await requests[0].at
-    if (!first || first < since - 1000 || !active()) return
+    const { since } = item
+    const batch = requests
+    const through = dispatched
+    const count = through - first + 1
+    if (!batch?.length || batch.length !== Math.min(2, count) || batch.some(r => !r.grant)) return
+    const [request] = batch
+    const { file } = request
+    const active = () => wait === item && batch === requests && dispatched === through
+    if (!since || request.stamp.at < since - 1000) return retire(batch)
+    if (!await file.check() || !active()) return
     // Only our file waits for the sentence. The terminal already has the event.
-    if (requests.length === 1 && requests[0].ask.agent === null) {
+    if (count === 1 && request.ask.agent === null) {
       const sentence = current
-      if (await sentence?.again(requests[0], active) === false) {
-        // The replay checks the text lease again, even for a text-only
-        // reader. The notice below still requires its own explicit request.
-        if (!active()) return file.clear()
-        await sentence.again(requests[0], active)
+      if (await sentence?.again(request, active) === false) {
+        if (!active()) return
+        await sentence.again(request, active)
       }
     }
-    const proofs = await Promise.all(requests.map(r => r.proof))
+    const proofs = await Promise.all(batch.map(r => r.proof))
+    if (!active()) return
     const proof = proofs[0]
     if (!proof || proofs.some(p => !p || p.pid !== proof.pid || p.procStart !== proof.procStart ||
-        p.transcriptPath !== proof.transcriptPath || p.fileKey !== proof.fileKey)) {
-      for (const request of requests) request.remote?.cancel()
-      return file.clear()
-    }
-    const remote = requests.length === 1 && requests[0].remote
-    const path = remote && await file.answerPath(requests[0].session)
+        p.transcriptPath !== proof.transcriptPath || p.fileKey !== proof.fileKey)) return retire(batch)
+    const remote = count === 1 && request.remote
+    const path = remote && await file.answerPath(request.session)
     // A later reader may still see the notice. Never hold an unshared prompt for it.
     if (remote && !path) remote.cancel()
-    const id = path && await remote.offer(path)
+    const id = path && await remote.offer(path, active, file)
     const at = await item.now()
     if (!at || !active()) return
     const wrote = await file.put(session => {
-      if (requests.some(r => r.session !== session)) return
-      return { ...proof, since, at, asks: requests.map(r => id ? { id, ...r.ask } : r.ask) }
+      if (batch.some(r => r.session !== session)) return
+      return { ...proof, since, at, asks: batch.map(r => id ? { id, ...r.ask } : r.ask) }
     }, active)
     if (!wrote) await file.clear()
     else if (id && active()) remote.listen(path, active, file)
@@ -302,7 +335,6 @@ function decisionFor(ask, file, id, digest) {
 
 // One closure per dispatch, even for identical consecutive inputs.
 function response($, entry, workspace, prior, signal) {
-  const { ask, session } = entry
   let finish, timer, id, digest, stopped = false, listening = false
   const done = new Promise(resolve => { finish = resolve })
   const cancel = decision => {
@@ -310,18 +342,20 @@ function response($, entry, workspace, prior, signal) {
     stopped = true
     finish(decision ? { decision } : {})
     try { timer?.cancel() } catch {}
-    signal?.removeEventListener('abort', abort)
+    try { signal?.removeEventListener('abort', abort) } catch {}
   }
   const abort = () => cancel()
   if (signal?.aborted) abort()
   else signal?.addEventListener('abort', abort, { once: true })
-  const ready = prior.then(r => r && !Object.keys(r).length).catch(() => false)
+  const ready = Promise.resolve(prior).then(r => r && !Object.keys(r).length).catch(() => false)
   const result = ready.then(ok => ok ? done : prior)
-  async function offer(path) {
-    if (stopped || signal?.aborted || !await ready) return
+  async function offer(path, active, file) {
+    if (stopped || signal?.aborted || !await ready || !active()) return
+    const { ask, session } = entry
     try {
       if (!id) {
-        if (!await privateForSession($, workspace, path.slice(0, -session.length - 1), ask.prompt)) return cancel()
+        if (!await privateForSession($, workspace, path.slice(0, -session.length - 1), ask.prompt) ||
+            await file.answerPath(session) !== path || stopped || !active()) return cancel()
         const bytes = new TextEncoder().encode(JSON.stringify(ask.input))
         const hash = await crypto.subtle.digest('SHA-256', bytes)
         digest = Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2, '0')).join('')
@@ -333,6 +367,7 @@ function response($, entry, workspace, prior, signal) {
   function listen(path, active, file) {
     if (listening || stopped) return
     listening = true
+    const { ask, session } = entry
     const name = path + '.' + id
     async function poll() {
       if (stopped || !active()) return cancel()
@@ -341,8 +376,7 @@ function response($, entry, workspace, prior, signal) {
         if (info.kind !== 'file' || info.isLink || info.size > 8192 ||
             !Number.isInteger(info.version) || info.version <= 0) return cancel()
         const raw = await $.fs.read(name + '.answer')
-        const decision = decisionFor(ask, JSON.parse(raw), id, digest)
-        if (!decision || !await privateForSession($, workspace, path.slice(0, -session.length - 1), ask.prompt) ||
+        if (!await privateForSession($, workspace, path.slice(0, -session.length - 1), ask.prompt) ||
             await file.answerPath(session) !== path) return cancel()
         // A take-back and a new send can cross the sandbox probe. A stopped
         // workstation might also leave a file past its two-second deadline.
@@ -350,8 +384,10 @@ function response($, entry, workspace, prior, signal) {
         if (!(age >= -1 && age < 2000)) return cancel()
         const current = await $.fs.stat(name + '.answer')
         if (current.version !== info.version || current.isLink || !active() || stopped) return cancel()
+        const decision = decisionFor(ask, JSON.parse(raw), id, digest)
+        if (!decision) return cancel()
         await $.fs.rename(name + '.answer', name + '.taken')
-        return cancel(decision)
+        return cancel(active() ? decision : undefined)
       } catch { /* Missing, or the workstation took it back. */ }
       if (!stopped && !(timer = schedule($, 100, poll))) cancel()
     }
@@ -372,10 +408,10 @@ function schedule($, ms, run) {
 }
 
 // Both publications belong to the same lease and use the same exclusive parts.
-function publication($, suffix, displaced) {
-  let base, session, version, grant, retired = false
+function publication($, suffix, arrival, displaced) {
+  let base, session, version, installing, grant, retired = false
 
-  async function marker() {
+  async function marker(stamp) {
     if (!base) {
       const root = await $.env.get('XDG_CONFIG_HOME') || (await $.env.get('HOME')) + '/.config'
       session = await $.session.id()
@@ -389,10 +425,23 @@ function publication($, suffix, displaced) {
     const request = entries.find(entry => entry.name === session + '.want')
     if (!request || request.kind !== 'file' || request.isLink) return false
     if (request.size !== 64 && request.size !== 65) return false
-    const raw = await $.fs.read(base + '/' + request.name)
+    // A directory entry cannot identify bytes read by name. Bracket the
+    // read with the mod's opaque version and require the same regular file.
+    // On first admission its last write must strictly predate arrival. An
+    // equal clock tick cannot distinguish first consent from a replacement.
+    const path = base + '/' + request.name
+    const matches = stat => stat.kind === 'file' && !stat.isLink &&
+      stat.size === request.size && stat.mtimeMs === request.mtimeMs
+    const before = await $.fs.stat(path)
+    if (!matches(before) || !Number.isSafeInteger(before.version) || before.version <= 0) return false
+    const raw = await $.fs.read(path)
     if (raw.length !== request.size || !/^[a-f0-9]{64}\??$/.test(raw)) return false
-    const age = await $.clock.now() - request.mtimeMs
+    const now = await $.clock.now()
+    const after = await $.fs.stat(path)
+    if (!matches(after) || after.version !== before.version) return false
+    const age = now - request.mtimeMs
     if (!(age >= -1 && age <= 10_000)) return false
+    if (stamp && !(Math.ceil(request.mtimeMs) < stamp.at && stamp.at <= now)) return false
     return { digest: raw.slice(0, 64), notices: raw.endsWith('?'), entries }
   }
 
@@ -404,12 +453,18 @@ function publication($, suffix, displaced) {
     return !retired
   }
 
-  async function admit() {
-    const request = await marker().catch(() => false)
-    // An absent marker can be a reconnect. Only a positive lookup can bind
-    // the first piece or request, and a different digest retires that work.
-    if (request) grant ??= request.digest
-    if (matches(request)) return grant
+  // One attempt per publication. A retry, refresh or replay can only
+  // verify a grant, never learn one on behalf of an earlier event.
+  async function bind() {
+    if (!arrival.at) return
+    const request = await marker(arrival).catch(() => false)
+    if (!request) return
+    grant = request.digest
+    return grant
+  }
+
+  async function check() {
+    return !!grant && matches(await marker().catch(() => false))
   }
 
   async function wanted(expected, forAnswer = false) {
@@ -433,10 +488,23 @@ function publication($, suffix, displaced) {
     return target
   }
 
+  // The destination's version changes on rename. A cancellation must be
+  // able to identify our offer even while the writer awaits that rename.
+  async function removalToken(candidate) {
+    if (!candidate) return version
+    const { path, size, raw } = candidate
+    const target = await $.fs.stat(path)
+    if (target.kind === 'file' && !target.isLink && Number.isInteger(target.version) && target.version > 0 &&
+        target.size === size && await $.fs.read(path) === raw) return target.version
+  }
+
   async function clear() {
-    if (version === undefined) return
-    await $.fs.remove(base + '/' + session + suffix, { ifVersion: version })
-    version = undefined
+    if (!installing && version === undefined) return
+    const previous = version
+    const token = await removalToken(installing) ?? previous
+    if (token === undefined) return
+    await $.fs.remove(base + '/' + session + suffix, { ifVersion: token })
+    if (version === token) version = undefined
   }
 
   async function put(value, active, unchanged = false) {
@@ -444,7 +512,7 @@ function publication($, suffix, displaced) {
     const request = await wanted()
     if (!request || !active()) return false
     if (unchanged && request.version) return true
-    const fields = await value(session)
+    const fields = value(session)
     if (!fields || !active()) return
     const raw = JSON.stringify({ v: 1, source: 'claude-code', session, grant, ...fields })
     if (new TextEncoder().encode(raw).length > LIMIT) return false
@@ -464,20 +532,18 @@ function publication($, suffix, displaced) {
       const current = await $.fs.stat(temp)
       if (current.kind === 'file' && !current.isLink && current.version === part.version &&
           await wanted(request.version) && active()) {
-        await $.fs.rename(temp, path + suffix)
+        const candidate = { path: path + suffix, size: current.size, raw }
+        if (fields.asks?.[0]?.id) installing = candidate
+        await $.fs.rename(temp, candidate.path)
         renamed = true
         version = undefined
         const keep = await wanted().catch(() => false)
         if (suffix === '.live' && !fields.end && keep && active()) return true
-        // Keep a removal token for a finished sentence too. A rename changes
-        // the version, and another writer may already have replaced the file.
-        const target = await $.fs.stat(path + suffix)
-        if (target.kind !== 'file' || target.isLink || !Number.isInteger(target.version) || target.version <= 0 ||
-            target.size !== current.size || await $.fs.read(path + suffix) !== raw) return false
-        version = target.version
+        version = await removalToken(candidate)
+        if (!version) return false
         if (keep && active()) return true
       }
-    } catch {}
+    } catch {} finally { installing = undefined }
     if (renamed) await clear()
     else await $.fs.remove(temp, { ifVersion: part.version })
     return false
@@ -487,24 +553,23 @@ function publication($, suffix, displaced) {
       if (await wanted(undefined, true) && session === expected) return base + '/' + session
     } catch { /* Without a verified reader only the terminal can answer. */ }
   }
-  return { admit, put, clear, answerPath }
+  return { binding: bind(), check, put, clear, answerPath }
 }
 
 function follow($, step, signal, origin) {
   // Keep bounded references to the immutable engine pieces for a late reader.
   // Only inspect their text inside a grant-pinned publication.
   const pieces = []
-  let proof, grant
+  let live, proof, grant, latest
   let block = -1, attempt = 0, text = '', apart = false, busy = false, dirty = false
   let prompt, timer, writing, stopped = false, end = false
-  const live = publication($, '.live', stop)
 
   function stop() {
     stopped = true
     busy = dirty = false
     text = ''
     pieces.length = 0
-    void live.clear().catch(() => {})
+    void live?.clear().catch(() => {})
     try { timer?.cancel() } catch {}
     timer = undefined
     try { signal?.removeEventListener('abort', stop) } catch {}
@@ -522,11 +587,20 @@ function follow($, step, signal, origin) {
     dirty = false
     let published
     try {
+      if (!grant) {
+        grant = await live.binding
+        if (!grant || stopped) return stop()
+        proof = producer($, origin)
+      }
       prompt ??= (await $.session.info()).promptId
       if (typeof prompt !== 'string' || !/^[a-z0-9_-]{1,128}$/i.test(prompt)) return stop()
       const evidence = await proof
       const submitted = await origin
+      // Never drain pieces that arrived during this grant check. They
+      // belong to the next flush, including any intervening block change.
+      const through = latest
       published = await live.put(session => {
+        if (latest !== through) { dirty = true; return }
         if (!evidence || submitted.session !== session || (submitted.prompt && submitted.prompt !== prompt)) return
         if (replay && (replay.session !== session || replay.prompt !== prompt)) return
         try {
@@ -558,8 +632,12 @@ function follow($, step, signal, origin) {
     if (!timer) busy = dirty = false
   }
 
-  async function see(piece) {
+  // The stream never joins a capture promise. Keep a bounded, ordered
+  // batch of opaque pieces behind the first arrival's single admission.
+  function see(piece, stamp) {
     if (stopped) return
+    if (!stamp.at || (latest && (stamp.order <= latest.order || stamp.at < latest.at))) return stop()
+    latest = stamp
     if (piece.kind === 'engine') apart = true
     if ((text || pieces.length) && !end && (piece.kind === 'tool' || (piece.kind === 'stop' && piece.stopReason))) {
       end = true
@@ -572,10 +650,7 @@ function follow($, step, signal, origin) {
       return
     }
     if (piece.kind !== 'text') return
-    if (!grant) {
-      grant = await live.admit()
-      if (!grant || stopped) return stop()
-    }
+    live ??= publication($, '.live', stamp, stop)
     // A poll may have missed every sample of the preceding text block.
     // Its continuation is safe to screen only in the joined transcript.
     if (!apart && !end && (text || pieces.length) && piece.index !== block) return stop()
@@ -587,7 +662,6 @@ function follow($, step, signal, origin) {
     }
     apart = false
     block = piece.index
-    proof ??= producer($, origin)
     if (pieces.length >= 4096) return stop()
     pieces.push(piece)
     if (busy) dirty = true
@@ -595,17 +669,19 @@ function follow($, step, signal, origin) {
   }
   const done = () => end && !stopped
   async function again(request, active) {
-    if (!done() || request.grant !== grant) return
+    if (!done()) return
     // An existing file can still be an earlier prefix if the final rename
     // failed. Only a successful final write permits the unchanged fast path.
     const published = await writing
-    if (done() && active()) return flush(published, { session: request.session, prompt: request.ask.prompt, active })
+    if (done() && request.grant === grant && active()) {
+      return flush(published, { session: request.session, prompt: request.ask.prompt, active })
+    }
   }
   return { see, stop, done, again }
 }
 
 // Serialize the tiny snapshots independently of turn delivery. No live-text lease needed.
-function updatePane($, pane, kind, event) {
+function updatePane($, pane, kind, stamp, event) {
   if (kind === 'piece' && pane.queued) return
   if (kind === 'piece') pane.queued = true
   pane.chain = pane.chain.then(async () => {
@@ -622,7 +698,8 @@ function updatePane($, pane, kind, event) {
     }
     pane.active = true
     const f = pane.facts
-    const now = await $.clock.now()
+    const now = stamp.at
+    if (!now) return
     if (kind === 'piece' && now >= f.piece && now - f.piece < 60000) return
     if (!pane.path) {
       const root = await $.env.get('XDG_CONFIG_HOME') || (await $.env.get('HOME')) + '/.config'
@@ -682,5 +759,4 @@ function updatePane($, pane, kind, event) {
       await $.fs.remove(temp, { ifVersion: part.version })
     }
   }).catch(() => {})
-  return pane.chain
 }
