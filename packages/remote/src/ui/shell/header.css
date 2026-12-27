@@ -108,7 +108,7 @@
   border-color: var(--st-semantic-border-subtle);
   box-shadow: none;
 }
-#remote-root :is(button, [role=button], input, textarea):focus-visible {
+#remote-root :is(button, [role=button], input, textarea:not(.compose textarea)):focus-visible {
   border-radius: 0;
   outline: 2px solid var(--st-semantic-border-interactive);
   outline-offset: -2px;
