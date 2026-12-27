@@ -10,10 +10,8 @@ import type { BrokerReceipt } from '../src/audit/broker.ts';
 import { RemoteBroker } from '../src/broker/broker.ts';
 import type { ChatView } from '../src/broker/broker.ts';
 import type { BrowserFrame, BrowserSession, TrunkFrame } from '../src/broker/protocol.ts';
-import { buildOperateAcquireTargetId, passkeyFreshAcr } from '../src/ports/remote.ts';
 import { InMemoryControlStateStore } from '../src/server/control-state-store.ts';
-import { createStepUpGate, PgStepUpJtiStore, stepUpJtiConsumeSql } from '../src/server/step-up.ts';
-import type { StepUpPool, StepUpProof } from '../src/server/step-up.ts';
+import { createStepUpGate } from '../src/server/step-up.ts';
 import { mountChatCommands } from '../src/server/chat-command-routes.ts';
 import { mountChatRoutes } from '../src/server/chat-routes.ts';
 import { chatStream } from '../src/server/chat-stream.ts';
@@ -24,6 +22,7 @@ import { ChatFeed } from '../src/chat/feed.ts';
 import { VolatileJournal } from '../src/chat/journal.ts';
 import { VolatileCommands } from '../src/chat/reservations.ts';
 import { ChatViews } from '../src/chat/views.ts';
+import { settle } from './fixtures/broker/controlled-pages.ts';
 import { Clock } from './fixtures/broker/scenario.ts';
 
 // The messages that the workstation, the site and the page agree on. No lane changes them alone.
@@ -70,30 +69,16 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
 const replyOf = async (response: Response) => [response.status, await response.json()];
 
 /**
- * A real broker behind the real HTTP routes, with a passkey grant, a workstation link and phones.
- * The clock and the session end are those of the examples: the end of the grant that an answer
- * carries is the example's.
+ * A real broker behind the real HTTP routes, with signed-in phones and a workstation link.
+ * The sign-in ends one lease transmission margin after the answer deadline in the examples.
  */
 function site(t: TestContext) {
   const clock = new Clock();
   clock.advance(cards.bash.ask.since);
-  const consumed = new Set<string>();
-  const pool = {
-    query: (async (sql: string, values: unknown[] = []) => {
-      if (sql === 'select 1') return { rows: [{ '?column?': 1 }], rowCount: 1 };
-      if (sql === stepUpJtiConsumeSql) {
-        const jti = String(values[0]);
-        if (consumed.has(jti)) return { rows: [], rowCount: 0 };
-        consumed.add(jti);
-        return { rows: [{ jti }], rowCount: 1 };
-      }
-      return { rows: [], rowCount: 0 };
-    }) as StepUpPool['query'],
-  };
-  let proof: StepUpProof | undefined;
   const stepUpGate = createStepUpGate({
-    proofSource: { readProof: async () => proof ?? null },
-    jtiStore: new PgStepUpJtiStore({ pool, now: () => clock.now() }), clock,
+    clock,
+    proofSource: { readProof: async () => null },
+    jtiStore: { consumeOnce: async () => false, isReady: () => true },
   });
   const controlState = new InMemoryControlStateStore({ now: () => clock.now() });
   const rows: BrokerReceipt[] = [];
@@ -172,6 +157,7 @@ function site(t: TestContext) {
     const session: BrowserSession = {
       siteSessionId: 'site-' + cookie, expiresAt: about.grantExpiresAtMs + 2_000,
       meshId: 'mesh', tenantId: 'tenant', userId: 'owner', loginJti: randomUUID(),
+      passkeyVerified: true,
     };
     sessions.set(cookie, session);
     const seen: BrowserFrame[] = [];
@@ -218,23 +204,14 @@ function site(t: TestContext) {
       },
       /** The workstation tells the conversation again from its start, as to a view without a cursor. */
       again() { cliSeq = 0; },
-      /** Passkey and the workstation's grant: this phone controls the terminal at `granted`. */
+      /** The signed-in phone acquires control when the workstation grants `granted`. */
       async take(granted = epoch) {
+        const from = frames.length;
         conn.receive({ t: 'term.ctl', ch: 2, sid, generation: 1, incarnation: 'inc-1', action: 'acquire' });
-        const challenge: any = seen.findLast(frame => frame.t === 'term.ctl.state' && frame.state === 'refused-step-up-required');
-        assert.ok(challenge?.acquireChallengeId);
-        proof = {
-          jti: randomUUID(), siteSessionId: session.siteSessionId, userId: session.userId, purpose: 'operate-acquire',
-          targetId: buildOperateAcquireTargetId('mesh', conn.connectionId, challenge.acquireChallengeId),
-          binding: { kind: 'connection', value: conn.connectionId }, expiresAtMs: clock.now() + 300_000,
-          authorizationExpiresAtMs: session.expiresAt, acr: passkeyFreshAcr, amr: ['hwk', 'user', 'mfa'],
-          authTime: Math.floor(clock.now() / 1000), issuedAtMs: clock.now(), meshId: 'mesh', tenantId: 'tenant',
-        };
-        conn.receive({
-          t: 'term.ctl', ch: 2, sid, generation: 1, incarnation: 'inc-1', action: 'acquire',
-          acquireChallengeId: challenge.acquireChallengeId,
-        });
-        await new Promise(resolve => setTimeout(resolve, 15));
+        await settle();
+        assert.equal(frames.slice(from).filter(frame =>
+          frame.t === 'term.ctl' && frame.action === 'acquire' && frame.ch === ch && frame.sid === sid).length, 1,
+        'the acquire is forwarded on the sign-in session alone');
         trunk.receive({ t: 'term.ctl.state', ch, sid, generation: 1, incarnation: 'inc-1', state: 'granted', epoch: granted });
         assert.equal(seen.findLast(frame => frame.t === 'term.ctl.state')!.state, 'granted');
       },
@@ -242,6 +219,7 @@ function site(t: TestContext) {
       lose(state = 'taken-back', ended = epoch) {
         trunk.receive({ t: 'term.ctl.state', ch, sid, generation: 1, incarnation: 'inc-1', state, epoch: ended } as any);
       },
+      stop() { trunk.receive({ t: 'term.exit', ch, sid, code: 0 }); },
       async bootstrap(from = false) {
         const response = await app.request(`/api/v1/chat/sessions/${sid}/bootstrap`, {
           headers: { ...headers(), ...(from && cursor ? { 'Last-Event-ID': cursor } : {}) } });
@@ -1011,6 +989,9 @@ test('stops, latches, withdrawal, an old epoch or revision, a gap and an expired
   const ways: Record<string, [(s: Site, a: Phone) => unknown, unknown[], Record<string, string>?]> = {
     'signed-out socket with previously verified claims': [(s, a) => s.broker.logout(a.session.siteSessionId, a.session.expiresAt),
       [403, { reason: 'view' }]],
+    'expired sign-in with previously verified claims': [(s, a) => s.clock.advance(a.session.expiresAt - s.clock.now()),
+      [403, { reason: 'view' }]],
+    'workstation session stopped': [(_, a) => a.stop(), [403, { reason: 'view' }]],
     'kill switch': [s => s.broker.killAll(), [403, { reason: 'view' }]],
     // A latch takes the conversation from the phone with the control: no view is left to answer from.
     'kill latch': [s => s.controlState.restrict('killed'), [403, { reason: 'view' }]],
@@ -1019,7 +1000,8 @@ test('stops, latches, withdrawal, an old epoch or revision, a gap and an expired
     'old epoch': [() => undefined, [403, { reason: 'not-controller' }],
       { 'X-Remote-Epoch': String(epoch - 1), 'Idempotency-Key': `${epoch - 1}:old-epoch-0123456789abcdef` }],
     'older revision': [() => undefined, [409, { reason: 'not-ready' }], { 'X-Remote-Revision': String(about.revision - 1) }],
-    'grant over': [s => s.clock.advance(about.grantExpiresAtMs - s.clock.now()), [403, { reason: 'not-controller' }]],
+    'control lease expired before sign-in': [s => s.clock.advance(about.grantExpiresAtMs - s.clock.now()),
+      [403, { reason: 'not-controller' }]],
     'card past its deadline': [s => s.clock.advance(60_000), [409, { reason: 'stale-request' }]],
     'conversation gap': [async (_, a) => { a.skip(); await a.tell(capabilities.on.record); }, [503, { reason: 'feed-unavailable' }]],
   };

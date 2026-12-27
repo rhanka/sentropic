@@ -10,7 +10,7 @@ export async function flow() { for (let turn = 0; turn < 30; turn++) await new P
 export function conversationSite() {
   /** `bootstrap` completes each answer. After the last page comes the start of the conversation. */
   const next: { bootstrap: object | number; pages: (object | number)[]; writes: (object | number)[] } = { bootstrap: {}, pages: [], writes: [] };
-  const calls: { path: string; query: string; headers: Headers; body?: any }[] = [];
+  const calls: { path: string; pathname: string; query: string; headers: Headers; body?: any }[] = [];
   let stream: ReadableStreamDefaultController<Uint8Array> | undefined;
   let frames = 0;
   const write = (event: string, data: object, id?: string) => {
@@ -23,7 +23,7 @@ export function conversationSite() {
   const fetcher: typeof fetch = async (input, init) => {
     const url = new URL(String(input), 'https://remote.example');
     const path = url.pathname.split('/').at(-1)!;
-    calls.push({ path, query: url.search, headers: new Headers(init?.headers), body: init?.body ? JSON.parse(String(init.body)) : undefined });
+    calls.push({ path, pathname: url.pathname, query: url.search, headers: new Headers(init?.headers), body: init?.body ? JSON.parse(String(init.body)) : undefined });
     if (path === 'bootstrap') return answer(typeof next.bootstrap === 'number' ? next.bootstrap : { cursor: 'start', events: [], ...next.bootstrap });
     if (path === 'history') return answer(await next.pages.shift() ?? { events: [], before: null, partial: false });
     if (path !== 'stream') return answer(await next.writes.shift() ?? { disposition: 'pending' }, 202);
