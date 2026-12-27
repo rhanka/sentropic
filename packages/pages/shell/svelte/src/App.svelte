@@ -1,6 +1,6 @@
 <script lang="ts">
   import { Alert, Modal } from '@sentropic/design-system-svelte';
-  import { Copy, Ellipsis, ExternalLink, History, Link2, MessageSquare, MessageSquarePlus, Trash2 } from '@lucide/svelte';
+  import { Copy, Ellipsis, ExternalLink, History, Link2, MessageSquare, Trash2 } from '@lucide/svelte';
   import SharedHeader, { type HeaderService } from '@sentropic/site-header';
   import type { ReaderGate } from '../../../core/src/ports/pages.ts';
   import { artifactId, artifactPublication, loginUrl, logout, pageError, pages, siteLogin, type SiteAccount } from './api.ts';
@@ -107,17 +107,11 @@
   const services = $derived.by((): HeaderService[] => {
     const result: HeaderService[] = [];
     if (gate?.commentsEnabled) {
-      const add = readerView?.commentAction();
       result.push({
         label: $translate('Commentaires', 'Comments'), accessibleName: commentsName,
         icon: MessageSquare, mobileBar: true,
         count: typeof openCommentCount === 'number' ? openCommentCount : undefined,
-        items: [
-          { value: 'list', icon: MessageSquare, label: $translate('Tous les commentaires', 'All comments'),
-            onclick: () => { commentsOpen = true; } },
-          ...(add ? [{ value: 'add', icon: MessageSquarePlus, onclick: add,
-            label: $translate('Ajouter un commentaire', 'Add comment') }] : []),
-        ],
+        expanded: commentsOpen, onclick: () => readerView?.toggleComments(),
       });
     }
     if (canShareAction) result.push({
