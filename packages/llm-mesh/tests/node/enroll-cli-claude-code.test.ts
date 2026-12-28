@@ -3,7 +3,9 @@ import { EventEmitter } from 'node:events';
 import { readdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
+import { InMemoryAccountTransportCoordinator } from '../../src/account-transports.js';
 import { createDirectAccounts, deriveKeyringMasterKey, EncryptedFileKeyring } from '../../src/node/index.js';
+import { LocalAccountTransportService } from '../../src/service/local-account-transport-service.js';
 import { run } from '../../src/node/cli/enroll-cli.js';
 import { EXIT_CODES } from '../../src/node/cli/enroll-args.js';
 import { allOutput, captureWriters, KEY_ENV, PASSPHRASE, tempDir } from './enroll-cli-testkit.js';
@@ -97,9 +99,9 @@ describe('direct Claude PKCE', () => {
     const fetchFn = vi.fn<typeof fetch>();
     for (const id of ['', '9d1c250a-e61b-44d9-88ed-5944d1962f5e']) {
       const writers = captureWriters();
-      expect(await run(['enroll', ...flags(dir)], {
-        writers, fetchFn, env: { ...env, SENTROPIC_CLAUDE_OAUTH_CLIENT_ID: id },
-      })).toBe(EXIT_CODES.usage);
+      const deps = { writers, fetchFn, env: { ...env, SENTROPIC_CLAUDE_OAUTH_CLIENT_ID: id } };
+      expect(await run(['enroll', ...flags(dir)], deps)).toBe(EXIT_CODES.usage);
+      expect(await run(['list', ...flags(dir)], deps)).toBe(EXIT_CODES.usage);
       expect(writers.outLines).toEqual([]);
     }
     for (const code of ['private-code#wrong', 'private-code', '\u0003', '\x1b[2Kprivate-code#state']) {
@@ -146,15 +148,18 @@ describe('direct Claude PKCE', () => {
     await started.promise;
     // A different instance must still respect the durable no-replay fence.
     await expect(createDirectAccounts(opts).mesh(accountId).generate(request)).rejects.toThrow(/unavailable/);
-    const reads = vi.spyOn(EncryptedFileKeyring.prototype, 'getSecret');
+    const joined = Promise.withResolvers<void>();
+    const acquire = LocalAccountTransportService.prototype.acquireDirect;
+    const spy = vi.spyOn(LocalAccountTransportService.prototype, 'acquireDirect')
+      .mockImplementationOnce(function (this: LocalAccountTransportService, ...args) {
+        const pending = acquire.apply(this, args);
+        joined.resolve();
+        return pending;
+      });
     const calls = Promise.allSettled([first, mesh.generate(request)]);
-    try {
-      // Let the second call read the fenced public record before releasing the provider.
-      await vi.waitFor(() => expect(reads).toHaveBeenCalledWith('sentropic-llm-mesh:' + accountId + ':owner'));
-    } finally {
-      reads.mockRestore();
-      renewal.resolve(Response.json(renewed));
-    }
+    await joined.promise;
+    spy.mockRestore();
+    renewal.resolve(Response.json(renewed));
     expect(await calls).toMatchObject([{ status: 'fulfilled' }, { status: 'fulfilled' }]);
     expect(fetchFn.mock.calls.slice(1).map(([, init]) => new Headers(init?.headers).get('authorization')))
       .toEqual([null, 'Bearer renewed', 'Bearer renewed']);
@@ -173,12 +178,19 @@ describe('direct Claude PKCE', () => {
   });
 
   const archive = process.env.LLM_MESH_TEST_ARCHIVE;
-  it.runIf(archive)('reloads the rotation made by a separate packed CLI probe process', async () => {
+  it.runIf(archive)('keeps an active request reserved across rotation by a separate packed CLI probe process', async () => {
     // Enroll one grant lifetime in the past so the child sees a naturally expired grant.
-    const { opts, accountId, fetchFn, mesh, expire } = await enrolledAccount(ownerScope, Date.now() - 3_601_000);
-    fetchFn.mockImplementation(async () => Response.json(reply));
-    await mesh.generate(request);
-    expire();
+    const { opts, accountId, fetchFn, mesh } = await enrolledAccount(ownerScope, Date.now() - 3_601_000);
+    const sent = Promise.withResolvers<void>();
+    const response = Promise.withResolvers<Response>();
+    fetchFn.mockImplementationOnce(() => { sent.resolve(); return response.promise; })
+      .mockImplementation(async () => Response.json(reply));
+    const remove = vi.spyOn(InMemoryAccountTransportCoordinator.prototype, 'removeAccount');
+    onTestFinished(() => { remove.mockRestore(); });
+    vi.setSystemTime(Date.now() + 3_599_000);
+    const inUse = mesh.generate(request);
+    await sent.promise;
+    vi.setSystemTime(Date.now() + 2000);
     const { dir, cleanup } = await tempDir();
     onTestFinished(cleanup);
     execFileSync('tar', ['-xzf', archive!, '-C', dir]);
@@ -197,6 +209,9 @@ describe('direct Claude PKCE', () => {
     expect(probe.status).toBe(0);
     expect(JSON.parse(probe.stdout)).toMatchObject({ status: 'ok' });
     await mesh.generate(request);
+    response.resolve(new Response('private', { status: 401 }));
+    await expect(inUse).rejects.toMatchObject({ status: 401 });
+    expect(remove).not.toHaveBeenCalledWith(accountId);
     expect(fetchFn.mock.calls.slice(1).map(([, init]) => new Headers(init?.headers).get('authorization')))
       .toEqual(['Bearer private-access', 'Bearer renewed']);
   });
@@ -217,15 +232,53 @@ describe('direct Claude PKCE', () => {
     expect(JSON.parse(String(fetchFn.mock.calls[1][1]?.body)).grant_type).toBe('refresh_token');
   });
 
-  it('reports a provider 401 durably and does not retry an unexpired grant', async () => {
+  it.each(['renewable', 'revoked'])('checks a %s grant on the next call after a 401 at expiry', async state => {
     const { fetchFn, mesh, opts, accountId } = await enrolledAccount();
-    fetchFn.mockResolvedValueOnce(new Response('private', { status: 401 }));
-    await expect(mesh.generate(request)).rejects.toMatchObject({ status: 401 });
+    const sent = Promise.withResolvers<void>();
+    const response = Promise.withResolvers<Response>();
+    fetchFn.mockImplementationOnce(() => { sent.resolve(); return response.promise; })
+      .mockResolvedValueOnce(state === 'renewable' ? Response.json(renewed)
+        : Response.json({ error: 'invalid_grant' }, { status: 400 }))
+      .mockImplementation(async () => Response.json(reply));
+    const expiry = Date.now() + grant.expires_in * 1000;
+    vi.setSystemTime(expiry - 200);
+    const pending = mesh.generate(request);
+    await sent.promise;
+    vi.setSystemTime(expiry);
+    response.resolve(new Response('private', { status: 401 }));
+    await expect(pending).rejects.toMatchObject({ status: 401 });
+    expect(fetchFn).toHaveBeenCalledTimes(2);
+    const next = mesh.generate(request);
+    if (state === 'renewable') await expect(next).resolves.toMatchObject({ text: 'private' });
+    else await expect(next).rejects.toThrow(/unavailable/);
+    expect(fetchFn.mock.calls.slice(2).map(([url]) => url)).toEqual([
+      'https://platform.claude.com/v1/oauth/token',
+      ...(state === 'renewable' ? ['https://api.anthropic.com/v1/messages'] : []),
+    ]);
+    expect(JSON.parse(String(fetchFn.mock.calls[2][1]?.body)).refresh_token).toBe(grant.refresh_token);
     const writers = captureWriters();
     expect(await run(['list', ...flags(opts.keyringDir)], { env, writers })).toBe(EXIT_CODES.ok);
+    if (state === 'renewable') {
+      expect(JSON.parse(writers.outLines[0])).toEqual({ accountId });
+      expect(new Headers(fetchFn.mock.calls[3][1]?.headers).get('authorization')).toBe('Bearer renewed');
+      return;
+    }
     expect(JSON.parse(writers.outLines[0])).toEqual({ accountId, status: 'reauth_required' });
-    await expect(createDirectAccounts(opts).mesh(accountId).generate(request)).rejects.toThrow(/unavailable/);
+    for (const client of [mesh, createDirectAccounts(opts).mesh(accountId)]) {
+      await expect(client.generate(request)).rejects.toThrow(/unavailable/);
+    }
+    expect(fetchFn).toHaveBeenCalledTimes(3);
+  });
+
+  it('renews on the next call even if the local clock still considers the rejected token valid', async () => {
+    const { fetchFn, mesh } = await enrolledAccount();
+    fetchFn.mockResolvedValueOnce(new Response('private', { status: 401 }))
+      .mockResolvedValueOnce(Response.json(renewed)).mockResolvedValueOnce(Response.json(reply));
+    await expect(mesh.generate(request)).rejects.toMatchObject({ status: 401 });
     expect(fetchFn).toHaveBeenCalledTimes(2);
+    await mesh.generate(request);
+    expect(JSON.parse(String(fetchFn.mock.calls[2][1]?.body)).grant_type).toBe('refresh_token');
+    expect(new Headers(fetchFn.mock.calls[3][1]?.headers).get('authorization')).toBe('Bearer renewed');
   });
 
   it('ignores a late 401 for the token replaced by a successful renewal', async () => {

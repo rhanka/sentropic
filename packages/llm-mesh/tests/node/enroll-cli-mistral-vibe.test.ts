@@ -139,8 +139,10 @@ it.runIf(archive)('enrolls, lists and probes Vibe using the packed README and CL
       throw Error('Unexpected fake provider request');
     };
   `);
-  const result = spawnSync('sh', ['-c', script!], { cwd: dir, encoding: 'utf8',
-    env: { PATH: process.env.PATH, HOME: dir, TMPDIR: dir, NODE_OPTIONS: '--import=' + fake } });
+  const options = { cwd: dir, encoding: 'utf8',
+    env: { PATH: process.env.PATH, HOME: dir, TMPDIR: dir, NODE_OPTIONS: '--import=' + fake } } as const;
+  const files = await readdir(dir);
+  const result = spawnSync('sh', ['-c', script!], options);
   expect(result.status).toBe(0);
   expect(result.stderr.trim()).toBe(start.sign_in_url);
   expect(result.stdout).not.toMatch(/private|[a-f0-9]{64}/);
@@ -148,4 +150,13 @@ it.runIf(archive)('enrolls, lists and probes Vibe using the packed README and CL
     { accountId: expect.stringMatching(/^acct_mistral_vibe_/) },
     expect.objectContaining({ status: 'ok', modelId: 'mistral-small-2603', usage: expect.objectContaining({ totalTokens: 5 }) }),
   ]);
+  expect(await readdir(dir)).toEqual(files);
+
+  // Run the packed setup in its own shell so $$ targets only that shell.
+  const setup = script!.split('  tar -xzf')[0].replace(/^\s*\(/, '');
+  for (const [signal, code] of [['INT', 130], ['TERM', 143]] as const) {
+    const interrupted = spawnSync('sh', ['-c', setup + '\nkill -s ' + signal + ' "$$"\nexit 1'], options);
+    expect(interrupted.status).toBe(code);
+    expect(await readdir(dir)).toEqual(files);
+  }
 });
