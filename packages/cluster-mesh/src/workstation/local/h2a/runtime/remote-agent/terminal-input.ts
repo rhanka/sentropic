@@ -640,16 +640,14 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
       lastDeadlineClock = undefined;
       return;
     }
-    if (deadlineClock !== lastDeadlineClock) {
-      lastDeadlineClock = deadlineClock;
-      // The new clock takes its baseline now, so the very next tick measures the
-      // interval since the binding instead of spending a tick establishing it.
-      deadlineClock.observeContinuity();
-      rejudgeHeldLeases(deadlineClock);
+    const rebound = deadlineClock !== lastDeadlineClock;
+    lastDeadlineClock = deadlineClock;
+    // The returning clock may still have a baseline from before a split renewal.
+    const continuity = deadlineClock.observeContinuity();
+    if (continuity.ok) {
+      if (rebound) rejudgeHeldLeases(deadlineClock);
       return;
     }
-    const continuity = deadlineClock.observeContinuity();
-    if (continuity.ok) return;
     deadlineClock.invalidate(continuity.reason ?? "clock-uncertain");
     for (const lease of [...leasesBySid.values()]) {
       if (lease.closing || lease.incarnationEnded) continue;

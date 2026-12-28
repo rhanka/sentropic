@@ -4,11 +4,11 @@
  *
  * This module is the single place where every injected edge is listed
  * (`INJECTION_MANIFEST`). The host (h2a, lot P9) calls one `registerX(impl)`
- * per seam at startup, then `assertInjected()` so a missing registration
+ * per required seam at startup, then `assertInjected()` so a missing registration
  * fails fast at boot instead of at first use. Follows the
  * `registerPresenceReader` pattern (`workstation/link/presence-port.ts`).
  *
- * Defaults come in two kinds:
+ * Defaults:
  * - Action/engine/loader seams throw `InjectionNotRegisteredError` when
  *   used before registration.
  * - Collection seams (`TRACK_READ_TOOL_DESCRIPTORS`, `V2_KEYS`,
@@ -18,6 +18,7 @@
  *   catches a missing registration at boot. The shipped-entry digest
  *   tables (D3) are the exception: every read throws before registration,
  *   because an empty allowlist must refuse a descriptor, never degrade.
+ * - The optional Focus artifact checker falls back to the host validator file.
  *
  * Opaque host payload types (`TrustCliDeps`, `ConductorTrustContext`,
  * `ProviderEvidencePort`, `PaneSwitchPort`) stay `Record<string, any>`
@@ -56,6 +57,7 @@ export type InjectionSeam =
   | "registerMcpDelegationAttestationsReader"
   | "registerFocusReleaseBundleBuilder"
   | "registerFocusArtifactWriter"
+  | "registerFocusArtifactChecker"
   | "registerTrackRegistryManifest"
   | "registerTrackMcp"
   | "registerTrackEngine"
@@ -78,8 +80,8 @@ export interface InjectionManifestEntry {
   readonly seam: InjectionSeam;
   /** h2a source that supplies the implementation (rhanka/h2a v0.98.13-rc.17, 0f224e6c4). */
   readonly source: string;
-  /** Behaviour before registration: `throws` on use, or `empty` collection. */
-  readonly defaultBehavior: "throws" | "empty";
+  /** Behaviour before registration. A fallback marks an optional seam. */
+  readonly defaultBehavior: "throws" | "empty" | "falls back";
 }
 
 /** Every injected edge, in registration order. The P9 checklist. */
@@ -89,6 +91,7 @@ export const INJECTION_MANIFEST: readonly InjectionManifestEntry[] = [
   { seam: "registerMcpDelegationAttestationsReader", source: "packages/h2a/src/status-surface.ts readMcpDelegationAttestations", defaultBehavior: "empty" },
   { seam: "registerFocusReleaseBundleBuilder", source: "packages/h2a/src/focus-build.ts buildFocusReleaseBundle", defaultBehavior: "throws" },
   { seam: "registerFocusArtifactWriter", source: "packages/h2a/src/focus-build.ts writeFocusArtifactFile", defaultBehavior: "throws" },
+  { seam: "registerFocusArtifactChecker", source: "host checkFocusArtifact", defaultBehavior: "falls back" },
   { seam: "registerTrackRegistryManifest", source: "@sentropic/track/registry/manifest trackRegistryPackageManifest", defaultBehavior: "empty" },
   { seam: "registerTrackMcp", source: "@sentropic/track/mcp TRACK_READ_TOOL_DESCRIPTORS + callTrackReadTool", defaultBehavior: "empty" },
   { seam: "registerTrackEngine", source: "@sentropic/track EventStore + Track", defaultBehavior: "throws" },
@@ -146,10 +149,12 @@ export function listRegisteredInjections(): InjectionSeam[] {
 }
 
 export function listMissingInjections(): InjectionSeam[] {
-  return INJECTION_SEAMS.filter((seam) => !registeredSeams.has(seam));
+  return INJECTION_MANIFEST.filter(({ seam, defaultBehavior }) =>
+    defaultBehavior !== "falls back" && !registeredSeams.has(seam),
+  ).map(({ seam }) => seam);
 }
 
-/** Fail fast at boot: throws listing every seam P9 forgot to register. */
+/** Fail fast at boot: throws listing every missing required seam. */
 export function assertInjected(): void {
   const missing = listMissingInjections();
   if (missing.length > 0) {
@@ -512,7 +517,34 @@ export interface FocusAnchorEntryPort {
 }
 
 export interface FocusArtifactCheckPort {
-  checkFocusArtifact(artifact: unknown, options?: unknown): any;
+  checkFocusArtifact(artifact: unknown, options?: {
+    readonly imageBaseDir?: string;
+    readonly previousManifest?: unknown;
+  }): { readonly warnings?: readonly string[] } & (
+    | {
+        readonly ok: true;
+        readonly documentType: "decision" | "report";
+        readonly schemaId: string;
+        readonly bindingName: string;
+        readonly documentDigest: string;
+        readonly bytes: number;
+        readonly anchors: readonly FocusAnchorEntryPort[];
+        readonly retiredRefs: readonly string[];
+        readonly revisionSeq: number;
+      }
+    | { readonly ok: false; readonly issues: readonly { path: string; code: string; message: string }[] }
+  );
+}
+
+let registeredFocusArtifactChecker: FocusArtifactCheckPort["checkFocusArtifact"] | undefined;
+
+export function registerFocusArtifactChecker(checker: FocusArtifactCheckPort["checkFocusArtifact"]): void {
+  registeredFocusArtifactChecker = checker;
+  markRegistered("registerFocusArtifactChecker");
+}
+
+export function getFocusArtifactChecker(): FocusArtifactCheckPort["checkFocusArtifact"] | undefined {
+  return registeredFocusArtifactChecker;
 }
 
 export type FocusEditingSnapshotPort = Record<string, any>;
@@ -1182,6 +1214,7 @@ export function resetInjectionsForTesting(): void {
   registeredMcpDelegationAttestationsReader = emptyMcpDelegationAttestationsReader;
   registeredFocusReleaseBundleBuilder = unregisteredFocusReleaseBundleBuilder;
   registeredFocusArtifactWriter = unregisteredFocusArtifactWriter;
+  registeredFocusArtifactChecker = undefined;
   registeredTrackRegistryManifest = emptyTrackRegistryManifest;
   registeredTrackMcp = unregisteredTrackMcp;
   registeredTrackEngine = undefined;

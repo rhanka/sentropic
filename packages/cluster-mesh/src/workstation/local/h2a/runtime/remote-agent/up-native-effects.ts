@@ -30,9 +30,8 @@ import { readLauncherCaptureEvidence } from "./capture-launcher.js";
 import { createConversationModule } from "../../../../conversation/index.js";
 import type { CatalogueProjector } from "./catalogue-watch.js";
 import { createLeaseDeadlineClock, readProcUptime, type LeaseDeadlineClock } from "./lease-deadline.js";
-import type { QualifiedClockSample } from "./qualified-clock.js";
 import { createRunnerEffectGate } from "./native-effect-gate.js";
-import { readPublishedQualifiedClock } from "./qualified-clock-anchor.js";
+import { readPublishedQualifiedClock, type QualifiedClockAnchor } from "./qualified-clock-anchor.js";
 import { readBootMs, readRunnerAuthority, type RunnerAuthorityRecord } from "./runner-authority-store.js";
 import type { RunnerAuthorityCheck } from "./runner-authority.js";
 import type { RunnerAuthorityStoreOptions } from "./runner-authority-store.js";
@@ -103,34 +102,34 @@ export interface RemoteUpNativeEffects {
  * keep typing for as long as the gate said yes. Both anchors are read from
  * disk, not invented:
  *
- * - the server reading is the record's own `serverNowMs`/`serverBootMs` pair,
- *   stamped once by `ready`;
- * - the qualified sample is the anchor `ready` published.
+ * - the server reading is the record's own `serverNowMs`/`serverBootMs` pair;
+ * - the qualified sample and bound come from the matching anchor.
  *
  * Either one missing means `undefined`: a lease whose deadline cannot be judged
  * is one whose expiry this process cannot enforce, and `terminal-input`
  * documents `undefined` as "no deadline is judged" rather than "no deadline".
  *
- * Renewals advance the authority deadline and refresh the sample checked by
- * the effect gate. The server time still derives from the same ready/boot
- * pair. Keep the lease projections and continuity baseline for that link,
- * including when a renewal arrives between a suspend and the next tick.
+ * Ready and renewals publish both records. Keep the lease projections and
+ * continuity baseline for that link, including when a renewal arrives between
+ * a suspend and the next tick.
  */
 interface LeaseClockBinding {
   readonly key: string;
   readonly record: RunnerAuthorityRecord;
-  readonly sample: QualifiedClockSample;
+  readonly anchor: QualifiedClockAnchor;
 }
 
 function readLeaseClockBinding(options: RemoteUpNativeEffectsOptions): LeaseClockBinding | null {
   const record = readRunnerAuthority(options);
   if (record.state !== "valid") return null;
-  const anchor = readPublishedQualifiedClock({ root: options.root });
-  if (anchor.state !== "valid") return null;
+  const published = readPublishedQualifiedClock({ root: options.root });
+  if (published.state !== "valid") return null;
   const ready = record.record;
-  const sample = anchor.anchor.sample;
+  const anchor = published.anchor;
+  if (anchor.brokerGeneration !== ready.brokerGeneration || anchor.bootId !== ready.bootId ||
+      anchor.trunkId !== ready.trunkId) return null;
   const key = JSON.stringify([ready.brokerGeneration, ready.bootId, ready.trunkId, ready.runnerIncarnation]);
-  return { key, record: ready, sample };
+  return { key, record: ready, anchor };
 }
 
 function buildLeaseDeadlineClock(
@@ -151,8 +150,7 @@ function buildLeaseDeadlineClock(
     },
     readyServerTimeMs: binding.record.serverNowMs,
     bootWhenAuthWasSentMs: binding.record.serverBootMs,
-    monoWhenAuthWasSentMs: performance.now(),
-    qualifiedClock: binding.sample
+    monoWhenAuthWasSentMs: performance.now()
   });
 }
 
@@ -181,19 +179,23 @@ export function createRemoteUpNativeEffects(
   // H6: the live lease clock. Re-read on every access, rebuilt when the identity
   // it was built from changed, and `undefined` whenever the record or the anchor
   // is gone — which is what "the link was fenced" looks like from here.
-  let binding: LeaseClockBinding | null = null;
+  let boundKey: string | undefined;
   let boundClock: LeaseDeadlineClock | undefined;
   function deadlineClock(): LeaseDeadlineClock | undefined {
     const next = readLeaseClockBinding(options);
-    if (next === null) {
-      binding = null;
+    if (next === null || boundKey !== next.key) {
+      boundKey = undefined;
       boundClock = undefined;
-      return undefined;
     }
-    if (binding === null || binding.key !== next.key) {
-      binding = next;
+    if (next === null) return undefined;
+    // Two writes publish a renewal. Keep the old history through a split
+    // write for this identity, but do not judge a deadline until both agree.
+    if (next.anchor.boundExpiresAtMs !== next.record.authorityExpiresAtMs) return undefined;
+    if (boundClock === undefined) {
+      boundKey = next.key;
       boundClock = buildLeaseDeadlineClock(options, next);
     }
+    boundClock.updatePublishedAuthority(next.anchor, next.record.serverNowMs, next.record.serverBootMs);
     return boundClock;
   }
 
