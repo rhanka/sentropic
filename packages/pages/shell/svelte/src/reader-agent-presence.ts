@@ -1,11 +1,11 @@
-/** Bound a requested reload or the selection companion's reply. The review
+/** Bound the initial frame load, a reload or the selection companion's reply. The review
  * host owns the agent handshake, including its retry and port acknowledgement.
  * A failed download or a silent frame still permits whole-page comments.
  */
 export const READER_AGENT_HANDSHAKE_TIMEOUT_MS = 4_000;
 
 export interface ReaderAgentPresence {
-  /** Wait for a reload or for selection once the agent has bound. */
+  /** Wait for the frame to load or for selection once the agent has bound. */
   arm(): void;
   /** The host has ended the handshake without a connection. */
   failed(): void;

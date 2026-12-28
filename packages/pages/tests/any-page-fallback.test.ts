@@ -66,6 +66,51 @@ test('the real retry can bind after five seconds without showing a failure', asy
   assert.equal(store.writes.length,0);
 });
 
+for (const tool of ['agent','selection'] as const) {
+  test('a stalled ' + tool + ' script allows a page comment and a frame reload before load', async t => {
+    const browser = await chromium.launch(await browserOptions(t));
+    t.after(()=>browser.close());
+    const page = await browser.newPage();
+    page.setDefaultTimeout(1800);
+    await page.clock.install();
+    let contexts = 0;
+    page.on('request', req => { if (new URL(req.url()).pathname.endsWith('/context')) contexts++; });
+    const request = page.waitForRequest(raw+'/_reader/'+tool+'.js');
+    const store = await serveReader(page,'intercept',{stallFirst:tool});
+    await request;
+    const frame = page.frame({url:raw+'/index.html'})!;
+    const blocked = () => frame.evaluate(()=>document.readyState==='loading' && !document.body);
+    assert.ok(await blocked());
+    const notice = page.getByText('La sélection est indisponible sur cette page.');
+    await page.clock.fastForward(4000);
+    await notice.waitFor();
+    const reload = page.getByRole('button',{name:'Recharger'});
+    await reload.waitFor();
+    await page.getByRole('button',{name:/^Commentaires, 0/}).click();
+    const panel = page.locator('.st-review-panel');
+    const input = panel.getByRole('textbox');
+    await input.fill('About the whole page');
+    assert.equal(await page.locator('.review-tools button:disabled').count(),4);
+    await page.clock.fastForward(40_000);
+    await page.locator('main[data-reader-state="reading-2"]').waitFor();
+    assert.ok(await notice.isVisible());
+    assert.equal(await input.inputValue(),'About the whole page');
+    await panel.getByRole('button',{name:'Publier',exact:true}).click();
+    await panel.getByText('About the whole page').waitFor();
+    assert.ok(await blocked());
+    assert.equal(store.writes.length,3);
+    const {anchor} = store.annotations[0].visualAnchors[0];
+    assert.equal(anchor.kind,'ui');
+    assert.deepEqual(decodeAnchor(anchor.surfaceKey),{t:'element',v:store.ctx.releaseId,sel:':scope'});
+    await reload.click();
+    await page.frameLocator('iframe.published-page').getByText('Morning observations').waitFor();
+    await notice.waitFor({state:'hidden'});
+    await page.locator('.review-tools [aria-pressed=true]').waitFor();
+    assert.equal(contexts,1);
+    assert.equal(store.writes.length,3);
+  });
+}
+
 for (const width of [1440,390]) {
   test('page comments survive a blocked tool at ' + width, async t => {
     const browser = await chromium.launch(await browserOptions(t));

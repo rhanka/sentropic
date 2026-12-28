@@ -36,7 +36,12 @@
   } = $props();
   let anchorSource = $state.raw<CommentLayerFrameSource | null>(null);
   let agentMissing = $state(false);
-  const agentPresence = createReaderAgentPresence((missing) => { agentMissing = missing; });
+  const agentPresence = createReaderAgentPresence((missing) => {
+    agentMissing = missing;
+    // A parser-blocking script can prevent load altogether. The shell
+    // still has its own grant for reading and posting page comments.
+    if (missing) startComments();
+  });
   // A missing agent prevents picking a place, but the shell can still target the document.
   const layerSource = $derived(anchorSource ?? (agentMissing && gate ? createUnattachedSource(gate.releaseId) : null));
   let reviewAccess = $state<{ principal: string; canComment: boolean; canModerate: boolean; lifecycle: boolean }>();
@@ -431,7 +436,9 @@
       { artifactId: access.artifactId ?? id, releaseId: access.releaseId, targetOrigin: access.targetOrigin, channel: access.channel ?? 'stable' },
       pages,
       () => {
+        const firstActivation = !reading;
         reading = true;
+        if (firstActivation && access.commentsEnabled) agentPresence.arm();
         error = '';
         renewalFailures = 0;
         lastActive = Date.now();
@@ -462,6 +469,7 @@
     commentErrorSignIn = false;
     panelOpen = false;
     contextDone = false;
+    commentsStarted = false;
     commentsSettled = false;
     commentsFailed = false;
     commentsListed = false;
@@ -664,6 +672,7 @@
 
   async function reviewLoaded(event: Event) {
     const frame = event.currentTarget as HTMLIFrameElement;
+    if (frame !== publishedFrame || !frame.isConnected || disposed) return;
     // The first load of a mounted frame is its initial document: a request that
     // document posted before its own load finished still holds (a slow resource
     // only delays that load). Any LATER load of the same element means the frame
@@ -702,7 +711,7 @@
       commentsFailed = true;
       return;
     }
-    // Stop the explicit reload watchdog. Only the host knows when its
+    // Stop the initial load or reload watchdog. Only the host knows when its
     // retry and subsequent bind have actually finished.
     agentPresence.reset();
     const close = connectReviewFrame(frame, access, (source) => {
@@ -711,15 +720,19 @@
       if (source) agentPresence.arm();
       else agentPresence.failed();
     });
-    if (!close) {
-      // Frame not yet bindable on this load: threads are not loaded yet.
-      // Keep the header on loading; a later load may bind and list.
-      return;
-    }
+    if (!close) return agentPresence.failed();
     stopReview = close;
-    // The context outcome unblocks review mode (with the first listing when
-    // a client exists); a failed context still unblocks it, without threads.
-    const markContextDone = () => { if (!disposed && stopReview === close) contextDone = true; };
+    startComments();
+  }
+
+  // The first load and its watchdog share one context request, including
+  // when a slow frame finally loads after a page comment has been posted.
+  let commentsStarted = false;
+  function startComments() {
+    const access = gate;
+    const id = access?.artifactId ?? artifactId;
+    if (disposed || commentsStarted || !reading || !id || !access?.commentsEnabled) return;
+    commentsStarted = true;
     const generation = reviewGeneration;
     const openComments = async () => {
       const turn = ++lastOpening;
@@ -729,13 +742,13 @@
       try {
         const context = await retryCommentRead(() => fetchCommentsContext(id, access.releaseId), awaited);
         if (!awaited()) return;
-        if (stopReview === close && context.releaseId === access.releaseId) {
+        if (context.releaseId === access.releaseId) {
           reviewAccess = { principal: context.principal, canComment: context.canComment, canModerate: context.canModerate === true, lifecycle: context.lifecycle === true };
           commentsClient = openReaderComments(id, access.releaseId, context);
           commentsSettled = false;
           // The button waits for the end of the listing: a second click would start another one.
           listed = reloadComments();
-        } else if (stopReview === close) {
+        } else {
           // The context names another release, so no client will ever list;
           // the header settles on the plain name, not on loading forever.
           commentsSettled = true;
@@ -744,27 +757,24 @@
           retryComments = openComments;
           commentsAnswered();
         }
-        markContextDone();
+        contextDone = true;
         await listed;
       } catch (cause) {
         if (!awaited()) return;
-        markContextDone();
+        contextDone = true;
         // No client will ever list for this release, so the header leaves the
         // loading name for the plain one; the error below stays the signal.
-        if (!disposed && stopReview === close) {
-          commentsSettled = true;
-          commentsFailed = true;
-        }
+        commentsSettled = true;
+        commentsFailed = true;
         // The published page stays usable, but a failed comments context must
         // say so instead of silently hiding threads and the composer (PR #53 B3).
-        if (disposed || stopReview !== close) return;
         commentError = commentsLoadError(cause);
         commentErrorSignIn = cause instanceof CommentsRequestError && cause.status === 401;
         retryComments = openComments;
         commentsAnswered();
       }
     };
-    await openComments();
+    void openComments();
   }
 
   async function load() {
