@@ -130,3 +130,33 @@ it('rejects noncanonical, duplicate-key and wrong-direction Claude frames', () =
     expect(codec.decodeFrame(encode(invalid))).toMatchObject({ ok: false, code: 'invalid-claude-frame', discardedSequence: 7 });
   }
 });
+
+it('ends a shortened capped snapshot as complete', () => {
+  const provider = stationCodec();
+  const rows = Array.from({ length: 512 }, (_, i) => ({
+    sessionId: `n-s${String(i).padStart(4, '0')}`,
+    state: 'running',
+    hostKind: 'native' as const,
+    operable: true,
+  }));
+  const excluded = rows[20]!.sessionId;
+  let cursor: unknown = null;
+  let seq = 0;
+  const records: { t: string; rows?: readonly { sid?: unknown }[]; totalRows?: number; truncatedRows?: number }[] = [];
+  for (let part = 0; part < 40; part++) {
+    const prepared = provider.prepareNextCatalogueRecord({
+      mode: 'snapshot', nodeId: 'n-node1', snapId: 'snap-1', rows, truncatedRows: 3, cursor,
+      // Only the second call drops the row; the end arrives many calls later.
+      ...(part === 1 ? { excludeSids: [excluded] } : {}),
+      nextCatSeq: ++seq, nextSeq: seq,
+    });
+    if (!prepared) break;
+    records.push(prepared.record as unknown as typeof records[number]);
+    cursor = prepared.nextCursor;
+    if (cursor === null) break;
+  }
+  const sentSids = records.flatMap(record => record.rows ?? []).map(row => String(row.sid));
+  expect(sentSids).toHaveLength(511);
+  expect(sentSids).not.toContain(excluded);
+  expect(records.at(-1)).toMatchObject({ t: 'cat.snapshot.end', totalRows: 511, truncatedRows: 0 });
+});

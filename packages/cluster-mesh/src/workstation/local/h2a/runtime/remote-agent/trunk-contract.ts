@@ -395,7 +395,6 @@ export function createStaticTrunkContractProvider(
       }
       let pages = cursor?.pages ?? buildSnapshotPages(wireRows, nodeId, request.snapId);
       const partIndex = cursor?.partIndex ?? 0;
-      let endTruncatedRows = request.truncatedRows;
       if (request.excludeSids !== undefined && request.excludeSids.length > 0) {
         // Parts already sent keep their rows (they cannot be recalled);
         // the parts still to send drop excluded rows, and the end then
@@ -406,10 +405,10 @@ export function createStaticTrunkContractProvider(
         const sentRows = pages.slice(0, partIndex).flat();
         const unsentRows = pages.slice(partIndex).flat();
         const remainingRows = unsentRows.filter(row => !excluded.has(String(row["sid"] ?? "")));
-        if (remainingRows.length !== unsentRows.length) endTruncatedRows = 0;
         pages = [...pages.slice(0, partIndex), ...buildSnapshotPages(remainingRows, nodeId, request.snapId)];
         wireRows = [...sentRows, ...remainingRows];
       }
+      const endTruncatedRows = wireRows.length < request.rows.length ? 0 : request.truncatedRows;
 
       const record: CatalogueSnapshotPart | CatalogueSnapshotEnd =
         partIndex < pages.length
