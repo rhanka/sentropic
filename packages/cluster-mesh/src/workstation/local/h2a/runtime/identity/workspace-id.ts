@@ -18,7 +18,7 @@
  *                   enrolment-client/durable-workspace-id.ts (`--max-parents=0`
  *                   with the `Rewritten-From:` trailer field), parsed by the
  *                   shared `parseRootCommits`: exactly one trailer value of 40
- *                   lowercase hex digits stands in for the rewritten root's own
+ *                   or 64 lowercase hex digits stands in for the rewritten root's own
  *                   id (or for a shallow clone's boundary commit), then deduped,
  *                   sorted ascending, joined with ",". Invariant across
  *                   clones / paths / machines, and across history rewrites.
