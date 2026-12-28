@@ -12,6 +12,12 @@ const pin = routerPin ?? '';
 const pinned = loadReaderAgent(pin);
 const packageJson = new URL('../node_modules/@sentropic/design-system-review-core/package.json', import.meta.url);
 
+test('the selection companion retains strict mode without build paths', () => {
+  const script = readFileSync(new URL('../dist/selection.js', import.meta.url), 'utf8');
+  assert.match(script, /^"use strict";/);
+  assert.doesNotMatch(script, /(?:node_modules|shell\/svelte|core\/src)\//);
+});
+
 test('the served agent is the pinned 0.2.2 artifact, and the startup check guards it', () => {
   assert.equal(pinned.sha256, routerPin);
   assert.equal(pinned.bytes.length, readerAgentArtifact.bytes);

@@ -669,7 +669,9 @@
     const initialDocument = frameLoads === 0;
     frameLoads += 1;
     if (!initialDocument) pendingNavigation = null;
-    resetReview();
+    // openRelease already reset the first document. Keep a header click made
+    // while it loaded, but discard the old review on navigation or remount.
+    if (!initialDocument || stopReview) resetReview();
     const access = gate;
     const id = access?.artifactId ?? artifactId;
     if (disposed) return;

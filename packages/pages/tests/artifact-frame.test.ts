@@ -38,12 +38,18 @@ test('Chromium allows the Pages shell and refuses a foreign frame ancestor', asy
 const id = 'b0000000-0000-4000-8000-000000000001';
 const raw = `https://${id}.${rawBase}`;
 const attackerUrl = `${raw}/attacker.html`;
+const polishScope = { tenantId: 't1', workspaceId: 'w1' };
+const resource = () => ({ scope: polishScope, namespace: 'artifacts', kind: 'artifact', id });
 
 async function addFromBar(page: import('playwright-core').Page, legacy = false) {
-  await page.getByRole('button', { name: /Commentaires/ }).click();
-  const block = page.getByRole('button', { name: 'Bloc', exact:true });
-  if (legacy) await block.click();
-  else await page.locator('.review-tools button[aria-pressed=true]').waitFor();
+  // The header is clickable before the frame loads. A count belongs to the settled listing.
+  await page.getByRole('button', { name: /^Commentaires, \d+ fils? ouverts?$/ }).click();
+  if (legacy) {
+    const block = page.getByRole('button', { name: 'Bloc', exact: true });
+    await block.waitFor();
+    assert.equal(await page.getByRole('dialog', { name: 'Ajouter un commentaire' }).count(), 0);
+    await block.click();
+  } else await page.locator('.review-tools button[aria-pressed=true]').waitFor();
 }
 
 async function openReviewPage(t: TestContext, inlineScript = '', head = '', reloadHead?: string, published?: Buffer, script?: string) {
@@ -67,7 +73,10 @@ async function openReviewPage(t: TestContext, inlineScript = '', head = '', relo
     if (pathname === '/auth/me') return route.fulfill({ json: { displayName: 'Camille', approved: true } });
     if (pathname === '/reader-gate') return route.fulfill({ json: { releaseId, targetOrigin: raw, consentRequired: false, commentsEnabled: true } });
     if (pathname === '/reader-activation') return route.fulfill({ json: { targetOrigin: raw } });
-    if (pathname.endsWith('/context')) return route.fulfill({ json: { releaseId, principal: 'camille', canComment: true } });
+    if (pathname.endsWith('/context')) return route.fulfill({ json: {
+      releaseId, principal: 'camille', canComment: true, lifecycle: true,
+      scope: polishScope, resource: resource(), bodyCodec: BODY_CODEC, attribution: ATTRIBUTION,
+    } });
     if (pathname.endsWith('/threads/by-resource')) return route.fulfill({ json: { records: [], nextCursor: null } });
     if (origin === raw && pathname === '/_reader/bridge') {
       bridgeLoads += 1;
@@ -106,6 +115,23 @@ async function openReviewPage(t: TestContext, inlineScript = '', head = '', relo
     bridgeLoads: () => bridgeLoads,
   };
 }
+
+test('opening comments before the first frame load keeps the panel open without starting a capture', async (t) => {
+  const { page, composer, commentWrites } = await openReviewPage(t);
+  let release!: () => void;
+  const resume = new Promise<void>(resolve => { release = resolve; });
+  await page.route('**/_reader/agent.js', async route => {
+    await resume;
+    await route.fallback();
+  });
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.getByRole('button', { name: 'Commentaires, chargement' }).click();
+  release();
+  await page.getByRole('button', { name: 'Commentaires, 0 fil ouvert', expanded: true }).waitFor();
+  await page.getByRole('button', { name: 'Bloc', exact: true }).waitFor();
+  assert.equal(await composer.count(), 0);
+  assert.deepEqual(commentWrites, []);
+});
 
 test('the visible review frame opens a composer and rebinds after navigation', { timeout: 60_000 }, async (t) => {
   const { page, arm, heading, composer, changeRelease } = await openReviewPage(t);
@@ -322,7 +348,6 @@ test('the DS wrong-origin frame is refused during a live capture', { timeout: 60
 // The shell serves the real built bundle; only the comments mount is
 // stubbed (context, by-resource/thread listings, lifecycle, labels), with
 // mutable scenario state for resolve/reopen legs.
-const polishScope = { tenantId: 't1', workspaceId: 'w1' };
 const polishAnnotationId = '11111111-0000-4000-8000-000000000001';
 const polishThreadId = '22222222-0000-4000-8000-000000000001';
 const polishCommentId = '33333333-0000-4000-8000-000000000001';
@@ -388,7 +413,6 @@ async function openCommentsProbe(t: TestContext, options: {
   const sectionKey = () => options.anchor === 'aid'
     ? encodeAnchor({ t: 'element', v: id, aid: 'heading', sel: ':scope' })
     : encodeAnchor({ t: 'element', v: id, sel: 'p:nth-of-type(1)' });
-  const resource = () => ({ scope: polishScope, namespace: 'artifacts', kind: 'artifact', id });
   const threadCount = options.openThreads ?? 1;
   const threads = Array.from({ length: threadCount }, (_, index) => {
     const suffix = String(index + 1).padStart(12, '0');
@@ -1287,9 +1311,10 @@ test('the reader selects a table cell, widens it by keyboard and preserves the d
     }
   });
   await addFromBar(page);
-  const table = await frame.locator('table').boundingBox();
+  const tableElement = frame.getByRole('table');
+  await tableElement.hover({ position: { x: 20, y: 1 } });
+  const table = await tableElement.boundingBox();
   assert.ok(table);
-  await page.mouse.move(table.x+20,table.y+1);
   const hover = page.locator('.review-marks text');
   await hover.waitFor();
   assert.equal(await hover.textContent(),'Tableau');
