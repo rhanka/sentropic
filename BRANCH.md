@@ -56,3 +56,7 @@
   - [x] Joined 1 and 6. Capture the parent, clock, abort controller, event methods and timers at startup. Test parent replacement and touch input with instrumented browser functions in any-page-messages.test.ts.
   - [x] Joined 3. Serialize bounded own fields without inherited hooks, and bind the mapping and encoding functions. Cover all four modes and saved marker tracking in any-page-messages.test.ts.
   - [ ] Pass an independent review of the joined branch.
+
+## Follow-up
+- [ ] Joined 2 (Pages reader and agent). Before the first frame load, `document.open()` can remove both startup listeners. An ordinary rewrite leaves the document readable with whole-page comments only after the retry. A replacement page that answers the handshake can receive both ports, open a selection draft without input and infer matches from tracked indices. It cannot submit a comment by itself or read the site session. A missing selection script also leaves its port unclaimed when the agent binds.
+- [ ] Verify the original listeners are present before either port transfer, including a missing companion. A post-bind observer starts too late and a focus check alone cannot protect the ports. Keep post-bind rewrites working and test both sides of the first load.
