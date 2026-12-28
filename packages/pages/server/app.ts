@@ -1,57 +1,36 @@
-import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import type { IncomingMessage, ServerResponse } from 'node:http';
 import { createKeyMutex } from '@sentropic/artifacts/server/ports';
 import pg from 'pg';
 import { createShell, pageIdPattern } from '../shell/svelte/host.ts';
 import { createOidcSession } from './adapters/oidc.ts';
-import { assertSafeId, createPageStore, createS3ClientsFromEnv, type FetchFn, releasePrefix } from './adapters/s3.ts';
+import { assertSafeId, createPageStore, createS3Clients, type FetchFn, releasePrefix } from './adapters/s3.ts';
 import { createPageAccess } from './adapters/sharing-s3.ts';
 import { createZipReader } from './adapters/zip.ts';
 import { createV0CommentsAuthority } from './comments-authority-v0.ts';
-import { openPagesComments, pagesCommentsConfigured } from './comments/comments.ts';
+import { openPagesComments } from './comments/comments.ts';
 import { withinReadTime } from './comments/read-retry.ts';
 import type { PageMetadata, SiteActor } from './ports.ts';
 import { createReaderGrant } from './reader-grant.ts';
-import { createBodyAdmission, stopOnClose } from './body-admission.ts';
+import { createBodyAdmission } from './body-admission.ts';
 import { consentKey, createRawRouter, createSiteRouter, drainBody, errorFor, permissionsPolicy, publishBodyLimit, rawCsp, RequestError } from './router.ts';
-import { artifactStorageEnv, openPagesArtifacts, pagesArtifactsMode, policyRevision } from './v1/artifacts.ts';
+import { createPagesArtifacts, policyRevision } from './v1/artifacts.ts';
 import { createArtifactCommentsAuthority } from './v1/comments-authority.ts';
-import { approvedV0Import } from './v1/cutover.ts';
+import { constructPages, createPagesDrain, type OnClose, type PagesLifecycle } from './handler.ts';
+import type { PagesOptions } from './options.ts';
 import { createPagesMcpAuth } from './v1/mcp-auth.ts';
 import { createPagesModeration } from './v1/moderation.ts';
 import { createPagesReader, revokeReaderSession } from './v1/reader.ts';
 import { createPagesSharing } from './v1/sharing.ts';
 import { DownloadError, pipeBody, StreamedResponse } from './stream.ts';
 
-type AppOptions = {
-  env?: Record<string, string | undefined>;
+export { parsePagesOptions, type PagesOptions } from './options.ts';
+
+export { createPagesServer } from './standalone.ts';
+
+export type PagesDependencies = {
   s3Fetch?: FetchFn;
   log?: (message: string) => void;
 };
-
-const siteOrigins = new Set([
-  'https://pages.sent-tech.ca',
-  'https://preprod.pages.sent-tech.ca',
-]);
-
-const secretNames = [
-  'SESSION_ENCRYPTION_KEY', 'PREVIOUS_SESSION_ENCRYPTION_KEY', 'READER_TICKET_HMAC_KEY', 'ADMIN_EMAILS',
-  'S3_ENDPOINT', 'S3_REGION', 'S3_BUCKET',
-  'S3_WRITER_ACCESS_KEY', 'S3_WRITER_SECRET_KEY', 'S3_READER_ACCESS_KEY', 'S3_READER_SECRET_KEY',
-  ...Object.values(artifactStorageEnv),
-  'DATABASE_URL', 'PAGES_SESSION_DATABASE_URL', 'PAGES_V0_COMMENTS_DATABASE_URL', 'COMMENTS_CURSOR_KEY',
-];
-
-function secretKey(name: string, value = '') {
-  if (/^[0-9a-f]{64}$/i.test(value)) return Buffer.from(value, 'hex');
-  if (/^[A-Za-z0-9_-]{43}$/.test(value) || /^[A-Za-z0-9+/]{43}=$/.test(value)) return Buffer.from(value, 'base64');
-  throw new Error(`${name} must encode 32 bytes in hex or base64`);
-}
-
-function limit(name: string, value: string | undefined, fallback: number) {
-  const number = Number(value ?? fallback);
-  if (!Number.isSafeInteger(number) || number < 1) throw new Error(`${name} must be a positive integer`);
-  return number;
-}
 
 /** The log line of a failure: the fixed text of a download that was cut, otherwise `line`. */
 export const failureLine = (error: unknown, line: string) => error instanceof DownloadError ? error.message : line;
@@ -75,28 +54,61 @@ export async function send(req: IncomingMessage, res: ServerResponse, response: 
   else res.end(bytes);
 }
 
-export function createPagesServer({ env = process.env, s3Fetch = fetch, log = console.error }: AppOptions = {}) {
+export function createPagesService(options: PagesOptions, dependencies: PagesDependencies = {}) {
+  return constructPages((onClose, shutdown) => buildService(options, dependencies, onClose, shutdown));
+}
+
+function buildService(options: PagesOptions, { s3Fetch = fetch, log = console.error }: PagesDependencies,
+  onClose: OnClose, shutdown: PagesLifecycle) {
+  const { site, siteHost, mode, readerKey, sessionOptions, sessionRegistry, importApproval } = options;
   const admission = createBodyAdmission();
-  const site = env.PUBLIC_URL ?? '';
-  if (!siteOrigins.has(site)) throw new Error('Invalid Pages tier origins');
-  const siteHost = new URL(site).host;
-  if (env.PAGES_RAW_BASE !== siteHost) throw new Error('Invalid Pages tier origins');
-  if (!env.OIDC_ISSUER || (env.OIDC_CLIENT_ID ?? 'pages') !== 'pages' || (env.SESSION_TTL_HOURS ?? '168') !== '168') {
-    throw new Error('Invalid Pages OIDC configuration');
-  }
   const shell = createShell(site, siteHost, 'v0');
+  const scope = site === 'https://pages.sent-tech.ca' ? 'pages-prod' : 'pages-preprod';
 
   function adapters() {
-    try {
-      const mode = pagesArtifactsMode(env.PAGES_ARTIFACTS);
-      const readerKey = secretKey('READER_TICKET_HMAC_KEY', env.READER_TICKET_HMAC_KEY);
-      const scope = site === 'https://pages.sent-tech.ca' ? 'pages-prod' : 'pages-preprod';
-      const importApproval = approvedV0Import(env);
-      const sessionOptions = {
-        siteOrigin: site, issuer: env.OIDC_ISSUER, adminEmails: env.ADMIN_EMAILS,
-        sessionEncryptionKey: secretKey('SESSION_ENCRYPTION_KEY', env.SESSION_ENCRYPTION_KEY),
-        previousSessionEncryptionKey: env.PREVIOUS_SESSION_ENCRYPTION_KEY === undefined ? undefined :
-          secretKey('PREVIOUS_SESSION_ENCRYPTION_KEY', env.PREVIOUS_SESSION_ENCRYPTION_KEY),
+    const zip = createZipReader();
+    const artifacts = options.artifacts && createPagesArtifacts(options.artifacts, log);
+    if (artifacts) onClose(() => artifacts.close().catch(() => log('Pages Artifacts shutdown failed')));
+    const contentPool = artifacts?.readerHost.pool;
+    const sessionPool = sessionRegistry && importApproval && (!contentPool || sessionRegistry !== options.artifacts?.connectionString)
+      ? new pg.Pool({ connectionString: sessionRegistry, max: 2, connectionTimeoutMillis: 2000 }) : undefined;
+    if (sessionPool) onClose(() => sessionPool.end().catch(() => log('Pages session database shutdown failed')));
+    sessionPool?.on('error', () => log('Pages session database connection failed'));
+    // Same reason as the content pool: a connection lost while checked out must not stop the process.
+    sessionPool?.on('connect', (client) => client.on('error', () => undefined));
+    const registryPool = sessionPool ?? contentPool;
+    // The content database can be a writable restore of the issuing registry.
+    const revokeSession = sessionRegistry && registryPool && importApproval
+      ? (id: string) => revokeReaderSession(registryPool, scope, policyRevision, importApproval, id) : undefined;
+    return artifacts ? artifactRoutes(artifacts) : legacyRoutes();
+
+    function artifactRoutes(artifacts: ReturnType<typeof createPagesArtifacts>) {
+      const host = artifacts.readerHost;
+      const reader = createPagesReader(host, site, readerKey, registryPool);
+      const sharing = createPagesSharing(host);
+      const readOnly = mode === 'readonly';
+      const auth = createOidcSession({
+        ...sessionOptions, revokeSession, sessions: reader.sessions, sessionAudience: readOnly ? 'v1-readonly' : 'v1',
+        recordSignIn: readOnly ? undefined : async (session) => {
+          await host.recordSignIn(session);
+          await sharing.redeem(session);
+        },
+      });
+      const authority = createArtifactCommentsAuthority(host, reader);
+      const comments = openPagesComments(options.comments, { capabilities: authority.capabilities, resolver: authority.resolver,
+        authorship: authority.authorship, decisions: { resolve: async () => null } }, { authority, readOnly, artifactAuthority: true });
+      onClose(() => comments.close().catch(() => log('Pages comments database shutdown failed')));
+      return {
+        artifacts, probe: artifacts.ready,
+        siteRoute: createSiteRouter({
+          shell, auth, zip, comments, log, admission,
+          v1: { artifacts: { ...artifacts, actor: auth.artifactsActor }, reader, sharing, browserUpload: artifacts.browserUpload,
+            moderation: createPagesModeration(host), countUpload: artifacts.countUpload,
+            publishUploadedFiles: artifacts.publishUploadedFiles, readOnly,
+            mcpAuth: createPagesMcpAuth({ siteOrigin: site, oidcIssuer: sessionOptions.issuer, env: options.mcp }).mcp },
+          ready: artifacts.ready,
+        }),
+        rawRoute: createRawRouter(site, { artifactReader: reader, commentsEnabled: comments.enabled, log }),
       };
       const zip = createZipReader();
       const artifacts = openPagesArtifacts(env, log);
