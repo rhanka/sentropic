@@ -171,6 +171,34 @@ test('candidate overflow keeps late cells, their table and real duplicates acros
   }
 });
 
+test('a complete survey can end on either side of a batch, never past the document budget', () => {
+  for (const count of [95,96,97,1023,1024,1025,199999,200000,200001]) {
+    const collect = collectCandidates([cell]);
+    const unrelated = {role:'paragraph',text:'Skip',path:'p',id:''};
+    for (let offset=0;offset<count-1;offset+=96)
+      collect(offset,Array(Math.min(96,count-1-offset)).fill(unrelated),false);
+    const indices = collect(count-1,[cell],true);
+    if (count>200000) assert.equal(indices,undefined);
+    else {
+      assert.equal(indices?.at(-1),count-1);
+      assert.equal(indices?.length,count<=96?count:1);
+    }
+  }
+});
+
+test('local paths stop after the last permitted ancestor or sibling', async () => {
+  const {pathOf} = await import(new URL('../shell/svelte/src/selection/blocks.js',import.meta.url).href);
+  const root = {};
+  for (const n of [255,256,257,8191,8192,8193]) {
+    const depth = n<1000;
+    let node: object = root;
+    for (let i=0;i<n;i++) node = {localName:'div',parentNode:root,parentElement:depth?node:root,
+      previousElementSibling:depth || !i ? null : node};
+    if (n>(depth?256:8192)) assert.throws(()=>pathOf(root,node),/Traversal budget/);
+    else assert.ok(pathOf(root,node));
+  }
+});
+
 test('projection follows a labeled column and refuses ambiguous or removed cells', () => {
   const target = { ...cell, box };
   assert.deepEqual(locate([target],anchor)?.box, box);
