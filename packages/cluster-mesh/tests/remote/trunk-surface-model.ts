@@ -2,7 +2,7 @@
 // complete set of operations that can mutate generation-scoped state, and
 // enumerates every production consumer of that surface in every supported
 // module-reference form. Nothing here is a hand-written inventory: the only
-// literals are the two entry points and the package subpath that maps to
+// literals are the reviewed entry points and the package subpath that maps to
 // them, so a new exported factory, a new member of a returned interface, a
 // new mutating call site or a new consumer form all reach the caller as a
 // derived member that the classification must already name.
@@ -14,8 +14,8 @@ import ts from 'typescript';
 const SRC = join(dirname(fileURLToPath(import.meta.url)), '../../src');
 const PACKAGE = join(SRC, '..');
 
-/** The two modules a production consumer of the trunk may import (§8). */
-export const ENTRY_POINTS = ['trunk/index.ts', 'trunk/link.ts'] as const;
+/** The reviewed modules a production consumer of the trunk may import (§8). */
+export const ENTRY_POINTS = ['trunk/index.ts', 'trunk/link.ts', 'trunk/claude-change.ts'] as const;
 
 /** The package subpath that publishes `trunk/index.ts` (`package.json#exports`). */
 const PACKAGE_TRUNK_SPECIFIER = '@sentropic/cluster-mesh/trunk';

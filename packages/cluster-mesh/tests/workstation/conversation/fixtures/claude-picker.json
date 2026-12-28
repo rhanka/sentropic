@@ -1,0 +1,485 @@
+{
+  "after-reply": {
+    "seq": 2,
+    "cursor": {
+      "x": 2,
+      "y": 42
+    },
+    "start": 41,
+    "rows": [
+      "\u001b[0;38;5;244m──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\u001b[0m",
+      "❯ \u001b[0;7m \u001b[0m\u001b[K",
+      "\u001b[0;38;5;244m──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\u001b[0m",
+      "  \u001b[0;38;5;220m⏵⏵ auto mode on\u001b[0;38;5;248m (shift+tab to cycle)\u001b[0m\u001b[K"
+    ]
+  },
+  "model-pasted": {
+    "seq": 3,
+    "cursor": {
+      "x": 8,
+      "y": 42
+    },
+    "start": 36,
+    "rows": [
+      "  \u001b[0;38;5;153m❯ /\u001b[0;1;38;5;153mmodel\u001b[0;38;5;153m                      Switch \u001b[0;1;38;5;153mmodel\u001b[0;38;5;153m (currently Sonnet 5.6)\u001b[0m\u001b[K",
+      "  \u001b[0;38;5;248m  /auto-mode-setup            Teach auto mode about your environment\u001b[0m\u001b[K",
+      "  \u001b[0;38;5;248m  /effort                     Set the \u001b[0;1mmodel\u001b[0;38;5;248m's effort level\u001b[0m\u001b[K",
+      "  \u001b[0;38;5;248m  /update-config              Change settings: hooks, permissions, environment variables\u001b[0m\u001b[K",
+      "  \u001b[0;38;5;248m  /code-review                Review the current diff or a PR for bugs\u001b[0m\u001b[K",
+      "\u001b[0;38;5;244m──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\u001b[0m",
+      "❯ \u001b[0;38;5;153m/model\u001b[0;7m \u001b[0m\u001b[K",
+      "\u001b[0;38;5;244m──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\u001b[0m",
+      "  \u001b[0;38;5;220m⏵⏵ auto mode on\u001b[0;38;5;248m (shift+tab to cycle)\u001b[0m\u001b[K"
+    ]
+  },
+  "model-list": {
+    "seq": 4,
+    "cursor": {
+      "x": 2,
+      "y": 39
+    },
+    "start": 32,
+    "rows": [
+      "▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔",
+      "  \u001b[0;1mSelect model\u001b[0m\u001b[K",
+      "  \u001b[0;38;5;248mYour pick is the default for new sessions. For other models, use --model.\u001b[0m\u001b[K",
+      "\u001b[K",
+      "    \u001b[0;38;5;248m1. \u001b[0mDefault (recommended)  \u001b[0;38;5;248mUse the default model (currently \u001b[0;38;5;174mOpus 5.6\u001b[0;38;5;248m) · $4/$20 per Mtok\u001b[0m\u001b[K",
+      "    \u001b[0;38;5;248m2. \u001b[0mOpus                   \u001b[0;38;5;174mOpus 5.6\u001b[0;38;5;248m · For complex work and everyday tasks · $4/$20 per Mtok\u001b[0m\u001b[K",
+      "    \u001b[0;38;5;248m3. \u001b[0mFable                  \u001b[0;38;5;248mFable 5.2 · For your toughest challenges · $8/$40 per Mtok\u001b[0m\u001b[K",
+      "  \u001b[0;38;5;153m❯\u001b[0m \u001b[0;38;5;248m4. \u001b[0;38;5;114mSonnet\u001b[0m \u001b[0;38;5;114m✔\u001b[0m               \u001b[0;38;5;248mSonnet 5.6 · Most efficient for simpler tasks · $2/$10 per Mtok\u001b[0m\u001b[K",
+      "    \u001b[0;38;5;248m5. \u001b[0mHaiku                  \u001b[0;38;5;248mHaiku 5.5 · Fastest for quick answers · $0.10/$0.50 per Mtok ($0.50/$2.50 for prompts over 100k)\u001b[0m\u001b[K",
+      "\u001b[K",
+      "  \u001b[0;38;5;174m◐\u001b[0;38;5;248m Medium effort (default) ←/→ to adjust\u001b[0m\u001b[K",
+      "\u001b[K",
+      "  \u001b[0;38;5;248m↑/↓ to navigate · s to use this session only · enter to save · esc to cancel\u001b[0m\u001b[K"
+    ]
+  },
+  "model-list-up": {
+    "seq": 5,
+    "cursor": {
+      "x": 2,
+      "y": 38
+    },
+    "start": 32,
+    "rows": [
+      "▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔",
+      "  \u001b[0;1mSelect model\u001b[0m\u001b[K",
+      "  \u001b[0;38;5;248mYour pick is the default for new sessions. For other models, use --model.\u001b[0m\u001b[K",
+      "\u001b[K",
+      "    \u001b[0;38;5;248m1. \u001b[0mDefault (recommended)  \u001b[0;38;5;248mUse the default model (currently \u001b[0;38;5;174mOpus 5.6\u001b[0;38;5;248m) · $4/$20 per Mtok\u001b[0m\u001b[K",
+      "    \u001b[0;38;5;248m2. \u001b[0mOpus                   \u001b[0;38;5;174mOpus 5.6\u001b[0;38;5;248m · For complex work and everyday tasks · $4/$20 per Mtok\u001b[0m\u001b[K",
+      "  \u001b[0;38;5;153m❯\u001b[0m \u001b[0;38;5;248m3. \u001b[0;38;5;153mFable\u001b[0m                  \u001b[0;38;5;248mFable 5.2 · For your toughest challenges · $8/$40 per Mtok\u001b[0m\u001b[K",
+      "    \u001b[0;38;5;248m4. \u001b[0;38;5;114mSonnet\u001b[0m \u001b[0;38;5;114m✔\u001b[0m               \u001b[0;38;5;248mSonnet 5.6 · Most efficient for simpler tasks · $2/$10 per Mtok\u001b[0m\u001b[K",
+      "    \u001b[0;38;5;248m5. \u001b[0mHaiku                  \u001b[0;38;5;248mHaiku 5.5 · Fastest for quick answers · $0.10/$0.50 per Mtok ($0.50/$2.50 for prompts over 100k)\u001b[0m\u001b[K",
+      "\u001b[K",
+      "  \u001b[0;38;5;174m◐\u001b[0;38;5;248m Medium effort (default) ←/→ to adjust\u001b[0m\u001b[K",
+      "\u001b[K",
+      "  \u001b[0;38;5;248m↑/↓ to navigate · s to use this session only · enter to save · esc to cancel\u001b[0m\u001b[K"
+    ]
+  },
+  "model-kept": {
+    "seq": 6,
+    "cursor": {
+      "x": 2,
+      "y": 42
+    },
+    "start": 39,
+    "rows": [
+      "    \u001b[K",
+      "    \u001b[K",
+      "\u001b[0;38;5;244m──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\u001b[0m",
+      "❯ \u001b[0;7m \u001b[0m\u001b[K",
+      "\u001b[0;38;5;244m──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\u001b[0m",
+      "  \u001b[0;38;5;220m⏵⏵ auto mode on\u001b[0;38;5;248m (shift+tab to cycle)\u001b[0m\u001b[K"
+    ]
+  },
+  "effort-pasted": {
+    "seq": 7,
+    "cursor": {
+      "x": 9,
+      "y": 42
+    },
+    "start": 36,
+    "rows": [
+      "    \u001b[K",
+      "    \u001b[K",
+      "\u001b[K",
+      "  \u001b[0;38;5;153m❯ /\u001b[0;1;38;5;153meffort\u001b[0;38;5;153m                     Set the model's \u001b[0;1;38;5;153meffort\u001b[0;38;5;153m level\u001b[0m\u001b[K",
+      "  \u001b[0;38;5;248m  /code-review                Review the current diff or a PR for bugs\u001b[0m\u001b[K",
+      "\u001b[0;38;5;244m──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\u001b[0m",
+      "❯ \u001b[0;38;5;153m/effort\u001b[0;7m \u001b[0m\u001b[K",
+      "\u001b[0;38;5;244m──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\u001b[0m",
+      "  \u001b[0;38;5;220m⏵⏵ auto mode on\u001b[0;38;5;248m (shift+tab to cycle)\u001b[0m\u001b[K"
+    ]
+  },
+  "effort-slider": {
+    "seq": 8,
+    "cursor": {
+      "x": 0,
+      "y": 44
+    },
+    "start": 36,
+    "rows": [
+      "▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔",
+      "  \u001b[0;1mEffort\u001b[0m\u001b[K",
+      "\u001b[K",
+      "                                            Faster                             Smarter\u001b[K",
+      "                                            \u001b[0;38;5;248m──────────\u001b[0;1m▲\u001b[0;38;5;248m───────────────────────────────\u001b[0m      \u001b[0;1mUltracode\u001b[0m  \u001b[0;38;5;248moff\u001b[0m\u001b[K",
+      "                                            \u001b[0;38;5;248mlow\u001b[0m     \u001b[0;1;38;5;114mmedium\u001b[0m     \u001b[0;38;5;248mhigh\u001b[0m     \u001b[0;38;5;248mxhigh\u001b[0m      \u001b[0;38;5;248mmax\u001b[0m      \u001b[0;38;5;248mtab to toggle\u001b[0m\u001b[K",
+      "\u001b[K",
+      "\u001b[K",
+      "  \u001b[0;38;5;248m←/→ to adjust · s to use this session only · enter to save · esc to cancel\u001b[0m\u001b[K"
+    ]
+  },
+  "effort-right": {
+    "seq": 9,
+    "cursor": {
+      "x": 0,
+      "y": 44
+    },
+    "start": 36,
+    "rows": [
+      "▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔",
+      "  \u001b[0;1mEffort\u001b[0m\u001b[K",
+      "\u001b[K",
+      "                                            Faster                             Smarter\u001b[K",
+      "                                            \u001b[0;38;5;248m────────────────────\u001b[0;1m▲\u001b[0;38;5;248m─────────────────────\u001b[0m      \u001b[0;1mUltracode\u001b[0m  \u001b[0;38;5;248moff\u001b[0m\u001b[K",
+      "                                            \u001b[0;38;5;248mlow\u001b[0m     \u001b[0;38;5;248mmedium\u001b[0m     \u001b[0;1;38;5;153mhigh\u001b[0m     \u001b[0;38;5;248mxhigh\u001b[0m      \u001b[0;38;5;248mmax\u001b[0m      \u001b[0;38;5;248mtab to toggle\u001b[0m\u001b[K",
+      "\u001b[K",
+      "\u001b[K",
+      "  \u001b[0;38;5;248m←/→ to adjust · s to use this session only · enter to save · esc to cancel\u001b[0m\u001b[K"
+    ]
+  },
+  "effort-cancelled": {
+    "seq": 10,
+    "cursor": {
+      "x": 2,
+      "y": 42
+    },
+    "start": 39,
+    "rows": [
+      "                                            \u001b[K",
+      "                                            \u001b[K",
+      "\u001b[0;38;5;244m──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\u001b[0m",
+      "❯ \u001b[0;7m \u001b[0m\u001b[K",
+      "\u001b[0;38;5;244m──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\u001b[0m",
+      "  \u001b[0;38;5;220m⏵⏵ auto mode on\u001b[0;38;5;248m (shift+tab to cycle)\u001b[0m\u001b[K"
+    ]
+  },
+  "effort-set": {
+    "seq": 11,
+    "cursor": {
+      "x": 2,
+      "y": 42
+    },
+    "start": 39,
+    "rows": [
+      "                                            \u001b[K",
+      "                                                                                                                                    \u001b[0;38;5;248m● high · /effort\u001b[0m\u001b[K",
+      "\u001b[0;38;5;244m──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\u001b[0m",
+      "❯ \u001b[0;7m \u001b[0m\u001b[K",
+      "\u001b[0;38;5;244m──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\u001b[0m",
+      "  \u001b[0;38;5;220m⏵⏵ auto mode on\u001b[0;38;5;248m (shift+tab to cycle)\u001b[0m\u001b[K"
+    ]
+  },
+  "effort-left": {
+    "seq": 12,
+    "cursor": {
+      "x": 0,
+      "y": 44
+    },
+    "start": 36,
+    "rows": [
+      "▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔",
+      "  \u001b[0;1mEffort\u001b[0m\u001b[K",
+      "\u001b[K",
+      "                                            Faster                             Smarter\u001b[K",
+      "                                            \u001b[0;38;5;248m──────────\u001b[0;1m▲\u001b[0;38;5;248m───────────────────────────────\u001b[0m      \u001b[0;1mUltracode\u001b[0m  \u001b[0;38;5;248moff\u001b[0m\u001b[K",
+      "                                            \u001b[0;38;5;248mlow\u001b[0m     \u001b[0;1;38;5;114mmedium\u001b[0m     \u001b[0;38;5;248mhigh\u001b[0m     \u001b[0;38;5;248mxhigh\u001b[0m      \u001b[0;38;5;248mmax\u001b[0m      \u001b[0;38;5;248mtab to toggle\u001b[0m\u001b[K",
+      "\u001b[K",
+      "\u001b[K",
+      "  \u001b[0;38;5;248m←/→ to adjust · s to use this session only · enter to save · esc to cancel\u001b[0m\u001b[K"
+    ]
+  },
+  "confirm": {
+    "seq": 13,
+    "cursor": {
+      "x": 2,
+      "y": 41
+    },
+    "start": 35,
+    "rows": [
+      "\u001b[0;38;5;220m▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔\u001b[0m",
+      "  \u001b[0;1;38;5;220mSwitch model?\u001b[0m\u001b[K",
+      "  \u001b[0;38;5;248mYour next response will be slower and use more tokens\u001b[0m\u001b[K",
+      "\u001b[K",
+      "  This conversation is cached for the current model. Switching to \u001b[0;1mFable 5.2\u001b[0m means the full history gets re-read.\u001b[K",
+      "    \u001b[K",
+      "  \u001b[0;38;5;153m❯\u001b[0m \u001b[0;38;5;248m1. \u001b[0;38;5;153mYes, switch to Fable 5.2\u001b[0m\u001b[K",
+      "    \u001b[0;38;5;248m2. \u001b[0mNo, go back\u001b[K",
+      "\u001b[K",
+      "  \u001b[0;38;5;248menter to confirm · esc to cancel\u001b[0m\u001b[K"
+    ]
+  },
+  "confirm-back": {
+    "seq": 14,
+    "cursor": {
+      "x": 2,
+      "y": 39
+    },
+    "start": 32,
+    "rows": [
+      "▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔",
+      "  \u001b[0;1mSelect model\u001b[0m\u001b[K",
+      "  \u001b[0;38;5;248mYour pick is the default for new sessions. For other models, use --model.\u001b[0m\u001b[K",
+      "\u001b[K",
+      "    \u001b[0;38;5;248m1. \u001b[0mDefault (recommended)  \u001b[0;38;5;248mUse the default model (currently \u001b[0;38;5;174mOpus 5.6\u001b[0;38;5;248m) · $4/$20 per Mtok\u001b[0m\u001b[K",
+      "    \u001b[0;38;5;248m2. \u001b[0mOpus                   \u001b[0;38;5;174mOpus 5.6\u001b[0;38;5;248m · For complex work and everyday tasks · $4/$20 per Mtok\u001b[0m\u001b[K",
+      "    \u001b[0;38;5;248m3. \u001b[0mFable                  \u001b[0;38;5;248mFable 5.2 · For your toughest challenges · $8/$40 per Mtok\u001b[0m\u001b[K",
+      "  \u001b[0;38;5;153m❯\u001b[0m \u001b[0;38;5;248m4. \u001b[0;38;5;114mSonnet\u001b[0m \u001b[0;38;5;114m✔\u001b[0m               \u001b[0;38;5;248mSonnet 5.6 · Most efficient for simpler tasks · $2/$10 per Mtok\u001b[0m\u001b[K",
+      "    \u001b[0;38;5;248m5. \u001b[0mHaiku                  \u001b[0;38;5;248mHaiku 5.5 · Fastest for quick answers · $0.10/$0.50 per Mtok ($0.50/$2.50 for prompts over 100k)\u001b[0m\u001b[K",
+      "\u001b[K",
+      "  \u001b[0;38;5;174m●\u001b[0;38;5;248m High effort ←/→ to adjust\u001b[0m\u001b[K",
+      "\u001b[K",
+      "  \u001b[0;38;5;248m↑/↓ to navigate · s to use this session only · enter to save · esc to cancel\u001b[0m\u001b[K"
+    ]
+  },
+  "confirm-kept": {
+    "seq": 15,
+    "cursor": {
+      "x": 2,
+      "y": 42
+    },
+    "start": 39,
+    "rows": [
+      "\u001b[K",
+      "    \u001b[K",
+      "\u001b[0;38;5;244m──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\u001b[0m",
+      "❯ \u001b[0;7m \u001b[0m\u001b[K",
+      "\u001b[0;38;5;244m──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\u001b[0m",
+      "  \u001b[0;38;5;220m⏵⏵ auto mode on\u001b[0;38;5;248m (shift+tab to cycle)\u001b[0m\u001b[K"
+    ]
+  },
+  "model-set": {
+    "seq": 16,
+    "cursor": {
+      "x": 2,
+      "y": 42
+    },
+    "start": 39,
+    "rows": [
+      "\u001b[K",
+      "    \u001b[K",
+      "\u001b[0;38;5;244m──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\u001b[0m",
+      "❯ \u001b[0;7m \u001b[0m \u001b[K",
+      "\u001b[0;38;5;244m──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\u001b[0m",
+      "  \u001b[0;38;5;220m⏵⏵ auto mode on\u001b[0;38;5;248m (shift+tab to cycle)\u001b[0m\u001b[K"
+    ]
+  },
+  "list-on-fable": {
+    "seq": 18,
+    "cursor": {
+      "x": 2,
+      "y": 38
+    },
+    "start": 32,
+    "rows": [
+      "▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔",
+      "  \u001b[0;1mSelect model\u001b[0m\u001b[K",
+      "  \u001b[0;38;5;248mYour pick is the default for new sessions. For other models, use --model.\u001b[0m\u001b[K",
+      "\u001b[K",
+      "    \u001b[0;38;5;248m1. \u001b[0mDefault (recommended)  \u001b[0;38;5;248mUse the default model (currently \u001b[0;38;5;174mOpus 5.6\u001b[0;38;5;248m) · $4/$20 per Mtok\u001b[0m\u001b[K",
+      "    \u001b[0;38;5;248m2. \u001b[0mOpus                   \u001b[0;38;5;174mOpus 5.6\u001b[0;38;5;248m · For complex work and everyday tasks · $4/$20 per Mtok\u001b[0m\u001b[K",
+      "  \u001b[0;38;5;153m❯\u001b[0m \u001b[0;38;5;248m3. \u001b[0;38;5;114mFable\u001b[0m \u001b[0;38;5;114m✔\u001b[0m                \u001b[0;38;5;248mFable 5.2 · For your toughest challenges · $8/$40 per Mtok\u001b[0m\u001b[K",
+      "    \u001b[0;38;5;248m4. \u001b[0mSonnet                 \u001b[0;38;5;248mSonnet 5.6 · Most efficient for simpler tasks · $2/$10 per Mtok\u001b[0m\u001b[K",
+      "    \u001b[0;38;5;248m5. \u001b[0mHaiku                  \u001b[0;38;5;248mHaiku 5.5 · Fastest for quick answers · $0.10/$0.50 per Mtok ($0.50/$2.50 for prompts over 100k)\u001b[0m\u001b[K",
+      "\u001b[K",
+      "  \u001b[0;38;5;174m●\u001b[0;38;5;248m High effort ←/→ to adjust\u001b[0m\u001b[K",
+      "\u001b[K",
+      "  \u001b[0;38;5;248m↑/↓ to navigate · s to use this session only · enter to save · esc to cancel\u001b[0m\u001b[K"
+    ]
+  },
+  "effort-haiku": {
+    "seq": 20,
+    "cursor": {
+      "x": 0,
+      "y": 44
+    },
+    "start": 36,
+    "rows": [
+      "▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔",
+      "  \u001b[0;1mEffort\u001b[0m \u001b[K",
+      "    \u001b[K",
+      "                                            Faster                             Smarter\u001b[K",
+      "                                            \u001b[0;38;5;248m────────────────────\u001b[0;1m▲\u001b[0;38;5;248m─────────────────────\u001b[0m      \u001b[0;1mUltracode\u001b[0m  \u001b[0;38;5;248moff\u001b[0m\u001b[K",
+      "                                            \u001b[0;38;5;248mlow\u001b[0m     \u001b[0;38;5;248mmedium\u001b[0m     \u001b[0;1;38;5;153mhigh\u001b[0m     \u001b[0;38;5;248mxhigh\u001b[0m      \u001b[0;38;5;248mmax\u001b[0m      \u001b[0;38;5;248mtab to toggle\u001b[0m\u001b[K",
+      "\u001b[K",
+      "\u001b[K",
+      "  \u001b[0;38;5;248m←/→ to adjust · s to use this session only · enter to save · esc to cancel\u001b[0m\u001b[K"
+    ]
+  },
+  "effort-low": {
+    "seq": 35,
+    "cursor": {
+      "x": 0,
+      "y": 44
+    },
+    "start": 36,
+    "rows": [
+      "▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔",
+      "  \u001b[0;1mEffort\u001b[0m\u001b[K",
+      "\u001b[K",
+      "                                            Faster                             Smarter\u001b[K",
+      "                                            \u001b[0;38;5;248m─\u001b[0;1m▲\u001b[0;38;5;248m────────────────────────────────────────\u001b[0m      \u001b[0;1mUltracode\u001b[0m  \u001b[0;38;5;248moff\u001b[0m\u001b[K",
+      "                                            \u001b[0;1;38;5;220mlow\u001b[0m     \u001b[0;38;5;248mmedium\u001b[0m     \u001b[0;38;5;248mhigh\u001b[0m     \u001b[0;38;5;248mxhigh\u001b[0m      \u001b[0;38;5;248mmax\u001b[0m      \u001b[0;38;5;248mtab to toggle\u001b[0m\u001b[K",
+      "\u001b[K",
+      "\u001b[K",
+      "  \u001b[0;38;5;248m←/→ to adjust · s to use this session only · enter to save · esc to cancel\u001b[0m\u001b[K"
+    ]
+  },
+  "effort-xhigh": {
+    "seq": 21,
+    "cursor": {
+      "x": 0,
+      "y": 44
+    },
+    "start": 36,
+    "rows": [
+      "▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔",
+      "  \u001b[0;1mEffort\u001b[0m\u001b[K",
+      "\u001b[K",
+      "                                            Faster                             Smarter\u001b[K",
+      "                                            \u001b[0;38;5;248m──────────────────────────────\u001b[0;1m▲\u001b[0;38;5;248m───────────\u001b[0m      \u001b[0;1mUltracode\u001b[0m  \u001b[0;38;5;248moff\u001b[0m\u001b[K",
+      "                                            \u001b[0;38;5;248mlow\u001b[0m     \u001b[0;38;5;248mmedium\u001b[0m     \u001b[0;38;5;248mhigh\u001b[0m     \u001b[0;1;38;5;189mx\u001b[0;1;38;5;147mhigh\u001b[0m      \u001b[0;38;5;248mmax\u001b[0m      \u001b[0;38;5;248mtab to toggle\u001b[0m\u001b[K",
+      "\u001b[K",
+      "\u001b[K",
+      "  \u001b[0;38;5;248m←/→ to adjust · s to use this session only · enter to save · esc to cancel\u001b[0m\u001b[K"
+    ]
+  },
+  "effort-max-different-keys": {
+    "seq": 25,
+    "cursor": {
+      "x": 0,
+      "y": 44
+    },
+    "start": 35,
+    "rows": [
+      "▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔",
+      "  \u001b[0;1mEffort\u001b[0m\u001b[K",
+      "\u001b[K",
+      "                                            Faster                             Smarter\u001b[K",
+      "                                            \u001b[0;38;5;248m────────────────────────────────────────\u001b[0;1m▲\u001b[0;38;5;248m─\u001b[0m      \u001b[0;1mUltracode\u001b[0m  \u001b[0;38;5;248moff\u001b[0m\u001b[K",
+      "                                            \u001b[0;38;5;248mlow\u001b[0m     \u001b[0;38;5;248mmedium\u001b[0m     \u001b[0;38;5;248mhigh\u001b[0m     \u001b[0;38;5;248mxhigh\u001b[0m      \u001b[0;1;38;5;222mm\u001b[0;1;38;5;151ma\u001b[0;1;38;5;146mx\u001b[0m      \u001b[0;38;5;248mtab to toggle\u001b[0m\u001b[K",
+      "                                            \u001b[K",
+      "                    \u001b[0;38;5;248mMay use excessive tokens resulting in long response times or overthinking. Use sparingly for the hardest tasks.\u001b[0m\u001b[K",
+      "\u001b[K",
+      "  \u001b[0;38;5;248m←/→ to adjust · enter to use this session only · esc to cancel\u001b[0m\u001b[K"
+    ]
+  },
+  "partial-paste": {
+    "seq": 55,
+    "cursor": {
+      "x": 6,
+      "y": 42
+    },
+    "start": 41,
+    "rows": [
+      "\u001b[0;38;5;244m──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\u001b[0m",
+      "❯ /mod\u001b[0;7m \u001b[0m\u001b[K",
+      "\u001b[0;38;5;244m──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\u001b[0m",
+      "  \u001b[0;38;5;220m⏵⏵ auto mode on\u001b[0;38;5;248m (shift+tab to cycle)\u001b[0m\u001b[K"
+    ]
+  },
+  "permission": {
+    "seq": 1,
+    "cursor": {
+      "x": 1,
+      "y": 39
+    },
+    "start": 31,
+    "rows": [
+      " \u001b[0;1;38;5;153mBash command\u001b[0m\u001b[K",
+      " \u001b[0;38;5;248mCreate an empty fixture marker\u001b[0m\u001b[K",
+      "\u001b[K",
+      "\u001b[0;38;5;239m╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌\u001b[0m",
+      " touch permission-marker\u001b[K",
+      "\u001b[0;38;5;239m╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌\u001b[0m",
+      "\u001b[K",
+      " Do you want to proceed?\u001b[K",
+      " \u001b[0;38;5;153m❯\u001b[0m \u001b[0;38;5;248m1. \u001b[0;38;5;153mYes\u001b[0m\u001b[K",
+      "\u001b[K",
+      "   \u001b[0;38;5;248m3. \u001b[0mYes, and switch to auto mode\u001b[0;38;5;248m · auto mode handles these prompts for you\u001b[0m\u001b[K",
+      "   \u001b[0;38;5;248m4. \u001b[0mNo\u001b[K",
+      "\u001b[K",
+      " \u001b[0;38;5;248mtab to amend · esc to cancel\u001b[0m\u001b[K"
+    ]
+  },
+  "question": {
+    "seq": 1,
+    "cursor": {
+      "x": 2,
+      "y": 13
+    },
+    "start": 9,
+    "rows": [
+      "──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+      "  \u001b[0;1mAsk\u001b[0;38;5;248m · \u001b[0mExample\u001b[K",
+      "\u001b[K",
+      "  Which example should we use?\u001b[K",
+      "  \u001b[0;38;5;153m❯\u001b[0m \u001b[0;38;5;248m1.\u001b[0m \u001b[0;38;5;153mFirst example\u001b[0m\u001b[K",
+      "       \u001b[0;38;5;248mUse\u001b[0m \u001b[0;38;5;248mthe first\u001b[0m \u001b[0;38;5;248mexample\u001b[0m\u001b[K",
+      "    \u001b[0;38;5;248m2.\u001b[0m Second example\u001b[K",
+      "       \u001b[0;38;5;248mUse\u001b[0m \u001b[0;38;5;248mthe\u001b[0m \u001b[0;38;5;248msecond\u001b[0m \u001b[0;38;5;248mexample\u001b[0m\u001b[K",
+      "    \u001b[0;38;5;248m3.\u001b[0m \u001b[0;38;5;248mType\u001b[0m \u001b[0;38;5;248msomething\u001b[0m \u001b[0;38;5;248melse\u001b[0m\u001b[K",
+      "\u001b[K",
+      "  \u001b[0;38;5;248m↑/↓\u001b[0m \u001b[0;38;5;248mto\u001b[0m \u001b[0;38;5;248mnavigate\u001b[0m \u001b[0;38;5;248m·\u001b[0m \u001b[0;38;5;248menter\u001b[0m \u001b[0;38;5;248mto\u001b[0m \u001b[0;38;5;248mselect\u001b[0m \u001b[0;38;5;248m·\u001b[0m \u001b[0;38;5;248mesc\u001b[0m \u001b[0;38;5;248mto\u001b[0m \u001b[0;38;5;248mcancel\u001b[0m\u001b[K",
+      "\u001b[K",
+      "\u001b[K",
+      "\u001b[K",
+      "\u001b[K",
+      "\u001b[K",
+      "\u001b[K",
+      "\u001b[K",
+      "\u001b[K",
+      "\u001b[K",
+      "\u001b[K",
+      "\u001b[K",
+      "\u001b[K",
+      "\u001b[K",
+      "\u001b[K",
+      "\u001b[K",
+      "\u001b[K",
+      "\u001b[K",
+      "\u001b[K",
+      "\u001b[K",
+      "\u001b[K",
+      "\u001b[K",
+      "\u001b[K",
+      "\u001b[K",
+      "\u001b[K",
+      "\u001b[K"
+    ]
+  },
+  "model-restricted": {
+    "seq": 1,
+    "cursor": {
+      "x": 2,
+      "y": 39
+    },
+    "start": 34,
+    "rows": [
+      "▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔",
+      "  \u001b[0;1mSelect model\u001b[0m\u001b[K",
+      "  \u001b[0;38;5;248mYour pick is the default for new sessions. For other models, use --model.\u001b[0m\u001b[K",
+      "\u001b[K",
+      "    \u001b[0;38;5;248m1. \u001b[0mDefault (recommended)  \u001b[0;38;5;248mUse the default model (currently \u001b[0;38;5;174mOpus 5.6\u001b[0;38;5;248m) · $4/$20 per Mtok\u001b[0m\u001b[K",
+      "  \u001b[0;38;5;153m❯\u001b[0m \u001b[0;38;5;248m2. \u001b[0;38;5;114mSonnet\u001b[0m \u001b[0;38;5;114m✔\u001b[0m               \u001b[0;38;5;248mSonnet 5.6 · Most efficient for simpler tasks · $2/$10 per Mtok\u001b[0m\u001b[K",
+      "    \u001b[0;38;5;248m3. \u001b[0mHaiku                  \u001b[0;38;5;248mHaiku 5.5 · Fastest for quick answers · $0.10/$0.50 per Mtok ($0.50/$2.50 for prompts over 100k)\u001b[0m\u001b[K",
+      "\u001b[K",
+      "  \u001b[0;38;5;174m◐\u001b[0;38;5;248m Medium effort (default) ←/→ to adjust\u001b[0m\u001b[K",
+      "\u001b[K",
+      "  \u001b[0;38;5;248m↑/↓ to navigate · s to use this session only · enter to save · esc to cancel\u001b[0m\u001b[K"
+    ]
+  }
+}

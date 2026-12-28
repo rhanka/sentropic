@@ -2,28 +2,10 @@ import { isResourceRef } from '@sentropic/comments';
 import type { CanonicalReadSelection } from '@sentropic/comments';
 import { StorageCapacityExceededError } from '../storage/errors.js';
 import { quotePgIdentifier, type PgQueryContext, type PgRegisteredQuery } from '../storage/postgres/protocol.js';
-import { decodePgJson, decodePgText, decodePgUtf8 } from '../storage/postgres/codec.js';
+import { decodePgJson, decodePgText } from '../storage/postgres/codec.js';
 import { chainIdentity, commentsResourceKey, invalid, sameScope } from './storage-schema.js';
+import { availableChains, pageBudget } from './listing-page.js';
 export const COMMENTS_QUERY_PAGE_MAX_ENCODED_BYTES = 1048576;
-export type AvailabilityContext = Pick<PgQueryContext, 'layout' | 'session' | 'currentRoot'>;
-export const mapValue = async <T,>(context: AvailabilityContext, kind: string, id: string): Promise<T | null> => {
-  const schema = quotePgIdentifier(context.layout.dataSchema);
-  const value = (
-    await context.session.execute({
-      text: `SELECT ${schema}.map_get($1::bigint, $2) AS value`,
-      values: [context.currentRoot, JSON.stringify([kind, id])],
-    })
-  ).rows[0]?.value;
-  return value === null ? null : decodePgJson<T>(decodePgUtf8(value));
-};
-export const available = async (context: AvailabilityContext, target: string, seen = new Set<string>()): Promise<boolean> => {
-  if (seen.has(target) || seen.size >= 128) return false;
-  seen.add(target);
-  if ((await mapValue(context, 'barrier', target)) || (await mapValue(context, 'disposed', target))) return false;
-  for (const parent of (await mapValue<readonly string[]>(context, 'parents', target)) ?? [])
-    if (!(await available(context, parent, seen))) return false;
-  return true;
-};
 export const commentsPgQuery =
   (name: 'by-resource' | 'by-thread' | 'scope-chain-index' | 'retained-headers'): PgRegisteredQuery =>
   async (supplied, context) => {
@@ -49,19 +31,27 @@ export const commentsPgQuery =
       context.layout.projectionSchemas.comments ?? invalid('comments projection schema is required'),
     );
     const scope = JSON.stringify(['comments', context.grant.scope.tenantId, context.grant.scope.workspaceId]);
+    // Drive resource reads from (scope, resource, chain, hash). Check each candidate
+    // against the captured root before LIMIT, including after edits and staged imports.
+    const source = resource === null ? `${projection}.comments_chains` : `${projection}.comments_resources`;
     const result = await context.session.execute({
-      text: `SELECT c.chain_key, h.selection::text, h.links::text, m.metadata::text FROM ${projection}.comments_chains c CROSS JOIN LATERAL (SELECT
-        convert_from(${data}.map_get($1::bigint, '["chain",'||to_json(c.chain_key)::text||']'), 'UTF8')::jsonb AS metadata) m JOIN
-        ${projection}.comments_headers h ON h.scope_key=c.scope_key AND h.chain_key=c.chain_key AND h.hash=m.metadata->>'head' WHERE c.scope_key=$2
-        AND ($3::text IS NULL OR c.chain_key>$3 COLLATE "C") AND ($5::text IS NULL OR c.chain_key=$5) AND ($4::text IS NULL OR EXISTS(SELECT
-        1 FROM ${projection}.comments_resources r WHERE r.scope_key=c.scope_key AND r.chain_key=c.chain_key AND r.hash=h.hash AND r.resource_key=$4))
-        AND ($7::text IS NULL OR h.links->>'threadId'=$7)
+      text: `SELECT c.chain_key, h.selection::text, h.links::text, m.metadata::text
+        FROM ${source} c
+        CROSS JOIN LATERAL (SELECT convert_from(
+          ${data}.map_get($1::bigint, '["chain",'||to_json(c.chain_key)::text||']'), 'UTF8')::jsonb AS metadata OFFSET 0) m
+        JOIN ${projection}.comments_headers h ON h.scope_key=c.scope_key AND h.chain_key=c.chain_key AND h.hash=m.metadata->>'head'
+        WHERE c.scope_key=$2 AND ($3::text IS NULL OR c.chain_key>$3 COLLATE "C")
+          AND ${resource === null ? '($4::text IS NULL OR c.chain_key=$4)' : 'c.resource_key=$4 AND c.hash=h.hash'}
+          AND ($5::text IS NULL OR h.links->>'threadId'=$5)
         ORDER BY c.chain_key COLLATE "C" LIMIT $6`,
-      values: [context.root, scope, context.cursor as string | null, resource, selection, context.limit + 1, thread],
+      values: [context.root, scope, context.cursor as string | null, resource ?? selection, thread, context.limit + 1],
     });
+    const rows = result.rows.slice(0, context.limit);
+    const available = await availableChains(context, rows.map((row) => decodePgText(row.chain_key)));
+    const fits = pageBudget(context.maxEncodedBytes);
     const records: unknown[] = [];
     let last: string | null = null;
-    for (const row of result.rows.slice(0, context.limit)) {
+    for (const row of rows) {
       const chainId = decodePgText(row.chain_key);
       const metadata = decodePgJson<{ head: string; count: number; allocation: string }>(decodePgText(row.metadata));
       const header = {
@@ -71,12 +61,9 @@ export const commentsPgQuery =
         terminalSequence: metadata.count,
         allocation: metadata.allocation,
         links: decodePgJson(decodePgText(row.links)),
-        availability: (await available(context, chainId)) ? 'available' : 'inaccessible',
+        availability: available.has(chainId) ? 'available' : 'inaccessible',
       };
-      if (
-        Buffer.byteLength(JSON.stringify({ records: [...records, header], nextCursor: chainId }), 'utf8') >
-        context.maxEncodedBytes
-      ) {
+      if (!fits(header, chainId, records.length)) {
         if (!records.length) throw new StorageCapacityExceededError('a retained header exceeds the query page budget');
         return { records, nextCursor: last };
       }
