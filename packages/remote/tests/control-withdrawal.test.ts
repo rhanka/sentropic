@@ -1221,3 +1221,89 @@ test('a check that times out offline starts the same fixed workspace deadline', 
   assert.deepEqual(owner.socket.all('term.exit'), []);
   assert.equal(opens(h.workstation(null), terminal.sid), 0);
 });
+
+async function changing() {
+  const h = controlledPages();
+  const { owner, node, ch } = await h.inControl();
+  const view = h.broker.resolveChatView(h.session, owner.socket.last('term.opened').chatViewRef)!;
+  assert.ok(h.broker.watchChat(view, { onEvent() {}, onUnavailable() {}, onClose() {} }));
+  assert.equal(h.broker.queryClaude(view), true);
+  const outcomes: unknown[] = [];
+  const start = () => h.broker.mutateChat(h.session, view, {
+    epoch: 1, byteCount: 1, current: () => true,
+    payload: { t: 'x-sx-claude', kind: 'order', orderId: '1:00000000-0000-4000-8000-000000000001',
+      capRevision: 1, action: { inspect: true } },
+    dispatch: (_ch, finish) => reason => {
+      outcomes.push(reason);
+      finish('uncertain', reason);
+    },
+  });
+  const orders = () => node.socket.all('x-sx-claude').filter(frame => frame.kind === 'order');
+  return { h, owner, node, ch, start, orders, outcomes };
+}
+
+test('Claude watch requires an explicit query after registration', async () => {
+  const h = controlledPages();
+  const { owner, node } = await h.inControl();
+  const view = h.broker.resolveChatView(h.session, owner.socket.last('term.opened').chatViewRef)!;
+  const sink = { onEvent() {}, onUnavailable() {}, onClose() {} };
+  assert.ok(Reflect.apply(h.broker.watchChat, h.broker, [view, sink, undefined, true]));
+  assert.equal(node.socket.all('x-sx-claude').length, 0);
+  h.broker.queryClaude(view);
+  assert.equal(node.socket.all('x-sx-claude').length, 1);
+});
+
+test('Claude emits one refused audit outcome if the share is withdrawn during intent', async () => {
+  const { h, start, orders } = await changing();
+  const intent = h.hold('sx-claude-intent');
+  const post = start();
+  await settle();
+  assert.equal(orders().length, 0);
+  h.broker.revokeShare(terminal.sid);
+  await intent.go();
+  assert.equal(await post, 409);
+  assert.equal(orders().length, 0);
+  const intents = h.receipts.filter(row => row.event === 'sx-claude-intent');
+  const outcomes = h.receipts.filter(row => row.event === 'sx-claude-outcome');
+  assert.equal(intents.length, 1);
+  assert.deepEqual(outcomes.map(({ opId, outcome, reason }) => [opId, outcome, reason]), [[intents[0].opId, 'refused', 'revoked']]);
+});
+
+for (const loss of ['quiet', 'drop'] as const) {
+  test(`Claude settles once on trunk ${loss} without a Claude loss sink`, async () => {
+    const { h, node, start, orders, outcomes } = await changing();
+    assert.equal(await start(), 202);
+    assert.equal(orders().length, 1);
+    if (loss === 'quiet') node.quiet(true);
+    else node.drop();
+    assert.deepEqual(outcomes, ['lost-link']);
+    if (loss === 'quiet') node.drop();
+    await settle();
+    assert.deepEqual(outcomes, ['lost-link']);
+    assert.deepEqual(h.receipts.filter(row => row.event === 'sx-claude-outcome')
+      .map(({ outcome, reason }) => [outcome, reason]), [['uncertain', 'lost-link']]);
+  });
+}
+
+test('Claude accepts an acknowledged input and refuses racing resize and newly numbered input', async () => {
+  const { h, owner, node, ch, start, orders, outcomes } = await changing();
+  await owner.type(1);
+  node.receive({ t: 'term.in.ack', ch, inSeq: 1, result: 'written' });
+  const resize = { t: 'term.resize', ch: 2, ...terminal, cols: 90, rows: 30 } as const;
+  const resizeIntent = h.hold('term-resize-intent');
+  owner.send(resize);
+  await settle();
+  assert.equal(await start(), 409, 'an audited resize already holds the mutation path');
+  await resizeIntent.go();
+  assert.equal(await start(), 202, 'the delivered input still in the pending map does not block');
+  assert.equal(await start(), 409);
+  owner.send(resize);
+  assert.equal(owner.socket.last('err').code, 'change-busy');
+  await owner.type(1);
+  assert.equal(owner.socket.last('term.in.ack').reason, 'change-busy');
+  assert.equal(node.socket.all('term.in').length, 1);
+  assert.equal(node.socket.all('term.resize').length, 1);
+  assert.equal(orders().length, 1);
+  assert.deepEqual(outcomes, ['control-lost']);
+  assert.equal(h.releases(node), 1);
+});
