@@ -252,7 +252,7 @@ test('drain cuts an unfinished stream at the deadline', { timeout: 1500 }, async
   await ended;
 });
 
-test('only disabled sign-in is skipped and worker limits are closed before refusal', () => {
+test('only disabled sign-in is skipped and worker limits are closed before mode validation', () => {
   const disabled = { use: 'sign-in', enabled: false };
   const withExtra = (...extra: unknown[]) => parse({ ...file, modules: [...extra, slot] });
   assert.deepEqual(withExtra(disabled).modules.map(m => m.id), ['one']);
@@ -263,8 +263,8 @@ test('only disabled sign-in is skipped and worker limits are closed before refus
   assert.throws(() => withExtra({ ...second, enabled: false }));
   const limits = { ...slot.limits, connections: 96, bufferKiB: 64 };
   const worker = { ...second, mode: 'worker', limits };
-  assert.throws(() => withExtra(worker), /worker not available yet/);
-  assert.throws(() => parseConfig(JSON.stringify({ ...file, modules: [worker] })), /worker not available yet/);
+  assert.throws(() => withExtra(worker), /invalid mode|invalid use/);
+  assert.throws(() => parseConfig(JSON.stringify({ ...file, modules: [worker] })), /invalid mode|invalid use/);
   assert.throws(() => withExtra({ ...second, limits }), /limits/);
   for (const invalid of [slot.limits, { ...limits, extra: 1 }, { ...limits, connections: 0 }, { ...limits, bufferKiB: 1.5 }])
     assert.throws(() => withExtra({ ...worker, limits: invalid }), /invalid/);
@@ -336,3 +336,31 @@ for (const early of [false, true]) {
     assert.equal(events.length, 4);
   });
 }
+
+test('activation waits for health bind, runs once, and control probes stay private', async t => {
+  let activations = 0;
+  const config = parseConfig(raw, new Map([['fake', {
+    ...fake,
+    async load() {
+      const build = await fake.load();
+      return async input => ({
+        ...await build(input),
+        activate() { activations++; },
+        probe: async request => new Response(new URL(request.url).pathname),
+      });
+    }
+  }]]));
+  const blocker = (await import('node:http')).createServer();
+  await new Promise<void>(resolve => blocker.listen(host.health, '0.0.0.0', resolve));
+  try {
+    await assert.rejects(serve(config), /health listen failed/);
+    assert.equal(activations, 0);
+  } finally { blocker.close(); }
+  const app = await serve(config);
+  t.after(() => app.close());
+  for (const path of ['/healthz/control', '/readyz/control']) {
+    assert.equal(await (await probe(path)).text(), path);
+    assert.match(await wire('one.test', path), /^HTTP\/1.1 404/);
+  }
+  assert.equal(activations, 1);
+});
