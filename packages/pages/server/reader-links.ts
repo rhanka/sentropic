@@ -1,8 +1,8 @@
 /**
  * Links of a published page to other sites. The page's frame may not open a window (its sandbox has no popups), so a
  * small script in the page asks the reader, which checks the address and opens the tab itself (reader-navigation.ts).
- * Inline, because pages with their own policy `script-src 'unsafe-inline'` block a script file. A page whose policy
- * allows neither keeps links that do nothing. The page can forge the request: every check is in the reader.
+ * The router inserts this inline listener before any policy meta in the head.
+ * The page can forge the request. Every check is in the reader.
  * Links of the page itself, of other pages and of the site are left alone. ASCII only: it goes into any encoding.
  */
 export function readerLinkScript(site: string) {
