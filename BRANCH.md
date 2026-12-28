@@ -1,8 +1,9 @@
 # Feature: Comment on published HTML in Pages
 
 ## Pages reader
-- [x] BR02-EX10. Merge the requested server at cd5a7b1dcf. Check the Pages delta against that parent. Keep server files identical to it and revert the merge as a unit if needed.
-- [ ] Integrate the approved phone and Remote commits before testing selection.
+- [x] BR02-EX11. Merge the requested server at cd5a7b1dcf. Check the Pages delta against that parent. Keep server files identical to it and revert the merge as a unit if needed.
+- [x] Integrate the approved phone corrections at 4d6f7fdd00 and retain the upstream Remote archive check.
+- [ ] Integrate the Remote reconnect test from 9066c99ff3.
 - [ ] Verify synchronous delivery and rerun the corpus against the merged server.
 - [ ] Pick dense content locally and resolve saved pins only from complete evidence.
 - [ ] Observe document replacements and suppress failure throughout the retry.
@@ -37,23 +38,25 @@
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
   - `BRANCH.md`
+  - `Makefile` (BR02-EX9, Chat UI pane DOM profile only)
+  - `scripts/ci/tool-locks.json` (BR02-EX9, matching pane profile only)
   - `packages/chat-ui/**`
   - `packages/remote/src/ui/catalogue/**`
   - `packages/remote/src/ui/i18n/messages.ts`
   - `packages/remote/src/ui/ds/**`
   - `packages/remote/src/ui/terminal/**`
   - `packages/remote/package.json`
-  - `packages/remote/Dockerfile` (BR02-EX3/6, verified page archive)
-  - `packages/remote/Dockerfile.dockerignore` (BR02-EX3, inherited only)
-  - `packages/remote/Makefile` (BR02-EX3/6, verified page archive)
-  - `packages/remote/package-lock.json` (BR02-EX3, inherited only)
+  - `packages/remote/Dockerfile` (BR02-EX3/6/9, verified Chat UI archive)
+  - `packages/remote/Dockerfile.dockerignore` (BR02-EX3/9, repository context)
+  - `packages/remote/Makefile` (BR02-EX3/6/9, remove the design system archive only)
+  - `packages/remote/package-lock.json` (BR02-EX3/9, published pane alias)
   - `packages/remote/src/ui/i18n/text.ts` (BR02-EX3, inherited only)
-  - `package-lock.json` (BR02-EX3/4/5/6, retain each product's dependency tree)
-  - `ui/package-lock.json` (BR02-EX6, chat-ui workspace entry)
+  - `package-lock.json` (BR02-EX3/4/5/6/9, retain each product's dependency tree)
+  - `ui/package-lock.json` (BR02-EX6/9, chat-ui workspace entry)
   - `.github/workflows/ci.yml` (BR02-EX6, validate-chat-ui pack output)
   - `scripts/ci/publishable-ci-wiring.test.mjs` (BR02-EX6, chat pair wiring)
-  - `packages/remote/README.md` (BR02-EX4)
-  - `packages/remote/equivalence.json` (BR02-EX4)
+  - `packages/remote/README.md` (BR02-EX4/9)
+  - `packages/remote/equivalence.json` (BR02-EX4/9)
   - `packages/remote/src/audit/broker.ts` (BR02-EX4)
   - `packages/remote/src/broker/broker.ts` (BR02-EX4)
   - `packages/remote/src/broker/chat-watch.ts` (BR02-EX4)
@@ -73,7 +76,9 @@
   - `packages/pages/core/src/review/selection-pin.ts` (BR02-EX9)
   - `packages/pages/tests/**` (BR02-EX9)
   - `packages/pages/shell/svelte/src/style.css` (BR02-EX8)
-  - `packages/pages/shell/svelte/src/selection/review.css` (BR02-EX8)
+  - `packages/pages/shell/svelte/src/selection/review.css` (BR02-EX8/10)
+  - `packages/pages/shell/svelte/src/selection/Overlay.svelte` (BR02-EX10)
+  - `packages/pages/tests/artifact-frame.test.ts` (BR02-EX10)
   - `packages/pages/shell/svelte/src/selection/Panel.svelte` (BR02-EX8)
   - `packages/pages/tests/shell-font.test.ts` (BR02-EX8)
   - `apps/joint/tests/image/fixtures/slow-downloads.ts` (BR02-EX5, inherited only)
@@ -81,11 +86,13 @@
   - `packages/site-header/src/**` (BR02-EX5, shared header integration)
 - **Forbidden Paths (must not change in this branch)**:
   - `packages/pages/server/**`
-  - `Makefile`, `docker-compose*.yml`, `.cursor/rules/**`, `plan/NN-BRANCH_*.md`
+  - `docker-compose*.yml`, `.cursor/rules/**`, `plan/NN-BRANCH_*.md`
   - `packages/remote/src/ui/session-controls/**`
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
   - `api/drizzle/*.sql`, `.github/workflows/**`
 - **Exception process**:
+  - [x] BR02-EX10. Fix phone comment layout in pages-phone on fix/pages-phone-comment. Keep table labels, block choices and drawing intact. Revert the overlay, CSS and browser regression together.
+  - [x] BR02-EX9. Use the published 0.75.2 controls for Remote and the Chat UI pane tests. Keep Pages on its own pin. Revert the lock, packaging and digest changes together to roll back.
   - [x] BR02-EX8. The owner requested the bundled font across Pages. Bind the shell tokens and native controls without changing published frames. Revert the shell styles and font test together to roll back.
   - [x] BR02-EX7. The owner requested the approved list gesture after a stop lifted elsewhere. Keep the stop protocol and assertions intact. Revert the test change with this exception to roll back.
   - [x] Check stable conversation parts across reconnects and the approved session names and tool marks.
@@ -102,6 +109,7 @@
   - [x] Record BR02-EXn with rationale, impact and rollback before expanding scope.
 
 ## Feedback Loop
+- [x] Verify the confirmation bar in French and English at 320, 360, 390 and 430 px, label clearance, and mouse and touch posting at 390 px on ENV=test-pages-phone.
 - [x] Bind Pages headings and controls to the bundled face. Check rendered fonts and text bounds in Pages and Remote at 390 and 1440 px, keeping published documents independent.
 - [x] Keep the return link's keyboard focus square after enrolment expires. Use the primary text colour for selected model and effort options on dark surfaces.
 - [x] Inset the failed sign-out message and make room for the recovery instructions below the empty list on phones.
@@ -118,7 +126,7 @@
 - [x] Verify that one Svelte frame enables Send after cancellation and blocks it on a new workstation question in chat-composer.test.ts.
 - [x] Align chat-ui 1.5.0, both workspace locks, the local candidate and the installed-pair check.
 - [x] Resolve the same reviewed Svelte compiler for Remote in both locks. Leave the shared version in place for other workspaces.
-- [ ] Conductor to align the published DS, test tools and locks, retire the site archive and verify two guarded chat-ui packs before release. No unpublished registry pin.
+- [x] Align Remote and the DOM tools on the published design system 0.75.2, retire the local overlay and pin two matching guarded Chat UI 1.5.0 packs.
 
 ## AI Flaky tests
 - [x] No model calls.
