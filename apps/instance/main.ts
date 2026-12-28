@@ -1,4 +1,6 @@
 import { readFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { parseConfig } from './config.ts';
 import { BindingError } from './bindings.ts';
 
@@ -26,7 +28,22 @@ async function main(args: string[]) {
     void app.close().catch(() => { process.exitCode = 1; });
   });
 }
-main(process.argv.slice(2)).catch(error => {
-  console.error(error.message);
-  process.exitCode = 1;
-});
+
+// Both roles preload this entry. A synchronous veto must precede Node's
+// evaluation of an accidental image CMD, including when a DSN leaked in.
+const script = process.argv[1];
+if (script && script !== '-' && resolve(script) !== fileURLToPath(import.meta.url)) {
+  console.error('invalid core command');
+  process.exit(1);
+}
+if (Object.hasOwn(process.env, 'DATABASE_URL')) {
+  console.error('invalid DATABASE_URL');
+  process.exit(1);
+}
+// In-pod diagnostics use node -e or stdin and do not start a second host.
+if (script && script !== '-') {
+  main(process.argv.slice(2)).catch(error => {
+    console.error(error.message);
+    process.exitCode = 1;
+  });
+}

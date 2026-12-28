@@ -1323,13 +1323,13 @@ test-ci-expected-results: ## Run ci-expected-results fixture tests in Docker (BR
 .PHONY: test-ci-dag
 include scripts/ci/ci-static.mk
 
-.PHONY: test-instance test-instance-image
-test-instance: ci-test-env $(if $(CI),,build-api-tool-image)
+.PHONY: test-instance test-instance-render test-instance-image
+test-instance test-instance-render: ci-test-env $(if $(CI),,build-api-tool-image)
 	@docker run --rm --pull=never --user node -w /workspace \
 		-v "$(CURDIR)/apps/instance:/source:ro" --tmpfs /workspace/apps/instance:mode=1777 \
 		-v "$(CURDIR)/packages/pages:/workspace/packages/pages:ro" \
 		-v "$(CURDIR)/packages/remote:/workspace/packages/remote:ro" \
-		$(API_TOOL_IMAGE) sh -ec 'cp -R /source/* apps/instance/; node --import ./apps/instance/preload.mjs --test apps/instance/*.test.ts'
+		$(API_TOOL_IMAGE) sh -ec 'cp -R /source/* apps/instance/; node --import ./apps/instance/preload.mjs --test $(if $(filter test-instance,$@),apps/instance/*.test.ts) apps/instance/deploy/*.test.mjs'
 
 test-instance-image: ci-test-env
 	@image="$(REGISTRY)/$(API_IMAGE_NAME):$(API_VERSION)"; \

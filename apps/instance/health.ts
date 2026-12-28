@@ -26,9 +26,9 @@ export function health(config: Config, signal: AbortSignal, services: ReadonlyMa
       } catch { return res.writeHead(503).end(); }
     }
     if (!['/livez', '/readyz', '/functions'].includes(req.url ?? '')) return res.writeHead(404).end();
-    const functions = config.modules.map(({ id }) => {
+    const functions = config.modules.map(({ id, entry }) => {
       const state = states.get(id) ?? 'starting';
-      return { id, state, ready: !signal.aborted && (state === 'serving' || state === 'locked') };
+      return { id, state, ready: !signal.aborted && (state === 'serving' || state === 'locked'), contract: entry.contract };
     });
     const ok = req.url !== '/readyz' || (!signal.aborted && functions.every((f, i) => config.modules[i].relay || f.ready));
     res.writeHead(ok ? 200 : 503, { 'Content-Type': 'application/json' });

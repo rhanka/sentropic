@@ -91,7 +91,11 @@ export async function serve(config: Config, {
       namespaces, mounts, signal, generationId,
       context: runtime.context, receipts: runtime.receiptPort
     });
-    return { http: getRequestListener(plugin.fetch, { overrideGlobalObjects: false }), upgrade: bridge.handle };
+    return {
+      http: getRequestListener(plugin.fetch, { overrideGlobalObjects: false }), upgrade: bridge.handle,
+      contractPath: (slot.mount === '/' ? '' : slot.mount) + '/assets/instance-contract.json',
+      contract: JSON.stringify({ id: slot.id, contract: slot.entry.contract }),
+    };
   }
 
   async function start(slot: Slot, attempt = 0) {
@@ -202,11 +206,18 @@ export async function serve(config: Config, {
         const path = req.url!.split('?', 1)[0];
         const slot = group.find(s => s.mount === '/' || path === s.mount || path.startsWith(s.mount + '/'));
         if (!slot) return 404;
-        return handlers.get(slot.id) ?? 503;
+        const handler = handlers.get(slot.id);
+        if (path === handler?.contractPath && !slot.hosts.includes(name)) return 404;
+        return handler ?? 503;
       }
       const server = createServer({ headersTimeout: 10000, requestTimeout: 30000 }, (req, res) => {
         const handler = select(req);
         if (typeof handler === 'number') return res.writeHead(handler, { Connection: 'close' }).end();
+        if (req.method === 'GET' && req.url === handler.contractPath) {
+          res.setHeader('Content-Type', 'application/json');
+          res.setHeader('Cache-Control', 'no-store');
+          return res.end(handler.contract);
+        }
         void handler.http(req, res);
       });
       server.on('upgrade', (req, socket, head) => {
