@@ -24,6 +24,7 @@ import {
   type WorkstationLinkConnection,
 } from '../../src/workstation/link/index.js';
 import { createCatalogueProjector as localProjector } from '../../src/workstation/local/h2a/runtime/remote-agent/catalogue-watch.js';
+import { createStaticTrunkContractProvider as localContract } from '../../src/workstation/local/h2a/runtime/remote-agent/trunk-contract.js';
 
 const tempDirs: string[] = [];
 afterEach(() => {
@@ -50,15 +51,20 @@ async function catalogueRunner(ids: string[]) {
   const effects = createRemoteUpNativeEffects({ ...box, scope: box.root, catalogue, bridge: {
     connectNativeClient: async () => { throw new Error('no terminal in catalogue tests'); },
   } });
+  // The RA pump passes excludeSids to its contract; only the RA contract
+  // (the production pairing in cli-up-runner.ts) implements it. The link
+  // copy above predates it and its provider type has no such field.
   const runner = createRemoteUpRunner({ ...box, catalogue, terminalConsumer: effects.terminalConsumer,
-    connector: { open: (_, handlers) => broker.open(handlers) }, contract: createStaticTrunkContractProvider(),
+    connector: { open: (_, handlers) => broker.open(handlers) }, contract: localContract(),
     clockSampler: { sample: async () => ({ ok: false, reason: 'clock-unqualified' }) } });
+  // A fresh non-automatic runner revokes every earlier opt-in at start
+  // (up-runner.ts), so the grants must be made after it, as in broker.ts shared().
+  expect(runner.start().ok).toBe(true);
+  await until(() => runner.client?.getState() === 'ready');
   for (const id of ids) {
     const grant = local.setShareOptIn({ ...box, sid: nativeCatalogueSid(id), hostGeneration: 'g1', incarnation: 'i1' });
     if (!grant.ok) throw new Error(grant.message);
   }
-  expect(runner.start().ok).toBe(true);
-  await until(() => runner.client?.getState() === 'ready');
   return { box, broker, catalogue, dispose: () => { runner.stop(); effects.dispose(); box.dispose(); } };
 }
 
@@ -152,10 +158,13 @@ describe('workstation/link node adapter over createTrunkLinkOwner', () => {
       broker.say({ t: 'credit', ch: 1, receivedThroughSeq: 0, receivedThroughBytes: 0, sendLimitSeq: 1, sendLimitBytes: 131_072 });
       broker.say({ t: 'watch.start', ch: 1 });
       await until(() => broker.of('cat.snapshot.part').length === 1);
-      const withdrawn = nativeCatalogueSid('s17');
+      // The contract sorts rows by sid before paging (trunk-contract.ts), so
+      // the unsent remainder is the largest sid, not the last input id.
+      const withdrawn = nativeCatalogueSid(ids.reduce((a, b) => (nativeCatalogueSid(a) > nativeCatalogueSid(b) ? a : b)));
       expect(local.clearShareOptIn(withdrawn, box).ok).toBe(true);
       const bytes = broker.heard.find(item => item.record.t === 'cat.snapshot.part')!.body.byteLength;
-      broker.say({ t: 'credit', ch: 1, receivedThroughSeq: 1, receivedThroughBytes: bytes, sendLimitSeq: 10, sendLimitBytes: bytes + 131_072 });
+      // Window cap is 8 records beyond the acked seq (trunk-credit.ts), so 1 + 8.
+      broker.say({ t: 'credit', ch: 1, receivedThroughSeq: 1, receivedThroughBytes: bytes, sendLimitSeq: 9, sendLimitBytes: bytes + 131_072 });
       await until(() => broker.of('cat.snapshot.end').length > 0);
       expect(broker.of('cat.snapshot.part').flatMap(part => part.rows).map(row => row.sid)).not.toContain(withdrawn);
       expect(broker.of('cat.snapshot.end')[0]).toMatchObject({ partCount: 1, totalRows: 16 });
