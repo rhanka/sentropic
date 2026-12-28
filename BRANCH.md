@@ -26,6 +26,7 @@
 ## Feedback Loop
 - [x] No dedicated provider grant supplied. Use a real temporary encrypted keyring and fake provider responses for automated qualification.
 - [x] BR77-Q1 (conductor, 2026-12-28). Use documented Claude Console browser login and direct Messages, with explicit workspace billing consent. Keep Claude.ai subscription credentials isolated. See [Anthropic CLI scripting](https://platform.claude.com/docs/en/cli-sdks-libraries/cli/scripting).
+- [x] BR77-Q2 (conductor, 2026-12-28). Publish on the compatible 0.38.x line required by llm-gateway, cluster-mesh and the release invariants. Latest 0.38.21 verified through Make.
 
 ## AI Flaky tests
 - [x] No flaky allowance. Never increase timeouts.
@@ -42,7 +43,8 @@
   - [x] Check Muse, Cloud Code and Vibe. Vibe uses Mistral enrollment and direct MistralRuntimeClient.
 - [ ] **Lot 1 — Enrollment**
   - [x] Delegate browser login and renewable credential custody to ant with bounded execution and private output.
-  - [ ] Bind the selected workspace and owner to an isolated profile with encrypted persistence and a redacted CLI receipt.
+  - [x] Bind the selected workspace and owner to an isolated profile with encrypted persistence.
+  - [ ] Expose library enrollment and the CLI with a redacted receipt.
   - [ ] Cover enrollment and refusals in `tests/node/enroll-cli-claude-code.test.ts`. Retain `tests/enrollment/claude-code.test.ts` and `tests/service/local-account-transport-service-claude.test.ts`.
 - [ ] **Lot 2 — Direct SDK**
   - [ ] Project validated Claude access and canonical requests onto the Messages API.
