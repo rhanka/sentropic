@@ -147,9 +147,14 @@ window.addEventListener('message', function bind(event) {
     } else if (data.type === 'track' && index && data.serial === serial && data.revision === revision) {
       tracked = data.indices.map(i=>index.items[i])
       queue()
-    } else if (data.type === 'reveal' && data.serial === serial && data.revision === revision)
-      nodes[data.index]?.scrollIntoView({block:'center'})
-    else if (data.type === 'stop' || data.type === 'arm') {
+    } else if (data.type === 'reveal' && data.serial === serial && data.revision === revision) {
+      const node = nodes[data.index]
+      node?.scrollIntoView({block:'center',behavior:'instant'})
+      if (node && data.fraction !== undefined) {
+        const box = node.getBoundingClientRect()
+        scrollBy({top:box.top+box.height*data.fraction-innerHeight/2,behavior:'instant'})
+      }
+    } else if (data.type === 'stop' || data.type === 'arm') {
       arm(data.type === 'arm' ? data : undefined)
     } else if (data.type === 'close') {
       controller?.abort()

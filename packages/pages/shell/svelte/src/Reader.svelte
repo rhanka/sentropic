@@ -226,7 +226,7 @@
     window.addEventListener('hashchange', followHash);
     document.addEventListener('visibilitychange', wake);
     window.addEventListener('online', wake);
-    window.addEventListener('pageshow', wake);
+    window.addEventListener('pageshow', restored);
     void load();
     return () => {
       disposed = true;
@@ -240,7 +240,7 @@
       window.removeEventListener('hashchange', followHash);
       document.removeEventListener('visibilitychange', wake);
       window.removeEventListener('online', wake);
-      window.removeEventListener('pageshow', wake);
+      window.removeEventListener('pageshow', restored);
     };
   });
 
@@ -371,6 +371,12 @@
     const due = reading && Date.now() - Math.max(lastActive, lastAttempt) >= renewAfter;
     const incomplete = renewalFailures > 0 || handleMessage?.waitingForNonce() === true;
     if (due || incomplete) void refresh();
+  }
+
+  function restored(event: PageTransitionEvent) {
+    // The initial pageshow can arrive while the first bridge is receiving
+    // its nonce. Remounting it then interrupts the in-flight activation.
+    if (event.persisted) wake();
   }
 
   async function refresh() {

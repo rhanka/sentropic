@@ -1,6 +1,7 @@
 # Feature: Comment on published HTML in Pages
 
 ## Pages reader
+- [x] Prevent initial pageshow from replacing the activation bridge. Reveal the saved part of tall paragraphs.
 - [x] Use the completed index for keyboard traversal and remove the blocking snapshot and its obsolete ceilings.
 - [x] Traverse visible content during idle time and refresh only confirmed targets on scroll and resize.
 - [x] Collect all potential matches across validated batches and defer list reveals until the survey completes.
