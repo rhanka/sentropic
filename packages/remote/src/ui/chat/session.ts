@@ -114,8 +114,9 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
     if (state !== 'connecting' && state !== 'offline') available = state === 'live';
     say(state, !messages.length);
     log.keep(undefined, () => log.render({ messages, agent: agent(), working: turn !== undefined, older, requests, answerable, given: given.of }));
-    panel.render(state === 'closed', !messages.length && banner.textContent !== '');
+    // The composer reads the catalogue's pending count through waiting().
     panes(available, requests.length);
+    panel.render(state === 'closed', !messages.length && banner.textContent !== '');
     clearTimeout(expiry);
     const next = Math.min(...requests.map(({ expiresAt }) => expiresAt));
     if (Number.isFinite(next)) expiry = setTimeout(draw, Math.min(next - Date.now() + 1, 2 ** 31 - 1));

@@ -1,7 +1,7 @@
 <script lang="ts">
-  import { Alert, Badge, IconButton, Modal, OverflowMenu } from '@sentropic/design-system-svelte';
-  import { Link2, MessageSquare } from '@lucide/svelte';
-  import SharedHeader from '@sentropic/site-header';
+  import { Alert, Modal } from '@sentropic/design-system-svelte';
+  import { Copy, Download, Ellipsis, ExternalLink, History, Link2, MessageSquare, Trash2 } from '@lucide/svelte';
+  import SharedHeader, { type HeaderService } from '@sentropic/site-header';
   import type { ReaderGate } from '../../../core/src/ports/pages.ts';
   import { artifactId, artifactPublication, downloadComments, loginUrl, logout, pageError, pages, siteLogin, type SiteAccount } from './api.ts';
   import { languagePreference, locale, setLocale, translate } from './locale.ts';
@@ -21,6 +21,7 @@
   // is the only way to reach threads whose block is off-screen (no pin) and
   // resolved threads after a reload, at every width.
   let commentsOpen = $state(false);
+  let readerView = $state<ReturnType<typeof Reader>>();
   // Null while the first listing loads: the header neither badges nor names
   // a count in the meantime (never a false zero). 'unavailable' means the
   // listing failed or was never issued, so the header shows the plain name.
@@ -105,77 +106,58 @@
     }
   }
 
-  const shareLabel = $derived($translate('Partager', 'Share'));
   const canShareAction = $derived(!!gate?.canShare && !account?.readOnly);
-  // Versions is opened from the menu item
-  // that unmounts right after selection, so park focus on the trigger first
-  // and the Versions dialog returns there on close.
-  function openVersionFromMenu() {
-    if (typeof document !== 'undefined') {
-      document.querySelector<HTMLElement>('.page-tools .st-overflowMenu__trigger')?.focus();
-    }
-    versionOpen = true;
-  }
   const actions = $derived([
-    { value: 'copy', label: $translate('Copier le lien', 'Copy link'), onclick: copyPage },
-    { value: 'standalone', label: $translate('Ouvrir seule', 'Open on its own'),
+    { value: 'copy', icon: Copy, label: $translate('Copier le lien', 'Copy link'), onclick: copyPage },
+    { value: 'standalone', icon: ExternalLink, label: $translate('Ouvrir seule', 'Open on its own'),
       onclick: () => {
         const page = new URL(location.href);
         page.searchParams.set('view', 'page');
         window.open(page.href, '_blank', 'noopener');
       } },
     ...(gate?.commentsEnabled && account?.artifacts ? [
-      { value: 'comments-markdown', label: $translate('Télécharger les commentaires (Markdown)', 'Download the comments (Markdown)'),
+      { value: 'comments-markdown', icon: Download, label: $translate('Télécharger les commentaires (Markdown)', 'Download the comments (Markdown)'),
         disabled: pageActionBusy, onclick: () => saveComments('markdown') },
-      { value: 'comments-json', label: $translate('Télécharger les commentaires (JSON)', 'Download the comments (JSON)'),
+      { value: 'comments-json', icon: Download, label: $translate('Télécharger les commentaires (JSON)', 'Download the comments (JSON)'),
         disabled: pageActionBusy, onclick: () => saveComments('json') },
     ] : []),
     ...(artifactId && gate?.owner?.isYou && (account?.artifacts || !account?.readOnly) ? [{
-      value: 'version', label: account?.artifacts ? $translate('Versions', 'Versions') :
+      value: 'version', icon: History, label: account?.artifacts ? $translate('Versions', 'Versions') :
         $translate('Publier une nouvelle version', 'Publish a new version'),
-      onclick: openVersionFromMenu,
+      onclick: () => { versionOpen = true; },
     }] : []),
     ...(page?.canDelete && !account?.readOnly ? [{
-      value: 'delete', label: $translate('Supprimer', 'Delete'), danger: true,
+      value: 'delete', icon: Trash2, label: $translate('Supprimer', 'Delete'), danger: true,
       disabled: pageActionBusy, onclick: removePage,
     }] : []),
   ]);
+  const services = $derived.by((): HeaderService[] => {
+    const result: HeaderService[] = [];
+    if (gate?.commentsEnabled) {
+      result.push({
+        label: $translate('Commentaires', 'Comments'), accessibleName: commentsName,
+        icon: MessageSquare, mobileBar: true,
+        count: typeof openCommentCount === 'number' ? openCommentCount : undefined,
+        expanded: commentsOpen, onclick: () => readerView?.toggleComments(),
+      });
+    }
+    if (canShareAction) result.push({
+      label: $translate('Partager', 'Share'), icon: Link2, popup: 'dialog',
+      onclick: () => { sharingOpen = true; },
+    });
+    if (page) result.push({
+      label: $translate('Actions de la page', 'Page actions'), icon: Ellipsis, items: actions,
+    });
+    return result;
+  });
 </script>
-
-{#snippet services()}
-  {#if gate?.commentsEnabled}
-    <IconButton variant="secondary" class="comments-button" aria-label={commentsName}
-      title={$translate('Commentaires', 'Comments')} aria-expanded={commentsOpen} onclick={() => { commentsOpen = true; }}>
-      <MessageSquare size={16} strokeWidth={2.1} aria-hidden="true" />
-      {#if typeof openCommentCount === 'number' && openCommentCount > 0}
-        <Badge size="sm" tone="info" aria-hidden="true">{openCommentCount}</Badge>
-      {/if}
-    </IconButton>
-  {/if}
-  {#if canShareAction}
-    <IconButton variant="secondary" class="share-button" aria-label={shareLabel}
-      title={shareLabel} aria-haspopup="dialog" onclick={() => { sharingOpen = true; }}>
-      <Link2 size={16} strokeWidth={2.1} aria-hidden="true" />
-    </IconButton>
-  {/if}
-{/snippet}
 
 <div class="app-surface" class:reader-surface={reader}>
   {#if !standalone}
-    <div class="page-chrome">
-      <SharedHeader product="Pages" logoSrc="/SENT-logo-squared.svg"
-        accountName={account ? account.displayName || account.email : undefined}
-        locale={$locale} languagePreference={$languagePreference} onLocaleChange={setLocale}
-        onSignIn={() => location.assign(loginUrl())} onSignOut={signOut}
-        onShare={reader && canShareAction ? () => { sharingOpen = true; } : undefined}
-        services={reader && (gate?.commentsEnabled || canShareAction) ? services : undefined} />
-      {#if page}
-        <div class="page-tools">
-          <span class="page-title" title={page.title}>{page.title}</span>
-          <OverflowMenu items={actions} dense triggerLabel={$translate('Actions de la page', 'Page actions')} />
-        </div>
-      {/if}
-    </div>
+    <SharedHeader product="Pages" logoSrc="/SENT-logo-squared.svg" title={page?.title}
+      accountName={account?.displayName || account?.email} accountEmail={account?.email}
+      locale={$locale} languagePreference={$languagePreference} onLocaleChange={setLocale}
+      onSignIn={() => location.assign(loginUrl())} onSignOut={signOut} {services} />
   {/if}
 
   {#if error || copyStatus}
@@ -184,7 +166,7 @@
     </div>
   {/if}
 
-  {#if reader}<Reader bind:gate bind:panelOpen={commentsOpen} bind:openThreadCount={openCommentCount} {accountReady} onLegacyAccount={(current) => { account = current; }} />{:else}<Upload {accountReady} />{/if}
+  {#if reader}<Reader bind:this={readerView} bind:gate bind:panelOpen={commentsOpen} bind:openThreadCount={openCommentCount} {accountReady} onLegacyAccount={(current) => { account = current; }} />{:else}<Upload {accountReady} />{/if}
 
   {#if sharingOpen && managedArtifactId && page && gate?.owner}
     <Sharing pageId={managedArtifactId} title={page.title} author={page.author} owner={gate.owner}

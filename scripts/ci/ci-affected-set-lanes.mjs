@@ -53,6 +53,8 @@ export const LANE_WORKSPACES = {
 // - skills -> api: the API loads skill packages at runtime (old api filter).
 // - site-header -> pages + remote: both build the shared header, and Remote
 //   imports its sources directly without a package dependency.
+// - pages, remote, site-header -> api: the shared server image bundles both
+//   modules and their screens, so their sources feed API_VERSION.
 // - cluster-mesh -> llm_gateway: BR83-EX1, the gateway host process suite
 //   qualifies cluster-mesh changes (apps/llm-gateway consumes it).
 // - apps/llm-gateway -> api + llm_gateway: the gateway host image inputs
@@ -64,7 +66,9 @@ export const LANE_WORKSPACES = {
 export const LANE_EDGES = {
   'packages/auth-ui': ['api'],
   'packages/skills': ['api'],
-  'packages/site-header': ['pages', 'remote'],
+  'packages/pages': ['api'],
+  'packages/remote': ['api'],
+  'packages/site-header': ['pages', 'remote', 'api'],
   'packages/cluster-mesh': ['llm_gateway'],
   'apps/llm-gateway': ['api', 'llm_gateway'],
 };
@@ -76,7 +80,7 @@ export const GLOBAL_AREAS = new Set(['e2e', 'tools', 'scripts', 'apps']);
 
 // Areas that select the api lane only (runtime hosts whose image and
 // integration lanes gate on api).
-export const API_AREAS = new Set(['apps/auth-idp', 'apps/artifact-content']);
+export const API_AREAS = new Set(['apps/auth-idp', 'apps/artifact-content', 'apps/instance']);
 
 // deploy/k8s executable inputs (.sh/.sql/.mjs) were in the retired `global`
 // list; the remaining deploy tree keeps its dedicated idp_sync filter.
@@ -240,7 +244,8 @@ export function assertBoundariesCovered(boundaries, lanes) {
     if (APP_COMPONENTS.has(component.slug)) continue;
     const dir = componentDir(component);
     const key = Object.keys(LANE_WORKSPACES).find((name) => LANE_WORKSPACES[name] === dir)
-      ?? (LANE_EDGES[dir] ?? []).find((name) => validation === `validate-${name.replaceAll('_', '-')}`);
+      ?? (LANE_EDGES[dir] ?? []).find((name) => validation === `validate-${name.replaceAll('_', '-')}`
+        || validation === `api-static (${name})`);
     if (key === undefined) {
       throw new Error(`unmapped validation lane for component ${component.slug}: ${validation}`);
     }
