@@ -48,6 +48,22 @@ test('the second opening of a release sends the same bytes', async () => {
   assert.equal(f.wholeReads(), 0);
 });
 
+test('the v1 GET and HEAD keep the UTF-8 header even with a conflicting author charset', async () => {
+  const start = '<!doctype html><html lang="fr"><head>';
+  const policy = '<meta http-equiv="Content-Security-Policy" content="script-src \'none\'">';
+  const meta = '<meta charset="iso-2022-jp">';
+  const tail = policy.padEnd(1024 - start.length - meta.length) + meta + '</head><p>Café 🌍</p>';
+  const path = '/index.html';
+  const f = rawFixture([{ path: path.slice(1), mimeType: 'text/html', bytes: Buffer.from(start + tail) }], { commentsEnabled: true });
+  const get = await f.get(path);
+  const head = await f.get(path, { method: 'HEAD' });
+  assert.equal(get.status, 200);
+  assert.equal(head.status, 200);
+  assert.equal(get.headers.get('content-type'), 'text/html; charset=utf-8');
+  assert.equal(head.headers.get('content-type'), get.headers.get('content-type'));
+  assert.deepEqual(Buffer.from(await get.arrayBuffer()), Buffer.from(start + tag + tail));
+});
+
 test('a reader who stops reading stops S3, and one who leaves closes it', async () => {
   const f = rawFixture([html(8 * MiB)]);
   const paused = await f.get('/index.html');

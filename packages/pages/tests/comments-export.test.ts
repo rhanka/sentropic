@@ -212,7 +212,7 @@ test('a download and the MCP list share the places, and a client who leaves free
     const { call, sign, idp, port } = await startReaderStack(t, 'pages_comment_budget');
     const owner = await sign('owner', 'Ada Owner');
     const { artifactId } = await publishAndRead(call, owner, testHtml,
-      testHtml.replace('<!doctype html>', '<!doctype html><script defer src="/_reader/agent.js"></script><script defer src="/_reader/selection.js"></script>'));
+      testHtml.replace('<!doctype html>', '<!doctype html><script src="/_reader/agent.js"></script><script src="/_reader/selection.js"></script>'));
     const mine = await commentsClient(call, owner, artifactId);
     await mine.create('one comment');
     const token = await idp.accessToken({ sub: 'owner', aud: site + '/api/v1/mcp/apps/pages', scope: 'pages:artifacts:read', client_id: 'h2a' });
@@ -265,7 +265,7 @@ test('a download and the MCP list share the places, and a client who leaves free
 test('a reader downloads the comments of a page, and only a reader',
   { skip: !databaseUrl && 'Run test-pages-db', timeout: 240_000 }, async (t) => {
     const { call, sign, idp, port } = await startReaderStack(t, 'pages_comment_export');
-    const html = testHtml.replace('<!doctype html>', '<!doctype html><script defer src="/_reader/agent.js"></script><script defer src="/_reader/selection.js"></script>');
+    const html = testHtml.replace('<!doctype html>', '<!doctype html><script src="/_reader/agent.js"></script><script src="/_reader/selection.js"></script>');
     const owner = await sign('owner', 'Ada Owner');
     const { artifactId, releaseId, post } = await publishAndRead(call, owner, testHtml, html);
     const guestCookie = await sign('guest');
