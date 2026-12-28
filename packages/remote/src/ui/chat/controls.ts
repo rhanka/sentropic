@@ -30,7 +30,8 @@ export function controlState(doc: Document, commands: Commands, closed: boolean,
   const actionKey: MessageKey = stopping ? 'chat.stopping' : running ? 'chat.stop' :
     reach === 'asking' ? 'chat.sending' : 'chat.send';
   return {
-    draft, running, actionKey, hint, disabled: closed && !draft, readOnly: closed || outcome === 'uncertain',
+    draft, running, actionKey, hint, controlNotice: commands.controlNotice,
+    disabled: closed && !draft, readOnly: closed || outcome === 'uncertain',
     blocked: closed || reach === 'off' || reach === 'over' ||
       (running ? stopping : reach === 'asking' || !!reason || !draft.trim()),
   };

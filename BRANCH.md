@@ -56,6 +56,7 @@
 - [ ] Check real signed-in phone and full CI at integration.
 
 ## Plan / Todo (lot-based)
+- [x] Distinguish held and retained control, check older workstation stop refusal and exercise two tabs competing for a single share.
 - [x] Check both languages and themes on the open conversation, stop, restart, lock and passkey pages.
 - [x] Keep the three restart commands unchanged, localize their instructions and remove the standalone composer frame.
 - [x] Exercise real summary changes with permissions, a selected question and an existing grant, including offline removal and stable send geometry.

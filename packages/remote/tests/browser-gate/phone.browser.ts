@@ -461,16 +461,21 @@ test('should require a workstation check after uncertain input and never replay 
   assert.equal(desk.typed(), before);
 });
 
+const heldNotice = (page: Page) => page.locator('#conversation').getByText(
+  'Une autre connexion a le contrôle. Réessaie dans un moment.', { exact: true });
+
 test('should retain the draft on refusal and send only on a fresh tap', async t => {
   const { desk, page, input, send, text } = await drafted(t);
   desk.says.control = 'refused-held';
   await send.tap();
   await page.getByText(fr('terminal.send.refused')).waitFor();
+  assert.ok(await inSight(heldNotice(page)));
   assert.deepEqual([desk.typed(), await input.inputValue()], ['', text]);
   desk.says.control = 'granted';
   await send.tap();
   await page.getByText(fr('chat.applied')).waitFor();
   assert.deepEqual([acquires(desk), desk.typed()], [2, text + '\r']);
+  assert.equal(await heldNotice(page).count(), 0);
 });
 
 for (const pending of [false, true]) test('should reopen in observation after losing the link ' +
@@ -503,6 +508,7 @@ test('should say that a stop never left when control is held elsewhere', async (
   await conversation.getByRole('button', { name: fr('chat.stop'), exact: true }).tap({ timeout: 5_000 });
   const said = conversation.getByText(fr('chat.stopUnsent'));
   await said.waitFor({ timeout: 5_000 });
+  assert.ok(await inSight(heldNotice(page)));
   await page.screenshot({ path: '/shots/phone-stop-unsent.png', animations: 'disabled' });
   assert.deepEqual([await inSight(said), acquires(desk), desk.typed()], [true, 1, '']);
 });
@@ -520,6 +526,7 @@ for (const reply of ['granted', 'refused-held'] as const) test('should request c
   await send.tap();
   if (reply === 'refused-held') {
     await page.getByText(fr('terminal.send.refused')).waitFor();
+    assert.ok(await inSight(page.locator('#conversation').getByText(fr('control.refused-kept'), { exact: true })));
     assert.equal(desk.typed(), text + '\r');
     assert.equal(await input.inputValue(), 'After reconnect');
     desk.says.control = 'granted';
@@ -556,7 +563,14 @@ for (const kind of ['recent', 'older'] as const) test('should isolate the stop d
   const frame = await desk.next('term.in');
   // Chat stops with Space + Escape, never with the removed raw Ctrl-C shortcut.
   assert.deepEqual([frame.dataB64, frame.epoch], ['IBs=', 1]);
-  await conversation.getByText(fr('chat.stopLate')).waitFor();
+  const refusal = conversation.getByText(fr('chat.stopLate'), { exact: true });
+  await refusal.waitFor();
+  if (kind === 'older') {
+    assert.ok(await inSight(refusal));
+    assert.equal(await refusal.innerText(), 'L’arrêt n’est pas parti. Réessaie ou vérifie ton poste.');
+    assert.equal(await stop.count(), 1);
+    assert.equal(desk.all('term.in').length, 1, 'no delete or retry after a rejected stop');
+  }
   assert.equal(desk.typed(), '');
   assert.equal(await field.inputValue(), 'Unsent draft');
   repair.tell();
@@ -565,6 +579,7 @@ for (const kind of ['recent', 'older'] as const) test('should isolate the stop d
   await desk.next('term.in', item => item.inSeq === 3);
   assert.equal(acquires(desk), 1);
   assert.equal(desk.typed(), ' \x1b\x7f');
+  assert.equal(await refusal.isVisible(), false);
   assert.equal(await field.inputValue(), 'Unsent draft');
 });
 
