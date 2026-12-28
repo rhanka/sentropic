@@ -1,4 +1,5 @@
 @import '@sentropic/design-system-themes/css/entropic.css';
+@import './selection/review.css';
 
 * { box-sizing: border-box; }
 :root { color-scheme: light dark; }
@@ -93,17 +94,6 @@ p { margin: 0; }
 }
 
 .page-list .st-link { font-weight: 600; }
-.page-tools {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--st-spacing-2);
-  padding: var(--st-spacing-1) var(--st-spacing-4);
-  border-bottom: 1px solid var(--st-semantic-border-subtle);
-}
-.page-title { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.comments-button { gap: var(--st-spacing-1); white-space: nowrap; }
-.comments-button:has(.st-badge) { width: auto; padding-inline: var(--st-spacing-2); }
 
 .reader-surface {
   display: grid;
@@ -135,32 +125,9 @@ p { margin: 0; }
   border: 0;
   background: #fff;
 }
-.reader-review { display: grid; grid-template-rows: minmax(0, 1fr) auto; place-self: stretch; min-height: 0; }
-/* The design system leaves the place of the parts of its comments layer to the application. Below 48rem its panel is a
-   sheet over the page. From there on it is a column: right of the page, both as high as the reader. What the layer shows
-   for a new comment lies over the page, clear of the pins of the right edge, and never changes the size of the page. */
-@media (min-width: 48rem) {
-  .reader-review { grid-template: minmax(0, 1fr) / minmax(0, 1fr) auto; }
-  .reader .reader-review > .st-review-layer__frame { grid-area: 1 / 1; }
-  .reader .reader-review > .st-review-layer__panel { grid-area: 1 / 2; display: grid; min-height: 0; overflow-y: auto; }
-  .reader .reader-review > .st-review-layer__flow {
-    grid-area: 1 / 1;
-    place-self: end;
-    z-index: 1;
-    max-height: 100%;
-    margin: 0;
-    padding: var(--st-spacing-4) 3rem var(--st-spacing-4) var(--st-spacing-4);
-    overflow-y: auto;
-    /* Only its controls take the clicks: the page beneath stays usable. */
-    pointer-events: none;
-  }
-  .reader .reader-review > .st-review-layer__flow > * { pointer-events: auto; }
-  /* Design system 0.73.0 means these two to be `static` here (`--flow`), but its later `absolute` rule wins: they would
-     stick out under the reader and scroll the page away. */
-  .reader .reader-review > .st-review-layer__flow > :is(.st-review-layer__composer--flow, .st-review-layer__cluster-popover--flow) {
-    position: static;
-  }
-}
+/* In 0.75.1 controls="none" only covers popovers. Keep panel mode and its
+   capture prompt, cancel and composer. Standalone documents have no bar. */
+.site-bar ~ .reader .reader-review .st-review-layer__flow > button:first-child { display: none; }
 .reader-error, .header-feedback {
   position: absolute;
   inset-inline: var(--st-spacing-4);
@@ -176,6 +143,10 @@ main.reader .reader-error {
   /* The overlay must never block the published page beneath it: only real
      actions (such as the sign-in button) stay clickable. */
   pointer-events: none;
+}
+main.reader .reader-error .st-alert__actions {
+  flex: none;
+  white-space: nowrap;
 }
 main.reader .reader-error button,
 main.reader .reader-error a {
@@ -291,8 +262,4 @@ main.reader .reader-error a {
   .workspace { grid-template-columns: minmax(18rem, 2fr) minmax(0, 3fr); }
   .workspace-header { grid-column: 1 / -1; }
   .panel.st-card { padding: var(--st-spacing-6); }
-}
-
-@media (max-width: 640px) {
-  .site-header .share-button { display: none; }
 }

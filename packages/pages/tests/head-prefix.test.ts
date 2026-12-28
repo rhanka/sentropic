@@ -5,7 +5,7 @@ import { publishedIcon } from '../server/favicon.ts';
 import { MAX_PREFIX, parseHeadPrefix } from '../server/head-prefix.ts';
 import { readerAgentInsertion } from '../server/router.ts';
 import { insertedBody } from '../server/stream.ts';
-const tag = '<script defer src="/_reader/agent.js"></script>';
+const tag = '<script defer src="/_reader/agent.js"></script><script defer src="/_reader/selection.js"></script>';
 function injectReaderAgent(bytes: Buffer) {
   const { offset, bytes: unit } = readerAgentInsertion(bytes);
   return Buffer.concat([bytes.subarray(0, offset), unit, bytes.subarray(offset)]);

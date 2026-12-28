@@ -14,7 +14,7 @@ test('the page list carries the date of the last published version, newest first
     const { call, db, port, sign, idp, storage } = await startReaderStack(t, 'pages_page_list');
     const owner = await sign('owner');
     const { artifactId: oldPage, post } = await publishAndRead(call, owner, testHtml,
-      testHtml.replace('<!doctype html>', '<!doctype html><script defer src="/_reader/agent.js"></script>'));
+      testHtml.replace('<!doctype html>', '<!doctype html><script defer src="/_reader/agent.js"></script><script defer src="/_reader/selection.js"></script>'));
     const ownerId = userKeyFor(idp.issuer, 'owner');
     const at = (day: number) => new Date(Date.UTC(2026, 10, 1 + day)).toISOString();
 

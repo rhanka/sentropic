@@ -16,7 +16,7 @@ test('several people opening a page at once all read its comments',
     const { call, sign } = await startReaderStack(t, 'pages_parallel_reads');
     const owner = await sign('owner', 'Ada Owner');
     const guestCookie = await sign('guest', 'Gus Guest');
-    const html = testHtml.replace('<!doctype html>', '<!doctype html><script defer src="/_reader/agent.js"></script>');
+    const html = testHtml.replace('<!doctype html>', '<!doctype html><script defer src="/_reader/agent.js"></script><script defer src="/_reader/selection.js"></script>');
     const { artifactId, post } = await publishAndRead(call, owner, testHtml, html);
     assert.equal((await post('/api/artifacts_set_access', { pageId: artifactId, email: 'guest@example.test', role: 'commenter' })).status, 204);
     await readPublishedPage(call, guestCookie, artifactId, { grantConsent: true, expectedHtml: html });
