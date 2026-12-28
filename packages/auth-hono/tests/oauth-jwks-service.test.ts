@@ -68,6 +68,19 @@ describe('createJwksService', () => {
     await expect(service.verifyJwt(jwt, { audience, currentDate: now, issuer })).rejects.toThrow(/kid-old/);
   });
 
+  it('floors a fractional expiry instead of rounding the jwt exp upward', async () => {
+    const key = await createJwksKeyRecord({ active: true, kid: 'kid-active', now });
+    const service = createJwksService({ clock, jwksPort: createMemoryJwksPort([key]) });
+
+    const jwt = await service.signJwt(
+      { token_use: 'access_token' },
+      { audience, expiresAt: new Date('2026-01-01T01:00:00.999Z'), issuer }
+    );
+    const verified = await service.verifyJwt(jwt, { audience, currentDate: now, issuer });
+
+    expect(verified.payload.exp).toBe(1767229200);
+  });
+
   it('returns public JWKS entries without private material', async () => {
     const activeKey = await createJwksKeyRecord({ active: true, kid: 'kid-active', now });
     const rotatedKey = await createJwksKeyRecord({ active: false, kid: 'kid-rotated', now });
