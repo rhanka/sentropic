@@ -3,6 +3,7 @@ import { draw } from './draw.js'
 import { attach, consume, hitAt, map, parse, path, prevent, rangeRect, rectOf, setTimeout, stringify } from './dom.js'
 import { brief, levels, bounds, tableEdge } from './blocks.js'
 import { localView, areaView } from './local.js'
+import { finishLabels } from './measure.js'
 import { corners, saveShape } from './shapes.js'
 import { preview } from './preview.js'
 import { dragSelection, selectedText, selectWord } from './text.js'
@@ -124,16 +125,19 @@ export function capture(options, send, signal, register, indexed) {
     }
     send({type:'pick',anchor:compact,box,targets,choices,near})
   }
-  function pickBlock(view, node) {
+  async function pickBlock(view, node) {
+    const level = depth
+    if (view.pending && !await finishLabels(view,signal)) return
     const chain = levels(view, node).slice(0, 12)
     if (!chain.length) return
-    const item = chain[Math.min(depth,chain.length-1)]
+    const item = chain[Math.min(level,chain.length-1)]
     const available = chain.filter(entry => elementRef(brief(entry)))
     const anchor = {kind:'block',context:context(),container:{path:item.path,points:unit},
       elements:[{...brief(item),points:unit,share:1}]}
     commit(view,anchor, rect(item.box,view.origin), map(available,entry=>blockTarget(entry,view.visit)), map(available,brief))
   }
   async function pickArea(view, points, quote) {
+    if (view.pending && !await finishLabels(view,signal)) return
     let shape
     try { shape = saveShape(view, quote ? 'text' : kind, points, context()) }
     catch (error) {
@@ -206,7 +210,7 @@ export function capture(options, send, signal, register, indexed) {
     }
     target = start
     edge = next
-    if (click) pickBlock(view,node)
+    if (click) return pickBlock(view,node)
     else outline(view,node,depth)
   }
   function hitTarget(view,start,x,y) {
@@ -236,7 +240,7 @@ export function capture(options, send, signal, register, indexed) {
     if (event.altKey && hover?.isConnected) { depth -= step; outline(localView(hover,view),hover); return }
     if (event.key === 'Enter') {
       const node = hover?.isConnected ? hover : view?.items[0]?.node ?? document.body.firstElementChild
-      if (node) pickBlock(localView(node,view),node)
+      if (node) return pickBlock(localView(node,view),node)
       return
     }
     if (!view?.items.length) return
@@ -252,8 +256,8 @@ export function capture(options, send, signal, register, indexed) {
     const node = path(event)[0]
     const word = words && getSelection().isCollapsed ? selectWord(node,event,words) : undefined
     if (!readText(word) && kind === 'block') {
-      if (event.detail) pointer(event,true)
-      else pickBlock(localView(node,indexed()),node)
+      if (event.detail) return pointer(event,true)
+      return pickBlock(localView(node,indexed()),node)
     }
   })
   if (!drawing) {

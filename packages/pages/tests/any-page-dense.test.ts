@@ -103,6 +103,26 @@ test('new comments use the same table grid on selection and reload', async t => 
   }
 });
 
+test('new block labels survive hidden children beyond the local visit limit', async t=>{
+  const browser = await chromium.launch(await browserOptions(t));
+  t.after(()=>browser.close());
+  for (const count of [8191,8192,8193]) {
+    const page = await browser.newPage({viewport:{width:1440,height:844}});
+    page.setDefaultTimeout(1800);
+    await holdSurvey(page);
+    const html = '<section data-target aria-label="Report" style="text-transform:uppercase">'+
+      '<span hidden></span>'.repeat(count)+'Morning</section>';
+    const store = await serveReader(page,'hidden',{html});
+    const {select,verify} = gestures(page,'dense-hidden','block',false);
+    await select();
+    const pin = readPin(store.annotations[0].visualAnchors[0].shapeId,store.ctx.releaseId)!;
+    assert.equal(pin.elements[0].text,'MORNING',String(count));
+    await page.frame({url:raw+'/index.html'})!.evaluate(()=>sessionStorage.setItem('resume','yes'));
+    await verify();
+    await page.close();
+  }
+});
+
 test('a pick inside 5,000 scripted wrappers stops early and leaves the next pick usable', async t=>{
   const browser = await chromium.launch(await browserOptions(t));
   t.after(()=>browser.close());
