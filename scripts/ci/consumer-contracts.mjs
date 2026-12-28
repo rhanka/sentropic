@@ -51,8 +51,11 @@ export function verifyDispatch({ kind, slugs = [], boundaries = null, workflow =
   }
   // Matrix jobs expand to `name (member)` rows; a bare identity matches the
   // job and every member, like the DAG conformance check.
-  const membersOf = (identity) => expected.filter((row) => row.job === identity
-    || row.job.startsWith(`${identity} (`));
+  const membersOf = (identity) => expected.filter((row) => {
+    // A module-only run cannot satisfy an API integration obligation.
+    if (identity === 'test-api-unit-integration' && /\((remote|pages)-/.test(row.job)) return false;
+    return row.job === identity || row.job.startsWith(`${identity} (`);
+  });
   const text = workflowText ?? '';
   // Full integration omits nothing, so it requires everything the change
   // selects — but every affected component must still own a validation or a
