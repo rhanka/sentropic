@@ -40,6 +40,8 @@
   - [x] Read and change them through guarded writes, proven on a real isolated Claude.
 - [x] **Lot 2 — Phone answers**
   - [x] Send every answer of one request within the live link budget.
-- [ ] **Lot 3 — Release**
+- [x] **Lot 3 — Faster comment listing**
+  - [x] Join fix/comments-list-read, reviewed by another model family.
+- [ ] **Lot 4 — Release**
   - [x] Align the release at 0.55.8.
   - [ ] Pass the GitHub checks.
