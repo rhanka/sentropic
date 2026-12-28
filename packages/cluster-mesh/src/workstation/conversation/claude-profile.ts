@@ -138,7 +138,7 @@ async function canReadTerminal(path: string, tty: number, waitingLauncher: boole
     // A write-only descriptor cannot take picker input. Unknown flags are unsafe.
     const access = flags ? Number.parseInt(flags[1]!, 8) & 3 : -1;
     // The sleeping native launcher only waits on its direct child. All other readers compete.
-    if (access !== 1 && !(waitingLauncher && fd === '0' && access === 0)) return true;
+    if (access !== 1 && !(waitingLauncher && /^[012]$/.test(fd) && (access === 0 || access === 2))) return true;
   }
   return false;
 }
