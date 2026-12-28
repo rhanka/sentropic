@@ -1257,8 +1257,11 @@ test('should send nothing when the key typed first: the card goes', async (t) =>
 test('should scroll a long command to its last word with the answer still in reach', async (t) => {
   const { page, request, yes } = await answering(t, command('make chart DAY=1 && '.repeat(200) + 'echo LAST'));
   const frame = request.locator('pre');
+  const more = request.getByText(fr('chat.answer.more'), { exact: true });
+  await more.waitFor();
   assert.equal(await inSight(request), true);
   assert.equal(await yes.isEnabled(), true);
+  assert.equal(await yes.getAttribute('aria-disabled'), null);
   assert.ok((await frame.textContent())!.endsWith('echo LAST'));
   const place = await yes.boundingBox();
   const { x, y, width, height } = (await frame.boundingBox())!;
@@ -1266,9 +1269,24 @@ test('should scroll a long command to its last word with the answer still in rea
   assert.ok(await left() > 24);
   await swipe(page, { x: x + width - 12, y: y + height / 2 }, { x: 24 - width });
   assert.ok(await frame.evaluate(node => node.scrollLeft > 0));
+  assert.ok(await more.isVisible());
   await frame.evaluate(node => node.scrollLeft = node.scrollWidth);
   assert.ok(await left() < 1);
+  await more.waitFor({ state: 'hidden' });
   assert.deepEqual(await yes.boundingBox(), place, 'the decision stays in reach');
+});
+
+test('should keep the reading hint until the last line of a multiline command', async t => {
+  const { request, yes } = await answering(t, command('echo chart\n'.repeat(40) + 'echo LAST'));
+  const more = request.getByText(fr('chat.answer.more'), { exact: true });
+  await more.waitFor();
+  const frame = request.locator('pre');
+  const place = await yes.boundingBox();
+  await frame.evaluate(node => node.scrollTop = node.scrollHeight / 3);
+  assert.ok(await more.isVisible());
+  await frame.evaluate(node => node.scrollTop = node.scrollHeight);
+  await more.waitFor({ state: 'hidden' });
+  assert.deepEqual(await yes.boundingBox(), place);
 });
 
 function databaseQuestion() {
@@ -1299,6 +1317,13 @@ test('should draw a sign that no one sees apart from the same letters typed in t
   assert.equal(value, 'rm -r "week 50⟦caractère invisible U+00A0⟧" # not "week 50\\u00a0"⟦caractère invisible U+000D⟧\n' +
     'ls⟦caractère invisible U+3164⟧-a ⟦caractère invisible U+202E⟧# olleh');
   assert.equal(await inSight(code), true);
+  const signs = code.getByRole('img');
+  assert.deepEqual(await signs.evaluateAll(nodes => nodes.map(node => {
+    const style = getComputedStyle(node);
+    return [node.getAttribute('aria-label'), style.borderInlineStartStyle, style.borderInlineStartWidth];
+  })), ['00A0', '000D', '3164', '202E'].map(id => ['caractère invisible U+' + id, 'solid', '1px']));
+  assert.ok(await inSight(signs.first()));
+  assert.equal(await code.evaluate(node => getComputedStyle(node).borderInlineStartStyle), 'none');
   await page.screenshot({ path: '/shots/phone-answer-signs.png', animations: 'disabled' });
 });
 
