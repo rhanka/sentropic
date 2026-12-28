@@ -24,7 +24,7 @@ function flags(args) {
       result[key] = value;
     }
   }
-  check(result.tier === 'preprod' || (result.tier === 'prod' && result.rehearsal), 'tier');
+  check(['preprod', 'prod'].includes(result.tier), 'tier');
   check(/^sha256:(?!0{64}$)[a-f0-9]{64}$/.test(result.digest), 'digest');
   check(result.values, 'values');
   check(result.out, 'out');
