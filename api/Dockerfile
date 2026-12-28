@@ -485,6 +485,102 @@ RUN npx --no-install esbuild ../apps/artifact-content/src/index.ts \
     --outfile=../apps/artifact-content/dist/index.js \
     --external:@sentropic/artifacts --external:pg --external:@aws-sdk/* --external:@smithy/* --sourcemap
 
+# Keep sources and build checks out of the pruned production workspace.
+WORKDIR /workspace
+# Each screen build uses its existing standalone lock, outside the API closure.
+COPY packages/site-header/package.json ./packages/site-header/
+COPY packages/site-header/src ./packages/site-header/src
+COPY packages/pages/package.json packages/pages/package-lock.json ./packages/pages/
+COPY packages/remote/package.json packages/remote/package-lock.json ./packages/remote/
+RUN --mount=type=cache,target=/root/.npm \
+    npm ci --prefix packages/pages --workspaces=false --ignore-scripts --no-audit --no-fund && \
+    npm ci --prefix packages/remote --workspaces=false --ignore-scripts --no-audit --no-fund
+# Same pinned chat pane archive as the standalone Remote build.
+RUN node --input-type=module <<'EOF'
+import { createHash } from 'node:crypto';
+import { mkdirSync, readFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+const { config } = JSON.parse(readFileSync('packages/remote/package.json'));
+const url = 'https://registry.npmjs.org/@sentropic/chat-ui/-/chat-ui-' + config.chatUiCandidate + '.tgz';
+const archive = Buffer.from(await (await fetch(url)).arrayBuffer());
+if (createHash('sha256').update(archive).digest('hex') !== config.chatUiSha256) throw Error('Unexpected chat pane');
+const target = 'packages/remote/node_modules/@sentropic/chat-ui';
+mkdirSync(target, { recursive: true });
+execFileSync('tar', ['-xz', '-C', target, '--strip-components=1'], { input: archive });
+EOF
+COPY packages/pages/core ./packages/pages/core
+COPY packages/pages/shell/svelte ./packages/pages/shell/svelte
+COPY packages/pages/server ./packages/pages/server
+COPY packages/remote/src ./packages/remote/src
+COPY packages/remote/build.mjs ./packages/remote/
+COPY packages/remote/deploy/sql/step-up-schema.sql ./packages/remote/deploy/sql/
+COPY apps/instance ./apps/instance
+# Use the workspace live-auth candidate and the product lock's TS compiler.
+RUN mv packages/remote/node_modules/@sentropic/auth-hono /tmp/auth-hono-registry && \
+    ln -s /workspace/packages/auth-hono packages/remote/node_modules/@sentropic/auth-hono && \
+    node packages/pages/shell/svelte/build.mjs && node packages/remote/build.mjs && \
+    node packages/pages/node_modules/typescript/bin/tsc -p apps/instance
+RUN node --input-type=module <<'EOF'
+import { build } from 'esbuild';
+import { builtinModules } from 'node:module';
+import { cpSync, readFileSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
+
+const outdir = '/host';
+const pages = 'packages/pages';
+const remote = 'packages/remote';
+const mesh = pages + '/node_modules/@sentropic/cluster-mesh/assets/storage/postgres';
+// pg and ws guard optional accelerators with try/catch and run in JS without them.
+const allowed = new Set([...builtinModules, 'pg-native', 'bufferutil', 'utf-8-validate']);
+const options = {
+  outdir, outExtension: { '.js': '.mjs' },
+  // The mesh PostgreSQL loader resolves ../../../assets from its chunk.
+  chunkNames: 'lib/src/chunks/[name]-[hash]',
+  bundle: true, splitting: true, platform: 'node', target: 'node24', format: 'esm',
+  minify: true, metafile: true,
+  banner: { js: "import {createRequire as __requireHost} from 'node:module';const require=__requireHost(import.meta.url);" },
+  alias: {
+    '#cluster-mesh/trunk': './packages/cluster-mesh/src/trunk/index.ts',
+    '#cluster-mesh/upgrade-bridge': './packages/cluster-mesh/src/hono/upgrade-bridge.ts',
+    '#chat-server': './packages/chat-server/src/index.ts',
+  }
+};
+const { metafile } = await build({ ...options, entryPoints: ['apps/instance/main.ts'] });
+for (const path of Object.keys(metafile.inputs)) {
+  if (/(^|\/)(api|drizzle|migrations?)\//.test(path) && !path.startsWith('packages/pages/server/v1/migrations/'))
+    throw Error('Forbidden host input ' + path);
+}
+for (const output of Object.values(metafile.outputs)) {
+  for (const edge of output.imports) {
+    if (edge.external && !edge.path.startsWith('node:') && !allowed.has(edge.path))
+      throw Error('External host import ' + edge.path);
+  }
+}
+
+const copy = (from, to) => cpSync(from, join(outdir, 'assets', to), { recursive: true });
+copy(remote + '/dist/ui', 'remote/ui');
+copy(remote + '/deploy/sql/step-up-schema.sql', 'remote/step-up-schema.sql');
+copy(pages + '/dist', 'pages');
+copy(pages + '/node_modules/@sentropic/design-system-review-core/dist/agent.js', 'pages/agent.js');
+for (const file of ['0001_ledger.sql', '0002_receipts.sql', '0003_comments_layout.sql',
+  '0004_artifacts_policy.sql', '0005_delete_confirmations.sql'])
+  copy(pages + '/server/v1/migrations/' + file, 'pages/' + file);
+const sql = pages + '/node_modules/@sentropic/artifacts/migrations';
+for (const file of readdirSync(sql).filter(name => /^(000[1-9]_.*|0014_db_blob_placement)\.sql$/.test(name)))
+  copy(sql + '/' + file, 'pages/artifacts/' + file);
+for (const name of ['manifest.json', 'comments/manifest.json']) {
+  copy(mesh + '/' + name, 'storage/postgres/' + name);
+  for (const { file } of JSON.parse(readFileSync(mesh + '/' + name)).assets)
+    copy(mesh + '/' + file, 'storage/postgres/' + file);
+}
+
+// Same lazy entry points and adapters, with only the database driver replaced.
+// Keep this test bundle out of the production copy.
+await build({ ...options, outdir: outdir + '-test', entryPoints: ['apps/instance/integration.mjs'],
+  alias: { ...options.alias, pg: './apps/instance/fixture-pg.mjs' } });
+EOF
+RUN ln -s /host/assets /host-test/assets && node /host-test/integration.mjs /host/assets
+
 FROM base AS production-dependencies
 WORKDIR /workspace
 ENV NODE_ENV=production
@@ -519,5 +615,6 @@ COPY --from=build /workspace/api/dist /workspace/api/dist
 COPY --from=build /workspace/apps/auth-idp/dist /workspace/apps/auth-idp/dist
 COPY --from=build /workspace/apps/artifact-content/dist /workspace/apps/artifact-content/dist
 COPY --from=idp-web-build /workspace/apps/auth-idp/web/build /workspace/apps/auth-idp/web/build
+COPY --from=build /host /workspace/host
 WORKDIR /workspace/api
 CMD ["node", "dist/index.js"]

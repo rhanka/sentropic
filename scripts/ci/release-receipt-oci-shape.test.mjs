@@ -19,7 +19,7 @@ test('buildReceipt carries per-image configDigest, archiveDigest and pushed mani
   assert.equal(receipt.kind, 'release-receipt');
   assert.equal(receipt.sourceSha, sha);
   assert.equal(receipt.tree, '0'.repeat(40));
-  assert.ok(Array.isArray(receipt.images), 'images must be an array (extensible by the remote-image lane)');
+  assert.ok(Array.isArray(receipt.images), 'images must be an array');
   assert.deepEqual(receipt.images.map((e) => e.kind).sort(), ['api', 'e2e', 'ui']);
   for (const entry of receipt.images) {
     assert.equal(entry.configDigest, digest('e'), entry.kind);
@@ -32,14 +32,18 @@ test('buildReceipt carries per-image configDigest, archiveDigest and pushed mani
   assert.equal(receipt.qualification.testedTree, false);
 });
 
-test('buildReceipt images array is extensible: an extra kind (e.g. remote) is appended without schema change', () => {
+test('historical OCI receipts with an additional Remote image still validate', () => {
   const args = baseReceiptArgs();
-  args.publications.remote = published('remote');
+  args.publications.remote = published('remote', {
+    ref: `ghcr.io/rhanka/sentropic-apps-remote:${sha}`,
+    image: `ghcr.io/rhanka/sentropic-apps-remote@${digest('d')}`,
+  });
   const receipt = buildReceipt(args);
   validateReceipt(receipt);
   assert.deepEqual(receipt.images.map((e) => e.kind).sort(), ['api', 'e2e', 'remote', 'ui']);
   const remote = receipt.images.find((e) => e.kind === 'remote');
   assert.equal(remote.configDigest, digest('e'));
+  assert.equal(remote.archiveDigest, digest('f'));
   assert.equal(remote.manifestDigest, digest('d'));
 });
 

@@ -34,7 +34,7 @@ function sharedAuthority(options: { readonly mismatchInvocation?: boolean; reado
   const context = {
     async verify(input: { invocationId: string; correlationId: string; generationId: string }) {
       seen.verified.push(input);
-      if (seen.refused > 0) throw new Error('account authority refused the invocation');
+      if (seen.refused > 0) throw new Error('sensitive authority diagnostic');
       return {
         invocationId: options.mismatchInvocation ? 'verified-other-invocation' : input.invocationId,
         correlationId: input.correlationId,
@@ -204,7 +204,7 @@ test('a context verified for another generation is refused on http and never acc
   const app = createClusterMeshPlugin({ runtime: runtime(authority), namespaces: [module], mounts: { '/apps': '/' } });
   const { port } = await listen(t, app);
   // Claiming the foreign generation does not make it acceptable.
-  for (const claimed of [{}, { 'x-generation-id': 'generation-foreign' }, { 'x-generation-id': runtimeGeneration }]) {
+  for (const claimed of [{} as Record<string, string>, { 'x-generation-id': 'generation-foreign' }, { 'x-generation-id': runtimeGeneration }]) {
     const answer = await fetch(`http://127.0.0.1:${port}/auth/callback`, { headers: claimed });
     assert.equal(answer.status, 403);
     assert.deepEqual(await answer.json(), { error: 'authority_refused' });
@@ -419,5 +419,6 @@ test('an upgrade the authority refuses is refused with 403 before dial without a
   assert.equal(authority.seen.receipts.length, 0, 'failed upgrade verification must never produce a stage: verified receipt');
   assert.equal(authority.seen.unverifiedRefusals.length, 1, 'the upgrade refusal is recorded as an unverified attempt');
   assert.equal(authority.seen.unverifiedRefusals[0].kind, 'unverified_refusal');
+  assert.equal(authority.seen.unverifiedRefusals[0].reason, 'account authority refused the invocation');
   assert.ok(!String(authority.seen.unverifiedRefusals[0].idempotencyKey).includes(requested['x-invocation-id']));
 });

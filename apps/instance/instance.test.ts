@@ -1,0 +1,446 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { connect, Server, Socket } from 'node:net';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
+import { createHash, randomInt, randomUUID } from 'node:crypto';
+import type { Duplex } from 'node:stream';
+import { networkInterfaces } from 'node:os';
+import { Hono } from 'hono';
+import { parseConfig } from './config.ts';
+import { serve } from './host.ts';
+import { onSigterm } from './shutdown.ts';
+import type { Entry } from './registry.ts';
+
+const port = randomInt(20000, 25998);
+const host = { health: port + 1, cpuMilli: 100, memoryMi: 128 };
+const slot = {
+  id: 'one', use: 'fake', port, mode: 'local', hosts: ['one.test', '{uuid}.one.test'],
+  mount: '/', limits: { cpuMilli: 100, memoryMi: 128, oldMi: 64 }, options: {}, bindings: { key: 'secret-v1' }
+};
+const second = { ...slot, id: 'two', hosts: ['two.test'] };
+const file = { version: 1, instance: 'test', replicas: 1, host, modules: [slot], migrations: [] };
+const raw = JSON.stringify(file);
+let loads = 0, closes = 0;
+const generations = new Set();
+const cancelled = Promise.withResolvers<void>();
+const fake: Entry = {
+  bindings: ['key'], namespace: '/chat', contract: 7,
+  parse(options) { if (Object.keys(options).length) throw Error('secret'); return options; },
+  async load() {
+    loads++;
+    return async ({ slot }) => ({
+      stop() {},
+      close: async () => { closes++; }, state: () => 'serving',
+      module: {
+        namespace: '/chat', enabled: true,
+        createRouter({ generationId }) {
+          generations.add(generationId);
+          return new Hono().get('/x', c => c.text(slot.id + (c.env as { incoming: import('node:http').IncomingMessage; }).incoming.url))
+            .post('/echo', c => new Response(c.req.raw.body))
+            .post('/api/v1/kill', c => c.text('stop received'))
+            .get('/wait', c => {
+              c.req.raw.signal.addEventListener('abort', () => cancelled.resolve());
+              return new Response(new ReadableStream({ start(controller) { controller.enqueue(new Uint8Array([1])); } }));
+            });
+        },
+        createUpgrade({ generationId }) {
+          generations.add(generationId);
+          return { paths: ['/ws'], handle(_, { socket, head }) { socket.end('accepted ' + head); } };
+        },
+      }
+    });
+  }
+};
+const registry = new Map([['fake', fake], ['unused', { ...fake, load: async () => { throw Error('disabled'); } }]]);
+const parse = (data: unknown) => parseConfig(JSON.stringify(data), registry);
+test('closed config, redaction, duplicate keys and references before loading', () => {
+  for (const patch of [{ version: 2 }, { secret: true }, { modules: [] }, { host: { ...host, health: port } },
+  { migrations: [{ id: 'missing', target: 'secret' }] }]) assert.throws(() => parse({ ...file, ...patch }));
+  for (const patch of [{ bindings: {} }, { options: { secret: true } }, { bindings: { key: '../secret' } },
+  { use: 'secret' }, { limits: { ...slot.limits, extra: 1 } }, { mount: '/a/..' }, { hosts: ['A'] }, { port: 0 }])
+    assert.throws(() => parse({ ...file, modules: [{ ...slot, ...patch }] }), /^(?!.*secret).*invalid/i);
+  for (const [patch, msg] of [[{ mode: 'isolated' }, /invalid mode/], [{ use: 'auth' }, /not available yet/]] as const)
+    assert.throws(() => parse({ ...file, modules: [{ ...slot, ...patch }] }), msg);
+  assert.throws(() => parseConfig(raw.replace('"key"', '"k\\u0065y":"secret","key"'), registry), /duplicate/);
+  for (const name of ['one.test', '{uuid}.one.test', '01234567-1234-1234-1234-123456789abc.one.test'])
+    assert.throws(() => parse({ ...file, modules: [slot, { ...second, hosts: [name] }] }));
+  assert.equal(loads, 0);
+});
+function wire(name: string, target = '/x?a', extra = '', method = 'GET', targetPort = port) {
+  return new Promise<string>((resolve, reject) => {
+    const s: Socket = connect(targetPort, '127.0.0.1', () => s.write(method + ' ' + target + ' HTTP/1.1\r\nHost: ' + name + '\r\nConnection: ' + (extra ? 'Upgrade' : 'close') + '\r\n' + extra + '\r\n' + (extra ? 'hello' : '')));
+    let data = '';
+    s.on('data', chunk => data += chunk).on('end', () => resolve(data)).on('error', reject);
+  });
+}
+test('shared listener, raw target, streaming, upgrade, private health and drain', { timeout: 4000 }, async t => {
+  const app = await serve(parse({ ...file, modules: [slot, second, { ...second, id: 'three', hosts: ['127.0.0.1'], port: port + 2 }] }));
+  t.after(() => app.close());
+  assert.match(await wire('one.test'), /one\/x\?a/);
+  assert.match(await wire('two.test:' + port), /two\/x/);
+  assert.match(await wire('01234567-1234-1234-1234-123456789abc.one.test'), /one\/x/);
+  for (const name of ['bad.one.test', 'one.test:12', 'one.test\r\nHost: two.test'])
+    assert.match(await wire(name), /^HTTP\/1.1 4/);
+  assert.equal(await wire('two.test', '/ws', 'Upgrade: websocket\r\n'), 'accepted hello');
+  assert.match(await wire('bad.test', '/ws', 'Upgrade: websocket\r\n'), /^HTTP\/1.1 4/);
+  assert.match(await wire('one.test', '/functions'), /^HTTP\/1.1 404/);
+  const contract = '/assets/instance-contract.json';
+  const response = await wire('one.test', contract);
+  assert.match(response, /^HTTP\/1.1 200/);
+  assert.deepEqual(JSON.parse(response.split('\r\n\r\n')[1]), { id: 'one', contract: 7 });
+  assert.match(await wire('01234567-1234-1234-1234-123456789abc.one.test', contract), /^HTTP\/1.1 404/);
+  const body = 'stream'.repeat(50000);
+  assert.equal(await (await fetch('http://127.0.0.1:' + (port + 2) + '/echo', { method: 'POST', body })).text(), body);
+  const pending: Socket = connect(port, "127.0.0.1", () => pending.write("GET /wait HTTP/1.1\r\nHost: one.test\r\n\r\n"));
+  pending.once("data", () => pending.destroy());
+  await cancelled.promise;
+  assert.equal((await probe('/readyz')).status, 200);
+  assert.equal((await probe('/livez')).status, 200);
+  const status = await (await probe('/functions')).text();
+  assert.doesNotMatch(status, /secret/);
+  assert.match(status, /[a-f0-9]{64}/);
+  assert.equal(generations.size, 1);
+  assert.equal(loads, 3);
+  await app.close();
+  assert.equal(closes, 3);
+});
+
+test('disjoint mounts share a host, shadowing and missing migrations fail', async t => {
+  const other: Entry = {
+    ...fake, namespace: '/gw', migration: true, async load() {
+      const factory = await fake.load();
+      return async input => {
+        const service = await factory(input);
+        return { ...service, module: { ...service.module, namespace: '/gw' } };
+      };
+    }
+  };
+  const catalog = new Map(registry).set('other', other);
+  const modules = [{ ...slot, mount: '/a' }, { ...second, use: 'other', hosts: ['one.test'], mount: '/b' }];
+  const config = () => parseConfig(JSON.stringify({ ...file, modules, migrations: [{ id: 'two', target: 'db-v1' }] }), catalog);
+  assert.throws(() => parseConfig(JSON.stringify({ ...file, modules }), catalog), /migrations/);
+  modules[1].mount = '/a/b';
+  assert.throws(config, /mount/);
+  modules[1].mount = '/b';
+  const app = await serve(config());
+  t.after(() => app.close());
+  assert.match(await wire('one.test', '/a/x'), /one\/a\/x/);
+  assert.match(await wire('one.test', '/b/x'), /two\/b\/x/);
+  assert.equal(await wire('one.test', '/b/ws', 'Upgrade: websocket\r\n'), 'accepted hello');
+});
+
+const probe = (path: string) => fetch('http://127.0.0.1:' + host.health + path);
+const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+function pair(entry: Entry) {
+  return parseConfig(JSON.stringify({ ...file, modules: [slot, { ...second, use: 'other' }] }),
+    new Map(registry).set('other', entry));
+}
+
+test('a started but unavailable module receives emergency stop and upgrades', async t => {
+  const factory = await fake.load();
+  const app = await serve(pair({ ...fake, load: async () => async input => ({
+    ...await factory(input), state: () => 'unavailable'
+  }) }));
+  t.after(() => app.close());
+  assert.equal((await probe('/readyz')).status, 503);
+  assert.match(await wire('two.test', '/api/v1/kill', '', 'POST'), /stop received/);
+  assert.equal(await wire('two.test', '/ws', 'Upgrade: websocket\r\n'), 'accepted hello');
+});
+
+test('one failed factory retries independently, including upgrade admission', async t => {
+  const lines: string[] = [];
+  t.mock.method(console, 'error', (...args: unknown[]) => lines.push(args.join(' ')));
+  let attempts = 0;
+  const factory = await fake.load();
+  const app = await serve(pair({ ...fake, load: async () => async input => {
+    if (++attempts === 1) throw Error('secret');
+    return factory(input);
+  }}));
+  t.after(() => app.close());
+  assert.match(await wire('one.test'), /one\/x/);
+  assert.match(await wire('two.test'), /^HTTP\/1.1 503/);
+  assert.match(await wire('two.test', '/ws', 'Upgrade: websocket\r\n'), /^HTTP\/1.1 503/);
+  assert.equal((await probe('/livez')).status, 200);
+  assert.equal((await probe('/readyz')).status, 503);
+  assert.deepEqual((await (await probe('/functions')).json()).functions, [
+    { id: 'one', state: 'serving', ready: true, contract: 7 }, { id: 'two', state: 'unavailable', ready: false, contract: 7 }
+  ]);
+  assert.deepEqual(lines, ['instance: two start failed']);
+  await sleep(1100);
+  assert.equal(attempts, 2);
+  assert.match(await wire('two.test'), /two\/x/);
+  assert.equal((await probe('/readyz')).status, 200);
+});
+
+test('timed out starts are cancelled and late services disposed', { timeout: 2000 }, async t => {
+  const pending = Promise.withResolvers<void>();
+  const events: string[] = [];
+  const factory = await fake.load();
+  const app = await serve(pair({ ...fake, load: async () => async input => {
+    input.signal.onabort = () => events.push('abort');
+    await pending.promise;
+    return { ...await factory(input), stop() { events.push('stop'); }, async close() { events.push('close'); } };
+  }}), { startMs: 50 });
+  t.after(() => app.close());
+  assert.match(await wire('one.test'), /one\/x/);
+  await sleep(80);
+  pending.resolve();
+  assert.match(await wire('two.test'), /^HTTP\/1.1 503/);
+  assert.deepEqual(events, ['abort', 'stop', 'close']);
+});
+
+test('local shutdown starts immediately and accepted kill and logout responses can flush', async t => {
+  const release = Promise.withResolvers<void>(), started = Promise.withResolvers<void>();
+  const events: string[] = [];
+  const app = await serve(pair({ ...fake, load: async () => async () => ({
+    state: () => 'serving', stop() { events.push('stop'); }, async close() { events.push('close'); },
+    module: { namespace: '/chat', enabled: true, createRouter: () => new Hono().post('*', async c => {
+      events.push(c.req.path);
+      if (events.length === 2) started.resolve();
+      await release.promise;
+      events.push('response');
+      return c.text('finished');
+    }) }
+  }) }));
+  t.after(() => app.close());
+  const responses = ['/api/v1/kill', '/auth/logout'].map(path => wire('two.test', path, '', 'POST'));
+  await started.promise;
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const closing = app.close();
+  t.mock.timers.tick(1900);
+  release.resolve();
+  for (const response of await Promise.all(responses)) assert.match(response, /finished/);
+  await closing;
+  assert.deepEqual(events.slice(2), ['stop', 'close', 'response', 'response']);
+});
+
+for (const sitePort of [port + 2, port]) {
+  test('SIGTERM with a stalled relay preserves local close frames on ' +
+    (sitePort === port ? 'a shared listener' : 'separate listeners'), { timeout: 4000 }, async t => {
+    const socketPath = '/tmp/' + randomUUID();
+    const stalled = Promise.withResolvers<void>(), cancelled = Promise.withResolvers<void>();
+    const events: string[] = [];
+    const worker = createServer((req, res) => {
+      if (req.method === 'HEAD') return res.writeHead(204).end();
+      res.once('close', () => { events.push('cancelled'); cancelled.resolve(); });
+      res.write('partial');
+      stalled.resolve();
+    });
+    await once(worker.listen(socketPath), 'listening');
+    t.after(() => { worker.close(); worker.closeAllConnections(); });
+
+    const peers = new Map<string, Duplex>();
+    const goingAway = Buffer.from([0x88, 2, 0x03, 0xe9]); // WebSocket Close 1001
+    const local: Entry = { ...fake, load: async () => async () => ({
+      state: () => 'locked', stop() { events.push('stop'); },
+      async close() {
+        events.push('close');
+        peers.get('/trunk/v1')!.end(goingAway);
+        await sleep(14_800);
+        peers.get('/ws/v1')!.end(goingAway);
+      },
+      module: { namespace: '/chat', enabled: true, createRouter: () => new Hono(),
+        createUpgrade: () => ({ paths: ['/trunk/v1', '/ws/v1'], handle({ path }, { request, socket }) {
+          const accept = createHash('sha1').update(request.headers['sec-websocket-key'] +
+            '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
+          peers.set(path, socket);
+          socket.resume();
+          socket.write('HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: ' + accept + '\r\n\r\n');
+        } })
+      }
+    }) };
+    const site = { ...second, port: sitePort, use: 'worker', mode: 'worker',
+      limits: { ...slot.limits, connections: 1, bufferKiB: 16 } };
+    const modules = [{ ...slot, hosts: ['127.0.0.1'] }, site];
+    const config = parseConfig(JSON.stringify({ ...file, modules }), new Map<string, Entry>([
+      ['fake', local], ['worker', { ...fake, async worker() { throw Error('worker in host'); } }]
+    ]));
+    config.modules[1].relay!.socketPath = socketPath;
+    const app = await serve(config);
+    t.after(app.close);
+    const clients = ['/trunk/v1', '/ws/v1'].map(path => new WebSocket('ws://127.0.0.1:' + port + path));
+    await Promise.all(clients.map(client => once(client, 'open')));
+    const [trunk, browser] = clients.map(client => once(client, 'close'));
+    const page = wire('two.test', '/', '', 'GET', sitePort);
+    await stalled.promise;
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    t.after(onSigterm(app.close));
+    process.emit('SIGTERM');
+    assert.deepEqual(events, ['stop', 'close']);
+    assert.equal((await trunk)[0].code, 1001);
+    t.mock.timers.tick(4999);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(events, ['stop', 'close']);
+    t.mock.timers.tick(1);
+    await Promise.all([page, cancelled.promise]);
+    assert.equal(clients[1].readyState, WebSocket.OPEN);
+    t.mock.timers.tick(9800);
+    assert.equal((await browser)[0].code, 1001);
+    await app.close();
+  });
+}
+
+test('pod probes and reset during upgrade refusal', async t => {
+  const app = await serve(parse(file));
+  t.after(() => app.close());
+  const pod = Object.values(networkInterfaces()).flat().find(a => a?.family === 'IPv4' && !a.internal);
+  if (pod) assert.equal((await fetch('http://' + pod.address + ':' + host.health + '/livez')).status, 200);
+  const end = Socket.prototype.end;
+  let reset = false;
+  t.mock.method(Socket.prototype, 'end', function(this: Socket, ...args: unknown[]) {
+    if (String(args[0]).startsWith('HTTP/1.1 421')) {
+      reset = this.emit('error', Error('reset'));
+    }
+    return Reflect.apply(end, this, args);
+  });
+  await wire('unknown.test', '/ws', 'Upgrade: websocket\r\n');
+  assert.ok(reset);
+});
+
+test('load, namespace and cleanup errors reveal only id and phase', async t => {
+  const lines: string[] = [];
+  t.mock.method(console, 'error', (...args: unknown[]) => lines.push(args.join(' ')));
+  const broken: Entry = { ...fake, async load() { throw Error('secret'); } };
+  const wrong: Entry = { ...fake, load: async () => async () => ({
+    module: { namespace: '/chat', enabled: true, createRouter() { throw Error('secret'); } },
+    state: () => 'serving', stop() {}, async close() { throw Error('secret'); }
+  }) };
+  const modules = [{ ...slot, mount: '/a' }, { ...second, use: 'bad', hosts: ['one.test'], mount: '/b' },
+    { ...second, id: 'three', use: 'wrong' }];
+  const catalog = new Map(registry).set('bad', { ...broken, namespace: '/gw' }).set('wrong', wrong);
+  const app = await serve(parseConfig(JSON.stringify({ ...file, modules }), catalog));
+  t.after(() => app.close());
+  assert.match(await wire('one.test', '/a/x'), /one\/a\/x/);
+  assert.match(await wire('one.test', '/b/x'), /^HTTP\/1.1 503/);
+  assert.deepEqual(lines, ['instance: two load failed', 'instance: three namespace failed', 'instance: three close failed']);
+  await assert.rejects(serve(parse({ ...file, host: { ...host, health: port + 2 } })), /^Error: instance: one listen failed$/);
+});
+
+test('drain cuts an unfinished stream at the deadline', { timeout: 1500 }, async t => {
+  const app = await serve(parse(file), { drainMs: 40 });
+  t.after(() => app.close());
+  const socket = connect(port, '127.0.0.1');
+  socket.write('GET /wait HTTP/1.1\r\nHost: one.test\r\n\r\n');
+  await new Promise(resolve => socket.once('data', resolve));
+  const ended = new Promise(resolve => socket.once('end', resolve));
+  await app.close();
+  await ended;
+});
+
+test('only disabled sign-in is skipped and worker limits are closed before mode validation', () => {
+  const disabled = { use: 'sign-in', enabled: false };
+  const withExtra = (...extra: unknown[]) => parse({ ...file, modules: [...extra, slot] });
+  assert.deepEqual(withExtra(disabled).modules.map(m => m.id), ['one']);
+  assert.throws(() => withExtra(disabled, disabled), /duplicate/);
+  assert.throws(() => withExtra({ ...disabled, enabled: true }), /not available yet/);
+  assert.throws(() => withExtra({ ...disabled, options: {} }));
+  assert.throws(() => withExtra({ ...disabled, use: 'fake' }));
+  assert.throws(() => withExtra({ ...second, enabled: false }));
+  const limits = { ...slot.limits, connections: 96, bufferKiB: 64 };
+  const worker = { ...second, mode: 'worker', limits };
+  assert.throws(() => withExtra(worker), /invalid mode|invalid use/);
+  assert.throws(() => parseConfig(JSON.stringify({ ...file, modules: [worker] })), /invalid mode|invalid use/);
+  assert.throws(() => withExtra({ ...second, limits }), /limits/);
+  for (const invalid of [slot.limits, { ...limits, extra: 1 }, { ...limits, connections: 0 }, { ...limits, bufferKiB: 1.5 }])
+    assert.throws(() => withExtra({ ...worker, limits: invalid }), /invalid/);
+});
+
+test('health and logs share one state sample per second, including locked and probe failure', async t => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const lines: string[] = [];
+  t.mock.method(console, 'log', (line: string) => lines.push(line));
+  let polls = 0;
+  const factory = await fake.load();
+  const config = pair({ ...fake, load: async () => async input => ({
+    ...await factory(input),
+    state() {
+      polls++;
+      if (polls === 3) throw Error('secret');
+      return polls < 3 ? 'locked' : 'serving';
+    }
+  }) });
+  const app = await serve(config);
+  t.after(() => app.close());
+  assert.equal((await probe('/readyz')).status, 200);
+  assert.deepEqual((await (await probe('/functions')).json()).functions[1],
+    { id: 'two', state: 'locked', ready: true, contract: 7 });
+  assert.match(await wire('two.test'), /two\/x/);
+  t.mock.timers.tick(999);
+  assert.equal(polls, 1);
+  t.mock.timers.tick(1);
+  assert.equal(polls, 2);
+  t.mock.timers.tick(1000);
+  assert.equal((await probe('/readyz')).status, 503);
+  assert.match(await wire('two.test'), /two\/x/);
+  t.mock.timers.tick(1000);
+  assert.equal((await probe('/readyz')).status, 200);
+  await app.close();
+  t.mock.timers.tick(1000);
+  assert.equal(polls, 4);
+  const events = lines.map(line => JSON.parse(line));
+  for (const [id, states] of [
+    ['one', ['starting', 'serving', 'stopped']],
+    ['two', ['starting', 'locked', 'unavailable', 'serving', 'stopped']]
+  ] as const) {
+    assert.deepEqual(events.filter(e => e.id === id), states.map(state => ({ event: 'module', id, state, hash: config.hash })));
+  }
+});
+
+for (const early of [false, true]) {
+  test('supersession ' + (early ? 'during' : 'after') + ' startup retires only that module permanently', async t => {
+    let supersede!: () => void;
+    const events: string[] = [];
+    const factory = await fake.load();
+    const app = await serve(pair({ ...fake, load: async () => async input => {
+      events.push('start');
+      supersede = input.onSuperseded;
+      input.signal.onabort = () => events.push('abort');
+      if (early) supersede();
+      return { ...await factory(input), stop() { events.push('stop'); }, async close() { events.push('close'); } };
+    }}));
+    t.after(() => app.close());
+    if (!early) assert.match(await wire('two.test'), /two\/x/);
+    supersede();
+    supersede();
+    assert.match(await wire('two.test'), /^HTTP\/1.1 503/);
+    assert.match(await wire('two.test', '/ws', 'Upgrade: websocket\r\n'), /^HTTP\/1.1 503/);
+    await sleep(1100);
+    assert.match(await wire('one.test'), /one\/x/);
+    assert.equal((await (await probe('/functions')).json()).functions[1].state, 'unavailable');
+    assert.deepEqual(events, ['start', 'abort', 'stop', 'close']);
+    await app.close();
+    assert.equal(events.length, 4);
+  });
+}
+
+test('activation waits for health bind, runs once, and control probes stay private', async t => {
+  let activations = 0;
+  const config = parseConfig(raw, new Map([['fake', {
+    ...fake,
+    async load() {
+      const build = await fake.load();
+      return async input => ({
+        ...await build(input),
+        activate() { activations++; },
+        probe: async request => new Response(new URL(request.url).pathname),
+      });
+    }
+  }]]));
+  const blocker = createServer();
+  await new Promise<void>(resolve => blocker.listen(host.health, '0.0.0.0', resolve));
+  try {
+    const listen = t.mock.method(Server.prototype, 'listen');
+    await assert.rejects(serve(config), /health listen failed/);
+    assert.deepEqual(listen.mock.calls.map(call => call.arguments[0]), [host.health]);
+    listen.mock.restore();
+    assert.equal(activations, 0);
+  } finally { blocker.close(); }
+  const app = await serve(config);
+  t.after(() => app.close());
+  for (const path of ['/healthz/control', '/readyz/control']) {
+    assert.equal(await (await probe(path)).text(), path);
+    assert.match(await wire('one.test', path), /^HTTP\/1.1 404/);
+  }
+  assert.equal(activations, 1);
+});

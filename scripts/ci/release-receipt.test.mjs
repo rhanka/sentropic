@@ -559,40 +559,28 @@ test('CLI assess-chain requires a declared qualification and checks a tested-tre
   assert.match(noAttempt.stderr, /without an attempt/);
 });
 
-test('chain records remote image configDigest, archiveDigest and manifest digest and fails closed when missing', () => {
-  const configDigest = `sha256:${'1'.repeat(64)}`;
-  const archiveDigest = `sha256:${'2'.repeat(64)}`;
-  const digest = `sha256:${'3'.repeat(64)}`;
-  const outputs = {
-    publication_status: 'published', publication_tag: sha,
-    publication_image: `ghcr.io/rhanka/sentropic-apps-remote@${digest}`,
-    publication_config_digest: configDigest, publication_archive_digest: archiveDigest, publication_digest: digest,
+test('a global release requires only the API and UI image publishers', () => {
+  const verdict = assessChain({
+    needs: chainNeeds({ 'publish-api-image': 'success', 'publish-ui-image': 'success' }),
+    selections: chainSelections({ global: true }), source: chainSource(),
+  });
+  assert.equal(verdict.ok, true, JSON.stringify(verdict.problems));
+  assert.deepEqual(verdict.evidence.publications.filter(row => row.kind === 'image').map(row => row.name),
+    ['sentropic-api', 'sentropic-ui']);
+});
+
+test('historical Remote releases still require valid manifest, config and archive digests', () => {
+  const publication = {
+    kind: 'image', name: 'sentropic-apps-remote', source: sha, ref: sha, expected: true, status: 'published',
+    image: `ghcr.io/rhanka/sentropic-apps-remote@${digest}`, digest, configDigest: otherDigest, archiveDigest: digest,
   };
-  const ok = assessChain({
-    needs: chainNeeds({ 'publish-remote-image': 'success' }, { 'publish-remote-image': outputs }),
-    selections: chainSelections({ remote: true }), source: chainSource(),
-  });
-  assert.equal(ok.ok, true, JSON.stringify(ok.problems));
-  const remote = ok.evidence.publications.find((row) => row.name === 'sentropic-apps-remote');
-  assert.equal(remote.ref, sha);
-  assert.equal(remote.configDigest, configDigest);
-  assert.equal(remote.archiveDigest, archiveDigest);
-  assert.equal(remote.digest, digest);
-  assert.equal(remote.image, `ghcr.io/rhanka/sentropic-apps-remote@${digest}`);
-  const missing = assessChain({
-    needs: chainNeeds({ 'publish-remote-image': 'success' }, { 'publish-remote-image': { publication_status: 'published' } }),
-    selections: chainSelections({ remote: true }), source: chainSource(),
-  });
-  assert.equal(missing.ok, false);
+  const assess = row => assessReleaseReceipt({ ...base(), publications: [row] });
+  assert.equal(assess(publication).ok, true);
   for (const field of ['digest', 'configDigest', 'archiveDigest']) {
-    assert.match(missing.problems.join('\n'), new RegExp(`missing ${field} for sentropic-apps-remote`));
+    for (const [value, error] of [[undefined, 'missing'], ['sha256:bad', 'invalid']]) {
+      const verdict = assess({ ...publication, [field]: value });
+      assert.equal(verdict.ok, false);
+      assert.match(verdict.problems.join('\n'), new RegExp(`${error} ${field} for sentropic-apps-remote`));
+    }
   }
-  const bad = assessChain({
-    needs: chainNeeds({ 'publish-remote-image': 'success' }, {
-      'publish-remote-image': { ...outputs, publication_config_digest: 'sha256:bad' },
-    }),
-    selections: chainSelections({ remote: true }), source: chainSource(),
-  });
-  assert.equal(bad.ok, false);
-  assert.match(bad.problems.join('\n'), /invalid configDigest for sentropic-apps-remote/);
 });

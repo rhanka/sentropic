@@ -118,7 +118,7 @@ test('e2e, tools and non-ci scripts areas select global (fail closed)', () => {
 });
 
 test('known API host apps select api only; sandbox-node and unknown apps select global', () => {
-  for (const area of ['apps/auth-idp', 'apps/artifact-content']) {
+  for (const area of ['apps/auth-idp', 'apps/artifact-content', 'apps/instance']) {
     const lanes = computeLanes(report({ areas: [area], files: [`${area}/src/index.ts`] }));
     assert.equal(lanes.api, 'true', area);
     assert.equal(lanes.global, 'false', area);

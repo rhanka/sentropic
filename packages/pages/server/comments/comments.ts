@@ -191,9 +191,9 @@ export function openPagesComments<Actor>(
   env: Record<string, string | undefined>,
   ports: CommentsPorts,
   { clock = { now: () => Date.now() }, domainClock = { now: () => new Date().toISOString() },
-    authority, readOnly = false, artifactAuthority = false }: {
+    assets, authority, readOnly = false, artifactAuthority = false }: {
     clock?: CommentsServiceOptions['clock']; domainClock?: { now(): string }; authority?: CommentsAuthority<Actor>;
-    readOnly?: boolean; artifactAuthority?: boolean;
+    assets?: string; readOnly?: boolean; artifactAuthority?: boolean;
   } = {},
 ): PagesComments<Actor> {
   if (!pagesCommentsConfigured(env)) {
@@ -217,7 +217,7 @@ export function openPagesComments<Actor>(
       // A read-only instance never heals: it serves from a pre-healed database,
       // and the storage open below rejects (503 with the logged cause) on an
       // unhealed one.
-      if (!readOnly) await applyCommentsMigrations(driver);
+      if (!readOnly) await applyCommentsMigrations(driver, 30000, assets);
       const storageRoot = await createCommentsPostgresStorage({
         driver, layout: COMMENTS_LAYOUT, cursorSecret: secret, history: commentsHostHistory(), domainClock,
         services: { capacity: COMMENTS_CAPACITY, capabilities, resolver, decisions, clock, ...(authorship && { authorship }) },

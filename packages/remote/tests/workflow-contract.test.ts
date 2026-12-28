@@ -72,13 +72,10 @@ function lintWorkflows(directory: URL) {
   return result;
 }
 
-// Adapted from the sentropic-apps real-workflow tests: that repo's ci.yml
-// and deploy.yml (SHA-pinned actions, render-gated prod deploys) do not
-// exist in the monorepo, whose own CI conventions differ. The contract
-// logic is exercised against the fixtures below plus a valid deploy-workflow
-// fixture. The repository's own ci.yml lives outside this package and is
-// checked by `tests/repository/ci-workflow.repo-test.ts`.
-test('accepts a valid gated deploy workflow fixture', () => {
+// The standalone and packed suites have no repository checkout. Keep checking
+// deployment approvals, action pins and any image references in these fixtures.
+// tests/repository/ci-workflow.repo-test.ts checks the code-only product jobs in ci.yml.
+test('accepts a gated deploy workflow without a product image build', () => {
   assert.deepEqual(violations(new URL('valid-deploy.yml', fixtures), true), []);
 });
 

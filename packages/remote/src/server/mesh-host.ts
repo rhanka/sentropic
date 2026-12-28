@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
-import type { Server } from 'node:http';
+import type { IncomingMessage, Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { getRequestListener } from '@hono/node-server';
 import { createClusterMeshPlugin, createClusterMeshRuntime } from '@sentropic/cluster-mesh';
@@ -19,8 +19,11 @@ export const publicPort = 8080;
 /** Private listener serving health probes only; never exposed through ingress. */
 export const healthPort = 9090;
 
+export type RemoteMeshRuntime = ReturnType<typeof createClusterMeshRuntime>;
+
 export interface RemoteMeshHostOptions {
   readonly app: RemoteRoot;
+  readonly active?: () => boolean;
   readonly pending?: () => boolean;
   readonly audit: BrokerAudit;
   readonly origin: string;
@@ -43,6 +46,7 @@ export interface RemoteMeshHost {
   listenPublic(port?: number): Promise<number>;
   listenHealth(port?: number): Promise<number>;
   stopAccepting(): void;
+  finishControls(): Promise<void> | undefined;
   closeBrowsers(code?: number): void;
   close(): Promise<void>;
 }
@@ -63,7 +67,7 @@ function listen(server: Server, port: number, host: string): Promise<number> {
 // Receipts stay in process. They attest admission, not effects (those go to the
 // durable broker audit), and a durable port here would answer 503 to the kill
 // switch during the very outage it must survive.
-function dedicatedAuthority(options: RemoteMeshHostOptions) {
+export function dedicatedAuthority(options: Pick<RemoteMeshHostOptions, 'origin' | 'meshId' | 'tenantId'>) {
   const counts = { accepted: 0, refused: 0 };
   const ports: Pick<RemoteSharedAuthority, 'context' | 'receipts'> = {
     context: {
@@ -85,18 +89,7 @@ function dedicatedAuthority(options: RemoteMeshHostOptions) {
   return { ports, admissions: () => ({ ...counts }) };
 }
 
-/**
- * Hosts Remote on its dedicated origin: one Cluster Mesh runtime generation per
- * process, the registered Remote feature mounted at the origin root through the
- * mesh plugin, and both WebSocket paths through the mesh upgrade bridge. The
- * health listener stays outside the mesh, on its private port.
- */
-export function createRemoteMeshHost(options: RemoteMeshHostOptions): RemoteMeshHost {
-  const bindAddress = options.host ?? '0.0.0.0';
-  const servers: Server[] = [];
-  const drain = new AbortController();
-  let closing: Promise<void> | undefined;
-
+function dedicatedRuntime(options: RemoteMeshHostOptions) {
   const { ports, admissions } = dedicatedAuthority(options);
   const runtime = createClusterMeshRuntime({
     generationId: `remote-${randomUUID()}`,
@@ -106,43 +99,137 @@ export function createRemoteMeshHost(options: RemoteMeshHostOptions): RemoteMesh
       authorize: async () => { throw new Error('The dedicated Remote origin registers no cluster session'); },
     },
   });
-  const { generationId } = runtime.generation;
-  const upgrades = createRemoteMeshUpgrade(options);
-  const namespaces = [createRemoteFeatureModule({
+  return { runtime, admissions };
+}
+
+/** Give cooperative requests time to finish without pinning the generation. */
+async function settle(active: Set<Promise<unknown>>, ms: number) {
+  if (!active.size) return;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([Promise.allSettled(active), new Promise(resolve => { timer = setTimeout(resolve, ms); })]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export function createRemoteBinding(options: RemoteMeshHostOptions, runtime: RemoteMeshRuntime) {
+  const drain = new AbortController();
+  const emergency = new AbortController();
+  const active = new Set<Promise<unknown>>();
+  const controls = new Set<Promise<unknown>>();
+  const upgrades = createRemoteMeshUpgrade({ ...options, drain: drain.signal });
+  const handler = createRemoteNodeHandler(options.app, { origin: options.origin, drain: drain.signal });
+  const control = createRemoteNodeHandler(options.app, { origin: options.origin, drain: emergency.signal });
+  function isControl(req: IncomingMessage) {
+    const path = req.url?.split('?')[0];
+    return req.method === 'POST' && (path === '/api/v1/kill' || path === '/auth/logout');
+  }
+  const module = createRemoteFeatureModule({
     enabled: true,
-    generationId,
+    generationId: runtime.generation.generationId,
+    drain: drain.signal,
+    active: options.active,
     claims: dedicatedOriginClaims,
-    createHandler: () => createRemoteNodeHandler(options.app, { origin: options.origin }),
+    // Reserve before admission yields. Drain cancels pending admissions, but
+    // an accepted request keeps the same reservation through response flush.
+    beginRequest(req) {
+      if (!isControl(req)) return;
+      let finish!: () => void;
+      const done = new Promise<void>(resolve => { finish = resolve; });
+      controls.add(done);
+      return () => { controls.delete(done); finish(); };
+    },
+    createHandler: () => async (req, res) => {
+      if (isControl(req)) return control(req, res);
+      const work = handler(req, res);
+      active.add(work);
+      try { await work; } finally { active.delete(work); }
+    },
     createUpgrade: () => upgrades.upgrade,
-  })];
-  const { mounts } = remoteMounts.clusterMesh;
-  const publicListener = getRequestListener(createClusterMeshPlugin({ runtime, namespaces, mounts }).fetch);
+  });
+  let closing: Promise<void> | undefined;
+  let finishing: Promise<void> | undefined;
+  function stopAccepting() {
+    if (drain.signal.aborted) return;
+    drain.abort();
+    // Kill has a 1.9 s budget. Allow its response to flush before closing the listener.
+    if (controls.size) finishing = settle(controls, 2_000).finally(() => emergency.abort());
+  }
+  return {
+    module, signal: drain.signal,
+    browserPort: upgrades.browserPort,
+    stopAccepting,
+    finishControls: () => finishing,
+    async probe(request: Request) {
+      if (drain.signal.aborted) return new Response(null, { status: 503 });
+      const work = options.health(request);
+      active.add(work);
+      try { return await work; } finally { active.delete(work); }
+    },
+    closeBrowsers: (code?: number) => { upgrades.closeBrowsers(code); },
+    close(closeListeners?: () => Promise<void>) {
+      stopAccepting();
+      return closing ??= (async () => {
+        if (finishing) await finishing;
+        await upgrades.close();
+        await closeListeners?.();
+        await settle(active, 500);
+      })();
+    },
+  };
+}
+
+/** Only the standalone deployment owns listeners. */
+export function createRemoteMeshHost(options: RemoteMeshHostOptions): RemoteMeshHost {
+  const { runtime, admissions } = dedicatedRuntime(options);
+  const binding = createRemoteBinding(options, runtime);
+  try {
+    return standaloneListeners(options, runtime, binding, admissions);
+  } catch (error) {
+    void binding.close().catch(() => undefined);
+    throw error;
+  }
+}
+
+function standaloneListeners(
+  options: RemoteMeshHostOptions,
+  runtime: RemoteMeshRuntime,
+  binding: ReturnType<typeof createRemoteBinding>,
+  admissions: RemoteMeshHost['admissions'],
+): RemoteMeshHost {
+  const namespaces = [binding.module];
+  const mounts = Object.freeze({ ...remoteMounts.clusterMesh.mounts });
+  const listenerOptions = {
+    overrideGlobalObjects: false,
+    errorHandler: () => new Response(null, { status: 500 }),
+  };
+  const plugin = createClusterMeshPlugin({ runtime, namespaces, mounts });
+  plugin.onError(() => new Response(null, { status: 500 }));
+  const publicListener = getRequestListener(plugin.fetch, listenerOptions);
   const bridge = createClusterMeshUpgradeBridge({
     namespaces,
     mounts,
     context: runtime.context,
     receipts: runtime.receiptPort,
-    generationId,
-    signal: drain.signal,
+    generationId: runtime.generation.generationId,
+    signal: binding.signal,
     log: options.log,
   });
   const healthListener = getRequestListener(async (request) => {
-    const response = await options.health(request).catch(() => undefined);
+    const response = await binding.probe(request).catch(() => undefined);
     return response ?? new Response(null, { status: 404, headers: { 'Cache-Control': 'no-store' } });
-  });
-
+  }, listenerOptions);
+  const bindAddress = options.host ?? '0.0.0.0';
+  const servers: Server[] = [];
   return {
-    browserPort: upgrades.browserPort,
+    browserPort: binding.browserPort,
+    stopAccepting: binding.stopAccepting,
+    finishControls: binding.finishControls,
+    closeBrowsers: binding.closeBrowsers,
     admissions,
-
     listenPublic(port = publicPort) {
-      const server = createServer((request, response) => {
-        if (drain.signal.aborted) {
-          response.writeHead(503, { 'cache-control': 'no-store' }).end();
-          return;
-        }
-        void publicListener(request, response);
-      });
+      const server = createServer(publicListener);
       server.on('upgrade', bridge.handle);
       servers.push(server);
       return listen(server, port, bindAddress);
@@ -154,20 +241,13 @@ export function createRemoteMeshHost(options: RemoteMeshHostOptions): RemoteMesh
       return listen(server, port, bindAddress);
     },
 
-    stopAccepting() { drain.abort(); },
-
-    closeBrowsers: (code) => { upgrades.closeBrowsers(code); },
-
     close() {
-      closing ??= (async () => {
-        drain.abort();
-        await upgrades.close();
+      return binding.close(async () => {
         await Promise.all(servers.map((server) => new Promise<void>((resolve) => {
           server.close(() => { resolve(); });
           server.closeAllConnections();
         })));
-      })();
-      return closing;
+      });
     },
   };
 }
