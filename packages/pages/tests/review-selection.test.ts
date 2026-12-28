@@ -3,7 +3,7 @@ import { hoverLabel } from '../shell/svelte/src/selection/labels.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { parseSelection } from '../shell/svelte/src/selection/port.ts';
-import { snapshot } from '../shell/svelte/src/selection/blocks.js';
+import { collectCandidates } from '../shell/svelte/src/selection/match.ts';
 import { geometrySource, locate } from '../shell/svelte/src/selection/geometry.ts';
 import type { CommentLayerFrameSource, FrameSourceGeometry } from '@sentropic/design-system-svelte';
 import type { SelectionPort } from '../shell/svelte/src/selection/port.ts';
@@ -22,10 +22,27 @@ const anchor: ReviewAnchor = {
   kind: 'rect', context: { version:'v1', width:390, height:700, theme:'light', zoom:1 },
   container: { path:'#table', points }, elements:[{ ...cell, share:1, points }],
 };
-import { encodeAnchor } from '@sentropic/design-system-review-core';
-const key = (v:string,sel:string) => encodeAnchor({t:'element',v,sel});
-const pick = { type:'pick', serial:1, anchor, box, choices:[], keys:[key('v1','#table')] };
+import { encodeAnchor, ReviewFrameHost } from '@sentropic/design-system-review-core';
+const target = { t:'element' as const, v:'v1', sel:'#table' };
+const pick = { type:'pick', serial:1, anchor, box, choices:[], targets:[target] };
 const parse = (data: unknown, serial: number | null = 1) => parseSelection(JSON.stringify(data),'v1',serial,'rect',390,700);
+
+test('only the current frame, origin and challenge can receive a review port', () => {
+  const frameWindow = {}, targetOrigin = 'https://raw.example.test';
+  const host = new ReviewFrameHost({frameWindow,targetOrigin,release:'v1'});
+  const {protocol,nonce} = host.beginHandshake();
+  const data = {protocol,nonce,kind:'ready'};
+  const ready = {source:frameWindow,origin:targetOrigin,data,portCount:0};
+  for (const forged of [
+    {...ready,source:{}}, {...ready,origin:'https://other.example.test'},
+    {...ready,data:{...data,nonce:'A'.repeat(nonce.length)}}, {...ready,portCount:1},
+    {...ready,data:{...data,body:'forged'}}, {...ready,data:pick},
+  ]) assert.equal(host.handleWindowEvent(forged).outcome,'ignored');
+  assert.equal(host.handleWindowEvent(ready).outcome,'send-bind');
+  assert.equal(host.handleWindowEvent(ready).outcome,'ignored');
+  host.close('session-ended');
+  assert.equal(host.handleWindowEvent(ready).outcome,'ignored');
+});
 
 test('structural hover labels omit table contents and keep names within 40 characters', () => {
   const fr = (s: string) => s;
@@ -70,13 +87,19 @@ test('the table edge yields to cell interiors and neighbouring text', async () =
 });
 
 test('only an armed, bounded selection from the active viewport can open a draft', () => {
-  assert.equal(parse(pick)?.type, 'pick');
+  const stable = { ...target, aid:'stable-id' };
+  const result = parse({ ...pick, choices:[cell,cell], targets:[target,stable] });
+  assert.ok(result?.type === 'pick');
+  assert.deepEqual(result.keys, [encodeAnchor(target),encodeAnchor(stable)]);
   assert.equal(parse(pick,null), undefined);
   assert.equal(parse(pick,2), undefined);
   for (const data of [
+    { ...pick, near:[{ ...cell, box, html:'bad' }] }, { ...pick, near:[null] }, { ...pick, near:Array(65).fill({...cell,box}) },
     { ...pick, body:'untrusted' }, { ...pick, type:'submit' }, { ...pick, choices:[null] },
-    { ...pick, keys:[] }, { ...pick, keys:[null] }, { ...pick, keys:[key('v2','#table')] },
-    { ...pick, keys:[key('v1','unsafe *')] }, { ...pick, keys:[...pick.keys,...pick.keys] },
+    { ...pick, targets:[] }, { ...pick, targets:[null] }, { ...pick, targets:[{...target,v:'v2'}] },
+    { ...pick, targets:[{...target,sel:'unsafe *'}] }, { ...pick, targets:[target,target] },
+    { ...pick, targets:[{...target,t:'text'}] }, { ...pick, targets:[{...target,body:'untrusted'}] },
+    { ...pick, targets:[{...target,aid:123}] }, { ...pick, targets:[{...target,aid:'字'.repeat(512)}] },
     { ...pick, box:{ ...box, top:-30 } }, { ...pick, box:{ ...box, width:-1 } },
     { ...pick, box:{ ...box, left:390 } }, { ...pick, box:{ ...box, x:0 } },
     { ...pick, anchor:{ ...anchor, kind:'block' } },
@@ -110,6 +133,29 @@ test('a viewport belongs to the current watch and requires bounded elements', ()
   }
 });
 
+test('a late duplicate prevents a pin and a truncated survey cannot release candidates', () => {
+  const ref = {id:'',role:'paragraph',text:'Same',path:'p:nth-of-type(1)'};
+  const late = {...ref,path:'p:nth-of-type(501)'};
+  const unrelated = {...ref,text:'Other',path:'p:nth-of-type(2)'};
+  const collect = collectCandidates([ref]);
+  assert.equal(collect(0,[ref],false),undefined);
+  for (let offset=1;offset<501;offset+=50)
+    assert.equal(collect(offset,Array(50).fill(unrelated),false),undefined);
+  assert.deepEqual(collect(501,[late],true),[0,501]);
+  const saved: ReviewAnchor = {...anchor,kind:'block',elements:[{...ref,points,share:1}]};
+  assert.equal(locate([{...ref,box},{...late,box}],saved),undefined);
+  const broken = collectCandidates([ref]);
+  broken(0,[ref],false);
+  assert.equal(broken(2,[],true),undefined);
+  const batch = (refs:unknown[],serial=4) => parseSelection(JSON.stringify({
+    type:'index',revision:1,offset:0,done:true,serial,refs,
+  }),'v1',null,'block',390,700,4);
+  assert.equal(batch([ref])?.type,'index');
+  assert.equal(batch([ref],3),undefined);
+  assert.equal(batch([{...ref,body:'bad'}]),undefined);
+  assert.equal(batch(Array(97).fill(ref)),undefined);
+});
+
 test('projection follows a labeled column and refuses ambiguous or removed cells', () => {
   const target = { ...cell, box };
   assert.deepEqual(locate([target],anchor)?.box, box);
@@ -119,6 +165,15 @@ test('projection follows a labeled column and refuses ambiguous or removed cells
   assert.equal(locate([target,moved],anchor), undefined);
   assert.equal(locate([{ ...target, table:{ ...cell.table, rowHeader:'Search' } }],anchor),undefined);
   assert.equal(locate([],anchor), undefined);
+});
+
+test('a repeated line elsewhere on a long page cannot take a windowed mark', () => {
+  const target = {id:'',role:'paragraph',text:'Reading',path:':scope > p:nth-of-type(2180)'};
+  const saved: ReviewAnchor = {...anchor,kind:'block',elements:[{...target,points,share:1}]};
+  assert.deepEqual(locate([{...target,box}],saved)?.box,box);
+  for (const change of [{path:':scope > p:nth-of-type(5)'},{text:'Revised'},{path:'p:nth-of-type(2180)'}]) {
+    assert.equal(locate([{...target,...change,box}],saved),undefined);
+  }
 });
 
 test('opening a drawing beyond the watch budget reveals it without increasing the active set', () => {
@@ -146,46 +201,21 @@ test('opening a drawing beyond the watch budget reveals it without increasing th
   }
 });
 
-test('snapshot paths count hidden siblings without walking backwards for each paragraph', () => {
+test('idle survey paths count hidden siblings without walking backwards for each paragraph', async () => {
+  const {walk} = await import(new URL('../shell/svelte/src/selection/survey.js',import.meta.url).href);
   const root = {getBoundingClientRect:()=>box};
+  const ownerDocument = {createTreeWalker:()=>({nextNode:()=>null}),defaultView:{getComputedStyle:()=>({visibility:'visible'})}};
   const children = ['p','div','p','p'].map((localName,index)=>({
-    nodeType:1, localName, parentElement:root, parentNode:root, hidden:index<2,
+    nodeType:1, localName, parentElement:root, parentNode:root, hidden:index<2,ownerDocument,
     children:[], getBoundingClientRect:()=>box, getAttribute:()=>null, closest:()=>null, innerText:'Paragraph',
     get previousElementSibling(): never { throw new Error('Repeated sibling scan'); },
   }));
   children.forEach((child,i)=>Object.assign(child,{nextSibling:children[i+1]}));
   Object.assign(root,{children,firstChild:children[0]});
-  const view = snapshot(root as unknown as Element);
-  assert.deepEqual(view.items.map(item=>(item as {path:string}).path),['p:nth-of-type(2)','p:nth-of-type(3)']);
-});
-
-test('large or deep documents yield no partial snapshot and perform no layout', () => {
-  let layouts = 0;
-  const measure = () => { layouts++; return box; };
-  const child = () => ({ nodeType:1, getBoundingClientRect:measure });
-  for (const [edge, count] of [['firstChild', 66], ['nextSibling', 1001]] as const) {
-    const root = child();
-    let node = { ...child() };
-    Object.assign(root, { firstChild:node });
-    for (let i = 0; i < count; i++) {
-      const next = child();
-      Object.assign(node, { [edge]:next });
-      node = next;
-    }
-    const view = snapshot(root as unknown as Element);
-    assert.equal(view.limited, true);
-    assert.deepEqual(view.items, []);
-    assert.equal(layouts, 0);
-  }
-});
-
-test('hidden nodes and script or style text do not exhaust a visible snapshot', () => {
-  const text = {nodeType:3,length:600000};
-  for (const extra of [{hidden:true},{localName:'script'},{localName:'style'}]) {
-    const child = {nodeType:1,firstChild:text,...extra};
-    const root = {nodeType:1,firstChild:child,children:[child],getBoundingClientRect:()=>box};
-    assert.equal(snapshot(root as unknown as Element).limited,undefined);
-  }
+  const items: {path:string}[] = [];
+  const view = {root,origin:box,positions:new WeakMap(),items,byNode:new Map()};
+  assert.equal([...walk(view)].length,4);
+  assert.deepEqual(items.map(item=>item.path),['p:nth-of-type(2)','p:nth-of-type(3)']);
 });
 
 test('word measurement is bounded across the stroke even if the clock stalls', t => {

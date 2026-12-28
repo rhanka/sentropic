@@ -10,7 +10,7 @@ import { validateD1Creation, BODY_CODEC, ATTRIBUTION } from '../server/comments/
 import { COMMENTS_CAPACITY } from '../server/comments/comments.ts';
 import { createPagesServer } from '../server/app.ts';
 import { encodePin, readPin, type Point } from '../core/src/review/anchor.ts';
-import { chromium, type Browser } from 'playwright-core';
+import { chromium, type Browser, type Page } from 'playwright-core';
 import { readerLinkScript } from '../server/reader-links.ts';
 import { readerAgentTag } from '../server/reader-agent-payload.ts';
 import { rawCsp, readerAgentInsertion } from '../server/router.ts';
@@ -158,7 +158,7 @@ test('the visible review frame opens a composer and rebinds after navigation', {
   changeRelease();
   await Promise.all([page.waitForResponse(raw + '/index.html'), page.clock.fastForward(40_000)]);
   await pick();
-  assert.equal(await page.getByText('Les commentaires ne sont pas disponibles sur cette page.').count(), 0);
+  assert.equal(await page.getByText('La sélection est indisponible sur cette page.').count(), 0);
 });
 
 test('a link picked for a comment opens the composer, not the link', { timeout: 60_000 }, async (t) => {
@@ -205,13 +205,21 @@ test('a page whose deferred script writes its content after a long head can be c
   await composer.getByRole('textbox').waitFor();
 });
 
-test('a failed agent download shows the comments-unavailable message', { timeout: 60_000 }, async (t) => {
+async function exhaustHandshake(page: Page) {
+  // Step through both attempts. A single clock jump would only start the retry.
+  await page.clock.fastForward(3_000);
+  await page.clock.fastForward(2_000);
+  assert.equal(await page.locator('.reader-agent-missing').count(),0);
+  await page.clock.fastForward(1_000);
+}
+
+test('a failed agent download shows the selection-unavailable message', { timeout: 60_000 }, async (t) => {
   const { page } = await openReviewPage(t, '', '', 'always');
   const frame = page.locator('iframe.published-page');
   const heading = page.frameLocator('iframe.published-page').getByRole('heading', { name: 'Published page' });
   await heading.waitFor();
-  await page.clock.fastForward(5_000);
-  await page.getByText('Les commentaires ne sont pas disponibles sur cette page.').waitFor();
+  await exhaustHandshake(page);
+  await page.getByText('La sélection est indisponible sur cette page.').waitFor();
   const banner = page.locator('.reader-agent-missing');
   assert.equal(await banner.count(), 1);
   // The notice takes layout space above the published page instead of
@@ -251,11 +259,11 @@ test('a failed agent download shows the comments-unavailable message', { timeout
     `published frame should fill the reader minus the notice and the comment layer's reserved space (${phoneFrame.height}px vs ${readerBox.height}px - ${noticeOuter}px - ${reserved}px)`);
 });
 
-test('dismissing the comments-unavailable banner hides it for the page view', { timeout: 60_000 }, async (t) => {
+test('dismissing the selection-unavailable banner hides it for the page view', { timeout: 60_000 }, async (t) => {
   const { page } = await openReviewPage(t, '', '', 'always');
   await page.frameLocator('iframe.published-page').getByRole('heading', { name: 'Published page' }).waitFor();
-  await page.clock.fastForward(5_000);
-  const banner = page.getByText('Les commentaires ne sont pas disponibles sur cette page.');
+  await exhaustHandshake(page);
+  const banner = page.getByText('La sélection est indisponible sur cette page.');
   await banner.waitFor();
   await page.getByRole('button', { name: 'Fermer' }).click();
   assert.equal(await banner.count(), 0);
@@ -267,8 +275,8 @@ test('dismissing the comments-unavailable banner hides it for the page view', { 
 test('reloading the frame re-arms the wait and a handshake clears the banner', { timeout: 60_000 }, async (t) => {
   const { page, frameLoads, bridgeLoads } = await openReviewPage(t, '', '', 'first');
   await page.frameLocator('iframe.published-page').getByRole('heading', { name: 'Published page' }).waitFor();
-  await page.clock.fastForward(5_000);
-  const banner = page.getByText('Les commentaires ne sont pas disponibles sur cette page.');
+  await exhaustHandshake(page);
+  const banner = page.getByText('La sélection est indisponible sur cette page.');
   await banner.waitFor();
   assert.equal(frameLoads(), 1);
   assert.equal(bridgeLoads(), 1);
@@ -280,10 +288,20 @@ test('reloading the frame re-arms the wait and a handshake clears the banner', {
   assert.equal(bridgeLoads(), 1);
 });
 
-test('a same-realm ready and forged picks can only open an empty composer for an in-viewport anchor', { timeout: 60_000 }, async (t) => {
+test('a bound agent without a selection companion falls back to the page', async t => {
+  const { page } = await openReviewPage(t);
+  await page.getByRole('button', {name:/^Commentaires, 0/}).click();
+  await page.getByRole('button', {name:'Bloc', exact:true}).waitFor();
+  await page.clock.fastForward(5000);
+  await page.getByText('La sélection est indisponible sur cette page.').waitFor();
+  assert.equal(await page.locator('.review-tools button:disabled').count(),4);
+  await page.locator('.st-review-panel textarea').waitFor();
+});
+
+test('same-realm ready and forged picks without entering the page cannot open the composer', { timeout: 60_000 }, async (t) => {
   const anchor = (aid: string) => encodeAnchor({ t: 'element', v: id, aid, sel: ':scope' });
   // This inline variant registers before the deferred DS agent. Both share the iframe realm.
-  const { arm, composer, commentWrites } = await openReviewPage(t, `<script>
+  const { page, arm, composer, commentWrites } = await openReviewPage(t, `<script>
     addEventListener('message', ({ source, origin, data, ports }) => {
       if (source !== parent || origin !== ${JSON.stringify(site)} || data?.protocol !== ${JSON.stringify(FRAME_PROTOCOL)}) return;
       if (data.kind === 'hello') parent.postMessage({ protocol: data.protocol, kind: 'ready', nonce: data.nonce }, origin);
@@ -297,19 +315,16 @@ test('a same-realm ready and forged picks can only open an empty composer for an
         }));
         pick(${JSON.stringify(anchor('forged-offscreen'))}, innerWidth + 1000);
         pick(${JSON.stringify(anchor('heading'))}, 1);
+        document.body.dataset.sent = 'yes';
       });
       port.start();
     });
   </script>`);
 
   await arm();
-  // A host that accepts the first pick consumes the capture and displays its anchor instead.
-  await composer.getByRole('textbox').waitFor();
-  assert.equal(await composer.getByText('Titre de la page', { exact: true }).count(), 1);
-  assert.equal(await composer.getByRole('textbox').inputValue(), '');
-  assert.equal(await composer.getByRole('alert').count(), 0);
-  await composer.getByRole('button', { name: 'Annuler' }).click();
-  await composer.waitFor({ state: 'hidden' });
+  await page.frameLocator('iframe.published-page').locator('body[data-sent=yes]').waitFor();
+  await page.getByRole('button', {name:'Annuler',exact:true}).waitFor({state:'hidden'});
+  assert.equal(await composer.count(), 0);
   assert.deepEqual(commentWrites, []);
 });
 
@@ -359,6 +374,7 @@ async function openCommentsProbe(t: TestContext, options: {
   commentsEnabled?: boolean;
   canComment?: boolean;
   selection?: boolean;
+  hasTouch?: boolean;
   tall?: boolean;
   viewport?: { width: number; height: number };
   pageTitle?: string;
@@ -400,7 +416,7 @@ async function openCommentsProbe(t: TestContext, options: {
     // Each probe supersedes the last fixture in the same test.
     for (const context of browser.contexts()) await context.close();
   }
-  const page = await browser.newPage({ locale: 'fr-CA', viewport: options.viewport });
+  const page = await browser.newPage({ locale: 'fr-CA', viewport: options.viewport, hasTouch: options.hasTouch });
   if (options.viewport) await page.setViewportSize(options.viewport);
   page.setDefaultTimeout(8000);
   const shell = createShell(site, rawBase, 'v0');
@@ -614,15 +630,28 @@ for (const failAgent of ['abort', '404'] as const) {
     const button = page.getByRole('button', { name: 'Commentaires, 2 fils ouverts' });
     await button.waitFor({ timeout: 30_000 });
     await button.click();
-    await page.getByText('Les commentaires ne sont pas disponibles sur cette page.').waitFor({ timeout: 30_000 });
+    await page.getByText('La sélection est indisponible sur cette page.').waitFor({ timeout: 30_000 });
     await page.getByText('Great heading').first().waitFor();
     assert.equal(await page.getByText('Great heading').count(), 2);
     assert.equal(await page.getByText('Aucun fil').count(), 0);
+    assert.equal(await page.locator('.review-tools button:disabled').count(), 4);
+    assert.equal(await page.locator('.st-review-panel textarea').count(), 1);
     for (const name of ['Ajouter un commentaire', 'Répondre', 'Fermer le fil']) {
       assert.equal(await page.getByRole('button', { name }).count(), 0, name);
     }
   });
 }
+
+test('a missing agent never grants write access to a viewer', async t => {
+  const {page} = await openCommentsProbe(t, {anchor:'aid',lifecycle:'open',canComment:false,
+    failAgent:'abort'});
+  await page.getByRole('button',{name:'Commentaires, 1 fil ouvert'}).click();
+  await page.locator('.reader-agent-missing').waitFor();
+  await page.locator('.summary').click();
+  assert.equal(await page.locator('.review-tools button:disabled').count(),4);
+  await page.getByText('Great heading').first().waitFor();
+  assert.equal(await page.locator('.st-review-panel textarea').count(),0);
+});
 
 test('two clicks on the button start one reading, and the button waits for its end', { timeout: 90_000 }, async (t) => {
   let release!: () => void;
@@ -1465,11 +1494,17 @@ test('a drawn column survives resize and reload, then loses its shape when a row
     const excess = document.createElement('div');
     excess.id = 'excess';
     for (let i=0;i<1001;i++) excess.append(document.createElement('span'));
-    body.append(excess);
+    excess.style.height = '32px';
+    body.prepend(excess);
   });
-  await page.locator('.anchor').getByText(/Vue limitée/).waitFor();
+  // Crossing the old element ceiling still repositions this drawing.
+  const shifted = (await frame.getByText('Desktop').boundingBox())!;
+  await page.waitForFunction(top => {
+    const shape = document.querySelector('svg.review-marks polygon');
+    return shape && Math.abs(shape.getBoundingClientRect().top-top-3)<2;
+  },shifted.y);
   assert.equal(await page.getByText('Repère à revoir').count(),0);
-  assert.ok(await page.locator('.anchor .location').isDisabled());
+  assert.ok(await page.locator('.anchor .location').isEnabled());
   await frame.locator('#excess').evaluate(node => node.remove());
   await polygon.waitFor();
   await frame.getByText('Activity').evaluate(cell => cell.closest('tr')?.remove());
@@ -1478,6 +1513,68 @@ test('a drawn column survives resize and reload, then loses its shape when a row
   await page.locator('details summary').click();
   await page.locator('details canvas').waitFor();
   assert.deepEqual(errors, []);
+});
+
+test('phone hover places the label below the first heading and above the next paragraph', async t => {
+  const { page } = await openCommentsProbe(t, {
+    anchor: 'aid', lifecycle: 'open', selection: true, viewport: { width: 390, height: 844 },
+  });
+  await page.locator('button.st-review-pin').waitFor();
+  await addFromBar(page);
+  const frame = page.frameLocator('.published-page');
+  for (const text of ['Published page', 'Intro paragraph']) {
+    const block = frame.getByText(text);
+    await block.hover();
+    const label = page.locator('.review-marks text').filter({ hasText: text });
+    const box = await block.boundingBox();
+    const tag = await label.evaluate(node => {
+      const { top, bottom } = node.getBoundingClientRect();
+      const stroke = parseFloat(getComputedStyle(node).strokeWidth) / 2;
+      return { top: top - stroke, bottom: bottom + stroke };
+    });
+    assert.ok(box);
+    if (text === 'Published page') assert.ok(tag.top >= box.y + box.height);
+    else assert.ok(tag.bottom <= box.y);
+  }
+});
+
+test('phone confirmation reserves one line for Commenter and only shows the shortcut with a fine pointer', async t => {
+  for (const hasTouch of [true, false]) {
+    const { page } = await openCommentsProbe(t, {
+      anchor: 'aid', lifecycle: 'open', selection: true, hasTouch, viewport: { width: 390, height: 844 },
+    });
+    await page.locator('button.st-review-pin').waitFor();
+    await addFromBar(page);
+    const heading = page.frameLocator('.published-page').locator('h1');
+    await heading.evaluate(node => {
+      node.textContent = 'Pages et h2a — exiger ou non la clé d’accès pour Pages et le client h2a sur téléphone';
+    });
+    const press = hasTouch ? 'tap' : 'click';
+    await heading[press]();
+    const confirm = page.getByRole('button', { name: 'Commenter', exact: true });
+    await confirm.waitFor();
+    await page.evaluate(() => document.fonts.ready);
+    const naturalWidth = (await confirm.boundingBox())!.width;
+    for (const width of [320, 360, 430, 390]) {
+      await page.setViewportSize({ width, height: 844 });
+      const layout = await confirm.evaluate(button => {
+        const range = document.createRange();
+        range.selectNodeContents(button);
+        const name = button.previousElementSibling!;
+        const { width, right } = button.getBoundingClientRect();
+        return { lines: range.getClientRects().length, width, fits: right <= innerWidth,
+          clipped: name.scrollHeight > name.clientHeight,
+          visibleLines: name.clientHeight / parseFloat(getComputedStyle(name).lineHeight) };
+      });
+      assert.equal(layout.lines, 1);
+      assert.equal(layout.width, naturalWidth);
+      assert.equal(layout.visibleLines, 2);
+      assert.ok(layout.fits && layout.clipped, JSON.stringify(layout));
+    }
+    await confirm[press]();
+    await page.getByRole('textbox').waitFor();
+    assert.equal(await page.getByText('Ctrl + Entrée', { exact: true }).isVisible(), !hasTouch);
+  }
 });
 
 test('phone selection keeps a compact sheet until confirmation and supports repeated taps', async t => {
@@ -2049,6 +2146,7 @@ test('a drawing that only grazes empty cell padding excludes that cell', async t
   const draft = page.getByRole('dialog',{name:'Nouveau commentaire'});
   await draft.locator('summary').click();
   const checked = draft.locator('input:checked');
+  await checked.first().waitFor();
   assert.equal(await checked.count(),1);
   assert.match(await checked.evaluate(node => node.closest('label')!.innerText),/Desktop \/ Reply/);
 });

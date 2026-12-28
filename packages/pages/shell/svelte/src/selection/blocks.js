@@ -5,8 +5,18 @@ export function parent(node){
 }
 
 export function labelOf(node){
-  return (node.innerText || node.getAttribute('alt') || node.getAttribute('aria-label') ||
-    node.textContent || '').replace(/\s+/g,' ').trim()
+  // innerText on a table or article can flatten megabytes on a pointer event.
+  const explicit=node.getAttribute('alt') || node.getAttribute('aria-label') ||
+    (node.localName==='iframe' && node.title)
+  const walker=node.ownerDocument.createTreeWalker(node,5)
+  let text=''
+  if(walker) for(let i=0;i<48 && text.length<320;i++){
+    const child=walker.nextNode()
+    if(!child) break
+    if(child.nodeType===3 && !['style','script'].includes(child.parentElement.localName))
+      text+=child.substringData(0,320-text.length)
+  }
+  return (text.trim() || explicit || '').slice(0,320).replace(/\s+/g,' ').trim()
 }
 
 export function boxOf(node,origin){
@@ -22,6 +32,7 @@ export function bounds(boxes){
 
 export function pathOf(root,node,positions){
   const parts=[]
+  let ordered=false
   while(node && node!==root){
     const tag=node.localName
     if(node.id){
@@ -32,17 +43,34 @@ export function pathOf(root,node,positions){
       node=host
       continue
     }
+    const container=node.parentNode
+    if(container.childElementCount>128) ordered=true
     let index=positions?.get(node)
+    if(!index && tag==='tr' && node.sectionRowIndex>=0) index=node.sectionRowIndex+1
     if(!index){
       index=1
       for(let prev=node.previousElementSibling;prev;prev=prev.previousElementSibling)
         if(prev.localName===tag) index++
+      positions?.set(node,index)
     }
     parts.unshift(tag+':nth-of-type('+index+')')
     if(node.parentNode.host) parts.unshift('>>>')
     node=node.parentElement || node.parentNode.host
   }
-  return parts.join(' > ').replaceAll(' > >>> > ',' >>> ') || ':scope'
+  const path=parts.join(' > ').replaceAll(' > >>> > ',' >>> ') || ':scope'
+  // Deep generated trees often repeat the same wrapper hundreds of times.
+  // This path is opaque to the resolver. Never use it as a CSS selector.
+  if(path.length>740){
+    const compact=[]
+    for(let i=0;i<parts.length;){
+      let j=i+1
+      while(parts[j]===parts[i]) j++
+      compact.push((j-i>1?(j-i)+'*':'')+parts[i].replace(/:nth-of-type\((\d+)\)$/,'/$1'))
+      i=j
+    }
+    return ':scope > '+compact.join('>')
+  }
+  return ordered ? ':scope > '+path : path
 }
 
 // Logical positions, including holes left by rowspans. A grouped header can
@@ -81,7 +109,7 @@ export function tableGrid(table,check=()=>{}){
   return cells
 }
 
-function roleOf(node,children,root){
+export function roleOf(node,children,root){
   const role=node.getAttribute('role')
   if(role && !['none','presentation','main','document'].includes(role)) return role
   const tag=node.localName
@@ -89,10 +117,13 @@ function roleOf(node,children,root){
   const semantic={td:'cell',th:node.scope==='row'?'rowheader':'columnheader',tr:'row',
     p:'paragraph',li:'listitem',ul:'list',ol:'list',a:'link',img:'img',figcaption:'caption',
     article:'card',section:'section',aside:'aside',header:'header',button:'button',figure:'figure',
-    table:'table',blockquote:'quote',pre:'code',input:'input',video:'video',canvas:'img'}
+    table:'table',blockquote:'quote',pre:'code',input:'input',video:'video',canvas:'img',svg:'img',iframe:'img'}
   if(semantic[tag]) return semantic[tag]
   if(tag!=='div' && !tag.includes('-')) return
-  const own=[...node.childNodes].some(n=>n.nodeType===3 && n.data.trim())
+  let own=false, remaining=32
+  for(let n=node.firstChild;n && remaining--;n=n.nextSibling){
+    if(n.nodeType===3 && n.substringData(0,256).trim()){ own=true; break }
+  }
   if(!own && children.length===1){
     const box=node.getBoundingClientRect(), child=children[0].getBoundingClientRect()
     if(['left','top','right','bottom'].every(key=>Math.abs(box[key]-child[key])<=4)) return
@@ -100,80 +131,6 @@ function roleOf(node,children,root){
   if(!own && !children.length) return
   if(!own && root.children.length===1 && node.parentElement===root) return
   return 'group'
-}
-
-export function snapshot(root){
-  // Bound visible content before measuring boxes. The deadline also covers
-  // checking skipped siblings, even if none of them consume the element cap.
-  const skipped=new WeakSet()
-  const positions=new WeakMap()
-  const deadline=performance.now()+24
-  let nodes=0, elements=0, chars=0
-  function check(){
-    if(performance.now()>deadline) throw new RangeError('Snapshot budget')
-  }
-  function count(node,depth){
-    check()
-    if(node.nodeType===1){
-      if(node.hidden || ['script','style','template','noscript'].includes(node.localName)){
-        skipped.add(node)
-        return
-      }
-      const style=node.ownerDocument?.defaultView?.getComputedStyle(node)
-      if(style && (style.display==='none' || style.visibility!=='visible' || style.contentVisibility==='hidden')){
-        skipped.add(node)
-        return
-      }
-    }
-    if(depth>64 || ++nodes>4000) throw new RangeError('Document budget')
-    if(node.nodeType===1 && ++elements>1000) throw new RangeError('Element budget')
-    chars+=node.nodeType===3 ? node.length : (node.id?.length||0)
-    if(chars>500000) throw new RangeError('Text budget')
-    if(node.shadowRoot) count(node.shadowRoot,depth+1)
-    // Count siblings once per snapshot. Even hidden siblings affect nth-of-type.
-    let counts
-    for(let child=node.firstChild;child;child=child.nextSibling){
-      if(child.nodeType===1){
-        counts??=new Map()
-        const index=(counts.get(child.localName)||0)+1
-        counts.set(child.localName,index)
-        positions.set(child,index)
-      }
-      count(child,depth+1)
-    }
-  }
-  try{
-    count(root,0)
-    return measure(root,check,skipped,positions)
-  }catch{
-    // A partial view can make a duplicate look unique.
-    return {root,items:[],byNode:new Map(),origin:{left:0,top:0},limited:true}
-  }
-}
-
-function measure(root,check,skipped,positions){
-  const origin=root.getBoundingClientRect()
-  const items=[], byNode=new Map(), tables=new Map()
-  function visit(node){
-    check()
-    if(skipped.has(node)) return
-    const children=node.localName==='slot'?node.assignedElements({flatten:true}):(node.shadowRoot||node).children
-    const role=roleOf(node,children,root)
-    const box=boxOf(node,origin)
-    if(role && box.width && box.height){
-      const item={node,role,box,text:labelOf(node),path:pathOf(root,node,positions),id:node.id}
-      if(role==='table' && node.rows) tables.set(node,tableGrid(node,check))
-      const table=node.closest('table')
-      const cell=tables.get(table)?.get(node)
-      if(cell) item.table={...cell,path:pathOf(root,table,positions)}
-      items.push(item)
-      byNode.set(node,item)
-    }
-    if(role!=='img' && role!=='button') for(const child of children) visit(child)
-  }
-  for(const child of (root.shadowRoot||root).children) visit(child)
-  check()
-  return {root,items,byNode,origin}
 }
 
 // A caret can snap to a nearby line even in empty padding. Check the
@@ -233,6 +190,12 @@ export function descriptor({id,role,text,path,table}){
 export function resolveItem(view,saved){
   const matches=view.items.filter(item=>{
     if(saved.role!=='column' && item.role!==saved.role) return false
+    if(item.path.startsWith(':scope > ') || saved.path.startsWith(':scope > ')){
+      if(item.path!==saved.path || item.id!==saved.id) return false
+      if(saved.role==='column') return !!item.table && item.table.column===saved.table?.column
+      return item.text===saved.text && item.table?.rowHeader===saved.table?.rowHeader &&
+        item.table?.columnHeader===saved.table?.columnHeader
+    }
     if(saved.id && saved.role!=='column') return item.id===saved.id
     const t=saved.table, next=item.table
     if(t){
@@ -246,6 +209,7 @@ export function resolveItem(view,saved){
       if(t.rowHeader!==next.rowHeader) return false
       if(t.rowHeader && t.columnHeader) return true
     }
+    if(!saved.text && saved.role==='img') return !item.text && item.path===saved.path
     return item.text===saved.text && !!saved.text
   })
   if(matches.length!==1) return
