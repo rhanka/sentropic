@@ -42,7 +42,10 @@
     selected?.scrollIntoView?.({ block: 'nearest' });
   }
   $effect(() => {
-    if (open && (locked || openedAt !== revision)) close();
+    if (open && (locked || openedAt !== revision)) {
+      if (list?.contains(list.ownerDocument.activeElement)) close();
+      else open = false;
+    }
   });
   function keyboard(event: KeyboardEvent) {
     if (event.defaultPrevented || event.isComposing) return;

@@ -7,6 +7,7 @@ export interface Screen {
   status: 'loading' | 'pending' | 'ready' | 'busy' | 'inspect' | 'unavailable' | Outcome['status'];
   reason?: Refusal;
   selection?: Ready;
+  retained?: Ready['current'];
   warning?: Warning;
   locked: boolean;
   inspect: boolean;
@@ -52,6 +53,8 @@ export function claudePicker({ sid, fetcher, source, terminal, context, render }
     const state = feed.state;
     const locked = !!(pending || acquiring || !allowed());
     const selection = recover ? undefined : pending ? pending.before : feed.selection;
+    const retained = !recover && !selection && outcome?.status === 'refused' &&
+      state?.availability === 'ready' && state.expiresAtMs > Date.now() ? state.current : undefined;
     if (locked || !selection || warning && (warning.revision !== selection.revision ||
         !selection.choices.some(row => row.id === warning?.target.id && row.name === warning.target.name))) warning = undefined;
     const inspect = state?.availability === 'inspect' || state?.availability === 'ready' && (!selection ||
@@ -62,7 +65,7 @@ export function claudePicker({ sid, fetcher, source, terminal, context, render }
       (feed.loading ? 'loading' : reason ? 'busy' : selection ? 'ready' : inspect ? 'inspect' : 'unavailable');
     const revision = selection?.revision;
     const view = feed.view;
-    render({ selection, locked, inspect, recover, warning, status,
+    render({ selection, retained, locked, inspect, recover, warning, status,
       reason: !unavailable && outcome?.status === 'refused' ? outcome.reason : reason ?? undefined,
       choose: target => { if (feed.view === view) choose(target, revision); },
     });

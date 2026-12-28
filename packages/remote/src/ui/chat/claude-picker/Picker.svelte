@@ -13,8 +13,9 @@
   let { locale, screen, last }: { locale: Locale; screen: Screen; last?: string } = $props();
   const labels = $derived(words(locale));
   const selection = $derived(screen.selection);
-  const model = $derived(selection?.current.model);
-  const level = $derived(selection?.current.level);
+  const current = $derived(selection?.current ?? screen.retained);
+  const model = $derived(current?.model);
+  const level = $derived(current?.level);
   const alternatives = $derived(selection?.choices.filter(row => row.id !== model?.id)
     .map(row => ({ id: row.id, label: row.name })) ?? []);
   const levels = $derived(selection?.choices.find(row => row.id === model?.id)?.levels ?? []);
@@ -41,21 +42,24 @@
 </script>
 
 <div class="picker" role="group" aria-label={caption} title={caption} tabindex="-1" bind:this={group}>
-  {#if model && selection}
+  {#if model}
     <div class="choices">
       <SettingsMenu label={labels.model} provider={model.provider.key} value={model.id} display={model.name}
         groups={alternatives.length ? [{ provider: model.provider.name, entries: alternatives }] : []}
-        revision={selection.revision} locked={screen.locked} choose={id => screen.choose({ model: id })}/>
-      {#if !levels.length}
+        revision={selection?.revision} locked={screen.locked} choose={id => screen.choose({ model: id })}/>
+      {#if selection && !levels.length}
         <span>{messages['claude.effortOff'][locale]}</span>
       {:else if level}
         <SettingsMenu label={labels.effort} value={level.token} display={effort(level)}
-          groups={[{ entries: levels.map(row => ({ id: row.token, label: effort(row) })) }]}
-          revision={selection.revision} locked={screen.locked} choose={token => screen.choose({ level: token })}/>
+          groups={levels.length ? [{ entries: levels.map(row => ({ id: row.token, label: effort(row) })) }] : []}
+          revision={selection?.revision} locked={screen.locked} choose={token => screen.choose({ level: token })}/>
       {/if}
     </div>
   {/if}
   <div role="status" aria-atomic="true">
+    {#if model && (screen.status === 'inspected' || screen.status === 'applied')}
+      <span class="st-visually-hidden">{caption} · {model.name}{level ? ' · ' + effort(level) : ''}</span>
+    {/if}
     {#if screen.recover}
       {messages['claude.uncertain'][locale]} {messages['claude.menu'][locale]}
     {/if}

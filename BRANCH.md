@@ -68,6 +68,7 @@
   - [x] Record BR02-EXn with rationale, impact and rollback before expanding scope.
 
 ## Feedback Loop
+- [x] Retain the last measured values without stale choices and announce the new values after verification.
 - [x] Keep uncertainty across a cut, ignore retired subscriptions and ensure late refusals cannot erase newer choices.
 - [x] Add the subscription example models and Opus effort stops from the amended trial. Keep live choices entirely feed-driven.
 - [x] Bundle the interactive examples, language choices and theme controls into one offline HTML file.

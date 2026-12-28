@@ -199,6 +199,7 @@ test('a rejected stale revision stays discarded across a control update', async 
   await flush();
   f.source.read(ready(), false);
   assert.equal(f.screen().reason, 'stale');
+  assert.deepEqual(f.screen().retained, ready().current);
   assert.equal(f.screen().selection, undefined);
   assert.equal(f.screen().inspect, true);
   f.source.read(ready(next));
