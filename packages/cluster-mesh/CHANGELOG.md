@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.55.8
+
+- Read the current Claude model and effort of an open session and change them for that session only, from Remote. Saved defaults stay unchanged. The change needs a terminal host that supports guarded writes; other hosts report that it is unavailable.
+- Refuse a change while Claude works, shows a card or a menu, or while a person types. Report a change as applied only after the session transcript and screen prove it.
+- Answer several questions of one Claude request from the phone, with free text and multiple choices, within the time left on the live link.
+
 ## 0.55.7
 
 - Keep the private details of a Claude permission request when the reader renews its lease while the request is being admitted.

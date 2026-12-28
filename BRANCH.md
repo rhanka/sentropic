@@ -1,11 +1,11 @@
-# Fix: Separate live text lease
+# Feature: Claude model choice and full phone answers
 
 ## Objective
-- [x] Keep a Claude permission request and its private details across a reader renewal.
+- [x] Let Remote change the model and effort of an open Claude session, and answer every question of one request.
 
 ## Scope / Guardrails
-- [x] Keep the five interleavings of the first review and the two of the second review closed.
-- [ ] Publish only after the owner approves, after version 0.55.6.
+- [x] Never send a key to a card, a draft or a saved default.
+- [ ] Publish only after the owner approves.
 
 ## Branch Scope Boundaries (MANDATORY)
 - [x] **Allowed Paths (implementation scope)**:
@@ -27,18 +27,19 @@
 - [x] No exception requested.
 
 ## AI Flaky tests
-- [x] No model call. Races use deterministic barriers.
+- [x] No model call. Terminal races use recorded frames and deterministic barriers.
 
 ## Orchestration Mode (AI-selected)
-- [x] **Mono-branch + cherry-pick** — One build lane, one review from another model family.
+- [x] **Mono-branch + cherry-pick** — One build lane, reviews from another model family.
 
 ## UAT Management (in orchestration context)
-- [ ] After installation, check a permission card with its details in Remote on a newly started Claude session.
+- [ ] After installation, change the model and the effort of one reopened Claude session from Remote.
 
 ## Plan / Todo (lot-based)
-- [x] **Lot 1 — Lease**
-  - [x] Cover each reviewed interleaving in `tests/workstation/conversation/live-files.spec.ts`.
-  - [x] Separate consent from renewal in `src/workstation/conversation/live-files.ts`.
-- [ ] **Lot 2 — Release**
-  - [x] Align the release at 0.55.7.
-  - [ ] Pass the third review and the GitHub checks.
+- [x] **Lot 1 — Model and effort**
+  - [x] Read and change them through guarded writes, proven on a real isolated Claude.
+- [x] **Lot 2 — Phone answers**
+  - [x] Send every answer of one request within the live link budget.
+- [ ] **Lot 3 — Release**
+  - [x] Align the release at 0.55.8.
+  - [ ] Pass the GitHub checks.
