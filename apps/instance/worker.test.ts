@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { lstat, readFile, unlink, writeFile } from 'node:fs/promises';
@@ -10,6 +10,26 @@ import { serveWorker } from './worker.ts';
 
 const path = () => '/tmp/' + randomUUID();
 const service = { handler() {}, async ready() { return true; }, stop() {}, async close() {} };
+
+test('SIGTERM exits 1 when worker cleanup stalls past the socket drain and cleanup budget', () => {
+  const child = spawnSync(process.execPath, ['--input-type=module', '-e', `
+    import { mock } from 'node:test';
+    import { serveWorker } from '${new URL('./worker.ts', import.meta.url).href}';
+    mock.timers.enable({ apis: ['setTimeout'] });
+    await serveWorker({ socketPath: process.argv[1], service: {
+      stop() {}, async close() {
+        mock.timers.tick(9_999);
+        console.log('waiting');
+        mock.timers.tick(1);
+        await new Promise(() => {});
+      }
+    } });
+    process.kill(process.pid, 'SIGTERM');
+  `, path()], { encoding: 'utf8', timeout: 3000 });
+  assert.ifError(child.error);
+  assert.equal(child.stdout.trim(), 'waiting');
+  assert.equal(child.status, 1, child.stderr);
+});
 
 test('worker refuses a file and a live socket, sets 0660 and closes once', async t => {
   const socketPath = path();

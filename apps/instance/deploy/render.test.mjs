@@ -78,6 +78,7 @@ for (const tier of ['preprod', 'prod']) test(tier + ' renders the two roles and 
   assert.equal(deployment.metadata.name, 'remote');
   assert.equal(deployment.spec.replicas, 1);
   assert.deepEqual(deployment.spec.strategy, { type: 'Recreate' });
+  assert.equal(deployment.spec.template.spec.terminationGracePeriodSeconds, 30);
   const { containers, volumes } = deployment.spec.template.spec;
   assert.equal(containers.length, 2);
   const volume = name => volumes.find(v => v.name === name);
