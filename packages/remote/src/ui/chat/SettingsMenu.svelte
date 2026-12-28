@@ -5,7 +5,7 @@
   import ModelMark from './ModelMark.svelte';
   import type { SettingOption } from './contract.ts';
 
-  let { label, value, display, groups, choose, model = false, provider, revision, locked = false }: {
+  let { label, value, display, groups, choose, model = false, provider, revision, locked = false, help }: {
     label: string;
     value?: string;
     display: string;
@@ -15,6 +15,7 @@
     provider?: 'anthropic';
     revision?: string;
     locked?: boolean;
+    help?: string;
   } = $props();
   let open = $state(false);
   let openedAt = $state<string>();
@@ -35,6 +36,7 @@
     const options = list?.querySelector<HTMLElement>('[role=listbox]');
     if (options && trigger) {
       options.id = id + '-options';
+      if (help) options.setAttribute('aria-describedby', id + '-help');
       trigger.setAttribute('aria-controls', options.id);
     }
     const selected = list?.querySelector<HTMLElement>('[aria-selected=true]') ?? list?.querySelector<HTMLElement>('[role=option]');
@@ -59,16 +61,17 @@
   }
 </script>
 
-{#snippet caption()}
+{#snippet chevron()}<ChevronDown size={14} aria-hidden="true"/>{/snippet}
+{#snippet caption(inlineChevron = false)}
   {#if provider === 'anthropic' || model}<ModelMark model={provider ?? display}/>{/if}
-  <span>{display}</span>
+  <span>{display}{#if inlineChevron}{@render chevron()}{/if}</span>
 {/snippet}
 {#if choose && groups.length}
   <button type="button" bind:this={trigger} aria-label={label + ' · ' + display} aria-expanded={open}
     class:session={!!revision} aria-disabled={locked || undefined}
     aria-haspopup="listbox" aria-controls={open ? id : undefined} onkeydown={keyboard}
     onclick={() => open ? close() : show()}>
-    {@render caption()}<ChevronDown size={14} aria-hidden="true"/>
+    {@render caption(!!revision)}{#if !revision}{@render chevron()}{/if}
   </button>
   <MenuPopover {trigger} bind:open placement={revision && !provider ? 'top-end' : 'top-start'} {label} onkeydown={keyboard}
     class={revision ? 'remote-setting-menu session-menu' : 'remote-setting-menu'}>
@@ -86,6 +89,7 @@
           </div>
         {/each}
       </SelectableList>
+      {#if help}<div class="help" id={id + '-help'}>{help}</div>{/if}
     </div>
   </MenuPopover>
 {:else}
@@ -100,8 +104,15 @@
   button { background: transparent; border: 0; cursor: pointer; height: 2rem; }
   .session { min-width: 44px; min-height: 44px; height: auto; }
   .session[aria-disabled] { cursor: default; color: var(--st-semantic-text-secondary); }
-  .session span { overflow-wrap: anywhere; white-space: normal; text-align: start; }
-  /* Leave room for Send beside the right-aligned effort trigger even at 320 px. */
+  /* Reserve the arrow's width so it stays on the last line even when the name wraps. */
+  .session span {
+    --arrow-space: calc(14px + .375rem);
+    padding-inline-end: var(--arrow-space); overflow-wrap: anywhere; white-space: normal; text-align: start;
+  }
+  .session span :global(svg) {
+    display: inline-block; vertical-align: middle; margin-inline: .375rem calc(-1 * var(--arrow-space));
+  }
+  .help { padding: .25rem .75rem; font-size: .75rem; color: var(--st-semantic-text-secondary); }
   :global(.session-menu.st-menuPopover) {
     min-width: 0; width: min(15rem, calc(100vw - 5.5rem)); max-width: none;
   }

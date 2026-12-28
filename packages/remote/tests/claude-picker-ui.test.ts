@@ -83,6 +83,7 @@ test('model choices exclude the current row and an observer can decline the rere
     options[0].click();
     await frame();
     assert.match(root.innerText, /Fable 5.2.*whole conversation.*cost more/);
+    assert.ok(root.ownerDocument.activeElement === button(root, 'Cancel'), 'Cancel has initial focus and costs nothing');
   };
   await choose();
   button(root, 'Cancel').click();
@@ -118,4 +119,45 @@ test('all six unavailable states explain the reason in both languages and no eff
   button(root, 'Effort · High').click();
   await flow();
   assert.deepEqual([...root.querySelectorAll('[role=option]')].map(el => el.textContent?.trim()), ['High', 'Max']);
+});
+
+test('choosing Max sends the exact token once and explains the cost in the list and after confirmation', async t => {
+  const { root, claude, site, grant, frame, shell } = await setup(t);
+  const current = ready(undefined, fable, high);
+  claude.read(current, false);
+  button(root, 'Effort · High').click();
+  await frame();
+  assert.match(root.innerText, /Max can use a lot and answer slowly\./);
+  const max = [...root.querySelectorAll<HTMLElement>('[role=option]')].find(row => row.innerText.trim() === 'Max')!;
+  max.click();
+  grant();
+  assert.deepEqual(site.asked('changes').map(call => call.body), [{ revision: current.revision, level: 'max' }]);
+  assert.ok(button(root, 'Effort · High'));
+  const orderId = site.asked('changes')[0].headers.get('Idempotency-Key')!;
+  const updated = ready('DDDDDDDDDDDDDDDDDDDDDA', fable, { token: 'max', label: 'Max' });
+  claude.read(updated);
+  claude.result({ orderId, disposition: 'applied', revision: updated.revision, current: updated.current });
+  root.ownerDocument.documentElement.lang = 'fr';
+  shell.localize();
+  assert.ok(button(root, 'Effort · Max'));
+  assert.match(root.innerText, /Max peut consommer beaucoup et répondre lentement\./);
+});
+
+test('an unknown refusal gives no invented explanation in either language', async t => {
+  const { root, claude, site, grant, frame, shell } = await setup(t);
+  site.next.writes.push(Response.json({ reason: 'unsupported' }, { status: 409 }));
+  claude.read(ready(), false);
+  button(root, 'Effort · Medium').click();
+  await frame();
+  root.querySelectorAll<HTMLElement>('[role=option]')[1].click();
+  grant();
+  await flow();
+  await frame();
+  const status = root.querySelector<HTMLElement>('.picker [role=status]')!;
+  assert.equal(status.innerText.trim(), 'Change refused, reason unknown');
+  root.ownerDocument.documentElement.lang = 'fr';
+  shell.localize();
+  await frame();
+  assert.equal(status.innerText.trim(), 'Modification refusée, raison inconnue');
+  assert.equal(site.asked('changes').length, 1);
 });

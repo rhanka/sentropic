@@ -19,6 +19,7 @@
   const alternatives = $derived(selection?.choices.filter(row => row.id !== model?.id)
     .map(row => ({ id: row.id, label: row.name })) ?? []);
   const levels = $derived(selection?.choices.find(row => row.id === model?.id)?.levels ?? []);
+  const maxHelp = $derived(messages['claude.maxHelp'][locale]);
   const caption = $derived(messages['claude.session'][locale]);
   function effort(item: Level) {
     switch (item.token) {
@@ -51,10 +52,12 @@
         <span>{messages['claude.effortOff'][locale]}</span>
       {:else if level}
         <SettingsMenu label={labels.effort} value={level.token} display={effort(level)}
+          help={level.token !== 'max' && levels.some(row => row.token === 'max') ? maxHelp : undefined}
           groups={levels.length ? [{ entries: levels.map(row => ({ id: row.token, label: effort(row) })) }] : []}
           revision={selection?.revision} locked={screen.locked} choose={token => screen.choose({ level: token })}/>
       {/if}
     </div>
+    {#if level?.token === 'max'}<div class="help">{maxHelp}</div>{/if}
   {/if}
   <div role="status" aria-atomic="true">
     {#if model && (screen.status === 'inspected' || screen.status === 'applied')}
@@ -66,6 +69,8 @@
     {#if screen.status === 'unavailable'}
       <strong>{messages['claude.unavailable'][locale]}</strong>
       {#if !screen.reason}{messages['claude.noReply'][locale]}{/if}
+    {:else if screen.status === 'refused' && !screen.reason}
+      {messages['claude.unknownReason'][locale]}
     {:else if screen.status !== 'ready' && screen.status !== 'inspect' && screen.status !== 'busy' && screen.status !== 'uncertain'}
       {messages[`claude.${screen.status}`][locale]}
     {/if}
@@ -93,12 +98,9 @@
 <style>
   .picker { flex: 1; min-width: 0; padding-inline: .25rem; font-size: .6875rem; overflow-wrap: anywhere; }
   .choices, .inspect, .last { display: flex; align-items: center; gap: .375rem; }
-  .choices { justify-content: space-between; }
-  .choices :global(button:first-child) { flex: 1; }
-  .choices :global(button:first-child > span) { flex: 1; }
-  .choices :global(button:last-child) { flex: none; max-width: 45%; }
-  .choices :global(button:only-child) { max-width: 100%; }
-  .last, .inspect { color: var(--st-semantic-text-secondary); }
+  .choices :global(.session:not(:first-child)) { flex: none; max-width: 45%; }
+  .last, .inspect, .help { color: var(--st-semantic-text-secondary); }
+  .help { padding: 0 .25rem .25rem; }
   .last { padding-inline: .25rem; white-space: nowrap; }
   .last :global(svg) { flex: none; }
   .last span { overflow: hidden; text-overflow: ellipsis; }

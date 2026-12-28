@@ -36,7 +36,7 @@ export function example(root: HTMLElement, scene: string, french: boolean) {
     { eventType: 'done', streamId: 'turn', sequence: 3, data: { finishReason: 'stop' } },
   ] };
 
-  const opus = { ...sonnet, name: 'Opus 5.6' };
+  const opus = { ...sonnet, name: scene === 'long' ? 'Claude Opus 5.6 (extended context window, 1M)' : 'Opus 5.6' };
   const haiku = { ...sonnet, name: 'Haiku 5.5' };
   const id = () => btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(16))))
     .replaceAll('/', '_').replaceAll('+', '-').slice(0, 22);
@@ -48,7 +48,7 @@ export function example(root: HTMLElement, scene: string, french: boolean) {
     ].map(row => ({ ...row, id: id() }));
     return { ...ready(id()), choices, current: { model: { ...model, id: choices.find(row => row.name === model.name)!.id }, level } };
   }
-  const initial = scene === 'fable' ? fable : scene === 'opus' ? opus : scene === 'empty' ? haiku : sonnet;
+  const initial = scene === 'fable' ? fable : scene === 'opus' || scene === 'long' ? opus : scene === 'empty' ? haiku : sonnet;
   let state = measure(initial, initial === fable ? high : scene === 'unknown' || initial === haiku ? null : medium);
   const fetcher: typeof fetch = async (url, init) => {
     if (!String(url).endsWith('/changes')) return site.fetch(url, init);
@@ -74,7 +74,7 @@ export function example(root: HTMLElement, scene: string, french: boolean) {
   };
   shell.openConversation({
     terminal: session, sid: address.sid, fetcher, draft: { text: '' }, agent: () => 'Claude',
-    metadata: () => ({ title: french ? 'Relecture sur téléphone' : 'Phone review', model: 'Opus 4.6' }),
+    metadata: () => ({ title: french ? 'Relecture sur téléphone' : 'Phone review', model: initial === opus ? sonnet.name : opus.name }),
     waiting: () => false, panes() {},
     claude: scene === 'absent' ? undefined : source,
   });

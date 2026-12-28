@@ -406,6 +406,7 @@ export const messages = {
   'claude.applied': { en: 'Change applied.', fr: 'Modification appliquée.' },
   'claude.inspected': { en: 'Choices verified.', fr: 'Choix vérifiés.' },
   'claude.refused': { en: 'Change refused.', fr: 'Modification refusée.' },
+  'claude.unknownReason': { en: 'Change refused, reason unknown', fr: 'Modification refusée, raison inconnue' },
   'claude.uncertain': { en: 'Couldn’t verify the change.', fr: 'Impossible de vérifier la modification.' },
   'claude.check': { en: 'Check again', fr: 'Vérifier à nouveau' },
   'claude.menu': {
@@ -428,6 +429,10 @@ export const messages = {
   'claude.high': { en: 'High', fr: 'Élevé' },
   'claude.xhigh': { en: 'Very high', fr: 'Très élevé' },
   'claude.max': { en: 'Max', fr: 'Max' },
+  'claude.maxHelp': {
+    en: 'Max can use a lot and answer slowly.',
+    fr: 'Max peut consommer beaucoup et répondre lentement.',
+  },
   'claude.route': { en: 'This session uses a gateway.', fr: 'Cette session passe par une passerelle.' },
   'claude.tool': {
     en: 'This session uses a tool other than Claude Code.',

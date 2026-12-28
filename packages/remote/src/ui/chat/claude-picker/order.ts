@@ -2,7 +2,7 @@ import { requestOptions, sessionPath } from '../reader.ts';
 import type { Action, Final, Ready, Refusal, Success } from './contract.ts';
 
 export type Target = { inspect: true } | { model: string } | { level: string };
-export type Outcome = { status: 'applied' | 'inspected' | 'uncertain' } | { status: 'refused'; reason: Refusal };
+export type Outcome = { status: 'applied' | 'inspected' | 'uncertain' } | { status: 'refused'; reason: Refusal | undefined };
 
 export function permits(selection: Ready | undefined, target: Target) {
   if ('inspect' in target) return true;
@@ -18,13 +18,12 @@ const refusals: Refusal[] = [
   'recent-human', 'unsafe-screen', 'not-controller', 'revoked', 'deadline', 'stale', 'conflict',
   'unchanged', 'reread-required', 'timeout',
 ];
-function refusal(reason: Refusal): Refusal {
-  if (refusals.includes(reason)) return reason;
-  switch (String(reason)) {
+function refusal(reason: unknown): Refusal | undefined {
+  switch (reason) {
     case 'not-ready': case 'capacity': case 'in-progress': return 'busy';
     case 'reacquire-control': return 'not-controller';
     case 'view': case 'stale-view': case 'feed-unavailable': case 'unavailable': return 'stale';
-    default: return 'revoked';
+    default: return refusals.find(key => key === reason);
   }
 }
 

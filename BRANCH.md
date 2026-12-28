@@ -68,6 +68,7 @@
   - [x] Record BR02-EXn with rationale, impact and rollback before expanding scope.
 
 ## Feedback Loop
+- [x] Keep Claude arrows beside wrapped names, focus Cancel, explain Max and unknown refusals. Check the exact Max order and compare the unextended composer at 390 and 1440 px.
 - [x] Clear an earlier refusal on a new list or block, explain discovery silence and keep unsupported effort null in the example.
 - [x] Retain the last measured values without stale choices and announce the new values after verification.
 - [x] Keep uncertainty across a cut, ignore retired subscriptions and ensure late refusals cannot erase newer choices.
