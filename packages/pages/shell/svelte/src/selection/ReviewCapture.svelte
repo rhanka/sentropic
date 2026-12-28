@@ -23,7 +23,6 @@
     children: Snippet<[CommentLayerFrameSource | null, Snippet]>;
   } = $props();
   let port = $state.raw<SelectionPort>();
-  let enhanced = $state.raw<CommentLayerFrameSource>();
   let tool = $state<Tool>();
   let pick = $state.raw<Pick>();
   let editor = $state<ReturnType<typeof Draft>>();
@@ -41,6 +40,16 @@
   });
   const threads = $derived(groupCommentsIntoThreads(comments));
   const attached = $derived(threads.filter(row => row.anchor?.t === 'element' && row.sectionKey));
+  // Filter the very first watch, including when the companion never answers.
+  // The block agent can resolve a fallback key before a selection is verified.
+  const geometry = $derived.by(() => {
+    if (!source || !frame || source.getPhase() !== 'bound') return;
+    return geometrySource(source,{reveal:(index,fraction)=>port?.reveal(index,fraction)},frame,handle => {
+      const row = attached[handle];
+      return row && anchors.get(row.threadId);
+    });
+  });
+  const enhanced = $derived(geometry?.source);
   let hoveredId = $state<string>();
   const selectedId = $derived(hoveredId ?? (panelOpen ? activeId : null));
   const active = $derived(selectedId ? anchors.get(selectedId) : undefined);
@@ -83,26 +92,28 @@
     return anchor ? {anchor, limited, missing: !!port && !pending && !limited && !locate(items,anchor)} : undefined;
   });
   $effect(() => {
-    const base = source, node = frame;
-    if (!base || !node || base.getPhase() !== 'bound') return;
+    if (pageOnly && !port) geometry?.update([],false);
+  });
+  $effect(() => {
+    const base = source, node = frame, layer = geometry;
+    if (!base || !node || !layer) return;
     const leave = () => { hover = undefined; };
     node.addEventListener('pointerleave',leave);
     const connection = selectionPort(node,origin,base.release,message => {
       if (base.getPhase() !== 'bound') return;
       if (message.type === 'ready') {
         port = connection;
-        enhanced = geometry.source;
         onReady();
       } else if (message.type === 'pending') {
         pending = true;
         items = [];
-        geometry.update(items,true);
+        layer.update(items,true);
       } else if (message.type === 'view') {
         pending = false;
         items = message.items;
         limited = message.limited;
         if (limited) hover = undefined;
-        geometry.update(items,limited);
+        layer.update(items,limited);
       } else if (canWrite && tool) {
         if (message.type === 'limited') {
           hover = undefined;
@@ -120,15 +131,10 @@
         }
       }
     });
-    // CommentLayer numbers attached threads in order, skipping non-element anchors.
-    const geometry = geometrySource(base,connection,node,handle => {
-      const row = attached[handle];
-      return row && anchors.get(row.threadId);
-    });
     return () => {
       node.removeEventListener('pointerleave',leave);
       connection.close();
-      port = enhanced = tool = pick = hover = undefined;
+      port = tool = pick = hover = undefined;
       items = [];
       pending = true;
       limited = false;
