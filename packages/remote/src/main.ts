@@ -1323,7 +1323,7 @@ export function createRemoteService(options: RemoteOptions, dependencies: Remote
     origin: options.base.publicOrigin, meshId: options.base.meshId, tenantId: options.tenantId,
   });
   return {
-    module: broker.host.module,
+    module: broker.host.module, probe: broker.host.probe,
     authority: { context: ports.context, receiptPort: ports.receipts },
     state: broker.state, activate: broker.activate, stop: broker.stop, close: broker.close,
   };
