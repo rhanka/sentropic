@@ -10,8 +10,8 @@ Inputs:
 - .tmp/engage/cluster-mesh-shared-core-owner-feedback-r6.json
 - .tmp/engage/cluster-mesh-shared-core-r7-fable.md
 - .tmp/engage/cluster-mesh-shared-core-r7-sol.md
-- h2a evidence: packages/h2a/src/envelope.ts, packages/h2a/src/signature.ts, docs/specs/2026-08-15-SPEC_STUDY_memory-core-engram-max.md, scratchpad/2026-08-15-DECISION-DOSSIER-agent-memory-core.md, and scratchpad/reviews/memory-core-engram-max-architecture.md
-- Engram evidence: spec/SPEC_EVOL_AGENT_MEMORY_SUBSTRATE.md
+- h2a evidence: packages/h2a/src/envelope.ts, packages/h2a/src/signature.ts, docs/specs/2026-08-15-SPEC_STUDY_memory-core-graphify-max.md, scratchpad/2026-08-15-DECISION-DOSSIER-agent-memory-core.md, and scratchpad/reviews/memory-core-graphify-max-architecture.md
+- Graphify evidence: spec/SPEC_EVOL_AGENT_MEMORY_SUBSTRATE.md
 
 ## 1. Architectural thesis
 
@@ -21,7 +21,7 @@ cluster-mesh is the mandatory shared execution and coordination core for h2a and
 
 **Authoring boundary — packages.** MCP wire/platform/session/consent/enrollment/secret semantics and the MCP-to-neutral-invocation adapter are authored by the Sentropic MCP library, specifically @sentropic/mcp-platform with @sentropic/mcp-auth; cluster-mesh neither reimplements nor privately authors those semantics (.tmp/engage/cluster-mesh-shared-core-r7-fable.md:28-43; .tmp/engage/cluster-mesh-shared-core-r7-sol.md:216-224).
 
-The same separation applies elsewhere: LLM Mesh authors model-account enrollment and routing, Engram authors memory, h2a authors coordination/Track/Focus/local execution, and the hosts only compose provider-authored adapters with the neutral core. Runtime dependence on cluster-mesh is universal; compile-time dependence by the core on provider implementations is forbidden.
+The same separation applies elsewhere: LLM Mesh authors model-account enrollment and routing, Graphify authors memory, h2a authors coordination/Track/Focus/local execution, and the hosts only compose provider-authored adapters with the neutral core. Runtime dependence on cluster-mesh is universal; compile-time dependence by the core on provider implementations is forbidden.
 
 ## 2. Evidence baseline
 
@@ -31,8 +31,8 @@ The same separation applies elsewhere: LLM Mesh authors model-account enrollment
 | MCP | @sentropic/mcp-platform already owns provider, consent, enrollment, session, authorization, durable-call, and store contracts; current stores remain mock-grade, and the application still has a direct connector-host route (.tmp/engage/cluster-mesh-shared-core-r7-sol.md:50-54). | The MCP library authors native ingress and provider bindings; all semantic effects cross cluster-mesh; durable ports and bypass removal remain transition gates. |
 | h2a MCP lifecycle | h2a central-auto is a local process-lifecycle concern, while the Sentropic MCP library is the connector/platform concern; mcp-auth becomes the authorization seam when ingress exceeds loopback-only use (.tmp/engage/cluster-mesh-shared-core-r7-fable.md:45-51). | Keep lifecycle in an h2a host adapter; mount provider-authored ingress; never create a second MCP contract in the host. |
 | Sessions and streaming | The app has durable ordered stream storage and replay; h2a remote commands/events are currently live and mostly in memory, without the shared transaction model described here (.tmp/engage/cluster-mesh-shared-core-r7-sol.md:55-58,60-70). | Preserve local-only authority locally; make the app ledger authoritative for app-managed remote control; add fenced adoption, outbox/inbox, producer cursors, and commit-before-display. |
-| h2a↔Engram memory | The owner fixed M2=B · M3=B · M4=B · M5=C · M6=B · M7=B, retained F1/F2/F3, and directed maximum Engram reuse with no bespoke h2a memory engine (/home/antoinefa/src/h2a/scratchpad/2026-08-15-DECISION-DOSSIER-agent-memory-core.md:691-700). | D8 starts from this design; cluster-mesh wraps the provider invocation and supplies verified context, but authors no memory semantics. |
-| Engram readiness | engram-memory is a committed design whose implementation is blocked until the named realization and exit gates pass; its neutral package boundary and deployment modes are normative design, not current availability (/home/antoinefa/src/engram/spec/SPEC_EVOL_AGENT_MEMORY_SUBSTRATE.md:1-20,34-59,1148-1181). | Reuse the designed ports and ownership split; gate activation and prohibit a substitute cluster-mesh memory store. |
+| h2a↔Graphify memory | The owner fixed M2=B · M3=B · M4=B · M5=C · M6=B · M7=B, retained F1/F2/F3, and directed maximum Graphify reuse with no bespoke h2a memory engine (/home/antoinefa/src/h2a/scratchpad/2026-08-15-DECISION-DOSSIER-agent-memory-core.md:691-700). | D8 starts from this design; cluster-mesh wraps the provider invocation and supplies verified context, but authors no memory semantics. |
+| Graphify readiness | graphify-memory is a committed design whose implementation is blocked until the named realization and exit gates pass; its neutral package boundary and deployment modes are normative design, not current availability (/home/antoinefa/src/graphify/spec/SPEC_EVOL_AGENT_MEMORY_SUBSTRATE.md:1-20,34-59,1148-1181). | Reuse the designed ports and ownership split; gate activation and prohibit a substitute cluster-mesh memory store. |
 | Signed h2a envelopes | h2a signs the full envelope view except the signatures array and verifies Ed25519 signatures, but actor-role validation only checks membership in the role vocabulary; the signature container carries by, alg, and signature value (/home/antoinefa/src/h2a/packages/h2a/src/envelope.ts:27-38,52-102; /home/antoinefa/src/h2a/packages/h2a/src/signature.ts:6-19). | Reuse canonical signing and verify-before-act evidence, but add authority-signed mandate proof, key binding/status, durable replay, action-time revocation, and a decided confidentiality profile. |
 | LLM enrollment | LLM Mesh owns enrollment contracts and local keyring semantics, while the app has a separate account implementation today (.tmp/engage/cluster-mesh-shared-core-r7-sol.md:57-58). | Converge on one LLM Mesh account authority, one non-secret shared descriptor, and one physical credential custodian per custody epoch. |
 | Architecture rendering | The owner requires a design-system component plus a Focus skill, rejects off-DS rounded cards, and defers the deeper renderer decision to h2a/Focus (.tmp/engage/cluster-mesh-shared-core-owner-feedback-r6.json:25-27). | D9 is provisional C only; rendering becomes DS-owned and the renderer study stays outside this dossier. |
@@ -85,7 +85,7 @@ Core stopping rule: if a behavior can evolve without knowing workspace isolation
 | Sentropic identity/workspace | [F] OAuth/OIDC authentication, mandates, grants, product workspaces | oauth/auth providers; workspace service; product SQL; mandate/revocation/status stores |
 | Sentropic MCP library | [F] native MCP ingress, protocol/session semantics, connector catalog, visibility, consent, enrollment, elicitation, durable calls, proxying | @sentropic/mcp-platform; @sentropic/mcp-auth; connector host/broker seam; concrete connector adapters; SQLite/server SQL; secret-provider handles |
 | LLM, agents, workflows | [F] account enrollment, custody-aware routing, generation, turns, tools, workflows | LLM Mesh; LLM Gateway; provider adapters; agent/chat runtime; Flow; local keyring or managed secret store; checkpoints/queues |
-| Engram memory | [F] capture, canonical lifecycle, admission, ranking, projections, final revalidation | designed engram-memory provider; AuthorizationPort; ActivityEvidenceSource; CanonicalMemoryStorePort; local SQLite or parity-gated managed Postgres; rebuildable graph/vector projections |
+| Graphify memory | [F] capture, canonical lifecycle, admission, ranking, projections, final revalidation | designed graphify-memory provider; AuthorizationPort; ActivityEvidenceSource; CanonicalMemoryStorePort; local SQLite or parity-gated managed Postgres; rebuildable graph/vector projections |
 
 ## 4. Two visual dimensions for D6/D11
 
@@ -117,7 +117,7 @@ MCP deployment: h2a local server or Sentropic API mounts the adapter
 MCP execution: every operation is wrapped by cluster-mesh
 ~~~
 
-Provider libraries do not import application internals. The neutral core does not import MCP tool schemas, provider tokens, Engram DTOs, h2a registry formats, terminal drivers, or application database drivers.
+Provider libraries do not import application internals. The neutral core does not import MCP tool schemas, provider tokens, Graphify DTOs, h2a registry formats, terminal drivers, or application database drivers.
 
 ### MCP invocation and binding schema
 
@@ -144,9 +144,9 @@ The schema resolves D6 and is part of D11, not a detached appendix. It reflects 
 
 | View | Level 1 — experiences | Level 2 — shared core | Level 3 — provider/data authority |
 |---|---|---|---|
-| Current | h2a, the app, MCP, and native clients use several separate direct paths. | cluster-mesh serves its current narrow seam; the universal invocation gateway is not current. | h2a files/terminal, direct app MCP/LLM paths, product SQL, and current Engram code retain their authorities. |
+| Current | h2a, the app, MCP, and native clients use several separate direct paths. | cluster-mesh serves its current narrow seam; the universal invocation gateway is not current. | h2a files/terminal, direct app MCP/LLM paths, product SQL, and current Graphify code retain their authorities. |
 | Transition | Each capability slice moves behind a provider-authored adapter and the gateway; the old write/effect path is fenced and then removed. | Gateway contracts, receipts, outbox, binding revisions, authority homes, and epochs activate incrementally. | Existing providers and stores remain semantic owners; durable migrations never create a second active writer or secret copy. |
-| Target | All entry points invoke shared contracts; h2a and the app share connector/account visibility and custody-aware use. | One workspace-scoped gateway admits, authorizes, correlates, deduplicates, audits, and receipts every invocation. | MCP Platform, LLM Mesh, Engram, h2a/Track/Focus, identity, agents, and workflows keep their domain semantics and authoritative data. |
+| Target | All entry points invoke shared contracts; h2a and the app share connector/account visibility and custody-aware use. | One workspace-scoped gateway admits, authorizes, correlates, deduplicates, audits, and receipts every invocation. | MCP Platform, LLM Mesh, Graphify, h2a/Track/Focus, identity, agents, and workflows keep their domain semantics and authoritative data. |
 
 The current view must visibly show bypasses and incomplete capabilities; it may not depict the target core as already mandatory (.tmp/engage/cluster-mesh-shared-core-r7-sol.md:648-672).
 
@@ -188,19 +188,19 @@ The transaction rules are:
 
 This reconciles the app's existing durable stream/replay primitive with the required PC execution spool and explicitly assigns the transaction owner in each mode (.tmp/engage/cluster-mesh-shared-core-r7-sol.md:280-376).
 
-## 7. D8 memory: existing h2a↔Engram design is the starting point
+## 7. D8 memory: existing h2a↔Graphify design is the starting point
 
-D8 is not a new snapshot/log/rebuild choice. The owner-resolved memory vector, fixed baselines, and Engram-max directive are the mandatory starting point (/home/antoinefa/src/h2a/scratchpad/2026-08-15-DECISION-DOSSIER-agent-memory-core.md:691-700). The reviewed h2a study places configuration and verified scope on the h2a side, ranking and projections on Engram, and final canonical revalidation on the memory store (/home/antoinefa/src/h2a/docs/specs/2026-08-15-SPEC_STUDY_memory-core-engram-max.md:18-44,80-134,1152-1169). Its independent architecture review returned GO for that design boundary and recall model (/home/antoinefa/src/h2a/scratchpad/reviews/memory-core-engram-max-architecture.md:148-160).
+D8 is not a new snapshot/log/rebuild choice. The owner-resolved memory vector, fixed baselines, and Graphify-max directive are the mandatory starting point (/home/antoinefa/src/h2a/scratchpad/2026-08-15-DECISION-DOSSIER-agent-memory-core.md:691-700). The reviewed h2a study places configuration and verified scope on the h2a side, ranking and projections on Graphify, and final canonical revalidation on the memory store (/home/antoinefa/src/h2a/docs/specs/2026-08-15-SPEC_STUDY_memory-core-graphify-max.md:18-44,80-134,1152-1169). Its independent architecture review returned GO for that design boundary and recall model (/home/antoinefa/src/h2a/scratchpad/reviews/memory-core-graphify-max-architecture.md:148-160).
 
 Target ownership:
 
 | Concern | Owner | Explicit non-owner |
 |---|---|---|
-| Episode capture, lifecycle, admission, recall, ranking, graph/vector projections, final revalidation, memory receipts | designed engram-memory provider | cluster-mesh and h2a |
-| Coordination/activity evidence production | h2a/Track integration adapter | Engram engine |
-| Verified workspace/mandate/correlation and generic invocation receipt | cluster-mesh | Engram record semantics |
-| Exact scope authorization and redaction | injected Engram AuthorizationPort | caller-supplied role or scope |
-| Activity ingestion | Engram ActivityEvidenceSource implemented by an external adapter | direct Engram parsing of h2a/Track files |
+| Episode capture, lifecycle, admission, recall, ranking, graph/vector projections, final revalidation, memory receipts | designed graphify-memory provider | cluster-mesh and h2a |
+| Coordination/activity evidence production | h2a/Track integration adapter | Graphify engine |
+| Verified workspace/mandate/correlation and generic invocation receipt | cluster-mesh | Graphify record semantics |
+| Exact scope authorization and redaction | injected Graphify AuthorizationPort | caller-supplied role or scope |
+| Activity ingestion | Graphify ActivityEvidenceSource implemented by an external adapter | direct Graphify parsing of h2a/Track files |
 | Provider configuration and budgets | h2a composition/MemoryFacade boundary | cluster-mesh memory policy |
 
 Integration shape:
@@ -210,12 +210,12 @@ h2a/Track authenticated activity facts
   -> external ActivityEvidenceSource adapter
   -> cluster-mesh wrapped memory capability
        verified workspace/mandate/correlation -> provider binding
-  -> engram-memory
+  -> graphify-memory
        canonical store -> accepted-only ranking/projections -> final revalidation
   -> typed provider receipt -> cluster-mesh correlated invocation receipt
 ~~~
 
-Implementation readiness remains gated. engram-memory is a committed design, not a shipped package; activation waits for its serial realization and mandatory exit gates, including neutral package extraction, public ports, fenced local persistence, managed-store parity, ranking/revalidation, and removal of legacy coupling (/home/antoinefa/src/engram/spec/SPEC_EVOL_AGENT_MEMORY_SUBSTRATE.md:4-5,11-32,1148-1181). cluster-mesh may define provider-neutral fixtures but must not freeze a substitute Engram schema or memory store.
+Implementation readiness remains gated. graphify-memory is a committed design, not a shipped package; activation waits for its serial realization and mandatory exit gates, including neutral package extraction, public ports, fenced local persistence, managed-store parity, ranking/revalidation, and removal of legacy coupling (/home/antoinefa/src/graphify/spec/SPEC_EVOL_AGENT_MEMORY_SUBSTRATE.md:4-5,11-32,1148-1181). cluster-mesh may define provider-neutral fixtures but must not freeze a substitute Graphify schema or memory store.
 
 ## 8. D10 secure agent action — open security profile
 
@@ -299,7 +299,7 @@ Legend: C = client of the shared contract; H/P = host/provider implementation; G
 | MCP connector invocation/proxy | C/G | H/P | H/P | C/G | C/G | C/G |
 | LLM enrollment/binding administration | C/G | H/P | H/P | C/G | — unless dedicated capability | R or explicitly delegated administration |
 | LLM generation via custody route | C/G | H/P when local custodian | H/P when managed custodian | C/G | — unless approved tool | C/G |
-| Engram memory capability | C/G after readiness gate | H/P adapter | C/G | C/G | C/G if projected | C/G |
+| Graphify memory capability | C/G after readiness gate | H/P adapter | C/G | C/G | C/G if projected | C/G |
 
 ## 11. Persistence and serialization matrix
 
@@ -312,7 +312,7 @@ Legend: C = client of the shared contract; H/P = host/provider implementation; G
 | Signed messages/mandates/receipts | security-message provider and issuing authorities | immutable envelopes, durable replay/status refs, keyring outside data store | message/status/replay/receipt tables; external keys | verify original digest and current status immediately before action |
 | MCP connector records/bindings | MCP Platform/connector provider; core owns active generic binding revision only | durable injected MCP stores plus secret refs | provider-owned SQL namespaces plus secret refs | consent/revocation/idempotency; no token copying |
 | LLM account descriptor/binding | LLM Mesh; core owns generic binding revision only | non-secret descriptor + local keyring custodian | non-secret descriptor + managed secret custodian | one custodian per epoch; routed use; fenced transfer |
-| Agent memory | designed engram-memory | fenced canonical SQLite; derived projections | parity-gated canonical Postgres; derived projections | Engram ports/codecs; activation gated; final canonical revalidation |
+| Agent memory | designed graphify-memory | fenced canonical SQLite; derived projections | parity-gated canonical Postgres; derived projections | Graphify ports/codecs; activation gated; final canonical revalidation |
 | Terminal/PTY | h2a terminal provider | endpoint/custody receipt only | locator/lease only | live OS identity and custody revalidated; buffers are not generic core state |
 
 ## 12. Progressive migration and rollback boundaries
@@ -327,7 +327,7 @@ Legend: C = client of the shared contract; H/P = host/provider implementation; G
 | 5. Security profile minimum | No remote actionable command activates until D10 resolves issuer, wire, replay, revocation, and confidentiality minimums with test vectors. | Disable automatic action; retain envelopes for inspection only. |
 | 6. App-managed session ledger | Adoption/detachment epochs, app outbox/ledger, PC inbox/spool, producer cursors, action-time verification, and commit-before-display are proven before app→PC control. | Pause, drain/receipt, fence epoch, and return authority through an explicit transition. |
 | 7. Shared enrollment and custody routing | Publish non-secret descriptors/bindings, map legacy records, select one custodian without moving secrets, route calls to custody, then retire duplicate semantic paths. | Revert binding/custody route by a fenced epoch; keep provider secret in its prior custodian. |
-| 8. Engram memory binding | Bind the existing h2a↔Engram design only after Engram realization and exit gates pass; pin contract digest and cross-repo fixtures. | Disable provider binding; never dual-write a cluster-mesh substitute. |
+| 8. Graphify memory binding | Bind the existing h2a↔Graphify design only after Graphify realization and exit gates pass; pin contract digest and cross-repo fixtures. | Disable provider binding; never dual-write a cluster-mesh substitute. |
 | 9. Hard enforcement and optional federation | Composition, secret-flow, session-authority, and provider conformance gates reject bypass/dual-writer/secret-copy paths; federation remains off until its security/data dossier passes. | Gate off remote provider; local providers continue. |
 
 Every cutover follows inventory → backup/checkpoint → compatible reader/codec → comparison → old-writer fence → final delta → active revision/epoch switch → observation → removal of the superseded path. Rollback means another fenced revision/epoch transition, not concurrent writers.
@@ -343,7 +343,7 @@ Every cutover follows inventory → backup/checkpoint → compatible reader/code
 | D5 | **DECIDED C** — linked principals, short-lived delegated grants, and distinct terminal custody. |
 | D6 | **C direction, rework resolved** — every MCP operation is wrapped; MCP is authored by the Sentropic MCP library. Owner confirmation remains. |
 | D7 | **C direction, rework resolved** — explicit LOCAL_ONLY versus APP_MANAGED transaction ownership, fenced transitions, app-first remote commands, and streaming copy. Owner confirmation remains. |
-| D8 | **Existing design is the starting point; no A/B/C** — Engram activation remains readiness-gated. |
+| D8 | **Existing design is the starting point; no A/B/C** — Graphify activation remains readiness-gated. |
 | D9 | **C provisional** — DS component plus Focus skill, no off-DS rounded cards; deeper renderer choice deferred to a separate h2a/Focus dossier. |
 | D10 | **OPEN** — layered invariants and industry anchors established; issuer/wire/revocation/confidentiality/test-vector profile not yet ratified. |
 | D11 | **C direction, rework resolved** — MCP-platform-authored enrollment/binding and invocation schema embedded in the decision. Owner confirmation remains. |
@@ -370,7 +370,7 @@ The architecture fails review if any of the following becomes false:
 4. One semantic owner, one active writer, one authority home/epoch, and one explicit secret custodian exist for every durable namespace.
 5. LOCAL_ONLY sessions are PC-authoritative; APP_MANAGED sessions are app-ledger-authoritative even with a PC executor; authority moves only through a fenced transition.
 6. App-managed streaming shown as recoverable history is committed in the app ledger before display.
-7. D8 reuses the owner-resolved h2a↔Engram design and remains blocked on Engram readiness; cluster-mesh never becomes a memory engine.
+7. D8 reuses the owner-resolved h2a↔Graphify design and remains blocked on Graphify readiness; cluster-mesh never becomes a memory engine.
 8. An actionable agent message requires authority-signed mandate proof plus sender proof-of-possession, durable replay protection, action-time revocation/status checks, and any required custody lease.
 9. Couriers preserve the original signed envelope and cannot promote delivery to verification or action.
 10. D10 remains open until one versioned industry-anchored profile, its confidentiality classes, revocation/offline rules, and interoperable test vectors are ratified.

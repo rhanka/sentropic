@@ -52,7 +52,7 @@ export function validate(b) {
   assert.equal(registry.dist.integrity, engram.integrity);
   const contractBytes = b.read('neutral-contract-1.0.0.jcs.json');
   assert.equal(contractBytes.length, 4012);
-  const contractDigest = `sha256:${sha256(Buffer.concat([Buffer.from('engram-memory/l3a-module-descriptor/v1\0'), contractBytes]))}`;
+  const contractDigest = `sha256:${sha256(Buffer.concat([Buffer.from('graphify-memory/l3a-module-descriptor/v1\0'), contractBytes]))}`;
   assert.equal(contractDigest, 'sha256:dd0cccbd6e5e29766fbc9c48351ffe58f5b0a3162152f5ff02da0798c3244fee');
   assert.deepEqual(r.requiredProfiles, profileNames);
   assert.deepEqual(r.declaredProfileClaims.map((p) => p.name), profileNames);

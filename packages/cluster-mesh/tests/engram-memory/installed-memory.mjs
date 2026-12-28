@@ -61,7 +61,7 @@ const { canonicalizeMemoryJcs, memoryJcs, MEMORY_DESCRIPTOR, MEMORY_PINNED_PROFI
 const receiptDigest = (kind, value, field = 'receipt_digest') => {
   const body = { ...value };
   delete body[field];
-  return `sha256:${sha256Text(`engram-memory/${kind}/v1\0${canonicalizeMemoryJcs(body)}`)}`;
+  return `sha256:${sha256Text(`graphify-memory/${kind}/v1\0${canonicalizeMemoryJcs(body)}`)}`;
 };
 
 // Host-owned PostgreSQL driver closure: the installed `pg` pool is the

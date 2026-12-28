@@ -11,7 +11,7 @@ export const DEADLINE = '2026-10-27T01:00:00.000Z';
 export const DIGEST = `sha256:${'a'.repeat(64)}` as Digest;
 export const hostReceiptDigest = (kind: string, value: Record<string, unknown>, field = 'receipt_digest'): Digest => {
   const body = { ...value }; delete body[field];
-  return `sha256:${createHash('sha256').update(`engram-memory/${kind}/v1\0`).update(canonicalizeMemoryJcs(body)).digest('hex')}`;
+  return `sha256:${createHash('sha256').update(`graphify-memory/${kind}/v1\0`).update(canonicalizeMemoryJcs(body)).digest('hex')}`;
 };
 export const memoryEngine = (host: MemoryCampaignHost, decision: 'accept' | 'reject' = 'accept') => {
   const scopeRef = 'memory-stage-b-scope';

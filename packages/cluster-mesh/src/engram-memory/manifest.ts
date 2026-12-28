@@ -1,11 +1,11 @@
 // engram-memory semantic manifest: pinned neutral contract bytes, profile
 // digests, codecs, key encodings and index policies covered by the contract
 // digest (binding sections 1.2, 2.2, 3.1, 3.2, 5.3, 6.3). Data-pure.
-// Digest rule: SHA-256 over UTF-8 `engram-memory/l3a-module-descriptor/v1`
+// Digest rule: SHA-256 over UTF-8 `graphify-memory/l3a-module-descriptor/v1`
 // followed by one NUL byte, then `canonicalizeMemoryJcs(manifest)`; rendered
 // as `sha256:` plus hexadecimal. The manifest excludes `contractDigest`
 // itself. Profile rule: SHA-256 over UTF-8
-// `engram-memory/l3a-profile/v1`, NUL, profile name, NUL, version.
+// `graphify-memory/l3a-profile/v1`, NUL, profile name, NUL, version.
 
 import { createHash } from 'node:crypto';
 import { canonicalizeMemoryJcs } from './codec.js';
@@ -29,7 +29,7 @@ export const MEMORY_REQUIRED_PROFILES = Object.freeze([
 
 export const MEMORY_OPTIONAL_PROFILES = Object.freeze(['leased-snapshots-v1']);
 
-const PROFILE_DIGEST_DOMAIN = 'engram-memory/l3a-profile/v1\0';
+const PROFILE_DIGEST_DOMAIN = 'graphify-memory/l3a-profile/v1\0';
 
 const profileDigest = (name: string, version: string): string => {
   const hash = createHash('sha256');
@@ -92,17 +92,17 @@ export const MEMORY_AGGREGATE_KINDS = Object.freeze({
 
 export const MEMORY_CODEC_MANIFEST: readonly string[] = Object.freeze([
   'jcs-rfc8785+nfc',
-  'engram-memory/payload/v2',
-  'engram-memory/record/v2',
-  'engram-memory/memory-journal-event/v1',
-  'engram-memory/memory-journal-intent/v1',
-  'engram-memory/canonical-transaction/v1',
-  'engram-memory/recovery-checkpoint/v1',
-  'engram-memory/accepted-lexical/v1',
-  'engram-memory/projection-outbox/v1',
-  'engram-memory/projection-batch/v1',
-  'engram-memory/capture-idempotency/v1',
-  'engram-memory/operational-capability/v1',
+  'graphify-memory/payload/v2',
+  'graphify-memory/record/v2',
+  'graphify-memory/memory-journal-event/v1',
+  'graphify-memory/memory-journal-intent/v1',
+  'graphify-memory/canonical-transaction/v1',
+  'graphify-memory/recovery-checkpoint/v1',
+  'graphify-memory/accepted-lexical/v1',
+  'graphify-memory/projection-outbox/v1',
+  'graphify-memory/projection-batch/v1',
+  'graphify-memory/capture-idempotency/v1',
+  'graphify-memory/operational-capability/v1',
 ]);
 
 export const MEMORY_KEY_MANIFEST: readonly string[] = Object.freeze([
@@ -189,7 +189,7 @@ export const memoryContractManifest = (): Record<string, unknown> => ({
   },
 });
 
-const DESCRIPTOR_DIGEST_DOMAIN = 'engram-memory/l3a-module-descriptor/v1\0';
+const DESCRIPTOR_DIGEST_DOMAIN = 'graphify-memory/l3a-module-descriptor/v1\0';
 
 const descriptorDigest = (body: Record<string, unknown>): string => {
   const hash = createHash('sha256');
