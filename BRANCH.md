@@ -37,7 +37,7 @@
 
 ## Feedback Loop
 - [x] `share-revocation.ts` joins the SPEC S1 file list for one reason only: the `agent-outdated` reason must propagate through `ShareRevocationResult`; impact: one union member; rollback: drop the reason and the service race branch. (S1B: the race branch now stops every share instead of refusing.)
-- [x] No other exception requested.
+- [x] `BR1410-EX1`: `.github/workflows/ci.yml` (one page size, 100 to 30) and its guard in `scripts/ci/ci-expected-results.test.mjs`; reason: GitHub answers 502 on the larger page of a re-run and blocked the server image on 28/12; impact: more, smaller reads; rollback: revert the commit.
 
 ## AI Flaky tests
 - [x] No model call in this branch.
