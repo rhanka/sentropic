@@ -732,6 +732,43 @@ test('cleanup errors close just the refused connection', async t => {
   assert.match(await wire('one.test'), /^HTTP\/1.1 200/);
 });
 
+test('cancellation before reading the body still drains the upload', async t => {
+  let req: HttpBindings['incoming'];
+  await nativeHost(t, ({ incoming, outgoing }) => {
+    req = incoming;
+    void nodeToWebStream(incoming).cancel().catch(() => {});
+    outgoing.writeHead(413).end();
+  });
+  const upload = await unfinished(t, '/');
+  const ended = once(upload.socket, 'end');
+  upload.socket.write('y');
+  await ended;
+  assert.match(upload.reply, /^HTTP\/1.1 413/);
+  assert.equal(req!.complete, true);
+});
+
+test('a failed resume after cancellation closes only that upload', async t => {
+  let failed = false;
+  await nativeHost(t, async ({ incoming, outgoing }) => {
+    const socket = incoming.socket;
+    const reader = nodeToWebStream(incoming).getReader();
+    await reader.read();
+    await reader.cancel().catch(() => {});
+    outgoing.once('finish', () => t.mock.method(socket, 'resume', () => {
+      failed = true;
+      throw Error('resume failed');
+    }));
+    outgoing.writeHead(413).end();
+  });
+  const upload = await unfinished(t, '/', 'Content-Length: 1000');
+  const ended = once(upload.socket, 'end');
+  upload.socket.write('y');
+  await ended;
+  assert.ok(failed);
+  assert.match(upload.reply, /^HTTP\/1.1 413/);
+  assert.match(await wire('one.test'), /^HTTP\/1.1 200/);
+});
+
 test('a started but unavailable module receives emergency stop and upgrades', async t => {
   const factory = await fake.load();
   const app = await serve(pair({ ...fake, load: async () => async input => ({
