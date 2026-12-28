@@ -138,6 +138,15 @@ test('projection follows a labeled column and refuses ambiguous or removed cells
   assert.equal(locate([],anchor), undefined);
 });
 
+test('a repeated line elsewhere on a long page cannot take a windowed mark', () => {
+  const target = {id:'',role:'paragraph',text:'Reading',path:':scope > p:nth-of-type(2180)'};
+  const saved: ReviewAnchor = {...anchor,kind:'block',elements:[{...target,points,share:1}]};
+  assert.deepEqual(locate([{...target,box}],saved)?.box,box);
+  for (const change of [{path:':scope > p:nth-of-type(5)'},{text:'Revised'},{path:'p:nth-of-type(2180)'}]) {
+    assert.equal(locate([{...target,...change,box}],saved),undefined);
+  }
+});
+
 test('opening a drawing beyond the watch budget reveals it without increasing the active set', () => {
   const entries = Array.from({length:130},(_,handle)=>({handle,sectionKey:'shared'}));
   let revealed = -1;

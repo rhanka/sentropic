@@ -109,7 +109,7 @@ export function snapshot(root){
   const skipped=new WeakSet()
   const positions=new WeakMap()
   const deadline=performance.now()+24
-  let nodes=0, elements=0, chars=0
+  let nodes=0, elements=0, chars=0, scanned=0, windowed=false
   function check(){
     if(performance.now()>deadline) throw new RangeError('Snapshot budget')
   }
@@ -131,6 +131,11 @@ export function snapshot(root){
     chars+=node.nodeType===3 ? node.length : (node.id?.length||0)
     if(chars>500000) throw new RangeError('Text budget')
     if(node.shadowRoot) count(node.shadowRoot,depth+1)
+    // A long list can exceed the descriptor budget by many screens. Keep
+    // absolute sibling positions but measure only the rows near the viewport.
+    const height=node.ownerDocument?.defaultView?.innerHeight
+    const longList=node.childElementCount>1000 && height && node.scrollHeight>height*3 && !node.closest('table')
+    if(longList) windowed=true
     // Count siblings once per snapshot. Even hidden siblings affect nth-of-type.
     let counts
     for(let child=node.firstChild;child;child=child.nextSibling){
@@ -139,13 +144,29 @@ export function snapshot(root){
         const index=(counts.get(child.localName)||0)+1
         counts.set(child.localName,index)
         positions.set(child,index)
+        if(longList){
+          check()
+          if(++scanned>12000) throw new RangeError('List budget')
+          const rect=child.getBoundingClientRect()
+          if(rect.height && (rect.bottom < -height || rect.top > height*2)){
+            skipped.add(child)
+            continue
+          }
+        }
       }
       count(child,depth+1)
     }
   }
   try{
     count(root,0)
-    return measure(root,check,skipped,positions)
+    const view=measure(root,check,skipped,positions)
+    if(windowed){
+      // A viewport cannot establish global text uniqueness. Mark these
+      // paths as root-relative and require an exact structural match.
+      for(const item of view.items) item.path=':scope > '+item.path
+      view.windowed=true
+    }
+    return view
   }catch{
     // A partial view can make a duplicate look unique.
     return {root,items:[],byNode:new Map(),origin:{left:0,top:0},limited:true}
@@ -234,6 +255,9 @@ export function descriptor({id,role,text,path,table}){
 export function resolveItem(view,saved){
   const matches=view.items.filter(item=>{
     if(saved.role!=='column' && item.role!==saved.role) return false
+    if(item.path.startsWith(':scope > ') || saved.path.startsWith(':scope > ')){
+      return item.path===saved.path && item.text===saved.text && item.id===saved.id
+    }
     if(saved.id && saved.role!=='column') return item.id===saved.id
     const t=saved.table, next=item.table
     if(t){

@@ -31,7 +31,6 @@ export function gestures(page:Page, name:string, kind:Tool, touch:boolean) {
   const target = media ? frame.locator(name === 'frames' ? 'iframe' : kind === 'lasso' ? 'svg' : 'canvas').first()
     : name === 'long' ? frame.getByText('Observation number 2180',{exact:true}) : frame.locator('p').first();
   const position = async () => {
-    if (name === 'long') await target.evaluate(n=>n.scrollIntoView({block:'center'}));
     const box = await target.boundingBox();
     assert.ok(box);
     if (media || kind === 'block') return box;
@@ -53,6 +52,7 @@ export function gestures(page:Page, name:string, kind:Tool, touch:boolean) {
     await tools.locator('[aria-pressed=true]').waitFor();
     if (kind !== 'block') await press(tools.getByRole('button',{name:modes[kind],exact:true}));
     if (drawing) await frame.locator('html > canvas').waitFor({state:'attached'});
+    if (name === 'long') await target.evaluate(n=>n.scrollIntoView({block:'center'}));
     const {x,y,width,height} = await position();
     if (drawing) {
       const x1 = x+1, y1 = y+1, x2 = x+width-1, y2 = y+height-1;
@@ -72,8 +72,11 @@ export function gestures(page:Page, name:string, kind:Tool, touch:boolean) {
   };
   const verify = async () => {
     await page.reload();
-    if (name === 'long') await position();
-    await press(page.locator('button.st-review-pin'));
+    if (name === 'long') {
+      await open();
+      await press(page.locator('.st-review-panel .summary'));
+      await page.locator('button.st-review-pin').waitFor();
+    } else await press(page.locator('button.st-review-pin'));
     await page.getByText(name + ' ' + kind,{exact:true}).first().waitFor();
     const mark = page.locator('.review-marks ' + (kind === 'block' ? 'rect' : 'polygon.selected'));
     await mark.waitFor();
