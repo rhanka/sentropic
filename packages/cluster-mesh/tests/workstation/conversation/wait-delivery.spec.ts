@@ -1,8 +1,8 @@
-import { existsSync, renameSync, writeFileSync } from 'node:fs';
+import { renameSync, writeFileSync } from 'node:fs';
 import { expect, it, vi } from 'vitest';
 import { ShareUpdateInProgress } from '../../../src/workstation/conversation/read-gate.js';
 import { Follower } from '../../../src/workstation/conversation/follower.js';
-import { answer, sample, turnEnd, user } from './fixtures.js';
+import { agreementWritten, answer, sample, turnEnd, user } from './fixtures.js';
 import { waiting } from './poll.js';
 import { until } from './reader.js';
 
@@ -158,7 +158,7 @@ it('keeps historical events out of the waiting turn and recovers a partial recor
   stream.grant({ ...watch, s: 2, receivedThroughSeq: 2, receivedThroughBytes: bytes,
     sendLimitSeq: 10, sendLimitBytes: bytes + 131072 });
   await until(() => sent.length === 4);
-  await until(() => existsSync(path('want')));
+  await until(() => agreementWritten(path('want')));
   put();
   await poll(3);
   expect(kinds()).toEqual(['capabilities', 'user_message', required]);
