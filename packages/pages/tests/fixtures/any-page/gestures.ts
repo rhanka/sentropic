@@ -27,8 +27,10 @@ export function gestures(page:Page, name:string, kind:Tool, touch:boolean) {
   const frame = page.frameLocator('iframe.published-page');
   const press = (button:Locator) => touch ? button.tap() : button.click();
   const drawing = kind === 'lasso' || kind === 'rect';
+  const dense = name.startsWith('dense-');
   const media = kind !== 'text' && (name === 'graphics' || name === 'frames');
   const target = media ? frame.locator(name === 'frames' ? 'iframe' : kind === 'lasso' ? 'svg' : 'canvas').first()
+    : dense ? frame.locator('[data-target]')
     : name === 'long' ? frame.getByText('Observation number 2180',{exact:true}) : frame.locator('p').first();
   const position = async () => {
     const box = await target.boundingBox();
@@ -39,7 +41,7 @@ export function gestures(page:Page, name:string, kind:Tool, touch:boolean) {
       const range = document.createRange();
       const text = element.firstChild!;
       range.setStart(text,0);
-      range.setEnd(text,text.textContent!.split(' ')[0].length);
+      range.setEnd(text,(text as Text).substringData(0,128).split(' ')[0].length);
       const r = range.getBoundingClientRect(), b = element.getBoundingClientRect();
       return {x:r.x-b.x,y:r.y-b.y,width:r.width,height:r.height};
     });
@@ -52,7 +54,7 @@ export function gestures(page:Page, name:string, kind:Tool, touch:boolean) {
     await tools.locator('[aria-pressed=true]').waitFor();
     if (kind !== 'block') await press(tools.getByRole('button',{name:modes[kind],exact:true}));
     if (drawing) await frame.locator('html > canvas').waitFor({state:'attached'});
-    if (name === 'long') await target.evaluate(n=>n.scrollIntoView({block:'center'}));
+    if (name === 'long' || dense) await target.evaluate((n,center)=>n.scrollIntoView({block:center?'center':'start'}),!dense || kind==='block');
     const {x,y,width,height} = await position();
     if (drawing) {
       const x1 = x+1, y1 = y+1, x2 = x+width-1, y2 = y+height-1;
@@ -72,7 +74,7 @@ export function gestures(page:Page, name:string, kind:Tool, touch:boolean) {
   };
   const verify = async () => {
     await page.reload();
-    if (name === 'long') {
+    if (name === 'long' || dense) {
       await open();
       await press(page.locator('.st-review-panel .summary'));
       await page.locator('button.st-review-pin').waitFor();

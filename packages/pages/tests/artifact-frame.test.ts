@@ -1469,11 +1469,17 @@ test('a drawn column survives resize and reload, then loses its shape when a row
     const excess = document.createElement('div');
     excess.id = 'excess';
     for (let i=0;i<1001;i++) excess.append(document.createElement('span'));
-    body.append(excess);
+    excess.style.height = '32px';
+    body.prepend(excess);
   });
-  await page.locator('.anchor').getByText(/Vue limitée/).waitFor();
+  // Crossing the old element ceiling still repositions this drawing.
+  const shifted = (await frame.getByText('Desktop').boundingBox())!;
+  await page.waitForFunction(top => {
+    const shape = document.querySelector('svg.review-marks polygon');
+    return shape && Math.abs(shape.getBoundingClientRect().top-top-3)<2;
+  },shifted.y);
   assert.equal(await page.getByText('Repère à revoir').count(),0);
-  assert.ok(await page.locator('.anchor .location').isDisabled());
+  assert.ok(await page.locator('.anchor .location').isEnabled());
   await frame.locator('#excess').evaluate(node => node.remove());
   await polygon.waitFor();
   await frame.getByText('Activity').evaluate(cell => cell.closest('tr')?.remove());
