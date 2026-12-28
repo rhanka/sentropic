@@ -1667,6 +1667,95 @@ async function recordComments(page: import('playwright-core').Page, previous?: s
     }});
     return route.fallback();
   });
+  return { annotations, threads, comments };
+}
+
+const allowed = "document.documentElement.dataset.allowed = 'yes'";
+const hash = createHash('sha256').update(allowed).digest('base64');
+const rewrite = `<script type="module" nonce="own">/*${filler}*/
+  const heading = document.createElement('h1');
+  heading.textContent = 'Published page';
+  const replacement = document.createElement('body');
+  replacement.append(heading);
+  document.body.replaceWith(replacement);
+  ${allowed}</script>`;
+const meta = (policy: string) => `<meta http-equiv="Content-Security-Policy" content="${policy}">`;
+for (const { policy, author = '', prefix = '<!doctype html><head>', suffix = '</head>', wide = false, noScript = false } of [
+  { policy: "script-src 'none'" },
+  { policy: "script-src 'unsafe-inline'" },
+  { policy: "script-src 'nonce-own'", author: rewrite },
+  { policy: `script-src 'sha256-${hash}'`, author: `<script>${allowed}</script>`, wide: true },
+  { policy: "script-src 'nonce-own' 'strict-dynamic' 'self'", author: `<script nonce="own">${allowed}</script>` },
+  { policy: "default-src 'none'", prefix: '<!doctype html><head>' + meta("img-src 'none'") },
+  { policy: "default-src 'none'; require-trusted-types-for 'script'", prefix: '<!doctype html><html lang="fr">', suffix: '' },
+  { policy: "script-src-elem 'none'", prefix: `<head><!--${filler}-->` },
+  { policy: "script-src 'none'", noScript: true, suffix: '' },
+]) {
+  test(`posts on a plain heading under ${policy}${noScript ? ' without author scripts after a slow download' : ''}`, async t => {
+    const blocked = noScript ? '' : '<script src="/author.js"></script>';
+    const body = author === rewrite ? '<main>Loading</main>' : '<h1>Published page</h1>';
+    const head = prefix + meta(policy) + author + blocked + suffix;
+    const html = noScript ? (head + '<!--').padEnd(860_000 - body.length - 3, 'x') + '-->' + body : head + body;
+    const stored = wide ? Buffer.from('\ufeff' + html, 'utf16le') : Buffer.from(html);
+    const { offset, bytes } = readerAgentInsertion(stored);
+    const published = Buffer.concat([stored.subarray(0, offset), bytes, stored.subarray(offset)]);
+    const { page } = await openCommentsProbe(t, { anchor: 'aid', lifecycle: 'open', selection: true, openThreads: 0, published });
+    const { annotations, threads, comments } = await recordComments(page);
+    let refused = false;
+    if (noScript) {
+      await page.clock.install();
+      await page.route(raw + '/_reader/agent.js', async route => {
+        await page.clock.fastForward(5_500);
+        await route.fallback();
+      }, { times: 1 });
+    } else {
+      page.on('console', message => {
+        if (message.text().includes('/author.js') && /Content Security Policy/i.test(message.text())) refused = true;
+      });
+      await page.route(raw + '/author.js', route => route.fulfill({
+        contentType: 'text/javascript; charset=utf-8', body: "document.documentElement.dataset.forbidden = 'ran'",
+      }));
+    }
+    await page.reload();
+    await waitForEmptyComments(page);
+    const frame = page.frameLocator('.published-page');
+    const heading = frame.getByRole('heading', { name: 'Published page' });
+    await heading.waitFor();
+    if (!noScript) assert.ok(refused, 'the browser enforced the author policy on /author.js');
+    assert.equal(await frame.locator('html').getAttribute('data-forbidden'), null);
+    assert.equal(await page.locator('.reader-agent-missing').count(), 0);
+    if (author) assert.equal(await frame.locator('html').getAttribute('data-allowed'), 'yes');
+    await addFromBar(page);
+    await heading.click();
+    const draft = page.getByRole('dialog', { name: 'Nouveau commentaire' }).getByRole('textbox');
+    await draft.fill('Check this heading');
+    await draft.press('Control+Enter');
+    const pin = page.locator('button.st-review-pin');
+    await pin.waitFor();
+    assert.deepEqual([annotations.length, threads.length, comments.length], [1, 1, 1]);
+    const anchor = readPin(annotations[0].visualAnchors[0].shapeId, id);
+    assert.equal(anchor?.kind, 'block');
+    assert.equal(anchor.elements[0].text, 'Published page');
+    assert.equal(comments[0].body.text, 'Check this heading');
+    await page.reload();
+    await pin.click();
+    await page.getByText('Check this heading', { exact: true }).first().waitFor();
+  });
+}
+
+// Set PAGES_ROLLBACK_ROOT to a built, unmodified apps/pages at sentropic-apps
+// 21fef8969c (#145 + #146). Ordinary runs exercise the same round trip locally.
+test('reader rollback retains both the published block and the detailed drawing', async t => {
+  const previous = process.env.PAGES_ROLLBACK_ROOT;
+  const {page} = await openCommentsProbe(t,{anchor:'aid',lifecycle:'open',selection:true});
+  const { annotations } = await recordComments(page, previous);
+  let rolledBack = false;
+  if (previous) await page.route('**/shell.{js,css}', async route => {
+    if (!rolledBack) return route.fallback();
+    const path = new URL(route.request().url()).pathname;
+    return route.fulfill({body:await readFile(previous+'/dist'+path),
+      contentType:path.endsWith('.js') ? 'text/javascript' : 'text/css'});
+  });
   const frame = page.frameLocator('.published-page');
   const pins = page.locator('button.st-review-pin');
   await page.reload();
