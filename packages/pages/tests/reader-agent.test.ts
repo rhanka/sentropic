@@ -19,8 +19,8 @@ const image = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0, 0xff]);
 
 function raw(commentsEnabled: boolean) {
   const files = new Map([
-    ['index.html', { contentType: 'text/html', bytes: Buffer.from(html) }],
-    ['nested/notes.HTML', { contentType: 'text/html', bytes: Buffer.from('<!doctype html><p>Café</p>') }],
+    ['index.html', { contentType: 'text/html; charset=utf-8', bytes: Buffer.from(html) }],
+    ['nested/notes.HTML', { contentType: 'text/html; charset=utf-8', bytes: Buffer.from('<!doctype html><p>Café</p>') }],
     ['image.png', { contentType: 'image/png', bytes: image }],
   ]);
   const route = createRawRouter(site, {
@@ -53,6 +53,34 @@ test('serves exactly one deferred same-origin agent tag in each enabled HTML rel
   const nested = await get('/nested/notes.HTML');
   assert.equal(await nested.text(), `<!doctype html>${tag}<p>Café</p>`);
   assert.equal((await get('/index.html', 'iframe', false)).status, 404);
+});
+
+test('the legacy raw route keeps its bare HTML type and falls back to the end of the head for a late charset', async () => {
+  const start = '<!doctype html><head>';
+  const policy = '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'">';
+  const meta = '<META CHARSET="windows-1252">';
+  const tail = '</head><p>Café</p>';
+  for (const padding of [0, 1024 - start.length - policy.length - meta.length]) {
+    const before = start + policy + ' '.repeat(padding) + meta;
+    const route = createRawRouter(site, {
+      commentsEnabled: true,
+      reader: { getFile: async () => ({ contentType: 'text/html', bytes: Buffer.from(before + tail, 'latin1') }) },
+      verifier: { verifyGrant: () => ({ releaseId: 'r1', accessGrantId: null }) } as never,
+      access: {} as never, readOnly: true, currentReleaseId: async () => 'r1',
+    });
+    const req = new IncomingMessage(new Socket());
+    const path = '/index.html';
+    const input = { req, path, target: path, origin: 'https://page.example.test' };
+    req.method = 'GET';
+    const response = await route(input, page);
+    assert.equal(response.headers.get('content-type'), 'text/html');
+    const expected = padding ? before + tag + tail : start + tag + before.slice(start.length) + tail;
+    assert.deepEqual(Buffer.from(await response.arrayBuffer()), Buffer.from(expected, 'latin1'));
+    req.method = 'HEAD';
+    const head = await route(input, page);
+    assert.equal(head.headers.get('content-type'), 'text/html');
+    assert.equal(head.body, null);
+  }
 });
 
 test('preserves non-HTML bytes; without comments a page gets the script for its links alone, and the reserved route nothing', async () => {

@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import { defaultTreeAdapter, parse, type DefaultTreeAdapterTypes } from 'parse5';
 import { publishedIcon } from '../server/favicon.ts';
 import { MAX_PREFIX, parseHeadPrefix } from '../server/head-prefix.ts';
+import { readerLinkScript } from '../server/reader-links.ts';
 import { readerAgentInsertion } from '../server/router.ts';
 import { insertedBody } from '../server/stream.ts';
 const tag = '<script defer src="/_reader/agent.js"></script><script defer src="/_reader/selection.js"></script>';
@@ -27,7 +28,7 @@ function injectOld(bytes: Buffer) {
   return Buffer.concat([bytes.subarray(0, offset), unit, bytes.subarray(offset)]);
 }
 const policy = '<meta http-equiv="Content-Security-Policy" content="script-src \'nonce-own\'">';
-// Unchanged expectations: a head known within the first 64 KiB gives the position of the full parse.
+// A head without an author policy keeps the position of the full parse.
 // Edge corpus: fake </head>/<body> in scripts, styles, titles, comments, attributes; implicit heads; templates.
 const corpus = [
   '<!doctype html><head><title>t</title></head><body>x</body>', '<head><script>const t="</head>";</script></head><p>x', '<head><!-- </head> --></head><p>x',
@@ -51,15 +52,19 @@ const corpus = [
   "<head data-x=a'b><title>t</title></head><p>x", '<head><meta content=a"></head>"><title>t</title></head><p>x', '<head><template><svg><foreignObject><p>x</p></foreignObject></svg></template></head><p>y',
   '<head><template><math><annotation-xml encoding="text/html"><p></head></p></annotation-xml></math></template></head><p>y', '<head><template><svg><script>a</head></script></svg></template></head><p>y',
   '<head><title>t</title><body><p>x</p>' + 'z'.repeat(70_000),
-  `<head>${policy}<title>t</title></head><p>x`, `<head>${policy}<p>x`, `<head>${policy}<body>${'z'.repeat(70_000)}`, `<head>${policy}<p>${'z'.repeat(70_000)}`,
+  `<head><!--${policy}--><title>t</title></head><p>x`,
+  `<head><template><template>${policy}</template></template></head><p>x`,
+  `<head><script>const m = \`${policy}\`</script><title>${policy}</title></head><p>x`,
+  '<head><meta http-equiv="Content-Security-Policy-Report-Only" content="default-src \'none\'"></head>',
+  `<head><title>t</title></head><body>${policy}`,
 ];
 // 64 KiB fallback expectations: the head goes on beyond the window, so the full parse is not followed.
 // Each page is given as what precedes the tag and what follows it.
 const long = `<script>/*${'x'.repeat(70_000)}*/</script>`;
 const fallback = [
   ['<head>', `<!--${'x'.repeat(70_000)}--></head><p>y`], ['<!doctype html><html lang="fr"><head data-x="a">', `<title>t</title>${long}</head><p>y`],
-  [`<head><title>t</title>${policy}`, `${long}</head><p>y`],
-  [`<head>${policy}<title>t</title><META CONTENT="img-src *" HTTP-EQUIV=" content-security-policy ">`, `<style>a{}</style>${long}</head><p>y`],
+  ['<head>', `<title>t</title>${policy}${long}</head><p>y`],
+  ['<head>', `${policy}<title>t</title><META CONTENT="img-src *" HTTP-EQUIV=" content-security-policy "><style>a{}</style>${long}</head><p>y`],
   ['<head>', `<meta http-equiv="refresh" content="9">${long}${policy}</head><p>y`],
   ['<!doctype html>', `<title>t</title>${long}<p>y`], ['', `<!--${'x'.repeat(70_000)}--><head></head><p>y`],
 ];
@@ -76,7 +81,7 @@ test('injection bytes match the full-parse result on every corpus case and encod
   }
 });
 
-test('a head that goes on beyond the window gets the tag at its start, or after the last CSP meta of the author', () => {
+test('a head that goes on beyond the window gets the tag at its start, even with multiple or later policies', () => {
   for (const [before, after] of fallback) {
     for (const e of ['latin1', 'utf-8', 'utf-16le', 'utf-16be'] as const) {
       const bytes = e === 'latin1' ? Buffer.from(before + after, e) : encoded(before + after, e);
@@ -84,6 +89,89 @@ test('a head that goes on beyond the window gets the tag at its start, or after 
       assert.equal(offset, e === 'latin1' ? before.length : encoded(before, e).length, `${e} ${before}`);
     }
   }
+});
+
+test('an incomplete doctype puts the scripts immediately after the BOM', () => {
+  for (const e of ['utf-8', 'utf-16le', 'utf-16be'] as const) {
+    const width = e === 'utf-8' ? 1 : 2;
+    const bom = encoded('', e).length;
+    const units = (MAX_PREFIX - bom) / width;
+    const open = '<!doctype html PUBLIC "';
+    const closed = '<!doctype html'.padEnd(units - 1, ' ') + '>';
+    assert.equal(readerAgentInsertion(encoded(closed, e)).offset, MAX_PREFIX, e);
+    for (const source of ['<!doctype html', '<!doctype html '.padEnd(units + 1, 'x') + '>', open.padEnd(units, 'x') + '"><p>x']) {
+      assert.equal(readerAgentInsertion(encoded(source, e)).offset, bom, e);
+    }
+  }
+  assert.equal(readerAgentInsertion(Buffer.from('<!doctype html')).offset, 0);
+});
+
+test('a CSP meta without content leaves the scripts at the end of the head', () => {
+  const before = '<!doctype html><head><meta http-equiv="Content-Security-Policy"><title>Café</title>';
+  assert.deepEqual(injectReaderAgent(Buffer.from(before + '</head>')), Buffer.from(before + tag + '</head>'));
+});
+
+test('the first real head policy follows the scripts without changing any original bytes, attributes or document mode', () => {
+  const cases = [
+    ['<!DOCTYPE html><HTML lang="fr"><HEAD data-x=">">', `<title>t</title>${policy}${policy}</HEAD><body>OK`],
+    ['<head>', '<META CONTENT="script-src \'none\'" HTTP-EQUIV="Content&#45;SeCurity&#x2D;Policy"></head>'],
+    ['<head>', `<!--${policy}--><template>${policy}</template>${policy}<p>x`],
+    ['<!doctype html><html dir="rtl">', `${policy}<head data-ignored="yes"><title>t</title></head>`],
+    ['<!--hi--><!doctype html>', `${policy}<p>no explicit head`],
+    ['', `${policy}<head><title>t</title></head>`],
+  ];
+  const layout = (source: string) => {
+    const doc = parse(source);
+    const root = doc.childNodes.find(defaultTreeAdapter.isElementNode)!;
+    const head = root.childNodes.find(defaultTreeAdapter.isElementNode)!;
+    return [doc.mode, root.attrs, head.attrs];
+  };
+  for (const [before, after] of cases) {
+    const original = before + after;
+    const expected = before + tag + after;
+    const served = injectReaderAgent(Buffer.from(original));
+    assert.deepEqual(layout(served.toString()), layout(original));
+    assert.deepEqual(served, Buffer.from(expected));
+    for (const e of ['utf-8', 'utf-16le', 'utf-16be'] as const) {
+      assert.deepEqual(injectReaderAgent(encoded(original, e)), encoded(expected, e), e);
+    }
+  }
+});
+
+test('a conflicting author charset near byte 1024 does not move insertion on UTF-8 pages', () => {
+  const scripts = readerLinkScript('https://pages.example.org') + tag;
+  const start = '<!doctype html><head>';
+  for (const meta of ['<META CHARSET="windows-1252">', '<meta http-equiv=Content-Type content="text/html; charset=iso-2022-jp">']) {
+    const before = start.padEnd(1024 - meta.length) + meta;
+    for (const after of [`${policy}</head>`, `${policy}${long}`, long]) {
+      const { offset, bytes } = readerAgentInsertion(Buffer.from(before + after), scripts);
+      assert.equal(offset, start.length);
+      assert.equal(bytes.toString(), scripts);
+    }
+  }
+});
+
+test('streaming a single 860 KB index starts after one prefix and adds just one copy of the scripts', async () => {
+  const before = '<!doctype html><head>';
+  const after = '--><h1>x</h1>';
+  const html = (before + policy + '<!--').padEnd(860_000 - after.length, 'x') + after;
+  const stored = Buffer.from(html);
+  let read = 0;
+  const source = (async function* () {
+    for (let offset = 0; offset < stored.length; offset += MAX_PREFIX) {
+      read++;
+      yield stored.subarray(offset, offset + MAX_PREFIX);
+    }
+  })();
+  const out: Uint8Array[] = [];
+  for await (const part of insertedBody(source, readerAgentInsertion)) {
+    if (!out.length) assert.equal(read, 1);
+    out.push(part);
+  }
+  const served = Buffer.concat(out);
+  assert.equal(served.indexOf(tag), before.length);
+  assert.equal(served.length, 860_000 + tag.length);
+  assert.equal(served.toString().replace(tag, ''), html);
 });
 
 test('a page received in any chunks gets the bytes of the page read whole', async () => {

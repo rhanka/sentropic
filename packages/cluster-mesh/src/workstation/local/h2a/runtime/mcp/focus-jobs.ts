@@ -705,8 +705,8 @@ export class FocusBuildManager {
       this.inMemory.set(withPid.jobId, withPid);
     }
 
-    let stdoutBuf = "";
-    let stderrBuf = "";
+    let stdoutBuf: Buffer = Buffer.alloc(0);
+    let stderrBuf: Buffer = Buffer.alloc(0);
     let settled = false;
 
     const timeoutTimer = setTimeout(() => {
@@ -735,17 +735,12 @@ export class FocusBuildManager {
     };
     this.activeWorkers.set(withPid.jobId, activeHandle);
 
+    // Keep a byte-bounded tail and decode once, after all chunks have arrived.
     child.stdout.on("data", (chunk: Buffer) => {
-      stdoutBuf += chunk.toString("utf8");
-      if (stdoutBuf.length > MAX_WORKER_STDIO_BYTES) {
-        stdoutBuf = stdoutBuf.slice(-MAX_WORKER_STDIO_BYTES);
-      }
+      stdoutBuf = Buffer.concat([stdoutBuf, chunk]).subarray(-MAX_WORKER_STDIO_BYTES);
     });
     child.stderr.on("data", (chunk: Buffer) => {
-      stderrBuf += chunk.toString("utf8");
-      if (stderrBuf.length > MAX_WORKER_STDIO_BYTES) {
-        stderrBuf = stderrBuf.slice(-MAX_WORKER_STDIO_BYTES);
-      }
+      stderrBuf = Buffer.concat([stderrBuf, chunk]).subarray(-MAX_WORKER_STDIO_BYTES);
     });
 
     const finalizeOnce = (code: number | null, signal: NodeJS.Signals | null, spawnErr?: Error): void => {
@@ -785,13 +780,13 @@ export class FocusBuildManager {
         return;
       }
 
-      const parsed = parseWorkerResultStdout(stdoutBuf);
+      const parsed = parseWorkerResultStdout(stdoutBuf.toString("utf8"));
       if (parsed) {
         this.finishJob(withPid, parsed);
         return;
       }
 
-      const detail = stderrBuf.trim().split(/\r?\n/u).at(-1)?.slice(0, 300);
+      const detail = stderrBuf.toString("utf8").trim().split(/\r?\n/u).at(-1)?.slice(0, 300);
       const exitDesc = signal ? `signal ${signal}` : `exit code ${code ?? "unknown"}`;
       const msg = detail
         ? `Focus build worker exited (${exitDesc}): ${detail}`
