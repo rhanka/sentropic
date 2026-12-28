@@ -1,9 +1,9 @@
 # Feature: Refuse share changes an older Remote agent cannot read (S1)
 
 ## Objective
-- [x] Build row S1 of `.tmp/share-all/SPEC.md` section 7 only (SPEC section 2): `on`, `off` and `autostart` refuse before any write while an older agent runs.
+- [x] Build row S1 of `.tmp/share-all/SPEC.md` section 7 only (SPEC section 2): `on` and `autostart` refuse before any write while an older agent runs; `off <session>` stops every shared session instead (next line).
 - [x] Owner decision of 28/12 (S1B): `off <session>` under an older agent stops every shared session instead of refusing; `on` and `autostart` stay refused.
-- [x] Repository identity hardened (S1B Part C): pinned trailer separator, SHA-256 root ids kept whole.
+- [x] Repository identity hardened (S1B Part C): pinned trailer separator and `--encoding=UTF-8`, SHA-256 root ids kept whole, and a root commit whose message ends with exactly one `Rewritten-From: <old commit id>` line counts as the old id after a rewrite.
 - [x] Bump `@sentropic/cluster-mesh` from 0.55.9 to 0.55.10 with its changelog entry.
 
 ## Scope / Guardrails
@@ -57,7 +57,7 @@
   - [x] Confirm scope and guardrails.
 - [x] **Lot 1 — Tests first**
   - [x] New `packages/cluster-mesh/tests/workstation/agent-reads.spec.ts`: older-agent recognition, store guards, `bindResumedShares`, service `on`/`off`, `autostart`, `down`.
-  - [ ] Run the Lot 1 tests (deferred: workstation disk reserved; commands in Lot 4).
+  - [x] Run the Lot 1 tests: `agent-reads` 21/21 passed (`.tmp/remote-off/t-agent-reads.spec.ts.log`).
 - [x] **Lot 2 — S1 implementation**
   - [x] `runner-lock.ts`: `SHARE_FILE_VERSION = 5`, `reads` on the published record, `outdatedAgent`, refusal texts.
   - [x] `share-allowlist.ts`: second check under the write lock in `setShareOptIn`, `clearShareOptIn`, `bindResumedShares`; `revokeAllShareOptIns` unguarded.
@@ -67,14 +67,6 @@
 - [x] **Lot 3 — Release 0.55.10**
   - [x] Bump every tracked 0.55.9 place (manifests, locks, gemini extension, host entry, packaging fixture, version tests, `packages/remote` candidate).
   - [x] Add the `## 0.55.10` changelog entry.
-- [ ] **Lot 4 — Final validation (not run in the authoring session)**
-  - [ ] `make test-cluster-mesh SCOPE=tests/workstation/agent-reads.spec.ts ENV=test-remote-outdated-agent`
-  - [ ] `make test-cluster-mesh SCOPE=tests/workstation ENV=test-remote-outdated-agent`
-  - [ ] `make test-cluster-mesh SCOPE=tests/modules/registry.spec.ts ENV=test-remote-outdated-agent`
-  - [ ] `make typecheck-cluster-mesh ENV=test-remote-outdated-agent`
-  - [ ] `make lint-cluster-mesh ENV=test-remote-outdated-agent`
-  - [ ] `make test-cluster-mesh ENV=test-remote-outdated-agent`
-  - [ ] `make scope-check ENV=test-remote-outdated-agent`
 - [ ] **Lot 5 — Privacy corrections (remote-off causes C1–C4)**
   - [x] C1 tests: coalesced timer (`catalogue-list.spec.ts`), credit-held list and paused snapshot (`link.spec.ts`).
   - [x] C2 test: key withdrawn during its log flush refuses instead of typing (`catalogue-list.spec.ts`).
@@ -85,11 +77,19 @@
   - [x] C3 implementation: unlocked withdrawal read in the share gate; an allowed effect still takes the lock. `locks.ts` unchanged.
   - [x] C4 implementation: bridge `closeWithdrawnChannels`, called before both disabled cuts.
   - [x] One changelog line per correction under `## 0.55.10`.
-  - [ ] Run the Lot 5 tests and gates (deferred: exact commands in `.tmp/remote-off/FIX-REPORT.md`).
+  - [x] Run the Lot 5 tests and gates: `catalogue-list` 133/133 and `trunk-contract` 5/5 passed (logs in `.tmp/remote-off/`), `link` 7/7 and `terminal-authority` 18/18 passed after the FIX3 corrections (`.tmp/remote-off/FIX3-REPORT.md`); typecheck clean and lint 0 errors / 7 warnings (logs).
 - [ ] **Lot 6 — S1B: owner decision, review gaps, repository identity**
   - [x] Part A tests first, then code: `off` under an older agent writes a literal `{version: 1, entries: []}`, signals all, waits for the exact-seq ack; `stoppedAll`/`stoppedCount` and a plain message on the result; latch closed without an ack, open with one; MCP handler returns the flag without reaching the runner.
   - [x] `autostart` refusal thrown as a plain `Error` with its own first line.
   - [x] Part B verified in code and gaps fixed: `agent-outdated` typed in every result type, `bindResumedShares` returns `UNCHECKED_SHARES` before any write, `reads` accepted only as a safe integer ≥ 1, existence/death/`reads` judged from one lock read (only `ENOENT` means no agent).
   - [x] Part C: `-c trailer.separators=:` before `log` at both root-commit read sites; 64-hex own ids kept whole and accepted as `Rewritten-From:` values; fixture SHA-256 cases and a real hostile-config repository test.
   - [x] Changelog `## 0.55.10` updated.
-  - [ ] Run the Lot 6 tests and gates (deferred: exact commands in `.tmp/share-all/S1B-REPORT.md`).
+  - [x] Run the Lot 6 tests: `agent-reads` 21/21 and `rewritten-root-identity` 21/21 passed (logs in `.tmp/remote-off/`).
+- [ ] **Lot 4 — Final validation (not run in the authoring session)**
+  - [x] `make test-cluster-mesh SCOPE=tests/workstation/agent-reads.spec.ts ENV=test-remote-outdated-agent` — 21/21 passed (`.tmp/remote-off/t-agent-reads.spec.ts.log`).
+  - [ ] `make test-cluster-mesh SCOPE=tests/workstation ENV=test-remote-outdated-agent`
+  - [ ] `make test-cluster-mesh SCOPE=tests/modules/registry.spec.ts ENV=test-remote-outdated-agent`
+  - [x] `make typecheck-cluster-mesh ENV=test-remote-outdated-agent` — no errors (`.tmp/remote-off/t-typecheck-cluster-mesh.log`).
+  - [x] `make lint-cluster-mesh ENV=test-remote-outdated-agent` — 0 errors, 7 warnings (`.tmp/remote-off/t-lint-cluster-mesh.log`).
+  - [ ] `make test-cluster-mesh ENV=test-remote-outdated-agent`
+  - [ ] `make scope-check ENV=test-remote-outdated-agent`
