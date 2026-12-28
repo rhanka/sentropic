@@ -70,7 +70,8 @@ async function exercise(scenario: Scenario, target?: number, occurrence?: number
     id = h.read('ask').asks[0].id;
     expect(id).toBeTruthy();
     const digest = createHash('sha256').update(JSON.stringify({ command: 'ls' })).digest('hex');
-    writeFileSync(h.file(id + '.answer'), JSON.stringify({ v: 1, id, digest, decision: 'allow' }));
+    writeFileSync(h.file(id + '.answer'), JSON.stringify({ v: 2, id, digest, decision: 'allow',
+      expiresAtMs: h.now() + 60_000 }));
     utimesSync(h.file(id + '.answer'), new Date(h.now()), new Date(h.now()));
   }
   if (interactive) {
@@ -104,7 +105,7 @@ async function exercise(scenario: Scenario, target?: number, occurrence?: number
   if (scenario === 'preview') writeFileSync(h.file('part'), 'occupied');
 
   armed = true;
-  const taken = () => existsSync(h.file(id + '.taken'));
+  const claimed = () => existsSync(h.file(id + '.taking')) || existsSync(h.file(id + '.taken'));
   const offered = () => published() && h.read('ask').asks.some((a: { id?: string }) => a.id);
   let committed = false;
   try {
@@ -140,7 +141,7 @@ async function exercise(scenario: Scenario, target?: number, occurrence?: number
       if (scenario === 'duplicate' && offered()) answer();
       // The host rename is the take. Once issued it may already be visible
       // while its promise is pending. No later take may start after dispatch.
-      committed = taken();
+      committed = claimed();
       const previous = h.reply();
       h.permission();
       await h.advance(100);
@@ -155,7 +156,8 @@ async function exercise(scenario: Scenario, target?: number, occurrence?: number
   await h.advance(0);
   await h.advance(1000);
   if (ambiguous) {
-    expect(taken()).toBe(committed);
+    expect(claimed()).toBe(committed);
+    expect(existsSync(h.file(id + '.taken'))).toBe(false);
     expect(offered()).toBe(false);
   } else {
     expect(attempts.every(grant => grant === fixtureGrant)).toBe(true);

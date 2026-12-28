@@ -4,46 +4,42 @@
 - [x] Show and change the model and effort of an open Claude session in Remote.
 
 ## Scope / Guardrails
-- [x] Keep the current chat-ui version and its reviewed digest until the new Remote screen is merged here.
+- [x] Never send a key to a card, a draft or a saved default.
+- [ ] Publish only after the owner approves.
 
 ## Branch Scope Boundaries (MANDATORY)
 - [x] **Allowed Paths (implementation scope)**:
-  - [x] `api/Dockerfile`
-  - [x] `.dockerignore`
-  - [x] `scripts/ci/**`
-  - [x] `scripts/test-api-image-canonical.sh`
+  - [x] `packages/cluster-mesh/**`
   - [x] `packages/remote/**`
-  - [x] `packages/chat-ui/**`
-  - [x] `api/tests/api/cluster-mesh-migration.test.ts`
+  - [x] `package-lock.json`
+  - [x] `api/package-lock.json`
   - [x] `BRANCH.md`
 - [x] **Forbidden Paths (must not change in this branch)**:
+  - [x] `Makefile`
   - [x] `docker-compose*.yml`
   - [x] `.cursor/rules/**`
 - [x] **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
-  - [x] `Makefile`
   - [x] `.github/workflows/ci.yml`
 - [x] **Exception process**:
   - [x] Record reason, impact and rollback in the feedback loop.
 
 ## Feedback Loop
-- [x] BR-CUI-EX1 — Allow `Makefile` to hash chat-ui in the API tag and share its build script. Impact: a chat-ui change rebuilds the server image. Rollback: revert with the Dockerfile change.
+- [x] No exception requested.
 
 ## AI Flaky tests
-- [x] No model call in this branch.
+- [x] No model call. Terminal races use recorded frames and deterministic barriers.
 
 ## Orchestration Mode (AI-selected)
-- [x] **Mono-branch + cherry-pick** — The Remote screen branch is merged here once final.
+- [x] **Mono-branch + cherry-pick** — One build lane, reviews from another model family.
 
 ## UAT Management (in orchestration context)
-- [ ] Check the new Remote screen on phone and desktop in preproduction.
+- [ ] After installation, change the model and the effort of one reopened Claude session from Remote.
 
 ## Plan / Todo (lot-based)
-- [x] **Lot 0 — Baseline**
-  - [x] Reproduce the published pane from the repository, byte for byte.
-- [ ] **Lot 1 — Image**
-  - [x] Pass static, DAG, filter and wiring checks.
-  - [ ] Pass the real image build and its checks on GitHub.
-  - [x] Keep the recorded release receipt when a later attempt re-runs a job.
-  - [x] Give the cluster mesh migration test its own database.
-- [ ] **Lot 2 — Remote screen**
-  - [ ] Merge the final Remote screen branch.
+- [x] **Lot 1 — Model and effort**
+  - [x] Read and change them through guarded writes, proven on a real isolated Claude.
+- [x] **Lot 2 — Phone answers**
+  - [x] Send every answer of one request within the live link budget.
+- [ ] **Lot 3 — Release**
+  - [x] Align the release at 0.55.8.
+  - [ ] Pass the GitHub checks.
