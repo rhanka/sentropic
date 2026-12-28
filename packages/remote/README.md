@@ -191,7 +191,13 @@ The `validate-remote` job in `.github/workflows/ci.yml` uses its checked-out
 commit for both the server and the page. `pack-remote-candidates` depends on
 `remote-page-candidate`, which invokes the guarded root `pack-chat-ui` build.
 It compiles the pane with Remote's standalone lock and writes
-`tmp/remote-candidates/page/sentropic-chat-ui-1.4.1.tgz`. The revision that changes the archive digest also contains the matching chat-ui sources.
+`tmp/remote-candidates/page/sentropic-chat-ui-1.5.0.tgz`.
+
+The current digest covers the reviewed local build with the 1.5.0 manifest.
+This build also needs the verified `site-ds.tgz` for the 0.75.2 pane controls.
+The clean build cannot produce this second archive. Before release, update the
+standalone and workspace locks to the published design system, remove the
+temporary site archive overlay and verify the guarded build twice as below.
 
 Remote pins the version in `config.chatUiCandidate` and the archive SHA-256 in
 `config.chatUiSha256`. Make and the Dockerfile check the digest before extraction.
@@ -203,7 +209,7 @@ takes only the built browser files from the build stage.
 Once the pane is published, install the exact `@sentropic/chat-ui` version in
 Remote's devDependencies and regenerate both locks. Remove the temporary archive,
 digest and extraction steps. The direct `@sentropic/pane-design-system-svelte`
-alias selects 0.75.1 for the browser while Cluster Mesh retains its optional
+alias currently locks 0.75.1 while Cluster Mesh retains its optional
 peer range for 0.34.
 
 ### Server packages
