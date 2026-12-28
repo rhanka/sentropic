@@ -69,8 +69,8 @@
   - [x] Confirm worktree `tmp/conductor-perf` on branch `chore/engram-name`.
   - [x] Inventory every tracked occurrence, file name and folder name.
   - [x] List `.track/**` mentions and leave them untouched.
-  - [x] List collisions (target paths, Engram/Engram pairs, duplicate phrases) and settle each one.
-  - [x] Determine from @sentropic/engram 0.36.0 files that its `engram-memory/...` domains are unchanged.
+  - [x] List collisions (target paths, pairs of old and new name, duplicate phrases) and settle each one.
+  - [x] Determine from @sentropic/engram 0.36.0 files that its memory domain names are unchanged.
   - [x] Confirm scope and guardrails.
 - [ ] **Lot 1 — Generated folder and root configuration rename**
   - [x] `git mv` the generated folder to `.engram/` and its ignore file to `.engramignore`.
@@ -99,4 +99,4 @@
   - [ ] `make test-cluster-mesh ENV=test-engram-name`
   - [ ] `make typecheck-cited-source-viewer ENV=test-engram-name`
   - [ ] `make test-cited-source-viewer ENV=test-engram-name`
-  - [ ] Final proof: `git grep -il engram` and `git ls-files | grep -i engram`, each remaining line with its reason.
+  - [ ] Final proof: search contents and file names for the former name, each remaining line with its reason.
