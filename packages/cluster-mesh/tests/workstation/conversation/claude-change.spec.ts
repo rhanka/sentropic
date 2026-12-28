@@ -142,3 +142,132 @@ describe('guarded picker transitions', () => {
     expect(keys).toEqual(steps.map(([key]) => key));
   });
 
+  it('selects Max with s and a native user receipt', async () => {
+    const receipt = rows[5]!.replace(highStdout, maxStdout);
+    const steps: Step[] = [...model, kept, ...effort, ['\x1b[C', 'effort-right'],
+      ['\x1b[C', 'effort-xhigh'], ['\x1b[C', 'effort-max-different-keys'], ['s', 'effort-set', [4, receipt]]];
+    const { result, keys } = await trial(steps, { level: 'max' });
+    expect(result).toMatchObject({ disposition: 'applied', reading: { model: 'Sonnet 5.6', level: 'max' } });
+    expect(keys).toEqual(steps.map(([key]) => key));
+  });
+
+  it.each(['on', 'unknown', ''])('refuses an Ultracode reading of %j as layout', async status => {
+    const slider = subscription('effort-slider');
+    const unsafe = { ...slider, normal: slider.normal.map(row => row.replace('moff\x1b', 'm' + status + '\x1b')) };
+    const steps: Step[] = [...model, kept, ['/effort', subscription('effort-pasted')],
+      ['\r', unsafe], ['\x1b', subscription('effort-cancelled'), [2, 3]]];
+    const { result, keys } = await trial(steps, { level: 'high' });
+    expect(result).toEqual({ disposition: 'refused', reason: 'layout' });
+    expect(keys).toEqual(steps.map(([key]) => key));
+  });
+
+  it('refuses layout if Ultracode changes on an arrow redraw', async () => {
+    const high = captured('effort-right');
+    const unsafe = { ...high, alternate: high.alternate!.map(row => row.replace('moff\x1b', 'mon\x1b')) };
+    const steps: Step[] = [...model, kept, ...effort, ['\x1b[C', unsafe], ['\x1b', 'effort-cancelled', [2, 3]]];
+    const { result, keys } = await trial(steps, { level: 'high' });
+    expect(result).toEqual({ disposition: 'refused', reason: 'layout' });
+    expect(keys).toEqual(steps.map(([key]) => key));
+  });
+
+  it.each([0, 1, 2, 3, 4, 5, 6])('unwinds only owned input when a background turn starts before effort key %s', async before => {
+    const forward: Step[] = [...model, kept, ...effort, ['\x1b[C', 'effort-right'], ['s', 'effort-set', [4, 5]]];
+    const steps = forward.slice(0, before);
+    if (before === 1 || before === 4) {
+      const name = before === 1 ? '/model' : '/effort';
+      const frame = captured(before === 1 ? 'model-pasted' : 'effort-pasted');
+      for (let length = name.length - 1; length >= 0; length--) {
+        const text = name.slice(0, length);
+        const alternate = frame.alternate!.map((row, i) => i === frame.cursor.y
+          ? '❯ ' + text + '\x1b[K' : i < frame.cursor.y - 1 ? '\x1b[K' : row);
+        steps.push(['\x7f', { ...frame, alternate, cursor: { x: 2 + length, y: frame.cursor.y } }]);
+      }
+    }
+    if ([2, 5, 6].includes(before)) steps.push(['\x1b', before === 2 ? 'model-kept' : 'effort-cancelled']);
+    const { result, keys } = await trial(steps, { level: 'high' }, { before, reason: 'busy' });
+    expect(result).toEqual({ disposition: 'refused', reason: 'busy' });
+    expect(keys).toEqual(steps.map(([key]) => key));
+    expect(keys).not.toContain('s');
+  });
+
+  it('deletes the normal-buffer paste one key at a time after the turn starts', async () => {
+    const oneDel = long80('one-del-low');
+    const steps: Step[] = [['/model', sizedSubscription('80x30', 'model-pasted')], ['\x7f', oneDel]];
+    for (let length = '/mode'.length - 1; length >= 0; length--) {
+      const text = '/mode'.slice(0, length);
+      const normal = [...oneDel.normal];
+      normal[oneDel.cursor.y] = '❯ ' + text + '\x1b[K';
+      if (!text) normal.fill('\x1b[K', oneDel.cursor.y + 2);
+      steps.push(['\x7f', { ...oneDel, normal, cursor: { x: 2 + length, y: oneDel.cursor.y } }]);
+    }
+    const { result, keys } = await trial(steps, undefined, { before: 1, reason: 'busy' }, sizedSubscription('80x30', 'empty'));
+    expect(result).toEqual({ disposition: 'refused', reason: 'busy' });
+    expect(keys).toEqual(['/model', ...Array(6).fill('\x7f')]);
+  });
+
+  it.each([2, 3, 4])('unwinds the model walk when a background turn starts before key %s', async before => {
+    const forward: Step[] = [...model, ['\x1b[A', 'model-list-up'], ['s', 'confirm']];
+    const steps = forward.slice(0, before);
+    if (before === 4) steps.push(['\x1b', 'confirm-back']);
+    steps.push(['\x1b', 'model-kept']);
+    const { result, keys } = await trial(steps, { model: 'Fable 5.2', reread: true }, { before, reason: 'busy' });
+    expect(result).toEqual({ disposition: 'refused', reason: 'busy' });
+    expect(keys).toEqual(steps.map(([key]) => key));
+  });
+
+  it('does not cancel a foreign card drawn over the picker when a turn starts', async () => {
+    const { result, keys } = await trial([...model], { level: 'high' }, { before: 2, reason: 'busy', covered: true });
+    expect(result).toEqual({ disposition: 'uncertain', reason: 'unclean' });
+    expect(keys).toEqual(['/model', '\r']);
+  });
+
+  it.each(['narrow', 'wrapped', 'cut'] as const)('refuses a %s viewport before sending any key', async variant => {
+    const frame = sizedSubscription('80x30', 'empty');
+    const start = variant === 'narrow' ? { ...frame, cols: 79 } : variant === 'wrapped'
+      ? { ...frame, normalWrapped: frame.normal.map((_, i) => i === frame.cursor.y) }
+      : { ...frame, normal: frame.normal.map((row, i) => i === frame.cursor.y - 1 ? '\x1b[K' : row) };
+    const { result, keys } = await trial([], undefined, undefined, start);
+    expect(result).toEqual({ disposition: 'refused', reason: 'layout' });
+    expect(keys).toEqual([]);
+  });
+
+  it.each([0, 1, 2, 3, 4, 5, 6])('sends no later key when the host loses the epoch at write %s', async before => {
+    const steps: Step[] = [...model, kept, ...effort, ['\x1b[C', 'effort-right'], ['s', 'effort-set', [4, 5]]];
+    const { result, keys } = await trial(steps, { level: 'high' }, { before, reason: 'stale-epoch' });
+    expect(result).toEqual({ disposition: 'uncertain', reason: 'control-lost' });
+    expect(keys).toEqual(steps.slice(0, before).map(([key]) => key));
+  });
+});
+
+import { join } from 'node:path';
+import { temporaryFolder } from './fixtures.js';
+import { Follower } from '../../../src/workstation/conversation/follower.js';
+import { identifyFile } from '../../../src/workstation/conversation/transcript-file.js';
+
+it.each(['150x45', '180x49', '197x63'] as const)(
+  'publishes subscription Max and applies a model change, a lower effort, and Max again at %s',
+  async (size) => {
+  const screen = (name: Parameters<typeof subscription>[0]) =>
+    size === '150x45' ? subscription(name) : sizedSubscription(size, name);
+    const home = mkdtempSync('/tmp/claude-subscription-');
+    onTestFinished(() => rmSync(home, { recursive: true, force: true }));
+    writeFileSync(join(home, '.claude.json'), JSON.stringify({ oauthAccount: { accountUuid: 'synthetic' } }));
+    const pane = join(home, 'sentropic', 'pane');
+    mkdirSync(pane, { recursive: true, mode: 0o700 });
+    writeFileSync(join(pane, sid + '.json'), JSON.stringify({ id: sid, pid: 42, tasks: 2, crons: 1 }), { mode: 0o600 });
+    const defaults = join(home, '.claude', 'settings.json');
+    mkdirSync(join(home, '.claude'));
+    const saved = JSON.stringify({ model: 'opus', effortLevel: 'medium' });
+    writeFileSync(defaults, saved);
+    const path = join(home, 'transcript.jsonl');
+    writeFileSync(path, JSON.stringify({ type: 'system', subtype: 'turn_duration', sessionId: sid, cwd,
+      isSidechain: false, pendingBackgroundAgentCount: 1, pendingWorkflowCount: 1 }) + '\n');
+    const transcript = (await identifyFile(path))!;
+    const follower = new Follower(transcript, 0);
+    const source = { pid: 42, cwd, procStart: '1', sessionId: sid, status: 'idle' as const, transcript };
+    // The fixture replaces live executable qualification, then runs the real route resolver.
+    const qualify = vi.spyOn(profile, 'qualify').mockImplementation(async () =>
+      await profile.resolveDirect(source, new Map([['HOME', home]]),
+        ['claude', '--resume', '--remote-control'], join(home, 'managed')) ?? 'route');
+    onTestFinished(() => { qualify.mockRestore(); });
+
