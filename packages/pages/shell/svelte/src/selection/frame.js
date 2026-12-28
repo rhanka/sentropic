@@ -54,6 +54,7 @@ attach(window,'message', function bind(event) {
     // held views, see refresh) so retained pins follow the page instead
     // of staying at stale places. Disconnected nodes drop out of that
     // refresh, and the track answer replaces the whole set.
+    if (!tracked?.length) tracked = undefined
     held = !!(tracked?.length)
     nodes = []
     revision++
@@ -68,6 +69,7 @@ attach(window,'message', function bind(event) {
     }
     cancel = survey(document.body,batch,(view,items) => {
       if (!view) {
+        tracked = undefined
         send({type:'view',serial,items:[],limited:true})
         return
       }
@@ -145,6 +147,7 @@ attach(window,'message', function bind(event) {
       const r = records[i]
       if (body?.contains(r.target) || document.head?.contains(r.target) || (r.target===root && r.type==='attributes')) {
         invalidate()
+        queue()
         mutationTimer = setTimeout(() => {
           mutationTimer = undefined
           scan()

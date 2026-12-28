@@ -29,7 +29,7 @@ export function parseSelection(input: unknown, version: string, serial: number |
       Number.isSafeInteger(data.offset) && typeof data.done === 'boolean' && Array.isArray(data.refs) &&
       data.refs.length <= 96 && data.refs.every(ref => elementRef(ref))) return data as Batch;
   if (watch !== null && fields(data, ['type','items','serial'], ['limited','held']) && data.type === 'view' && data.serial === watch) {
-    if (data.limited === true && Array.isArray(data.items) && !data.items.length) return { type:'view', items:[], limited:true };
+    if (data.limited === true && data.held === undefined && Array.isArray(data.items) && !data.items.length) return { type:'view', items:[], limited:true };
     // A held view only refreshes the boxes of the previous tracked set while
     // its replacement index is rebuilt. It must never settle the watch.
     if (data.held === true && data.limited === undefined && Array.isArray(data.items) && data.items.length <= 1000 &&

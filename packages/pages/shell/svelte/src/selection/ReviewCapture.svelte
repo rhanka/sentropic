@@ -4,7 +4,7 @@
   import type { CommentLayerFrameSource } from '@sentropic/design-system-svelte';
   import type { ElementRef, ReviewAnchor } from '../../../../core/src/review/anchor.ts';
   import { resolveItem } from './blocks.js';
-  import type { ReaderRow, ReaderPost } from '../reader-comments.ts';
+  import { createRetryKey, type ReaderRow, type ReaderPost } from '../reader-comments.ts';
   import { locale, translate } from '../locale.ts';
   import { selectionPort, type Box, type Item, type Pick, type SelectionPort, type Tool } from './port.ts';
   import { geometrySource, locate, tableIndex } from './geometry.ts';
@@ -17,14 +17,14 @@
 
   // `drafts`, `parked`, `orphans` and `focusKey` belong to the Reader: this
   // component is unmounted by every republication, the Reader is not.
-  let { frame, origin, source, comments, author, canWrite, pageOnly, onReady, pageId, post, children, panelOpen, drafts, parked = $bindable(), orphans = $bindable([] as OrphanDraft[]), focusKey = $bindable(), writing, activeId = $bindable(), closePanel, rememberPin, startLegacyCapture }: {
+  let { frame, origin, source, comments, author, canWrite, pageOnly, onReady, pageId, post, children, panelOpen, drafts, retries, parked = $bindable(), orphans = $bindable([] as OrphanDraft[]), focusKey = $bindable(), writing, activeId = $bindable(), closePanel, rememberPin, startLegacyCapture }: {
     onReady: () => void;
     pageOnly: boolean;
     rememberPin: (pin: HTMLElement) => void;
     frame?: HTMLIFrameElement; origin: string; source: CommentLayerFrameSource | null;
     comments: ReaderRow[]; author: CollaborationActor; canWrite: boolean;
     pageId: string; post: (payload: ReaderPost) => Promise<void>; panelOpen: boolean;
-    drafts: DraftStore; parked?: ParkedDraft; orphans?: OrphanDraft[]; focusKey?: string; writing: number;
+    drafts: DraftStore; retries: Map<string, object>; parked?: ParkedDraft; orphans?: OrphanDraft[]; focusKey?: string; writing: number;
     activeId: string | null;
     closePanel: () => void; startLegacyCapture: () => void;
     children: Snippet<[CommentLayerFrameSource | null, Snippet]>;
@@ -42,6 +42,8 @@
   let draftVersion = $state(0);
   let pickKey = $state('');
   let pickSerial = $state(0);
+  let offerForKey = '';
+  let offerAt = 0;
   const orphanedDrafts = $derived.by(() => {
     void draftVersion;
     return orphans.filter(entry => entry.actorId === author.actorId)
@@ -59,6 +61,10 @@
       ...(item.table ? { table: item.table } : {}) };
   }
   function stashPick() {
+    // A waiting text is offered in the panel before a second dialog takes
+    // its single waiting slot, so neither text loses its way back.
+    if (parked && parked.key !== pickKey && drafts.has(parked.key))
+      offerOrphan({ key: parked.key, label: parked.label, actorId: parked.actorId });
     if (pick && drafts.has(pickKey)) {
       parked = { key: pickKey, anchor: pick.anchor, box: pick.box, choices: pick.choices, keys: pick.keys,
         label: describe(pick.anchor, $translate).slice(0, 140), actorId: author.actorId };
@@ -112,7 +118,7 @@
       if (!canWrite || !source) throw new Error('Disconnected');
       // The element codec resolves :scope without an aid to the publication root.
       const sectionKey = encodeAnchor({ t:'element', sel:':scope', v:source.release });
-      await post({ body, sectionKey, target:{ kind:'artifact', id:pageId } });
+      await post({ body, sectionKey, target:{ kind:'artifact', id:pageId }, draftKey: pageDraftKey(pageId, author.actorId) });
       drafts.clear(pageDraftKey(pageId, author.actorId));
       draftVersion++;
     },
@@ -243,9 +249,16 @@
     // A parked or reopened block is asked for too: on a page over 96 blocks
     // the frame reports only asked-for blocks, so without this its draft
     // would be declared gone (or lose its outline) while still on screen.
-    port?.watch(watching || !!parked || !!pick, [...anchors.values(), ...(parked ? [parked.anchor] : []),
-      ...(pick ? [pick.anchor] : [])].flatMap(anchor =>
+    // A fresh pick is the exception: it already carries its nearby blocks,
+    // and asking for its anchor would switch « Modifier la sélection »
+    // from those neighbours to the known blocks alone.
+    const reopened = !!pick && !pick.near;
+    port?.watch(watching || !!parked || reopened, [...anchors.values(), ...(parked ? [parked.anchor] : []),
+      ...(reopened && pick ? [pick.anchor] : [])].flatMap(anchor =>
       anchor.elements.map(ref=>({...ref,block:anchor.kind==='block'}))));
+    // With the watch off the frame forgets its tracked blocks; forget the
+    // positions here too, so a reopened panel cannot outline at stale places.
+    if (!watching && !parked && !reopened) items = [];
   });
   $effect(() => {
     if (!canWrite || !panelOpen || (pick && source && pick.anchor.context.version !== source.release)) {
@@ -271,7 +284,30 @@
       offerOrphan({ key: saved.key, label: saved.label, actorId: saved.actorId });
       return;
     }
-    if (!port || source.getPhase() !== 'bound' || pending) return;
+    if (!port || source.getPhase() !== 'bound' || pending) {
+      // A page that keeps changing restarts the survey forever and the
+      // reader stays pending: offer the waiting text after a few seconds
+      // instead of holding it hostage to a view that never settles.
+      if (port && pending) {
+        // The deadline survives effect re-runs from held views: only its
+        // remainder is re-armed, never a fresh five seconds.
+        if (offerForKey !== saved.key) {
+          offerForKey = saved.key;
+          offerAt = Date.now() + 5000;
+        }
+        const waiting = saved;
+        const timer = setTimeout(() => {
+          if (parked?.key === waiting.key) {
+            parked = undefined;
+            offerForKey = '';
+            offerOrphan({ key: waiting.key, label: waiting.label, actorId: waiting.actorId });
+          }
+        }, Math.max(0, offerAt - Date.now()));
+        return () => clearTimeout(timer);
+      }
+      return;
+    }
+    offerForKey = '';
     const anchor = { ...saved.anchor, context: { ...saved.anchor.context, version: release,
       width: frame?.clientWidth || saved.anchor.context.width, height: frame?.clientHeight || saved.anchor.context.height } };
     const fail = () => { parked = undefined; offerOrphan({ key: saved.key, label: saved.label, actorId: saved.actorId }); };
@@ -315,16 +351,33 @@
       if (!fallback.ok) return fail();
       keys.push(fallback.sectionKey);
     }
+    const nextAnchor = { ...anchor, elements,
+      container: anchor.kind === 'block'
+        ? { ...anchor.container, path: elements[0]?.path ?? anchor.container.path } : anchor.container };
     parked = undefined;
     dropOrphan(saved.key);
-    pick = { anchor: { ...anchor, elements,
-        container: anchor.kind === 'block'
-          ? { ...anchor.container, path: elements[0]?.path ?? anchor.container.path } : anchor.container },
-      box: located.box, choices, keys };
-    pickKey = saved.key;
+    // The key follows the block to its new anchor, with its text and its
+    // stored retry, unless that key already holds another text: then the
+    // old key is kept and the offer in the panel stays the way back.
+    let key = saved.key;
+    const followed = placeDraftKey(pageId, author.actorId, nextAnchor);
+    if (followed !== saved.key && !drafts.has(followed)) {
+      const text = drafts.body(saved.key);
+      if (text) drafts.save(followed, text);
+      drafts.clear(saved.key);
+      const keptEntry = retries.get(createRetryKey(saved.key));
+      if (keptEntry) {
+        retries.set(createRetryKey(followed), keptEntry);
+        retries.delete(createRetryKey(saved.key));
+      }
+      dropOrphan(followed);
+      key = followed;
+    }
+    pick = { anchor: nextAnchor, box: located.box, choices, keys };
+    pickKey = key;
     pickSerial++;
     port.stop();
-    if (focusKey === saved.key) focusKey = undefined;
+    if (focusKey === saved.key) focusKey = key === saved.key ? undefined : key;
   });
   export function drafting() { return !!pick; }
   export function stash() { stashPick(); }
@@ -339,10 +392,11 @@
     frame?.focus();
   }
   function close() {
-    // No stash here: parking a block would reopen this dialog at once. The
-    // text stays in the store and returns when the block is tapped again.
-    // A drawing is hard to remake exactly, so offer its text in the panel.
-    if (pick && pick.anchor.kind !== 'block' && drafts.has(pickKey))
+    // No stash here: parking would reopen this dialog at once. Every
+    // closed text is offered in the panel, block included: when the block
+    // has moved, its key no longer finds the text, and the offer is the
+    // only way back. Tapping the block again removes the offer.
+    if (pick && drafts.has(pickKey))
       offerOrphan({ key: pickKey, label: describe(pick.anchor, $translate).slice(0, 140), actorId: author.actorId });
     port?.stop();
     tool = pick = hover = undefined;
@@ -363,7 +417,7 @@
     const [selected] = draft.anchor.elements;
     const index = draft.choices.findIndex(ref => ref.role === selected.role && ref.path === selected.path);
     const sectionKey = draft.keys[Math.max(0,index)];
-    await post({body,sectionKey,target:{kind:'artifact',id:pageId},reviewAnchor:draft.anchor});
+    await post({body,sectionKey,target:{kind:'artifact',id:pageId},reviewAnchor:draft.anchor,draftKey:pickKey});
     drafts.clear(pickKey);
     draftVersion++;
     if (draft === pick) close();
