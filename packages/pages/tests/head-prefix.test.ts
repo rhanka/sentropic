@@ -91,6 +91,26 @@ test('a head that goes on beyond the window gets the tag at its start, even with
   }
 });
 
+test('an incomplete doctype puts the scripts immediately after the BOM', () => {
+  for (const e of ['utf-8', 'utf-16le', 'utf-16be'] as const) {
+    const width = e === 'utf-8' ? 1 : 2;
+    const bom = encoded('', e).length;
+    const units = (MAX_PREFIX - bom) / width;
+    const open = '<!doctype html PUBLIC "';
+    const closed = '<!doctype html'.padEnd(units - 1, ' ') + '>';
+    assert.equal(readerAgentInsertion(encoded(closed, e)).offset, MAX_PREFIX, e);
+    for (const source of ['<!doctype html', '<!doctype html '.padEnd(units + 1, 'x') + '>', open.padEnd(units, 'x') + '"><p>x']) {
+      assert.equal(readerAgentInsertion(encoded(source, e)).offset, bom, e);
+    }
+  }
+  assert.equal(readerAgentInsertion(Buffer.from('<!doctype html')).offset, 0);
+});
+
+test('a CSP meta without content leaves the scripts at the end of the head', () => {
+  const before = '<!doctype html><head><meta http-equiv="Content-Security-Policy"><title>Café</title>';
+  assert.deepEqual(injectReaderAgent(Buffer.from(before + '</head>')), Buffer.from(before + tag + '</head>'));
+});
+
 test('the first real head policy follows the scripts without changing any original bytes, attributes or document mode', () => {
   const cases = [
     ['<!DOCTYPE html><HTML lang="fr"><HEAD data-x=">">', `<title>t</title>${policy}${policy}</HEAD><body>OK`],
@@ -118,13 +138,14 @@ test('the first real head policy follows the scripts without changing any origin
   }
 });
 
-test('a charset ending at byte 1024 stays there even with the real link script and an unterminated head', () => {
+test('a conflicting author charset near byte 1024 does not move insertion on UTF-8 pages', () => {
   const scripts = readerLinkScript('https://pages.example.org') + tag;
-  for (const meta of ['<META CHARSET="utf-8">', '<meta http-equiv=Content-Type content="text/html; charset=windows-1252">']) {
-    const before = '<!doctype html><head>'.padEnd(1024 - meta.length) + meta;
+  const start = '<!doctype html><head>';
+  for (const meta of ['<META CHARSET="windows-1252">', '<meta http-equiv=Content-Type content="text/html; charset=iso-2022-jp">']) {
+    const before = start.padEnd(1024 - meta.length) + meta;
     for (const after of [`${policy}</head>`, `${policy}${long}`, long]) {
       const { offset, bytes } = readerAgentInsertion(Buffer.from(before + after), scripts);
-      assert.equal(offset, 1024);
+      assert.equal(offset, start.length);
       assert.equal(bytes.toString(), scripts);
     }
   }
