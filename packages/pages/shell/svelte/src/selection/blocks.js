@@ -1,4 +1,4 @@
-import {caretOf,createRange,map,nextNode,rangeRects,rectOf,styleOf,walkerOf} from './dom.js'
+import {caretOf,createRange,map,rangeRects,rectOf,styleOf} from './dom.js'
 
 // A snapshot belongs to one reader root. Only descriptors, never DOM references,
 // cross the boundary into a saved comment.
@@ -44,34 +44,46 @@ function* prefix(node,indexing){
       const style=styleOf(n)
       if(style.display==='none' || style.visibility!=='visible') return
       const space=n.localName==='br' || !/^(inline|contents)/.test(style.display)
-      if(space) text+=' '
+      if(space) text=normalize(text+' ')
       for(let c=n.firstChild;c && (indexing || work<2048) && text.length<=256;c=c.nextSibling)
         yield* read(c,depth+1)
-      if(space) text+=' '
+      if(space) text=normalize(text+' ')
     }
   }
   yield* read(node,0)
   return text
 }
 
-// Preserve the native innerText calculation for the original snapshot's
-// entire range, including transforms and hidden descendants. Yield during
-// the size check without delaying a synchronous local gesture.
-export function* label(node,indexing){
-  const walker=walkerOf(node.ownerDocument,node,5)
-  let text='', remaining=500000
-  for(let i=0;walker;i++){
-    const child=nextNode(walker)
-    if(!child){
-      text=rendered && node instanceof HTMLElement ? rendered(node) : node.textContent
-      break
+export function visible(node){
+  if(node.hidden || ['script','style','template','noscript'].includes(node.localName)) return false
+  const style=styleOf(node)
+  return style.display!=='none' && style.visibility==='visible' && style.contentVisibility!=='hidden'
+}
+
+// Count visible content as in the original snapshot. A hidden subtree can
+// be very large without changing layout, transforms or the rendered label.
+function* fits(node,indexing){
+  let child=node.firstChild, steps=0, nodes=0, remaining=500000
+  while(child){
+    if(++steps%256===0 && indexing) yield
+    if(!indexing && steps>8192) return false
+    if(child.nodeType!==1 || visible(child)){
+      if(++nodes>4000 || (child.nodeType===3 && (remaining-=child.length)<0)) return false
+      if(child.firstChild){
+        child=child.firstChild
+        continue
+      }
     }
-    if(i>=4000 || (child.nodeType===3 && (remaining-=child.length)<0)){
-      text=yield* prefix(node,indexing)
-      break
-    }
-    if(indexing && i%256===255) yield
+    while(child!==node && !child.nextSibling) child=child.parentNode
+    if(child===node) break
+    child=child.nextSibling
   }
+  return true
+}
+
+export function* label(node,indexing){
+  const text=(yield* fits(node,indexing)) ?
+    (rendered && node instanceof HTMLElement ? rendered(node) : node.textContent) : yield* prefix(node,indexing)
   const value=text?.trim() || node.getAttribute('alt') || node.getAttribute('aria-label') ||
     (node.localName==='iframe' && node.title) || ''
   let result=''

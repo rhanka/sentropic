@@ -1,6 +1,6 @@
 import {survey} from './survey.js'
 import {attach,clearTimeout,consume,detach,map,method,rectOf,setTimeout,stringify} from './dom.js'
-import {createView,measure} from './measure.js'
+import {measurement} from './measure.js'
 import {brief, capture} from './capture.js'
 import {elementRef} from '../../../../core/src/review/anchor.ts'
 
@@ -160,17 +160,23 @@ attach(window,'message', function bind(event) {
       invalidate()
       scan()
     } else if (data.type === 'track' && index && data.serial === serial && data.revision === revision) {
-      const view = createView(document.body)
-      view.positions = index.positions
-      view.tables = index.tables
-      tracked = []
-      for (let i=0;i<data.indices.length;i++) {
-        const item = index.items[data.indices[i]]
-        if (!item) { tracked = []; break }
-        const measured = item.box ? item : measure(view,item.node)
-        if (measured) tracked[tracked.length] = measured
-      }
-      queue()
+      const items = []
+      // A deferred label can itself span a very large subtree. Keep the
+      // same slice and cancellation rules until all candidates are ready.
+      cancel = survey(document.body,null,view => {
+        tracked = view ? items : []
+        queue()
+      },function* (view) {
+        view.positions = index.positions
+        view.tables = index.tables
+        for (let i=0;i<data.indices.length;i++) {
+          const item = index.items[data.indices[i]]
+          if (!item) throw new RangeError()
+          const measured = item.box ? item : yield* measurement(view,item.node,true,false)
+          if (measured) items[items.length] = measured
+          yield
+        }
+      })
     } else if (data.type === 'reveal' && data.serial === serial && data.revision === revision) {
       const node = nodes[data.index]
       node?.scrollIntoView({block:'center',behavior:'instant'})
