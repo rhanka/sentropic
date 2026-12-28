@@ -1,7 +1,7 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -37,8 +37,10 @@ vi.mock('node:fs', async original => {
 
 const children = new Set<() => Promise<unknown>>();
 const roots = new Set<string>();
-function scratch(base = tmpdir()) {
-  const path = realpathSync(mkdtempSync(join(base, 'central-disk-waits-')));
+// These Linux tests count disk syncs, so a busy disk must not affect their duration.
+// The central also rejects /tmp work paths. Docker provides a private tmpfs here.
+function scratch() {
+  const path = realpathSync(mkdtempSync(join('/dev/shm', 'central-disk-waits-')));
   roots.add(path);
   return path;
 }
@@ -86,7 +88,16 @@ function hasUtilLinuxFlock() {
   }
 }
 const writerProfile = linux && hasUtilLinuxFlock();
-const centralProfile = writerProfile && [22, 24].includes(Number(process.versions.node.split('.')[0])) &&
+// The central needs optional peers that the source-only CI steps do not install.
+function hasCentralPeers() {
+  try {
+    createRequire(import.meta.url).resolve('@modelcontextprotocol/sdk/types.js');
+    return true;
+  } catch {
+    return false;
+  }
+}
+const centralProfile = writerProfile && hasCentralPeers() && [22, 24].includes(Number(process.versions.node.split('.')[0])) &&
   Boolean(process.report?.getReport().header.glibcVersionRuntime);
 
 describe.skipIf(!linux).each([true, false])('startup cutoff (lock released: %s)', release => {
@@ -94,8 +105,7 @@ describe.skipIf(!linux).each([true, false])('startup cutoff (lock released: %s)'
   afterAll(cleanFixtures);
   // The existing five-second production wait fits the standard beforeAll budget.
   beforeAll(async () => {
-    // The central rejects /tmp work paths. Docker provides a private tmpfs here.
-    root = scratch('/dev/shm');
+    root = scratch();
     const runtimeBase = join(root, 'runtime');
     mkdirSync(runtimeBase, { mode: 0o700 });
     markerPath = join(runtimeBase, 'h2a-mcp-central', 'marker.json');
