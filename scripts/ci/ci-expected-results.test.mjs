@@ -1,3 +1,4 @@
+import { sourceMatrices } from './source-matrices.mjs';
 // ci-expected-results fixtures (make test-ci-expected-results).
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -95,7 +96,7 @@ test('should keep validators independent without static capacity mutexes', () =>
   const validators = Object.entries(workflow.jobs).filter(([name]) =>
     /^validate-/.test(name) && !['validate-publishable-manifests', 'validate-ci-capacity-metrics', 'validate-idp-sync'].includes(name)
     || name === 'memory-l5-qualification');
-  assert.equal(validators.length, 28);
+  assert.equal(validators.length, 26);
   assert.equal(independentValidators(workflow), true);
   for (const [name, job] of validators) {
     const consumers = ['validate-cluster-mesh', 'validate-llm-mesh', 'validate-llm-gateway'];
@@ -106,9 +107,12 @@ test('should keep validators independent without static capacity mutexes', () =>
   for (const [name, job] of Object.entries(workflow.jobs)) {
     assert.ok(!job.concurrency?.group.startsWith('ci-capacity-'), name);
   }
-  assert.equal(workflow.jobs['test-api-unit-integration'].strategy['max-parallel'], 20);
+  assert.equal(workflow.jobs['test-api-unit-integration'].strategy['max-parallel'], 27);
   assert.equal(workflow.jobs['test-e2e'].strategy['max-parallel'], 6);
-  assert.equal(workflow.jobs['validate-cluster-mesh'].strategy['max-parallel'], 7);
+  assert.equal(workflow.jobs['validate-cluster-mesh'].strategy['max-parallel'], 10);
+  for (const [id, rows] of Object.entries(sourceMatrices({ global: 'true' }))) {
+    assert.equal(workflow.jobs[id].strategy['max-parallel'] ?? rows.length, rows.length);
+  }
 });
 
 test('should reject validator serialization beyond the immutable candidate producer', () => {
