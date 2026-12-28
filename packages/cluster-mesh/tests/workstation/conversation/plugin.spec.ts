@@ -79,6 +79,29 @@ describe('Claude Code turn.step plugin', () => {
     expect(h.read()).toEqual(sample('fresh ', { grant: 'a'.repeat(64) }));
   });
 
+  it.each(['separate', 'legacy', 'expired', 'link', 'nonempty'])('checks preview freshness with a %s lease', async kind => {
+    const h = host();
+    h.ask();
+    const start = h.now();
+    await h.advance(10_001);
+    const freshness = new Date(h.now() - 1);
+    if (kind !== 'separate') utimesSync(h.file('want'), freshness, freshness);
+    if (kind === 'legacy' || kind === 'link') unlinkSync(h.file('lease'));
+    if (kind === 'link') {
+      symlinkSync(h.file('want'), h.file('lease'));
+    } else if (kind !== 'legacy') {
+      writeFileSync(h.file('lease'), kind === 'nonempty' ? 'invalid' : '', { mode: 0o600 });
+      const mtime = kind === 'expired' ? new Date(start - 1) : freshness;
+      utimesSync(h.file('lease'), mtime, mtime);
+    }
+    await h.run([piece('fresh ')]);
+    if (kind === 'separate' || kind === 'legacy') expect(h.read()).toEqual(sample('fresh '));
+    else {
+      expect(existsSync(h.file('live'))).toBe(false);
+      expect(h.calls).not.toContain('text');
+    }
+  });
+
   it('registers literal events with inline hooks and passes $ only to top-level helpers', () => {
     checkRegistration(readFileSync(modulePath, 'utf8'));
     const check = (body: string) => () => checkRegistration(`export function register(on) { ${body} }`);
@@ -161,7 +184,7 @@ describe('Claude Code turn.step plugin', () => {
     const trial = async (failAt: number, reject = false, withdraw = false) => {
       const h = host(failAt, reject);
       h.ask();
-      if (withdraw) h.afterWrite(() => unlinkSync(h.file('want')));
+      if (withdraw) h.afterWrite(h.detach);
       expect(await h.run(chunks)).toEqual([0, 1, 2, 3]);
       await h.advance(200);
       expect(h.early).toEqual([]);
@@ -263,7 +286,7 @@ describe('Claude Code turn.step plugin', () => {
     h.ask();
     h.afterWrite(() => {
       renameSync(h.file('part'), h.file('retired'));
-      unlinkSync(h.file('want'));
+      h.detach();
       h.ask();
       writeFileSync(h.file('part'), 'still being written', { mode: 0o600 });
     });
@@ -311,7 +334,7 @@ describe('Claude Code turn.step plugin', () => {
     release();
     await h.advance(0);
     expect(h.calls).not.toContain('rename');
-    expect(readdirSync(h.dir)).toEqual([SESSION + '.want']);
+    expect(readdirSync(h.dir)).toEqual([SESSION + '.lease', SESSION + '.want']);
     expect(h.timers).toHaveLength(0);
   });
 
@@ -320,7 +343,7 @@ describe('Claude Code turn.step plugin', () => {
       const h = host();
       h.ask();
       h.afterRename(() => {
-        unlinkSync(h.file('want'));
+        h.detach();
         if (replacement) {
           renameSync(h.file('live'), h.file('old'));
           writeFileSync(h.file('live'), JSON.stringify(sample(replacement)), { mode: 0o600 });
@@ -407,7 +430,7 @@ describe('Claude Code turn.step plugin', () => {
     for (const why of ['detach', 'expired', 'race']) {
       const h = host();
       h.ask();
-      if (why === 'race') h.afterWrite(() => unlinkSync(h.file('want')));
+      if (why === 'race') h.afterWrite(h.detach);
       await h.run(chunks);
       if (why === 'detach') h.withdraw();
       await h.advance(10_001);

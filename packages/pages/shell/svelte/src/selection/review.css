@@ -7,8 +7,6 @@
   border-radius:0;
 }
 .reader-review {
-  --st-font-sans: "Site Inter",system-ui,sans-serif;
-  font-family:var(--st-font-sans);
   --line: var(--st-semantic-border-subtle);
   --ink: var(--st-semantic-action-primary);
   --wash: color-mix(in srgb,var(--ink) 14%,transparent);

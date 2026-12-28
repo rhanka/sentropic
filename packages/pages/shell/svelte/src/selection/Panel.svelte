@@ -95,7 +95,7 @@
   aside {display:flex; flex-direction:column; height:100%; font-size:12px; border-left:1px solid var(--line);
     color:var(--st-semantic-text-primary); background:var(--st-semantic-surface-raised)}
   header {display:flex; align-items:center; justify-content:space-between; padding:5px 10px 5px 14px; min-height:42px}
-  h2 {font:600 14px/1.3 "Site Inter",sans-serif}
+  h2 {font:600 14px/1.3 var(--st-font-display)}
   button.summary {font-family:inherit}
   .tabs {display:flex; align-items:center; justify-content:space-between; padding-inline:10px;
     --st-component-tabs-tabPaddingBlock:10px; --st-component-tabs-tabPaddingInline:5px; --st-spacing-4:0px}

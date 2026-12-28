@@ -1,6 +1,6 @@
-import { existsSync, readdirSync, renameSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { expect, it, vi } from 'vitest';
+import { expect, it, onTestFinished, vi } from 'vitest';
 import { CONVERSATION_POLL_MS } from '../../../src/workstation/conversation/index.js';
 import { ConversationStream } from '../../../src/workstation/conversation/stream.js';
 import * as transcript from '../../../src/workstation/conversation/transcript-file.js';
@@ -12,10 +12,68 @@ import { until } from './reader.js';
 const required = 'approval_required';
 const resolved = 'approval_resolved';
 
+function pairedHost(home: string) {
+  // The plugin advances manually, so put filesystem renewal on the same
+  // clock. Start ahead of real filesystem write times used at creation.
+  vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 1000 });
+  onTestFinished(() => vi.useRealTimers());
+  const h = host(-1, false, join(home, '.config'));
+  vi.setSystemTime(h.now());
+  return {
+    ...h,
+    async advance(ms: number) {
+      vi.setSystemTime(h.now() + ms);
+      await h.advance(ms);
+    },
+  };
+}
+
+it.each(['before list', 'during read'] as const)('admits permission details across a poll renewal (%s)', async hook => {
+  const { claude, status, now, path, stream, kinds, last } = await waiting();
+  const h = host(-1, false, join(claude.env.HOME, '.config'));
+  let clock = Math.ceil(statSync(path('want')).mtimeMs) + 10;
+  vi.useFakeTimers({ toFake: ['Date'], now: clock });
+  now.mockImplementation(() => clock);
+  h.setClock(() => clock);
+  let entered = false;
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  onTestFinished(() => {
+    release();
+    vi.useRealTimers();
+  });
+  if (hook === 'before list') {
+    const list = h.engine.fs.list;
+    h.engine.fs.list = async dir => {
+      if (!entered) { entered = true; await gate; }
+      return list(dir);
+    };
+  } else {
+    const read = h.engine.fs.read;
+    h.engine.fs.read = async file => {
+      if (!entered && file === path('want')) { entered = true; await gate; }
+      return read(file);
+    };
+  }
+  status({ statusUpdatedAt: clock });
+  h.permission({ tool_name: 'Bash', tool_input: { command: 'ls' } });
+  h.state();
+  await h.advance(0);
+  expect(entered).toBe(true);
+  vi.setSystemTime(clock += CONVERSATION_POLL_MS);
+  await stream.tick();
+  release();
+  await h.advance(0);
+  expect(existsSync(path('ask'))).toBe(true);
+  await stream.tick();
+  expect(kinds()).toContain(required);
+  expect(last()).toMatchObject({ toolName: 'Bash', target: 'ls' });
+});
+
 it.each(['late open', 'reopen', 'text only', 'withdrawal'])('delivers the screened sentence once on %s during a wait', async mode => {
   const notices = mode !== 'text only';
   const { claude, stream, status, now, channel, watch, sent, kinds, path, poll, allowed, closed } = await waiting(8, notices);
-  const h = host(-1, false, join(claude.env.HOME, '.config'));
+  const h = pairedHost(claude.env.HOME);
   const sentence = 'I will <system-reminder>PRIVATE</system-reminder>check files.';
   const visible = notices ? ['I will check files.', required] : ['I will check files.'];
   status({ statusUpdatedAt: h.now() });
@@ -74,13 +132,10 @@ it.each(['late open', 'reopen', 'text only', 'withdrawal'])('delivers the screen
 
 it.each(['open', 'recent open', 'resume', 'recent resume', 'no plugin'])('shows just one first card on %s during a wait', async mode => {
   const { claude, stream, channel, watch, producer, now, poll, status, path, kinds, last } = await waiting();
-  const h = host(-1, false, join(claude.env.HOME, '.config'));
+  const h = pairedHost(claude.env.HOME);
   status({ statusUpdatedAt: h.now() });
   const resume = mode.endsWith('resume');
-  if (resume) {
-    await poll(2); // Already looked twice before the cut, with no delivery.
-    utimesSync(path('want'), new Date(h.now() - 1), new Date(h.now() - 1));
-  }
+  if (resume) await poll(2); // Already looked twice before the cut, with no delivery.
   if (mode !== 'no plugin') {
     h.permission();
     await h.advance(0);
@@ -117,7 +172,7 @@ it.each(['open', 'recent open', 'resume', 'recent resume', 'no plugin'])('shows 
 
 it('shows the command first even when the first publication of a fresh wait fails', async () => {
   const { claude, status, now, poll, kinds, last } = await waiting();
-  const h = host(-1, false, join(claude.env.HOME, '.config'));
+  const h = pairedHost(claude.env.HOME);
   status({ statusUpdatedAt: h.now() });
   h.faults.add('write');
   h.permission();
@@ -157,7 +212,7 @@ it('allows one refresh plus a poll for missing details on both fresh and older w
 
 it('requests live text alone when notices are disabled, without even staging the arguments', async () => {
   const { claude, poll, path, kinds } = await waiting(8, false);
-  const h = host(-1, false, join(claude.env.HOME, '.config'));
+  const h = pairedHost(claude.env.HOME);
   await h.run([piece('Check files'), { kind: 'tool', index: 1 }], undefined, 'end');
   await h.advance(0);
   const before = h.calls.length;
@@ -173,7 +228,7 @@ it('requests live text alone when notices are disabled, without even staging the
 
 it('carries the plugin files through the real reader and the journal while the terminal decides', async () => {
   const { claude, poll, status, now, kinds, last, path } = await waiting();
-  const h = host(-1, false, join(claude.env.HOME, '.config'));
+  const h = pairedHost(claude.env.HOME);
   now.mockReturnValue(h.now());
   status({ statusUpdatedAt: h.now() });
   await h.run([piece('Check files'), { kind: 'tool', index: 1 }], undefined, 'end');
