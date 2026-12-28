@@ -55,4 +55,58 @@ describe('direct Claude PKCE', () => {
     expect(fetchFn.mock.calls[1][0]).toBe('https://api.anthropic.com/v1/messages');
     expect(new Headers(fetchFn.mock.calls[1][1]?.headers).get('authorization')).toBe('Bearer private-access');
   });
+
+  it('rejects invalid or cancelled input, native client ids and grants missing inference', async () => {
+    const { dir, cleanup } = await tempDir();
+    onTestFinished(cleanup);
+    const fetchFn = vi.fn<typeof fetch>();
+    for (const id of ['', '9d1c250a-e61b-44d9-88ed-5944d1962f5e']) {
+      const writers = captureWriters();
+      expect(await run(['enroll', ...flags(dir)], {
+        writers, fetchFn, env: { ...env, SENTROPIC_CLAUDE_OAUTH_CLIENT_ID: id },
+      })).toBe(EXIT_CODES.usage);
+      expect(writers.outLines).toEqual([]);
+    }
+    for (const code of ['private-code#wrong', 'private-code', '\u0003']) {
+      const writers = captureWriters();
+      const stdin = fakeTTY(() => code);
+      expect(await run(['enroll', ...flags(dir)], { env, writers, fetchFn, stdin })).toBe(EXIT_CODES.enrollmentFailed);
+      expect(allOutput(writers)).not.toContain('private');
+      expect(stdin.setRawMode.mock.calls).toEqual([[true], [false]]);
+    }
+    expect(fetchFn).not.toHaveBeenCalled();
+    fetchFn.mockResolvedValueOnce(Response.json({ ...grant, scope: 'openid' }));
+    const accounts = createDirectAccounts({ provider, clientId, keyringDir: dir, ownerScope, masterKey, fetch: fetchFn });
+    await expect(accounts.enroll(async ({ url }) => callback(url))).rejects.toThrow(/enrollment failed/);
+    expect(await readdir(dir)).toEqual([]);
+  });
+
+  it('renews only a matching expired grant and never retries a rejected prompt', async () => {
+    const { dir, cleanup } = await tempDir();
+    onTestFinished(cleanup);
+    const fetchFn = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json(grant));
+    const opts = { provider, clientId, keyringDir: dir, ownerScope, masterKey, fetch: fetchFn } as const;
+    const { accountId } = await createDirectAccounts(opts).enroll(async ({ url }) => callback(url));
+    const ring = new EncryptedFileKeyring(dir, masterKey);
+    const key = 'sentropic-llm-mesh:' + accountId + ':envelope';
+    const stored = JSON.parse((await ring.getSecret(key))!);
+    await ring.setSecret(key, JSON.stringify({ ...stored, expiresAt: '2001-01-01T00:00:00Z' }));
+    const request = { model: 'anthropic:claude-sonnet-5', messages: [{ role: 'user', content: 'test' }] } as const;
+    for (const invalid of [{ ownerScope: 'other' }, { clientId: 'other-app' }]) {
+      await expect(createDirectAccounts({ ...opts, ...invalid }).mesh(accountId).generate(request)).rejects.toThrow(/unavailable/);
+    }
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+    fetchFn.mockResolvedValueOnce(Response.json({ ...grant, access_token: 'renewed', refresh_token: 'rotated' }))
+      .mockResolvedValueOnce(new Response('private', { status: 403 }));
+    const writers = captureWriters();
+    expect(await run(['probe', ...flags(dir), '--account', accountId], { env, writers, fetchFn })).toBe(EXIT_CODES.probeFailed);
+    expect(allOutput(writers)).toContain('403');
+    expect(allOutput(writers)).not.toMatch(/private|renewed|rotated/);
+    expect(fetchFn).toHaveBeenCalledTimes(3);
+    expect(JSON.parse(String(fetchFn.mock.calls[1][1]?.body))).toMatchObject({
+      grant_type: 'refresh_token', client_id: clientId, refresh_token: grant.refresh_token,
+    });
+    expect(new Headers(fetchFn.mock.calls[2][1]?.headers).get('authorization')).toBe('Bearer renewed');
+    expect(JSON.parse((await ring.getSecret(key))!).refreshToken).toBe('rotated');
+  });
 });
