@@ -578,6 +578,45 @@ function composeRemote<T extends BrokerHost>(
       now: () => clock.now(),
     }));
   }
+  const refreshNonceKey = dbConnectionString && liveAuth
+    ? decodeSessionKeyFile(readSecretFile(credentialFile('REMOTE_REFRESH_NONCE_KEY_REF'), readCredential),
+        'REMOTE_REFRESH_NONCE_KEY_REF') : undefined;
+  const clientProfile: VerifiedClientProfile | undefined = config.clientProfilePath
+    ? verifyClientProfileBytes(readFileSync(config.clientProfilePath, 'utf8'), config.base) : undefined;
+
+  const auditSink = deps.auditSink ?? own(openAudit!());
+  const audit = new BrokerAudit({
+    requireWriteProbe: true,
+    log: ({ event, reason, orderId }) => {
+      if (isBrokerLeaseLoss(event)) log(`Remote ${event} (${reason})`);
+      // Keep the warning visible even if the audit database is down during a stop.
+      if (event === 'revoke-request-ignored') log(`Remote ${event} (order ${orderId})`);
+    },
+    metric: () => {},
+    audit: auditSink,
+    // MAJOR-4: audit saturation fences write control at once — grants,
+    // ceremonies, tickets and queued forwards die, leases release, and the
+    // trunk closes — instead of mutating while outcomes are shed.
+    onSaturated: () => {
+      if (auditSink instanceof AuditPgSink) auditSink.invalidateReadiness();
+      server.invalidateAuthorizations('audit-saturated');
+      server.releaseAllLeases();
+      trunk.closeTrunk('unconfirmed');
+      server.refreshConnState();
+    },
+  });
+
+  const jtiStore = deps.stepUpJtiStore ?? own(new PgStepUpJtiStore({
+    connectionString: dbConnectionString,
+    now: () => clock.now(),
+    log,
+  }));
+  const controlState = deps.controlStateStore ?? own(new PgControlStateStore({
+    onStopCommit: opId => audit.record('site-kill-all', 1, { opId, phase: 'outcome', outcome: 'applied', ...brokerIdentity() }),
+    connectionString: dbConnectionString,
+    now: () => clock.now(),
+    log,
+  }));
   const stepUpGate = deps.stepUpGate ?? createStepUpGate({
     proofSource: deps.stepUpProofSource ?? liveAuth?.proofSource ?? createUnavailableStepUpProofSource(),
     jtiStore,
@@ -621,6 +660,8 @@ function composeRemote<T extends BrokerHost>(
 
   // §4.3.9 broker-generation fencing. The hooks close sockets and fence the
   // broker the moment the generation can no longer be confirmed.
+  let activated = false;
+  let stopped = false;
   let pending = true;
   let superseded = false;
   let generationLost = false;
@@ -685,7 +726,7 @@ function composeRemote<T extends BrokerHost>(
       server.refreshConnState();
     }
   }
-  const brokerGeneration = deps.brokerGeneration ?? createBrokerGeneration({
+  const brokerGeneration = deps.brokerGeneration ?? own(createBrokerGeneration({
     connectionString: dbConnectionString,
     pool: deps.brokerGenerationPool,
     clock,
@@ -776,21 +817,22 @@ function composeRemote<T extends BrokerHost>(
         server.refreshConnState();
       },
     },
-  });
+  }));
   controlState.observeChanges?.(discover);
   function brokerIdentity() {
     const { brokerGeneration: generation, bootId } = brokerGeneration.state();
     return generation !== null && bootId !== null ? { brokerGeneration: generation, bootId } : undefined;
   }
-  const reconciler = deps.reconciler ?? createAuditReconciler({
+  const reconciler = deps.reconciler ?? own(createAuditReconciler({
     connectionString: dbConnectionString,
     log,
-  });
+  }));
   /** `false` while the generation is unconfirmed or this broker was superseded. */
-  const generationConfirmed = () => !pending && !superseded && !clockFenced &&
+  const generationConfirmed = () => !stopped && !pending && !superseded && !clockFenced &&
     brokerGeneration.isConfirmed() && brokerGeneration.authorityValid();
 
   const app = new Hono();
+  app.onError(() => new Response(null, { status: 500 }));
   app.use('*', async (context, next) => {
     const { method, path } = context.req;
     // The shell and its read-only session probe use the existing sealed
@@ -805,15 +847,14 @@ function composeRemote<T extends BrokerHost>(
   let server!: ReturnType<typeof createRemoteServer>;
 
   const enrollment = dbConnectionString && liveAuth
-    ? createEnrollmentStore(config, dbConnectionString, auditSink, () => clock.now(), log,
-      decodeSessionKeyFile(readSecretFile(credentialFile('REMOTE_REFRESH_NONCE_KEY_REF'), readCredential),
-        'REMOTE_REFRESH_NONCE_KEY_REF'),
+    ? own(createEnrollmentStore(config, dbConnectionString, auditSink, () => clock.now(), log,
+      refreshNonceKey,
       () => generationConfirmed() && brokerGeneration.barrierComplete() && server.isAuditHealthy() &&
         !controlState.pendingRestrictive(),
       // Committed and pending local bans refuse even when the control row is gone.
-      fingerprint => controlState.isKeyRevoked(fingerprint)) : undefined;
+      fingerprint => controlState.isKeyRevoked(fingerprint))) : undefined;
   const workspaceAuthority = dbConnectionString && !deps.verifyWorkspace
-    ? createWorkspaceAuthority({ connectionString: dbConnectionString, log }) : undefined;
+    ? own(createWorkspaceAuthority({ connectionString: dbConnectionString, log })) : undefined;
   const trunk = createTrunkAdapter({
     meshId: config.base.meshId,
     endpoint: config.base.endpoint,
@@ -902,19 +943,23 @@ function composeRemote<T extends BrokerHost>(
     },
   });
 
+  const accepting = () => !stopped && server.isAccepting() && !superseded;
+  const controlReady = () => generationConfirmed() && brokerGeneration.barrierComplete() &&
+    controlState.isOperational() && !controlState.pendingRestrictive() &&
+    !controlState.isKeyRevoked(trunk.keyFingerprint) && server.isAuditHealthy();
+  const authReady = () => {
+    if (clock.now() >= config.v1ExpiresAtMs) return false;
+    const login = siteLogin.isAvailable();
+    const proof = stepUpGate.isAvailable?.() ?? true;
+    if (typeof login === 'boolean' && typeof proof === 'boolean') return login && proof;
+    return Promise.all([login, proof]).then(([a, b]) => a === true && b === true);
+  };
   const health = createRemoteHealth(config.base, {
     authority: {
       bindingCompatible: (binding) =>
         binding.meshId === config.base.meshId && binding.endpoint === config.base.endpoint,
       // Review #9: fail closed (503) when timebox expired or placeholder auth/step-up backends are active.
-      isReady: async () => {
-        if (clock.now() >= config.v1ExpiresAtMs) return false;
-        const [loginOk, stepUpOk] = await Promise.all([
-          Promise.resolve(siteLogin.isAvailable()),
-          Promise.resolve(stepUpGate.isAvailable?.() ?? true),
-        ]);
-        return loginOk === true && stepUpOk === true;
-      },
+      isReady: authReady,
     },
     database: {
       // Review #8: verify real table presence via to_regclass(), not SELECT 1.
@@ -944,11 +989,8 @@ function composeRemote<T extends BrokerHost>(
       },
     },
     broker: {
-      isAccepting: () => server.isAccepting(),
-      isSuperseded: () => superseded,
-      isControlReady: () => generationConfirmed() && brokerGeneration.barrierComplete() &&
-        controlState.isOperational() && !controlState.pendingRestrictive() &&
-        !controlState.isKeyRevoked(trunk.keyFingerprint) && server.isAuditHealthy(),
+      isAccepting: accepting,
+      isControlReady: controlReady,
     },
   }, async (): Promise<ControlPlaneStatus> => {
     // §3.5 D6 r4: /healthz/control reports pg, audit, clockQualified,
@@ -991,8 +1033,9 @@ function composeRemote<T extends BrokerHost>(
     };
   });
 
-  const host = createRemoteMeshHost({
+  const host = own(bind({
     app,
+    active: () => activated && !stopped,
     pending: () => pending,
     audit,
     origin: config.base.publicOrigin,
@@ -1003,10 +1046,8 @@ function composeRemote<T extends BrokerHost>(
     health: (request) => health.probe(request),
     host: deps.host,
     log,
-  });
+  }));
 
-  const clientProfile: VerifiedClientProfile | undefined = config.clientProfilePath
-    ? verifyClientProfileBytes(readFileSync(config.clientProfilePath, 'utf8'), config.base) : undefined;
   if (enrollment && liveAuth) {
     mountEnrollment(app, enrollment, config.base.publicOrigin, siteLogin, liveAuth, stepUpGate, clientProfile, config.base.profile);
   }
@@ -1107,7 +1148,7 @@ function composeRemote<T extends BrokerHost>(
 
   let pruneTimer: ReturnType<typeof setInterval> | undefined;
   let sweepTimer: ReturnType<typeof setInterval> | undefined;
-  let stopped: Promise<void> | undefined;
+  let closing: Promise<void> | undefined;
   let retryClaim: ReturnType<typeof setTimeout> | undefined;
 
   async function claimGeneration(delay = 250): Promise<void> {
