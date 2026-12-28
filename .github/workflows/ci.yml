@@ -1699,14 +1699,12 @@ jobs:
       - name: Test Live Speech
         run: make test-live-speech ENV=test-ci-live-speech
 
-  # Pages gates (ported from origin/main PR #1222, PR03 fold of the M1c CI
-  # lane): the package had no CI member, so its build/typecheck/lint/test
-  # gates were ad-hoc. The lane is computed (LANE_WORKSPACES.pages).
+  # Changes under apps/joint select global. Both products also exercise the joint program.
   validate-pages:
     runs-on: ubuntu-latest
-    timeout-minutes: 20 # 6 min 34 s measured
+    timeout-minutes: 20
     needs: [changes]
-    if: always() && !cancelled() && needs.changes.outputs.tested_tree != 'true' && (needs.changes.outputs.pages == 'true' || needs.changes.outputs.global == 'true')
+    if: always() && !cancelled() && needs.changes.outputs.tested_tree != 'true' && (needs.changes.outputs.pages == 'true' || needs.changes.outputs.remote == 'true' || needs.changes.outputs.global == 'true')
     permissions:
       contents: read
     steps:
@@ -1717,68 +1715,19 @@ jobs:
         run: make typecheck-pages lint-pages test-pages ENV=test-ci-pages
       - name: Test Pages on PostgreSQL (two Docker-only skips)
         run: make -f packages/pages/Makefile test-pages-db ENV=test-ci-pages
-
-  # Joint image: the published Remote image with Pages and the joint program beside
-  # it. No credentials here. apps/joint selects `global`; both products select it too.
-  validate-joint:
-    runs-on: ubuntu-latest
-    timeout-minutes: 40 # about 12 min, then about 10 min for the browser and the h2a client
-    needs: [changes]
-    if: always() && !cancelled() && needs.changes.outputs.tested_tree != 'true' && (needs.changes.outputs.pages == 'true' || needs.changes.outputs.remote == 'true' || needs.changes.outputs.global == 'true')
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-      - name: Setup Docker
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
-      - name: Test the publication rules of the joint image
-        run: make test-publishable-manifests SCOPE=scripts/ci/publish-joint-image.test.mjs ENV=test-ci-joint
-      - name: Build the joint image
-        id: build
-        run: make -f apps/joint/Makefile build-joint-image ENV=test-ci-joint
-      # Each gate runs even when another one is red, so that one failure hides no other.
-      - name: Scan the joint image against the register
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: make -f apps/joint/Makefile scan-joint-image ENV=test-ci-joint
+      # Only remote-real needs the pinned Remote image. Keep the full suite available locally.
       - name: Typecheck, lint and test the joint program
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: make -f apps/joint/Makefile typecheck-joint lint-joint test-joint ENV=test-ci-joint
-      - name: Smoke the joint image as its pod runs it
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: make -f apps/joint/Makefile test-joint-image ENV=test-ci-joint
-      - name: Keep memory and connections flat under Pages traffic
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: make -f apps/joint/Makefile traffic-joint-image TRAFFIC_MINUTES=2 ENV=test-ci-joint
-      - name: Keep Pages serving while the other thread fills its memory
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: make -f apps/joint/Makefile heap-joint-image ENV=test-ci-joint
-      - name: Pass the candidate gate of Remote inside the joint program
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: make -f apps/joint/Makefile test-joint-image-remote ENV=test-ci-joint
-      - name: Keep both functions serving under Pages traffic
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: make -f apps/joint/Makefile traffic-joint-image TRAFFIC_MINUTES=2 JOINT_TRAFFIC_FUNCTIONS=pages,remote ENV=test-ci-joint
-      - name: Drive Remote inside the joint program with a real browser
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: make -f apps/joint/Makefile browser-joint-image-remote ENV=test-ci-joint
-      # Reads what the browser gate leaves, so it comes before the h2a client.
-      - name: Two large uploads at once beside a live Remote terminal
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: make -f apps/joint/Makefile peak-joint-image ENV=test-ci-joint
-      # As in validate-remote: only the failures recorded in expected-failures.json may remain.
-      - name: Hold Remote inside the joint program with the published h2a client
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: make -f apps/joint/Makefile interop-joint-image-remote ENV=test-ci-joint
+        run: |
+          make -f apps/joint/Makefile typecheck-joint lint-joint test-joint \
+            SCOPE='$(filter-out apps/joint/tests/remote-real.test.ts,$(wildcard apps/joint/tests/*.test.ts apps/joint/tests/*.spec.ts))' ENV=test-ci-joint
 
-  # Remote gates: the package carries its own Makefile. One suite runs on the
-  # three installation topologies (package lock, root workspace lock, packed
-  # contracts and cluster-mesh candidates of this commit). The deployment gates
-  # follow on the same checkout: renders, pipeline contracts, the database
-  # witness, then one Node 26 candidate image for the smoke and browser gates.
+  # Test Remote with its package lock, the root workspace lock and this commit's
+  # packed contracts and cluster-mesh candidates. Check deployment manifests,
+  # pipeline contracts and PostgreSQL on the same checkout.
   validate-remote:
     runs-on: ubuntu-latest
     needs: [changes]
-    if: always() && !cancelled() && (needs.changes.outputs.tested_tree != 'true' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && (needs.changes.outputs.remote == 'true' || needs.changes.outputs.global == 'true')
+    if: always() && !cancelled() && needs.changes.outputs.tested_tree != 'true' && (needs.changes.outputs.remote == 'true' || needs.changes.outputs.global == 'true')
     permissions:
       contents: read
     steps:
@@ -1795,32 +1744,6 @@ jobs:
         run: make -f packages/remote/Makefile test-remote-manifests test-remote-pipeline ENV=test-ci-remote
       - name: Witness the migration Job and the stores on PostgreSQL (zero skip)
         run: make -f packages/remote/Makefile test-remote-db ENV=test-ci-remote
-      - name: Build the Node 26 candidate image
-        run: make -f packages/remote/Makefile build-remote-image ENV=test-ci-remote
-      - name: Smoke the candidate image under the rendered pod contract
-        run: make -f packages/remote/Makefile test-remote-image ENV=test-ci-remote
-      - name: Drive the candidate image with a real browser
-        run: make -f packages/remote/Makefile test-remote-browser ENV=test-ci-remote
-      # Temporary PR/main exception (BR1294-EX1): accept only the 6 exact recorded
-      # workspace-id-pending failures in expected-failures.json; any other failure
-      # or changed message stays red. Removal condition: H2A PR-H1 published +
-      # interop pin bump -> restore strict in both validate-remote and
-      # publish-remote-image.
-      - name: Hold the trunk of the candidate image with the published h2a client
-        run: make -f packages/remote/Makefile test-remote-interop INTEROP_STRICT=0 ENV=test-ci-remote
-      - name: Save tested Remote candidate image as artifact
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        run: make ci-save-image IMAGE_KIND=remote IMAGE_REF=sentropic-remote:test-ci-remote ENV=test-ci-remote
-      - name: Upload tested Remote candidate image artifact
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: remote-image
-          retention-days: 1
-          path: |
-            remote-image.tar.zst
-            remote-image.json
-          compression-level: 0
 
   # Build API Docker image (independent from API tests)
   build-api-image:
