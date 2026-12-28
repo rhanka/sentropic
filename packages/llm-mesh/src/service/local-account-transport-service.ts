@@ -7,6 +7,7 @@ import {
 } from '../account-transports.js';
 import type {
   AccountPublic,
+  CompletedEnrollment,
   CompleteEnrollmentInput,
   CredentialEnvelope,
   EnrollmentCompletion,
@@ -75,6 +76,11 @@ type PersistedAccountTransportAccount = Omit<
 interface AccountPublicRecord extends AccountPublic {
   account: PersistedAccountTransportAccount;
   removalBarrierRef?: string;
+}
+
+interface DirectGrantSnapshot {
+  publicRaw: string;
+  envelopeRaw: string;
 }
 
 interface AccountRemovalTombstone {
@@ -214,6 +220,7 @@ export class LocalAccountTransportService {
   private readonly accountsMap = new Map<string, AccountTransportAccount>();
   private readonly credentialVersions = new Map<string, string>();
   private readonly refreshInFlight = new Map<string, Promise<PreparedCredential>>();
+  private readonly directOperations = new Map<string, Promise<unknown>>();
   private readonly publicWrites = new Map<string, Promise<void>>();
   private readonly persistedPublicRaw = new Map<string, string>();
   private readonly persistedEnvelopeRaw = new Map<string, string>();
@@ -398,8 +405,12 @@ export class LocalAccountTransportService {
     }
     const [targetProviderId, transportProviderId] =
       POLL_ENROLLMENT_SERVING_IDS[providerId] ?? ['openai', 'codex'];
-    const res = await provider.pollForCompletion(enrollmentId);
-    this.enrollmentProviders.delete(enrollmentId);
+    let res: CompletedEnrollment;
+    try {
+      res = await provider.pollForCompletion(enrollmentId);
+    } finally {
+      this.enrollmentProviders.delete(enrollmentId);
+    }
     if (res.credential) {
       const removalBarrierRef = await this.removalBarrierForEnrollment(
         res.accountId,
@@ -1141,36 +1152,77 @@ export class LocalAccountTransportService {
   }
 
   // ── Runtime (called via facade by h2a gateway) ─────────────────────────
+  // Serialize credential changes, never the inference using the returned lease.
+  private async withDirectAccount<T>(accountId: string, run: () => Promise<T>): Promise<T> {
+    const previous = this.directOperations.get(accountId) ?? Promise.resolve();
+    const current = previous.catch(() => {}).then(run);
+    this.directOperations.set(accountId, current);
+    try {
+      return await current;
+    } finally {
+      if (this.directOperations.get(accountId) === current) this.directOperations.delete(accountId);
+    }
+  }
+
   /** Verify the persisted application and owner before acquire can rotate a credential. */
   async acquireDirect(input: AccountTransportAcquireInput & { accountId: string; ownerScopeRef: string },
     profileId?: string): Promise<AccountTransportAcquisition> {
     const { accountId, ownerScopeRef, transportProviderId, targetProviderId } = input;
     const unavailable = () => new AccountTransportAcquireError('Selected account unavailable', 'no_active_account');
     if (!accountId?.trim() || !ownerScopeRef?.trim()) throw unavailable();
-    const publicRaw = await this.keyring.getSecret(`sentropic-llm-mesh:${accountId}:public`);
-    const record = publicRaw ? this.parsePublicRecord(accountId, publicRaw) : null;
-    // Only a caller sharing this service's active renewal may join behind its no-replay fence.
-    const ownFence = record?.status === 'reauth_required' && record.account.status === 'reauth_required'
-      && this.accountsMap.get(accountId)?.status === 'active' && this.refreshInFlight.has(accountId);
-    const owner = await this.readOwnerClaim(accountId);
-    if (!record || owner?.ownerScopeRef !== ownerScopeRef || record.account.ownerScopeRef !== ownerScopeRef
-      || record.providerId !== transportProviderId || record.account.transportProviderId !== transportProviderId
-      || record.account.targetProviderId !== targetProviderId || record.account.accountId !== accountId
-      || (!ownFence && (record.status !== 'active' || record.account.status !== 'active'))
-      || await this.isPublicRecordRemoved(record)
-      || isExternalSeatAccount(record.account)
-      || (transportProviderId === 'claude-code' && (!profileId || record.account.metadata?.enrollmentMethod !== 'browser'
-        || record.account.metadata.authClientConfigVersion !== profileId))) throw unavailable();
-    // Another keyring writer may have committed a new grant since our last acquisition.
-    if (!ownFence && !this.refreshInFlight.has(accountId) && this.accountsMap.has(accountId)
-      && publicRaw !== this.persistedPublicRaw.get(accountId)) this.evictCachedAccount(accountId);
-    await this.restorePersistedAccounts();
-    if (profileId && this.credentialVersions.get(accountId) !== profileId) throw unavailable();
-    return this.acquire(input);
+    return this.withDirectAccount(accountId, async () => {
+      // A local renewal finishes before the next read. No persisted refusal is bypassed.
+      const key = `sentropic-llm-mesh:${accountId}:public`;
+      const publicRaw = await this.keyring.getSecret(key);
+      const record = publicRaw && this.parsePublicRecord(accountId, publicRaw);
+      if (!record || record.status !== 'active' || record.account.status !== 'active'
+        || record.account.accountId !== accountId || record.account.ownerScopeRef !== ownerScopeRef
+        || record.providerId !== transportProviderId || record.account.transportProviderId !== transportProviderId
+        || record.account.targetProviderId !== targetProviderId || isExternalSeatAccount(record.account)
+        || (transportProviderId === 'claude-code' && (!profileId || record.account.metadata?.enrollmentMethod !== 'browser'
+          || record.account.metadata.authClientConfigVersion !== profileId))
+        || (await this.readOwnerClaim(accountId))?.ownerScopeRef !== ownerScopeRef
+        || await this.isPublicRecordRemoved(record)) throw unavailable();
+
+      if (!this.accountsMap.has(accountId)) {
+        const index = await this.keyring.getSecret(LocalAccountTransportService.accountIndexKey);
+        if (!this.parseAccountIndex(index).includes(accountId)) throw unavailable();
+      }
+      const envelopeRaw = await this.keyring.getSecret(`sentropic-llm-mesh:${accountId}:envelope`);
+      if (!envelopeRaw || this.pendingClaudeAccounts.has(accountId) || this.refreshInFlight.has(accountId)) {
+        throw unavailable();
+      }
+      if (!this.accountsMap.has(accountId) || publicRaw !== this.persistedPublicRaw.get(accountId)
+        || envelopeRaw !== this.persistedEnvelopeRaw.get(accountId)) {
+        let envelope: CredentialEnvelope;
+        try { envelope = JSON.parse(envelopeRaw) as CredentialEnvelope; }
+        catch { throw unavailable(); }
+        if (envelope?.accountId !== accountId || (profileId && envelope.authClientConfigVersion !== profileId)) {
+          throw unavailable();
+        }
+        this.restoreCredential(record, envelope, publicRaw, envelopeRaw);
+        this.claimedOwnerScopes.set(accountId, ownerScopeRef);
+      }
+      if (profileId && this.credentialVersions.get(accountId) !== profileId) throw unavailable();
+      const lease = await this.acquireLoaded(input, { publicRaw, envelopeRaw });
+      try {
+        // A different writer can revoke the grant even after the refresh commit.
+        if (await this.keyring.getSecret(key) !== this.persistedPublicRaw.get(accountId)) throw unavailable();
+        return lease;
+      } catch (error) {
+        await this.release(lease);
+        throw error;
+      }
+    });
   }
 
   async acquire(input: AccountTransportAcquireInput): Promise<AccountTransportAcquisition> {
     await this.restorePersistedAccounts();
+    return this.acquireLoaded(input);
+  }
+
+  private async acquireLoaded(input: AccountTransportAcquireInput,
+    direct?: DirectGrantSnapshot): Promise<AccountTransportAcquisition> {
     // A pinned account held under another owner scope is a hard safety
     // refusal with its own typed code, never a generic absence that a
     // caller could mistake for a stale candidate (design §4.2).
@@ -1237,7 +1289,7 @@ export class LocalAccountTransportService {
             refreshToken: account.refreshToken ?? undefined,
             credentialVersion: version,
             ...(deviceGrant ? { museDeviceAccessToken: deviceGrant } : {}),
-          });
+          }, direct);
 
           acquisition.authRefreshedDuringAcquire = true;
           // Update material with refreshed token
@@ -1271,12 +1323,19 @@ export class LocalAccountTransportService {
 
   async recordDirectAuthFailure(acquisition: AccountTransportAcquisition): Promise<void> {
     const { accountId } = acquisition.lease;
-    const account = this.accountsMap.get(accountId);
-    // A late 401 for an older credential must not invalidate its replacement.
-    if (account?.status !== 'active' || account.accessToken !== acquisition.material.accessToken
-      || this.refreshInFlight.has(accountId)) return;
-    await acquisition.recordOutcome({ status: 'auth_failed' });
-    await this.persistAccountState(account);
+    return this.withDirectAccount(accountId, async () => {
+      const account = this.accountsMap.get(accountId);
+      // A late 401 for an older credential must not invalidate its replacement.
+      if (account?.status !== 'active' || account.accessToken !== acquisition.material.accessToken
+        || this.refreshInFlight.has(accountId)) return;
+      if (account.refreshToken) {
+        // Only the token endpoint can distinguish expiry or clock skew from revocation.
+        account.expiresAt = new Date(0).toISOString();
+        return;
+      }
+      await acquisition.recordOutcome({ status: 'auth_failed' });
+      await this.persistAccountState(account);
+    });
   }
 
   createRouteDirectory(runtime: Pick<LlmMesh, 'generate' | 'stream'>): AccountDirectoryPort {
@@ -1740,7 +1799,7 @@ export class LocalAccountTransportService {
     // Handled internally by EnrollmentProvider.complete()
   }
 
-  private async refreshToken(input: RefreshInput): Promise<PreparedCredential> {
+  private async refreshToken(input: RefreshInput, direct?: DirectGrantSnapshot): Promise<PreparedCredential> {
     // L1 external policy: custodied seats never renew here; refuse before the
     // single-flight map so no state mutates and no provider is called.
     const held = this.accountsMap.get(input.accountId);
@@ -1772,8 +1831,8 @@ export class LocalAccountTransportService {
         if (account?.status === 'reauth_required') throw new Error('Reauthentication required');
         // Fence persisted grants before a potentially rotating request. A crash or
         // storage outage afterwards must not make a restart replay the old token.
-        const rawPublic = await this.keyring.getSecret(`sentropic-llm-mesh:${input.accountId}:public`);
-        const rawEnvelope = await this.keyring.getSecret(`sentropic-llm-mesh:${input.accountId}:envelope`);
+        const rawPublic = direct?.publicRaw ?? await this.keyring.getSecret(`sentropic-llm-mesh:${input.accountId}:public`);
+        const rawEnvelope = direct?.envelopeRaw ?? await this.keyring.getSecret(`sentropic-llm-mesh:${input.accountId}:envelope`);
         const record = rawPublic ? this.parsePublicRecord(input.accountId, rawPublic) : null;
         if (rawPublic && record) {
           await this.assertAccountOwnerClaim(input.accountId, account?.ownerScopeRef);
@@ -1783,7 +1842,7 @@ export class LocalAccountTransportService {
           });
           this.attemptedFenceRaw.set(input.accountId, fenceJson);
           try {
-            await this.writePublicRecord(input.accountId, fenceJson, true);
+            await this.writePublicRecord(input.accountId, fenceJson, true, direct);
           } catch (fenceErr) {
             if (fenceErr instanceof ExternalCredentialConflictError) {
               this.attemptedFenceRaw.delete(input.accountId);
@@ -1947,21 +2006,26 @@ export class LocalAccountTransportService {
     accountId: string,
     value: string,
     requireCas = false,
+    direct?: DirectGrantSnapshot,
   ): Promise<void> {
     // A fence must land after every earlier route write, even one already in the keyring.
     const previous = this.publicWrites.get(accountId) ?? Promise.resolve();
     const pending = previous.catch(() => {}).then(async () => {
       const key = `sentropic-llm-mesh:${accountId}:public`;
-      if (requireCas && this.keyring.compareAndSetSecret) {
-        const expected = this.persistedPublicRaw.get(accountId);
-        if (expected !== undefined) {
-          const ok = await this.keyring.compareAndSetSecret(key, expected, value);
-          if (!ok) throw new ExternalCredentialConflictError();
-          this.persistedPublicRaw.set(accountId, value);
-          return;
-        }
+      const expected = this.persistedPublicRaw.get(accountId);
+      if (direct) {
+        // Two rotations can have identical public bytes. Fence only the exact grant we loaded.
+        const ok = await this.keyring.compareAndSetSecrets?.(
+          [{ key, expected: direct.publicRaw, secret: value }],
+          [{ key: `sentropic-llm-mesh:${accountId}:envelope`, expected: direct.envelopeRaw }],
+        );
+        if (!ok) throw new ExternalCredentialConflictError();
+      } else if (requireCas && this.keyring.compareAndSetSecret && expected !== undefined) {
+        const ok = await this.keyring.compareAndSetSecret(key, expected, value);
+        if (!ok) throw new ExternalCredentialConflictError();
+      } else {
+        await this.keyring.setSecret(key, value);
       }
-      await this.keyring.setSecret(key, value);
       this.persistedPublicRaw.set(accountId, value);
     });
     this.publicWrites.set(accountId, pending);
@@ -2183,6 +2247,30 @@ export class LocalAccountTransportService {
     return raw ? this.parsePublicRecord(accountId, raw) : null;
   }
 
+  private restoreCredential(
+    record: Pick<AccountPublicRecord, 'account' | 'removalBarrierRef'> & { updatedAt?: string },
+    envelope: CredentialEnvelope, publicRaw: string, envelopeRaw: string,
+  ): void {
+    const { accountId } = envelope;
+    const account = { ...record.account, accessToken: envelope.accessToken,
+      refreshToken: envelope.refreshToken, expiresAt: envelope.expiresAt };
+    const cached = this.accountsMap.get(accountId);
+    if (cached) {
+      // Active leases close over the coordinator's object. A rotation is not a removal.
+      Object.assign(cached, account);
+      this.credentialVersions.set(accountId, envelope.authClientConfigVersion);
+      if (record.removalBarrierRef) this.accountRemovalBarrierRefs.set(accountId, record.removalBarrierRef);
+      else this.accountRemovalBarrierRefs.delete(accountId);
+    } else {
+      this.registerAccount(account, envelope.authClientConfigVersion, record.removalBarrierRef);
+    }
+    // Use the last persisted issuance, not the enrollment age, for the proactive window.
+    const issuedAtMs = record.updatedAt ? Date.parse(record.updatedAt) : Number.NaN;
+    if (Number.isFinite(issuedAtMs)) this.credentialIssuedAtMs.set(accountId, issuedAtMs);
+    this.persistedPublicRaw.set(accountId, publicRaw);
+    this.persistedEnvelopeRaw.set(accountId, envelopeRaw);
+  }
+
   private async restorePersistedAccounts(): Promise<void> {
     for (const accountId of [...this.accountsMap.keys()]) {
       const account = this.accountsMap.get(accountId);
@@ -2226,37 +2314,19 @@ export class LocalAccountTransportService {
           await this.claimAccountOwner(accountId, restoredAccount.ownerScopeRef);
           ownerClaim = await this.readOwnerClaim(accountId);
         }
+        // A concurrent load or enrollment may have published a newer grant during the reads.
+        if (this.accountsMap.has(accountId) || this.pendingClaudeAccounts.has(accountId)
+          || this.refreshInFlight.has(accountId)) continue;
         if (typeof envelope.museDeviceAccessToken === 'string' && envelope.museDeviceAccessToken) {
           this.museDeviceGrants.set(accountId, envelope.museDeviceAccessToken);
         }
-        this.registerAccount(
-          {
-            ...restoredAccount,
-            targetProviderId: publicRecord.account.transportProviderId === 'cloud-code'
-              && publicRecord.account.targetProviderId === 'google'
-              ? 'gemini'
-              : publicRecord.account.targetProviderId,
-            accessToken: envelope.accessToken,
-            refreshToken: envelope.refreshToken,
-            expiresAt: envelope.expiresAt,
-          },
-          envelope.authClientConfigVersion,
-          publicRecord.removalBarrierRef,
-        );
-        // A restore must not reuse the enrollment age as the TTL origin: the
-        // persisted `updatedAt` is the newest issuance-safe bound the keyring
-        // holds (it only ever moves the window later, never earlier).
-        const restoredIssuedAtMs = typeof publicRecord.updatedAt === 'string'
-          ? Date.parse(publicRecord.updatedAt)
-          : Number.NaN;
-        if (Number.isFinite(restoredIssuedAtMs)) {
-          this.credentialIssuedAtMs.set(accountId, restoredIssuedAtMs);
-        }
+        const targetProviderId = restoredAccount.transportProviderId === 'cloud-code'
+          && restoredAccount.targetProviderId === 'google' ? 'gemini' : restoredAccount.targetProviderId;
+        this.restoreCredential({ ...publicRecord, account: { ...restoredAccount, targetProviderId } },
+          envelope, publicRaw, envelopeRaw);
         if (ownerClaim && ownerClaim.ownerScopeRef === restoredAccount.ownerScopeRef) {
           this.claimedOwnerScopes.set(accountId, ownerClaim.ownerScopeRef);
         }
-        this.persistedPublicRaw.set(accountId, publicRaw);
-        this.persistedEnvelopeRaw.set(accountId, envelopeRaw);
         if (migrateLegacyOwner && restoredAccount.ownerScopeRef) {
           await this.writePublicRecord(accountId, JSON.stringify({ ...publicRecord, account: restoredAccount }));
         }
