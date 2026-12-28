@@ -45,7 +45,7 @@
   - [x] Keep whole-page posting available on a stalled frame and hide unresolved pins until the survey is complete.
   - [x] Finding 4. Preserve the whole-page draft, focus, caret and target through a late bind. Exercise all four tools before posting once to `:scope` in any-page-fallback.test.ts.
   - [x] Finding 3. Capture observers, scheduling and measurement methods before author scripts. Verify pin removal on changed text even with a reused ID, then restoration in any-page-rewrite.test.ts. Same-realm code can still change the DOM, replace other APIs or block the event loop.
-  - [ ] Bound ancestor depth and visits, including a page with 5,000 wrappers.
+  - [x] Finding 5. Cap local climbs at 256 levels and 8,192 visits, including sibling ordinals. Reject the 5,000-wrapper pick and accept the next shallow one in any-page-dense.test.ts. Check wide paths in review-selection.test.ts.
   - [ ] Keep a French and English screen-reader explanation after dismissal of the notice.
   - [ ] Recheck the private port and all four gestures with mouse and touch on intercept and strict pages.
   - [ ] Pass an independent review of the joined branch.

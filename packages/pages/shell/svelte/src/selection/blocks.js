@@ -6,6 +6,23 @@ export function parent(node){
   return node.assignedSlot || node.parentElement || node.getRootNode().host
 }
 
+// Count wrappers even when they have no role. A single local view shares
+// its visit allowance across hits, paths and sibling ordinal lookups.
+export function visitBudget(){
+  let remaining=8192
+  return (depth=0)=>{
+    if(depth>256 || --remaining<0) throw new RangeError('Traversal budget')
+  }
+}
+
+export function* ancestors(view,node,next=parent){
+  const visit=view.visit ?? visitBudget()
+  for(let depth=1;node && node!==view.root;node=next(node)){
+    visit(depth++)
+    yield node
+  }
+}
+
 export function labelOf(node){
   // innerText on a table or article can flatten megabytes on a pointer event.
   const explicit=node.getAttribute('alt') || node.getAttribute('aria-label') ||
@@ -32,10 +49,11 @@ export function bounds(boxes){
     height:Math.max(...boxes.map(b=>b.top+b.height))-top}
 }
 
-export function pathOf(root,node,positions){
+export function pathOf(root,node,positions,visit=visitBudget()){
   const parts=[]
-  let ordered=false
+  let ordered=false, depth=0
   while(node && node!==root){
+    visit(++depth)
     const tag=node.localName
     if(node.id){
       parts.unshift('#'+(node.ownerDocument.defaultView.CSS?.escape(node.id) ?? node.id))
@@ -51,8 +69,10 @@ export function pathOf(root,node,positions){
     if(!index && tag==='tr' && node.sectionRowIndex>=0) index=node.sectionRowIndex+1
     if(!index){
       index=1
-      for(let prev=node.previousElementSibling;prev;prev=prev.previousElementSibling)
+      for(let prev=node.previousElementSibling;prev;prev=prev.previousElementSibling){
+        visit()
         if(prev.localName===tag) index++
+      }
       positions?.set(node,index)
     }
     parts.unshift(tag+':nth-of-type('+index+')')
@@ -165,7 +185,7 @@ export function tableEdge(tables,x,y,previous){
 export function levels(view,start){
   const result=[]
   let cell
-  for(let node=start;node && node!==view.root;node=parent(node)){
+  for(const node of ancestors(view,start)){
     const item=view.byNode.get(node)
     if(!item) continue
     if(item.role==='group' && (result.length || !item.text)) continue

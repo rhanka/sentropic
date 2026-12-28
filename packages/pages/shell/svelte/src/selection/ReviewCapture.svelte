@@ -110,6 +110,7 @@
           return;
         }
         invalid = message.type === 'invalid';
+        if (invalid) hover = undefined;
         if (message.type === 'cancel') closePanel();
         if (message.type === 'hover' && !selectedId) hover = { ...message.item, box: message.box };
         if (message.type === 'pick') {

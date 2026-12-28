@@ -1,4 +1,4 @@
-import {boxOf,descriptor,parent,pathOf,resolveItem} from './blocks.js'
+import {ancestors,boxOf,descriptor,parent,pathOf,resolveItem} from './blocks.js'
 import {localWords} from './text.js'
 import {createRange,rangeRects,rectOf,styleOf} from './dom.js'
 
@@ -38,19 +38,15 @@ function relative(points,box){
 }
 
 function commonBox(view,items){
-  const branches=items.map(({node})=>{
-    const nodes=[]
-    for(let n=node;n && n!==view.root;n=parent(n)) nodes.push(n)
-    return [...nodes,view.root]
-  })
+  const branches=items.map(({node})=>[...ancestors(view,node),view.root])
   const node=branches[0].find(n=>branches.every(path=>path.includes(n)) && rectOf(n).width && rectOf(n).height)
-  return {path:pathOf(view.root,node,view.positions),box:boxOf(node,view.origin)}
+  return {path:pathOf(view.root,node,view.positions,view.visit),box:boxOf(node,view.origin)}
 }
 
 export function candidates(view){
   const containers=new Set()
   for(const item of view.items){
-    for(let n=parent(item.node);n && n!==view.root;n=parent(n)) containers.add(n)
+    for(const n of ancestors(view,parent(item.node))) containers.add(n)
   }
   return view.items.filter(item=>!containers.has(item.node) || item.table)
 }

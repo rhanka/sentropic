@@ -1,7 +1,9 @@
 import {caretOf,createRange,nextNode,walkerOf} from './dom.js'
+import {visitBudget} from './blocks.js'
 
 export function blockOf(article,node){
-  while(node && node.parentNode!==article) node=node.parentNode
+  const visit=visitBudget()
+  for(let depth=1;node && node.parentNode!==article;node=node.parentNode) visit(depth++)
   return node?.nodeType===1 ? node : null
 }
 
@@ -34,7 +36,8 @@ export function* localWords(text,x,y){
 function caretAt(node,x,y){
   const document=node.ownerDocument
   const shadowRoots=[]
-  for(let root=node.getRootNode();root.host;root=root.host.getRootNode()) shadowRoots.push(root)
+  const visit=visitBudget()
+  for(let root=node.getRootNode();root.host;root=root.host.getRootNode()) visit(shadowRoots.push(root))
   const caret=caretOf(document,x,y,{shadowRoots})
   const text=caret?.offsetNode??caret?.startContainer
   if(text?.nodeType===3) return [text,caret.offset??caret.startOffset]

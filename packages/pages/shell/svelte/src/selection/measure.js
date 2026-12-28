@@ -43,7 +43,7 @@ export function measure(view,node,indexing=false){
   const children=(node.shadowRoot||node).children
   const role=roleOf(node,children,view.root)
   if(!role) return
-  const path=pathOf(view.root,node,view.positions)
+  const path=pathOf(view.root,node,view.positions,view.visit)
   // A structural reference cannot match a different path. Defer layout,
   // table metadata and text for these entries until the parent requests them.
   if(indexing && path.startsWith(':scope > ')){
@@ -57,7 +57,7 @@ export function measure(view,node,indexing=false){
   if(node.localName==='td' || node.localName==='th'){
     const table=node.closest('table')
     if(table && node.cellIndex>=0 && node.parentElement.rowIndex>=0){
-      item.table={...cellPosition(table,node,view),path:pathOf(view.root,table,view.positions)}
+      item.table={...cellPosition(table,node,view),path:pathOf(view.root,table,view.positions,view.visit)}
     }
   }
   view.items.push(item)
