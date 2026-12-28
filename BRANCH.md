@@ -1,47 +1,52 @@
-# Fix: CI coverage for private package files
+# Feature: Remote module for the shared server
 
 ## Objective
-- [x] Classify private library files using manifest and validation evidence.
+- [x] Expose Remote as a service on a host-owned mesh while preserving the standalone entry.
 
 ## Scope / Guardrails
-- [x] Keep changes local in the `tmp/phone-questions` worktree and reserve test execution for the conductor.
+- [x] Work in `tmp/remote-instance-module` with isolated Node tests and ephemeral loopback ports.
+- [x] Leave images, manifests, dependencies, CI, migrations and UI unchanged. No commits.
 
 ## Branch Scope Boundaries (MANDATORY)
 - [x] **Allowed Paths (implementation scope)**:
-  - [x] `scripts/ci/**`
+  - [x] `packages/remote/src/**`
+  - [x] `packages/remote/tests/**`
   - [x] `BRANCH.md`
 - [x] **Forbidden Paths (must not change in this branch)**:
+  - [x] `packages/remote/src/ui/**`
+  - [x] `Makefile`
   - [x] `docker-compose*.yml`
   - [x] `.cursor/rules/**`
+  - [x] `.github/workflows/**`
 - [x] **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
-  - [x] `Makefile`
-  - [x] `.github/workflows/ci.yml`
+  - [x] `api/drizzle/*.sql`
 - [x] **Exception process**:
-  - [x] Record reason, impact and rollback in the feedback loop.
+  - [x] Record reason, impact and rollback in the feedback loop before any scope exception.
 
 ## Feedback Loop
-- [x] `acknowledge` BR83-EX5 — The conductor approved `--no-renames` in the verifier recipe and both package-bump workflow diffs.
-  - [x] Reason — Git rename detection hides the source path from name-only diffs.
-  - [x] Impact — All three changed-path lists include the source and destination.
-  - [x] Rollback — Remove the three `--no-renames` flags together.
+- [x] Keep file inventory stable for the relocation gate. Separate the CLI and binding with functions in the existing files.
 
 ## AI Flaky tests
-- [x] Scope covers deterministic CI fixtures.
+- [x] No accepted flaky failures.
 
 ## Orchestration Mode (AI-selected)
-- [x] **Mono-branch + cherry-pick** — One integrated CI correction in the existing worktree.
+- [x] **Mono-branch + cherry-pick** with one integrated verification cycle.
 
 ## UAT Management (in orchestration context)
-- [x] Validate through CI fixtures for the verifier and workflow gates.
+- [ ] Qualify the isolated production host and live identity provider before cutover.
 
 ## Plan / Todo (lot-based)
-- [x] **Lot 0 — Baseline & constraints**
-  - [x] Check the Pages manifest on `origin/main`, capture PR #1388's files and verify the review findings.
-- [x] **Lot 1 — Classifier and consumer selection**
-  - [x] Require ownership evidence and preserve existing file areas in `scripts/ci/compatibility-classifier.test.mjs`.
-  - [x] Cover joint validation under full selection in `scripts/ci/consumer-contracts.test.mjs`.
-  - [x] Exercise the verifier on a Pages layout file in `scripts/ci/publishable-ci-wiring.test.mjs`.
-  - [x] Run the classifier, consumer-contract and workflow wiring Make targets in the report.
-- [ ] **Lot 2 — Changed paths**
-  - [x] Cover a Comments-to-Pages rename in `scripts/ci/ci-affected-set-git.test.mjs`.
-  - [ ] Run the affected-set Git fixture step in the CI `changes` job.
+- [x] **Lot 0 — Baseline**
+  - [x] Check the branch and reproduce the missing module export in `tests/mesh-dedicated-origin.test.ts`.
+- [x] **Lot 1 — Composition**
+  - [x] Share option parsing, startup, probes and drain between the standalone listeners and the service.
+  - [x] Bind HTTP and upgrades to one mesh generation and keep admission local to its origin.
+  - [x] Test redaction, inert import, shutdown and emergency controls in `tests/mesh-{authority,dedicated-origin}.test.ts`.
+- [x] **Lot 2 — Neon corrections**
+  - [x] Restrict authentication overrides, preflight inputs, roll back construction and release partial listeners.
+  - [x] Mount only the namespace, activate after bind and report serving, locked and unavailable states.
+  - [x] Fence admissions synchronously and bound shutdown while preserving admitted kill and logout.
+  - [x] Exercise lease order, health probes, both upgrades, SQL loading and deadlines in the Remote suite.
+- [ ] **Lot 3 — Qualification**
+  - [x] Typecheck and run Remote tests on Node 24 and 26 with `ENV=test-remote-instance-module`.
+  - [ ] Verify deployed WebSocket, trunk, SSE resume, sign-out and emergency stop during a Pages outage.

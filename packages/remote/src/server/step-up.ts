@@ -15,9 +15,9 @@ import { isPasskeyFreshAcr } from '../ports/remote.ts';
 
 /**
  * Schema DDL for single-use step-up proof consumption and durable control state.
- * Sourced directly from `apps/remote/deploy/sql/step-up-schema.sql`.
+ * Sourced directly from `packages/remote/deploy/sql/step-up-schema.sql`.
  */
-export const stepUpJtiSchemaSql = readFileSync(
+export const stepUpJtiSchemaSql = () => readFileSync(
   new URL('../../deploy/sql/step-up-schema.sql', import.meta.url),
   'utf8',
 ).trim();
