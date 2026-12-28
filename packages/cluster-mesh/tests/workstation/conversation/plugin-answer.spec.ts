@@ -136,7 +136,7 @@ it.each([
 ])(
   'returns the native result for $name while the first directory stat is stalled', async ({ card, why }) => {
     const { h, ask, run } = await terminalHost(card, why);
-    unlinkSync(h.file('want'));
+    h.detach();
     const stat = h.engine.fs.stat;
     let paused = false, release!: () => void;
     const barrier = new Promise<void>(resolve => { release = resolve; });
