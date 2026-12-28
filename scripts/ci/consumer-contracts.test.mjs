@@ -97,7 +97,11 @@ test('should select full blocking integration for unknown evidence', () => {
   assert.ok(jobs(verdict).includes('test-e2e'), 'full selection must include e2e');
   assert.ok(jobs(verdict).includes('test-api-unit-integration'), 'full selection must include api integration');
   assert.ok(jobs(verdict).includes('validate-comments'), 'full selection must include the boundary validation');
-  assert.ok(jobs(verdict).includes('validate-joint'), 'full selection must include additional validations');
+  // Exercise an additional validation that is not already a primary validation.
+  const fixture = structuredClone(boundaries);
+  fixture.components.find(row => row.slug === 'remote').additionalValidations = ['extra-check'];
+  const full = selectConsumers({ kind: 'unknown', slugs: ['comments'], boundaries: fixture });
+  assert.ok(jobs(full).includes('extra-check'), 'full selection must include additional validations');
 });
 
 test('should select full blocking integration for breaking, runtime, and lock changes', () => {
@@ -411,14 +415,14 @@ test('should require every covering validation for a private zero-edge package',
   const verdict = selectConsumers({ kind: 'internal-fix', slugs: ['remote'], boundaries });
   assert.equal(verdict.selection, 'boundary');
   assert.equal(verdict.fastPath, false);
-  assert.deepEqual(jobs(verdict), ['validate-remote', 'validate-joint']);
+  assert.deepEqual(jobs(verdict), ['validate-remote', 'validate-pages']);
   // Mixing with an unowned or non-standalone package stays fail-closed (full).
   for (const extra of ['mcp-connector-slack', 'mcp-broker']) {
     const mixed = selectConsumers({ kind: 'internal-fix', slugs: ['remote', extra], boundaries });
     assert.equal(mixed.selection, 'full', extra);
   }
-  const workflow = { jobs: { changes: {}, 'ci-gate': { needs: ['validate-remote', 'validate-joint'] },
-    'validate-joint': { if: "needs.changes.outputs.remote == 'true'" },
+  const workflow = { jobs: { changes: {}, 'ci-gate': { needs: ['validate-remote', 'validate-pages'] },
+    'validate-pages': { if: "needs.changes.outputs.remote == 'true'" },
     'validate-remote': { if: "needs.changes.outputs.remote == 'true'" } } };
   const ok = verifyDispatch({ kind: 'internal-fix', slugs: ['remote'], boundaries,
     workflow, changes: { remote: 'true', api: 'false' } });
@@ -426,5 +430,7 @@ test('should require every covering validation for a private zero-edge package',
   const missing = verifyDispatch({ kind: 'internal-fix', slugs: ['remote'], boundaries,
     workflow, changes: { remote: 'false', api: 'false' } });
   assert.equal(missing.ok, false);
-  assert.ok(missing.problems.some((p) => p.includes('validate-remote') && p.includes('not selected')));
+  for (const job of ['validate-remote', 'validate-pages']) {
+    assert.ok(missing.problems.some((p) => p.includes(job) && p.includes('not selected')), job);
+  }
 });
