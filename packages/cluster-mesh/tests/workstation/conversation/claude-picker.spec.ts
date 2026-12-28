@@ -141,3 +141,67 @@ it.each(['80x30', '180x49', '197x63'] as const)('accepts either model row format
   expect(parsePanel({ ...frame, rows: height - 1, normal: normal.slice(0, height - 1) })).toBeNull();
 });
 
+it('finds the panel and an empty composer below a long normal-buffer conversation', () => {
+  for (const [name, kind] of [['empty', 'composer'], ['model-list', 'model']] as const) {
+    const frame = sizedSubscription('180x49', name);
+    const start = frame.normal.findIndex(row => row !== '\x1b[K');
+    const end = frame.normal.map(row => row !== '\x1b[K').lastIndexOf(true);
+    const block = frame.normal.slice(start, end + 1);
+    const before = frame.rows - block.length;
+    const history = Array.from({ length: before }, (_, index) => `Historical reply ${index}\x1b[K`);
+    expect(parsePanel({ ...frame, normal: [...history, ...block],
+      cursor: { ...frame.cursor, y: frame.cursor.y + before - start },
+      normalWrapped: history.map((_, index) => index % 2 !== 0) })).toMatchObject({ kind });
+  }
+});
+
+it('rejects a cut, wrapped, or misaligned effort panel', () => {
+  const frame = sizedSubscription('197x63', 'effort-slider');
+  const edit = (pattern: RegExp, value: string) => ({ ...frame, normal: frame.normal.map(row => row.replace(pattern, value)) });
+  expect(parsePanel(edit(/esc to cancel/, 'esc to can'))).toBeNull();
+  expect(parsePanel(edit(/─(\x1b\[0;1m▲\x1b\[0;38;5;248m)/, '$1─'))).toBeNull();
+  expect(parsePanel(edit(/low     /, 'low      '))).toBeNull();
+  const ruler = frame.normal.findIndex(row => row.includes('Ultracode'));
+  expect(parsePanel({ ...frame, normalWrapped: Array.from({ length: frame.rows }, (_, i) => i === ruler) })).toBeNull();
+  expect(parsePanel({ ...sizedSubscription('80x30', 'empty'), cols: 79 })).toBeNull();
+});
+
+it('recognizes the empty editor across permission modes and without a status footer', () => {
+  const frame = sizedSubscription('180x49', 'empty');
+  for (const footer of ['  ? for shortcuts', '  ⏵⏵ bypass permissions on (shift+tab to cycle)', '']) {
+    const normal = frame.normal.map((row, i) => i === frame.cursor.y + 2 ? footer + '\x1b[K' : row);
+    expect(parsePanel({ ...frame, normal })).toEqual({ kind: 'composer', text: '' });
+  }
+});
+
+
+it('accepts full-width and multiline status footers while blocking panel content', () => {
+  const frame = sizedSubscription('180x49', 'empty');
+  const withFooter = (...lines: string[]) => {
+    const normal = [...frame.normal];
+    normal.splice(frame.cursor.y + 2, lines.length, ...lines);
+    return { ...frame, normal };
+  };
+  const full = '  ' + 'x'.repeat(frame.cols - 2);
+  expect(parsePanel(withFooter(full, '  Remote Control active\x1b[K', '  host status\x1b[K')))
+    .toEqual({ kind: 'composer', text: '' });
+  for (const footer of ['  ❯ /model Switch model\x1b[K', '  Switch model?\x1b[K',
+    '  1. Yes\x1b[K', '  ╭─ Unknown panel\x1b[K']) {
+    expect(parsePanel(withFooter('  Remote Control active\x1b[K', footer))).toBeNull();
+  }
+});
+
+
+it('recognizes the wrapped Max panels, partial completion and confirmation from an 80-column capture', () => {
+  expect(parsePanel(long80('one-del-low'))).toEqual({ kind: 'composer', text: '/mode' });
+  expect(parsePanel(long80('list-max'))).toMatchObject({ kind: 'model', current: 3, focus: 3, currentModel: 'Sonnet 5.6' });
+  expect(parsePanel(long80('slider-max'))).toMatchObject({ kind: 'effort', focus: 4 });
+  const slider = long80('slider-max');
+  const clamped = { ...slider, rows: slider.cursor.y, normal: slider.normal.slice(0, slider.cursor.y),
+    cursor: { x: 0, y: slider.cursor.y - 1 } };
+  expect(parsePanel(clamped)).toMatchObject({ kind: 'effort', focus: 4 });
+  const confirm = long80('confirm');
+  expect(parsePanel(confirm)).toEqual({ kind: 'confirm', target: 'Fable 5.2' });
+  const mismatched = { ...confirm, normal: confirm.normal.map(row => row.replace('Yes, switch to Fable 5.2', 'Yes, switch to Sonnet 5.6')) };
+  expect(parsePanel(mismatched)).toBeNull();
+});
