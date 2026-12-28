@@ -610,7 +610,7 @@
         lastListing++;
         commentsAnswered();
         comments = [...comments.filter(item=>item.id !== row.id),row];
-        return;
+        if (commentsListed) return;
       }
     } catch (cause) {
       // An edit or a delete refused because the page is out of date: show the current state before the next try.
