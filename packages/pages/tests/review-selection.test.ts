@@ -91,6 +91,7 @@ test('only an armed, bounded selection from the active viewport can open a draft
   assert.equal(parse(pick,null), undefined);
   assert.equal(parse(pick,2), undefined);
   for (const data of [
+    { ...pick, near:[{ ...cell, box, html:'bad' }] }, { ...pick, near:[null] }, { ...pick, near:Array(65).fill({...cell,box}) },
     { ...pick, body:'untrusted' }, { ...pick, type:'submit' }, { ...pick, choices:[null] },
     { ...pick, keys:[] }, { ...pick, keys:[null] }, { ...pick, keys:[key('v2','#table')] },
     { ...pick, keys:[key('v1','unsafe *')] }, { ...pick, keys:[...pick.keys,...pick.keys] },
