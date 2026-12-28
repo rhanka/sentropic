@@ -245,6 +245,81 @@ test('early replies close after the upload, without holding a slot or accepting 
   assert.deepEqual(calls, ['/upload', ...Array(5).fill('/next'), '/held']);
 });
 
+test('a trickling upload cannot extend the deadline or delay SIGTERM', { timeout: 2000 }, async t => {
+  const { app } = await uploadHost(t);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  async function open() {
+    const socket = connect(port, '127.0.0.1');
+    t.after(() => { socket.destroy(); });
+    socket.write('POST /upload HTTP/1.1\r\nHost: two.test\r\nTransfer-Encoding: chunked\r\n\r\n1\r\nx\r\n');
+    const [reply] = await once(socket, 'data');
+    assert.match(reply.toString(), /^HTTP\/1.1 403/);
+    return socket;
+  }
+  const first = await open();
+  const ended = once(first, 'end');
+  t.mock.timers.tick(499);
+  first.write('1\r\ny\r\n');
+  assert.match(await wire('two.test'), /^HTTP\/1.1 200/);
+  assert.equal(first.readableEnded, false);
+  t.mock.timers.tick(1);
+  await ended;
+  const abandoned = await open();
+  let extra = '';
+  abandoned.on('data', chunk => { extra += chunk; });
+  abandoned.end();
+  await once(abandoned, 'end');
+  assert.doesNotMatch(extra, /HTTP\/1\.1/);
+  const second = await open();
+  const stopped = once(second, 'end');
+  t.after(onSigterm(app.close));
+  process.emit('SIGTERM');
+  await Promise.all([app.close(), stopped]);
+});
+
+test('discard drains an unread Remote stream and enforces the byte limit even without a module', { timeout: 3000 }, async t => {
+  await uploadHost(t);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const block = Buffer.alloc(64 * 1024);
+  for (const [name, length, blocks, status] of [
+    ['one.test', 1 + 16 * block.length, 16, 403], ['unknown.test', 100000000, 1024, 421]
+  ] as const) {
+    const socket = connect(port, '127.0.0.1');
+    t.after(() => { socket.destroy(); });
+    const ended = once(socket, 'end');
+    socket.write(`POST /unread HTTP/1.1\r\nHost: ${name}\r\nContent-Length: ${length}\r\n\r\nx`);
+    const [reply] = await once(socket, 'data');
+    assert.ok(reply.toString().startsWith('HTTP/1.1 ' + status));
+    for (let i = 0; i < blocks; i++) if (!socket.write(block)) await once(socket, 'drain');
+    await ended;
+  }
+});
+
+test('completed uploads reuse the connection and a truncated refusal stays incomplete', { timeout: 2000 }, async t => {
+  await uploadHost(t);
+  const agent = new Agent({ keepAlive: true, maxSockets: 1 });
+  t.after(() => agent.destroy());
+  const options = { host: '127.0.0.1', port, agent, method: 'POST', headers: { Host: 'two.test', 'Content-Length': 4 } };
+  for (const reused of [false, true]) {
+    const client = request({ ...options, path: '/complete' });
+    client.end('body');
+    const [reply] = await once(client, 'response');
+    reply.resume();
+    await once(reply, 'end');
+    assert.equal(reply.statusCode, 200);
+    assert.equal(client.reusedSocket, reused);
+  }
+  for (const path of ['/partial', '/partial-chunked']) {
+    const client = request({ ...options, path });
+    client.write('x');
+    const [reply] = await once(client, 'response');
+    assert.equal(reply.statusCode, 403);
+    reply.resume();
+    await assert.rejects(once(reply, 'end'), { code: 'ECONNRESET' });
+    assert.equal(reply.complete, false);
+  }
+});
+
 function pair(entry: Entry) {
   return parseConfig(JSON.stringify({ ...file, modules: [slot, { ...second, use: 'other' }] }),
     new Map(registry).set('other', entry));
