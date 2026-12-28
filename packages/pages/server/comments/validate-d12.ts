@@ -1,3 +1,4 @@
+import { readPin as readAnchor } from '../../core/src/review/anchor.ts';
 // D12 creation shapes and stored-head checks. The caller supplies the pin reader.
 // O3 constants come from @sentropic/comments 0.4.0 (sentropic PR #1121, SIG:18).
 // O1 state (b) by default (structural digest/shapeId); pass o1 for state (a); no preprod pin.
@@ -65,14 +66,19 @@ export function validateD1Creation(kind: unknown, content: unknown, ctx: D12Ctx,
     if (typeof o1.digestFor !== 'function' || typeof o1.shapeId !== 'string') fail('o1 rule');
     if (bd.shapeId !== o1.shapeId || fr.digest !== o1.digestFor({ pageId: ctx.pageId, releaseId: ctx.releaseId, width: fr.width as number, height: fr.height as number })) fail('o1 values');
   } else if (!isStr(fr.digest) || !isStr(bd.shapeId)) fail('digest/shapeId strings');
-  validateBody(c.body, true);
+  if (validateBody(c.body) !== 'pin') fail('annotation marker');
+  if (isStr(bd.shapeId) && bd.shapeId.startsWith('pin:')) {
+    const anchor = readAnchor(bd.shapeId, ctx.releaseId);
+    if (!anchor || anchor.context.width !== fr.width || anchor.context.height !== fr.height) fail('annotation context');
+  }
   validateProvenance(c);
 }
-function validateBody(value: unknown, annotation: boolean): void {
+function validateBody(value: unknown): string {
   const bo = obj(value, 'body'); exact(bo, ['text', 'codec']);
-  if (annotation ? bo.text !== 'pin' : !isStr(bo.text) || new TextEncoder().encode(bo.text).length > 8192) fail('body text');
+  if (!isStr(bo.text) || new TextEncoder().encode(bo.text).length > 8192) fail('body text');
   const co = obj(bo.codec, 'codec'); exact(co, ['format', 'codecId', 'specDigest', 'extensions']);
   if (!eq(co, BODY_CODEC)) fail('body codec O3');
+  return bo.text;
 }
 function validateProvenance(c: Record<string, unknown>): void {
   const pv = obj(c.provenance, 'provenance'); exact(pv, ['attribution']);
@@ -103,7 +109,7 @@ async function validatePinnedCreation(kind: 'thread' | 'comment', content: unkno
   const pin = obj(c.annotationPin, 'annotationPin'); exact(pin, ['annotationId', 'revisionHash']);
   const { annotationId } = pin;
   if (!isUuid(annotationId) || !isStr(pin.revisionHash)) fail('pin ref');
-  validateBody(c.body, false);
+  validateBody(c.body);
   validateProvenance(c);
   const thread = await readPin(() => reader.readThreadHead(threadId));
   const annotation = await readPin(() => reader.readAnnotationHead(annotationId));

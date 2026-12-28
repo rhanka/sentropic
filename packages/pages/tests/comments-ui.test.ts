@@ -16,7 +16,7 @@ import { startStorage } from './fixtures/v0/storage-http.ts';
 import { client, publishAndRead, readPublishedPage, signIn, site } from './fixtures/v0/server-http.ts';
 
 const databaseUrl = process.env.DATABASE_URL;
-const agentTag = '<script defer src="/_reader/agent.js"></script>';
+const agentTag = '<script defer src="/_reader/agent.js"></script><script defer src="/_reader/selection.js"></script>';
 const pageHtml = '<!doctype html><title>Comments UI</title>' +
   '<h1 data-anchor-id="heading">Published page</h1><p data-anchor-id="intro">Intro paragraph</p>';
 const commentedHtml = pageHtml.replace('<!doctype html>', '<!doctype html>' + agentTag);
@@ -104,30 +104,30 @@ test('reader creates, displays, closes and reopens a thread on a published page 
     await page.goto(`${site}/p/${artifactId}`);
     await heading.waitFor({ timeout: 30_000 });
     await page.getByRole('button', { name: /Comments/ }).click();
-    const addComment = page.getByRole('menuitem', { name: 'Add comment' });
+    const addComment = page.getByRole('button', { name: 'Block', exact:true, pressed:true });
     await addComment.waitFor({ timeout: 30_000 });
 
     // Create a thread on the heading block from the composer (human submit).
-    await addComment.click();
+    assert.equal(await page.getByRole('menuitem').count(), 0);
     await heading.click();
-    const composer = page.getByRole('dialog', { name: 'Add comment' });
+    const composer = page.getByRole('dialog', { name: 'New comment' });
     await composer.getByRole('textbox').waitFor({ timeout: 15_000 });
     await composer.getByRole('textbox').fill('Great heading');
-    await composer.getByRole('button', { name: 'Comment', exact: true }).click();
+    await composer.getByRole('button', { name: 'Post', exact: true }).click();
     await pin.waitFor({ timeout: 30_000 });
     // R2-N2: exactly one pin, and it sits on the heading block — the pin
-    // accessible name carries the anchor excerpt (`on '#heading'`), while
+    // accessible name carries the anchor excerpt (`on 'Heading · Published page'`), while
     // nothing is pinned on the intro block.
     assert.equal(await pins.count(), 1);
-    assert.equal(await page.getByRole('button', { name: /on '#heading'/ }).count(), 1);
-    assert.equal(await page.getByRole('button', { name: /#intro/ }).count(), 0);
+    assert.equal(await page.getByRole('button', { name: /on 'Heading · Published page'/ }).count(), 1);
+    assert.equal(await page.getByRole('button', { name: /Intro paragraph/ }).count(), 0);
 
     // Display after a full reload: the thread is listed from the mount and pinned on its block.
     await page.reload();
     await heading.waitFor({ timeout: 30_000 });
     await pin.waitFor({ timeout: 30_000 });
     assert.equal(await pins.count(), 1);
-    assert.equal(await page.getByRole('button', { name: /on '#heading'/ }).count(), 1);
+    assert.equal(await page.getByRole('button', { name: /on 'Heading · Published page'/ }).count(), 1);
 
     // Open the thread panel on the pin, then close (archive) it.
     // The buttons flip optimistically, so wait on the actual lifecycle POST answers.
@@ -175,9 +175,9 @@ test('reader creates, displays, closes and reopens a thread on a published page 
     assert.ok(!/orphan/i.test((await page.locator('.st-review-layer__sr-live').textContent()) ?? ''),
       'resolved thread announced as orphan after reload');
     await page.getByRole('button', { name: /Comments/ }).click();
-    await page.getByRole('menuitem', { name: 'All comments' }).click();
+    await page.getByRole('tab', { name: 'Resolved (1)' }).click();
     await page.getByText('Great heading').waitFor({ timeout: 15_000 });
-    await page.locator('button.st-review-panel__thread-card').first().click();
+    await page.locator('button.summary').first().click();
     answer = lifecycleAnswer('restore');
     await page.getByRole('button', { name: 'Reopen', exact: true }).first().click();
     assert.equal((await answer).status(), 200);
@@ -207,7 +207,8 @@ test('reader creates, displays, closes and reopens a thread on a published page 
     await page.getByRole('button', { name: 'Close comments panel' }).click();
     assert.equal(await page.getByText('Second thought').count(), 0);
     await page.getByRole('button', { name: /Comments/ }).click();
-    await page.getByRole('menuitem', { name: 'All comments' }).click();
+    await page.getByRole('tab', { name: 'Open (1)' }).waitFor();
+    await page.getByText('1 reply').click();
     await page.getByText('Second thought').waitFor({ timeout: 15_000 });
     await page.getByRole('button', { name: 'Close comments panel' }).click();
     assert.equal(await page.getByText('Second thought').count(), 0);
@@ -223,9 +224,9 @@ test('reader creates, displays, closes and reopens a thread on a published page 
     await page.getByText('Great heading').waitFor({ timeout: 15_000 });
     await page.getByText('Second thought').waitFor({ timeout: 15_000 });
 
-    // R2-N3: the <48rem bottom sheet dismisses through the Drawer close
+    // R2-N3: the <48rem bottom sheet dismisses through its close
     // control and reopens from the same pin.
-    await page.getByRole('button', { name: 'Close', exact: true }).click();
+    await page.getByRole('button', { name: 'Close comments panel', exact: true }).click();
     assert.equal(await page.getByText('Second thought').count(), 0);
     await pin.click();
     await page.getByText('Second thought').waitFor({ timeout: 15_000 });
@@ -257,7 +258,8 @@ test('reader creates, displays, closes and reopens a thread on a published page 
     await viewerPin.waitFor({ timeout: 30_000 });
     assert.equal(await viewerPage.getByRole('button', { name: 'Add comment' }).count(), 0);
     await viewerPage.getByRole('button', { name: /Comments/ }).click();
-    await viewerPage.getByRole('menuitem', { name: 'All comments' }).waitFor();
+    await viewerPage.getByRole('tab', { name: 'Open (1)' }).waitFor();
+    assert.equal(await viewerPage.locator('.review-tools').count(),0);
     assert.equal(await viewerPage.getByRole('menuitem', { name: 'Add comment' }).count(), 0);
     await viewerPage.keyboard.press('Escape');
     await viewerPin.click();
@@ -267,13 +269,7 @@ test('reader creates, displays, closes and reopens a thread on a published page 
     assert.equal(await viewerPage.getByRole('button', { name: 'Reopen', exact: true }).count(), 0);
     assert.equal(await viewerPage.getByLabel('Reply to thread').count(), 0);
 
-    // M4: with a French locale the shell chrome follows the locale — the
-    // composer carries the current-user label `Vous` — while the design
-    // system chrome stays English (DS gap: CommentLayer/ThreadPanel/
-    // CommentThread/CommentComposer expose no locale or label props for
-    // these strings in 0.58.0; only CommentComposer's own
-    // placeholder/submitLabel/cancelLabel/label are settable, and only
-    // through a custom composer snippet).
+    // The author and all composer controls follow the reader locale.
     const frPage = await openPagesBrowser(t, address.port, commenter, undefined, 'fr');
     // R3-N3: the 5xx watch covers the French-locale context too.
     const frErrors: { url: string; status: number }[] = [];
@@ -284,12 +280,28 @@ test('reader creates, displays, closes and reopens a thread on a published page 
     await frPage.goto(`${site}/p/${artifactId}`);
     await frHeading.waitFor({ timeout: 30_000 });
     await frPage.getByRole('button', { name: /Commentaires/ }).click();
-    await frPage.getByRole('menuitem', { name: 'Ajouter un commentaire' }).click();
+    await frPage.getByRole('button', { name: 'Bloc', pressed:true, exact:true }).waitFor();
     await frHeading.click();
     await frPage.getByText('Vous', { exact: true }).waitFor({ timeout: 15_000 });
-    // DS-gap witness: the composer placeholder is still the DS English
-    // default even under a French locale.
-    assert.equal(await frPage.getByPlaceholder(/Add a comment/).count(), 1);
+    assert.equal(await frPage.getByPlaceholder(/Rédigez le commentaire/).count(), 1);
+    assert.equal(await frPage.getByRole('button', { name: 'Publier', exact: true }).count(), 1);
+    await frPage.getByRole('dialog').getByRole('button', {name:'Annuler',exact:true}).click();
+    // Nothing English is left in the comments: list, thread, reply, close, badge and accessible names.
+    const english = /\b(Comments?|Threads?|Resolved?|Reopen|Reply|Open|Mine|Edit|Delete|Cancel|Close|unread|Add|on behalf|submit)\b/;
+    const review = frPage.locator('.reader-review');
+    const words = () => review.evaluate((root) => [...root.querySelectorAll('*')].flatMap((node) => [
+      ...['aria-label', 'placeholder', 'title'].map((name) => node.getAttribute(name) ?? ''),
+      ...[...node.childNodes].filter(({ nodeType }) => nodeType === 3).map(({ textContent }) => textContent ?? ''),
+    ]).map((text) => text.trim()).filter(Boolean));
+    const noEnglish = async () => assert.deepEqual((await words()).filter((text) => english.test(text)), []);
+    await frPage.getByRole('heading', { name: 'Commentaires' }).waitFor();
+    for (const name of [/^Ouverts/, /^Résolus/]) assert.equal(await review.getByRole('tab', { name }).count(), 1, String(name));
+    await noEnglish();
+    await frPage.locator('button.summary').first().click();
+    await review.getByRole('button', { name: 'Résoudre', exact: true }).waitFor();
+    for (const name of ['Répondre', 'Tous les fils', 'Fermer le panneau de commentaires']) assert.equal(await review.getByRole('button', { name, exact: true }).count(), 1, name);
+
+    await noEnglish();
 
     // Framecheck evidence: create (3 posts), close and reopen (2 lifecycle
     // posts), the polish re-resolve and reopen (2 more lifecycle posts), one
@@ -380,12 +392,10 @@ test('reader composer on a block without data-anchor-id shows a human label, not
     await page.goto(`${site}/p/${artifactId}`);
     await frame.getByRole('heading', { name: 'Published page' }).waitFor({ timeout: 30_000 });
     await page.getByRole('button', { name: /Comments/ }).click();
-    await page.getByRole('menuitem', { name: 'Add comment' }).click();
+    await page.getByRole('button', { name: 'Block', pressed:true, exact:true }).waitFor();
     await frame.getByText('Plain block').click();
-    const composer = page.getByRole('dialog', { name: 'Add comment' });
+    const composer = page.getByRole('dialog', { name: 'New comment' });
     await composer.getByRole('textbox').waitFor({ timeout: 15_000 });
-    // English shell locale (openPagesBrowser defaults to 'en'): the neutral
-    // anchor label reads "Selected block", not « Bloc sélectionné ».
-    await composer.getByText('Selected block', { exact: true }).waitFor({ timeout: 15_000 });
+    await composer.getByText('Paragraph · Plain block', { exact: true }).waitFor({ timeout: 15_000 });
     assert.equal(await composer.getByText(/nth-of-type/).count(), 0);
   });

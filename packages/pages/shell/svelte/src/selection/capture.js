@@ -1,0 +1,199 @@
+import { captureBlockAnchor, encodeAnchor } from '@sentropic/design-system-review-core'
+import { draw } from './draw.js'
+import { descriptor, snapshot, levels, bounds, tableEdge } from './blocks.js'
+import { corners, saveShape } from './shapes.js'
+import { preview } from './preview.js'
+import { selectedText, selectWord } from './text.js'
+import { elementRef, validAnchor, encodePin } from '../../../../core/src/review/anchor.ts'
+
+export function brief(item) {
+  const ref = descriptor(item)
+  ref.text = ref.text.slice(0, 256)
+  if (ref.table) {
+    ref.table = { ...ref.table }
+    for (const key of ['columnHeader','rowHeader','columnKey','rowKey']) ref.table[key] = ref.table[key].slice(0,160)
+  }
+  return ref
+}
+
+// The preview never leaves the frame as an arbitrary image file.
+function thumbnail(view, points) {
+  const image = preview(view, points, true)
+  const canvas = document.createElement('canvas')
+  canvas.width = 96
+  canvas.height = 56
+  const ctx = canvas.getContext('2d')
+  ctx.fillStyle = 'white'
+  ctx.fillRect(0, 0, 96, 56)
+  const scale = Math.min(96 / image.width, 56 / image.height)
+  ctx.drawImage(image, 0, 0, image.width * scale, image.height * scale)
+  const {data} = ctx.getImageData(0, 0, 96, 56)
+  let bytes = '', byte = 0
+  for (let i = 0; i < data.length; i += 4) {
+    const [r,g,b] = [data[i],data[i+1],data[i+2]]
+    const color = r-b > 50 && g-b > 30 ? 3 : g < 100 ? 0 : g < 208 ? 1 : 2
+    byte = (byte << 2) | color
+    if (i % 16 === 12) { bytes += String.fromCharCode(byte); byte = 0 }
+  }
+  return btoa(bytes)
+}
+
+const unit = [[0,0],[1,0],[1,1],[0,1]]
+const precision = (_, value) => typeof value === 'number' ? Math.round(value * 10000) / 10000 : value
+const rect = ({left,top,width,height}, origin) =>
+  ({left:left+origin.left, top:top+origin.top, width, height})
+
+// Preserve full matching text on saved descriptors. Hover only uses explicit names.
+function hoverRef(item) {
+  const ref = brief(item)
+  if (['table','row','section','card'].includes(item.role)) {
+    const node = item.node
+    const title = node.querySelector(':scope > :is(h1,h2,h3,h4,h5,h6,th[scope="row"])')
+    ref.text = (node.getAttribute('aria-label') || title?.innerText || '').trim().slice(0,80)
+  }
+  return ref
+}
+
+export function capture(options, send, signal) {
+  const {kind, version, theme, locale} = options
+  const drawing = kind === 'rect' || kind === 'lasso'
+  const context = () => ({version,theme,width:innerWidth,height:innerHeight,zoom:devicePixelRatio * (visualViewport?.scale || 1)})
+  const listen = (type, fn) => window.addEventListener(type, fn, {capture:true,signal})
+  let hover, depth = 0, keyboard = 0
+  const point = event => [event.clientX, event.clientY]
+  const stop = event => { event.preventDefault(); event.stopImmediatePropagation() }
+  // Use the same root priority and block codec as the pinned Pages agent.
+  // Older readers can still place a pin on the block surrounding a drawing.
+  function blockKey(node) {
+    const root = document.querySelector('[data-st-dossier]') ??
+      document.querySelector('article.focus-document[data-ref]') ??
+      document.querySelector('[data-focus-document]') ?? document.querySelector('article[data-ref]') ?? document.body
+    while (node && !root.contains(node)) node = node.getRootNode().host
+    while (node && root.contains(node)) {
+      const target = captureBlockAnchor(root,node)
+      if (target) {
+        try { return encodeAnchor({t:'element',v:version,...target}) }
+        catch { /* A shorter ancestor may fit the design system key budget. */ }
+      }
+      node = node.parentElement
+    }
+  }
+  function commit(anchor, box, keys, choices = []) {
+    const compact = JSON.parse(JSON.stringify(anchor, precision))
+    if (!validAnchor(compact, version) || new TextEncoder().encode(encodePin(compact)).length > 8192) {
+      send({type:'invalid'})
+      return
+    }
+    if (keys.some(key => !key)) return send({type:'invalid'})
+    send({type:'pick', anchor:compact, box, keys, choices})
+  }
+  function pickBlock(view, node) {
+    if (view.limited) return send({type:'limited'})
+    const chain = levels(view, node).slice(0, 12)
+    if (!chain.length) return
+    const item = chain[Math.min(depth,chain.length-1)]
+    const available = chain.filter(entry => elementRef(brief(entry)))
+    const anchor = {kind:'block',context:context(),container:{path:item.path,points:unit},
+      elements:[{...brief(item),points:unit,share:1}]}
+    commit(anchor, rect(item.box,view.origin), available.map(entry=>blockKey(entry.node)), available.map(brief))
+  }
+  function pickArea(view, points, quote) {
+    if (view.limited) return send({type:'limited'})
+    let shape
+    try { shape = saveShape(view, quote ? 'text' : kind, points, context()) }
+    catch (error) {
+      if (error instanceof RangeError) return send({type:'invalid'})
+      throw error
+    }
+    if (!shape || shape.elements.length > 32) return send({type:'invalid'})
+    shape.elements = shape.elements.map(item => ({...item,...brief(item)}))
+    if (quote) shape.quote = quote
+    else {
+      try { shape.image = thumbnail(view,points) } catch { return send({type:'invalid'}) }
+    }
+    const box = bounds(points.map(([left,top]) => ({left,top,width:0,height:0})))
+    const target = view.items.find(item => item.path === shape.container.path) ??
+      view.items.find(item => item.path === shape.elements[0].path)
+    if (!signal.aborted) commit(shape,rect(box,view.origin),[blockKey(target?.node)])
+  }
+  function readText() {
+    const selection = selectedText(document.body)
+    if (selection) signal.addEventListener("abort", () => getSelection().removeAllRanges(), {once:true})
+    if (!selection) return false
+    const view = snapshot(document.body)
+    const box = getSelection().getRangeAt(0).getBoundingClientRect()
+    const start = [box.left-view.origin.left,box.top-view.origin.top]
+    pickArea(view,corners([start,[start[0]+box.width,start[1]+box.height]],'rect'),selection.quote)
+    return true
+  }
+  let target, edge, tables = []
+  function pointer(event, click) {
+    const start = event.composedPath()[0]
+    const [x,y] = point(event)
+    let view
+    if (click || target !== start) {
+      view = snapshot(document.body)
+      tables = view.items.filter(item => item.role === 'table').map(item => item.node)
+    }
+    const touch = event.pointerType === 'touch'
+    const next = kind === 'block' && tableEdge(tables,x,y,touch ? undefined : edge)
+    if (!click && start === target && next === edge) return
+    view ??= snapshot(document.body)
+    // Project the border onto its adjacent cell to keep the full level path.
+    let node = start
+    if (next) {
+      const {left,right,top,bottom} = next.getBoundingClientRect()
+      const inside = document.elementFromPoint(Math.max(left+2,Math.min(x,right-2)),
+        Math.max(top+2,Math.min(y,bottom-2)))
+      node = next.contains(inside) ? inside : next
+    }
+    if (touch || next !== edge || node !== hover) {
+      depth = next ? Math.max(0,levels(view,node).findIndex(item => item.node === next)) : 0
+    }
+    target = start
+    edge = next
+    if (click) pickBlock(view,node)
+    else outline(view,node,depth)
+  }
+  function outline(view, node, index = hover === node ? depth : 0) {
+    if (view.limited) return send({type:'limited'})
+    const chain = levels(view,node)
+    hover = node
+    depth = Math.max(0,Math.min(index,chain.length-1))
+    const item = chain[depth]
+    if (item) send({type:'hover',box:rect(item.box,view.origin),item:hoverRef(item)})
+  }
+  listen('keydown', event => {
+    if (event.key === 'Escape') { stop(event); send({type:'cancel'}); return }
+    if (event.key === 'Enter' && readText()) return stop(event)
+    if (!['ArrowUp','ArrowDown','Enter'].includes(event.key)) return
+    stop(event)
+    const view = snapshot(document.body)
+    if (!view.items.length) return send({type:view.limited?'limited':'invalid'})
+    const step = event.key === 'ArrowUp' ? -1 : 1
+    if (event.altKey && hover) { depth -= step; outline(view,hover); return }
+    if (event.key === 'Enter') return pickBlock(view, hover || view.items[0].node)
+    keyboard = (keyboard + step + view.items.length) % view.items.length
+    const item = view.items[keyboard]
+    target = edge = undefined
+    item.node.scrollIntoView({block:'nearest'})
+    outline(snapshot(document.body),item.node)
+  })
+  listen('click', event => {
+    stop(event)
+    if (drawing) return
+    const node = event.composedPath()[0]
+    if (kind === 'text' && getSelection().isCollapsed) selectWord(node,event,locale)
+    if (!readText() && kind === 'block') {
+      if (event.detail) pointer(event,true)
+      else pickBlock(snapshot(document.body),node)
+    }
+  })
+  if (!drawing) {
+    listen('pointermove', event => {
+      if (!event.buttons && event.pointerType === "mouse") pointer(event,false)
+    })
+    return
+  }
+  draw(kind,listen,point,stop,send,signal,pickArea)
+}

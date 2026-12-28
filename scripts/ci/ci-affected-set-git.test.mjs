@@ -96,3 +96,33 @@ test('M1: a rename reports both the old and the new path (--no-renames)', () => 
     assert.ok(report.workspaces.includes(dir), `${dir} must be selected after the rename`);
   }
 });
+
+test('consumer verification and package-bump gates see both sides of a Comments-to-Pages rename', (t) => {
+  const root = tempRoot();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const git = (args, input) => execFileSync('git', ['-C', root, '-c', 'diff.renames=true', ...args],
+    { input, encoding: 'utf8' }).trim();
+  git(['init', '-q']);
+  const blob = git(['hash-object', '-w', '--stdin'], 'export const example = true;\n');
+  const source = 'packages/comments/src/example.ts';
+  const destination = 'packages/pages/server/example.ts';
+  const treeFor = (file) => file.split('/').reverse().reduce((entry, name, index) => {
+    const type = index === 0 ? '100644 blob' : '040000 tree';
+    return git(['mktree'], `${type} ${entry}\t${name}\n`);
+  }, blob);
+  const base = treeFor(source);
+  const head = treeFor(destination);
+  assert.equal(git(['diff', '--name-only', base, head]), destination);
+
+  const makefile = fs.readFileSync(new URL('../../Makefile', import.meta.url), 'utf8');
+  const workflow = fs.readFileSync(new URL('../../.github/workflows/ci.yml', import.meta.url), 'utf8');
+  const recipe = makefile.match(/^consumer-contracts-verify:.*\n(?:\t.*\n)+/m)[0];
+  const bumpJob = workflow.match(/^  enforce-package-bump:\n(?: {4}.*\n)+/m)[0];
+  for (const [body, count] of [[recipe, 1], [bumpJob, 2]]) {
+    const diffs = [...body.matchAll(/git diff ((?:--[a-z-]+ )+)/g)];
+    assert.equal(diffs.length, count);
+    for (const [command, flags] of diffs) {
+      assert.deepEqual(git(['diff', ...flags.trim().split(' '), base, head]).split('\n'), [source, destination], command);
+    }
+  }
+});

@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { createPostgresManagementUnit } from '@sentropic/artifacts/adapters/postgres-management';
 import type { ArtifactCommitCoordinator, AuthorizeCommit, FinalizeRequest, FinalizeTxClient } from '@sentropic/artifacts/server/commit-contract';
+import { byLastPublished } from '../../core/src/ports/pages.ts';
 import type { SiteActor } from '../ports.ts';
 import { RequestError } from '../router.ts';
 import { pageDisplayTitle } from './reader.ts';
@@ -21,17 +22,22 @@ export function createPagesModeration(options: PagesModerationOptions) {
   }
 
   async function list(ownerId: string | null) {
-    const { rows } = await pool.query<{ id: string; title: string | null; display_title: string | null; created_at: Date }>(
-      `SELECT a.id, a.metadata->>'title' AS title, i.display_title, a.created_at
-         FROM artifacts.artifacts a LEFT JOIN pages_app.v0_imports i
+    const { rows } = await pool.query<{ id: string; title: string | null; display_title: string | null; created_at: Date; published_at: Date | null }>(
+      // The current release only, through two primary keys: the older versions are never read.
+      `SELECT a.id, a.metadata->>'title' AS title, i.display_title, a.created_at, r.created_at AS published_at
+         FROM artifacts.artifacts a
+         LEFT JOIN artifacts.artifact_current c ON c.artifact_id=a.id
+         LEFT JOIN artifacts.releases r ON r.id=c.release_id
+         LEFT JOIN pages_app.v0_imports i
            ON i.artifact_id=a.id AND i.storage_scope_id=a.storage_scope_id AND a.binding_name='v0/' || a.id::text
          WHERE a.storage_scope_id=$1 AND a.terminal_deleted_at IS NULL
            AND (($2::text IS NULL AND a.lifecycle_state IN ('active','withdrawn'))
-              OR (a.owner_id=$2 AND a.lifecycle_state='active'))
-         ORDER BY a.created_at DESC,a.id`,
+              OR (a.owner_id=$2 AND a.lifecycle_state='active'))`,
       [storageScopeId, ownerId]);
-    return rows.map(({ id, title, display_title, created_at }) =>
-      ({ id, title: pageDisplayTitle(title ?? '', display_title), createdAt: created_at.toISOString() }));
+    return rows.map(({ id, title, display_title, created_at, published_at }) => ({
+      id, title: pageDisplayTitle(title ?? '', display_title), createdAt: created_at.toISOString(),
+      ...(published_at && { lastPublishedAt: published_at.toISOString() }),
+    })).sort(byLastPublished);
   }
 
   return {
