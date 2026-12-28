@@ -14,10 +14,10 @@ const makefile = fs.readFileSync('Makefile', 'utf8');
 const storage = fs.readFileSync('packages/cluster-mesh/tests/storage/postgres.mk', 'utf8');
 const packaging = fs.readFileSync('packages/cluster-mesh/packaging.mk', 'utf8');
 const prepare = fs.readFileSync('packages/cluster-mesh/tests/packaging/prepare.sh', 'utf8');
-const lanes = ['source', 'postgres', 'comments', 'crash', 'installed', 'major', 'stateful', 'lazy', 'install'];
-const groups = ['source', 'lazy', 'stateful crash', 'comments installed', 'install', 'postgres', 'major'];
+const lanes = ['unit-1', 'unit-2', 'source', 'postgres', 'comments', 'crash', 'installed', 'major', 'stateful', 'lazy', 'install'];
+const groups = ['unit-1', 'unit-2', 'lazy', 'stateful crash', 'comments installed', 'install', 'postgres', 'source major'];
 // GitHub names a matrix member from its values; only the install leg carries the memory MCP key.
-const members = ['source', 'lazy', 'stateful crash', 'comments installed', 'install, memory-mcp', 'postgres', 'major']
+const members = ['node22', 'node24', 'unit-1', 'unit-2', 'lazy', 'stateful crash', 'comments installed', 'install, memory-mcp', 'postgres', 'source major']
   .map(suffix => `validate-cluster-mesh (${suffix})`);
 
 test('should require the immutable producer before every selected package qualification', () => {
@@ -29,9 +29,9 @@ test('should require the immutable producer before every selected package qualif
   assert.ok(jobs['ci-gate'].needs.includes('package-candidates'));
   assert.ok(jobs['ci-gate'].needs.includes('validate-cluster-mesh'));
   assert.equal(jobs['validate-cluster-mesh'].strategy['fail-fast'], false);
-  assert.equal(jobs['validate-cluster-mesh'].strategy['max-parallel'], 7);
-  assert.equal(jobs['validate-cluster-mesh'].strategy.matrix.include.length, 7, 'every leg starts at once');
-  assert.deepEqual(jobs['validate-cluster-mesh'].strategy.matrix.include.map(row => row.lane), groups);
+  assert.equal(jobs['validate-cluster-mesh'].strategy['max-parallel'], 10);
+  assert.equal(jobs['validate-cluster-mesh'].strategy.matrix.include.length, 10, 'every leg starts at once');
+  assert.deepEqual(jobs['validate-cluster-mesh'].strategy.matrix.include.map(row => row.lane), ['node22', 'node24', ...groups]);
   assert.deepEqual(groups.flatMap(group => group.split(' ')).sort(), [...lanes].sort());
 });
 test('should reject every missing, failed, cancelled or skipped actual qualification member', () => {
@@ -74,7 +74,7 @@ test('should keep mutating lanes on distinct runner workspaces and database name
   assert.match(dispatch, /exit "\$result"/);
   assert.match(storage, /CM_PG_NAME := cm-storage-\$\(ENV\)/);
   const cleanup = cluster.steps.find(step => step.name === 'Remove installed comments qualification Postgres service and volume');
-  assert.equal(cleanup.if, 'always()');
+  assert.equal(cleanup.if, "always() && !startsWith(matrix.lane, 'node')");
   assert.match(cleanup.run, /make down ENV=test-ci-br80-\$lane/);
   assert.match(makefile, /CM_COMMENTS_REPORT=tmp\/ci-manifest-guard\/qualify-cluster-mesh\/\$\(PACKAGE_LANE\)/);
 });
@@ -92,8 +92,11 @@ test('should qualify the memory MCP tools once per run from one leg on inputs no
   assert.doesNotMatch(JSON.stringify(memory[0]), /matrix\.lane|strategy\./);
   const names = cluster.steps.map(step => step.name);
   assert.ok(names.indexOf('Qualify the isolated package lane') < names.indexOf(memory[0].name));
-  const consumerSteps = cluster.steps.filter(step => step.if === "matrix.lane == 'source'");
-  assert.equal(consumerSteps.length, 4, 'setup-node 22/24.15 + import/test checks run on source leg');
+  const consumerSteps = ['node22', 'node24'].flatMap(lane => {
+    const pair = cluster.steps.filter(step => step.if === "matrix.lane == '" + lane + "'");
+    assert.equal(pair.length, 2);
+    return pair;
+  });
   assert.equal(consumerSteps[0].with?.['node-version'], '22');
   assert.match(consumerSteps[1].run, /\.\/workstation\/terminal/);
   assert.match(consumerSteps[1].run, /\.\/trunk/);
@@ -106,9 +109,28 @@ test('should qualify the memory MCP tools once per run from one leg on inputs no
   assert.match(consumerSteps[3].run, /startsWith\("24\.15\."\)/);
   assert.match(consumerSteps[3].run, /tests\/workstation/);
   for (const step of cluster.steps.filter(step => step !== memory[0] && !consumerSteps.includes(step))) {
+    if (step.name === 'Qualify the isolated package lane') {
+      assert.equal(step.if, "!startsWith(matrix.lane, 'node')");
+      continue;
+    }
+    if (step.name === 'Remove installed comments qualification Postgres service and volume') continue;
     assert.ok([undefined, 'always()'].includes(step.if), `${step.name ?? step.uses} runs in every leg`);
   }
 });
+test('both unit shards consume the sealed candidate with the default Vitest selection', () => {
+  const script = fs.readFileSync('scripts/ci/cluster-unit.sh', 'utf8');
+  const cold = fs.readFileSync('packages/cluster-mesh/tests/storage/cold-workspace.sh', 'utf8');
+  assert.ok(makefile.includes('$(if $(filter unit-1 unit-2,$(CM_ACTION)),scripts/ci/cluster-unit.sh,'));
+  assert.ok(script.includes('unit-1|unit-2) shard="${CM_ACTION#unit-}/2"'));
+  const verify = script.indexOf('verify-prepared "$CI_PACKAGE_CANDIDATES" cluster-mesh');
+  const unpack = script.indexOf('tar -xzf "$CI_PACKAGE_CANDIDATES/prepared.tgz"');
+  const check = script.indexOf('verify "$CI_PACKAGE_CANDIDATES" cluster-mesh');
+  assert.ok(verify > 0 && verify < unpack && unpack < check && check < script.indexOf('vitest run tests --shard="$shard"'));
+  const excludes = text => text.match(/--exclude '?tests\/[^\s']+/g);
+  assert.deepEqual(excludes(script), excludes(cold.slice(cold.indexOf('# The default unit lane'))));
+  assert.ok(script.endsWith('--environment node --maxWorkers=1\n'));
+});
+
 test('should retain seed then crash/restart then verification in the same crash fixture', () => {
   const recipe = storage.split('cluster-mesh-pg-crash-test:\n')[1].split('\nCM_PG_NEXT_IMAGE')[0];
   assert.ok(recipe.indexOf('CM_PG_CRASH_PHASE=seed') < recipe.indexOf('cluster-mesh-pg-crash API_PORT='));
