@@ -1,18 +1,20 @@
 <script lang="ts">
   import { tick, setContext, type Snippet } from 'svelte';
-  import { groupCommentsIntoThreads, type CollaborationActor } from '@sentropic/design-system-review-core';
+  import { encodeAnchor, groupCommentsIntoThreads, type CollaborationActor } from '@sentropic/design-system-review-core';
   import type { CommentLayerFrameSource } from '@sentropic/design-system-svelte';
   import type { ReviewAnchor } from '../../../../core/src/review/anchor.ts';
   import type { ReaderRow, ReaderPost } from '../reader-comments.ts';
   import { locale, translate } from '../locale.ts';
   import { selectionPort, type Box, type Item, type Pick, type SelectionPort, type Tool } from './port.ts';
-  import { geometrySource, locate } from './geometry.ts';
+  import { geometrySource, locate, tableIndex } from './geometry.ts';
   import { describe, hoverLabel } from './labels.ts';
   import Toolbar from './Toolbar.svelte';
   import Overlay from './Overlay.svelte';
   import Draft from './Draft.svelte';
 
-  let { frame, origin, source, comments, author, canWrite, pageId, post, children, panelOpen, activeId = $bindable(), closePanel, rememberPin, startLegacyCapture }: {
+  let { frame, origin, source, comments, author, canWrite, pageOnly, onReady, pageId, post, children, panelOpen, activeId = $bindable(), closePanel, rememberPin, startLegacyCapture }: {
+    onReady: () => void;
+    pageOnly: boolean;
     rememberPin: (pin: HTMLElement) => void;
     frame?: HTMLIFrameElement; origin: string; source: CommentLayerFrameSource | null;
     comments: ReaderRow[]; author: CollaborationActor; canWrite: boolean;
@@ -21,14 +23,16 @@
     children: Snippet<[CommentLayerFrameSource | null, Snippet]>;
   } = $props();
   let port = $state.raw<SelectionPort>();
-  let enhanced = $state.raw<CommentLayerFrameSource>();
   let tool = $state<Tool>();
   let pick = $state.raw<Pick>();
   let editor = $state<ReturnType<typeof Draft>>();
   let hover = $state.raw<Item>();
   let items = $state.raw<Item[]>([]);
+  let pending = $state(true);
   let invalid = $state(false);
   let limited = $state(false);
+  let openPage = $state<() => void>();
+  const pageLabel = $derived($translate('Page entière','Whole page'));
   const anchors = $derived.by(() => {
     const map = new Map<string, ReviewAnchor>();
     for (const row of comments) {
@@ -38,10 +42,35 @@
   });
   const threads = $derived(groupCommentsIntoThreads(comments));
   const attached = $derived(threads.filter(row => row.anchor?.t === 'element' && row.sectionKey));
+  // Filter the very first watch, including when the companion never answers.
+  // The block agent can resolve a fallback key before a selection is verified.
+  const geometry = $derived.by(() => {
+    if (!source || !frame || source.getPhase() !== 'bound') return;
+    return geometrySource(source,{reveal:(index,fraction)=>port?.reveal(index,fraction)},frame,handle => {
+      const row = attached[handle];
+      return row && anchors.get(row.threadId);
+    });
+  });
+  const enhanced = $derived(geometry?.source);
   let hoveredId = $state<string>();
   const selectedId = $derived(hoveredId ?? (panelOpen ? activeId : null));
   const active = $derived(selectedId ? anchors.get(selectedId) : undefined);
+  const watching = $derived(!!tool || anchors.size > 0);
+  const draftItems = $derived(pick?.near && !locate(items,pick.anchor) ? pick.near : items);
   setContext('pages-panel', {
+    get pageLabel() { return pageLabel; },
+    registerPage: (open: () => void) => {
+      openPage = open;
+      return () => { openPage = undefined; };
+    },
+    get pageOnly() { return pageOnly; },
+    get canWrite() { return canWrite; },
+    submitPage: async (body: string) => {
+      if (!canWrite || !source) throw new Error('Disconnected');
+      // The element codec resolves :scope without an aid to the publication root.
+      const sectionKey = encodeAnchor({ t:'element', sel:':scope', v:source.release });
+      await post({ body, sectionKey, target:{ kind:'artifact', id:pageId } });
+    },
     rememberPin: (pin: HTMLElement) => rememberPin(pin),
     label: (id: string) => {
       const anchor = anchors.get(id);
@@ -52,7 +81,7 @@
     highlight: (id: string) => !pick && !active && id === selectedId,
     pin: (box: Box, id: string, size: { width: number; height: number }) => {
       const path = anchors.get(id)?.elements[0].table?.path;
-      const target = path && items.find(item => item.path === path);
+      const target = path && items[tableIndex(items,path)];
       const edge = target ? target.box.left + target.box.width : box.left + box.width;
       return {
         left: Math.max(0, Math.min(size.width - 38, edge + 8)),
@@ -67,53 +96,61 @@
   });
   setContext("pages-review", (key?: string) => {
     const anchor = key ? anchors.get(key) : undefined;
-    return anchor ? {anchor, limited, missing: !!port && !limited && !locate(items,anchor)} : undefined;
+    return anchor ? {anchor, limited, missing: !!port && !pending && !limited && !locate(items,anchor)} : undefined;
   });
   $effect(() => {
-    const base = source, node = frame;
-    if (!base || !node) return;
+    if (pageOnly && !port) geometry?.update([],false);
+  });
+  $effect(() => {
+    const base = source, node = frame, layer = geometry;
+    if (!base || !node || !layer) return;
     const leave = () => { hover = undefined; };
     node.addEventListener('pointerleave',leave);
     const connection = selectionPort(node,origin,base.release,message => {
       if (base.getPhase() !== 'bound') return;
       if (message.type === 'ready') {
         port = connection;
-        enhanced = geometry.source;
+        onReady();
+      } else if (message.type === 'pending') {
+        pending = true;
+        items = [];
+        layer.update(items,true);
       } else if (message.type === 'view') {
+        pending = false;
         items = message.items;
         limited = message.limited;
         if (limited) hover = undefined;
-        geometry.update(items,limited);
+        layer.update(items,limited);
       } else if (canWrite && tool) {
-        if (message.type === 'limited') {
+        // A failed gesture says nothing about the index or existing pins.
+        if (message.type === 'invalid' || message.type === 'limited') {
           hover = undefined;
-          limited = true;
+          invalid = true;
           return;
         }
-        invalid = message.type === 'invalid';
         if (message.type === 'cancel') closePanel();
         if (message.type === 'hover' && !selectedId) hover = { ...message.item, box: message.box };
         if (message.type === 'pick') {
+          invalid = false;
           hover = undefined;
           activeId = null;
           pick = message;
         }
       }
     });
-    // CommentLayer numbers attached threads in order, skipping non-element anchors.
-    const geometry = geometrySource(base,connection,node,handle => {
-      const row = attached[handle];
-      return row && anchors.get(row.threadId);
-    });
     return () => {
       node.removeEventListener('pointerleave',leave);
       connection.close();
-      port = enhanced = tool = pick = hover = undefined;
+      port = tool = pick = hover = undefined;
       items = [];
+      pending = true;
       limited = false;
     };
   });
-  $effect(() => { port?.watch(!!tool || anchors.size > 0); });
+  $effect(() => {
+    port?.watch(watching,[...anchors.values()].flatMap(anchor=>
+      anchor.elements.map(ref=>({...ref,block:anchor.kind==='block'}))));
+  });
   $effect(() => {
     if (!canWrite || !panelOpen || !port) {
       if (tool) port?.stop();
@@ -125,6 +162,7 @@
     }
   });
   export function drafting() { return !!pick; }
+  export function retained(node: HTMLIFrameElement) { return port?.retained(node); }
   function change(next: Tool) {
     if (!canWrite || pick) return;
     hover = undefined;
@@ -161,12 +199,17 @@
 <svelte:window onkeydown={keydown}/>
 {#snippet overlay()}
   {#if port}
-    <Overlay {items} hover={selectedId ? undefined : hover} {pick} {active} widen={() => editor?.step(1)}/>
+    <Overlay items={draftItems} hover={selectedId ? undefined : hover} {pick} {active} widen={() => editor?.step(1)}/>
   {/if}
 {/snippet}
-<div class="reader-review" class:marked={threads.length > 0} class:choosing={!!pick}>
-  {#if tool}
-    <Toolbar {tool} {change} {invalid} {limited} drafting={!!pick}/>
+<!-- Reserve the pin gutter before measuring the very first selection too. -->
+<div class="reader-review" class:marked={threads.length > 0 || !!tool} class:choosing={!!pick}
+  class:writable={canWrite} data-anchor-survey={anchors.size ? pending ? 'pending' : 'settled' : undefined}>
+  {#if pageOnly && panelOpen}
+    <Toolbar tool={undefined} loading={source?.getPhase() === 'idle'} {change} invalid={false} limited={false} drafting={false}/>
+  {:else if tool}
+    <Toolbar {tool} {change} {invalid} {limited} drafting={!!pick} {pageLabel}
+      onPage={openPage && (() => { invalid = false; openPage?.(); })}/>
     <span class="review-announcement" role="status">{hover ? hoverLabel(hover,$translate) : ''}</span>
   {:else if panelOpen && canWrite && !port}
     <div class="review-tools">
@@ -175,6 +218,6 @@
   {/if}
   {@render children(enhanced ?? source,overlay)}
   {#if pick && canWrite}
-    <Draft bind:this={editor} bind:pick {items} {author} {submit} {close}/>
+    <Draft bind:this={editor} bind:pick items={draftItems} {author} {submit} {close}/>
   {/if}
 </div>

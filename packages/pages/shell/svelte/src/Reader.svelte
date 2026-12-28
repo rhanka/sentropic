@@ -34,7 +34,20 @@
     // header shows the plain name without a count.
     openThreadCount?: number | null | 'unavailable';
   } = $props();
+  let reading = $state(false);
   let anchorSource = $state.raw<CommentLayerFrameSource | null>(null);
+  let agentMissing = $state(false);
+  // A late load resets the notice before the handshake. Keep the page
+  // source and its write access until selection actually becomes ready.
+  let selectionFailed = $state(false);
+  const pageOnly = $derived(!anchorSource || selectionFailed);
+  const agentPresence = createReaderAgentPresence((missing) => {
+    agentMissing = missing;
+    if (missing) selectionFailed = true;
+  });
+  // The shell can target the release before the frame can locate individual anchors.
+  const layerSource = $derived(anchorSource ?? (reading && gate?.commentsEnabled
+    ? createUnattachedSource(gate.releaseId, agentMissing) : null));
   let reviewAccess = $state<{ principal: string; canComment: boolean; canModerate: boolean; lifecycle: boolean }>();
   let comments = $state<ReaderRow[]>([]);
   let commentsClient = $state<ReaderComments>();
@@ -46,13 +59,8 @@
   // Generation guard so a list() still in flight across resetReview() cannot
   // repopulate the previous release's threads (PR #53 MINOR 4).
   let reviewGeneration = 0;
-  // First-listing gate for review mode: the layer judges attachment against
-  // the agent the moment it renders in review mode, so entering review before
-  // the frame is bound (or before the first listing settled) misjudges every
-  // anchored thread as orphan and announces it. reviewMode stays 'view'
-  // until the frame is bound and the context outcome is known — then the
-  // first list() too when a comments client exists. The flip is deferred a
-  // tick so the layer's watch join runs first.
+  // Wait for the first listing and let the layer register pending anchors
+  // before review mode can announce any of them as missing.
   let contextDone = $state(false);
   let commentsSettled = $state(false);
   let commentsFailed = $state(false);
@@ -70,7 +78,7 @@
   // readers see threads but no composer and no lifecycle buttons (PR #53 M1),
   // and Resolve/Reopen additionally require a mount that admits the lifecycle
   // tail (PR #53 M3).
-  const canWrite = $derived(!!anchorSource && reviewAccess?.canComment === true);
+  const canWrite = $derived(!!layerSource && reviewAccess?.canComment === true);
   let layer = $state<ReturnType<typeof CommentLayer>>();
   let composer = $state<ReturnType<typeof CommentComposer>>();
   let capture = $state<ReturnType<typeof ReviewCapture>>();
@@ -128,14 +136,6 @@
     }
     if (next !== openThreadCount) openThreadCount = next;
   });
-  // Deferred review-mode flip. The layer partitions the moment it renders
-  // in review mode, so the flip waits until the first review partition
-  // cannot meet stale handles: the frame bound (its watch join runs in the
-  // trigger flush, a tick before the flip), or no anchored thread present
-  // with a listing still able to arrive (no client once the context outcome
-  // is known; with a client, the first list() settled and empty). Later
-  // thread arrivals in review mode still meet the layer's own ordering —
-  // a design system gap filed separately.
   $effect(() => {
     if (reviewMode === 'review' || !contextDone) return;
     if (commentsClient && !commentsSettled) return;
@@ -149,7 +149,6 @@
   });
   let stopReview: (() => void) | undefined;
   let bridge = $state<HTMLIFrameElement>();
-  let reading = $state(false);
   // Shell-side state a browser test can observe, no behaviour change: `idle`
   // until the shell processes a bridge activation, then `reading-<n>` where n
   // counts those activations, a renewal's included. The bridge writes its own
@@ -177,10 +176,6 @@
   let lastActive = 0;
   let lastAttempt = 0;
   let refreshing = false;
-  let agentMissing = $state(false);
-  const agentPresence = createReaderAgentPresence((missing) => { agentMissing = missing; });
-  // Without the agent the threads can still be read; `canWrite` stays on the real source.
-  const layerSource = $derived(anchorSource ?? (agentMissing && gate ? createUnattachedSource(gate.releaseId) : null));
   // The panel opens when it can tell: a listing arrived, and its threads have a source to go by.
   const panelReady = $derived(commentsListed && (layerSource !== null || comments.length === 0));
   // Dismissed banner stays dismissed for this page view: only a new gate
@@ -226,7 +221,7 @@
     window.addEventListener('hashchange', followHash);
     document.addEventListener('visibilitychange', wake);
     window.addEventListener('online', wake);
-    window.addEventListener('pageshow', wake);
+    window.addEventListener('pageshow', restored);
     void load();
     return () => {
       disposed = true;
@@ -240,7 +235,7 @@
       window.removeEventListener('hashchange', followHash);
       document.removeEventListener('visibilitychange', wake);
       window.removeEventListener('online', wake);
-      window.removeEventListener('pageshow', wake);
+      window.removeEventListener('pageshow', restored);
     };
   });
 
@@ -373,6 +368,12 @@
     if (due || incomplete) void refresh();
   }
 
+  function restored(event: PageTransitionEvent) {
+    // The initial pageshow can arrive while the first bridge is receiving
+    // its nonce. Remounting it then interrupts the in-flight activation.
+    if (event.persisted) wake();
+  }
+
   async function refresh() {
     if (!artifactId || disposed || refreshing) return;
     refreshing = true;
@@ -425,7 +426,12 @@
       { artifactId: access.artifactId ?? id, releaseId: access.releaseId, targetOrigin: access.targetOrigin, channel: access.channel ?? 'stable' },
       pages,
       () => {
+        const firstActivation = !reading;
         reading = true;
+        if (firstActivation && access.commentsEnabled) {
+          agentPresence.arm();
+          startComments();
+        }
         error = '';
         renewalFailures = 0;
         lastActive = Date.now();
@@ -448,6 +454,7 @@
     stopReview?.();
     stopReview = undefined;
     anchorSource = null;
+    selectionFailed = false;
     reviewAccess = undefined;
     commentsClient = undefined;
     comments = [];
@@ -456,6 +463,7 @@
     commentErrorSignIn = false;
     panelOpen = false;
     contextDone = false;
+    commentsStarted = false;
     commentsSettled = false;
     commentsFailed = false;
     commentsListed = false;
@@ -658,6 +666,7 @@
 
   async function reviewLoaded(event: Event) {
     const frame = event.currentTarget as HTMLIFrameElement;
+    if (frame !== publishedFrame || !frame.isConnected || disposed) return;
     // The first load of a mounted frame is its initial document: a request that
     // document posted before its own load finished still holds (a slow resource
     // only delays that load). Any LATER load of the same element means the frame
@@ -668,7 +677,14 @@
     }
     const initialDocument = frameLoads === 0;
     frameLoads += 1;
-    if (!initialDocument) pendingNavigation = null;
+    if (!initialDocument) {
+      pendingNavigation = null;
+      // A same-document rewrite also fires load. Preserve its private
+      // channels only if this exact mount still answers on the old port.
+      const load = frameLoads;
+      const retained = await capture?.retained(frame);
+      if (retained || loadedFrame !== frame || frameLoads !== load || !frame.isConnected || disposed) return;
+    }
     // openRelease already reset the first document. Keep a header click made
     // while it loaded, but discard the old review on navigation or remount.
     if (!initialDocument || stopReview) resetReview();
@@ -689,18 +705,28 @@
       commentsFailed = true;
       return;
     }
-    const close = connectReviewFrame(event.currentTarget as HTMLIFrameElement, access, (source) => { anchorSource = source; },
-      { onHandshake: () => agentPresence.noteHandshake() });
-    if (!close) {
-      // Frame not yet bindable on this load: threads are not loaded yet.
-      // Keep the header on loading; a later load may bind and list.
-      return;
-    }
+    // Stop the initial load or reload watchdog. Only the host knows when its
+    // retry and subsequent bind have actually finished.
+    agentPresence.reset();
+    const close = connectReviewFrame(frame, access, (source) => {
+      anchorSource = source;
+      // Binding the block agent alone does not mean the selection script ran.
+      if (source) agentPresence.arm();
+      else agentPresence.failed();
+    });
+    if (!close) return agentPresence.failed();
     stopReview = close;
-    agentPresence.arm();
-    // The context outcome unblocks review mode (with the first listing when
-    // a client exists); a failed context still unblocks it, without threads.
-    const markContextDone = () => { if (!disposed && stopReview === close) contextDone = true; };
+    startComments();
+  }
+
+  // Activation starts the listing. Only a subsequent navigation or remount
+  // that reset review needs to start it again on load.
+  let commentsStarted = false;
+  function startComments() {
+    const access = gate;
+    const id = access?.artifactId ?? artifactId;
+    if (disposed || commentsStarted || !reading || !id || !access?.commentsEnabled) return;
+    commentsStarted = true;
     const generation = reviewGeneration;
     const openComments = async () => {
       const turn = ++lastOpening;
@@ -710,13 +736,13 @@
       try {
         const context = await retryCommentRead(() => fetchCommentsContext(id, access.releaseId), awaited);
         if (!awaited()) return;
-        if (stopReview === close && context.releaseId === access.releaseId) {
+        if (context.releaseId === access.releaseId) {
           reviewAccess = { principal: context.principal, canComment: context.canComment, canModerate: context.canModerate === true, lifecycle: context.lifecycle === true };
           commentsClient = openReaderComments(id, access.releaseId, context);
           commentsSettled = false;
           // The button waits for the end of the listing: a second click would start another one.
           listed = reloadComments();
-        } else if (stopReview === close) {
+        } else {
           // The context names another release, so no client will ever list;
           // the header settles on the plain name, not on loading forever.
           commentsSettled = true;
@@ -725,27 +751,24 @@
           retryComments = openComments;
           commentsAnswered();
         }
-        markContextDone();
+        contextDone = true;
         await listed;
       } catch (cause) {
         if (!awaited()) return;
-        markContextDone();
+        contextDone = true;
         // No client will ever list for this release, so the header leaves the
         // loading name for the plain one; the error below stays the signal.
-        if (!disposed && stopReview === close) {
-          commentsSettled = true;
-          commentsFailed = true;
-        }
+        commentsSettled = true;
+        commentsFailed = true;
         // The published page stays usable, but a failed comments context must
         // say so instead of silently hiding threads and the composer (PR #53 B3).
-        if (disposed || stopReview !== close) return;
         commentError = commentsLoadError(cause);
         commentErrorSignIn = cause instanceof CommentsRequestError && cause.status === 401;
         retryComments = openComments;
         commentsAnswered();
       }
     };
-    await openComments();
+    void openComments();
   }
 
   async function load() {
@@ -876,8 +899,8 @@
     {#if reading}
       {@const { targetOrigin } = gate}
       {#if agentMissing && gate?.commentsEnabled && !agentBannerDismissed}
-        <!-- Neutral copy: from the cross-origin parent a failed frame load and a CSP-blocked agent are indistinguishable. -->
-        <div class="reader-agent-missing"><Notification title={$translate('Les commentaires ne sont pas disponibles sur cette page.', 'Comments are not available on this page.')} dismissible dismissLabel={$translate('Fermer', 'Close')} onDismiss={dismissAgentBanner}>
+        <!-- The parent can detect silence but cannot diagnose a failed download. -->
+        <div class="reader-agent-missing"><Notification title={$translate('La sélection est indisponible sur cette page.', 'Selection is unavailable on this page.')} dismissible dismissLabel={$translate('Fermer', 'Close')} onDismiss={dismissAgentBanner}>
           {#snippet actions()}
             <Button variant="secondary" onclick={reloadPublishedFrame}>{$translate('Recharger', 'Reload')}</Button>
           {/snippet}
@@ -904,10 +927,7 @@
         {/key}
       {/snippet}
       {#if gate.commentsEnabled}
-        {#if commentError && !agentMissing}
-          <!-- While the agent is missing the banner above already says comments
-            are unavailable (and stays authoritative through dismiss): a second
-            in-flow Alert would double the signal and shrink the published page. -->
+        {#if commentError}
           <Alert class="reader-error" tone="error" title={commentError}>
             {#snippet actions()}
               {#if commentErrorSignIn}
@@ -932,7 +952,7 @@
         {@const version = gate.releaseId}
         <ReviewCapture bind:this={capture} frame={publishedFrame} origin={targetOrigin} source={layerSource}
           {comments} author={currentUser} canWrite={canWrite && reviewMode === 'review'} {pageId} post={createComment} {panelOpen} bind:activeId
-          {closePanel} {rememberPin} {startLegacyCapture}>
+          {closePanel} {rememberPin} {startLegacyCapture} {pageOnly} onReady={() => { selectionFailed = false; agentPresence.noteHandshake(); }}>
           {#snippet children(source,overlay)}
             {#snippet reviewedFrame()}
               {@render frame()}

@@ -186,8 +186,11 @@ function buildArtifacts(options: ArtifactOptions, log: (line: string) => void, o
   const scopes = { scopes: [storageScopeId] };
   const sweeper = createUploadSweeper({ sessions, staging, refs, pages: uploadPages });
   let sweep: Promise<unknown> | undefined;
+  // pg applies this read deadline to the approval query alone. Pool.query
+  // releases the client with the timeout error, which removes the connection.
+  const approvalQuery = { text: approvedImportQuery, values: approvalParams, query_timeout: 5000 };
   async function ready() {
-    const { rowCount } = await pool.query(approvedImportQuery, approvalParams);
+    const { rowCount } = await pool.query(approvalQuery);
     if (!rowCount) throw new Error('Pages Artifacts import is not ready');
   }
   const invocation = new AsyncLocalStorage<{

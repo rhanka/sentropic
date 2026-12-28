@@ -142,7 +142,7 @@ await build({
   // The images omit tsconfig.json. Pin strict mode here and omit esbuild's
   // path comments so the digest depends on neither config discovery nor layout.
   tsconfigRaw: { compilerOptions: { alwaysStrict: true } },
-  minifyWhitespace: true,
+  minify: true,
   bundle: true,
   format: 'iife',
   target: 'es2022',

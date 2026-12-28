@@ -14,7 +14,7 @@ const largePerAccount = 5;
 const responseLimitMs = 20_000;
 const renewAfterMs = 240_000; // leave a minute before Pages cuts an idle download
 const html = '<!doctype html><title>Peak downloads</title>';
-const servedHtml = html.replace('<!doctype html>', '<!doctype html><script defer src="/_reader/agent.js"></script><script defer src="/_reader/selection.js"></script>');
+const servedHtml = html.replace('<!doctype html>', '<!doctype html><script src="/_reader/agent.js"></script><script src="/_reader/selection.js"></script>');
 
 type Reader = { host: string; grant: string };
 type Download = { localPort?: number; close: () => void };
