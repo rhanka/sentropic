@@ -76,15 +76,18 @@ async function interrupted() {
 
 it.each([true, false])('reports private file cleanup on down and exits even if it stalls (stalled=%s)', async stalled => {
   const box = createRemoteAgentSandbox();
+  vi.stubEnv('XDG_RUNTIME_DIR', box.env.XDG_RUNTIME_DIR);
   const claude = fakeClaude(idle);
   const conversation = start(claude);
   const catalogue = createCatalogueProjector(box);
   const broker = new Broker();
   let elapsed = 0;
+  const readBootMs = () => 100_000 + elapsed;
   const worker = await startRemoteRunnerWorker({ ...box, wiring: {
     connector: { open: (_, handlers) => broker.open(handlers) },
     contract: createStaticTrunkContractProvider(), catalogue, catalogueSource: catalogue,
     bridge: { conversation },
+    readBootMs, qualifiedClockSources: { bootTimeMs: readBootMs, utcMs: Date.now, utcErrorBoundMs: () => 10 },
     clock: { now: Date.now, monotonicNow: () => elapsed, setTimeout, clearTimeout: handle => clearTimeout(handle as never) },
   } });
   const exit = vi.spyOn(process, 'exit').mockImplementation(() => { throw new Error('simulated exit'); });
@@ -110,8 +113,9 @@ it.each([true, false])('reports private file cleanup on down and exits even if i
     expect.soft(result.response).toMatchObject(stalled ? { drained: false, timedOut: ['conversation'] } : { drained: true });
     if (stalled) {
       expect(readdirSync(folder)).toContain(SESSION + '.want');
+      expect(readdirSync(folder)).toContain(SESSION + '.lease');
       expect(printed).toHaveBeenCalledWith(expect.stringMatching(
-        /sharing stopped.*could not confirm.*private.*\.want.*\.live.*\.ask.*\.part.*may remain.*sentropic\/live-text/i
+        /sharing stopped.*could not confirm.*private.*\.want.*\.lease.*\.live.*\.ask.*\.part.*may remain.*sentropic\/live-text/i
       ));
     } else {
       expect(readdirSync(folder)).toEqual([]);
@@ -123,6 +127,7 @@ it.each([true, false])('reports private file cleanup on down and exits even if i
     exit.mockRestore();
     if (worker.ok) worker.cleanup();
     await conversation.dispose();
+    vi.unstubAllEnvs();
     box.dispose();
   }
 });
