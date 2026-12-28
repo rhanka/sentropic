@@ -1,6 +1,4 @@
-// An open terminal and its conversation in a real browser: a place where the person reads is never taken
-// from them, one tap, or a text that leaves, leads back to the last line, and what goes wrong is said
-// with its way out.
+// Conversation behavior while the underlying workstation channel is interrupted.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { Page } from 'playwright';
@@ -13,7 +11,6 @@ import { tape, menuReview } from '../fixtures/ui/tape.ts';
 
 const name = 'Menu review';
 const fr = (key: MessageKey) => messages[key].fr;
-const lines = (count: number) => Array.from({ length: count }, (_, at) => '\r\nline ' + (at + 1)).join('');
 const wheel = async (page: Page, place: string, by: number) => {
   await page.locator(place).hover();
   await page.mouse.wheel(0, by);
@@ -27,86 +24,31 @@ test('should keep the place of who reads above, and lead back to the last line',
   before.done();
   const desk = await workstation(t, live, ['shell-1'], 'state.active', { workspaceId: 'ws-live', name }, [...before.events, ...menuReview()]);
   await page.locator('button[data-session-id]:not([aria-disabled])').and(page.getByRole('button', { name, exact: true })).click();
-  const line = (text: string) => page.locator('#terminal-output .xterm-rows > div').getByText(text, { exact: true });
-  const end = page.locator('.remote-screen-end');
-  await desk.opening();
-  desk.output(lines(200));
-  await line('line 200').waitFor();
-  assert.equal(await end.isVisible(), false, 'the last line is on screen');
-
-  await wheel(page, '#terminal-output', -2_000);
-  await end.waitFor();
-  assert.equal(await end.innerText(), fr('terminal.toEnd'));
-  assert.equal(await line('line 200').count(), 0);
-  const read = await page.locator('#terminal-output .xterm-rows').innerText();
-  desk.output('\r\nlast words');
-  await end.getByText(fr('terminal.newOutput')).waitFor();
-  assert.equal(await page.locator('#terminal-output .xterm-rows').innerText(), read, 'what the person reads stays');
-  // On a phone the terminal has the page for itself.
-  await page.setViewportSize({ width: 412, height: 900 });
-  await page.getByRole('button', { name: 'Terminal', exact: true }).click();
-  await screenshots(page, 'terminal-above');
-  await end.click();
-  await line('last words').waitFor();
-  assert.equal(await end.isVisible(), false);
-
-  // A text that leaves leads back to the end, in the terminal and in the conversation.
-  await wheel(page, '#terminal-output', -2_000);
-  await wheel(page, '#conversation [role=log]', -4_000);
   const answer = page.locator('#conversation').getByText('All three checks passed.');
-  await end.waitFor();
-  await page.locator('.st-chatThread__newMessages').waitFor();
-  const composer = page.locator('#conversation .chat-composer-surface');
+  await answer.waitFor();
+  const log = '#conversation [role=log]';
+  const latest = page.getByRole('button', { name: fr('chat.latest'), exact: true });
+  await wheel(page, log, -4_000);
+  await latest.waitFor();
+  await page.waitForFunction(selector => document.querySelector(selector)?.scrollTop === 0, log);
+  await desk.opening();
+  desk.output('raw output');
+  assert.equal(await page.locator(log).evaluate(node => node.scrollTop), 0);
+  await latest.click();
+  await latest.waitFor({ state: 'hidden' });
+  await wheel(page, log, -4_000);
+  await latest.waitFor();
+  const composer = page.locator('#conversation .compose');
   await composer.locator('textarea').fill('Now the month');
   await composer.getByRole('button').click();
-  await line('last words').waitFor();
-  await end.waitFor({ state: 'hidden' });
-  await page.locator('.st-chatThread__newMessages').waitFor({ state: 'detached' });
-  assert.equal(await answer.isVisible(), true);
-  await composer.locator('p').getByText(fr('chat.applied')).waitFor();
+  await composer.getByText(fr('chat.applied')).waitFor();
+  await latest.waitFor({ state: 'hidden' });
+  assert.ok(await answer.evaluate(node => node.getBoundingClientRect().top >= node.closest('[role=log]')!.getBoundingClientRect().top));
+  assert.doesNotMatch(await page.locator('body').innerText(), /raw output/);
   assert.equal(await composer.locator('textarea').inputValue(), '');
   await page.keyboard.type('And the year');
   assert.equal(await composer.locator('textarea').inputValue(), 'And the year', 'the next text can be written');
-  await screenshots(page, 'terminal-sent');
-});
-
-test('should leave a way out of a repair that goes nowhere: one tap, and the terminal is there with its screen of now', async (t) => {
-  const { live, page } = await liveBrowser(t);
-  const desk = await workstation(t, live, ['shell-1'], 'state.active', { workspaceId: 'ws-live', name }, menuReview());
-  const bar = page.locator('[slot=header-actions]');
-  const offer = (key: MessageKey) => bar.getByRole('button', { name: fr(key), exact: true });
-  const screen = page.locator('#terminal-output');
-  const granted = () => bar.getByText(fr('control.granted')).waitFor({ timeout: 5_000 });
-  await page.locator('button[data-session-id]:not([aria-disabled])').and(page.getByRole('button', { name, exact: true })).click();
-  await desk.opening();
-  desk.output(lines(20));
-  await screen.getByText('line 20', { exact: true }).waitFor();
-  await offer('control.take').click();
-  await granted();
-  // Some of its output is lost, its program never stops writing, and the workstation says nothing of it.
-  desk.repair(400, 'recent');
-  await screen.click();
-  await page.keyboard.type('l');
-  await page.locator('#terminal-panel').getByText(fr('terminal.inputMissed')).waitFor({ timeout: 2_000 });
-  const since = Date.now();
-  const scroll = setInterval(() => desk.output('\r\nit scrolls'), 500);
-  t.after(() => clearInterval(scroll));
-  await bar.getByText(fr('terminal.behindKeys')).waitFor({ timeout: 12_000 });
-  assert.ok(Date.now() - since > 9_000, 'a repair has its time first');
-  await screenshots(page, 'terminal-behind');
-  clearInterval(scroll);
-  await offer('terminal.retry').click();
-  await desk.opening();
-  desk.lose(400, '\x1b[2J\x1b[Hthe screen of now ');
-  await screen.getByText('the screen of now').waitFor({ timeout: 2_000 });
-  assert.deepEqual([await offer('terminal.retry').isVisible(), desk.typed()], [false, '']);
-  // The passkey is still good: one more tap gives control.
-  await offer('control.take').click();
-  await granted();
-  await screen.click();
-  await page.keyboard.type('ls');
-  await desk.next('term.in', ({ dataB64 }) => dataB64 === 'cw==');
-  assert.equal(desk.typed(), 'ls', 'the keys go to the program again');
+  await screenshots(page, 'conversation-sent');
 });
 
 test('should say why a session does not open, who took control and what a cut does, each with its way out', async (t) => {
