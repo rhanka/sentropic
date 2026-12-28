@@ -47,7 +47,8 @@
   - [x] Expose library enrollment and the CLI with a redacted receipt.
   - [x] Cover enrollment and refusals in `tests/node/enroll-cli-claude-code.test.ts`. Retain `tests/enrollment/claude-code.test.ts` and `tests/service/local-account-transport-service-claude.test.ts`.
 - [ ] **Lot 2 — Direct SDK**
-  - [ ] Project validated Claude access and canonical requests onto the Messages API.
+  - [x] Project canonical Messages requests, tools, prior results and reasoning controls.
+  - [ ] Validate Claude Console access before each direct Messages API request.
   - [ ] Support generation and streaming, tools, cancellation, usage and safe errors without a subprocess.
   - [ ] Cover `tests/transport/claude-direct-runtime-client.test.ts` and rerun `tests/transport/claude-code-runtime-client.test.ts`.
 - [ ] **Lot 3 — Probe**
