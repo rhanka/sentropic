@@ -1920,6 +1920,7 @@ test('a drawing that only grazes empty cell padding excludes that cell', async t
   const draft = page.getByRole('dialog',{name:'Nouveau commentaire'});
   await draft.locator('summary').click();
   const checked = draft.locator('input:checked');
+  await checked.first().waitFor();
   assert.equal(await checked.count(),1);
   assert.match(await checked.evaluate(node => node.closest('label')!.innerText),/Desktop \/ Reply/);
 });
