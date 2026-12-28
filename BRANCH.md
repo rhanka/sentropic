@@ -68,6 +68,7 @@
   - [x] Record BR02-EXn with rationale, impact and rollback before expanding scope.
 
 ## Feedback Loop
+- [x] Keep the measured selection through acquisition and fence every confirmed action to its revision and view.
 - [x] Scope discovery, expiry and pending receipt replay to one authorized view.
 - [x] Correlate the one-field change request with its own final and a fresh matching measurement.
 - [x] Cover silent sites, explicit discovery, one-shot consent, the control race and late receipts in claude-picker.test.ts.
