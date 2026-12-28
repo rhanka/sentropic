@@ -195,11 +195,28 @@ export function capture(options, send, signal, register, indexed) {
   // Events inside a child browsing context never bubble into this document.
   // Keep taps in the outer document for both tools. A text tap cannot
   // infer a range inside another browsing context.
-  const frames = !drawing && window.length ? document.querySelectorAll('iframe') : []
-  for (const frame of frames) {
+  const frames = []
+  function applyFrame(frame) {
+    for (const known of frames) if (known === frame) return
+    frames.push(frame)
     const previous = frame.style.pointerEvents, priority = frame.style.getPropertyPriority('pointer-events')
     frame.style.setProperty('pointer-events','none','important')
     attach(signal,'abort',()=>frame.style.setProperty('pointer-events',previous,priority),{once:true})
+  }
+  if (!drawing) {
+    if (window.length) for (const frame of document.querySelectorAll('iframe')) applyFrame(frame)
+    // A frame inserted after arming keeps taps in its own context unless the
+    // same routing is applied to it when it appears.
+    const inserted = new MutationObserver(records => {
+      for (const record of records) for (const node of record.addedNodes) {
+        if (node.nodeName === 'IFRAME') applyFrame(node)
+        else for (const frame of node.querySelectorAll?.('iframe') ?? []) applyFrame(frame)
+      }
+    })
+    if (document.body) {
+      inserted.observe(document.body,{childList:true,subtree:true})
+      attach(signal,'abort',()=>inserted.disconnect(),{once:true})
+    }
   }
   let target, edge, tables = []
   function pointer(event, click) {

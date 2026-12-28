@@ -137,3 +137,81 @@ test('only the active untouched block choice may use the viewport from before th
   port.close();
   assert.deepEqual(received,['first','second','new choice']);
 });
+
+test('a frame inserted after the tool is armed gets pointer routing and stops with the tool', async t => {
+  const globals = globalThis as unknown as Record<string, unknown>;
+  const saved = { window: globals.window, document: globals.document, MutationObserver: globals.MutationObserver, Element: globals.Element };
+  t.after(() => {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) Reflect.deleteProperty(globals, key);
+      else globals[key] = value;
+    }
+  });
+  const calls: Array<[unknown, unknown, unknown]> = [];
+  function style() {
+    return {
+      pointerEvents: '', priority: '',
+      getPropertyPriority() { return this.priority; },
+      setProperty(name: unknown, value: unknown, priority: unknown) {
+        calls.push([name, value, priority]);
+        if (name === 'pointer-events') { this.pointerEvents = value as string; this.priority = (priority as string) ?? ''; }
+      },
+    };
+  }
+  function iframe() {
+    const node = {
+      nodeName: 'IFRAME', style: style(),
+      querySelectorAll: () => [],
+      get contentWindow(): never { throw new Error('frame content must not be touched'); },
+      get contentDocument(): never { throw new Error('frame content must not be touched'); },
+    };
+    return node;
+  }
+  const initial = iframe();
+  const body = { nodeName: 'BODY' };
+  const observers: Array<{ callback: (records: unknown[]) => void; active: boolean; target: unknown; options: unknown }> = [];
+  class FakeMutationObserver {
+    active = false; target: unknown; options: unknown;
+    readonly callback: (records: unknown[]) => void;
+    constructor(callback: (records: unknown[]) => void) { this.callback = callback; observers.push(this); }
+    observe(target: unknown, options: unknown) { this.target = target; this.options = options; this.active = true; }
+    disconnect() { this.active = false; }
+  }
+  globals.window = { length: 1 };
+  globals.document = { body, querySelectorAll: () => [initial] };
+  globals.MutationObserver = FakeMutationObserver;
+  // draw.js binds Element.prototype.setPointerCapture at module load.
+  globals.Element = class FakeElement {
+    getBoundingClientRect() { return { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 }; }
+    getClientRects() { return []; }
+    setPointerCapture() {}
+  };
+  const { capture } = await import(new URL('../shell/svelte/src/selection/capture.js', import.meta.url).href);
+  const controller = new AbortController();
+  capture({ kind: 'block', version: 'v1', theme: 'light', locale: 'fr' }, () => {},
+    controller.signal, () => {}, () => null);
+  // The frame present at arm time is routed, as before.
+  assert.equal(initial.style.pointerEvents, 'none');
+  assert.equal(initial.style.priority, 'important');
+  assert.equal(observers.length, 1, 'arming installs one observer for later frames');
+  const observer = observers[0];
+  assert.equal(observer.target, body);
+  assert.deepEqual(observer.options, { childList: true, subtree: true });
+  const deliver = (records: unknown[]) => { if (observer.active) observer.callback(records); };
+  const nested = iframe();
+  const direct = iframe();
+  const wrapper = { nodeName: 'DIV', querySelectorAll: (selector: string) => selector === 'iframe' ? [nested] : [] };
+  deliver([{ addedNodes: [wrapper, direct, { nodeName: '#text' }] }]);
+  assert.equal(nested.style.pointerEvents, 'none', 'iframe inside an added subtree is routed');
+  assert.equal(direct.style.pointerEvents, 'none', 'a directly added iframe is routed');
+  // Stopping the tool disconnects the observer and restores every frame.
+  controller.abort();
+  assert.equal(observer.active, false);
+  assert.equal(initial.style.pointerEvents, '');
+  assert.equal(nested.style.pointerEvents, '');
+  assert.equal(direct.style.pointerEvents, '');
+  const late = iframe();
+  deliver([{ addedNodes: [late] }]);
+  assert.equal(late.style.pointerEvents, '', 'no routing after the tool stopped');
+  assert.ok(calls.length >= 6);
+});
