@@ -20,8 +20,9 @@
 - [x] Integrate the approved phone corrections at 4d6f7fdd00 and retain the upstream Remote archive check.
 - [x] Integrate the Remote reconnect test from 9066c99ff3.
 - [x] Replace manual script insertion with the real v1 raw router and its counted storage fixture. Record the earlier author listener on intercept for Sentropic.
-- [ ] Verify synchronous delivery and rerun the corpus against the merged server.
-- [ ] Pick dense content locally and resolve saved pins only from complete evidence.
+- [x] Check the real router at cd5a7b1dcf on the 12 publications. Record the eight failures on intercept and report the deferred delivery to SENTROPIC.
+- [x] Compare the isolated 5611f3f5ee router using the same reader. All 96 gestures and both policy and message tests pass. Keep that server separate pending upstream review confirmation.
+- [x] Pick dense content locally in all four modes and wait for a complete survey before placing a stored pin. Verify 48 desktop and phone round trips on 0.9 MB and 5 MB pages.
 - [x] Reproduce a false failure at five seconds. Defer to the actual handshake and bind deadlines, with separate reload and selection waits.
 - [x] Reconnect after body and document replacements.
 - [x] BR02-EX9. Owner requests selection on arbitrary HTML from 8d00afb786. Limit new changes to the Pages shell, selection digest, tests and this checklist. Revert those changes together to roll back. Keep the inherited integration record below.
@@ -126,6 +127,8 @@
   - [x] Record BR02-EXn with rationale, impact and rollback before expanding scope.
 
 ## Feedback Loop
+- [ ] SENTROPIC. Both scripts still use defer at cd5a7b1dcf. The earlier listener on intercept observes the private port. Check approval of the server revision with synchronous delivery before release.
+- [ ] Pages. At 4× CPU slowdown the longest gesture handler took 28.3 ms and the longest idle slice took 16.5 ms. Full renderer tasks still exceeded 50 ms in 16 of 24 runs, peaking at 120.7 ms during selection. Track panel reflow and painting separately in the next performance pass.
 - [x] Verify the confirmation bar in French and English at 320, 360, 390 and 430 px, label clearance, and mouse and touch posting at 390 px on ENV=test-pages-phone.
 - [x] Bind Pages headings and controls to the bundled face. Check rendered fonts and text bounds in Pages and Remote at 390 and 1440 px, keeping published documents independent.
 - [x] Keep the return link's keyboard focus square after enrolment expires. Use the primary text colour for selected model and effort options on dark surfaces.
