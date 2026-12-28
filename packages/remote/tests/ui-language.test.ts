@@ -25,6 +25,12 @@ test('the restart guide uses neutral wording in both languages', () => {
   for (const text of Object.values(messages['empty.lines'])) assert.doesNotMatch(text, /terminal/i);
 });
 
+test('enrolment refers to the workstation in both languages', () => {
+  for (const [key, text] of entries) {
+    if (key.startsWith('enrol.')) assert.doesNotMatch(text.fr + ' ' + text.en, /terminal|\bh2a\b/i, key);
+  }
+});
+
 test('what a long opening says in French leaves no sign alone at the start of a line', () => {
   for (const key of ['terminal.past', 'terminal.pastSeen'] as const) assert.doesNotMatch(messages[key].fr, / [:;?!%»]/, key);
 });
