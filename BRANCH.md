@@ -1,4 +1,16 @@
-# Feature: Remote conversation and shared chat components
+# Feature: Comment on published HTML in Pages
+
+## Pages reader
+- [x] BR02-EX9. Owner requests selection on arbitrary HTML from 8d00afb786. Limit new changes to the Pages shell, selection digest, tests and this checklist. Revert those changes together to roll back. Keep the inherited integration record below.
+- [x] Work in pages-any with isolated test-pages-any and e2e-pages-any, synthetic data and shared locks. No live previews or server edits.
+- [x] Add synthetic fixtures for independent exports, dynamic documents, hostile CSS and input, long and embedded content.
+- [ ] Exercise the real reader at 1440 and 390 in tests/any-page.test.ts with all four gestures, validated writes and reload.
+- [ ] Check browser behavior with the reader scripts first, preserving the author's CSP. Record baseline and final results.
+- [ ] Verify missing-agent UI, stored page target and retained threads in tests/artifact-frame.test.ts.
+- [ ] Exercise forged events and stale ports in the browser and tests/review-selection.test.ts.
+- [ ] Verify the selection pin, type checks, regression suites, captures and server handoff.
+
+## Inherited remote integration
 
 ## Objective
 - [x] Use the approved pane, conversation, composer and request cards with real session data.
@@ -42,7 +54,9 @@
   - `packages/remote/src/ui/chat/**`
   - `packages/remote/tests/chat-*.test.ts`
   - `packages/remote/tests/fixtures/ui/conversation.ts`
-  - `packages/pages/**` (BR02-EX5, inherited only except BR02-EX8)
+  - `packages/pages/shell/**` (BR02-EX9)
+  - `packages/pages/core/src/review/selection-pin.ts` (BR02-EX9)
+  - `packages/pages/tests/**` (BR02-EX9)
   - `packages/pages/shell/svelte/src/style.css` (BR02-EX8)
   - `packages/pages/shell/svelte/src/selection/review.css` (BR02-EX8)
   - `packages/pages/shell/svelte/src/selection/Panel.svelte` (BR02-EX8)
@@ -51,6 +65,7 @@
   - `apps/joint/tests/image/fixtures/stack.ts` (BR02-EX5, inherited only)
   - `packages/site-header/src/**` (BR02-EX5, shared header integration)
 - **Forbidden Paths (must not change in this branch)**:
+  - `packages/pages/server/**`
   - `Makefile`, `docker-compose*.yml`, `.cursor/rules/**`, `plan/NN-BRANCH_*.md`
   - `packages/remote/src/ui/session-controls/**`
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
