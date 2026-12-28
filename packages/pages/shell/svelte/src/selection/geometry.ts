@@ -25,6 +25,7 @@ export function geometrySource(base: CommentLayerFrameSource, port: SelectionPor
   let legacy: FrameSourceGeometry[] = [];
   const capacity = 128;
   const drawings = new Map<number, ReviewAnchor>();
+  const windowed = (handle:number) => drawings.get(handle)?.elements[0].path.startsWith(':scope > ');
   let watched: number[] = [];
   let promoted: number | undefined;
   const listeners = new Set<FrameSourceGeometryListener>();
@@ -32,11 +33,12 @@ export function geometrySource(base: CommentLayerFrameSource, port: SelectionPor
     // A drawing selected from the list takes the last slot until the next
     // selection. Leave the agent's original block subscription intact.
     const active = promoted === undefined ? watched : [...watched.slice(0,-1),promoted];
-    const rows = legacy.slice(0,capacity-active.length);
+    const rows = legacy.filter(row => !drawings.has(row.handle)).slice(0,capacity-active.length);
     if (items) for (const handle of active) {
       const location = locate(items, drawings.get(handle)!);
       if (!location) {
-        rows.push({ handle, state: snapshotLimited ? 'hidden' : 'missing' });
+        const outside = windowed(handle) && legacy.some(row => row.handle === handle && row.state === 'hidden');
+        rows.push({ handle, state: snapshotLimited || outside ? 'hidden' : 'missing' });
         continue;
       }
       const { left, top, width, height } = location.box;
@@ -63,10 +65,11 @@ export function geometrySource(base: CommentLayerFrameSource, port: SelectionPor
       const limited = entries.slice(0,capacity);
       const block = ({handle}: {handle:number}) => !drawings.has(handle);
       watched = limited.filter(e => !block(e)).map(e => e.handle);
-      const admission = base.setWatch(limited.filter(block));
+      // Keep the base agent's reveal path for rows beyond the local viewport.
+      const admission = base.setWatch(limited.filter(e => block(e) || windowed(e.handle)));
       return {
-        accepted: [...admission.accepted,...entries.filter(e => !block(e))],
-        dropped: [...admission.dropped,...entries.slice(capacity).filter(block).map(({handle}) => ({handle, reason: 'over-budget' as const}))],
+        accepted: [...admission.accepted.filter(block),...entries.filter(e => !block(e))],
+        dropped: [...admission.dropped.filter(block),...entries.slice(capacity).filter(block).map(({handle}) => ({handle, reason: 'over-budget' as const}))],
       };
     },
     subscribeGeometry(listener) {
@@ -83,6 +86,7 @@ export function geometrySource(base: CommentLayerFrameSource, port: SelectionPor
       }
       if (!anchor) return base.reveal(handle);
       const target = items && locate(items, anchor);
+      if (!target && windowed(handle)) return base.reveal(handle);
       if (!target || !items) return;
       // Center the whole column when it fits above the phone sheet. Centering
       // its first cell alone can leave the bottom of the drawing hidden.

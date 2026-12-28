@@ -13,7 +13,7 @@
 - [x] Restore selection under author styles, open shadow trees and embedded surfaces. Keep the existing resource budgets.
 - [ ] Rerun desktop and phone cases with the final selection digest.
 - [x] Exercise forged events and stale ports in the browser and tests/review-selection.test.ts.
-- [ ] Verify long-page projection and reopening from the list using tests/any-page.test.ts.
+- [x] Verify long-page projection and reopening from the list using tests/any-page.test.ts.
 - [ ] Verify the selection pin, type checks, regression suites, captures and server handoff.
 
 ## Inherited remote integration
