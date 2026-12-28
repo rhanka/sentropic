@@ -1,5 +1,5 @@
 // Q5 release-receipt OCI tag: shared fixtures for the CLI tests (workspace
-// with a verdict + the four *-image.published.json receipts, and the GHCR
+// with a verdict + the three *-image.published.json receipts, and the GHCR
 // fetch stub holding the tag state like the registry would).
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -26,7 +26,7 @@ export const verdict = () => ({
 export function workspace() {
   const dir = mkdtempSync(path.join(tmpdir(), 'q5-receipt-'));
   writeFileSync(path.join(dir, 'verdict.json'), JSON.stringify(verdict()));
-  for (const kind of ['api', 'ui', 'e2e', 'remote']) {
+  for (const kind of ['api', 'ui', 'e2e']) {
     writeFileSync(path.join(dir, `${kind}-image.published.json`), JSON.stringify(published(kind)));
   }
   return dir;
@@ -38,7 +38,6 @@ export const buildArgs = (dir, out) => ['build', '--sha', sha, '--run-id', '4242
   '--api-published', path.join(dir, 'api-image.published.json'),
   '--ui-published', path.join(dir, 'ui-image.published.json'),
   '--e2e-published', path.join(dir, 'e2e-image.published.json'),
-  '--remote-published', path.join(dir, 'remote-image.published.json'),
   '--api-tool-image', `ghcr.io/rhanka/sentropic-ci-toolbox:tool-${'0'.repeat(64)}`,
   '--api-tool-digest', digest('9'), '--out', out];
 

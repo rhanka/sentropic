@@ -124,6 +124,16 @@ function oidcUrl(value: unknown) {
   return url;
 }
 
+export function validateIssuer(issuer: string) {
+  try {
+    const url = oidcUrl(issuer);
+    if (!url.search) return url;
+  } catch {
+    // URL errors include the input.
+  }
+  throw new Error('OIDC_ISSUER');
+}
+
 export function createOidcSession(options: OidcOptions): OidcSessionPort & {
   artifactsActor(request: Request): Promise<ArtifactActor | null>;
 } {
@@ -131,8 +141,7 @@ export function createOidcSession(options: OidcOptions): OidcSessionPort & {
   if (site.protocol !== 'https:' || site.href !== `${site.origin}/`) throw new Error('Expected an HTTPS site origin');
   const siteOrigin = site.origin;
   const issuer = (options.issuer ?? 'https://auth.sent-tech.ca').replace(/\/$/, '');
-  const issuerUrl = oidcUrl(issuer);
-  if (issuerUrl.search) throw new Error('Invalid OIDC issuer');
+  const issuerUrl = validateIssuer(issuer);
   if (options.sessionEncryptionKey.byteLength !== 32) throw new Error('SESSION_ENCRYPTION_KEY must be 32 bytes');
   const key = createSecretKey(options.sessionEncryptionKey);
   const decryptionKeys = [key];

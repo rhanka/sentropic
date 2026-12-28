@@ -68,7 +68,6 @@ test-joint-image-remote: JOINT_REMOTE_GATE = test-remote-image
 browser-joint-image-remote: JOINT_REMOTE_GATE = test-remote-browser
 interop-joint-image-remote: JOINT_REMOTE_GATE = test-remote-interop INTEROP_STRICT=0
 # Startup probes and page behaviour belong to the Remote version in the joint image.
-# validate-remote runs this checkout's smoke and browser suites against its own candidate.
 JOINT_REMOTE_SOURCE = $(JOINT_IMAGE_REPO)
 test-joint-image-remote browser-joint-image-remote: JOINT_REMOTE_SOURCE = $(JOINT_IMAGE_REPO)/tmp/joint-remote-source-$(ENV)
 test-joint-image-remote browser-joint-image-remote: joint-remote-source

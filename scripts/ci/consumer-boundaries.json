@@ -40,9 +40,9 @@
     { "slug": "mcp-connector-stripe", "kind": "library", "validation": null, "note": "no dedicated validation job; changes select full blocking integration until one exists" },
     { "slug": "mcp-platform", "kind": "library", "validation": "validate-mcp-platform" },
     { "slug": "oauth-verify", "kind": "library", "validation": "validate-oauth-verify" },
-    { "slug": "pages", "kind": "library", "private": true, "validation": "validate-pages", "additionalValidations": ["validate-joint"], "note": "private Pages product package; owning validation runs build/typecheck/lint/test from the standalone lock" },
-    { "slug": "remote", "kind": "library", "private": true, "validation": "validate-remote", "additionalValidations": ["validate-joint"], "note": "private Remote product package; the owning validation runs its package gates from the package lock, the root workspace lock and the packed candidates" },
-    { "slug": "site-header", "kind": "library", "private": true, "validation": "validate-remote", "additionalValidations": ["validate-pages", "validate-joint"], "note": "private shared header; built and exercised by both products and the joint image" },
+    { "slug": "pages", "kind": "library", "private": true, "validation": "api-static (pages)", "additionalValidations": ["test-api-unit-integration (pages-joint)","test-api-unit-integration (pages-postgres)"], "note": "Checks Pages with its standalone lock and runs the joint program checks." },
+    { "slug": "remote", "kind": "library", "private": true, "validation": "api-static (remote)", "additionalValidations": ["test-api-unit-integration (remote-locks)","test-api-unit-integration (remote-packed)","test-api-unit-integration (remote-migration)","test-api-unit-integration (remote-heartbeat)","test-api-unit-integration (remote-browser)","api-static (pages)","test-api-unit-integration (pages-joint)","test-api-unit-integration (pages-postgres)"], "note": "Checks Remote with its package lock, the root workspace lock and packed candidates. The Pages suite also tests the joint program." },
+    { "slug": "site-header", "kind": "library", "private": true, "validation": "api-static (remote)", "additionalValidations": ["test-api-unit-integration (remote-locks)","test-api-unit-integration (remote-packed)","test-api-unit-integration (remote-migration)","test-api-unit-integration (remote-heartbeat)","test-api-unit-integration (remote-browser)","api-static (pages)","test-api-unit-integration (pages-joint)","test-api-unit-integration (pages-postgres)"], "note": "Both products build and exercise this shared header." },
     { "slug": "skills", "kind": "library", "validation": "validate-skills" },
     { "slug": "ubo-contracts", "kind": "library", "validation": null, "note": "private; owning validation is the real API integration api/tests/object-registry/object-type-registry.test.ts, not the delegated package test script" },
     { "slug": "api", "kind": "app", "validation": "test-api-unit-integration" },
@@ -76,8 +76,8 @@
     }
   ],
   "contractLanes": {
-    "api/tests/contracts/comments-candidate.test.ts": "suite: contracts",
-    "api/tests/contracts/cluster-candidate.test.ts": "suite: contracts",
+    "api/tests/contracts/comments-candidate.test.ts": "make test-api-contracts",
+    "api/tests/contracts/cluster-candidate.test.ts": "make test-api-contracts",
     "apps/auth-idp/tests/cluster-candidate.test.ts": "test-idp-candidate",
     "apps/llm-gateway/tests/cluster-candidate.test.ts": "test-llm-gateway-process"
   },

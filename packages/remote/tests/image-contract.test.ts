@@ -1,3 +1,4 @@
+import { stepUpJtiSchemaSql } from '../src/server/step-up.ts';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { test } from 'node:test';
@@ -83,7 +84,7 @@ test('Remote image context is an allowlist', () => {
   }
 });
 
-test('Remote image layout contains every repo file read at module load (BLOCKER-1)', () => {
+test('Remote image layout retains the schema for on-demand loading', () => {
   const instructions = stages().at(-1)!;
   // `COPY <src...> <dest>`: map each repo-relative source to its image-relative dest.
   const copies = instructions
@@ -96,11 +97,6 @@ test('Remote image layout contains every repo file read at module load (BLOCKER-
     });
   const destOf = (source: string): string | undefined =>
     copies.find(({ sources }) => sources.includes(source))?.dest.replace(/^\.\//u, '');
-  // `src/server/step-up.ts` reads `../../deploy/sql/step-up-schema.sql` at
-  // module load: the image must carry it at the same relative location or the
-  // entrypoint crash-loops with ENOENT before reading any configuration.
-  // Assert the destination mapping, not just the source: a COPY to a wrong
-  // destination would otherwise pass.
   const ddl = 'packages/remote/deploy/sql/step-up-schema.sql';
   assert.equal(destOf('packages/remote/deploy/sql'), 'deploy/sql', 'deploy SQL must land at ./deploy/sql');
   assert.equal(destOf('packages/remote/src'), 'src', 'app source must land at ./src');
@@ -115,10 +111,7 @@ test('Remote image layout contains every repo file read at module load (BLOCKER-
     else if (part !== '.') resolved.push(part);
   }
   assert.equal(resolved.join('/'), imagePath);
-  assert.ok(
-    (() => { try { readFileSync(new URL('../deploy/sql/step-up-schema.sql', import.meta.url), 'utf8'); return true; } catch { return false; } })(),
-    'deploy SQL must exist in the repo at the copied location',
-  );
+  assert.equal(stepUpJtiSchemaSql(), readFileSync(new URL('../' + imagePath, import.meta.url), 'utf8').trim());
 });
 
 test('Remote package lock agrees with the manifest and pins package integrity', () => {

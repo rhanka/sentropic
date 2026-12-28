@@ -12,7 +12,7 @@ test('CLI build assembles the receipt with every image kind and the library dige
   const dir = workspace();
   const out = path.join(dir, 'release-receipt.json');
   const receipt = await main(buildArgs(dir, out), {});
-  assert.deepEqual(receipt.images.map((e) => e.kind).sort(), ['api', 'e2e', 'remote', 'ui']);
+  assert.deepEqual(receipt.images.map((e) => e.kind).sort(), ['api', 'e2e', 'ui']);
   assert.deepEqual(receipt.libraries, [{ name: '@sentropic/llm-mesh', version: '1.2.3', digest: digest('5') }]);
   assert.equal(JSON.parse(readFileSync(out, 'utf8')).sourceSha, sha);
 });

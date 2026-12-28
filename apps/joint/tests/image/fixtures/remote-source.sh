@@ -2,8 +2,8 @@
 # Puts in <directory> the sources of the published Remote image that <Dockerfile> pins, so that
 # the image meets the browser gate it was published with. Called by apps/joint/image.mk:
 #   remote-source.sh <Dockerfile> <directory>
-# The commit stands above the digest. The CI of main publishes each image under its full commit,
-# and never moves that tag: the registry says whether the two belong together.
+# The commit stands above the digest. Earlier releases used immutable full-commit tags.
+# The registry confirms whether the two belong together.
 set -eu
 
 dockerfile=$1

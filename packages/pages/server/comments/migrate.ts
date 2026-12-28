@@ -14,8 +14,12 @@ export const COMMENTS_LAYOUT: PgLayout = Object.freeze({
 
 export const COMMENTS_HOST_FILE = '0003_comments_layout.sql';
 
-export function commentsHostIdentity(): { id: string; checksum: string } {
-  const sql = readFileSync(new URL('../v1/migrations/0003_comments_layout.sql', import.meta.url), 'utf8');
+function sqlFile(name: string, assets?: string) {
+  return readFileSync(assets ? assets + '/' + name : new URL('../v1/migrations/' + name, import.meta.url), 'utf8');
+}
+
+export function commentsHostIdentity(assets?: string): { id: string; checksum: string } {
+  const sql = sqlFile(COMMENTS_HOST_FILE, assets);
   return { id: `pages_app/${COMMENTS_HOST_FILE}`, checksum: sha256Hex(sql) };
 }
 
@@ -53,9 +57,9 @@ export const commentsHostHistory = (): PgHostHistory => ({
 // (skip on matching sha, drift on mismatch), then the asset migrations.
 const HOST_JOURNAL_FILES = ['0002_receipts.sql', '0003_comments_layout.sql'] as const;
 
-const hostJournalEntries = (): LedgerEntry[] => HOST_JOURNAL_FILES.map((filename) => ({
+const hostJournalEntries = (assets?: string): LedgerEntry[] => HOST_JOURNAL_FILES.map((filename) => ({
   filename,
-  sql: readFileSync(new URL(`../v1/migrations/${filename}`, import.meta.url), 'utf8'),
+  sql: sqlFile(filename, assets),
 }));
 
 async function ensureCommentsHostMigrations(session: PgSession, ledgerSql: string, journal: LedgerEntry[]): Promise<void> {
@@ -65,7 +69,7 @@ async function ensureCommentsHostMigrations(session: PgSession, ledgerSql: strin
   }
 }
 
-async function applyCommentsMigrationsOnce(driver: InjectedPgDriver, deadlineMs: number): Promise<void> {
+async function applyCommentsMigrationsOnce(driver: InjectedPgDriver, deadlineMs: number, directory?: string): Promise<void> {
   const assets = await loadPgAssets({ comments: true });
   const history: PgHostHistory = {
     read: async (session) => {
@@ -74,11 +78,11 @@ async function applyCommentsMigrationsOnce(driver: InjectedPgDriver, deadlineMs:
     },
     complete: (session, receipt) => appendReceipt(asHost(session), receipt),
   };
-  const host = commentsHostIdentity();
+  const host = commentsHostIdentity(directory);
   // Read the migration files before entering the transaction, so the
   // advisory-locked section holds no filesystem latency.
-  const ledgerSql = readFileSync(new URL('../v1/migrations/0001_ledger.sql', import.meta.url), 'utf8');
-  const journal = hostJournalEntries();
+  const ledgerSql = sqlFile('0001_ledger.sql', directory);
+  const journal = hostJournalEntries(directory);
   await driver.transaction({ isolation: 'serializable', readOnly: false, deadlineMs }, async (session) => {
     await session.execute({ text: `SELECT pg_advisory_xact_lock(hashtext('pages_app/pages_app'))`, values: [] });
     await ensureCommentsHostMigrations(session, ledgerSql, journal);
@@ -95,10 +99,10 @@ async function applyCommentsMigrationsOnce(driver: InjectedPgDriver, deadlineMs:
 const HEAL_ATTEMPTS = 3;
 const HEAL_RETRY_CODES = new Set(['23505', '40001', '42710', '57014']);
 
-export async function applyCommentsMigrations(driver: InjectedPgDriver, deadlineMs = 30000): Promise<void> {
+export async function applyCommentsMigrations(driver: InjectedPgDriver, deadlineMs = 30000, directory?: string): Promise<void> {
   for (let attempt = 1; ; attempt++) {
     try {
-      return await applyCommentsMigrationsOnce(driver, deadlineMs);
+      return await applyCommentsMigrationsOnce(driver, deadlineMs, directory);
     } catch (error) {
       const code = (error as { code?: string } | null)?.code;
       const retryable = (code !== undefined && HEAL_RETRY_CODES.has(code)) ||

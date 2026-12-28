@@ -1,0 +1,6 @@
+{
+  "name": "@sentropic/instance",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=24" }
+}
