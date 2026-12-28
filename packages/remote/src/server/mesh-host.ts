@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
-import type { Server } from 'node:http';
+import type { IncomingMessage, Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { getRequestListener } from '@hono/node-server';
 import { createClusterMeshPlugin, createClusterMeshRuntime } from '@sentropic/cluster-mesh';
@@ -121,19 +121,30 @@ export function createRemoteBinding(options: RemoteMeshHostOptions, runtime: Rem
   const upgrades = createRemoteMeshUpgrade({ ...options, drain: drain.signal });
   const handler = createRemoteNodeHandler(options.app, { origin: options.origin, drain: drain.signal });
   const control = createRemoteNodeHandler(options.app, { origin: options.origin, drain: emergency.signal });
+  function isControl(req: IncomingMessage) {
+    const path = req.url?.split('?')[0];
+    return req.method === 'POST' && (path === '/api/v1/kill' || path === '/auth/logout');
+  }
   const module = createRemoteFeatureModule({
     enabled: true,
     generationId: runtime.generation.generationId,
     drain: drain.signal,
     active: options.active,
     claims: dedicatedOriginClaims,
+    // Reserve before admission yields. Drain cancels pending admissions, but
+    // an accepted request keeps the same reservation through response flush.
+    beginRequest(req) {
+      if (!isControl(req)) return;
+      let finish!: () => void;
+      const done = new Promise<void>(resolve => { finish = resolve; });
+      controls.add(done);
+      return () => { controls.delete(done); finish(); };
+    },
     createHandler: () => async (req, res) => {
-      const path = req.url?.split('?')[0];
-      const protectedPost = req.method === 'POST' && (path === '/api/v1/kill' || path === '/auth/logout');
-      const requests = protectedPost ? controls : active;
-      const work = (protectedPost ? control : handler)(req, res);
-      requests.add(work);
-      try { await work; } finally { requests.delete(work); }
+      if (isControl(req)) return control(req, res);
+      const work = handler(req, res);
+      active.add(work);
+      try { await work; } finally { active.delete(work); }
     },
     createUpgrade: () => upgrades.upgrade,
   });

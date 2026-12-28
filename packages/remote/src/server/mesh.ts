@@ -449,6 +449,7 @@ export function createRemoteMeshRouterFromHandler(
   authority: RemoteSharedAuthority,
   drain?: AbortSignal,
   active?: () => boolean,
+  beginRequest?: (request: IncomingMessage) => (() => void) | undefined,
 ): Hono {
   const app = new Hono<{ Bindings: HttpBindings }>();
   // The plugin mounts this router under the namespace mount (`/apps` by
@@ -511,12 +512,14 @@ export function createRemoteMeshRouterFromHandler(
     // The cancellation is linked first: a client can leave while its admission
     // is pending, and the handler must then never run.
     const cancellation = linkRequestCancellation(incoming, outgoing);
+    const endRequest = beginRequest?.(incoming);
     try {
       const signal = drain ? AbortSignal.any([drain, cancellation.signal]) : cancellation.signal;
       if (await admit(authority, incoming, outgoing, signal)) {
         await handler(incoming, outgoing);
       }
     } finally {
+      endRequest?.();
       cancellation.dispose();
     }
     return responseAlreadySent();
