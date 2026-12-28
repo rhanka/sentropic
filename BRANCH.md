@@ -1,47 +1,47 @@
-# Fix: CI coverage for private package files
+# Feature: Pages on the shared server
 
 ## Objective
-- [x] Classify private library files using manifest and validation evidence.
+- [x] Expose Pages as an isolated service with the existing standalone HTTP contract.
 
 ## Scope / Guardrails
-- [x] Keep changes local in the `tmp/phone-questions` worktree and reserve test execution for the conductor.
+- [x] Keep the listener in the standalone deployment and reserve execution for the conductor.
 
 ## Branch Scope Boundaries (MANDATORY)
-- [x] **Allowed Paths (implementation scope)**:
-  - [x] `scripts/ci/**`
+- [x] **Allowed Paths (implementation scope)**
+  - [x] `packages/pages/**`
   - [x] `BRANCH.md`
-- [x] **Forbidden Paths (must not change in this branch)**:
+- [x] **Forbidden Paths (must not change in this branch)**
+  - [x] `Makefile`
   - [x] `docker-compose*.yml`
   - [x] `.cursor/rules/**`
-- [x] **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
-  - [x] `Makefile`
-  - [x] `.github/workflows/ci.yml`
-- [x] **Exception process**:
-  - [x] Record reason, impact and rollback in the feedback loop.
+  - [x] `.github/workflows/**`
+  - [x] `packages/pages/server/router.ts`
+  - [x] `packages/pages/server/comments/**`
+  - [x] `packages/cluster-mesh/**`
+- [x] **Conditional Paths**
+  - [x] `api/drizzle/*.sql`
+- [x] **Exception process**
+  - [x] Record reason, impact and rollback before any exception.
 
 ## Feedback Loop
-- [x] `acknowledge` BR83-EX5 — The conductor approved `--no-renames` in the verifier recipe and both package-bump workflow diffs.
-  - [x] Reason — Git rename detection hides the source path from name-only diffs.
-  - [x] Impact — All three changed-path lists include the source and destination.
-  - [x] Rollback — Remove the three `--no-renames` flags together.
+- [x] Conductor owns validation and integration.
 
 ## AI Flaky tests
-- [x] Scope covers deterministic CI fixtures.
+- [x] No model calls.
 
 ## Orchestration Mode (AI-selected)
-- [x] **Mono-branch + cherry-pick** — One integrated CI correction in the existing worktree.
+- [x] **Mono-branch + cherry-pick** for a single server change.
 
-## UAT Management (in orchestration context)
-- [x] Validate through CI fixtures for the verifier and workflow gates.
+## UAT Management
+- [ ] Verify the integrated instance with Pages enabled and disabled.
 
 ## Plan / Todo (lot-based)
-- [x] **Lot 0 — Baseline & constraints**
-  - [x] Check the Pages manifest on `origin/main`, capture PR #1388's files and verify the review findings.
-- [x] **Lot 1 — Classifier and consumer selection**
-  - [x] Require ownership evidence and preserve existing file areas in `scripts/ci/compatibility-classifier.test.mjs`.
-  - [x] Cover joint validation under full selection in `scripts/ci/consumer-contracts.test.mjs`.
-  - [x] Exercise the verifier on a Pages layout file in `scripts/ci/publishable-ci-wiring.test.mjs`.
-  - [x] Run the classifier, consumer-contract and workflow wiring Make targets in the report.
-- [ ] **Lot 2 — Changed paths**
-  - [x] Cover a Comments-to-Pages rename in `scripts/ci/ci-affected-set-git.test.mjs`.
-  - [ ] Run the affected-set Git fixture step in the CI `changes` job.
+- [x] Lot 0 — Check the branch and identify listener, configuration and shutdown boundaries.
+- [x] Lot 1 — Extract validated options and service lifecycle.
+- [x] Lot 2 — Mount native HTTP through the Pages namespace at root.
+- [x] Lot 3 — Cover configuration, isolation, drain and standalone parity in `tests/pages-service.test.ts`, `tests/handler.test.ts` and `tests/v0-server.test.ts`.
+- [ ] Lot 4 — Verify site and UUID hosts, cookies, uploads and interrupted downloads in UAT.
+- [x] Lot 5 — Document host requirements and outstanding checks.
+- [ ] Lot 6 — Run Pages build, typecheck, lint and the complete Pages suite on `ENV=test-pages-module`.
+- [x] Lot 7 — Validate URLs, redact construction failures and release partially opened resources.
+- [x] Lot 8 — Separate embedded stop from standalone socket drain and add regression cases in `tests/pages-options.test.ts`, `tests/pages-service.test.ts` and `tests/handler.test.ts`.
