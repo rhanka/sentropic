@@ -1159,4 +1159,142 @@ test('a block draft on a page of 100 blocks reopens after a republication', asyn
   assert.equal(decodeAnchor(anchor.surfaceKey)?.v, store.ctx.releaseId);
 });
 
+test('another signed-in person drops every kept text', async t => {
+  const browser = await chromium.launch(await browserOptions(t));
+  t.after(()=>browser.close());
+  const page = await browser.newPage({viewport:{width:1440,height:900}});
+  page.setDefaultTimeout(1800);
+  await page.clock.install();
+  const store = await serveReader(page,'fragment');
+  const frame = page.frameLocator('.published-page');
+  await page.getByRole('button',{name:/^Commentaires, 0/}).waitFor();
+  await page.getByRole('button',{name:/^Commentaires/}).click();
+  await page.locator('.review-tools [aria-pressed=true]').waitFor();
+  await frame.locator('p').first().click();
+  await postBlockNote(page,'First note');
+  await page.locator('.summary').filter({hasText:'First note'}).click();
+  const reply = page.locator('.reply textarea');
+  await reply.click();
+  await reply.fill('Private reply draft');
+  store.ctx.principal = 'other';
+  await page.clock.fastForward(40_000);
+  await page.locator('main[data-reader-state="reading-2"]').waitFor();
+  for (let i=0;i<30 && await page.locator('.st-review-panel').count();i++) {
+    await page.clock.fastForward(500);
+  }
+  assert.equal(await page.locator('.st-review-panel').count(),0,
+    'the panel closed without keeping the other signer state');
+  await page.getByRole('button',{name:/^Commentaires/}).click();
+  await page.locator('.summary').filter({hasText:'First note'}).click();
+  assert.equal(await page.locator('.reply textarea').inputValue(),'',
+    'the other signer does not see the kept text');
+  store.ctx.principal = 'reader';
+  await page.clock.fastForward(40_000);
+  await page.locator('main[data-reader-state="reading-3"]').waitFor();
+  for (let i=0;i<30 && await page.locator('.st-review-panel').count();i++) {
+    await page.clock.fastForward(500);
+  }
+  await page.getByRole('button',{name:/^Commentaires/}).click();
+  await page.locator('.summary').filter({hasText:'First note'}).click();
+  assert.equal(await page.locator('.reply textarea').inputValue(),'',
+    'switching back does not restore the dropped text');
+  assert.equal(store.writes.length,3);
+});
+
+test('when only the comments are refused for the new version, the old threads are cleared', async t => {
+  const browser = await chromium.launch(await browserOptions(t));
+  t.after(()=>browser.close());
+  const page = await browser.newPage({viewport:{width:1440,height:900}});
+  page.setDefaultTimeout(1800);
+  await page.clock.install();
+  await page.addInitScript(()=>{
+    if (window !== top) return;
+    const send = window.fetch, state = Object.assign(window,{refuseContext:false});
+    window.fetch = (input,init) => state.refuseContext && String(input).includes('/context')
+      ? Promise.resolve(Response.json({code:'denied'},{status:403}))
+      : send(input,init);
+  });
+  const store = await serveReader(page,'fragment');
+  await page.getByRole('button',{name:/^Commentaires, 0/}).waitFor();
+  await page.getByRole('button',{name:/^Commentaires/}).click();
+  await page.locator('.review-tools [aria-pressed=true]').waitFor();
+  await page.frameLocator('.published-page').locator('p').first().click();
+  await postBlockNote(page,'First kept');
+  await page.locator('.summary').filter({hasText:'First kept'}).click();
+  await page.getByText('First kept',{exact:true}).waitFor();
+  await page.evaluate(()=>Object.assign(window,{refuseContext:true}));
+  store.replace('<h1>Field notes</h1><p>Morning observations</p>');
+  await page.clock.fastForward(40_000);
+  await page.locator('main[data-reader-state="reading-2"]').waitFor();
+  await page.getByText('Les commentaires n’ont pas pu être chargés.').waitFor();
+  assert.equal(await page.locator('.summary').count(),0,
+    'the previous threads do not stay readable under the refusal');
+  await page.getByText('Aucun fil ouvert.').waitFor();
+  assert.equal(store.writes.length,3);
+});
+
+test('a republication does not steal the focus from a field outside the panel', async t => {
+  const browser = await chromium.launch(await browserOptions(t));
+  t.after(()=>browser.close());
+  const page = await browser.newPage({viewport:{width:1440,height:900}});
+  page.setDefaultTimeout(1800);
+  await page.clock.install();
+  const store = await serveReader(page,'fragment');
+  await page.getByRole('button',{name:/^Commentaires, 0/}).waitFor();
+  await page.getByRole('button',{name:/^Commentaires/}).click();
+  await page.locator('.review-tools [aria-pressed=true]').waitFor();
+  const outside = await page.evaluateHandle(()=>{
+    const el = document.createElement('input');
+    el.id = 'outside-field';
+    document.body.appendChild(el);
+    el.focus();
+    return el;
+  });
+  assert.ok(await outside.evaluate(el=>el===document.activeElement));
+  store.replace('<h1>Field notes</h1><p>Morning observations</p>');
+  await page.clock.fastForward(40_000);
+  await page.locator('main[data-reader-state="reading-2"]').waitFor();
+  for (let i=0;i<20;i++) await page.clock.fastForward(500);
+  assert.ok(await outside.evaluate(el=>el===document.activeElement),
+    'the reopened panel did not take the focus');
+});
+
+test('a frame the page moves keeps its own pointer-events after the tool closes', async t => {
+  const browser = await chromium.launch(await browserOptions(t));
+  t.after(()=>browser.close());
+  const page = await browser.newPage({viewport:{width:1440,height:900}});
+  page.setDefaultTimeout(1800);
+  const html = '<p>Morning observations</p>' +
+    '<iframe title="Forecast" width="270" height="126" srcdoc="<p>Nested forecast</p><script>addEventListener(\'click\',()=>document.body.setAttribute(\'data-clicked\',\'1\'))</script>"></iframe>';
+  await serveReader(page,'fragment',{html});
+  const frame = page.frame({url:raw+'/index.html'})!;
+  await page.getByRole('button',{name:/^Commentaires, 0/}).waitFor();
+  await page.getByRole('button',{name:/^Commentaires/}).click();
+  await page.locator('.review-tools [aria-pressed=true]').waitFor();
+  await frame.evaluate(()=>{
+    const nested = document.querySelector('iframe')!;
+    nested.remove();
+    document.body.appendChild(nested);
+    nested.style.setProperty('pointer-events','all','important');
+  });
+  await frame.evaluate(()=>new Promise((resolve)=>setTimeout(resolve,50)));
+  assert.equal(await frame.evaluate(()=>document.querySelector('iframe')!.style.pointerEvents),'none',
+    'taps stay routed after the page moved the frame');
+  await page.locator('.st-review-panel header').getByRole('button',{name:'Fermer',exact:true}).click();
+  for (let i=0;i<40;i++) {
+    if (await frame.evaluate(()=>document.querySelector('iframe')!.style.pointerEvents) === 'all') break;
+    await page.waitForTimeout(25);
+  }
+  assert.equal(await frame.evaluate(()=>document.querySelector('iframe')!.style.pointerEvents),'all',
+    'closing restored the value the page last chose, not our correction');
+  const box = await frame.locator('iframe').boundingBox();
+  const shell = await page.locator('iframe.published-page').boundingBox();
+  assert.ok(box && shell);
+  await page.mouse.click(shell.x+box.x+box.width/2,shell.y+box.y+box.height/2);
+  for (let i=0;i<40;i++) {
+    if (await frame.evaluate(()=>document.querySelector('iframe')?.contentDocument?.body.dataset.clicked) === '1') break;
+    await page.waitForTimeout(25);
+  }
+  assert.equal(await frame.evaluate(()=>document.querySelector('iframe')?.contentDocument?.body.dataset.clicked),'1',
+    'the moved frame receives clicks again after the tool closed');
 });
