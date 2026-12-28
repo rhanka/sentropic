@@ -60,6 +60,7 @@
   - [x] Record BR02-EXn with rationale, impact and rollback before expanding scope.
 
 ## Feedback Loop
+- [x] Compile typed pane snippets from a freshly packed Chat UI 1.5.0 with local DS 0.75.2 in both Remote bundles. Exercise the packed component in asset-fingerprints.test.ts.
 - [x] Resolve question fields and answers from the pane alias in standalone and workspace NodeNext checks. Exercise the packed question contract.
 - [x] Check the conversation heading, history across reconnects and the actual waiting sessions in Decisions. The revised browser cases still need Chromium on the release candidate.
 - [x] Keep the standalone pane examples independent of the idle catalogue and assert the reviewer's role, name and decision status.
