@@ -1,3 +1,4 @@
+import { isClaudeFrame } from "../../trunk/claude-change.js";
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import type { TurnEvent } from "./claude-turns.js";
 import type { Caps, Item } from "./adapters/contract.js";
@@ -77,6 +78,7 @@ export function screenedCatalogueRow(row: RecordBody): RecordBody {
 /** Last check before encoding. A new envelope, event or status needs a decision. */
 export function permitsConversation(record: RecordBody): boolean {
   switch (record.t) {
+    case 'x-sx-claude': return isClaudeFrame({ ...record, v: 1, s: 1 }, 'station-to-site');
     case 'cat.snapshot.part':
       return record.ch === 1 && Array.isArray(record.rows) && record.rows.every(row => rows.has(row));
     case 'cat.delta':

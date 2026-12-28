@@ -1,38 +1,47 @@
-# Fix: refused uploads keep their answer
+# Feature: Claude model choice and full phone answers
 
 ## Objective
-- [ ] Deliver the server's answer when it refuses an upload before the visitor has sent it all.
+- [x] Let Remote change the model and effort of an open Claude session, and answer every question of one request.
 
 ## Scope / Guardrails
-- [x] Change the public HTTP listener only. Keep every request slot, timeout and shutdown rule.
+- [x] Never send a key to a card, a draft or a saved default.
+- [ ] Publish only after the owner approves.
 
 ## Branch Scope Boundaries (MANDATORY)
 - [x] **Allowed Paths (implementation scope)**:
-  - [x] `apps/instance/*.ts`
+  - [x] `packages/cluster-mesh/**`
+  - [x] `packages/remote/package.json`
+  - [x] `package-lock.json`
+  - [x] `api/package-lock.json`
   - [x] `BRANCH.md`
 - [x] **Forbidden Paths (must not change in this branch)**:
   - [x] `Makefile`
   - [x] `docker-compose*.yml`
   - [x] `.cursor/rules/**`
 - [x] **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
-  - [x] None.
+  - [x] `.github/workflows/ci.yml`
+- [x] **Exception process**:
+  - [x] Record reason, impact and rollback in the feedback loop.
 
 ## Feedback Loop
-- [x] Preproduction lost 4 of 701 refusals of 1 MiB uploads through the public address.
+- [x] No exception requested.
 
 ## AI Flaky tests
-- [x] No model call in this branch.
+- [x] No model call. Terminal races use recorded frames and deterministic barriers.
 
 ## Orchestration Mode (AI-selected)
-- [x] **Mono-branch + cherry-pick**
+- [x] **Mono-branch + cherry-pick** — One build lane, reviews from another model family.
 
 ## UAT Management (in orchestration context)
-- [ ] Repeat the refused uploads through the public preproduction address.
+- [ ] After installation, change the model and the effort of one reopened Claude session from Remote.
 
 ## Plan / Todo (lot-based)
-- [ ] **Lot 1 — Read the rest of a refused upload**
-  - [x] Answer at once, then discard at most 64 MiB during at most 500 ms, on at most 96 connections.
-  - [x] Measure 15,000 refusals behind a local proxy: 5,400 lost before, none after.
-  - [x] Leave ordinary replies to Node and allow no second reply after a refusal.
-  - [x] Add the three tests asked for by the review of the relay.
-  - [ ] Merge with every GitHub check green.
+- [x] **Lot 1 — Model and effort**
+  - [x] Read and change them through guarded writes, proven on a real isolated Claude.
+- [x] **Lot 2 — Phone answers**
+  - [x] Send every answer of one request within the live link budget.
+- [x] **Lot 3 — Faster comment listing**
+  - [x] Join fix/comments-list-read, reviewed by another model family.
+- [ ] **Lot 4 — Release**
+  - [x] Align the release at 0.55.8.
+  - [ ] Pass the GitHub checks.

@@ -77,6 +77,7 @@ export interface NativeObserverSessionState {
   readonly holderKind?: "none" | "human" | "automation" | "remote";
   readonly controllerEpoch?: number;
   readonly lastHumanActivityAt?: number | null;
+  readonly writeIfSeq?: 1;
 }
 
 export interface NativeObserverAttachment {
@@ -120,6 +121,7 @@ export interface NativeTerminalObserverClient {
   readOutput(id: string, afterSeq: number, timeoutMs?: number): Promise<NativeObserverReplay>;
   /** Optional read-only calls. Older hosts only support retained replay. */
   snapshot?(id: string, timeoutMs?: number): Promise<NativeObserverScreen>;
+  readonly writeIfSeq?: (...args: never[]) => unknown;
   readHistory?(id: string, options: { readonly count: number }, timeoutMs?: number): Promise<NativeHistory>;
   close(): void;
 }
@@ -461,6 +463,8 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
       socketPath: chState.socketPath,
       generation: chState.generation,
       incarnation: chState.incarnation,
+      pid: chState.pid,
+      startedAt: chState.startedAt,
       ...(chState.open.shareRevision !== undefined
         ? { shareRevision: chState.open.shareRevision }
         : {}),
@@ -1087,7 +1091,7 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
     chState.pid = rawState.pid;
     chState.startedAt = rawState.startedAt;
     chState.cliHost = resolved.cliHost;
-    if (conversation && resolved.cliHost && resolved.cliHost !== "claude" && chState.open.shareRevision &&
+    if (conversation && resolved.cliHost && chState.open.shareRevision &&
         isSafePosInt(rawState.pid) && resolved.pid === rawState.pid && resolved.startedAt === rawState.startedAt) {
       const identity = captureShareIdentity(resolved, chState.open.shareRevision);
       chState.conversationRoot = await readRoot(chState.sid, identity, rawState.pid);
@@ -1370,7 +1374,7 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
       }
     },
 
-    onConversationWatch(ch: number, record: TrunkConversationRecord): void {
+    onConversationWatch(ch: number, record: TrunkConversationRecord, changeAllowed?: boolean): void {
       const chState = channels.get(ch);
       const shareRevision = chState?.open.shareRevision;
       if (disposed || !conversation || !catalogue.conversationHandoff || !chState?.openedSent || chState.closed || !shareRevision ||
@@ -1387,13 +1391,34 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
           (binding => catalogue.captureBindingAllowed!(chState.sid, shareRevision, binding)),
         captureInstalled: catalogue.captureInstalled &&
           (binding => catalogue.captureInstalled!(chState.sid, shareRevision, binding)),
+        claudeChange: chState.cliHost === "claude" && input ? {
+          now: () => input.changeNow(),
+          busy: () => input.changeBusy(chState.sid),
+          begin: (order, binding, current, run) => input.beginChange(ch, order, binding, current, run),
+          observe: async () => {
+            const { client, nativeId } = chState;
+            if (!client?.snapshot || !client.writeIfSeq) return "no-guard";
+            if (!nativeId || chState.closed) return null;
+            const shot = await client.snapshot(nativeId, 750).catch(() => null);
+            if (!shot) return null;
+            const state = shot.state;
+            if (chState.closed || client !== chState.client || shot.generation !== generation ||
+                shot.incarnation !== incarnation || state?.id !== nativeId || state.generation !== generation ||
+                state.incarnation !== incarnation || state.pid !== chState.pid || state.startedAt !== chState.startedAt ||
+                !validateLh04State(state)) return null;
+            if (state.writeIfSeq !== 1) return "no-guard";
+            if (state.latestSeq !== shot.latestSeq || state.lastHumanActivityAt === undefined) return null;
+            return { latestSeq: shot.latestSeq, frame: shot.frame,
+              lastHumanActivityAt: state.lastHumanActivityAt, wallNow: clock.now() };
+          },
+        } : undefined,
         withLease: chState.cliHost !== "claude" || !catalogue.answersAllowed?.(shareRevision) ? undefined : async (answer, publish) => {
           const { epoch, grantExpiresAtMs, decision } = answer;
           if (!input || !epoch || !grantExpiresAtMs || disposed || chState.closed || channels.get(ch) !== chState) return false;
           return input.withChatLease(ch, {
             sid: chState.sid, epoch, grantExpiresAtMs, operation: "sx.permission",
             decision: decision === "allow" ? "allow-once" : "deny"
-          }, publish);
+          }, (_lease, remainingMs) => publish(remainingMs));
         },
         allowed: async source => !chState.closed && await chState.ctx.authorized() && !chState.closed &&
           await catalogue.conversationAllowed?.(chState.sid, shareRevision, generation, incarnation, chState.cliHost, source) === true &&
@@ -1401,7 +1426,7 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
         handoff: catalogue.conversationHandoff(chState.sid, shareRevision, generation, incarnation,
           async () => !chState.closed && await chState.ctx.authorized() && !chState.closed, chState.cliHost),
         send: (event, current) => (chState.closed ? 0 : chState.ctx.sendMeasured(event, current))
-      }, record);
+      }, record, changeAllowed);
     },
 
     onClose(ch: number, reason: "peer-close" | "link"): void {

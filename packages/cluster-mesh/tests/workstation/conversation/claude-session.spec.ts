@@ -2,7 +2,43 @@ import { copyFileSync, mkdirSync, symlinkSync, unlinkSync, writeFileSync } from 
 import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { findClaudeSession } from '../../../src/workstation/conversation/claude-session.js';
+import * as transcriptFile from '../../../src/workstation/conversation/transcript-file.js';
 import { fakeClaude, SESSION } from './fixtures.js';
+import { rewriteStatus, rewrites, statusPath } from './status-rewrite.js';
+
+it.each([...rewrites, 'shorter row'] as const)('rereads a rewritten status row after %s', async kind => {
+  const claude = fakeClaude([]);
+  claude.setSession({ name: 'previous longer status row' });
+  const prior = await findClaudeSession(claude.pid, claude);
+  const reads = rewriteStatus(claude, kind);
+  expect(await findClaudeSession(claude.pid, claude, prior)).toMatchObject({ status: 'busy', sessionId: SESSION });
+  expect(reads.mock.calls.filter(([file]) => file.path === statusPath(claude))).toHaveLength(2);
+});
+
+it.each(['', '{'])('returns the previous lookup result after bounded retries of %j', async contents => {
+  const claude = fakeClaude([]);
+  const task = join(claude.proc, String(claude.pid), 'task', String(claude.pid));
+  mkdirSync(task, { recursive: true });
+  writeFileSync(join(task, 'children'), '');
+  const prior = await findClaudeSession(claude.pid, claude);
+  const path = statusPath(claude);
+  writeFileSync(path, contents);
+  const reads = vi.spyOn(transcriptFile, 'withFile');
+  try {
+    const start = performance.now();
+    await expect(findClaudeSession(claude.pid, claude, prior)).resolves.toBeNull();
+    expect(performance.now() - start).toBeLessThan(100);
+    const attempts = reads.mock.calls.filter(([file]) => file.path === path).length;
+    expect(attempts).toBeGreaterThan(1);
+    expect(attempts).toBeLessThanOrEqual(3);
+    reads.mockClear();
+    unlinkSync(path);
+    await expect(findClaudeSession(claude.pid, claude, prior)).resolves.toBeNull();
+    expect(reads).not.toHaveBeenCalled();
+  } finally {
+    reads.mockRestore();
+  }
+});
 
 // Inject procfs races at individual paths, including on hosts running tests as root.
 const faults = vi.hoisted(() => new Map<string, string>());

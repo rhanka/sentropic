@@ -1,6 +1,6 @@
 import { existsSync, readdirSync, renameSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { Follower } from '../../../src/workstation/conversation/follower.js';
 import { History } from '../../../src/workstation/conversation/history.js';
 import { CONVERSATION_POLL_MS } from '../../../src/workstation/conversation/index.js';
@@ -978,4 +978,41 @@ describe('conversation of one shared session', () => {
     await wait(40);
     expect(reader.events).toEqual([]);
   });
+});
+
+it.each([false, true])('keeps native picker rows out of snapshot and live turns (%s)', async live => {
+  const native = {
+    rowSource: 'local', entrypoint: 'cli', version: '2.1.358', promptId: 'fixture',
+  };
+  const rows = [
+    user('picker', '<command-name>/effort</command-name>\n            <command-message>effort</command-message>\n            <command-args></command-args>', native),
+    user('cancelled', '<local-command-stdout>Cancelled</local-command-stdout>', { ...native, parentUuid: 'picker' }),
+  ];
+  const claude = fakeClaude(live ? idle : [...idle, ...rows]);
+  const reader = new Reader(start(claude), claude);
+  reader.grant();
+  await until(() => reader.text === 'onetwo');
+  if (live) claude.append(...rows);
+  claude.append(user('after-picker', 'continue'), answer('next', 'three'), turnEnd('last'));
+  await until(() => reader.text === 'onetwothree');
+  expect(reader.kinds.filter(kind => kind === 'user_message')).toHaveLength(3);
+  expect(JSON.stringify(reader.events)).not.toContain('/effort');
+});
+
+it('answers repeated observer queries on an old host without asking for control or sending a key', async () => {
+  const station = await opened();
+  onTestFinished(() => station.stream.close());
+  const observe = vi.fn(async () => 'no-guard' as const);
+  const begin = vi.fn();
+  Object.assign(station.channel, { claudeChange: { observe, begin, now: Date.now, busy: () => false } });
+  const query = { v: 1, t: 'x-sx-claude', ch: station.channel.ch, sid: station.channel.sid, kind: 'query' } as const;
+  await station.stream.claude({ ...query, s: 2 }, true);
+  await station.stream.claude({ ...query, s: 3 }, true);
+  expect(observe).toHaveBeenCalledTimes(2);
+  expect(begin).not.toHaveBeenCalled();
+  expect(station.sent.filter(frame => frame.t === 'x-sx-claude')).toEqual(
+    Array(2).fill(expect.objectContaining({ kind: 'state', value: expect.objectContaining({
+      availability: 'unavailable', reason: 'no-guard', revision: null, choices: [],
+    }) })),
+  );
 });

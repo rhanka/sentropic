@@ -17,7 +17,10 @@ import {
 import type { ShareAllowedResult } from "./exclusions.js";
 import { readRemoteControlKillFlag } from "./service.js";
 import type { LeaseDeadlineClock } from "./lease-deadline.js";
-import type { NativeObserverSessionState } from "./terminal-bridge.js";
+import type { NativeObserverScreen, NativeObserverSessionState } from "./terminal-bridge.js";
+import type { ClaudeFinal, ClaudeOrder, ClaudeRefusal } from "../../../../../trunk/claude-change.js";
+import { completeClaudeFrame } from "../../../../terminal/claude-picker.js";
+import { claudeKeys, type ClaudeKey, type ClaudeWrite, type GuardedClaudePort } from "../../../../conversation/claude-change.js";
 import {
   inputLogFilePath,
   openTerminalInputLog,
@@ -126,6 +129,8 @@ type ChatLeaseRequest = {
   { operation: "sx.permission"; decision: "allow-once" | "deny" });
 
 export interface TerminalControlPort {
+  snapshot?(id: string): Promise<NativeObserverScreen>;
+  writeIfSeq?(lease: TerminalControlLease, expectedSeq: number, data: string): Promise<ClaudeWrite>;
   chatControl?(lease: TerminalControlLease, action: unknown): Promise<unknown>;
   validateRemoteOperation?(lease: TerminalControlLease, operation: ChatLeaseRequest["operation"],
     decision?: ChatLeaseRequest["decision"]): Promise<boolean>;
@@ -226,15 +231,22 @@ export interface TerminalInputChannelAttachment {
   readonly socketPath: string;
   readonly generation: string;
   readonly incarnation: string;
+  readonly pid?: number;
+  readonly startedAt?: number;
   readonly ctx: TrunkChannelContext;
   /** P1-2: the revision named by the `term.open` that created this channel. */
   readonly shareRevision?: string;
 }
 
 export interface TerminalInputModule {
+  changeBusy(sid: string): boolean;
+  changeNow(): number | null;
+  beginChange(ch: number, request: ClaudeOrder, binding: string, current: () => boolean,
+    run: (port: GuardedClaudePort, valid: (cleanup: boolean) => ClaudeRefusal | "control-lost" | "lost-link" | null) => Promise<ClaudeFinal>,
+  ): Promise<ClaudeFinal | null>;
   /** Callback only checks admission. For effects pass input ID/text or alias/argsDigest. Rejection means uncertain. */
   withChatLease(ch: number, request: ChatLeaseRequest,
-    enqueue: ((lease: TerminalControlLease) => void) | { id: string; value: string }): Promise<boolean>;
+    enqueue: ((lease: TerminalControlLease, remainingMs: number) => void) | { id: string; value: string }): Promise<boolean>;
   attachChannel(attachment: TerminalInputChannelAttachment): void;
   onRecord(ch: number, record: TrunkTerminalRecord): void;
   onChannelClose(ch: number, reason: TerminalChannelCloseReason): void;
@@ -276,6 +288,8 @@ interface AttachedChannelState {
   readonly socketPath: string;
   readonly generation: string;
   readonly incarnation: string;
+  readonly pid?: number;
+  readonly startedAt?: number;
   readonly ctx: TrunkChannelContext;
   readonly replyFilter: TerminalReplyFilter;
   /**
@@ -299,6 +313,9 @@ interface ActiveLeaseState {
   allocation: symbol;
   boundCh: number | null;
   queue: Promise<void>;
+  ordinaryEffects?: number;
+  change?: { stopAt?: number; done?: Promise<unknown>; cleanup: boolean };
+  orders?: Map<string, { digest: string; receipt?: ClaudeFinal }>;
   releasing?: Promise<boolean>;
   closing: boolean;
   incarnationEnded: boolean;
@@ -334,6 +351,8 @@ export async function defaultConnectNativeControlPort(
           activityWindowMs: number
         ): Promise<TerminalControlAcquireResult>;
         chatControl?: TerminalControlPort["chatControl"];
+        snapshot?: TerminalControlPort["snapshot"];
+        writeIfSeq?: TerminalControlPort["writeIfSeq"];
         validateRemoteOperation?: TerminalControlPort["validateRemoteOperation"];
         write(lease: TerminalControlLease, data: string): Promise<void>;
         resize(lease: TerminalControlLease, cols: number, rows: number): Promise<void>;
@@ -361,6 +380,8 @@ export async function defaultConnectNativeControlPort(
     acquire: (id, controllerId, activityWindowMs) =>
       client.acquireRemoteControllerIfNoRecentHuman(id, controllerId, activityWindowMs),
     chatControl: client.chatControl?.bind(client),
+    snapshot: client.snapshot?.bind(client),
+    writeIfSeq: client.writeIfSeq?.bind(client),
     validateRemoteOperation: client.validateRemoteOperation?.bind(client),
     write: (lease, data) => client.write(lease, data),
     resize: (lease, cols, rows) => client.resize(lease, cols, rows),
@@ -425,6 +446,7 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
   const logsByIncarnation = new Map<string, TerminalInputLog>();
   const leasesBySid = new Map<string, ActiveLeaseState>();
   const acquireInFlight = new Set<string>();
+  const stopsInFlight = new Map<string, number>();
   let disposed = false;
 
   /**
@@ -889,10 +911,13 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
     if (lease.closing || lease.incarnationEnded) return Promise.resolve(false);
     // Stop accepting work now. Waiting for in-flight input and confirming
     // release share one budget, including when the native port never answers.
+    const change = lease.change;
+    if (change) change.stopAt = performance.now() + 2000;
     lease.closing = true;
     clearLeaseTimers(lease);
     const deadline = performance.now() + TERMINAL_CONTROL_PORT_TIMEOUT_MS;
     const request = async () => {
+      if (change?.done) await settlesWithin(change.done, 2000);
       if (after) await after;
       if (leasesBySid.get(lease.sid) !== lease || performance.now() >= deadline) return false;
       return releaseConfirmed(lease.lease, await lease.port.release(lease.lease));
@@ -968,6 +993,7 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
     }
     // A close and the next acquire can arrive in the same poll. Wait only
     // for this session and run all authorization checks after the wait.
+    if (leasesBySid.get(chState.sid)?.change) return sendControlState(chState, "refused-held");
     const pending = leasesBySid.get(chState.sid)?.releasing;
     if (pending) {
       const released = await pending;
@@ -1225,6 +1251,11 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
       sendTermInAck(chState, rec.inSeq, "refused", "log-full");
       return;
     }
+    if (lease.change) {
+      log.recordRefusal(rec.epoch, rec.inSeq, "channel-not-ready");
+      sendTermInAck(chState, rec.inSeq, "refused", "channel-not-ready");
+      return;
+    }
 
     // 5. Payload, origin, and reply filter (refusal stored).
     const decodedText = decodeStrictInputPayload(rec.dataB64);
@@ -1393,7 +1424,8 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
       liveLease.lease.epoch === rec.epoch
     ) {
       const boundary = chState.outputBoundary?.();
-      liveLease.queue = liveLease.queue.then(() => processTermIn(chState, liveLease, rec, boundary));
+      if (liveLease.change) void processTermIn(chState, liveLease, rec, boundary);
+      else enqueueEffect(liveLease, () => processTermIn(chState, liveLease, rec, boundary));
       return;
     }
 
@@ -1522,19 +1554,21 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
 
   function handleTermInSync(chState: AttachedChannelState, rec: TermInSync): void {
     const liveLease = leasesBySid.get(chState.sid);
+    if (liveLease?.change) return sendErr(chState, "not-controller", false);
     if (
       liveLease &&
       !liveLease.closing &&
       (liveLease.boundCh === chState.ch || liveLease.boundCh === null) &&
       liveLease.lease.epoch === rec.epoch
     ) {
-      liveLease.queue = liveLease.queue.then(() => executeTermInSync(chState, rec));
+      enqueueEffect(liveLease, () => executeTermInSync(chState, rec));
       return;
     }
     executeTermInSync(chState, rec);
   }
 
   function handleTermResize(chState: AttachedChannelState, rec: TermResize): void {
+    if (leasesBySid.get(chState.sid)?.change) return sendErr(chState, "change-busy", false);
     const entryGuard = checkLocalControlGuard(chState.sid, chState.shareRevision);
     if (entryGuard !== null) {
       sendErr(chState, entryGuard, false);
@@ -1566,7 +1600,7 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
     }
     const cols = rec.cols;
     const rows = rec.rows;
-    existing.queue = existing.queue.then(async () => {
+    enqueueEffect(existing, async () => {
       if (chState.closed || disposed) {
         return;
       }
@@ -1628,6 +1662,7 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
   }
 
   async function handleTermStop(chState: AttachedChannelState, rec: TermStop): Promise<void> {
+    if (leasesBySid.get(chState.sid)?.change) return sendErr(chState, "change-busy", false);
     if (!matchesChannelIncarnation(chState, rec)) {
       sendErr(chState, "stale-incarnation", false);
       return;
@@ -1778,12 +1813,140 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
     return { released, timedOut };
   }
 
+  function enqueueEffect(held: ActiveLeaseState, effect: () => void | Promise<void>) {
+    held.ordinaryEffects = (held.ordinaryEffects ?? 0) + 1;
+    held.queue = held.queue.then(effect).finally(() => { held.ordinaryEffects!--; });
+  }
+
+  const decisionNow = () => {
+    const clock = liveDeadlineClock();
+    if (!clock?.suspendAware || !clock.certain() || clock.earliestExpired() !== null) return null;
+    const now = clock.estServerNow();
+    return Number.isFinite(now) && now > 0 ? now : null;
+  };
+
   return {
+    changeBusy(sid) { return !!leasesBySid.get(sid)?.change; },
+    changeNow: decisionNow,
+    async beginChange(ch, request, binding, isBound, run) {
+      const { sid, epoch, orderId, grantExpiresAtMs, capRevision, action } = request;
+      const refused = (reason: ClaudeRefusal): ClaudeFinal => ({ orderId, disposition: "refused", reason });
+      const channel = channels.get(ch);
+      const held = leasesBySid.get(sid);
+      const live = options.withLiveChatAllowed;
+      if (!channel || channel.sid !== sid || !held || !live || held.boundCh !== ch ||
+          held.allocation !== channel.allocation || held.lease.epoch !== epoch || !matchesChannelIncarnation(channel, held) ||
+          held.closing || held.incarnationEnded) return refused("not-controller");
+      const { port, lease, shareRevision, leaseExpiresAtMs } = held;
+      if (!shareRevision || shareRevision !== channel.shareRevision ||
+          checkLocalControlGuard(sid, shareRevision) !== null || !isBound()) return refused("revoked");
+      if (!port.writeIfSeq || !port.snapshot) return refused("no-guard");
+      checkClockContinuity();
+      const now = decisionNow();
+      const leaseClock = liveDeadlineClock();
+      if (now === null || leaseExpiresAtMs === null ||
+          leaseClock?.checkDeadline(Math.min(leaseExpiresAtMs, grantExpiresAtMs)).state !== "valid") return refused("deadline");
+      const normalized = "model" in action ? { revision: action.revision, model: action.model,
+        allowReread: action.allowReread === true } : "level" in action ? { revision: action.revision, level: action.level } : action;
+      const digest = JSON.stringify([binding, shareRevision, capRevision, normalized]);
+      const existing = held.orders?.get(orderId);
+      if (existing) return existing.digest === digest ? existing.receipt ?? null : refused("conflict");
+      if (Math.min(leaseExpiresAtMs, grantExpiresAtMs) - now < 15_000) return refused("deadline");
+      const orders = held.orders ??= new Map();
+      if (held.change || held.ordinaryEffects || held.writeInFlight || stopsInFlight.has(sid) || orders.size >= 256 ||
+          channel.outputBoundary?.() == null) return refused("busy");
+      const entry: { digest: string; receipt?: ClaudeFinal } = { digest };
+      orders.set(orderId, entry);
+      const change: NonNullable<ActiveLeaseState["change"]> = { cleanup: false };
+      held.change = change;
+      const deadline = Math.min(leaseExpiresAtMs, grantExpiresAtMs);
+      const valid = (cleanup: boolean) => {
+        change.cleanup = cleanup;
+        checkClockContinuity();
+        if (disposed || held.change !== change || leasesBySid.get(sid) !== held || held.incarnationEnded ||
+            held.boundCh !== ch || held.allocation !== channel.allocation) return "control-lost";
+        if (change.stopAt !== undefined && performance.now() >= change.stopAt) return "control-lost";
+        if (held.closing && !cleanup) return "stale";
+        if ((!isBound() || channel.closed || channels.get(ch) !== channel) && !(cleanup && held.closing)) return "lost-link";
+        if (!leaseClock || liveDeadlineClock() !== leaseClock || leaseClock.checkDeadline(deadline).state !== "valid") return "deadline";
+        if (isKilled() || checkLocalControlGuard(sid, shareRevision) !== null ||
+            !askRunnerAuthority(runnerAuthority, { sid, generation: held.generation, incarnation: held.incarnation,
+              operation: "sx.claude", epoch: String(epoch), shareRevision, leaseExpiresAtMs, grantExpiresAtMs }).allowed) return "revoked";
+        return null;
+      };
+      const endsAt = performance.now() + 10_000;
+      const remaining = () => Math.max(0, endsAt - performance.now());
+      const snapshot = async () => {
+        const shot = await port.snapshot!(lease.id);
+        const state = shot.state;
+        if (shot.generation !== lease.generation || shot.incarnation !== lease.incarnation ||
+            !state || state.id !== lease.id ||
+            state.generation !== lease.generation || state.incarnation !== lease.incarnation ||
+            (channel.pid !== undefined && state.pid !== channel.pid) ||
+            (channel.startedAt !== undefined && state.startedAt !== channel.startedAt) ||
+            state.controllerEpoch !== epoch || state.holderKind !== "remote" || state.exit !== null) return null;
+        return shot;
+      };
+      let unknown = false;
+      const execute = async (): Promise<ClaudeFinal> => {
+        const first = await settlesWithin(snapshot(), 1000);
+        const state = first?.state;
+        if (!state) return refused("stale");
+        if (state.writeIfSeq !== 1) return refused("no-guard");
+        if (state.latestSeq !== first.latestSeq || !completeClaudeFrame(first.frame, first.latestSeq)) return refused("stale");
+        const activity = state.lastHumanActivityAt;
+        if (activity !== null && (activity === undefined || !Number.isSafeInteger(activity) ||
+            clock.now() - activity < 15_000)) return refused("recent-human");
+        const guarded: GuardedClaudePort = {
+          snapshot: async () => {
+            const shot = await settlesWithin(snapshot(), remaining());
+            return shot?.state?.writeIfSeq === 1 && shot.state.latestSeq === shot.latestSeq &&
+              shot.state.lastHumanActivityAt === activity ? shot : null;
+          },
+          writeIfSeq: async (seq, data) => {
+            if (!Number.isSafeInteger(seq) || seq <= 0 || !claudeKeys.includes(data as ClaudeKey) ||
+                valid(change.cleanup) || await settlesWithin(
+                  Promise.resolve(port.validateRemoteOperation?.(lease, "sx.input")), remaining()) !== true) return "stale-epoch";
+            if (valid(change.cleanup)) return "stale-epoch";
+            const current = await guarded.snapshot();
+            if (!current || valid(change.cleanup)) return "stale-epoch";
+            if (current.latestSeq !== seq || !completeClaudeFrame(current.frame, seq)) return "stale-screen";
+            let effect: Promise<ClaudeWrite> | undefined;
+            live(sid, shareRevision, () => {
+              if (!valid(change.cleanup)) {
+                unknown = true;
+                effect = port.writeIfSeq!(lease, seq, data);
+              }
+            });
+            if (!effect) return "stale-epoch";
+            const reply = await effect;
+            if (reply === "written" || reply === "stale-screen" || reply === "stale-epoch") unknown = false;
+            return reply;
+          },
+        };
+        return run(guarded, valid);
+      };
+      const work = execute();
+      change.done = work;
+      let timedOut = false;
+      try {
+        const completed = await settlesWithin(work.catch((): ClaudeFinal =>
+          ({ orderId, disposition: "uncertain", reason: "unproved" })), remaining());
+        if (completed === null || remaining() === 0) {
+          timedOut = true;
+          entry.receipt = { orderId, disposition: "uncertain", reason: "timeout" };
+        } else entry.receipt = completed;
+        return entry.receipt;
+      } finally {
+        if (held.change === change) held.change = undefined;
+        if (unknown || timedOut) closeEpoch(held, "lost-link");
+      }
+    },
     async withChatLease(ch, { sid, epoch, operation, decision, grantExpiresAtMs }, enqueue) {
       const channel = channels.get(ch);
       const held = leasesBySid.get(sid);
       const live = options.withLiveChatAllowed;
-      if (!channel || !held || !live || !Number.isSafeInteger(ch) || ch < 2 ||
+      if (!channel || !held || held.change || !live || !Number.isSafeInteger(ch) || ch < 2 ||
           !Number.isSafeInteger(epoch) || epoch < 1 ||
           !Number.isSafeInteger(grantExpiresAtMs)) return false;
       if (operation === "sx.input" ? decision !== undefined :
@@ -1821,11 +1984,17 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
         return admitted;
       };
       let dispatched = false;
+      held.ordinaryEffects = (held.ordinaryEffects ?? 0) + 1;
       const result = held.queue.then(async () => {
         checkClockContinuity();
         if (!current() || !timely() || checkLocalControlGuard(sid, shareRevision) !== null) return false;
         if (await port.validateRemoteOperation?.(lease, operation, decision) !== true) return false;
-        if (typeof enqueue === "function") return handoff(() => { enqueue(lease); return true; });
+        if (typeof enqueue === "function") return handoff(() => {
+          const remainingMs = clock.remainingMs(deadline);
+          if (!Number.isFinite(remainingMs) || remainingMs <= 0) return false;
+          enqueue(lease, remainingMs);
+          return true;
+        });
         const control = port.chatControl?.bind(port);
         if (!control) return false;
         const ticket = await handoff(() => control(lease, command));
@@ -1839,7 +2008,7 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
       }).catch(() => {
         if (dispatched) throw new Error("chat outcome uncertain");
         return false;
-      });
+      }).finally(() => { held.ordinaryEffects!--; });
       held.queue = result.then(() => {}, () => {});
       return result;
     },
@@ -1877,6 +2046,8 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
         socketPath: attachment.socketPath,
         generation: attachment.generation,
         incarnation: attachment.incarnation,
+        pid: attachment.pid,
+        startedAt: attachment.startedAt,
         ...(attachment.shareRevision !== undefined
           ? { shareRevision: attachment.shareRevision }
           : {}),
@@ -1908,9 +2079,16 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
         case "term.resize":
           handleTermResize(chState, record);
           break;
-        case "term.stop":
-          void handleTermStop(chState, record);
+        case "term.stop": {
+          const sid = chState.sid;
+          stopsInFlight.set(sid, (stopsInFlight.get(sid) ?? 0) + 1);
+          void handleTermStop(chState, record).finally(() => {
+            const left = stopsInFlight.get(sid)! - 1;
+            if (left === 0) stopsInFlight.delete(sid);
+            else stopsInFlight.set(sid, left);
+          });
           break;
+        }
         default:
           break;
       }
@@ -1942,6 +2120,10 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
       } else if (reason === "link") {
         for (const lease of [...leasesBySid.values()]) {
           if (lease.boundCh !== ch || lease.closing || lease.incarnationEnded) continue;
+          if (lease.orders?.size) {
+            void releaseLease(lease);
+            continue;
+          }
           lease.boundCh = null;
           armGraceTimer(lease);
         }
@@ -1960,6 +2142,10 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
     onLinkLost(): void {
       for (const lease of [...leasesBySid.values()]) {
         if (lease.boundCh === null || lease.closing || lease.incarnationEnded) continue;
+        if (lease.orders?.size) {
+          void releaseLease(lease);
+          continue;
+        }
         lease.boundCh = null;
         armGraceTimer(lease);
       }
