@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
+import type { Page } from 'playwright';
 import { messages, paneSignLabels } from '../../src/ui/i18n/messages.ts';
 import { PHONE, liveBrowser, swipe } from '../fixtures/live/chromium.ts';
 import { workstation } from '../fixtures/live/peers.ts';
@@ -11,6 +12,19 @@ import { engineeringPane, signPane } from './pane-fixture.ts';
 const screen = { ...PHONE, viewport: { width: 360, height: 640 } };
 const phoneCapture = { ...PHONE, viewport: { width: 390, height: 844 } };
 const storage = 'sentropic.remote.pane.split';
+// The standalone bundle and its scoped styles are compiled together, separately from the site.
+async function standalonePane(page: Page) {
+  const modulePath = '/assets/portfolio-pane-fixture.js';
+  const cssPath = '/assets/portfolio-pane-fixture.css';
+  await page.route('**' + modulePath, route => route.fulfill({
+    path: fileURLToPath(import.meta.resolve('@sentropic/chat-ui/pane')), contentType: 'text/javascript',
+  }));
+  await page.route('**' + cssPath, route => route.fulfill({
+    path: fileURLToPath(import.meta.resolve('@sentropic/chat-ui/pane.css')), contentType: 'text/css',
+  }));
+  await page.addStyleTag({ url: cssPath });
+  return modulePath;
+}
 const shares = ['menu', 'terminal', 'tokens', 'checks', 'trace', 'dialog', 'keyboard', 'files'];
 const names = {
   en: ['Menu review', 'Terminal missing after reconnect', 'Clean up spacing tokens', 'Run the browser suite', 'Read the reconnect trace', 'Check dialog focus', 'Review keyboard navigation', 'Split the save tests'],
@@ -63,7 +77,8 @@ for (const [lang, theme] of [['en', 'light'], ['fr', 'dark']] as const) {
     assert.equal(await tree.locator('.st-chatSessionList__meta').first().evaluate(node => getComputedStyle(node).fontSize), '11px');
     assert.equal(await tree.getByText("agent", { exact: true }).filter({ visible: true }).count(), 0);
     const last = tree.locator('[data-row]').last();
-    const edge = (await split.boundingBox())!.y;
+    const box = (await tree.boundingBox())!;
+    const edge = box.y + box.height;
     const bottom = () => last.evaluate(el => el.getBoundingClientRect().bottom);
     assert.ok(await bottom() > edge);
     const cue = () => tree.evaluate(el => getComputedStyle(el, '::after').opacity);
@@ -77,10 +92,11 @@ for (const [lang, theme] of [['en', 'light'], ['fr', 'dark']] as const) {
     assert.equal(await activity.getByRole('tab').count(), 0);
     const decisions = activity.locator('.remote-request > span:nth-child(2)');
     assert.deepEqual((await decisions.allTextContents()).sort(), names[lang].slice(4).sort());
-    assert.equal(await page.locator('aside[slot=side-pane]').evaluate(node => node.getBoundingClientRect().bottom), 640);
+    const side = page.locator('st-chat-code-workspace > aside.st-appShell__navigationPanel');
+    assert.equal(await side.evaluate(node => node.getBoundingClientRect().bottom), 640);
     const colors = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
     assert.match(colors, theme === 'dark' ? /^oklch\(0\.15 / : /^rgb\(255, 255, 255\)$/);
-    assert.equal(await pane.evaluate(node => node.clientWidth), await page.locator('aside[slot=side-pane]').evaluate(node => node.clientWidth));
+    assert.equal(await pane.evaluate(node => node.clientWidth), await side.evaluate(node => node.clientWidth));
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 360);
     const widths = await tree.locator('.groupLine .disclose, .st-agentRow__main').evaluateAll(rows => rows.slice(0, 3).map(el => el.getBoundingClientRect().left));
     assert.ok(widths[2] > widths[1] && widths[1] > widths[0]);
@@ -92,7 +108,7 @@ for (const [lang, theme] of [['en', 'light'], ['fr', 'dark']] as const) {
     const collapse = pane.getByRole('button', { name: messages['pane.collapse'][lang] + ' ' + messages['pane.shared'][lang], exact: true });
     await collapse.tap();
     assert.equal(await pane.locator('[data-session-id]').count(), 0);
-    assert.equal(await page.locator('aside[slot=side-pane]').evaluate(node => node.getBoundingClientRect().bottom), 640);
+    assert.equal(await side.evaluate(node => node.getBoundingClientRect().bottom), 640);
     assert.equal(await page.evaluate(key => localStorage.getItem(key), storage), null);
   });
 }
@@ -334,9 +350,7 @@ for (const theme of ['light', 'dark'] as const) for (const device of ['phone', '
       assert.equal(await page.locator('.xterm').count(), 0);
     }
     const target = page.locator('.remote-pane');
-    const modulePath = '/assets/portfolio-pane-fixture.js';
-    const fixtureModule = fileURLToPath(import.meta.resolve('@sentropic/chat-ui/pane'));
-    await page.route('**' + modulePath, route => route.fulfill({ path: fixtureModule, contentType: 'text/javascript' }));
+    const modulePath = await standalonePane(page);
 
     await page.evaluate(async ({ modulePath, fixture, signLabels }) => {
       const { buildPaneTree, mountPortfolioPane, rowsForScope } =
@@ -409,8 +423,8 @@ for (const theme of ['light', 'dark'] as const) for (const device of ['phone', '
           : [];
       })), [], 'rows fit their containers');
 
-      const counter = conductor.locator('.st-agentRow__count');
-      assert.equal(await counter.innerText(), '3');
+      const counter = conductor.locator('.st-agentRow__total');
+      assert.equal(await counter.innerText(), '(3)');
       const [treeBox, counterBox] = await Promise.all([tree.boundingBox(), counter.boundingBox()]);
       assert.ok(treeBox && counterBox);
       assert.ok(treeBox.x + treeBox.width - counterBox.x - counterBox.width >= 11.5,
@@ -455,9 +469,7 @@ for (const theme of ['light', 'dark'] as const) {
     assert.equal(await back.evaluate(button => getComputedStyle(button).webkitTapHighlightColor), 'rgba(0, 0, 0, 0)');
     await back.tap();
     const target = page.locator('.remote-pane');
-    const modulePath = '/assets/portfolio-pane-signs-fixture.js';
-    const fixtureModule = fileURLToPath(import.meta.resolve('@sentropic/chat-ui/pane'));
-    await page.route('**' + modulePath, route => route.fulfill({ path: fixtureModule, contentType: 'text/javascript' }));
+    const modulePath = await standalonePane(page);
 
     await page.evaluate(async ({ modulePath, fixture, signLabels }) => {
       const { buildPaneTree, mountPortfolioPane, rowsForScope } =

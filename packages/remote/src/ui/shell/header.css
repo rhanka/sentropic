@@ -63,6 +63,7 @@ body > main.st-empty-state h1 { font-size: 1.125rem; }
 .st-appShell__topChrome > .st-alert { flex-wrap: wrap; }
 .st-appShell__topChrome > .st-alert .st-alert__actions:not(:has(button:not([hidden]))) { display: none; }
 .st-appShell__topChrome .st-button { min-block-size: 2.5rem; }
+.st-appShell__topChrome .site-control { -webkit-tap-highlight-color: transparent; }
 
 #remote-root st-chat-code-workspace[data-rail=true] {
   grid-template-columns: 3rem minmax(0, 1fr);
