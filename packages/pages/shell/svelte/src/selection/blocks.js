@@ -81,10 +81,14 @@ function* fits(node,indexing){
   return true
 }
 
+const explicitLabel=node=>node.getAttribute('alt') || node.getAttribute('aria-label')
+
 export function* label(node,indexing){
-  const text=(yield* fits(node,indexing)) ?
-    (rendered && node instanceof HTMLElement ? rendered(node) : node.textContent) : yield* prefix(node,indexing)
-  const value=text?.trim() || node.getAttribute('alt') || node.getAttribute('aria-label') ||
+  const html=rendered && node instanceof HTMLElement
+  // SVG has no innerText. Its accessible name precedes descendant text.
+  const text=(!html && explicitLabel(node)) || ((yield* fits(node,indexing)) ?
+    (html ? rendered(node) : node.textContent) : yield* prefix(node,indexing))
+  const value=text?.trim() || explicitLabel(node) ||
     (node.localName==='iframe' && node.title) || ''
   let result=''
   for(let i=0;i<value.length && result.length<=256;i+=1024)
