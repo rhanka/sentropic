@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.55.10
+
+- Refuse share changes (`on`, `off`, `autostart`) while a Remote agent too old to read the current share list is running. A running agent now advertises the highest share list version it reads (`reads: 5`) in `.runner.lock`. `down` and `kill` are unchanged.
+
 ## 0.55.9
 
 - Rename leftover identifiers to Engram. No behaviour change.
