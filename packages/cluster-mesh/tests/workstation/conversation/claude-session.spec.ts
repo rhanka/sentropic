@@ -2,6 +2,7 @@ import { copyFileSync, mkdirSync, symlinkSync, unlinkSync, writeFileSync } from 
 import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { findClaudeSession } from '../../../src/workstation/conversation/claude-session.js';
+import * as transcriptFile from '../../../src/workstation/conversation/transcript-file.js';
 import { fakeClaude, SESSION } from './fixtures.js';
 import { rewriteStatus, rewrites, statusPath } from './status-rewrite.js';
 
@@ -14,15 +15,29 @@ it.each(rewrites)('rereads a rewritten status row after %s', async kind => {
   expect(reads.mock.calls.filter(([file]) => file.path === statusPath(claude))).toHaveLength(2);
 });
 
-it.each(rewrites)('distinguishes persistent %s from a missing status row', async kind => {
+it.each(['', '{'])('returns the previous lookup result after bounded retries of %j', async contents => {
   const claude = fakeClaude([]);
-  claude.setSession({ name: 'previous longer status row' });
-  const reads = rewriteStatus(claude, kind, 10);
-  await expect(findClaudeSession(claude.pid, claude)).rejects.toThrow('Claude session metadata temporarily unreadable');
-  expect(reads.mock.calls.filter(([file]) => file.path === statusPath(claude))).toHaveLength(3);
-  reads.mockRestore();
-  unlinkSync(statusPath(claude));
-  await expect(findClaudeSession(claude.pid, claude)).resolves.toBeNull();
+  const task = join(claude.proc, String(claude.pid), 'task', String(claude.pid));
+  mkdirSync(task, { recursive: true });
+  writeFileSync(join(task, 'children'), '');
+  const prior = await findClaudeSession(claude.pid, claude);
+  const path = statusPath(claude);
+  writeFileSync(path, contents);
+  const reads = vi.spyOn(transcriptFile, 'withFile');
+  try {
+    const start = performance.now();
+    await expect(findClaudeSession(claude.pid, claude, prior)).resolves.toBeNull();
+    expect(performance.now() - start).toBeLessThan(100);
+    const attempts = reads.mock.calls.filter(([file]) => file.path === path).length;
+    expect(attempts).toBeGreaterThan(1);
+    expect(attempts).toBeLessThanOrEqual(3);
+    reads.mockClear();
+    unlinkSync(path);
+    await expect(findClaudeSession(claude.pid, claude, prior)).resolves.toBeNull();
+    expect(reads).not.toHaveBeenCalled();
+  } finally {
+    reads.mockRestore();
+  }
 });
 
 // Inject procfs races at individual paths, including on hosts running tests as root.
@@ -87,11 +102,11 @@ it('skips a vanished neighbour but reports a confirmed process vanishing during 
   await expect(findClaudeSession(10, fake, prior)).rejects.toMatchObject({ reason: 'session-ended' });
 });
 
-it.each(['agent', 'sidechain', 'id', 'cwd', 'readlink', 'ticks', 'io'])(
+it.each(['agent', 'sidechain', 'id', 'cwd', 'readlink', 'ticks', 'json', 'io'])(
   'isolates a matching neighbour with a %s fault even before the bound generation', async fault => {
     const { fake, dir } = tree(fault === 'agent' || fault === 'io');
     const path = join(fake.env.HOME, '.claude', 'sessions', '11.json');
-    writeFileSync(path, JSON.stringify({
+    writeFileSync(path, fault === 'json' ? '{' : JSON.stringify({
       pid: 11, procStart: '777', sessionId: fault === 'id' ? '../bad' : 'other-session',
       cwd: fault === 'cwd' ? '/wrong' : '/work', agentId: fault === 'agent' ? 'child' : undefined,
       isSidechain: fault === 'sidechain',
@@ -108,16 +123,6 @@ it.each(['agent', 'sidechain', 'id', 'cwd', 'readlink', 'ticks', 'io'])(
     fake.setSession({ agentId: 'child' });
     await expect(lookup(prior)).rejects.toMatchObject({ reason: 'identity-changed' });
   });
-
-it('defers choosing an owner while another row in the same generation is incomplete', async () => {
-  const { fake } = tree();
-  const prior = await findClaudeSession(10, fake);
-  const path = join(fake.env.HOME, '.claude', 'sessions', '11.json');
-  writeFileSync(path, '{');
-  await expect(findClaudeSession(10, fake, prior)).rejects.toThrow('Claude session metadata temporarily unreadable');
-  unlinkSync(path);
-  await expect(findClaudeSession(10, fake, prior)).resolves.toEqual(prior);
-});
 
 it('treats an unsafe transcript on a second candidate as doubt and still detects loss of the root', async () => {
   const { fake, dir } = tree();

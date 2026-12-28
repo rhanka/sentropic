@@ -11,14 +11,15 @@ export function statusPath(claude: FakeClaude) {
 }
 
 /** Put a rewrite at a chosen file-read boundary, with real files and no timers. */
-export function rewriteStatus(claude: FakeClaude, kind: typeof rewrites[number], remaining = 1) {
+export function rewriteStatus(claude: FakeClaude, kind: typeof rewrites[number], active = () => true) {
   const path = statusPath(claude);
   const open = transcript.withFile;
   const previous = readFileSync(path);
   const next = { ...JSON.parse(previous.toString()), name: 'new', status: 'busy' };
+  let pending = true;
   const spy = vi.spyOn(transcript, 'withFile').mockImplementation(async (file, use) => {
-    if (file.path !== path || remaining <= 0) return open(file, use);
-    remaining--;
+    if (file.path !== path || !pending || !active()) return open(file, use);
+    pending = false;
     if (kind === 'rename') {
       writeFileSync(path + '.next', JSON.stringify(next));
       renameSync(path + '.next', path);
@@ -26,15 +27,20 @@ export function rewriteStatus(claude: FakeClaude, kind: typeof rewrites[number],
     }
     if (kind === 'short read') {
       return open(file, async (handle, size, mtime) => {
-        // The rewritten row can be valid JSON and still be shorter than stat.
-        writeFileSync(path, JSON.stringify(next));
+        const sample = handle.stat.bind(handle);
+        // Shorten the row after the reader has sampled the open handle.
+        const change = vi.spyOn(handle, 'stat').mockImplementationOnce(async () => {
+          const before = await sample({ bigint: true });
+          writeFileSync(path, JSON.stringify(next));
+          return before;
+        });
         try { return await use(handle, size, mtime); }
-        finally { if (remaining > 0) writeFileSync(path, previous); }
+        finally { change.mockRestore(); }
       });
     }
     truncateSync(path, 0);
     try { return await open(file, use); }
-    finally { if (remaining === 0) writeFileSync(path, JSON.stringify(next)); }
+    finally { writeFileSync(path, JSON.stringify(next)); }
   });
   onTestFinished(() => spy.mockRestore());
   return spy;
