@@ -1,6 +1,7 @@
 # Feature: Comment on published HTML in Pages
 
 ## Pages reader
+- [x] Exercise dense text, 5000 rows and deep wrappers before any idle callback. Check late duplicate rejection and geometry after edits.
 - [x] Defer layout of long lists until structural paths match, and share ordinal work across block levels.
 - [x] Prevent initial pageshow from replacing the activation bridge. Reveal the saved part of tall paragraphs.
 - [x] Use the completed index for keyboard traversal and remove the blocking snapshot and its obsolete ceilings.
