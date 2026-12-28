@@ -1,4 +1,4 @@
-import {caretOf,createRange,map,nextNode,rangeRects,rectOf,walkerOf} from './dom.js'
+import {caretOf,createRange,map,nextNode,rangeRects,rectOf,styleOf,walkerOf} from './dom.js'
 
 // A snapshot belongs to one reader root. Only descriptors, never DOM references,
 // cross the boundary into a saved comment.
@@ -23,28 +23,57 @@ export function* ancestors(view,node,next=parent){
   }
 }
 
-const rendered=globalThis.HTMLElement && Function.call.bind(Object.getOwnPropertyDescriptor(HTMLElement.prototype,'innerText').get)
-export function labelOf(node){
-  // Use the original rendered label (including breaks, hidden runs and text
-  // transforms) only after bounding the work, even on a single huge text node.
-  const explicit=node.getAttribute('alt') || node.getAttribute('aria-label') ||
-    (node.localName==='iframe' && node.title)
-  const walker=walkerOf(node.ownerDocument,node,5)
-  let text='', remaining=8192
-  if(walker) for(let i=0;i<2048;i++){
-    const child=nextNode(walker)
-    if(!child){
-      if(rendered && node instanceof HTMLElement) text=rendered(node)
-      break
-    }
-    if(child.nodeType===3){
-      if(text.length<320 && !['style','script'].includes(child.parentElement.localName))
-        text+=child.substringData(0,320-text.length)
-      if((remaining-=child.length)<0) break
+const {HTMLElement}=globalThis
+const rendered=HTMLElement && Function.call.bind(Object.getOwnPropertyDescriptor(HTMLElement.prototype,'innerText').get)
+const normalize=text=>text.replace(/\s+/g,' ').trimStart()
+
+// Never ask the browser for the entire rendered text of a multi-MB root.
+// Stop at the saved prefix, preserving inline words and block boundaries.
+function prefix(node){
+  let text='', left=2048
+  function read(n,depth){
+    if(--left<0 || depth>256 || text.length>256) return
+    if(n.nodeType===3){
+      text=normalize(text+n.substringData(0,8192))
+    }else if(n.nodeType===1){
+      const style=styleOf(n)
+      if(style.display==='none' || style.visibility!=='visible') return
+      const space=n.localName==='br' || !/^(inline|contents)/.test(style.display)
+      if(space) text+=' '
+      for(let c=n.firstChild;c && left>0 && text.length<=256;c=c.nextSibling) read(c,depth+1)
+      if(space) text+=' '
     }
   }
-  return (text || explicit || '').replace(/\s+/g,' ').trim().slice(0,320)
+  read(node,0)
+  return text
 }
+
+// Preserve the native innerText calculation for the original snapshot's
+// entire range, including transforms and hidden descendants. Yield during
+// the size check without delaying a synchronous local gesture.
+export function* label(node,indexing){
+  const walker=walkerOf(node.ownerDocument,node,5)
+  let text='', remaining=500000
+  for(let i=0;walker;i++){
+    const child=nextNode(walker)
+    if(!child){
+      text=rendered && node instanceof HTMLElement ? rendered(node) : node.textContent
+      break
+    }
+    if(i>=4000 || (child.nodeType===3 && (remaining-=child.length)<0)){
+      text=prefix(node)
+      break
+    }
+    if(indexing && i%256===255) yield
+  }
+  const value=text?.trim() || node.getAttribute('alt') || node.getAttribute('aria-label') ||
+    (node.localName==='iframe' && node.title) || ''
+  let result=''
+  for(let i=0;i<value.length && result.length<=256;i+=1024)
+    result=normalize(result+value.slice(i,i+1024))
+  return result.trimEnd().slice(0,256)
+}
+const labelOf=node=>label(node).next().value
 
 export function boxOf(node,origin){
   const {left,top,width,height}=rectOf(node)
@@ -171,9 +200,9 @@ export function roleOf(node,children,root){
     table:'table',blockquote:'quote',pre:'code',input:'input',video:'video',canvas:'img',svg:'img',iframe:'img'}
   if(semantic[tag]) return semantic[tag]
   if(tag!=='div' && !tag.includes('-')) return
-  let own=false, remaining=32
+  let own=false, remaining=4000
   for(let n=node.firstChild;n && remaining--;n=n.nextSibling){
-    if(n.nodeType===3 && n.substringData(0,256).trim()){ own=true; break }
+    if(n.nodeType===3 && /\S/.test(n.data)){ own=true; break }
   }
   if(!own && children.length===1){
     const box=rectOf(node), child=rectOf(children[0])

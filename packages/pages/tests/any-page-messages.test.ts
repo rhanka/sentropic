@@ -137,6 +137,26 @@ test('input and preview use the original clock, events, timers and abort control
   }
 });
 
+test('block labels use the original HTMLElement and keep names on blank content', async t=>{
+  const browser = await chromium.launch(await browserOptions(t));
+  t.after(()=>browser.close());
+  const page = await browser.newPage();
+  page.setDefaultTimeout(1800);
+  await serveReader(page,'labels',{html:'<p>Morning<br>observations</p><p aria-label="Forecast"><br> </p>'});
+  await page.locator('.review-marks').waitFor();
+  const paragraphs = page.frameLocator('.published-page').locator('p');
+  await paragraphs.first().evaluate(()=>Reflect.set(window,'HTMLElement',class {}));
+  await gestures(page,'labels','block',false).open();
+  await page.locator('.review-tools [aria-pressed=true]').waitFor();
+  const labels = [];
+  for (const p of [paragraphs.first(),paragraphs.last()]) {
+    await p.hover();
+    await page.locator('.review-marks rect').waitFor();
+    labels.push(await page.locator('.review-announcement').textContent());
+  }
+  assert.deepEqual(labels,['Paragraphe · Morning observations','Paragraphe · Forecast']);
+});
+
 test('selection messages ignore page JSON, inherited serializers and array mapping', async t=>{
   const browser = await chromium.launch(await browserOptions(t));
   t.after(()=>browser.close());

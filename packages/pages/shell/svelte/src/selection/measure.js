@@ -1,4 +1,4 @@
-import {boxOf,labelOf,pathOf,roleOf,tableGrid} from './blocks.js'
+import {boxOf,label,pathOf,roleOf,tableGrid} from './blocks.js'
 import {rectOf,styleOf} from './dom.js'
 
 export function visible(node){
@@ -18,7 +18,11 @@ export function createView(root){
     positions:new WeakMap(),tables:new WeakMap()}
 }
 
-export function measure(view,node,indexing=false){
+export function measure(view,node){
+  return measurement(view,node,false).next().value
+}
+
+export function* measurement(view,node,indexing){
   const children=(node.shadowRoot||node).children
   const role=roleOf(node,children,view.root)
   if(!role) return
@@ -32,7 +36,7 @@ export function measure(view,node,indexing=false){
   }
   const box=boxOf(node,view.origin)
   if(!box.width || !box.height) return
-  const item={node,role,box,id:node.id,text:labelOf(node),path}
+  const item={node,role,box,id:node.id,text:yield* label(node,indexing),path}
   if(node.localName==='td' || node.localName==='th'){
     const table=node.closest('table')
     if(table && node.cellIndex>=0 && node.parentElement.rowIndex>=0){

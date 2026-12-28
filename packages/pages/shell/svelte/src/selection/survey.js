@@ -1,4 +1,4 @@
-import {createView,measure,visible} from './measure.js'
+import {createView,measurement,visible} from './measure.js'
 import {tableGrid} from './blocks.js'
 
 import {clearTimeout,now,setTimeout} from './dom.js'
@@ -24,7 +24,7 @@ export function* walk(view){
     let item
     if(visible(node)){
       if(node.localName==='table') yield* tableGrid(node,view.tables)
-      item=measure(view,node,true)
+      item=yield* measurement(view,node,true)
       if(item?.role!=='img' && item?.role!=='button' && (node.firstElementChild || node.shadowRoot || node.localName==='slot')) enter(node)
     }
     yield item
