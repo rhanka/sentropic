@@ -1,7 +1,8 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { loadReaderAgent } from './reader-agent-pin.ts';
-import { readerAgentPath, readerAgentTag } from './reader-agent-payload.ts';
+import { readerAgentPath, readerAgentTag, readerSelectionPath } from './reader-agent-payload.ts';
+import { prepareReaderScript } from './reader-script-response.ts';
 import type { IncomingMessage } from 'node:http';
 import { maskEmailHint, type KeyMutex } from '@sentropic/artifacts/server/ports';
 import { projectArtifactHttpOutcome } from '@sentropic/artifacts/http';
@@ -375,7 +376,13 @@ export function createRawRouter(site: string, options: RawOptions & { assets?: s
   if (selection && createHash('sha256').update(selection).digest('hex') !== selectionDigest) {
     throw new Error('Pages selection digest mismatch');
   }
-  const companion = selection && `((pagesParentOrigin)=>{${selection}\n})(${JSON.stringify(site)});`;
+  const agentResponse = agent && prepareReaderScript(Buffer.from(agent));
+  const selectionResponse = selection && prepareReaderScript(
+    Buffer.from(`((pagesParentOrigin)=>{${selection}\n})(${JSON.stringify(site)});`), {
+      'X-Content-Type-Options': 'nosniff',
+      'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'",
+      'Cross-Origin-Resource-Policy': 'same-origin',
+    });
   const scripts = readerLinkScript(site) + (agent ? readerAgentTag : '');
   const document = (route: Route) => route.req.headersDistinct['sec-fetch-dest']?.includes('document');
   // A service worker would outlive the reader grant and could replay cached bytes after
@@ -500,15 +507,8 @@ export function createRawRouter(site: string, options: RawOptions & { assets?: s
         { headers: { 'Content-Type': 'text/html; charset=utf-8' } },
       );
       case 'GET /_reader/bridge.js': return new Response(bridge, { headers: { 'Content-Type': 'text/javascript; charset=utf-8' } });
-      case `GET ${readerAgentPath}`: return agent
-        ? new Response(Buffer.from(agent), { headers: { 'Content-Type': 'text/javascript; charset=utf-8' } }) : notFound();
-      case 'GET /_reader/selection.js': return companion
-        ? new Response(companion, { headers: {
-          'Content-Type': 'text/javascript; charset=utf-8',
-          'X-Content-Type-Options': 'nosniff',
-          'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'",
-          'Cross-Origin-Resource-Policy': 'same-origin',
-        } }) : notFound();
+      case `GET ${readerAgentPath}`: return agentResponse?.(route.req.headers['accept-encoding']) ?? notFound();
+      case `GET ${readerSelectionPath}`: return selectionResponse?.(route.req.headers['accept-encoding']) ?? notFound();
       case 'GET /_reader/nonce': return newNonce();
       case 'POST /_reader/activate': {
         const note: ReaderNote = { pageId: id };
