@@ -1942,60 +1942,22 @@ jobs:
     strategy:
       max-parallel: 27
       fail-fast: false
-      matrix:
-        include:
-          # CI10-S4: longest shards first (measured: app-cluster-mesh ~5.3 min, endpoints 2/3/8 ~4.1 min);
-          # max-parallel equals the matrix size so every shard starts at t0 of the wave.
-          # Retain the app/content qualification in a separate isolated lane.
-          - suite: app-cluster-mesh
-            app_shard: 1
-          - suite: app-cluster-mesh
-            app_shard: 2
-          - suite: endpoints
-            endpoints_shard: 8
-          - suite: endpoints
-            endpoints_shard: 2
-          - suite: endpoints
-            endpoints_shard: 3
-          - suite: endpoints
-            endpoints_shard: 4
-          - suite: endpoints
-            endpoints_shard: 6
-          - suite: endpoints
-            endpoints_shard: 5
-          - suite: endpoints
-            endpoints_shard: 1
-          - suite: endpoints
-            endpoints_shard: 7
-          - suite: unit
-            unit_shard: 1
-          - suite: unit
-            unit_shard: 2
-          - suite: unit
-            unit_shard: 3
-          - suite: unit
-            unit_shard: 4
-          - suite: queue
-          - suite: security
-          # BR70-CI1: foundation data-spine dirs (BR-52 artifact-store / BR-59
-          # object-registry / BR-60 outbox), resolved via the test-api-% pattern.
-          - suite: artifact-store
-          - suite: object-registry
-          - suite: outbox
-          # BR83-EX1: consumer-owned candidate contracts (api/tests/contracts/).
-          - suite: contracts
+      matrix: ${{ fromJSON(needs.changes.outputs.test_matrix) }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Download CI toolbox
+        if: "!startsWith(matrix.suite, 'remote-') && !startsWith(matrix.suite, 'pages-')"
         uses: actions/download-artifact@v7
         with:
           name: api-tool-image
           path: .
       - name: Load CI toolbox
+        if: "!startsWith(matrix.suite, 'remote-') && !startsWith(matrix.suite, 'pages-')"
         run: make load-api-tool ENV=test-ci-api
       - name: Start API test stack
+        if: "!startsWith(matrix.suite, 'remote-') && !startsWith(matrix.suite, 'pages-')"
         run: make up-api-test-ci ENV=test-ci-api
       - name: Test API gateway package version evidence
         if: matrix.suite == 'unit' && matrix.unit_shard == 1
@@ -2004,21 +1966,56 @@ jobs:
         if: matrix.suite == 'app-cluster-mesh'
         run: make test-app-cluster-mesh APP_CLUSTER_MESH_ARGS="--no-file-parallelism --shard=${{ matrix.app_shard }}/2" ENV=test-ci-api
       - name: Test API (${{ matrix.suite }})
-        if: matrix.suite != 'app-cluster-mesh'
+        if: matrix.suite != 'app-cluster-mesh' && !startsWith(matrix.suite, 'remote-') && !startsWith(matrix.suite, 'pages-')
         run: |
           if [ "${{ matrix.suite }}" = "endpoints" ]; then
             make test-api-endpoints API_TEST_WORKERS=1 API_TEST_ARGS="--shard=${{ matrix.endpoints_shard }}/8" ENV=test-ci-api
+          elif [ "${{ matrix.suite }}" = "contracts" ]; then
+            make test-api-contracts ENV=test-ci-api
           elif [ "${{ matrix.suite }}" = "unit" ]; then
             make test-api-unit API_TEST_ARGS="--shard=${{ matrix.unit_shard }}/4" ENV=test-ci-api
           else
             make test-api-${{ matrix.suite }} ENV=test-ci-api
           fi
       - name: Show API logs on failure
-        if: failure()
+        if: failure() && !startsWith(matrix.suite, 'remote-') && !startsWith(matrix.suite, 'pages-')
         run: make logs-api-ci ENV=test-ci-api
       - name: Tear down API test stack
-        if: always()
+        if: always() && !startsWith(matrix.suite, 'remote-') && !startsWith(matrix.suite, 'pages-')
         run: make down-api-ci ENV=test-ci-api
+      - name: Test Remote from the package lock
+        if: matrix.suite == 'remote-locks'
+        run: make -f packages/remote/Makefile test-remote ENV=test-ci-remote
+      - name: Test Remote from the root workspace lock
+        if: matrix.suite == 'remote-locks'
+        run: make -f packages/remote/Makefile test-remote-workspace ENV=test-ci-remote
+      - name: Test Remote with the packed contracts and cluster-mesh candidates
+        if: matrix.suite == 'remote-packed'
+        run: make -f packages/remote/Makefile test-remote-packed ENV=test-ci-remote
+      - name: Check the rendered manifests and the pipeline contracts
+        if: matrix.suite == 'remote-packed'
+        run: make -f packages/remote/Makefile test-remote-manifests test-remote-pipeline ENV=test-ci-remote
+      - name: Witness copy, migration and stores on PostgreSQL (zero skip)
+        if: matrix.suite == 'remote-migration'
+        run: make -f packages/remote/Makefile test-remote-db REMOTE_DB_SHARD=migration ENV=test-ci-remote-migration
+      - name: Witness heartbeat and link question on PostgreSQL (zero skip)
+        if: matrix.suite == 'remote-heartbeat'
+        run: make -f packages/remote/Makefile test-remote-db REMOTE_DB_SHARD=heartbeat ENV=test-ci-remote-heartbeat
+      - name: Drive the Remote screens from source with a real browser
+        if: matrix.suite == 'remote-browser'
+        run: make -f packages/remote/Makefile test-remote-login ENV=test-ci-remote
+      - name: Test Pages from source
+        if: matrix.suite == 'pages-joint'
+        run: make test-pages ENV=test-ci-pages
+      - name: Test Pages on PostgreSQL (two Docker-only skips)
+        if: matrix.suite == 'pages-postgres'
+        run: make -f packages/pages/Makefile test-pages-db ENV=test-ci-pages
+      # Only remote-real needs the pinned Remote image. Keep the full suite available locally.
+      - name: Test the joint program
+        if: matrix.suite == 'pages-joint'
+        run: |
+          make -f apps/joint/Makefile test-joint \
+            SCOPE='$(filter-out apps/joint/tests/remote-real.test.ts,$(wildcard apps/joint/tests/*.test.ts apps/joint/tests/*.spec.ts))' ENV=test-ci-joint
 
   # Only these suites qualify the shipped production image. Source suites may
   # start as soon as their independently built toolbox is available.
@@ -2800,12 +2797,13 @@ jobs:
     permissions:
       contents: read
       packages: write
+      actions: read
     concurrency:
       group: api-image-publication
       cancel-in-progress: false
     # BR92-EX3: the transported builds and the image guards always gate; a skipped
     # test barrier counts only on a tested tree (recorded by changes), a failed never.
-    needs: [changes, build-api-image, build-e2e, api-image-guards, api-tool-qualification, typecheck-lint-api, typecheck-lint-ui, security-sast-sca, test-ui, build-ui-static, test-api-unit-integration, test-api-sut, test-api-ai, test-e2e, e2e-vscode, smoke-idp-screens, test-smoke-restore, security-container, security-iac]
+    needs: [changes, build-api-image, build-e2e, api-image-guards, api-tool-qualification, api-static, typecheck-lint-api, typecheck-lint-ui, security-sast-sca, test-ui, build-ui-static, test-api-unit-integration, test-api-sut, test-api-ai, test-e2e, e2e-vscode, smoke-idp-screens, test-smoke-restore, security-container, security-iac]
     if: >-
       !cancelled() &&
       github.ref == 'refs/heads/main' &&
@@ -2816,6 +2814,7 @@ jobs:
       needs.api-image-guards.result == 'success' &&
       (needs.build-ui-static.result == 'success' || (needs.build-ui-static.result == 'skipped' && needs.changes.outputs.ui != 'true' && needs.changes.outputs.global != 'true')) &&
       (needs.api-tool-qualification.result == 'success' || (needs.api-tool-qualification.result == 'skipped' && needs.changes.outputs.tested_tree == 'true')) &&
+      (needs.api-static.result == 'success' || (needs.api-static.result == 'skipped' && needs.changes.outputs.tested_tree == 'true')) &&
       (needs.typecheck-lint-api.result == 'success' || (needs.typecheck-lint-api.result == 'skipped' && needs.changes.outputs.tested_tree == 'true')) &&
       (needs.typecheck-lint-ui.result == 'success' || (needs.typecheck-lint-ui.result == 'skipped' && needs.changes.outputs.tested_tree == 'true')) &&
       (needs.security-sast-sca.result == 'success' || (needs.security-sast-sca.result == 'skipped' && needs.changes.outputs.tested_tree == 'true')) &&
@@ -2835,6 +2834,22 @@ jobs:
       API_IMAGE_NAME: sentropic-api
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: ci-expected-${{ github.run_id }}-${{ needs.changes.outputs.expected_attempt }}
+          path: tmp/ci-capacity
+      - name: Require every selected source member before publication
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        env:
+          CHANGES: ${{ toJSON(needs.changes.outputs) }}
+        with:
+          script: |
+            const { sourceProblems } = require('./scripts/ci/source-matrices.mjs');
+            const manifest = require('./tmp/ci-capacity/expected.json');
+            const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRunAttempt,
+              { ...context.repo, run_id: context.runId, attempt_number: Number(process.env.GITHUB_RUN_ATTEMPT), per_page: 100 });
+            const problems = sourceProblems(JSON.parse(process.env.CHANGES), manifest, jobs);
+            if (problems.length) core.setFailed(problems.join(', '));
       - name: Download API image artifact
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
@@ -4063,8 +4078,6 @@ jobs:
       - validate-harness
       - validate-local-scheduler
       - validate-live-speech
-      - validate-pages
-      - validate-remote
       - build-api-image
       - api-image-guards
       - build-api-tool-image
@@ -4188,7 +4201,7 @@ jobs:
       validate-chat-ui, validate-cited-source-viewer, validate-cowork-bridge, validate-oauth-verify,
       validate-mcp-auth, validate-mcp-platform, validate-connector-host, validate-auth-hono, validate-auth-client,
       validate-auth-ui, validate-cowork-desktop, validate-contracts, validate-events,
-      validate-chat-core, validate-chat-server, validate-comments, validate-live-speech, validate-pages, validate-remote, validate-skills, validate-flow,
+      validate-chat-core, validate-chat-server, validate-comments, validate-live-speech, validate-skills, validate-flow,
       validate-artifacts, artifacts-qualification, validate-harness, validate-local-scheduler, build-api-image, api-image-guards, build-api-tool-image, api-tool-qualification, api-tool-registry-publish,
       test-api-unit-integration, test-api-sut, test-api-ai, build-ui, build-desktop, test-ui, build-ui-static, test-e2e, e2e-vscode, smoke-idp-screens,
       security-sast-sca, security-code-api, security-code-ui, security-iac, security-container, security-container-e2e, security-container-ui, security-container-api-tool, security-container-api, test-smoke-restore, validate-ci-capacity-metrics,
