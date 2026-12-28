@@ -426,6 +426,8 @@ function publication($, suffix, arrival, displaced) {
     const request = entries.find(entry => entry.name === session + '.want')
     if (!request || request.kind !== 'file' || request.isLink) return false
     if (request.size !== 64 && request.size !== 65) return false
+    const lease = entries.find(entry => entry.name === session + '.lease')
+    if (lease && (lease.kind !== 'file' || lease.isLink || lease.size !== 0)) return false
     // A directory entry cannot identify bytes read by name. Bracket the
     // read with the mod's opaque version and require the same regular file.
     // On first admission its last write must strictly predate arrival. An
@@ -440,7 +442,7 @@ function publication($, suffix, arrival, displaced) {
     const now = await $.clock.now()
     const after = await $.fs.stat(path)
     if (!matches(after) || after.version !== before.version) return false
-    const age = now - request.mtimeMs
+    const age = now - (lease ?? request).mtimeMs
     if (!(age >= -1 && age <= 10_000)) return false
     if (stamp && !(Math.ceil(request.mtimeMs) < stamp.at && stamp.at <= now)) return false
     return { digest: raw.slice(0, 64), notices: raw.endsWith('?'), entries }
