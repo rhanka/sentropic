@@ -140,6 +140,83 @@ const facade = createLlmMeshFacade({
 That migration option is only for pre-ownerScope local records. New enrollment
 always takes ownership from `StartEnrollmentInput.ownerScope`.
 
+## Browser enrollment and direct HTTP
+
+Mesh can enroll and use accounts without installing or starting a provider CLI.
+The owner signs in on the provider site. Mesh stores credentials in its encrypted
+keyring and sends requests directly to the selected provider over HTTPS.
+
+| Account | Approval | What the keyring holds | Direct inference |
+| --- | --- | --- | --- |
+| AGY / Cloud Code | Browser OAuth with PKCE | Access and refresh grant, project | Cloud Code streaming API |
+| Muse Code | Device login | Device grant and serving key | Meta Responses |
+| Mistral Vibe | Browser PKCE with polling | Serving key issued by the Vibe exchange | Mistral Chat Completions |
+| Claude | Authorized application PKCE with manual return | Renewable grant bound to the application and owner | Anthropic Messages |
+
+**Claude requires a dedicated public OAuth client authorized by Anthropic for
+`user:inference`, renewable grants and the manual callback
+`https://platform.claude.com/oauth/code/callback`.** An ordinary
+[Sign in with Claude](https://platform.claude.com/docs/en/manage-claude/oauth-apps/sign-in-with-claude-scopes-tokens-and-claims)
+registration covers identity scopes only. A Claude.ai subscription alone does
+not provide an application registration. The SDK rejects the native Claude Code
+client ID and grants without inference access. No provider CLI, copied credentials,
+client impersonation, alternate account or billable API-key fallback is used.
+Access and billing depend on the provider's agreement for the application.
+Live entitlement has not been verified.
+
+Use the following Node SDK entry for Claude and Vibe. Supply an authenticated
+owner, a stable directory and a persistent 32-byte key from the host's secret
+store. The host UI displays the URL privately and reads the one-time return
+without echo. Keep the URL, return value and key out of logs.
+
+```ts
+import { createDirectAccounts } from '@sentropic/llm-mesh/node';
+
+const shared = { keyringDir, masterKey, ownerScope: authenticatedOwner };
+const claude = createDirectAccounts({ ...shared, provider: 'claude-code', clientId });
+const vibe = createDirectAccounts({ ...shared, provider: 'mistral-vibe' });
+
+const account = await claude.enroll(async ({ url }) => {
+  await ui.showConsentLink(url);
+  return ui.readMasked('code#state');
+});
+const other = await vibe.enroll(async ({ url }) => {
+  await ui.showConsentLink(url);
+});
+
+// After restart, reopen createDirectAccounts with the same settings and saved account IDs.
+const messages = [{ role: 'user', content: 'Reply with OK.' }] as const;
+const answer = await vibe.mesh(other.accountId).generate({ model: 'mistral:mistral-small-2603', messages });
+for await (const event of await claude.mesh(account.accountId).stream({
+  model: 'anthropic:claude-sonnet-5', messages, signal,
+})) {
+  if (event.type === 'content_delta') ui.append(event.data.delta);
+}
+```
+
+Each bound mesh supports `generate` and `stream`. Keep one service per grant to
+serialize renewals. Claude refreshes expired grants on acquisition. Re-enroll
+Vibe if its long-lived key expires or is revoked. The direct path sends
+`User-Agent: @sentropic/llm-mesh` and never retries a failed inference.
+
+The optional mesh executable calls the same SDK. Supply a 32-byte key encoded
+as hex or base64 through the named environment variable. For Claude set
+`SENTROPIC_CLAUDE_OAUTH_CLIENT_ID` to the application's public ID. For Vibe
+replace `claude-code` with `mistral-vibe` and omit the client ID.
+
+```sh
+set -- --provider claude-code --owner-scope "$OWNER" --keyring-dir "$KEYRING" --keyring-key-env MESH_KEY
+llm-mesh-enroll enroll "$@"
+llm-mesh-enroll list "$@"
+llm-mesh-enroll probe "$@" --account "$ACCOUNT_ID"
+```
+
+On enrollment, open the displayed link in a local browser. For Claude,
+return the one-time `code#state` at the hidden prompt within five minutes.
+Vibe polls for consent. Save the returned `accountId`. The probe sends one
+short prompt and prints a receipt without model text. It may renew an expired
+Claude grant, so the keyring must be writable.
+
 ## Enrollment & probe CLI (`llm-mesh-enroll`)
 
 The `llm-mesh-enroll` bin enrolls seat-billed device-flow accounts
@@ -150,8 +227,8 @@ The `llm-mesh-enroll` bin enrolls seat-billed device-flow accounts
 mandatory (32 bytes as 64 hex chars or 44/43-char base64; passphrases
 refused). For `cloud-code`, `--keyring-key-env` is optional when the
 directory uses `.key`; the CLI refuses to create a `.key` next to existing
-encrypted records that lack one. `probe` is strictly read-only in every
-option combination (works on `:ro` mounts without touching directory bytes,
+encrypted records that lack one. For Muse and Cloud Code, `probe` is strictly
+read-only (works on `:ro` mounts without touching directory bytes,
 mode, or mtime) and verifies the stored account provider (and, for
 `cloud-code`, the inner account binding) before any token leaves the
 keyring. For `cloud-code`, probe then sends the stored access token

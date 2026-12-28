@@ -64,9 +64,10 @@
   - [ ] Approve a dedicated authorized account in the browser. Verify that list reports its public id only and that the keyring is encrypted.
   - [ ] Probe that id and issue one streamed SDK request. Verify usage or a sanitized refusal, and no API fallback.
   - [ ] Check wrong owner, revoked access and cancellation. Confirm Muse, Cloud Code and Vibe regression tests.
-- [ ] **Lot 5 — Documentation and publication**
+- [x] **Lot 5 — Documentation and publication**
   - [x] Bump the package to 0.38.22 with release notes and refresh the two workspace locks via Make.
-  - [ ] Update the README and Claude seat spec.
+  - [x] Update the README and Claude seat spec.
+  - [x] Keep `tests/decision-public-surface.test.ts` pinned to the new exact package version.
 - [ ] **Lot 6 — Final validation**
   - [ ] Run `make typecheck-llm-mesh lint-llm-mesh build-llm-mesh test-llm-mesh`. Include `tests/node/mesh-release-invariants.test.ts` and existing account and transport suites.
   - [ ] Check scope, clean test resources and verify no running branch services.
