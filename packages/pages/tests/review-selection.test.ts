@@ -22,10 +22,27 @@ const anchor: ReviewAnchor = {
   kind: 'rect', context: { version:'v1', width:390, height:700, theme:'light', zoom:1 },
   container: { path:'#table', points }, elements:[{ ...cell, share:1, points }],
 };
-import { encodeAnchor } from '@sentropic/design-system-review-core';
+import { encodeAnchor, ReviewFrameHost } from '@sentropic/design-system-review-core';
 const key = (v:string,sel:string) => encodeAnchor({t:'element',v,sel});
 const pick = { type:'pick', serial:1, anchor, box, choices:[], keys:[key('v1','#table')] };
 const parse = (data: unknown, serial: number | null = 1) => parseSelection(JSON.stringify(data),'v1',serial,'rect',390,700);
+
+test('only the current frame, origin and challenge can receive a review port', () => {
+  const frameWindow = {}, targetOrigin = 'https://raw.example.test';
+  const host = new ReviewFrameHost({frameWindow,targetOrigin,release:'v1'});
+  const {protocol,nonce} = host.beginHandshake();
+  const data = {protocol,nonce,kind:'ready'};
+  const ready = {source:frameWindow,origin:targetOrigin,data,portCount:0};
+  for (const forged of [
+    {...ready,source:{}}, {...ready,origin:'https://other.example.test'},
+    {...ready,data:{...data,nonce:'A'.repeat(nonce.length)}}, {...ready,portCount:1},
+    {...ready,data:{...data,body:'forged'}}, {...ready,data:pick},
+  ]) assert.equal(host.handleWindowEvent(forged).outcome,'ignored');
+  assert.equal(host.handleWindowEvent(ready).outcome,'send-bind');
+  assert.equal(host.handleWindowEvent(ready).outcome,'ignored');
+  host.close('session-ended');
+  assert.equal(host.handleWindowEvent(ready).outcome,'ignored');
+});
 
 test('structural hover labels omit table contents and keep names within 40 characters', () => {
   const fr = (s: string) => s;

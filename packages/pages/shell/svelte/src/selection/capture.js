@@ -54,11 +54,10 @@ function hoverRef(item) {
   return ref
 }
 
-export function capture(options, send, signal) {
+export function capture(options, send, signal, listen) {
   const {kind, version, theme, locale} = options
   const drawing = kind === 'rect' || kind === 'lasso'
   const context = () => ({version,theme,width:innerWidth,height:innerHeight,zoom:devicePixelRatio * (visualViewport?.scale || 1)})
-  const listen = (type, fn) => window.addEventListener(type, fn, {capture:true,signal})
   let hover, depth = 0, keyboard = 0
   const point = event => [event.clientX, event.clientY]
   const stop = event => { event.preventDefault(); event.stopImmediatePropagation() }

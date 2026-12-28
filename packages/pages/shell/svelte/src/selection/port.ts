@@ -55,7 +55,7 @@ export function selectionPort(frame: HTMLIFrameElement, targetOrigin: string, ve
   let serial: number | null = null, watch: number | null = null;
   let tool: Tool = 'block';
   port1.onmessage = event => {
-    if (closed || event.ports.length || frame.contentWindow !== target || !frame.isConnected) return;
+    if (!event.isTrusted || closed || event.ports.length || frame.contentWindow !== target || !frame.isConnected) return;
     const result = parseSelection(event.data, version, serial, tool, frame.clientWidth, frame.clientHeight, watch);
     if (!result || (result.type === 'ready') === ready) return;
     if (result.type === 'ready') ready = true;

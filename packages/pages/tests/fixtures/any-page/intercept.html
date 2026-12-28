@@ -1,5 +1,8 @@
 <!doctype html><head><title>Interactive board</title>
 <script>
+  addEventListener('message', event => {
+    if (event.data === 'pages.selection.v1' && event.ports.length) document.body.dataset.receivedPort = 'yes'
+  }, true)
   for (const name of ['pointerdown','pointermove','pointerup','click','touchstart','touchend','keydown']) {
     window.addEventListener(name, event => {
       event.preventDefault()

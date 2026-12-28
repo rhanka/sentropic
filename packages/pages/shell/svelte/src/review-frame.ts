@@ -31,6 +31,7 @@ export function connectReviewFrame(frame: HTMLIFrameElement, { releaseId, target
     timer = setTimeout(timeout, HANDSHAKE_TIMEOUT_MS);
   }, HANDSHAKE_TIMEOUT_MS);
   const receive = (event: MessageEvent) => {
+    if (!event.isTrusted || !frame.isConnected || frame.contentWindow !== frameWindow) return;
     const result = host.handleWindowEvent({ source: event.source, origin: event.origin, data: event.data, portCount: event.ports.length });
     if (result.outcome !== 'send-bind') return;
     clearTimeout(timer);

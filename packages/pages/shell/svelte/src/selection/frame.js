@@ -2,15 +2,31 @@ import {snapshot} from './blocks.js'
 import {brief, capture} from './capture.js'
 import {elementRef} from '../../../../core/src/review/anchor.ts'
 
+// Register during parsing, ahead of the publication's capture handlers. Keep
+// the page's own input untouched until the reader explicitly arms a tool.
+let handlers
+function route(event) {
+  if (!event.isTrusted || !handlers) return
+  // A page cancelling touchstart would prevent the native click on a tap.
+  if (event.type === 'touchstart' || event.type === 'touchend') event.stopImmediatePropagation()
+  handlers[event.type]?.(event)
+}
+for (const type of ['click','keydown','pointerdown','pointermove','pointerup','pointercancel','touchstart','touchend']) {
+  window.addEventListener(type,route,{capture:true,passive:type.startsWith('touch')})
+}
+const post = Function.call.bind(MessagePort.prototype.postMessage)
+const stringify = JSON.stringify
+
 // The parent transfers a private, document-scoped port only after the pinned
 // agent binds. The document never receives comments, old page text or images.
 window.addEventListener('message', function bind(event) {
-  if (event.source !== parent || parent === window || event.data !== 'pages.selection.v1' ||
+  if (!event.isTrusted || event.source !== parent || parent === window || event.data !== 'pages.selection.v1' ||
       event.ports.length !== 1 || event.origin !== pagesParentOrigin) return
-  window.removeEventListener('message',bind)
+  event.stopImmediatePropagation()
+  window.removeEventListener('message',bind,true)
   const [port] = event.ports
   let controller, serial, scheduled = 0, watching = false, nodes = []
-  const send = data => port.postMessage(JSON.stringify(data))
+  const send = data => post(port,stringify(data))
   function refresh() {
     scheduled = 0
     if (!watching) return
@@ -47,8 +63,8 @@ window.addEventListener('message', function bind(event) {
       queue()
     },150)
   })
-  resize.observe(document.body)
-  mutations.observe(document.body,{subtree:true,childList:true,characterData:true,attributes:true})
+  resize.observe(document.documentElement)
+  mutations.observe(document.documentElement,{subtree:true,childList:true,characterData:true,attributes:true})
   window.addEventListener('resize',queue)
   window.addEventListener('scroll',queue,true)
   port.onmessage = ({data}) => {
@@ -61,7 +77,10 @@ window.addEventListener('message', function bind(event) {
       controller?.abort()
       if (data.type === 'arm') {
         controller = new AbortController()
-        capture(data, message=>send({...message,serial:data.serial}),controller.signal)
+        handlers = Object.create(null)
+        controller.signal.addEventListener('abort',()=>{handlers=undefined},{once:true})
+        capture(data, message=>send({...message,serial:data.serial}),controller.signal,
+          (type,fn)=>{handlers[type]=fn})
       }
     } else if (data.type === 'close') {
       controller?.abort()
@@ -76,4 +95,4 @@ window.addEventListener('message', function bind(event) {
     }
   }
   send({type:'ready'})
-})
+},true)
