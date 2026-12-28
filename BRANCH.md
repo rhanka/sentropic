@@ -42,24 +42,25 @@
 - [x] **Lot 0 — Baseline**
   - [x] Read rules, README, TODO, PLAN, enrollment and egress specs. Verify branch, isolated ports and registry versions via harness and Make.
   - [x] Check Muse, Cloud Code and Vibe. Vibe uses Mistral enrollment and direct MistralRuntimeClient.
-- [ ] **Lot 1 — Enrollment**
+- [x] **Lot 1 — Enrollment**
   - [x] Remove subprocess sign-in and storage in provider profiles. Derive a fail-closed inference profile from an authorized public OAuth client ID.
   - [x] Keep one encrypted mesh keyring for Claude and Vibe and reuse their enrollment providers.
   - [x] Bind owner and authorized application to PKCE with a bounded masked return, encrypted persistence and redacted receipt.
-  - [ ] Cover `tests/node/enroll-cli-claude-code.test.ts` and retain the provider and service regression tests.
-- [ ] **Lot 2 — Direct SDK**
+  - [x] Cover `tests/node/enroll-cli-claude-code.test.ts` and retain the provider and service regression tests.
+- [x] **Lot 2 — Direct SDK**
   - [x] Project canonical Messages requests, tools, prior results and reasoning controls.
   - [x] Validate the direct application profile, approved scope and expiry before each direct Messages API request.
   - [x] Validate assistant messages, tool calls, stop reasons and token counts.
   - [x] Decode bounded Messages SSE frames, cancel readers and reject incomplete turns.
   - [x] Support generation and streaming, cancellation and safe errors without an inference subprocess.
   - [x] Cover `tests/transport/claude-direct-runtime-client.test.ts` including cancellation, malformed streams and refusals. Rerun `tests/transport/claude-code-runtime-client.test.ts` with the final suite.
-- [ ] **Lot 3 — Probe**
+- [x] **Lot 3 — Probe**
   - [x] Acquire only the selected owner, provider and account. Bind the same grant profile on refresh and release every reservation.
   - [x] Share the enrollment, owner-filtered list and minimal probe receipt between the two transports.
-  - [ ] Exercise enrollment, restart, list, probe, refresh and wrong owner/provider in `tests/node/enroll-cli-claude-code.test.ts`.
+  - [x] Exercise enrollment, restart, list, probe, refresh and wrong owner/provider in `tests/node/enroll-cli-claude-code.test.ts`.
+  - [x] Exercise Vibe browser login, encrypted restart and HTTP in `tests/node/enroll-cli-mistral-vibe.test.ts`.
 - [ ] **Lot 4 — UAT on pushed revision**
-  - [ ] Verify Vibe browser login and direct HTTP after restart in `tests/node/enroll-cli-mistral-vibe.test.ts`. Retain `tests/enrollment/mistral-vibe.test.ts` and `tests/transport/mistral-runtime-client.test.ts`.
+  - [ ] Verify Vibe browser login and direct HTTP after restart with a dedicated grant.
   - [ ] Approve a dedicated authorized account in the browser. Verify that list reports its public id only and that the keyring is encrypted.
   - [ ] Probe that id and issue one streamed SDK request. Verify usage or a sanitized refusal, and no API fallback.
   - [ ] Check wrong owner, revoked access and cancellation. Confirm Muse, Cloud Code and Vibe regression tests.
