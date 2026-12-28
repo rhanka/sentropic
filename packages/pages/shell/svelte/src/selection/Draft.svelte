@@ -23,8 +23,16 @@
   const text = $derived(describe(anchor,$translate));
   const valid = $derived(validAnchor(anchor,anchor.context.version) && new TextEncoder().encode(encodePin(anchor)).length <= 8192);
   let dialog: HTMLDivElement;
+  let autofocus = $state(false);
+  let editing = $state(false);
   onMount(() => {
     if (confirm) dialog.querySelector<HTMLButtonElement>('.confirm button')?.focus({ preventScroll:true });
+    // Let the overlay and dialog mount before focus asks for their layout.
+    let timer: ReturnType<typeof setTimeout>;
+    const id = requestAnimationFrame(() => {
+      timer = setTimeout(() => { autofocus = confirm || !dialog.contains(document.activeElement); },0);
+    });
+    return () => { cancelAnimationFrame(id); clearTimeout(timer); };
   });
   let busy = $state(false);
   let confirm = $state(untrack(() => pick.anchor.kind === 'block' && matchMedia('(max-width:47.999rem)').matches));
@@ -76,9 +84,9 @@
   <div class="quote">{text}</div>
   {#if anchor.image}
     <Thumbnail image={anchor.image} label={text}/>
-    <details>
+    <details bind:open={editing}>
       <summary>{$translate('Modifier la sélection','Edit selection')}</summary>
-      {#each items as item}
+      {#each editing ? items : [] as item}
         {@const hit = anchor.elements.find(e => e.path === item.path)}
         <label><input type="checkbox" disabled={busy || !where || (!hit && anchor.elements.length >= 32) ||
             (!!hit?.share && !hit.excluded && anchor.elements.filter(e => e.share && !e.excluded).length === 1)} checked={!!hit && !hit.excluded}
@@ -87,7 +95,7 @@
     </details>
   {/if}
   <div class="review-entry">
-    <CommentComposer {author} layout="reply" trapFocus={false} autofocus
+    <CommentComposer {author} layout="reply" trapFocus={false} {autofocus}
       labels={$locale === 'fr' ? REVIEW_LABELS_FR : undefined}
       anchorError={valid ? null : $translate('Réduisez la sélection.','Reduce the selection.')}
       submitLabel={$translate('Publier','Post')} onCancel={back} onSubmit={send}/>
