@@ -135,6 +135,7 @@
     }
   });
   export function drafting() { return !!pick; }
+  export function retained(node: HTMLIFrameElement) { return port?.retained(node); }
   function change(next: Tool) {
     if (!canWrite || pick) return;
     hover = undefined;

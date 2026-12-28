@@ -54,8 +54,13 @@ export function selectionPort(frame: HTMLIFrameElement, targetOrigin: string, ve
   let ready = false, closed = false, counter = 0;
   let serial: number | null = null, watch: number | null = null;
   let tool: Tool = 'block';
+  let probe: { serial: number; finish: (alive: boolean) => void } | undefined;
   port1.onmessage = event => {
     if (!event.isTrusted || closed || event.ports.length || frame.contentWindow !== target || !frame.isConnected) return;
+    if (probe && event.data === JSON.stringify({type:'alive',serial:probe.serial})) {
+      probe.finish(true);
+      return;
+    }
     const result = parseSelection(event.data, version, serial, tool, frame.clientWidth, frame.clientHeight, watch);
     if (!result || (result.type === 'ready') === ready) return;
     if (result.type === 'ready') ready = true;
@@ -68,6 +73,23 @@ export function selectionPort(frame: HTMLIFrameElement, targetOrigin: string, ve
     port1.postMessage({ type: 'stop' });
   }
   return {
+    // A true navigation cannot answer on the preceding document's private
+    // channel. Never transfer a second port on the strength of this probe.
+    retained(node: HTMLIFrameElement) {
+      if (closed || !ready || node !== frame || frame.contentWindow !== target) return false;
+      probe?.finish(false);
+      return new Promise<boolean>(resolve => {
+        const serial = ++counter;
+        const timer = setTimeout(() => finish(false), 100);
+        function finish(alive: boolean) {
+          clearTimeout(timer);
+          probe = undefined;
+          resolve(alive);
+        }
+        probe = {serial,finish};
+        port1.postMessage({type:'probe',serial});
+      });
+    },
     arm(kind: Tool, locale: string) {
       if (!ready || closed) return;
       tool = kind;
@@ -81,6 +103,7 @@ export function selectionPort(frame: HTMLIFrameElement, targetOrigin: string, ve
     },
     reveal(index: number) { port1.postMessage({type:'reveal',index}); },
     close() {
+      probe?.finish(false);
       closed = true;
       port1.postMessage({type:'close'});
       port1.close();
