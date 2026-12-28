@@ -10,7 +10,7 @@ export function submitTouch(node: HTMLElement) {
   node.addEventListener('touchstart',event=>{
     cancel();
     if (!event.isTrusted || event.touches.length !== 1 || !(event.target instanceof Element)) return;
-    const button = event.target.closest<HTMLButtonElement>('.review-entry .st-review-composer__send button:enabled');
+    const button = event.target.closest<HTMLButtonElement>('.st-review-composer__send button:enabled');
     if (button) press = {button,start:event.touches[0],time:event.timeStamp};
   },{passive:true,signal});
   node.addEventListener('touchcancel',cancel,{signal});
