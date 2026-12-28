@@ -303,7 +303,70 @@ function onResponseFinish(t: TestContext, watch: (socket: Socket, status: number
 for (const [status, chunked, mib] of [
   [403, false, 64], [403, true, 64], [421, false, 2], [400, false, 2], [404, false, 2], [404, true, 2]
 ] as const) {
+  test(`${status} has a ${mib} MiB wire budget for a ${chunked ? 'chunked' : 'fixed'} upload`, async t => {
+    await uploadHost(t);
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    let peer: Socket;
+    onResponseFinish(t, socket => { if (socket.localPort === port) peer = socket; });
+    const block = Buffer.alloc(64 * 1024);
+    if (chunked) {
+      // 65,528 bytes of payload and eight of chunk framing in each 64 KiB.
+      block.write('fff8\r\n');
+      block.write('\r\n', block.length - 2);
+    }
+    const path = status === 404 ? probePath : '/unread';
+    const name = status === 421 ? 'unknown.test' : status === 403 ? 'one.test' : 'two.test';
+    const headers = chunked ? 'Transfer-Encoding: chunked' : 'Content-Length: 100000000';
+    const upload = await unfinished(t, path, headers + (status === 400 ? '\r\nConnection: Host' : ''),
+      chunked ? '1\r\nx\r\n' : 'x', name);
+    const { socket } = upload;
+    assert.ok(upload.reply.startsWith('HTTP/1.1 ' + status));
+    const server = peer!;
+    const limit = mib * 1024 * 1024;
+    const threshold = server.bytesRead + limit;
+    for (let sent = 0; sent < limit - block.length; sent += block.length) {
+      if (!socket.write(block)) await once(socket, 'drain');
+    }
+    assert.equal(socket.readableEnded, false);
+    socket.write(block.subarray(0, -1));
+    while (server.bytesRead < threshold - 1 && !server.destroyed) await once(server, 'data');
+    assert.equal(server.bytesRead, threshold - 1);
+    assert.equal(server.destroyed, false);
+    const closed = new Promise<void>(resolve => socket.once('close', () => resolve()));
+    socket.on('error', (error: NodeJS.ErrnoException) => assert.ok(['EPIPE', 'ECONNRESET'].includes(error.code!)));
+    const crossing = once(server, 'data');
+    socket.write(block.subarray(-1));
+    await crossing;
+    assert.equal(server.bytesRead, threshold);
+    assert.ok(server.destroyed, 'connection still open at the wire limit');
+    await closed;
+  });
 }
+
+test('completed uploads reuse the connection and a truncated refusal stays incomplete', { timeout: 2000 }, async t => {
+  await uploadHost(t);
+  const agent = new Agent({ keepAlive: true, maxSockets: 1 });
+  t.after(() => agent.destroy());
+  const options = { host: '127.0.0.1', port, agent, method: 'POST', headers: { Host: 'two.test', 'Content-Length': 4 } };
+  for (const reused of [false, true]) {
+    const client = request({ ...options, path: '/complete' });
+    client.end('body');
+    const [reply] = await once(client, 'response');
+    reply.resume();
+    await once(reply, 'end');
+    assert.equal(reply.statusCode, 200);
+    assert.equal(client.reusedSocket, reused);
+  }
+  for (const path of ['/partial', '/partial-chunked']) {
+    const client = request({ ...options, path });
+    client.write('x');
+    const [reply] = await once(client, 'response');
+    assert.equal(reply.statusCode, 403);
+    reply.resume();
+    await assert.rejects(once(reply, 'end'), { code: 'ECONNRESET' });
+    assert.equal(reply.complete, false);
+  }
+});
 
 function pair(entry: Entry) {
   return parseConfig(JSON.stringify({ ...file, modules: [slot, { ...second, use: 'other' }] }),
@@ -337,6 +400,41 @@ async function unfinished(t: TestContext, path: string, headers = 'Content-Lengt
   socket.off('error', head.reject);
   return { socket, get reply() { return reply; } };
 }
+
+for (const status of [200, 302]) {
+  test(`an early ${status} keeps its promised connection for the next request`, async t => {
+    await localHost(t, new Hono().post('/redirect', c => c.redirect('/x')));
+    const agent = new Agent({ keepAlive: true, maxSockets: 1 });
+    t.after(() => agent.destroy());
+    const options = { host: '127.0.0.1', port, agent };
+    const client = request({ ...options, method: 'POST', path: status === 200 ? '/api/v1/kill' : '/redirect',
+      headers: { Host: status === 200 ? 'one.test' : 'two.test', 'Content-Length': 2 } });
+    client.write('x');
+    const [reply] = await once(client, 'response');
+    reply.resume();
+    await once(reply, 'end');
+    assert.equal(reply.statusCode, status);
+    assert.equal(reply.headers.connection, 'keep-alive');
+    client.end('y');
+    await once(client, 'close');
+    const next = request({ ...options, path: '/x', headers: { Host: 'one.test' } });
+    next.end();
+    const [again] = await once(next, 'response');
+    again.resume();
+    await once(again, 'end');
+    assert.equal(again.statusCode, 200);
+    assert.ok(next.reusedSocket);
+  });
+}
+
+test('an early success with Connection: close uses the normal Node close', async t => {
+  await nativeHost(t, ({ outgoing }) => outgoing.writeHead(204, { Connection: 'close' }).end());
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const upload = await unfinished(t, '/');
+  assert.match(upload.reply, /^HTTP\/1.1 204/);
+  await wire('one.test');
+  assert.ok(upload.socket.readableEnded);
+});
 
 function nativeHost(t: TestContext, send: (bindings: HttpBindings) => unknown) {
   return localHost(t, new Hono().post('*', async c => {
