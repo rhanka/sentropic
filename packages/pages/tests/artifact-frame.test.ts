@@ -363,6 +363,7 @@ async function openCommentsProbe(t: TestContext, options: {
   commentsEnabled?: boolean;
   canComment?: boolean;
   selection?: boolean;
+  hasTouch?: boolean;
   tall?: boolean;
   viewport?: { width: number; height: number };
   pageTitle?: string;
@@ -403,7 +404,7 @@ async function openCommentsProbe(t: TestContext, options: {
     // Each probe supersedes the last fixture in the same test.
     for (const context of browser.contexts()) await context.close();
   }
-  const page = await browser.newPage({ locale: 'fr-CA', viewport: options.viewport });
+  const page = await browser.newPage({ locale: 'fr-CA', viewport: options.viewport, hasTouch: options.hasTouch });
   if (options.viewport) await page.setViewportSize(options.viewport);
   page.setDefaultTimeout(8000);
   const shell = createShell(site, rawBase, 'v0');
@@ -1467,6 +1468,68 @@ test('a drawn column survives resize and reload, then loses its shape when a row
   await page.locator('details summary').click();
   await page.locator('details canvas').waitFor();
   assert.deepEqual(errors, []);
+});
+
+test('phone hover places the label below the first heading and above the next paragraph', async t => {
+  const { page } = await openCommentsProbe(t, {
+    anchor: 'aid', lifecycle: 'open', selection: true, viewport: { width: 390, height: 844 },
+  });
+  await page.locator('button.st-review-pin').waitFor();
+  await addFromBar(page);
+  const frame = page.frameLocator('.published-page');
+  for (const text of ['Published page', 'Intro paragraph']) {
+    const block = frame.getByText(text);
+    await block.hover();
+    const label = page.locator('.review-marks text').filter({ hasText: text });
+    const box = await block.boundingBox();
+    const tag = await label.evaluate(node => {
+      const { top, bottom } = node.getBoundingClientRect();
+      const stroke = parseFloat(getComputedStyle(node).strokeWidth) / 2;
+      return { top: top - stroke, bottom: bottom + stroke };
+    });
+    assert.ok(box);
+    if (text === 'Published page') assert.ok(tag.top >= box.y + box.height);
+    else assert.ok(tag.bottom <= box.y);
+  }
+});
+
+test('phone confirmation reserves one line for Commenter and only shows the shortcut with a fine pointer', async t => {
+  for (const hasTouch of [true, false]) {
+    const { page } = await openCommentsProbe(t, {
+      anchor: 'aid', lifecycle: 'open', selection: true, hasTouch, viewport: { width: 390, height: 844 },
+    });
+    await page.locator('button.st-review-pin').waitFor();
+    await addFromBar(page);
+    const heading = page.frameLocator('.published-page').locator('h1');
+    await heading.evaluate(node => {
+      node.textContent = 'Pages et h2a — exiger ou non la clé d’accès pour Pages et le client h2a sur téléphone';
+    });
+    const press = hasTouch ? 'tap' : 'click';
+    await heading[press]();
+    const confirm = page.getByRole('button', { name: 'Commenter', exact: true });
+    await confirm.waitFor();
+    await page.evaluate(() => document.fonts.ready);
+    const naturalWidth = (await confirm.boundingBox())!.width;
+    for (const width of [320, 360, 430, 390]) {
+      await page.setViewportSize({ width, height: 844 });
+      const layout = await confirm.evaluate(button => {
+        const range = document.createRange();
+        range.selectNodeContents(button);
+        const name = button.previousElementSibling!;
+        const { width, right } = button.getBoundingClientRect();
+        return { lines: range.getClientRects().length, width, fits: right <= innerWidth,
+          clipped: name.scrollHeight > name.clientHeight,
+          visibleLines: name.clientHeight / parseFloat(getComputedStyle(name).lineHeight) };
+      });
+      assert.equal(layout.lines, 1);
+      assert.equal(layout.width, naturalWidth);
+      assert.equal(layout.visibleLines, 2);
+      assert.ok(layout.fits && layout.clipped, JSON.stringify(layout));
+    }
+    await confirm[press]();
+    await page.getByRole('textbox').waitFor();
+    assert.equal(await page.getByText('Ctrl + Entrée', { exact: true }).isVisible(), !hasTouch);
+  }
 });
 
 test('phone selection keeps a compact sheet until confirmation and supports repeated taps', async t => {

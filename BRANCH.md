@@ -44,9 +44,11 @@
   - `packages/remote/src/ui/chat/**`
   - `packages/remote/tests/chat-*.test.ts`
   - `packages/remote/tests/fixtures/ui/conversation.ts`
-  - `packages/pages/**` (BR02-EX5, inherited only except BR02-EX8)
+  - `packages/pages/**` (BR02-EX5, inherited only except BR02-EX8 and BR02-EX10)
   - `packages/pages/shell/svelte/src/style.css` (BR02-EX8)
-  - `packages/pages/shell/svelte/src/selection/review.css` (BR02-EX8)
+  - `packages/pages/shell/svelte/src/selection/review.css` (BR02-EX8/10)
+  - `packages/pages/shell/svelte/src/selection/Overlay.svelte` (BR02-EX10)
+  - `packages/pages/tests/artifact-frame.test.ts` (BR02-EX10)
   - `packages/pages/shell/svelte/src/selection/Panel.svelte` (BR02-EX8)
   - `packages/pages/tests/shell-font.test.ts` (BR02-EX8)
   - `apps/joint/tests/image/fixtures/slow-downloads.ts` (BR02-EX5, inherited only)
@@ -58,6 +60,7 @@
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
   - `api/drizzle/*.sql`, `.github/workflows/**`
 - **Exception process**:
+  - [x] BR02-EX10. Fix phone comment layout in pages-phone on fix/pages-phone-comment. Keep table labels, block choices and drawing intact. Revert the overlay, CSS and browser regression together.
   - [x] BR02-EX9. Use the published 0.75.2 controls for Remote and the Chat UI pane tests. Keep Pages on its own pin. Revert the lock, packaging and digest changes together to roll back.
   - [x] BR02-EX8. The owner requested the bundled font across Pages. Bind the shell tokens and native controls without changing published frames. Revert the shell styles and font test together to roll back.
   - [x] BR02-EX7. The owner requested the approved list gesture after a stop lifted elsewhere. Keep the stop protocol and assertions intact. Revert the test change with this exception to roll back.
@@ -75,6 +78,7 @@
   - [x] Record BR02-EXn with rationale, impact and rollback before expanding scope.
 
 ## Feedback Loop
+- [x] Verify the confirmation bar in French and English at 320, 360, 390 and 430 px, label clearance, and mouse and touch posting at 390 px on ENV=test-pages-phone.
 - [x] Bind Pages headings and controls to the bundled face. Check rendered fonts and text bounds in Pages and Remote at 390 and 1440 px, keeping published documents independent.
 - [x] Keep the return link's keyboard focus square after enrolment expires. Use the primary text colour for selected model and effort options on dark surfaces.
 - [x] Inset the failed sign-out message and make room for the recovery instructions below the empty list on phones.

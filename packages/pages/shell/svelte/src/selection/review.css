@@ -80,6 +80,9 @@
 .reader-review .review-entry textarea.st-review-composer__textarea {min-height:5.25rem; max-height:20vh; resize:vertical}
 .review-entry .st-review-composer__send {grid-area:3/3; --st-tooltip-clampShift:-10px; --st-component-control-hoverBackground:var(--ink)}
 .review-entry > span {grid-area:3/1}
+@media (pointer:coarse) {
+  .review-entry > span {display:none}
+}
 .review-entry > button {grid-area:3/2}
 .review-entry .st-review-composer__send button {background:var(--ink); color:var(--st-semantic-action-primaryText); border-color:transparent}
 .review-marks {position:absolute; inset:0; width:100%; height:100%; pointer-events:none}
@@ -125,5 +128,10 @@
 /* Pins have their own pointer targets. Do not let them steal a drawing stroke. */
 .reader-review.choosing .st-review-layer__frame-svg {visibility:hidden}
 .review-draft > canvas {margin:8px 14px 0}
-.review-draft .confirm {display:flex; align-items:center; justify-content:space-between; gap:8px; padding:8px 14px}
+.review-draft .confirm {display:flex; align-items:center; gap:8px; padding:8px 14px}
+.review-draft .confirm > span {
+  flex:1; min-width:0; overflow:hidden;
+  display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; line-clamp:2;
+}
+.review-draft .confirm > button {flex:none; white-space:nowrap}
 .review-widen {pointer-events:auto; cursor:zoom-out; background:none; border:0; width:100%; height:100%}
