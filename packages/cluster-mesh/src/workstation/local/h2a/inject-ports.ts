@@ -512,7 +512,23 @@ export interface FocusAnchorEntryPort {
 }
 
 export interface FocusArtifactCheckPort {
-  checkFocusArtifact(artifact: unknown, options?: unknown): any;
+  checkFocusArtifact(artifact: unknown, options?: {
+    readonly imageBaseDir?: string;
+    readonly previousManifest?: unknown;
+  }): { readonly warnings?: readonly string[] } & (
+    | {
+        readonly ok: true;
+        readonly documentType: "decision" | "report";
+        readonly schemaId: string;
+        readonly bindingName: string;
+        readonly documentDigest: string;
+        readonly bytes: number;
+        readonly anchors: readonly FocusAnchorEntryPort[];
+        readonly retiredRefs: readonly string[];
+        readonly revisionSeq: number;
+      }
+    | { readonly ok: false; readonly issues: readonly { path: string; code: string; message: string }[] }
+  );
 }
 
 export type FocusEditingSnapshotPort = Record<string, any>;
