@@ -195,7 +195,8 @@ it('off stops every shared session under an older agent and latches serving with
   const signal = JSON.parse(readFileSync(resolveShareRevocationSignalPath(box), 'utf8')) as Record<string, unknown>;
   expect(signal).toMatchObject({ t: 'revoke', sys: 'sig', all: true });
   expect(signal).not.toHaveProperty('sid');
-  expect(existsSync(resolveShareServingStatePath(box.root))).toBe(true);
+  expect(JSON.parse(readFileSync(resolveShareServingStatePath(box.root), 'utf8')))
+    .toMatchObject({ version: 1, serving: false });
 });
 
 it('off under an older agent does not latch serving when the agent acks the all signal', async () => {
