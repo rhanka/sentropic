@@ -232,3 +232,67 @@ test('aborting a mesh upload releases the body reader and its large upload slot'
   assert.equal(next.status, 201, next.body);
 });
 
+test('two services sharing a host, reader key and storage isolate sessions and single-use tickets', async (t) => {
+  const idp = await startFakeIdp(t, site);
+  const s3Fetch = storage();
+  const start = (key: string) => {
+    const service = createPagesService(parsePagesOptions({ ...env, OIDC_ISSUER: idp.issuer, SESSION_ENCRYPTION_KEY: key }), { s3Fetch });
+    t.after(() => service.close());
+    return listen(t, service.handler);
+  };
+  const a = await start(env.SESSION_ENCRYPTION_KEY), b = await start('03'.repeat(32));
+  const session = await signIn(a, idp.authorize);
+  const headers = { ...sameOrigin(site), Cookie: session };
+  assert.equal((await a('/auth/me', { headers })).status, 200);
+  assert.equal((await b('/auth/me', { headers })).status, 401);
+  const published = await a('/upload/publish?title=Test', {
+    method: 'POST', headers: { ...headers, 'Content-Type': 'text/html' }, body: testHtml,
+  });
+  assert.equal(published.status, 201, published.body);
+  const { artifactId } = JSON.parse(published.body);
+  const { post, releaseId, host } = await readPublishedPage(a, session, artifactId, { grantConsent: true, documentStatus: 403 });
+  const targetOrigin = 'https://' + host;
+  const nonce = await a('/_reader/nonce', { host });
+  const ticket = await post('/reader-activation', {
+    artifactId, releaseId, targetOrigin, channel: 'stable', nonce: JSON.parse(nonce.body).nonce,
+  });
+  assert.equal(ticket.status, 200);
+  const redeem = (call: typeof a) => call('/_reader/activate', {
+    host, method: 'POST', headers: { ...sameOrigin(targetOrigin), Cookie: cookie(nonce.headers, nonceName),
+      'Content-Type': 'application/json', 'X-Artifact-Activation': '1' }, body: ticket.body,
+  });
+  assert.equal((await redeem(b)).status, 404);
+  assert.equal((await redeem(a)).status, 204);
+  assert.equal((await redeem(a)).status, 404);
+});
+
+test('standalone still routes a second request on an active socket during server.close', { timeout: 5000 }, async (t) => {
+  const s3 = storage();
+  let entered!: () => void, release!: () => void;
+  const started = new Promise<void>(resolve => { entered = resolve; });
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const server = createPagesServer({ env: { ...env }, s3Fetch: async (input, init) => {
+    entered();
+    await gate;
+    return s3(input, init);
+  } }).listen(0, '127.0.0.1');
+  t.after(() => { release(); server.close(); server.closeAllConnections(); });
+  await once(server, 'listening');
+  const address = server.address();
+  assert.ok(address && typeof address !== 'string');
+  const socket = connect(address.port, '127.0.0.1');
+  t.after(() => { socket.destroy(); });
+  let data = '';
+  socket.setEncoding('utf8').on('data', chunk => { data += chunk; });
+  const ended = once(socket, 'end');
+  socket.write('GET /readyz HTTP/1.1\r\nHost: ' + rawBase + '\r\n\r\n');
+  await started;
+  server.close();
+  const received = once(server, 'request');
+  socket.write('GET /healthz HTTP/1.1\r\nHost: ' + rawBase + '\r\nConnection: close\r\n\r\n');
+  await received;
+  release();
+  await ended;
+  assert.equal(data.match(/HTTP\/1\.1 200/g)?.length, 2);
+  assert.match(data, /"status":"ok"/);
+});
