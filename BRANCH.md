@@ -46,13 +46,13 @@
   - [x] Bind the selected workspace and owner to an isolated profile with encrypted persistence.
   - [x] Expose library enrollment and the CLI with a redacted receipt.
   - [x] Cover enrollment and refusals in `tests/node/enroll-cli-claude-code.test.ts`. Retain `tests/enrollment/claude-code.test.ts` and `tests/service/local-account-transport-service-claude.test.ts`.
-- [ ] **Lot 2 — Direct SDK**
+- [x] **Lot 2 — Direct SDK**
   - [x] Project canonical Messages requests, tools, prior results and reasoning controls.
   - [x] Validate Claude Console access before each direct Messages API request.
   - [x] Validate assistant messages, tool calls, stop reasons and token counts.
   - [x] Decode bounded Messages SSE frames, cancel readers and reject incomplete turns.
   - [x] Support generation and streaming, cancellation and safe errors without an inference subprocess.
-  - [ ] Cover `tests/transport/claude-direct-runtime-client.test.ts` and rerun `tests/transport/claude-code-runtime-client.test.ts`.
+  - [x] Cover `tests/transport/claude-direct-runtime-client.test.ts` including cancellation, malformed streams and refusals. Rerun `tests/transport/claude-code-runtime-client.test.ts` with the final suite.
 - [ ] **Lot 3 — Probe**
   - [ ] Acquire only the selected owner and account. Emit a minimal receipt with no response text.
   - [ ] Exercise enrollment, restart, list, probe, refresh and wrong owner/provider in `tests/node/enroll-cli-claude-code.test.ts`.
