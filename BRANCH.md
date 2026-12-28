@@ -53,9 +53,9 @@
   - [x] Decode bounded Messages SSE frames, cancel readers and reject incomplete turns.
   - [x] Support generation and streaming, cancellation and safe errors without an inference subprocess.
   - [x] Cover `tests/transport/claude-direct-runtime-client.test.ts` including cancellation, malformed streams and refusals. Rerun `tests/transport/claude-code-runtime-client.test.ts` with the final suite.
-- [ ] **Lot 3 — Probe**
+- [x] **Lot 3 — Probe**
   - [x] Acquire only the selected owner, workspace and account. Emit a minimal receipt with no response text.
-  - [ ] Exercise enrollment, restart, list, probe, refresh and wrong owner/provider in `tests/node/enroll-cli-claude-code.test.ts`.
+  - [x] Exercise enrollment, restart, list, probe, refresh and wrong owner/provider in `tests/node/enroll-cli-claude-code.test.ts`.
 - [ ] **Lot 4 — UAT on pushed revision**
   - [ ] Approve a dedicated authorized account in the browser. Verify that list reports its public id only and that the keyring is encrypted.
   - [ ] Probe that id and issue one streamed SDK request. Verify usage or a sanitized refusal, and no API fallback.
