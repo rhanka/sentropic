@@ -2857,7 +2857,7 @@ jobs:
             const { publicationProblems } = await import(pathToFileURL(process.env.GITHUB_WORKSPACE + '/scripts/ci/source-matrices.mjs'));
             const manifest = JSON.parse(require('node:fs').readFileSync('tmp/ci-capacity/expected.json', 'utf8'));
             const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRunAttempt,
-              { ...context.repo, run_id: context.runId, attempt_number: Number(process.env.GITHUB_RUN_ATTEMPT), per_page: 100 });
+              { ...context.repo, run_id: context.runId, attempt_number: Number(process.env.GITHUB_RUN_ATTEMPT), per_page: 30 });
             const problems = publicationProblems(JSON.parse(process.env.CHANGES), manifest, jobs,
               { runId: context.runId, headSha: context.sha, attempt: process.env.GITHUB_RUN_ATTEMPT });
             if (problems.length) core.setFailed(problems.join(', '));

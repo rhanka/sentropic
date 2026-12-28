@@ -1236,6 +1236,20 @@ export interface LocalRepoBinding {
   readonly workspaceId: string; readonly repoWorkspaceId: string; readonly localCloneKey: string; readonly legacyWorkspaceId: string;
   readonly gitCommonDir: string; readonly repoMainRoot: string; readonly targetReal: string; readonly isLinkedWorktree: boolean; readonly worktreeName: string;
 }
+/** Effective root ids from the pinned `Rewritten-From` log output: exactly one value of 40
+ * or 64 lowercase hex digits stands in for the commit's own id, anything else keeps the own id;
+ * then dedupe, sort. This mirrors `parseRootCommits` in
+ * `enrolment-client/durable-workspace-id.ts` instead of importing it: this module's boundary
+ * (see header) limits imports to `node:*` and the terminal module so the vendored copy can
+ * share it. The mirrored rule is pinned by the rewritten-root-identity tests. */
+function effectiveRootCommits(raw: string): string[] {
+  const effective = raw.split(/\r?\n/).map((line) => {
+    const [, own = "", trailer = ""] = /^([0-9a-f]{64}|[0-9a-f]{40})(?: (.*))?$/.exec(line.trim()) ?? [];
+    const old = trailer.trim();
+    return own && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(old) ? old : own;
+  }).filter(Boolean);
+  return [...new Set(effective)].sort();
+}
 /** Additive local repository binding (clone key, durable repo/worktree ids, legacy path id). */
 export function resolveLocalRepoBinding(targetPath: string, machineId: string, env: Readonly<Record<string, string | undefined>> = process.env, onFailure?: (detail: string) => void): LocalRepoBinding | undefined {
   const targetReal = machineId ? safeRealpath(targetPath) : undefined;
@@ -1247,9 +1261,9 @@ export function resolveLocalRepoBinding(targetPath: string, machineId: string, e
     return undefined;
   };
   const rev = gitOut(["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir", "--absolute-git-dir"]);
-  const rootsRaw = rev ? gitOut(["rev-list", "--max-parents=0", "HEAD"]) : undefined;
+  const rootsRaw = rev ? gitOut(["-c", "trailer.separators=:", "log", "--encoding=UTF-8", "--no-show-signature", "--no-color", "--max-parents=0", "--format=%H %(trailers:key=Rewritten-From,valueonly,separator=%x2C)", "HEAD"]) : undefined;
   const revLines = rev ? rev.replace(/\r?\n$/, "").split(/\r?\n/) : [], [topRaw, commonRaw, gitRaw] = revLines;
-  const roots = rootsRaw ? [...new Set(rootsRaw.split(/\r?\n/).map((s) => s.trim()).filter(Boolean))].sort() : [];
+  const roots = rootsRaw ? effectiveRootCommits(rootsRaw) : [];
   const absReal = (p?: string) => (p && isAbsolute(p) ? safeRealpath(p) : undefined);
   const gitCommonDir = revLines.length === 3 && topRaw && roots.length > 0 ? absReal(commonRaw) : undefined, gitDirReal = gitCommonDir ? absReal(gitRaw) : undefined;
   const isLinkedWorktree = gitDirReal !== gitCommonDir, worktreeName = isLinkedWorktree && gitDirReal ? basename(gitDirReal) : "", rootSha = roots.join(",");

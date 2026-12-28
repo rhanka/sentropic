@@ -5,6 +5,16 @@
 - Require Engram `>=0.38.0 <0.39.0` and pin Engram 0.38.0 in development. Earlier Engram releases keep the former contract digests and the former `graphify` command.
 - Workstation memory stores written under the former name keep their old digests: this release does not rewrite them, and it refuses a store whose recorded contract digest is the former one. Rebuild the memory store under this release before use. Backups written under the former name keep the former digests too, so a restored backup must be rebuilt as well.
 
+## 0.55.10
+
+- Refuse `on` and `autostart` while a Remote agent too old to read the current share list is running. A running agent now advertises the highest share list version it reads (`reads: 5`) in `.runner.lock`. `off <session>` under such an agent is never refused: it stops every shared session, in a version 1 empty share list the older agent can read, and says so. `down` and `kill` are unchanged.
+- Keep a repository's durable workspace id under hostile git settings and on SHA-256 repositories: the root-commit read pins `trailer.separators=:` for that one command, 64-digit commit ids are kept whole, and a 64-digit `Rewritten-From:` value replaces the own id like a 40-digit one.
+- Keep a repository's durable workspace id after its history is rewritten: a root commit whose message ends with exactly one `Rewritten-From: <old commit id>` line counts as the old id. The read also pins `--encoding=UTF-8`.
+- Stop sending a withdrawn session's title, label, state and presence: the catalogue rechecks shares when a coalesced update leaves, while a list waits for credit, and before each remaining part of a list already started (the started list ends without that row).
+- Refuse a key whose share is withdrawn during its input-log flush instead of typing it; the log entry settles as refused.
+- Decide a withdrawn share by an unlocked read, without the lock's disk flush, so the withdrawal notice is no longer delayed by two flushes; an allowed effect still takes the lock.
+- Send each open channel its withdrawal notice before the client cuts its own link on a disabled stop.
+
 ## 0.55.9
 
 - Rename leftover identifiers to Engram. No behaviour change.

@@ -1283,9 +1283,15 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
       return;
     }
 
+    // Reserve uncertain on disk (fsynced) BEFORE the last share and
+    // authority checks: a withdrawal that commits during this flush is
+    // then seen by those checks, which run in the same turn as the write.
+    // A key refused below settles the reserved entry as refused.
+    log.reserve(rec.epoch, rec.inSeq);
+
     // 6. Kill switch then exclusion (refusal stored).
     if (isKilled()) {
-      log.recordRefusal(rec.epoch, rec.inSeq, "killed");
+      log.settle(rec.epoch, rec.inSeq, "refused", "killed");
       sendTermInAck(chState, rec.inSeq, "refused", "killed");
       return;
     }
@@ -1296,7 +1302,7 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
     );
     if (!shareRes.allowed) {
       const reason = shareRes.reason === "excluded" ? "excluded" : shareRes.reason;
-      log.recordRefusal(rec.epoch, rec.inSeq, reason);
+      log.settle(rec.epoch, rec.inSeq, "refused", reason);
       sendTermInAck(chState, rec.inSeq, "refused", reason);
       return;
     }
@@ -1305,7 +1311,7 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
     //    per-lease deadline. Both in the same synchronous turn as the write,
     //    AFTER the queue hop that may have outlived either.
     if (authorityExpired()) {
-      log.recordRefusal(rec.epoch, rec.inSeq, "clock-uncertain");
+      log.settle(rec.epoch, rec.inSeq, "refused", "clock-uncertain");
       sendTermInAck(chState, rec.inSeq, "refused", "clock-uncertain");
       audit("terminal-input", chState.ch, chState.sid, { result: "refused", reason: "authority-expired" });
       return;
@@ -1315,7 +1321,7 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
     //    synchronous turn as the write, AFTER the queue hop that may have
     //    outlived it. Zero bytes on the PTY once the lease has expired.
     if (leaseExpired(lease)) {
-      log.recordRefusal(rec.epoch, rec.inSeq, "lease-expired");
+      log.settle(rec.epoch, rec.inSeq, "refused", "lease-expired");
       sendTermInAck(chState, rec.inSeq, "refused", "lease-expired");
       audit("terminal-input", chState.ch, chState.sid, {
         result: "refused",
@@ -1345,7 +1351,7 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
         : {})
     });
     if (!inputAuth.allowed) {
-      log.recordRefusal(rec.epoch, rec.inSeq, inputAuth.reason);
+      log.settle(rec.epoch, rec.inSeq, "refused", inputAuth.reason);
       sendTermInAck(chState, rec.inSeq, "refused", inputAuth.reason);
       audit("terminal-input", chState.ch, chState.sid, {
         result: "refused",
@@ -1359,13 +1365,12 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
     const interrupt = rec.origin === "user" && rec.dataB64 === "Aw==";
     if (!interrupt && (boundary === null || chState.outputBoundary?.() !== boundary)) {
       // A queued key can outlive a repaint. Never type it on a later retry.
-      log.recordRefusal(rec.epoch, rec.inSeq, "channel-not-ready");
+      log.settle(rec.epoch, rec.inSeq, "refused", "channel-not-ready");
       sendTermInAck(chState, rec.inSeq, "refused", "channel-not-ready");
       return;
     }
 
-    // 10. Reserve uncertain on disk (fsynced), call host write, settle and ack.
-    log.reserve(rec.epoch, rec.inSeq);
+    // 10. Call host write, settle and ack. The reserve above is already durable.
     lease.writeInFlight = true;
     try {
       await lease.port.write(lease.lease, decodedText);

@@ -35,12 +35,20 @@ export const RUNNER_LOCK_FILENAME = ".runner.lock";
 /** How long a competing `up` waits for an owner that is releasing right now. */
 export const RUNNER_LOCK_WAIT_MS = 250 as const;
 export const RUNNER_LOCK_POLL_MS = 20 as const;
+/** Highest share list version this code reads and may write. */
+export const SHARE_FILE_VERSION = 5;
 
 export interface RunnerLockOwner {
   readonly pid: number;
   readonly hostname: string;
   readonly startedAt: string;
   readonly token: string;
+  /**
+   * Highest share list version the publisher can read. Absent from records
+   * written before this field existed, which is how an older agent is told
+   * apart from a current one.
+   */
+  readonly reads?: number;
 }
 
 export interface RunnerLockHandle {
@@ -114,6 +122,7 @@ function parseOwner(raw: string): RunnerLockRecord | null {
     hostname: rec["hostname"],
     startedAt: rec["startedAt"],
     token: rec["token"],
+    ...(typeof rec["reads"] === "number" && Number.isSafeInteger(rec["reads"]) && rec["reads"] >= 1 ? { reads: rec["reads"] } : {}),
     ...(rec["provenance"] !== undefined ? { provenance: parseProvenance(rec["provenance"], rec["pid"]) } : {})
   };
 }
@@ -172,6 +181,35 @@ export function liveRunnerIdentity(options: NodeKeyOptions, pid: number): LockRe
 export function deadRunnerLock(options: NodeKeyOptions): RunnerLockOwner | undefined {
   const record = readRecord(resolveRunnerLockPath(options));
   return record && ownerProvenDead(record) ? record : undefined;
+}
+
+/**
+ * The running agent, when it cannot read everything this version may write.
+ * No agent, a dead owner, or an owner advertising `reads` up to
+ * `SHARE_FILE_VERSION` answers `null`. A live record without `reads` (every
+ * version before this field existed) and an unreadable record both count as
+ * older: writing the current format for them would stop every share.
+ */
+export function outdatedAgent(options: NodeKeyOptions = {}): { readonly startedAt?: string } | null {
+  let raw: string;
+  try {
+    raw = readFileSync(resolveRunnerLockPath(options), "utf8");
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === "ENOENT" ? null : {};
+  }
+  const record = parseOwner(raw);
+  if (record === null) return {};
+  if (ownerProvenDead(record)) return null;
+  if ((record.reads ?? 0) >= SHARE_FILE_VERSION) return null;
+  return { startedAt: record.startedAt };
+}
+
+/** The exact refusal text for `on` / `autostart` while an older agent runs. */
+export function outdatedAgentMessage(verb: "on" | "autostart", outdated: { readonly startedAt?: string }): string {
+  const since = outdated.startedAt
+    ? `${outdated.startedAt.replace("T", " ").replace(/(\.\d+)?Z$/, " UTC")}`
+    : "an unknown date";
+  return `h2a remote ${verb}: nothing was changed.\nThe Remote agent running since ${since} is an older version and cannot read the share list this command writes.\nWriting it would stop every session you share now. Restart the agent once, in a terminal on this workstation.\nThis ends the current shares:\n  h2a remote down\n  h2a remote up --confirm up\nThen share your sessions again.`;
 }
 
 /**
@@ -322,7 +360,8 @@ export function acquireRunnerLock(options: AcquireRunnerLockOptions = {}): Runne
     pid: process.pid,
     hostname: hostname(),
     startedAt: new Date(startedAtMs).toISOString(),
-    token: randomBytes(16).toString("hex")
+    token: randomBytes(16).toString("hex"),
+    reads: SHARE_FILE_VERSION
   };
 
   // Try BEFORE any side effect: a claim that cannot win must not act. Revoking
