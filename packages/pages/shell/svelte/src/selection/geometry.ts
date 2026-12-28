@@ -1,10 +1,15 @@
 import type { CommentLayerFrameSource, FrameSourceGeometry, FrameSourceGeometryListener } from '@sentropic/design-system-svelte';
 import type { ReviewAnchor, Point } from '../../../../core/src/review/anchor.ts';
 import type { Item, Box, SelectionPort } from './port.ts';
-import { resolveItem } from './blocks.js';
+import { resolveItem, structuralPath } from './blocks.js';
 import { locate as projectLocation } from './locations.js';
 
 export interface Location { box: Box; points?: Point[]; index: number }
+export function tableIndex(items: Item[], path: string) {
+  const structural = structuralPath(path);
+  return items.findIndex(item => item.path === path || item.path === structural);
+}
+
 export function locate(items: Item[], anchor: ReviewAnchor): Location | undefined {
   const saved = anchor.elements[0];
   const view = { items };
@@ -94,7 +99,7 @@ export function geometrySource(base: CommentLayerFrameSource, port: Pick<Selecti
       // its first cell alone can leave the bottom of the drawing hidden.
       const first = anchor.elements[0];
       if (first.table && (first.role === 'column' || anchor.elements.length > 1)) {
-        const table = items.findIndex(item => item.path === first.table?.path);
+        const table = tableIndex(items,first.table.path);
         if (table >= 0 && items[table].box.height <= frame.clientHeight) {
           port.reveal(table);
           return;

@@ -1758,6 +1758,7 @@ test('saved f94acc539f comments keep their markers on a fresh reader load', asyn
   // Actual capture(), encodePin() and locate() results from Chromium at f94acc539f.
   const saved = JSON.parse(await readFile(new URL('./fixtures/any-page/f94acc539f.json',import.meta.url),'utf8'));
   const missing = [];
+  const moved = [];
   for (const name of Object.keys(saved)) {
     const {html,repeat,selector,shape,key,box,main} = saved[name];
     const body = repeat ? html.replace('@',repeat[0].repeat(repeat[1])) : html;
@@ -1786,8 +1787,30 @@ test('saved f94acc539f comments keep their markers on a fresh reader load', asyn
       return [x,y,width,height];
     });
     assert.ok(expected.every((v,k)=>Math.abs(actual[k]-v)<2),JSON.stringify({name,actual,expected}));
+    const frame = page.frame({url:raw+'/index.html'})!;
+    const [left,top,width,height] = expected;
+    const size = await frame.evaluate(()=>[innerWidth,innerHeight]);
+    const table = anchor.elements[0].table && frame.locator('table').first();
+    const edge = table ? await table.evaluate(n=>n.getBoundingClientRect().right) : left+width;
+    const x = Math.max(0,Math.min(size[0]-38,edge+8));
+    const y = Math.max(0,Math.min(size[1]-34,top+Math.min(12,(Math.min(height,size[1]-top)-32)/2)));
+    const slot = await pin.evaluate(n=>['x','y'].map(a=>Number(n.closest('foreignObject')!.getAttribute(a))));
+    if (Math.abs(slot[0]-x)>2 || Math.abs(slot[1]-y)>2) moved.push({name,slot,x,y});
+    await pin.click();
+    await page.getByText('Great heading',{exact:true}).waitFor({timeout:1800});
+    await mark.waitFor({timeout:1800});
+    // With space above and below, a column must centre the whole table.
+    // Its first selected cell is deliberately off-centre in these fixtures.
+    if (table && name.startsWith('table path ') && anchor.elements[0].role==='column') {
+      const delta = await table.evaluate(n=>{
+        const r = n.getBoundingClientRect();
+        return (r.top+r.bottom-innerHeight)/2;
+      });
+      if (Math.abs(delta)>2) moved.push({name,delta});
+    }
   }
   assert.deepEqual(missing,[]);
+  assert.deepEqual(moved,[]);
 });
 
 for (const companion of ['missing','delayed'] as const) {
