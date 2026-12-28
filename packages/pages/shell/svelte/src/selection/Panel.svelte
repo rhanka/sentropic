@@ -9,6 +9,8 @@
 
   let props: ThreadPanelProps = $props();
   const review = getContext<{
+    pageLabel: string;
+    registerPage: (open: () => void) => () => void;
     pageOnly: boolean;
     canWrite: boolean;
     submitPage: (body: string) => Promise<void>;
@@ -33,7 +35,16 @@
     label:(done ? $translate('Résolus','Resolved') : $translate('Ouverts','Open')) +
       ' (' + rows.filter(row => (row.state === 'closed') === done).length + ')',
   })));
-  const pageLabel = $derived($translate('Page entière','Whole page'));
+  const pageLabel = $derived(review.pageLabel);
+  $effect(() => {
+    if (!props.open || active || !review.canWrite) return;
+    return review.registerPage(async () => {
+      closed = false;
+      pageDraft ??= '';
+      await tick();
+      panel?.querySelector<HTMLTextAreaElement>('.review-entry textarea')?.focus();
+    });
+  });
   const place = (row: ReviewThread) => pageTarget(row) ? pageLabel :
     review.label(row.threadId) || props.formatAnchorLabel?.(row.anchor) || $translate('Page','Page');
   function select(row?: ReviewThread) {

@@ -1,2 +1,2 @@
 // SHA-256 of the locked esbuild output. Review changes before updating this pin.
-export const selectionDigest = 'a1d26cdca6256f18d1b4c3c91bf2de9ab6bbb8750e7c98e877c707a4823dd9eb';
+export const selectionDigest = 'e62f1da236343d36e512602d53682d275681d0a33d7b8ec67df9662909884754';

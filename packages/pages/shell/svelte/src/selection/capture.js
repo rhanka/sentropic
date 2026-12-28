@@ -58,11 +58,13 @@ export function capture(options, send, signal, register, indexed) {
   function invalid(error) {
     if (!(error instanceof RangeError)) throw error
     hover = target = edge = undefined
-    send({type:'invalid'})
+    send({type:'limited'})
   }
   function listen(type,handler) {
     register(type,async event=>{
-      try { await handler(event) } catch (error) { invalid(error) }
+      try { await handler(event) } catch (error) {
+        if (type !== 'pointermove' || !(error instanceof RangeError)) invalid(error)
+      }
     })
   }
   const point = event => [event.clientX, event.clientY]
@@ -129,7 +131,7 @@ export function capture(options, send, signal, register, indexed) {
     const level = depth
     if (view.pending && !await finishLabels(view,signal)) return
     const chain = levels(view, node).slice(0, 12)
-    if (!chain.length) return
+    if (!chain.length) return send({type:'invalid'})
     const item = chain[Math.min(level,chain.length-1)]
     const available = chain.filter(entry => elementRef(brief(entry)))
     const anchor = {kind:'block',context:context(),container:{path:item.path,points:unit},
@@ -241,7 +243,7 @@ export function capture(options, send, signal, register, indexed) {
     if (event.key === 'Enter') {
       const node = hover?.isConnected ? hover : view?.items[0]?.node ?? document.body.firstElementChild
       if (node) return pickBlock(localView(node,view),node)
-      return
+      return send({type:'invalid'})
     }
     if (!view?.items.length) return
     keyboard = (keyboard + step + view.items.length) % view.items.length
@@ -255,10 +257,10 @@ export function capture(options, send, signal, register, indexed) {
     if (drawing) return
     const node = path(event)[0]
     const word = words && getSelection().isCollapsed ? selectWord(node,event,words) : undefined
-    if (!readText(word) && kind === 'block') {
-      if (event.detail) return pointer(event,true)
-      return pickBlock(localView(node,indexed()),node)
-    }
+    if (readText(word)) return
+    if (kind !== 'block') return send({type:'invalid'})
+    if (event.detail) return pointer(event,true)
+    return pickBlock(localView(node,indexed()),node)
   })
   if (!drawing) {
     const drag = dragSelection(listen)
