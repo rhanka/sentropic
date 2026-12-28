@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.55.6
+
+- Let hosts register a Focus artifact checker to match their builder. Fall back to the host's `focus-kit/validator.mjs` when no checker is registered. Pass the resolved image directory to Focus checks and surface host warnings. Let the host decide report renderer support and preserve UTF-8 across worker output chunks.
+- Export a read-only conductor view for h2a panels. Report the live seat holder and its proven terminal, including hand-relaunched Muse sessions. Use one registry snapshot per call and emit no stderr diagnostics or trace spans.
+- Stamp direct stdio presence with the kernel-observed birth of the published PID. Refresh the local row before replacing its session ID so a change in procfs readability does not block reconnection.
+- Use the captured shim birth for central attachments. Preserve a valid seal across session refreshes and return a retryable error when the refresh cannot keep or regenerate it.
+- Give central startup the existing bounded governance-lock wait when validating or capturing the legacy claim cutoff. Managed presence heartbeats publish timestamp-only updates without governance-lock disk syncs.
+- Keep accepting phone messages and permission answers after eight hours of continuous Remote link. Lease deadlines now follow each authority renewal, and a suspend during a renewal still ends control.
+
 ## 0.55.2
 
 - Bind Remote conversation consent to the selected tool and source. Require a current matching owner for live reads of a pinned Claude conversation.

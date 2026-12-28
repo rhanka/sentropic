@@ -1,28 +1,7 @@
-import { readFileSync } from "node:fs";
-import { hasLivePresenceOwner, listPresenceWithDiagnostics, readKernelBootId, readProcFrame } from "../local-files/presence.js";
+import { hasLivePresenceOwner, listPresenceWithDiagnostics, readKernelBootId } from "../local-files/presence.js";
 import { findBinding } from "./bindings.js";
+import { providerLaunch } from "./muse-provider-launch.js";
 import { readNativeLaunchPresence } from "./resolver.js";
-
-// Both native wrappers take profile, name and binding as bash $1..$3.
-// Compare with the original launch, independently of the provider's environment.
-// No command line or binding is published. This grants no wake or session rights.
-function providerLaunch(pid: number, cliPid: number) {
-  const provider = readProcFrame(pid, true);
-  const cli = readProcFrame(cliPid, true);
-  if (!provider || !cli || pid === cliPid || cli.ppid <= 1) return;
-  let ancestor = provider.ppid;
-  for (let i = 1; ancestor > 1 && ancestor !== cliPid && i < 32; i++) {
-    ancestor = readProcFrame(ancestor, true)?.ppid ?? 0;
-  }
-  if (ancestor !== cliPid || !readProcFrame(cli.ppid, true)) return;
-  try {
-    const [, option, script, , profile, name, binding] =
-      readFileSync(`/proc/${cli.ppid}/cmdline`, "utf8").split("\0");
-    if (option === "-lc" && script.includes("h2a_run_native_agent") && profile === "muse" && name && binding) {
-      return { name, binding, start: provider.startTime };
-    }
-  } catch { /* Inaccessible procfs leaves the address unverified. */ }
-}
 
 export function museProviderStart(env: NodeJS.ProcessEnv, anchorPid: number = process.pid): number | undefined {
   const pid = Number(env.H2A_NATIVE_PRESENCE_PID);
