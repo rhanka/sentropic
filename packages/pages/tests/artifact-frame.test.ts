@@ -11,6 +11,7 @@ import { readerLinkScript } from '../server/reader-links.ts';
 import { rawCsp, readerAgentInsertion } from '../server/router.ts';
 import { createShell } from '../shell/svelte/host.ts';
 import { browserOptions } from './fixtures/static-page/browser.ts';
+import { waitForEmptyComments } from './fixtures/reader-comments.ts';
 import { checkReaderDownloads } from './fixtures/reader-downloads.ts';
 import { rawBase, site } from './fixtures/v0/server-http.ts';
 
@@ -105,6 +106,7 @@ async function openReviewPage(t: TestContext, inlineScript = '', head = '', relo
   });
   await page.clock.install();
   await page.goto(`${site}/p/${id}`);
+  await waitForEmptyComments(page);
   return {
     page, commentWrites,
     arm: () => addFromBar(page,true),
