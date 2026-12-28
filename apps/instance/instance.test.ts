@@ -139,3 +139,134 @@ test('a started but unavailable module receives emergency stop and upgrades', as
   assert.equal(await wire('two.test', '/ws', 'Upgrade: websocket\r\n'), 'accepted hello');
 });
 
+test('one failed factory retries independently, including upgrade admission', async t => {
+  const lines: string[] = [];
+  t.mock.method(console, 'error', (...args: unknown[]) => lines.push(args.join(' ')));
+  let attempts = 0;
+  const factory = await fake.load();
+  const app = await serve(pair({ ...fake, load: async () => async input => {
+    if (++attempts === 1) throw Error('secret');
+    return factory(input);
+  }}));
+  t.after(() => app.close());
+  assert.match(await wire('one.test'), /one\/x/);
+  assert.match(await wire('two.test'), /^HTTP\/1.1 503/);
+  assert.match(await wire('two.test', '/ws', 'Upgrade: websocket\r\n'), /^HTTP\/1.1 503/);
+  assert.equal((await probe('/livez')).status, 200);
+  assert.equal((await probe('/readyz')).status, 503);
+  assert.deepEqual((await (await probe('/functions')).json()).functions, [
+    { id: 'one', state: 'serving', ready: true }, { id: 'two', state: 'unavailable', ready: false }
+  ]);
+  assert.deepEqual(lines, ['instance: two start failed']);
+  await sleep(1100);
+  assert.equal(attempts, 2);
+  assert.match(await wire('two.test'), /two\/x/);
+  assert.equal((await probe('/readyz')).status, 200);
+});
+
+test('timed out starts are cancelled and late services disposed', { timeout: 2000 }, async t => {
+  const pending = Promise.withResolvers<void>();
+  const events: string[] = [];
+  const factory = await fake.load();
+  const app = await serve(pair({ ...fake, load: async () => async input => {
+    input.signal.onabort = () => events.push('abort');
+    await pending.promise;
+    return { ...await factory(input), stop() { events.push('stop'); }, async close() { events.push('close'); } };
+  }}), { startMs: 50 });
+  t.after(() => app.close());
+  assert.match(await wire('one.test'), /one\/x/);
+  await sleep(80);
+  pending.resolve();
+  assert.match(await wire('two.test'), /^HTTP\/1.1 503/);
+  assert.deepEqual(events, ['abort', 'stop', 'close']);
+});
+
+test('stop precedes listener drain and close waits for the response', async t => {
+  const release = Promise.withResolvers<void>(), started = Promise.withResolvers<void>();
+  const events: string[] = [];
+  const app = await serve(pair({ ...fake, load: async () => async () => ({
+    state: () => 'serving', stop() { events.push('stop'); }, async close() { events.push('close'); },
+    module: { namespace: '/chat', enabled: true, createRouter: () => new Hono().get('/x', async c => {
+      started.resolve();
+      await release.promise;
+      events.push('response');
+      return c.text('finished');
+    }) }
+  }) }));
+  t.after(() => app.close());
+  const response = wire('two.test');
+  await started.promise;
+  const closing = app.close();
+  await sleep(20);
+  assert.deepEqual(events, ['stop']);
+  release.resolve();
+  assert.match(await response, /finished/);
+  await closing;
+  assert.deepEqual(events, ['stop', 'response', 'close']);
+});
+
+test('pod probes and reset during upgrade refusal', async t => {
+  const app = await serve(parse(file));
+  t.after(() => app.close());
+  const pod = Object.values(networkInterfaces()).flat().find(a => a?.family === 'IPv4' && !a.internal);
+  if (pod) assert.equal((await fetch('http://' + pod.address + ':' + host.health + '/livez')).status, 200);
+  const end = Socket.prototype.end;
+  let reset = false;
+  t.mock.method(Socket.prototype, 'end', function(this: Socket, ...args: unknown[]) {
+    if (String(args[0]).startsWith('HTTP/1.1 421')) {
+      reset = this.emit('error', Error('reset'));
+    }
+    return Reflect.apply(end, this, args);
+  });
+  await wire('unknown.test', '/ws', 'Upgrade: websocket\r\n');
+  assert.ok(reset);
+});
+
+test('load, namespace and cleanup errors reveal only id and phase', async t => {
+  const lines: string[] = [];
+  t.mock.method(console, 'error', (...args: unknown[]) => lines.push(args.join(' ')));
+  const broken: Entry = { ...fake, async load() { throw Error('secret'); } };
+  const wrong: Entry = { ...fake, load: async () => async () => ({
+    module: { namespace: '/chat', enabled: true, createRouter() { throw Error('secret'); } },
+    state: () => 'serving', stop() {}, async close() { throw Error('secret'); }
+  }) };
+  const modules = [{ ...slot, mount: '/a' }, { ...second, use: 'bad', hosts: ['one.test'], mount: '/b' },
+    { ...second, id: 'three', use: 'wrong' }];
+  const catalog = new Map(registry).set('bad', { ...broken, namespace: '/gw' }).set('wrong', wrong);
+  const app = await serve(parseConfig(JSON.stringify({ ...file, modules }), catalog));
+  t.after(() => app.close());
+  assert.match(await wire('one.test', '/a/x'), /one\/a\/x/);
+  assert.match(await wire('one.test', '/b/x'), /^HTTP\/1.1 503/);
+  assert.deepEqual(lines, ['instance: two load failed', 'instance: three namespace failed', 'instance: three close failed']);
+  await assert.rejects(serve(parse(file)), /^Error: instance: one listen failed$/);
+});
+
+test('drain cuts an unfinished stream at the deadline', { timeout: 1500 }, async t => {
+  const app = await serve(parse(file), { drainMs: 40 });
+  t.after(() => app.close());
+  const socket = connect(port, '127.0.0.1');
+  socket.write('GET /wait HTTP/1.1\r\nHost: one.test\r\n\r\n');
+  await new Promise(resolve => socket.once('data', resolve));
+  const ended = new Promise(resolve => socket.once('end', resolve));
+  await app.close();
+  await ended;
+});
+
+test('only disabled sign-in is skipped and worker limits are closed before refusal', () => {
+  const disabled = { use: 'sign-in', enabled: false };
+  const withExtra = (...extra: unknown[]) => parse({ ...file, modules: [...extra, slot] });
+  assert.deepEqual(withExtra(disabled).modules.map(m => m.id), ['one']);
+  assert.throws(() => withExtra(disabled, disabled), /duplicate/);
+  assert.throws(() => withExtra({ ...disabled, enabled: true }), /not available yet/);
+  assert.throws(() => withExtra({ ...disabled, options: {} }));
+  assert.throws(() => withExtra({ ...disabled, use: 'fake' }));
+  assert.throws(() => withExtra({ ...second, enabled: false }));
+  const limits = { ...slot.limits, connections: 96, bufferKiB: 64 };
+  const worker = { ...second, mode: 'worker', limits };
+  assert.throws(() => withExtra(worker), /worker not available yet/);
+  assert.throws(() => parseConfig(JSON.stringify({ ...file, modules: [worker] })), /worker not available yet/);
+  assert.throws(() => withExtra({ ...second, limits }), /limits/);
+  for (const invalid of [slot.limits, { ...limits, extra: 1 }, { ...limits, connections: 0 }, { ...limits, bufferKiB: 1.5 }])
+    assert.throws(() => withExtra({ ...worker, limits: invalid }), /invalid/);
+});
+
