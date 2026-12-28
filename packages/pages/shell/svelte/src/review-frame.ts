@@ -5,16 +5,19 @@ import { createReviewFrameSource, type CommentLayerFrameSource } from '@sentropi
  * Keep the threads in the list when the agent cannot connect and the
  * reader has no frame geometry to place them.
  */
-export function createUnattachedSource(release: string): CommentLayerFrameSource {
+export function createUnattachedSource(release: string, failed: boolean): CommentLayerFrameSource {
   return {
     release,
-    setWatch: (entries) => ({ accepted: [], dropped: entries.map(({ handle }) => ({ handle, reason: 'unattached-edition' })) }),
+    // Without geometry, accepted handles stay pending until the real source binds.
+    setWatch: (entries) => failed
+      ? { accepted: [], dropped: entries.map(({ handle }) => ({ handle, reason: 'unattached-edition' })) }
+      : { accepted: entries, dropped: [] },
     subscribeGeometry: () => () => {},
     capture: async () => null,
     cancelCapture: () => {},
     reveal: () => {},
     flush: () => {},
-    getPhase: () => 'closed',
+    getPhase: () => failed ? 'closed' : 'idle',
     dispose: () => {},
   };
 }

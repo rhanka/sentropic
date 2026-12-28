@@ -5,6 +5,21 @@ import type { Tool } from '../../../shell/svelte/src/selection/port.ts';
 type Area = { x: number; y: number; width: number; height: number };
 export const modes = { block:'Bloc', text:'Texte', lasso:'Cercler', rect:'Rectangle' } as const;
 
+// The shell's load precedes activation of the published document. Budget
+// navigation separately from input, including on reload. No idle work is
+// needed for this signal or for the first pick.
+async function waitForPublishedPageLoad(page: Page, restoring: boolean) {
+  const isPublication = (url: URL) => url.pathname === '/index.html';
+  const published = page.frame({url:isPublication}) ?? await page.waitForEvent('framenavigated',
+    frame => isPublication(new URL(frame.url())));
+  await published.waitForLoadState('load', {timeout:15_000});
+  // The frame can fire load before its first layout. The overlay mounts on
+  // the selection port's ready message, even with idle callbacks held.
+  // Only reload has stored geometry to restore before timing a reveal.
+  const ready = restoring ? '.reader-review[data-anchor-survey=settled]' : '.review-marks';
+  await page.locator(ready).waitFor({timeout:15_000});
+}
+
 async function stroke(page: Page, points: number[][], touch: boolean) {
   const [start,...rest] = points;
   if (touch) {
@@ -55,7 +70,10 @@ export function gestures(page:Page, name:string, kind:Tool, touch:boolean) {
     const box = await bounds();
     return {...word,x:word.x+box.x,y:word.y+box.y};
   };
-  const open = () => press(page.getByRole('button',{name:/^Commentaires, \d+/}));
+  const open = async (restoring=false) => {
+    if (dense) await waitForPublishedPageLoad(page,restoring);
+    await press(page.getByRole('button',{name:/^Commentaires, \d+/}));
+  };
   const select = async () => {
     await open();
     const tools = page.locator('.review-tools');
@@ -86,7 +104,7 @@ export function gestures(page:Page, name:string, kind:Tool, touch:boolean) {
   const verify = async () => {
     await page.reload();
     if (name === 'long' || dense) {
-      await open();
+      await open(true);
       await press(page.locator('.st-review-panel .summary'));
       await page.locator('button.st-review-pin').waitFor();
     } else await press(page.locator('button.st-review-pin'));

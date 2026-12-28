@@ -6,7 +6,8 @@
 
   import { limitedLabel } from './labels.ts';
 
-  let { tool, change, invalid, drafting, limited }: {
+  let { tool, change, invalid, drafting, limited, loading = false }: {
+    loading?: boolean;
     limited: boolean;
     tool?: Tool; change: (tool: Tool) => void; invalid: boolean; drafting: boolean;
   } = $props();
@@ -17,7 +18,10 @@
     ['rect', SquareDashed, $translate('Rectangle','Rectangle')],
   ] as const);
   const mobile = new MediaQuery('(max-width:47.999rem)');
-  const hint = $derived(!tool ? $translate(
+  const hint = $derived(loading ? $translate(
+    'La sélection se charge. Vous pouvez commenter la page entière.',
+    'Selection is loading. You can comment on the whole page.') :
+    !tool ? $translate(
     'La sélection est indisponible. Les nouveaux commentaires portent sur la page entière.',
     'Selection is unavailable. New comments apply to the whole page.') :
     limited ? limitedLabel($translate) :
