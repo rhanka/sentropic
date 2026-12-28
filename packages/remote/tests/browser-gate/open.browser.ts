@@ -44,7 +44,12 @@ for (const theme of ['light', 'dark'] as const) {
     past.words('The menu loses keyboard focus. I need to check the event sequence.');
     past.tool('export', 'Bash', { command: 'make test-ui SCOPE=menu-focus' }, 'keydown,Escape,'.repeat(40));
     past.done();
-    await page.route('**/api/v1/chat/sessions/*/history*', (route) => route.fulfill({ json: { events: pageOf(past.events), before: null, partial: false } }));
+    let releaseHistory!: () => void;
+    const historyReady = new Promise<void>(resolve => { releaseHistory = resolve; });
+    await page.route('**/api/v1/chat/sessions/*/history*', async route => {
+      await historyReady;
+      await route.fulfill({ json: { events: pageOf(past.events), before: null, partial: false } });
+    });
     await workstation(t, live, [sid], 'state.active', { workspaceId: 'ws-live', name: title }, menuReview());
     const row = page.getByRole('button', { name: title, exact: true });
     await row.waitFor();
@@ -56,21 +61,33 @@ for (const theme of ['light', 'dark'] as const) {
     const conversation = page.locator('#conversation');
     const said = (text: string) => conversation.getByText(text);
     await said('All three checks passed.').waitFor();
-    assert.equal(await conversation.locator('article').count(), 2, 'a question and its answer');
-    assert.equal(await page.locator('#terminal-heading').textContent(), title);
+    // Tool calls split one answer across several text articles.
+    const transcript = () => conversation.locator('article [data-message]').evaluateAll(parts => ({
+      messages: new Set(parts.map(part => part.getAttribute('data-message'))).size,
+      text: parts.map(part => part.textContent),
+    }));
+    const current = await transcript();
+    assert.equal(current.messages, 2, 'a question and its answer');
+    assert.equal(current.text.length, 5);
+    assert.equal(await conversation.getByRole('heading', { name: title, level: 1, exact: true }).count(), 1);
+    assert.equal(await page.locator('#terminal-heading').count(), 0);
     assert.equal(await page.locator('[slot=header-actions] strong').textContent(), title);
     const html = await page.content();
     for (const secret of [sid, sid.slice(0, 8), live.config.nodeId]) assert.equal(html.includes(secret), false, 'no identifier on the page');
     await shoot(page, 'turn');
 
     // The first turn is on screen: what comes before it loads by itself, once.
+    releaseHistory();
     await said('What happens when Escape closes the menu?').waitFor();
-    assert.equal(await conversation.locator('article').count(), 4);
+    const full = await transcript();
+    assert.equal(full.messages, 4);
+    assert.deepEqual(full.text.slice(2), current.text);
     await shoot(page, 'older');
     const tools = conversation.getByRole('button', { expanded: false });
     assert.equal(await tools.count(), 5);
     for (let left = 5; left; left--) await tools.first().click();
-    assert.ok(await conversation.locator('pre').count() > 5, 'the code of the tools is on screen');
+    assert.equal(await conversation.locator('pre:visible').count(), 5, 'all tool results are on screen');
+    assert.ok((await conversation.locator('.argument code:visible').allTextContents()).includes('make test-ui SCOPE=menu-focus'));
     await shoot(page, 'tools');
     assert.deepEqual(await overflowing(page), []);
 
@@ -92,11 +109,11 @@ for (const theme of ['light', 'dark'] as const) {
     dropConnections();
     await page.locator('aside[slot=side-pane]').getByText(fr('work.away')).waitFor({ timeout: 5_000 });
     assert.equal(await said('All three checks passed.').isVisible(), true);
-    assert.equal(await conversation.locator('article').count(), 4, 'a cut takes nothing off the screen');
+    assert.deepEqual(await transcript(), full, 'a cut takes nothing off the screen');
     await shoot(page, 'cut');
     await (await next).waitForEvent('framereceived');
     await page.locator('aside[slot=side-pane]').getByText(fr('work.away')).waitFor({ state: 'detached', timeout: 5_000 });
-    assert.equal(await conversation.locator('article').count(), 4, 'nothing is told twice');
+    assert.deepEqual(await transcript(), full, 'nothing is told twice');
   });
 
   test(`should say what to do when no workstation is there, then when it shares no session, ${theme}`, async (t) => {
