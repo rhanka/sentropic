@@ -62,7 +62,7 @@ import {
 } from "../governance/launch-check.js";
 import { observeProcess } from "../handover/admission.js";
 import { canonicalAddress, isHostQualifiedAddress, listPresence, resolveRecipient, writePresence } from "../local-files/index.js";
-import { hasLivePresenceOwner, withGovernanceLock } from "../local-files/presence.js";
+import { hasLivePresenceOwner, SessionSealRetryError, withGovernanceLock } from "../local-files/presence.js";
 import { createLocalStore } from "../local-files/store.js";
 import type { LocalStore } from "../local-files/store.js";
 import { H2ASendError, messageBackend, sendMessage, type H2ASendSigner, type H2AMessageBackend } from "../send.js";
@@ -112,6 +112,9 @@ export interface McpErrorResult {
 const ESCALATION_CHANNELS = new Set(["advise", "decide", "alert"]);
 
 function safeError(reason: unknown): McpErrorResult {
+  if (reason instanceof SessionSealRetryError) {
+    return { error: reason.message, code: reason.code, retryable: reason.retryable };
+  }
   if (reason instanceof LockTimeoutError) {
     return { error: lockTimeoutMessage(reason), code: "lock_timeout", retryable: true };
   }
