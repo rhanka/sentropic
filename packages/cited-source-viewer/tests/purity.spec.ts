@@ -55,7 +55,7 @@ const FORBIDDEN_PATTERNS: { re: RegExp; why: string }[] = [
   { re: /^\$lib(\/|$)/, why: "no host-app $lib alias import" },
   { re: /^\$app(\/|$)/, why: "no SvelteKit app alias import" },
   { re: /radar/i, why: "radar was the seed, lifted not linked" },
-  { re: /^@sentropic\/engram(\/|$)/, why: "no engram-side package dependency" },
+  { re: /^@sentropic\/graph(\/|$)/, why: "no engram-side package dependency" },
 ];
 
 describe("purity gates (architect S.5 conditions)", () => {
