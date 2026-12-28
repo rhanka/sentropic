@@ -65,6 +65,7 @@
   - [x] Use indexed access for message copying, geometry, watches and mutations. Exercise all four modes and an observed DOM change in any-page-messages.test.ts.
   - [x] Build the logical span grid in slices and retain every tier for cells, columns and headers above the local row and cell limits. Reuse it for deferred measurements.
   - [x] Separate portable selections before the block agent's first watch. Confirm whole-page and design system pins with the companion delayed, held before measurement, or missing.
+  - [x] Check label size in slices before reading native rendered text through the original snapshot range. Bound large-page sampling to the saved prefix. Capture HTMLElement, honor blank accessible labels and test direct text beyond 32 nodes and 256 characters.
   - [ ] Pass an independent review of the joined branch.
 
 ## Follow-up
