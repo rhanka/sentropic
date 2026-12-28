@@ -1,16 +1,88 @@
-import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import * as transcript from '../../../src/workstation/conversation/snapshot.js';
 import { findClaudeSession } from '../../../src/workstation/conversation/claude-session.js';
 import { HISTORY_CONSENT } from '../../../src/workstation/conversation/consent.js';
 import { LiveTextFiles } from '../../../src/workstation/conversation/live-files.js';
+import { ConversationStream } from '../../../src/workstation/conversation/stream.js';
 import { clearShareOptIn, resolveShareAllowlistFilePath, setShareOptIn } from '../../../src/workstation/local/h2a/runtime/remote-agent/share-allowlist.js';
 import { transcriptProof } from '../../../src/workstation/local/h2a/runtime/remote-agent/resume-shares.js';
 import { shared, until } from './broker.js';
 import { answer, fakeClaude, turnEnd, user } from './fixtures.js';
 import { host, piece } from './plugin-host.js';
 import { wait } from './reader.js';
+import { rewriteStatus, rewrites, statusPath } from './status-rewrite.js';
+
+async function pinnedStream() {
+  const context = await shared(true, { name: 'previous longer status row', status: 'idle', pinnedAnonymous: true });
+  const { catalogue, claude, sid, native, revision, findSession, onClose } = context;
+  const stream = new ConversationStream('pinned', sid, { now: Date.now, findSession, onWithdrawn: onClose });
+  onTestFinished(() => stream.close());
+  const args = [sid, revision, native.generation, native.incarnation] as const;
+  const sent = vi.fn<Parameters<ConversationStream['attach']>[0]['send']>(() => 1);
+  const handoff = vi.fn(catalogue.conversationHandoff(...args, async () => true, 'claude'));
+  expect(stream.attach({
+    ch: 2, sid, pid: claude.pid, identity: stream.identity, send: sent,
+    allowed: source => catalogue.conversationAllowed(...args, 'claude', source),
+    handoff,
+  }, { v: 1, t: 'x-sx-watch', s: 1, ch: 2, sid, producer: null, afterCliSeq: 0,
+    receivedThroughSeq: 0, receivedThroughBytes: 0, sendLimitSeq: 8, sendLimitBytes: 131_072 }, false)).toBe(true);
+  await stream.tick();
+  expect(sent).toHaveBeenCalled();
+  sent.mockClear();
+  return { ...context, stream, sent, handoff };
+}
+
+it.each(rewrites)('keeps the pinned watch silent during %s and resumes on the next poll', async kind => {
+  const { claude, stream, sent, onClose } = await pinnedStream();
+  const race = rewriteStatus(claude, kind, 10);
+  claude.append(user('u2', 'after the rewrite'));
+  await stream.tick();
+  expect(sent).not.toHaveBeenCalled();
+  expect(onClose).not.toHaveBeenCalled();
+  race.mockRestore();
+  claude.setSession({ status: 'busy' });
+  await stream.tick();
+  expect(JSON.stringify(sent.mock.calls)).toContain('after the rewrite');
+  expect(onClose).not.toHaveBeenCalled();
+});
+
+it('keeps a buffered event until the pinned send handoff can read the owner again', async () => {
+  const { claude, stream, sent, onClose, handoff } = await pinnedStream();
+  const enqueue = handoff.getMockImplementation()!;
+  handoff.mockImplementationOnce(async (...args) => {
+    const race = rewriteStatus(claude, 'rename', 10);
+    try { await enqueue(...args); }
+    finally { race.mockRestore(); }
+  });
+  claude.append(user('u2', 'buffered during the rewrite'));
+  await stream.tick();
+  expect(sent).not.toHaveBeenCalled();
+  expect(onClose).not.toHaveBeenCalled();
+  await stream.tick();
+  expect(JSON.stringify(sent.mock.calls)).toContain('buffered during the rewrite');
+});
+
+it.each(['expired', 'missing', 'changed proof'])('ends an undecided pinned watch when %s', async reason => {
+  const { claude, stream, sent, onClose } = await pinnedStream();
+  const race = rewriteStatus(claude, 'truncate', 100);
+  claude.append(user('u2', 'do not send'));
+  await stream.tick();
+  expect(onClose).not.toHaveBeenCalled();
+  if (reason === 'expired') {
+    await stream.tick();
+    await stream.tick();
+    expect(onClose).not.toHaveBeenCalled();
+  } else {
+    race.mockRestore();
+    if (reason === 'missing') unlinkSync(statusPath(claude));
+    else claude.setSession({ sessionId: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee' });
+  }
+  await stream.tick();
+  expect(sent).not.toHaveBeenCalled();
+  expect(onClose).toHaveBeenCalledExactlyOnceWith(reason === 'expired' ? 'transcript-unavailable' : 'access-refused');
+});
 
 it('refuses a fresh Claude watch on a held terminal when the pinned owner misses a poll', async () => {
   const { broker, catalogue, claude, native, readNativeInventory, revision, sid, watch } =
@@ -87,23 +159,14 @@ it.each([
   ['preview', 'admitted'], ['permission', 'admitted'],
   ['preview', 'first marker read'], ['permission', 'first marker read'],
 ])('drops a queued Claude %s across paired renewal at %s', async (kind, pause) => {
-  const { broker, watch, claude, sid, where, native, revision, catalogue, findSession } =
+  const { broker, watch, claude, sid, where, native, revision, catalogue } =
     await shared(true, { name: 'Pinned', status: 'busy', pinnedAnonymous: true });
   const source = (await findClaudeSession(claude.pid, claude))!;
   claude.append(user('open', 'go', { promptId: 'prompt-1' }));
   const plugin = host(-1, false, join(claude.env.HOME, '.config'));
   plugin.setClock(Date.now); // Match the paired reader's lease clock.
-  let waitStarted: number | undefined;
-  if (kind === 'permission') {
-    // Change the sampled state without truncating the owner's metadata file
-    // while the catalogue is independently checking its proof.
-    findSession.mockImplementation(async pid => {
-      const session = await findClaudeSession(pid, claude);
-      return session && waitStarted !== undefined
-        ? { ...session, status: 'waiting', waitingFor: 'permission prompt', statusUpdatedAt: waitStarted }
-        : session;
-    });
-  }
+  const enterWait = () => claude.setSession({ name: 'Pinned', status: 'waiting', waitingFor: 'permission prompt',
+    statusUpdatedAt: Date.now() });
   const digest = () => existsSync(plugin.file('want')) ? readFileSync(plugin.file('want'), 'utf8') : '';
   const admittedMarker = () => digest().endsWith('?') &&
     statSync(plugin.file('lease'), { throwIfNoEntry: false })?.size === 0 &&
@@ -176,7 +239,7 @@ it.each([
   if (kind === 'preview') {
     plugin.engine.session.info = info;
   } else {
-    waitStarted = Date.now();
+    enterWait();
     plugin.state();
   }
   release();
@@ -194,7 +257,7 @@ it.each([
   await until(() => events().some(row => row.delta === 'fresh preview after renewal '));
   if (kind === 'permission') {
     await until(admittedMarker);
-    waitStarted = Date.now();
+    enterWait();
     plugin.permission();
     plugin.state();
     await until(() => events().some(row => row.metadata?.toolName === 'Bash' && row.metadata.target === 'ls'));
