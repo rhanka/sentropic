@@ -60,8 +60,9 @@ export const parsePastedOAuthCallback = (line: string): PastedOAuthCallback => {
 export const readPastedOAuthCallback = async (
   stream: ProcessReadStream = defaultStdin,
   timeoutMs: number = OAUTH_PASTE_TIMEOUT_MS,
+  pairOnly = false,
 ): Promise<PastedOAuthCallback> => {
-  if (stream.isTTY) {
+  if (stream.isTTY && !pairOnly) {
     throw new AgyTokenReadError('refusing to read OAuth callback from interactive TTY; pipe it on stdin (e.g. kubectl exec -i without -t)');
   }
   const deadlineMs = Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : OAUTH_PASTE_TIMEOUT_MS;
@@ -83,7 +84,7 @@ export const readPastedOAuthCallback = async (
   };
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    const line = await Promise.race([
+    const line = stream.isTTY ? await readMaskedPair(stream, deadlineMs) : await Promise.race([
       readLine(),
       new Promise<never>((_resolve, reject) => {
         timer = setTimeout(() => {
@@ -92,8 +93,60 @@ export const readPastedOAuthCallback = async (
         }, deadlineMs);
       }),
     ]);
+    if (pairOnly && (!/^[^\s#]+#[a-zA-Z0-9_-]+$/.test(line.trim()) || line.includes('://'))) {
+      throw new AgyTokenReadError('expected a single code#state pair');
+    }
     return parsePastedOAuthCallback(line);
   } finally {
     if (timer !== undefined) clearTimeout(timer);
   }
 };
+
+interface Terminal extends ProcessReadStream {
+  isRaw?: boolean;
+  setRawMode(on: boolean): void;
+  on(event: 'data' | 'end' | 'error', listener: (data: Buffer) => void): void;
+  off(event: 'data' | 'end' | 'error', listener: (data: Buffer) => void): void;
+  pause(): void;
+}
+
+async function readMaskedPair(stream: ProcessReadStream, deadlineMs: number): Promise<string> {
+  const tty = stream as Terminal;
+  const wasRaw = Boolean(tty.isRaw);
+  if (!tty.setRawMode) throw new AgyTokenReadError('cannot disable terminal echo');
+  return new Promise((resolve, reject) => {
+    const pasteStart = '\x1b[200~';
+    const pasteEnd = '\x1b[201~';
+    let value = '';
+    const fail = () => finish(false);
+    const data = (chunk: Buffer | string) => {
+      for (const byte of typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : chunk) {
+        if (byte === 10 || byte === 13) {
+          if (!value.trimStart().startsWith(pasteStart) || value.trimEnd().endsWith(pasteEnd)) return finish(true);
+        }
+        if (byte === 8 || byte === 127) { value = value.slice(0, -1); continue; }
+        if ((byte < 32 && ![9, 10, 13, 27].includes(byte)) || byte > 126 || value.length >= MAX_PASTE_BYTES) return fail();
+        value += String.fromCharCode(byte);
+      }
+    };
+    const finish = (ok: boolean) => {
+      clearTimeout(timer);
+      tty.off('data', data);
+      tty.off('end', fail);
+      tty.off('error', fail);
+      tty.pause();
+      try { tty.setRawMode(wasRaw); } catch { ok = false; }
+      // Accept only a single, complete bracketed paste. Reject any other escape sequences.
+      const line = value.trim();
+      const pair = line.startsWith(pasteStart) && line.endsWith(pasteEnd)
+        ? line.slice(pasteStart.length, -pasteEnd.length).trim() : line;
+      if (ok && !pair.includes('\x1b')) resolve(pair);
+      else reject(new AgyTokenReadError('cancelled or invalid authorization code'));
+    };
+    tty.setRawMode(true);
+    const timer = setTimeout(fail, deadlineMs);
+    tty.on('end', fail);
+    tty.on('error', fail);
+    tty.on('data', data);
+  });
+}
