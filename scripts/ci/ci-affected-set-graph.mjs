@@ -78,7 +78,7 @@ export const IGNORED_PATTERNS = [
   /^\.gemini\//,
   /^\.components\//,
   /^\.h2a\//,
-  /^\.graphify\//,
+  /^\.engram\//,
   /^\.github\/[^/]+\.md$/,
   /^\.security\//,
   // Root-level Markdown bookkeeping only (anchored: no slash before .md).
