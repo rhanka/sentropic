@@ -1,6 +1,9 @@
 # Feature: Comment on published HTML in Pages
 
 ## Pages reader
+- [x] BR02-EX12. Integrate approved server 5611f3f5ee with compressed scripts before author code. Verify the server against that parent and revert the merge as a unit to roll back.
+- [ ] Check intercept first, then the 12-page matrix with the integrated server. Compare blocking bytes and first paint with 8ec1d27dc7.
+- [ ] Start the initial frame watch for comments, keep renewals independent and verify a stalled script, a late retry and whole-page posting.
 - [x] Bring the actual glyphs of phone-height cells into view for input only and exercise the full 5 MB table before idle.
 - [x] Drop the first hello, delay the real retry acknowledgement until 5.2 seconds and verify the draft opens with no failure banner.
 - [x] Prepare word segmentation when arming the tool and schedule drawing previews separately from pointer release.
@@ -16,12 +19,12 @@
 - [x] Collect all potential matches across validated batches and defer list reveals until the survey completes.
 - [x] Use pointer and range hits for all four modes, including the blocks painted in the existing preview.
 - [x] Bound descriptor text, compact deep paths and measure table cells without materializing large grids.
-- [x] BR02-EX11. Merge the requested server at cd5a7b1dcf. Check the Pages delta against that parent. Keep server files identical to it and revert the merge as a unit if needed.
+- [x] BR02-EX11. Merge cd5a7b1dcf with deferred delivery. Check the Pages delta against that parent and revert the merge as a unit if needed.
 - [x] Integrate the approved phone corrections at 4d6f7fdd00 and retain the upstream Remote archive check.
 - [x] Integrate the Remote reconnect test from 9066c99ff3.
 - [x] Replace manual script insertion with the real v1 raw router and its counted storage fixture. Record the earlier author listener on intercept for Sentropic.
 - [x] Check the real router at cd5a7b1dcf on the 12 publications. Record the eight failures on intercept and report the deferred delivery to SENTROPIC.
-- [x] Compare the isolated 5611f3f5ee router using the same reader. All 96 gestures and both policy and message tests pass. Keep that server separate pending upstream review confirmation.
+- [x] Compare the isolated 5611f3f5ee router using the same reader before approval. All 96 gestures and both policy and message tests pass.
 - [x] Pick dense content locally in all four modes and wait for a complete survey before placing a stored pin. Verify 48 desktop and phone round trips on 0.9 MB and 5 MB pages.
 - [x] Reproduce a false failure at five seconds. Defer to the actual handshake and bind deadlines, with separate reload and selection waits.
 - [x] Reconnect after body and document replacements.
@@ -127,7 +130,7 @@
   - [x] Record BR02-EXn with rationale, impact and rollback before expanding scope.
 
 ## Feedback Loop
-- [ ] SENTROPIC. Both scripts still use defer at cd5a7b1dcf. The earlier listener on intercept observes the private port. Check approval of the server revision with synchronous delivery before release.
+- [x] SENTROPIC. Both scripts used defer at cd5a7b1dcf and the earlier listener observed the port. Synchronous delivery was approved at 5611f3f5ee.
 - [ ] Pages. At 4× CPU slowdown the longest gesture handler took 28.3 ms and the longest idle slice took 16.5 ms. Full renderer tasks still exceeded 50 ms in 16 of 24 runs, peaking at 120.7 ms during selection. Track panel reflow and painting separately in the next performance pass.
 - [x] Verify the confirmation bar in French and English at 320, 360, 390 and 430 px, label clearance, and mouse and touch posting at 390 px on ENV=test-pages-phone.
 - [x] Bind Pages headings and controls to the bundled face. Check rendered fonts and text bounds in Pages and Remote at 390 and 1440 px, keeping published documents independent.

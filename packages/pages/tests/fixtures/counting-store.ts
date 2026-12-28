@@ -25,11 +25,11 @@ const scope = 'pages-preprod';
 const secret = Buffer.alloc(32, 7);
 
 /** What the server adds to a page: the script for its links, then the comments agent. */
-export const tag = readerLinkScript(site) + '<script defer src="/_reader/agent.js"></script><script defer src="/_reader/selection.js"></script>';
-const top = '<!doctype html><head><title>t</title>';
+export const tag = readerLinkScript(site) + '<script src="/_reader/agent.js"></script><script src="/_reader/selection.js"></script>';
+const top = '<!doctype html><head>';
 export const html = (size: number, sent?: (bytes: Buffer) => Buffer): StoredFile => {
   const bytes = Buffer.alloc(size, '<p>published text</p>\n');
-  bytes.write(`${top}</head><body>`);
+  bytes.write(`${top}<title>t</title></head><body>`);
   return { path: 'index.html', mimeType: 'text/html', bytes, sent: sent?.(bytes) };
 };
 export const sha256 = (...parts: Uint8Array[]) => {
