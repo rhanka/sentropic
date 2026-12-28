@@ -13,7 +13,11 @@ export {parse}
 function plain(value){
   if(!value || typeof value!=='object') return value
   const copy=isArray(value) ? setPrototypeOf([],null) : {__proto__:null}
-  for(const key of keys(value)) copy[key]=plain(value[key])
+  const list=keys(value)
+  for(let i=0;i<list.length;i++){
+    const key=list[i]
+    copy[key]=plain(value[key])
+  }
   return copy
 }
 export const stringify = (value,replacer) => json(plain(value),replacer)

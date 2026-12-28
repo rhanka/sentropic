@@ -13,8 +13,10 @@ function route(event) {
   if (event.type === 'touchstart' || event.type === 'touchend') consume(event)
   handlers[event.type]?.(event)
 }
+const events = ['click','keydown','pointerdown','pointermove','pointerup','pointercancel','touchstart','touchend']
 function inputs() {
-  for (const type of ['click','keydown','pointerdown','pointermove','pointerup','pointercancel','touchstart','touchend']) {
+  for (let i=0;i<events.length;i++) {
+    const type = events[i]
     attach(window,type,route,{capture:true,passive:type.startsWith('touch')})
   }
 }
@@ -55,7 +57,7 @@ attach(window,'message', function bind(event) {
     let offset = 0
     const batch = (items,done=false) => {
       const refs = map(items,brief)
-      if (!refs.every(ref=>elementRef(ref))) throw new RangeError('Invalid descriptor')
+      for (let i=0;i<refs.length;i++) if (!elementRef(refs[i])) throw new RangeError('Invalid descriptor')
       send({type:'index',serial,revision,offset,refs,done})
       offset += refs.length
     }
@@ -74,20 +76,21 @@ attach(window,'message', function bind(event) {
     nodes = []
     const items = []
     let length = 0
-    for (const item of tracked) {
+    for (let i=0;i<tracked.length;i++) {
+      const item = tracked[i]
       if (!item.node.isConnected) continue
       const {left,top,width,height} = rectOf(item.node)
       if (width===0 || height===0) continue
       const entry = {...brief(item),box:{left,top,width,height}}
       length += stringify(entry).length+1
-      if (length > 500000 ||
-          [left,top,width,height].some(n=>!Number.isFinite(n) || Math.abs(n)>1e7)) {
+      const dimensions = [left,top,width,height]
+      for (let j=0;j<4;j++) if (length > 500000 || !(Math.abs(dimensions[j])<=1e7)) {
         nodes = []
         send({type:'view',serial,items:[]})
         return
       }
-      nodes.push(item.node)
-      items.push(entry)
+      nodes[nodes.length] = item.node
+      items[items.length] = entry
     }
     send({type:'view',serial,items})
   }
@@ -129,13 +132,18 @@ attach(window,'message', function bind(event) {
       return
     }
     // Animation-driven attribute updates must not schedule a walk per frame.
-    if (!watching || mutationTimer || !records.some(r=>body?.contains(r.target) ||
-        document.head?.contains(r.target) || (r.target===root && r.type==='attributes'))) return
-    invalidate()
-    mutationTimer = setTimeout(() => {
-      mutationTimer = undefined
-      scan()
-    },150)
+    if (!watching || mutationTimer) return
+    for (let i=0;i<records.length;i++) {
+      const r = records[i]
+      if (body?.contains(r.target) || document.head?.contains(r.target) || (r.target===root && r.type==='attributes')) {
+        invalidate()
+        mutationTimer = setTimeout(() => {
+          mutationTimer = undefined
+          scan()
+        },150)
+        break
+      }
+    }
   })
   observe()
   watchChanges(mutations,document,{subtree:true,childList:true,characterData:true,attributes:true})
@@ -155,11 +163,11 @@ attach(window,'message', function bind(event) {
       const view = createView(document.body)
       view.positions = index.positions
       tracked = []
-      for (const i of data.indices) {
-        const item = index.items[i]
+      for (let i=0;i<data.indices.length;i++) {
+        const item = index.items[data.indices[i]]
         if (!item) { tracked = []; break }
         const measured = item.box ? item : measure(view,item.node)
-        if (measured) tracked.push(measured)
+        if (measured) tracked[tracked.length] = measured
       }
       queue()
     } else if (data.type === 'reveal' && data.serial === serial && data.revision === revision) {

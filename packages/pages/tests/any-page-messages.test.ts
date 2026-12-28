@@ -150,6 +150,20 @@ test('selection messages ignore page JSON, inherited serializers and array mappi
     await paragraph.evaluate(()=>{
       const calls = new Set<string>();
       Object.assign(window,{calls});
+      for (const key of [Symbol.iterator,'every','some','push'] as const) {
+        Reflect.set(Array.prototype,key,new Proxy(Reflect.get(Array.prototype,key),{
+          apply(fn,self,args) {
+            const a = self as unknown[];
+            if (key===Symbol.iterator && (a[0]==='type' || (a.length===2 && a[0]===0 && a[1]===1)))
+              calls.add('iterator');
+            if (key==='every' && (a[0] as {path?:string})?.path) calls.add(key);
+            if (key==='some' && (a[0] instanceof MutationRecord ||
+                (a.length===4 && typeof a[0]==='number'))) calls.add(key);
+            if (key==='push' && args[0] instanceof HTMLParagraphElement) calls.add(key);
+            return Reflect.apply(fn,self,args);
+          },
+        }));
+      }
       for (const proto of [Object.prototype,Array.prototype]) {
         Object.defineProperty(proto,'toJSON',{value() {
           calls.add(Array.isArray(this)?'array.toJSON':'object.toJSON');
@@ -177,6 +191,9 @@ test('selection messages ignore page JSON, inherited serializers and array mappi
       await draft.getByRole('textbox').fill('fragment '+kind);
       await draft.getByRole('button',{name:'Publier'}).click();
     }
+    await page.locator('[data-anchor-survey=settled]').waitFor();
+    await paragraph.evaluate(p=>p.setAttribute('title','Updated'));
+    await page.locator('[data-anchor-survey=pending]').waitFor();
     await page.locator('[data-anchor-survey=settled]').waitFor();
     results.push([kind,await paragraph.evaluate(()=>Array.from(Reflect.get(window,'calls')))]);
     await verify();
