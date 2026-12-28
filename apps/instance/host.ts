@@ -1,0 +1,143 @@
+import { randomUUID } from 'node:crypto';
+import { createServer, STATUS_CODES, type IncomingMessage, type Server } from 'node:http';
+import type { Socket } from 'node:net';
+import { getRequestListener } from '@hono/node-server';
+import { matches, type Config, type Slot } from './config.ts';
+import { createClusterMeshPlugin, createClusterMeshRuntime, createClusterMeshUpgradeBridge } from './mesh.mjs';
+import { health } from './health.ts';
+import type { Service } from './registry.ts';
+
+function authority(req: IncomingMessage, port: number) {
+  const hosts = req.headersDistinct.host;
+  if (hosts?.length !== 1 || !req.url?.startsWith('/') || req.url.startsWith('//')) return;
+  const [name, suffix, ...extra] = hosts[0].split(':');
+  if (extra.length || (suffix !== undefined && suffix !== String(port))) return;
+  return name;
+}
+
+export async function serve(config: Config, { startMs = 45_000, drainMs = 5000 } = {}) {
+  const drain = new AbortController();
+  const { signal } = drain;
+  const generationId = randomUUID();
+  const deny = async () => { throw Error('missing authority'); };
+  const runtime = createClusterMeshRuntime({
+    generationId, config: { capacity: { poolSize: 1 } },
+    context: { verify: deny }, receipts: { append: deny }, registration: { authorize: deny }
+  });
+  const services = new Map<string, Service>();
+  const status = health(config, signal);
+  const retired: Promise<boolean>[] = [];
+  const servers: Server[] = [];
+  const sockets = new Set<Socket>();
+  const handlers = new Map<string, ReturnType<typeof view>>();
+  const retries = new Set<NodeJS.Timeout>();
+  const attempts = new Set<AbortController>();
+  const failed = (id: string, phase: string) => console.error(`instance: ${id} ${phase} failed`);
+  let closing: Promise<void> | undefined;
+  function halt(id: string, service: Service) {
+    try { service.stop(); return true; } catch { failed(id, 'close'); return false; }
+  }
+  async function release(id: string, service: Service) {
+    try { await service.close(); return true; } catch { failed(id, 'close'); return false; }
+  }
+  async function stop() {
+    drain.abort();
+    const stopped = Array.from(services, ([id, service]) => halt(id, service));
+    for (const attempt of attempts) attempt.abort();
+    for (const timer of retries) clearTimeout(timer);
+    const timer = setTimeout(() => { for (const socket of sockets) socket.destroy(); }, drainMs);
+    await Promise.all(servers.map(server => new Promise<void>(resolve => server.close(() => resolve()))));
+    clearTimeout(timer);
+    const closed = await Promise.all([...retired, ...Array.from(services, ([id, service]) => release(id, service))]);
+    for (const { id } of config.modules) status.change(id, 'stopped');
+    if (stopped.includes(false) || closed.includes(false)) throw Error('module shutdown failed');
+  }
+  const close = () => closing ??= stop();
+
+  function view(slot: Slot, { module, authority }: Service) {
+    if (!module.enabled || module.namespace !== slot.entry.namespace) throw Error('invalid namespace');
+    const mounts = { [module.namespace]: slot.mount };
+    const scoped = authority && { context: authority.context, receipts: authority.receiptPort, generationId };
+    const namespaces = [scoped ? {
+      ...module, createRouter: () => module.createRouter(scoped),
+      createUpgrade: () => module.createUpgrade?.(scoped)
+    } : module];
+    const plugin = createClusterMeshPlugin({ runtime, namespaces, mounts });
+    plugin.onError((_, c) => c.body(null, 500));
+    const bridge = createClusterMeshUpgradeBridge({
+      namespaces, mounts, signal, generationId,
+      context: runtime.context, receipts: runtime.receiptPort
+    });
+    return { http: getRequestListener(plugin.fetch), upgrade: bridge.handle };
+  }
+
+  async function start(slot: Slot, attempt = 0) {
+    const { id } = slot;
+    status.change(id, 'starting');
+    const cancel = new AbortController();
+    attempts.add(cancel);
+    const active = cancel.signal;
+    let phase = 'load';
+    function onSuperseded() {
+      if (signal.aborted || active.aborted) return;
+      handlers.delete(id);
+      const current = services.get(id);
+      services.delete(id);
+      attempts.delete(cancel);
+      cancel.abort();
+      status.change(id, 'unavailable');
+      if (current) {
+        const stopped = halt(id, current);
+        retired.push(release(id, current).then(closed => stopped && closed));
+      }
+    }
+    function poll(current: Service) {
+      let state: ReturnType<Service['state']> = 'unavailable';
+      try {
+        const value = current.state();
+        if (value === 'locked' || value === 'serving') state = value;
+      } catch { /* Keep the last probe failure private. */ }
+      if (!active.aborted) status.change(id, state);
+    }
+    function retry() {
+      if (active.aborted) return;
+      status.change(id, 'unavailable');
+      failed(id, phase);
+      attempts.delete(cancel);
+      cancel.abort();
+      const timer = setTimeout(() => {
+        retries.delete(timer);
+        void start(slot, attempt + 1);
+      }, [1000, 5000, 30000][Math.min(attempt, 2)]);
+      retries.add(timer);
+    }
+    const limit = setTimeout(retry, startMs).unref();
+    active.addEventListener('abort', () => clearTimeout(limit), { once: true });
+    let service: Service | undefined;
+    try {
+      const factory = await slot.entry.load();
+      if (active.aborted) return;
+      phase = 'start';
+      service = await factory({ instance: config.instance, slot, generationId, signal: active, onSuperseded });
+      if (active.aborted) return;
+      phase = 'namespace';
+      const handler = view(slot, service);
+      if (active.aborted) return;
+      handlers.set(id, handler);
+      services.set(id, service);
+      const current = service;
+      service = undefined; // Published services are disposed by shutdown or supersession.
+      const timer = setInterval(() => poll(current), 1000).unref();
+      active.addEventListener('abort', () => clearInterval(timer), { once: true });
+      poll(current);
+    } catch {
+      retry();
+    } finally {
+      clearTimeout(limit);
+      if (service && active.aborted) {
+        halt(id, service);
+        await release(id, service);
+      }
+    }
+  }
+
