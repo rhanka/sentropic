@@ -65,6 +65,7 @@
 - [x] BR02-EX5. Keep the next theme on Remote and the current appearance on Pages. Preserve the phone drawer's destructive actions, focus return and busy states.
 - [x] Verify that one Svelte frame enables Send after cancellation and blocks it on a new workstation question in chat-composer.test.ts.
 - [x] Align chat-ui 1.5.0, both workspace locks, the local candidate and the installed-pair check.
+- [x] Resolve the same reviewed Svelte compiler for Remote in both locks. Leave the shared version in place for other workspaces.
 - [ ] Conductor to align the published DS, test tools and locks, retire the site archive and verify two guarded chat-ui packs before release. No unpublished registry pin.
 
 ## AI Flaky tests
