@@ -1337,6 +1337,10 @@ test-instance-image: ci-test-env
 		docker run --rm -i --pull=never --network none --user 1000:1000 --read-only \
 			"$$image" node --input-type=module < scripts/instance/check-image.mjs
 
+.PHONY: test-instance-pages-limits
+test-instance-pages-limits: ## Qualify the Pages relay and worker at production limits
+	@sh scripts/instance/pages-limits.sh "$(or $(IMAGE),$(REGISTRY)/$(API_IMAGE_NAME):$(API_VERSION))" "$(ENV)"
+
 test-ci-dag: ## Qualify artifact dispatch, complete verdict and rollback (BR79-EX2)
 	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -v "$(CURDIR):/workspace:ro" -w /workspace $(MANIFEST_GUARD_IMAGE) sh -ec '$(CI_EXPECTED_TOOLS); node --test scripts/ci/ci-dag.test.mjs'
 
