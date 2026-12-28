@@ -1,4 +1,4 @@
-import {snapshot} from './blocks.js'
+import {survey} from './survey.js'
 import {brief, capture} from './capture.js'
 import {elementRef} from '../../../../core/src/review/anchor.ts'
 
@@ -37,33 +37,56 @@ window.addEventListener('message', function bind(event) {
   window.removeEventListener('message',bind,true)
   const port = portsOf(event)[0]
   let controller, serial, scheduled = 0, watching = false, nodes = []
+  let cancel, index, tracked, revision = 0
   const send = data => post(port,stringify(data))
+  function invalidate() {
+    cancel?.()
+    cancel = index = tracked = undefined
+    nodes = []
+    revision++
+    if (watching) send({type:'pending',serial})
+  }
+  function scan() {
+    if (!watching || !document.body) return
+    let offset = 0
+    const batch = (items,done=false) => {
+      const refs = items.map(brief)
+      if (!refs.every(ref=>elementRef(ref))) throw new RangeError('Invalid descriptor')
+      send({type:'index',serial,revision,offset,refs,done})
+      offset += refs.length
+    }
+    cancel = survey(document.body,batch,(view,items) => {
+      if (!view) {
+        send({type:'view',serial,items:[]})
+        return
+      }
+      index = view
+      batch(items,true)
+    })
+  }
   function refresh() {
     scheduled = 0
-    if (!watching) return
-    const view = snapshot(document.body)
+    if (!watching || !tracked) return
     nodes = []
     const items = []
     let length = 0
-    for (const item of view.items) {
-      const ref = brief(item)
-      if (!elementRef(ref)) continue
-      const {left,top,width,height} = item.box
-      const entry = {...ref,box:{left:left+view.origin.left,top:top+view.origin.top,width,height}}
-      length += JSON.stringify(entry).length+1
-      if (length > 500000 || items.length >= 1000) {
-        // Never project against a partial snapshot with potentially missing duplicates.
+    for (const item of tracked) {
+      const {left,top,width,height} = item.node.getBoundingClientRect()
+      const entry = {...brief(item),box:{left,top,width,height}}
+      length += stringify(entry).length+1
+      if (length > 500000 || !item.node.isConnected || !width || !height ||
+          [left,top,width,height].some(n=>!Number.isFinite(n) || Math.abs(n)>1e7)) {
         nodes = []
-        send({type:'view',serial,items:[],limited:true})
+        send({type:'view',serial,items:[]})
         return
       }
       nodes.push(item.node)
       items.push(entry)
     }
-    send({type:'view',serial,items,limited:view.limited})
+    send({type:'view',serial,items})
   }
   function queue() {
-    if (!scheduled && watching) scheduled = requestAnimationFrame(refresh)
+    if (!scheduled && tracked) scheduled = requestAnimationFrame(refresh)
   }
   const resize = new ResizeObserver(queue)
   let mutationTimer, root, body, armed
@@ -89,17 +112,22 @@ window.addEventListener('message', function bind(event) {
     capture(data, message=>send({...message,serial:data.serial}),controller.signal,
       (type,fn)=>{handlers[type]=fn})
   }
-  const mutations = new MutationObserver(() => {
+  const mutations = new MutationObserver(records => {
     if (root !== document.documentElement || body !== document.body) {
+      clearTimeout(mutationTimer)
+      mutationTimer = undefined
+      invalidate()
       observe()
       if (body && armed) arm(armed)
-      if (body) queue()
+      scan()
       return
     }
     // Animation-driven attribute updates must not schedule a walk per frame.
-    if (watching && !mutationTimer) mutationTimer = setTimeout(() => {
+    if (!watching || mutationTimer || !records.some(r=>body?.contains(r.target) || r.type==='attributes')) return
+    invalidate()
+    mutationTimer = setTimeout(() => {
       mutationTimer = undefined
-      queue()
+      scan()
     },150)
   })
   observe()
@@ -110,16 +138,24 @@ window.addEventListener('message', function bind(event) {
     if (data.type === 'probe') {
       send({type:'alive',serial:data.serial})
     } else if (data.type === 'watch') {
+      clearTimeout(mutationTimer)
+      mutationTimer = undefined
       serial = data.serial
       watching = data.enabled
+      invalidate()
+      scan()
+    } else if (data.type === 'track' && index && data.serial === serial && data.revision === revision) {
+      tracked = data.indices.map(i=>index.items[i])
       queue()
-    } else if (data.type === 'reveal') nodes[data.index]?.scrollIntoView({block:'center'})
+    } else if (data.type === 'reveal' && data.serial === serial && data.revision === revision)
+      nodes[data.index]?.scrollIntoView({block:'center'})
     else if (data.type === 'stop' || data.type === 'arm') {
       arm(data.type === 'arm' ? data : undefined)
     } else if (data.type === 'close') {
       controller?.abort()
       resize.disconnect()
       watching = false
+      invalidate()
       clearTimeout(mutationTimer)
       cancelAnimationFrame(scheduled)
       mutations.disconnect()

@@ -1,6 +1,7 @@
 # Feature: Comment on published HTML in Pages
 
 ## Pages reader
+- [x] Traverse visible content during idle time and refresh only confirmed targets on scroll and resize.
 - [x] Collect all potential matches across validated batches and defer list reveals until the survey completes.
 - [x] Use pointer and range hits for all four modes, including the blocks painted in the existing preview.
 - [x] Bound descriptor text, compact deep paths and measure table cells without materializing large grids.
