@@ -1,9 +1,11 @@
 import { readFile } from 'node:fs/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const build = new URL('../../dist/', import.meta.url);
 export const pageIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-const assets = new Map([
+export const shellFiles = new Map([
   ['/shell.js', 'text/javascript; charset=utf-8'],
   ['/favicon.ico', 'image/x-icon'],
   ['/shell.css', 'text/css; charset=utf-8'],
@@ -12,7 +14,7 @@ const assets = new Map([
   ['/SENT-logo-squared.svg', 'image/svg+xml'],
 ]);
 
-export function createShell(siteOrigin: string, rawBase: string, mode: 'pg0' | 'v0' = 'pg0') {
+export function createShell(siteOrigin: string, rawBase: string, mode: 'pg0' | 'v0' = 'pg0', assets?: string) {
   const site = new URL(siteOrigin);
   const rawHost = mode === 'v0' ? site.host : `${rawBase}${site.port ? ':' + site.port : ''}`;
   const rawOrigin = (id: string) => `https://${id}.${rawHost}`;
@@ -45,9 +47,9 @@ export function createShell(siteOrigin: string, rawBase: string, mode: 'pg0' | '
 </body>
 </html>`, { headers });
     }
-    const type = assets.get(path);
+    const type = shellFiles.get(path);
     if (!type) return;
-    const bytes = await readFile(new URL(path.slice(1), build));
+    const bytes = await readFile(join(assets ?? fileURLToPath(build), path));
     return new Response(bytes, { headers: { 'Content-Type': type, 'X-Content-Type-Options': 'nosniff' } });
   }
 

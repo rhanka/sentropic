@@ -10,6 +10,7 @@ import { queries } from './fixture-pg.mjs';
 import { parseConfig } from './config.ts';
 import { serve } from './host.ts';
 import { serveWorker } from './worker.ts';
+import { shellFiles } from '../../packages/pages/shell/svelte/host.ts';
 
 const assets = process.argv[2];
 const key = Buffer.alloc(32, 7).toString('base64');
@@ -111,7 +112,7 @@ test('locked broker still answers kill and logout through worker failure and sat
   t.after(() => worker.close());
   await states(['locked', 'serving']);
   assert.equal(await call(reader, '/healthz'), 200);
-  assert.equal(await call(reader, '/shell.js'), 200);
+  for (const path of shellFiles.keys()) assert.equal(await call(reader, path), 200, path);
   const ledger = await readFile(join(assets, reader.use, '0001_ledger.sql'), 'utf8');
   assert.ok(queries.has(ledger), 'comments reached the ledger after loading the mesh SQL assets');
   assert.equal(await call(reader, '/refuse'), 503);
