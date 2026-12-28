@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import type { ScreenFrame } from "../../../src/workstation/terminal/screen-shadow.js";
 import { describe, expect, it } from 'vitest';
 import { parsePanel } from '../../../src/workstation/terminal/claude-picker.js';
 import { captured, long80, sizedSubscription, subscription } from "./fixtures/claude-picker.js";
@@ -34,8 +36,16 @@ describe('Claude picker screens', () => {
 it('recognizes measured slider stops and the session-only Max legend', () => {
   expect(parsePanel(captured('effort-low'))).toMatchObject({ kind: 'effort', focus: 0 });
   expect(parsePanel(captured('effort-xhigh'))).toMatchObject({ kind: 'effort', focus: 3 });
+  const xHigh = captured('effort-xhigh');
+  const xHighAnimation = xHigh.alternate!.map(row => row.replace(/\x1b\[0;1;38;5;\d+m(?:x(?:\x1b\[0;1;38;5;\d+m)?)?high/,
+    '\x1b[0;1;38;5;147mx\x1b[0;1;38;5;189mh\x1b[0;1;38;5;147migh'));
+  expect(xHighAnimation).not.toEqual(xHigh.alternate);
+  expect(parsePanel({ ...xHigh, alternate: xHighAnimation })).toMatchObject({ kind: 'effort', focus: 3 });
   const max = captured('effort-max-different-keys');
   expect(parsePanel(max)).toMatchObject({ kind: 'effort', focus: 4 });
+  const unknownColor = max.alternate!.map(row => row.includes('tab to toggle')
+    ? row.replace(/\x1b\[0;1;38;5;\d+m/, '\x1b[0;1;38;5;16m') : row);
+  expect(parsePanel({ ...max, alternate: unknownColor })).toBeNull();
   const empty = captured('effort-cancelled');
   const alternate = empty.alternate!.map((row, index) => index === 42 ? '❯ \x1b[0;7m \x1b[0m       \x1b[K' : row);
   expect(parsePanel({ ...empty, alternate })).toEqual({ kind: 'composer', text: '' });
@@ -204,4 +214,57 @@ it('recognizes the wrapped Max panels, partial completion and confirmation from 
   expect(parsePanel(confirm)).toEqual({ kind: 'confirm', target: 'Fable 5.2' });
   const mismatched = { ...confirm, normal: confirm.normal.map(row => row.replace('Yes, switch to Fable 5.2', 'Yes, switch to Sonnet 5.6')) };
   expect(parsePanel(mismatched)).toBeNull();
+});
+
+it('recognizes custom slash names and wrapped descriptions after Delete', () => {
+  const frame = long80('one-del-low');
+  const y = frame.cursor.y;
+  const normal = [...frame.normal];
+  normal[y] = '❯ /\x1b[K';
+  normal[y + 2] = '  \x1b[0;38;5;153m❯ /h2a:Model_42\x1b[0m  Fixture\x1b[K';
+  normal[y + 3] = '    /h2a:rc  Other fixture\x1b[K';
+  normal[y + 4] = '             \x1b[0;38;5;248m1. Wrapped description\x1b[0m\x1b[K';
+  normal.fill('\x1b[K', y + 5);
+  const prefix = { ...frame, normal, cursor: { x: 3, y } };
+  expect(parsePanel(prefix)).toEqual({ kind: 'composer', text: '/' });
+  const card = [...normal];
+  card[y + 4] = '    1. Yes\x1b[K';
+  expect(parsePanel({ ...prefix, normal: card })).toBeNull();
+});
+
+it('allows an OSC 8 link in the status footer below the composer or completions', () => {
+  for (const name of ['empty', 'model-pasted'] as const) {
+    const frame = sizedSubscription('180x49', name);
+    const end = frame.normal.map(row => row !== '\x1b[K').lastIndexOf(true);
+    const hyperlink = '  Remote Control \x1b]8;;https://example.invalid/session\x1b\\open session\x1b]8;;\x1b\\\x1b[K';
+    const normal = [...frame.normal];
+    normal[end + 1] = hyperlink;
+    expect(parsePanel({ ...frame, normal })).toEqual({ kind: 'composer', text: name === 'empty' ? '' : '/model' });
+    normal[end + 2] = '  ╭─ Unknown panel\x1b[K';
+    expect(parsePanel({ ...frame, normal })).toBeNull();
+  }
+});
+
+it('replays the measured truecolor panels and custom completion cleanup at every size', () => {
+  const frames: Record<string, ScreenFrame> = JSON.parse(
+    readFileSync(new URL('./fixtures/claude-truecolor.json', import.meta.url), 'utf8'));
+  for (const [name, frame] of Object.entries(frames)) {
+    const levels = ['low', 'medium', 'high', 'xhigh', 'max'];
+    const level = name.split('-')[1]!;
+    if (name.endsWith('-focused')) {
+      expect.soft(parsePanel(frame), name).toMatchObject({ kind: 'effort', focus: levels.indexOf(level) });
+    } else if (name.endsWith('-confirm')) {
+      expect.soft(parsePanel(frame), name).toEqual({ kind: 'confirm', target: 'Opus 5.6' });
+    } else if (name.endsWith('-model-open')) {
+      expect.soft(parsePanel(frame), name).toMatchObject({ kind: 'model', currentModel: 'Sonnet 5.6' });
+    } else {
+      const text = name.endsWith('-typed') ? '/model' : name.endsWith('-del-5') ? '/mode' : name.endsWith('-del-1') ? '/' : '';
+      expect.soft(parsePanel(frame), name).toEqual({ kind: 'composer', text });
+    }
+  }
+  const frame = frames['180x49-high-focused']!;
+  for (const pen of ['38;5;153', '38;2;177;185;248']) {
+    const normal = frame.normal.map(row => row.replace('38;2;177;185;249mhigh', pen + 'mhigh'));
+    expect(parsePanel({ ...frame, normal })).toBeNull();
+  }
 });
