@@ -85,6 +85,9 @@
     --st-component-menu-fontSize: .6875rem;
     --st-component-menu-radius: 0;
   }
+  :global([data-color-mode=dark] .remote-setting-menu.st-menuPopover) {
+    --st-component-selectableRow-selectedText: var(--st-semantic-text-primary);
+  }
   @media (any-pointer: coarse) {
     button { position: relative; min-width: 44px; }
     button::after { content: ''; position: absolute; inset: 0 0 -12px; }

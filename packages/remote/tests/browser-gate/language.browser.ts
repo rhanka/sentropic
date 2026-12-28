@@ -35,6 +35,14 @@ test('should centre enrolment and keep the whole fingerprint readable on a phone
   await key.waitFor();
   assert.ok(await key.evaluate(el => document.activeElement === el && el.scrollWidth <= el.clientWidth));
   assert.ok(await card.evaluate(el => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().right < innerWidth));
+
+  await page.route('**/api/v1/enrollment/view', route => route.fulfill({ status: 410 }));
+  await page.reload();
+  await code.fill('ABCD234567');
+  await code.press('Enter');
+  await page.getByText(messages['enrol.expired'].fr, { exact: true }).waitFor();
+  const home = page.getByRole('link', { name: messages['enrol.home'].fr });
+  assert.ok(await home.evaluate(el => document.activeElement === el && getComputedStyle(el).borderRadius === '0px'));
 });
 
 test('should keep stop actions together and cancel safely from the keyboard or touch', async t => {
