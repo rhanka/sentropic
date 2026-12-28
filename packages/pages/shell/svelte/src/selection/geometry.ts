@@ -1,10 +1,15 @@
 import type { CommentLayerFrameSource, FrameSourceGeometry, FrameSourceGeometryListener } from '@sentropic/design-system-svelte';
 import type { ReviewAnchor, Point } from '../../../../core/src/review/anchor.ts';
 import type { Item, Box, SelectionPort } from './port.ts';
-import { resolveItem } from './blocks.js';
+import { resolveItem, structuralPath } from './blocks.js';
 import { locate as projectLocation } from './locations.js';
 
 export interface Location { box: Box; points?: Point[]; index: number }
+export function tableIndex(items: Item[], path: string) {
+  const structural = structuralPath(path);
+  return items.findIndex(item => item.path === path || item.path === structural);
+}
+
 export function locate(items: Item[], anchor: ReviewAnchor): Location | undefined {
   const saved = anchor.elements[0];
   const view = { items };
@@ -18,10 +23,11 @@ export function locate(items: Item[], anchor: ReviewAnchor): Location | undefine
 
 // Join the DS watch stream to portable annotations in the trusted shell.
 // The frame receives only an index in its own snapshot when revealing a pin.
-export function geometrySource(base: CommentLayerFrameSource, port: SelectionPort, frame: HTMLIFrameElement,
+export function geometrySource(base: CommentLayerFrameSource, port: Pick<SelectionPort,'reveal'>, frame: HTMLIFrameElement,
   anchorFor: (handle: number) => ReviewAnchor | undefined) {
   let items: Item[] | undefined;
-  let snapshotLimited = false;
+  let pending = true;
+  let requested: number | undefined;
   let legacy: FrameSourceGeometry[] = [];
   const capacity = 128;
   const drawings = new Map<number, ReviewAnchor>();
@@ -32,11 +38,11 @@ export function geometrySource(base: CommentLayerFrameSource, port: SelectionPor
     // A drawing selected from the list takes the last slot until the next
     // selection. Leave the agent's original block subscription intact.
     const active = promoted === undefined ? watched : [...watched.slice(0,-1),promoted];
-    const rows = legacy.slice(0,capacity-active.length);
+    const rows = legacy.filter(row => !drawings.has(row.handle)).slice(0,capacity-active.length);
     if (items) for (const handle of active) {
       const location = locate(items, drawings.get(handle)!);
       if (!location) {
-        rows.push({ handle, state: snapshotLimited ? 'hidden' : 'missing' });
+        rows.push({ handle, state: pending ? 'hidden' : 'missing' });
         continue;
       }
       const { left, top, width, height } = location.box;
@@ -65,8 +71,8 @@ export function geometrySource(base: CommentLayerFrameSource, port: SelectionPor
       watched = limited.filter(e => !block(e)).map(e => e.handle);
       const admission = base.setWatch(limited.filter(block));
       return {
-        accepted: [...admission.accepted,...entries.filter(e => !block(e))],
-        dropped: [...admission.dropped,...entries.slice(capacity).filter(block).map(({handle}) => ({handle, reason: 'over-budget' as const}))],
+        accepted: [...admission.accepted.filter(block),...entries.filter(e => !block(e))],
+        dropped: [...admission.dropped.filter(block),...entries.slice(capacity).filter(block).map(({handle}) => ({handle, reason: 'over-budget' as const}))],
       };
     },
     subscribeGeometry(listener) {
@@ -81,21 +87,34 @@ export function geometrySource(base: CommentLayerFrameSource, port: SelectionPor
         promoted = next;
         emit();
       }
+      requested = undefined;
       if (!anchor) return base.reveal(handle);
+      if (pending) {
+        requested = handle;
+        return;
+      }
       const target = items && locate(items, anchor);
       if (!target || !items) return;
       // Center the whole column when it fits above the phone sheet. Centering
       // its first cell alone can leave the bottom of the drawing hidden.
       const first = anchor.elements[0];
       if (first.table && (first.role === 'column' || anchor.elements.length > 1)) {
-        const table = items.findIndex(item => item.path === first.table?.path);
+        const table = tableIndex(items,first.table.path);
         if (table >= 0 && items[table].box.height <= frame.clientHeight) {
           port.reveal(table);
           return;
         }
       }
-      port.reveal(target.index);
+      const block = items[target.index]?.box;
+      const y = target.box.top + target.box.height / 2;
+      port.reveal(target.index, block && block.height > frame.clientHeight ?
+        Math.max(0, Math.min(1, (y - block.top) / block.height)) : undefined);
     },
   };
-  return { source, update(next: Item[], limited: boolean) { items = next; snapshotLimited = limited; emit(); } };
+  return { source, update(next: Item[], waiting: boolean) {
+    items = next;
+    pending = waiting;
+    emit();
+    if (!pending && requested !== undefined) source.reveal(requested);
+  } };
 }

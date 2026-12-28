@@ -1,0 +1,10 @@
+<!doctype html><title>Weather card</title>
+<weather-card></weather-card>
+<script>
+  customElements.define('weather-card', class extends HTMLElement {
+    connectedCallback() {
+      this.attachShadow({ mode: 'open' }).innerHTML =
+        '<h1>Weather card</h1><p>Morning observations</p>'
+    }
+  })
+</script>

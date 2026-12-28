@@ -1,0 +1,12 @@
+<!doctype html><title>Weather plots</title>
+<p>Morning observations</p>
+<canvas width="235" height="80" aria-label="Hourly temperatures"></canvas>
+<br><svg width="235" height="80" aria-label="Wind speed">
+  <rect width="235" height="80" fill="#ddebed"/>
+  <path d="M10 70 L90 16 L150 55 L230 29" fill="none" stroke="#376572" stroke-width="3"/>
+</svg>
+<script>
+  const ctx = document.querySelector('canvas').getContext('2d')
+  ctx.fillStyle = '#277b76'
+  for (let i = 0; i < 6; i++) ctx.fillRect(i * 39, 64 - i * 9, 32, 16 + i * 9)
+</script>

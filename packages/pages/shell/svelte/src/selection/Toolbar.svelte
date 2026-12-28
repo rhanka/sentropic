@@ -6,9 +6,12 @@
 
   import { limitedLabel } from './labels.ts';
 
-  let { tool, change, invalid, drafting, limited }: {
+  let { tool, change, invalid, drafting, limited, loading = false, pageLabel, onPage }: {
+    pageLabel?: string;
+    onPage?: () => void;
+    loading?: boolean;
     limited: boolean;
-    tool: Tool; change: (tool: Tool) => void; invalid: boolean; drafting: boolean;
+    tool?: Tool; change: (tool: Tool) => void; invalid: boolean; drafting: boolean;
   } = $props();
   const tools = $derived([
     ['block', MousePointer2, $translate('Bloc','Block')],
@@ -17,8 +20,14 @@
     ['rect', SquareDashed, $translate('Rectangle','Rectangle')],
   ] as const);
   const mobile = new MediaQuery('(max-width:47.999rem)');
-  const hint = $derived(limited ? limitedLabel($translate) :
+  const hint = $derived(loading ? $translate(
+    'La sélection se charge. Vous pouvez commenter la page entière.',
+    'Selection is loading. You can comment on the whole page.') :
+    !tool ? $translate(
+    'La sélection est indisponible. Les nouveaux commentaires portent sur la page entière.',
+    'Selection is unavailable. New comments apply to the whole page.') :
     invalid ? $translate('Sélectionnez une zone plus précise.','Select a smaller area.') :
+    limited ? limitedLabel($translate) :
     drafting ? $translate('Mode commentaire','Comment mode') :
     tool === 'block' && mobile.current ? $translate('Touchez un bloc à commenter.','Tap a block to comment on.') :
     tool === 'block' ? $translate('Cliquez sur un bloc ou sélectionnez du texte.','Click a block or select text.') :
@@ -28,7 +37,10 @@
 
 <div class="review-tools" role="group" aria-label={$translate('Outils de commentaire','Comment tools')}>
   {#each tools as [kind, Icon, label]}
-    <button disabled={drafting} aria-pressed={tool === kind} onclick={() => change(kind)}><Icon size={15}/>{label}</button>
+    <button disabled={drafting || !tool} aria-pressed={tool === kind} onclick={() => change(kind)}><Icon size={15}/>{label}</button>
   {/each}
-  <span role="status">{hint}</span>
+  <span role="status" class:review-announcement={!tool}>{hint}</span>
+  {#if invalid && !drafting && onPage}
+    <button class="whole-page" onclick={onPage}>{pageLabel}</button>
+  {/if}
 </div>
