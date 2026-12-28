@@ -301,7 +301,7 @@ Full spec: `spec/SPEC_EVOL_WORKSPACE_TYPES.md`
 |        |                                                  | decision engine + audit overlay on top of @sentropic/      |                      |                                |
 |        |                                                  | skills (curate which skills/tools per role/workspace).     |                      |                                |
 +--------+--------------------------------------------------+------------------------------------------------------------+----------------------+--------------------------------+
-| BR-34  | feat/engram-fusion                             | Fuse engram@0.7.10 under @sentropic/engram; decide    | plan                 | none (standalone)              |
+| BR-34  | feat/engram-fusion                             | Fuse @sentropic/engram@0.7.10; decide    | plan                 | none (standalone)              |
 |        |                                                  | registry transfer vs republish + deprecate upstream.       |                      |                                |
 |        |                                                  | Imported by @sentropic/harness (BR25) as peerDep.          |                      |                                |
 +--------+--------------------------------------------------+------------------------------------------------------------+----------------------+--------------------------------+

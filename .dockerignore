@@ -51,7 +51,7 @@ tmp/
 .tmp/
 artifacts/
 .engram/
-.engram/
+engram-out/
 .security/sast-*
 .security/sca-*
 .security/iac-*

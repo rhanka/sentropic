@@ -1,47 +1,102 @@
-# Feature: Claude model choice and full phone answers
+# Feature: Remove the former name everywhere (rename to Engram)
 
 ## Objective
-- [x] Let Remote change the model and effort of an open Claude session, and answer every question of one request.
+- [x] Rename every remaining occurrence of the former name to Engram in contents, file names and folder names, with no alias and no compatibility layer.
+- [x] Keep the @sentropic/engram 0.36.0 domain and digest contract out of the tree until a new Engram release renames its domains; prepare it as a separate patch.
 
 ## Scope / Guardrails
-- [x] Never send a key to a card, a draft or a saved default.
-- [ ] Publish only after the owner approves.
+- [x] Scope limited to the Allowed Paths below, in worktree `tmp/conductor-perf` on branch `chore/engram-name`.
+- [x] No migration in `api/drizzle/*.sql`.
+- [x] Make-only workflow, no direct Docker commands.
+- [x] Root workspace `~/src/sentropic` reserved for user dev/UAT (`ENV=dev`) and left untouched except the report under `.tmp/engram-name/`.
+- [x] Branch development in isolated worktree `tmp/conductor-perf`.
+- [x] Automated test campaigns on `ENV=test-engram-name`, never on `ENV=dev`.
+- [x] In every `make` command, `ENV=test-engram-name` passed as the last argument.
+- [x] All new text in English.
+- [x] No commit, no push, no publication, no history rewrite in this lot.
 
 ## Branch Scope Boundaries (MANDATORY)
 - [x] **Allowed Paths (implementation scope)**:
-  - [x] `packages/cluster-mesh/**`
-  - [x] `packages/remote/package.json`
+  - [x] `.engram/**`
+  - [x] `.engramignore`
+  - [x] `.gitignore`
+  - [x] `.dockerignore`
+  - [x] `PLAN.md`
+  - [x] `track/TRACK.md`
   - [x] `package-lock.json`
   - [x] `api/package-lock.json`
   - [x] `BRANCH.md`
+  - [x] `docs/comments-annotations/evidence/storage-alignment.md`
+  - [x] `docs/governance/kit/**`
+  - [x] `docs/governance/study.md`
+  - [x] `packages/cluster-mesh/**`
+  - [x] `packages/cited-source-viewer/**`
+  - [x] `packages/remote/package.json`
+  - [x] `plan/**`
+  - [x] `scripts/ci/ci-affected-set-graph.mjs`
+  - [x] `spec/**`
+  - [x] `tools/engram-e11/inputs/review-r3.md`
+  - [x] `tools/memory-mcp-l5/tests/fixture-provenance.test.mjs`
 - [x] **Forbidden Paths (must not change in this branch)**:
   - [x] `Makefile`
   - [x] `docker-compose*.yml`
   - [x] `.cursor/rules/**`
+  - [x] `.track/**`
 - [x] **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
-  - [x] `.github/workflows/ci.yml`
+  - [x] `.github/workflows/**`
 - [x] **Exception process**:
   - [x] Record reason, impact and rollback in the feedback loop.
 
 ## Feedback Loop
-- [x] No exception requested.
+- [x] BR01-EX1: `plan/34-BRANCH_feat-engram-fusion.md` renamed from its former name (file name only, content renamed like every plan file); impact: internal plan pointer only; rollback: rename back.
+- [x] No other exception requested.
 
 ## AI Flaky tests
-- [x] No model call. Terminal races use recorded frames and deterministic barriers.
+- [x] No model call in this branch.
+- [x] Never amend tests with additive timeouts.
 
 ## Orchestration Mode (AI-selected)
-- [x] **Mono-branch + cherry-pick** — One build lane, reviews from another model family.
+- [x] **Mono-branch + cherry-pick** (default for orthogonal tasks; single final test cycle)
+- [x] Rationale: one mechanical rename over one tree, single final test cycle.
 
 ## UAT Management (in orchestration context)
-- [ ] After installation, change the model and the effort of one reopened Claude session from Remote.
+- [x] **Mono-branch**: UAT is performed on the integrated branch only (after each lot, when UI changes exist).
+- [x] No UI surface changes beyond comments in the cited-source viewer; no UAT checkpoint.
 
 ## Plan / Todo (lot-based)
-- [x] **Lot 1 — Model and effort**
-  - [x] Read and change them through guarded writes, proven on a real isolated Claude.
-- [x] **Lot 2 — Phone answers**
-  - [x] Send every answer of one request within the live link budget.
-- [x] **Lot 3 — Faster comment listing**
-  - [x] Join fix/comments-list-read, reviewed by another model family.
-- [ ] **Lot 4 — Release**
-  - [x] Align the release at 0.55.8.
-  - [ ] Pass the GitHub checks.
+- [ ] **Lot 0 — Baseline and constraints**
+  - [x] Read `rules/MASTER.md` and the owner order (phase 1).
+  - [x] Confirm worktree `tmp/conductor-perf` on branch `chore/engram-name`.
+  - [x] Inventory every tracked occurrence, file name and folder name.
+  - [x] List `.track/**` mentions and leave them untouched.
+  - [x] List collisions (target paths, pairs of old and new name, duplicate phrases) and settle each one.
+  - [x] Determine from @sentropic/engram 0.36.0 files that its memory domain names are unchanged.
+  - [x] Confirm scope and guardrails.
+- [ ] **Lot 1 — Generated folder and root configuration rename**
+  - [x] `git mv` the generated folder to `.engram/` and its ignore file to `.engramignore`.
+  - [x] Rename contents of the non-cache generated files.
+  - [x] Rename the root ignore files and the CI affected-set exclusion.
+- [ ] **Lot 2 — Cluster-mesh rename and release 0.55.9**
+  - [x] Rename comments and the vendored contracts file in the h2a memory runtime.
+  - [x] Bump `packages/cluster-mesh/package.json` from 0.55.8 to 0.55.9.
+  - [x] Add the one-line `## 0.55.9` changelog entry.
+  - [x] Update every place that repeats 0.55.8 and the lockfile version lines.
+- [ ] **Lot 3 — Cited-source-viewer rename and release 0.2.2**
+  - [x] Rename contents in sources, tests, README and manifest description.
+  - [x] Retarget the purity patterns from the former name to Engram.
+  - [x] Bump `packages/cited-source-viewer/package.json` from 0.2.1 to 0.2.2 with changelog entry.
+  - [x] Update the root lockfile version line.
+- [ ] **Lot 4 — Documents, plans and specs rename**
+  - [x] Rename `PLAN.md`, `track/TRACK.md`, plan files and spec files.
+  - [x] Rename governance kit sources, the governance study and the storage alignment evidence.
+  - [x] Rename the engram-e11 review input and the memory-mcp-l5 provenance test string.
+- [ ] **Lot 5 — Contract group (separate patch, not in the tree)**
+  - [x] Prepare `contract-group.patch` with regenerated digests for the domain/digest contract files.
+  - [ ] Apply it only after a new @sentropic/engram release (> 0.36.0) renames its domains.
+- [ ] **Lot 6 — Final validation**
+  - [ ] `make typecheck-cluster-mesh ENV=test-engram-name`
+  - [ ] `make lint-cluster-mesh ENV=test-engram-name`
+  - [ ] `make test-cluster-mesh ENV=test-engram-name`
+  - [ ] `make typecheck-cited-source-viewer ENV=test-engram-name`
+  - [ ] `make test-cited-source-viewer ENV=test-engram-name`
+  - [ ] Final proof: search contents and file names for the former name, each remaining line with its reason.

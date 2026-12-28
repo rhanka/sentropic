@@ -59,7 +59,7 @@ registry/
 
 # Engram runtime state
 .engram/
-.engram/
+engram-out/
 
 # Security scan artifacts (keep vulnerability-register.yaml)
 .security/sast-*

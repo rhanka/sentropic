@@ -1,7 +1,7 @@
 /**
  * VENDORED COPY — pinned `MEMORY_PRODUCER_PORT_VERSION = 1`.
  *
- * Source: engram `main` @`2006839e` — `src/memory-producer-port.ts`, byte-identical
+ * Source: engram `main` @`2006839e` — `src/memory-producer-port.ts`, same code
  * below this banner. engram's port is DATA-PURE (zero runtime imports) precisely so a
  * consumer can vendor it without dragging in engram's runtime — that is the anti-cycle
  * seam (SPEC_AGENT_MEMORY_SUBSTRATE §9.4). h2a is that consumer: this file is a pinned

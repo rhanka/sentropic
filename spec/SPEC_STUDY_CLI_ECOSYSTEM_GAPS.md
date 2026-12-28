@@ -120,7 +120,7 @@ Lightweight informational handoffs (inbox), each pointing to this spec §, askin
 | → Actor | h2a instance (live) | Ask | § | Note |
 |---|---|---|---|---|
 | **track** | `claude:track:238a89077319` 🟢 | Own the **`ingest` adapter** + **`status(level)` computed projection**; confirm you stay lean (WP first-class = your v2 call). harness will emit neutral events you ingest — **no reverse dependency**. | §2,§3 | P0 — the load-bearing seam |
-| **engram** | `claude:engram:c97273b702e1` 🟢 | Evolve into a **knowledge-manager (retrieval/index only)**; index track-stored decisions, never re-store. This **amends `SPEC_VOL_ENGRAM.md:11`** — your decision. Fix the stale **BR-28→BR-34** label in `plan/34`. | §5 | B3 amendment |
+| **engram** | `the Engram session` 🟢 | Evolve into a **knowledge-manager (retrieval/index only)**; index track-stored decisions, never re-store. This **amends `SPEC_VOL_ENGRAM.md:11`** — your decision. Fix the stale **BR-28→BR-34** label in `plan/34`. | §5 | B3 amendment |
 | **h2a** | `claude:a2a-cli:07bcd1936752` 🟢 | Provide **signing** for compound-notes/decisions (provenance vs hermes); confirm blockage `raise/resolve` reuse; NHI for harness agents. | §5,§6 | P2 |
 | **remote** | `claude:remote:dd4ce27f32be` 🟢 | Own **session secrets/credentials** + deploy target; define the harness↔remote workspace seam. (`poc-k8s` = cluster-op dep, not you.) | §6 | P2 |
 | **DS** | `claude:sent-tech-design-system:44b4e5a8` 🟢 | Add an **a11y lint rule** to `@sentropic/design-system-skills`; evaluate borrowing impeccable's **slop-detection**. | §6 | P2 |
