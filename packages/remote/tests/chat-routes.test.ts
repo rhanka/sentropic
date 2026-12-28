@@ -413,3 +413,143 @@ test('Claude changes reject foreign requests, closed action violations and stale
   assert.deepEqual(writes, []);
 });
 
+test('Claude admission saves pending and final replies with one dispatch', async () => {
+  const { post, feed, writes, clock } = setup(true);
+  const path = '/api/v1/chat/sessions/sid/changes';
+  feed.optInClaude();
+  feed.configureClaude(clock);
+  feed.claudeState({ availability: 'inspect', reason: null, revision: null, expiresAtMs: null,
+    current: { model: null, level: null }, choices: [] });
+  const pending = { orderId: inputId, disposition: 'pending' };
+  for (let n = 0; n < 2; n++) {
+    const response = await post({ inspect: true }, {}, path);
+    assert.equal(response.status, 202);
+    assert.deepEqual(await response.json(), pending);
+  }
+  const final = { orderId: inputId, disposition: 'refused', reason: 'busy' } as const;
+  feed.claudeResult(final);
+  const replay = await post({ inspect: true }, {}, path);
+  assert.equal(replay.status, 200);
+  assert.deepEqual(await replay.json(), final);
+  assert.equal((await post({ revision: 'AAAAAAAAAAAAAAAAAAAAAA', level: 'high' }, {}, path)).status, 409);
+  assert.equal(writes.length, 1);
+});
+
+test('Claude times out once, ignores a late result and requires a fresh proved inspection', async () => {
+  const { post, feed, clock } = setup(true);
+  const path = '/api/v1/chat/sessions/sid/changes';
+  feed.optInClaude();
+  feed.configureClaude(clock);
+  const model = { id: 'AAAAAAAAAAAAAAAAAAAAAA', name: 'Sonnet 5.6',
+    provider: { key: 'anthropic', name: 'Anthropic' } } as const;
+  const selected = { availability: 'ready', revision: 'AAAAAAAAAAAAAAAAAAAAAQ', reason: null, expiresAtMs: 45_000,
+    current: { model, level: null }, choices: [{ ...model, levels: [{ token: 'high', label: 'High' }] }] } as const;
+  feed.claudeState(structuredClone(selected) as import('#cluster-mesh/trunk').ClaudeState);
+  const effort = { revision: selected.revision, level: 'high' };
+  assert.equal((await post(effort, {}, path)).status, 202);
+  clock.advance(30_000);
+  const next = { ...structuredClone(selected), revision: 'AAAAAAAAAAAAAAAAAAAAAg',
+    current: { model, level: { token: 'high', label: 'High' } }, expiresAtMs: 60_000 } as import('#cluster-mesh/trunk').ClaudeState;
+  feed.claudeState(next);
+  feed.claudeResult({ orderId: inputId, disposition: 'applied', revision: next.revision!, current: next.current });
+  assert.deepEqual(await (await post(effort, {}, path)).json(), { orderId: inputId, disposition: 'uncertain', reason: 'timeout' });
+  assert.equal(feed.claudeBootstrap().claude?.data.availability, 'inspect');
+  const inspectId = '7:00000000-0000-4000-8000-000000000002';
+  assert.equal((await post({ inspect: true }, { 'Idempotency-Key': inspectId }, path)).status, 202);
+  const proof = { ...next, revision: 'AAAAAAAAAAAAAAAAAAAAAw' };
+  feed.claudeState(proof);
+  feed.claudeResult({ orderId: inspectId, disposition: 'inspected', revision: proof.revision, current: proof.current });
+  assert.equal(feed.claudeBootstrap().claude?.data.revision, proof.revision);
+});
+
+test('Claude opt-in bootstraps and streams only within the authorized view and cursor', async () => {
+  const { app, feed, clock, session, view, views, post, status } = setup(true);
+  mountChatRoutes(app, { origin, views, now: clock.now, verifyOwnerSession: async () => session,
+    resolveChatView: (_, ref) => ref === view.chatViewRef ? view : undefined,
+    start: () => true, stream: reader => chatStream(reader, clock) });
+  let queries = 0;
+  feed.onClaudeQuery = () => { queries++; return true; };
+  feed.configureClaude(clock);
+  const url = '/api/v1/chat/sessions/sid/';
+  const headers = { 'X-Remote-View': view.chatViewRef, 'X-Remote-Claude': '1' };
+  const old = await (await app.request(url + 'bootstrap', { headers: { 'X-Remote-View': view.chatViewRef } })).json();
+  assert.equal(Object.hasOwn(old, 'claude'), false);
+  assert.equal(queries, 0);
+  const first = await (await app.request(url + 'bootstrap', { headers })).json();
+  assert.equal(first.claude, null);
+  assert.deepEqual(first.claudeReceipts, []);
+  const read = async () => {
+    const response = await app.request(url + 'stream', { headers: { ...headers, 'Last-Event-ID': first.cursor } });
+    return response.body!.getReader();
+  };
+  const reader = await read();
+  const next = async (from = reader) => new TextDecoder().decode((await from.read()).value);
+  assert.match(await next(), /event: stream_ready/);
+  feed.claudeState({ availability: 'inspect', reason: null, revision: null, expiresAtMs: null,
+    current: { model: null, level: null }, choices: [] });
+  assert.match(await next(), new RegExp('event: session_claude\nid: ' + first.cursor));
+  assert.equal((await post({ inspect: true }, {}, url + 'changes')).status, 202);
+  const final = { orderId: inputId, disposition: 'refused', reason: 'busy' } as const;
+  feed.claudeResult(final);
+  const after = await next();
+  if (after.startsWith('event: session_claude')) assert.match(after, new RegExp('id: ' + first.cursor));
+  assert.match(after.startsWith('event: claude_result') ? after : await next(),
+    new RegExp('event: claude_result\nid: ' + first.cursor));
+  const restored = await (await app.request(url + 'bootstrap', { headers })).json();
+  assert.equal(restored.cursor, first.cursor);
+  assert.equal(restored.claude.data.availability, 'inspect');
+  assert.deepEqual(restored.claudeReceipts, [final]);
+  assert.equal((await app.request(url + 'bootstrap', { headers: { ...headers, 'X-Remote-View': 'other' } })).status, 403);
+  assert.equal(queries, 1);
+  await reader.cancel();
+  const resumed = await read();
+  assert.match(await next(resumed), /event: stream_ready/);
+  assert.match(await next(resumed), /event: session_claude/);
+  assert.match(await next(resumed), /event: claude_result/);
+  status('user_message', { text: 'ordinary' }, 'turn');
+  assert.match(await next(resumed), new RegExp('id: ' + feed.store.head.cursor));
+  assert.notEqual(feed.store.head.cursor, first.cursor);
+  await resumed.cancel();
+});
+
+test('Claude rejects expired or wrong-model levels and leaves open card handles untouched', async () => {
+  const { app, feed, view, post, clock, status, writes } = setup(true);
+  const path = '/api/v1/chat/sessions/sid/changes';
+  feed.configureClaude(clock);
+  feed.optInClaude();
+  const provider = { key: 'anthropic', name: 'Anthropic' } as const;
+  const model = { id: 'AAAAAAAAAAAAAAAAAAAAAA', name: 'Sonnet 5.6', provider } as const;
+  const other = { id: 'AAAAAAAAAAAAAAAAAAAAAQ', name: 'Fable 5.2', provider } as const;
+  const revision = 'AAAAAAAAAAAAAAAAAAAAAg';
+  feed.claudeState({ availability: 'ready', revision, reason: null, expiresAtMs: 200,
+    current: { model, level: null }, choices: [
+      { ...model, levels: [{ token: 'high', label: 'High' }] },
+      { ...other, levels: [{ token: 'max', label: 'Max' }] },
+    ] });
+  assert.equal((await post({ revision, model: other.id, allowReread: 'true' }, {}, path)).status, 400);
+  const duplicate = await app.request(path, { method: 'POST', body: '{"inspect":true,"insp\\u0065ct":true}',
+    headers: { origin, cookie: 'owner', 'Content-Type': 'application/json', 'X-Remote-View': view.chatViewRef,
+      'X-Remote-Revision': '1', 'X-Remote-Epoch': '7', 'Idempotency-Key': inputId } });
+  assert.equal(duplicate.status, 400);
+  assert.equal((await post({ revision, level: 'max' }, {}, path)).status, 409);
+  for (const toolName of ['edit', 'AskUserQuestion']) {
+    status('approval_required', { ...request, toolName }, 'turn-' + toolName);
+    const before = feed.pending(clock.now()).map(({ approvalId, requestId }) => [approvalId, requestId]);
+    const epoch = feed.controllerEpoch?.();
+    const cursor = feed.store.head.cursor;
+    const key = toolName === 'edit' ? '7:00000000-0000-4000-8000-000000000003' : '7:00000000-0000-4000-8000-000000000004';
+    assert.deepEqual(await (await post({ inspect: true }, { 'Idempotency-Key': key }, path)).json(), { reason: 'busy' });
+    assert.equal(feed.claudeBootstrap().claude?.data.change.reason, 'card');
+    assert.deepEqual(feed.pending(clock.now()).map(({ approvalId, requestId }) => [approvalId, requestId]), before);
+    assert.equal(feed.controllerEpoch?.(), epoch);
+    assert.equal(feed.store.head.cursor, cursor);
+    status('approval_resolved', { displayId: request.displayId, outcome: 'cancelled' }, 'turn-' + toolName, 2);
+  }
+  clock.advance(200);
+  assert.equal(feed.claudeBootstrap().claude?.data.availability, 'inspect');
+  assert.equal((await post({ revision, level: 'high' }, {
+    'Idempotency-Key': '7:00000000-0000-4000-8000-000000000005',
+  }, path)).status, 409);
+  assert.deepEqual(writes, []);
+});
+
