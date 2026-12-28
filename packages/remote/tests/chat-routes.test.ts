@@ -281,3 +281,135 @@ test('one outstanding admission per feed even across nonces, with a fresh check 
   assert.equal((await post(message, { 'Idempotency-Key': inputId + '3' })).status, 202);
   assert.equal(writes.length, 1);
 });
+
+const changes = '/api/v1/chat/sessions/sid/changes';
+const changeKey = { 'Idempotency-Key': '7:00000000-0000-4000-8000-000000000002' };
+const inspection = { inspect: true };
+const provider = { key: 'anthropic', name: 'Anthropic' } as const;
+const sonnet = { id: 'AAAAAAAAAAAAAAAAAAAAAA', name: 'Sonnet 5.6', provider };
+const fable = { id: 'AAAAAAAAAAAAAAAAAAAAAQ', name: 'Fable 5.2', provider };
+const high = { token: 'high', label: 'High' } as const;
+const ready = (model = sonnet, revision = 'AAAAAAAAAAAAAAAAAAAAAg', level: typeof high | null = null): ClaudeState =>
+  ({ availability: 'ready', revision, reason: null, expiresAtMs: 45_000,
+    current: { model, level }, choices: [{ ...sonnet, levels: [] }, { ...fable, levels: [high] }] });
+
+function enableClaude({ feed, clock }: ReturnType<typeof setup>) {
+  feed.configureClaude(clock);
+  feed.optInClaude();
+  feed.claudeState(ready());
+}
+
+test('Claude model proof requires the new model with a cleared effort', async () => {
+  for (const level of [null, high]) {
+    const route = setup(true);
+    const { feed, post, audits } = route;
+    enableClaude(route);
+    const action = { revision: ready().revision, model: fable.id };
+    assert.equal((await post(action, {}, changes)).status, 202);
+    const next = ready(fable, 'AAAAAAAAAAAAAAAAAAAAAw', level);
+    feed.claudeState(next);
+    const result = { orderId: inputId, disposition: 'applied', revision: next.revision!, current: next.current } as const;
+    feed.claudeResult(result);
+    const final = level ? { orderId: inputId, disposition: 'uncertain', reason: 'unproved' } : result;
+    assert.deepEqual(await (await post(action, {}, changes)).json(), final);
+    assert.deepEqual(feed.claudeEvent(Infinity, 0)?.data, final);
+    assert.deepEqual(audits, [[final.disposition, level ? 'unproved' : undefined]]);
+    assert.equal(feed.claudeChoice?.availability, level ? 'inspect' : 'ready');
+  }
+});
+
+test('Claude capability downgrade clears choices and settles the pending order', async () => {
+  const route = setup(true);
+  const { feed, post, status, caps, audits } = route;
+  enableClaude(route);
+  assert.equal((await post(inspection, {}, changes)).status, 202);
+  status('capabilities', { ...caps, structuredDeltas: 'unavailable' });
+  assert.equal(feed.reason, 'unavailable');
+  assert.equal(feed.claudeSource, undefined);
+  assert.deepEqual(feed.claudeBootstrap().claude?.data.choices, []);
+  assert.equal(feed.claudeBootstrap().claude?.data.change.ready, false);
+  feed.claudeResult({ orderId: inputId, disposition: 'refused', reason: 'busy' });
+  assert.deepEqual(await (await post(inspection, {}, changes)).json(),
+    { orderId: inputId, disposition: 'uncertain', reason: 'lost-link' });
+  assert.deepEqual(audits, [['uncertain', 'lost-link']]);
+});
+
+test('Claude audits settlement before publishing the final receipt and reading', async () => {
+  let atAudit: ReturnType<ChatFeed['claudeBootstrap']> | undefined;
+  const route = setup(true, undefined, feed => { atAudit = feed.claudeBootstrap(); });
+  const { feed, post, audits } = route;
+  enableClaude(route);
+  feed.claudeControl = () => audits.length ? null : 'busy';
+  assert.equal((await post(inspection, {}, changes)).status, 202);
+  const pending = feed.claudeBootstrap();
+  const final = { orderId: inputId, disposition: 'uncertain', reason: 'unproved' } as const;
+  feed.claudeResult(final);
+  assert.deepEqual(atAudit, pending);
+  assert.deepEqual(feed.claudeBootstrap().claudeReceipts, [final]);
+  assert.equal(feed.claudeBootstrap().claude?.data.availability, 'inspect');
+  assert.equal(feed.claudeBootstrap().claude?.sequence, pending.claude!.sequence + 1);
+});
+
+for (const path of [url, answers]) {
+  const endpoint = path.split('/').at(-1);
+  test(`Claude busy preserves ${endpoint} replays and refuses new commands without consuming a card`, async () => {
+    const route = setup(true);
+    const { feed, post, status, writes } = route;
+    enableClaude(route);
+    const isAnswer = path === answers;
+    if (isAnswer) status('approval_required', request, 'first');
+    const approvalId = feed.pending(0)[0]?.approvalId;
+    const body = isAnswer ? { ...choice, decision: 'deny', approvalId } : message;
+    assert.equal((await post(body, {}, path)).status, 202);
+    status('delivery', { disposition: 'applied', ...(isAnswer ? { requestId: request.requestId } : { inputId }) }, 'result');
+    if (isAnswer) status('approval_resolved', { displayId: 'display', outcome: 'deny' }, 'first', 2);
+    assert.equal((await post(inspection, changeKey, changes)).status, 202);
+    status('approval_required', { ...request, requestId: 'next-native-request' }, 'next');
+    const nextApproval = feed.pending(0)[0].approvalId;
+    assert.ok(nextApproval);
+    const nextBody = isAnswer ? { ...body, approvalId: nextApproval } : message;
+    const nextKey = { 'Idempotency-Key': '7:next-command-0123456789' };
+    const busy = await post(nextBody, nextKey, path);
+    assert.deepEqual([busy.status, await busy.json()], [409, { reason: 'busy' }]);
+    assert.equal(feed.pending(0)[0].approvalId, nextApproval);
+    assert.equal(feed.pending(0)[0].used, undefined);
+    const replay = await post(body, {}, path);
+    assert.deepEqual([replay.status, await replay.json()],
+      [200, { ...(isAnswer ? { approvalId } : { inputId }), disposition: 'applied' }]);
+    assert.equal(writes.length, 2);
+    if (isAnswer) {
+      feed.claudeResult({ orderId: changeKey['Idempotency-Key'], disposition: 'refused', reason: 'busy' });
+      assert.equal((await post(nextBody, { 'Idempotency-Key': '7:next-gesture-0123456789' }, path)).status, 202);
+    }
+  });
+}
+
+test('Claude reading requires new control after a capability revision fences the epoch', () => {
+  const route = setup(true);
+  const { feed, status, caps } = route;
+  enableClaude(route);
+  feed.claudeControl = () => null;
+  assert.deepEqual(feed.claudeBootstrap().claude?.data.change, { ready: true, reason: null });
+  status('capabilities', { ...caps, revision: 2 });
+  assert.deepEqual(feed.claudeBootstrap().claude?.data.change, { ready: false, reason: 'not-controller' });
+  feed.controllerEpoch = () => 8;
+  assert.deepEqual(feed.claudeBootstrap().claude?.data.change, { ready: true, reason: null });
+});
+
+test('Claude changes reject foreign requests, closed action violations and stale revisions', async () => {
+  const { post, feed, writes, clock } = setup(true);
+  const path = '/api/v1/chat/sessions/sid/changes';
+  assert.equal((await post({ inspect: true }, { origin: 'https://foreign.invalid' }, path)).status, 403);
+  for (const action of [{ command: '/model' }, { inspect: true, level: 'high' }, { inspect: 'true' }]) {
+    assert.equal((await post(action, {}, path)).status, 400);
+  }
+  assert.equal((await post({ inspect: true }, { 'Idempotency-Key': '7:invalid' }, path)).status, 400);
+  assert.equal((await post({ inspect: true }, { 'X-Remote-Epoch': '8' }, path)).status, 409);
+  feed.optInClaude();
+  feed.configureClaude(clock);
+  feed.claudeState({ availability: 'inspect', reason: null, revision: null, expiresAtMs: null,
+    current: { model: null, level: null }, choices: [] });
+  assert.equal((await post({ inspect: true }, { 'X-Remote-Revision': '2' }, path)).status, 409);
+  assert.deepEqual(writes, []);
+});
+
