@@ -8,6 +8,7 @@ import type { CaptureSource, Current, Handoff } from './handoff.js';
 import { SEND_ANSWERS } from './approval.js';
 import { screenedEvent } from './wire-screen.js';
 import type { Binding, Cli, Root } from './adapters/contract.js';
+import type { ClaudeStationPort } from './claude-change.js';
 
 export interface ConversationChannel {
   readonly ch: number;
@@ -22,6 +23,7 @@ export interface ConversationChannel {
   allowed(source: CaptureSource | null): boolean | Promise<boolean>;
   /** Absent when the agreement of this share does not cover answers. */
   withLease?(record: SxPermission, publish: () => void): Promise<boolean>;
+  readonly claudeChange?: ClaudeStationPort;
   /** Revalidate inside the withdrawal barrier and dispatch at most once. */
   handoff: Handoff;
   /** Return actual encoded body size, or zero on a retired channel. */
@@ -47,6 +49,7 @@ export function bounded(watch: SxWatch): boolean {
 export class ConversationJournal {
   #producer = randomBytes(8).toString('hex');
   get producer(): string { return this.#producer; }
+  get revision() { return this.#revision; }
   #watch: SxWatch | null = null;
   #records = 0;
   readonly #reserved = new Map<string, { bytes: number; requestId: string }>();
