@@ -32,20 +32,27 @@ export function gestures(page:Page, name:string, kind:Tool, touch:boolean) {
   const target = media ? frame.locator(name === 'frames' ? 'iframe' : kind === 'lasso' ? 'svg' : 'canvas').first()
     : dense ? frame.locator('[data-target]')
     : name === 'long' ? frame.getByText('Observation number 2180',{exact:true}) : frame.locator('p').first();
-  const position = async () => {
+  const bounds = async () => {
     const box = await target.boundingBox();
     assert.ok(box);
-    if (media || kind === 'block') return box;
+    return box;
+  };
+  const position = async (adjust=false) => {
+    if (media || kind === 'block') return bounds();
     // Use the glyphs, including on RTL lines, rather than the centre of a wide paragraph.
-    const word = await target.evaluate((element,last)=>{
+    const word = await target.evaluate((element,{last,adjust})=>{
       const range = document.createRange();
       const text = element.firstChild as Text;
       const start = last ? text.length-'Morning reading.'.length : 0;
       range.setStart(text,start);
       range.setEnd(text,start+text.substringData(start,128).split(' ')[0].length);
       const r = range.getBoundingClientRect(), b = element.getBoundingClientRect();
+      // A vertically centred cell can be taller than the phone frame.
+      // Only scroll for input. Verification must rely on the reader's reveal.
+      if (adjust && (r.top<0 || r.bottom>innerHeight)) scrollBy(0,(r.top+r.bottom-innerHeight)/2);
       return {x:r.x-b.x,y:r.y-b.y,width:r.width,height:r.height};
-    },name.startsWith('dense-single'));
+    },{last:name.startsWith('dense-single'),adjust});
+    const box = await bounds();
     return {...word,x:word.x+box.x,y:word.y+box.y};
   };
   const open = () => press(page.getByRole('button',{name:/^Commentaires, \d+/}));
@@ -59,7 +66,7 @@ export function gestures(page:Page, name:string, kind:Tool, touch:boolean) {
       const align = !dense || kind==='block' ? 'center' : name.startsWith('dense-single') ? 'end' : 'start';
       await target.evaluate((n,block:ScrollLogicalPosition)=>n.scrollIntoView({block}),align);
     }
-    const {x,y,width,height} = await position();
+    const {x,y,width,height} = await position(dense);
     if (drawing) {
       const x1 = x+1, y1 = y+1, x2 = x+width-1, y2 = y+height-1;
       await stroke(page,kind === 'rect' ? [[x1,y1],[x2,y2]] :
