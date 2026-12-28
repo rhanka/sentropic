@@ -1,17 +1,20 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { generateKeyPairSync } from 'node:crypto';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { connect } from 'node:net';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { WebSocket } from 'ws';
+import pg from 'pg';
+import { createClusterMeshUpgradeBridge } from '#cluster-mesh/upgrade-bridge';
+import { WebSocket, WebSocketServer } from 'ws';
 import { Hono } from 'hono';
 import { getRequestListener } from '@hono/node-server';
 import { createClusterMeshPlugin, createClusterMeshRuntime } from '@sentropic/cluster-mesh';
 import { AuditPgSink, auditReadinessProbeSql } from '../src/audit/pg-sink.ts';
 import type { BrokerReceipt } from '../src/audit/broker.ts';
-import { buildContentSecurityPolicy, createMondayRemoteRuntime, readMondayServerConfig } from '../src/main.ts';
+import { buildContentSecurityPolicy, createMondayRemoteRuntime, createRemoteModule, createRemoteService, parseRemoteOptions, type MondayRuntimeDeps } from '../src/main.ts';
 import type { BrokerGeneration, BrokerGenerationState } from '../src/server/broker-generation.ts';
 import { InMemoryControlStateStore } from '../src/server/control-state-store.ts';
 import * as feature from '../src/server/feature.ts';
@@ -53,7 +56,7 @@ function claimedGeneration(clock: Clock): BrokerGeneration {
   };
 }
 
-async function dedicatedRuntime(t: { after: (fn: () => unknown) => void }): Promise<{ publicPort: number; root: Hono; admissions: () => { accepted: number; refused: number } }> {
+function fixture(t: { after: (fn: () => unknown) => void }) {
   const clock = new Clock();
   clock.advance(nowMs);
   const scratch = join(process.cwd(), '.tmp');
@@ -76,7 +79,7 @@ async function dedicatedRuntime(t: { after: (fn: () => unknown) => void }): Prom
     ? { siteSessionId: 'site-1', expiresAt: clock.now() + 3_600_000, meshId: 'remote-preprod', tenantId: 'sentropic', userId: 'owner-sub' }
     : null;
   let root: Hono | undefined;
-  const config = readMondayServerConfig({
+  const config = parseRemoteOptions({
     ...preprodConfig,
     REMOTE_AUDIT_BACKEND: 'postgres',
     REMOTE_TENANT_ID: 'sentropic',
@@ -89,7 +92,8 @@ async function dedicatedRuntime(t: { after: (fn: () => unknown) => void }): Prom
     REMOTE_UTC_ERROR_BOUND_MS: '100',
     REMOTE_UI_DIST_DIR: uiDir,
   }, { readCredential, now: () => clock.now() });
-  const runtime = createMondayRemoteRuntime(config, {
+  const deps: MondayRuntimeDeps = {
+    useLiveAuth: false,
     readCredential,
     clock,
     host: '127.0.0.1',
@@ -111,7 +115,15 @@ async function dedicatedRuntime(t: { after: (fn: () => unknown) => void }): Prom
     controlStateStore: new InMemoryControlStateStore({ now: () => clock.now() }),
     brokerGeneration: claimedGeneration(clock),
     qualifiedClock: { sample: () => ({ bootTimeMs: 1_000, utcMs: clock.now(), utcErrorBoundMs: 10 }) },
-  });
+  };
+  return { config, deps, clock, get root() { return root; } };
+}
+
+async function dedicatedRuntime(t: { after: (fn: () => unknown) => void }) {
+  const setup = fixture(t);
+  const { config, deps, clock } = setup;
+  const runtime = createMondayRemoteRuntime(config, deps);
+  const { root } = setup;
   const ports = await runtime.start();
   t.after(async () => {
     const stopping = runtime.stop();
@@ -122,7 +134,7 @@ async function dedicatedRuntime(t: { after: (fn: () => unknown) => void }): Prom
   return { publicPort: ports.publicPort, root, admissions: () => runtime.host.admissions() };
 }
 
-const meshRuntime = () => createClusterMeshRuntime({
+const meshRuntime = (receipts: string[] = []) => createClusterMeshRuntime({
   generationId,
   config: { capacity: { poolSize: 1 } },
   context: {
@@ -138,7 +150,7 @@ const meshRuntime = () => createClusterMeshRuntime({
     }),
   },
   registration: { authorize: async () => { throw new Error('not exercised'); } },
-  receipts: { append: async () => undefined },
+  receipts: { append: async receipt => { receipts.push(receipt.generationId); } },
 });
 
 async function listenRoot(t: { after: (fn: () => unknown) => void }, root: Hono): Promise<number> {
