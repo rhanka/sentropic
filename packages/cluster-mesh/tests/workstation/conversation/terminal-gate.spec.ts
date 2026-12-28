@@ -153,3 +153,128 @@ it('cannot combine the old share with the lifted exclusion or deliver from a can
     expect(await allowed()).toBe(false);
   });
 });
+
+async function stationControl(guard = true) {
+  const setup = shared();
+  const { root, env, sid, hostGeneration: generation, incarnation, shareRevision } = setup.input;
+  const now = Date.now();
+  const leaseExpiresAtMs = now + 60_000;
+  const deadlineClock = createLeaseDeadlineClock({ bootNow: Date.now, wallNow: Date.now, monoNow: Date.now,
+    readyServerTimeMs: now, bootWhenAuthWasSentMs: now, monoWhenAuthWasSentMs: now,
+    qualifiedClock: { bootTimeMs: now, utcMs: now, utcErrorBoundMs: 1 } });
+  const state = { id: sid, generation, incarnation, latestSeq: 41, status: 'running', controlled: true,
+    holderKind: 'remote' as const, controllerEpoch: 1, stopSignal: null, exit: null,
+    writeIfSeq: guard ? 1 as const : undefined, lastHumanActivityAt: null };
+  const release = vi.fn(async () => ({ ...state, controllerEpoch: 2 }));
+  const plain = vi.fn();
+  const conditional = vi.fn<NonNullable<TerminalControlPort["writeIfSeq"]>>(async () => 'written' as const);
+  const resize = vi.fn();
+  const port: TerminalControlPort = {
+    state: async () => state, snapshot: async () => ({ ...state, state, frame: { ...captured('after-reply'), seq: 41 } }),
+    writeIfSeq: conditional, validateRemoteOperation: async () => true,
+    async acquire(id, controllerId) {
+      return { granted: true, lease: { id, controllerId, role: 'controller', generation, incarnation, epoch: 1 } };
+    },
+    release, close: vi.fn(), write: plain, resize, stopIfIncarnation: vi.fn(),
+  };
+  const input = createTerminalInput({
+    root, env, scope: 'test', deadlineClock, connectControlPort: async () => port,
+    runnerAuthority: () => ({ allowed: true }),
+    withShareAllowed: (_sid, dispatch) => { dispatch(); return { allowed: true }; },
+    withLiveChatAllowed: (_sid, _revision, dispatch) => { dispatch(); return { allowed: true }; },
+  });
+  onTestFinished(() => input.dispose());
+  const frames: Record<string, unknown>[] = [];
+  input.attachChannel({
+    ch: 2, sid, generation, incarnation, shareRevision, nativeId: sid, socketPath: 'synthetic',
+    outputBoundary: () => 41, ctx: {
+      ch: 2, linkGeneration: 1, authorized: async () => true, sendMeasured: () => 0,
+      availableOutput: vi.fn(), trySendOutput: vi.fn(), close: vi.fn(),
+      sendControl: record => { frames.push(record); return true; },
+    },
+  });
+  const base = { v: 1, s: 1, ch: 2, sid, generation, incarnation, shareRevision } as const;
+  input.onRecord(2, { ...base, t: 'term.ctl', action: 'acquire', leaseExpiresAtMs });
+  await new Promise(resolve => setImmediate(resolve));
+  expect(input.heldLeaseCount()).toBe(1);
+  const order: ClaudeOrder = {
+    v: 1, t: 'x-sx-claude', s: 2, ch: 2, sid, kind: 'order',
+    orderId: '1:00000000-0000-4000-8000-000000000001', epoch: 1,
+    capRevision: 1, grantExpiresAtMs: leaseExpiresAtMs, action: { inspect: true },
+  };
+  return { input, base, order, frames, release, resize, conditional, plain, port, state };
+}
+
+it('reserves the native lease before waiting and excludes competing effects until verified unwind', async () => {
+  const { input, base, order, frames, release, resize, conditional, plain } = await stationControl();
+  const entered = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  const walk: Parameters<typeof input.beginChange>[4] = vi.fn(async (port, valid) => {
+    expect(await port.writeIfSeq(41, '\x1b[A')).toBe('written');
+    entered.resolve();
+    await finish.promise;
+    expect(valid(false)).toBe('stale');
+    expect(valid(true)).toBeNull();
+    expect(await port.writeIfSeq(41, '\x1b')).toBe('written');
+    return { orderId: order.orderId, disposition: 'refused', reason: 'stale' };
+  });
+  const first = input.beginChange(2, order, 'binding', () => true, walk);
+  await Promise.race([entered.promise, first.then(receipt => { throw new Error(JSON.stringify(receipt)); })]);
+  expect(input.changeBusy(order.sid)).toBe(true);
+  expect(await input.beginChange(2, order, 'binding', () => true, walk)).toBeNull();
+  expect(await input.beginChange(2, { ...order, orderId: '1:00000000-0000-4000-8000-000000000002' },
+    'binding', () => true, walk)).toMatchObject({ disposition: 'refused', reason: 'busy' });
+  input.onRecord(2, { ...base, t: 'term.in', epoch: 1, inSeq: 1, ackThrough: 0, dataB64: 'YQ==', origin: 'user' });
+  input.onRecord(2, { ...base, t: 'term.resize', cols: 100, rows: 30 });
+  input.onRecord(2, { ...base, t: 'term.in.sync', epoch: 1, lastAckedInSeq: 0 });
+  expect(frames).toEqual(expect.arrayContaining([
+    expect.objectContaining({ t: 'term.in.ack', reason: 'channel-not-ready' }),
+    expect.objectContaining({ t: 'err', code: 'change-busy' }),
+    expect.objectContaining({ t: 'err', code: 'not-controller' }),
+  ]));
+  expect(await input.withChatLease(2, { sid: order.sid, epoch: 1, grantExpiresAtMs: order.grantExpiresAtMs,
+    operation: 'sx.permission', decision: 'allow-once' }, vi.fn())).toBe(false);
+  input.onRecord(2, { ...base, t: 'term.ctl', action: 'release', epoch: 1 });
+  expect(release).not.toHaveBeenCalled();
+  finish.resolve();
+  expect(await first).toMatchObject({ disposition: 'refused' });
+  await new Promise(resolve => setImmediate(resolve));
+  expect(conditional.mock.calls.map(call => call[2])).toEqual(['\x1b[A', '\x1b']);
+  expect(release).toHaveBeenCalledOnce();
+  expect(plain).not.toHaveBeenCalled();
+  expect(resize).not.toHaveBeenCalled();
+});
+
+it('refuses inspect, model and effort before any native write on an old host', async () => {
+  const { input, order, conditional, plain } = await stationControl(false);
+  const run = vi.fn();
+  const id = 'AAAAAAAAAAAAAAAAAAAAAA';
+  for (const [index, action] of ([{ inspect: true }, { revision: id, model: id }, { revision: id, level: 'high' }] as const).entries()) {
+    const orderId = '1:00000000-0000-4000-8000-00000000000' + (index + 1);
+    expect(await input.beginChange(2, { ...order, orderId, action }, 'binding', () => true, run))
+      .toEqual({ orderId, disposition: 'refused', reason: 'no-guard' });
+  }
+  expect(run).not.toHaveBeenCalled();
+  expect(conditional).not.toHaveBeenCalled();
+  expect(plain).not.toHaveBeenCalled();
+});
+
+it('refuses a short grant and binds an exact order to one effect on its lease', async () => {
+  const { input, order, conditional } = await stationControl();
+  const run: Parameters<typeof input.beginChange>[4] = vi.fn(async port => {
+    expect(await port.writeIfSeq(41, '/model')).toBe('written');
+    return { orderId: order.orderId, disposition: 'refused', reason: 'stale' };
+  });
+  expect(await input.beginChange(2, { ...order, grantExpiresAtMs: Date.now() + 14_999 },
+    'binding', () => true, run)).toMatchObject({ disposition: 'refused', reason: 'deadline' });
+  const receipt = await input.beginChange(2, order, 'binding', () => true, run);
+  expect(await input.beginChange(2, order, 'binding', () => true, run)).toEqual(receipt);
+  expect(await input.beginChange(2, { ...order, grantExpiresAtMs: Date.now() + 10_000 },
+    'binding', () => true, run)).toEqual(receipt);
+  expect(await input.beginChange(2, { ...order, action: { revision: 'AAAAAAAAAAAAAAAAAAAAAA', level: 'high' } },
+    'binding', () => true, run)).toMatchObject({ disposition: 'refused', reason: 'conflict' });
+  expect(run).toHaveBeenCalledOnce();
+  expect(conditional).toHaveBeenCalledOnce();
+});
+
+
