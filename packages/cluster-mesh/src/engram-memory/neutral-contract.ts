@@ -7,7 +7,7 @@ export const MEMORY_NEUTRAL_CONTRACT = {
   constructor: 'openModuleStorageCanonicalMemoryStoreV1',
   engramVersion: '0.21.3',
   contractVersion: 'memory-binding-v1',
-  contractDigest: 'sha256:dd0cccbd6e5e29766fbc9c48351ffe58f5b0a3162152f5ff02da0798c3244fee',
+  contractDigest: 'sha256:56225f52c736ecc90ffe25dca7fee7cce144f75bf43bed4c7ab5190b79dd3cd9',
   genericContract: {
     name: 'l3a-generic-module-storage-port', version: 'v4.1',
     digest: 'c7111c9e7293ee270a0b4dde277f1cfc40fa3c863c3915c6f9ccdd6935c46294',
