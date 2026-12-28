@@ -76,6 +76,7 @@
   - [x] Use the survey grid or complete the same span calculation on a committed pick. Match the original headers, post and reload 25 selections across row 33, cell 129, merged rows and columns, row headers and a tall header in any-page-dense.test.ts.
   - [x] Use the same table lookup for placing pins and centring columns. In artifact-frame.test.ts check the slot and click each saved pin, including paths under 129 siblings and table paths of 741 and 768 characters.
   - [x] Keep the accessible name of SVG images ahead of their descendant text, with and without an ID. Both original sales chart pins return in artifact-frame.test.ts.
+  - [x] Sweep finding. Finish the rendered label across bounded input slices before committing a selection. In any-page-dense.test.ts retain the transformed word after 8,191–8,193 hidden children, even with the idle survey held.
   - [ ] Pass an independent review of the joined branch.
 
 ## Follow-up
