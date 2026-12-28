@@ -1,4 +1,5 @@
 import type { ElementRef } from '../../../../core/src/review/anchor.ts';
+import { structuralPath } from './blocks.js';
 
 // Keep a superset of every possible resolveItem match, including duplicates.
 // The frame only learns indices in the survey it just sent. Never send a
@@ -7,7 +8,7 @@ export function collectCandidates(saved: (ElementRef & {block?: boolean})[]) {
   const paths = new Set<string>();
   function include(path: string) {
     paths.add(path);
-    if (!path.startsWith(':scope > ')) paths.add(':scope > '+path);
+    paths.add(structuralPath(path));
   }
   const tables = new Set<string>();
   const rows = new Set<string>();

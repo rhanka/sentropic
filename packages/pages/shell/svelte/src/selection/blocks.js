@@ -90,17 +90,26 @@ export function pathOf(root,node,positions,visit=visitBudget()){
   const path=parts.join(' > ').replaceAll(' > >>> > ',' >>> ') || ':scope'
   // Deep generated trees often repeat the same wrapper hundreds of times.
   // This path is opaque to the resolver. Never use it as a CSS selector.
-  if(path.length>740){
-    const compact=[]
-    for(let i=0;i<parts.length;){
-      let j=i+1
-      while(parts[j]===parts[i]) j++
-      compact.push((j-i>1?(j-i)+'*':'')+parts[i].replace(/:nth-of-type\((\d+)\)$/,'/$1'))
-      i=j
-    }
-    return ':scope > '+compact.join('>')
-  }
+  if(path.length>740) return compactPath(parts)
   return ordered ? ':scope > '+path : path
+}
+
+function compactPath(parts){
+  const compact=[]
+  for(let i=0;i<parts.length;){
+    let j=i+1
+    while(parts[j]===parts[i]) j++
+    compact.push((j-i>1?(j-i)+'*':'')+parts[i].replace(/:nth-of-type\((\d+)\)$/,'/$1'))
+    i=j
+  }
+  return ':scope > '+compact.join('>')
+}
+
+// Only upgrade old paths. A new structural reference must never become a
+// text-only reference when a wide or deeply nested page gets shorter.
+export function structuralPath(path){
+  if(path.startsWith(':scope > ')) return path
+  return path.length>740 ? compactPath(path.replaceAll(' >>> ',' > >>> > ').split(' > ')) : ':scope > '+path
 }
 
 // Logical positions, including holes left by rowspans. A grouped header can
@@ -218,10 +227,11 @@ export function descriptor({id,role,text,path,table}){
 }
 
 export function resolveItem(view,saved){
+  const structural=structuralPath(saved.path)
   const matches=view.items.filter(item=>{
     if(saved.role!=='column' && item.role!==saved.role) return false
     if(item.path.startsWith(':scope > ') || saved.path.startsWith(':scope > ')){
-      if((item.path!==saved.path && item.path!==':scope > '+saved.path) || item.id!==saved.id) return false
+      if(item.path!==structural || item.id!==saved.id) return false
       if(saved.role==='column') return !!item.table && item.table.column===saved.table?.column &&
         item.table.columnHeader===saved.table.columnHeader
       return item.text===saved.text && item.table?.rowHeader===saved.table?.rowHeader &&
