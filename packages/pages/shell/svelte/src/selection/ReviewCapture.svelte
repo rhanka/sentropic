@@ -135,7 +135,8 @@
     };
   });
   $effect(() => {
-    port?.watch(watching,[...anchors.values()].flatMap(anchor=>anchor.elements));
+    port?.watch(watching,[...anchors.values()].flatMap(anchor=>
+      anchor.elements.map(ref=>({...ref,block:anchor.kind==='block'}))));
   });
   $effect(() => {
     if (!canWrite || !panelOpen || !port) {

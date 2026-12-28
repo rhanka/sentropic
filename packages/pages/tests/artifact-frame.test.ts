@@ -387,6 +387,7 @@ async function openCommentsProbe(t: TestContext, options: {
   // Number of distinct open threads the probe serves (default 1).
   openThreads?: number;
   shapes?: string[];
+  surfaceKey?: string;
   // Extra delay before the by-resource listing answers, so a test can
   // observe the header while the first listing is still in flight.
   delayThreadsByResourceMs?: number;
@@ -467,7 +468,7 @@ async function openCommentsProbe(t: TestContext, options: {
       return route.fulfill({ json: { records: threads.slice(0, shown).flatMap((thread, index) => [
         { kind: 'annotation-revision', annotationId: thread.annotationId, secondary: [],
           visualAnchors: [{ shapeId: options.shapes?.[index],
-            anchor: { kind: 'ui', resource: resource(), surfaceKey: sectionKey(), renderVersion: id } }], hash: `ah${index + 1}` },
+            anchor: { kind: 'ui', resource: resource(), surfaceKey: options.surfaceKey ?? sectionKey(), renderVersion: id } }], hash: `ah${index + 1}` },
         { kind: 'thread-structure-revision', threadId: thread.threadId, annotationId: thread.annotationId, hash: `sh${index + 1}` },
       ]), nextCursor: null } });
     }
@@ -1728,6 +1729,41 @@ test('reader downloads on desktop and mobile report a stopped export', async t =
     return route.fulfill({json:{text:'after the edit'}});
   });
   await checkReaderDownloads(page,id);
+});
+
+test('saved f94acc539f comments keep their markers on a fresh reader load', async t => {
+  // Actual capture(), encodePin() and locate() results from Chromium at f94acc539f.
+  const saved = JSON.parse(await readFile(new URL('./fixtures/any-page/f94acc539f.json',import.meta.url),'utf8'));
+  const missing = [];
+  for (const name of Object.keys(saved)) {
+    const {html,selector,shape,key,box,main} = saved[name];
+    const published = Buffer.from('<!doctype html><head>'+readerAgentTag+'</head>'+html);
+    const {page} = await openCommentsProbe(t,{anchor:'sel',lifecycle:'open',selection:true,
+      shapes:[shape],surfaceKey:key,published});
+    await page.locator('[data-anchor-survey=settled]').waitFor({timeout:1800});
+    const pin = page.locator('button.st-review-pin');
+    const visible = await pin.count() === 1;
+    t.diagnostic(`${name} main=${main} current=${visible}`);
+    if (!visible) { missing.push(name); continue; }
+    await pin.hover();
+    const mark = page.locator('.review-marks :is(rect,polygon.selected)');
+    await mark.waitFor({timeout:1800});
+    // Table sizes and glyph widths vary with the browser's installed fonts.
+    const anchor = readPin(shape,id)!;
+    const expected = anchor.kind === 'block'
+      ? await page.frameLocator('.published-page').locator(selector).first().evaluate((n,column)=>{
+        const {left,top,width,height} = n.getBoundingClientRect();
+        const table = column && n.closest('table')?.getBoundingClientRect();
+        return table ? [left,table.top,width,table.height] : [left,top,width,height];
+      },anchor.elements[0].role==='column')
+      : [box.left,box.top,box.width,box.height];
+    const actual = await mark.evaluate(n => {
+      const {x,y,width,height} = (n as SVGGraphicsElement).getBBox();
+      return [x,y,width,height];
+    });
+    assert.ok(expected.every((v,k)=>Math.abs(actual[k]-v)<2),JSON.stringify({name,actual,expected}));
+  }
+  assert.deepEqual(missing,[]);
 });
 
 test('shared surface keys preserve the distinct geometry of each annotation', async t => {
