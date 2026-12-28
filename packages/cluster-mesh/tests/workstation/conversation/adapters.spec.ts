@@ -156,3 +156,21 @@ it('pages older history without moving the live watermark or reopening a wait', 
   expect(JSON.stringify(records)).not.toContain('private-before');
   stream.close();
 });
+
+it('answers a Claude picker query and order on another tool without reserving the terminal', async ({ onTestFinished }) => {
+  const { stream, channel, records } = fixture();
+  onTestFinished(() => stream.close());
+  await stream.tick();
+  const begin = vi.fn();
+  Object.assign(channel, { claudeChange: { begin } });
+  const envelope = { t: 'x-sx-claude', v: 1, ch: channel.ch, sid: channel.sid } as const;
+  await stream.claude({ ...envelope, s: 2, kind: 'query' }, true);
+  const orderId = '1:00000000-0000-4000-8000-000000000001';
+  await stream.claude({ ...envelope, s: 3, kind: 'order', orderId, epoch: 1, grantExpiresAtMs: 30_000,
+    capRevision: 1, action: { inspect: true } }, true);
+  expect(records.slice(-2)).toMatchObject([
+    { t: envelope.t, kind: 'state', value: { availability: 'unavailable', reason: 'tool' } },
+    { t: envelope.t, kind: 'result', receipt: { orderId, disposition: 'refused', reason: 'tool' } },
+  ]);
+  expect(begin).not.toHaveBeenCalled();
+});
