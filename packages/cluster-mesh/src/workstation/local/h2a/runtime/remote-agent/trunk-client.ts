@@ -232,6 +232,8 @@ export interface TrunkCatalogueSource {
   stopWatch(): void;
   applyRevokedInstances(ids: readonly string[]): void;
   setInstanceStatus(instanceId: string, status: "live" | "revoked"): void;
+  /** Sids whose share is currently admitted; null when unreadable. Absent sources do not filter. */
+  currentShareSids?(): readonly string[] | null;
 }
 
 export interface TrunkChannelContext {
@@ -272,6 +274,8 @@ export interface TrunkTerminalConsumer {
   /** Stop readers synchronously and report when their file operations finish. */
   stopConversations?(): Promise<void>;
   releaseAllLeases?(budgetMs: number): Promise<unknown>;
+  /** Close every open channel whose share is gone, with its notice, before this link is cut. */
+  closeWithdrawnChannels?(): void;
   onClose?(ch: number, reason: "peer-close" | "link"): void;
   onLinkLost?(info: { readonly linkGeneration: number; readonly reason: string; readonly at: number }): void;
   onLinkTerminated?(info: { readonly cause: TrunkLinkTerminationCause; readonly at: number }): void;
@@ -330,6 +334,7 @@ export interface TrunkContractProvider {
           readonly rows: readonly CatalogueSessionRow[];
           readonly truncatedRows: number;
           readonly cursor: unknown;
+          readonly excludeSids?: readonly string[];
           readonly nextCatSeq: number;
           readonly nextSeq: number;
         }
@@ -339,6 +344,7 @@ export interface TrunkContractProvider {
           readonly removes: readonly string[];
           readonly upserts: readonly CatalogueSessionRow[];
           readonly cursor: unknown;
+          readonly excludeSids?: readonly string[];
           readonly nextCatSeq: number;
           readonly nextSeq: number;
         }
@@ -603,6 +609,8 @@ type InFlightCatalogueSeries =
       readonly snapId: string;
       readonly projection: CatalogueProjection;
       cursor: unknown;
+      readonly sentSids: Set<string>;
+      sentEndTruncatedRows?: number;
     }
   | {
       readonly mode: "delta";
@@ -610,6 +618,8 @@ type InFlightCatalogueSeries =
       readonly removes: readonly string[];
       readonly upserts: readonly CatalogueSessionRow[];
       cursor: unknown;
+      readonly sentSids: Set<string>;
+      sentEndTruncatedRows?: number;
     };
 
 interface PendingAuthoritySnapshot {
@@ -2791,6 +2801,25 @@ export class TrunkClient {
     this.#pumpCatalogue(conn);
   }
 
+  // What the site holds after a series: only the rows actually sent. A row
+  // excluded from the unsent remainder was never delivered, so the next
+  // plan neither sends nor removes it; a row sent before its withdrawal
+  // stays in the delivered set so the next plan removes it.
+  #catalogueDeliveredAfter(series: InFlightCatalogueSeries, previous: CatalogueProjection | null): CatalogueProjection {
+    if (series.mode === "snapshot") {
+      return {
+        rows: series.projection.rows.filter(row => series.sentSids.has(row.sessionId)),
+        truncatedRows: series.sentEndTruncatedRows ?? series.projection.truncatedRows
+      };
+    }
+    const rows = new Map((previous?.rows ?? []).map(row => [row.sessionId, row]));
+    for (const sid of series.removes) rows.delete(sid);
+    for (const row of series.upserts) {
+      if (series.sentSids.has(row.sessionId)) rows.set(row.sessionId, row);
+    }
+    return { rows: [...rows.values()], truncatedRows: previous?.truncatedRows ?? series.projection.truncatedRows };
+  }
+
   #pumpCatalogue(conn: ActiveConnectionState): void {
     const contract = this.#opts.contract;
     if (!contract) return;
@@ -2804,6 +2833,20 @@ export class TrunkClient {
       }
       if (conn.latest === null) {
         return;
+      }
+
+      // Re-read admissions before every send: a list held for credit, or
+      // the unsent remainder of a series, must not carry a withdrawn row.
+      const shareSids = this.#opts.catalogue.currentShareSids?.();
+      let excludeSids: readonly string[] | undefined;
+      if (shareSids !== undefined) {
+        const admitted = new Set(shareSids ?? []);
+        const keptRows = conn.latest.rows.filter(row => admitted.has(row.sessionId));
+        if (keptRows.length !== conn.latest.rows.length) {
+          conn.latest = { rows: keptRows, truncatedRows: 0 };
+        }
+        excludeSids = [...new Set((conn.inFlight?.projection.rows ?? []).map(row => row.sessionId))]
+          .filter(sid => !admitted.has(sid));
       }
 
       if (conn.inFlight === null) {
@@ -2863,7 +2906,8 @@ export class TrunkClient {
             mode: "snapshot",
             snapId,
             projection: conn.latest,
-            cursor: null
+            cursor: null,
+            sentSids: new Set<string>()
           };
         } else {
           conn.inFlight = {
@@ -2871,7 +2915,8 @@ export class TrunkClient {
             projection: conn.latest,
             removes: plan.removes,
             upserts: plan.upserts,
-            cursor: null
+            cursor: null,
+            sentSids: new Set<string>()
           };
         }
       }
@@ -2888,6 +2933,7 @@ export class TrunkClient {
               rows: series.projection.rows,
               truncatedRows: series.projection.truncatedRows,
               cursor: series.cursor,
+              ...(excludeSids !== undefined ? { excludeSids } : {}),
               nextCatSeq,
               nextSeq
             })
@@ -2897,12 +2943,13 @@ export class TrunkClient {
               removes: series.removes,
               upserts: series.upserts,
               cursor: series.cursor,
+              ...(excludeSids !== undefined ? { excludeSids } : {}),
               nextCatSeq,
               nextSeq
             });
 
       if (!prepared) {
-        conn.delivered = series.projection;
+        conn.delivered = this.#catalogueDeliveredAfter(series, conn.delivered);
         conn.inFlight = null;
         continue;
       }
@@ -2913,10 +2960,17 @@ export class TrunkClient {
       const sent = this.#sendRecord(conn, prepared.record as unknown as Record<string, unknown>, "catalogue");
       if (!sent) return;
       conn.credit.recordSentOutput(1, prepared.encodedBytes);
+      if (prepared.record.t === "cat.snapshot.part") {
+        for (const row of prepared.record.rows) series.sentSids.add(String(row.sid));
+      } else if (prepared.record.t === "cat.snapshot.end") {
+        series.sentEndTruncatedRows = prepared.record.truncatedRows;
+      } else if (prepared.record.t === "cat.delta") {
+        for (const row of prepared.record.upserts) series.sentSids.add(String(row.sid));
+      }
       conn.catSeq = nextCatSeq;
       if (prepared.record.t === "cat.snapshot.end") conn.catalogueInvalid = false;
       if (prepared.nextCursor === null || prepared.nextCursor === undefined) {
-        conn.delivered = series.projection;
+        conn.delivered = this.#catalogueDeliveredAfter(series, conn.delivered);
         conn.inFlight = null;
       } else {
         series.cursor = prepared.nextCursor;
@@ -2951,6 +3005,7 @@ export class TrunkClient {
         }
         if (!isRemoteControlEnabled(env) || this.#opts.automatic?.selected() === false) {
           if (readRemoteControlServingState(this.#opts.root).reason === "down" && this.#drainDownThroughWorker()) return;
+          this.#opts.terminalConsumer?.closeWithdrawnChannels?.();
           this.#terminalStopped = true;
           this.#clearReconnectTimer();
           this.#teardownConnection(conn, "remote-control-disabled", { notifyLoss: false });
@@ -3043,6 +3098,9 @@ export class TrunkClient {
     if (state === "revoked") this.#renewalFailure = "enrolment-revoked";
     if (state === "hard-expired") this.#renewalFailure = this.#expiryReason();
     if (state === "killed" || state === "disabled") this.#renewalFailure = undefined;
+    // On a disabled cut the notice must leave before the link does: let the
+    // bridge close every channel whose share is gone, with its notice.
+    if (state === "disabled" && conn && !conn.closed) this.#opts.terminalConsumer?.closeWithdrawnChannels?.();
     this.#terminalStopped = true;
     this.#clearReconnectTimer();
     // A terminal cause is a DECIDED end -- superseded, revoked, killed, stopped
