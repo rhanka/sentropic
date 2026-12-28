@@ -180,6 +180,8 @@ export interface CatalogueProjector {
   answersAllowed(shareRevision: string): boolean;
   onUnavailable(callback: (event: CatalogueUnavailableEvent) => void): () => void;
   getProjection(): CatalogueProjection | null;
+  /** Sids whose share is currently admitted on disk; null when a store is unreadable. */
+  currentShareSids?(): readonly string[] | null;
 }
 
 const DEFAULT_CLOCK: CatalogueClock = {
@@ -378,11 +380,40 @@ export function createCatalogueProjector(
     }
   }
 
+  // A row leaves only while its exact grant is still admitted. Re-read at
+  // publish time and again when a coalesced flush fires, so a withdrawal in
+  // between cannot send the row. Unreadable stores admit nothing.
+  function dropWithdrawnRows(projection: CatalogueProjection): CatalogueProjection {
+    const shares = readShareAllowlist({ configDir, env });
+    if (!shares.ok) {
+      return projection.rows.length === 0 ? projection : { rows: [], truncatedRows: 0 };
+    }
+    const grants = new Map(shares.file.entries.map(entry => [entry.sid, entry]));
+    const kept = projection.rows.filter(row => {
+      const grant = grants.get(row.sessionId);
+      if (!grant) return false;
+      if (row.shareRevision !== undefined && grant.shareRevision !== row.shareRevision) return false;
+      if (row.generation !== undefined && grant.hostGeneration !== row.generation) return false;
+      if (row.incarnation !== undefined && grant.incarnation !== row.incarnation) return false;
+      return true;
+    });
+    if (kept.length === projection.rows.length) return projection;
+    // A capped list shortened here no longer fills the cap: report it
+    // complete rather than truncated until the next poll refills it.
+    return { rows: kept, truncatedRows: 0 };
+  }
+
+  function currentShareSids(): readonly string[] | null {
+    const shares = readShareAllowlist({ configDir, env });
+    return shares.ok ? shares.file.entries.map(entry => entry.sid) : null;
+  }
+
   function flushCoalesced(cycleId: number): void {
     coalesceTimer = null;
     if (!watching || cycleId !== watchCycleId || !emitFn || !latestProjection || !lastPublishedProjection) {
       return;
     }
+    latestProjection = dropWithdrawnRows(latestProjection);
     const plan = planCatalogueUpdate(lastPublishedProjection, latestProjection);
     if (plan.kind === "none") return;
     const at = clock.now();
@@ -393,23 +424,24 @@ export function createCatalogueProjector(
 
   function publishOrSchedule(projection: CatalogueProjection, at: number, cycleId: number, complete = false): void {
     if (!watching || cycleId !== watchCycleId || !emitFn) return;
-    continuity.update(projection.rows, complete, at, () => {
+    const filtered = dropWithdrawnRows(projection);
+    continuity.update(filtered.rows, complete, at, () => {
       if (lastNativeInventory.complete) lastNativeInventory = { complete: false, sessions: [] };
       reprojectFromPresences(cycleId);
     });
-    for (const sid of continuity.expiredSessions(latestProjection?.rows ?? [], projection.rows)) {
+    for (const sid of continuity.expiredSessions(latestProjection?.rows ?? [], filtered.rows)) {
       emitUnavailable({ sid, reason: "catalogue-stale" });
     }
-    latestProjection = projection;
+    latestProjection = filtered;
 
     if (lastPublishedProjection === null) {
-      lastPublishedProjection = projection;
-      emitTruncationAuditIfChanged(projection, at);
-      emitFn(projection);
+      lastPublishedProjection = filtered;
+      emitTruncationAuditIfChanged(filtered, at);
+      emitFn(filtered);
       return;
     }
 
-    const plan = planCatalogueUpdate(lastPublishedProjection, projection);
+    const plan = planCatalogueUpdate(lastPublishedProjection, filtered);
     if (plan.kind !== "none" && coalesceTimer === null) {
       const armedCycle = cycleId;
       coalesceTimer = clock.setTimeout(() => flushCoalesced(armedCycle), coalesceWindowMs);
@@ -1315,6 +1347,7 @@ export function createCatalogueProjector(
     conversationHandoff,
     answersAllowed: shareRevision => (!kept || kept.ok) && !returned.has(shareRevision),
     onUnavailable,
-    getProjection
+    getProjection,
+    currentShareSids
   };
 }
