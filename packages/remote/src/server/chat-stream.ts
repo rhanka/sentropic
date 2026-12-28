@@ -26,6 +26,8 @@ export function chatStream(reader: ChatReader, clock: BrokerClock = systemClock)
   let heartbeat = false;
   let lastNotice: string | undefined;
   let offerRevision = 0;
+  let claudeReading = 0;
+  let claudeResult = 0;
 
   function dispose() {
     if (done) return;
@@ -50,6 +52,17 @@ export function chatStream(reader: ChatReader, clock: BrokerClock = systemClock)
         if (!waiting) return;
         const now = clock.now();
         const point = store.lookup(cursor, now);
+        const picker = point && ready && reader.claude && feed.claudeEvent(claudeReading, claudeResult);
+        if (picker) {
+          const reading = picker.streamId === 'view:claude';
+          if (reading) claudeReading = picker.sequence;
+          else claudeResult = picker.sequence;
+          waiting = false;
+          controller.enqueue(encoder.encode(encodeChatServerSseEvent({
+            ...picker, eventType: reading ? 'session_claude' : 'claude_result',
+          }, cursor)));
+          return;
+        }
         if (point) feed.drain(point.cliSeq);
         const next = point && store.entries(now).find(row => row.cliSeq > point.cliSeq);
         const resync = !point;

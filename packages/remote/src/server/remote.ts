@@ -166,6 +166,9 @@ export function createRemoteServer<Router>(options: Options<Router>) {
     watchChat: broker.watchChat.bind(broker),
     chatViews,
     startChat(session: BrowserSession, view: ChatView, feed: ChatFeed) {
+      feed.configureClaude(clock);
+      feed.claudeControl = () => broker.chatClaudeControl(view);
+      feed.onClaudeQuery = invalidate => broker.queryClaude(view, invalidate);
       feed.controllerEpoch = () => broker.chatControllerEpoch(view);
       // One answer per request across the views of this session instance (spec 7.6).
       feed.claimed = (told, now, dispatchedOnly) => commands.claimed(view, told, now, dispatchedOnly);
@@ -176,6 +179,12 @@ export function createRemoteServer<Router>(options: Options<Router>) {
       return broker.watchChat(view, {
         authorized: () => !feed.closed && broker.resolveChatView(session, view.chatViewRef, view.sid) === view,
         onEvent: event => feed.accept(event, clock.now()),
+        onClaude: frame => {
+          if (frame.kind === 'state') feed.claudeState(frame.value);
+          else feed.claudeResult(frame.receipt);
+        },
+        onClaudeLost: () => feed.claudeLost(),
+        onControl: () => feed.refreshClaude(),
         onUnavailable: () => feed.unavailable("unsupported"),
         onClose(reason) {
           if (reason === "parked") chatViews.park(view, clock.now());

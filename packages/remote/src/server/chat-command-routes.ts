@@ -13,6 +13,7 @@ export interface CommandRequest {
   revision: number;
   key: string;
   /** Set on the answers route: the opaque handle of the card, as the body names it. */
+  change?: true;
   approval?: { approvalId: string };
   body: Record<string, unknown>;
   signal: AbortSignal;
@@ -27,7 +28,7 @@ interface Options {
 }
 
 const maxBody = 16_384;
-async function readBody(request: Request): Promise<unknown> {
+async function readBody(request: Request, unique: boolean): Promise<unknown> {
   if (Number(request.headers.get('content-length')) > maxBody) return;
   const reader = request.body?.getReader();
   if (!reader) return null;
@@ -37,7 +38,21 @@ async function readBody(request: Request): Promise<unknown> {
   try {
     for (;;) {
       const { done, value } = await reader.read();
-      if (done) return JSON.parse(text + decoder.decode());
+      if (done) {
+        text += decoder.decode();
+        const body = JSON.parse(text);
+        if (unique) {
+          const keys = new Set<string>();
+          // The action is flat. Consume whole JSON strings, including escaped key spellings.
+          for (const match of text.matchAll(/"(?:[^"\\]|\\.)*"(\s*:)?/gs)) {
+            if (!match[1]) continue;
+            const key = JSON.parse(match[0].slice(0, -match[1].length));
+            if (keys.has(key)) return null;
+            keys.add(key);
+          }
+        }
+        return body;
+      }
       if ((bytes += value.byteLength) > maxBody) return;
       text += decoder.decode(value, { stream: true });
     }
@@ -54,7 +69,7 @@ function numberHeader(headers: Headers, name: string) {
 }
 
 /** `messages` and `answers` name their session; the older approvals address names none. */
-type Route = { readonly sid: string; readonly answers?: true } | { readonly sid?: undefined; readonly older: true };
+type Route = { readonly sid: string; readonly answers?: true; readonly change?: true } | { readonly sid?: undefined; readonly older: true };
 
 async function handle(options: Options, request: Request, route: Route): Promise<Reply> {
   const { headers, signal } = request;
@@ -75,7 +90,8 @@ async function handle(options: Options, request: Request, route: Route): Promise
   const key = headers.get('Idempotency-Key') ?? '';
   if (!epoch || !revision || !/^[A-Za-z0-9._:-]{1,64}$/.test(key) ||
       !/^application\/json(?:\s*;|$)/i.test(headers.get('content-type') ?? '')) return refuse(400, 'invalid-request');
-  const body = await readBody(request);
+  const change = 'change' in route ? route.change : undefined;
+  const body = await readBody(request, change === true);
   if (body === undefined) return refuse(413, 'too-large');
   if (!body || typeof body !== 'object' || Array.isArray(body)) return refuse(400, 'invalid-body');
   if (signal.aborted || options.resolveChatView(session, ref, sid) !== view) return refuse(409, 'stale-view');
@@ -83,7 +99,7 @@ async function handle(options: Options, request: Request, route: Route): Promise
   if (!feed) return refuse(503, 'feed-unavailable');
   const { approvalId } = body as CommandRequest['body'];
   const approval = 'answers' in route ? { approvalId: typeof approvalId === 'string' ? approvalId : '' } : undefined;
-  return options.submit({ session, view, feed, epoch, revision, key, approval, body: body as CommandRequest['body'], signal });
+  return options.submit({ session, view, feed, epoch, revision, key, approval, ...(change ? { change } : {}), body: body as CommandRequest['body'], signal });
 }
 
 export function mountChatCommands(app: Hono, options: Options) {
@@ -97,6 +113,8 @@ export function mountChatCommands(app: Hono, options: Options) {
   // One answer of the phone to one card: allow once or deny, or one option of one question.
   app.post('/api/v1/chat/sessions/:sessionId/answers', c =>
     respond(handle(options, c.req.raw, { sid: c.req.param('sessionId'), answers: true })));
+  app.post('/api/v1/chat/sessions/:sessionId/changes', c =>
+    respond(handle(options, c.req.raw, { sid: c.req.param('sessionId'), change: true })));
   app.post('/api/v1/chat/messages/:messageId/approvals/:approvalId', c =>
     respond(handle(options, c.req.raw, { older: true })));
 }

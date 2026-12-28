@@ -9,6 +9,7 @@ export interface ChatReader {
   request: Request;
   feed: ChatFeed;
   approvals: boolean;
+  claude?: boolean;
   cursor?: string;
   authorized(): boolean;
 }
@@ -27,11 +28,11 @@ interface Options {
 const headers = { 'Cache-Control': 'no-store, no-transform', 'Sentropic-Chat-Protocol': '1' };
 function refuse(status: number) { return new Response(null, { status, headers }); }
 
-function bootstrap(feed: ChatFeed, now: number, approvals: boolean, continued: boolean, receipts: Receipt[]): Response {
+function bootstrap(feed: ChatFeed, now: number, approvals: boolean, continued: boolean, receipts: Receipt[], claude: boolean): Response {
   const { store, reason, capabilities } = feed;
   const events = feed.snapshot(now, approvals);
   return Response.json({
-    events, receipts, cursor: store.head.cursor, continued, truncated: store.truncated, reason,
+    events, receipts, ...(claude ? feed.claudeBootstrap() : {}), cursor: store.head.cursor, continued, truncated: store.truncated, reason,
     mode: reason !== 'live' ? 'terminal-only' : feed.controllerEpoch?.() === undefined ? 'observe' : 'control',
     capabilities, revision: capabilities?.revision, liveBoundary: capabilities?.liveBoundary,
     pending: feed.pending(now).map(({ entry }) => feed.render(entry, now, approvals).data.displayId),
@@ -56,11 +57,13 @@ export function mountChatRoutes(app: Hono, options: Options) {
       if (!view) return refuse(403);
       const authorized = () => !request.signal.aborted && options.resolveChatView(session, ref, sid) === view;
       const approvals = request.headers.get('X-Remote-Server-Tool-Approval') === '1';
+      const claude = request.headers.get('X-Remote-Claude') === '1';
       const cursor = request.headers.get('Last-Event-ID') ?? undefined;
       if (action === 'stream') {
         const feed = options.views.get(view);
         if (!feed) return refuse(409);
-        return options.stream({ request, feed, cursor, approvals, authorized });
+        if (authorized() && claude) feed.optInClaude();
+        return options.stream({ request, feed, cursor, approvals, claude, authorized });
       }
       const result = options.views.open(session, view, options.now(), cursor);
       if (!result) return refuse(503);
@@ -69,7 +72,9 @@ export function mountChatRoutes(app: Hono, options: Options) {
         return refuse(503);
       }
       if (!authorized() || result.feed.closed) return refuse(403);
-      return bootstrap(result.feed, options.now(), approvals, result.continued, options.receipts?.(view) ?? []);
+      if (claude) result.feed.optInClaude();
+      if (!authorized() || result.feed.closed) return refuse(403);
+      return bootstrap(result.feed, options.now(), approvals, result.continued, options.receipts?.(view) ?? [], claude);
     });
   }
 }
