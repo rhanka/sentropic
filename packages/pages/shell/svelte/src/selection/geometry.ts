@@ -21,11 +21,11 @@ export function locate(items: Item[], anchor: ReviewAnchor): Location | undefine
 export function geometrySource(base: CommentLayerFrameSource, port: SelectionPort, frame: HTMLIFrameElement,
   anchorFor: (handle: number) => ReviewAnchor | undefined) {
   let items: Item[] | undefined;
-  let snapshotLimited = false;
+  let pending = true;
+  let requested: number | undefined;
   let legacy: FrameSourceGeometry[] = [];
   const capacity = 128;
   const drawings = new Map<number, ReviewAnchor>();
-  const windowed = (handle:number) => drawings.get(handle)?.elements[0].path.startsWith(':scope > ');
   let watched: number[] = [];
   let promoted: number | undefined;
   const listeners = new Set<FrameSourceGeometryListener>();
@@ -37,8 +37,7 @@ export function geometrySource(base: CommentLayerFrameSource, port: SelectionPor
     if (items) for (const handle of active) {
       const location = locate(items, drawings.get(handle)!);
       if (!location) {
-        const outside = windowed(handle) && legacy.some(row => row.handle === handle && row.state === 'hidden');
-        rows.push({ handle, state: snapshotLimited || outside ? 'hidden' : 'missing' });
+        rows.push({ handle, state: pending ? 'hidden' : 'missing' });
         continue;
       }
       const { left, top, width, height } = location.box;
@@ -65,8 +64,7 @@ export function geometrySource(base: CommentLayerFrameSource, port: SelectionPor
       const limited = entries.slice(0,capacity);
       const block = ({handle}: {handle:number}) => !drawings.has(handle);
       watched = limited.filter(e => !block(e)).map(e => e.handle);
-      // Keep the base agent's reveal path for rows beyond the local viewport.
-      const admission = base.setWatch(limited.filter(e => block(e) || windowed(e.handle)));
+      const admission = base.setWatch(limited.filter(block));
       return {
         accepted: [...admission.accepted.filter(block),...entries.filter(e => !block(e))],
         dropped: [...admission.dropped.filter(block),...entries.slice(capacity).filter(block).map(({handle}) => ({handle, reason: 'over-budget' as const}))],
@@ -84,9 +82,13 @@ export function geometrySource(base: CommentLayerFrameSource, port: SelectionPor
         promoted = next;
         emit();
       }
+      requested = undefined;
       if (!anchor) return base.reveal(handle);
+      if (pending) {
+        requested = handle;
+        return;
+      }
       const target = items && locate(items, anchor);
-      if (!target && windowed(handle)) return base.reveal(handle);
       if (!target || !items) return;
       // Center the whole column when it fits above the phone sheet. Centering
       // its first cell alone can leave the bottom of the drawing hidden.
@@ -101,5 +103,10 @@ export function geometrySource(base: CommentLayerFrameSource, port: SelectionPor
       port.reveal(target.index);
     },
   };
-  return { source, update(next: Item[], limited: boolean) { items = next; snapshotLimited = limited; emit(); } };
+  return { source, update(next: Item[], waiting: boolean) {
+    items = next;
+    pending = waiting;
+    emit();
+    if (!pending && requested !== undefined) source.reveal(requested);
+  } };
 }
