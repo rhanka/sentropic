@@ -243,7 +243,10 @@ export const messages = {
   'empty.none': { en: 'No workstation connected.', fr: 'Aucun poste connecté.' },
   'empty.guide': { en: 'Commands to run on the workstation', fr: 'Commandes à lancer sur le poste' },
   // The program of the workstation starts empty: it is started first, then each session is shared again, then it opens here.
-  'empty.lines': { en: 'In a terminal there, in this order. Line 1 is needed only once in each terminal.', fr: 'Dans un terminal, dans cet ordre. La ligne 1 ne sert qu’une fois par terminal.' },
+  'empty.lines': {
+    en: 'Run these commands in order on your workstation. Run line 1 only once per window.',
+    fr: 'Sur ton poste, exécute ces commandes dans l’ordre. La ligne 1 ne sert qu’une fois par fenêtre.',
+  },
   'empty.redo': { en: 'If the workstation is not back after one minute, do lines 2 and 3 again.', fr: 'Si le poste n’est pas revenu au bout d’une minute, refais les lignes 2 et 3.' },
   'empty.shareAgain': {
     en: 'Once the workstation is back, share each session again, with its native name instead of SESSION_NAME. Then open it here.',
