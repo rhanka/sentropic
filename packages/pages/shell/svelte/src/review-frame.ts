@@ -2,8 +2,8 @@ import { HANDSHAKE_TIMEOUT_MS, type InboundHostPort } from '@sentropic/design-sy
 import { createReviewFrameSource, type CommentLayerFrameSource } from '@sentropic/design-system-svelte';
 
 /**
- * Stands for the frame of a page that does not run the comments agent (its own policy blocks it): no thread has a place
- * in the page, so the layer lists all of them as unattached instead of saying that there is none.
+ * Keep the threads in the list when the agent cannot connect and the
+ * reader has no frame geometry to place them.
  */
 export function createUnattachedSource(release: string): CommentLayerFrameSource {
   return {
@@ -34,7 +34,10 @@ export function connectReviewFrame(frame: HTMLIFrameElement, { releaseId, target
         frame.ownerDocument.activeElement === frame ? pick : null;
     },
   };
-  const timeout = () => host.noteHandshakeFailed();
+  const timeout = () => {
+    host.noteHandshakeFailed();
+    setSource(null);
+  };
   let timer = setTimeout(() => {
     const hello = host.retryHandshake();
     if (hello) frameWindow.postMessage(hello, targetOrigin);
@@ -60,6 +63,7 @@ export function connectReviewFrame(frame: HTMLIFrameElement, { releaseId, target
       setSource(phase === 'bound' ? bound : null);
     };
     port1.onmessageerror = () => {
+      clearTimeout(timer);
       if (host.getPhase() !== 'closed') setSource(null);
       host.close('message-error');
     };

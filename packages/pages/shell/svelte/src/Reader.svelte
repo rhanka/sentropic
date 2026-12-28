@@ -689,10 +689,14 @@
       commentsFailed = true;
       return;
     }
+    // Stop the explicit reload watchdog. Only the host knows when its
+    // retry and subsequent bind have actually finished.
+    agentPresence.reset();
     const close = connectReviewFrame(frame, access, (source) => {
       anchorSource = source;
       // Binding the block agent alone does not mean the selection script ran.
-      if (!source) agentPresence.arm();
+      if (source) agentPresence.arm();
+      else agentPresence.failed();
     });
     if (!close) {
       // Frame not yet bindable on this load: threads are not loaded yet.
@@ -700,7 +704,6 @@
       return;
     }
     stopReview = close;
-    agentPresence.arm();
     // The context outcome unblocks review mode (with the first listing when
     // a client exists); a failed context still unblocks it, without threads.
     const markContextDone = () => { if (!disposed && stopReview === close) contextDone = true; };
@@ -879,7 +882,7 @@
     {#if reading}
       {@const { targetOrigin } = gate}
       {#if agentMissing && gate?.commentsEnabled && !agentBannerDismissed}
-        <!-- Neutral copy: from the cross-origin parent a failed frame load and a CSP-blocked agent are indistinguishable. -->
+        <!-- The parent can detect silence but cannot diagnose a failed download. -->
         <div class="reader-agent-missing"><Notification title={$translate('La sélection est indisponible sur cette page.', 'Selection is unavailable on this page.')} dismissible dismissLabel={$translate('Fermer', 'Close')} onDismiss={dismissAgentBanner}>
           {#snippet actions()}
             <Button variant="secondary" onclick={reloadPublishedFrame}>{$translate('Recharger', 'Reload')}</Button>

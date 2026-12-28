@@ -7,7 +7,7 @@ import { createAnnotationRevision, createCommentRevision, createThreadStructureR
 import { validateD1Creation, BODY_CODEC, ATTRIBUTION } from '../server/comments/validate-d12.ts';
 import { COMMENTS_CAPACITY } from '../server/comments/comments.ts';
 import { encodePin, readPin, type Point } from '../core/src/review/anchor.ts';
-import { chromium, type Browser } from 'playwright-core';
+import { chromium, type Browser, type Page } from 'playwright-core';
 import { readerLinkScript } from '../server/reader-links.ts';
 import { rawCsp, readerAgentInsertion } from '../server/router.ts';
 import { createShell } from '../shell/svelte/host.ts';
@@ -194,12 +194,20 @@ test('a page whose deferred script writes its content after a long head can be c
   await composer.getByRole('textbox').waitFor();
 });
 
+async function exhaustHandshake(page: Page) {
+  // Step through both attempts. A single clock jump would only start the retry.
+  await page.clock.fastForward(3_000);
+  await page.clock.fastForward(2_000);
+  assert.equal(await page.locator('.reader-agent-missing').count(),0);
+  await page.clock.fastForward(1_000);
+}
+
 test('a failed agent download shows the selection-unavailable message', { timeout: 60_000 }, async (t) => {
   const { page } = await openReviewPage(t, '', '', 'always');
   const frame = page.locator('iframe.published-page');
   const heading = page.frameLocator('iframe.published-page').getByRole('heading', { name: 'Published page' });
   await heading.waitFor();
-  await page.clock.fastForward(5_000);
+  await exhaustHandshake(page);
   await page.getByText('La sélection est indisponible sur cette page.').waitFor();
   const banner = page.locator('.reader-agent-missing');
   assert.equal(await banner.count(), 1);
@@ -243,7 +251,7 @@ test('a failed agent download shows the selection-unavailable message', { timeou
 test('dismissing the selection-unavailable banner hides it for the page view', { timeout: 60_000 }, async (t) => {
   const { page } = await openReviewPage(t, '', '', 'always');
   await page.frameLocator('iframe.published-page').getByRole('heading', { name: 'Published page' }).waitFor();
-  await page.clock.fastForward(5_000);
+  await exhaustHandshake(page);
   const banner = page.getByText('La sélection est indisponible sur cette page.');
   await banner.waitFor();
   await page.getByRole('button', { name: 'Fermer' }).click();
@@ -256,7 +264,7 @@ test('dismissing the selection-unavailable banner hides it for the page view', {
 test('reloading the frame re-arms the wait and a handshake clears the banner', { timeout: 60_000 }, async (t) => {
   const { page, frameLoads, bridgeLoads } = await openReviewPage(t, '', '', 'first');
   await page.frameLocator('iframe.published-page').getByRole('heading', { name: 'Published page' }).waitFor();
-  await page.clock.fastForward(5_000);
+  await exhaustHandshake(page);
   const banner = page.getByText('La sélection est indisponible sur cette page.');
   await banner.waitFor();
   assert.equal(frameLoads(), 1);
@@ -611,7 +619,7 @@ test('a page whose agent download failed still lists its threads and offers a pa
 
 test('a missing agent never grants write access to a viewer', async t => {
   const {page} = await openCommentsProbe(t, {anchor:'aid',lifecycle:'open',canComment:false,
-    pageHead:`<meta http-equiv="Content-Security-Policy" content="default-src 'none'">`});
+    failAgent:true});
   await page.getByRole('button',{name:'Commentaires, 1 fil ouvert'}).click();
   await page.locator('.reader-agent-missing').waitFor();
   await page.locator('.summary').click();
