@@ -14,7 +14,12 @@ export function createView(root){
 }
 
 export function measure(view,node){
-  return measurement(view,node,false).next().value
+  const item=measurement(view,node,false).next().value
+  if(item){
+    view.items.push(item)
+    view.byNode.set(node,item)
+  }
+  return item
 }
 
 export function* measurement(view,node,indexing,defer=indexing){
@@ -25,9 +30,7 @@ export function* measurement(view,node,indexing,defer=indexing){
   // A structural reference cannot match a different path. Defer layout,
   // table metadata and text for these entries until the parent requests them.
   if(defer && path.startsWith(':scope > ')){
-    const candidate={node,role,path,id:'',text:''}
-    view.items.push(candidate)
-    return candidate
+    return {node,role,path,id:'',text:''}
   }
   const box=boxOf(node,view.origin)
   if(!box.width || !box.height) return
@@ -38,7 +41,5 @@ export function* measurement(view,node,indexing,defer=indexing){
       item.table={...cellPosition(table,node,view),path:pathOf(view.root,table,view.positions,view.visit)}
     }
   }
-  view.items.push(item)
-  view.byNode.set(node,item)
   return item
 }

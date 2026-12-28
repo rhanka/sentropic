@@ -1,5 +1,6 @@
 import {createView,measurement,visible} from './measure.js'
-import {tableGrid} from './blocks.js'
+import {brief,tableGrid} from './blocks.js'
+import {elementRef} from '../../../../core/src/review/anchor.ts'
 
 import {clearTimeout,now,setTimeout} from './dom.js'
 const {requestIdleCallback,cancelIdleCallback} = globalThis
@@ -27,7 +28,12 @@ export function* walk(view){
       item=yield* measurement(view,node,true)
       if(item?.role!=='img' && item?.role!=='button' && (node.firstElementChild || node.shadowRoot || node.localName==='slot')) enter(node)
     }
-    yield item
+    // Assign an index only to descriptors that the reader can accept.
+    const ref=item && brief(item)
+    if(ref && elementRef(ref)){
+      view.items[view.items.length]=item
+      yield ref
+    }else yield
   }
 }
 

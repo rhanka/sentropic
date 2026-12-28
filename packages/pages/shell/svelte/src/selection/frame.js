@@ -1,7 +1,8 @@
 import {survey} from './survey.js'
-import {attach,clearTimeout,consume,detach,map,method,rectOf,setTimeout,stringify} from './dom.js'
+import {attach,clearTimeout,consume,detach,method,rectOf,setTimeout,stringify} from './dom.js'
 import {measurement} from './measure.js'
-import {brief, capture} from './capture.js'
+import {brief} from './blocks.js'
+import {capture} from './capture.js'
 import {elementRef} from '../../../../core/src/review/anchor.ts'
 
 // Register during parsing, ahead of the publication's capture handlers. Keep
@@ -55,9 +56,7 @@ attach(window,'message', function bind(event) {
   function scan() {
     if (!watching || !document.body) return
     let offset = 0
-    const batch = (items,done=false) => {
-      const refs = map(items,brief)
-      for (let i=0;i<refs.length;i++) if (!elementRef(refs[i])) throw new RangeError('Invalid descriptor')
+    const batch = (refs,done=false) => {
       send({type:'index',serial,revision,offset,refs,done})
       offset += refs.length
     }
@@ -81,7 +80,10 @@ attach(window,'message', function bind(event) {
       if (!item.node.isConnected) continue
       const {left,top,width,height} = rectOf(item.node)
       if (width===0 || height===0) continue
-      const entry = {...brief(item),box:{left,top,width,height}}
+      // A deferred descriptor gains its id, label and headers only on track.
+      const ref = brief(item)
+      if (!elementRef(ref)) continue
+      const entry = {...ref,box:{left,top,width,height}}
       length += stringify(entry).length+1
       const dimensions = [left,top,width,height]
       for (let j=0;j<4;j++) if (length > 500000 || !(Math.abs(dimensions[j])<=1e7)) {
