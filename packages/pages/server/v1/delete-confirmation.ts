@@ -6,9 +6,9 @@ import { buildInstallScript } from './migrations/runner.ts';
 
 export const deleteConfirmationPath = '/api/v1/artifacts/control/delete-confirmations/';
 
-export function deleteConfirmationInstallScript() {
+export function deleteConfirmationInstallScript(assets?: string) {
   const filename = '0005_delete_confirmations.sql';
-  const sql = readFileSync(new URL(`migrations/${filename}`, import.meta.url), 'utf8');
+  const sql = readFileSync(assets ? assets + '/' + filename : new URL(`migrations/${filename}`, import.meta.url), 'utf8');
   return buildInstallScript('pages_app', [{ filename, sql }]);
 }
 

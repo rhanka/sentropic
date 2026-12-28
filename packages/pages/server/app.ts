@@ -1,3 +1,5 @@
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { createKeyMutex } from '@sentropic/artifacts/server/ports';
 import pg from 'pg';
@@ -28,6 +30,7 @@ export { parsePagesOptions, type PagesOptions } from './options.ts';
 export { createPagesServer } from './standalone.ts';
 
 export type PagesDependencies = {
+  assets?: string;
   s3Fetch?: FetchFn;
   log?: (message: string) => void;
 };
@@ -58,11 +61,25 @@ export function createPagesService(options: PagesOptions, dependencies: PagesDep
   return constructPages((onClose, shutdown) => buildService(options, dependencies, onClose, shutdown));
 }
 
-function buildService(options: PagesOptions, { s3Fetch = fetch, log = console.error }: PagesDependencies,
+function buildService(options: PagesOptions, { assets, s3Fetch = fetch, log = console.error }: PagesDependencies,
   onClose: OnClose, shutdown: PagesLifecycle) {
   const { site, siteHost, mode, readerKey, sessionOptions, sessionRegistry, importApproval } = options;
   const admission = createBodyAdmission();
   const shell = createShell(site, siteHost, 'v0');
+  if (assets) {
+    const render = shell.render;
+    const files = new Map([
+      ['/shell.js', 'text/javascript; charset=utf-8'], ['/shell.css', 'text/css; charset=utf-8'],
+      ['/favicon.ico', 'image/x-icon'], ['/SENT-logo-squared.svg', 'image/svg+xml'],
+    ]);
+    shell.render = async (path, id) => {
+      const type = files.get(path);
+      if (!type) return render(path, id);
+      return new Response(await readFile(join(assets, path)), {
+        headers: { 'Content-Type': type, 'X-Content-Type-Options': 'nosniff' },
+      });
+    };
+  }
   const scope = site === 'https://pages.sent-tech.ca' ? 'pages-prod' : 'pages-preprod';
 
   function adapters() {
@@ -96,7 +113,7 @@ function buildService(options: PagesOptions, { s3Fetch = fetch, log = console.er
       });
       const authority = createArtifactCommentsAuthority(host, reader);
       const comments = openPagesComments(options.comments, { capabilities: authority.capabilities, resolver: authority.resolver,
-        authorship: authority.authorship, decisions: { resolve: async () => null } }, { authority, readOnly, artifactAuthority: true });
+        authorship: authority.authorship, decisions: { resolve: async () => null } }, { assets, authority, readOnly, artifactAuthority: true });
       onClose(() => comments.close().catch(() => log('Pages comments database shutdown failed')));
       return {
         artifacts, probe: artifacts.ready,
@@ -108,7 +125,7 @@ function buildService(options: PagesOptions, { s3Fetch = fetch, log = console.er
             mcpAuth: createPagesMcpAuth({ siteOrigin: site, oidcIssuer: sessionOptions.issuer, env: options.mcp }).mcp },
           ready: artifacts.ready,
         }),
-        rawRoute: createRawRouter(site, { artifactReader: reader, commentsEnabled: comments.enabled, log }),
+        rawRoute: createRawRouter(site, { assets, artifactReader: reader, commentsEnabled: comments.enabled, log }),
       };
     }
 
@@ -125,7 +142,7 @@ function buildService(options: PagesOptions, { s3Fetch = fetch, log = console.er
       const authority = createV0CommentsAuthority(scope, pages, access, hasConsent);
       const probe = () => writer.list(prefix + '/pages/.readiness/');
       const comments = openPagesComments(options.comments, { capabilities: authority.capabilities, resolver: authority.resolver,
-        decisions: { resolve: async () => null } }, { authority, readOnly });
+        decisions: { resolve: async () => null } }, { assets, authority, readOnly });
       onClose(() => comments.close().catch(() => log('Pages comments database shutdown failed')));
       const { issuer: tickets, verifier } = createReaderGrant(readerKey);
       return {
@@ -144,7 +161,7 @@ function buildService(options: PagesOptions, { s3Fetch = fetch, log = console.er
           },
           ready: probe,
         }),
-        rawRoute: createRawRouter(site, { reader, verifier, access, readOnly, commentsEnabled: comments.enabled, log,
+        rawRoute: createRawRouter(site, { assets, reader, verifier, access, readOnly, commentsEnabled: comments.enabled, log,
           currentReleaseId: async (id) => (await pages.getPage(id))?.releaseId ?? null }),
       };
     }

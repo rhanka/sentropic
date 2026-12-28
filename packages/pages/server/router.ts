@@ -1,5 +1,5 @@
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { loadReaderAgent } from './reader-agent-pin.ts';
 import type { IncomingMessage } from 'node:http';
 import { maskEmailHint, type KeyMutex } from '@sentropic/artifacts/server/ports';
 import { projectArtifactHttpOutcome } from '@sentropic/artifacts/http';
@@ -334,7 +334,7 @@ type RawOptions = {
   artifactReader: Pick<ReturnType<typeof createPagesReader>, 'redeem' | 'raw' | 'grantAge'>;
 } | LegacyRaw;
 
-export function createRawRouter(site: string, options: RawOptions & { commentsEnabled: boolean; log?: (message: string) => void;
+export function createRawRouter(site: string, options: RawOptions & { assets?: string; commentsEnabled: boolean; log?: (message: string) => void;
   /** Shortens the wait for the first byte of S3 in tests. */ sourceMs?: number }) {
   const artifactReader = 'artifactReader' in options ? options.artifactReader : undefined;
   const legacy = 'reader' in options ? options : undefined;
@@ -350,12 +350,7 @@ export function createRawRouter(site: string, options: RawOptions & { commentsEn
     }));
   };
   const { commentsEnabled } = options;
-  const agent = commentsEnabled
-    ? Buffer.from(readFileSync(new URL(import.meta.resolve('@sentropic/design-system-review-core/agent'))))
-    : undefined;
-  if (agent && createHash('sha256').update(agent).digest('hex') !== readerAgentDigest) {
-    throw new Error('Pages reader agent digest mismatch');
-  }
+  const agent = commentsEnabled ? loadReaderAgent(readerAgentDigest, options.assets).bytes : undefined;
   const scripts = readerLinkScript(site) + (agent ? readerAgentTag : '');
   const insertion = (bytes: Buffer) => readerAgentInsertion(bytes, scripts);
   const document = (route: Route) => route.req.headersDistinct['sec-fetch-dest']?.includes('document');
@@ -481,7 +476,7 @@ export function createRawRouter(site: string, options: RawOptions & { commentsEn
       );
       case 'GET /_reader/bridge.js': return new Response(bridge, { headers: { 'Content-Type': 'text/javascript; charset=utf-8' } });
       case `GET ${readerAgentPath}`: return agent
-        ? new Response(agent, { headers: { 'Content-Type': 'text/javascript; charset=utf-8' } }) : notFound();
+        ? new Response(Buffer.from(agent), { headers: { 'Content-Type': 'text/javascript; charset=utf-8' } }) : notFound();
       case 'GET /_reader/nonce': return newNonce();
       case 'POST /_reader/activate': {
         const note: ReaderNote = { pageId: id };
