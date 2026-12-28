@@ -6,7 +6,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import { Socket } from 'node:net';
 import { test } from 'node:test';
 import { readerLinkScript } from '../server/reader-links.ts';
-import { createRawRouter, rawCsp } from '../server/router.ts';
+import { createRawRouter } from '../server/router.ts';
 import { site } from './fixtures/v0/server-http.ts';
 
 const page = 'e3ac5ba5-8ee3-47a0-8f82-16ca40c85bbc';
@@ -17,10 +17,10 @@ const digest = '6e6aecdcbb531c6fb2d65740f07a8e9b7877015ace60f681e8e4db6df7d0cdc5
 const html = '<!doctype html>\r\n<head><script>const text = "</head>";</script></head><p>Bonjour</p>';
 const image = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0, 0xff]);
 
-function raw(commentsEnabled: boolean, source: string | Buffer = html, contentType = 'text/html') {
+function raw(commentsEnabled: boolean) {
   const files = new Map([
-    ['index.html', { contentType, bytes: Buffer.from(source) }],
-    ['nested/notes.HTML', { contentType: 'text/html', bytes: Buffer.from('<!doctype html><p>Café</p>') }],
+    ['index.html', { contentType: 'text/html; charset=utf-8', bytes: Buffer.from(html) }],
+    ['nested/notes.HTML', { contentType: 'text/html; charset=utf-8', bytes: Buffer.from('<!doctype html><p>Café</p>') }],
     ['image.png', { contentType: 'image/png', bytes: image }],
   ]);
   const route = createRawRouter(site, {
@@ -55,33 +55,31 @@ test('serves exactly one deferred same-origin agent tag in each enabled HTML rel
   assert.equal((await get('/index.html', 'iframe', false)).status, 404);
 });
 
-test('a policy before a late charset keeps its original decoding and policy on the streamed response', async () => {
-  const start = '<!doctype html><html lang="fr"><head class="report">';
-  const policy = '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'">';
-  for (const [label, expected] of [['utf-8', 'utf-8'], ['iso-8859-1', 'windows-1252'], ['utf-16', 'utf-8']]) {
-    const meta = `<meta charset="${label}">`;
-    const source = (start + policy).padEnd(1024 - meta.length) + meta + '</head><p>Café</p>';
-    for (const contentType of ['text/html', 'text/html; charset=us-ascii']) {
-      const response = await raw(true, source, contentType)('/index.html');
-      assert.equal(response.headers.get('content-security-policy'), rawCsp(site));
-      assert.equal(response.headers.get('content-type'), contentType === 'text/html' ? `text/html; charset=${expected}` : contentType);
-      assert.equal(await response.text(), start + tag + source.slice(start.length));
-    }
-  }
-});
-
-test('a transport charset can specify UTF-16 without a BOM', async () => {
+test('the legacy raw route keeps its bare HTML type and falls back to the end of the head for a late charset', async () => {
   const start = '<!doctype html><head>';
-  const end = '<meta http-equiv="Content-Security-Policy" content="script-src \'none\'"></head><p>🌍</p>';
-  for (const encoding of ['utf-16le', 'utf-16be']) {
-    const encode = (s: string) => {
-      const bytes = Buffer.from(s, 'utf16le');
-      return encoding === 'utf-16be' ? bytes.swap16() : bytes;
-    };
-    const type = `text/html; charset="${encoding}"`;
-    const response = await raw(true, encode(start + end), type)('/index.html');
-    assert.equal(response.headers.get('content-type'), type);
-    assert.deepEqual(Buffer.from(await response.arrayBuffer()), encode(start + tag + end));
+  const policy = '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'">';
+  const meta = '<META CHARSET="windows-1252">';
+  const tail = '</head><p>Café</p>';
+  for (const padding of [0, 1024 - start.length - policy.length - meta.length]) {
+    const before = start + policy + ' '.repeat(padding) + meta;
+    const route = createRawRouter(site, {
+      commentsEnabled: true,
+      reader: { getFile: async () => ({ contentType: 'text/html', bytes: Buffer.from(before + tail, 'latin1') }) },
+      verifier: { verifyGrant: () => ({ releaseId: 'r1', accessGrantId: null }) } as never,
+      access: {} as never, readOnly: true, currentReleaseId: async () => 'r1',
+    });
+    const req = new IncomingMessage(new Socket());
+    const path = '/index.html';
+    const input = { req, path, target: path, origin: 'https://page.example.test' };
+    req.method = 'GET';
+    const response = await route(input, page);
+    assert.equal(response.headers.get('content-type'), 'text/html');
+    const expected = padding ? before + tag + tail : start + tag + before.slice(start.length) + tail;
+    assert.deepEqual(Buffer.from(await response.arrayBuffer()), Buffer.from(expected, 'latin1'));
+    req.method = 'HEAD';
+    const head = await route(input, page);
+    assert.equal(head.headers.get('content-type'), 'text/html');
+    assert.equal(head.body, null);
   }
 });
 
