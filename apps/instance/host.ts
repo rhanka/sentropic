@@ -5,7 +5,28 @@ import { getRequestListener } from '@hono/node-server';
 import { matches, type Config, type Slot } from './config.ts';
 import { createClusterMeshPlugin, createClusterMeshRuntime, createClusterMeshUpgradeBridge } from './mesh.mjs';
 import { health } from './health.ts';
-import type { Service } from './registry.ts';
+import type { Factory, Service } from './registry.ts';
+import { BindingError } from './bindings.ts';
+import { Hono } from 'hono';
+import type { HttpBindings } from '@hono/node-server';
+import { createRelay } from './relay.ts';
+
+const workerFactory: Factory = async ({ slot }) => {
+  const relay = createRelay(slot.relay!);
+  function createRouter() {
+    const router = new Hono();
+    router.all('*', async c => {
+      const { incoming, outgoing } = c.env as HttpBindings;
+      await relay.handler(incoming, outgoing);
+      const sent = new Response(null, { headers: { 'x-hono-already-sent': 'true' } });
+      void sent.body;
+      return sent;
+    });
+    return router;
+  }
+  return { module: { enabled: true, namespace: slot.entry.namespace, createRouter },
+    state: () => relay.ready() ? 'serving' : 'unavailable', stop() {}, close: relay.close };
+};
 
 function authority(req: IncomingMessage, port: number) {
   const hosts = req.headersDistinct.host;
@@ -15,7 +36,9 @@ function authority(req: IncomingMessage, port: number) {
   return name;
 }
 
-export async function serve(config: Config, { startMs = 45_000, drainMs = 5000 } = {}) {
+export async function serve(config: Config, {
+  startMs = 45_000, drainMs = 5000, root = '/run/instance/secrets', assets = '/workspace/host/assets'
+} = {}) {
   const drain = new AbortController();
   const { signal } = drain;
   const generationId = randomUUID();
@@ -25,7 +48,7 @@ export async function serve(config: Config, { startMs = 45_000, drainMs = 5000 }
     context: { verify: deny }, receipts: { append: deny }, registration: { authorize: deny }
   });
   const services = new Map<string, Service>();
-  const status = health(config, signal);
+  const status = health(config, signal, services);
   const retired: Promise<boolean>[] = [];
   const servers: Server[] = [];
   const sockets = new Set<Socket>();
@@ -68,7 +91,7 @@ export async function serve(config: Config, { startMs = 45_000, drainMs = 5000 }
       namespaces, mounts, signal, generationId,
       context: runtime.context, receipts: runtime.receiptPort
     });
-    return { http: getRequestListener(plugin.fetch), upgrade: bridge.handle };
+    return { http: getRequestListener(plugin.fetch, { overrideGlobalObjects: false }), upgrade: bridge.handle };
   }
 
   async function start(slot: Slot, attempt = 0) {
@@ -115,10 +138,13 @@ export async function serve(config: Config, { startMs = 45_000, drainMs = 5000 }
     active.addEventListener('abort', () => clearTimeout(limit), { once: true });
     let service: Service | undefined;
     try {
-      const factory = await slot.entry.load();
+      const factory = slot.relay ? workerFactory : await slot.entry.load();
       if (active.aborted) return;
       phase = 'start';
-      service = await factory({ instance: config.instance, slot, generationId, signal: active, onSuperseded });
+      service = await factory({
+        runtime, root, assets: assets + '/' + slot.use, instance: config.instance,
+        slot, generationId, signal: active, onSuperseded
+      });
       if (active.aborted) return;
       phase = 'namespace';
       const handler = view(slot, service);
@@ -127,10 +153,21 @@ export async function serve(config: Config, { startMs = 45_000, drainMs = 5000 }
       services.set(id, service);
       const current = service;
       service = undefined; // Published services are disposed by shutdown or supersession.
+      phase = 'activate';
+      try { current.activate?.(); } catch {
+        if (!active.aborted) {
+          handlers.delete(id);
+          services.delete(id);
+          service = current;
+        }
+        throw Error();
+      }
+      if (active.aborted) return;
       const timer = setInterval(() => poll(current), 1000).unref();
       active.addEventListener('abort', () => clearInterval(timer), { once: true });
       poll(current);
-    } catch {
+    } catch (error) {
+      if (error instanceof BindingError) phase = error.message;
       retry();
     } finally {
       clearTimeout(limit);
@@ -167,7 +204,7 @@ export async function serve(config: Config, { startMs = 45_000, drainMs = 5000 }
         if (!slot) return 404;
         return handlers.get(slot.id) ?? 503;
       }
-      const server = createServer((req, res) => {
+      const server = createServer({ headersTimeout: 10000, requestTimeout: 30000 }, (req, res) => {
         const handler = select(req);
         if (typeof handler === 'number') return res.writeHead(handler, { Connection: 'close' }).end();
         void handler.http(req, res);
