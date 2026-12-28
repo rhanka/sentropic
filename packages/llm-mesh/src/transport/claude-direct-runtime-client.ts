@@ -14,6 +14,7 @@ export interface ClaudeDirectRuntimeClientOptions {
 
 const unavailable = () => new NativeMessagesUpstreamError({ status: 401, code: 'account_unavailable' });
 const aborted = () => new DOMException('Request aborted', 'AbortError');
+const MAX_JSON_BYTES = 2 * 1024 * 1024;
 
 /** Dedicated browser grants only. No CLI inference, redirects, API keys or automatic retries. */
 export class ClaudeDirectRuntimeClient implements AnthropicAdapterClient {
@@ -71,7 +72,15 @@ export class ClaudeDirectRuntimeClient implements AnthropicAdapterClient {
   async generate(request: GenerateRequest, context?: ProviderRuntimeContext): Promise<GenerateResponse> {
     const call = await this.open(request, context, false);
     try {
-      const raw = await call.response.json();
+      let size = 0;
+      const bounded = call.response.body!.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+        transform(chunk, controller) {
+          size += chunk.byteLength;
+          if (size > MAX_JSON_BYTES) throw protocolError();
+          controller.enqueue(chunk);
+        },
+      }), { signal: call.signal });
+      const raw = await new Response(bounded).json();
       if (call.signal.aborted) throw aborted();
       return decodeClaudeMessage(request, raw);
     } catch { throw call.failure(); }
