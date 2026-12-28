@@ -10,7 +10,7 @@
 import { readFileSync, readlinkSync } from "node:fs";
 import type { H2ASession } from "../session.js";
 import { readKernelBootId } from "./local-files/presence.js";
-import { matchesAgent, matchesHelper, toolProofShapeFor, type ToolProofShape } from "./tools-capabilities.js";
+import { frameNames, matchesAgent, matchesHelper, toolProofShapeFor, type ToolProofShape } from "./tools-capabilities.js";
 
 export interface ProcFrame {
   readonly pid: number; readonly ppid: number; readonly startTime: number;
@@ -52,8 +52,10 @@ export class FramePass {
   readonly seen = new Map<number, ProcFrame>();
   constructor(readonly proc: ProcSource) {}
   frame(pid: number): ProcFrame | undefined {
+    const seen = this.seen.get(pid);
+    if (seen) return seen;
     const frame = this.proc.frame(pid);
-    if (frame && !this.seen.has(frame.pid)) this.seen.set(frame.pid, frame);
+    if (frame) this.seen.set(frame.pid, frame);
     return frame;
   }
   strict(pid: number): ProcFrame | undefined {
@@ -62,7 +64,7 @@ export class FramePass {
   }
 }
 
-const isShim = (f: ProcFrame): boolean => f.comm.trim() === "node" && (f.cmdline ?? "").includes("h2a-bridge-shim.mjs");
+export const isShim = (f: ProcFrame): boolean => frameNames(f).includes("node") && (f.cmdline ?? "").includes("h2a-bridge-shim.mjs");
 
 /** Copy of `isLaunchReader` parentage: the wrapper forks the reader next to its CLI. */
 export function isReaderRow(row: H2ASession, own: ProcFrame, pass: FramePass, cliPid: number, cli: ProcFrame): boolean {

@@ -1,6 +1,7 @@
 /**
- * Measured process-shape table for the tools that can act as conductor
- * (review corrected names table). Kernel `comm` is truncated to 15 usable
+ * Process shapes for the tools that can act as conductor (review corrected
+ * names table; the Codex shape is corrected by the review, not measured on a
+ * live row). Kernel `comm` is truncated to 15 usable
  * characters, so matching is by `comm` prefix or `/proc/<pid>/exe` basename;
  * `cmdline` args never name an agent. Unmeasured tools (`stp`) have no entry
  * and fail closed. Capability flags for switch/loops are deliberately not
@@ -24,9 +25,10 @@ const shape = (
 
 export const TOOL_PROOF_SHAPES: Readonly<Record<string, ToolProofShape>> = {
   claude: shape('claude', ['claude'], []),
-  // Codex root and its MCP helper share `comm=codex`; the helper hop is
-  // positional (exactly one hop), never a name inequality (review B3).
-  codex: shape('codex', ['codex'], [], ['codex']),
+  // One `codex` process directly above the row: no helper hop is stepped
+  // over (review correction). Codex's normal shell runs in a sandbox with
+  // its own pid namespace, which no parent-process proof can cross.
+  codex: shape('codex', ['codex'], []),
   // `comm` arrives truncated and versioned, e.g. `muse-bin-1.5.5-`.
   muse: shape('muse', ['muse'], ['muse-bin-']),
   agy: shape('agy', ['agy'], []),
@@ -35,7 +37,8 @@ export const TOOL_PROOF_SHAPES: Readonly<Record<string, ToolProofShape>> = {
 };
 
 export function toolProofShapeFor(host: string | undefined): ToolProofShape | undefined {
-  return host === undefined ? undefined : TOOL_PROOF_SHAPES[host.toLowerCase()];
+  const key = host?.toLowerCase();
+  return key !== undefined && Object.hasOwn(TOOL_PROOF_SHAPES, key) ? TOOL_PROOF_SHAPES[key] : undefined;
 }
 
 export interface NamedFrame {
@@ -45,7 +48,7 @@ export interface NamedFrame {
 
 /** `comm` plus the `exe` basename: the two names a process cannot fake by argv. */
 export function frameNames(frame: NamedFrame): string[] {
-  const exe = frame.exe?.split('/').filter(Boolean).pop();
+  const exe = /\/claude\/versions\/[^/]+$/.test(frame.exe ?? '') ? 'claude' : frame.exe?.split('/').filter(Boolean).pop();
   return [frame.comm.trim(), ...(exe !== undefined && exe !== frame.comm.trim() ? [exe] : [])];
 }
 
@@ -62,7 +65,7 @@ export function matchesHelper(frame: NamedFrame, tool: ToolProofShape): boolean 
   return matchesAny(frame, tool.helperExact, tool.helperPrefixes);
 }
 
-/** The measured tool a frame belongs to, if any (child-agent cut, review B4). */
+/** The tool a frame belongs to, if any (child-agent cut, review B4). */
 export function agentToolOf(frame: NamedFrame): ToolProofShape | undefined {
-  return Object.values(TOOL_PROOF_SHAPES).find((tool) => matchesAgent(frame, tool));
+  return Object.values(TOOL_PROOF_SHAPES).find((tool) => matchesAgent(frame, tool) || frameNames(frame).includes(tool.host));
 }

@@ -34,7 +34,7 @@ const TOOLS: ToolCase[] = [
   {
     tool: 'codex', anchorPid: 200, childComm: 'codex',
     build: (fake) => {
-      base(fake); fake.add(200, 100, 'codex').add(190, 200, 'codex').add(180, 190, 'node');
+      base(fake); fake.add(200, 100, 'codex').add(180, 200, 'node');
       return { row: makeRow({ host: 'codex', workspace: { id: 'ws:aaaaaaaa-aaaa-5aaa-8aaa-aaaaaaaaaaaa', path: '/ws', host: 'codex', label: 'ws' } }), ...shellCaller(fake, 200) };
     },
   },

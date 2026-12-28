@@ -139,6 +139,80 @@ describe('tree changed during the walk (TOCTOU re-read)', () => {
   });
 });
 
+describe('independent review findings 3 and 5 to 9', () => {
+  it('accepts when a process only changes state between the two passes', () => {
+    const fake = new FakeProcFs(); claudeTree(fake);
+    fake.onRead = (pid, count) => { if (pid === 200 && count === 2) fake.set(200, { state: 'R' }); };
+    expect(proveCallerSession([row()], { channel: 'cli', pid: 211 }, fake))
+      .toMatchObject({ ok: true, instance: 'main-inst', anchorPid: 200 });
+  });
+
+  it('refuses a same-tool child started directly below the conductor', () => {
+    const fake = new FakeProcFs();
+    fake.add(1, 0, 'systemd').add(100, 1, 'bash').add(200, 100, 'codex').add(180, 200, 'node');
+    fake.add(220, 200, 'codex').add(221, 220, 'node');
+    const r = row({ host: 'codex', workspace: { ...WS, host: 'codex' } });
+    expect(proveCallerSession([r], { channel: 'cli', pid: 221 }, fake))
+      .toMatchObject({ ok: false, reason: 'caller-is-child-agent' });
+  });
+
+  it('refuses a gemini child with its own row claiming the conductor seat', () => {
+    const fake = new FakeProcFs(); claudeTree(fake);
+    fake.add(205, 200, 'bash').add(220, 205, 'node', { exe: '/usr/local/bin/gemini' }).add(230, 220, 'node');
+    fake.add(240, 220, 'bash').add(241, 240, 'node');
+    const child = row({ sessionId: 'sess:gemini', instance: 'gemini-inst', host: 'gemini', pid: 230, startTime: 2300 });
+    expect(proveCallerSession([row(), child], { channel: 'cli', pid: 241 }, fake))
+      .toMatchObject({ ok: false, reason: 'caller-is-child-agent' });
+  });
+
+  it('resolves a versioned-path claude child with its own row to its own session', () => {
+    const fake = new FakeProcFs();
+    fake.add(1, 0, 'systemd').add(100, 1, 'bash').add(200, 100, 'claude');
+    fake.add(190, 200, 'node', { cmdline: 'node h2a-bridge-shim.mjs' }).add(180, 190, 'node');
+    fake.add(210, 200, 'bash').add(220, 210, '2.1.358', { exe: '/home/u/.local/share/claude/versions/2.1.358' });
+    fake.add(230, 220, 'bash').add(231, 230, 'node').add(240, 220, 'node');
+    const child = row({ sessionId: 'sess:vchild', instance: 'vchild-inst', pid: 240, startTime: 2400 });
+    expect(proveCallerSession([row(), child], { channel: 'cli', pid: 231 }, fake))
+      .toMatchObject({ ok: true, instance: 'vchild-inst', anchorPid: 220 });
+  });
+
+  it('refuses a versioned-path claude child with no row claiming the conductor seat', () => {
+    const fake = new FakeProcFs();
+    fake.add(1, 0, 'systemd').add(100, 1, 'bash').add(200, 100, 'claude');
+    fake.add(190, 200, 'node', { cmdline: 'node h2a-bridge-shim.mjs' }).add(180, 190, 'node');
+    fake.add(210, 200, 'bash').add(220, 210, '2.1.358', { exe: '/home/u/.local/share/claude/versions/2.1.358' });
+    fake.add(230, 220, 'bash').add(231, 230, 'node');
+    expect(proveCallerSession([row()], { channel: 'cli', pid: 231 }, fake))
+      .toMatchObject({ ok: false, reason: 'caller-is-child-agent' });
+  });
+
+  it('refuses a vibe child started under the bare vibe name', () => {
+    const fake = new FakeProcFs();
+    fake.add(1, 0, 'systemd').add(100, 1, 'bash').add(200, 100, 'vibe-rs');
+    fake.add(190, 200, 'vibe-app-server').add(180, 190, 'node');
+    fake.add(210, 200, 'bash').add(220, 210, 'vibe', { exe: '/usr/local/bin/vibe' }).add(230, 220, 'bash').add(231, 230, 'node');
+    const r = row({ host: 'vibe' });
+    expect(proveCallerSession([r], { channel: 'cli', pid: 231 }, fake))
+      .toMatchObject({ ok: false, reason: 'caller-is-child-agent' });
+  });
+
+  it('refuses a reserved host name instead of throwing', () => {
+    const fake = new FakeProcFs(); claudeTree(fake);
+    const r = row({ host: 'constructor' });
+    expect(proveCallerSession([r], { channel: 'mcp', sessionId: r.sessionId }, fake))
+      .toMatchObject({ ok: false, reason: 'unknown-tool' });
+  });
+
+  it('accepts a bridge process whose comm is MainThread', () => {
+    const fake = new FakeProcFs();
+    fake.add(1, 0, 'systemd').add(100, 1, 'bash').add(200, 100, 'claude');
+    fake.add(190, 200, 'MainThread', { exe: '/usr/local/bin/node', cmdline: 'node h2a-bridge-shim.mjs' }).add(180, 190, 'node');
+    fake.add(210, 200, 'bash').add(211, 210, 'node');
+    expect(proveCallerSession([row()], { channel: 'cli', pid: 211 }, fake))
+      .toMatchObject({ ok: true, instance: 'main-inst', anchorPid: 200 });
+  });
+});
+
 describe('systemProcSource', () => {
   it('reads the calling process frame on Linux', () => {
     if (process.platform !== 'linux') return;
