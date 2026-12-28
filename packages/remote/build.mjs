@@ -77,7 +77,7 @@ const client = {
     host.onLoad({ filter: /\.svelte$/ }, async ({ path }) => {
       const source = await readFile(path, 'utf8');
       // Packaged scripts are JS, but Svelte template expressions can still contain type assertions.
-      const markup = path.includes('/pane-design-system-svelte/')
+      const markup = path.includes('/pane-design-system-svelte/') || path.includes('/@sentropic/chat-ui/dist/pane/')
         ? source.replace(/<script( module)?>/gu, '<script$1 lang="ts">') : source;
       const { js, css } = compile(markup, {
         filename: relative(app, path), generate: 'client', fragments: 'tree', css: 'external',

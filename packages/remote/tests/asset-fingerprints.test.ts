@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { appendFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { findPackageJSON } from 'node:module';
+import { dirname, join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
@@ -64,6 +65,20 @@ test('should reject an asset left in dist but not written by this build', (t) =>
   writeFileSync(join(dir, 'dist/ui/assets/stale.js'), 'export {};');
   appendFileSync(join(dir, 'src/ui/step-up/done.html'), '<script src="/assets/stale.js"></script>');
   assert.throws(build, /\/assets\/stale\.js/u);
+});
+
+test('should compile a typed snippet left in a pane with a JavaScript script after packaging', t => {
+  const { dir, build } = fixture(t);
+  const candidate = dirname(findPackageJSON('@sentropic/chat-ui', import.meta.url)!);
+  const local = join(dir, 'node_modules/@sentropic/chat-ui');
+  cpSync(candidate, local, { recursive: true });
+  // svelte-package strips the script language but leaves types on snippet parameters.
+  appendFileSync(join(local, 'dist/pane/PortfolioPane.svelte'), `
+    {#snippet packedLabel(label: string)}<span>{label}</span>{/snippet}
+    {@render packedLabel('typed-pane-label')}
+  `);
+  build();
+  assert.match(readFileSync(join(dir, 'dist/ui/assets/app.js'), 'utf8'), /typed-pane-label/);
 });
 
 test('should reject a pane version different from the checked archive', t => {
