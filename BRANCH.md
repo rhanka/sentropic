@@ -68,6 +68,7 @@
   - [x] Record BR02-EXn with rationale, impact and rollback before expanding scope.
 
 ## Feedback Loop
+- [x] Render the current model and only its effort choices in the composer. Keep catalogue history separate.
 - [x] Use the pinned menu primitives and a compact, focus-trapped reread dialog with explicit consent.
 - [x] Translate the session, reread choices, six unavailable reasons and recovery in i18n/messages.ts.
 - [x] Prevent competing input and stop while a change is on its way. Verify the 150 ms gap, key and paste in terminal-send.test.ts.

@@ -10,15 +10,19 @@
   import type { ConversationProps } from './contract.ts';
   import ModelMark from './ModelMark.svelte';
   import ModelSettings from './ModelSettings.svelte';
+  import Picker from './claude-picker/Picker.svelte';
+  import type { Screen } from './claude-picker/index.ts';
   import { words } from './words.ts';
   type Props = Pick<ConversationProps, 'locale'> & {
     height: number;
     state: ControlState;
     commands: Commands;
+    picker?: Screen;
     refresh(): void;
     info?: ReturnType<NonNullable<ConversationProps['metadata']>>;
   };
-  let { locale, state, commands, height, refresh, info }: Props = $props();
+  let { locale, state, commands, height, refresh, info, picker }: Props = $props();
+  const blocked = $derived(state.blocked || picker?.status === 'pending');
   let input: HTMLTextAreaElement;
   let composing = false;
   const touch = () => input.ownerDocument.defaultView!.matchMedia('(hover: none) and (pointer: coarse)').matches;
@@ -40,7 +44,7 @@
     input.setSelectionRange(value.length, value.length);
   }
   function send() {
-    if (composing || state.running || state.blocked || commands.blocked()) return;
+    if (composing || state.running || blocked || commands.blocked()) return;
     commands.send(input.value);
     if (!touch()) focus();
   }
@@ -78,7 +82,9 @@
         }}></textarea>
     {/snippet}
     {#snippet renderLeftControls()}
-      {#if info?.settings}
+      {#if picker}
+        <Picker {locale} screen={picker} last={info?.model}/>
+      {:else if info?.settings}
         <ModelSettings {locale} settings={info.settings} locked={state.running || state.disabled || state.readOnly || !!commands.blocked()}/>
       {:else if info?.model}
         {@const label = words(locale).lastModel}
@@ -89,8 +95,8 @@
     {/snippet}
     {#snippet renderRightActions()}
       <ChatComposerActions labels={actionLabels}
-        showStopButton={state.running} stopLabel={label} stopInFlight={state.blocked}
-        onStopAssistant={() => commands.stop()} primaryDisabled={state.running || state.blocked} onPrimaryAction={send}>
+        showStopButton={state.running} stopLabel={label} stopInFlight={blocked}
+        onStopAssistant={() => commands.stop()} primaryDisabled={state.running || blocked} onPrimaryAction={send}>
         {#snippet renderStopIcon()}<Square size={16} fill="currentColor"/>{/snippet}
         {#snippet renderSendIcon()}<Send size={16}/>{/snippet}
       </ChatComposerActions>
