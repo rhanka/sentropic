@@ -306,11 +306,18 @@ export function openReaderComments(pageId: string, releaseId: string, context: C
     const registration = saved?.provenance?.registration;
     if (saved?.kind !== 'comment-revision' || saved.commentId !== content.commentId ||
         saved.threadId !== thread.threadId || saved.body?.text !== content.body.text || saved.parentCommentId !== null ||
+        saved.link?.sequence !== 1 || saved.link?.previousHash !== null ||
+        saved.body?.codec?.format !== context.bodyCodec.format || saved.body?.codec?.codecId !== context.bodyCodec.codecId ||
+        saved.body?.codec?.specDigest !== context.bodyCodec.specDigest ||
+        JSON.stringify(saved.body?.codec?.extensions) !== JSON.stringify(context.bodyCodec.extensions) ||
         saved.scope?.tenantId !== context.scope.tenantId || saved.scope.workspaceId !== context.scope.workspaceId ||
         !thread.structureHash || !thread.annotationHash || saved.structureRevision?.id !== thread.threadId ||
         saved.structureRevision.hash !== thread.structureHash || saved.annotationPin?.annotationId !== thread.annotationId ||
-        saved.annotationPin.revisionHash !== thread.annotationHash || !saved.hash ||
+        saved.annotationPin.revisionHash !== thread.annotationHash || typeof saved.hash !== 'string' || !saved.hash ||
         registration?.principal !== context.principal || !Number.isFinite(registration.registeredAt)) return;
+    // An author the listing has never labelled would be shown under the
+    // placeholder name; take the listing path, which fetches their label.
+    if (!(registration.principal in labelCache)) return;
     const row = {commentId:saved.commentId,threadId:saved.threadId,parentCommentId:saved.parentCommentId,
       sectionKey:thread.sectionKey,text:saved.body.text,annotationHash:thread.annotationHash,structureHash:thread.structureHash};
     const meta = {principal:registration.principal,registeredAt:registration.registeredAt,editedAt:null,hash:saved.hash};
