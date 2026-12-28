@@ -348,6 +348,23 @@ it('publishes consecutive waits together but never borrows a recent file from th
   expect(last().toolName).toBe('unknown');
 });
 
+it('keeps a fresh request when the poll read the previous wait before its publication', async () => {
+  const { at, now, put, status, last, poll, kinds, lookup, claude } = await waiting();
+  await poll(); // The previous wait has no details.
+  const previous = await lookup(claude.pid);
+  expect(previous?.statusUpdatedAt).toBe(at);
+
+  const next = at + 50;
+  status({ statusUpdatedAt: next });
+  put({ since: next, at: next }, { input: { command: 'fresh request' } });
+  now.mockReturnValue(next);
+  lookup.mockResolvedValueOnce(previous); // Only the poll's first row read was before the transition.
+  await poll();
+  await poll();
+  expect(kinds()).toEqual([required]);
+  expect(last()).toMatchObject({ toolName: 'Bash', target: 'fresh request' });
+});
+
 it('keeps the same card across a rename during the read, only until the last confirmed refresh expires', async () => {
   const { at, now, put, path, last, poll, kinds } = await waiting();
   put();

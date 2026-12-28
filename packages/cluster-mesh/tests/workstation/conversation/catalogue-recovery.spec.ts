@@ -87,15 +87,29 @@ it.each([
   ['preview', 'admitted'], ['permission', 'admitted'],
   ['preview', 'first marker read'], ['permission', 'first marker read'],
 ])('drops a queued Claude %s across paired renewal at %s', async (kind, pause) => {
-  const { broker, watch, claude, sid, where, native, revision, catalogue } =
+  const { broker, watch, claude, sid, where, native, revision, catalogue, findSession } =
     await shared(true, { name: 'Pinned', status: 'busy', pinnedAnonymous: true });
   const source = (await findClaudeSession(claude.pid, claude))!;
   claude.append(user('open', 'go', { promptId: 'prompt-1' }));
   const plugin = host(-1, false, join(claude.env.HOME, '.config'));
   plugin.setClock(Date.now); // Match the paired reader's lease clock.
+  let waitStarted: number | undefined;
+  if (kind === 'permission') {
+    // Change the sampled state without truncating the owner's metadata file
+    // while the catalogue is independently checking its proof.
+    findSession.mockImplementation(async pid => {
+      const session = await findClaudeSession(pid, claude);
+      return session && waitStarted !== undefined
+        ? { ...session, status: 'waiting', waitingFor: 'permission prompt', statusUpdatedAt: waitStarted }
+        : session;
+    });
+  }
   const digest = () => existsSync(plugin.file('want')) ? readFileSync(plugin.file('want'), 'utf8') : '';
+  const admittedMarker = () => digest().endsWith('?') &&
+    statSync(plugin.file('lease'), { throwIfNoEntry: false })?.size === 0 &&
+    Math.ceil(statSync(plugin.file('want')).mtimeMs) < Date.now();
   watch();
-  await until(() => digest().endsWith('?') && Math.ceil(statSync(plugin.file('want')).mtimeMs) < Date.now());
+  await until(admittedMarker);
   const oldDigest = digest();
   const oldText = 'queued preview from the original grant ';
   const oldApproval = 'old-grant-file.txt';
@@ -157,12 +171,12 @@ it.each([
   onTestFinished(() => readerSpy.mockRestore());
   broker.say({ t: 'x-sx-watch', ch: 3, sid, producer: null, afterCliSeq: 0,
     receivedThroughSeq: 0, receivedThroughBytes: 0, sendLimitSeq: 8, sendLimitBytes: 131_072 });
-  await until(() => digest().endsWith('?') && digest() !== oldDigest);
+  await until(() => admittedMarker() && digest() !== oldDigest);
 
   if (kind === 'preview') {
     plugin.engine.session.info = info;
   } else {
-    claude.setSession({ status: 'waiting', waitingFor: 'permission prompt', statusUpdatedAt: Date.now() });
+    waitStarted = Date.now();
     plugin.state();
   }
   release();
@@ -175,12 +189,12 @@ it.each([
   expect.soft(JSON.stringify(events())).not.toContain(oldText.trim());
   expect.soft(JSON.stringify(events())).not.toContain(oldApproval);
   expect.soft(events().some(row => row.metadata?.toolName === 'Edit')).toBe(false);
-  await until(() => Math.ceil(statSync(plugin.file('want')).mtimeMs) < Date.now());
+  await until(admittedMarker);
   await plugin.run([piece('fresh preview after renewal ')]);
   await until(() => events().some(row => row.delta === 'fresh preview after renewal '));
   if (kind === 'permission') {
-    await until(() => Math.ceil(statSync(plugin.file('want')).mtimeMs) < Date.now());
-    claude.setSession({ status: 'waiting', waitingFor: 'permission prompt', statusUpdatedAt: Date.now() });
+    await until(admittedMarker);
+    waitStarted = Date.now();
     plugin.permission();
     plugin.state();
     await until(() => events().some(row => row.metadata?.toolName === 'Bash' && row.metadata.target === 'ls'));

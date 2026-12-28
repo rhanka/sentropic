@@ -389,10 +389,20 @@ export class ConversationStream {
     return !this.#closed;
   }
 
-  async #observe(channel: ConversationChannel, session: ClaudeSession, poll: boolean): Promise<boolean> {
+  async #observe(channel: ConversationChannel, session: ClaudeSession, adapter: ClaudeAdapter, poll: boolean): Promise<boolean> {
     const file = waiting(session) && this.#live && this.#session && sameClaudeSource(this.#session, session)
       ? await this.#live.readAsk() : null;
     if (this.#channel !== channel) return false;
+    // A request read after the session row can already belong to the next wait.
+    // Confirm the row before the notice tracker can retire that request's start.
+    if (file && file.since > session.statusUpdatedAt!) {
+      let latest;
+      try { latest = await adapter.lookup(channel.pid, session); }
+      catch (error) { await this.#miss(channel, error); return false; }
+      if (this.#channel !== channel || !latest || !sameClaudeSource(session, latest) ||
+          !waiting(latest) || latest.statusUpdatedAt !== session.statusUpdatedAt ||
+          latest.waitingFor !== session.waitingFor) return false;
+    }
     const end = this.#notices!.observe(session, file, this.#turns?.promptId ?? '', this.options.now(), poll);
     if (end.length) this.#append(end, null);
     if (this.#log.withdrawing) await this.#drain(channel, true);
@@ -412,7 +422,7 @@ export class ConversationStream {
       if (!latest) return this.#miss(channel);
       if (!this.#sameSession(session, latest) || !sameClaudeSource(session, latest) ||
           !await this.#permitted(channel, claudeSource(latest)) ||
-          !await this.#observe(channel, latest, false) || !this.#turns) return;
+          !await this.#observe(channel, latest, adapter, false) || !this.#turns) return;
       if (latest.statusUpdatedAt !== session.statusUpdatedAt || latest.waitingFor !== session.waitingFor) return;
       const event = notices.next(this.#turns.turnId, this.options.now(), candidate => this.#log.encodable(candidate));
       if (!event || !this.#log.fits(event)) return;
@@ -465,7 +475,7 @@ export class ConversationStream {
       if (!next) return await this.#miss(channel);
       if (!this.#sameSession(prior, next)) return;
       if (!await this.#permitted(channel, claudeSource(next))) return;
-      if (this.#notices && !await this.#observe(channel, next, true)) return;
+      if (this.#notices && !await this.#observe(channel, next, adapter, true)) return;
       if (!next.transcript) {
         if (prior?.transcript) return await this.#miss(channel);
         this.#session = next; // A new session may wait indefinitely for its first prompt.
