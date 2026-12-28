@@ -192,7 +192,7 @@ async function scenario(t) {
   for (const sub of ['owner', 'reader']) {
     const session = await login(sub);
     const artifactId = await publish(session, await zip({ 'slow.css': asset(size) }));
-    const expectedHtml = html.replace('<!doctype html>', '<!doctype html><script defer src="/_reader/agent.js"></script><script defer src="/_reader/selection.js"></script>');
+    const expectedHtml = html.replace('<!doctype html>', '<!doctype html><script src="/_reader/agent.js"></script><script src="/_reader/selection.js"></script>');
     const { host, grant } = await readPublishedPage(call, session, artifactId, { origin, grantConsent: true, expectedHtml });
     readers.push({ session, headers: { Host: host, Cookie: grant } });
   }

@@ -21,7 +21,7 @@
   - [x] Record reason, impact and rollback in the feedback loop.
 
 ## Feedback Loop
-- [x] BR-NOON-EX1. Joins the memory limits test (#1401: `Makefile`, `ci.yml`, `scripts/instance`). The refused uploads fix (#1403) was joined, then taken out: its review found a crash. Rollback: revert the merge commit.
+- [x] BR-NOON-EX1. Joins the memory limits test (#1401: `Makefile`, `ci.yml`, `scripts/instance`) and updates the expected page in three image tests. The refused uploads fix (#1403) was joined, then taken out: its review found a crash. Rollback: revert the merge commit.
 - [x] Finding 1. The deferred server let an earlier listener receive the selection port. The joint server at 8ccf28a026 includes the synchronous scripts from 5611f3f5ee.
 - [x] Finding 2. The conductor applies the 50 ms limit to our handlers, timers and idle slices. At 4× CPU slowdown they peaked at 28.3, 39.7 and 16.5 ms respectively. Browser layout and paint on 5 MB documents can take longer and are accepted.
 - [x] PR 1398, pages-joint. On 5 MB pages the listing waited for frame load or a four-second failure. Start it on authorized activation, keep unverified anchors pending and reserve the pin gutter before opening the phone sheet.
