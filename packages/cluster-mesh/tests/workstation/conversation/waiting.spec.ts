@@ -16,7 +16,7 @@ function pairedHost(home: string) {
   // The plugin advances manually, so put filesystem renewal on the same
   // clock. Start ahead of real filesystem write times used at creation.
   vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 1000 });
-  onTestFinished(() => vi.useRealTimers());
+  onTestFinished(() => { vi.useRealTimers(); });
   const h = host(-1, false, join(home, '.config'));
   vi.setSystemTime(h.now());
   return {
@@ -363,6 +363,35 @@ it('keeps a fresh request when the poll read the previous wait before its public
   await poll();
   expect(kinds()).toEqual([required]);
   expect(last()).toMatchObject({ toolName: 'Bash', target: 'fresh request' });
+});
+
+it('keeps a fresh request when the send handoff reads across a wait transition', async () => {
+  const { at, now, put, status, last, poll, kinds, lookup, claude } = await waiting();
+  const previous = await lookup(claude.pid);
+  put();
+  const next = at + 50;
+  lookup.mockResolvedValueOnce(previous).mockImplementationOnce(async () => {
+    status({ statusUpdatedAt: next });
+    put({ since: next, at: next }, { input: { command: 'handoff request' } });
+    now.mockReturnValue(next);
+    return previous;
+  });
+  await poll();
+  expect(kinds()).toEqual([]);
+  await poll();
+  expect(kinds()).toEqual([required]);
+  expect(last()).toMatchObject({ toolName: 'Bash', target: 'handoff request' });
+});
+
+it('skips row confirmation for an ask outside the start skew window', async () => {
+  const { at, now, put, poll, kinds, lookup } = await waiting();
+  const next = at + 1001;
+  put({ since: next, at: next });
+  now.mockReturnValue(next);
+  lookup.mockClear();
+  await poll();
+  expect(lookup).toHaveBeenCalledTimes(1);
+  expect(kinds()).toEqual([]);
 });
 
 it('keeps the same card across a rename during the read, only until the last confirmed refresh expires', async () => {

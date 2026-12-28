@@ -3,6 +3,27 @@ import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { findClaudeSession } from '../../../src/workstation/conversation/claude-session.js';
 import { fakeClaude, SESSION } from './fixtures.js';
+import { rewriteStatus, rewrites, statusPath } from './status-rewrite.js';
+
+it.each(rewrites)('rereads a rewritten status row after %s', async kind => {
+  const claude = fakeClaude([]);
+  claude.setSession({ name: 'previous longer status row' });
+  const prior = await findClaudeSession(claude.pid, claude);
+  const reads = rewriteStatus(claude, kind);
+  expect(await findClaudeSession(claude.pid, claude, prior)).toMatchObject({ status: 'busy', sessionId: SESSION });
+  expect(reads.mock.calls.filter(([file]) => file.path === statusPath(claude))).toHaveLength(2);
+});
+
+it.each(rewrites)('distinguishes persistent %s from a missing status row', async kind => {
+  const claude = fakeClaude([]);
+  claude.setSession({ name: 'previous longer status row' });
+  const reads = rewriteStatus(claude, kind, 10);
+  await expect(findClaudeSession(claude.pid, claude)).rejects.toThrow('Claude session metadata temporarily unreadable');
+  expect(reads.mock.calls.filter(([file]) => file.path === statusPath(claude))).toHaveLength(3);
+  reads.mockRestore();
+  unlinkSync(statusPath(claude));
+  await expect(findClaudeSession(claude.pid, claude)).resolves.toBeNull();
+});
 
 // Inject procfs races at individual paths, including on hosts running tests as root.
 const faults = vi.hoisted(() => new Map<string, string>());
@@ -66,11 +87,11 @@ it('skips a vanished neighbour but reports a confirmed process vanishing during 
   await expect(findClaudeSession(10, fake, prior)).rejects.toMatchObject({ reason: 'session-ended' });
 });
 
-it.each(['agent', 'sidechain', 'id', 'cwd', 'readlink', 'ticks', 'json', 'io'])(
+it.each(['agent', 'sidechain', 'id', 'cwd', 'readlink', 'ticks', 'io'])(
   'isolates a matching neighbour with a %s fault even before the bound generation', async fault => {
     const { fake, dir } = tree(fault === 'agent' || fault === 'io');
     const path = join(fake.env.HOME, '.claude', 'sessions', '11.json');
-    writeFileSync(path, fault === 'json' ? '{' : JSON.stringify({
+    writeFileSync(path, JSON.stringify({
       pid: 11, procStart: '777', sessionId: fault === 'id' ? '../bad' : 'other-session',
       cwd: fault === 'cwd' ? '/wrong' : '/work', agentId: fault === 'agent' ? 'child' : undefined,
       isSidechain: fault === 'sidechain',
@@ -87,6 +108,16 @@ it.each(['agent', 'sidechain', 'id', 'cwd', 'readlink', 'ticks', 'json', 'io'])(
     fake.setSession({ agentId: 'child' });
     await expect(lookup(prior)).rejects.toMatchObject({ reason: 'identity-changed' });
   });
+
+it('defers choosing an owner while another row in the same generation is incomplete', async () => {
+  const { fake } = tree();
+  const prior = await findClaudeSession(10, fake);
+  const path = join(fake.env.HOME, '.claude', 'sessions', '11.json');
+  writeFileSync(path, '{');
+  await expect(findClaudeSession(10, fake, prior)).rejects.toThrow('Claude session metadata temporarily unreadable');
+  unlinkSync(path);
+  await expect(findClaudeSession(10, fake, prior)).resolves.toEqual(prior);
+});
 
 it('treats an unsafe transcript on a second candidate as doubt and still detects loss of the root', async () => {
   const { fake, dir } = tree();
