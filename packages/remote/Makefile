@@ -49,12 +49,11 @@ REMOTE_REPO_RUN = $(REMOTE_CONTAINER) \
 	--mount "type=bind,source=$(REMOTE_REPO_DIR),target=/repo,readonly"
 # GNU tar restores the mode of the archive root, which fails on the root-owned
 # /work tmpfs: the closure extracts into a directory the container user owns.
-REMOTE_PAGE_MOUNT = --mount "type=bind,source=$(REMOTE_CANDIDATES_DIR)/page,target=/candidates/page,readonly"
-REMOTE_PAGE_FILE := sentropic-chat-ui-1.4.1.tgz
-REMOTE_PAGE_VERIFY = node -p "require(\"./package.json\").config.chatUiSha256 + \"  /candidates/page/$(REMOTE_PAGE_FILE)\"" | sha256sum -c -
-REMOTE_PAGE = $(REMOTE_PAGE_VERIFY); mkdir -p node_modules/@sentropic/chat-ui; \
-	tar -xzf /candidates/page/$(REMOTE_PAGE_FILE) -C node_modules/@sentropic/chat-ui --strip-components=1; \
-	test "$$(node -p "require(\"./package.json\").config.chatUiCandidate")" = "$$(node -p "require(\"./node_modules/@sentropic/chat-ui/package.json\").version")"
+REMOTE_PAGE_INPUTS = --mount "type=bind,source=$(REMOTE_REPO_DIR)/packages/chat-ui/package.json,target=/chat-ui.json,readonly" \
+	--mount "type=bind,source=$(REMOTE_REPO_DIR)/scripts/ci,target=/ci,readonly"
+REMOTE_PAGE_MOUNT = $(REMOTE_PAGE_INPUTS) --mount "type=bind,source=$(REMOTE_CANDIDATES_DIR)/page,target=/candidates/page,readonly"
+REMOTE_PAGE_VERIFY = node /ci/remote-chat-ui.mjs /chat-ui.json package.json /candidates/page
+REMOTE_PAGE = $(REMOTE_PAGE_VERIFY) node_modules/@sentropic/chat-ui
 REMOTE_STANDALONE = $(REMOTE_SERVER_TOOLS); $(REMOTE_PAGE)
 REMOTE_SERVER_TOOLS = set -eu; mkdir /work/pkg; tar -C "$$pkg" --exclude=./node_modules -cf - . | tar -C /work/pkg -xf -; cd /work/pkg; \
 	npm ci --no-audit --no-fund --loglevel=error >/dev/null; mesh=/cluster-mesh; $(REMOTE_BRIDGE_SOURCES); \
@@ -74,7 +73,7 @@ REMOTE_BRIDGE_SOURCES = mkdir -p .cm/hono .cm/runtime; \
 		--allowJs --rootDir "$$mesh/src" --outDir .cm "$$mesh/src/trunk/index.ts" \
 		"$$mesh/src/workstation/local/h2a/runtime/remote-agent/index.ts"; \
 	export NODE_OPTIONS=--conditions=cluster-mesh-sources
-REMOTE_SUITE = if [ -n "$$SCOPE" ]; then set -f; set -- $$SCOPE; set +f; \
+REMOTE_SUITE = node build.mjs --test-shell; if [ -n "$$SCOPE" ]; then set -f; set -- $$SCOPE; set +f; \
 	node --disable-warning=ExperimentalWarning --test --test-concurrency=2 -- "$$@"; else npm run test; fi
 
 .PHONY: remote-auth-candidate
@@ -115,17 +114,17 @@ REMOTE_CANDIDATES_DIR := $(REMOTE_REPO_DIR)/tmp/remote-candidates
 .PHONY: pack-remote-candidates remote-page-candidate
 remote-page-candidate: check-remote-env
 	@mkdir -p "$(REMOTE_CANDIDATES_DIR)/page"
-	@rm -f "$(REMOTE_CANDIDATES_DIR)"/page/$(REMOTE_PAGE_FILE)
+	@rm -f "$(REMOTE_CANDIDATES_DIR)"/page/sentropic-chat-ui-*.tgz
 	@$(MAKE) --no-print-directory -C "$(REMOTE_REPO_DIR)" -f Makefile pack-chat-ui PACK_DESTINATION="$(REMOTE_CANDIDATES_DIR)/page" ENV=$(ENV)
 
 pack-remote-candidates: check-remote-env remote-page-candidate
 	@$(MAKE) --no-print-directory -C "$(REMOTE_REPO_DIR)" -f Makefile build-contracts build-cluster-mesh build-auth-hono ENV=$(ENV)
 	@mkdir -p "$(REMOTE_CANDIDATES_DIR)"
-	@$(REMOTE_REPO_RUN) --mount "type=bind,source=$(REMOTE_CANDIDATES_DIR),target=/candidates" $(REMOTE_NODE_IMAGE) sh -ec 'rm -f /candidates/*.tgz; \
+	@$(REMOTE_REPO_RUN) $(REMOTE_PAGE_INPUTS) --mount "type=bind,source=$(REMOTE_CANDIDATES_DIR),target=/candidates" $(REMOTE_NODE_IMAGE) sh -ec 'rm -f /candidates/*.tgz; \
 		for sibling in contracts cluster-mesh auth-hono; do (cd /repo/packages/$$sibling && npm pack --silent --pack-destination /candidates >/dev/null); done; \
 		cp -R /repo/packages/chat-server /work/chat-server; ln -s /repo/node_modules /work/node_modules; \
 		(cd /work/chat-server && /work/node_modules/.bin/tsc -p tsconfig.json && npm pack --silent --pack-destination /candidates >/dev/null); \
-		cd /repo/packages/remote; $(REMOTE_PAGE_VERIFY); sha256sum /candidates/*.tgz /candidates/page/$(REMOTE_PAGE_FILE)'
+		cd /repo/packages/remote; $(REMOTE_PAGE_VERIFY); sha256sum /candidates/*.tgz /candidates/page/*.tgz'
 
 # Packed-consumer topology: npm resolves the exact archives this commit would
 # publish, together, into an isolated copy of Remote; every other package comes
@@ -137,7 +136,7 @@ pack-remote-candidates: check-remote-env remote-page-candidate
 # those URLs to the solver's registry loses Remote-only versions (Elements dependencies).
 .PHONY: test-remote-packed
 test-remote-packed: pack-remote-candidates
-	@$(REMOTE_REPO_RUN) $(REMOTE_HEADER_MOUNT) -e npm_config_replace_registry_host=never --mount "type=bind,source=$(REMOTE_CANDIDATES_DIR),target=/candidates,readonly" $(REMOTE_NODE_IMAGE) sh -ec ' \
+	@$(REMOTE_REPO_RUN) $(REMOTE_HEADER_MOUNT) $(REMOTE_PAGE_INPUTS) -e npm_config_replace_registry_host=never --mount "type=bind,source=$(REMOTE_CANDIDATES_DIR),target=/candidates,readonly" $(REMOTE_NODE_IMAGE) sh -ec ' \
 		pkg=/repo/packages/remote; mkdir /work/pkg; tar -C "$$pkg" --exclude=./node_modules -cf - . | tar -C /work/pkg -xf -; cd /work/pkg; \
 		node /repo/scripts/ci/locked-consumer.mjs --loglevel=error /candidates/*.tgz; \
 		node scripts/verify-packed-consumer.mjs /work/pkg /candidates/*.tgz; \

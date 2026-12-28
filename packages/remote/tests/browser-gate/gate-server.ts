@@ -55,7 +55,7 @@ while (!publish) {
   publish = await dialWorkstation({
     tier, record, ca: read('ca.crt'), privateKey: createPrivateKey(read('workstation.pem')),
     sessions: () => sessions.filter(({ workspaceId }) => workspaceId === (workspace ?? workspaceId)),
-    refusesAcquire: () => refusesAcquire,
+    conversations: true, refusesAcquire: () => refusesAcquire,
   }).catch(() => undefined);
   if (!publish) await sleep(1_000);
 }

@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import type { BrowserErrorCode } from '../src/broker/protocol.ts';
 import { GONE_MS } from '../src/ui/catalogue/absence.ts';
-import { mountRemote } from '../src/ui/catalogue/index.ts';
+import { mountWithTerminal } from './fixtures/ui/standalone.ts';
 import { messages } from '../src/ui/i18n/messages.ts';
 import type { MessageKey } from '../src/ui/i18n/messages.ts';
 import { AWAY_MS, OPEN_TIMEOUT_MS, RETRY_DELAYS_MS } from '../src/ui/terminal/view.ts';
@@ -36,7 +36,7 @@ const holds = { mode: 'restricted', reason: 'broker-generation-unconfirmed', bro
 function open(t: TestContext) {
   const f = browserFixture();
   const waits: (() => void)[] = [];
-  const app = mountRemote(f.root, { ...f, autoReconnect: true, schedule(_ms, retry) { waits.push(retry); return () => {}; } });
+  const app = mountWithTerminal(f.root, { ...f, autoReconnect: true, schedule(_ms, retry) { waits.push(retry); return () => {}; } });
   t.after(async () => { app.dispose(); await f.window.happyDOM.close(); });
   const list = (index: number) => {
     f.sockets[index].ready();
@@ -45,9 +45,9 @@ function open(t: TestContext) {
   };
   list(0);
   openConversation(f.root, work.name!).click();
-  const bar = f.root.querySelector<HTMLElement>('[slot=header-actions]')!;
+  const bar = f.root.querySelector<HTMLElement>('#terminal-panel')!;
   /** The buttons of the terminal that a finger can reach: one that is hidden or closed is not among them. */
-  const reachable = () => [...bar.querySelectorAll<HTMLButtonElement>(':scope > .st-filterBar button')].filter((node) => !node.closest('[hidden]') && !node.disabled);
+  const reachable = () => [...bar.querySelectorAll<HTMLButtonElement>('section > header button, section > button, section > .st-filterBar button')].filter((node) => !node.closest('[hidden]') && !node.disabled);
   const offered = () => reachable().map((node) => node.textContent);
   return {
     ...f, list, offered, retry: () => waits.pop()!(),
@@ -99,7 +99,7 @@ test('another try takes another channel, and what was written waits in its field
   field.value = 'make report';
   page.refuse('capacity', true);
   assert.deepEqual(page.sent('term.close').map(({ ch }) => ch), [2], 'the site forgets the first one');
-  assert.equal(page.root.querySelector('#conversation [role=status]')!.textContent, '', 'nothing is on its way any more');
+  assert.equal(page.root.querySelector('#conversation [role=status]')!.textContent, en('chat.feed.unavailable'));
   page.tap('Try again');
   assert.deepEqual([page.said(), page.sent('term.open').map(({ ch }) => ch)], ['Opening terminal…', [2, 3]]);
   assert.ok(page.offered().includes('Close terminal'));
@@ -114,7 +114,7 @@ test('a refusal goes back to the list, on another connection or on a new page, a
   page.refuse('excluded');
   assert.equal(button(page.root, 'Back to the list').className.includes('primary'), true, 'the only way out is in evidence');
   page.tap('Back to the list');
-  assert.equal(page.root.querySelector<HTMLElement>('#terminal-panel')!.hidden, true);
+  assert.equal(page.root.querySelector('#terminal-panel > section'), null);
 
   const late = open(t);
   late.refuse('timebox-expired');

@@ -11,17 +11,18 @@ const row = (data: Partial<SessionRow>): SessionRow => ({ sid, operable: true, w
 const title = (data: Partial<SessionRow>, lang = 'fr') => titleOf(page(lang), row(data), now).title;
 const hour = (lang: string) => new Intl.DateTimeFormat(lang, { hour: '2-digit', minute: '2-digit' }).format(now);
 
-test('a session has one name: the one a person gave, else its conversation, its workspace, its tool and its start', () => {
+test('a session takes its name from the person, conversation, workspace or local start time', () => {
   const summary = { name: 'Maquettes du chat' };
   assert.equal(title({ name: 'Correctif passkey', workspaceName: 'sentropic', summary }), 'Correctif passkey');
   assert.equal(title({ name: 'sentropic', workspaceName: 'sentropic', summary }), 'Maquettes du chat', 'a name that repeats the workspace says nothing');
   assert.equal(title({ name: 'sentropic-7f3a9c21', workspaceName: 'Sentropic', summary }), 'Maquettes du chat', 'nor does its technical form');
   assert.equal(title({ name: 'Claude', summary }), 'Maquettes du chat', 'nor the name of the tool');
   assert.equal(title({ name: 'sentropic', workspaceLabel: 'sentropic' }), 'sentropic');
-  assert.equal(title({ name: sid }), `Claude, ${hour('fr')}`);
-  assert.equal(title({}, 'en'), `Claude, ${hour('en')}`);
+  assert.equal(title({ name: sid }), `Session démarrée à ${hour('fr')}`);
+  assert.equal(title({}, 'en'), `Session started at ${hour('en')}`);
   assert.equal(title({ startedAt: undefined }), 'Session sans nom');
-  assert.equal(title({ cliHost: undefined }, 'en'), 'Unnamed session');
+  assert.equal(title({ cliHost: undefined }, 'en'), `Session started at ${hour('en')}`);
+  assert.equal(title({ startedAt: undefined, cliHost: undefined }, 'en'), 'Unnamed session');
   assert.deepEqual([titleOf(page('fr'), row({ name: 'Revue' })).given, titleOf(page('fr'), row({ summary })).given], [true, false]);
 });
 

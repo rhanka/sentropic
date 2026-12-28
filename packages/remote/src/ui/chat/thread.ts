@@ -1,8 +1,10 @@
 import { element, listen } from '../ds/contract.ts';
-import type { ChatArgument, ChatBlock, ChatMessage, ThreadAnchor } from '../ds/contract.ts';
+import type { ChatArgument, ChatBlock, ChatMessage, ThreadAnchor, ThreadMethods, ThreadProperties } from '../ds/contract.ts';
 import type { MessageKey } from '../i18n/messages.ts';
 import { localeOf, t } from '../i18n/text.ts';
 import type { Given } from './answers.ts';
+import { revisionOf } from './feed.ts';
+import { surfaceOf } from './surface.ts';
 import type { OlderState } from './history.ts';
 import { spotIn } from './line.ts';
 import type { Spot } from './line.ts';
@@ -11,6 +13,7 @@ import type { Block, Message, Permission, Tool } from './model.ts';
 import { askedOf, requestOf } from './request.ts';
 
 export interface Reading {
+  readonly revision?: unknown;
   readonly messages: readonly Message[];
   /** The one who answers: « Claude ». Empty when unknown. */
   readonly agent: string;
@@ -24,6 +27,11 @@ export interface Reading {
   /** What became of an answer that was given here. */
   readonly given?: (request: Permission) => Given | undefined;
 }
+
+export type RequestBlock = Extract<ChatBlock, { type: 'permission' }> & {
+  readonly delivery?: MessageKey;
+  readonly expiresAt?: number;
+};
 
 // How a turn ended, when that needs a word.
 const ENDS = new Map<string, MessageKey>([
@@ -49,17 +57,24 @@ export function subjectOf(args: string): string | undefined {
   return (line.length > LINE ? line.slice(0, LINE).join('').replace(/\\(?:u[0-9a-f]{0,3})?$/, '') : line.join('')) || undefined;
 }
 
+export interface ThreadSurface extends ThreadMethods, Pick<EventTarget, 'addEventListener'> {
+  assign(value: ThreadProperties): void;
+  hidden: boolean;
+}
+
 /** The conversation on the ds thread. It hands over numbers of this page, never an identifier. */
-export function threadView(parent: HTMLElement, older: (byHand: boolean) => void, answer: () => void, choose: (request: Permission, value: string) => void = () => {}) {
+export function threadView(parent: HTMLElement, older: (byHand: boolean) => void,
+  choose: (request: Permission, value: string) => void = () => {}, surface?: ThreadSurface) {
   const doc = parent.ownerDocument;
-  const thread = element(parent, 'st-chat-thread');
+  const mount = surfaceOf(parent);
+  const thread = surface ?? mount?.thread ?? element(parent, 'st-chat-thread');
   const historyStatus = Object.assign(doc.createElement('span'), { className: 'st-visually-hidden' });
   historyStatus.setAttribute('role', 'status');
   parent.append(historyStatus);
   const numbers = new Map<string, string>();
   const unfolded = new Set<string>();
   const asked = new Map<string, { readonly from: string; readonly args: readonly ChatArgument[] }>();
-  const cards = new Map<string, Permission>();
+  const cards = new Map<string, { request: Permission; revision: unknown }>();
   let drawn = new Map<string, { readonly from: string; readonly message: ChatMessage }>();
   let reading: Reading | undefined;
   // The calls of the answers that have just left the screen. Another answer can tell one of them again: it is the same, and stays open.
@@ -75,11 +90,15 @@ export function threadView(parent: HTMLElement, older: (byHand: boolean) => void
     if (reading) render(reading);
   });
   listen(thread, 'st-thread-older', ({ byHand }) => older(byHand));
-  listen(thread, 'st-permission-fallback', answer);
   listen(thread, 'st-permission-choice', ({ toolCallId, value }) => {
     const card = [...drawn.values()].flatMap(({ message }) => message.blocks).find(({ id }) => id === toolCallId);
     if (card?.type !== 'permission' || card.disabled || ![...card.options ?? [], ...card.choices].some((choice) => choice.value === value)) return;
-    choose(cards.get(toolCallId)!, value);
+    const offer = cards.get(toolCallId);
+    if (!offer) return;
+    const { request, revision } = offer;
+    const current = () => revisionOf(request) === revision && request.expiresAt > Date.now();
+    if (mount) mount.answer(current, () => choose(request, value));
+    else if (current()) choose(request, value);
   });
 
   /** What an open call asks: the same list as long as nothing is added to it. */
@@ -109,30 +128,34 @@ export function threadView(parent: HTMLElement, older: (byHand: boolean) => void
   function permissionOf(message: Message, block: Permission, agent: string): ChatBlock {
     const waits = reading!.requests.includes(block);
     // Told again, a request has another card: it is a new one, also under the finger.
-    const id = number([message.key, block.key, block.card?.approvalId].join(' '));
-    const { value: chosen, said = [], open = true, lost = false } = reading!.given?.(block) ?? {};
+    const id = number(JSON.stringify([message.key, block.key, block.card?.approvalId, block.card?.argsDigest,
+      block.expiresAt, reading!.revision]));
+    const { value: chosen, said = [], open = true, lost = false, refused } = reading!.given?.(block) ?? {};
     const who = agent || t(doc, 'chat.agent');
     const shown = {
       type: 'permission', id, toolCallId: id, toolName: block.tool, choices: [], controlled: true, cancelValue: null, disabled: true,
-      detail: '', target: '', ...(said.length ? { status: t(doc, said, { agent: who }) } : {}),
+      detail: '', target: '', expiresAt: block.expiresAt,
+      ...(said.length ? { status: t(doc, said), delivery: said[0] } : {}),
     } as const;
     if (!waits) return { ...shown, labels: { title: '', fallbackAction: '' } };
     // The workstation knows that the agent waits, and not for what. It then gives the reason of the agent as it is.
     const known = block.tool !== 'unknown';
     const asks = ASKS.get(block.tool);
     const title = t(doc, asks ?? (known || block.detail !== 'input needed' ? 'chat.ask.permission' : 'chat.ask.answer'), { agent: who });
-    const asked = reading!.answerable?.includes(block) && block.card && askedOf(block.tool, block.card.request, t(doc, 'chat.file'), (code) => t(doc, 'chat.unseen', { code }));
-    if (asked) {
-      cards.set(id, block);
+    const answerable = reading!.answerable?.includes(block);
+    const raw = refused?.request ?? (answerable ? block.card?.request : undefined);
+    const asked = raw ? askedOf(block.tool, raw, t(doc, 'chat.file'), (code) => t(doc, 'chat.unseen', { code })) : undefined;
+    if (asked && !refused && answerable) {
+      cards.set(id, { request: block, revision: revisionOf(block) });
       const choices = asked.options ? [{ value: 'deny', label: t(doc, 'chat.answer.none') }]
         : [{ value: 'allow-once', label: t(doc, 'chat.answer.once') }, { value: 'deny', label: t(doc, 'chat.answer.no') }];
       return { ...shown, ...asked, choices, disabled: !open, ...(open ? {} : { chosen }),
-        labels: { title, more: t(doc, 'chat.answer.more'), fallbackAction: t(doc, lost ? 'chat.ask.terminal' : 'chat.answer.others') } };
+        labels: { title, more: t(doc, 'chat.answer.more'), fallbackAction: lost ? t(doc, 'chat.ask.terminal') : '' } };
     }
     // Without a reason of the agent, it gives the name of the tool: the title says this one in plain words.
     const detail = asks && block.detail === block.tool ? '' : block.detail;
     return {
-      ...shown, detail: known ? detail : t(doc, 'chat.ask.unknown'), target: known ? block.target : '',
+      ...shown, ...asked, detail: known ? detail : t(doc, 'chat.ask.unknown'), target: known && !asked ? block.target : '',
       ...(known && block.cut ? { notice: t(doc, 'chat.ask.cut') } : {}), labels: { title, fallbackAction: t(doc, 'chat.ask.terminal') },
     };
   }
@@ -148,6 +171,7 @@ export function threadView(parent: HTMLElement, older: (byHand: boolean) => void
   }
 
   function render(next: Reading) {
+    if (next.requests.length && next.revision === undefined) next = { ...next, revision: revisionOf(next.requests[0]) };
     const { messages, agent, working, requests, answerable, given } = next;
     const names = new Set(messages.map(({ key }) => key));
     gone = new Map(reading?.messages.filter(({ key }) => !names.has(key)).flatMap((message) =>
@@ -156,12 +180,17 @@ export function threadView(parent: HTMLElement, older: (byHand: boolean) => void
     const kept: typeof drawn = new Map();
     const shown = messages.flatMap((message, index) => {
       const active = working && index === messages.length - 1;
-      const asks = (block: Permission) => { const waits = requests.includes(block); return [waits, given?.(block), answerable?.includes(block)] as const; };
+      const asks = (block: Permission) => {
+        const waits = requests.includes(block);
+        const answer = given?.(block);
+        return [waits, answer?.refused && !waits ? undefined : answer, answerable?.includes(block)] as const;
+      };
       const blocks = message.blocks.filter((block) => block.type !== 'permission' || asks(block).some(Boolean));
       // The answer that has not begun is the pulse of the agent. A silent turn is nothing to read.
       if (!blocks.length && !active && !message.gap && !ENDS.has(message.end ?? '')) return [];
       const notice = message.gap ? 'chat.gap' : undefined;
-      const from = [message.version, notice, active, agent, localeOf(doc), JSON.stringify(blocks.map((block) => block.type === 'permission' ? asks(block) : 0))].join();
+      const from = [message.version, notice, active, agent, localeOf(doc), next.revision,
+        JSON.stringify(blocks.map((block) => block.type === 'permission' ? asks(block) : 0))].join();
       const before = drawn.get(message.key);
       const now = before?.from === from ? before : { from, message: messageOf({ ...message, blocks }, active, agent, notice) };
       kept.set(message.key, now);

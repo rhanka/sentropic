@@ -1,9 +1,11 @@
 import type { CatalogueRecord, CatalogueRow } from '../../catalogue/read-model.ts';
 import type { ChatSessionGroup } from '../ds/contract.ts';
 import { paintSession } from '../ds/chat-session-list.ts';
+import type { ShellMount } from '#remote-shell';
 import { sessionPane } from './pane.ts';
 import { localeOf, t } from '../i18n/text.ts';
-import { agentOf, lineOf, stationOf } from './naming.ts';
+import { measured } from './status.ts';
+import { agentOf, captionOf, lineOf, stationOf } from './naming.ts';
 import type { SessionRow } from './naming.ts';
 import { closed, legendOf, nameOf, needsYou, openable, sessionGroups, stateOf, statusLabels, statusSigns, statusTones } from './rows.ts';
 import type { Entry } from './rows.ts';
@@ -21,7 +23,7 @@ interface Slice {
 /** The end of a list. The site does not send the name of the workstation yet: see `BRANCH.md`. */
 type Ended = Extract<CatalogueRecord, { t: 'cat.snapshot.end' }> & { readonly workstationName?: unknown };
 
-export function catalogueView(list: HTMLElement, open: (nodeId: string, row: CatalogueRow) => void) {
+export function catalogueView(list: HTMLElement, open: (nodeId: string, row: CatalogueRow) => void, shell: ShellMount) {
   const doc = list.ownerDocument;
   const published = new Map<string, Slice>();
   const pending = new Map<string, { id: string; part: number; rows: Map<string, CatalogueRow> }>();
@@ -41,6 +43,7 @@ export function catalogueView(list: HTMLElement, open: (nodeId: string, row: Cat
   let groups: ChatSessionGroup[] = [];
   let active: { readonly nodeId: string; readonly sid: string; row: SessionRow; named: SessionRow; requests: number } | undefined;
 
+  let last: { nodeId: string; share: string } | undefined;
   const share = (row: SessionRow) => JSON.stringify([row.sid, row.generation, row.incarnation, row.shareRevision]);
   const isActive = (nodeId: string, sid: string) => active?.nodeId === nodeId && active.sid === sid;
   const idOf = (nodeId: string, sid: string) => entries.find((entry) => entry.nodeId === nodeId && entry.row.sid === sid)?.id;
@@ -57,7 +60,7 @@ export function catalogueView(list: HTMLElement, open: (nodeId: string, row: Cat
     if (!entry || closed(entry)) return;
     const current = published.get(entry.nodeId)?.rows.get(entry.row.sid);
     if (current && ids.get(entry.nodeId)?.get(share(current)) === id) open(entry.nodeId, current);
-  }, paintSession);
+  }, paintSession, shell);
 
   const linked = () => [...published.values()].some((slice) => !slice.offline);
 
@@ -166,7 +169,18 @@ export function catalogueView(list: HTMLElement, open: (nodeId: string, row: Cat
         }
       }
     },
+    /** Only restore the exact share seen on this page. Never persist a session identifier. */
+    forgetSelection() { last = undefined; },
+    preferred() {
+      if (quiet || active || pending.size || under || list.contains(doc.activeElement)) return;
+      const visible = entries.filter(entry => !entry.away && openable(entry.row));
+      const previous = visible.find(({ nodeId, row }) => nodeId === last?.nodeId && share(row) === last.share);
+      if (previous) return previous;
+      const waiting = visible.filter(entry => stateOf(entry) === 'waiting');
+      return waiting.length === 1 ? waiting[0] : undefined;
+    },
     setActive(target?: { readonly nodeId: string; readonly row: CatalogueRow }) {
+      if (target) last = { nodeId: target.nodeId, share: share(target.row) };
       active = target && { nodeId: target.nodeId, sid: target.row.sid, row: target.row, named: target.row, requests: 0 };
       draw();
     },
@@ -180,7 +194,9 @@ export function catalogueView(list: HTMLElement, open: (nodeId: string, row: Cat
     current() {
       if (!active) return undefined;
       const { nodeId, row, requests } = active;
-      return { title: nameOf(doc, active), agent: agentOf(row), state: stateOf({ row, away: published.get(nodeId)?.offline !== false, pending: requests }) };
+      const model = published.get(nodeId)?.offline === false ? measured(row).model : undefined;
+      const title = nameOf(doc, active);
+      return { ...captionOf(row, title), title, model, agent: agentOf(row), state: stateOf({ row, away: published.get(nodeId)?.offline !== false, pending: requests }) };
     },
     /** The other sessions that wait for an answer. */
     get waiting() { return entries.filter((entry) => needsYou(entry) && !isActive(entry.nodeId, entry.row.sid)).length; },
@@ -212,6 +228,8 @@ export function catalogueView(list: HTMLElement, open: (nodeId: string, row: Cat
     /** The rows on screen, those of an absent workstation included. */
     get size() { return entries.length; },
     away(nodeId: string) { return published.get(nodeId)?.offline !== false; },
+    resetSearch: pane.resetSearch,
+    get needsAnswer() { return entries.some(needsYou); },
     get available() { return entries.some((entry) => !entry.away && openable(entry.row)); },
     row(nodeId: string, sid: string) { return published.get(nodeId)?.rows.get(sid); },
     /** This session, else the open one, else the first one. */

@@ -20,6 +20,8 @@ export type { PortfolioPaneLayout, PortfolioPaneProps } from './props.js';
  * resolves against the host-provided height; without a definite host height
  * the split and the independent scroll regions do not hold.
  */
-declare const PortfolioPane: Component<PortfolioPaneProps>;
+declare const PortfolioPane: Component<PortfolioPaneProps, {
+  focusSection(target: 'portfolios' | 'activity' | 'search'): Promise<void>;
+}, 'openSections'>;
 
 export default PortfolioPane;

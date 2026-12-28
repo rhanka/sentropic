@@ -68,6 +68,9 @@ test('the release-receipt-tag push step authenticates GHCR reads with the workfl
   // The receipt file is uploaded only on success: no spurious second failure.
   const upload = (job.steps ?? []).find((step) => step.uses?.startsWith('actions/upload-artifact@'));
   assert.equal(upload.if, undefined);
+  assert.ok(job.steps.indexOf(upload) > job.steps.indexOf(push));
+  assert.equal(upload.with.name, 'release-receipt-tag');
+  assert.equal(upload.with.path, push.run.match(/--file (\S+)/)?.[1]);
 });
 
 test('the deploy-preprod hold is intact (LEGACY_DEPLOY_PREPROD opt-in)', () => {

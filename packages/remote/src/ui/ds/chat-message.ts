@@ -208,7 +208,9 @@ function answerForm(doc: Document, choose: (value: string) => void) {
       const list = options.flatMap((choice) => {
         const under = make(doc, 'p');
         spell(under, choice.description ?? '');
-        return [button(choice, frame, 'secondary'), ...(choice.description ? [under] : [])];
+        const label = choices.length ? button(choice, frame, 'secondary') : make(doc, 'p');
+        if (!choices.length) spell(label, choice.label);
+        return [label, ...(choice.description ? [under] : [])];
       });
       place(frame, [asked.node, ...list, end]);
       write(below, labels.more ?? '');
@@ -219,7 +221,6 @@ function answerForm(doc: Document, choose: (value: string) => void) {
   };
 }
 
-/** A request. With choices it is answered here, and its last button leads to the others. Without, that button leads to its answer. */
 function permission(doc: Document, say: Say): Part<'permission'> {
   const node = make(doc, 'section', 'st-chatPermission');
   const title = make(doc, 'p', 'st-chatPermission__title');
@@ -227,20 +228,19 @@ function permission(doc: Document, say: Say): Part<'permission'> {
   const target = code(doc, ' st-chatPermission__target');
   const notice = make(doc, 'p', 'st-chatPermission__notice');
   const status = make(doc, 'p', 'st-chatPermission__status');
-  const button = make(doc, 'button');
+  const fallback = make(doc, 'p', 'st-chatPermission__fallback');
   let form: ReturnType<typeof answerForm> | undefined;
   let shown: BlockOf<'permission'>;
   node.setAttribute('role', 'group');
   status.setAttribute('role', 'status');
-  button.type = 'button';
-  button.addEventListener('click', () => say('st-permission-fallback', { toolCallId: shown.toolCallId }));
   return {
     node,
     update(block) {
       shown = block;
       const { labels, choices } = block;
       const here = choices.length > 0;
-      if (here) form ??= answerForm(doc, (value) => say('st-permission-choice', { toolCallId: shown.toolCallId, value }));
+      const readable = here || !!block.args?.length || !!block.options?.length;
+      if (readable) form ??= answerForm(doc, (value) => say('st-permission-choice', { toolCallId: shown.toolCallId, value }));
       else { form?.close(); form = undefined; }
       form?.update(block);
       mark(node, 'aria-label', labels.title);
@@ -250,12 +250,11 @@ function permission(doc: Document, say: Say): Part<'permission'> {
       write(target, block.target);
       notice.textContent = block.notice ?? '';
       write(status, block.status ?? '');
-      button.className = `st-button st-button--sm st-button--${here ? 'secondary' : 'primary'} st-chatPermission__fallbackAction`;
-      button.textContent = labels.fallbackAction;
+      fallback.textContent = labels.fallbackAction;
       const when = (there: unknown, part?: HTMLElement) => there && part ? [part] : [];
       // The line of the answer is there before its first word: a screen reader says what comes in it.
       place(node, [...when(labels.title, title), ...when(block.detail, reason), ...when(block.target, target), ...when(block.notice, notice),
-        ...when(here, form?.frame), ...when(here || block.status, status), ...when(here, form?.actions), ...when(labels.fallbackAction, button)]);
+        ...when(readable, form?.frame), ...when(here || block.status, status), ...when(here, form?.actions), ...when(labels.fallbackAction, fallback)]);
     },
   };
 }

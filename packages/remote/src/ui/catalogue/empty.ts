@@ -93,6 +93,7 @@ export function sessionEmptyState(doc: Document) {
     const { visible, missing, available, resuming } = state;
     const steps = missing === 'workstation.late' && !resuming ? restartCommands(site) : undefined;
     panel.hidden = !visible;
+    panel.classList.toggle("remote-select", available && !missing && !resuming);
     guide.hidden = visible || !steps;
     if (guide.hidden) guide.open = false;
     setText(title, resuming ? 'terminal.resuming' : missing ? 'empty.none' : available ? 'empty.select' : 'empty.waiting');

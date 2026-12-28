@@ -14,14 +14,17 @@ export const readOnly = { ...capabilities, readyForInput: false, literalInput: '
  * The conversation of an open session, without control. `before`: what the person does there while no conversation is known yet.
  * `old`: a browser whose sheets cannot give a field the height of its text.
  */
-export async function conversation(t: TestContext, { says = readOnly, story = [], phone = false, old = false, before }:
-  { says?: Fields; story?: readonly ChatEvent[]; phone?: boolean; old?: boolean; before?: (page: ReturnType<typeof browserFixture>) => void } = {}) {
+export async function conversation(t: TestContext, { says = readOnly, story = [], phone = false, old = false, locale, before }:
+  { says?: Fields; story?: readonly ChatEvent[]; phone?: boolean; old?: boolean; locale?: 'fr' | 'en'; before?: (page: ReturnType<typeof browserFixture>) => void } = {}) {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const f = browserFixture();
+  if (locale) f.root.ownerDocument.documentElement.lang = locale;
   const watched = new Map<Element, () => void>();
   if (old) {
     Object.defineProperty(f.window, 'CSS', { value: { supports: () => false } });
-    f.window.ResizeObserver = function (heard: () => void) { return { observe: (node: Element) => watched.set(node, heard), disconnect() {} }; } as never;
+    Object.defineProperty(f.window, 'ResizeObserver', { value: function (heard: () => void) {
+      return { observe: (node: Element) => watched.set(node, heard), disconnect() {} };
+    } });
   }
   if (phone) f.window.matchMedia = ((query: string) => ({ matches: query.includes('coarse'), addEventListener() {}, removeEventListener() {} })) as never;
   const site = conversationSite();
@@ -39,15 +42,15 @@ export async function conversation(t: TestContext, { says = readOnly, story = []
   await site.say(says);
   await site.tell(story);
   await wait(QUIET_MS);
-  const composer = f.root.querySelector('st-chat-composer')!;
+  const composer = f.root.querySelector('st-chat-composer, #conversation .compose')!;
   const field = composer.querySelector('textarea')!;
   return {
     ...f, site, socket, field, wait,
     main: () => composer.querySelector('button')!,
     hint: () => composer.querySelector('p')!.textContent,
-    write(text: string) { field.value = text; field.dispatchEvent(new f.window.Event('input') as unknown as Event); },
+    write(text: string) { field.value = text; field.dispatchEvent(new f.window.Event('input', { bubbles: true }) as unknown as Event); },
     enter() {
-      const event = new f.window.KeyboardEvent('keydown', { key: 'Enter', cancelable: true });
+      const event = new f.window.KeyboardEvent('keydown', { key: 'Enter', cancelable: true, bubbles: true });
       field.dispatchEvent(event as unknown as Event);
       return event.defaultPrevented;
     },
