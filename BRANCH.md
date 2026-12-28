@@ -1,20 +1,19 @@
-# Feature: Generic instance host
+# Feature: Repository chat-ui in the server image
 
 ## Objective
-- [x] Serve configured local modules through one shared mesh generation.
+- [x] Build the Remote chat pane from this repository in the server image, without an npm release first.
 
 ## Scope / Guardrails
-- [x] Keep sign-in external and refuse isolated workers until approved.
+- [x] Keep the current chat-ui version and its reviewed digest until the new Remote screen is merged here.
 
 ## Branch Scope Boundaries (MANDATORY)
 - [x] **Allowed Paths (implementation scope)**:
-  - [x] `apps/instance/**`
   - [x] `api/Dockerfile`
+  - [x] `.dockerignore`
   - [x] `scripts/ci/**`
-  - [x] `scripts/instance/**`
-  - [x] `packages/pages/**`
+  - [x] `scripts/test-api-image-canonical.sh`
   - [x] `packages/remote/**`
-  - [x] `packages/site-header/**`
+  - [x] `packages/chat-ui/**`
   - [x] `BRANCH.md`
 - [x] **Forbidden Paths (must not change in this branch)**:
   - [x] `docker-compose*.yml`
@@ -26,23 +25,22 @@
   - [x] Record reason, impact and rollback in the feedback loop.
 
 ## Feedback Loop
-- [x] BR-INST-EX1 — Allow `Makefile` and `.github/workflows/ci.yml` to hash host inputs and run the instance checks in existing jobs. Impact: API tag and validation time, no added publication. Rollback: revert both changes together.
-- [x] BR-INST-EX2 — Run the Remote and Pages checks as members of the existing CI jobs and remove their own jobs and images. Impact: shorter pull request checks, one published server image. Rollback: revert the CI commits together.
+- [x] BR-CUI-EX1 — Allow `Makefile` to hash chat-ui in the API tag and share its build script. Impact: a chat-ui change rebuilds the server image. Rollback: revert with the Dockerfile change.
 
 ## AI Flaky tests
-- [x] Use local fake modules and real sockets.
+- [x] No model call in this branch.
 
 ## Orchestration Mode (AI-selected)
-- [x] **Mono-branch + cherry-pick** — Keep changes uncommitted for integration.
+- [x] **Mono-branch + cherry-pick** — The Remote screen branch is merged here once final.
 
 ## UAT Management (in orchestration context)
-- [x] Exercise public dispatch, private health, abort and shutdown with Node 24.
+- [ ] Check the new Remote screen on phone and desktop in preproduction.
 
 ## Plan / Todo (lot-based)
-- [x] **Lot 0 — Baseline and configuration**
-  - [x] Check the branch and cover the closed configuration in `apps/instance/instance.test.ts`.
-- [x] **Lot 1 — Runtime**
-  - [x] Verify HTTP and upgrade dispatch in `apps/instance/instance.test.ts`.
-  - [x] Verify startup, import boundaries and SIGTERM in `apps/instance/main.test.ts`.
-- [x] **Lot 2 — Image policy**
-  - [x] Run `scripts/ci/no-product-image.test.mjs` and identify active publishers.
+- [x] **Lot 0 — Baseline**
+  - [x] Reproduce the published pane from the repository, byte for byte.
+- [ ] **Lot 1 — Image**
+  - [x] Pass static, DAG, filter and wiring checks.
+  - [ ] Pass the real image build and its checks on GitHub.
+- [ ] **Lot 2 — Remote screen**
+  - [ ] Merge the final Remote screen branch.
