@@ -1,4 +1,4 @@
-import {boxOf} from './blocks.js'
+import {ancestors,boxOf} from './blocks.js'
 import {localWords} from './text.js'
 import {createRange,rangeRect,styleOf} from './dom.js'
 
@@ -64,7 +64,7 @@ export function preview(view,points,asCanvas=false){
   // revisit every sibling before reaching the selected part of a long page.
   const parents=new Set()
   for(const {node} of view.items){
-    for(let n=node.parentElement;n && n!==view.root;n=n.parentElement) parents.add(n)
+    for(const n of ancestors(view,node.parentElement,p=>p.parentElement)) parents.add(n)
   }
   for(const {node} of view.items) if(!parents.has(node)) paint(node)
   ctx.beginPath()

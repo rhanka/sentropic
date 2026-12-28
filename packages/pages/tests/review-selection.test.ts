@@ -218,6 +218,16 @@ test('idle survey paths count hidden siblings without walking backwards for each
   assert.deepEqual(items.map(item=>item.path),['p:nth-of-type(2)','p:nth-of-type(3)']);
 });
 
+test('a shallow path also stops when counting too many siblings', async () => {
+  const {pathOf} = await import(new URL('../shell/svelte/src/selection/blocks.js',import.meta.url).href);
+  const root = {};
+  let visits = 0;
+  const node = {localName:'p',parentNode:root,parentElement:root,
+    get previousElementSibling(): object | null { return ++visits<10000 ? this : null; }};
+  assert.throws(()=>pathOf(root,node),/Traversal budget/);
+  assert.ok(visits<10000);
+});
+
 test('word measurement is bounded across the stroke even if the clock stalls', t => {
   t.mock.method(performance,'now',()=>0);
   let reads = 0;

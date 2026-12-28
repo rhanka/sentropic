@@ -1,4 +1,4 @@
-import {parent} from './blocks.js'
+import {ancestors,visitBudget} from './blocks.js'
 import {caretOf,hitAt,rectOf,shadowHit} from './dom.js'
 import {createView,measure,visible} from './measure.js'
 
@@ -6,18 +6,20 @@ import {createView,measure,visible} from './measure.js'
 // gesture. In particular it cannot establish uniqueness for a saved pin.
 export function localView(start,x,y,frames=[]){
   const view=createView(document.body)
+  view.visit=visitBudget()
   const seen=new Set()
   function add(node){
     if(node?.nodeType===3) node=node.parentElement
-    for(;node && node!==view.root && node!==document.documentElement;node=parent(node)){
-      if(seen.has(node) || view.items.length>=96) break
-      seen.add(node)
-      if(visible(node)) measure(view,node)
+    for(const current of ancestors(view,node)){
+      if(current===document.documentElement || seen.has(current) || view.items.length>=96) break
+      seen.add(current)
+      if(visible(current)) measure(view,current)
     }
   }
   function hit(left,top){
     let node=hitAt(document,left,top)
-    while(node?.shadowRoot){
+    for(let depth=1;node?.shadowRoot;depth++){
+      view.visit(depth)
       const next=shadowHit(node.shadowRoot,left,top)
       if(!next || next===node) break
       node=next

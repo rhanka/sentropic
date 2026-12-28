@@ -56,12 +56,22 @@ function hoverRef(item) {
   return ref
 }
 
-export function capture(options, send, signal, listen, indexed) {
+export function capture(options, send, signal, register, indexed) {
   const {kind, version, theme, locale} = options
   const drawing = kind === 'rect' || kind === 'lasso'
   const words = kind === 'text' ? new Intl.Segmenter(locale,{granularity:'word'}) : null
   const context = () => ({version,theme,width:innerWidth,height:innerHeight,zoom:devicePixelRatio * (visualViewport?.scale || 1)})
   let hover, depth = 0, keyboard = 0
+  function invalid(error) {
+    if (!(error instanceof RangeError)) throw error
+    hover = target = edge = undefined
+    send({type:'invalid'})
+  }
+  function listen(type,handler) {
+    register(type,async event=>{
+      try { await handler(event) } catch (error) { invalid(error) }
+    })
+  }
   const point = event => [event.clientX, event.clientY]
   const stop = event => { event.preventDefault(); event.stopImmediatePropagation() }
   // Only the frame can try a shorter ancestor. Check the unpadded base64url
@@ -71,7 +81,7 @@ export function capture(options, send, signal, listen, indexed) {
     const bytes = new TextEncoder().encode(JSON.stringify(payload)).length
     if (ANCHOR_KEY_PREFIX.length + Math.ceil(bytes*4/3) <= MAX_SECTION_KEY_LENGTH) return payload
   }
-  function blockTarget({node,path:measured}) {
+  function blockTarget({node,path:measured},visit) {
     const root = node.closest('[data-st-dossier]') ??
       node.closest('article.focus-document[data-ref]') ??
       node.closest('[data-focus-document]') ?? node.closest('article[data-ref]') ?? document.body
@@ -83,11 +93,16 @@ export function capture(options, send, signal, listen, indexed) {
       const target = boundedTarget({sel})
       if (target) return target
     }
-    while (node && !root.contains(node)) node = node.getRootNode().host
-    // Keep the legacy section key bounded even for deeply nested targets.
-    const path = []
-    for (let n=node; n && n!==root; n=n.parentElement) path.push(n)
-    if (path.length>8) node=path.at(-8)
+    for (let hops=1; node && !root.contains(node); hops++) {
+      visit(hops)
+      node = node.getRootNode().host
+    }
+    // Keep the target eight levels below the root without storing the path.
+    let distance = 0
+    for (let n=node; n && n!==root; n=n.parentElement) {
+      visit(++distance)
+      if (distance>8) node=node.parentElement
+    }
     while (node && root.contains(node)) {
       const target = captureBlockAnchor(root,node)
       const payload = target && boundedTarget(target)
@@ -123,7 +138,7 @@ export function capture(options, send, signal, listen, indexed) {
     const available = chain.filter(entry => elementRef(brief(entry)))
     const anchor = {kind:'block',context:context(),container:{path:item.path,points:unit},
       elements:[{...brief(item),points:unit,share:1}]}
-    commit(view,anchor, rect(item.box,view.origin), available.map(blockTarget), available.map(brief))
+    commit(view,anchor, rect(item.box,view.origin), available.map(entry=>blockTarget(entry,view.visit)), available.map(brief))
   }
   async function pickArea(view, points, quote) {
     let shape
@@ -148,7 +163,7 @@ export function capture(options, send, signal, listen, indexed) {
     const box = bounds(points.map(([left,top]) => ({left,top,width:0,height:0})))
     const target = view.items.find(item => item.path === shape.container.path) ??
       view.items.find(item => item.path === shape.elements[0].path)
-    if (!signal.aborted) commit(view,shape,rect(box,view.origin),[target && blockTarget(target)])
+    if (!signal.aborted) commit(view,shape,rect(box,view.origin),[target && blockTarget(target,view.visit)])
   }
   function readText(word) {
     // A document Selection can be retargeted to a shadow host, or be empty
@@ -160,7 +175,7 @@ export function capture(options, send, signal, listen, indexed) {
     const box = rangeRect(range)
     const points = corners([[box.left,box.top],[box.right,box.bottom]],'rect')
     const view = areaView(points,range)
-    pickArea(view,points.map(([x,y])=>[x-view.origin.left,y-view.origin.top]),quote)
+    pickArea(view,points.map(([x,y])=>[x-view.origin.left,y-view.origin.top]),quote).catch(invalid)
     return true
   }
   // Events inside a child browsing context never bubble into this document.

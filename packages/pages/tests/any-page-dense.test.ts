@@ -50,6 +50,48 @@ for (const [kind,bytes,width] of [
   });
 }
 
+test('a pick inside 5,000 scripted wrappers stops early and leaves the next pick usable', async t=>{
+  const browser = await chromium.launch(await browserOptions(t));
+  t.after(()=>browser.close());
+  const page = await browser.newPage({viewport:{width:1440,height:844}});
+  page.setDefaultTimeout(1800);
+  await holdSurvey(page);
+  await page.addInitScript(()=>{
+    const style = window.getComputedStyle;
+    const stats = Object.assign(window,{visits:0});
+    window.getComputedStyle = (node,pseudo)=>{
+      if (node.localName==='span') stats.visits++;
+      return style(node,pseudo);
+    };
+  });
+  const html = `<p>Shallow</p><script>
+    let node = document.createElement('p');
+    node.textContent = 'Deep';
+    node.id = 'deep';
+    for (let i=0;i<5000;i++) {
+      const wrap = document.createElement('span');
+      wrap.style.display = 'contents';
+      wrap.append(node);
+      node = wrap;
+    }
+    document.body.append(node);
+  </script>`;
+  const store = await serveReader(page,'wrappers',{html});
+  await gestures(page,'wrappers','block',false).open();
+  await page.locator('.review-tools [aria-pressed=true]').waitFor();
+  const frame = page.frame({url:raw+'/index.html'})!;
+  const box = (await frame.locator('#deep').boundingBox())!;
+  await page.mouse.click(box.x+20,box.y+box.height/2);
+  const visits = await frame.evaluate(()=>Number(Reflect.get(window,'visits')));
+  t.diagnostic(`Visited ${visits} wrappers during the move and click`);
+  assert.ok(visits < 600);
+  await page.getByText('Sélectionnez une zone plus précise.').waitFor();
+  assert.equal(await page.locator('.review-draft').count(),0);
+  await frame.getByText('Shallow').click();
+  await page.locator('.review-draft textarea').waitFor();
+  assert.equal(store.writes.length,0);
+});
+
 test('a mouse drag still quotes multiple words before the first idle callback', async t=>{
   const browser = await chromium.launch(await browserOptions(t));
   t.after(()=>browser.close());

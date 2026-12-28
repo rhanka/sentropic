@@ -152,6 +152,7 @@ window.addEventListener('message', function bind(event) {
       scan()
     } else if (data.type === 'track' && index && data.serial === serial && data.revision === revision) {
       const view = createView(document.body)
+      view.positions = index.positions
       tracked = data.indices.map(i=>{
         const item = index.items[i]
         return item.box ? item : measure(view,item.node)
