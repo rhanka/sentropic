@@ -31,7 +31,7 @@ export const runDirectAccount = async (args: ParsedArgs, deps: EnrollCliDeps): P
         writers.out(JSON.stringify({ authorizationUrl: url, expiresAt }));
         if (claude) {
           writers.err('Open the URL in your browser and return code#state on stdin. Input is hidden.');
-          const { code, state } = await readPastedOAuthCallback(deps.stdin, deps.oauthPasteTimeoutMs);
+          const { code, state } = await readPastedOAuthCallback(deps.stdin, deps.oauthPasteTimeoutMs, true);
           return code + '#' + state;
         }
       });
