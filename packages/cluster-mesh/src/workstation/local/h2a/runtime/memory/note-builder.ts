@@ -1,7 +1,7 @@
 /**
  * NoteBuilder — maps an h2a episode to a `MemoryNoteInput` (vendored v1 port,
  * {@link ../memory/port-v1.ts}). WP11 slice 2 (see the build brief). h2a authors
- * ALL note content; this module never calls graphify — it only shapes data.
+ * ALL note content; this module never calls engram — it only shapes data.
  *
  * I1 (durable identity, RESERVED slot): `principal_owner` is accepted here as an
  * OPAQUE caller-supplied string and passed through verbatim. This builder never
@@ -17,7 +17,7 @@ import type { MemoryEventAnchor, MemoryKind, MemoryNoteInput, MemoryScope } from
 
 /**
  * h2a's own closed input taxonomy for "what kind of episode is this" — NOT the
- * graphify `memory_kind` enum. The builder folds this DOWN to the three-value
+ * engram `memory_kind` enum. The builder folds this DOWN to the three-value
  * target `memory_kind` (`context` | `decision` | `evidence`); see
  * {@link foldTaxonomyToMemoryKind} for the fold and its one deliberately
  * non-obvious case.
@@ -72,7 +72,7 @@ export interface BuildMemoryNoteOptions {
  *   - `user`          → `context`  (subject-named, never a UserModel)
  *   - `project`       → `context`
  *   - `measured-fact` → `evidence`
- *   - `reference`     → `context`. RESOLVED (graphify SPEC_AGENT_MEMORY_SUBSTRATE
+ *   - `reference`     → `context`. RESOLVED (engram SPEC_AGENT_MEMORY_SUBSTRATE
  *     §3.1.1, co-spec GO'd): "reference → provenance, NOT a genre." A reference
  *     (URL/dashboard/ticket) is a LOCATOR, not an assertion — it is never
  *     `evidence`, because `evidence` means a measured fact was OBSERVED, and a

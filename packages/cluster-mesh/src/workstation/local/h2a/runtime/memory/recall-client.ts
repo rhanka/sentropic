@@ -1,9 +1,9 @@
 /**
  * Recall client — WP11 slice 5 (build brief), read-side (wake-recall). Consumes
  * an INJECTED `MemoryRecallPort` and returns the notes for the wake path. This
- * slice stubs the port in tests; it never wires to real storage/graphify and is
+ * slice stubs the port in tests; it never wires to real storage/engram and is
  * NOT wired into the actual wake/CLI path — the real recall factory awaits
- * graphify's storage-laying Vague B (out of scope here, same boundary as
+ * engram's storage-laying Vague B (out of scope here, same boundary as
  * `admit-client.ts`'s producer side).
  *
  * READ-SIDE GUARANTEES ENFORCED HERE, AS A CONSUMER (not just assumed from the

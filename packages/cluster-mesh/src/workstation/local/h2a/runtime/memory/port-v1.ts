@@ -1,28 +1,28 @@
 /**
  * VENDORED COPY — pinned `MEMORY_PRODUCER_PORT_VERSION = 1`.
  *
- * Source: graphify `main` @`2006839e` — `src/memory-producer-port.ts`, byte-identical
- * below this banner. graphify's port is DATA-PURE (zero runtime imports) precisely so a
- * consumer can vendor it without dragging in graphify's runtime — that is the anti-cycle
+ * Source: engram `main` @`2006839e` — `src/memory-producer-port.ts`, byte-identical
+ * below this banner. engram's port is DATA-PURE (zero runtime imports) precisely so a
+ * consumer can vendor it without dragging in engram's runtime — that is the anti-cycle
  * seam (SPEC_AGENT_MEMORY_SUBSTRATE §9.4). h2a is that consumer: this file is a pinned
- * local copy, not a build-time import of graphify, because graphify does not (yet)
+ * local copy, not a build-time import of engram, because engram does not (yet)
  * publish this module for import — the two repos are not wired together.
  *
- * WHY VENDORED, NOT IMPORTED: h2a must never import graphify runtime (one-way edge,
+ * WHY VENDORED, NOT IMPORTED: h2a must never import engram runtime (one-way edge,
  * enforced structurally — see the header below). Until the merge train lands a real
  * cross-package import of this contract, h2a pins the v1 shape here so its own
  * NoteBuilder / pre-flight / admit-client (packages/h2a/src/runtime/memory/) can compile
- * and be tested against the REAL contract graphify shipped, not a guess.
+ * and be tested against the REAL contract engram shipped, not a guess.
  *
- * SWAP AT THE MERGE TRAIN: when graphify publishes the port for import, replace this
+ * SWAP AT THE MERGE TRAIN: when engram publishes the port for import, replace this
  * file's re-exports with the real import and delete the vendored body. Do not hand-edit
  * the body below independent of that swap — a local edit here would silently diverge
  * from the contract this consumer is built against.
  *
- * Verified data-purity the same way graphify verifies it at build (see
+ * Verified data-purity the same way engram verifies it at build (see
  * `packages/h2a/test/memory-port-v1.test.js`): `grep '^\s*import' port-v1.ts` is empty.
  *
- * ---- ORIGINAL SOURCE (graphify main @2006839e, src/memory-producer-port.ts) ----
+ * ---- ORIGINAL SOURCE (engram main @2006839e, src/memory-producer-port.ts) ----
  */
 
 /**
@@ -32,20 +32,20 @@
  *     requestTombstone (`MemoryProducerPort`);
  *   - the RECALL (read-side): recallMemory (`MemoryRecallPort`) — the surface h2a's
  *     wake-recall codes against (read the memory at wake).
- * h2a imports ONLY this signature (types + method shapes) and never graphify
- * internals; graphify never imports h2a. h2a authors ALL content — graphify
+ * h2a imports ONLY this signature (types + method shapes) and never engram
+ * internals; engram never imports h2a. h2a authors ALL content — engram
  * validates, admits and projects, it authors no memory (hard gate §3.2).
  *
  * ANTI-CYCLE, MADE STRUCTURAL: this module imports NOTHING — no node builtins, no
  * storage, no source-grounding — so a consumer (h2a) that imports the port drags
- * in ZERO graphify runtime. That is the one-way edge, enforced by having no edge
+ * in ZERO engram runtime. That is the one-way edge, enforced by having no edge
  * at all to import. (Verified at build: `grep '^import' src/memory-producer-port.ts`
  * is empty.)
  *
  * IMPLEMENTATION binding (design-forward, reconciled at the merge train): the
  * concrete `admitMemoryNote`/`requestTombstone` live in `memory-admission.ts` with
  * an INJECTED storage/source dependency (`deps`), and recall in `memory-recall.ts`.
- * graphify binds them behind a `createMemoryProducer(internalDeps): MemoryProducerPort`
+ * engram binds them behind a `createMemoryProducer(internalDeps): MemoryProducerPort`
  * factory that closes over storage and exposes the `(…, ctx)` port below; h2a sees
  * only the ctx-carrying port, never the deps. The factory + storage wiring is the
  * §5 port cabling (gated on storage's authorized append surface).
@@ -160,7 +160,7 @@ export interface TombstoneAuthorization {
 export type TombstoneOutcome = { applied: boolean; reason?: string };
 
 // ---------------------------------------------------------------------------
-// THE PORT — the three entry points (§9.4). graphify implements; h2a codes against.
+// THE PORT — the three entry points (§9.4). engram implements; h2a codes against.
 // ---------------------------------------------------------------------------
 
 export interface MemoryProducerPort {
@@ -168,7 +168,7 @@ export interface MemoryProducerPort {
   admitMemoryNote(note: MemoryNoteInput, ctx: MemoryContext): Promise<AdmissionOutcome>;
   /** D11: promote a `pending` note on two independent verdict REFERENCES (§9.3). */
   promoteNote(noteId: string, evidence: PromotionEvidence, ctx: MemoryContext): Promise<PromotionOutcome>;
-  /** Request an erasure; graphify keeps the `principal_owner` authority check (§3.5). */
+  /** Request an erasure; engram keeps the `principal_owner` authority check (§3.5). */
   requestTombstone(
     target: TombstoneTarget,
     auth: TombstoneAuthorization,
@@ -178,7 +178,7 @@ export interface MemoryProducerPort {
 
 // ---------------------------------------------------------------------------
 // THE RECALL PORT (read-side, §3.3.3/§7) — the surface h2a's wake-recall codes
-// against. graphify projects; h2a consumes. Data-pure signature (no import).
+// against. engram projects; h2a consumes. Data-pure signature (no import).
 // ---------------------------------------------------------------------------
 
 /** Exactly one of `asOf` (T6 point) or `window` (T5 span) is supplied. */
@@ -229,11 +229,11 @@ export interface MemoryRecallResultView {
 
 /**
  * The recall entry point h2a codes against. Like the producer port it is
- * ctx-carrying (tenancy, NOT storage/graph deps): graphify binds the concrete pure
+ * ctx-carrying (tenancy, NOT storage/graph deps): engram binds the concrete pure
  * `recallMemory` (memory-recall.ts) behind a `createMemoryRecall(deps)` factory that
  * closes over the graph source + tombstone journal and exposes this ctx port. The
  * read-side enforces tenancy access (private ⇒ owner-only), tombstone fold-out and
- * the projection prohibition — graphify-side invariants, not the caller's to bypass.
+ * the projection prohibition — engram-side invariants, not the caller's to bypass.
  */
 export interface MemoryRecallPort {
   recallMemory(query: MemoryRecallQuery, ctx: MemoryContext): Promise<MemoryRecallResultView>;

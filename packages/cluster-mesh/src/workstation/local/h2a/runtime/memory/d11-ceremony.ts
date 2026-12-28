@@ -322,11 +322,11 @@
  * TRUE author was genuinely one of the two legs reviewing its own note, and
  * the ceremony had no way to detect it.
  *
- * WHY NOT a trusted-author field on the note itself: graphify verified
- * (@67bf73c7) that `MemoryNote` carries NO trusted author field — graphify
+ * WHY NOT a trusted-author field on the note itself: engram verified
+ * (@67bf73c7) that `MemoryNote` carries NO trusted author field — engram
  * authors nothing at admission (its anti-cycle boundary, §8, forbids it from
  * verifying signatures there). So this cannot be closed by reading a field
- * graphify stamped; it must be closed INSIDE the ceremony, the same way the
+ * engram stamped; it must be closed INSIDE the ceremony, the same way the
  * verdict-fabrication hole was: bind the claim to an unforgeable signature,
  * verified against a trust anchor this module already owns.
  *
@@ -336,7 +336,7 @@
  * 1. The note carries an AUTHOR SIGNATURE in its open extension field
  *    (`note["h2a.author_signature"]`, `D11CeremonyNote`'s `[key: string]:
  *    unknown` slot — `MemoryNoteInput`/`note-builder.ts` already carry such
- *    an open slot; graphify stores it OPAQUE/unverified, it never inspects
+ *    an open slot; engram stores it OPAQUE/unverified, it never inspects
  *    or verifies it). The shape, `AuthorSignature`, mirrors `VerdictArtifact`:
  *    `{authorLeg: LegIdentity, noteId, signature}` — a base64 Ed25519
  *    signature over the canonicalized `{authorLeg, noteId}` payload, binding
@@ -367,10 +367,10 @@
  *    ceremony immediately — `launchLeg` is never called, exactly like the
  *    other pre-launch fail-closed checks (I5).
  *
- * PARKED (owner-gated, not this round): having graphify itself stamp a
+ * PARKED (owner-gated, not this round): having engram itself stamp a
  * trusted `authored_by` field at admission (via `AdmissionDeps`) — a
- * heavier, graphify-contract change. This round stays entirely h2a-side,
- * zero graphify change, closing the hole with a mechanism this module
+ * heavier, engram-contract change. This round stays entirely h2a-side,
+ * zero engram change, closing the hole with a mechanism this module
  * already had (signature verification against its own trust anchor).
  *
  * ===========================================================================

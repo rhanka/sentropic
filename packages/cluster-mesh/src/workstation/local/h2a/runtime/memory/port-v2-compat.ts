@@ -6,11 +6,11 @@
  * fixtures (including the 1656-line D11 ceremony suite) stay UNCHANGED, and their
  * anti-fabrication coverage is preserved by construction (nothing rewritten).
  *
- * This is the ACL between h2a's stable V1-facing internal API and graphify's V2
+ * This is the ACL between h2a's stable V1-facing internal API and engram's V2
  * contract: the clients speak V1; this port maps each call to V2 via the proven
  * builders (`./port-v2-adapter.ts`) and maps the V2 responses back. At go-live,
- * h2a constructs `createV1CompatPort(realGraphifyV2Port, realResolvers, realReverse)`
- * and hands it to the clients — that IS the V2 wiring. Imports ZERO graphify
+ * h2a constructs `createV1CompatPort(realEngramV2Port, realResolvers, realReverse)`
+ * and hands it to the clients — that IS the V2 wiring. Imports ZERO engram
  * runtime (only vendored types) — anti-cycle holds.
  *
  * The 6 gaps stay injected (`V2GapResolvers`); the recall RESPONSE reverse-mapping
@@ -37,7 +37,7 @@ import type {
   TombstoneTarget,
   TrustTier
 } from "./port-v1.js";
-import type { LifecycleCommandV1, MemoryPortV2, MemoryRecordV2, RecallPacketV2 } from "./graphify-contracts-v2.vendored.js";
+import type { LifecycleCommandV1, MemoryPortV2, MemoryRecordV2, RecallPacketV2 } from "./engram-contracts-v2.vendored.js";
 import {
   buildAdmissionRequest,
   buildCaptureRequest,
@@ -53,7 +53,7 @@ import {
  * Recover the V1 view fields a `MemoryRecordV2` does not carry back in the flat
  * V1 shape (V2 dropped a top-level `subject`, and encodes tenancy as opaque
  * refs). Injected — the real resolution (scope_ref → {principal_owner, scope},
- * the record's state → review_status) is graphify/go-live wiring.
+ * the record's state → review_status) is engram/go-live wiring.
  */
 export interface V2RecallReverseResolvers {
   subject(record: MemoryRecordV2): string;

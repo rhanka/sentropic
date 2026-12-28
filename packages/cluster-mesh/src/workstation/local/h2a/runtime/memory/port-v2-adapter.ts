@@ -1,20 +1,20 @@
 /**
  * V1→V2 adapter (path V) — pure request BUILDERS + outcome MAPPERS between the
- * h2a memory clients' internal V1 shapes and graphify's `MemoryPortV2`
- * (vendored, types-only, in `./graphify-contracts-v2.vendored.ts`). See
+ * h2a memory clients' internal V1 shapes and engram's `MemoryPortV2`
+ * (vendored, types-only, in `./engram-contracts-v2.vendored.ts`). See
  * docs/specs/2026-09-05-SPEC_v1v2-adapter... for the full mapping + the 6 gaps.
  *
  * SCOPE of THIS module (additive, correctness-critical): the pure functions that
  * turn an h2a input (a `MemoryNoteInput`, a `PromotionEvidence`, a
  * `TombstoneTarget`, a `MemoryRecallQuery`) into the corresponding V2 request,
  * and the V2 responses back into the h2a outcome shapes. It imports ZERO
- * graphify runtime — only the vendored V2 TYPES — so the anti-cycle holds.
+ * engram runtime — only the vendored V2 TYPES — so the anti-cycle holds.
  *
  * The 6 GAPS (G1..G6 in the spec) are NOT resolved here: they are INJECTED as a
  * `V2GapResolvers` bundle — exactly like the port itself was injected. Their
  * real implementations (tenancy → opaque scope/purpose refs, a per-call
  * principal credential, the closed component/type vocabularies, the D11-evidence
- * → authorization binding, valid_time) are go-live wiring (graphify/h-arch);
+ * → authorization binding, valid_time) are go-live wiring (engram/h-arch);
  * here they are one interface a caller supplies, and a test stubs.
  *
  * The client CUTOVER (wiring admit/recall/promote/tombstone-client + the
@@ -57,7 +57,7 @@ import type {
   ReconciliationConsentV1,
   RetentionV1,
   ValidIntervalV1
-} from "./graphify-contracts-v2.vendored.js";
+} from "./engram-contracts-v2.vendored.js";
 
 /**
  * The injected resolvers for the 6 gaps. Every field the V2 contract requires
@@ -90,7 +90,7 @@ export interface V2GapResolvers {
    * G4: the D11 evidence + ctx → the admission authorization. The two verdict
    * refs + attestation ref are recorded h2a-side and carried by
    * `AuthorizationContextV1.context_ref` (an opaque ref to the ceremony
-   * receipt) — graphify applies on a valid authorization; h2a holds the
+   * receipt) — engram applies on a valid authorization; h2a holds the
    * auditable D11 artifact. See spec G4/G5 (single admission authority).
    */
   admissionAuthorization(input: { readonly ctx: MemoryContext; readonly evidence: PromotionEvidence }): AuthorizationContextV1;

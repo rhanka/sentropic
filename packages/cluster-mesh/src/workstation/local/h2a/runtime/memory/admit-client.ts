@@ -2,10 +2,10 @@
  * Admit client — WP11 slice 4 (build brief). Dispatches a `MemoryNoteInput`
  * through an INJECTED `MemoryProducerPort` and branches on the discriminated
  * `AdmissionOutcome`. This slice stubs/mocks the port in tests; it never wires to
- * real storage — the end-to-end integration awaits graphify's storage-laying
+ * real storage — the end-to-end integration awaits engram's storage-laying
  * Vague B and is explicitly out of scope here.
  *
- * I5 — fail-closed: the port is OPTIONAL input (absent until graphify publishes
+ * I5 — fail-closed: the port is OPTIONAL input (absent until engram publishes
  * it for real). When it is absent, or its call throws/rejects (unreachable), the
  * default is a REFUSAL — never a silent success and never an uncaught throw a
  * caller might mistake for "nothing happened". Every branch below produces an

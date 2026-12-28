@@ -1,7 +1,7 @@
 /**
  * Live Git Indexing — L6a (H): h2a-side core contract view.
  *
- * The neutral contract FROZE at @sentropic/engram-live 0.1.0 (graphify
+ * The neutral contract FROZE at @sentropic/engram-live 0.1.0 (engram
  * 70ebdfee, PR rhanka/engram#359): H no longer carries its own declaration
  * vocabulary, validators or identity derivations. This module re-exports the
  * consumed contract surface — the underlying contracts.js takes zero imports,
