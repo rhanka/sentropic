@@ -1282,72 +1282,58 @@ function composeRemote<T extends BrokerHost>(
       }, 1_000);
       sweepTimer.unref();
     },
-    stop() {
-      stopped ??= (async () => {
-        if (retryClaim) clearTimeout(retryClaim);
-        if (pruneTimer) {
-          clearInterval(pruneTimer);
-          pruneTimer = undefined;
-        }
-        if (sweepTimer) {
-          clearInterval(sweepTimer);
-          sweepTimer = undefined;
-        }
-        // §3.5 D6 drain order: synchronous local fence → stop accepting →
-        // invalidate grants and ceremonies → cancel queued forwards and release
-        // leases → close browser/trunk sockets → persist admitted restrictive
-        // transitions → close the HTTP listener → conditional clean-stop marker.
-        let reported = false;
-        const report = (outcome: 'applied' | 'refused' | 'uncertain', reason?: string) => {
-          if (reported) return;
-          reported = true;
-          // Keep the reason available even when the audit database itself is down.
-          if (reason) log(`Remote clean-stop ${outcome} (${reason})`);
-          return audit.record('clean-stop', 1, { outcome, reason });
-        };
-        // Leave the writer one second before the CLI's forced exit.
-        const deadline = setTimeout(() => { void report('uncertain', 'drain-timeout'); }, shutdownTimeoutMs - 1_000);
-        deadline.unref();
-        try {
-          host.stopAccepting();
-          server.invalidateAuthorizations('drain');
-          await server.drain();
-          trunk.close();
-          const flushed = await controlState.flushPending().catch(() => false);
-          await host.close();
-          brokerGeneration.stop();
-          // Never mark a pending or ambiguous restrictive write as clean.
-          if (superseded) await report('refused', 'superseded');
-          else if (brokerGeneration.state().brokerGeneration === null) await report('refused', 'generation-unclaimed');
-          else if (controlState.pendingRestrictive()) await report('refused', 'pending-restriction');
-          else if (!flushed) await report('uncertain', 'flush-unconfirmed');
-          else if (!reported) {
-            const marked = await brokerGeneration.markCleanStop().catch(() => false);
-            if (marked) await report('applied');
-            else await report('uncertain', 'marker-unconfirmed');
-          }
-        } catch (error) {
-          await report('uncertain', 'drain-failed');
-          throw error;
-        } finally {
-          clearTimeout(deadline);
-        }
-        reconciler.stop();
-        await reconciler.close().catch(() => undefined);
-        await enrollment?.close();
-        await workspaceAuthority?.close();
-        await auditSink.close?.();
-        await jtiStore.close?.();
-        await controlState.close?.();
-        await brokerGeneration.close();
-      })();
-      return stopped;
+  };
+}
+
+const serviceKeys = new Set(['runtime', 'readCredential', 'log', 'onSuperseded']);
+
+export function createRemoteService(options: RemoteOptions, dependencies: RemoteDependencies) {
+  if (!dependencies?.runtime) throw new Error('Remote module requires a Cluster Mesh runtime');
+  if (Object.keys(dependencies).some(key => !serviceKeys.has(key))) throw Error('Unsupported Remote dependency');
+  const { runtime, readCredential, log, onSuperseded } = dependencies;
+  const broker = prepareRemote(options, { readCredential, log, onSuperseded, useLiveAuth: true },
+    input => createRemoteBinding(input, runtime));
+  const { ports } = dedicatedAuthority({
+    origin: options.base.publicOrigin, meshId: options.base.meshId, tenantId: options.tenantId,
+  });
+  return {
+    module: broker.host.module,
+    authority: { context: ports.context, receiptPort: ports.receipts },
+    state: broker.state, activate: broker.activate, stop: broker.stop, close: broker.close,
+  };
+}
+
+export const createRemoteModule = createRemoteService;
+
+export function createMondayRemoteRuntime(
+  config: MondayServerConfig,
+  deps: MondayRuntimeDeps = {},
+): MondayRemoteRuntime {
+  if (config.base.profile !== 'qualification') {
+    if (deps.useLiveAuth === false || Object.keys(deps).some(key => key !== 'useLiveAuth' && !serviceKeys.has(key))) {
+      throw Error('Remote test dependencies require the qualification profile');
+    }
+    deps = { readCredential: deps.readCredential, log: deps.log, onSuperseded: deps.onSuperseded, useLiveAuth: true };
+  }
+  const { activate, state, host, trunk, audit, controlState, close } = prepareRemote(config, deps, createRemoteMeshHost);
+  return {
+    config, host, trunk, audit, controlState, state, stop: close,
+    async start() {
+      try {
+        const healthPort = await host.listenHealth(config.healthPort);
+        const publicPort = await host.listenPublic(config.publicPort);
+        activate();
+        return { publicPort, healthPort };
+      } catch (error) {
+        await close().catch(() => undefined);
+        throw error;
+      }
     },
   };
 }
 
 async function runCli(): Promise<void> {
-  const config = readMondayServerConfig(process.env);
+  const config = parseRemoteOptions(process.env);
   let superseded = false;
   let shutdownStarted = false;
   const runtime = createMondayRemoteRuntime(config, {
