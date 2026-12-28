@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.38.22
+## 0.38.23
 
 - Support owner-scoped direct Mistral API key enrollment and exact-model routing for stp.
 

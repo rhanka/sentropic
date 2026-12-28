@@ -1,17 +1,18 @@
 <script lang="ts">
+  import ReviewCapture from './selection/ReviewCapture.svelte';
   import { onMount, tick, untrack } from 'svelte';
   import { get } from 'svelte/store';
-  import { Alert, Button, CommentComposer, CommentLayer, formatAnchorLabel, Notification, type CommentLayerComposerContext, type CommentLayerCreatePayload, type CommentLayerFrameSource, type ReviewMode } from '@sentropic/design-system-svelte';
-  import type { AnchorPayload, ReviewComment } from '@sentropic/design-system-review-core';
+  import { Alert, Button, REVIEW_LABELS_FR, CommentComposer, CommentLayer, Notification, type CommentLayerComposerContext, type CommentLayerCreatePayload, type CommentLayerFrameSource, type ReviewMode } from '@sentropic/design-system-svelte';
+  import { readerAnchorLabel } from './comment-labels.ts';
   import type { Account, ReaderGate } from '../../../core/src/ports/pages.ts';
   import { artifactId, grantPageConsent, loginUrl, pageError, pages, requestCode, requestStatus, siteLogin } from './api.ts';
-  import { translate } from './locale.ts';
+  import { locale, translate } from './locale.ts';
   import { controlReaderBridge, type ReaderBridge } from './reader-bridge.ts';
-  import { CommentsRequestError, fetchCommentsContext, openReaderComments, type ReaderComments } from './reader-comments.ts';
+  import { CommentsRequestError, fetchCommentsContext, openReaderComments, retryCommentRead, type ReaderComments, type ReaderRow } from './reader-comments.ts';
   import { createReaderAgentPresence } from './reader-agent-presence.ts';
   import { publishedFrameUrl } from './reader-location.ts';
-  import { destinationPath, readNavigationRequest, type NavigationRequest } from './reader-navigation.ts';
-  import { connectReviewFrame } from './review-frame.ts';
+  import { destinationPath, readLinkRequest, readNavigationRequest, type NavigationRequest } from './reader-navigation.ts';
+  import { connectReviewFrame, createUnattachedSource } from './review-frame.ts';
 
   // A pending `pages.navigate.v1` request keeps the exact binding it was read
   // from, so an explicit confirm can prove the request still holds before the
@@ -33,9 +34,22 @@
     // header shows the plain name without a count.
     openThreadCount?: number | null | 'unavailable';
   } = $props();
+  let reading = $state(false);
   let anchorSource = $state.raw<CommentLayerFrameSource | null>(null);
-  let reviewAccess = $state<{ principal: string; canComment: boolean; lifecycle: boolean }>();
-  let comments = $state<ReviewComment[]>([]);
+  let agentMissing = $state(false);
+  // A late load resets the notice before the handshake. Keep the page
+  // source and its write access until selection actually becomes ready.
+  let selectionFailed = $state(false);
+  const pageOnly = $derived(!anchorSource || selectionFailed);
+  const agentPresence = createReaderAgentPresence((missing) => {
+    agentMissing = missing;
+    if (missing) selectionFailed = true;
+  });
+  // The shell can target the release before the frame can locate individual anchors.
+  const layerSource = $derived(anchorSource ?? (reading && gate?.commentsEnabled
+    ? createUnattachedSource(gate.releaseId, agentMissing) : null));
+  let reviewAccess = $state<{ principal: string; canComment: boolean; canModerate: boolean; lifecycle: boolean }>();
+  let comments = $state<ReaderRow[]>([]);
   let commentsClient = $state<ReaderComments>();
   let commentError = $state('');
   let commentErrorSignIn = $state(false);
@@ -45,23 +59,62 @@
   // Generation guard so a list() still in flight across resetReview() cannot
   // repopulate the previous release's threads (PR #53 MINOR 4).
   let reviewGeneration = 0;
-  // First-listing gate for review mode: the layer judges attachment against
-  // the agent the moment it renders in review mode, so entering review before
-  // the frame is bound (or before the first listing settled) misjudges every
-  // anchored thread as orphan and announces it. reviewMode stays 'view'
-  // until the frame is bound and the context outcome is known — then the
-  // first list() too when a comments client exists. The flip is deferred a
-  // tick so the layer's watch join runs first.
+  // Wait for the first listing and let the layer register pending anchors
+  // before review mode can announce any of them as missing.
   let contextDone = $state(false);
   let commentsSettled = $state(false);
   let commentsFailed = $state(false);
+  // A listing arrived: only then may the panel say that there is no comment.
+  let commentsListed = $state(false);
+  // Asks for the comments again after a failure (the button of the message).
+  let retryComments = $state<() => Promise<void>>();
+  let commentsRetrying = $state(false);
+  // Says that the comments are not there when they take longer; comments that arrive later still show.
+  const COMMENTS_MS = 4500;
+  let commentsLate: ReturnType<typeof setTimeout> | undefined;
+  let lateRetry: () => Promise<void>;
   let reviewMode = $state<ReviewMode>('view');
   // Write callbacks stay withheld unless the context grants them: read-only
   // readers see threads but no composer and no lifecycle buttons (PR #53 M1),
   // and Resolve/Reopen additionally require a mount that admits the lifecycle
   // tail (PR #53 M3).
-  const canWrite = $derived(!!anchorSource && reviewAccess?.canComment === true);
+  const canWrite = $derived(!!layerSource && reviewAccess?.canComment === true);
+  let layer = $state<ReturnType<typeof CommentLayer>>();
+  let composer = $state<ReturnType<typeof CommentComposer>>();
+  let capture = $state<ReturnType<typeof ReviewCapture>>();
+  let activeId = $state<string | null>(null);
+  const labels = $derived($locale === "fr" ? REVIEW_LABELS_FR : { dateLocale: "en" });
+
+  let invoker: HTMLElement | undefined;
+  function rememberPin(pin: HTMLElement) {
+    if (!panelOpen) invoker = pin;
+  }
+  function commentsButton() {
+    return document.querySelector<HTMLElement>('.reader-surface .site-control[aria-expanded]:not([aria-haspopup])');
+  }
+  function closePanel() {
+    panelOpen = false;
+    activeId = null;
+    const previous = invoker;
+    void tick().then(() => {
+      if (!panelOpen) (previous?.isConnected ? previous : commentsButton())?.focus({ preventScroll:true });
+    });
+    invoker = undefined;
+  }
+  export function toggleComments() {
+    if (composer || capture?.drafting()) return;
+    if (panelOpen) return closePanel();
+    invoker = commentsButton() ?? undefined;
+    panelOpen = true;
+  }
+  function startLegacyCapture() {
+    if (!canWrite || reviewMode !== 'review' || composer) return;
+    closePanel();
+    layer?.startCapture();
+  }
   const canLifecycle = $derived(canWrite && reviewAccess?.lifecycle === true);
+  // Editing is the author's alone. Deleting is the author's or a platform administrator's.
+  const canModerate = $derived(reviewAccess?.canModerate === true && reviewAccess.lifecycle);
   const currentUser = $derived({
     actorId: reviewAccess?.principal ?? '', kind: 'human' as const,
     displayLabel: $translate('Vous', 'You'), color: '#64748b',
@@ -83,36 +136,19 @@
     }
     if (next !== openThreadCount) openThreadCount = next;
   });
-  // Deferred review-mode flip. The layer partitions the moment it renders
-  // in review mode, so the flip waits until the first review partition
-  // cannot meet stale handles: the frame bound (its watch join runs in the
-  // trigger flush, a tick before the flip), or no anchored thread present
-  // with a listing still able to arrive (no client once the context outcome
-  // is known; with a client, the first list() settled and empty). Later
-  // thread arrivals in review mode still meet the layer's own ordering —
-  // a design system gap filed separately.
   $effect(() => {
     if (reviewMode === 'review' || !contextDone) return;
     if (commentsClient && !commentsSettled) return;
-    if (!anchorSource && comments.length > 0) return;
+    if (!layerSource && comments.length > 0) return;
     const generation = reviewGeneration;
     void tick().then(() => {
       if (disposed || generation !== reviewGeneration || reviewMode === 'review' || !contextDone) return;
-      if ((commentsClient && !commentsSettled) || (!anchorSource && comments.length > 0)) return;
+      if ((commentsClient && !commentsSettled) || (!layerSource && comments.length > 0)) return;
       reviewMode = 'review';
     });
   });
-  // Human anchor label for the composer quote: element anchors minted on a
-  // block without data-anchor-id carry only a CSS path (`p:nth-of-type(1)`),
-  // which must never reach the reader. Text quotes and `#aid` labels stay on
-  // the design system formatter; aid-less blocks read as a neutral label.
-  function composerAnchorLabel(anchor: AnchorPayload | null): string {
-    if (anchor?.t === 'element' && !anchor.aid) return get(translate)('Bloc sélectionné', 'Selected block');
-    return formatAnchorLabel(anchor, 140);
-  }
   let stopReview: (() => void) | undefined;
   let bridge = $state<HTMLIFrameElement>();
-  let reading = $state(false);
   // Shell-side state a browser test can observe, no behaviour change: `idle`
   // until the shell processes a bridge activation, then `reading-<n>` where n
   // counts those activations, a renewal's included. The bridge writes its own
@@ -140,8 +176,8 @@
   let lastActive = 0;
   let lastAttempt = 0;
   let refreshing = false;
-  let agentMissing = $state(false);
-  const agentPresence = createReaderAgentPresence((missing) => { agentMissing = missing; });
+  // The panel opens when it can tell: a listing arrived, and its threads have a source to go by.
+  const panelReady = $derived(commentsListed && (layerSource !== null || comments.length === 0));
   // Dismissed banner stays dismissed for this page view: only a new gate
   // (openRelease) clears it, never a re-arm within the same view.
   let agentBannerDismissed = $state(false);
@@ -170,6 +206,7 @@
   onMount(() => {
     const onMessage = (event: MessageEvent) => {
       offerNavigation(event);
+      openLink(event);
       void handleMessage?.(event);
     };
     // Escape cancels a pending confirmation from anywhere in the shell: the
@@ -184,7 +221,7 @@
     window.addEventListener('hashchange', followHash);
     document.addEventListener('visibilitychange', wake);
     window.addEventListener('online', wake);
-    window.addEventListener('pageshow', wake);
+    window.addEventListener('pageshow', restored);
     void load();
     return () => {
       disposed = true;
@@ -198,7 +235,7 @@
       window.removeEventListener('hashchange', followHash);
       document.removeEventListener('visibilitychange', wake);
       window.removeEventListener('online', wake);
-      window.removeEventListener('pageshow', wake);
+      window.removeEventListener('pageshow', restored);
     };
   });
 
@@ -222,6 +259,15 @@
     // destination the reader is already being asked to accept.
     if (pendingNavigation) return;
     pendingNavigation = { request, frame, targetOrigin: gate.targetOrigin, releaseId: gate.releaseId };
+  }
+
+  // A link of the page to another site opens in a new tab. The frame has no popups; the reader opens the tab, without
+  // `opener` or referrer, so the other site learns nothing of the page. A click in the frame counts as a click here
+  // (user activation), and opening the tab uses it up: a script of the page gets no tab without a click, and one at most.
+  function openLink(event: MessageEvent) {
+    const url = readLinkRequest(event, { frame: publishedFrame?.contentWindow, targetOrigin: gate?.targetOrigin, reading }, location.hostname);
+    if (!url || navigator.userActivation?.isActive !== true) return;
+    window.open(url, '_blank', 'noopener,noreferrer');
   }
 
   function confirmNavigation() {
@@ -322,6 +368,12 @@
     if (due || incomplete) void refresh();
   }
 
+  function restored(event: PageTransitionEvent) {
+    // The initial pageshow can arrive while the first bridge is receiving
+    // its nonce. Remounting it then interrupts the in-flight activation.
+    if (event.persisted) wake();
+  }
+
   async function refresh() {
     if (!artifactId || disposed || refreshing) return;
     refreshing = true;
@@ -374,7 +426,12 @@
       { artifactId: access.artifactId ?? id, releaseId: access.releaseId, targetOrigin: access.targetOrigin, channel: access.channel ?? 'stable' },
       pages,
       () => {
+        const firstActivation = !reading;
         reading = true;
+        if (firstActivation && access.commentsEnabled) {
+          agentPresence.arm();
+          startComments();
+        }
         error = '';
         renewalFailures = 0;
         lastActive = Date.now();
@@ -397,38 +454,83 @@
     stopReview?.();
     stopReview = undefined;
     anchorSource = null;
+    selectionFailed = false;
     reviewAccess = undefined;
     commentsClient = undefined;
     comments = [];
+    activeId = null;
     commentError = '';
     commentErrorSignIn = false;
     panelOpen = false;
     contextDone = false;
+    commentsStarted = false;
     commentsSettled = false;
     commentsFailed = false;
+    commentsListed = false;
+    retryComments = undefined;
+    commentsRetrying = false;
+    clearTimeout(commentsLate);
+    commentsLate = undefined;
     reviewMode = 'view';
     reviewGeneration += 1;
     agentPresence.reset();
+  }
+
+  // Only the last listing, and the last context, asked for may change the page: an older one can end after it.
+  let lastListing = 0;
+  let lastOpening = 0;
+
+  // One time for the context and the listing; the button asks again for the one that is missing.
+  function expectComments(retry: () => Promise<void>) {
+    lateRetry = retry;
+    commentsLate ??= setTimeout(() => {
+      if (disposed) return;
+      commentError = commentsLoadError(undefined);
+      commentsFailed = true;
+      retryComments = lateRetry;
+    }, COMMENTS_MS);
+  }
+
+  function commentsAnswered() {
+    clearTimeout(commentsLate);
+    commentsLate = undefined;
+  }
+
+  async function tryCommentsAgain() {
+    if (!retryComments || commentsRetrying) return;
+    const generation = reviewGeneration;
+    commentsRetrying = true;
+    try { await retryComments(); } finally { if (generation === reviewGeneration) commentsRetrying = false; }
   }
 
   async function reloadComments() {
     const client = commentsClient;
     if (!client || disposed) return;
     const generation = reviewGeneration;
+    const turn = ++lastListing;
+    const awaited = () => !disposed && generation === reviewGeneration && turn === lastListing;
+    expectComments(reloadComments);
     try {
-      const rows = await client.list();
-      if (!disposed && generation === reviewGeneration) {
+      const rows = await client.list(awaited);
+      if (awaited()) {
         comments = rows;
+        commentsListed = true;
         commentsFailed = false;
+        commentError = '';
+        commentErrorSignIn = false;
       }
     } catch (cause) {
-      if (!disposed && generation === reviewGeneration) {
+      if (awaited()) {
         commentError = commentsLoadError(cause);
         commentErrorSignIn = cause instanceof CommentsRequestError && cause.status === 401;
         commentsFailed = true;
+        retryComments = reloadComments;
       }
     } finally {
-      if (!disposed && generation === reviewGeneration) commentsSettled = true;
+      if (awaited()) {
+        commentsAnswered();
+        commentsSettled = true;
+      }
     }
   }
 
@@ -437,11 +539,26 @@
     if (cause instanceof CommentsRequestError && cause.status === 401) {
       return t('Reconnectez-vous pour voir les commentaires.', 'Sign in to view comments.');
     }
-    return t('Les commentaires ne sont pas disponibles.', 'Comments are unavailable.');
+    return t('Les commentaires n’ont pas pu être chargés.', 'The comments could not be loaded.');
   }
 
-  function commentsWriteError(cause: unknown, kind: 'post' | 'resolve' | 'reopen' = 'post'): string {
+  type CommentWrite = 'post' | 'resolve' | 'reopen' | 'edit' | 'delete';
+
+  function commentsWriteError(cause: unknown, kind: CommentWrite = 'post'): string {
     const t = get(translate);
+    if (kind === 'edit' || kind === 'delete') {
+      const { status, code } = cause instanceof CommentsRequestError ? cause : { status: 0, code: '' };
+      if (code === 'thread_closed') return t('Ce fil est fermé. Rouvrez-le d’abord.', 'This thread is closed. Reopen it first.');
+      if (code === 'not_author') return t('Ce commentaire n’est pas le vôtre.', 'This comment is not yours.');
+      if (status === 401) return t('Reconnectez-vous, puis réessayez.', 'Sign in again, then retry.');
+      // The server answers alike for a comment already deleted and for a right withdrawn since the page was opened.
+      if (status === 403 || status === 404) return t('Ce commentaire n’existe plus, ou vous n’avez plus le droit de le changer.',
+        'This comment no longer exists, or you may no longer change it.');
+      if (status === 409) return t('Ce commentaire a changé entre-temps. Vérifiez-le, puis réessayez.', 'This comment changed in the meantime. Check it, then retry.');
+      if (code !== 'body_too_large' && status !== 413) return kind === 'edit'
+        ? t('Le commentaire n’a pas pu être modifié.', 'The comment could not be edited.')
+        : t('Le commentaire n’a pas pu être supprimé.', 'The comment could not be deleted.');
+    }
     if (cause instanceof CommentsRequestError && cause.code === 'body_too_large') {
       return t('Le commentaire dépasse la limite de 8 Kio.', 'The comment exceeds the 8 KiB limit.');
     }
@@ -482,12 +599,15 @@
   // longer reads twice, with the Alert buried under the Drawer at 360 px
   // (R2-N1). A failed relist after a successful write only records the
   // listing error: the write itself must not read as failed.
-  async function writeComment(run: () => Promise<void>, kind: 'post' | 'resolve' | 'reopen' = 'post') {
+  async function writeComment(run: () => Promise<void>, kind: CommentWrite = 'post') {
     commentError = '';
     commentErrorSignIn = false;
     try {
       await run();
     } catch (cause) {
+      // An edit or a delete refused because the page is out of date: show the current state before the next try.
+      if ((kind === 'edit' || kind === 'delete') && cause instanceof CommentsRequestError &&
+          [403, 404, 409].includes(cause.status)) await reloadComments();
       throw new Error(commentsWriteError(cause, kind));
     }
     await reloadComments();
@@ -508,6 +628,16 @@
   function replyComment(threadId: string, body: string) {
     const client = commentsClient;
     return writeComment(() => client ? client.reply(threadId, body) : missingClient(), 'post');
+  }
+
+  function editComment(commentId: string, body: string) {
+    const client = commentsClient;
+    return writeComment(() => client ? client.edit(commentId, body) : missingClient(), 'edit');
+  }
+
+  function deleteComment(commentId: string) {
+    const client = commentsClient;
+    return writeComment(() => client ? client.remove(commentId) : missingClient(), 'delete');
   }
 
   function closeThread(threadId: string) {
@@ -536,6 +666,7 @@
 
   async function reviewLoaded(event: Event) {
     const frame = event.currentTarget as HTMLIFrameElement;
+    if (frame !== publishedFrame || !frame.isConnected || disposed) return;
     // The first load of a mounted frame is its initial document: a request that
     // document posted before its own load finished still holds (a slow resource
     // only delays that load). Any LATER load of the same element means the frame
@@ -546,8 +677,17 @@
     }
     const initialDocument = frameLoads === 0;
     frameLoads += 1;
-    if (!initialDocument) pendingNavigation = null;
-    resetReview();
+    if (!initialDocument) {
+      pendingNavigation = null;
+      // A same-document rewrite also fires load. Preserve its private
+      // channels only if this exact mount still answers on the old port.
+      const load = frameLoads;
+      const retained = await capture?.retained(frame);
+      if (retained || loadedFrame !== frame || frameLoads !== load || !frame.isConnected || disposed) return;
+    }
+    // openRelease already reset the first document. Keep a header click made
+    // while it loaded, but discard the old review on navigation or remount.
+    if (!initialDocument || stopReview) resetReview();
     const access = gate;
     const id = access?.artifactId ?? artifactId;
     if (disposed) return;
@@ -565,45 +705,70 @@
       commentsFailed = true;
       return;
     }
-    const close = connectReviewFrame(event.currentTarget as HTMLIFrameElement, access, (source) => { anchorSource = source; },
-      { onHandshake: () => agentPresence.noteHandshake() });
-    if (!close) {
-      // Frame not yet bindable on this load: threads are not loaded yet.
-      // Keep the header on loading; a later load may bind and list.
-      return;
-    }
+    // Stop the initial load or reload watchdog. Only the host knows when its
+    // retry and subsequent bind have actually finished.
+    agentPresence.reset();
+    const close = connectReviewFrame(frame, access, (source) => {
+      anchorSource = source;
+      // Binding the block agent alone does not mean the selection script ran.
+      if (source) agentPresence.arm();
+      else agentPresence.failed();
+    });
+    if (!close) return agentPresence.failed();
     stopReview = close;
-    agentPresence.arm();
-    // The context outcome unblocks review mode (with the first listing when
-    // a client exists); a failed context still unblocks it, without threads.
-    const markContextDone = () => { if (!disposed && stopReview === close) contextDone = true; };
-    try {
-      const context = await fetchCommentsContext(id, access.releaseId);
-      if (stopReview === close && context.releaseId === access.releaseId) {
-        reviewAccess = { principal: context.principal, canComment: context.canComment, lifecycle: context.lifecycle === true };
-        commentsClient = openReaderComments(id, access.releaseId, context);
-        void reloadComments();
-      } else if (stopReview === close) {
-        // The context names another release, so no client will ever list;
-        // the header settles on the plain name, not on loading forever.
+    startComments();
+  }
+
+  // Activation starts the listing. Only a subsequent navigation or remount
+  // that reset review needs to start it again on load.
+  let commentsStarted = false;
+  function startComments() {
+    const access = gate;
+    const id = access?.artifactId ?? artifactId;
+    if (disposed || commentsStarted || !reading || !id || !access?.commentsEnabled) return;
+    commentsStarted = true;
+    const generation = reviewGeneration;
+    const openComments = async () => {
+      const turn = ++lastOpening;
+      let listed: Promise<void> | undefined;
+      const awaited = () => !disposed && generation === reviewGeneration && turn === lastOpening;
+      expectComments(openComments);
+      try {
+        const context = await retryCommentRead(() => fetchCommentsContext(id, access.releaseId), awaited);
+        if (!awaited()) return;
+        if (context.releaseId === access.releaseId) {
+          reviewAccess = { principal: context.principal, canComment: context.canComment, canModerate: context.canModerate === true, lifecycle: context.lifecycle === true };
+          commentsClient = openReaderComments(id, access.releaseId, context);
+          commentsSettled = false;
+          // The button waits for the end of the listing: a second click would start another one.
+          listed = reloadComments();
+        } else {
+          // The context names another release, so no client will ever list;
+          // the header settles on the plain name, not on loading forever.
+          commentsSettled = true;
+          commentsFailed = true;
+          commentError = commentsLoadError(undefined);
+          retryComments = openComments;
+          commentsAnswered();
+        }
+        contextDone = true;
+        await listed;
+      } catch (cause) {
+        if (!awaited()) return;
+        contextDone = true;
+        // No client will ever list for this release, so the header leaves the
+        // loading name for the plain one; the error below stays the signal.
         commentsSettled = true;
         commentsFailed = true;
+        // The published page stays usable, but a failed comments context must
+        // say so instead of silently hiding threads and the composer (PR #53 B3).
+        commentError = commentsLoadError(cause);
+        commentErrorSignIn = cause instanceof CommentsRequestError && cause.status === 401;
+        retryComments = openComments;
+        commentsAnswered();
       }
-      markContextDone();
-    } catch (cause) {
-      markContextDone();
-      // No client will ever list for this release, so the header leaves the
-      // loading name for the plain one; the error below stays the signal.
-      if (!disposed && stopReview === close) {
-        commentsSettled = true;
-        commentsFailed = true;
-      }
-      // The published page stays usable, but a failed comments context must
-      // say so instead of silently hiding threads and the composer (PR #53 B3).
-      if (disposed || stopReview !== close) return;
-      commentError = commentsLoadError(cause);
-      commentErrorSignIn = cause instanceof CommentsRequestError && cause.status === 401;
-    }
+    };
+    void openComments();
   }
 
   async function load() {
@@ -734,10 +899,10 @@
     {#if reading}
       {@const { targetOrigin } = gate}
       {#if agentMissing && gate?.commentsEnabled && !agentBannerDismissed}
-        <!-- Neutral copy: from the cross-origin parent a failed frame load and a CSP-blocked agent are indistinguishable. -->
-        <div class="reader-agent-missing"><Notification title="Les commentaires ne sont pas disponibles sur cette page." dismissible dismissLabel="Fermer" onDismiss={dismissAgentBanner}>
+        <!-- The parent can detect silence but cannot diagnose a failed download. -->
+        <div class="reader-agent-missing"><Notification title={$translate('La sélection est indisponible sur cette page.', 'Selection is unavailable on this page.')} dismissible dismissLabel={$translate('Fermer', 'Close')} onDismiss={dismissAgentBanner}>
           {#snippet actions()}
-            <Button variant="secondary" onclick={reloadPublishedFrame}>Recharger</Button>
+            <Button variant="secondary" onclick={reloadPublishedFrame}>{$translate('Recharger', 'Reload')}</Button>
           {/snippet}
         </Notification></div>
       {/if}
@@ -762,36 +927,49 @@
         {/key}
       {/snippet}
       {#if gate.commentsEnabled}
-        {#if commentError && !agentMissing}
-          <!-- While the agent is missing the banner above already says comments
-            are unavailable (and stays authoritative through dismiss): a second
-            in-flow Alert would double the signal and shrink the published page. -->
+        {#if commentError}
           <Alert class="reader-error" tone="error" title={commentError}>
-            {#if commentErrorSignIn}
-              {#snippet actions()}
+            {#snippet actions()}
+              {#if commentErrorSignIn}
                 <Button size="sm" onclick={() => location.assign(artifactId ? loginUrl() : '/_session/start')}>
                   {$translate('Se reconnecter', 'Sign in again')}
                 </Button>
-              {/snippet}
-            {/if}
+              {:else}
+                <Button size="sm" disabled={commentsRetrying} onclick={tryCommentsAgain}>{$translate('Réessayer', 'Try again')}</Button>
+              {/if}
+            {/snippet}
           </Alert>
         {/if}
         {#snippet readerComposer(context: CommentLayerComposerContext)}
-          <CommentComposer
-            author={currentUser}
-            quotePreview={composerAnchorLabel(context.anchor)}
+          <CommentComposer bind:this={composer}
+            {labels} author={currentUser}
+            quotePreview={readerAnchorLabel(context.anchor)}
             anchorError={context.error}
             autofocus trapFocus
             onSubmit={context.submit} onCancel={context.cancel} />
         {/snippet}
-        <CommentLayer class="reader-review" mode={reviewMode} {frame} {anchorSource} {comments}
-          target={{ kind: 'artifact', id: gate.artifactId ?? artifactId ?? '' }} artifactVersion={gate.releaseId}
-          {currentUser}
-          canComment={canWrite} {panelOpen} composer={readerComposer}
-          onPanelClose={() => { panelOpen = false; }}
-          onSelect={(threadId) => { if (threadId) panelOpen = true; }}
-          onCreate={canWrite ? createComment : undefined} onReply={canWrite ? replyComment : undefined}
-          onResolve={canLifecycle ? closeThread : undefined} onReopen={canLifecycle ? reopenThread : undefined} />
+        {@const pageId = gate.artifactId ?? artifactId ?? ''}
+        {@const version = gate.releaseId}
+        <ReviewCapture bind:this={capture} frame={publishedFrame} origin={targetOrigin} source={layerSource}
+          {comments} author={currentUser} canWrite={canWrite && reviewMode === 'review'} {pageId} post={createComment} {panelOpen} bind:activeId
+          {closePanel} {rememberPin} {startLegacyCapture} {pageOnly} onReady={() => { selectionFailed = false; agentPresence.noteHandshake(); }}>
+          {#snippet children(source,overlay)}
+            {#snippet reviewedFrame()}
+              {@render frame()}
+              {@render overlay()}
+            {/snippet}
+            <CommentLayer bind:this={layer} class="review-layer" mode={reviewMode} frame={reviewedFrame}
+              anchorSource={source} {comments} {labels} target={{ kind: 'artifact', id: pageId }} artifactVersion={version}
+              {currentUser} formatAnchorLabel={readerAnchorLabel}
+              canComment={canWrite} activeThreadId={activeId} panelOpen={panelOpen && panelReady && !capture?.drafting()} composer={readerComposer}
+              onPanelClose={closePanel}
+              onSelect={(threadId) => { activeId = threadId; if (threadId) panelOpen = true; }}
+              onCreate={canWrite ? createComment : undefined} onReply={canWrite ? replyComment : undefined}
+              {canModerate} onEditComment={canLifecycle ? editComment : undefined}
+              onDeleteComment={canLifecycle || canModerate ? deleteComment : undefined}
+              onResolve={canLifecycle ? closeThread : undefined} onReopen={canLifecycle ? reopenThread : undefined} />
+          {/snippet}
+        </ReviewCapture>
       {:else}
         {@render frame()}
       {/if}

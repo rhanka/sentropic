@@ -1,3 +1,4 @@
+import { stepUpJtiSchemaSql } from '../src/server/step-up.ts';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { test } from 'node:test';
@@ -39,10 +40,11 @@ test('Remote image builds and runs on the two mandated Node 26 bases', () => {
 
 test('Remote image carries the built browser shell and production dependencies only', () => {
   const [, build, dependencies, runtime] = stages();
+  assert.deepEqual(only(build, /^COPY packages\/site-header/u), ['COPY packages/site-header/src /site-header/src']);
   // The shell is built from the committed lock, never copied from a host.
   const { chatUiCandidate, chatUiSha256 } = JSON.parse(read('package.json')).config;
-  assert.equal(chatUiCandidate, '1.4.1');
-  assert.match(chatUiSha256, /^[0-9a-f]{64}$/u);
+  assert.equal(chatUiCandidate, '1.5.0');
+  assert.equal(chatUiSha256, 'c964432cdb3a7afe29bfa73375a23da072b5b81644f778715bab0f6df2ad84e7');
   const page = 'sentropic-chat-ui-' + chatUiCandidate + '.tgz';
   assert.deepEqual(only(build, /^COPY --from=/iu), [`COPY --from=candidates /page/${page} /candidates/page/`]);
   assert.deepEqual(only(build, /^RUN\b/iu), [
@@ -74,12 +76,12 @@ test('Remote image context is an allowlist', () => {
   const rules = read('Dockerfile.dockerignore').split('\n').filter((line) => line && !line.startsWith('#'));
   assert.equal(rules[0], '*', 'everything is excluded first');
   assert.ok(rules.slice(1).every((rule) => rule.startsWith('!') && !rule.includes('*')), 'then exact inputs only');
-  for (const input of ['packages/remote/src', 'packages/remote/deploy/sql', 'packages/remote/package-lock.json']) {
+  for (const input of ['packages/site-header/src', 'packages/remote/src', 'packages/remote/deploy/sql', 'packages/remote/package-lock.json']) {
     assert.ok(rules.includes('!' + input), input);
   }
 });
 
-test('Remote image layout contains every repo file read at module load (BLOCKER-1)', () => {
+test('Remote image layout retains the schema for on-demand loading', () => {
   const instructions = stages().at(-1)!;
   // `COPY <src...> <dest>`: map each repo-relative source to its image-relative dest.
   const copies = instructions
@@ -92,11 +94,6 @@ test('Remote image layout contains every repo file read at module load (BLOCKER-
     });
   const destOf = (source: string): string | undefined =>
     copies.find(({ sources }) => sources.includes(source))?.dest.replace(/^\.\//u, '');
-  // `src/server/step-up.ts` reads `../../deploy/sql/step-up-schema.sql` at
-  // module load: the image must carry it at the same relative location or the
-  // entrypoint crash-loops with ENOENT before reading any configuration.
-  // Assert the destination mapping, not just the source: a COPY to a wrong
-  // destination would otherwise pass.
   const ddl = 'packages/remote/deploy/sql/step-up-schema.sql';
   assert.equal(destOf('packages/remote/deploy/sql'), 'deploy/sql', 'deploy SQL must land at ./deploy/sql');
   assert.equal(destOf('packages/remote/src'), 'src', 'app source must land at ./src');
@@ -111,10 +108,7 @@ test('Remote image layout contains every repo file read at module load (BLOCKER-
     else if (part !== '.') resolved.push(part);
   }
   assert.equal(resolved.join('/'), imagePath);
-  assert.ok(
-    (() => { try { readFileSync(new URL('../deploy/sql/step-up-schema.sql', import.meta.url), 'utf8'); return true; } catch { return false; } })(),
-    'deploy SQL must exist in the repo at the copied location',
-  );
+  assert.equal(stepUpJtiSchemaSql(), readFileSync(new URL('../' + imagePath, import.meta.url), 'utf8').trim());
 });
 
 test('Remote package lock agrees with the manifest and pins package integrity', () => {
@@ -132,10 +126,10 @@ test('Remote package lock agrees with the manifest and pins package integrity', 
         assert.equal(lock.packages['node_modules/' + name].version, '0.19.2');
       } else if (name === '@sentropic/pane-design-system-svelte') {
         // The optional Cluster Mesh peer keeps its own 0.34 range. The page has a direct, exact alias.
-        assert.equal(version, 'npm:@sentropic/design-system-svelte@0.75.1');
+        assert.equal(version, 'npm:@sentropic/design-system-svelte@0.75.2');
         const pane = lock.packages['node_modules/' + name];
         assert.equal(pane.name, '@sentropic/design-system-svelte');
-        assert.equal(pane.version, '0.75.1');
+        assert.equal(pane.version, '0.75.2');
       } else assert.equal(lock.packages['node_modules/' + name]?.version, version, name);
     }
   }

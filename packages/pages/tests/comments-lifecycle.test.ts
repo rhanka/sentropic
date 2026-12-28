@@ -18,7 +18,7 @@ import { startStorage } from './fixtures/v0/storage-http.ts';
 import { client, publishAndRead, readPublishedPage, sameOrigin, signIn, site, testHtml } from './fixtures/v0/server-http.ts';
 
 const databaseUrl = process.env.DATABASE_URL;
-const commentedHtml = testHtml.replace('<!doctype html>', '<!doctype html><script defer src="/_reader/agent.js"></script>');
+const commentedHtml = testHtml.replace('<!doctype html>', '<!doctype html><script src="/_reader/agent.js"></script><script src="/_reader/selection.js"></script>');
 
 async function start(t: TestContext, overrides: Record<string, string> = {}, shared?: {
   idp: Awaited<ReturnType<typeof startFakeIdp>>;

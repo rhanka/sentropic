@@ -306,6 +306,22 @@ RUN --mount=type=cache,target=/root/.npm \
 COPY .security/audit-gate.mjs .security/audit-allowlist.json ./.security/
 RUN node .security/audit-gate.mjs --omit=dev --workspaces --include-workspace-root
 
+# Outside the npm workspace, at the same depth as /workspace/packages/chat-ui
+# in pack-chat-ui. Only declarations cross into the API compilation.
+FROM ${BASE_FROM} AS chat-ui-dist
+WORKDIR /build/packages/chat-ui
+COPY scripts/ci/chat-ui-dist.sh /opt/ci-tools/
+RUN --mount=type=cache,target=/root/.npm \
+    sh /opt/ci-tools/chat-ui-dist.sh tools && \
+    node /opt/ci-tools/locked-tools.mjs --prefix /tmp/manifest-tools --ignore-scripts semver@7.7.2
+COPY packages/chat-ui/package.json packages/chat-ui/tsconfig.json packages/chat-ui/svelte.config.js ./
+COPY packages/chat-ui/src ./src
+RUN --network=none sh /opt/ci-tools/chat-ui-dist.sh build
+COPY packages/chat-ui/scripts/make-publish-pkgjson.mjs ./scripts/
+RUN --network=none cp package.json /chat-ui.json && node scripts/make-publish-pkgjson.mjs --write && \
+    mkdir /chat-ui-types && cp -R package.json dist /chat-ui-types/ && \
+    find /chat-ui-types/dist -type f ! -name '*.d.ts' -delete
+
 FROM ${BASE_FROM} AS base
 # Explicit production inputs only (fix/api-image-canonical-artifact): no blind
 # `COPY . .`, so unhashed sources (ui/**, e2e suites, non-consumed packages)
@@ -345,14 +361,8 @@ RUN npm --workspace @sentropic/llm-gateway run build
 RUN npm --workspace @sentropic/auth-client run build
 RUN npm --workspace @sentropic/contracts run build
 RUN npm --workspace @sentropic/events run build
-# Compile runtime declarations against published neutral UI contracts.
-RUN set -eu; \
-    peer_dir="$(mktemp -d)"; \
-    trap 'rm -rf "$peer_dir" packages/chat-core/node_modules/@sentropic/chat-ui' EXIT; \
-    node /opt/ci-tools/locked-tools.mjs --prefix "$peer_dir" --ignore-scripts --no-audit --no-fund @sentropic/chat-ui@0.34.1 svelte@5.55.7; \
-    mkdir -p packages/chat-core/node_modules/@sentropic; \
-    rm -rf packages/chat-core/node_modules/@sentropic/chat-ui; \
-    ln -s "$peer_dir/node_modules/@sentropic/chat-ui" packages/chat-core/node_modules/@sentropic/chat-ui; \
+# The optional peer is needed only while compiling chat-core.
+RUN --mount=type=bind,from=chat-ui-dist,source=/chat-ui-types,target=/workspace/packages/chat-core/node_modules/@sentropic/chat-ui \
     npm --workspace @sentropic/chat-core run build
 RUN npm --workspace @sentropic/chat-server run build
 RUN npm --workspace @sentropic/mcp-platform run build
@@ -459,6 +469,33 @@ RUN npm run build
 # (no login page) at runtime. Fail the image build instead of failing silently.
 RUN test -f build/404.html || (echo "IdP screens build missing SPA fallback 404.html" && exit 1)
 
+# Share one standalone install between the pane compiler and its consumer.
+FROM ${BASE_FROM} AS screen-deps
+WORKDIR /workspace
+COPY packages/remote/package.json packages/remote/package-lock.json ./packages/remote/
+RUN --mount=type=cache,target=/root/.npm \
+    npm ci --prefix packages/remote --workspaces=false --ignore-scripts --no-audit --no-fund && \
+    test ! -e packages/remote/node_modules/@sentropic/chat-ui
+
+FROM chat-ui-dist AS chat-ui-pack
+# esbuild records relative module paths in pane.js. Preserve pack-chat-ui's
+# layout so the archive matches the reviewed digest, including before release.
+COPY packages/chat-ui/scripts/build-pane.mjs ./scripts/
+# The pane compiler checks its design system against Remote's exact pin.
+COPY packages/remote/package.json ../remote/
+RUN --network=none --mount=type=bind,from=screen-deps,source=/workspace/packages/remote/node_modules,target=/tmp/chat-ui-pane/node_modules \
+    node scripts/build-pane.mjs /tmp/chat-ui-pane/node_modules /tmp/chat-ui-pane/node_modules/@sentropic/pane-design-system-svelte dist/pane
+COPY packages/chat-ui/README.md packages/chat-ui/THEMING.md packages/chat-ui/LICENSE packages/chat-ui/NOTICE ./
+COPY packages/chat-ui/scripts/verify-publish-artifacts.mjs ./scripts/
+COPY scripts/ci/publishable-manifests.mjs scripts/ci/remote-chat-ui.mjs /opt/ci-tools/
+# Use the offline archive guard. The publication command consults the registry.
+RUN --network=none set -eu; \
+    node scripts/verify-publish-artifacts.mjs; \
+    mkdir /candidate; npm pack --offline --ignore-scripts --pack-destination /candidate; \
+    set -- /candidate/*.tgz; test "$#" -eq 1; \
+    MANIFEST_GUARD_TOOL_DIR=/tmp/manifest-tools node /opt/ci-tools/publishable-manifests.mjs check --source /chat-ui.json --tarball "$1"; \
+    node /opt/ci-tools/remote-chat-ui.mjs /chat-ui.json ../remote/package.json /candidate /checked-chat-ui
+
 FROM base AS build
 WORKDIR /workspace/api
 RUN npm run build
@@ -484,6 +521,90 @@ RUN npx --no-install esbuild ../apps/artifact-content/src/index.ts \
     --bundle --platform=node --target=node20 --format=esm \
     --outfile=../apps/artifact-content/dist/index.js \
     --external:@sentropic/artifacts --external:pg --external:@aws-sdk/* --external:@smithy/* --sourcemap
+
+# Keep sources and build checks out of the pruned production workspace.
+WORKDIR /workspace
+# Keep the Pages install and build independent of the packed pane.
+COPY packages/site-header/package.json ./packages/site-header/
+COPY packages/pages/package.json packages/pages/package-lock.json ./packages/pages/
+RUN --mount=type=cache,target=/root/.npm \
+    npm ci --prefix packages/pages --workspaces=false --ignore-scripts --no-audit --no-fund
+COPY packages/site-header/src ./packages/site-header/src
+COPY packages/pages/core ./packages/pages/core
+COPY packages/pages/shell/svelte ./packages/pages/shell/svelte
+COPY packages/pages/server ./packages/pages/server
+RUN node packages/pages/shell/svelte/build.mjs
+COPY --from=screen-deps /workspace/packages/remote ./packages/remote
+COPY --from=chat-ui-pack /checked-chat-ui ./packages/remote/node_modules/@sentropic/chat-ui
+COPY packages/remote/src ./packages/remote/src
+COPY packages/remote/build.mjs ./packages/remote/
+COPY packages/remote/deploy/sql/step-up-schema.sql ./packages/remote/deploy/sql/
+COPY apps/instance ./apps/instance
+# Use the workspace live-auth candidate and the product lock's TS compiler.
+RUN mv packages/remote/node_modules/@sentropic/auth-hono /tmp/auth-hono-registry && \
+    ln -s /workspace/packages/auth-hono packages/remote/node_modules/@sentropic/auth-hono && \
+    node packages/remote/build.mjs && \
+    node packages/pages/node_modules/typescript/bin/tsc -p apps/instance
+RUN node --input-type=module <<'EOF'
+import { build } from 'esbuild';
+import { builtinModules } from 'node:module';
+import { cpSync, readFileSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
+
+const outdir = '/host';
+const pages = 'packages/pages';
+const remote = 'packages/remote';
+const mesh = pages + '/node_modules/@sentropic/cluster-mesh/assets/storage/postgres';
+// pg and ws guard optional accelerators with try/catch and run in JS without them.
+const allowed = new Set([...builtinModules, 'pg-native', 'bufferutil', 'utf-8-validate']);
+const options = {
+  outdir, outExtension: { '.js': '.mjs' },
+  // The mesh PostgreSQL loader resolves ../../../assets from its chunk.
+  chunkNames: 'lib/src/chunks/[name]-[hash]',
+  bundle: true, splitting: true, platform: 'node', target: 'node24', format: 'esm',
+  minify: true, metafile: true,
+  banner: { js: "import {createRequire as __requireHost} from 'node:module';const require=__requireHost(import.meta.url);" },
+  alias: {
+    '#cluster-mesh/trunk': './packages/cluster-mesh/src/trunk/index.ts',
+    '#cluster-mesh/upgrade-bridge': './packages/cluster-mesh/src/hono/upgrade-bridge.ts',
+    '#chat-server': './packages/chat-server/src/index.ts',
+  }
+};
+const { metafile } = await build({ ...options, entryPoints: ['apps/instance/main.ts'] });
+for (const path of Object.keys(metafile.inputs)) {
+  if (/(^|\/)(api|drizzle|migrations?)\//.test(path) && !path.startsWith('packages/pages/server/v1/migrations/'))
+    throw Error('Forbidden host input ' + path);
+}
+for (const output of Object.values(metafile.outputs)) {
+  for (const edge of output.imports) {
+    if (edge.external && !edge.path.startsWith('node:') && !allowed.has(edge.path))
+      throw Error('External host import ' + edge.path);
+  }
+}
+
+const copy = (from, to) => cpSync(from, join(outdir, 'assets', to), { recursive: true });
+copy(remote + '/dist/ui', 'remote/ui');
+copy(remote + '/deploy/sql/step-up-schema.sql', 'remote/step-up-schema.sql');
+copy(pages + '/dist', 'pages');
+copy(pages + '/node_modules/@sentropic/design-system-review-core/dist/agent.js', 'pages/agent.js');
+for (const file of ['0001_ledger.sql', '0002_receipts.sql', '0003_comments_layout.sql',
+  '0004_artifacts_policy.sql', '0005_delete_confirmations.sql'])
+  copy(pages + '/server/v1/migrations/' + file, 'pages/' + file);
+const sql = pages + '/node_modules/@sentropic/artifacts/migrations';
+for (const file of readdirSync(sql).filter(name => /^(000[1-9]_.*|0014_db_blob_placement)\.sql$/.test(name)))
+  copy(sql + '/' + file, 'pages/artifacts/' + file);
+for (const name of ['manifest.json', 'comments/manifest.json']) {
+  copy(mesh + '/' + name, 'storage/postgres/' + name);
+  for (const { file } of JSON.parse(readFileSync(mesh + '/' + name)).assets)
+    copy(mesh + '/' + file, 'storage/postgres/' + file);
+}
+
+// Same lazy entry points and adapters, with only the database driver replaced.
+// Keep this test bundle out of the production copy.
+await build({ ...options, outdir: outdir + '-test', entryPoints: ['apps/instance/integration.mjs'],
+  alias: { ...options.alias, pg: './apps/instance/fixture-pg.mjs' } });
+EOF
+RUN ln -s /host/assets /host-test/assets && node /host-test/integration.mjs /host/assets
 
 FROM base AS production-dependencies
 WORKDIR /workspace
@@ -519,5 +640,6 @@ COPY --from=build /workspace/api/dist /workspace/api/dist
 COPY --from=build /workspace/apps/auth-idp/dist /workspace/apps/auth-idp/dist
 COPY --from=build /workspace/apps/artifact-content/dist /workspace/apps/artifact-content/dist
 COPY --from=idp-web-build /workspace/apps/auth-idp/web/build /workspace/apps/auth-idp/web/build
+COPY --from=build /host /workspace/host
 WORKDIR /workspace/api
 CMD ["node", "dist/index.js"]

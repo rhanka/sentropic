@@ -3,6 +3,7 @@ import { IncomingMessage } from 'node:http';
 import { Socket } from 'node:net';
 import { test } from 'node:test';
 import { createRawRouter, rawCsp } from '../server/router.ts';
+import { streamOf } from './fixtures/counting-store.ts';
 
 const site = 'https://site.example.test';
 const origin = 'https://page.example.test';
@@ -22,7 +23,8 @@ function v1Router() {
     grantAge: 55, redeem: async () => undefined,
     raw: async (_id: string, input: { path: string }) => {
       calls.push(input.path);
-      return { status: 200, bytes: Buffer.from('self.onfetch = () => {};'), headers: { 'Content-Type': 'text/javascript' } };
+      return { status: 200, permitted: async () => true, stream: streamOf(Buffer.from('self.onfetch = () => {};')),
+        headers: { 'Content-Type': 'text/javascript' } };
     },
   } as never });
   return { route, calls, logs };

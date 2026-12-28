@@ -57,6 +57,7 @@ export type MeshTrunkDial = (
 ) => TrunkTransport | undefined;
 
 export interface RemoteMeshUpgradeOptions {
+  readonly drain?: AbortSignal;
   readonly origin: string;
   readonly pending?: () => boolean;
   readonly cookieName: string;
@@ -99,7 +100,7 @@ function isUpgradeRequest(method: string, headers: IncomingMessage['headers']): 
     Boolean(headerValue(headers, 'sec-websocket-key'));
 }
 
-function requestFromUpgrade(request: IncomingMessage): Request {
+function requestFromUpgrade(request: IncomingMessage, signal?: AbortSignal): Request {
   const headers = new Headers();
   for (const [name, value] of Object.entries(request.headers)) {
     if (value === undefined) continue;
@@ -107,7 +108,7 @@ function requestFromUpgrade(request: IncomingMessage): Request {
   }
   return new Request('http://' + (request.headers.host ?? '127.0.0.1') + (request.url ?? '/'), {
     method: request.method,
-    headers,
+    signal, headers,
   });
 }
 
@@ -148,7 +149,8 @@ export function createRemoteMeshUpgrade(options: RemoteMeshUpgradeOptions): Remo
   const admissions = new Set<Promise<void>>();
   let browserUpgrade: BrowserUpgrade | undefined;
   let prepareBrowser: PrepareBrowserUpgrade | undefined;
-  let accepting = true;
+  let accepting = !options.drain?.aborted;
+  options.drain?.addEventListener('abort', () => { accepting = false; }, { once: true });
   let preAuth = 0;
   let closing: Promise<void> | undefined;
 
@@ -316,7 +318,7 @@ export function createRemoteMeshUpgrade(options: RemoteMeshUpgradeOptions): Remo
         if (!preflightUpgrade(request, socket)) return;
         const raw = socket.request;
         if (request.route === browserUpgradePath) {
-          const browserRequest = requestFromUpgrade(raw);
+          const browserRequest = requestFromUpgrade(raw, options.drain);
           const action = prepareBrowser ? await prepareBrowser(browserRequest) : browserUpgrade;
           if (!accepting || socket.signal?.aborted || socket.accepting?.() === false || socket.socket.destroyed) {
             return rejectUpgrade(socket.socket, '503 Service Unavailable');
@@ -346,7 +348,7 @@ export function createRemoteMeshUpgrade(options: RemoteMeshUpgradeOptions): Remo
             return trunkServer.handleUpgrade(raw, socket.socket, socket.head, (peer) => {
               release();
               track(peer);
-              if (!options.trunk.dial(requestFromUpgrade(raw), trunkTransport(peer))) closeSocket(peer, 1000);
+              if (!options.trunk.dial(requestFromUpgrade(raw, options.drain), trunkTransport(peer))) closeSocket(peer, 1000);
             });
           } catch (error) {
             release();

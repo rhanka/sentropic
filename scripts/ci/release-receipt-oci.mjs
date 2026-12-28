@@ -9,8 +9,9 @@
 // through docker login) so pre/post-push reads work on a private package.
 import { readFileSync, writeFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 import { RECEIPT_FILE, buildReceipt, receiptTag, validateReceipt } from './release-receipt-oci-shape.mjs';
-import { RECEIPT_REPOSITORY, immutabilityGuard, pushReceiptArtifact, readRemoteManifest } from './release-receipt-oci-registry.mjs';
+import { RECEIPT_REPOSITORY, pushReceiptArtifact, readRecordedReceipt, readRemoteManifest } from './release-receipt-oci-registry.mjs';
 
 export async function main(argv, env = process.env, fetchImpl = fetch, pushArtifact = pushReceiptArtifact) {
   const [mode, ...rest] = argv;
@@ -29,7 +30,7 @@ export async function main(argv, env = process.env, fetchImpl = fetch, pushArtif
         headSha: argValue('--qualification-head-sha') || null,
         tree: argValue('--qualification-tree') || null,
       },
-      publications: Object.fromEntries(['api', 'ui', 'e2e', 'remote'].flatMap((kind) => {
+      publications: Object.fromEntries(['api', 'ui', 'e2e'].flatMap((kind) => {
         const file = argValue(`--${kind}-published`);
         return file ? [[kind, JSON.parse(readFileSync(file, 'utf8'))]] : [];
       })),
@@ -46,20 +47,30 @@ export async function main(argv, env = process.env, fetchImpl = fetch, pushArtif
     const tag = receiptTag(sha);
     const file = argValue('--file') ?? RECEIPT_FILE;
     const workDir = argValue('--workdir') ?? process.cwd();
-    const receiptBytes = readFileSync(`${workDir}/${file}`);
+    const receiptPath = `${workDir}/${file}`;
+    const receiptBytes = readFileSync(receiptPath);
     const receipt = validateReceipt(JSON.parse(receiptBytes.toString('utf8')));
     // The tag name and the receipt content must name the same main SHA.
     if (receipt.sourceSha !== sha) throw Error(`Receipt sourceSha ${receipt.sourceSha} does not match the tag SHA ${sha}`);
     const auth = env.GHCR_TOKEN || undefined;
     const existing = await readRemoteManifest(repo, tag, fetchImpl, auth);
-    const guard = immutabilityGuard(existing, receiptBytes);
-    if (guard === 'identical') {
-      console.log(`release-receipt-tag: ${repo}:${tag} already holds the identical receipt (${existing.digest}); nothing to push`);
-      return { status: 'identical', digest: existing.digest };
-    }
-    if (guard !== null) {
-      console.error(`::error::release-receipt-tag: ${repo}:${tag} ${guard}`);
-      process.exit(1);
+    if (existing !== null) {
+      const recordedBytes = await readRecordedReceipt(existing);
+      if (recordedBytes.equals(receiptBytes)) {
+        console.log(`release-receipt-tag: ${repo}:${tag} already holds the identical receipt (${existing.digest}); nothing to push`);
+        return { status: 'identical', digest: existing.digest };
+      }
+      const { attempt: recordedAttempt, ...recorded } = validateReceipt(JSON.parse(recordedBytes.toString('utf8')));
+      const { attempt, ...current } = receipt;
+      // Only the current workflow's attempt may advance. Qualification attempt
+      // identifies the tested PR run and remains part of the comparison.
+      if (BigInt(attempt) <= BigInt(recordedAttempt) || !isDeepStrictEqual(current, recorded)) {
+        throw Error(`${repo}:${tag} immutable tag already exists with different receipt bytes`);
+      }
+      // The workflow uploads this same file as the tagged receipt artifact.
+      writeFileSync(receiptPath, recordedBytes);
+      console.log(`release-receipt-tag: reused ${repo}:${tag} (${existing.digest}) from attempt ${recordedAttempt}`);
+      return { status: 'reused', digest: existing.digest };
     }
     const pushed = pushArtifact({ repo, tag, workDir, receiptFile: file });
     const remote = await readRemoteManifest(repo, tag, fetchImpl, auth);
@@ -67,7 +78,7 @@ export async function main(argv, env = process.env, fetchImpl = fetch, pushArtif
     console.log(`release-receipt-tag: published ${pushed.ref} (manifest ${pushed.manifestDigest})`);
     return { status: 'published', ref: pushed.ref, digest: pushed.manifestDigest };
   }
-  throw Error('Usage: release-receipt-oci.mjs build --sha <sha> --run-id <id> --attempt <n> --verdict <file> [--api-published F] [--ui-published F] [--e2e-published F] [--remote-published F] --api-tool-image REF --api-tool-digest D [--out F]\n       release-receipt-oci.mjs push --sha <sha> [--repo rhanka/sentropic-release-receipts] [--file release-receipt.json] [--workdir DIR]');
+  throw Error('Usage: release-receipt-oci.mjs build --sha <sha> --run-id <id> --attempt <n> --verdict <file> [--api-published F] [--ui-published F] [--e2e-published F] --api-tool-image REF --api-tool-digest D [--out F]\n       release-receipt-oci.mjs push --sha <sha> [--repo rhanka/sentropic-release-receipts] [--file release-receipt.json] [--workdir DIR]');
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

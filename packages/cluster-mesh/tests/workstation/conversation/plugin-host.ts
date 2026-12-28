@@ -91,7 +91,13 @@ export function host(failAt = -1, reject = false, root = temporaryFolder(), regi
   const ask = (notices = false, grant = fixtureGrant) => {
     writeFileSync(file('want'), grant + (notices ? '?' : ''), { mode: 0o600 });
     utimesSync(file('want'), new Date(now), new Date(now));
+    writeFileSync(file('lease'), '', { mode: 0o600 });
+    utimesSync(file('lease'), new Date(now), new Date(now));
     now++; // A later dispatch can prove the marker preceded it.
+  };
+  const detach = () => {
+    unlinkSync(file('want'));
+    unlinkSync(file('lease'));
   };
   const withdraw = () => { for (const name of readdirSync(dir)) unlinkSync(join(dir, name)); };
   const read = (ext = 'live') => JSON.parse(readFileSync(file(ext), 'utf8'));
@@ -299,7 +305,7 @@ export function host(failAt = -1, reject = false, root = temporaryFolder(), regi
     while (timers.length && timers[0]!.at <= now) timers.shift()!.run();
     await setImmediate();
   }
-  return { fire, dir, file, ask, withdraw, read, calls, early, events, requests, run, advance, timers, faults,
+  return { fire, dir, file, ask, detach, withdraw, read, calls, early, events, requests, run, advance, timers, faults,
     setUsage: (value?: number) => { percentage = value; },
     permission, submit, state, engine, reply: () => reply, now: () => now,
     setClock(fn: () => number) { arrival = fn; engine.clock.now = async () => fn(); },

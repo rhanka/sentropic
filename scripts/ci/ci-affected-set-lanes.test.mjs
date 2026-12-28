@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { computeLanes, isAiPath, matchesPattern, assertBoundariesCovered,
+import { computeLanes, lanesForFiles, isAiPath, matchesPattern, assertBoundariesCovered,
   LANE_WORKSPACES, AI_PATTERNS } from './ci-affected-set-lanes.mjs';
 
 const report = (over = {}) => ({ all: false, image: false, areas: [], workspaces: [], files: [], ...over });
@@ -51,6 +51,24 @@ test('auth-ui change selects the api lane through the documented glyph edge', ()
   assert.equal(lanes.auth_ui, 'true');
   assert.equal(lanes.api, 'true');
   assert.equal(lanes.ui, 'true');
+});
+
+test('chat-ui alone selects the shared image and Remote even without a workspace consumer', () => {
+  const lanes = computeLanes(report({ workspaces: ['packages/chat-ui'] }));
+  assert.deepEqual(trueKeys(lanes), ['api', 'chat_ui', 'remote']);
+});
+
+test('each chat-ui archive input selects the shared image and Remote through the repository graph', async () => {
+  for (const file of [
+    'packages/chat-ui/src/pane/index.ts', 'packages/chat-ui/scripts/build-pane.mjs',
+    'packages/chat-ui/package.json', 'packages/chat-ui/README.md', 'packages/chat-ui/NOTICE',
+    'scripts/ci/locked-tools.mjs', 'scripts/ci/tool-locks.json', 'scripts/ci/publishable-manifests.mjs',
+    'scripts/ci/chat-ui-dist.sh', 'scripts/ci/remote-chat-ui.mjs',
+  ]) {
+    const lanes = await lanesForFiles(process.cwd(), [file]);
+    for (const lane of ['api', 'remote', 'chat_ui']) assert.equal(lanes[lane], 'true', file + ' -> ' + lane);
+    if (file.startsWith('packages/')) assert.equal(lanes.global, 'false', file);
+  }
 });
 
 test('skills change selects the api lane through the documented runtime edge', () => {
@@ -118,7 +136,7 @@ test('e2e, tools and non-ci scripts areas select global (fail closed)', () => {
 });
 
 test('known API host apps select api only; sandbox-node and unknown apps select global', () => {
-  for (const area of ['apps/auth-idp', 'apps/artifact-content']) {
+  for (const area of ['apps/auth-idp', 'apps/artifact-content', 'apps/instance']) {
     const lanes = computeLanes(report({ areas: [area], files: [`${area}/src/index.ts`] }));
     assert.equal(lanes.api, 'true', area);
     assert.equal(lanes.global, 'false', area);

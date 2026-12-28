@@ -9,6 +9,7 @@ import { fakeClaimedBrokerGeneration } from '../fixtures/broker/claimed-generati
 import { Clock } from '../fixtures/broker/scenario.ts';
 import { liveBrowser, locked, screenshots } from '../fixtures/live/chromium.ts';
 import { workstation } from '../fixtures/live/peers.ts';
+import { menuReview } from '../fixtures/ui/tape.ts';
 
 const fr = (key: MessageKey) => messages[key].fr;
 const shoot = (page: Page, name: string) => screenshots(page, 'unlock-' + name);
@@ -41,7 +42,7 @@ test('a fresh phone visit with the owner cookie can send a stop before the datab
   phone.setDefaultTimeout(3_000);
   await phone.setViewportSize({ width: 412, height: 900 });
   assert.equal((await phone.goto(origin + '/'))?.status(), 200);
-  await phone.getByRole('button', { name: messages['account.menu'].fr, exact: true }).click();
+  await phone.getByRole('button', { name: 'Menu', exact: true }).click();
   await phone.getByRole('button', { name: messages['stop.remote'].fr, exact: true }).click();
   const stop = phone.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/kill');
   await phone.getByRole('button', { name: messages['stop.confirm'].fr, exact: true }).click();
@@ -70,6 +71,17 @@ test('lease loss asks for nothing and the next confirmed connection shows the se
   await held;
   const card = page.locator('.remote-latch-banner');
   await page.getByRole('heading', { name: messages['terminal.resuming'].fr, exact: true }).waitFor();
+  const empty = page.locator('#main-panel > [slot=empty]');
+  for (const width of [1280, 390]) {
+    await page.setViewportSize({ width, height: 820 });
+    assert.ok(await empty.evaluate(el => {
+      const content = el.parentElement!.getBoundingClientRect();
+      const box = el.getBoundingClientRect();
+      return getComputedStyle(el).borderLeftWidth === '0px' && box.left - content.left >= 12 &&
+        content.right - box.right >= 12 && Math.abs(box.left + box.right - content.left - content.right) <= 1;
+    }), `unframed resumption with gutters at ${width}px`);
+  }
+  await page.setViewportSize({ width: 1440, height: 900 });
   assert.equal(await card.getByRole('button').count(), 0);
   confirmed = true;
   const back = reconnection(page);
@@ -117,24 +129,35 @@ for (const [latch, path] of [['killed', '/api/v1/reactivate'], ['quarantined', '
   });
 }
 
+async function draft(page: Page, lang: 'en' | 'fr') {
+  await page.locator('button[data-session-id]:not([aria-disabled])').and(page.getByRole('button', { name: 'Menu review', exact: true })).click();
+  const conversation = page.locator('#conversation');
+  await conversation.getByText('All three checks passed.').waitFor();
+  const input = conversation.getByRole('textbox');
+  await input.fill('Check focus');
+  const send = conversation.getByRole('button', { name: messages['chat.send'][lang], exact: true });
+  const sending = conversation.getByRole('button', { name: messages['chat.sending'][lang], exact: true });
+  return { input, send, sending };
+}
+
 test('should take control from the signed-in session only when the workstation grants it', async (t) => {
   const { live, page } = await liveBrowser(t);
-  const desk = await workstation(t, live, ['shell-1'], 'state.active', { workspaceId: 'ws-live', name: 'Menu review' });
+  const desk = await workstation(t, live, ['shell-1'], 'state.active', { workspaceId: 'ws-live', name: 'Menu review' }, menuReview());
   desk.says.control = 'later';
-  await page.getByRole('button', { name: messages['pane.open'].fr + ' Menu review', exact: true }).click();
   const popups: Page[] = [];
   page.on('popup', (popup) => popups.push(popup));
+  const { input, send, sending } = await draft(page, 'fr');
   assert.equal(desk.count('term.ctl'), 0);
-  await page.getByRole('button', { name: fr('control.take'), exact: true }).click();
+  await send.click();
   await desk.next('term.ctl', ({ action }) => action === 'acquire');
-  const key = page.getByRole('button', { name: 'Tab', exact: true });
-  assert.equal(await key.isDisabled(), true);
+  await sending.and(page.locator(':disabled')).waitFor({ timeout: 5_000 });
+  assert.equal(await input.inputValue(), 'Check focus');
   assert.equal(desk.count('term.in'), 0);
   desk.grant();
-  await page.getByRole('button', { name: fr('control.release'), exact: true }).waitFor({ timeout: 5_000 });
-  await key.click();
   await desk.next('term.in');
-  assert.equal(desk.typed(), '\t');
+  await page.getByText(fr('chat.applied')).waitFor({ timeout: 5_000 });
+  assert.equal(desk.typed(), 'Check focus\r');
+  assert.equal(await input.inputValue(), '');
   assert.deepEqual(popups, []);
 });
 
@@ -159,21 +182,24 @@ test('should say to start over when the connection changes during owner reactiva
 
 test('should require a fresh request when the connection changes before the control grant', async (t) => {
   const { live, dropConnections, page } = await liveBrowser(t, {}, 'en-US');
-  const desk = await workstation(t, live, ['shell-1'], 'state.active', { workspaceId: 'ws-live', name: 'Menu review' });
+  const desk = await workstation(t, live, ['shell-1'], 'state.active', { workspaceId: 'ws-live', name: 'Menu review' }, menuReview());
   desk.says.control = 'later';
-  await page.getByRole('button', { name: messages['pane.open'].en + ' Menu review', exact: true }).click();
-  const take = page.getByRole('button', { name: 'Take control', exact: true });
-  await take.click();
+  const { input, send, sending } = await draft(page, 'en');
+  await send.click();
   await desk.next('term.ctl', ({ action }) => action === 'acquire');
+  await sending.and(page.locator(':disabled')).waitFor({ timeout: 5_000 });
   const back = reconnection(page);
   dropConnections();
   await back;
-  await take.and(page.locator(':enabled')).waitFor({ timeout: 5_000 });
-  const key = page.getByRole('button', { name: 'Tab', exact: true });
-  assert.equal(await key.isDisabled(), true);
+  await send.and(page.locator(':enabled')).waitFor({ timeout: 5_000 });
+  assert.equal(await input.inputValue(), 'Check focus');
+  assert.deepEqual(desk.all('term.open').map(frame => frame.mode), ['observe', 'observe']);
   assert.equal(desk.all('term.ctl').filter(({ action }) => action === 'acquire').length, 1);
   assert.equal(desk.count('term.in'), 0);
   desk.says.control = 'granted';
-  await take.click();
-  await key.and(page.locator(':enabled')).waitFor({ timeout: 5_000 });
+  await send.click();
+  await page.getByText(messages['chat.applied'].en).waitFor({ timeout: 5_000 });
+  assert.equal(desk.all('term.ctl').filter(({ action }) => action === 'acquire').length, 2);
+  assert.equal(desk.typed(), 'Check focus\r');
+  assert.equal(await input.inputValue(), '');
 });

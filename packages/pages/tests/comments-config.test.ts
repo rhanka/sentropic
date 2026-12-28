@@ -17,7 +17,7 @@ import { startFakeIdp } from './fixtures/v0/oidc.ts';
 import { startStorage } from './fixtures/v0/storage-http.ts';
 import { client, publishAndRead, readPublishedPage, signIn, site, rawBase, sameOrigin, testHtml } from './fixtures/v0/server-http.ts';
 
-const commentedHtml = testHtml.replace('<!doctype html>', '<!doctype html><script defer src="/_reader/agent.js"></script>');
+const commentedHtml = testHtml.replace('<!doctype html>', '<!doctype html><script src="/_reader/agent.js"></script><script src="/_reader/selection.js"></script>');
 
 test('comments capacity matches CP0 D5 and is frozen', () => {
   assert.deepEqual(COMMENTS_CAPACITY, {
@@ -188,8 +188,9 @@ test('comments admission runs before canonical storage and the page still render
   const headers = { ...sameOrigin(site), Cookie: owner, 'Content-Type': 'application/json' };
   assert.equal((await call(head)).status, 401);
   assert.equal((await post(mount, {})).status, 400);
-  assert.equal((await post(`${mount}/${artifactId}/revisions`, {})).status, 404);
-  assert.equal((await post(`${mount}/${artifactId}/lifecycle`, {})).status, 404);
+  // The edit and delete of a comment are admitted; a malformed command is refused at the mount.
+  assert.equal((await post(`${mount}/${artifactId}/revisions`, {})).status, 400);
+  assert.equal((await post(`${mount}/${artifactId}/lifecycle`, {})).status, 400);
   const own = `?namespace=artifacts&kind=artifact&id=${artifactId}`;
   // LST1 is admitted from CP3a on: a malformed target or an unknown key is still
   // refused at the mount (400), while a well-formed one reaches storage. The

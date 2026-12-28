@@ -1,0 +1,105 @@
+import { chmodSync, lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { readRemoteConfig } from '../../../packages/remote/src/config/startup.ts';
+import { decode, parseConfig } from '../config.ts';
+import { remoteSettings } from '../uses/remote.ts';
+import { migration } from './migration.mjs';
+import { rollout } from './rollout.mjs';
+
+class Invalid extends Error {}
+function check(ok, field) {
+  if (!ok) throw new Invalid(field);
+}
+
+function flags(args) {
+  const result = Object.create(null);
+  for (let i = 0; i < args.length; i++) {
+    const key = args[i].slice(2);
+    check(/^--[a-z][a-z0-9-]*$/i.test(args[i]), 'arguments');
+    check(['tier', 'digest', 'values', 'out', 'rehearsal'].includes(key) && !(key in result), key);
+    if (key === 'rehearsal') result[key] = true;
+    else {
+      const value = args[++i];
+      check(value && !value.startsWith('--'), key);
+      result[key] = value;
+    }
+  }
+  check(['preprod', 'prod'].includes(result.tier), 'tier');
+  check(/^sha256:(?!0{64}$)[a-f0-9]{64}$/.test(result.digest), 'digest');
+  check(result.values, 'values');
+  check(result.out, 'out');
+  return result;
+}
+
+const fields = ['REMOTE_OWNER_USER_ID', 'REMOTE_AUTH_ALLOWED_USER_IDS', 'REMOTE_PINNED_NODE_ID',
+  'REMOTE_V1_EXPIRES_AT', 'REMOTE_UTC_ERROR_BOUND_MS'];
+const placeholder = /(?:^|[._@-])(?:staged|gate|example|placeholder|dummy|change[-_]?me|replace[-_]?me|todo|tbd|from-the-receipt)(?:$|[._@-])|^0[-0]*$/i;
+
+function activation({ values, tier, rehearsal }) {
+  let input;
+  try { input = decode(readFileSync(values, 'utf8')); } catch { throw new Invalid('values'); }
+  check(input && typeof input === 'object' && !Array.isArray(input), 'values');
+  for (const key of Object.keys(input)) check(fields.includes(key), /^[A-Za-z_]\w*$/.test(key) ? key : 'values');
+  for (const key of fields) {
+    check(typeof input[key] === 'string' && input[key].trim(), key);
+    if (!rehearsal) check(!placeholder.test(input[key]), key);
+  }
+  check(input.REMOTE_AUTH_ALLOWED_USER_IDS === input.REMOTE_OWNER_USER_ID, 'REMOTE_AUTH_ALLOWED_USER_IDS');
+  if (tier === 'preprod') check(input.REMOTE_UTC_ERROR_BOUND_MS === '100', 'REMOTE_UTC_ERROR_BOUND_MS');
+  return Object.fromEntries(fields.map(key => [key, input[key]]));
+}
+
+function bundle(options) {
+  const { tier, digest } = options;
+  const values = activation(options);
+  const preprod = tier === 'preprod';
+  const example = preprod ? 'preproduction' : 'production';
+  const data = decode(readFileSync(new URL('../examples/' + example + '.json', import.meta.url), 'utf8'));
+  const [control, site] = data.modules;
+  const prefix = preprod ? 'preprod.' : '';
+  const issuer = 'https://' + prefix + 'auth.sent-tech.ca';
+  control.hosts = [prefix + 'remote.sent-tech.ca'];
+  Object.assign(control.options, {
+    REMOTE_MESH_ID: 'remote-' + tier, REMOTE_TENANT_ID: 'sentropic',
+    REMOTE_OIDC_ISSUER: issuer, REMOTE_OIDC_CLIENT_ID: 'remote', ...values,
+  });
+  site.options.OIDC_ISSUER = issuer;
+  const text = JSON.stringify(data);
+  const config = parseConfig(text);
+  // Use the same identifier, UTC and 14-day activation checks as the SQL-backed broker.
+  try {
+    const remote = readRemoteConfig(remoteSettings(config.modules[0]));
+    const iso = new Date(remote.v1ExpiresAtMs).toISOString();
+    check(remote.v1ExpiresAt === iso || remote.v1ExpiresAt === iso.replace('.000Z', 'Z'), 'REMOTE_V1_EXPIRES_AT');
+  } catch (error) {
+    if (error instanceof Invalid) throw error;
+    const field = fields.find(key => error.message.startsWith('Invalid Remote configuration: ' + key + ' '));
+    throw new Invalid(field ?? 'config');
+  }
+  const namespace = 'sentropic-apps-remote-' + tier;
+  return {
+    'migration.yaml': migration(namespace, config.migrations),
+    'rollout.yaml': rollout(namespace, digest, text, config),
+  };
+}
+
+function write(out, documents) {
+  try {
+    const dir = lstatSync(out, { throwIfNoEntry: false });
+    if (dir) {
+      check(dir.isDirectory() && dir.uid === process.getuid() && !readdirSync(out).length, 'out');
+      chmodSync(out, 0o700);
+    } else mkdirSync(out, { mode: 0o700 });
+    for (const [name, text] of Object.entries(documents)) {
+      if (text) writeFileSync(join(out, name), text, { flag: 'wx', mode: 0o600 });
+    }
+  } catch { throw new Invalid('out'); }
+}
+
+try {
+  const options = flags(process.argv.slice(2));
+  write(options.out, bundle(options));
+} catch (error) {
+  console.error(error instanceof Invalid ? error.message : 'config');
+  process.exitCode = 1;
+}

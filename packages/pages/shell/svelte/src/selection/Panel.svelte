@@ -1,0 +1,145 @@
+<script lang="ts">
+  import { getContext, tick } from 'svelte';
+  import { CommentComposer, IconButton, Tabs, type ThreadPanelProps } from '@sentropic/design-system-svelte';
+  import type { ReviewThread } from '@sentropic/design-system-review-core';
+  import { MessageSquare, X } from '@lucide/svelte';
+  import { translate } from '../locale.ts';
+  import Byline from './Byline.svelte';
+  import ReviewThreadView from './ThreadDetail.svelte';
+
+  let props: ThreadPanelProps = $props();
+  const review = getContext<{
+    pageLabel: string;
+    registerPage: (open: () => void) => () => void;
+    pageOnly: boolean;
+    canWrite: boolean;
+    submitPage: (body: string) => Promise<void>;
+    number: (id: string) => number;
+    hover: (id?: string) => void;
+    reveal: (id: string) => void;
+    label: (id: string) => string | undefined;
+  }>('pages-panel');
+  let closed = $state(false);
+  let pageDraft = $state<string>();
+  $effect(() => {
+    if (!review.canWrite || (!props.open && !pageDraft)) pageDraft = undefined;
+  });
+  let panel = $state<HTMLElement>();
+  const pageTarget = (row: ReviewThread) => row.anchor?.t === 'element' && row.anchor.sel === ':scope' &&
+    !row.anchor.aid && !review.label(row.threadId);
+  const missing = $derived(new Set(props.orphaned?.filter(row => !pageTarget(row)).map(row => row.threadId)));
+  const rows = $derived([...props.threads, ...(props.orphaned ?? [])]);
+  const active = $derived(rows.find(row => row.threadId === props.activeThreadId));
+  const tabs = $derived([false,true].map(done => ({
+    value:String(done), content:'',
+    label:(done ? $translate('Résolus','Resolved') : $translate('Ouverts','Open')) +
+      ' (' + rows.filter(row => (row.state === 'closed') === done).length + ')',
+  })));
+  const pageLabel = $derived(review.pageLabel);
+  $effect(() => {
+    if (!props.open || active || !review.canWrite) return;
+    return review.registerPage(async () => {
+      closed = false;
+      pageDraft ??= '';
+      await tick();
+      panel?.querySelector<HTMLTextAreaElement>('.review-entry textarea')?.focus();
+    });
+  });
+  const place = (row: ReviewThread) => pageTarget(row) ? pageLabel :
+    review.label(row.threadId) || props.formatAnchorLabel?.(row.anchor) || $translate('Page','Page');
+  function select(row?: ReviewThread) {
+    review.hover();
+    props.onSelect?.(row?.threadId ?? null);
+    if (row) review.reveal(row.threadId);
+  }
+  function escape(event: KeyboardEvent) {
+    if (!panel?.contains(event.target as Node) || event.key !== 'Escape' || event.defaultPrevented) return;
+    event.preventDefault();
+    if (active) select();
+    else props.onClose?.();
+  }
+  $effect(() => {
+    if (active) closed = active.state === 'closed';
+  });
+  $effect(() => {
+    const id = props.activeThreadId;
+    if (!props.open) return;
+    void tick().then(() => panel?.querySelector<HTMLElement>(id ? '.bar button' : '[aria-selected=true]')?.focus({ preventScroll:true }));
+    return () => review.hover();
+  });
+</script>
+
+<svelte:window onkeydown={escape}/>
+{#if props.open}
+  <aside bind:this={panel} class="st-review-panel" aria-label={props.labels?.panelTitle} tabindex="-1">
+    <header>
+      <h2>{active ? $translate('Fil nº ','Thread ')+review.number(active.threadId) : props.labels?.panelTitle}</h2>
+      <IconButton size="sm" aria-label={props.labels?.panelClose ?? $translate('Fermer','Close')} onclick={props.onClose}><X size={17}/></IconButton>
+    </header>
+    {#if active}
+      {#key active.threadId}
+        <ReviewThreadView thread={active} {props} number={review.number(active.threadId)}
+          orphan={missing.has(active.threadId)} place={place(active)} back={() => select()} reveal={() => review.reveal(active.threadId)}/>
+      {/key}
+    {:else}
+      <div class="tabs">
+        <Tabs label={props.labels?.panelFilterGroup} items={tabs} controlled activeValue={String(closed)}
+          onchange={v => closed = v === 'true'}/>
+      </div>
+      <div class="scroll">
+        {#each rows.filter(row => (row.state === 'closed') === closed) as row (row.threadId)}
+          {@const first = row.comments[0]}
+          {@const replies = row.comments.length - 1}
+          <button class="summary" onclick={() => select(row)}
+            onmouseenter={() => review.hover(row.threadId)} onmouseleave={() => review.hover()}
+            onfocus={() => review.hover(row.threadId)} onblur={() => review.hover()}>
+            <span class="number">{review.number(row.threadId)}</span>
+            <div class="details">
+              <Byline message={first} mine={first.author.id === props.currentUser.actorId}/>
+              {#if missing.has(row.threadId)}<span>{$translate('Repère à revoir','Anchor needs review')}</span>{/if}
+              <div class="quote">{place(row)}</div>
+              <div class="excerpt">{first.body}</div>
+              {#if replies}
+                <span class="answers"><MessageSquare size={12}/> {replies}
+                  {replies === 1 ? $translate('réponse','reply') : $translate('réponses','replies')}</span>
+              {/if}
+            </div>
+          </button>
+        {:else}
+          <p>{closed ? $translate('Aucun fil résolu.','No resolved threads.') : $translate('Aucun fil ouvert.','No open threads.')}</p>
+        {/each}
+      </div>
+      {#if review.canWrite && (review.pageOnly || pageDraft !== undefined) && !closed}
+        <div class="review-entry">
+          <CommentComposer author={props.currentUser} layout="reply" labels={props.labels} autofocus={false}
+            initialBody={pageDraft} clearOnSubmit onDraftChange={body => pageDraft = body}
+            trapFocus={false} label={pageLabel} submitLabel={$translate('Publier','Post')} onSubmit={review.submitPage}/>
+          <span>{pageLabel}</span>
+        </div>
+      {/if}
+    {/if}
+  </aside>
+{/if}
+
+<style>
+  aside {display:flex; flex-direction:column; height:100%; font-size:12px; border-left:1px solid var(--line);
+    color:var(--st-semantic-text-primary); background:var(--st-semantic-surface-raised)}
+  header {display:flex; align-items:center; justify-content:space-between; padding:5px 10px 5px 14px; min-height:42px}
+  h2 {font:600 14px/1.3 var(--st-font-display)}
+  button.summary {font-family:inherit}
+  .tabs {display:flex; align-items:center; justify-content:space-between; padding-inline:10px;
+    --st-component-tabs-tabPaddingBlock:10px; --st-component-tabs-tabPaddingInline:5px; --st-spacing-4:0px}
+  .scroll {flex:1; min-height:0; overflow:auto; overscroll-behavior:contain}
+  @media(max-width:47.999rem){
+    aside > .review-entry :global(textarea.st-review-composer__textarea) {min-height:44px}
+  }
+  button.summary {background:none; display:flex; width:100%; text-align:left; gap:10px; font-size:12px; line-height:1.5;
+    color:inherit; border:0; padding:14px; align-items:flex-start; border-bottom:1px solid var(--line); cursor:pointer}
+  button.summary:hover {background:var(--st-semantic-surface-subtle)}
+  .details {display:grid; min-width:0; gap:6px}
+  .quote {max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--muted); font-size:11px}
+  .excerpt {display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:3; line-clamp:3; overflow:hidden; overflow-wrap:anywhere}
+  .answers {display:flex; align-items:center; gap:7px; font-size:11px; font-weight:600; color:var(--ink)}
+  p {padding:12px}
+  @media(max-width:47.999rem){aside {border:0; border-top:1px solid var(--line); padding-bottom:env(safe-area-inset-bottom)}}
+</style>

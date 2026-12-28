@@ -20,8 +20,9 @@
 //     npx tsx apps/auth-idp/screen-smoke.ts
 
 import { createHash } from 'node:crypto';
+import { createServer } from 'node:http';
 
-import { chromium } from 'playwright';
+import { chromium, type Page } from 'playwright';
 
 const IDP_BASE_URL = (process.env.IDP_BASE_URL ?? 'http://localhost:8787').replace(/\/$/, '');
 const USER_ID = process.env.USER_ID ?? '';
@@ -45,17 +46,93 @@ const fail = (msg: string): never => {
 
 const codeChallenge = createHash('sha256').update(CODE_VERIFIER).digest('base64url');
 
-const buildAuthorizeUrl = (): string => {
+const buildAuthorizeUrl = (clientId = CLIENT_ID, redirectUri = REDIRECT_URI): string => {
   const u = new URL('/api/v1/auth/oauth/authorize', IDP_BASE_URL);
   u.searchParams.set('response_type', 'code');
-  u.searchParams.set('client_id', CLIENT_ID);
-  u.searchParams.set('redirect_uri', REDIRECT_URI);
+  u.searchParams.set('client_id', clientId);
+  u.searchParams.set('redirect_uri', redirectUri);
   u.searchParams.set('scope', 'openid profile email');
   u.searchParams.set('code_challenge', codeChallenge);
   u.searchParams.set('code_challenge_method', 'S256');
   u.searchParams.set('state', STATE);
   u.searchParams.set('nonce', NONCE);
   return u.toString();
+};
+
+const checkLoopbackConsent = async (page: Page): Promise<void> => {
+  const callbackPort = 33418;
+  const callbackPath = '/callback';
+  const callbackBody = 'Loopback callback reached';
+  const callback = createServer((req, res) => {
+    const path = new URL(req.url ?? '/', 'http://localhost').pathname;
+    if (req.method !== 'GET' || path !== callbackPath) {
+      res.writeHead(404).end();
+      return;
+    }
+    res.writeHead(200, { 'content-type': 'text/plain' }).end(callbackBody);
+  });
+  await new Promise<void>((resolve, reject) => {
+    callback.once('error', reject);
+    callback.listen(callbackPort, '127.0.0.1', resolve);
+  });
+  try {
+    for (const host of ['localhost', '127.0.0.1']) {
+      const clientId = `idp-screen-smoke-${host}`;
+      const callbackOrigin = `http://${host}:${callbackPort}`;
+      const refused = await page.request.get(
+        buildAuthorizeUrl(clientId, `${callbackOrigin}/unregistered`),
+        { maxRedirects: 0 },
+      );
+      if (refused.status() !== 400 || refused.headers()['location']) {
+        fail(`unregistered ${host} callback path was not rejected without a redirect`);
+      }
+      const error = await refused.json();
+      if (
+        error.error !== 'invalid_request' ||
+        error.error_description !== 'redirect_uri is not registered for this client.'
+      ) {
+        fail(`unexpected error for the unregistered ${host} callback path`);
+      }
+
+      const consent = await page.goto(buildAuthorizeUrl(clientId, `${callbackOrigin}${callbackPath}`));
+      if (!consent?.ok() || new URL(page.url()).pathname !== '/auth/oauth/consent') {
+        fail(`first ${host} authorization did not reach consent`);
+      }
+      const csp = consent?.headers()['content-security-policy'] ?? '';
+      const directives = csp.split(';').map((part) => part.trim());
+      const formAction = directives.find((part) => part.startsWith('form-action '))?.split(/\s+/);
+      if (!formAction?.includes(`http://${host}:*`)) {
+        fail(`IdP consent CSP form-action is missing HTTP ${host}`);
+      }
+      // The CI target configures this RP fixture and boots the IdP in production mode.
+      if (
+        REDIRECT_URI === 'https://ci-rp.invalid/auth/oauth/callback' &&
+        !directives.includes('upgrade-insecure-requests')
+      ) {
+        fail('production consent CSP is missing upgrade-insecure-requests');
+      }
+
+      const [decision] = await Promise.all([
+        page.waitForResponse((response) =>
+          new URL(response.url()).pathname === '/api/v1/auth/oauth/consent/decision' &&
+          response.request().method() === 'POST' && response.request().isNavigationRequest(),
+          { timeout: 5000 },
+        ),
+        page.getByRole('button', { name: /autoriser|approve/i }).click({ timeout: 5000 }),
+      ]);
+      if (decision.status() !== 302) fail(`${host} consent decision returned ${decision.status()}`);
+      // A real HTTP response and exact origin catch a blocked or HTTPS-upgraded redirect.
+      await page.waitForURL((url) => url.origin === callbackOrigin && url.pathname === callbackPath, { timeout: 5000 });
+      await page.getByText(callbackBody, { exact: true }).waitFor({ timeout: 5000 });
+      const result = new URL(page.url());
+      if (!result.searchParams.get('code') || result.searchParams.get('state') !== STATE) {
+        fail(`${host} callback did not receive an authorization code and matching state`);
+      }
+      console.log(`SCREEN-SMOKE: first consent reached the HTTP ${host} callback; unregistered path refused`);
+    }
+  } finally {
+    callback.close();
+  }
 };
 
 const main = async (): Promise<void> => {
@@ -294,8 +371,10 @@ const main = async (): Promise<void> => {
     if (userInfo.email !== TEST_EMAIL) fail(`userinfo email ${String(userInfo.email)} != ${TEST_EMAIL}`);
     console.log('SCREEN-SMOKE: /userinfo -> sub/email verified OK');
 
+    await checkLoopbackConsent(page);
+
     console.log(
-      'SCREEN-SMOKE PASS: design-system authorization_code completed via the IdP-SERVED login + consent screens',
+      'SCREEN-SMOKE PASS: design-system authorization and both HTTP loopback callbacks completed',
     );
   } finally {
     await browser.close();

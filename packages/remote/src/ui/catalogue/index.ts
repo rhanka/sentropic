@@ -1,7 +1,7 @@
+import type { ModelSettings } from '../chat/contract.ts';
 import type { CatalogueRow } from '../../catalogue/read-model.ts';
 import type { ConnStateHint } from './conn-state.ts';
 import type { StopIfIncarnation } from '../session-controls/view.ts';
-import { iconButton } from '../ds/controls.ts';
 import { defineElements } from '../ds/elements.ts';
 import { sign } from '../ds/icons.ts';
 import { localeOf, localizeTexts, setText, t } from '../i18n/text.ts';
@@ -9,7 +9,7 @@ import { action } from '../session-controls/view.ts';
 import type { RecoveryChallenge } from '../step-up/port.ts';
 import { readRecoveryChallenge } from '../step-up/port.ts';
 import { openTerminal } from '../terminal/view.ts';
-import { createXterm } from '../terminal/xterm.ts';
+import { conversationParser } from '../terminal/xterm.ts';
 import type { MountTerminal } from '../terminal/xterm.ts';
 import { hasRestrictiveLatch, isRecoveryOp, readConnStateHint, resumes, serves, stoppedHere } from './conn-state.ts';
 import type { RecoveryOp } from './conn-state.ts';
@@ -17,9 +17,13 @@ import { AUTH_CLOSE_CODES, connectBrowser, receiveWindow } from './transport.ts'
 import type { BrowserTransport, ConnectBrowser } from './transport.ts';
 import { absences } from './absence.ts';
 import { openable, statusLabels, statusSigns, statusTones } from './rows.ts';
+import { markTool } from './pane.ts';
 import { catalogueView } from './view.ts';
 import { draftBook } from '../chat/drafts.ts';
-import { sessionChat } from '../chat/session.ts';
+import type { ConversationHandle } from '../chat/contract.ts';
+import { mountShell } from '#remote-shell';
+import type { Shortcut } from '../shell/Shell.svelte.js';
+import type { ShellMount } from '#remote-shell';
 import { sessionEmptyState } from './empty.ts';
 import type { SiteConnection } from './empty.ts';
 
@@ -28,8 +32,6 @@ export const RECONNECT_DELAYS_MS = [1000, 2000, 4000, 8000, 15000] as const;
 const SEEN_DELAY_MS = 4_000;
 /** The site names the workstations it knows right after the connection. A silence as long means none. */
 export const ANNOUNCE_MS = 1_500;
-/** What the card of a request opened stays this long after the last key, and after the end of the request. */
-export const BACK_MS = 1_000;
 export type ConnectionState = 'connecting' | 'live' | 'reconnecting' | 'closed';
 
 export interface ConnectionStateDetail {
@@ -43,6 +45,8 @@ export interface ConnectionStateDetail {
 export type ConnState = ConnStateHint;
 
 export interface RemoteOptions {
+  shell?: ShellMount;
+  modelSettings?(nodeId: string, share: CatalogueRow): ModelSettings | undefined;
   fetchImpl?: typeof fetch;
   connect?: ConnectBrowser;
   terminal?: MountTerminal;
@@ -71,12 +75,11 @@ const defaultSchedule = (delayMs: number, callback: () => void) => {
 export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   const doc = root.ownerDocument;
   defineElements(doc.defaultView!);
-  const list = doc.createElement('aside');
-  list.className = 'st-appShell__navigationPanel st-navShell';
-  list.setAttribute('aria-labelledby', 'session-list-heading');
+  const shell = options.shell ?? mountShell(root);
+  const { list, nodes, body: workspace, mainPanel, conversation } = shell;
   const title = doc.createElement('h1');
   title.id = 'session-list-heading';
-  title.className = 'st-panelSection__heading st-typography--h4';
+  title.className = 'st-visually-hidden';
   setText(title, 'pane.title');
   const header = Object.assign(doc.createElement('div'), { className: 'st-navShell__header' });
   // Next to the title, on its line: a name that comes or goes moves nothing.
@@ -84,63 +87,44 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   header.append(title, station);
   const status = Object.assign(doc.createElement('p'), { className: 'st-navShell__subtitle' });
   status.setAttribute('role', 'status');
-  const mainPanel = doc.createElement('main');
-  mainPanel.className = 'st-appShell__main st-navShell__body';
-  mainPanel.id = 'main-panel';
+  // Use the shared channel controller off the page. Only the conversation mounts here.
   const detail = doc.createElement('div');
-  detail.id = 'terminal-panel';
   detail.hidden = true;
   const renew = () => { connectSocket(true, Boolean(options.autoReconnect)); };
   const reconnect = action(list, 'link.reconnect', renew);
   reconnect.hidden = true;
   const notice = Object.assign(doc.createElement('div'), { className: 'st-filterBar' });
   notice.append(status, reconnect);
-  list.append(header, notice);
-  const nodes = list.appendChild(doc.createElement('div'));
-  nodes.className = 'remote-pane';
+  list.prepend(header, notice);
   const empty = sessionEmptyState(doc);
   const bar = Object.assign(doc.createElement('div'), { slot: 'header-actions', className: 'st-filterBar', hidden: true });
   const caption = doc.createElement('strong');
-  const toolbar = Object.assign(doc.createElement('div'), { className: 'st-filterBar' });
-  // The one place that says the state of the open session, whatever is shown under it.
-  const feedback = doc.createElement('small');
-  feedback.setAttribute('role', 'status');
-  const clock = doc.createElement('small');
-  const work = Object.assign(doc.createElement('div'), { className: 'remote-work' });
-  const said = Object.assign(doc.createElement('div'), { className: 'remote-state' });
-  said.append(work, feedback, ' ', clock);
+  const subject = doc.createElement('span');
+  const work = Object.assign(doc.createElement('span'), { className: 'remote-work' });
   const about = Object.assign(doc.createElement('div'), { className: 'remote-name' });
-  about.append(caption, said);
-  const conversation = Object.assign(doc.createElement('section'), { id: 'conversation', hidden: true });
-  const tabs = Object.assign(doc.createElement('div'), { className: 'st-contentSwitcher st-contentSwitcher--lg remote-tabs' });
-  tabs.setAttribute('role', 'group');
-  mainPanel.append(empty.panel, bar, conversation, detail);
-  const workspace = Object.assign(doc.createElement('st-chat-code-workspace'), {
+  about.append(caption, subject, work);
+  mainPanel.prepend(empty.panel, bar);
+  Object.assign(workspace, {
     layout: 'embedded', controlled: true, mainId: mainPanel.id, compactBreakpoint: 768, className: 'st-appShell__body',
   });
   list.slot = 'side-pane';
   empty.panel.slot = 'empty';
-  detail.slot = 'terminal';
-  workspace.append(list, mainPanel);
-  root.classList.add('st-appShell__body');
-  root.replaceChildren(workspace);
 
   let connection: BrowserTransport | undefined;
   // The recoveries asked for on this connection and not answered yet, oldest first.
   let recoveryAsked: string[] = [];
   let active: ReturnType<typeof openTerminal> | undefined;
-  let chat: ReturnType<typeof sessionChat> | undefined;
+  let chat: ConversationHandle | undefined;
   let available = false;
   let pending = 0;
-  let pane: 'conversation' | 'terminal' | undefined;
-  // The person did something in the terminal before any conversation was known: it stays on screen.
-  let kept = false;
   let drawer = false;
-  // The card of a request opened the terminal, and the person did nothing there but answer.
-  let visit: 'opened' | 'answered' | undefined;
-  let homeward: ReturnType<typeof setTimeout> | undefined;
+  let collapsed = false;
+  let phoneClosed = false;
+  let lastTarget: Shortcut = 'portfolios';
+  let opener: HTMLElement | undefined;
   // The open session left the list. The list names it, until the person opens one.
   let left: { readonly nodeId: string; readonly sid: string; readonly name: string } | undefined;
+  let autoSelect = true;
   let activeRow: { row: CatalogueRow; ch: number; nodeId: string; sid: string } | undefined;
   // Latest validated `conn.state` hint of the live connection (display hint only), and what the page goes by.
   let siteState: ConnState | undefined;
@@ -165,7 +149,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   };
   const win = doc.defaultView;
   const schedule = options.schedule ?? defaultSchedule;
-  const catalogue = catalogueView(nodes, open);
+  const catalogue = catalogueView(nodes, open, shell);
   /** The workstation of the open session, and under no name the one that is missed when none is there. */
   const absent = absences(() => syncPane());
   const absence = (nodeId: string) => catalogue.announced ? absent.told(nodeId) : undefined;
@@ -202,120 +186,68 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     else if (ready) setText(status, 'sessions.loading');
     notice.classList.toggle('st-navShell__body', status.textContent !== '');
     station.textContent = station.title = catalogue.station;
-    list.hidden = Boolean(active) && !isWide() && !drawer;
+    if (isWide() && drawer) {
+      drawer = false;
+      catalogue.resetSearch();
+    }
+    list.hidden = isWide() ? collapsed : (Boolean(active) || phoneClosed) && !drawer;
+    workspace.dataset.rail = String(isWide() && collapsed);
+    workspace.dataset.drawer = String(drawer);
+    workspace.dataset.listHidden = String(list.hidden);
+    shell.navigate({
+      rail: isWide() && collapsed, drawer, show: showPane, close: hidePane,
+      portfolios: t(doc, 'pane.navigation'), activity: t(doc, 'pane.decisions'), search: t(doc, 'pane.search'),
+      waiting: catalogue.needsAnswer ? t(doc, 'work.waiting') : undefined,
+    });
     bar.hidden = !active;
-    const dual = isWide() && (win?.innerWidth ?? 0) >= 1200;
-    const current = pane ?? (available ? 'conversation' : 'terminal');
-    conversation.hidden = !active || (!dual && current === 'terminal');
-    detail.hidden = !active || (current === 'conversation' && (!dual || pane !== undefined));
-    mainPanel.dataset.split = String(!detail.hidden && !conversation.hidden);
+    conversation.hidden = !active;
     mainPanel.inert = drawer && !isWide();
-    sessions.root.hidden = isWide();
-    dismiss.hidden = !drawer || isWide();
-    tabs.hidden = dual;
-    toggle.hidden = !dual;
+    header.hidden = !station.textContent || drawer;
     const session = catalogue.current();
-    const state = active?.snapshot();
-    const quietChat = detail.hidden && available && hint?.controlFromSiteSession === true && serves(hint);
-    for (const { view, tab } of views) {
-      tab.setAttribute('aria-pressed', String(view === current));
-      tab.classList.toggle('st-contentSwitcher__option--selected', view === current);
-    }
-    setText(toggle, detail.hidden ? 'pane.terminal' : 'pane.hideTerminal');
-    // Above the conversation, what the session does, as long as its terminal says nothing but who has control.
-    const doing = detail.hidden && state?.resting && session?.state !== 'unknown' ? session?.state : undefined;
+    const doing = session?.state;
     const label = doing ? statusLabels(doc)[doing] : '';
-    // The sign of a session at work moves: it is drawn once.
-    if (work.textContent !== label) {
-      work.replaceChildren(...doing ? [sign(doc, statusTones[doing], statusSigns[doing]), Object.assign(doc.createElement('span'), { textContent: label })] : []);
+    if (work.firstElementChild?.getAttribute('aria-label') !== label) {
+      work.replaceChildren(...doing ? [sign(doc, statusTones[doing], statusSigns[doing], label)] : []);
     }
-    feedback.classList.toggle('st-visually-hidden', doing !== undefined && !quietChat);
-    // Beside its conversation a phone shows only the ways out of this bar. Here they are all of its buttons.
-    const terminalOnly = state?.mapped && conversation.hidden && chat?.none;
-    const came = kept && available && conversation.hidden;
-    const words = [(!quietChat || !state?.resting) && state?.status, terminalOnly && t(doc, 'pane.terminalOnly'),
-      came && t(doc, 'pane.chatReady'), !quietChat && pending && t(doc, 'pane.pending', { count: pending })].filter(Boolean).join(' · ');
-    if (feedback.textContent !== words) feedback.textContent = words;
-    caption.textContent = caption.title = session?.title ?? '';
+    caption.textContent = session?.name ?? '';
+    subject.textContent = session?.subject ? ' · ' + session.subject : '';
+    about.title = caption.textContent + subject.textContent;
+    markTool(about, session?.agent);
     active?.renamed();
-    Object.assign(workspace, { activeId: activeRow && 'view-' + activeRow.ch, sessionActionDisabled: !state?.canAcquire && !state?.canRelease,
-      sessionActionLabel: t(doc, state?.epoch && !state.unsure ? 'control.release' : state?.take ?? 'control.take'), activePane: current, terminalOpen: !detail.hidden, sidePaneOpen: !list.hidden,
-      pendingCount: pending, locale: localeOf(doc), title: caption.textContent });
+    Object.assign(workspace, { activePane: 'conversation', sidePaneOpen: !list.hidden,
+      pendingCount: pending, locale: localeOf(doc), title: about.title });
     active?.visibilityChanged();
   };
-  function intent(type: string, detail: object) {
-    workspace.dispatchEvent(new doc.defaultView!.CustomEvent(type, { detail, bubbles: true, composed: true }));
+  function showPane(target: Shortcut) {
+    lastTarget = target;
+    if (!drawer) opener = doc.activeElement as HTMLElement;
+    if (!isWide() && !drawer) catalogue.resetSearch();
+    shell.header()?.closeMenus();
+    if (isWide()) collapsed = false;
+    else drawer = true;
+    syncPane();
+    const row = activeRow;
+    if (target !== 'portfolios' || !row) { void shell.focusSection(target); return; }
+    // The drawer and section can each schedule initial focus. Restore the active row last.
+    const focus = () => {
+      if (activeRow === row && !list.hidden && lastTarget === target) catalogue.focus(row.nodeId, row.sid);
+    };
+    focus();
+    void shell.focusSection(target)?.then(focus);
   }
-  /**
-   * What the card of a request opened closes once it has its answer. Not at once: the person sees that it was taken,
-   * and a finger that goes on tapping keys meets no button of the conversation.
-   */
-  function turnBack(again = false) {
-    const done = visit === 'answered' && chat?.settled && !active?.snapshot().unsure;
-    if (again || !done) { clearTimeout(homeward); homeward = undefined; }
-    if (done) homeward ??= setTimeout(() => {
-      const held = detail.contains(doc.activeElement);
-      intent('st-pane-change', { pane: 'terminal', open: false });
-      if (held) chat?.read();
-    }, BACK_MS);
+
+  function hidePane() {
+    if (isWide()) collapsed = true;
+    else phoneClosed = true;
+    drawer = false;
+    catalogue.resetSearch();
+    syncPane();
+    if (isWide()) shell.returnToRail(lastTarget);
+    else if (opener?.isConnected && !opener.closest('[hidden]')) opener.focus();
+    else shell.chrome.querySelector<HTMLButtonElement>('[aria-haspopup=dialog]')?.focus();
+    opener = undefined;
   }
-  /** Whoever began something in the terminal goes on there: a conversation that is known later says so, and takes nothing away. */
-  function stay() {
-    if (!active || available || pane) return;
-    pane = 'terminal';
-    kept = true;
-  }
-  for (const sign of ['pointerdown', 'wheel', 'keydown', 'input', 'click']) detail.addEventListener(sign, stay, { capture: true, passive: true });
-  const sessions = iconButton(bar, 'back', 'sessions.back', () => intent('st-pane-change', { pane: 'sessions', open: true }));
-  sessions.root.classList.add('remote-back');
-  const dismiss = action(header, 'sessions.close', () => intent('st-pane-change', { pane: 'sessions', open: false }), 'ghost');
-  const views = (['conversation', 'terminal'] as const).map((view) => {
-    const tab = Object.assign(doc.createElement('button'), { type: 'button', className: 'st-contentSwitcher__option' });
-    setText(tab, `pane.${view}`);
-    tab.setAttribute('aria-controls', view === 'terminal' ? detail.id : conversation.id);
-    tab.addEventListener('click', () => intent('st-pane-change', { pane: view, open: true }));
-    tabs.append(tab);
-    return { view, tab };
-  });
-  // Where both have their place side by side, only the terminal comes and goes.
-  const toggle = action(bar, 'pane.hideTerminal', () => intent('st-pane-change', { pane: 'terminal', open: detail.hidden }));
-  toggle.setAttribute('aria-controls', detail.id);
-  // The name and the state each have their line, also while they say nothing: the buttons under them stay under the finger.
-  bar.append(sessions.root, about, tabs, toolbar, toggle, empty.guide);
-  workspace.addEventListener('st-pane-change', event => {
-    const change = (event as CustomEvent).detail;
-    if (!active || typeof change?.open !== 'boolean') return;
-    visit = undefined;
-    turnBack();
-    if (change.pane === 'sessions') {
-      drawer = change.open;
-      syncPane();
-      (drawer ? list.querySelector<HTMLElement>('[aria-current]') ?? dismiss : sessions.button).focus();
-    } else if (change.pane === 'terminal' || change.pane === 'conversation') {
-      const show = change.pane === 'terminal' ? change.open : !change.open;
-      kept = false;
-      const opensBesideChat = isWide() && (win?.innerWidth ?? 0) >= 1200;
-      pane = show ? opensBesideChat ? undefined : 'terminal' : 'conversation';
-      syncPane();
-    }
-  });
-  workspace.addEventListener('st-session-action', event => {
-    const { id, action } = (event as CustomEvent).detail ?? {};
-    if (!id || id !== (workspace as HTMLElement & { activeId?: string }).activeId) return;
-    if (action === 'take') { stay(); active?.acquire(); }
-    if (action === 'release') active?.release();
-  });
-  list.addEventListener('keydown', event => {
-    if (!drawer || isWide()) return;
-    if (event.key === 'Escape') { drawer = false; syncPane(); sessions.button.focus(); }
-    if (event.key !== 'Tab') return;
-    const stops = [...list.querySelectorAll<HTMLElement>('button, [tabindex]')]
-      .filter(el => el.tabIndex >= 0 && !el.matches(':disabled') && el.getClientRects().length);
-    if (doc.activeElement === (event.shiftKey ? stops[0] : stops.at(-1))) {
-      event.preventDefault();
-      (event.shiftKey ? stops.at(-1) : stops[0])?.focus();
-    }
-  });
+  bar.append(about, empty.guide);
   wideQuery?.addEventListener('change', syncPane);
   win?.addEventListener('resize', syncPane);
   // Back on this page or on the network: do not sit out the rest of the wait. This try can come before the network answers,
@@ -341,77 +273,65 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     // A terminal that closed says to open it again from here. While everything is stopped, its row only leads back to it.
     const back = activeRow?.nodeId === nodeId && activeRow.sid === row.sid && (stopped || (!now?.ended && !now?.refused));
     if (!back && (!ready || stopped || !row.operable || row.excluded || row.instanceStatus === 'revoked')) return;
-    drawer = false;
+    if (drawer) catalogue.resetSearch();
+    drawer = phoneClosed = false;
     syncPane();
-    if (back) { sessions.button.focus(); return; }
+    if (back) {
+      if (opener?.isConnected && !isWide()) opener.focus();
+      else chat?.read();
+      opener = undefined;
+      return;
+    }
     left = undefined;
     const ch = nextChannel++;
     if (active) closeTerminal();
     const current = activeRow = { row, ch, nodeId, sid: row.sid };
     catalogue.setActive({ nodeId, row });
     const draft = drafts.of(nodeId, row);
-    detail.hidden = false;
     active = openTerminal(detail, {
       ch, nodeId, sid: row.sid, title: () => catalogue.current()?.title ?? '', send, draft: draft.terminal,
       nextChannel: () => current.ch = nextChannel++,
-      terminal: options.terminal ?? createXterm, stopIfIncarnation: options.stopIfIncarnation,
-      close: closeTerminal, reconnect: renew, clock, forget: () => drafts.forget(nodeId, row.sid),
+      terminal: options.terminal ?? conversationParser, stopIfIncarnation: options.stopIfIncarnation,
+      close: closeTerminal, reconnect: renew, forget: () => drafts.forget(nodeId, row.sid),
       reopen: () => open(nodeId, catalogue.row(nodeId, row.sid) ?? row),
-      getConnState: () => lastConnState, away: () => catalogue.away(nodeId), toolbar,
+      getConnState: () => lastConnState, away: () => catalogue.away(nodeId),
       absence: () => absence(nodeId),
-      sessionAction(action) {
-        if (activeRow !== current || drawer) return;
-        intent('st-session-action', { id: (workspace as HTMLElement & { activeId?: string }).activeId, action });
-      },
       focusChat() {
         if (!conversation.hidden && available) chat?.focus();
       },
       questions: () => chat?.questions,
-      acted(answer) {
-        if (visit) visit = answer ? 'answered' : undefined;
-        turnBack(true);
-      },
     });
-    chat = sessionChat(conversation, {
+    chat = shell.openConversation({
       terminal: active, sid: row.sid, fetcher: options.fetchImpl ?? globalThis.fetch.bind(globalThis), draft: draft.conversation,
+      metadata: () => {
+        const session = catalogue.current();
+        return { title: session?.title, model: session?.model, settings: options.modelSettings?.(nodeId, row) };
+      },
       agent: () => catalogue.current()?.agent ?? '',
       waiting: () => catalogue.current()?.state === 'waiting',
-      answer() {
-        if (activeRow !== current) return;
-        const opens = detail.hidden;
-        intent('st-pane-change', { pane: 'terminal', open: true });
-        active?.answer();
-        if (opens) visit = 'opened';
-      },
       panes(supported, count) {
         available = supported;
         pending = count;
         catalogue.setRequests(count);
         syncPane();
-        turnBack();
       },
     });
     syncPane();
-    (isWide() ? toolbar.querySelector('button') : sessions.button)?.focus();
+    chat.read();
     active.start();
   }
 
   function closeTerminal() {
     const row = activeRow;
     activeRow = undefined;
-    chat?.dispose();
+    if (chat) shell.closeConversation();
     chat = undefined;
-    pane = undefined;
-    available = drawer = kept = false;
+    available = drawer = phoneClosed = false;
     pending = 0;
-    visit = undefined;
-    turnBack();
-    toolbar.replaceChildren();
     if (ready) active?.release();
     active?.dispose();
     active = undefined;
     catalogue.setActive(undefined);
-    detail.hidden = true;
     syncPane();
     if (ready && row) send({ t: 'term.close', ch: row.ch, sid: row.sid });
     if (row && !catalogue.focus(row.nodeId, row.sid)) title.focus();
@@ -498,6 +418,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     syncPane();
     // Every hint re-evaluates the write controls (grant held / lease expiry).
     active?.hintUpdated();
+    if (stopped) { autoSelect = false; catalogue.forgetSelection(); }
     if (stopped) active?.restrict('killed');
     else if (hint.latches.quarantined) active?.restrict('node-quarantined');
     if (hasRestrictiveLatch(hint.latches)) {
@@ -590,13 +511,17 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
                 if (!currentRow || !openable(currentRow) ||
                     currentRow.generation !== row.generation || currentRow.incarnation !== row.incarnation ||
                     currentRow.shareRevision !== row.shareRevision) {
-                  left = { nodeId: frame.nodeId, sid: activeRow.sid, name: caption.textContent! };
+                  left = { nodeId: frame.nodeId, sid: activeRow.sid, name: about.title };
                   drafts.forget(frame.nodeId, activeRow.sid);
                   closeTerminal();
                 } else active?.back();
                 chat?.changed();
               }
               syncPane();
+              if (autoSelect && !activeRow && !drawer && !left && !options.stopping?.() && (!lastConnState || serves(lastConnState))) {
+                const preferred = catalogue.preferred();
+                if (preferred) open(preferred.nodeId, preferred.row);
+              }
             }
             credit.consumed(bytes);
           } else {
@@ -610,7 +535,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     }
   }
 
-  function switchTenant() { connectSocket(true, false); }
+  function switchTenant() { autoSelect = true; catalogue.forgetSelection(); connectSocket(true, false); }
 
   title.tabIndex = -1;
   switchTenant();
@@ -622,6 +547,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     // This answer took a longer way than the list of the workstations: without one now, there is none.
     setSiteConnection(site: Partial<SiteConnection>) { empty.setSiteConnection(site); settle(); },
     localize() {
+      shell.localize();
       catalogue.localize();
       active?.localize();
       localizeTexts(root);
@@ -650,7 +576,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
       retireConnection();
       catalogue.dispose();
       options.onConnectionState?.('closed');
-      root.replaceChildren();
+      if (!options.shell) shell.dispose();
     },
   };
 }

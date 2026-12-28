@@ -8,8 +8,8 @@ import type { SiteActor } from '../ports.ts';
 import { largeBodyBytes, maxEditedOtherBytes, maxEditedTextBytes } from '../body-admission.ts';
 import type { createPagesArtifactApplication } from './artifact-application.ts';
 import { deleteConfirmationPath } from './delete-confirmation.ts';
-import type { PagesComments } from '../comments/comments.ts';
-import { COMMENTS_LIST_TOOL_NAME, commentsListTool, runCommentsList } from './comments-tool.ts';
+import { COMMENTS_LIST_TOOL_NAME, commentsListTool, commentsWriteTools, runCommentsList, runCommentsWrite,
+  type ArtifactComments, type CommentsWriteToolName } from './comments-tool.ts';
 import { verifyPagesMcpActor } from './mcp-auth.ts';
 
 const uuid = '[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}';
@@ -41,8 +41,6 @@ const pathIsStaged = (cause: unknown) => cause instanceof Error && 'code' in cau
   'constraint' in cause && cause.constraint === 'staged_files_artifact_id_path_key';
 const scopeFor = (name: ArtifactsToolName) => ARTIFACTS_TOOL_DEFINITIONS[name].mutability === 'read-only' ? readScope : writeScope;
 
-type CommentsReader = Pick<PagesComments<SiteActor>, 'enabled' | 'listArtifactComments'>;
-
 /** What a call asks of the stored files. Only this stays in the heap while the call waits: its JSON is parsed again after. */
 type StorageNeed = { edits: boolean; uploadId?: string; artifactId?: string; releaseId?: string };
 const text = (value: unknown) => typeof value === 'string' ? value : undefined;
@@ -63,7 +61,7 @@ function storageNeed(name: unknown, input: unknown): StorageNeed | undefined {
 }
 
 export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = false, browserUpload = false,
-  mcpAuth: McpAuth | null = null, comments: CommentsReader | null = null) {
+  mcpAuth: McpAuth | null = null, comments: ArtifactComments | null = null) {
   const uploadPageEnabled = (name: ArtifactsToolName) => browserUpload || name !== 'artifacts_create_upload_page';
   const allowedDuringCutover = (name: ArtifactsToolName) =>
     scopeFor(name) === readScope && name !== 'artifacts_lookup_people';
@@ -75,9 +73,9 @@ export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = fa
     } }] as const;
   }));
 
-  // Pages-local tool: read-only, so it stays available during the read-only cutover.
-  const mcpTools = new Map<string, { name: string }>([...tools, [COMMENTS_LIST_TOOL_NAME, commentsListTool]]);
-  const mcpTool = (name: string) => name === COMMENTS_LIST_TOOL_NAME;
+  // Pages-local tools. The list is read-only, so it stays available during the read-only cutover; the others do not.
+  const commentTools = new Map<string, { name: string }>([commentsListTool, ...commentsWriteTools].map((tool) => [tool.name, tool]));
+  const commentScope = (name: string) => name === COMMENTS_LIST_TOOL_NAME ? readScope : writeScope;
 
   // The place for large bodies also covers bytes read from the storage. A call whose files are known to
   // be small does without it, so that it never waits: a small staged file, a revert to a small release or
@@ -153,21 +151,24 @@ export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = fa
         protocolVersions.includes(args.protocolVersion) ? args.protocolVersion : protocolVersions[0],
       capabilities: { tools: {} }, serverInfo: { name: 'pages', version: manifest.version } });
       case 'ping': return reply({});
-      case 'tools/list': return reply({ tools: [...mcpTools.values()].filter(({ name }) => mcpTool(name) ? actor.scopes.includes(readScope) :
+      case 'tools/list': return reply({ tools: [...tools.values(), ...commentTools.values()].filter(({ name }) => commentTools.has(name) ?
+        actor.scopes.includes(commentScope(name)) && (!readOnly || commentScope(name) === readScope) :
         actor.scopes.includes(scopeFor(name as ArtifactsToolName)) && (!readOnly || allowedDuringCutover(name as ArtifactsToolName)) &&
         uploadPageEnabled(name as ArtifactsToolName)) });
       case 'tools/call': {
-        if (args.name === COMMENTS_LIST_TOOL_NAME) {
-          if (!actor.scopes.includes(readScope)) {
+        if (typeof args.name === 'string' && commentTools.has(args.name)) {
+          const scope = commentScope(args.name);
+          if (!actor.scopes.includes(scope)) {
             if (mcpAuth) {
               return mcpAuth.challenge(new McpAuthError(403, 'insufficient_scope',
-                `Missing required scope: ${readScope}.`, { requiredScopes: [readScope] }));
+                `Missing required scope: ${scope}.`, { requiredScopes: [scope] }));
             }
             return error(403, 'insufficient_scope');
           }
-          const outcome = await runCommentsList(args.arguments ?? {}, actor, {
-            get: (artifactId) => host.invoke('artifacts_get', { artifactId }, actor), comments,
-          });
+          if (readOnly && scope === writeScope) return error(503, 'pages_read_only');
+          const deps = { get: (artifactId: string) => host.invoke('artifacts_get', { artifactId }, actor), comments, signal: request.signal };
+          const outcome = await (args.name === COMMENTS_LIST_TOOL_NAME ? runCommentsList(args.arguments ?? {}, actor, deps)
+            : runCommentsWrite(args.name as CommentsWriteToolName, args.arguments ?? {}, actor, deps));
           return reply({ isError: !outcome.ok, structuredContent: outcome.body,
             content: [{ type: 'text', text: JSON.stringify(outcome.body) }] });
         }

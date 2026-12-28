@@ -1,6 +1,6 @@
 // CP1a: host InjectedPgDriver over pg. Serializable transactions with a
 // deadline, session release, and an uncertain commit kept as such.
-import { createRequire } from 'node:module';
+import postgres from 'pg';
 import type { InjectedPgDriver, PgSession, SqlResult, SqlStatement } from '@sentropic/cluster-mesh/storage/postgres';
 
 export interface CommentsPgClient {
@@ -13,6 +13,15 @@ export interface CommentsPgPool {
   connect(): Promise<CommentsPgClient>;
   query(text: string, values?: readonly unknown[]): Promise<SqlResult>;
   end(): Promise<void>;
+}
+
+/**
+ * `condition` is the word of the store for it: a read is made again, and the log says why. No `code`: with one, a COMMIT
+ * that ends too late would no longer be reported as an unknown outcome (below).
+ */
+class DeadlineExpiredError extends Error {
+  readonly condition = 'timeout';
+  constructor() { super('Pages comments transaction deadline expired'); }
 }
 
 export const createDriverWithPool = (pool: CommentsPgPool, openControl?: () => CommentsPgPool): InjectedPgDriver => ({
@@ -29,14 +38,14 @@ export const createDriverWithPool = (pool: CommentsPgPool, openControl?: () => C
     try {
       await client.query(`BEGIN ISOLATION LEVEL SERIALIZABLE ${options.readOnly ? 'READ ONLY' : 'READ WRITE'}`);
       const session: PgSession = { execute: (statement: SqlStatement) => {
-        if (expired) throw new Error('Pages comments transaction deadline expired');
+        if (expired) throw new DeadlineExpiredError();
         return client.query(statement.text, statement.values);
       } };
       const result = await operation(session);
-      if (expired) throw new Error('Pages comments transaction deadline expired');
+      if (expired) throw new DeadlineExpiredError();
       phase = 'commit';
       await client.query('COMMIT');
-      if (expired) throw new Error('Pages comments transaction deadline expired');
+      if (expired) throw new DeadlineExpiredError();
       return result;
     } catch (error) {
       try { await cancellation; } finally { await client.query('ROLLBACK').catch(() => undefined); }
@@ -52,7 +61,7 @@ export const createCommentsPgDriver = (connectionString: string | undefined = pr
   withAdvisoryLock<T>(key: string, run: () => Promise<T>): Promise<T>;
 } => {
   if (!connectionString) throw new Error('DATABASE_URL is required');
-  const pg = createRequire(import.meta.url)('pg') as { Pool: new (options: unknown) => CommentsPgPool & {
+  const pg = postgres as unknown as { Pool: new (options: unknown) => CommentsPgPool & {
     on(event: 'error', listener: () => void): void;
     on(event: 'connect', listener: (client: { on(event: 'error', listener: () => void): void }) => void): void;
   } };

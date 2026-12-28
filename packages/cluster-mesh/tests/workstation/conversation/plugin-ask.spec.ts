@@ -133,7 +133,7 @@ it.each(['answered', 'abort', 'step', 'withdrawal'])('retires a stalled replay o
     if (why === 'answered') h.state('busy');
     if (why === 'abort') h.abort();
     if (why === 'step') await h.run([tool], undefined, 'end');
-    if (why === 'withdrawal') unlinkSync(h.file('want'));
+    if (why === 'withdrawal') h.detach();
   } finally { release(); }
   await h.advance(0);
   await h.advance(1000);
@@ -174,7 +174,7 @@ it('drops the finished file when the lease expires and restores it only under a 
   expect(h.read().text).toBe('Waiting');
   const calls = h.calls.length;
   await h.advance(10_001);
-  expect(readdirSync(h.dir)).toEqual([SESSION + '.want']);
+  expect(readdirSync(h.dir)).toEqual([SESSION + '.lease', SESSION + '.want']);
   writeFileSync(h.file('want'), 'x');
   await h.advance(1000);
   expect(h.calls.slice(calls)).not.toContain('write');
@@ -236,7 +236,7 @@ it('checks the request for notices again between writing the part and publishing
   await h.advance(0);
   expect(h.calls).toContain('write');
   expect(h.calls).not.toContain('rename');
-  expect(readdirSync(h.dir)).toEqual([SESSION + '.want']);
+  expect(readdirSync(h.dir)).toEqual([SESSION + '.lease', SESSION + '.want']);
   await h.advance(1000);
   expect(h.calls.filter(call => call === 'write')).toHaveLength(1);
 });
@@ -290,7 +290,7 @@ it('returns the exact dispatch before touching any field or API, even on every f
   release();
   await h.advance(0);
   expect(h.calls).not.toContain('rename');
-  expect(readdirSync(h.dir)).toEqual([SESSION + '.want']);
+  expect(readdirSync(h.dir)).toEqual([SESSION + '.lease', SESSION + '.want']);
 });
 
 it.each(['request', 'state'])('publishes once asked, with %s first, refreshes and removes on exit', async first => {
@@ -383,7 +383,7 @@ it('rejects a linked destination, an oversized request and a withdrawal during r
   await h.advance(0);
   expect(h.calls).not.toContain('write');
   h.state('busy');
-  h.afterRename(() => unlinkSync(h.file('want')));
+  h.afterRename(h.detach);
   h.state();
   h.permission();
   await h.advance(0);

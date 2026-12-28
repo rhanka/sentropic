@@ -1,3 +1,5 @@
+import { constructPages, pagesOrigin, type OnClose, type PagesConfig, type PagesLifecycle } from '../handler.ts';
+import { databaseUrl, endpoint as validateEndpoint, limit } from '../validation.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, createHmac, randomUUID } from 'node:crypto';
 import { S3Client } from '@aws-sdk/client-s3';
@@ -30,7 +32,7 @@ import { RequestError } from '../router.ts';
 import { createPagesArtifactApplication } from './artifact-application.ts';
 import { approvedImportQuery, approvedV0Import } from './cutover.ts';
 import type { PagesModerationOptions } from './moderation.ts';
-import type { PagesReaderOptions } from './reader.ts';
+import { MissingBlobError, type PagesReaderOptions } from './reader.ts';
 import { createPagesManagementUnit, finalizeClient, principalOf, transaction } from './sharing.ts';
 
 export type PagesArtifactsReaderHost = PagesReaderOptions & PagesModerationOptions & {
@@ -75,7 +77,7 @@ const refusal = { allowed: false, reason: 'denied',
 
 export function pagesArtifactsMode(value = 'legacy') {
   if (value === 'legacy' || value === 'off' || value === 'readonly' || value === 'on') return value;
-  throw new Error('PAGES_ARTIFACTS must be legacy, off, readonly or on');
+  throw new Error('PAGES_ARTIFACTS');
 }
 
 export const artifactStorageEnv = {
@@ -101,33 +103,41 @@ export function pagesBrowserUploadEnabled(value: string | undefined, limits?: Pa
   return value === 'on' && pagesBrowserUploadCapable(limits);
 }
 
+/**
+ * The connections of the S3 client that serves published files. `requestTimeout` ends when S3 answers with
+ * its headers (@smithy/node-http-handler 4.14.2), so it never cuts a body that waits for a slow reader. A
+ * `socketTimeout` would: it stays off, and the inactivity guard of the download (stream.ts) closes the
+ * connection. 50 connections is the default of the SDK, written down: ten more than the places of stream.ts,
+ * for the connections that are closing.
+ */
+export const readerRequestHandler = (requestTimeout = 5000) => ({
+  connectionTimeout: 3000, requestTimeout, throwOnRequestTimeout: true, socketTimeout: 0,
+  httpAgent: { maxSockets: 50 }, httpsAgent: { maxSockets: 50 },
+});
+
 export function openPagesArtifacts(env: Record<string, string | undefined>, log: (message: string) => void = console.error) {
-  const mode = pagesArtifactsMode(env.PAGES_ARTIFACTS);
+  const options = parseArtifactOptions(env);
+  return options && createPagesArtifacts(options, log);
+}
+
+export function parseArtifactOptions(env: Record<string, string | undefined>, mode = pagesArtifactsMode(env.PAGES_ARTIFACTS),
+  config?: PagesConfig) {
   if (mode === 'off' || mode === 'legacy') return;
   const browserUpload = pagesBrowserUploadEnabled(env.PAGES_ARTIFACTS_BROWSER_UPLOAD);
   const required = (name: string) => {
     const value = env[name];
-    if (!value) throw new Error(`${name} is required for Pages Artifacts`);
+    if (!value) throw new Error(name);
     return value;
   };
-  const limit = (name: string, fallback: number) => {
-    const value = Number(env[name] ?? fallback);
-    if (!Number.isSafeInteger(value) || value < 1) throw new Error(`${name} must be a positive integer`);
-    return value;
-  };
-  const site = required('PUBLIC_URL');
-  if (site !== 'https://pages.sent-tech.ca' && site !== 'https://preprod.pages.sent-tech.ca') {
-    throw new Error('Invalid Pages Artifacts tier');
-  }
+  const site = config?.origin ?? pagesOrigin(env.PUBLIC_URL);
   const storageScopeId = site === 'https://pages.sent-tech.ca' ? 'pages-prod' : 'pages-preprod';
-  const rawBase = new URL(site).hostname;
-  const issuer = required('OIDC_ISSUER').replace(/\/$/, '');
-  const maxPages = limit('PAGES_MAX_PAGES_PER_USER', 50);
-  const uploadAttempts = limit('PAGES_UPLOAD_ATTEMPTS_PER_HOUR', 20);
-  const lookups = limit('PAGES_LOOKUP_ATTEMPTS_PER_HOUR', 30);
-  const connectionString = required('DATABASE_URL');
-  const importApproval = approvedV0Import(env);
-  if (!importApproval) throw new Error('Valid PAGES_V0_IMPORT_DIGEST and PAGES_V0_IMPORT_COMPLETION_ID are required');
+  const rawBase = config?.host ?? new URL(site).hostname;
+  const issuer = (config?.oidcIssuer ?? required('OIDC_ISSUER')).replace(/\/$/, '');
+  const maxPages = limit('PAGES_MAX_PAGES_PER_USER', env.PAGES_MAX_PAGES_PER_USER, 50);
+  const uploadAttempts = limit('PAGES_UPLOAD_ATTEMPTS_PER_HOUR', env.PAGES_UPLOAD_ATTEMPTS_PER_HOUR, 20);
+  const lookups = limit('PAGES_LOOKUP_ATTEMPTS_PER_HOUR', env.PAGES_LOOKUP_ATTEMPTS_PER_HOUR, 30);
+  const connectionString = databaseUrl('DATABASE_URL', required('DATABASE_URL'));
+  const importApproval = approvedV0Import(env, true)!;
   const approvalParams = [storageScopeId, policyRevision, importApproval.digest, importApproval.completionId];
   const endpoint = required(artifactStorageEnv.endpoint);
   const cookieSecret = createHmac('sha256', required('READER_TICKET_HMAC_KEY')).update('pages-artifact-upload/v1').digest();
@@ -135,20 +145,37 @@ export function openPagesArtifacts(env: Record<string, string | undefined>, log:
   const bucket = required(artifactStorageEnv.bucket);
   const writerCredentials = { accessKeyId: required(artifactStorageEnv.writerKey), secretAccessKey: required(artifactStorageEnv.writerSecret) };
   const readerCredentials = { accessKeyId: required(artifactStorageEnv.readerKey), secretAccessKey: required(artifactStorageEnv.readerSecret) };
+  validateEndpoint(artifactStorageEnv.endpoint, endpoint, 's3');
+  return { mode, browserUpload, site, storageScopeId, rawBase, issuer, maxPages, uploadAttempts, lookups,
+    connectionString, importApproval, approvalParams, endpoint, cookieSecret, region, bucket, writerCredentials, readerCredentials } as const;
+}
+
+type ArtifactOptions = NonNullable<ReturnType<typeof parseArtifactOptions>>;
+
+export function createPagesArtifacts(options: ArtifactOptions, log: (line: string) => void) {
+  return constructPages((onClose, shutdown) => buildArtifacts(options, log, onClose, shutdown));
+}
+
+function buildArtifacts(options: ArtifactOptions, log: (line: string) => void, onClose: OnClose, shutdown: PagesLifecycle) {
+  const { mode, browserUpload, site, storageScopeId, rawBase, issuer, maxPages, uploadAttempts, lookups,
+    connectionString, approvalParams, endpoint, cookieSecret, region, bucket, writerCredentials, readerCredentials } = options;
   const s3Config = { endpoint, region, forcePathStyle: true,
     requestHandler: { connectionTimeout: 3000, requestTimeout: 5000, throwOnRequestTimeout: true },
     requestChecksumCalculation: 'WHEN_REQUIRED', responseChecksumValidation: 'WHEN_REQUIRED' } as const;
-  const writer = new S3Client({ ...s3Config, credentials: writerCredentials });
-  const reader = new S3Client({ ...s3Config, credentials: readerCredentials });
-  const blobs = createS3BlobStore({ client: writer, bucket });
-  const rawBlobs = createS3BlobStore({ client: reader, bucket });
-  const staging = createS3StagingStore({ client: writer, bucket });
-  const signer = createS3UploadSigner({ client: writer, bucket });
   const pool = new pg.Pool({ connectionString, max: 8, connectionTimeoutMillis: 2000 });
+  onClose(() => pool.end());
   pool.on('error', () => log('Pages Artifacts database connection failed'));
   // The pool only listens to idle connections. One lost while checked out fails its next
   // query; without its own listener, its 'error' event would also stop the process.
   pool.on('connect', (client) => client.on('error', () => undefined));
+  const writer = new S3Client({ ...s3Config, credentials: writerCredentials });
+  onClose(() => writer.destroy());
+  const reader = new S3Client({ ...s3Config, requestHandler: readerRequestHandler(), credentials: readerCredentials });
+  onClose(() => reader.destroy());
+  const blobs = createS3BlobStore({ client: writer, bucket });
+  const rawBlobs = createS3BlobStore({ client: reader, bucket });
+  const staging = createS3StagingStore({ client: writer, bucket });
+  const signer = createS3UploadSigner({ client: writer, bucket });
   const db = finalizeClient(pool);
   const store = createPostgresArtifactStore(pool);
   const executor = createPostgresCommitExecutor(pool);
@@ -159,16 +186,13 @@ export function openPagesArtifacts(env: Record<string, string | undefined>, log:
   const scopes = { scopes: [storageScopeId] };
   const sweeper = createUploadSweeper({ sessions, staging, refs, pages: uploadPages });
   let sweep: Promise<unknown> | undefined;
+  // pg applies this read deadline to the approval query alone. Pool.query
+  // releases the client with the timeout error, which removes the connection.
+  const approvalQuery = { text: approvedImportQuery, values: approvalParams, query_timeout: 5000 };
   async function ready() {
-    const { rowCount } = await pool.query(approvedImportQuery, approvalParams);
+    const { rowCount } = await pool.query(approvalQuery);
     if (!rowCount) throw new Error('Pages Artifacts import is not ready');
   }
-  const timer = mode === 'on' ? setInterval(() => {
-    sweep ??= ready().then(() => sweeper.sweep(undefined, scopes)).catch(() => log('Pages Artifacts upload sweep failed'))
-      .finally(() => { sweep = undefined; });
-  }, 60_000) : undefined;
-  timer?.unref();
-
   const invocation = new AsyncLocalStorage<{
     approved: ReadonlySet<string>; actorId: string; admin: boolean; artifactId?: string; createdBinding: boolean;
   }>();
@@ -334,10 +358,12 @@ export function openPagesArtifacts(env: Record<string, string | undefined>, log:
     };
   }
 
-  const rawReader = {
-    getBlob: async (key: string) => key.startsWith(`artifacts/${storageScopeId}/blobs/sha256/`) ? rawBlobs.getBlob(key) : undefined,
-    getBlobRange: async (key: string, start: number, end: number) => key.startsWith(`artifacts/${storageScopeId}/blobs/sha256/`)
-      ? rawBlobs.getBlobRange?.(key, start, end) : undefined,
+  // The only read of published bytes: streamed, and never outside this tier's scope.
+  const rawReader: PagesReaderOptions['content']['blobs'] = {
+    async openBlobBody(key, range) {
+      if (!key.startsWith(`artifacts/${storageScopeId}/blobs/sha256/`)) throw new MissingBlobError();
+      return rawBlobs.openBlobBody(key, range);
+    },
   };
   const readerHost: PagesArtifactsReaderHost = {
     pool, storageScopeId, directory, coordinator, profileDigest: profile.profileDigest,
@@ -404,8 +430,23 @@ export function openPagesArtifacts(env: Record<string, string | undefined>, log:
   }
 
   function invoke(tool: ArtifactsToolName, args: unknown, actor: ArtifactActor) {
-    return dispatch(profile.selectedCapabilities.includes(tool) ? tool : undefined, args, actor,
-      (ctx) => tools.execute({ tool, args, invocation: ctx }));
+    return dispatch(profile.selectedCapabilities.includes(tool) ? tool : undefined, args, actor, async (ctx) => {
+      const outcome = await tools.execute({ tool, args, invocation: ctx });
+      return tool === 'artifacts_list' ? withLastPublished(outcome) : outcome;
+    });
+  }
+
+  // The package lists pages without the date of their current version: one query adds it to the page of results.
+  // The order stays the package's: its cursor follows it, so a sort by this date inside one page of results would be wrong.
+  async function withLastPublished(outcome: Awaited<ReturnType<ArtifactApp['execute']>>): Promise<typeof outcome> {
+    const listed = outcome.ok && (outcome.result.body as { artifacts?: { artifactId: string }[] }).artifacts;
+    if (!outcome.ok || !listed || !listed.length) return outcome;
+    const { rows } = await pool.query<{ artifact_id: string; created_at: Date }>(`SELECT c.artifact_id, r.created_at
+      FROM artifacts.artifact_current c JOIN artifacts.releases r ON r.id = c.release_id
+      WHERE c.artifact_id = ANY($1::uuid[])`, [listed.map(({ artifactId }) => artifactId)]);
+    const published = new Map(rows.map((row) => [row.artifact_id, row.created_at.toISOString()]));
+    return { ...outcome, result: { ...outcome.result, body: { ...outcome.result.body as object,
+      artifacts: listed.map((entry) => ({ ...entry, lastPublishedAt: published.get(entry.artifactId) ?? null })) } } };
   }
 
   function publishUploadedFiles(artifactId: string, key: string, files: ReleaseFile[], actor: ArtifactActor,
@@ -433,6 +474,17 @@ export function openPagesArtifacts(env: Record<string, string | undefined>, log:
     });
   }
 
+  let timer = mode === 'on' ? setInterval(() => {
+    sweep ??= ready().then(() => sweeper.sweep(undefined, scopes)).catch(() => log('Pages Artifacts upload sweep failed'))
+      .finally(() => { sweep = undefined; });
+  }, 60_000) : undefined;
+  function stopSweep() {
+    if (timer) clearInterval(timer);
+    timer = undefined;
+  }
+  onClose(stopSweep);
+  timer?.unref();
+
   return {
     ready, storageScopeId, profile, recordSignIn, execute, invoke, directory, readerConsent, uploadPages, publishUploadedFiles, browserUpload,
     async countUpload(actor: SiteSession) {
@@ -443,11 +495,12 @@ export function openPagesArtifacts(env: Record<string, string | undefined>, log:
     confirmation, upload, readerHost, rawBlobs: rawReader,
     handle: async (...args: Parameters<typeof execute>) => projectArtifactHttpOutcome(await execute(...args), true),
     async close() {
-      clearInterval(timer);
-      await sweep;
-      reader.destroy();
-      writer.destroy();
-      await pool.end();
+      stopSweep();
+      try {
+        if (sweep) await sweep;
+      } finally {
+        await shutdown.close();
+      }
     },
   };
 }

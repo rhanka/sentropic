@@ -1,8 +1,18 @@
 @import '@sentropic/design-system-themes/css/entropic.css';
+@import './selection/review.css';
 
 * { box-sizing: border-box; }
-:root { color-scheme: light dark; }
+:root[data-st-theme] {
+  color-scheme: light dark;
+  /* Resolve component typography on the same element as the theme, including dark mode. */
+  --st-font-sans: "Site Inter", system-ui, sans-serif;
+  --st-font-display: var(--st-font-sans);
+  font-family: var(--st-font-sans);
+}
 body { margin: 0; overflow-wrap: anywhere; }
+button, input, select, textarea, ::file-selector-button { font-family: inherit; }
+/* The longest entry of the page menu, « Télécharger les commentaires (Markdown) », is wider than the default. */
+.st-overflowMenu { --st-component-menu-maxWidth: min(22rem, calc(100vw - 1rem)); }
 
 .app-surface {
   min-height: 100svh;
@@ -91,17 +101,6 @@ p { margin: 0; }
 }
 
 .page-list .st-link { font-weight: 600; }
-.page-tools {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--st-spacing-2);
-  padding: var(--st-spacing-1) var(--st-spacing-4);
-  border-bottom: 1px solid var(--st-semantic-border-subtle);
-}
-.page-title { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.comments-button { gap: var(--st-spacing-1); white-space: nowrap; }
-.comments-button:has(.st-badge) { width: auto; padding-inline: var(--st-spacing-2); }
 
 .reader-surface {
   display: grid;
@@ -133,7 +132,9 @@ p { margin: 0; }
   border: 0;
   background: #fff;
 }
-.reader-review { display: grid; grid-template-rows: minmax(0, 1fr) auto; place-self: stretch; min-height: 0; }
+/* In 0.75.1 controls="none" only covers popovers. Keep panel mode and its
+   capture prompt, cancel and composer. Standalone documents have no bar. */
+.site-bar ~ .reader .reader-review .st-review-layer__flow > button:first-child { display: none; }
 .reader-error, .header-feedback {
   position: absolute;
   inset-inline: var(--st-spacing-4);
@@ -149,6 +150,10 @@ main.reader .reader-error {
   /* The overlay must never block the published page beneath it: only real
      actions (such as the sign-in button) stay clickable. */
   pointer-events: none;
+}
+main.reader .reader-error .st-alert__actions {
+  flex: none;
+  white-space: nowrap;
 }
 main.reader .reader-error button,
 main.reader .reader-error a {
@@ -264,8 +269,4 @@ main.reader .reader-error a {
   .workspace { grid-template-columns: minmax(18rem, 2fr) minmax(0, 3fr); }
   .workspace-header { grid-column: 1 / -1; }
   .panel.st-card { padding: var(--st-spacing-6); }
-}
-
-@media (max-width: 640px) {
-  .site-header .share-button { display: none; }
 }

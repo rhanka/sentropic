@@ -1,5 +1,6 @@
+import { endpoint as validateEndpoint } from '../validation.ts';
 import { createHash, createHmac } from 'node:crypto';
-import type { PageSummary } from '../../core/src/ports/pages.ts';
+import { byLastPublished, type PageSummary } from '../../core/src/ports/pages.ts';
 import type {
   PageMetadata,
   ReleaseReaderPort,
@@ -516,6 +517,25 @@ const S3_ENV_VARS = [
   'S3_READER_SECRET_KEY',
 ] as const;
 
+export function parseS3Config(env: Record<string, string | undefined>): S3Config {
+  const required = (name: typeof S3_ENV_VARS[number]) => {
+    const value = env[name];
+    if (!value) throw new Error(name);
+    return value;
+  };
+  const endpoint = required('S3_ENDPOINT');
+  const bucket = required('S3_BUCKET');
+  const prefix = required('S3_PREFIX');
+  validateEndpoint('S3_ENDPOINT', endpoint, 's3');
+  if (bucket.includes('/')) throw new Error('S3_BUCKET');
+  if (!normalizePrefix(prefix)) throw new Error('S3_PREFIX');
+  return {
+    endpoint, region: required('S3_REGION'), bucket, prefix,
+    writer: { accessKey: required('S3_WRITER_ACCESS_KEY'), secretKey: required('S3_WRITER_SECRET_KEY') },
+    reader: { accessKey: required('S3_READER_ACCESS_KEY'), secretKey: required('S3_READER_SECRET_KEY') },
+  };
+}
+
 /**
  * Build both closures from the environment, then scrub the injected
  * secret values out of `process.env` immediately.
@@ -527,14 +547,7 @@ export function createS3ClientsFromEnv(
 ): S3Clients {
   const missing = S3_ENV_VARS.filter((name) => !env[name]);
   if (missing.length > 0) throw new Error(`Missing S3 configuration: ${missing.join(', ')}.`);
-  const clients = createS3Clients({
-    endpoint: env.S3_ENDPOINT as string,
-    region: env.S3_REGION as string,
-    bucket: env.S3_BUCKET as string,
-    prefix: env.S3_PREFIX as string,
-    writer: { accessKey: env.S3_WRITER_ACCESS_KEY as string, secretKey: env.S3_WRITER_SECRET_KEY as string },
-    reader: { accessKey: env.S3_READER_ACCESS_KEY as string, secretKey: env.S3_READER_SECRET_KEY as string },
-  }, fetchFn, retry);
+  const clients = createS3Clients(parseS3Config(env), fetchFn, retry);
   delete env.S3_WRITER_SECRET_KEY;
   delete env.S3_READER_SECRET_KEY;
   return clients;
@@ -661,7 +674,8 @@ export function createPageStore(store: SiteObjectStorePort, options: PageStoreOp
           throw (failed as PromiseRejectedResult).reason;
         }
         await jsonPut(pageMetaKey(prefix, page.id), page);
-        const summary: PageSummary = { id: page.id, title: page.title, createdAt: page.createdAt };
+        const summary: PageSummary = { id: page.id, title: page.title, createdAt: page.createdAt,
+          ...(page.lastPublishedAt && { lastPublishedAt: page.lastPublishedAt }) };
         await jsonPut(indexKey, summary);
       }));
     },
@@ -672,7 +686,7 @@ export function createPageStore(store: SiteObjectStorePort, options: PageStoreOp
       );
       return settled
         .flatMap((result) => result.status === 'fulfilled' && result.value ? [result.value] : [])
-        .sort((a, b) => a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : a.id < b.id ? -1 : 1);
+        .sort(byLastPublished);
     },
     async listAllPages(admin: SiteActor): Promise<PageSummary[]> {
       if (!admin.admin) throw codedError('forbidden', 'Admin access is required to list all pages.');
@@ -682,7 +696,7 @@ export function createPageStore(store: SiteObjectStorePort, options: PageStoreOp
       );
       return settled
         .flatMap((result) => result.status === 'fulfilled' && result.value ? [result.value] : [])
-        .sort((a, b) => a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : a.id < b.id ? -1 : 1);
+        .sort(byLastPublished);
     },
     async deletePage(pageId: string, actor: SiteActor): Promise<void> {
       await withLock(pageLocks, pageId, async () => {

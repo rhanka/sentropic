@@ -1,16 +1,14 @@
-/** Bounded wait for the reader agent's first handshake in the published page frame.
- *
- * A published page can carry its own strict meta CSP (Focus standalone
- * exports allow `script-src 'unsafe-inline'` without `'self'`), which blocks
- * the injected `/_reader/agent.js`. The frame then loads but the agent never
- * answers the shell handshake, so the shell watches for that silence and
- * reports the page as comment-unavailable instead of failing silently.
+/** Bound the initial frame load, a reload or the selection companion's reply. The review
+ * host owns the agent handshake, including its retry and port acknowledgement.
+ * A failed download or a silent frame still permits whole-page comments.
  */
 export const READER_AGENT_HANDSHAKE_TIMEOUT_MS = 4_000;
 
 export interface ReaderAgentPresence {
-  /** Start (or restart) the wait after the frame loaded. */
+  /** Wait for the frame to load or for selection once the agent has bound. */
   arm(): void;
+  /** The host has ended the handshake without a connection. */
+  failed(): void;
   /** Record the agent handshake; clears a shown message, even a late one. */
   noteHandshake(): void;
   /** Stop the wait and clear a shown message (navigation, disabled comments). */
@@ -33,6 +31,11 @@ export function createReaderAgentPresence(
       clearTimeout(timer);
       setMissing(false);
       timer = setTimeout(() => setMissing(true), timeoutMs);
+    },
+    failed() {
+      clearTimeout(timer);
+      timer = undefined;
+      setMissing(true);
     },
     noteHandshake() {
       clearTimeout(timer);

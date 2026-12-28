@@ -1,111 +1,81 @@
 <script lang="ts">
-  import { createPhoneMenu } from './phone-menu.ts';
-  import { tick } from 'svelte';
-  import { Globe, LogIn, LogOut, Power, User } from '@lucide/svelte';
-  import { Header, Menu, MenuPopover, MenuTriggerButton, type MenuItem } from '@sentropic/design-system-svelte';
-  import type { HeaderLocale, SharedHeaderProps } from './SharedHeader.svelte.js';
+  import { untrack } from 'svelte';
+  import { MediaQuery } from 'svelte/reactivity';
+  import { Globe, LogIn, LogOut, Monitor, Moon, Power, Sun, User } from '@lucide/svelte';
+  import { AppHeader, deriveInitials } from '@sentropic/design-system-svelte';
+  import BarControl from './BarControl.svelte';
+  import PhoneDrawer from './PhoneDrawer.svelte';
+  import type { HeaderAction, SharedHeaderProps } from './SharedHeader.svelte.js';
 
   let {
-    product, logoSrc, brandHref = '/', accountName, accountError, locale, languagePreference,
-    onLocaleChange, onSignIn, onSignOut, onStop, stopPending, services, onShare,
+    product, title, logoSrc, brandHref = '/', accountName, accountEmail, accountError, locale, languagePreference,
+    onLocaleChange, onSignIn, onSignOut, onStop, stopPending, services = [],
   }: SharedHeaderProps = $props();
 
-  let phoneHost = $state<HTMLElement>();
-  let phone = $state.raw<ReturnType<typeof createPhoneMenu>>();
+  const phone = new MediaQuery('(max-width: 767px)');
+  const systemDark = new MediaQuery('(prefers-color-scheme: dark)');
+  const modes = ['light', 'dark', 'auto'] as const;
+  type Mode = typeof modes[number];
+  const modeKey = untrack(() => product === 'Remote' ? 'sentropic.remote.colorMode' : 'colorMode');
+  let saved: string | null = null;
+  try { saved = localStorage.getItem(modeKey); } catch { /* browser preferences only */ }
+  let mode = $state<Mode>(saved === 'light' || saved === 'dark' ? saved : 'auto');
+  const dark = $derived(mode === 'auto' ? systemDark.current : mode === 'dark');
+  $effect(() => { document.documentElement.dataset.colorMode = dark ? 'dark' : 'light'; });
 
-  $effect(() => {
-    if (!phoneHost) return;
-    const menu = createPhoneMenu(phoneHost.ownerDocument);
-    phone = menu;
-    phoneHost.append(menu.trigger, menu.panel);
-    return () => {
-      menu.close();
-      menu.trigger.remove();
-      menu.panel.remove();
-    };
-  });
+  function changeMode(next: Mode) {
+    mode = next;
+    try { localStorage.setItem(modeKey, next); } catch { /* this page only */ }
+  }
 
-  $effect(() => {
-    if (!phoneHost || !phone) return;
-    phone.panel.ariaDescription = accountName ? namedAccountLabel : null;
-    phone.update({
-      accountLabel,
-      initials,
-      closeLabel: t('Fermer', 'Close'),
-      languageLabel: t('Langue', 'Language'),
-      languages: languages.map(item => ({
-        label: item.label,
-        pressed: item.selected,
-        icon: item.value === 'browser' ? 'globe' : undefined,
-        run: () => onLocaleChange(item.value === 'browser' ? undefined : item.value as HeaderLocale),
-      })),
-      share: onShare ? { label: t('Partager', 'Share'), icon: 'share', run: onShare } : undefined,
-      actions: accountName
-        ? [{ label: t('Se déconnecter', 'Sign out'), icon: 'logout', disabled: signingOut, run: () => pickAccount('logout') }]
-        : [{ label: t('Se connecter', 'Sign in'), icon: 'login', run: onSignIn }],
-    });
-  });
+  let language = $state.raw<ReturnType<typeof BarControl>>();
+  let account = $state.raw<ReturnType<typeof BarControl>>();
+  let drawer = $state.raw<ReturnType<typeof PhoneDrawer>>();
+  export function closeMenus() {
+    for (const control of [drawer, account, language]) control?.close(false);
+  }
+  export function closeTopMenu() {
+    return Boolean(drawer?.close() || account?.close() || language?.close());
+  }
+  export function restoreAccount(reopen: boolean) {
+    (drawer ?? account)?.restoreAccount(reopen);
+  }
 
-  let localeTrigger = $state<HTMLElement | null>(null);
-  let accountTrigger = $state<HTMLElement | null>(null);
-  let localeOpen = $state(false);
-  let accountOpen = $state(false);
   let signingOut = $state(false);
   const t = $derived((fr: string, en: string) => locale === 'fr' ? fr : en);
-  const accountLabel = $derived(accountName
-    ? t('Mon compte (connecté)', 'My account (signed in)')
-    : t('Mon compte (anonyme)', 'My account (signed out)'));
   const namedAccountLabel = $derived(accountName
-    ? t(`Compte de ${accountName}`, `Account for ${accountName}`)
-    : accountLabel);
-  const initials = $derived(accountName?.split('@')[0].split(/[^\p{L}\p{N}]+/u)
-    .filter(Boolean).slice(0, 2).map(word => word[0]).join('').toUpperCase() ?? '');
-  const accountItems = $derived<MenuItem[]>(accountName
+    ? product === 'Remote' ? t('Compte', 'Account') : t(`Compte de ${accountName}`, `Account for ${accountName}`)
+    : t('Se connecter', 'Sign in'));
+  const initials = $derived(accountName && deriveInitials(
+    product === 'Remote' ? accountName.split('@')[0].replace(/[^\p{L}\p{N}]+/gu, ' ') : accountName.split('@')[0]
+  ));
+  const accountItems = $derived<HeaderAction[]>(accountName
     ? [
-        ...(onStop ? [{ value: 'stop', label: t('Couper Remote', 'Stop Remote'), icon: Power,
-          disabled: stopPending }, { kind: 'divider' } as const] : []),
-        { value: 'logout', label: t('Se déconnecter', 'Sign out'), icon: LogOut, disabled: signingOut },
+        ...(onStop ? [{ value: 'stop', label: t('Couper Remote', 'Disconnect Remote'), icon: Power,
+          busy: stopPending, onclick: onStop }] : []),
+        { value: 'logout', label: t('Se déconnecter', 'Sign out'), icon: LogOut, busy: signingOut, keepOpen: product === 'Remote', disabled: signingOut, onclick: signOut },
       ]
-    : [{ value: 'login', label: t('Se connecter', 'Sign in'), icon: LogIn }]);
-  const languages = $derived<MenuItem[]>([
-    { value: 'browser', label: t('Langue du navigateur', 'Browser language') },
-    { value: 'fr', label: 'Français' },
-    { value: 'en', label: 'English' },
+    : [{ value: 'login', label: t('Se connecter', 'Sign in'), icon: LogIn, onclick: onSignIn }]);
+  const languages = $derived<HeaderAction[]>([
+    { value: 'browser', label: t('Langue du navigateur', 'Browser language'), onclick: () => onLocaleChange() },
+    { value: 'fr', label: 'Français', onclick: () => onLocaleChange('fr') },
+    { value: 'en', label: 'English', onclick: () => onLocaleChange('en') },
   ].map(item => ({ ...item, selected: item.value === (languagePreference ?? 'browser') })));
+  const appearance = $derived<HeaderAction[]>(modes.map((value, index) => ({
+    value, selected: mode === value, onclick: () => changeMode(value),
+    label: [t('Clair', 'Light'), t('Sombre', 'Dark'), t('Automatique', 'Automatic')][index],
+    icon: [Sun, Moon, Monitor][index],
+  })));
+  const modeIndex = $derived(modes.indexOf(mode));
+  const modeLabel = $derived(appearance[modeIndex].label);
+  const appearanceLabel = $derived(t(
+    `Apparence : ${mode === 'light' ? 'claire' : modeLabel.toLowerCase()}`,
+    `Appearance: ${modeLabel}`,
+  ));
+  const nextMode = $derived(appearance[(modeIndex + 1) % modes.length]);
 
-  function triggerButton(trigger: HTMLElement | null) {
-    return trigger?.querySelector('button');
-  }
-
-  function restoreFocusOnEscape(event: KeyboardEvent) {
-    if (event.key !== 'Escape') return;
-    if (localeOpen) triggerButton(localeTrigger)?.focus();
-    if (accountOpen) triggerButton(accountTrigger)?.focus();
-  }
-
-  async function focusMenu(event: KeyboardEvent, menu: 'locale' | 'account') {
-    if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
-    event.preventDefault();
-    localeOpen = menu === 'locale';
-    accountOpen = menu === 'account';
-    await tick();
-    const items = (menu === 'locale' ? localeTrigger : accountTrigger)
-      ?.parentElement?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)');
-    if (items?.length) items[event.key === 'ArrowUp' ? items.length - 1 : 0]?.focus();
-  }
-
-  function pickLanguage(value: string) {
-    triggerButton(localeTrigger)?.focus();
-    localeOpen = false;
-    onLocaleChange(value === 'browser' ? undefined : value as HeaderLocale);
-  }
-
-  async function pickAccount(value: string) {
-    triggerButton(accountTrigger)?.focus();
-    accountOpen = false;
-    if (value === 'login') onSignIn();
-    if (value === 'stop') onStop?.();
-    if (value !== 'logout' || signingOut) return;
+  async function signOut() {
+    if (signingOut) return;
     signingOut = true;
     try {
       await onSignOut();
@@ -122,90 +92,77 @@
   </a>
 {/snippet}
 
-{#snippet utilities()}
-  <div class="site-header-popover">
-    <span class="trigger" bind:this={localeTrigger}>
-      <MenuTriggerButton aria-label={t('Changer la langue', 'Change language')}
-        title={t('Changer la langue', 'Change language')} variant="secondary" expanded={localeOpen}
-        onclick={() => { accountOpen = false; localeOpen = !localeOpen; }}
-        onkeydown={(event) => focusMenu(event, 'locale')}>
-        <Globe size={16} strokeWidth={2.1} aria-hidden="true" />
-      </MenuTriggerButton>
-    </span>
-    <MenuPopover label={t('Langue', 'Language')} placement="bottom-end" trigger={localeTrigger} bind:open={localeOpen}>
-      <Menu class="site-header-menu" label={t('Choix de la langue', 'Language choices')} items={languages}
-        onselect={pickLanguage} />
-    </MenuPopover>
-  </div>
-  <div class="site-header-popover">
-    <span class="trigger" bind:this={accountTrigger}>
-      <MenuTriggerButton aria-label={namedAccountLabel} title={namedAccountLabel} variant="ghost" expanded={accountOpen}
-        onclick={() => { localeOpen = false; accountOpen = !accountOpen; }}
-        onkeydown={(event) => focusMenu(event, 'account')}>
-        {#if initials}<span class="account-initials" aria-hidden="true">{initials}</span>
-        {:else}<User size={16} strokeWidth={2.1} aria-hidden="true" />{/if}
-      </MenuTriggerButton>
-    </span>
-    <MenuPopover label={t('Compte', 'Account')} placement="bottom-end" trigger={accountTrigger} bind:open={accountOpen}>
-      <Menu class="site-header-menu" label={t('Actions du compte', 'Account actions')} items={accountItems}
-        onselect={pickAccount} />
-    </MenuPopover>
-  </div>
-  <div class="site-phone-host" bind:this={phoneHost}></div>
-{/snippet}
-
-<Header class="site-header" label={t('En-tête Sentropic ', 'Sentropic header: ') + product} logo={brand}
-  navigation={services} actions={utilities} />
-{#if accountError}<p class="site-header-error" role="alert">{accountError}</p>{/if}
-<svelte:window onkeydowncapture={restoreFocusOnEscape} />
+<div class="site-bar">
+  <AppHeader logo={brand}>
+    {#snippet nav()}
+      {#if title}<span class="document-title" {title}>{title}</span>{/if}
+    {/snippet}
+    {#snippet actions()}
+      <div class="controls">
+        {#each services.filter(service => phone.current ? service.mobileBar : !service.phoneOnly) as service}
+          <BarControl {service} />
+        {/each}
+        {#if phone.current}
+          <PhoneDrawer bind:this={drawer} {title} {accountName} {accountEmail} {initials} {accountItems} accountLabel={namedAccountLabel}
+            menuTitle={t('Menu du site', 'Site menu')}
+            closeLabel={t('Fermer', 'Close')} services={services.filter(service => !service.mobileBar)}
+            groups={[
+              { label: t('Apparence', 'Appearance'), items: appearance },
+              { label: t('Langue', 'Language'), items: languages },
+            ]} />
+        {:else}
+          <BarControl service={{ icon: dark ? Moon : Sun,
+            label: product === 'Remote' ? nextMode.label : appearanceLabel, onclick: nextMode.onclick }}
+            mutedSun={!dark} />
+          <BarControl bind:this={language} service={{ label: t('Changer la langue', 'Change language'),
+            panelId: product === 'Remote' ? 'language-choices' : undefined, text: locale.toUpperCase(),
+            icon: Globe, size: 14, items: languages }} />
+          <BarControl bind:this={account} {accountName} {accountEmail} service={{ label: namedAccountLabel,
+            panelId: product === 'Remote' ? 'account-actions' : undefined, icon: User, initials,
+            items: accountName ? accountItems : undefined, onclick: onSignIn }} />
+        {/if}
+      </div>
+    {/snippet}
+  </AppHeader>
+  {#if accountError}<p role="alert">{accountError}</p>{/if}
+</div>
 
 <style>
-  :global(.st-header.site-header) {
-    box-sizing: border-box;
-    background: color-mix(in srgb, var(--st-semantic-surface-default) 96%, transparent);
-    border-bottom: 1px solid var(--st-semantic-border-subtle);
-    box-shadow: none;
-    height: 5rem;
-    padding: 0 1.5rem;
-    z-index: 30;
+  .site-bar {
+    --st-font-sans: "Site Inter", system-ui, sans-serif;
+    --st-component-drawer-width: min(24rem, calc(100vw - 26px));
+    --st-component-appHeader-height: calc(5rem - 1px);
+    --st-spacing-4: 1.5rem;
+    position: relative;
+    min-width: 0;
   }
-  :global(.site-header .st-header__navigation) {
-    flex: 1 1 auto;
-    justify-content: flex-start;
-    gap: var(--st-spacing-2);
-  }
-  :global(.site-header .st-header__actions) { gap: var(--st-spacing-2); }
-  :global(.st-menu.site-header-menu) { border: 0; border-radius: 0; box-shadow: none; }
-  .site-brand, .trigger { display: inline-flex; align-items: center; }
+  .controls { display: flex; align-items: center; gap: .5rem; }
   .site-brand {
-    gap: 0.75rem;
+    display: inline-flex;
+    align-items: center;
+    gap: .75rem;
     color: var(--st-semantic-text-primary);
     text-decoration: none;
   }
   .site-brand img { flex: none; object-fit: contain; }
-  :global([data-color-mode=dark]) .site-brand img { filter: brightness(2.8); }
-  .site-brand-copy { display: grid; gap: 0.08rem; line-height: 1; }
+  :global([data-color-mode=dark]) .site-brand img { filter: brightness(0) invert(1); }
+  .site-brand-copy { display: grid; gap: .08rem; line-height: 1; }
   .site-brand-copy strong { font-size: 1rem; font-weight: 760; }
-  .site-brand-copy span { color: var(--st-semantic-text-secondary); font-size: 0.75rem; font-weight: 650; }
-  .account-initials { font-size: 1rem; font-weight: 750; }
-  .site-header-error {
-    position: absolute;
-    inset-inline-end: 1rem;
-    z-index: 31;
-    padding: 0.5rem;
-    color: var(--st-semantic-text-primary);
-    background: var(--st-semantic-surface-raised);
+  .site-brand-copy span { color: var(--st-semantic-text-secondary); font-size: .75rem; font-weight: 650; }
+  .document-title {
+    margin-inline: auto;
+    max-width: 100%;
+    font-weight: 650;
+    line-height: 1.25;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
-  .site-phone-host { display: none; }
-  @media (max-width: 640px) {
-    .site-phone-host { display: block; }
-    .site-header-popover { display: none; }
-    :global(.st-header.site-header) { height: 4rem; min-height: 4rem; padding: 0 1rem; position: static; }
+  @media (min-width: 1101px) {
+    .document-title { position: absolute; left: 50%; transform: translateX(-50%); max-width: calc(100% - 48rem); }
   }
-  @media (max-width: 360px) {
-    :global(.st-header.site-header) { gap: var(--st-spacing-2); padding-inline: 0.75rem; }
-    :global(.site-header .st-header__navigation), :global(.site-header .st-header__actions) {
-      gap: var(--st-spacing-1);
-    }
+  @media (max-width: 767px) {
+    .site-bar { --st-component-appHeader-height: calc(4rem - 1px); --st-spacing-4: 1rem; }
+    .document-title { display: none; }
   }
 </style>

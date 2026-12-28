@@ -9,6 +9,10 @@ type Words = Readonly<Record<string, string>>;
 
 export interface ChatSession {
   /** Grouping keys stay in memory. Labels alone never prove membership. */
+  readonly portfolioId?: string;
+  readonly portfolioName?: string;
+  readonly parentId?: string;
+  readonly role?: string;
   readonly stationId?: string;
   readonly stationName?: string;
   readonly workspaceId?: string;
@@ -106,7 +110,7 @@ export type ChatBlock =
     readonly chosen?: string; readonly status?: string;
     /** Ask: a line under both: the workstation cut them. */
     readonly notice?: string;
-    /** Ask: `fallbackAction` names a button, which sends `st-permission-fallback`. `more`: next to the choices, until the end of the request was seen. */
+    /** Read-only guidance for a request that must be answered on the workstation. */
     readonly labels: { readonly title: string; readonly fallbackAction: string; readonly more?: string };
   };
 export interface ChatMessage {

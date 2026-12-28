@@ -9,7 +9,7 @@ import { createRequire } from 'node:module';
 import type { TestContext } from 'node:test';
 
 export const fromPages = createRequire('/srv/pages/server/app.ts');
-export const ports = { issuer: 18_081, storage: 18_082, pages: 8081, health: 9091 };
+export const ports = { issuer: 18_081, storage: 18_082, pages: 8081, health: Number(process.env.JOINT_HEALTH_PORT ?? 9091) };
 
 const { startFakeIdp } = await import(fromPages.resolve('/srv/pages/tests/fixtures/v0/oidc.ts'));
 const http = await import(fromPages.resolve('/srv/pages/tests/fixtures/v0/server-http.ts'));
@@ -68,8 +68,8 @@ export type Session = Awaited<ReturnType<typeof startStack>>;
 /** Publishes a new page and reads it back on its own origin. */
 export async function publish(session: Session, text: string) {
   const html = `<!doctype html><title>Joint image</title><p>${text}</p>`;
-  // With comments on, the reader adds its agent to every HTML file.
-  const served = html.replace('<!doctype html>', '<!doctype html><script defer src="/_reader/agent.js"></script>');
+  // With comments on, the reader adds the agent and its selection companion.
+  const served = html.replace('<!doctype html>', '<!doctype html><script src="/_reader/agent.js"></script><script src="/_reader/selection.js"></script>');
   const page = await http.publishAndRead(call, session.session, html, served);
   return page as { artifactId: string; releaseId: string };
 }

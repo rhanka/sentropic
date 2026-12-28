@@ -83,7 +83,7 @@ export WEBAUTHN_ORIGIN ?= http://localhost:$(UI_PORT)
 export WEBAUTHN_RP_ID ?= localhost
 export CORS_ALLOWED_ORIGINS ?= http://localhost:$(UI_PORT),http://127.0.0.1:$(UI_PORT),http://ui:5173,https://sentropic.sent-tech.ca,https://auth.sent-tech.ca,https://design-system.sent-tech.ca
 
-export API_VERSION    ?= $(shell echo "package.json package-lock.json packages/artifacts packages/auth-client packages/auth-hono packages/auth-ui packages/chat-core packages/chat-server packages/cluster-mesh packages/comments packages/connector-host packages/contracts packages/events packages/flow packages/llm-gateway packages/llm-mesh packages/mcp-auth packages/mcp-connector-google packages/mcp-platform packages/oauth-verify packages/skills packages/ubo-contracts api apps/auth-idp apps/artifact-content apps/llm-gateway apps/sandbox-node e2e/package.json e2e/package-lock.json e2e/tests/fixtures ui/package.json scripts/ci/locked-tools.mjs scripts/ci/tool-locks.json .security/audit-gate.mjs .security/audit-allowlist.json .dockerignore" | tr ' ' '\n' | xargs -I '{}' find {} -type f ! -path '*/node_modules/*' ! -path '*/dist/*' ! -path '*/build/*' ! -name 'data.db' | LC_ALL=C sort | xargs cat | sha1sum - | sed 's/\(......\).*/\1/')
+export API_VERSION    ?= $(shell echo "package.json package-lock.json packages/artifacts packages/auth-client packages/auth-hono packages/auth-ui packages/chat-core packages/chat-server packages/chat-ui packages/cluster-mesh packages/comments packages/connector-host packages/contracts packages/events packages/flow packages/llm-gateway packages/llm-mesh packages/mcp-auth packages/mcp-connector-google packages/mcp-platform packages/oauth-verify packages/skills packages/ubo-contracts packages/pages packages/remote packages/site-header api apps/auth-idp apps/artifact-content apps/instance apps/llm-gateway apps/sandbox-node e2e/package.json e2e/package-lock.json e2e/tests/fixtures ui/package.json scripts/ci/locked-tools.mjs scripts/ci/tool-locks.json scripts/ci/chat-ui-dist.sh scripts/ci/remote-chat-ui.mjs scripts/ci/publishable-manifests.mjs .security/audit-gate.mjs .security/audit-allowlist.json .dockerignore" | tr ' ' '\n' | xargs -I '{}' find {} -type f ! -path '*/node_modules/*' ! -path '*/dist/*' ! -path '*/build/*' ! -path 'packages/chat-ui/.svelte-kit/*' ! -path 'packages/chat-ui/*.tgz' ! -name 'data.db' | LC_ALL=C sort | xargs cat | sha1sum - | sed 's/\(......\).*/\1/')
 export UI_VERSION     ?= $(shell bash scripts/ci/ui-image-version.sh "$(IMAGE_PLATFORM)" "$(VITE_EXTENSION_PROFILE_BUILD)" "$(VITE_EXTENSION_API_BASE_URL_BUILD)" "$(VITE_EXTENSION_APP_BASE_URL_BUILD)" "$(VITE_EXTENSION_WS_BASE_URL_BUILD)" "$(LLM_MESH_NODE_IMAGE)")
 export E2E_VERSION    ?= $(shell echo "e2e/tests e2e/helpers e2e/global.setup.ts e2e/package.json e2e/package-lock.json e2e/npm-toolchain e2e/Dockerfile e2e/playwright.config.ts" | tr ' ' '\n' | xargs -I '{}' find {} -type f | LC_ALL=C sort | xargs cat | sha1sum - | sed 's/\(......\).*/\1/')
 # BR92-EX1: GNU Make 4.4 expands every exported variable for each $(shell) call and each
@@ -1323,6 +1323,24 @@ test-ci-expected-results: ## Run ci-expected-results fixture tests in Docker (BR
 .PHONY: test-ci-dag
 include scripts/ci/ci-static.mk
 
+.PHONY: test-instance test-instance-render test-instance-image
+test-instance test-instance-render: ci-test-env $(if $(CI),,build-api-tool-image)
+	@docker run --rm --pull=never --user node -w /workspace \
+		-v "$(CURDIR)/apps/instance:/source:ro" --tmpfs /workspace/apps/instance:mode=1777 \
+		-v "$(CURDIR)/packages/pages:/workspace/packages/pages:ro" \
+		-v "$(CURDIR)/packages/remote:/workspace/packages/remote:ro" \
+		$(API_TOOL_IMAGE) sh -ec 'cp -R /source/* apps/instance/; node --import ./apps/instance/preload.mjs --test $(if $(filter test-instance,$@),apps/instance/*.test.ts) apps/instance/deploy/*.test.mjs'
+
+test-instance-image: ci-test-env
+	@image="$(REGISTRY)/$(API_IMAGE_NAME):$(API_VERSION)"; \
+		test "$$(docker image inspect --format '{{json .Config.Cmd}}' "$$image")" = '["node","dist/index.js"]' && \
+		docker run --rm -i --pull=never --network none --user 1000:1000 --read-only \
+			"$$image" node --input-type=module < scripts/instance/check-image.mjs
+
+.PHONY: test-instance-pages-limits
+test-instance-pages-limits: ## Qualify the Pages relay and worker at production limits
+	@sh scripts/instance/pages-limits.sh "$(or $(IMAGE),$(REGISTRY)/$(API_IMAGE_NAME):$(API_VERSION))" "$(ENV)"
+
 test-ci-dag: ## Qualify artifact dispatch, complete verdict and rollback (BR79-EX2)
 	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -v "$(CURDIR):/workspace:ro" -w /workspace $(MANIFEST_GUARD_IMAGE) sh -ec '$(CI_EXPECTED_TOOLS); node --test scripts/ci/ci-dag.test.mjs'
 
@@ -1351,7 +1369,7 @@ consumer-contracts-verify: ## Verify the live workflow selects every required co
 	@git ls-tree -r --name-only $(VERIFY_BASE) | grep -E '^(api|ui|apps/auth-idp|apps/llm-gateway)/package\.json$$|^package-lock\.json$$|^(api|ui)/Dockerfile$$|^packages/[^/]+/package\.json$$' > tmp/consumer-verify/wanted.txt
 	@test -s tmp/consumer-verify/wanted.txt
 	@git archive $(VERIFY_BASE) `cat tmp/consumer-verify/wanted.txt` | tar -x -C tmp/consumer-verify/base
-	@git diff --name-only $(VERIFY_BASE) $(VERIFY_HEAD) | node -e 'let s="";process.stdin.on("data",(c)=>s+=c).on("end",()=>console.log(JSON.stringify(s.split("\n").map((l)=>l.trim()).filter(Boolean))))' > tmp/consumer-verify/files.json
+	@git diff --name-only --no-renames $(VERIFY_BASE) $(VERIFY_HEAD) | node -e 'let s="";process.stdin.on("data",(c)=>s+=c).on("end",()=>console.log(JSON.stringify(s.split("\n").map((l)=>l.trim()).filter(Boolean))))' > tmp/consumer-verify/files.json
 	@node -e 'const fs=require("node:fs");const base="tmp/consumer-verify/base";const read=(f)=>{try{return JSON.parse(fs.readFileSync(f,"utf8"))}catch{return null}};const boundaries=read("scripts/ci/consumer-boundaries.json");const entries=[];for(const c of boundaries.components){const dir=c.kind==="app"?({"api":"api","ui":"ui","auth-idp":"apps/auth-idp","llm-gateway":"apps/llm-gateway"}[c.slug]):`packages/$${c.slug}`;if(!dir)continue;entries.push({slug:c.slug,scope:c.kind,published:read(`$${base}/$${dir}/package.json`),candidate:read(`$${dir}/package.json`)});}console.log(JSON.stringify(entries));' > tmp/consumer-verify/packages.json
 	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -e npm_config_cache=/tmp/npm-cache -e VERIFY_CHANGES_JSON -e VERIFY_EVENT='$(or $(VERIFY_EVENT),pull_request)' -e VERIFY_REF='$(VERIFY_REF)' -e VERIFY_EXPECT_OMISSION='$(or $(VERIFY_EXPECT_OMISSION),false)' -e VERIFY_CANDIDATES_JSON -v "$(CURDIR):/workspace:ro" -v "$(CURDIR)/tmp/consumer-verify:/verify" -w /workspace $(MANIFEST_GUARD_IMAGE) \
 		sh -lc 'set -eu; tool_dir="$$(mktemp -d)"; node /workspace/scripts/ci/locked-tools.mjs --prefix "$$tool_dir" --no-save --no-audit --no-fund semver@7.7.2 yaml@2.8.1 >/dev/null; export MANIFEST_GUARD_TOOL_DIR="$$tool_dir" CI_EXPECTED_TOOL_DIR="$$tool_dir"; node scripts/ci/installed-tuple.mjs --tuple --root /workspace --app api --candidates "$${VERIFY_CANDIDATES_JSON:-[]}" > /verify/head-api.json; node scripts/ci/installed-tuple.mjs --tuple --root /workspace --app ui --candidates "$${VERIFY_CANDIDATES_JSON:-[]}" > /verify/head-ui.json; node scripts/ci/installed-tuple.mjs --tuple --root /verify/base --app api --candidates "$${VERIFY_CANDIDATES_JSON:-[]}" > /verify/base-api.json; node scripts/ci/installed-tuple.mjs --tuple --root /verify/base --app ui --candidates "$${VERIFY_CANDIDATES_JSON:-[]}" > /verify/base-ui.json; node -e '\''const fs=require("node:fs");const j=(f)=>JSON.parse(fs.readFileSync(f,"utf8"));console.log(JSON.stringify({before:{api:j("/verify/base-api.json"),ui:j("/verify/base-ui.json")},after:{api:j("/verify/head-api.json"),ui:j("/verify/head-ui.json")}}))'\'' > /verify/tuples.json; node scripts/ci/consumer-contracts.mjs --verify --files-file /verify/files.json --packages-file /verify/packages.json --tuples-file /verify/tuples.json'
@@ -1429,7 +1447,8 @@ ci-package-verify:
 .PHONY: ci-package-qualification
 ci-package-qualification: ci-package-verify
 	@case "$(PACKAGE_LANE)" in \
-	  source) $(MAKE) -f Makefile -f packages/cluster-mesh/tests/storage/postgres.mk cluster-mesh-storage-deps-audit cluster-mesh-comments-deps-audit lint-cluster-mesh typecheck-cluster-mesh test-cluster-mesh ENV=$(ENV) ;; \
+	  source) $(MAKE) -f Makefile -f packages/cluster-mesh/tests/storage/postgres.mk cluster-mesh-storage-deps-audit cluster-mesh-comments-deps-audit lint-cluster-mesh typecheck-cluster-mesh ENV=$(ENV) ;; \
+	  unit-1|unit-2) $(MAKE) cluster-mesh-workspace CM_ACTION=$(PACKAGE_LANE) ENV=$(ENV) ;; \
 	  postgres) $(MAKE) -f Makefile -f packages/cluster-mesh/tests/storage/postgres.mk cluster-mesh-pg-test ENV=$(ENV) && \
 	    $(MAKE) -f Makefile -f packages/cluster-mesh/tests/storage/postgres.mk cluster-mesh-pg-test SCOPE=tests/feedbacks-conformance.spec.ts ENV=$(ENV) ;; \
 	  comments) $(MAKE) -f Makefile -f packages/cluster-mesh/tests/storage/postgres.mk cluster-mesh-comments-test ENV=$(ENV) ;; \
@@ -1441,7 +1460,7 @@ ci-package-qualification: ci-package-verify
 	    case "$(PACKAGE_LANE)" in \
 	      installed) target=cluster-mesh-comments-installed ;; \
 	      major) target=cluster-mesh-pg-major-upgrade ;; \
-	      install) exec $(MAKE) qualify-published-install TARBALL="$$tarball" SIBLING_ARCHIVES_FILE=tmp/ci-manifest-guard/siblings/cluster-mesh/receipts.json PEERS=@sentropic/llm-mesh@0.38.22,@sentropic/llm-gateway@0.26.6,@sentropic/mcp-auth@0.2.1,@sentropic/auth-hono@0.17.0,@sentropic/artifacts@0.2.0,jose@5.10.0,@sentropic/comments@0.3.1,@sentropic/engram@0.36.0,@sentropic/auth-ui@0.9.0,@sentropic/design-system-svelte@0.34.75,@sentropic/chat-core@0.3.7 REPORT_DIR=tmp/ci-manifest-guard/qualify-cluster-mesh ENV=$(ENV) ;; \
+	      install) exec $(MAKE) qualify-published-install TARBALL="$$tarball" SIBLING_ARCHIVES_FILE=tmp/ci-manifest-guard/siblings/cluster-mesh/receipts.json PEERS=@sentropic/llm-mesh@0.38.23,@sentropic/llm-gateway@0.26.6,@sentropic/mcp-auth@0.2.1,@sentropic/auth-hono@0.17.0,@sentropic/artifacts@0.2.0,jose@5.10.0,@sentropic/comments@0.3.1,@sentropic/engram@0.36.0,@sentropic/auth-ui@0.9.0,@sentropic/design-system-svelte@0.34.75,@sentropic/chat-core@0.3.7 REPORT_DIR=tmp/ci-manifest-guard/qualify-cluster-mesh ENV=$(ENV) ;; \
 	    esac; \
 	    $(MAKE) -f Makefile -f packages/cluster-mesh/tests/storage/postgres.mk "$$target" CM_COMMENTS_TARBALL="$$tarball" SIBLING_ARCHIVES_FILE=tmp/ci-manifest-guard/siblings/cluster-mesh/receipts.json CM_COMMENTS_REPORT=tmp/ci-manifest-guard/qualify-cluster-mesh/$(PACKAGE_LANE) ENV=$(ENV) ;; \
 	  *) echo 'Unknown package qualification lane' >&2; exit 1 ;; \
@@ -1454,7 +1473,7 @@ cluster-mesh-workspace:
 		-e CI_PACKAGE_CANDIDATES="$(if $(CI_PACKAGE_CANDIDATES),/source/$(CI_PACKAGE_CANDIDATES))" \
 		-e CANDIDATE_NODE_IMAGE="$(LLM_MESH_NODE_IMAGE)" $(MANIFEST_GUARD_ENV) \
 		-v "$(CURDIR):/source" $(CM_RUN_IMAGE) \
-		sh /source/packages/cluster-mesh/tests/storage/cold-workspace.sh
+		sh /source/$(if $(filter unit-1 unit-2,$(CM_ACTION)),scripts/ci/cluster-unit.sh,packages/cluster-mesh/tests/storage/cold-workspace.sh)
 
 # BR-E2-EX1: qualification only; all containers belong to the disposable Compose project.
 E2_LOCK ?= /home/antoinefa/.cache-tmp/sentropic-docker.lock
@@ -1981,7 +2000,9 @@ typecheck-chat-ui: ## Run @sentropic/chat-ui type checks
 .PHONY: build-chat-ui
 build-chat-ui: ## Build @sentropic/chat-ui preprocessed dist via svelte-package (BR-PKG-EX1)
 	@docker run --rm -u "$$(id -u):$$(id -g)" -v "$(CURDIR):/workspace" -w /workspace/packages/chat-ui $(LLM_MESH_NODE_IMAGE) sh -lc 'rm -rf dist'
-	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -v "$(CURDIR):/workspace" -w /workspace/packages/chat-ui $(LLM_MESH_NODE_IMAGE) sh -lc 'set -eu; tool_dir="$$(mktemp -d)"; npm_config_cache=/tmp/npm-cache node /workspace/scripts/ci/locked-tools.mjs --prefix "$$tool_dir" --no-save --no-audit --no-fund "@sveltejs/package@2.3.9" "svelte-preprocess@6.0.3" svelte@5.55.7 typescript@5.4.5 @types/node "@sentropic/chat-core@0.3.0" >/dev/null; mkdir -p node_modules/@sveltejs; ln -sfn "$$tool_dir/node_modules/svelte" node_modules/svelte; ln -sfn "$$tool_dir/node_modules/@sveltejs/package" node_modules/@sveltejs/package; ln -sfn "$$tool_dir/node_modules/svelte-preprocess" node_modules/svelte-preprocess; mkdir -p node_modules/@sentropic; ln -sfn "$$tool_dir/node_modules/@sentropic/chat-core" node_modules/@sentropic/chat-core; mkdir -p "$$tool_dir/node_modules/@sentropic"; ln -sfn /workspace/packages/chat-ui "$$tool_dir/node_modules/@sentropic/chat-ui"; trap "cp /tmp/svelte.config.orig.js svelte.config.js; rm -rf node_modules" EXIT; cp svelte.config.js /tmp/svelte.config.orig.js; printf "import sveltePreprocess from '\''svelte-preprocess'\'';\nexport default { preprocess: sveltePreprocess({ typescript: true }) };\n" > svelte.config.js; "$$tool_dir/node_modules/.bin/svelte-package" -i src -o dist; find dist -name "*.svelte" -exec sed -i "s/<script lang=\"ts\">/<script>/g; s/<script lang=.ts.>/<script>/g" {} +'
+	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -e npm_config_cache=/tmp/npm-cache \
+		-v "$(CURDIR):/workspace" -w /workspace/packages/chat-ui $(LLM_MESH_NODE_IMAGE) sh -ec '\
+		sh /workspace/scripts/ci/chat-ui-dist.sh tools; sh /workspace/scripts/ci/chat-ui-dist.sh build'
 	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -e npm_config_cache=/tmp/npm-cache \
 		-v "$(CURDIR):/workspace" -w /workspace/packages/chat-ui $(LLM_MESH_NODE_IMAGE) sh -ec '\
 		tools="$$HOME/chat-ui-pane"; mkdir -p "$$tools"; cp ../remote/package.json ../remote/package-lock.json "$$tools/"; \
@@ -1993,7 +2014,6 @@ build-chat-ui: ## Build @sentropic/chat-ui preprocessed dist via svelte-package 
 # The committed repo package.json always stays src-form (exports -> ./src/...).
 .PHONY: pack-chat-ui
 pack-chat-ui: build-chat-ui ## Validate @sentropic/chat-ui npm package contents without publishing (dist-form tarball via transient package.json rewrite — BR-PKG-EX1)
-	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -v "$(CURDIR):/workspace" -w /workspace/packages/chat-ui $(LLM_MESH_NODE_IMAGE) sh -lc 'set -eu; echo "--- dist sanity check ---"; if grep -rl "lang=\"ts\"" dist/components/*.svelte 2>/dev/null | grep -q .; then echo "FAIL: dist .svelte files still contain lang=ts -- svelte-package did not preprocess"; exit 1; fi; test -f dist/index.js || { echo "FAIL: dist/index.js missing"; exit 1; }; echo "PASS: no lang=ts in dist/components/*.svelte + dist/index.js exists"'
 	$(call manifest_guard_pack,chat-ui,$(MANIFEST_DIST_FORM))
 
 .PHONY: typecheck-auth-hono
@@ -3378,7 +3398,7 @@ test-chat-ui: ## Run @sentropic/chat-ui tests
 #   no package.json devDependency or peerDependency change.
 # Rollback: remove "svelte-streamdown@3.0.1" from the npm install line and the ln -sfn line
 #   below, and remove the chat-conversation.dom.spec.ts StreamMessage wiring test block.
-# BR01-EX1 — qualify DS 0.56.0 pane pair (AgentRow, ScopePanel) in the chat-ui DOM graph.
+# BR01-EX1 — qualify DS 0.75.2 pane pair (AgentRow, ScopePanel) in the chat-ui DOM graph.
 # Rationale: mount the real published pair while keeping the legacy ^0.34.0 graph green.
 # Both recipes carry literal spec lists so the lockfile binding guard sees static call sites.
 # Impact: test recipes only; each spec string matches its tool-locks.json profile.
@@ -3386,7 +3406,7 @@ test-chat-ui: ## Run @sentropic/chat-ui tests
 .PHONY: test-chat-ui-dom
 test-chat-ui-dom: ## Run @sentropic/chat-ui DOM/ARIA tests (jsdom, Svelte 5, BR-A0b-EX1 + BR-CONV-EX1)
 	@docker run --rm -u "$$(id -u):$$(id -g)" -v "$(CURDIR):/workspace" -w /workspace/packages/chat-ui $(LLM_MESH_NODE_IMAGE) sh -lc 'rm -rf node_modules'
-	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -e NODE_OPTIONS=--no-experimental-webstorage -v "$(CURDIR):/workspace" -w /workspace/packages/chat-ui $(LLM_MESH_NODE_IMAGE) sh -lc 'set -eu; tool_dir="$$(mktemp -d)"; npm_config_cache=/tmp/npm-cache node /workspace/scripts/ci/locked-tools.mjs --prefix "$$tool_dir" --no-save --no-audit --no-fund vitest@4.1.12 typescript@5.4.5 hono@4.13.17 @types/node esbuild@0.28.2 svelte@5.55.7 vite@8.4.4 @sveltejs/vite-plugin-svelte@7.1.2 @testing-library/svelte@5.3.1 jsdom@29.1.1 "@lucide/svelte@0.562.0" "svelte-streamdown@3.0.1" "svelte-preprocess@6.0.3" "@sentropic/design-system-svelte@0.56.0" "@sentropic/chat-core@0.3.0" >/dev/null; mkdir -p node_modules/@sveltejs node_modules/@testing-library node_modules/@lucide node_modules/@sentropic; ln -sfn "$$tool_dir/node_modules/@sentropic/design-system-svelte" node_modules/@sentropic/design-system-svelte; ln -sfn "$$tool_dir/node_modules/vitest" node_modules/vitest; ln -sfn "$$tool_dir/node_modules/svelte" node_modules/svelte; ln -sfn "$$tool_dir/node_modules/vite" node_modules/vite; ln -sfn "$$tool_dir/node_modules/esbuild" node_modules/esbuild; ln -sfn "$$tool_dir/node_modules/jsdom" node_modules/jsdom; ln -sfn "$$tool_dir/node_modules/@sveltejs/vite-plugin-svelte" node_modules/@sveltejs/vite-plugin-svelte; ln -sfn "$$tool_dir/node_modules/@sveltejs/acorn-typescript" node_modules/@sveltejs/acorn-typescript; ln -sfn "$$tool_dir/node_modules/@testing-library/svelte" node_modules/@testing-library/svelte; ln -sfn "$$tool_dir/node_modules/@testing-library/dom" node_modules/@testing-library/dom; ln -sfn "$$tool_dir/node_modules/@testing-library/svelte-core" node_modules/@testing-library/svelte-core; ln -sfn "$$tool_dir/node_modules/@lucide/svelte" node_modules/@lucide/svelte; ln -sfn "$$tool_dir/node_modules/svelte-streamdown" node_modules/svelte-streamdown; ln -sfn "$$tool_dir/node_modules/svelte-preprocess" node_modules/svelte-preprocess; mkdir -p node_modules/@sentropic; ln -sfn "$$tool_dir/node_modules/@sentropic/chat-core" node_modules/@sentropic/chat-core; mkdir -p "$$tool_dir/node_modules/@sentropic"; ln -sfn /workspace/packages/chat-ui "$$tool_dir/node_modules/@sentropic/chat-ui"; ln -sfn "$$tool_dir/node_modules/hono" node_modules/hono; ln -sfn /workspace/packages/chat-ui/node_modules /workspace/packages/chat-server/node_modules; trap "rm -rf node_modules /workspace/packages/chat-server/node_modules" EXIT; "$$tool_dir/node_modules/.bin/vitest" run --config vitest.dom.config.ts $(SCOPE)'
+	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -e NODE_OPTIONS=--no-experimental-webstorage -v "$(CURDIR):/workspace" -w /workspace/packages/chat-ui $(LLM_MESH_NODE_IMAGE) sh -lc 'set -eu; tool_dir="$$(mktemp -d)"; npm_config_cache=/tmp/npm-cache node /workspace/scripts/ci/locked-tools.mjs --prefix "$$tool_dir" --no-save --no-audit --no-fund vitest@4.1.12 typescript@5.4.5 hono@4.13.17 @types/node esbuild@0.28.2 svelte@5.55.7 vite@8.4.4 @sveltejs/vite-plugin-svelte@7.1.2 @testing-library/svelte@5.3.1 jsdom@29.1.1 "@lucide/svelte@0.562.0" "svelte-streamdown@3.0.1" "svelte-preprocess@6.0.3" "@sentropic/design-system-svelte@0.75.2" "@sentropic/chat-core@0.3.0" >/dev/null; mkdir -p node_modules/@sveltejs node_modules/@testing-library node_modules/@lucide node_modules/@sentropic; ln -sfn "$$tool_dir/node_modules/@sentropic/design-system-svelte" node_modules/@sentropic/design-system-svelte; ln -sfn "$$tool_dir/node_modules/vitest" node_modules/vitest; ln -sfn "$$tool_dir/node_modules/svelte" node_modules/svelte; ln -sfn "$$tool_dir/node_modules/vite" node_modules/vite; ln -sfn "$$tool_dir/node_modules/esbuild" node_modules/esbuild; ln -sfn "$$tool_dir/node_modules/jsdom" node_modules/jsdom; ln -sfn "$$tool_dir/node_modules/@sveltejs/vite-plugin-svelte" node_modules/@sveltejs/vite-plugin-svelte; ln -sfn "$$tool_dir/node_modules/@sveltejs/acorn-typescript" node_modules/@sveltejs/acorn-typescript; ln -sfn "$$tool_dir/node_modules/@testing-library/svelte" node_modules/@testing-library/svelte; ln -sfn "$$tool_dir/node_modules/@testing-library/dom" node_modules/@testing-library/dom; ln -sfn "$$tool_dir/node_modules/@testing-library/svelte-core" node_modules/@testing-library/svelte-core; ln -sfn "$$tool_dir/node_modules/@lucide/svelte" node_modules/@lucide/svelte; ln -sfn "$$tool_dir/node_modules/svelte-streamdown" node_modules/svelte-streamdown; ln -sfn "$$tool_dir/node_modules/svelte-preprocess" node_modules/svelte-preprocess; mkdir -p node_modules/@sentropic; ln -sfn "$$tool_dir/node_modules/@sentropic/chat-core" node_modules/@sentropic/chat-core; mkdir -p "$$tool_dir/node_modules/@sentropic"; ln -sfn /workspace/packages/chat-ui "$$tool_dir/node_modules/@sentropic/chat-ui"; ln -sfn "$$tool_dir/node_modules/hono" node_modules/hono; ln -sfn /workspace/packages/chat-ui/node_modules /workspace/packages/chat-server/node_modules; trap "rm -rf node_modules /workspace/packages/chat-server/node_modules" EXIT; "$$tool_dir/node_modules/.bin/vitest" run --config vitest.dom.config.ts $(SCOPE)'
 
 .PHONY: test-chat-ui-dom-legacy
 test-chat-ui-dom-legacy: ## Run @sentropic/chat-ui DOM/ARIA tests on the legacy ^0.34.0 DS graph (BR01-EX1)

@@ -27,12 +27,12 @@
   // ScopePanel only marks qualified decisions: unqualified rows stay out of the answer list.
   const qualified = $derived(decisions.flatMap((r) => {
     const severity = decisionSignal(r.impact);
-    return severity === null ? [] : [{ id: r.id, title: r.title, severity }];
+    return severity === null ? [] : [{ id: r.id, title: r.title, context: r.context, severity }];
   }));
   // F7: undetermined rows are still listed (readable dossier, no answer action).
   // DS ScopeDecision has no undetermined severity, so they render here.
   const unqualified = $derived(decisions.filter((r) => decisionSignal(r.impact) === null));
-  const tracks = $derived(tracking.map((r) => ({ id: r.id, title: r.title, state: r.state ?? (words ? "" : "open") })));
+  const tracks = $derived(tracking.map((r) => ({ id: r.id, title: r.title, context: r.context, sign: r.sign, state: r.state ?? (words ? "" : "open") })));
   // Owner 01/12: done/cancelled tracking hides by default under an expandable
   // group; only open items reach the DS panel. Every other state (including
   // absent) stays visible.
@@ -90,7 +90,8 @@
       ['.st-scopePanel__dossier', onOpenDossier],
     ] as const) {
       panelHost.querySelectorAll<HTMLButtonElement>(selector).forEach(button => {
-        button.hidden = button.disabled = !handler;
+        button.disabled = !handler;
+        button.hidden = !handler && !button.classList.contains("st-scopePanel__line");
       });
     }
   });
@@ -107,7 +108,7 @@
       </p>
     {/if}
     {#key words ? ref.id : ''}
-      <ScopePanel scope={{ ...ref, label: scopeLabel }} {activeTab} decisions={qualified} tracking={openTracks} sourceState={forPanel} decisionLabels={words?.signLabels} onTabChange={(t) => onTabChange?.(t)} onAnswer={(id) => onAnswer?.(id)} onOpenDossier={(id) => onOpenDossier?.(id)} />
+      <ScopePanel {words} scope={{ ...ref, label: scopeLabel }} {activeTab} decisions={qualified} tracking={openTracks} sourceState={forPanel} decisionLabels={words?.signLabels} onTabChange={(t) => onTabChange?.(t)} onAnswer={(id) => onAnswer?.(id)} onOpenDossier={(id) => onOpenDossier?.(id)} />
     {/key}
     {#if activeTab === 'tracking' && sourceState !== 'unavailable' && finishedTracks.length > 0}
       <section class="paneDone" aria-label="Éléments faits ou annulés">

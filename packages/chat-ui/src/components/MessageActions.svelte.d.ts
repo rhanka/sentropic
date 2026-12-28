@@ -21,6 +21,7 @@ export type MessageActionsProps = {
    * The host manages the flash timer.
    */
   isCopied?: boolean;
+  compact?: boolean;
   /** Current feedback vote stored on the message (1 = up, -1 = down, null = none). */
   feedbackVote?: MessageFeedbackVote;
   /** i18n / label resolver injected by the host. */

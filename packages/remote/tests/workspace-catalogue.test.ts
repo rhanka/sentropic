@@ -216,20 +216,23 @@ test('the list names a personal session by its repository, never by the person',
     { ...idle, sid: 's3', name: 'Third', workspaceId: 'ws-1', workspaceName: 'Core API', workspaceLabel: 'spoof' },
   ]));
   socket.emit({ ...snapshotEnd(2, 'studio', 'a'), totalRows: 3 });
-  const row = (name: string) => Array.from(button(fixture.root, name)
-    .querySelectorAll('.st-chatSessionList__title, .st-chatSessionList__meta'))
-    .map(element => element.textContent).join('');
+  const row = (name: string) => {
+    const item = button(fixture.root, name);
+    assert.equal(item.getAttribute('data-tool'), '0', 'the Claude mark belongs to the session');
+    return Array.from(item.querySelectorAll('.st-chatSessionList__title, .st-chatSessionList__meta'))
+      .map(element => element.textContent).join('');
+  };
   for (const [name, workspace] of [['First', 'repo-a'], ['Second', 'repo-b'], ['Third', 'Core API']]) {
     const heading = workspaceHeading(fixture.root, workspace);
     assert.ok(heading, workspace);
     assert.ok(button(heading.closest<HTMLElement>('li[data-row]')!, name));
   }
-  assert.deepEqual(['First', 'Second', 'Third'].map(row), ['FirstClaude', 'SecondClaude', 'ThirdClaude']);
+  assert.deepEqual(['First', 'Second', 'Third'].map(row), ['First', 'Second', 'Third']);
   assert.doesNotMatch(fixture.root.innerHTML, /spoof|owner-1|personal/u);
   socket.emit({ t: 'cat.delta', ch: 1, catSeq: 3, nodeId: 'studio', upserts: [{ ...personal, sid: 's1', name: 'First' }], removes: [] });
   assert.equal(workspaceHeading(fixture.root, 'repo-a'), undefined);
   assert.ok(workspaceHeading(fixture.root, 'repo-b'));
-  assert.equal(row('First'), 'FirstClaude');
+  assert.equal(row('First'), 'First');
 });
 
 /** What the owner's browser receives for `rows`, and how a direct open of each one ends. */

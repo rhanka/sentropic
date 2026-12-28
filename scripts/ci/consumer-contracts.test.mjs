@@ -54,13 +54,13 @@ test('should load 47 inventoried components and their validation assignments', (
   assert.equal(boundaries.components.length, 47);
   const siteHeader = boundaries.components.find((row) => row.slug === 'site-header');
   assert.equal(siteHeader?.private, true);
-  assert.equal(siteHeader.validation, 'validate-remote');
+  assert.equal(siteHeader.validation, 'api-static (remote)');
   const lanes = computeLanes({ workspaces: ['packages/site-header'] }, { boundaries });
   assert.equal(lanes.pages, 'true');
   assert.equal(lanes.remote, 'true');
   assert.equal(lanes.global, 'false');
-  assert.equal(boundaries.components.find((row) => row.slug === 'pages')?.validation, 'validate-pages');
-  assert.equal(boundaries.components.find((row) => row.slug === 'remote')?.validation, 'validate-remote');
+  assert.equal(boundaries.components.find((row) => row.slug === 'pages')?.validation, 'api-static (pages)');
+  assert.equal(boundaries.components.find((row) => row.slug === 'remote')?.validation, 'api-static (remote)');
   const kinds = new Set(boundaries.components.map((row) => row.kind));
   assert.deepEqual([...kinds].sort(), ['app', 'library']);
   const missing = boundaries.components.filter((row) => row.validation === null).map((row) => row.slug);
@@ -97,6 +97,11 @@ test('should select full blocking integration for unknown evidence', () => {
   assert.ok(jobs(verdict).includes('test-e2e'), 'full selection must include e2e');
   assert.ok(jobs(verdict).includes('test-api-unit-integration'), 'full selection must include api integration');
   assert.ok(jobs(verdict).includes('validate-comments'), 'full selection must include the boundary validation');
+  // Exercise an additional validation that is not already a primary validation.
+  const fixture = structuredClone(boundaries);
+  fixture.components.find(row => row.slug === 'remote').additionalValidations = ['extra-check'];
+  const full = selectConsumers({ kind: 'unknown', slugs: ['comments'], boundaries: fixture });
+  assert.ok(jobs(full).includes('extra-check'), 'full selection must include additional validations');
 });
 
 test('should select full blocking integration for breaking, runtime, and lock changes', () => {
@@ -177,7 +182,7 @@ test('should prove dispatch on a synthetic workflow when every required consumer
     'validate-cluster-mesh': { if: "needs.changes.outputs.cluster_mesh == 'true'" },
     'test-e2e': { if: "needs.changes.outputs.api == 'true'" },
   } };
-  const text = 'run suite: contracts for api/tests/contracts/comments-candidate.test.ts and validate-cluster-mesh';
+  const text = 'run make test-api-contracts for api/tests/contracts/comments-candidate.test.ts and validate-cluster-mesh';
   const good = verifyDispatch({ kind: 'additive', slugs: ['comments'], boundaries,
     workflow, workflowText: text, changes: { comments: 'true', cluster_mesh: 'true', api: 'false' } });
   assert.equal(good.ok, true, JSON.stringify(good.problems));
@@ -199,7 +204,7 @@ test('should match matrix members by bare job identity', () => {
       strategy: { matrix: { include: [{ lane: 'unit' }, { lane: 'postgres' }] } } },
     'validate-cluster-mesh': { if: "needs.changes.outputs.cluster_mesh == 'true'" },
   } };
-  const text = 'run suite: contracts for api/tests/contracts/comments-candidate.test.ts';
+  const text = 'run make test-api-contracts for api/tests/contracts/comments-candidate.test.ts';
   const good = verifyDispatch({ kind: 'additive', slugs: ['comments'], boundaries,
     workflow, workflowText: text, changes: { comments: 'true', cluster_mesh: 'true' } });
   assert.equal(good.ok, true, JSON.stringify(good.problems));
@@ -216,7 +221,7 @@ test('should fail tuple proof only for selections that omit consumer work', () =
     'validate-comments': { if: "needs.changes.outputs.comments == 'true'" },
     'validate-cluster-mesh': { if: "needs.changes.outputs.cluster_mesh == 'true'" },
   } };
-  const text = 'run suite: contracts for api/tests/contracts/comments-candidate.test.ts';
+  const text = 'run make test-api-contracts for api/tests/contracts/comments-candidate.test.ts';
   const tuples = { before: { api: { digest: 'a' } }, after: { api: { digest: 'b' } } };
   const gated = verifyDispatch({ kind: 'additive', slugs: ['comments'], boundaries,
     workflow, workflowText: text, changes: { comments: 'true', cluster_mesh: 'true' }, tuples });
@@ -270,7 +275,7 @@ test('should approve omission on identical qualified tuples', () => {
     'validate-comments': { if: "needs.changes.outputs.comments == 'true'" },
     'validate-cluster-mesh': { if: "needs.changes.outputs.cluster_mesh == 'true'" },
   } };
-  const text = 'run suite: contracts for api/tests/contracts/comments-candidate.test.ts';
+  const text = 'run make test-api-contracts for api/tests/contracts/comments-candidate.test.ts';
   const sha = 'a'.repeat(64);
   const closure = { hono: { version: '4.13.14', integrity: 'sha512-x' },
     '@sentropic/comments': { version: '0.3.2', candidate: sha, qualified: true } };
@@ -287,7 +292,7 @@ test('should refuse omission on identical but unqualified tuples', () => {
     'validate-comments': { if: "needs.changes.outputs.comments == 'true'" },
     'validate-cluster-mesh': { if: "needs.changes.outputs.cluster_mesh == 'true'" },
   } };
-  const text = 'run suite: contracts for api/tests/contracts/comments-candidate.test.ts';
+  const text = 'run make test-api-contracts for api/tests/contracts/comments-candidate.test.ts';
   const closure = { hono: { version: '4.13.14' },
     '@sentropic/comments': { version: '0.3.1', qualified: false } };
   const identical = { before: { api: { closure, docker: {} } }, after: { api: { closure, docker: {} } } };
@@ -406,23 +411,26 @@ test('should deduplicate required jobs in fullSelection', () => {
   }
 });
 
-test('should require only the owning validation for a private zero-edge package', () => {
+test('should require every covering validation for a private zero-edge package', () => {
   const verdict = selectConsumers({ kind: 'internal-fix', slugs: ['remote'], boundaries });
   assert.equal(verdict.selection, 'boundary');
   assert.equal(verdict.fastPath, false);
-  assert.deepEqual(jobs(verdict), ['validate-remote']);
+  const members = ["api-static (remote)","test-api-unit-integration (remote-locks)","test-api-unit-integration (remote-packed)","test-api-unit-integration (remote-migration)","test-api-unit-integration (remote-heartbeat)","test-api-unit-integration (remote-browser)","api-static (pages)","test-api-unit-integration (pages-joint)","test-api-unit-integration (pages-postgres)"];
+  assert.deepEqual(jobs(verdict), members);
   // Mixing with an unowned or non-standalone package stays fail-closed (full).
   for (const extra of ['mcp-connector-slack', 'mcp-broker']) {
     const mixed = selectConsumers({ kind: 'internal-fix', slugs: ['remote', extra], boundaries });
     assert.equal(mixed.selection, 'full', extra);
   }
-  const workflow = { jobs: { changes: {}, 'ci-gate': { needs: ['validate-remote'] },
-    'validate-remote': { if: "needs.changes.outputs.remote == 'true'" } } };
+  const workflow = { jobs: { changes: {}, 'ci-gate': { needs: members },
+    ...Object.fromEntries(members.map(name => [name, { if: "needs.changes.outputs.remote == 'true'" }])) } };
   const ok = verifyDispatch({ kind: 'internal-fix', slugs: ['remote'], boundaries,
     workflow, changes: { remote: 'true', api: 'false' } });
   assert.equal(ok.ok, true, JSON.stringify(ok.problems));
   const missing = verifyDispatch({ kind: 'internal-fix', slugs: ['remote'], boundaries,
     workflow, changes: { remote: 'false', api: 'false' } });
   assert.equal(missing.ok, false);
-  assert.ok(missing.problems.some((p) => p.includes('validate-remote') && p.includes('not selected')));
+  for (const job of members) {
+    assert.ok(missing.problems.some((p) => p.includes(job) && p.includes('not selected')), job);
+  }
 });

@@ -1,0 +1,92 @@
+{
+  "version": 1,
+  "instance": "production",
+  "replicas": 1,
+  "host": {
+    "health": 9090,
+    "cpuMilli": 500,
+    "memoryMi": 256,
+    "requests": {
+      "cpuMilli": 100,
+      "memoryMi": 128
+    }
+  },
+  "modules": [
+    {
+      "id": "control",
+      "use": "remote",
+      "mode": "local",
+      "port": 8080,
+      "hosts": [
+        "remote.example.org"
+      ],
+      "mount": "/",
+      "limits": {
+        "cpuMilli": 500,
+        "memoryMi": 256,
+        "oldMi": 160
+      },
+      "options": {
+        "REMOTE_CLUSTER_PROFILE": "production",
+        "REMOTE_MESH_ID": "example-mesh",
+        "REMOTE_TENANT_ID": "example-tenant",
+        "REMOTE_OWNER_USER_ID": "example-owner",
+        "REMOTE_AUTH_ALLOWED_USER_IDS": "example-owner",
+        "REMOTE_PINNED_NODE_ID": "example-node",
+        "REMOTE_V1_EXPIRES_AT": "2000-01-01T00:00:00Z",
+        "REMOTE_UTC_ERROR_BOUND_MS": "100",
+        "REMOTE_OIDC_ISSUER": "https://identity.example.org",
+        "REMOTE_OIDC_CLIENT_ID": "example-broker"
+      },
+      "bindings": {
+        "oidc": "remote-oidc",
+        "session": "remote-session",
+        "refresh": "remote-refresh",
+        "database": "remote-db-app",
+        "audit": "remote-audit",
+        "node": "remote-pinned-node"
+      }
+    },
+    {
+      "id": "site",
+      "use": "pages",
+      "mode": "worker",
+      "port": 8081,
+      "hosts": [
+        "pages.sent-tech.ca",
+        "{uuid}.pages.sent-tech.ca"
+      ],
+      "mount": "/",
+      "requests": {
+        "cpuMilli": 100,
+        "memoryMi": 192
+      },
+      "limits": {
+        "cpuMilli": 300,
+        "memoryMi": 576,
+        "oldMi": 320,
+        "connections": 64,
+        "bufferKiB": 32
+      },
+      "options": {
+        "OIDC_ISSUER": "https://identity.example.org",
+        "S3_PREFIX": "prod",
+        "PAGES_MAX_PAGES_PER_USER": "200",
+        "PAGES_ARTIFACTS": "on"
+      },
+      "bindings": {
+        "database": "pages-db",
+        "storage": "pages-v1-s3",
+        "session": "pages-session",
+        "admin": "pages-admin",
+        "comments": "pages-comments"
+      }
+    }
+  ],
+  "migrations": [
+    {
+      "id": "control",
+      "target": "remote-migration"
+    }
+  ]
+}

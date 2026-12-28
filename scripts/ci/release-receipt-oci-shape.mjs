@@ -2,10 +2,8 @@
 // receipt shape — build and validate the release-receipt.json carried by the
 // immutable GHCR tag release-receipt-<main sha>. Per image: configDigest,
 // archiveDigest, pushed manifest digest; plus the tested_tree qualification,
-// the api-tool image digest, and the published library digests. `images` is an
-// ARRAY (not a kind-keyed map) so another lane (ci/publish-remote-image,
-// Helium) can append a `remote` image entry without changing the schema — same
-// array-of-publications pattern as scripts/ci/release-receipt.mjs.
+// the api-tool image digest, and the published library digests. The images
+// array also accepts kinds recorded in earlier releases.
 import { createHash } from 'node:crypto';
 
 export const RECEIPT_FILE = 'release-receipt.json';
@@ -15,6 +13,7 @@ export const RECEIPT_FILE_DIGEST_LABEL = 'org.sentropic.release-receipt.sha256';
 const DIGEST = /^sha256:[a-f0-9]{64}$/;
 const SHA = /^[a-f0-9]{40}$/;
 const TREE = /^[a-f0-9]{40}$/;
+const POSITIVE_INTEGER = /^[1-9][0-9]*$/;
 export const receiptTag = (sha) => {
   if (!SHA.test(sha ?? '')) throw Error(`Invalid main SHA for the release-receipt tag: ${sha}`);
   return `release-receipt-${sha}`;
@@ -23,7 +22,7 @@ export const receiptTag = (sha) => {
 export const sha256Of = (bytes) => `sha256:${createHash('sha256').update(bytes).digest('hex')}`;
 
 // One published image entry: the identity fields produced by
-// scripts/ci/publish-image.mjs / publish-remote-image.mjs
+// scripts/ci/publish-image.mjs
 // (`*-image.published.json`). Missing or invalid fields fail closed.
 export function imageEntry(kind, published, sourceSha) {
   if (!published || typeof published !== 'object') throw Error(`Missing publication receipt for ${kind}`);
@@ -107,6 +106,8 @@ export function validateReceipt(receipt) {
   if (receipt?.kind !== 'release-receipt' || receipt.schema !== 1) throw Error('Invalid release-receipt schema');
   if (!SHA.test(receipt.sourceSha ?? '')) throw Error('Invalid release-receipt sourceSha');
   if (!TREE.test(receipt.tree ?? '')) throw Error('Invalid release-receipt tree');
+  if (typeof receipt.runId !== 'string' || !POSITIVE_INTEGER.test(receipt.runId)) throw Error('Invalid release-receipt runId');
+  if (typeof receipt.attempt !== 'string' || !POSITIVE_INTEGER.test(receipt.attempt)) throw Error('Invalid release-receipt attempt');
   if (!DIGEST.test(receipt.apiTool?.digest ?? '')) throw Error('Invalid release-receipt apiTool digest');
   if (typeof receipt.apiTool?.image !== 'string' || !receipt.apiTool.image.startsWith('ghcr.io/')) throw Error('Invalid release-receipt apiTool image');
   if (!Array.isArray(receipt.images) || receipt.images.length === 0) throw Error('Release receipt carries no image');

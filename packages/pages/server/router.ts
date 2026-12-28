@@ -1,5 +1,8 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { loadReaderAgent } from './reader-agent-pin.ts';
+import { readerAgentPath, readerAgentTag, readerSelectionPath } from './reader-agent-payload.ts';
+import { prepareReaderScript } from './reader-script-response.ts';
 import type { IncomingMessage } from 'node:http';
 import { maskEmailHint, type KeyMutex } from '@sentropic/artifacts/server/ports';
 import { projectArtifactHttpOutcome } from '@sentropic/artifacts/http';
@@ -8,6 +11,7 @@ import { defaultTreeAdapter } from 'parse5';
 import type { PageAccessChange } from '../core/src/ports/pages.ts';
 import { assetMime, bundleError, maxReleaseBytes } from '../core/src/ports/profile.ts';
 import { pageIdPattern, type createShell } from '../shell/svelte/host.ts';
+import { selectionDigest } from '../core/src/review/selection-pin.ts';
 import { noncePattern, readerCookieAge, type ReaderGrantVerifier } from './reader-grant.ts';
 import {
   LOGOUT_DONE_PATH, OAUTH_CALLBACK_PATH, type OidcSessionPort, type PageAccessPort,
@@ -15,20 +19,21 @@ import {
   type SiteActor, type ZipReaderPort,
 } from './ports.ts';
 import { assertSafeId, pagePrefix, userKeyFor } from './adapters/s3.ts';
-import { publishedIcon } from './favicon.ts';
+import { createIconCache, publishedIcon } from './favicon.ts';
 import { MAX_PREFIX, parseHeadPrefix } from './head-prefix.ts';
+import { type Body, DownloadError, type Insertion, insertedBody, primedBody, StreamedResponse, webBody } from './stream.ts';
 import { ZIP_LIMITS } from './adapters/zip.ts';
 import { createBodyAdmission, type BodyAdmission, jsonExcess, largeBodyBytes, maxInlineBytes, maxJsonValues, maxTextBytes } from './body-admission.ts';
 import type { PagesComments } from './comments/comments.ts';
 import type { McpAuth } from '@sentropic/mcp-auth';
 import { createPagesArtifactRoutes, pagesMcpPath, type PagesArtifactHost, type ReadJson } from './v1/artifact-routes.ts';
+import { readerLinkScript } from './reader-links.ts';
 import type { createPagesReader, ReaderGrantResult } from './v1/reader.ts';
 import type { createPagesSharing } from './v1/sharing.ts';
 import type { openPagesArtifacts } from './v1/artifacts.ts';
 import type { createPagesModeration } from './v1/moderation.ts';
 
 const rawControls = new Set(['auth', '_session', 'api', 'upload', 'comments', 'admin']);
-const readerAgentPath = '/_reader/agent.js';
 // @sentropic/design-system-review-core 0.2.2, ./agent export (22,754 bytes).
 const readerAgentDigest = '6e6aecdcbb531c6fb2d65740f07a8e9b7877015ace60f681e8e4db6df7d0cdc5';
 const nonceCookie = '__Host-artifacts_nonce';
@@ -136,6 +141,7 @@ export function errorFor(cause: unknown): Response {
       status: cause.status, ...(retryAfter !== undefined && { headers: { 'Retry-After': String(retryAfter) } }),
     });
   }
+  if (cause instanceof DownloadError && cause.storage) return errorResponse(503, 'storage_unavailable');
   if (cause instanceof Error && 'code' in cause && typeof cause.code === 'string') {
     const status = storeErrors.get(cause.code);
     if (status) return errorResponse(status, cause.code);
@@ -143,19 +149,32 @@ export function errorFor(cause: unknown): Response {
   return errorResponse(500, 'internal_error');
 }
 
-type Route = { req: IncomingMessage; origin: string; target: string; path: string };
+type Route = { req: IncomingMessage; origin: string; target: string; path: string;
+  /** Aborts when the answer is no longer awaited. */
+  signal?: AbortSignal;
+  /** When the request arrived (performance.now()). */
+  arrived?: number };
 
 const sameOrigin = ({ req, origin }: Route) =>
   req.headers.origin === origin && req.headers['sec-fetch-site'] === 'same-origin';
 
 const mutation = (method: string | undefined) => method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS';
 
-function webRequest({ req, origin, target }: Route, method = req.method) {
+/** Runs `answer` with a signal that aborts when the client leaves before the answer. */
+async function whileConnected<T>({ req: { socket } }: Route, answer: (signal: AbortSignal) => Promise<T>) {
+  const gone = new AbortController();
+  const leave = () => gone.abort();
+  if (socket.destroyed) leave();
+  socket.once('close', leave);
+  try { return await answer(gone.signal); } finally { socket.off('close', leave); }
+}
+
+function webRequest({ req, origin, target }: Route, method = req.method, signal?: AbortSignal) {
   const headers = new Headers();
   for (const [name, value] of Object.entries(req.headers)) {
     if (typeof value === 'string') headers.set(name, value);
   }
-  return new Request(origin + target, { method, headers });
+  return new Request(origin + target, { method, headers, signal });
 }
 
 const declaresLargeBody = (req: IncomingMessage) => Number(req.headers['content-length']) > largeBodyBytes;
@@ -282,24 +301,52 @@ function releaseMime(segments: string[]) {
   return mime && !bundleError([{ path: segments.join('/'), mime, size: 0 }], false) ? mime : '';
 }
 
-export function injectReaderAgent(bytes: Buffer) {
+function legacyCharsetCouldMove(html: string, start: number, scriptBytes: number) {
+  const limit = 1024;
+  // Scan raw bytes so declarations in noscript and other non-elements count too.
+  // Each token consumes a quote-aware tag (possibly incomplete) or a loose keyword.
+  const tokens = /<(?:[^>"']|"[^"]*(?:"|$)|'[^']*(?:'|$))*(?:>|$)|charset/gi;
+  const simpleMeta = /^<meta(?:[\t\n\f\r ]+[a-z][\w:-]*(?:[\t\n\f\r ]*=[\t\n\f\r ]*(?:"[^"<]*"|'[^'<]*'|[^\t\n\f\r "'`=<>]+))?)*[\t\n\f\r ]*\/?>$/i;
+  for (const { 0: token, index } of html.slice(0, limit).matchAll(tokens)) {
+    if (!/charset/i.test(token)) continue;
+    const end = index + token.length;
+    if (!simpleMeta.test(token) || (end > start && end + scriptBytes > limit)) return true;
+  }
+  return false;
+}
+
+/** Run the reader scripts before author scripts and policies. Inspect at most MAX_PREFIX bytes. */
+export function readerAgentInsertion(bytes: Buffer, scripts = readerAgentTag, legacy = false): Insertion {
   const prefix = bytes.subarray(0, 3).toString('hex');
   const utf16 = prefix.startsWith('fffe') ? 'utf-16le' : prefix.startsWith('feff') ? 'utf-16be' : undefined;
   const bom = utf16 ? 2 : prefix === 'efbbbf' ? 3 : 0;
-  // Preserve the original bytes. For ASCII-compatible encodings, Latin-1 gives parser offsets in bytes.
-  // parseHeadPrefix never reads past MAX_PREFIX code units, so decode only that window, not the whole file.
-  const window = bytes.subarray(0, bom + (MAX_PREFIX + 1) * (utf16 ? 2 : 1));
+  // HTML delimiters in UTF-8 are ASCII bytes. Latin-1 keeps their parser offsets in bytes.
+  const window = bytes.subarray(0, MAX_PREFIX);
   const html = utf16 ? new TextDecoder(utf16).decode(window) : window.toString('latin1', bom);
   const { childNodes } = parseHeadPrefix(html);
   const root = childNodes.filter(defaultTreeAdapter.isElementNode).find((node) => node.tagName === 'html');
   const head = root?.childNodes.filter(defaultTreeAdapter.isElementNode).find((node) => node.tagName === 'head');
   const doctype = childNodes.find(defaultTreeAdapter.isDocumentTypeNode);
-  const position = head?.sourceCodeLocation?.endTag?.startOffset ?? head?.sourceCodeLocation?.startTag?.endOffset ??
-    root?.sourceCodeLocation?.startTag?.endOffset ?? doctype?.sourceCodeLocation?.endOffset ?? 0;
-  const offset = bom + position * (utf16 ? 2 : 1);
-  const tag = Buffer.from(`<script defer src="${readerAgentPath}"></script>`, utf16 ? 'utf16le' : 'ascii');
+  const doctypeEnd = doctype?.sourceCodeLocation?.endOffset ?? 0;
+  const start = head?.sourceCodeLocation?.startTag?.endOffset ??
+    root?.sourceCodeLocation?.startTag?.endOffset ?? (html[doctypeEnd - 1] === '>' ? doctypeEnd : 0);
+  let position = start;
+  const tag = Buffer.from(scripts, utf16 ? 'utf16le' : 'ascii');
   if (utf16 === 'utf-16be') tag.swap16();
-  return Buffer.concat([bytes.subarray(0, offset), tag, bytes.subarray(offset)]);
+
+  // Bare legacy HTML leaves encoding detection to the browser. Keep the old insertion position when
+  // the page may use escape sequences, or if moving earlier could push a charset declaration out of its window.
+  if (legacy && !bom && (html.includes('\x1b') || legacyCharsetCouldMove(html, start, tag.length))) {
+    const headEnd = head?.sourceCodeLocation?.endTag?.startOffset;
+    const body = root?.childNodes.filter(defaultTreeAdapter.isElementNode).find(node => node.tagName === 'body');
+    const headGoesOn = window.length === MAX_PREFIX && !body?.sourceCodeLocation && !body?.childNodes.length;
+    const lastPolicy = headEnd === undefined && headGoesOn ? head?.childNodes.filter(defaultTreeAdapter.isElementNode).findLast(node =>
+      node.tagName === 'meta' && node.attrs.some(({ name }) => name === 'content') &&
+      node.attrs.some(({ name, value }) => name === 'http-equiv' && value.trim().toLowerCase() === 'content-security-policy'),
+    )?.sourceCodeLocation?.endOffset : undefined;
+    position = headEnd ?? lastPolicy ?? start;
+  }
+  return { offset: bom + position * (utf16 ? 2 : 1), bytes: tag };
 }
 
 type LegacyRaw = { reader: ReleaseReaderPort; verifier: ReaderGrantVerifier; access: PageAccessPort;
@@ -308,7 +355,8 @@ type RawOptions = {
   artifactReader: Pick<ReturnType<typeof createPagesReader>, 'redeem' | 'raw' | 'grantAge'>;
 } | LegacyRaw;
 
-export function createRawRouter(site: string, options: RawOptions & { commentsEnabled: boolean; log?: (message: string) => void }) {
+export function createRawRouter(site: string, options: RawOptions & { assets?: string; commentsEnabled: boolean; log?: (message: string) => void;
+  /** Shortens the wait for the first byte of S3 in tests. */ sourceMs?: number }) {
   const artifactReader = 'artifactReader' in options ? options.artifactReader : undefined;
   const legacy = 'reader' in options ? options : undefined;
   const rawMode = artifactReader ? 'v1' : 'legacy';
@@ -323,12 +371,19 @@ export function createRawRouter(site: string, options: RawOptions & { commentsEn
     }));
   };
   const { commentsEnabled } = options;
-  const agent = commentsEnabled
-    ? Buffer.from(readFileSync(new URL(import.meta.resolve('@sentropic/design-system-review-core/agent'))))
-    : undefined;
-  if (agent && createHash('sha256').update(agent).digest('hex') !== readerAgentDigest) {
-    throw new Error('Pages reader agent digest mismatch');
+  const agent = commentsEnabled ? loadReaderAgent(readerAgentDigest, options.assets).bytes : undefined;
+  const selection = agent ? readFileSync(options.assets ? options.assets + '/selection.js' : new URL('../dist/selection.js', import.meta.url)) : undefined;
+  if (selection && createHash('sha256').update(selection).digest('hex') !== selectionDigest) {
+    throw new Error('Pages selection digest mismatch');
   }
+  const agentResponse = agent && prepareReaderScript(Buffer.from(agent));
+  const selectionResponse = selection && prepareReaderScript(
+    Buffer.from(`((pagesParentOrigin)=>{${selection}\n})(${JSON.stringify(site)});`), {
+      'X-Content-Type-Options': 'nosniff',
+      'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'",
+      'Cross-Origin-Resource-Policy': 'same-origin',
+    });
+  const scripts = readerLinkScript(site) + (agent ? readerAgentTag : '');
   const document = (route: Route) => route.req.headersDistinct['sec-fetch-dest']?.includes('document');
   // A service worker would outlive the reader grant and could replay cached bytes after
   // expiry or revocation. Browsers mark its script fetches with Service-Worker: script
@@ -375,22 +430,42 @@ export function createRawRouter(site: string, options: RawOptions & { commentsEn
     if (artifactReader) {
       if (document(route)) return new Response(null, { status: 302, headers: { Location: `${site}/p/${id}` } });
       const token = readCookie(route.req, grantCookie);
-      const result = await artifactReader.raw(id, { method, host: new URL(route.origin).host, path: route.path,
-        cookie: `${grantCookie}=${token}`, range: route.req.headers.range, accept: route.req.headers.accept }, token);
-      if (!result) return notFound();
-      const headers = new Headers(result.headers);
-      let bytes = result.bytes && Buffer.from(result.bytes);
-      if (headers.get('Content-Type')?.split(';', 1)[0] === 'text/html') {
-        headers.delete('X-Frame-Options');
-        headers.set('Content-Security-Policy', rawCsp(site));
-        if (agent && result.status === 200) {
-          headers.delete('Content-Length');
-          if (bytes) bytes = injectReaderAgent(bytes);
+      // A client who leaves before the answer starts gives up its place, and closes S3, at once.
+      return whileConnected(route, async (signal) => {
+        let stream: Body | undefined;
+        try {
+          const result = await artifactReader.raw(id, { method, host: new URL(route.origin).host, path: route.path,
+            cookie: `${grantCookie}=${token}`, range: route.req.headers.range, accept: route.req.headers.accept }, token, signal);
+          if (!result) return notFound();
+          stream = result.stream;
+          const headers = new Headers(result.headers);
+          if (headers.get('Content-Type')?.split(';', 1)[0] === 'text/html') {
+            headers.delete('X-Frame-Options');
+            headers.set('Content-Security-Policy', rawCsp(site));
+            if (result.status === 200) {
+              // The stored length no longer holds: the answer is chunked.
+              headers.delete('Content-Length');
+              if (stream) stream = insertedBody(stream, start => readerAgentInsertion(start, scripts));
+            }
+          }
+          if (stream) {
+            const primed = await primedBody(stream, signal, options.sourceMs);
+            if (!primed) return notFound();
+            stream = primed;
+            // The last check, once everything before the first byte has been waited for.
+            if (!await result.permitted()) {
+              await stream.cancel?.();
+              return notFound();
+            }
+            return new StreamedResponse(webBody(stream), { status: result.status, headers });
+          }
+          if (method === 'HEAD') return new Response(null, { status: result.status, headers });
+          return Response.json(result.body, { status: result.status, headers });
+        } catch (error) {
+          await stream?.cancel?.();
+          throw error;
         }
-      }
-      if (method === 'HEAD') return new Response(null, { status: result.status, headers });
-      if (result.body !== undefined) return Response.json(result.body, { status: result.status, headers });
-      return new Response(bytes, { status: result.status, headers });
+      });
     }
     if (!legacy || (!legacy.readOnly && method !== 'GET')) return notFound();
     if (legacy.readOnly && route.path === '/') {
@@ -404,9 +479,13 @@ export function createRawRouter(site: string, options: RawOptions & { commentsEn
       ? new Response(null, { status: 302, headers: { Location: `${site}/p/${id}` } }) : forbidden();
     const file = await legacy.reader.getFile(id, grant.releaseId, segments.join('/'));
     if (!file) return notFound();
-    const bytes = Buffer.from(file.bytes);
-    return new Response(method === 'HEAD' ? null : agent && mime === 'text/html' ? injectReaderAgent(bytes) : bytes,
-      { headers: { 'Content-Type': mime } });
+    let bytes = Buffer.from(file.bytes);
+    const headers = new Headers({ 'Content-Type': mime });
+    if (mime === 'text/html') {
+      const { offset, bytes: tag } = readerAgentInsertion(bytes, scripts, true);
+      bytes = Buffer.concat([bytes.subarray(0, offset), tag, bytes.subarray(offset)]);
+    }
+    return new Response(method === 'HEAD' ? null : bytes, { headers });
   }
 
   return async (route: Route, id: string) => {
@@ -428,8 +507,8 @@ export function createRawRouter(site: string, options: RawOptions & { commentsEn
         { headers: { 'Content-Type': 'text/html; charset=utf-8' } },
       );
       case 'GET /_reader/bridge.js': return new Response(bridge, { headers: { 'Content-Type': 'text/javascript; charset=utf-8' } });
-      case `GET ${readerAgentPath}`: return agent
-        ? new Response(agent, { headers: { 'Content-Type': 'text/javascript; charset=utf-8' } }) : notFound();
+      case `GET ${readerAgentPath}`: return agentResponse?.(route.req.headers['accept-encoding']) ?? notFound();
+      case `GET ${readerSelectionPath}`: return selectionResponse?.(route.req.headers['accept-encoding']) ?? notFound();
       case 'GET /_reader/nonce': return newNonce();
       case 'POST /_reader/activate': {
         const note: ReaderNote = { pageId: id };
@@ -547,6 +626,7 @@ export function createSiteRouter(options: SiteOptions) {
   const readOnly = v1?.readOnly ?? legacy!.readOnly;
   const countLegacyUpload = hourlyBudget(legacy?.uploadAttemptsPerHour ?? 0);
   const countLegacyLookup = hourlyBudget(legacy?.lookupAttemptsPerHour ?? 0);
+  const iconCache = createIconCache();
   const artifactsRoute = v1 && createPagesArtifactRoutes(v1.artifacts, readOnly, v1.browserUpload, v1.mcpAuth ?? null, comments);
   const readOnlyResponse = () => errorResponse(503, 'pages_read_only');
 
@@ -680,7 +760,7 @@ export function createSiteRouter(options: SiteOptions) {
       return errorResponse(400, 'invalid_bundle');
     }
     const release = {
-      releaseId: randomUUID(),
+      releaseId: randomUUID(), lastPublishedAt: new Date().toISOString(),
       files: files.map(({ path, size, mime }) => ({ path, size, mime })),
     };
     const published = (id: string) => Response.json({ artifactId: id, url: `${route.origin}/p/${id}` }, { status: 201 });
@@ -766,9 +846,17 @@ export function createSiteRouter(options: SiteOptions) {
   }
 
   async function favicon(route: Route, actor: SiteActor, { hasConsent, reader }: LegacySite) {
-    const { page } = await requireReadablePage(query(route).get('pageId'), actor);
-    const icon = await hasConsent(page, actor) && await publishedIcon(reader, page, shell.rawOrigin(page.id));
-    if (!icon) return await shell.render('/favicon.ico') ?? notFound();
+    const requestedId = query(route).get('pageId');
+    const { page } = await requireReadablePage(requestedId, actor);
+    // Readable-page and consent checks run before the cache on every request, and again after it:
+    // the icon may have come from a load that lasted.
+    const icon = await hasConsent(page, actor) &&
+      await iconCache.resolve(`${page.id}\0${page.releaseId}`,
+        () => publishedIcon(reader, page, shell.rawOrigin(page.id)));
+    const still = icon ? (await requireReadablePage(requestedId, actor)).page : undefined;
+    if (!icon || still?.releaseId !== page.releaseId || !await hasConsent(still, actor)) {
+      return await shell.render('/favicon.ico') ?? notFound();
+    }
     return new Response(icon.bytes, { headers: {
       'Content-Type': icon.type,
       'Content-Security-Policy': "default-src 'none'; sandbox",
@@ -980,7 +1068,8 @@ export function createSiteRouter(options: SiteOptions) {
     }
     if (artifactsRoute) {
       const { read, size } = jsonReader(route.req, publishBodyLimit(path) ?? jsonLimit, claimFor(route.req));
-      const result = await artifactsRoute(webRequest(route), read, turnFor(route.req, size));
+      const result = await whileConnected(route, (signal) =>
+        artifactsRoute(webRequest(route, method, signal), read, turnFor(route.req, size)));
       if (result) return result;
     }
     if (isComments && !comments.enabled) return notFound();
@@ -990,7 +1079,9 @@ export function createSiteRouter(options: SiteOptions) {
     }
     if (isComments) {
       if (readOnly && mutation(method)) return readOnlyResponse();
-      return comments.route(route, await auth.session(webRequest(route, 'GET')));
+      const actor = await auth.session(webRequest(route, 'GET'));
+      return whileConnected(route, (client) =>
+        comments.route({ ...route, signal: route.signal ? AbortSignal.any([client, route.signal]) : client }, actor));
     }
     switch (path) {
       case '/auth/login': return auth.login(webRequest(route));
