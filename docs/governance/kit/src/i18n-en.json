@@ -909,7 +909,7 @@
   "4. N33 : en cas d’échec ou de lenteur, corrélation par auditId/correlationId entre reçu hôte, trace Track et faits Engram.": "4. N33: on failure or delay, auditId/correlationId links the host receipt, Track trace and Engram facts.",
   "Les temps de jobs CI ne remplacent jamais les temps de codage/revue ; une prédiction ne permet jamais de sauter une porte de qualification.": "CI job durations never replace coding/review durations; a prediction never permits skipping a qualification gate.",
   "actée par le propriétaire (D1=C)": "decided by the owner (D1=C)",
-  "sur branche (#698, .graphify/scratch/design/velocity/) & fusionné (agent-stats 0.1.0)": "on a branch (#698, .graphify/scratch/design/velocity/) & merged (agent-stats 0.1.0)",
+  "sur branche (#698, .engram/scratch/design/velocity/) & fusionné (agent-stats 0.1.0)": "on a branch (#698, .engram/scratch/design/velocity/) & merged (agent-stats 0.1.0)",
   "non publié pour D1=C (interne)": "D1=C not published (internal)",
   "non raccordé (déploiement au jalon M4)": "not connected (deployment at milestone M4)",
   "7. Sécurité, IAM & 2FA (#695)": "7. Security, IAM & 2FA (#695)",
