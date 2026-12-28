@@ -68,6 +68,7 @@
   - [x] Record BR02-EXn with rationale, impact and rollback before expanding scope.
 
 ## Feedback Loop
+- [x] Correlate the one-field change request with its own final and a fresh matching measurement.
 - [x] Cover silent sites, explicit discovery, one-shot consent, the control race and late receipts in claude-picker.test.ts.
 - [x] Define the closed screen contract and typed view fixture for Remote. Leave discovery, transport events and chat reduction to Sentropic.
 - [ ] Exercise the observer, consent, expiry and proof transitions in packages/remote/tests/claude-picker.test.ts.
