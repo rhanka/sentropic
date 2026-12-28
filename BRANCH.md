@@ -56,7 +56,7 @@
   - [x] Cover `tests/transport/claude-direct-runtime-client.test.ts` including cancellation, malformed streams and refusals. Rerun `tests/transport/claude-code-runtime-client.test.ts` with the final suite.
 - [ ] **Lot 3 — Probe**
   - [x] Acquire only the selected owner, provider and account. Bind the same grant profile on refresh and release every reservation.
-  - [ ] Emit a minimal receipt with no response text.
+  - [x] Share the enrollment, owner-filtered list and minimal probe receipt between the two transports.
   - [ ] Exercise enrollment, restart, list, probe, refresh and wrong owner/provider in `tests/node/enroll-cli-claude-code.test.ts`.
 - [ ] **Lot 4 — UAT on pushed revision**
   - [ ] Verify Vibe browser login and direct HTTP after restart in `tests/node/enroll-cli-mistral-vibe.test.ts`. Retain `tests/enrollment/mistral-vibe.test.ts` and `tests/transport/mistral-runtime-client.test.ts`.
