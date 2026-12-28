@@ -2841,9 +2841,10 @@ export class TrunkClient {
       // Re-read admissions before every send: a list held for credit, or
       // the unsent remainder of a series, must not carry a withdrawn row.
       const shareSids = this.#opts.catalogue.currentShareSids?.();
+      let admitted: ReadonlySet<string> | undefined;
       let excludeSids: readonly string[] | undefined;
       if (shareSids !== undefined) {
-        const admitted = new Set(shareSids ?? []);
+        admitted = new Set(shareSids ?? []);
         const keptRows = latest.rows.filter(row => admitted.has(row.sessionId));
         if (keptRows.length !== latest.rows.length) latest = { rows: keptRows, truncatedRows: 0 };
         // A failed read sends the empty list this once, but the kept rows
@@ -2855,6 +2856,18 @@ export class TrunkClient {
 
       if (conn.inFlight === null) {
         const sameRefusal = conn.refused !== null && planCatalogueUpdate(conn.refused, latest).kind === "none";
+        // Withdrawn rows alone must not re-announce a refusal: filtering
+        // conn.refused by the same shares as `latest` above (a failed
+        // read counts as the empty set) must leave `latest` itself.
+        let refusedAfterWithdrawal = conn.refused;
+        if (refusedAfterWithdrawal !== null && admitted !== undefined) {
+          const keptRows = refusedAfterWithdrawal.rows.filter(row => admitted.has(row.sessionId));
+          if (keptRows.length !== refusedAfterWithdrawal.rows.length) {
+            refusedAfterWithdrawal = { rows: keptRows, truncatedRows: 0 };
+          }
+        }
+        const sameRefusalAfterWithdrawal = refusedAfterWithdrawal !== null &&
+          planCatalogueUpdate(refusedAfterWithdrawal, latest).kind === "none";
         if (sameRefusal && conn.catalogueRetry !== undefined) return;
 
         const plan = planCatalogueUpdate(conn.delivered, latest);
@@ -2879,8 +2892,8 @@ export class TrunkClient {
               conn.catalogueRetry = undefined;
               if (this.#activeConn === conn && conn.refused && !this.#fenceIfExpired(conn)) this.#pumpCatalogue(conn);
             }, 60_000);
-            // Keep retrying silently until the projection changes or fits.
-            if (sameRefusal) return;
+            // Keep retrying silently until the projection changes beyond withdrawals or fits.
+            if (sameRefusal || sameRefusalAfterWithdrawal) return;
             // The peer retires every chat receiver on this error. End the
             // readers synchronously, leaving terminal channels and credit alone.
             if (!conn.catalogueInvalid) {
