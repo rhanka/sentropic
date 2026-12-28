@@ -5,9 +5,18 @@ export function parent(node){
 }
 
 export function labelOf(node){
-  return (node.innerText || node.getAttribute('alt') || node.getAttribute('aria-label') ||
-    (node.localName==='iframe' && node.title) ||
-    node.textContent || '').replace(/\s+/g,' ').trim()
+  // innerText on a table or article can flatten megabytes on a pointer event.
+  const explicit=node.getAttribute('alt') || node.getAttribute('aria-label') ||
+    (node.localName==='iframe' && node.title)
+  const walker=node.ownerDocument?.createTreeWalker(node,5)
+  let text=''
+  if(walker) for(let i=0;i<48 && text.length<320;i++){
+    const child=walker.nextNode()
+    if(!child) break
+    if(child.nodeType===3 && !['style','script'].includes(child.parentElement.localName))
+      text+=child.substringData(0,320-text.length)
+  }
+  return (text.trim() || explicit || '').slice(0,320).replace(/\s+/g,' ').trim()
 }
 
 export function boxOf(node,origin){
@@ -23,6 +32,7 @@ export function bounds(boxes){
 
 export function pathOf(root,node,positions){
   const parts=[]
+  let ordered=false
   while(node && node!==root){
     const tag=node.localName
     if(node.id){
@@ -33,17 +43,33 @@ export function pathOf(root,node,positions){
       node=host
       continue
     }
+    const container=node.parentNode
+    if(container.childElementCount>128) ordered=true
     let index=positions?.get(node)
     if(!index){
       index=1
       for(let prev=node.previousElementSibling;prev;prev=prev.previousElementSibling)
         if(prev.localName===tag) index++
+      positions?.set(node,index)
     }
     parts.unshift(tag+':nth-of-type('+index+')')
     if(node.parentNode.host) parts.unshift('>>>')
     node=node.parentElement || node.parentNode.host
   }
-  return parts.join(' > ').replaceAll(' > >>> > ',' >>> ') || ':scope'
+  const path=parts.join(' > ').replaceAll(' > >>> > ',' >>> ') || ':scope'
+  // Deep generated trees often repeat the same wrapper hundreds of times.
+  // This path is opaque to the resolver. Never use it as a CSS selector.
+  if(path.length>740){
+    const compact=[]
+    for(let i=0;i<parts.length;){
+      let j=i+1
+      while(parts[j]===parts[i]) j++
+      compact.push((j-i>1?(j-i)+'*':'')+parts[i].replace(/:nth-of-type\((\d+)\)$/,'/$1'))
+      i=j
+    }
+    return ':scope > '+compact.join('>')
+  }
+  return ordered ? ':scope > '+path : path
 }
 
 // Logical positions, including holes left by rowspans. A grouped header can
@@ -82,7 +108,7 @@ export function tableGrid(table,check=()=>{}){
   return cells
 }
 
-function roleOf(node,children,root){
+export function roleOf(node,children,root){
   const role=node.getAttribute('role')
   if(role && !['none','presentation','main','document'].includes(role)) return role
   const tag=node.localName
@@ -93,7 +119,10 @@ function roleOf(node,children,root){
     table:'table',blockquote:'quote',pre:'code',input:'input',video:'video',canvas:'img',svg:'img',iframe:'img'}
   if(semantic[tag]) return semantic[tag]
   if(tag!=='div' && !tag.includes('-')) return
-  const own=[...node.childNodes].some(n=>n.nodeType===3 && n.data.trim())
+  let own=false, remaining=32
+  for(let n=node.firstChild;n && remaining--;n=n.nextSibling){
+    if(n.nodeType===3 && n.substringData(0,256).trim()){ own=true; break }
+  }
   if(!own && children.length===1){
     const box=node.getBoundingClientRect(), child=children[0].getBoundingClientRect()
     if(['left','top','right','bottom'].every(key=>Math.abs(box[key]-child[key])<=4)) return
@@ -256,7 +285,10 @@ export function resolveItem(view,saved){
   const matches=view.items.filter(item=>{
     if(saved.role!=='column' && item.role!==saved.role) return false
     if(item.path.startsWith(':scope > ') || saved.path.startsWith(':scope > ')){
-      return item.path===saved.path && item.text===saved.text && item.id===saved.id
+      if(item.path!==saved.path || item.id!==saved.id) return false
+      if(saved.role==='column') return !!item.table && item.table.column===saved.table?.column
+      return item.text===saved.text && item.table?.rowHeader===saved.table?.rowHeader &&
+        item.table?.columnHeader===saved.table?.columnHeader
     }
     if(saved.id && saved.role!=='column') return item.id===saved.id
     const t=saved.table, next=item.table
