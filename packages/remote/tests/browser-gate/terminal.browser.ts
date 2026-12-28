@@ -186,46 +186,41 @@ test('should end writing with the general stop, and open its session again once 
   assert.equal(back.all('term.ctl').length, 0);
 });
 
-test('should keep the buttons, and what is under them, in their place through a cut, its return and the conversation that follows', async (t) => {
+test('should keep the header in place and restore the send position after a cut', async t => {
   const { live, page, context, dropConnections } = await liveBrowser(t);
   const desk = await workstation(t, live, ['shell-1'], 'state.active', { workspaceId: 'ws-live', name }, menuReview());
-  const bar = page.locator('[slot=header-actions]');
-  await page.locator('button[data-session-id]:not([aria-disabled])').and(page.getByRole('button', { name, exact: true })).click();
-  await desk.opening();
-  desk.output('report ready');
-  await bar.getByRole('button', { name: fr('control.take'), exact: true }).click();
-  await bar.getByText(fr('control.granted')).waitFor({ timeout: 5_000 });
-  for (const [width, view] of [[412, 'conversation'], [768, 'conversation'], [412, 'terminal'], [1440, 'terminal']] as const) {
+  await page.getByRole('button', { name, exact: true }).click();
+  const chat = page.locator('#conversation');
+  await chat.getByText('All three checks passed.').waitFor();
+  const input = chat.getByRole('textbox');
+  const send = chat.getByRole('button', { name: fr('chat.send'), exact: true });
+  const ready = send.and(page.locator(':enabled'));
+  const title = page.locator('.remote-name');
+  await input.fill('Local through reconnect');
+  await page.evaluate(() => document.fonts.ready.then(() => {}));
+  for (const width of [412, 768, 1440]) {
     await page.setViewportSize({ width, height: 900 });
-    // From 1200 px on both have their place.
-    if (width < 1200) await bar.getByRole('button', { name: fr(`pane.${view}`), exact: true }).click();
-    // Each place where the buttons are drawn and where the bar ends, with what it says then.
-    await page.evaluate(() => new Promise<void>((seen) => {
-      const places = new Map<string, string>();
-      const bar = document.querySelector('[slot=header-actions]')!;
-      const look = () => {
-        const { top } = bar.querySelector('.st-filterBar')!.getBoundingClientRect();
-        places.set([top, bar.getBoundingClientRect().bottom].map(Math.round).join(), bar.querySelector('[role=status]')!.textContent!);
-        seen();
-        requestAnimationFrame(look);
-      };
-      Object.assign(window, { places });
-      // The page takes its new width in the next frame: what shows before it is not of the cut.
-      requestAnimationFrame(look);
-    }));
+    await ready.waitFor();
+    const header = await title.boundingBox();
+    const before = await send.boundingBox();
+    assert.ok(header && before);
     await context.setOffline(true);
     dropConnections();
-    await bar.getByText(fr('terminal.resuming')).waitFor({ timeout: 5_000 });
-    if (width === 412) await page.screenshot({ path: `/shots/terminal-resuming-412-${view}.png`, animations: 'disabled' });
-    const told = page.waitForResponse((response) => response.url().endsWith('/bootstrap') && response.ok(), { timeout: 15_000 });
+    await chat.getByText(fr('chat.feed.offline')).waitFor();
+    assert.equal(await send.isDisabled(), true);
+    assert.deepEqual(await title.boundingBox(), header);
+    // The connection notice takes a line below the disabled button.
+    const notice = await chat.locator('.compose [role="status"]').evaluate(el => el.getBoundingClientRect().height);
+    assert.deepEqual(await send.boundingBox(), { ...before, y: before.y - notice });
+    const told = page.waitForResponse(response => response.url().endsWith('/bootstrap') && response.ok(), { timeout: 15_000 });
     await context.setOffline(false);
     await told;
-    // Beside its conversation a phone takes control from the field alone.
-    await (width === 412 && view === 'conversation' ? page.locator('#conversation').getByRole('button', { name: fr('chat.send'), exact: true })
-      : bar.getByRole('button', { name: fr('control.takeAgain'), exact: true }).and(page.locator(':enabled'))).waitFor({ timeout: 5_000 });
-    await page.locator('#conversation').getByText('All three checks passed.').waitFor({ state: 'attached', timeout: 5_000 });
-    await page.screenshot({ path: `/shots/terminal-returned-${width}-${view}.png`, animations: 'disabled' });
-    const places = await page.evaluate(() => [...(window as unknown as { places: Map<string, string> }).places]);
-    assert.equal(places.length, 1, `${width}, ${view}: ${JSON.stringify(places)}`);
+    await ready.waitFor();
+    assert.equal(await input.inputValue(), 'Local through reconnect');
+    assert.deepEqual(await title.boundingBox(), header);
+    assert.deepEqual(await send.boundingBox(), before);
+    assert.equal(desk.typed(), '');
+    assert.equal(desk.all('term.ctl').length, 0);
+    assert.equal(desk.all('term.open').at(-1)?.mode, 'observe');
   }
 });
