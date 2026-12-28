@@ -5,6 +5,7 @@ import { IncomingMessage } from 'node:http';
 import { syncBuiltinESMExports } from 'node:module';
 import { Socket } from 'node:net';
 import { test } from 'node:test';
+import { brotliDecompressSync, gunzipSync } from 'node:zlib';
 import { readerLinkScript } from '../server/reader-links.ts';
 import { createRawRouter } from '../server/router.ts';
 import { site } from './fixtures/v0/server-http.ts';
@@ -37,10 +38,13 @@ function raw(commentsEnabled: boolean) {
       },
     },
   });
-  return (target: string, destination = 'iframe', granted = true) => {
+  return (target: string, destination = 'iframe', granted = true, encoding?: string) => {
     const req = new IncomingMessage(new Socket());
     req.method = 'GET';
-    req.headers = granted ? { cookie: '__Host-artifacts_grant=test-grant' } : {};
+    req.headers = {
+      ...(granted && { cookie: '__Host-artifacts_grant=test-grant' }),
+      'accept-encoding': encoding,
+    };
     req.headersDistinct = { 'sec-fetch-dest': [destination] };
     return route({ req, target, path: target, origin: 'https://page.example.test' }, page);
   };
@@ -106,6 +110,37 @@ test('serves the pinned agent bytes on the raw script route', async () => {
   assert.match(extension.headers.get('content-security-policy')!, /default-src 'none'/);
   const selection = fs.readFileSync(new URL('../dist/selection.js', import.meta.url));
   assert.equal(await extension.text(), `((pagesParentOrigin)=>{${selection}\n})(${JSON.stringify(site)});`);
+});
+
+test('negotiates both pinned scripts, with exact lengths and lossless compressed bytes', async () => {
+  const get = raw(true);
+  for (const script of [path, '/_reader/selection.js']) {
+    const identity = Buffer.from(await (await get(script, 'script')).arrayBuffer());
+    for (const [header, coding] of [
+      [undefined, null],
+      ['', null],
+      ['deflate', null],
+      ['bR, GZIP', 'br'],
+      ['gzip;q=0.8, br;q=0.4', 'gzip'],
+      ['br;q=0, *;q=0.2', 'gzip'],
+      ['*;q=0, br;q=0.5', 'br'],
+      ['identity;q=0.9, br;q=0.1', null],
+      ['br;q=0, gzip;q=0', null],
+      ['*;q=0, identity;q=1', null],
+    ] as const) {
+      const response = await get(script, 'script', false, header);
+      assert.equal(response.status, 200, header);
+      assert.equal(response.headers.get('content-encoding'), coding, header);
+      const bytes = Buffer.from(await response.arrayBuffer());
+      assert.equal(response.headers.get('content-length'), String(bytes.length), header);
+      if (coding) assert.ok(bytes.length < identity.length);
+      assert.deepEqual(coding === 'br' ? brotliDecompressSync(bytes) : coding === 'gzip' ? gunzipSync(bytes) : bytes,
+        identity, header);
+    }
+    for (const header of ['*;q=0', 'gzip;q=0, br;q=0, identity;q=0', 'deflate, identity;q=0']) {
+      assert.equal((await get(script, 'script', false, header)).status, 406, header);
+    }
+  }
 });
 
 for (const [name, file, mismatch] of [

@@ -10,6 +10,7 @@ import { createV0CommentsAuthority } from './comments-authority-v0.ts';
 import { openPagesComments } from './comments/comments.ts';
 import { withinReadTime } from './comments/read-retry.ts';
 import type { PageMetadata, SiteActor } from './ports.ts';
+import { isReaderScript } from './reader-agent-payload.ts';
 import { createReaderGrant } from './reader-grant.ts';
 import { createBodyAdmission } from './body-admission.ts';
 import { consentKey, createRawRouter, createSiteRouter, drainBody, errorFor, permissionsPolicy, publishBodyLimit, rawCsp, RequestError } from './router.ts';
@@ -160,6 +161,7 @@ function buildService(options: PagesOptions, { assets, s3Fetch = fetch, log = co
     const isSite = host === siteHost;
     const target = req.url ?? '';
     const path = target.split('?', 1)[0];
+    const readerScript = isReaderScript(req.method, path);
     const isPage = /^\/p\//.test(path) && pageIdPattern.test(path.slice(3));
 
     res.setHeader('Cache-Control', 'no-store');
@@ -167,7 +169,8 @@ function buildService(options: PagesOptions, { assets, s3Fetch = fetch, log = co
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Permissions-Policy', permissionsPolicy);
     // An ordinary cached script must never satisfy a service worker script request.
-    if (rawId) res.setHeader('Vary', 'Service-Worker, Sec-Fetch-Dest');
+    if (rawId) res.setHeader('Vary', readerScript
+      ? 'Service-Worker, Sec-Fetch-Dest, Accept-Encoding' : 'Service-Worker, Sec-Fetch-Dest');
     if (rawId || isSite) res.setHeader('Content-Security-Policy', rawId ? rawCsp(site) : shell.csp(isPage ? path.slice(3) : undefined));
 
     if (stopped) {
@@ -183,7 +186,7 @@ function buildService(options: PagesOptions, { assets, s3Fetch = fetch, log = co
       if ((!rawId && !isSite) || !target.startsWith('/') || target.startsWith('//') || /[\\#\u0000-\u0020\u007f]/u.test(target)) {
         result = Response.json({ code: 'not_found' }, { status: 404 });
       } else if (rawId) {
-        await requireImport();
+        if (!readerScript) await requireImport();
         result = await rawRoute({ req, target, path, origin: shell.rawOrigin(rawId) }, rawId);
       } else {
         const logout = path === '/auth/logout' && req.method === 'POST';
