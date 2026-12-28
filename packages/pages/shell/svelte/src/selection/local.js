@@ -1,4 +1,5 @@
 import {parent} from './blocks.js'
+import {caretOf,hitAt,rectOf,shadowHit} from './dom.js'
 import {createView,measure,visible} from './measure.js'
 
 // Input never waits for the background index. Keep this view local to the
@@ -15,15 +16,15 @@ export function localView(start,x,y,frames=[]){
     }
   }
   function hit(left,top){
-    let node=document.elementFromPoint(left,top)
+    let node=hitAt(document,left,top)
     while(node?.shadowRoot){
-      const next=node.shadowRoot.elementFromPoint(left,top)
+      const next=shadowHit(node.shadowRoot,left,top)
       if(!next || next===node) break
       node=next
     }
     if(node===document.body || node===document.documentElement){
       // A publication can disable pointer hit testing on all descendants.
-      const caret=document.caretPositionFromPoint?.(left,top) ?? document.caretRangeFromPoint?.(left,top)
+      const caret=caretOf(document,left,top)
       add(caret?.offsetNode ?? caret?.startContainer)
       for(const child of document.body.children){
         if(seen.size>=32) break
@@ -37,14 +38,14 @@ export function localView(start,x,y,frames=[]){
   if(start) add(start)
   if(x!==undefined){
     for(const frame of frames){
-      const r=frame.getBoundingClientRect()
+      const r=rectOf(frame)
       if(x>=r.left && x<=r.right && y>=r.top && y<=r.bottom) add(frame)
     }
     if(start===document.body || start===document.documentElement) hit(x,y)
     // A table's outer edge can be just beyond the element at the pointer.
     if(!start.closest?.('table')){
       for(const [a,b] of [[-10,0],[10,0],[0,-10],[0,10]]){
-        const table=document.elementFromPoint(x+a,y+b)?.closest('table')
+        const table=hitAt(document,x+a,y+b)?.closest('table')
         if(table) add(table)
       }
     }

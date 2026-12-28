@@ -1,4 +1,5 @@
 import {survey} from './survey.js'
+import {method,rectOf} from './dom.js'
 import {createView,measure} from './measure.js'
 import {brief, capture} from './capture.js'
 import {elementRef} from '../../../../core/src/review/anchor.ts'
@@ -27,6 +28,9 @@ const post = Function.call.bind(MessagePort.prototype.postMessage)
 const start = Function.call.bind(MessagePort.prototype.start)
 const close = Function.call.bind(MessagePort.prototype.close)
 const stringify = JSON.stringify
+const {MutationObserver,ResizeObserver,requestAnimationFrame,cancelAnimationFrame,setTimeout,clearTimeout} = window
+const watchSize = method(ResizeObserver,'observe'), stopSize = method(ResizeObserver,'disconnect')
+const watchChanges = method(MutationObserver,'observe'), stopChanges = method(MutationObserver,'disconnect')
 inputs()
 
 // The parent transfers a private, document-scoped port only after the pinned
@@ -72,7 +76,7 @@ window.addEventListener('message', function bind(event) {
     const items = []
     let length = 0
     for (const item of tracked) {
-      const {left,top,width,height} = item.node.getBoundingClientRect()
+      const {left,top,width,height} = rectOf(item.node)
       const entry = {...brief(item),box:{left,top,width,height}}
       length += stringify(entry).length+1
       if (length > 500000 || !item.node.isConnected || !width || !height ||
@@ -94,9 +98,9 @@ window.addEventListener('message', function bind(event) {
   function observe() {
     root = document.documentElement
     body = document.body
-    resize.disconnect()
-    if (root) resize.observe(root)
-    if (body) resize.observe(body)
+    stopSize(resize)
+    if (root) watchSize(resize,root)
+    if (body) watchSize(resize,body)
     // document.open() clears window listeners but keeps this document,
     // the mutation observer and the already authenticated port.
     inputs()
@@ -133,7 +137,7 @@ window.addEventListener('message', function bind(event) {
     },150)
   })
   observe()
-  mutations.observe(document,{subtree:true,childList:true,characterData:true,attributes:true})
+  watchChanges(mutations,document,{subtree:true,childList:true,characterData:true,attributes:true})
   attach(port,'message',event => {
     if (!event.isTrusted || portsOf(event).length) return
     const data = dataOf(event)
@@ -158,19 +162,19 @@ window.addEventListener('message', function bind(event) {
       const node = nodes[data.index]
       node?.scrollIntoView({block:'center',behavior:'instant'})
       if (node && data.fraction !== undefined) {
-        const box = node.getBoundingClientRect()
+        const box = rectOf(node)
         scrollBy({top:box.top+box.height*data.fraction-innerHeight/2,behavior:'instant'})
       }
     } else if (data.type === 'stop' || data.type === 'arm') {
       arm(data.type === 'arm' ? data : undefined)
     } else if (data.type === 'close') {
       controller?.abort()
-      resize.disconnect()
+      stopSize(resize)
       watching = false
       invalidate()
       clearTimeout(mutationTimer)
       cancelAnimationFrame(scheduled)
-      mutations.disconnect()
+      stopChanges(mutations)
       window.removeEventListener('scroll',queue,true)
       window.removeEventListener('resize',queue)
       close(port)

@@ -1,5 +1,6 @@
 import {boxOf} from './blocks.js'
 import {localWords} from './text.js'
+import {createRange,rangeRect,styleOf} from './dom.js'
 
 // Paint the local reading surface, with native line breaks, into a bounded PNG.
 // No screen capture, cloned page, external image fetch or network fallback.
@@ -13,15 +14,15 @@ export function preview(view,points,asCanvas=false){
   canvas.width=Math.ceil(width*scale)
   canvas.height=Math.ceil(height*scale)
   const ctx=canvas.getContext('2d')
-  ctx.fillStyle=win.getComputedStyle(doc.body).backgroundColor
+  ctx.fillStyle=styleOf(doc.body).backgroundColor
   ctx.fillRect(0,0,canvas.width,canvas.height)
   ctx.scale(scale,scale)
   ctx.translate(-left,-top)
-  const range=doc.createRange()
+  const range=createRange(doc)
   const deadline=performance.now()+24
   function paint(node){
     if(performance.now()>deadline) throw new RangeError('Preview budget')
-    const box=boxOf(node,view.origin),style=win.getComputedStyle(node)
+    const box=boxOf(node,view.origin),style=styleOf(node)
     if(box.left+box.width<left || box.left>left+width || box.top+box.height<top || box.top>top+height ||
         style.visibility!=='visible' || style.display==='none') return
     ctx.fillStyle=style.backgroundColor
@@ -54,7 +55,7 @@ export function preview(view,points,asCanvas=false){
         if(performance.now()>deadline) throw new RangeError('Preview budget')
         range.setStart(child,word.index)
         range.setEnd(child,word.index+word[0].length)
-        const rect=range.getBoundingClientRect()
+        const rect=rangeRect(range)
         ctx.fillText(word[0],rect.left-view.origin.left,rect.top-view.origin.top+rect.height/2,rect.width)
       }
     }

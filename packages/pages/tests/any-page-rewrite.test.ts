@@ -5,6 +5,45 @@ import { browserOptions } from './fixtures/static-page/browser.ts';
 import { serveReader, raw } from './fixtures/any-page/reader.ts';
 import { gestures } from './fixtures/any-page/gestures.ts';
 
+for (const replaceMeasurements of [false,true]) {
+  test('changed text loses its pin after the page replaces observers' +
+    (replaceMeasurements ? ' and measurements' : ''), async t => {
+    const browser = await chromium.launch(await browserOptions(t));
+    t.after(()=>browser.close());
+    const page = await browser.newPage({viewport:{width:1440,height:844}});
+    page.setDefaultTimeout(1800);
+    // The server runs selection first. Author code runs before the port binds.
+    const html = `<p ${replaceMeasurements ? 'id="same"' : ''}>Morning observations</p>
+      <script>
+        for (const key of ['MutationObserver','ResizeObserver']) {
+          window[key].prototype.observe = () => {};
+          window[key] = class { observe() {} disconnect() {} };
+        }
+        if (${replaceMeasurements}) {
+          window.requestIdleCallback = window.requestAnimationFrame = () => 0;
+          window.getComputedStyle = () => ({display:'none'});
+          Document.prototype.createTreeWalker = Document.prototype.elementFromPoint = () => null;
+          Element.prototype.getBoundingClientRect = () => new DOMRect();
+        }
+      </script>`;
+    const store = await serveReader(page,'fragment',{html});
+    const {select,verify} = gestures(page,'fragment','block',false);
+    await select();
+    await verify();
+    const paragraph = page.frameLocator('iframe.published-page').locator('p');
+    await paragraph.evaluate(p=>{
+      p.textContent = 'Other observations';
+      p.style.marginTop = '180px';
+      dispatchEvent(new Event('scroll'));
+    });
+    await page.getByText('Repère à revoir').waitFor();
+    assert.equal(await page.locator('button.st-review-pin, .review-marks rect').count(),0);
+    await paragraph.evaluate(p=>p.textContent='Morning observations');
+    await page.locator('button.st-review-pin').waitFor();
+    assert.equal(store.writes.length,3);
+  });
+}
+
 test('the saved mark and input follow a new body, root and document.open after binding', async t => {
   const browser = await chromium.launch(await browserOptions(t));
   t.after(()=>browser.close());

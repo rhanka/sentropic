@@ -1,3 +1,5 @@
+import {caretOf,createRange,nextNode,walkerOf} from './dom.js'
+
 export function blockOf(article,node){
   while(node && node.parentNode!==article) node=node.parentNode
   return node?.nodeType===1 ? node : null
@@ -18,7 +20,7 @@ export function* localWords(text,x,y){
   let base=0
   if(text.length>2048){
     const doc=text.ownerDocument
-    const caret=doc.caretPositionFromPoint?.(x,y) ?? doc.caretRangeFromPoint?.(x,y)
+    const caret=caretOf(doc,x,y)
     if((caret?.offsetNode ?? caret?.startContainer)!==text) return
     base=Math.max(0,(caret.offset ?? caret.startOffset)-48)
   }
@@ -33,7 +35,7 @@ function caretAt(node,x,y){
   const document=node.ownerDocument
   const shadowRoots=[]
   for(let root=node.getRootNode();root.host;root=root.host.getRootNode()) shadowRoots.push(root)
-  const caret=document.caretPositionFromPoint?.(x,y,{shadowRoots})??document.caretRangeFromPoint?.(x,y)
+  const caret=caretOf(document,x,y,{shadowRoots})
   const text=caret?.offsetNode??caret?.startContainer
   if(text?.nodeType===3) return [text,caret.offset??caret.startOffset]
 }
@@ -69,7 +71,7 @@ export function selectWord(node,event,segmenter){
   const word=words.containing(offset-base)
   const hit=word?.isWordLike?word:words.containing(offset-base-1)
   if(!hit?.isWordLike) return
-  const range=document.createRange()
+  const range=createRange(document)
   range.setStart(text,base+hit.index)
   range.setEnd(text,base+hit.index+hit.segment.length)
   if(event.pointerType!=='mouse'){
@@ -81,8 +83,8 @@ export function selectWord(node,event,segmenter){
 }
 
 function locate(block,index){
-  const walker=block.ownerDocument.createTreeWalker(block,4)
-  while(walker.nextNode()){
+  const walker=walkerOf(block.ownerDocument,block,4)
+  while(nextNode(walker)){
     const node=walker.currentNode
     if(index<=node.length) return [node,index]
     index-=node.length
@@ -98,7 +100,7 @@ export function textRange(article,anchor,quote){
   if(start<0) return
   const a=locate(first,start), b=locate(last,anchor.end??start+quote.length)
   if(!a || !b) return
-  const range=document.createRange()
+  const range=createRange(document)
   range.setStart(...a)
   range.setEnd(...b)
   if(range.toString()===quote) return range

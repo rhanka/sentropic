@@ -1,3 +1,5 @@
+import {caretOf,createRange,nextNode,rangeRects,rectOf,walkerOf} from './dom.js'
+
 // A snapshot belongs to one reader root. Only descriptors, never DOM references,
 // cross the boundary into a saved comment.
 export function parent(node){
@@ -8,10 +10,10 @@ export function labelOf(node){
   // innerText on a table or article can flatten megabytes on a pointer event.
   const explicit=node.getAttribute('alt') || node.getAttribute('aria-label') ||
     (node.localName==='iframe' && node.title)
-  const walker=node.ownerDocument.createTreeWalker(node,5)
+  const walker=walkerOf(node.ownerDocument,node,5)
   let text=''
   if(walker) for(let i=0;i<48 && text.length<320;i++){
-    const child=walker.nextNode()
+    const child=nextNode(walker)
     if(!child) break
     if(child.nodeType===3 && !['style','script'].includes(child.parentElement.localName))
       text+=child.substringData(0,320-text.length)
@@ -20,7 +22,7 @@ export function labelOf(node){
 }
 
 export function boxOf(node,origin){
-  const {left,top,width,height}=node.getBoundingClientRect()
+  const {left,top,width,height}=rectOf(node)
   return {left:left-origin.left,top:top-origin.top,width,height}
 }
 
@@ -125,7 +127,7 @@ export function roleOf(node,children,root){
     if(n.nodeType===3 && n.substringData(0,256).trim()){ own=true; break }
   }
   if(!own && children.length===1){
-    const box=node.getBoundingClientRect(), child=children[0].getBoundingClientRect()
+    const box=rectOf(node), child=rectOf(children[0])
     if(['left','top','right','bottom'].every(key=>Math.abs(box[key]-child[key])<=4)) return
   }
   if(!own && !children.length) return
@@ -136,20 +138,20 @@ export function roleOf(node,children,root){
 // A caret can snap to a nearby line even in empty padding. Check the
 // rendered characters on either side before giving the text priority.
 function overText(doc,x,y){
-  const caret=doc.caretPositionFromPoint?.(x,y) ?? doc.caretRangeFromPoint?.(x,y)
+  const caret=caretOf(doc,x,y)
   const text=caret?.offsetNode ?? caret?.startContainer
   if(text?.nodeType!==3) return false
   const offset=caret.offset ?? caret.startOffset
-  const range=doc.createRange()
+  const range=createRange(doc)
   range.setStart(text,Math.max(0,offset-1))
   range.setEnd(text,Math.min(text.length,offset+1))
-  return [...range.getClientRects()].some(r=>x>=r.left && x<=r.right && y>=r.top && y<=r.bottom)
+  return [...rangeRects(range)].some(r=>x>=r.left && x<=r.right && y>=r.top && y<=r.bottom)
 }
 
 export function tableEdge(tables,x,y,previous){
   let hit, nearest=Infinity
   for(const table of tables){
-    const {left,right,top,bottom}=table.getBoundingClientRect()
+    const {left,right,top,bottom}=rectOf(table)
     const distance=Math.max(left-x,x-right,top-y,y-bottom)
     const slack=table===previous?2:0
     if(distance < -4-slack || distance > 10+slack || Math.abs(distance)>=nearest) continue
@@ -196,6 +198,8 @@ export function resolveItem(view,saved){
       return item.text===saved.text && item.table?.rowHeader===saved.table?.rowHeader &&
         item.table?.columnHeader===saved.table?.columnHeader
     }
+    // A page can reuse an ID or row key while replacing the text underneath.
+    if(saved.role!=='column' && item.text!==saved.text) return false
     if(saved.id && saved.role!=='column') return item.id===saved.id
     const t=saved.table, next=item.table
     if(t){
@@ -210,7 +214,7 @@ export function resolveItem(view,saved){
       if(t.rowHeader && t.columnHeader) return true
     }
     if(!saved.text && saved.role==='img') return !item.text && item.path===saved.path
-    return item.text===saved.text && !!saved.text
+    return !!saved.text
   })
   if(matches.length!==1) return
   // The shell has the same snapshot without DOM nodes. Derive the column

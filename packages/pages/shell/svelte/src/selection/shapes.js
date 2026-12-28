@@ -1,5 +1,6 @@
 import {boxOf,descriptor,parent,pathOf,resolveItem} from './blocks.js'
 import {localWords} from './text.js'
+import {createRange,rangeRects,rectOf,styleOf} from './dom.js'
 
 export function corners(points,kind){
   if(kind!=='rect') return points
@@ -42,7 +43,7 @@ function commonBox(view,items){
     for(let n=node;n && n!==view.root;n=parent(n)) nodes.push(n)
     return [...nodes,view.root]
   })
-  const node=branches[0].find(n=>branches.every(path=>path.includes(n)) && n.getBoundingClientRect().width && n.getBoundingClientRect().height)
+  const node=branches[0].find(n=>branches.every(path=>path.includes(n)) && rectOf(n).width && rectOf(n).height)
   return {path:pathOf(view.root,node,view.positions),box:boxOf(node,view.origin)}
 }
 
@@ -62,9 +63,8 @@ function encode(item,points,share){
 function touchesText(points,{node,box},check){
   // Only the frame has text ranges. Shell projections use the area threshold.
   if(!node) return false
-  const range=node.ownerDocument.createRange()
-  if(!range.getClientRects) return false
-  const origin=node.getBoundingClientRect()
+  const range=createRange(node.ownerDocument)
+  const origin=rectOf(node)
   const middle=(axis)=>{
     const values=points.map(point=>point[axis])
     return (Math.min(...values)+Math.max(...values))/2
@@ -72,7 +72,7 @@ function touchesText(points,{node,box},check){
   const x=middle(0)+origin.left-box.left, y=middle(1)+origin.top-box.top
   function visit(element){
     check()
-    const style=node.ownerDocument.defaultView.getComputedStyle(element)
+    const style=styleOf(element)
     if(element.hidden || style.display==='none' || style.visibility!=='visible') return false
     for(const child of (element.shadowRoot||element).childNodes){
       check()
@@ -82,7 +82,7 @@ function touchesText(points,{node,box},check){
         check()
         range.setStart(child,word.index)
         range.setEnd(child,word.index+word[0].length)
-        for(const rect of range.getClientRects()){
+        for(const rect of rangeRects(range)){
           check()
           if(coverage(points,{left:box.left+rect.left-origin.left,top:box.top+rect.top-origin.top,
             width:rect.width,height:rect.height})>1e-7) return true
