@@ -3,6 +3,10 @@
 ## 0.55.10
 
 - Refuse share changes (`on`, `off`, `autostart`) while a Remote agent too old to read the current share list is running. A running agent now advertises the highest share list version it reads (`reads: 5`) in `.runner.lock`. `down` and `kill` are unchanged.
+- Stop sending a withdrawn session's title, label, state and presence: the catalogue rechecks shares when a coalesced update leaves, while a list waits for credit, and before each remaining part of a list already started (the started list ends without that row).
+- Refuse a key whose share is withdrawn during its input-log flush instead of typing it; the log entry settles as refused.
+- Decide a withdrawn share by an unlocked read, without the lock's disk flush, so the withdrawal notice is no longer delayed by two flushes; an allowed effect still takes the lock.
+- Send each open channel its withdrawal notice before the client cuts its own link on a disabled stop.
 
 ## 0.55.9
 

@@ -397,6 +397,13 @@ export function withShareGateDecision(
     hostGeneration: input.hostGeneration,
     incarnation: input.incarnation
   };
+  // A withdrawal is one rename: an unlocked read that no longer finds the
+  // sid already decides, without taking the lock (and its disk flushes).
+  // Anything else still takes the lock below and re-reads under it.
+  const beforeLock = readShareAllowlistUnlocked(filePath);
+  if (beforeLock.ok && !beforeLock.file.entries.some(e => e.sid === triple.sid)) {
+    return { allowed: false, reason: "excluded" };
+  }
   try {
     ensurePrivateDir(dir);
     return withLockSync(lockPath, (): ShareGateDecision => {

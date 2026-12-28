@@ -74,3 +74,14 @@
   - [ ] `make lint-cluster-mesh ENV=test-remote-outdated-agent`
   - [ ] `make test-cluster-mesh ENV=test-remote-outdated-agent`
   - [ ] `make scope-check ENV=test-remote-outdated-agent`
+- [ ] **Lot 5 — Privacy corrections (remote-off causes C1–C4)**
+  - [x] C1 tests: coalesced timer (`catalogue-list.spec.ts`), credit-held list and paused snapshot (`link.spec.ts`).
+  - [x] C2 test: key withdrawn during its log flush refuses instead of typing (`catalogue-list.spec.ts`).
+  - [x] C3 test: withdrawal notice with zero fsyncs (`terminal-authority.spec.ts`).
+  - [x] C4 tests: bridge recheck notice and trunk recheck before the disabled cut (`terminal-authority.spec.ts`).
+  - [x] C1 implementation: catalogue recheck at publish and flush; pump recheck before each send; contract finishes a started list without the withdrawn row.
+  - [x] C2 implementation: key log reserved before the last share and authority checks; a refused key settles as `refused`.
+  - [x] C3 implementation: unlocked withdrawal read in the share gate; an allowed effect still takes the lock. `locks.ts` unchanged.
+  - [x] C4 implementation: bridge `closeWithdrawnChannels`, called before both disabled cuts.
+  - [x] One changelog line per correction under `## 0.55.10`.
+  - [ ] Run the Lot 5 tests and gates (deferred: exact commands in `.tmp/remote-off/FIX-REPORT.md`).
