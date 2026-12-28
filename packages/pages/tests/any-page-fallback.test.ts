@@ -691,3 +691,123 @@ test('a reply sent while a listing is still running asks for a listing again', a
   assert.equal(store.writes.length,5);
 });
 
+test('a lost write is not forgotten by a listing that started before it', async t => {
+  const browser = await chromium.launch(await browserOptions(t));
+  t.after(()=>browser.close());
+  const page = await browser.newPage({viewport:{width:1440,height:900}});
+  page.setDefaultTimeout(1800);
+  await page.addInitScript(()=>{
+    if (window !== top) return;
+    const send = window.fetch, state = Object.assign(window,{refuse:false,hold:false,lose:false,lists:0,releaseList:null as null|(()=>void)});
+    window.fetch = async (input,init) => {
+      const url = String(input);
+      if (url.includes('/threads/by-resource')) {
+        if (state.refuse) {
+          state.lists++;
+          return Response.json({code:'comments_unavailable'},{status:503});
+        }
+        if (state.hold) {
+          state.hold = false;
+          state.lists++;
+          const response = await send(input,init);
+          const body = await response.clone().text();
+          await new Promise<void>((resolve)=>{ state.releaseList = resolve; });
+          return new Response(body,{status:response.status,headers:response.headers});
+        }
+      }
+      if (state.lose && init?.method === 'POST') {
+        state.lose = false;
+        await send(input,init);
+        throw new TypeError('connection lost');
+      }
+      return send(input,init);
+    };
+  });
+  const store = await serveReader(page,'fragment');
+  await page.getByRole('button',{name:/^Commentaires, 0/}).waitFor();
+  await page.getByRole('button',{name:/^Commentaires/}).click();
+  await page.locator('.review-tools [aria-pressed=true]').waitFor();
+  await page.frameLocator('.published-page').locator('p').first().click();
+  await postBlockNote(page,'First kept');
+  await page.evaluate(()=>Object.assign(window,{refuse:true}));
+  await page.locator('.summary').filter({hasText:'First kept'}).click();
+  await page.getByRole('button',{name:'Modifier le commentaire'}).click();
+  await page.getByRole('textbox',{name:'Modifier le commentaire'}).fill('First edited');
+  await page.getByRole('button',{name:'Enregistrer',exact:true}).click();
+  await page.getByRole('button',{name:'Réessayer'}).waitFor();
+  await page.evaluate(()=>Object.assign(window,{refuse:false,hold:true}));
+  await page.getByRole('button',{name:'Réessayer'}).click();
+  for (let i=0;i<40;i++) {
+    if (await page.evaluate(() => (window as unknown as {lists:number}).lists) >= 2) break;
+    await page.waitForTimeout(25);
+  }
+  await page.evaluate(()=>Object.assign(window,{lose:true}));
+  await page.locator('.reply textarea').fill('Lost reply original');
+  await page.getByRole('button',{name:'Répondre',exact:true}).click();
+  await page.locator('.reply').getByRole('alert').waitFor();
+  await page.evaluate(() => (window as unknown as {releaseList: (()=>void)|null}).releaseList?.());
+  await page.getByText('First edited',{exact:true}).waitFor();
+  const listsBefore = await page.evaluate(() => (window as unknown as {lists:number}).lists);
+  await page.locator('.reply textarea').fill('Corrected reply');
+  await page.getByRole('button',{name:'Répondre',exact:true}).click();
+  await page.getByText('Lost reply original',{exact:true}).waitFor();
+  assert.equal(await page.locator('.st-review-panel').getByText('Lost reply original',{exact:true}).count(),1);
+  assert.equal(await page.locator('.st-review-panel').getByText('Corrected reply',{exact:true}).count(),1);
+  assert.ok(await page.evaluate(() => (window as unknown as {lists:number}).lists) > listsBefore,
+    'the corrected reply asked for a listing again');
+  assert.equal(store.writes.length,6);
+});
+
+test('a send answered across a republication asks the new release for a listing', async t => {
+  const browser = await chromium.launch(await browserOptions(t));
+  t.after(()=>browser.close());
+  const page = await browser.newPage({viewport:{width:1440,height:900}});
+  page.setDefaultTimeout(1800);
+  await page.clock.install();
+  await page.addInitScript(()=>{
+    if (window !== top) return;
+    const send = window.fetch, state = Object.assign(window,{holdPost:false,lists:0,releasePost:null as null|(()=>void)});
+    window.fetch = async (input,init) => {
+      if (String(input).includes('/threads/by-resource')) state.lists++;
+      if (state.holdPost && init?.method === 'POST') {
+        state.holdPost = false;
+        const response = await send(input,init);
+        const body = await response.clone().text();
+        await new Promise<void>((resolve)=>{ state.releasePost = resolve; });
+        return new Response(body,{status:response.status,headers:response.headers});
+      }
+      return send(input,init);
+    };
+  });
+  const store = await serveReader(page,'fragment');
+  await page.getByRole('button',{name:/^Commentaires, 0/}).waitFor();
+  await page.getByRole('button',{name:/^Commentaires/}).click();
+  await page.locator('.review-tools [aria-pressed=true]').waitFor();
+  await page.frameLocator('.published-page').locator('p').first().click();
+  await postBlockNote(page,'First kept');
+  await page.locator('.summary').filter({hasText:'First kept'}).click();
+  await page.evaluate(()=>Object.assign(window,{holdPost:true}));
+  await page.locator('.reply textarea').fill('Across the release');
+  await page.getByRole('button',{name:'Répondre',exact:true}).click();
+  for (let i=0;i<40;i++) {
+    if (await page.evaluate(() => typeof (window as unknown as {releasePost:unknown}).releasePost === 'function')) break;
+    await page.waitForTimeout(25);
+  }
+  store.replace('<h1>Field notes</h1><p>Morning observations</p>');
+  await page.clock.fastForward(40_000);
+  await page.locator('main[data-reader-state="reading-2"]').waitFor();
+  for (let i=0;i<30;i++) {
+    if (await page.locator('.summary').filter({hasText:'First kept'}).count()) break;
+    await page.clock.fastForward(500);
+  }
+  await page.evaluate(() => (window as unknown as {releasePost: (()=>void)|null}).releasePost?.());
+  const before = await page.evaluate(() => (window as unknown as {lists:number}).lists);
+  for (let i=0;i<30;i++) {
+    if (await page.evaluate(() => (window as unknown as {lists:number}).lists) > before) break;
+    await page.clock.fastForward(500);
+  }
+  assert.ok(await page.evaluate(() => (window as unknown as {lists:number}).lists) > before,
+    'the new release listed again after the held answer');
+  assert.equal(store.writes.length,4);
+});
+
