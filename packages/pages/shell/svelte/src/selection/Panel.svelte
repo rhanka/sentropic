@@ -1,6 +1,6 @@
 <script lang="ts">
   import { getContext, tick } from 'svelte';
-  import { IconButton, Tabs, type ThreadPanelProps } from '@sentropic/design-system-svelte';
+  import { CommentComposer, IconButton, Tabs, type ThreadPanelProps } from '@sentropic/design-system-svelte';
   import type { ReviewThread } from '@sentropic/design-system-review-core';
   import { MessageSquare, X } from '@lucide/svelte';
   import { translate } from '../locale.ts';
@@ -9,6 +9,8 @@
 
   let props: ThreadPanelProps = $props();
   const review = getContext<{
+    pageOnly: boolean;
+    submitPage: (body: string) => Promise<void>;
     number: (id: string) => number;
     hover: (id?: string) => void;
     reveal: (id: string) => void;
@@ -16,7 +18,9 @@
   }>('pages-panel');
   let closed = $state(false);
   let panel = $state<HTMLElement>();
-  const missing = $derived(new Set(props.orphaned?.map(row => row.threadId)));
+  const pageTarget = (row: ReviewThread) => row.anchor?.t === 'element' && row.anchor.sel === ':scope' &&
+    !row.anchor.aid && !review.label(row.threadId);
+  const missing = $derived(new Set(props.orphaned?.filter(row => !pageTarget(row)).map(row => row.threadId)));
   const rows = $derived([...props.threads, ...(props.orphaned ?? [])]);
   const active = $derived(rows.find(row => row.threadId === props.activeThreadId));
   const tabs = $derived([false,true].map(done => ({
@@ -24,7 +28,9 @@
     label:(done ? $translate('Résolus','Resolved') : $translate('Ouverts','Open')) +
       ' (' + rows.filter(row => (row.state === 'closed') === done).length + ')',
   })));
-  const place = (row: ReviewThread) => review.label(row.threadId) || props.formatAnchorLabel?.(row.anchor) || $translate('Page','Page');
+  const pageLabel = $derived($translate('Page entière','Whole page'));
+  const place = (row: ReviewThread) => pageTarget(row) ? pageLabel :
+    review.label(row.threadId) || props.formatAnchorLabel?.(row.anchor) || $translate('Page','Page');
   function select(row?: ReviewThread) {
     review.hover();
     props.onSelect?.(row?.threadId ?? null);
@@ -87,6 +93,13 @@
           <p>{closed ? $translate('Aucun fil résolu.','No resolved threads.') : $translate('Aucun fil ouvert.','No open threads.')}</p>
         {/each}
       </div>
+      {#if review.pageOnly && !closed}
+        <div class="review-entry">
+          <CommentComposer author={props.currentUser} layout="reply" labels={props.labels} autofocus={false}
+            trapFocus={false} label={pageLabel} submitLabel={$translate('Publier','Post')} onSubmit={review.submitPage}/>
+          <span>{pageLabel}</span>
+        </div>
+      {/if}
     {/if}
   </aside>
 {/if}

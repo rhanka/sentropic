@@ -20,8 +20,7 @@ export function createUnattachedSource(release: string): CommentLayerFrameSource
 }
 
 export function connectReviewFrame(frame: HTMLIFrameElement, { releaseId, targetOrigin }: { releaseId: string; targetOrigin: string },
-  setSource: (source: CommentLayerFrameSource | null) => void,
-  events?: { onHandshake?: () => void }) {
+  setSource: (source: CommentLayerFrameSource | null) => void) {
   const frameWindow = frame.contentWindow;
   if (!frameWindow) return;
   const { host, source } = createReviewFrameSource({ frameWindow, targetOrigin, release: releaseId });
@@ -34,7 +33,6 @@ export function connectReviewFrame(frame: HTMLIFrameElement, { releaseId, target
   const receive = (event: MessageEvent) => {
     const result = host.handleWindowEvent({ source: event.source, origin: event.origin, data: event.data, portCount: event.ports.length });
     if (result.outcome !== 'send-bind') return;
-    events?.onHandshake?.();
     clearTimeout(timer);
     timer = setTimeout(timeout, HANDSHAKE_TIMEOUT_MS);
     const { port1, port2 } = new MessageChannel();

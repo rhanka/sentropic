@@ -8,7 +8,7 @@
 
   let { tool, change, invalid, drafting, limited }: {
     limited: boolean;
-    tool: Tool; change: (tool: Tool) => void; invalid: boolean; drafting: boolean;
+    tool?: Tool; change: (tool: Tool) => void; invalid: boolean; drafting: boolean;
   } = $props();
   const tools = $derived([
     ['block', MousePointer2, $translate('Bloc','Block')],
@@ -28,7 +28,7 @@
 
 <div class="review-tools" role="group" aria-label={$translate('Outils de commentaire','Comment tools')}>
   {#each tools as [kind, Icon, label]}
-    <button disabled={drafting} aria-pressed={tool === kind} onclick={() => change(kind)}><Icon size={15}/>{label}</button>
+    <button disabled={drafting || !tool} aria-pressed={tool === kind} onclick={() => change(kind)}><Icon size={15}/>{label}</button>
   {/each}
-  <span role="status">{hint}</span>
+  {#if tool}<span role="status">{hint}</span>{/if}
 </div>

@@ -149,7 +149,7 @@ test('the visible review frame opens a composer and rebinds after navigation', {
   changeRelease();
   await Promise.all([page.waitForResponse(raw + '/index.html'), page.clock.fastForward(40_000)]);
   await pick();
-  assert.equal(await page.getByText('Les commentaires ne sont pas disponibles sur cette page.').count(), 0);
+  assert.equal(await page.getByText('La sélection est indisponible sur cette page.').count(), 0);
 });
 
 test('a link picked for a comment opens the composer, not the link', { timeout: 60_000 }, async (t) => {
@@ -203,17 +203,17 @@ test('a CSP meta of the author still keeps the agent out of a page with a long h
     document.querySelector('h1').dataset.seen = document.body.children.length;</script></head><h1>Published page</h1>`));
   await page.frameLocator('iframe.published-page').locator('h1[data-seen="1"]').waitFor();
   await page.clock.fastForward(5_000);
-  await page.getByText('Les commentaires ne sont pas disponibles sur cette page.').waitFor();
+  await page.getByText('La sélection est indisponible sur cette page.').waitFor();
 });
 
-test('a page whose meta CSP blocks the agent shows the comments-unavailable message', { timeout: 60_000 }, async (t) => {
+test('a page whose meta CSP blocks the agent shows the selection-unavailable message', { timeout: 60_000 }, async (t) => {
   const { page } = await openReviewPage(t, '',
     `<meta http-equiv="Content-Security-Policy" content="script-src 'unsafe-inline'">`);
   const frame = page.locator('iframe.published-page');
   const heading = page.frameLocator('iframe.published-page').getByRole('heading', { name: 'Published page' });
   await heading.waitFor();
   await page.clock.fastForward(5_000);
-  await page.getByText('Les commentaires ne sont pas disponibles sur cette page.').waitFor();
+  await page.getByText('La sélection est indisponible sur cette page.').waitFor();
   const banner = page.locator('.reader-agent-missing');
   assert.equal(await banner.count(), 1);
   // The notice takes layout space above the published page instead of
@@ -253,12 +253,12 @@ test('a page whose meta CSP blocks the agent shows the comments-unavailable mess
     `published frame should fill the reader minus the notice and the comment layer's reserved space (${phoneFrame.height}px vs ${readerBox.height}px - ${noticeOuter}px - ${reserved}px)`);
 });
 
-test('dismissing the comments-unavailable banner hides it for the page view', { timeout: 60_000 }, async (t) => {
+test('dismissing the selection-unavailable banner hides it for the page view', { timeout: 60_000 }, async (t) => {
   const { page } = await openReviewPage(t, '',
     `<meta http-equiv="Content-Security-Policy" content="script-src 'unsafe-inline'">`);
   await page.frameLocator('iframe.published-page').getByRole('heading', { name: 'Published page' }).waitFor();
   await page.clock.fastForward(5_000);
-  const banner = page.getByText('Les commentaires ne sont pas disponibles sur cette page.');
+  const banner = page.getByText('La sélection est indisponible sur cette page.');
   await banner.waitFor();
   await page.getByRole('button', { name: 'Fermer' }).click();
   assert.equal(await banner.count(), 0);
@@ -272,7 +272,7 @@ test('reloading the frame re-arms the wait and a handshake clears the banner', {
     `<meta http-equiv="Content-Security-Policy" content="script-src 'unsafe-inline'">`, '');
   await page.frameLocator('iframe.published-page').getByRole('heading', { name: 'Published page' }).waitFor();
   await page.clock.fastForward(5_000);
-  const banner = page.getByText('Les commentaires ne sont pas disponibles sur cette page.');
+  const banner = page.getByText('La sélection est indisponible sur cette page.');
   await banner.waitFor();
   assert.equal(frameLoads(), 1);
   assert.equal(bridgeLoads(), 1);
@@ -600,16 +600,18 @@ test('on a phone the page stays visible above the comment sheet', { timeout: 90_
   assert.equal(sheet.width,390);
 });
 
-test('a page whose own policy blocks the agent still lists its threads, to read only', { timeout: 90_000 }, async (t) => {
+test('a page whose own policy blocks the agent still lists its threads and offers a page comment', { timeout: 90_000 }, async (t) => {
   const { page } = await openCommentsProbe(t, { anchor: 'aid', lifecycle: 'open', openThreads: 2, viewport: { width: 1440, height: 900 },
     pageHead: `<meta http-equiv="Content-Security-Policy" content="script-src 'unsafe-inline'">` });
   const button = page.getByRole('button', { name: 'Commentaires, 2 fils ouverts' });
   await button.waitFor({ timeout: 30_000 });
   await button.click();
-  await page.getByText('Les commentaires ne sont pas disponibles sur cette page.').waitFor({ timeout: 30_000 });
+  await page.getByText('La sélection est indisponible sur cette page.').waitFor({ timeout: 30_000 });
   await page.getByText('Great heading').first().waitFor();
   assert.equal(await page.getByText('Great heading').count(), 2);
   assert.equal(await page.getByText('Aucun fil').count(), 0);
+  assert.equal(await page.locator('.review-tools button:disabled').count(),4);
+  assert.equal(await page.locator('.st-review-panel textarea').count(),1);
   for (const name of ['Ajouter un commentaire', 'Répondre', 'Fermer le fil']) assert.equal(await page.getByRole('button', { name }).count(), 0, name);
 });
 
