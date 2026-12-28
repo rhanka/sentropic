@@ -200,6 +200,9 @@ test('should keep the header in place and restore the send position after a cut'
   await page.evaluate(() => document.fonts.ready.then(() => {}));
   for (const width of [412, 768, 1440]) {
     await page.setViewportSize({ width, height: 900 });
+    // The media query listener moves the session list after the viewport resize.
+    await page.locator('st-chat-code-workspace > aside.st-appShell__navigationPanel')
+      .waitFor({ state: width >= 768 ? 'visible' : 'hidden' });
     await ready.waitFor();
     const header = await title.boundingBox();
     const before = await send.boundingBox();
