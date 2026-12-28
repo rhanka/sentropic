@@ -70,6 +70,7 @@
   - [x] Continue in slices through hidden children and leading whitespace, replay twelve original anchors and skip slot allocation for plain tables.
   - [x] Reproduce thirteen additional misses with real picks on transformed labels, empty block prefixes and deferred wide paths.
   - [x] Use the original visible-content budget for native labels. Complete deferred measurements in cancellable survey slices before publishing any geometry.
+  - [x] Replay the six grouped columns across 127–129 siblings. Compare the parent table path even when a stable ID shortens the cell path. Verify 999–1,001 matching paths.
   - [ ] Pass an independent review of the joined branch.
 
 ## Follow-up

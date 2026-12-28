@@ -12,14 +12,19 @@ export function collectCandidates(saved: (ElementRef & {block?: boolean})[]) {
   }
   const tables = new Set<string>();
   const possible = new Map<string, ((item: ElementRef) => boolean)[]>();
-  function row(ref: ElementRef) { return 'row:'+ref.table?.row+':'+ref.table?.path; }
+  function row(ref: ElementRef) {
+    return 'row:'+ref.table?.row+':'+structuralPath(ref.table?.path ?? '');
+  }
   for (const ref of saved) {
     include(ref.path);
     if (ref.table) include(ref.table.path);
     if (ref.path.startsWith(':scope > ')) continue;
     // Drawings check for intervening cells. A block needs only possible
     // matches, even when its table alone exceeds the candidate limit.
-    if (ref.table && !ref.block) tables.add(ref.table.path);
+    if (ref.table && !ref.block) {
+      tables.add(ref.table.path);
+      tables.add(structuralPath(ref.table.path));
+    }
     const key = ref.role==='column' ? row(ref) : ref.id ? 'id:'+ref.id : 'text:'+ref.text;
     const group = possible.get(key) ?? [];
     const matches = matcher(ref);
