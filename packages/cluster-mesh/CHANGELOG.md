@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.55.9
+
+- Rename leftover identifiers to Engram. No behaviour change.
+
 ## 0.55.8
 
 - Read the current Claude model and effort of an open session and change them for that session only, from Remote. Saved defaults stay unchanged. The change needs a terminal host that supports guarded writes; other hosts report that it is unavailable.
