@@ -12,7 +12,8 @@
   import { cycle } from './focus.ts';
   import Thumbnail from './Thumbnail.svelte';
 
-  let { pick = $bindable(), items, author, submit, close }: {
+  let { pick = $bindable(), items, author, submit, close, lock }: {
+    lock: () => void;
     pick: Pick; items: Item[]; author: CollaborationActor;
     submit: (body: string) => Promise<void>; close: () => void;
   } = $props();
@@ -48,6 +49,7 @@
     else close();
   }
   function level(item: ElementRef) {
+    lock();
     void tick().then(() => dialog.querySelector<HTMLButtonElement>('nav [aria-pressed=true]')?.focus({ preventScroll:true }));
     const points = anchor.container.points;
     pick = { ...pick, anchor: { ...anchor, container:{path:item.path,points}, elements:[{...item,points,share:1}] } };
@@ -63,7 +65,8 @@
   }
 </script>
 
-<div bind:this={dialog} onkeydown={cycle} role="dialog" tabindex="-1" aria-label={title} class="review-draft">
+<div bind:this={dialog} onkeydown={cycle} oninput={lock} onpointerdown={lock}
+  role="dialog" tabindex="-1" aria-label={title} class="review-draft">
   <header><strong>{title}</strong><span>{author.displayLabel}</span>
     <IconButton aria-label={$translate('Fermer','Close')} disabled={busy} onclick={close}><X size={17}/></IconButton>
   </header>

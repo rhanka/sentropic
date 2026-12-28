@@ -1,6 +1,6 @@
-// plan/10 row 25 (6A-S3, source S6A:752): the legacy H2aEngramMemoryPort and its
+// plan/10 row 25 (6A-S3, source S6A:752): the legacy H2aGraphifyMemoryPort and its
 // shadow adapter are retired from cluster-mesh; MemoryReplicationPort stays until
-// Spec 6B. The proof is static plus export-surface: no EngramMemory name survives
+// Spec 6B. The proof is static plus export-surface: no GraphifyMemory name survives
 // under packages/cluster-mesh or api, and the memory replication seam is declared,
 // re-exported and still gated.
 
@@ -15,25 +15,25 @@ const TESTS_DIR = dirname(SPEC_FILE);
 const PACKAGE_DIR = resolve(TESTS_DIR, '..', '..');
 const REPO_ROOT = resolve(PACKAGE_DIR, '..', '..');
 const MEMORY_SOURCE = resolve(PACKAGE_DIR, 'src/memory.ts');
-const RETIRED_ADAPTER_SPEC = resolve(PACKAGE_DIR, 'tests/engram-memory-adapter.spec.ts');
+const RETIRED_ADAPTER_SPEC = resolve(PACKAGE_DIR, 'tests/graphify-memory-adapter.spec.ts');
 const CLUSTER_MESH_ROOTS = [resolve(PACKAGE_DIR, 'src'), resolve(PACKAGE_DIR, 'tests')];
 const API_ROOTS = [resolve(REPO_ROOT, 'api/src'), resolve(REPO_ROOT, 'api/tests')];
 
 // Unanchored on purpose: a leading `\b` only matched names that start with
-// EngramMemory, so the prefixed symbols the port also exposed
-// (createEngramMemoryAdapter, isEngramMemoryProviderCompatible) went unscanned.
+// GraphifyMemory, so the prefixed symbols the port also exposed
+// (createGraphifyMemoryAdapter, isGraphifyMemoryProviderCompatible) went unscanned.
 // Every identifier that *contains* the retired substring must be caught.
 const RETIRED_NAMES: ReadonlyArray<{ readonly label: string; readonly pattern: RegExp }> = [
-  { label: 'H2aEngramMemoryPort', pattern: /H2aEngramMemoryPort/ },
-  { label: 'EngramMemory*', pattern: /EngramMemory/ },
+  { label: 'H2aGraphifyMemoryPort', pattern: /H2aGraphifyMemoryPort/ },
+  { label: 'GraphifyMemory*', pattern: /GraphifyMemory/ },
 ];
 
 // The patterns are themselves checked against the retired symbol shapes, prefixed
 // forms included: an anchored pattern would let every one of them through.
 const RETIRED_NAME_SAMPLES = [
-  'H2aEngramMemoryPort',
-  'createEngramMemoryAdapter',
-  'isEngramMemoryProviderCompatible',
+  'H2aGraphifyMemoryPort',
+  'createGraphifyMemoryAdapter',
+  'isGraphifyMemoryProviderCompatible',
 ];
 
 const SOURCE_EXTENSIONS = ['.ts', '.mts', '.cts', '.js', '.mjs'];
@@ -62,7 +62,7 @@ const offenders = (files: readonly string[]): string[] => files
     return hits.length > 0 ? [`${file.slice(REPO_ROOT.length + 1)} (${hits.join(', ')})`] : [];
   });
 
-it('H2aEngramMemoryPort and every EngramMemory name are absent from cluster-mesh and api, and MemoryReplicationPort is intact', async () => {
+it('H2aGraphifyMemoryPort and every GraphifyMemory name are absent from cluster-mesh and api, and MemoryReplicationPort is intact', async () => {
   const clusterMeshSources = CLUSTER_MESH_ROOTS.flatMap((root) => listSources(root));
   const apiSources = API_ROOTS.flatMap((root) => listSources(root));
   const memorySource = readFileSync(MEMORY_SOURCE, 'utf8');
@@ -87,8 +87,8 @@ it('H2aEngramMemoryPort and every EngramMemory name are absent from cluster-mesh
   // The adapter's own spec goes with the port it proved.
   expect(existsSync(RETIRED_ADAPTER_SPEC)).toBe(false);
 
-  // The public barrel of the published package carries no Engram name any more.
-  expect(Object.keys(clusterMesh).filter((name) => /Engram/.test(name))).toEqual([]);
+  // The public barrel of the published package carries no Graphify name any more.
+  expect(Object.keys(clusterMesh).filter((name) => /Graphify/.test(name))).toEqual([]);
 
   // MemoryReplicationPort (src/mesh.ts:3) survives the removal until Spec 6B.
   expect(memorySource).toMatch(/export interface MemoryReplicationPort\b/);

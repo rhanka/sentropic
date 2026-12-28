@@ -1,4 +1,5 @@
 import { encodePin, type ReviewAnchor } from '../../../core/src/review/anchor.ts';
+import type { CommentRevisionRecord } from '@sentropic/comments';
 export type ReaderRow = ReviewComment & { reviewAnchor?: ReviewAnchor };
 export type ReaderPost = CommentLayerCreatePayload & { reviewAnchor?: ReviewAnchor };
 // Reader-side comments client for a published page (CP3b/CP4).
@@ -53,8 +54,8 @@ type CommentMeta = { principal: string; registeredAt: number; editedAt: number |
 export interface ReaderComments {
   readonly context: CommentsContext;
   list(awaited?: () => boolean): Promise<ReaderRow[]>;
-  create(payload: ReaderPost): Promise<void>;
-  reply(threadId: string, body: string): Promise<void>;
+  create(payload: ReaderPost): Promise<ReaderRow | undefined>;
+  reply(threadId: string, body: string): Promise<ReaderRow | undefined>;
   /** New text for one's own comment. The server refuses anybody but the author. */
   edit(commentId: string, body: string): Promise<void>;
   /** Final deletion of one comment; the replies of its thread stay. */
@@ -224,6 +225,10 @@ export function openReaderComments(pageId: string, releaseId: string, context: C
       const response = await request(`/labels?${query}`);
       if (response.ok) labelCache = { ...labelCache, ...(await response.json() as Record<string, string>) };
     }
+    return rowsFor(assembled,commentMeta);
+  }
+
+  function rowsFor(assembled: AssembledThread[], commentMeta: Map<string,CommentMeta>) {
     const labels = labelCache;
     const unknownLabel = get(translate)('Membre', 'Former participant');
     const rows: ReaderRow[] = [];
@@ -258,7 +263,7 @@ export function openReaderComments(pageId: string, releaseId: string, context: C
             resolveHumanActor: (principal) => ({
               actorId: principal,
               kind: 'human',
-              displayLabel: labels[principal] ?? unknownLabel,
+              displayLabel: labels[principal] ?? (principal === context.principal ? get(translate)('Vous', 'You') : unknownLabel),
               color: '#64748b',
             }),
           }),
@@ -283,17 +288,47 @@ export function openReaderComments(pageId: string, releaseId: string, context: C
     drafts.set(draft, built);
     return built;
   }
-  async function once(draft: string, send: () => Promise<void>): Promise<void> {
+  async function once<T>(draft: string, send: () => Promise<T>): Promise<T> {
     try {
-      await send();
+      const result = await send();
+      drafts.delete(draft);
+      return result;
     } catch (error) {
       if (error instanceof CommentsRequestError && error.status < 500) drafts.delete(draft);
       throw error;
     }
-    drafts.delete(draft);
   }
 
-  async function create(payload: ReaderPost, draft: string): Promise<void> {
+  // Use only a committed, matching revision. Old servers without the full
+  // receipt fall back to the ordinary list, never a second creation.
+  async function commit(thread: AssembledThread, content: {commentId:string;body:{text:string}}) {
+    const saved = await post('/',envelope('comment',content.commentId,content)) as unknown as CommentRevisionRecord;
+    const registration = saved?.provenance?.registration;
+    if (saved?.kind !== 'comment-revision' || saved.commentId !== content.commentId ||
+        saved.threadId !== thread.threadId || saved.body?.text !== content.body.text || saved.parentCommentId !== null ||
+        saved.link?.sequence !== 1 || saved.link?.previousHash !== null ||
+        saved.body?.codec?.format !== context.bodyCodec.format || saved.body?.codec?.codecId !== context.bodyCodec.codecId ||
+        saved.body?.codec?.specDigest !== context.bodyCodec.specDigest ||
+        JSON.stringify(saved.body?.codec?.extensions) !== JSON.stringify(context.bodyCodec.extensions) ||
+        saved.scope?.tenantId !== context.scope.tenantId || saved.scope.workspaceId !== context.scope.workspaceId ||
+        !thread.structureHash || !thread.annotationHash || saved.structureRevision?.id !== thread.threadId ||
+        saved.structureRevision.hash !== thread.structureHash || saved.annotationPin?.annotationId !== thread.annotationId ||
+        saved.annotationPin.revisionHash !== thread.annotationHash || typeof saved.hash !== 'string' || !saved.hash ||
+        registration?.principal !== context.principal || !Number.isFinite(registration.registeredAt)) return;
+    const row = {commentId:saved.commentId,threadId:saved.threadId,parentCommentId:saved.parentCommentId,
+      sectionKey:thread.sectionKey,text:saved.body.text,annotationHash:thread.annotationHash,structureHash:thread.structureHash};
+    const meta = {principal:registration.principal,registeredAt:registration.registeredAt,editedAt:null,hash:saved.hash};
+    const [result] = rowsFor([{...thread,rows:[row]}],new Map([[row.commentId,meta]]));
+    if (!result) return;
+    // An older listing must not discard the new reply and edit pins.
+    lastList++;
+    comments.set(row.commentId,meta);
+    const previous = threads.get(thread.threadId)?.rows ?? [];
+    threads.set(thread.threadId,{...thread,rows:[...previous.filter(r=>r.commentId!==row.commentId),row]});
+    return result;
+  }
+
+  async function create(payload: ReaderPost, draft: string) {
     checkBodySize(payload.body);
     const { annotationId, threadId, commentId, width, height } = kept(draft, () => ({
       annotationId: crypto.randomUUID(), threadId: crypto.randomUUID(), commentId: crypto.randomUUID(),
@@ -325,10 +360,12 @@ export function openReaderComments(pageId: string, releaseId: string, context: C
       body: { text: payload.body, codec: context.bodyCodec },
       provenance: { attribution: context.attribution },
     };
-    await post('/', envelope('comment', commentId, comment));
+    return commit({threadId,annotationId,sectionKey:payload.sectionKey,releaseId:context.releaseId,rows:[],
+      annotationHash:comment.annotationPin.revisionHash,structureHash:comment.structureRevision.hash,
+      reviewAnchor:payload.reviewAnchor},comment);
   }
 
-  async function reply(threadId: string, body: string, draft: string): Promise<void> {
+  async function reply(threadId: string, body: string, draft: string) {
     checkBodySize(body);
     const thread = threads.get(threadId);
     if (!thread) throw new CommentsRequestError(404, 'not_found');
@@ -339,7 +376,7 @@ export function openReaderComments(pageId: string, releaseId: string, context: C
       body: { text: body, codec: context.bodyCodec },
       provenance: { attribution: context.attribution },
     }));
-    await post('/', envelope('comment', comment.commentId, comment));
+    return commit(thread,comment);
   }
 
   async function edit(commentId: string, body: string): Promise<void> {
