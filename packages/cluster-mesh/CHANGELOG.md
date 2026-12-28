@@ -825,13 +825,13 @@ lists 0.44.0 as latest, so all change sets first ship together in
 
 ## 0.30.15
 
-- Legacy Graphify memory port retired (6A-S3, row 25): `./memory` keeps only the
-  capability-gated replication surface. The `H2aGraphifyMemoryPort` structural
-  contract, its `GraphifyMemoryContractEvidence` evidence carrier, the
-  shadow-adapter factory and the `GraphifyMemoryAvailability` /
-  `GraphifyMemoryShadowResult` vocabulary leave the public surface, and a
+- Legacy Engram memory port retired (6A-S3, row 25): `./memory` keeps only the
+  capability-gated replication surface. The `H2aEngramMemoryPort` structural
+  contract, its `EngramMemoryContractEvidence` evidence carrier, the
+  shadow-adapter factory and the `EngramMemoryAvailability` /
+  `EngramMemoryShadowResult` vocabulary leave the public surface, and a
   retirement scan over the package sources and its test tree fails on every
-  identifier that still carries a `GraphifyMemory` name.
+  identifier that still carries a `EngramMemory` name.
 
 ## 0.30.14
 

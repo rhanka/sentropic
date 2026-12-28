@@ -1,6 +1,6 @@
-# Local Graphify state
-.graphify/
-graphify-out/
+# Local Engram state
+.engram/
+engram-out/
 
 # Local agent/runtime scratch
 .codex/

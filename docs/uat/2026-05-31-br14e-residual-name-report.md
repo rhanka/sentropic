@@ -20,7 +20,7 @@ Date: 2026-05-31
 | Regression guards | `api/tests/unit/auth/*`, `ui/tests/utils/*` | Tests assert old names do not reappear. | Keep as negative guards. |
 | CSS/runtime compatibility identifiers | `ui/src/app.css`, `ui/src/lib/stores/themePreference.ts`, `ui/src/lib/components/ChatWidget.svelte`, `ui/src/lib/components/chat/AppChatPanel.svelte`, `ui/vscode-ext/extension.ts`, `ui/vscode-ext/webview-entry.ts`, related tests | `topai-theme-*`, `topai-chat-*`, and `topai-vscode-root` are stylesheet/container identifiers, not public brand, package, command, or config identity. | Keep for BR-14e. Rename only in a dedicated CSS compatibility pass with visual regression checks. |
 | Upstream protocol fixture identifiers | `api/src/upstream/injected-script.ts`, `ui/src/lib/upstream/*`, `ui/tests/upstream/*` | `__topai_bridge`, `__topai_badge`, and `topai.chrome.runtime` are internal bridge/protocol identifiers from the upstream-tooling layer. | Keep for BR-14e. Rename only with upstream protocol migration coverage. |
-| Generated artifacts | `.graphify/**` if regenerated locally | Generated inventory output will reintroduce old historical strings. | Exclude from manual edits; regenerate after naming work if needed. |
+| Generated artifacts | `.engram/**` if regenerated locally | Generated inventory output will reintroduce old historical strings. | Exclude from manual edits; regenerate after naming work if needed. |
 
 ## Operator Residuals
 
