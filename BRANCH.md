@@ -57,6 +57,7 @@
   - [x] Joined 3. Serialize bounded own fields without inherited hooks, and bind the mapping and encoding functions. Cover all four modes and saved marker tracking in any-page-messages.test.ts.
   - [x] Joined minor 1. Cap both word hit testing and preview painting at 256 levels. Exercise level 257 in review-selection.test.ts.
   - [x] Joined minor 2. Keep the hidden toolbar announcement at 1 by 1 CSS pixel at both 390 and 1440 px in any-page-fallback.test.ts.
+  - [x] Joined verification. Type the synthetic DOM root in review-selection.test.ts. Pass svelte-check and all 23 dense checks at normal speed and 6× slowdown, including the 5 MB cases. The blocking selection script transfers in 11,725 bytes Brotli and 12,872 bytes gzip.
   - [ ] Pass an independent review of the joined branch.
 
 ## Follow-up

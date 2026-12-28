@@ -275,7 +275,7 @@ for (const step of ['words','preview']) {
       current.childNodes.push(child as unknown as Element);
       current = child;
     }
-    const view = {root:root as Element, origin:{left:0,top:0},items:[{...cell,node:node as unknown as Element,box}]};
+    const view = {root:root as unknown as Element, origin:{left:0,top:0},items:[{...cell,node:node as unknown as Element,box}]};
     const points: Point[] = [[20,60],[21,60],[21,88],[20,88]];
     assert.throws(()=>step==='words' ? saveShape(view,'rect',points,anchor.context) : preview(view,points,true),/depth/);
   });
