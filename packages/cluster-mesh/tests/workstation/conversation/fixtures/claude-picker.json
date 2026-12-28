@@ -398,3 +398,88 @@
       "y": 39
     },
     "start": 31,
+    "rows": [
+      " \u001b[0;1;38;5;153mBash command\u001b[0m\u001b[K",
+      " \u001b[0;38;5;248mCreate an empty fixture marker\u001b[0m\u001b[K",
+      "\u001b[K",
+      "\u001b[0;38;5;239m╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌\u001b[0m",
+      " touch permission-marker\u001b[K",
+      "\u001b[0;38;5;239m╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌\u001b[0m",
+      "\u001b[K",
+      " Do you want to proceed?\u001b[K",
+      " \u001b[0;38;5;153m❯\u001b[0m \u001b[0;38;5;248m1. \u001b[0;38;5;153mYes\u001b[0m\u001b[K",
+      "\u001b[K",
+      "   \u001b[0;38;5;248m3. \u001b[0mYes, and switch to auto mode\u001b[0;38;5;248m · auto mode handles these prompts for you\u001b[0m\u001b[K",
+      "   \u001b[0;38;5;248m4. \u001b[0mNo\u001b[K",
+      "\u001b[K",
+      " \u001b[0;38;5;248mtab to amend · esc to cancel\u001b[0m\u001b[K"
+    ]
+  },
+  "question": {
+    "seq": 1,
+    "cursor": {
+      "x": 2,
+      "y": 13
+    },
+    "start": 9,
+    "rows": [
+      "──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+      "  \u001b[0;1mAsk\u001b[0;38;5;248m · \u001b[0mExample\u001b[K",
+      "\u001b[K",
+      "  Which example should we use?\u001b[K",
+      "  \u001b[0;38;5;153m❯\u001b[0m \u001b[0;38;5;248m1.\u001b[0m \u001b[0;38;5;153mFirst example\u001b[0m\u001b[K",
+      "       \u001b[0;38;5;248mUse\u001b[0m \u001b[0;38;5;248mthe first\u001b[0m \u001b[0;38;5;248mexample\u001b[0m\u001b[K",
+      "    \u001b[0;38;5;248m2.\u001b[0m Second example\u001b[K",
+      "       \u001b[0;38;5;248mUse\u001b[0m \u001b[0;38;5;248mthe\u001b[0m \u001b[0;38;5;248msecond\u001b[0m \u001b[0;38;5;248mexample\u001b[0m\u001b[K",
+      "    \u001b[0;38;5;248m3.\u001b[0m \u001b[0;38;5;248mType\u001b[0m \u001b[0;38;5;248msomething\u001b[0m \u001b[0;38;5;248melse\u001b[0m\u001b[K",
+      "\u001b[K",
+      "  \u001b[0;38;5;248m↑/↓\u001b[0m \u001b[0;38;5;248mto\u001b[0m \u001b[0;38;5;248mnavigate\u001b[0m \u001b[0;38;5;248m·\u001b[0m \u001b[0;38;5;248menter\u001b[0m \u001b[0;38;5;248mto\u001b[0m \u001b[0;38;5;248mselect\u001b[0m \u001b[0;38;5;248m·\u001b[0m \u001b[0;38;5;248mesc\u001b[0m \u001b[0;38;5;248mto\u001b[0m \u001b[0;38;5;248mcancel\u001b[0m\u001b[K",
+      "\u001b[K",
+      "\u001b[K",
+      "\u001b[K",
+      "\u001b[K",
+      "\u001b[K",
+      "\u001b[K",
+      "\u001b[K",
+      "\u001b[K",
+      "\u001b[K",
+      "\u001b[K",
+      "\u001b[K",
+      "\u001b[K",
+      "\u001b[K",
+      "\u001b[K",
+      "\u001b[K",
+      "\u001b[K",
+      "\u001b[K",
+      "\u001b[K",
+      "\u001b[K",
+      "\u001b[K",
+      "\u001b[K",
+      "\u001b[K",
+      "\u001b[K",
+      "\u001b[K",
+      "\u001b[K"
+    ]
+  },
+  "model-restricted": {
+    "seq": 1,
+    "cursor": {
+      "x": 2,
+      "y": 39
+    },
+    "start": 34,
+    "rows": [
+      "▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔",
+      "  \u001b[0;1mSelect model\u001b[0m\u001b[K",
+      "  \u001b[0;38;5;248mYour pick is the default for new sessions. For other models, use --model.\u001b[0m\u001b[K",
+      "\u001b[K",
+      "    \u001b[0;38;5;248m1. \u001b[0mDefault (recommended)  \u001b[0;38;5;248mUse the default model (currently \u001b[0;38;5;174mOpus 5.6\u001b[0;38;5;248m) · $4/$20 per Mtok\u001b[0m\u001b[K",
+      "  \u001b[0;38;5;153m❯\u001b[0m \u001b[0;38;5;248m2. \u001b[0;38;5;114mSonnet\u001b[0m \u001b[0;38;5;114m✔\u001b[0m               \u001b[0;38;5;248mSonnet 5.6 · Most efficient for simpler tasks · $2/$10 per Mtok\u001b[0m\u001b[K",
+      "    \u001b[0;38;5;248m3. \u001b[0mHaiku                  \u001b[0;38;5;248mHaiku 5.5 · Fastest for quick answers · $0.10/$0.50 per Mtok ($0.50/$2.50 for prompts over 100k)\u001b[0m\u001b[K",
+      "\u001b[K",
+      "  \u001b[0;38;5;174m◐\u001b[0;38;5;248m Medium effort (default) ←/→ to adjust\u001b[0m\u001b[K",
+      "\u001b[K",
+      "  \u001b[0;38;5;248m↑/↓ to navigate · s to use this session only · enter to save · esc to cancel\u001b[0m\u001b[K"
+    ]
+  }
+}
