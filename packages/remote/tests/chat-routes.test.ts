@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { Hono } from 'hono';
+import type { ClaudeState } from '#cluster-mesh/trunk';
 import { ChatViews } from '../src/chat/views.ts';
 import { createCommands } from '../src/chat/commands.ts';
 import { deliveries } from '../src/chat/delivery.ts';
+import type { ChatFeed } from '../src/chat/feed.ts';
 import { chatStream } from '../src/server/chat-stream.ts';
+import { mountChatRoutes } from '../src/server/chat-routes.ts';
 import { VolatileCommands } from '../src/chat/reservations.ts';
 import { mountChatCommands } from '../src/server/chat-command-routes.ts';
 import { Clock, attachment, origin, terminal } from './fixtures/broker/scenario.ts';
@@ -13,13 +16,14 @@ const url = '/api/v1/chat/sessions/sid/messages';
 const inputId = '7:8ac03eba-41d1-4541-92c7-68f1cd409b35';
 const qualified = 'installed-qualified';
 const message = { content: '  🛰️ été  ', clientCapabilities: { serverToolApproval: true } };
-function setup(track = false, beforeWrite?: () => Promise<void>) {
+function setup(track = false, beforeWrite?: () => Promise<void>, onAudit?: (feed: ChatFeed) => void) {
   const app = new Hono();
   const clock = new Clock();
   const views = new ChatViews();
   const session = { ...attachment, siteSessionId: 'session', expiresAt: 60_000 };
   const view = { ...attachment, ...terminal, chatViewRef: 'view', ch: 4, channelId: 'a', connectionId: 'c' };
   const feed = views.open(session, view, 0)!.feed;
+  feed.onClaudeQuery = () => true;
   feed.controllerEpoch = () => 7;
   let seq = 0;
   function status(status: string, metadata: object, turnId = 'view:' + seq, sequence = 1) {
@@ -38,7 +42,11 @@ function setup(track = false, beforeWrite?: () => Promise<void>) {
       assert.equal(target, view);
       assert.equal(command.epoch, 7);
       assert.ok(command.current());
-      command.dispatch(13, (...args) => audits.push(args));
+      if (command.payload.t === 'x-sx-claude') writes.push(command.payload);
+      command.dispatch(13, (...args) => {
+        onAudit?.(feed);
+        audits.push(args);
+      });
       return 202;
     },
   }, (...args) => {
@@ -55,7 +63,7 @@ function setup(track = false, beforeWrite?: () => Promise<void>) {
       'X-Remote-View': view.chatViewRef, 'X-Remote-Revision': '1', 'X-Remote-Epoch': '7',
       'Idempotency-Key': inputId, ...extra },
   });
-  return { writes, post, caps, status, feed, clock, audits, receipts: () => store.receipts(view, clock.now()) };
+  return { app, session, view, views, writes, post, caps, status, feed, clock, audits, receipts: () => store.receipts(view, clock.now()) };
 }
 
 test('only an authenticated current tab can POST and no response is cached', async () => {
