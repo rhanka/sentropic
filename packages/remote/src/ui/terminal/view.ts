@@ -31,6 +31,8 @@ export interface TerminalState {
   readonly view?: string;
   readonly epoch?: number;
   readonly writable: boolean;
+  readonly inputBusy: boolean;
+  readonly changing: boolean;
   readonly canAcquire: boolean;
   readonly canRelease: boolean;
   /** The name of the gesture that gives control. */
@@ -240,6 +242,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   // fresh acquire grants a new epoch — recovery success never re-enables an old grant.
   let writeFenced = false;
   let paste: Uint8Array | undefined;
+  let changing = false;
   let stopRequest: AbortController | undefined;
   // What one tap asked for, to do once control is there: taking control and sending is one gesture.
   let wish: { run(): void; dropped(): void } | undefined;
@@ -583,13 +586,14 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   /** A program that never stops writing can lose its output again and again: a Ctrl-C alone still goes to it, once it has a number. */
   const canInterrupt = () => keysOpen() || (catchingUp() && !syncing);
   /** The stop of a session does not go through its terminal. */
-  const canStop = () => (mapped || repairing()) && inControl();
+  const canStop = () => !changing && (mapped || repairing()) && inControl();
 
   function snapshot(): TerminalState {
     const live = mapped && !onHold && !disposed && !ended;
     return Object.freeze({
       mapped: live, ended: ended || disposed || revoked, refused: refused !== undefined, view: live && !revoked ? viewRef : undefined,
       epoch: live ? epoch : undefined, writable: canType(), status: status.textContent ?? '',
+      inputBusy: submission.active || pending.size > 0 || !!paste || !!stopRequest || !!wish, changing,
       controlNotice: live ? (['control.refused-held', 'control.refused-kept'] as const).find(key => shows(status, key)) : undefined,
       canAcquire: live && !take.disabled, canRelease: live && !release.disabled, take: takeName(), unsure: uncertain, catchingUp: catchingUp(), send: sendState(),
       lines: opened, resting: RESTING.some((message) => shows(status, message)),
@@ -614,6 +618,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
    * end the screen says something else, that nobody has seen yet.
    */
   function withControl(run: () => void, dropped: () => void, afterEpoch?: number) {
+    if (changing) { dropped(); return; }
     // Each gesture has its own words.
     answering = false;
     const held = canType();
@@ -735,7 +740,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   /** One record of input: its number, or nothing when it did not leave. */
   function record(bytes: Uint8Array, origin: 'user' | 'terminal-reply'): number | undefined {
     const target = address();
-    if (!target || !mapped || !inControl() || epoch === undefined || !bytes.length || bytes.length > maxInput) return undefined;
+    if (changing || !target || !mapped || !inControl() || epoch === undefined || !bytes.length || bytes.length > maxInput) return undefined;
     // Never keep the bytes of submitted input for a retry. These counters only bound in-flight input.
     if (pending.size >= inputRecords || pendingBytes + bytes.length > inputBytes) {
       if (origin === 'user') setText(delivery, 'terminal.inputFull');
@@ -798,7 +803,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   for (const sign of ['wheel', 'pointercancel']) view.addEventListener(sign, elsewhere, { capture: true, passive: true });
   /** Sends a text and its return, as long as it is `open`. `done` says once what became of it. False: it did not even start. */
   function submit(text: string, done: (outcome: Outcome) => void, open = keysOpen): boolean {
-    if (!text || !open() || submission.active) return false;
+    if (changing || !text || !open() || submission.active) return false;
     // Several lines are one paste for a program that can tell it, and nothing in them submits before the return.
     const parts = records(/[\t\n]/.test(text) && surface.pasteMode ? `\x1b[200~${text}\x1b[201~` : text, maxInput);
     const bytes = parts.reduce((sum, { length }) => sum + length, 0);
@@ -819,7 +824,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   }
   /** Stops the answer of the program. What was asked stays asked. */
   function interrupt(done: (outcome: Outcome) => void): boolean {
-    if (!canType() || submission.active) return false;
+    if (changing || !canType() || submission.active) return false;
     // A question that comes meanwhile stops with the answer.
     known = undefined;
     way = canType;
@@ -828,7 +833,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     return true;
   }
   function stagePaste(data: string) {
-    if (host.closest('[hidden], [inert]') || !keysOpen() || !data) return;
+    if (changing || host.closest('[hidden], [inert]') || !keysOpen() || !data) return;
     elsewhere();
     dropPaste();
     stopPrompt.hide();
@@ -1219,6 +1224,11 @@ export function openTerminal(parent: HTMLElement, options: Options) {
       if (shown !== before) surface.settle?.();
     },
     snapshot,
+    setChanging(value: boolean) {
+      changing = value;
+      stop.disabled = !stopIfIncarnation || !canStop() || !!stopRequest;
+      if (changing) stopPrompt.hide();
+    },
     subscribe(listener: (state: TerminalState) => void) {
       listeners.add(listener);
       listener(snapshot());

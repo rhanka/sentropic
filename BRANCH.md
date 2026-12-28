@@ -68,6 +68,7 @@
   - [x] Record BR02-EXn with rationale, impact and rollback before expanding scope.
 
 ## Feedback Loop
+- [x] Prevent competing input and stop while a change is on its way. Verify the 150 ms gap, key and paste in terminal-send.test.ts.
 - [x] Keep the measured selection through acquisition and fence every confirmed action to its revision and view.
 - [x] Scope discovery, expiry and pending receipt replay to one authorized view.
 - [x] Correlate the one-field change request with its own final and a fresh matching measurement.

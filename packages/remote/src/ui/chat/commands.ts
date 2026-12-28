@@ -155,6 +155,7 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
       if (!current) outcome = '';
     },
     send(message: string) {
+      if (terminal.snapshot().changing) return;
       if (blocked() || message !== draft.text || !message.trim()) { changed(); return; }
       if (new TextEncoder().encode(message).length > 8192 || /[\x00-\x08\x0b-\x1f\x7f-\x9f\ud800-\udfff]/u.test(message)) {
         outcome = 'invalid';
@@ -169,7 +170,7 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
     /** Stops the answer that goes on, and leaves the draft alone. */
     stop() {
       const turn = running();
-      if (!turn || this.stopping) return;
+      if (!turn || this.stopping || terminal.snapshot().changing) return;
       forgetHalt();
       outcome = '';
       terminal.withControl(() => {

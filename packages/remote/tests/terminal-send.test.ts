@@ -34,6 +34,34 @@ function controlled(t: TestContext) {
   };
 }
 
+test('a session change and a submission cannot share the gap before Return', t => {
+  const { view, pause, answer, surfaces, texts } = controlled(t);
+  const busy = () => view.snapshot().inputBusy;
+  const keys = surfaces[0].callbacks;
+  keys.key('x');
+  assert.equal(busy(), true);
+  answer(1);
+  assert.equal(busy(), false);
+  assert.equal(view.submit('one', () => {}), true);
+  answer(2);
+  pause(RETURN_PAUSE_MS - 1);
+  assert.equal(busy(), true);
+  pause(1);
+  answer(3);
+  assert.equal(busy(), false);
+  view.setChanging(true);
+  keys.key('y');
+  keys.paste('two');
+  assert.equal(view.submit('three', () => {}), false);
+  assert.equal(view.interrupt(() => {}), false);
+  assert.equal(view.snapshot().canRelease, true);
+  view.setChanging(false);
+  pause();
+  assert.deepEqual(texts(), ['x', 'one', '\r']);
+  keys.paste('four');
+  assert.equal(busy(), true);
+});
+
 test('one tap sends the text, then its return once the workstation has the text', (t) => {
   const { field, tap, pause, answer, texts, typed } = controlled(t);
   field.value = 'Écris trois lignes sur les paniers.';
