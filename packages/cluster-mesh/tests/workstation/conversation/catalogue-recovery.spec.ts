@@ -1,4 +1,5 @@
-import { existsSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import * as transcript from '../../../src/workstation/conversation/snapshot.js';
@@ -13,6 +14,10 @@ import { answer, fakeClaude, turnEnd, user } from './fixtures.js';
 import { host, piece } from './plugin-host.js';
 import { wait } from './reader.js';
 import { rewriteStatus, rewrites, statusPath } from './status-rewrite.js';
+
+// The catalogue also samples the row for summaries. Race the watch's read.
+const inWatchTick = new AsyncLocalStorage<boolean>();
+const readingWatch = () => inWatchTick.getStore() === true;
 
 async function pinnedStream() {
   const context = await shared(true, { name: 'previous longer status row', status: 'idle', pinnedAnonymous: true });
@@ -34,54 +39,42 @@ async function pinnedStream() {
   return { ...context, stream, sent, handoff };
 }
 
-it.each(rewrites)('keeps the pinned watch silent during %s and resumes on the next poll', async kind => {
+it.each(rewrites)('delivers the next event on the same pinned watch after %s', async kind => {
   const { claude, stream, sent, onClose } = await pinnedStream();
-  const race = rewriteStatus(claude, kind, 10);
+  const producer = stream.producer;
+  const race = rewriteStatus(claude, kind, readingWatch);
   claude.append(user('u2', 'after the rewrite'));
-  await stream.tick();
-  expect(sent).not.toHaveBeenCalled();
-  expect(onClose).not.toHaveBeenCalled();
-  race.mockRestore();
-  claude.setSession({ status: 'busy' });
-  await stream.tick();
+  await inWatchTick.run(true, () => stream.tick());
+  expect(race.mock.calls.filter(([file]) => file.path === statusPath(claude)).length).toBeGreaterThan(1);
   expect(JSON.stringify(sent.mock.calls)).toContain('after the rewrite');
+  expect(stream.producer).toBe(producer);
   expect(onClose).not.toHaveBeenCalled();
 });
 
-it('keeps a buffered event until the pinned send handoff can read the owner again', async () => {
+it('delivers a buffered event when the pinned send handoff rereads the replaced status row', async () => {
   const { claude, stream, sent, onClose, handoff } = await pinnedStream();
   const enqueue = handoff.getMockImplementation()!;
   handoff.mockImplementationOnce(async (...args) => {
-    const race = rewriteStatus(claude, 'rename', 10);
+    const race = rewriteStatus(claude, 'rename', readingWatch);
     try { await enqueue(...args); }
     finally { race.mockRestore(); }
   });
   claude.append(user('u2', 'buffered during the rewrite'));
-  await stream.tick();
-  expect(sent).not.toHaveBeenCalled();
-  expect(onClose).not.toHaveBeenCalled();
-  await stream.tick();
+  await inWatchTick.run(true, () => stream.tick());
+  expect(handoff).toHaveBeenCalled();
   expect(JSON.stringify(sent.mock.calls)).toContain('buffered during the rewrite');
+  expect(onClose).not.toHaveBeenCalled();
 });
 
-it.each(['expired', 'missing', 'changed proof'])('ends an undecided pinned watch when %s', async reason => {
+it.each(['', '{'])('refuses a pinned watch within one poll when the row stays unreadable (%j)', async contents => {
   const { claude, stream, sent, onClose } = await pinnedStream();
-  const race = rewriteStatus(claude, 'truncate', 100);
+  writeFileSync(statusPath(claude), contents);
   claude.append(user('u2', 'do not send'));
+  const start = performance.now();
   await stream.tick();
-  expect(onClose).not.toHaveBeenCalled();
-  if (reason === 'expired') {
-    await stream.tick();
-    await stream.tick();
-    expect(onClose).not.toHaveBeenCalled();
-  } else {
-    race.mockRestore();
-    if (reason === 'missing') unlinkSync(statusPath(claude));
-    else claude.setSession({ sessionId: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee' });
-  }
-  await stream.tick();
+  expect(performance.now() - start).toBeLessThan(250);
   expect(sent).not.toHaveBeenCalled();
-  expect(onClose).toHaveBeenCalledExactlyOnceWith(reason === 'expired' ? 'transcript-unavailable' : 'access-refused');
+  expect(onClose).toHaveBeenCalledExactlyOnceWith('access-refused');
 });
 
 it('refuses a fresh Claude watch on a held terminal when the pinned owner misses a poll', async () => {
