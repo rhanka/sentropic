@@ -48,10 +48,10 @@
   - [x] Cover enrollment and refusals in `tests/node/enroll-cli-claude-code.test.ts`. Retain `tests/enrollment/claude-code.test.ts` and `tests/service/local-account-transport-service-claude.test.ts`.
 - [ ] **Lot 2 — Direct SDK**
   - [x] Project canonical Messages requests, tools, prior results and reasoning controls.
-  - [ ] Validate Claude Console access before each direct Messages API request.
+  - [x] Validate Claude Console access before each direct Messages API request.
   - [x] Validate assistant messages, tool calls, stop reasons and token counts.
   - [x] Decode bounded Messages SSE frames, cancel readers and reject incomplete turns.
-  - [ ] Support generation and streaming, cancellation and safe errors without an inference subprocess.
+  - [x] Support generation and streaming, cancellation and safe errors without an inference subprocess.
   - [ ] Cover `tests/transport/claude-direct-runtime-client.test.ts` and rerun `tests/transport/claude-code-runtime-client.test.ts`.
 - [ ] **Lot 3 — Probe**
   - [ ] Acquire only the selected owner and account. Emit a minimal receipt with no response text.
