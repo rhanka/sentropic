@@ -14,6 +14,7 @@
   - [x] `scripts/instance/**`
   - [x] `packages/pages/**`
   - [x] `packages/remote/**`
+  - [x] `packages/site-header/**`
   - [x] `BRANCH.md`
 - [x] **Forbidden Paths (must not change in this branch)**:
   - [x] `docker-compose*.yml`

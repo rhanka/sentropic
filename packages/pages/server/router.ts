@@ -1,4 +1,5 @@
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { loadReaderAgent } from './reader-agent-pin.ts';
 import type { IncomingMessage } from 'node:http';
 import { maskEmailHint, type KeyMutex } from '@sentropic/artifacts/server/ports';
@@ -8,6 +9,7 @@ import { defaultTreeAdapter } from 'parse5';
 import type { PageAccessChange } from '../core/src/ports/pages.ts';
 import { assetMime, bundleError, maxReleaseBytes } from '../core/src/ports/profile.ts';
 import { pageIdPattern, type createShell } from '../shell/svelte/host.ts';
+import { selectionDigest } from '../core/src/review/selection-pin.ts';
 import { noncePattern, readerCookieAge, type ReaderGrantVerifier } from './reader-grant.ts';
 import {
   LOGOUT_DONE_PATH, OAUTH_CALLBACK_PATH, type OidcSessionPort, type PageAccessPort,
@@ -31,7 +33,7 @@ import type { createPagesModeration } from './v1/moderation.ts';
 
 const rawControls = new Set(['auth', '_session', 'api', 'upload', 'comments', 'admin']);
 const readerAgentPath = '/_reader/agent.js';
-const readerAgentTag = `<script defer src="${readerAgentPath}"></script>`;
+const readerAgentTag = `<script defer src="${readerAgentPath}"></script><script defer src="/_reader/selection.js"></script>`;
 // @sentropic/design-system-review-core 0.2.2, ./agent export (22,754 bytes).
 const readerAgentDigest = '6e6aecdcbb531c6fb2d65740f07a8e9b7877015ace60f681e8e4db6df7d0cdc5';
 const nonceCookie = '__Host-artifacts_nonce';
@@ -351,6 +353,11 @@ export function createRawRouter(site: string, options: RawOptions & { assets?: s
   };
   const { commentsEnabled } = options;
   const agent = commentsEnabled ? loadReaderAgent(readerAgentDigest, options.assets).bytes : undefined;
+  const selection = agent ? readFileSync(options.assets ? options.assets + '/selection.js' : new URL('../dist/selection.js', import.meta.url)) : undefined;
+  if (selection && createHash('sha256').update(selection).digest('hex') !== selectionDigest) {
+    throw new Error('Pages selection digest mismatch');
+  }
+  const companion = selection && `((pagesParentOrigin)=>{${selection}\n})(${JSON.stringify(site)});`;
   const scripts = readerLinkScript(site) + (agent ? readerAgentTag : '');
   const insertion = (bytes: Buffer) => readerAgentInsertion(bytes, scripts);
   const document = (route: Route) => route.req.headersDistinct['sec-fetch-dest']?.includes('document');
@@ -477,6 +484,13 @@ export function createRawRouter(site: string, options: RawOptions & { assets?: s
       case 'GET /_reader/bridge.js': return new Response(bridge, { headers: { 'Content-Type': 'text/javascript; charset=utf-8' } });
       case `GET ${readerAgentPath}`: return agent
         ? new Response(Buffer.from(agent), { headers: { 'Content-Type': 'text/javascript; charset=utf-8' } }) : notFound();
+      case 'GET /_reader/selection.js': return companion
+        ? new Response(companion, { headers: {
+          'Content-Type': 'text/javascript; charset=utf-8',
+          'X-Content-Type-Options': 'nosniff',
+          'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'",
+          'Cross-Origin-Resource-Policy': 'same-origin',
+        } }) : notFound();
       case 'GET /_reader/nonce': return newNonce();
       case 'POST /_reader/activate': {
         const note: ReaderNote = { pageId: id };

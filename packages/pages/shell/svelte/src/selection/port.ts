@@ -1,0 +1,90 @@
+import { elementRef, fields, validAnchor, encodePin, type ElementRef, type ReviewAnchor } from '../../../../core/src/review/anchor.ts';
+
+export type Tool = ReviewAnchor['kind'];
+export interface Box { left: number; top: number; width: number; height: number }
+export type Item = ElementRef & { box: Box };
+import { decodeAnchor, isSafeSelector, isValidStableId } from '@sentropic/design-system-review-core';
+export type Pick = { anchor: ReviewAnchor; box: Box; keys: string[]; choices: ElementRef[] };
+type Result = { type: 'pick' } & Pick | { type: 'hover'; box: Box; item: ElementRef } |
+  { type: 'invalid' | 'cancel' | 'limited' } | { type: 'view'; items: Item[]; limited: boolean } | { type: 'ready' };
+
+function box(value: unknown): value is Box {
+  if (!fields(value, ['left','top','width','height'])) return false;
+  return Object.values(value).every(n => typeof n === 'number' && Number.isFinite(n) && Math.abs(n) <= 1e7) &&
+    Number(value.width) > 0 && Number(value.height) > 0;
+}
+
+export function parseSelection(input: unknown, version: string, serial: number | null, tool: Tool,
+  width: number, height: number, watch: number | null = null): Result | undefined {
+  if (typeof input !== 'string' || input.length > 510000) return;
+  let data: unknown;
+  try { data = JSON.parse(input); } catch { return; }
+  if (fields(data, ['type']) && data.type === 'ready') return { type: 'ready' };
+  if (watch !== null && fields(data, ['type','items','serial'], ['limited']) && data.type === 'view' && data.serial === watch) {
+    if (data.limited === true && Array.isArray(data.items) && !data.items.length) return { type:'view', items:[], limited:true };
+    if (data.limited === undefined && Array.isArray(data.items) && data.items.length <= 1000 &&
+        data.items.every(i => box(i?.box) && elementRef(i, ['box']))) return { type: 'view', items: data.items, limited:false };
+    return;
+  }
+  if (serial === null || input.length > 48000 || !fields(data,['type','serial'],['anchor','box','item','choices','keys']) ||
+      data.serial !== serial) return;
+  const { type, box: rect, anchor, choices, keys, item } = data;
+  if ((type === 'invalid' || type === 'cancel' || type === 'limited') && fields(data,['type','serial'])) return { type };
+  if (!box(rect) || rect.left >= width || rect.top >= height || rect.left + rect.width <= 0 || rect.top + rect.height <= 0) return;
+  if (type === 'hover' && fields(data,['type','serial','item','box']) && elementRef(item)) return { type, item, box: rect };
+  if (type !== 'pick' || !fields(data,['type','serial','anchor','box','choices','keys']) || !validAnchor(anchor, version) ||
+      (anchor.kind !== tool && !(tool === 'block' && anchor.kind === 'text')) ||
+      anchor.context.width !== width || anchor.context.height !== height ||
+      new TextEncoder().encode(encodePin(anchor)).length > 8192 ||
+      !Array.isArray(choices) || choices.length > 12 || !choices.every(ref => elementRef(ref))) return;
+  if (!Array.isArray(keys) || keys.length !== Math.max(1,choices.length) || !keys.every(key => {
+    const target = typeof key === 'string' && decodeAnchor(key);
+    return target && target.t === 'element' && target.v === version && isSafeSelector(target.sel) &&
+      (target.aid === undefined || isValidStableId(target.aid));
+  })) return;
+  return { type, anchor, box: rect, choices, keys };
+}
+
+// A fresh port is transferred to the exact mounted window and origin only
+// after the DS handshake. No frame message can submit, edit or close a thread.
+export function selectionPort(frame: HTMLIFrameElement, targetOrigin: string, version: string,
+  receive: (message: Result) => void) {
+  const target = frame.contentWindow;
+  const { port1, port2 } = new MessageChannel();
+  let ready = false, closed = false, counter = 0;
+  let serial: number | null = null, watch: number | null = null;
+  let tool: Tool = 'block';
+  port1.onmessage = event => {
+    if (closed || event.ports.length || frame.contentWindow !== target || !frame.isConnected) return;
+    const result = parseSelection(event.data, version, serial, tool, frame.clientWidth, frame.clientHeight, watch);
+    if (!result || (result.type === 'ready') === ready) return;
+    if (result.type === 'ready') ready = true;
+    if (result.type === 'pick' || result.type === 'cancel') stop();
+    receive(result);
+  };
+  target?.postMessage('pages.selection.v1', targetOrigin, [port2]);
+  function stop() {
+    serial = null;
+    port1.postMessage({ type: 'stop' });
+  }
+  return {
+    arm(kind: Tool, locale: string) {
+      if (!ready || closed) return;
+      tool = kind;
+      serial = ++counter;
+      port1.postMessage({ type: 'arm', kind, serial, locale, version, theme: document.documentElement.dataset.colorMode ?? 'light' });
+    },
+    stop,
+    watch(enabled: boolean) {
+      watch = enabled ? ++counter : null;
+      port1.postMessage({type:'watch',enabled,serial:watch});
+    },
+    reveal(index: number) { port1.postMessage({type:'reveal',index}); },
+    close() {
+      closed = true;
+      port1.postMessage({type:'close'});
+      port1.close();
+    },
+  };
+}
+export type SelectionPort = ReturnType<typeof selectionPort>;

@@ -1,14 +1,14 @@
 <script lang="ts">
+  import ReviewCapture from './selection/ReviewCapture.svelte';
   import { onMount, tick, untrack } from 'svelte';
   import { get } from 'svelte/store';
-  import { Alert, Button, CommentComposer, CommentLayer, Notification, type CommentLayerComposerContext, type CommentLayerCreatePayload, type CommentLayerFrameSource, type ReviewMode } from '@sentropic/design-system-svelte';
-  import type { AnchorPayload, ReviewComment } from '@sentropic/design-system-review-core';
+  import { Alert, Button, REVIEW_LABELS_FR, CommentComposer, CommentLayer, Notification, type CommentLayerComposerContext, type CommentLayerCreatePayload, type CommentLayerFrameSource, type ReviewMode } from '@sentropic/design-system-svelte';
+  import { readerAnchorLabel } from './comment-labels.ts';
   import type { Account, ReaderGate } from '../../../core/src/ports/pages.ts';
   import { artifactId, grantPageConsent, loginUrl, pageError, pages, requestCode, requestStatus, siteLogin } from './api.ts';
-  import { anchorLabel } from './comment-labels.ts';
-  import { translate } from './locale.ts';
+  import { locale, translate } from './locale.ts';
   import { controlReaderBridge, type ReaderBridge } from './reader-bridge.ts';
-  import { CommentsRequestError, fetchCommentsContext, openReaderComments, retryCommentRead, type ReaderComments } from './reader-comments.ts';
+  import { CommentsRequestError, fetchCommentsContext, openReaderComments, retryCommentRead, type ReaderComments, type ReaderRow } from './reader-comments.ts';
   import { createReaderAgentPresence } from './reader-agent-presence.ts';
   import { publishedFrameUrl } from './reader-location.ts';
   import { destinationPath, readLinkRequest, readNavigationRequest, type NavigationRequest } from './reader-navigation.ts';
@@ -36,7 +36,7 @@
   } = $props();
   let anchorSource = $state.raw<CommentLayerFrameSource | null>(null);
   let reviewAccess = $state<{ principal: string; canComment: boolean; canModerate: boolean; lifecycle: boolean }>();
-  let comments = $state<ReviewComment[]>([]);
+  let comments = $state<ReaderRow[]>([]);
   let commentsClient = $state<ReaderComments>();
   let commentError = $state('');
   let commentErrorSignIn = $state(false);
@@ -71,6 +71,39 @@
   // and Resolve/Reopen additionally require a mount that admits the lifecycle
   // tail (PR #53 M3).
   const canWrite = $derived(!!anchorSource && reviewAccess?.canComment === true);
+  let layer = $state<ReturnType<typeof CommentLayer>>();
+  let composer = $state<ReturnType<typeof CommentComposer>>();
+  let capture = $state<ReturnType<typeof ReviewCapture>>();
+  let activeId = $state<string | null>(null);
+  const labels = $derived($locale === "fr" ? REVIEW_LABELS_FR : { dateLocale: "en" });
+
+  let invoker: HTMLElement | undefined;
+  function rememberPin(pin: HTMLElement) {
+    if (!panelOpen) invoker = pin;
+  }
+  function commentsButton() {
+    return document.querySelector<HTMLElement>('.reader-surface .site-control[aria-expanded]:not([aria-haspopup])');
+  }
+  function closePanel() {
+    panelOpen = false;
+    activeId = null;
+    const previous = invoker;
+    void tick().then(() => {
+      if (!panelOpen) (previous?.isConnected ? previous : commentsButton())?.focus({ preventScroll:true });
+    });
+    invoker = undefined;
+  }
+  export function toggleComments() {
+    if (composer || capture?.drafting()) return;
+    if (panelOpen) return closePanel();
+    invoker = commentsButton() ?? undefined;
+    panelOpen = true;
+  }
+  function startLegacyCapture() {
+    if (!canWrite || reviewMode !== 'review' || composer) return;
+    closePanel();
+    layer?.startCapture();
+  }
   const canLifecycle = $derived(canWrite && reviewAccess?.lifecycle === true);
   // Editing is the author's alone. Deleting is the author's or a platform administrator's.
   const canModerate = $derived(reviewAccess?.canModerate === true && reviewAccess.lifecycle);
@@ -106,22 +139,14 @@
   $effect(() => {
     if (reviewMode === 'review' || !contextDone) return;
     if (commentsClient && !commentsSettled) return;
-    if (!anchorSource && comments.length > 0) return;
+    if (!layerSource && comments.length > 0) return;
     const generation = reviewGeneration;
     void tick().then(() => {
       if (disposed || generation !== reviewGeneration || reviewMode === 'review' || !contextDone) return;
-      if ((commentsClient && !commentsSettled) || (!anchorSource && comments.length > 0)) return;
+      if ((commentsClient && !commentsSettled) || (!layerSource && comments.length > 0)) return;
       reviewMode = 'review';
     });
   });
-  // Human anchor label for the composer quote: element anchors minted on a
-  // block without data-anchor-id carry only a CSS path (`p:nth-of-type(1)`),
-  // which must never reach the reader. Text quotes and `#aid` labels stay on
-  // the design system formatter; aid-less blocks read as a neutral label.
-  function composerAnchorLabel(anchor: AnchorPayload | null): string {
-    if (anchor?.t === 'element' && !anchor.aid) return $translate('Bloc sélectionné', 'Selected block');
-    return anchorLabel($translate, anchor, 140);
-  }
   let stopReview: (() => void) | undefined;
   let bridge = $state<HTMLIFrameElement>();
   let reading = $state(false);
@@ -426,6 +451,7 @@
     reviewAccess = undefined;
     commentsClient = undefined;
     comments = [];
+    activeId = null;
     commentError = '';
     commentErrorSignIn = false;
     panelOpen = false;
@@ -643,7 +669,9 @@
     const initialDocument = frameLoads === 0;
     frameLoads += 1;
     if (!initialDocument) pendingNavigation = null;
-    resetReview();
+    // openRelease already reset the first document. Keep a header click made
+    // while it loaded, but discard the old review on navigation or remount.
+    if (!initialDocument || stopReview) resetReview();
     const access = gate;
     const id = access?.artifactId ?? artifactId;
     if (disposed) return;
@@ -893,23 +921,35 @@
           </Alert>
         {/if}
         {#snippet readerComposer(context: CommentLayerComposerContext)}
-          <CommentComposer
-            author={currentUser}
-            quotePreview={composerAnchorLabel(context.anchor)}
-            anchorError={context.error && $translate('Cet endroit ne peut pas recevoir de commentaire.', context.error)}
+          <CommentComposer bind:this={composer}
+            {labels} author={currentUser}
+            quotePreview={readerAnchorLabel(context.anchor)}
+            anchorError={context.error}
             autofocus trapFocus
             onSubmit={context.submit} onCancel={context.cancel} />
         {/snippet}
-        <CommentLayer class="reader-review" mode={reviewMode} {frame} anchorSource={layerSource} {comments}
-          target={{ kind: 'artifact', id: gate.artifactId ?? artifactId ?? '' }} artifactVersion={gate.releaseId}
-          {currentUser}
-          canComment={canWrite} panelOpen={panelOpen && panelReady} composer={readerComposer}
-          onPanelClose={() => { panelOpen = false; }}
-          onSelect={(threadId) => { if (threadId) panelOpen = true; }}
-          onCreate={canWrite ? createComment : undefined} onReply={canWrite ? replyComment : undefined}
-          {canModerate} onEditComment={canLifecycle ? editComment : undefined}
-          onDeleteComment={canLifecycle || canModerate ? deleteComment : undefined}
-          onResolve={canLifecycle ? closeThread : undefined} onReopen={canLifecycle ? reopenThread : undefined} />
+        {@const pageId = gate.artifactId ?? artifactId ?? ''}
+        {@const version = gate.releaseId}
+        <ReviewCapture bind:this={capture} frame={publishedFrame} origin={targetOrigin} source={layerSource}
+          {comments} author={currentUser} canWrite={canWrite && reviewMode === 'review'} {pageId} post={createComment} {panelOpen} bind:activeId
+          {closePanel} {rememberPin} {startLegacyCapture}>
+          {#snippet children(source,overlay)}
+            {#snippet reviewedFrame()}
+              {@render frame()}
+              {@render overlay()}
+            {/snippet}
+            <CommentLayer bind:this={layer} class="review-layer" mode={reviewMode} frame={reviewedFrame}
+              anchorSource={source} {comments} {labels} target={{ kind: 'artifact', id: pageId }} artifactVersion={version}
+              {currentUser} formatAnchorLabel={readerAnchorLabel}
+              canComment={canWrite} activeThreadId={activeId} panelOpen={panelOpen && panelReady && !capture?.drafting()} composer={readerComposer}
+              onPanelClose={closePanel}
+              onSelect={(threadId) => { activeId = threadId; if (threadId) panelOpen = true; }}
+              onCreate={canWrite ? createComment : undefined} onReply={canWrite ? replyComment : undefined}
+              {canModerate} onEditComment={canLifecycle ? editComment : undefined}
+              onDeleteComment={canLifecycle || canModerate ? deleteComment : undefined}
+              onResolve={canLifecycle ? closeThread : undefined} onReopen={canLifecycle ? reopenThread : undefined} />
+          {/snippet}
+        </ReviewCapture>
       {:else}
         {@render frame()}
       {/if}

@@ -30,6 +30,17 @@ const commentsUnavailable = (cause: string | null = null) =>
   Response.json({ code: 'comments_unavailable', cause }, { status: 503 });
 const commentsMissing = () => Response.json({ code: 'not_found' }, { status: 404 });
 
+// Escape at the HTTP boundary, after hashing. Readers get the original plain
+// text when decoding JSON, including literal markup in code review comments.
+export async function readerJson(response: Response): Promise<Response> {
+  if (!response.body || !response.headers.get('content-type')?.startsWith('application/json')) return response;
+  const headers = new Headers(response.headers);
+  headers.delete('content-length');
+  headers.set('X-Content-Type-Options', 'nosniff');
+  const text = (await response.text()).replace(/[<>&]/g, c => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
+  return new Response(text, { status: response.status, headers });
+}
+
 function cursorSecret(value: string): string {
   if (/^[0-9a-f]{64}$/i.test(value) || /^[A-Za-z0-9_-]{43}$/.test(value) || /^[A-Za-z0-9+/]{43}=$/.test(value)) return value;
   throw new Error('COMMENTS_CURSOR_KEY must encode 32 bytes in hex or base64');
@@ -94,6 +105,7 @@ type CommentsAuthority<Actor> = {
 
 /** One visible comment as the publisher read path reports it. */
 export interface ArtifactCommentRow {
+  reviewAnchor?: import('../../core/src/review/anchor.ts').ReviewAnchor;
   commentId: string; threadId: string; anchor: string; threadReleaseId: string | null;
   principal: string; isOwner: boolean; attribution: unknown; createdAt: number; editedAt: number | null;
   archived: boolean; body: string;
@@ -107,6 +119,8 @@ export interface ArtifactCommentsRead {
 export const ARTIFACT_COMMENTS_MAX_ROWS = 5000;
 /** Bound on the text one read keeps, in characters: 5,000 comments of the maximum size would not fit in the pod. */
 export const ARTIFACT_COMMENTS_MAX_CHARS = 4 * 1024 * 1024;
+const retainedChars = (row: ArtifactCommentRow) =>
+  row.body.length + (row.reviewAnchor ? JSON.stringify(row.reviewAnchor).length : 0);
 
 /** Sort by activity (editedAt ?? createdAt, then commentId) and keep the NEWEST max rows; the oldest are dropped. */
 export function boundArtifactComments(rows: ArtifactCommentRow[], max = ARTIFACT_COMMENTS_MAX_ROWS,
@@ -117,7 +131,7 @@ export function boundArtifactComments(rows: ArtifactCommentRow[], max = ARTIFACT
   let from = Math.max(0, rows.length - max);
   let chars = 0;
   for (let index = rows.length - 1; index >= from; index -= 1) {
-    chars += rows[index].body.length;
+    chars += retainedChars(rows[index]);
     if (chars > maxChars) from = index + 1;
   }
   return { rows: rows.slice(from), truncated: from > 0 };
@@ -231,7 +245,7 @@ export function openPagesComments<Actor>(
     const page = await authority?.open(actor, pageId, release);
     if (!page || !authority) return commentsMissing();
     if (!page.consented) return Response.json({ code: 'forbidden' }, { status: 403 });
-    return page.withContext(() => answer(request, tail, page, authority));
+    return readerJson(await page.withContext(() => answer(request, tail, page, authority)));
   } };
 
   // The download makes many reads: each of them comes back here.
@@ -351,7 +365,7 @@ export function openPagesComments<Actor>(
     const trim = () => {
       const bounded = boundArtifactComments(rows);
       rows = bounded.rows;
-      chars = rows.reduce((sum, row) => sum + row.body.length, 0);
+      chars = rows.reduce((sum, row) => sum + retainedChars(row), 0);
       truncated ||= bounded.truncated;
     };
     for await (const { thread, page: listing } of commentPages(read, page, signal)) {
@@ -364,11 +378,12 @@ export function openPagesComments<Actor>(
         // The head of an edited comment names who edited it: the listing state names the author of the first text.
         const principal = typeof state?.author === 'string' ? state.author : registration.principal;
         rows.push({ commentId: record.commentId, threadId: thread.threadId, anchor: thread.sectionKey, threadReleaseId: thread.releaseId,
+          ...(thread.reviewAnchor ? {reviewAnchor:thread.reviewAnchor} : {}),
           principal, isOwner: principal === ownerId, attribution: record.provenance.attribution,
           createdAt: typeof state?.createdAt === 'number' ? state.createdAt : registration.registeredAt,
           editedAt: typeof state?.editedAt === 'number' ? state.editedAt : null,
           archived: state?.archived === true || thread.closed, body: record.body.text });
-        chars += record.body.text.length;
+        chars += retainedChars(rows[rows.length-1]);
       }
       if (rows.length >= 2 * ARTIFACT_COMMENTS_MAX_ROWS || chars >= 2 * ARTIFACT_COMMENTS_MAX_CHARS) trim();
     }

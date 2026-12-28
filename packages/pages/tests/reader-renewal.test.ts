@@ -9,7 +9,7 @@ import { publishAndRead, site } from './fixtures/v0/server-http.ts';
 
 const databaseUrl = process.env.DATABASE_URL;
 const pageHtml = '<!doctype html><title>Renewal</title><h1 data-anchor-id="heading">Published page</h1>';
-const agentTag = '<script defer src="/_reader/agent.js"></script>';
+const agentTag = '<script defer src="/_reader/agent.js"></script><script defer src="/_reader/selection.js"></script>';
 
 // A phone-sized viewport, as on the reported Android custom tab.
 async function openReader(t: TestContext, database: string, html = pageHtml) {

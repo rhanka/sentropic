@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { checkReaderDownloads } from './fixtures/reader-downloads.ts';
 import { request } from 'node:http';
 import { test } from 'node:test';
 import { setImmediate as turn, setTimeout as delay } from 'node:timers/promises';
@@ -212,7 +212,7 @@ test('a download and the MCP list share the places, and a client who leaves free
     const { call, sign, idp, port } = await startReaderStack(t, 'pages_comment_budget');
     const owner = await sign('owner', 'Ada Owner');
     const { artifactId } = await publishAndRead(call, owner, testHtml,
-      testHtml.replace('<!doctype html>', '<!doctype html><script defer src="/_reader/agent.js"></script>'));
+      testHtml.replace('<!doctype html>', '<!doctype html><script defer src="/_reader/agent.js"></script><script defer src="/_reader/selection.js"></script>'));
     const mine = await commentsClient(call, owner, artifactId);
     await mine.create('one comment');
     const token = await idp.accessToken({ sub: 'owner', aud: site + '/api/v1/mcp/apps/pages', scope: 'pages:artifacts:read', client_id: 'h2a' });
@@ -265,7 +265,7 @@ test('a download and the MCP list share the places, and a client who leaves free
 test('a reader downloads the comments of a page, and only a reader',
   { skip: !databaseUrl && 'Run test-pages-db', timeout: 240_000 }, async (t) => {
     const { call, sign, idp, port } = await startReaderStack(t, 'pages_comment_export');
-    const html = testHtml.replace('<!doctype html>', '<!doctype html><script defer src="/_reader/agent.js"></script>');
+    const html = testHtml.replace('<!doctype html>', '<!doctype html><script defer src="/_reader/agent.js"></script><script defer src="/_reader/selection.js"></script>');
     const owner = await sign('owner', 'Ada Owner');
     const { artifactId, releaseId, post } = await publishAndRead(call, owner, testHtml, html);
     const guestCookie = await sign('guest');
@@ -310,30 +310,7 @@ test('a reader downloads the comments of a page, and only a reader',
 
     const page = await openPagesBrowser(t, port, guestCookie, { width: 1440, height: 900 }, 'fr');
     await page.goto(`${site}/p/${artifactId}`);
-    const menu = page.getByRole('button', { name: 'Actions de la page' });
-    for (const [label, extension] of [['Markdown', 'md'], ['JSON', 'json']]) {
-      await page.setViewportSize({ width: extension === 'md' ? 1440 : 412, height: 900 });
-      await menu.click({ timeout: 30_000 });
-      // No label is cut, on a wide screen or a phone.
-      const cut = await page.getByRole('menuitem').evaluateAll((items) => items.filter((item) => {
-        const list = item.closest('.st-overflowMenu__list')!;
-        return list.scrollWidth > list.clientWidth || list.getBoundingClientRect().left < 0;
-      }).length);
-      assert.equal(cut, 0);
-      const download = page.waitForEvent('download', { timeout: 15_000 });
-      await page.getByRole('menuitem', { name: `Télécharger les commentaires (${label})` }).click();
-      const saved = await download;
-      assert.equal(saved.suggestedFilename(), `commentaires-${artifactId}.${extension}`);
-      assert.match(await readFile(await saved.path(), 'utf8'), /after the edit/);
-    }
-    // A download that is stopped says so, and saves nothing.
-    let saved = 0;
-    page.on('download', () => { saved += 1; });
-    await page.route('**/export?*', (route) => route.fulfill({ status: 503, json: { code: 'export_timeout' } }));
-    await menu.click();
-    await page.getByRole('menuitem', { name: 'Télécharger les commentaires (JSON)' }).click();
-    await page.getByText('Le téléchargement a pris trop de temps et a été arrêté. Réessayez plus tard.').waitFor({ timeout: 15_000 });
-    assert.equal(saved, 0);
+    await checkReaderDownloads(page, artifactId);
 
     const [{ grantId }] = JSON.parse((await call(`/api/artifacts_list_access?pageId=${artifactId}`, { headers: { Cookie: owner } })).body) as { grantId: string }[];
     assert.equal((await post('/api/artifacts_set_access', { pageId: artifactId, revoke: grantId })).status, 204);
