@@ -110,4 +110,51 @@ test('publication, receipts and final verdict require both shared matrices and p
     assert.ok(publisher.if?.includes("(needs." + id + ".result == 'success' || (needs." + id
       + ".result == 'skipped' && needs.changes.outputs.tested_tree == 'true'))"));
   }
+  const steps = publisher.steps!;
+  const guard = steps.findIndex(step => step.with?.script?.includes('sourceProblems('));
+  assert.ok(guard >= 0 && guard < steps.findIndex(step => step.run?.includes('ci-publish-api-image')));
+  assert.equal(steps[guard].if, undefined);
+  assert.equal(steps[guard]['continue-on-error'], undefined);
+  assert.match(steps[guard].with!.script!, /listJobsForWorkflowRunAttempt[\s\S]*if \(problems.length\) core.setFailed/);
+});
+
+test('each source test has one primary owner across the module legs', () => {
+  const read = (file: string) => readFileSync(join(repository, file), 'utf8');
+  const list = (root: string) => readdirSync(join(repository, root, 'tests'), { recursive: true })
+    .map(String).filter(file => /\.(?:test|spec|repo-test|browser)\.ts$/.test(file)).sort();
+  const remote = list('packages/remote');
+  const pages = list('packages/pages');
+  const imageOnly = ['image/heap.test.ts', 'image/peak.test.ts', 'image/smoke.test.ts', 'image/traffic.test.ts'];
+  for (const file of imageOnly) assert.ok(read('apps/joint/image.mk').includes('tests/' + file));
+  const joint = list('apps/joint').filter(file => file !== 'remote-real.test.ts' && !imageOnly.includes(file));
+  const makefile = read('packages/remote/Makefile');
+  const files = (key: string) => [...makefile.matchAll(new RegExp('^REMOTE_' + key + ' [:+]= (.+)$', 'gm'))]
+    .flatMap(match => match[1].split(' ').map(file => file.replace(/^tests\//, '')));
+  const deployment = [...files('MANIFEST_TESTS'), ...files('PIPELINE_TESTS'), ...files('REPOSITORY_TESTS')];
+  assert.equal(files('MANIFEST_TESTS').length, 8);
+  assert.deepEqual(files('PIPELINE_TESTS'), ['pipeline.test.ts', 'workflow-contract.test.ts']);
+  assert.ok(makefile.includes('$(REMOTE_PIPELINE_TESTS) $(REMOTE_REPOSITORY_TESTS)'));
+  assert.ok(makefile.includes('--test-concurrency=2 $(REMOTE_MANIFEST_TESTS)'));
+  // The same unit corpus also runs under both other dependency resolutions.
+  assert.ok(JSON.parse(read('packages/remote/package.json')).scripts.test.endsWith("'tests/**/*.test.ts'"));
+  assert.equal(makefile.split('$(REMOTE_SUITE)').length - 1, 3);
+  const login = 'browser-gate/login.browser.ts';
+  assert.ok(makefile.includes('--test-concurrency=1 tests/' + login));
+  const imports = [...read('packages/remote/tests/' + login).matchAll(/^import '\.\/(.+\.browser\.ts)';/gm)];
+  const owners = {
+    'remote-browser': [login, ...imports.map(match => 'browser-gate/' + match[1])],
+    'remote-migration': [...files('DB_migration'), ...files('COPY_TESTS')],
+    'remote-heartbeat': files('DB_heartbeat'),
+    'remote-packed': deployment,
+    'remote-locks': remote.filter(file => file.endsWith('.test.ts') && !file.endsWith('-pg.test.ts') && !deployment.includes(file)),
+  };
+  // old-page uses historical assets in its own local target.
+  assert.deepEqual(Object.values(owners).flat().sort(), remote.filter(file => file !== 'browser-gate/old-page.browser.ts'));
+  assert.ok(read('packages/pages/scripts/run-pages-tests.mjs').includes("entry.name.endsWith('.test.ts')"));
+  assert.ok(read('Makefile').includes('else node scripts/run-pages-tests.mjs; fi'));
+  assert.ok(read('packages/pages/Makefile').includes('node scripts/run-pages-tests.mjs --concurrency 1'));
+  // Pages repeats the complete top-level list with PostgreSQL enabled.
+  assert.deepEqual(pages.filter(file => /^[^/]+\.test\.ts$/.test(file)), pages);
+  assert.deepEqual(joint.filter(file => /^[^/]+\.(test|spec)\.ts$/.test(file)), joint);
+  assert.ok(pages.length && joint.length);
 });
