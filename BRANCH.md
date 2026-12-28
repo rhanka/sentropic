@@ -63,6 +63,7 @@
   - [x] Share compaction between candidate collection and final matching. Recover all 28 old paths at lengths 741 through 768 while preserving structural checks.
   - [x] Prioritize paths and semantic matches across every batch. Keep duplicate evidence after 256 cells and in 5,000-row tables. Check the late candidates in review-selection.test.ts.
   - [x] Use indexed access for message copying, geometry, watches and mutations. Exercise all four modes and an observed DOM change in any-page-messages.test.ts.
+  - [x] Build the logical span grid in slices and retain every tier for cells, columns and headers above the local row and cell limits. Reuse it for deferred measurements.
   - [ ] Pass an independent review of the joined branch.
 
 ## Follow-up

@@ -7,34 +7,10 @@ export function visible(node){
   return style.display!=='none' && style.visibility==='visible' && style.contentVisibility!=='hidden'
 }
 
-// Preserve span-aware levels on ordinary tables. For long grids, consulting
-// the entire rows collection or building a slot per cell defeats a local pick.
+// Pointer input needs a bounded local grid before the idle survey completes.
 function cellPosition(table,cell,view){
-  let grid=view.tables.get(table)
-  if(!grid){
-    grid=new Map()
-    // A short header can still have multiple tiers over thousands of rows.
-    for(const part of [table,table.tHead]){
-      if(!part || part.rows.length>32) continue
-      let cells=0
-      for(const row of part.rows) cells+=row.cells.length
-      if(cells<=128){
-        try { grid=tableGrid(part); break } catch { /* Very large spans. */ }
-      }
-    }
-    view.tables.set(table,grid)
-  }
-  const position=grid.get(cell)
-  if(position) return position
-  const row=cell.parentElement
-  const column=cell.cellIndex
-  const header=(table.tHead?.rows[0] ?? table.rows[0])?.cells[column]
-  const columnHeader=header?.localName==='th' ? header : undefined
-  const isHead=cell.closest('thead') || (row.rowIndex===0 && cell.localName==='th' && cell.scope!=='row')
-  const rowHeader=!isHead && row.cells[0]
-  return {row:row.rowIndex,column,rowSpan:cell.rowSpan || 1,columnSpan:cell.colSpan,
-    columnHeader:columnHeader ? labelOf(columnHeader) : '',columnKey:columnHeader?.id || '',
-    rowHeader:rowHeader ? labelOf(rowHeader) : '',rowKey:row.id}
+  if(!view.tables.has(table)) tableGrid(table,view.tables,true).next()
+  return view.tables.get(table)(cell)
 }
 
 export function createView(root){

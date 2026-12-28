@@ -1,4 +1,5 @@
 import {createView,measure,visible} from './measure.js'
+import {tableGrid} from './blocks.js'
 
 import {clearTimeout,now,setTimeout} from './dom.js'
 const {requestIdleCallback,cancelIdleCallback} = globalThis
@@ -22,6 +23,7 @@ export function* walk(view){
     if(!level.slot) view.positions.set(node,index)
     let item
     if(visible(node)){
+      if(node.localName==='table') yield* tableGrid(node,view.tables)
       item=measure(view,node,true)
       if(item?.role!=='img' && item?.role!=='button' && (node.firstElementChild || node.shadowRoot || node.localName==='slot')) enter(node)
     }

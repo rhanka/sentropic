@@ -114,38 +114,50 @@ export function structuralPath(path){
 
 // Logical positions, including holes left by rowspans. A grouped header can
 // contribute to several columns and a merged body cell can have several labels.
-export function tableGrid(table,check=()=>{}){
-  let slots=0
-  const rows=[...table.rows], grid=map(rows,()=>[]), cells=new Map()
-  for(const [r,row] of rows.entries()){
+export function* tableGrid(table,tables,local=false){
+  const grid=[], cells=new Map(), heads=[]
+  let slots=0, r=0
+  // Keep the same logical slots as the original snapshot. Only header
+  // cells contribute to the column label, in document order, once each.
+  rows: for(const row of table.rows){
     let c=0
+    const line=grid[r]??=[]
     for(const cell of row.cells){
-      check()
-      while(grid[r][c]) c++
-      const span=cell.rowSpan || row.parentElement.rows.length-row.sectionRowIndex
-      const rowSpan=Math.min(span,row.parentElement.rows.length-row.sectionRowIndex)
-      slots+=rowSpan*cell.colSpan
-      if(slots>10000) throw new RangeError('Table budget')
-      cells.set(cell,{row:r,column:c,rowSpan,columnSpan:cell.colSpan})
-      for(let y=r;y<r+rowSpan;y++) for(let x=c;x<c+cell.colSpan;x++) grid[y][x]=cell
-      c+=cell.colSpan
+      while(line[c]) c++
+      const left=cell.rowSpan===1?1:row.parentElement.rows.length-row.sectionRowIndex
+      const rowSpan=Math.min(cell.rowSpan||left,left), columnSpan=cell.colSpan
+      slots+=rowSpan*columnSpan
+      if(slots>10000 || (local && cells.size>=128)) break rows
+      const pos={row:r,column:c,rowSpan,columnSpan}
+      cells.set(cell,pos)
+      if(cell.localName==='th' && !cell.scope.startsWith('row') &&
+        (r===0 || cell.closest('thead') || cell.scope.startsWith('col'))) heads.push(cell)
+      for(let y=r;y<r+rowSpan;y++){
+        const slots=grid[y]??=[]
+        for(let x=c;x<c+columnSpan;x++) slots[x]=cell
+      }
+      c+=columnSpan
+      if(!local && cells.size%64===0) yield
     }
+    r++
+    if(local && r>=32) break
+    if(!local && r%64===0) yield
   }
-  const unique=nodes=>[...new Set(nodes.filter(Boolean))]
-  for(const [cell,pos] of cells){
-    check()
-    const {row:r,column:c,rowSpan,columnSpan}=pos
+  tables.set(table,cell=>{
+    const row=cell.parentElement
+    const pos=cells.get(cell) ?? {row:row.rowIndex,column:cell.cellIndex,rowSpan:cell.rowSpan||1,columnSpan:cell.colSpan}
+    const {row:r,column:c,columnSpan,rowSpan}=pos
+    const columns=heads.filter(n=>{
+      const h=cells.get(n)
+      return h.row<=r && h.column<c+columnSpan && h.column+h.columnSpan>c
+    })
     const isHead=cell.closest('thead') || (r===0 && cell.localName==='th' && cell.scope!=='row')
-    const columns=unique(grid.slice(0,r+1).flatMap(line=>line.slice(c,c+columnSpan))
-      .filter(n=>n?.localName==='th' && !n.scope.startsWith('row') && (n.closest('thead') || n.scope.startsWith('col') || cells.get(n).row===0)))
-    const headers=isHead?[]:unique(map(grid.slice(r,r+rowSpan),line=>
-      line.find(n=>n?.scope?.startsWith('row')) || line[0]))
-    pos.columnHeader=map(columns,labelOf).join(' / ')
-    pos.rowHeader=map(headers,labelOf).join(' / ')
-    pos.columnKey=map(columns,n=>n.id).filter(Boolean).join('/')
-    pos.rowKey=cell.parentElement.id
-  }
-  return cells
+    const headers=isHead?[]:[...new Set(map(grid.slice(r,r+rowSpan),line=>
+      line.find(n=>n?.scope.startsWith('row')) || line[0]).filter(Boolean))]
+    if(!isHead && !headers.length) headers.push(row.cells[0])
+    return {...pos,columnHeader:map(columns,labelOf).join(' / '),rowHeader:map(headers,labelOf).join(' / '),
+      columnKey:map(columns,n=>n.id).filter(Boolean).join('/'),rowKey:row.id}
+  })
 }
 
 export function roleOf(node,children,root){
