@@ -1393,3 +1393,122 @@ test('a frame the page moves keeps its own pointer-events after the tool closes'
   assert.equal(await frame.evaluate(()=>document.querySelector('iframe')?.contentDocument?.body.dataset.clicked),'1',
     'the moved frame receives clicks again after the tool closed');
 });
+
+// Hold every view answer of the published frame until released. The frame
+// bundles the current MessagePort.prototype.postMessage when it loads, and
+// this init script runs before it, so the hold sits on that captured path.
+async function holdFrameViews(page: import('playwright-core').Page) {
+  await page.addInitScript(()=>{
+    if (window === top || location.pathname !== '/index.html') return;
+    const state = {active:false, views:0, queue:[] as [MessagePort,string][],
+      post: MessagePort.prototype.postMessage};
+    Object.assign(window,{__pinHold:state, __releasePins:()=>{
+      state.active = false;
+      for (const [port,data] of state.queue.splice(0)) Reflect.apply(state.post,port,[data]);
+    }});
+    MessagePort.prototype.postMessage = function(this: MessagePort, data: unknown, ...rest: unknown[]) {
+      if (state.active && typeof data === 'string' && data.startsWith('{"type":"view"')) {
+        state.views++;
+        state.queue.push([this,data]);
+        return;
+      }
+      return Reflect.apply(state.post,this,[data,...rest]);
+    };
+  });
+}
+
+async function heldViewCount(page: import('playwright-core').Page) {
+  const published = page.frame({url: raw + '/index.html'})!;
+  return published.evaluate(()=>
+    (window as unknown as {__pinHold:{views:number}}).__pinHold.views);
+}
+
+test('pins already on screen stay while the answer after a send is held, and a retained pin still opens its thread', async t => {
+  const browser = await chromium.launch(await browserOptions(t));
+  t.after(()=>browser.close());
+  const page = await browser.newPage({viewport:{width:1440,height:900}});
+  page.setDefaultTimeout(1800);
+  await holdFrameViews(page);
+  const store = await serveReader(page,'fragment');
+  const frame = page.frameLocator('.published-page');
+  await page.getByRole('button',{name:/^Commentaires, 0/}).waitFor();
+  await page.getByRole('button',{name:/^Commentaires/}).click();
+  await page.locator('.review-tools [aria-pressed=true]').waitFor();
+  await frame.locator('p').first().click();
+  await postBlockNote(page,'First held');
+  const pins = page.locator('button.st-review-pin');
+  await pins.nth(0).waitFor();
+  await page.locator('.reader-review[data-anchor-survey="settled"]').waitFor();
+  assert.equal(await pins.count(),1);
+  const published = page.frame({url: raw + '/index.html'})!;
+  await published.evaluate(()=>{
+    (window as unknown as {__pinHold:{active:boolean}}).__pinHold.active = true;
+  });
+  await frame.getByText('Field notes').click();
+  await postBlockNote(page,'Second held');
+  for (let i=0;i<60;i++) {
+    if (await heldViewCount(page) > 0) break;
+    await page.waitForTimeout(25);
+  }
+  assert.ok(await heldViewCount(page) > 0,'the frame answer after the send is held');
+  for (let i=0;i<24;i++) {
+    assert.equal(await pins.count(),1,
+      'the settled pin must not drop while its replacement is held');
+    await page.waitForTimeout(25);
+  }
+  await pins.nth(0).evaluate((el: HTMLElement)=>el.click());
+  await page.locator('.reply textarea').waitFor();
+  await published.evaluate(()=>{
+    (window as unknown as {__releasePins?:()=>void}).__releasePins?.();
+  });
+  await pins.nth(1).waitFor();
+  await page.locator('.reader-review[data-anchor-survey="settled"]').waitFor();
+  assert.equal(await pins.count(),2);
+  assert.equal(store.writes.length,6);
+});
+
+test('a frame navigation drops retained pins instead of keeping them for the old document', async t => {
+  const browser = await chromium.launch(await browserOptions(t));
+  t.after(()=>browser.close());
+  const page = await browser.newPage({viewport:{width:1440,height:900}});
+  page.setDefaultTimeout(1800);
+  await holdFrameViews(page);
+  const store = await serveReader(page,'fragment');
+  const frame = page.frameLocator('.published-page');
+  await page.getByRole('button',{name:/^Commentaires, 0/}).waitFor();
+  await page.getByRole('button',{name:/^Commentaires/}).click();
+  await page.locator('.review-tools [aria-pressed=true]').waitFor();
+  await frame.locator('p').first().click();
+  await postBlockNote(page,'First kept');
+  const pins = page.locator('button.st-review-pin');
+  await pins.nth(0).waitFor();
+  await page.locator('.reader-review[data-anchor-survey="settled"]').waitFor();
+  assert.equal(await pins.count(),1);
+  const published = page.frame({url: raw + '/index.html'})!;
+  await published.evaluate(()=>{
+    (window as unknown as {__pinHold:{active:boolean}}).__pinHold.active = true;
+  });
+  await frame.getByText('Field notes').click();
+  await postBlockNote(page,'Second kept');
+  for (let i=0;i<60;i++) {
+    if (await heldViewCount(page) > 0) break;
+    await page.waitForTimeout(25);
+  }
+  assert.ok(await heldViewCount(page) > 0,'the frame answer after the send is held');
+  assert.equal(await pins.count(),1,
+    'the settled pin is retained before the navigation');
+  await published.evaluate(()=>location.reload());
+  let dropped = false;
+  for (let i=0;i<240;i++) {
+    if (await pins.count().catch(()=>0) === 0) { dropped = true; break; }
+    await page.waitForTimeout(25);
+  }
+  assert.ok(dropped,'navigation removed the retained pins');
+  let rebuilt = false;
+  for (let i=0;i<400;i++) {
+    if (await pins.count().catch(()=>0) === 2) { rebuilt = true; break; }
+    await page.waitForTimeout(25);
+  }
+  assert.ok(rebuilt,'pins are rebuilt on the new document');
+  assert.equal(store.writes.length,6);
+});
