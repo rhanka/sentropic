@@ -15,9 +15,6 @@
   .remote-bar { gap: var(--st-spacing-2); padding-inline: var(--st-spacing-3); }
   .remote-bar-end { gap: var(--st-spacing-1); }
 }
-/* What is said of a stop, above its card, keeps away from the side of the screen like the rest of the page. */
-.st-appShell__topChrome > p:not(:empty) { padding: var(--st-spacing-2) var(--st-spacing-4); }
-
 [data-color-mode=dark] .st-appChrome__brandMark { filter: brightness(2.8); }
 
 /* Embedded Elements adapter. Inherit the host theme and its inverse terminal. */
@@ -113,10 +110,14 @@ st-chat-code-workspace > #main-panel {
 .remote-work { display: flex; flex: none; order: 3; margin-left: .375rem; }
 .remote-name[data-tool]::after { margin-left: .375rem; }
 #remote-root #main-panel:has(.remote-name) { padding: .75rem 0 0; gap: 0; }
-#remote-root #main-panel > [slot=empty] { padding-inline: .75rem; }
-#remote-root #main-panel > .remote-select {
-  place-self: center; width: fit-content; max-width: 100%; min-height: 0;
-  text-align: center; border: 0; border-radius: 0; box-shadow: none; background: transparent;
+/* Selection, resuming and offline instructions share the same readable column. */
+#remote-root #main-panel > [slot=empty] {
+  justify-self: center;
+  inline-size: min(34rem, 100% - 2 * var(--st-spacing-4));
+  grid-template-columns: minmax(0, 1fr);
+  padding: var(--st-spacing-4) 0;
+  border: 0;
+  background: transparent;
 }
 #conversation, #terminal-panel { min-block-size: 0; min-inline-size: 0; overflow: auto; }
 #remote-root {
@@ -177,6 +178,10 @@ st-chat-composer p:empty { padding: 0; position: absolute; }
   st-chat-code-workspace[data-has-sessions=true] > #main-panel:has([slot=empty]:not([hidden])) { display: none; }
   st-chat-code-workspace[data-has-sessions=false]:has([slot=empty]:not([hidden])) {
     grid-template-rows: min(48dvh, 19rem) minmax(0, 1fr);
+  }
+  /* Leave room for the recovery steps and Copy below the empty list. */
+  st-chat-code-workspace[data-has-sessions=false]:has([slot=empty]:not([hidden]) .remote-step) {
+    grid-template-rows: min(40dvh, 13rem) minmax(0, 1fr);
   }
   st-chat-code-workspace[data-has-sessions=false] > #main-panel:has([slot=empty]:not([hidden])) { grid-area: 2 / 1; }
 }

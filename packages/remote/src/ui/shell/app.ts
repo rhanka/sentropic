@@ -163,10 +163,11 @@ function mountRemoteShell(
   const doc = root.ownerDocument;
   const header = siteHeader(root, {
     email: session.email, organisation: readable(session.tenantId, session.userId),
-    stop() {
+    stop(restoreFocus) {
       // Pressed again while a stop is on its way: the same one leaves at once, and the card says where it is.
       if (stops.pending) { stops.go(true); return; }
       killConfirm.hide();
+      returnToAccount = () => restoreFocus(false);
       killConfirm.show('stop.explain');
     },
     localize() {
@@ -307,14 +308,28 @@ function mountRemoteShell(
     if (left) endSession();
     return !left;
   }
-  // While the review is open, the page behind takes no key: neither the terminal nor the chat.
+  // Keep the account and recovery controls available while the workspace is inert.
+  const review = Object.assign(doc.createElement('div'), { className: 'remote-stop' });
+  chrome.append(review);
+  let returnToAccount: (() => void) | undefined;
   let reviewing = false;
-  const killConfirm = confirmation(chrome, 'stop.confirm', 'stop.cancel', () => { stops.place(); }, undefined, {
+  const killConfirm = confirmation(review, 'stop.confirm', 'stop.cancel', () => { stops.place(); }, undefined, {
     onToggle(open) {
       reviewing = open;
       workspace.inert = open;
       remote?.visibilityChanged();
+      if (!open) {
+        if (!disposed && !signedOut && review.contains(doc.activeElement)) returnToAccount?.();
+        returnToAccount = undefined;
+      }
     },
+  });
+  review.querySelector('button')!.classList.replace('st-button--secondary', 'st-button--danger');
+  review.addEventListener('keydown', event => {
+    if (!reviewing || event.key !== 'Escape') return;
+    event.preventDefault();
+    event.stopPropagation();
+    killConfirm.hide();
   });
   // The person was about to stop the site, and something else closes the review.
   function dropReview() {

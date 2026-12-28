@@ -60,6 +60,9 @@
   - [x] Record BR02-EXn with rationale, impact and rollback before expanding scope.
 
 ## Feedback Loop
+- [x] Inset the failed sign-out message and make room for the recovery instructions below the empty list on phones.
+- [x] Centre the resuming and offline messages without a frame. Inset reconnect, recovery and session errors and check the actual restart sequence in unlock.browser.ts.
+- [x] Bound the stop panel, keep both actions together and restore account focus on cancellation. Exercise Escape, touch targets and zero stop requests on cancellation.
 - [x] Centre the enrolment card in the space below the header, wrap the key without clipping and name the workstation in both languages. Check at 1280 and 390 in language.browser.ts.
 - [x] Merge main at 49af425bc2 (#1394). Keep the shared host, Pages worker and CI matrices, retain the compiler integrity check and reconcile the Remote inventory.
 - [x] Clear and disable the held composer synchronously on opt-out. Keep the immediate assertion in chat-ui.test.ts and check a late grant after not-opted-in.
