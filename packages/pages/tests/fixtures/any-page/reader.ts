@@ -14,7 +14,7 @@ function publication(html: string) {
 }
 
 export async function serveReader(page: Page, name: string, options: {
-  html?: string; failAgent?: boolean; stallFirst?: 'agent' | 'selection';
+  html?: string; failAgent?: boolean; stallFirst?: 'agent' | 'selection'; resume?: Promise<void>;
 } = {}) {
   let published = publication(options.html ?? await readFile(new URL(name + '.html', import.meta.url), 'utf8'));
   let stalled = false;
@@ -37,8 +37,8 @@ export async function serveReader(page: Page, name: string, options: {
       if (options.failAgent && path === '/_reader/agent.js') return route.abort();
       if (!stalled && options.stallFirst && path === '/_reader/' + options.stallFirst + '.js') {
         stalled = true;
-        // Leave this request unresolved until the frame is discarded.
-        return;
+        if (!options.resume) return;
+        await options.resume;
       }
       const response = await published.get(path);
       return route.fulfill({status:response.status,headers:Object.fromEntries(response.headers),

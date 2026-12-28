@@ -66,6 +66,44 @@ test('the real retry can bind after five seconds without showing a failure', asy
   assert.equal(store.writes.length,0);
 });
 
+test('a late bind keeps the focused whole-page draft beside the four tools', async t => {
+  const browser = await chromium.launch(await browserOptions(t));
+  t.after(()=>browser.close());
+  const page = await browser.newPage({viewport:{width:1440,height:844}});
+  page.setDefaultTimeout(1800);
+  await page.clock.install();
+  let release!: () => void;
+  const resume = new Promise<void>(resolve=>release=resolve);
+  const request = page.waitForRequest(raw+'/_reader/selection.js');
+  const store = await serveReader(page,'fragment',{stallFirst:'selection',resume});
+  await request;
+  await page.clock.fastForward(4000);
+  await gestures(page,'fragment','block',false).open();
+  const panel = page.locator('.st-review-panel');
+  const input = panel.getByRole('textbox',{name:'Page entière'});
+  await input.fill('Still writing');
+  await input.press('ArrowLeft');
+  const original = await input.elementHandle();
+  release();
+  await page.locator('.review-tools [aria-pressed=true]').waitFor();
+  assert.ok(await original.evaluate(el=>el===document.activeElement && el.isConnected));
+  assert.equal(await input.inputValue(),'Still writing');
+  assert.equal(await input.evaluate(el=>(el as HTMLTextAreaElement).selectionStart),12);
+  const tools = page.locator('.review-tools button:enabled');
+  assert.equal(await tools.count(),4);
+  for (const button of await tools.all()) {
+    await button.click();
+    assert.equal(await button.getAttribute('aria-pressed'),'true');
+  }
+  assert.equal(store.writes.length,0);
+  await panel.getByRole('button',{name:'Publier',exact:true}).click();
+  await panel.getByText('Still writing',{exact:true}).waitFor();
+  assert.equal(store.writes.length,3);
+  const {anchor} = store.annotations[0].visualAnchors[0];
+  assert.equal(anchor.kind,'ui');
+  assert.deepEqual(decodeAnchor(anchor.surfaceKey),{t:'element',v:store.ctx.releaseId,sel:':scope'});
+});
+
 for (const tool of ['agent','selection'] as const) {
   test('a stalled ' + tool + ' script allows a page comment and a frame reload before load', async t => {
     const browser = await chromium.launch(await browserOptions(t));

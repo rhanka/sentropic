@@ -10,6 +10,7 @@
   let props: ThreadPanelProps = $props();
   const review = getContext<{
     pageOnly: boolean;
+    canWrite: boolean;
     submitPage: (body: string) => Promise<void>;
     number: (id: string) => number;
     hover: (id?: string) => void;
@@ -17,6 +18,10 @@
     label: (id: string) => string | undefined;
   }>('pages-panel');
   let closed = $state(false);
+  let pageDraft = $state<string>();
+  $effect(() => {
+    if (!review.canWrite || (!props.open && !pageDraft)) pageDraft = undefined;
+  });
   let panel = $state<HTMLElement>();
   const pageTarget = (row: ReviewThread) => row.anchor?.t === 'element' && row.anchor.sel === ':scope' &&
     !row.anchor.aid && !review.label(row.threadId);
@@ -93,9 +98,10 @@
           <p>{closed ? $translate('Aucun fil résolu.','No resolved threads.') : $translate('Aucun fil ouvert.','No open threads.')}</p>
         {/each}
       </div>
-      {#if review.pageOnly && !closed}
+      {#if review.canWrite && (review.pageOnly || pageDraft !== undefined) && !closed}
         <div class="review-entry">
           <CommentComposer author={props.currentUser} layout="reply" labels={props.labels} autofocus={false}
+            initialBody={pageDraft} clearOnSubmit onDraftChange={body => pageDraft = body}
             trapFocus={false} label={pageLabel} submitLabel={$translate('Publier','Post')} onSubmit={review.submitPage}/>
           <span>{pageLabel}</span>
         </div>
