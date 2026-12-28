@@ -1,12 +1,15 @@
 import {
-  chmodSync, existsSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, symlinkSync,
+  chmodSync, closeSync, constants, existsSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, symlinkSync,
   unlinkSync, utimesSync, writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { LiveTextFiles } from '../../../src/workstation/conversation/live-files.js';
-import { answer, fakeClaude, fixtureGrant, fixtureSource, liveProof, sample, SESSION, temporaryFolder, turnEnd, user } from './fixtures.js';
+import { agreementWritten, answer, fakeClaude, fixtureGrant, fixtureSource, liveProof, sample, SESSION, temporaryFolder, turnEnd, user } from './fixtures.js';
 import { Reader, start, until, wait } from './reader.js';
+import { host, piece } from './plugin-host.js';
+import type { FileHandle } from 'node:fs/promises';
+import type { Dir, Dirent, Stats } from 'node:fs';
 
 const fault = vi.hoisted(() => ({ remove: (_path: string) => {}, move: (_to: string) => {} }));
 vi.mock('node:fs', async load => {
@@ -15,6 +18,47 @@ vi.mock('node:fs', async load => {
     unlinkSync(path: string) { fault.remove(path); fs.unlinkSync(path); },
     linkSync(from: string, to: string) { fault.move(to); fs.linkSync(from, to); },
     renameSync(from: string, to: string) { fault.move(to); fs.renameSync(from, to); },
+  };
+});
+
+const leaseIO = vi.hoisted(() => ({
+  open: async (_path: string, _handle: FileHandle) => {},
+  stat: async (_path: string, _entry: Stats) => {},
+  unlink: async (_path: string) => {},
+  unlinked: async (_path: string) => {},
+  scan: (_dir: Dir) => {},
+  time: (): number | undefined => undefined,
+}));
+vi.mock('node:fs/promises', async load => {
+  const fs = await load<typeof import('node:fs/promises')>();
+  return { ...fs,
+    async open(...args: Parameters<typeof fs.open>) {
+      const [path, flags] = args;
+      const handle = await fs.open(...args);
+      if (typeof path !== 'string') return handle;
+      const time = leaseIO.time();
+      if (time !== undefined && typeof flags === 'number' && (flags & constants.O_EXCL) && path.endsWith('.want')) {
+        await handle.utimes(new Date(time), new Date(time));
+      }
+      await leaseIO.open(path, handle);
+      return handle;
+    },
+    async lstat(path: Parameters<typeof fs.lstat>[0], options?: Parameters<typeof fs.lstat>[1]) {
+      if (options || typeof path !== 'string') return fs.lstat(path, options);
+      const entry = await fs.lstat(path);
+      await leaseIO.stat(path, entry);
+      return entry;
+    },
+    async unlink(path: Parameters<typeof fs.unlink>[0]) {
+      if (typeof path === 'string') await leaseIO.unlink(path);
+      await fs.unlink(path);
+      if (typeof path === 'string') await leaseIO.unlinked(path);
+    },
+    async opendir(...args: Parameters<typeof fs.opendir>) {
+      const dir = await fs.opendir(...args);
+      leaseIO.scan(dir);
+      return dir;
+    },
   };
 });
 
@@ -27,6 +71,384 @@ function setup(notices = false) {
   const write = (raw: string | Buffer) => writeFileSync(file('live'), raw, { mode: 0o600 });
   return { root, dir, file, files, reader, write };
 }
+
+function barrier() {
+  let enter!: () => void;
+  let release!: () => void;
+  const entered = new Promise<void>(resolve => { enter = resolve; });
+  const released = new Promise<void>(resolve => { release = resolve; });
+  return { entered, release, async pause() { enter(); await released; } };
+}
+
+function sibling(root: string, sessionId = SESSION) {
+  return new LiveTextFiles({ XDG_CONFIG_HOME: root }).follow({ ...fixtureSource, sessionId }, 'fixture');
+}
+
+describe('lease interleavings', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    // Model file creation on the same clock as the reader, including jumps.
+    leaseIO.time = () => Date.now();
+  });
+
+  afterEach(() => {
+    leaseIO.open = leaseIO.stat = leaseIO.unlink = leaseIO.unlinked = async () => {};
+    leaseIO.scan = () => {};
+    leaseIO.time = () => undefined;
+    vi.useRealTimers();
+  });
+
+  it('1a rotates an expired agreement before admitting queued permission events', async () => {
+    const { root, file, reader } = setup(true);
+    const h = host(-1, false, root);
+    const list = barrier();
+    const originalList = h.engine.fs.list;
+    h.engine.fs.list = async path => { await list.pause(); return originalList(path); };
+    h.setClock(Date.now);
+    let pinned: number | undefined;
+    try {
+      vi.setSystemTime(1_000);
+      await reader.renew();
+      for (const suffix of ['want', 'lease']) {
+        if (existsSync(file(suffix))) utimesSync(file(suffix), new Date(1_000), new Date(1_000));
+      }
+      const previous = lstatSync(file('want'));
+      pinned = openSync(file('want'), 'r');
+      vi.setSystemTime(15_000);
+      h.permission();
+      h.state();
+      await list.entered;
+      vi.setSystemTime(15_001);
+      await reader.renew();
+      vi.setSystemTime(15_002);
+      list.release();
+      await h.advance(0);
+      expect(existsSync(file('ask'))).toBe(false);
+      expect(h.calls).not.toContain('tool_input');
+      expect(Math.ceil(lstatSync(file('want')).mtimeMs)).toBe(15_001);
+      expect(lstatSync(file('want')).ino).not.toBe(previous.ino);
+    } finally { if (pinned !== undefined) closeSync(pinned); list.release(); await reader.close(); }
+  });
+
+  it('1b keeps an expired agreement inert while dropping notices during a sweep', async () => {
+    const { root, file, files, reader } = setup();
+    const notice = files.follow(fixtureSource, 'fixture', true);
+    const sweeper = sibling(root, 'sweep-session');
+    const h = host(-1, false, root);
+    h.setClock(Date.now);
+    const removal = barrier();
+    const removed = barrier();
+    let sweep: Promise<void> | undefined;
+    leaseIO.open = async (path, handle) => {
+      if (!path.endsWith('/' + SESSION + '.want') || (await handle.stat()).size) return;
+      const truncate = handle.truncate.bind(handle);
+      handle.truncate = async size => {
+        await truncate(size);
+        await handle.utimes(new Date(), new Date());
+      };
+    };
+    try {
+      const start = Date.now();
+      await reader.renew();
+      for (const suffix of ['want', 'lease']) {
+        if (existsSync(file(suffix))) utimesSync(file(suffix), new Date(start), new Date(start));
+      }
+      vi.setSystemTime(start + 11_000);
+      // Visit the lease first so a later directory entry cannot hide a revival.
+      leaseIO.scan = dir => {
+        const entries: Dirent[] = [];
+        for (let entry = dir.readSync(); entry; entry = dir.readSync()) entries.push(entry);
+        const lease = entries.findIndex(entry => entry.name === SESSION + '.lease');
+        if (lease !== -1) entries.unshift(entries.splice(lease, 1)[0]!);
+        vi.spyOn(dir, 'read').mockImplementation(async () => entries.shift() ?? null);
+      };
+      leaseIO.unlink = path => path.endsWith('/' + SESSION + '.lease') ? removal.pause() : Promise.resolve();
+      leaseIO.unlinked = path => path.endsWith('/' + SESSION + '.lease') ? removed.pause() : Promise.resolve();
+      sweep = sweeper.renew();
+      await Promise.race([removal.entered, sweep]);
+      await notice.close();
+      removal.release();
+      await Promise.race([removed.entered, sweep]);
+      vi.setSystemTime(start + 11_001);
+      await h.run([piece('x')]);
+      expect(existsSync(file('live'))).toBe(false);
+    } finally { removal.release(); removed.release(); await sweep; await notice.close(); await reader.close(); await sweeper.close(); }
+  });
+
+  it('2 keeps consent inert until stamped with the real-time clock', async () => {
+    const { root, file, reader } = setup(true);
+    const h = host(-1, false, root);
+    const during = host(-1, false, root);
+    const list = barrier();
+    const stamp = barrier();
+    const originalList = h.engine.fs.list;
+    h.engine.fs.list = async path => { await list.pause(); return originalList(path); };
+    const t = Date.now();
+    let renewal: Promise<void> | undefined;
+    h.setClock(Date.now);
+    during.setClock(Date.now);
+    leaseIO.open = async (path, handle) => {
+      if (!path.endsWith('.want') || (await handle.stat()).size) return;
+      const write = handle.writeFile.bind(handle);
+      const utimes = handle.utimes.bind(handle);
+      handle.writeFile = async (...args) => {
+        await write(...args);
+        // Emulate a VFS write on the preceding coarse tick exactly.
+        await utimes(new Date(t - 2), new Date(t - 2));
+        await stamp.pause();
+      };
+    };
+    try {
+      vi.setSystemTime(t + 1);
+      h.permission();
+      h.state();
+      await list.entered;
+      vi.setSystemTime(t + 2);
+      renewal = reader.renew();
+      expect(await Promise.race([stamp.entered.then(() => true), renewal.then(() => false)])).toBe(true);
+      during.permission();
+      during.state();
+      await during.advance(0);
+      expect(during.calls).not.toContain('tool_input');
+      expect(existsSync(file('ask'))).toBe(false);
+      stamp.release();
+      await renewal;
+      vi.setSystemTime(t + 3);
+      list.release();
+      await h.advance(0);
+      expect(existsSync(file('ask'))).toBe(false);
+      expect(h.calls).not.toContain('tool_input');
+      expect(Math.ceil(lstatSync(file('want')).mtimeMs)).toBe(t + 2);
+    } finally { stamp.release(); list.release(); await renewal; await reader.close(); }
+  });
+
+  it('3 lets a takeover finish when the displaced lease is renewed', async () => {
+    const { root, file, reader, write } = setup();
+    const next = sibling(root);
+    const renew = barrier();
+    const observed = barrier();
+    let oldRenewal: Promise<void> | undefined;
+    let takeover: Promise<void> | undefined;
+    let pauseRenewal = false;
+    let openedSuccessor = false;
+    leaseIO.open = async (path, handle) => {
+      if (path.endsWith('.want') && pauseRenewal && !(await handle.stat()).size) openedSuccessor = true;
+      if (!path.endsWith('.lease')) return;
+      const utimes = handle.utimes.bind(handle);
+      handle.utimes = async (...args) => {
+        if (pauseRenewal && !openedSuccessor) await renew.pause();
+        await utimes(...args);
+      };
+    };
+    try {
+      const start = Date.now();
+      await reader.renew();
+      for (const suffix of ['want', 'lease']) {
+        if (existsSync(file(suffix))) utimesSync(file(suffix), new Date(start - 100), new Date(start - 100));
+      }
+      const oldWant = lstatSync(file('want'));
+      const oldLease = lstatSync(file('lease'), { throwIfNoEntry: false });
+      pauseRenewal = true;
+      vi.setSystemTime(start + 1);
+      oldRenewal = reader.renew();
+      const pending = await Promise.race([renew.entered.then(() => true), oldRenewal.then(() => false)]);
+      leaseIO.stat = async (path, entry) => {
+        if (openedSuccessor && path.endsWith('.lease') && entry.ino === oldLease?.ino) await observed.pause();
+      };
+      takeover = next.renew();
+      if (pending) {
+        expect(await Promise.race([observed.entered.then(() => true), takeover.then(() => false)])).toBe(true);
+        renew.release();
+        await oldRenewal;
+      }
+      observed.release();
+      await takeover;
+      expect(lstatSync(file('want')).ino).not.toBe(oldWant.ino);
+      expect(lstatSync(file('lease')).ino).not.toBe(oldLease?.ino);
+      write(JSON.stringify(sample('successor ')));
+      await reader.renew();
+      expect(await reader.read()).toBeNull();
+      expect(await next.read()).toEqual(sample('successor '));
+    } finally { renew.release(); observed.release(); await oldRenewal; await takeover; await reader.close(); await next.close(); }
+  });
+
+  it.each(['displaced reader', 'sibling sweep'])('keeps the takeover when the %s removes the observed lease', async cleanup => {
+    const { root, dir, file, reader, write } = setup();
+    const next = sibling(root);
+    const sweeper = sibling(root, 'sweep-session');
+    const observed = barrier();
+    let takeover: Promise<void> | undefined;
+    try {
+      const start = Date.now();
+      await reader.renew();
+      const oldLease = lstatSync(file('lease'));
+      let openedSuccessor = false;
+      leaseIO.open = async path => { if (path.endsWith('.want')) openedSuccessor = true; };
+      leaseIO.stat = async (path, entry) => {
+        if (!openedSuccessor || !path.endsWith('/' + SESSION + '.lease') || entry.ino !== oldLease.ino) return;
+        leaseIO.stat = async () => {};
+        await observed.pause();
+      };
+      if (cleanup === 'sibling sweep') vi.setSystemTime(start + 11_000);
+      takeover = next.renew();
+      expect(await Promise.race([observed.entered.then(() => true), takeover.then(() => false)])).toBe(true);
+      const successorWant = lstatSync(file('want'));
+      expect(successorWant.size).toBe(0);
+      if (cleanup === 'displaced reader') await reader.renew();
+      else await sweeper.renew();
+      expect(existsSync(file('lease'))).toBe(false);
+      observed.release();
+      await takeover;
+      expect(agreementWritten(file('want'))).toBe(true);
+      expect(lstatSync(file('want')).ino).toBe(successorWant.ino);
+      const successorLease = lstatSync(file('lease'));
+      write(JSON.stringify(sample('successor ')));
+      await reader.renew();
+      expect(await reader.read()).toBeNull();
+      expect(await next.read()).toEqual(sample('successor '));
+      expect(lstatSync(file('lease')).ino).toBe(successorLease.ino);
+    } finally { observed.release(); await takeover; await reader.close(); await next.close(); await sweeper.close(); }
+    expect(readdirSync(dir)).toEqual([]);
+  });
+
+  it.each([false, true])('drains a late non-final preview on withdrawal (successor: %s)', async withSuccessor => {
+    const { root, dir, file, reader } = setup();
+    const next = sibling(root);
+    const h = host(-1, false, root);
+    const nextHook = host(-1, false, root);
+    const unlinking = barrier();
+    const unlinked = barrier();
+    let stopping: Promise<void> | undefined;
+    h.setClock(Date.now);
+    nextHook.setClock(Date.now);
+    try {
+      const start = Date.now();
+      await reader.renew();
+      leaseIO.unlink = path => path.endsWith('.want') ? unlinking.pause() : Promise.resolve();
+      leaseIO.unlinked = path => path.endsWith('.want') ? unlinked.pause() : Promise.resolve();
+      stopping = reader.close();
+      expect(await Promise.race([unlinking.entered.then(() => true), stopping.then(() => false)])).toBe(true);
+      vi.setSystemTime(start + 1);
+      await h.run([piece('late private preview ')]);
+      expect(h.read()).toEqual(sample('late private preview '));
+      expect(h.timers).toHaveLength(1);
+      unlinking.release();
+      if (withSuccessor) {
+        expect(await Promise.race([unlinked.entered.then(() => true), stopping.then(() => false)])).toBe(true);
+        await next.renew();
+        expect(agreementWritten(file('want'))).toBe(true);
+        vi.setSystemTime(start + 2);
+        await nextHook.run([piece('successor preview ')]);
+        expect(nextHook.read()).toEqual(sample('successor preview '));
+        writeFileSync(file('part'), 'successor staging', { mode: 0o600 });
+      }
+      unlinked.release();
+      await stopping;
+      if (withSuccessor) {
+        expect(await next.read()).toEqual(sample('successor preview '));
+        expect(readFileSync(file('part'), 'utf8')).toBe('successor staging');
+      } else {
+        expect(readdirSync(dir)).toEqual([]);
+      }
+    } finally {
+      unlinking.release();
+      unlinked.release();
+      await stopping;
+      await reader.close();
+      await next.close();
+      await h.end();
+      await nextHook.end();
+    }
+  });
+
+  it('keeps an expired lease inert if the clock advances during steady-state renewal', async () => {
+    const { file, reader } = setup();
+    const start = Date.now();
+    let advanceClock = false;
+    let stats = 0;
+    let pinned: number | undefined;
+    leaseIO.open = async (path, handle) => {
+      if (!path.endsWith('.want') || (await handle.stat()).size) return;
+      const stat = handle.stat.bind(handle);
+      handle.stat = async (...args) => {
+        if (advanceClock && ++stats === 2) vi.setSystemTime(start + 11_000);
+        return stat(...args);
+      };
+    };
+    try {
+      await reader.renew();
+      const want = lstatSync(file('want'));
+      const lease = lstatSync(file('lease'));
+      pinned = openSync(file('want'), 'r');
+      vi.setSystemTime(start + 1);
+      advanceClock = true;
+      await reader.renew();
+      expect(Date.now()).toBe(start + 11_000);
+      expect(lstatSync(file('lease'), { throwIfNoEntry: false })?.mtimeMs).toBe(lease.mtimeMs);
+      await reader.renew();
+      expect(lstatSync(file('want')).ino).not.toBe(want.ino);
+    } finally { if (pinned !== undefined) closeSync(pinned); await reader.close(); }
+  });
+
+  it('4 preserves the successor when an expired creator wakes', async () => {
+    const { root, dir, file, reader, write } = setup();
+    const next = sibling(root);
+    const creator = barrier();
+    let renewal: Promise<void> | undefined;
+    leaseIO.open = async path => {
+      if (!path.endsWith('.want')) return;
+      leaseIO.open = async () => {};
+      await creator.pause();
+    };
+    try {
+      const start = Date.now();
+      renewal = reader.renew();
+      await creator.entered;
+      expect(lstatSync(file('want')).size).toBe(0);
+      utimesSync(file('want'), 1, 1);
+      vi.setSystemTime(start + 11_000);
+      await next.renew();
+      const want = lstatSync(file('want'));
+      const lease = lstatSync(file('lease'), { throwIfNoEntry: false });
+      creator.release();
+      await renewal;
+      expect(lstatSync(file('want')).ino).toBe(want.ino);
+      expect(lstatSync(file('lease'), { throwIfNoEntry: false })?.ino).toBe(lease?.ino);
+      write(JSON.stringify(sample('successor ')));
+      expect(await next.read()).toEqual(sample('successor '));
+    } finally { creator.release(); await renewal; await reader.close(); await next.close(); }
+    expect(readdirSync(dir)).toEqual([]);
+  });
+
+  it.each(['symlink', 'zero-byte', 'old-reader'])('5 removes its displaced lease with a %s replacement', async kind => {
+    const { root, file, reader } = setup();
+    const h = host(-1, false, root);
+    const sweeper = sibling(root, 'sweep-session');
+    h.setClock(Date.now);
+    try {
+      const start = Date.now();
+      await reader.renew();
+      renameSync(file('want'), file('retired'));
+      if (kind === 'symlink') symlinkSync(file('retired'), file('want'));
+      else writeFileSync(file('want'), kind === 'old-reader' ? fixtureGrant + '?' : '', { mode: 0o600 });
+      await reader.renew();
+      expect(existsSync(file('lease'))).toBe(false);
+      if (kind === 'old-reader') {
+        vi.setSystemTime(start + 10_001);
+        const renewed = new Date(Date.now() - 1);
+        utimesSync(file('want'), renewed, renewed);
+        await h.run([piece('legacy ')]);
+        expect(h.read()).toEqual(sample('legacy '));
+        writeFileSync(file('ask'), '{}', { mode: 0o600 });
+        for (const suffix of ['live', 'ask']) utimesSync(file(suffix), new Date(start), new Date(start));
+        await sweeper.renew();
+        expect(existsSync(join(h.dir, 'sweep-session.want'))).toBe(true);
+        expect(existsSync(file('live'))).toBe(true);
+        expect(existsSync(file('ask'))).toBe(true);
+      }
+    } finally { await h.end(); await reader.close(); await sweeper.close(); }
+  });
+});
 
 describe('exclusive answer files', () => {
   const id = '67d7b090-76ea-411a-a0e4-b092c2717e6b';
@@ -106,6 +528,68 @@ describe('exclusive answer files', () => {
 });
 
 describe('one private request per followed Claude session', () => {
+  it.each(['replaced', 'linked', 'expired'])('refuses reads and answers with a %s lease', async fault => {
+    const { file, reader, write } = setup(true);
+    await reader.renew();
+    write(JSON.stringify(sample('visible ')));
+    writeFileSync(file('ask'), JSON.stringify({ v: 1, source: 'claude-code', session: SESSION,
+      ...liveProof(), since: 1, at: 1, asks: [] }), { mode: 0o600 });
+    try {
+      const ask = await reader.readAsk();
+      expect(ask).not.toBeNull();
+      if (fault === 'expired') utimesSync(file('lease'), 1, 1);
+      else {
+        renameSync(file('lease'), file('retired'));
+        if (fault === 'linked') symlinkSync(file('retired'), file('lease'));
+        else writeFileSync(file('lease'), '', { mode: 0o600 });
+      }
+      expect(await reader.read()).toBeNull();
+      expect(await reader.readAsk()).toBeNull();
+      const id = '67d7b090-76ea-411a-a0e4-b092c2717e6b';
+      expect(reader.publish(ask!, id, 'choice')).toBe('stale-request');
+      expect(existsSync(file(id + '.answer'))).toBe(false);
+    } finally { await reader.close(); }
+  });
+
+  it('leaves an interrupted agreement inert and reclaims it after expiry', async () => {
+    const { root, dir, file, reader, write } = setup(true);
+    const plugin = host(-1, false, root);
+    // The creating reader crashed after the exclusive .want open.
+    writeFileSync(file('want'), '', { mode: 0o600 });
+    try {
+      plugin.permission();
+      plugin.state();
+      await plugin.advance(0);
+      expect(existsSync(file('ask'))).toBe(false);
+      expect(plugin.calls).not.toContain('tool_input');
+      await reader.renew();
+      expect(readdirSync(dir)).toEqual([SESSION + '.want']);
+      utimesSync(file('want'), 1, 1);
+      await reader.renew();
+      expect(readFileSync(file('want'), 'utf8')).toBe(fixtureGrant + '?');
+      expect(lstatSync(file('lease')).size).toBe(0);
+      write(JSON.stringify(sample('visible ')));
+      expect(await reader.read()).toEqual(sample('visible '));
+    } finally { await reader.close(); }
+    expect(readdirSync(dir)).toEqual([]);
+  });
+
+  it('rolls back the agreement if exclusive lease creation fails', async () => {
+    const { dir, file, reader } = setup();
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    symlinkSync(file('target'), file('lease'));
+    try {
+      await reader.renew();
+      expect(readdirSync(dir)).toEqual([SESSION + '.lease']);
+      expect(lstatSync(file('lease')).isSymbolicLink()).toBe(true);
+      expect(await reader.read()).toBeNull();
+      unlinkSync(file('lease'));
+      await reader.renew();
+      expect(readFileSync(file('want'), 'utf8')).toBe(fixtureGrant);
+    } finally { await reader.close(); }
+    expect(readdirSync(dir)).toEqual([]);
+  });
+
   it.each(['', '?'])('replaces only expired pre-upgrade requests (%j)', async marker => {
     const { reader, dir, file } = setup();
     mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -169,7 +653,7 @@ describe('one private request per followed Claude session', () => {
       expect(await reader.readAsk()).toBeNull();
       unlinkSync(ask);
       replace(raw);
-      utimesSync(file('want'), 0, 0);
+      utimesSync(file('lease'), 0, 0);
       expect(await reader.readAsk()).toBeNull();
     } finally { await reader.close(); }
     expect(existsSync(ask)).toBe(false);
@@ -184,10 +668,12 @@ describe('one private request per followed Claude session', () => {
       utimesSync(join(dir, name), 0, 0);
     }
     writeFileSync(join(dir, 'new-session.want'), fixtureGrant + '?', { mode: 0o600 });
+    utimesSync(join(dir, 'new-session.want'), 0, 0);
+    writeFileSync(join(dir, 'new-session.lease'), '', { mode: 0o600 });
     writeFileSync(join(dir, 'text-only.want'), fixtureGrant, { mode: 0o600 });
     await reader.renew();
     await reader.close();
-    expect(readdirSync(dir).sort()).toEqual(['new-session.ask', 'new-session.want', 'text-only.want']);
+    expect(readdirSync(dir).sort()).toEqual(['new-session.ask', 'new-session.lease', 'new-session.want', 'text-only.want']);
   });
 
   it('enables notices only for their readers and drops the request when the last one leaves', async () => {
@@ -223,7 +709,7 @@ describe('one private request per followed Claude session', () => {
     expect(existsSync(dir)).toBe(false);
     const first = new Reader(module, fake, 3);
     first.grant();
-    await until(() => existsSync(join(dir, SESSION + '.want')));
+    await until(() => agreementWritten(join(dir, SESSION + '.want')));
     writeFileSync(join(dir, SESSION + '.live'), JSON.stringify(sample('discarded ', {}, fake)), { mode: 0o600 });
     await until(() => first.text === 'discarded ');
     module.detach(3);
@@ -240,16 +726,21 @@ describe('one private request per followed Claude session', () => {
     await until(() => readdirSync(dir).length === 0);
   });
 
-  it('renews only while watched and removes the three files with the last reader', async () => {
+  it('renews only the private lease while watched and removes the files with the last reader', async () => {
     const { dir, file, files, reader, write } = setup();
     expect(existsSync(dir)).toBe(false);
     await reader.renew();
     expect(lstatSync(dir).mode & 0o777).toBe(0o700);
     expect(lstatSync(file('want')).mode & 0o777).toBe(0o600);
-    utimesSync(file('want'), 1, 1);
+    const agreement = lstatSync(file('want'));
+    expect(lstatSync(file('lease'))).toMatchObject({ size: 0 });
+    expect(lstatSync(file('lease')).mode & 0o777).toBe(0o600);
+    const recentlyRenewed = new Date(Date.now() - 5_000);
+    utimesSync(file('lease'), recentlyRenewed, recentlyRenewed);
     const second = files.follow(fixtureSource, 'fixture');
     await second.renew();
-    expect(lstatSync(file('want')).mtimeMs).toBeGreaterThan(Date.now() - 10_000);
+    expect(lstatSync(file('lease')).mtimeMs).toBeGreaterThan(Date.now() - 10_000);
+    expect(lstatSync(file('want'))).toMatchObject({ mtimeMs: agreement.mtimeMs, ctimeMs: agreement.ctimeMs });
     write(JSON.stringify(sample('safe ')));
     writeFileSync(file('part'), '', { mode: 0o600 });
     await reader.close();
@@ -270,7 +761,7 @@ describe('one private request per followed Claude session', () => {
       expect(await reader.read()).toBeNull();
       expect(await newer.read()).toEqual(sample('new '));
       if (why === 'close') await newer.close();
-      else utimesSync(file('want'), 1, 1);
+      else utimesSync(file('lease'), 1, 1);
       await reader.renew();
       expect(await reader.read()).toBeNull();
       write(JSON.stringify(sample('resumed ')));
@@ -339,12 +830,13 @@ describe('one private request per followed Claude session', () => {
     for (let i = 0; i < 12; i++) {
       const session = 'ended-id-' + i;
       if (i) old(session + '.want', fixtureGrant);
+      old(session + '.lease');
       old(session + '.live', JSON.stringify(sample('old ', { session })));
       old(session + '.part', 'partial');
     }
     const remaining = () => readdirSync(dir).filter(name => name.startsWith('ended-id-')).length;
     await reader.renew();
-    expect(remaining()).toBeLessThan(36);
+    expect(remaining()).toBeLessThan(48);
     expect(remaining()).toBeGreaterThan(0);
     for (let i = 0; i < 5 && remaining(); i++) await reader.renew();
     await reader.close();
@@ -428,6 +920,24 @@ describe('one private request per followed Claude session', () => {
     expect(lstatSync(file('retired')).mtimeMs).toBe(1000);
     expect(await reader.read()).toBeNull();
     await reader.close();
+  });
+
+  it('does not renew through a symlinked lease', async () => {
+    const { reader, file, write } = setup();
+    await reader.renew();
+    write(JSON.stringify(sample('PRIVATE ')));
+    expect(await reader.read()).toEqual(sample('PRIVATE '));
+    renameSync(file('lease'), file('retired'));
+    symlinkSync(file('retired'), file('lease'));
+    const stamp = new Date(Date.now() - 5_000);
+    utimesSync(file('retired'), stamp, stamp);
+    const retired = lstatSync(file('retired'));
+    try {
+      await reader.renew();
+      expect(lstatSync(file('lease')).isSymbolicLink()).toBe(true);
+      expect(lstatSync(file('retired')).mtimeMs).toBe(retired.mtimeMs);
+      expect(await reader.read()).toBeNull();
+    } finally { await reader.close(); }
   });
 
   it('refuses unsafe folders, linked ancestors and requests without touching their targets', async () => {

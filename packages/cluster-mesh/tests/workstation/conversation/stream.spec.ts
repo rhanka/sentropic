@@ -8,7 +8,7 @@ import { ConversationJournal } from '../../../src/workstation/conversation/journ
 import { findClaudeSession } from '../../../src/workstation/conversation/claude-session.js';
 import { ShareUpdateInProgress } from '../../../src/workstation/conversation/read-gate.js';
 import { ConversationStream } from '../../../src/workstation/conversation/stream.js';
-import { answer, fakeClaude, liveProof, sample, SESSION, toolResult, toolUse, turnEnd, user } from './fixtures.js';
+import { agreementWritten, answer, fakeClaude, liveProof, sample, SESSION, toolResult, toolUse, turnEnd, user } from './fixtures.js';
 import { idle, Reader, start, until, wait } from './reader.js';
 import { opened } from './poll.js';
 import { host, piece } from './plugin-host.js';
@@ -290,7 +290,7 @@ describe('live text under the same consent, handoff and journal as finished text
     const dir = join(claude.env.HOME, '.config', 'sentropic', 'live-text');
     const first = new Reader(module, claude);
     first.grant();
-    await until(() => existsSync(join(dir, SESSION + '.want')));
+    await until(() => agreementWritten(join(dir, SESSION + '.want')));
     writeFileSync(join(dir, SESSION + '.live'), JSON.stringify(sample('hello 🌻 ', {}, claude)), { mode: 0o600 });
     await until(() => first.text === 'hello 🌻 ');
     const last = first.events.at(-1)!;
@@ -367,14 +367,15 @@ describe('live text under the same consent, handoff and journal as finished text
   });
 
   it('does not renew live text or admit history while a conflict gap waits for the next poll', async () => {
-    const { stream, claude, put, want, older, handoff, watch, allowed, sent } = await live();
+    const { stream, claude, put, dir, older, handoff, watch, allowed, sent } = await live();
+    const lease = join(dir, SESSION + '.lease');
     put('preview ');
     await stream.tick();
-    utimesSync(want, 0, 0);
+    utimesSync(lease, 0, 0);
     claude.append(answer('a', 'different'));
     handoff.mockImplementationOnce(updating);
     await stream.tick();
-    expect(statSync(want).mtimeMs).toBe(0);
+    expect(statSync(lease).mtimeMs).toBe(0);
     const request = vi.spyOn(History.prototype, 'request');
     try {
       allowed.mockClear();
@@ -549,7 +550,7 @@ describe('live text under the same consent, handoff and journal as finished text
     module.detach(3);
     const reopened = new Reader(module, claude, 4);
     reopened.grant();
-    await until(() => existsSync(want));
+    await until(() => agreementWritten(want));
     put('back ', 0);
     await until(() => reopened.text === 'finishedback ');
   });

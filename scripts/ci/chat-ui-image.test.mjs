@@ -21,6 +21,7 @@ test('the server consumes the checked local package and each screen has one lock
   assert.doesNotMatch(dockerfile, /@sentropic\/chat-ui(?:@|\/-\/)|chat-ui-\S*\.tgz/);
   assert.match(dockerfile, /COPY packages\/chat-ui\/src /);
   assert.match(dockerfile, /--mount=type=bind,from=screen-deps,source=\/workspace\/packages\/remote\/node_modules,target=\/tmp\/chat-ui-pane\/node_modules/);
+  assert.match(dockerfile, /COPY packages\/remote\/package\.json \.\.\/remote\/\nRUN [^]*?node scripts\/build-pane\.mjs /);
   assert.match(dockerfile, /COPY --from=chat-ui-pack \/checked-chat-ui \.\/packages\/remote\/node_modules\/@sentropic\/chat-ui/);
   for (const screen of ['remote', 'pages']) {
     const dir = join('packages', screen);

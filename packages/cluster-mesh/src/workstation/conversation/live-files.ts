@@ -13,13 +13,16 @@ const directory = constants.O_DIRECTORY | constants.O_NOFOLLOW;
 const file = constants.O_NOFOLLOW | constants.O_NONBLOCK;
 const owned = (info: Stats, mode: number) => info.uid === process.getuid?.() && (info.mode & 0o7777) === mode;
 const privateFile = (info: Stats, links = 1) => info.isFile() && info.nlink === links && owned(info, 0o600);
+const privateLease = (info: Stats) => privateFile(info) && info.size === 0;
+const stagedLease = (info: Stats) => privateFile(info) && info.size <= 1;
 const pinned = (dir: FileHandle) => '/proc/self/fd/' + dir.fd;
 const LEASE_MS = 10_000;
 const expired = (info: Stats) => Date.now() - info.mtimeMs > LEASE_MS;
 const sessionId = /^[a-z0-9][a-z0-9-]{7,63}$/i;
 const answerId = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
-const liveName = /^(want|live|ask|part)$/;
+const liveName = /^(want|lease|live|ask|part)$/;
 const same = (a: Stats, b: Stats) => a.dev === b.dev && a.ino === b.ino;
+const sameInode = (a: Stats, b: Stats) => same(a, b) && a.birthtimeMs === b.birthtimeMs;
 
 // Presence alone stops answers, including a dangling link. The reply file
 // and the marker must be checked in the same pinned directory at publication.
@@ -62,7 +65,23 @@ export async function removePrivate(path: string, expected?: Stats, links = 1): 
   } catch { return false; }
 }
 
-// A stable, local digest lets a step resume across a link cut but not renewal.
+async function removeInode(path: string, expected: Stats): Promise<boolean> {
+  try {
+    const entry = await lookup(path);
+    if (!entry || !privateFile(entry) || !sameInode(entry, expected)) return false;
+    await unlink(path);
+    return true;
+  } catch { return false; }
+}
+
+async function leaseActive(base: string, want: Stats) {
+  const lease = await lookup(base + '.lease');
+  // Protect an in-progress creation from the sweep. Only an empty lease
+  // authorizes publications. An absent lease can belong to a legacy reader.
+  return lease ? !expired(lease) && (privateLease(lease) || (stagedLease(lease) && !expired(want))) : !expired(want);
+}
+
+// A stable, local digest lets a step resume across a link cut and renewal.
 const GRANT_BYTES = 64;
 async function requestMode(path: string, info: Stats, pinnedWant?: FileHandle, grant?: string) {
   // Reap abandoned pre-upgrade markers. They never authorize a read.
@@ -85,7 +104,7 @@ async function removeOrphanAsk(base: string) {
     const ask = await lookup(base + '.ask');
     if (!ask || !privateFile(ask)) return;
     const want = await lookup(base + '.want');
-    if (want && !expired(want) && await requestMode(base + '.want', want) === 'notices') return;
+    if (want && await leaseActive(base, want) && await requestMode(base + '.want', want) === 'notices') return;
     await removePrivate(base + '.ask', ask);
   } catch { /* A contested read must not prevent closing the pinned handles. */ }
 }
@@ -108,12 +127,24 @@ async function expireEntry(folder: string, name: string): Promise<void> {
     const base = folder + '/' + session + '.' + id;
     if (!await removePrivate(base + '.part', entry, 2) && !await removePrivate(base + '.back', entry, 2)) return;
   } else if (!privateFile(entry)) return;
-  if (suffix === 'want') {
-    if (!await requestMode(path, entry)) return;
-  } else if (!named || kind === 'part') {
-    const request = folder + '/' + session + '.want';
+  const base = folder + '/' + session;
+  if (suffix === 'lease') {
+    if (!stagedLease(entry)) return;
+    // Remove the expired agreement before exposing the legacy fallback.
+    // A renewed legacy agreement can outlive an abandoned separate lease.
+    const request = base + '.want';
     const want = await lookup(request);
-    if (want && !expired(want)) {
+    if (want && expired(want) && await requestMode(request, want)) {
+      await removePrivate(request, want);
+      const remaining = await lookup(request);
+      if (remaining && expired(remaining) && await requestMode(request, remaining)) return;
+    }
+  } else if (suffix === 'want') {
+    if (await leaseActive(base, entry) || !await requestMode(path, entry)) return;
+  } else if (!named || kind === 'part') {
+    const request = base + '.want';
+    const want = await lookup(request);
+    if (want && await leaseActive(base, want)) {
       const mode = await requestMode(request, want);
       if (mode === 'notices' || (mode === 'text' && suffix !== 'ask')) return;
     }
@@ -211,6 +242,7 @@ class Request {
   pending = Promise.resolve();
   #dir?: FileHandle;
   #want?: FileHandle;
+  #lease?: FileHandle;
   readonly #readings = new WeakMap<object, Stats>();
   #published?: string;
   #first = true;
@@ -221,20 +253,60 @@ class Request {
 
   get path() { return pinned(this.#dir!) + '/' + this.session; }
 
-  async current(): Promise<Stats | null> {
-    if (!this.#want || !this.#dir || !owned(await this.#dir.stat(), 0o700)) return null;
-    const info = await this.#want.stat();
-    const path = this.path + '.want';
-    if (!await requestMode(path, info, this.#want, this.grant)) return null;
-    const entry = await lookup(path);
-    return entry && same(entry, info) && entry.size === info.size ? info : null;
+  async current() {
+    const wantHandle = this.#want;
+    const leaseHandle = this.#lease;
+    if (!wantHandle || !leaseHandle || !this.#dir || !owned(await this.#dir.stat(), 0o700)) return null;
+    const [want, leaseStat] = await Promise.all([wantHandle.stat(), leaseHandle.stat()]);
+    const path = this.path;
+    if (!privateLease(leaseStat) || expired(leaseStat) ||
+        !await requestMode(path + '.want', want, wantHandle, this.grant)) return null;
+    const [entry, lease] = await Promise.all([lookup(path + '.want'), lookup(path + '.lease')]);
+    return entry && privateFile(entry) && sameInode(entry, want) && entry.size === want.size &&
+      lease && privateLease(lease) && !expired(lease) && sameInode(lease, leaseStat) ? { want, lease } : null;
+  }
+
+  async #release(keepOrphanAsk = false) {
+    const want = this.#want;
+    const lease = this.#lease;
+    const path = this.path;
+    if (want) {
+      const agreement = path + '.want';
+      const entry = await want.stat();
+      if (await removeInode(agreement, entry)) {
+        // Withdraw consent before looking for the hook's last publication.
+        const [part, live] = await Promise.all([
+          lookup(path + '.part').catch(() => undefined), lookup(path + '.live').catch(() => undefined),
+        ]);
+        // A successor can publish while we look up the candidates. Leave
+        // cleanup to its owner if a new agreement is already in place.
+        if (!await lookup(agreement).catch(() => entry)) {
+          if (part) await removePrivate(path + '.part', part);
+          if (live) await removePrivate(path + '.live', live);
+        }
+      }
+    }
+    if (lease) {
+      await removeInode(path + '.lease', await lease.stat());
+      await lease.close();
+      this.#lease = undefined;
+    }
+    if (want) {
+      await want.close();
+      this.#want = undefined;
+      if (!keepOrphanAsk) await removeOrphanAsk(path);
+    }
   }
 
   async dropNotices() {
-    if (!this.#want) return;
+    if (!this.#want || !this.#lease) return;
     const current = await this.current();
     if (this.notices) return;
-    if (current && current.size > GRANT_BYTES) await this.#want.truncate(GRANT_BYTES);
+    if (current && current.want.size > GRANT_BYTES && !expired(await this.#lease.stat())) {
+      const keep = current.want.mtimeMs / 1000;
+      await this.#want.truncate(GRANT_BYTES);
+      await this.#want.utimes(keep, keep);
+    }
     await removeOrphanAsk(this.path);
   }
 
@@ -260,41 +332,72 @@ class Request {
     this.#dir ??= await openFolder(this.folder);
     if (!this.users || !owned(await this.#dir.stat(), 0o700)) return;
     const path = this.path + '.want';
+    const leasePath = this.path + '.lease';
     let current = await this.current();
     if (!current) {
       // A new program takes over once. A displaced reader waits for the
       // successor to close or stop renewing, even if an exclusive open races.
       const first = this.#first;
-      this.#first = false;
-      if (this.#want) await removeOrphanAsk(this.path);
-      await this.#want?.close();
-      this.#want = undefined;
+      await this.#release();
+      const stale = await lookup(leasePath);
+      if (stale && !stagedLease(stale)) return;
       const other = await lookup(path);
-      if (other && ((!first && !expired(other)) || !await requestMode(path, other) ||
+      if (other && ((!first && await leaseActive(this.path, other)) || !await requestMode(path, other) ||
           !await removePrivate(path, other))) return;
+      this.#first = false;
       await removePrivate(this.path + '.live');
       await removeOrphanAsk(this.path);
       await removePrivate(this.path + '.part');
       if (!this.users) return;
       this.#want = await open(path, file | constants.O_CREAT | constants.O_EXCL | constants.O_RDWR, 0o600);
       this.#issued = true;
-      await this.#want.writeFile(this.grant + (this.notices ? '?' : ''));
+      try {
+        const want = await this.#want.stat();
+        const prior = await lookup(leasePath);
+        const entry = await lookup(path);
+        if (!entry || !sameInode(entry, want) || !privateFile(entry) || expired(entry)) {
+          throw new Error('displaced live text agreement');
+        }
+        if (prior && (!stagedLease(prior) || (!await removeInode(leasePath, prior) && await lookup(leasePath)))) {
+          throw new Error('contested live text lease');
+        }
+        this.#lease = await open(leasePath, file | constants.O_CREAT | constants.O_EXCL | constants.O_RDWR, 0o600);
+        // Keep the agreement inert while the grant still has the kernel's
+        // coarse write timestamp. Admission uses the real-time clock.
+        await this.#lease.writeFile('!');
+        await this.#want.writeFile(this.grant + (this.notices ? '?' : ''));
+        const stamp = new Date();
+        await this.#want.utimes(stamp, stamp);
+        await this.#lease.truncate(0);
+        await this.#lease.utimes(stamp, stamp);
+      } catch (error) {
+        await this.#release(true);
+        throw error;
+      }
       current = await this.current();
-      if (!current) return;
+      if (!current) { await this.#release(true); return; }
+      await this.#sweep(this.#dir);
+      return;
     }
-    if (this.users && this.#want) {
-      if (this.notices && current.size === GRANT_BYTES) await this.#want.write('?', GRANT_BYTES);
-      if (!this.notices && current.size > GRANT_BYTES) await this.dropNotices();
-      const now = new Date();
-      await this.#want.utimes(now, now);
+    if (this.users && this.#want && this.#lease) {
+      if (this.notices && current.want.size === GRANT_BYTES) {
+        await this.#want.write('?', GRANT_BYTES);
+        const stamp = new Date();
+        await this.#want.utimes(stamp, stamp);
+      }
+      if (!this.notices && current.want.size > GRANT_BYTES) await this.dropNotices();
+      const wantMtime = (await this.#want.stat()).mtimeMs;
+      if (expired(await this.#lease.stat())) return;
+      const now = new Date(Math.max(Date.now(), Math.ceil(wantMtime)));
+      await this.#lease.utimes(now, now);
       await this.#sweep(this.#dir);
     }
   }
 
   async read<T extends LiveText | LiveAsk>(suffix: '.live' | '.ask', parse: (bytes: Buffer, session: string) => T | null): Promise<T | null> {
     try {
-      const want = await this.current();
-      if (!want || expired(want) || (suffix === '.ask' && want.size === GRANT_BYTES)) return null;
+      const agreement = await this.current();
+      if (!agreement || (suffix === '.ask' && agreement.want.size === GRANT_BYTES)) return null;
       const path = this.path + suffix;
       const handle = await open(path, file | constants.O_RDONLY);
       try {
@@ -304,8 +407,8 @@ class Request {
         const entry = await lookup(path);
         if (!entry || !privateFile(entry) || !same(entry, info) || entry.mtimeMs !== info.mtimeMs) return null;
         const current = await this.current();
-        const value = data.length === info.size && current && same(current, want) && !expired(current) &&
-          (suffix !== '.ask' || current.size === GRANT_BYTES + 1)
+        const value = data.length === info.size && current && sameInode(current.want, agreement.want) &&
+          sameInode(current.lease, agreement.lease) && (suffix !== '.ask' || current.want.size === GRANT_BYTES + 1)
           ? parse(data, this.session) : null;
         if (value?.grant !== this.grant) return null;
         if (suffix === '.ask') this.#readings.set(value, info);
@@ -316,15 +419,17 @@ class Request {
 
   publish(ask: LiveAsk, id: string, body: string): Publication {
     const reading = this.#readings.get(ask);
-    if (!reading || !this.#want || !this.#dir || !this.notices || !answerId.test(id)) return 'stale-request';
+    if (!reading || !this.#want || !this.#lease || !this.#dir || !this.notices || !answerId.test(id)) return 'stale-request';
     // The hook can still be refreshing .ask after we collected .taken.
     // All readers share this guard, including after an unproved handoff.
     if (this.#published === id) return 'already-answered';
     try {
       const marker = Buffer.alloc(GRANT_BYTES + 1);
       const want = lstatSync(this.path + '.want');
+      const lease = lstatSync(this.path + '.lease');
       const latest = lstatSync(this.path + '.ask');
-      if (!privateFile(want) || expired(want) || !same(want, fstatSync(this.#want.fd)) || want.size !== marker.length ||
+      if (!privateLease(lease) || expired(lease) || !sameInode(lease, fstatSync(this.#lease.fd)) ||
+          !privateFile(want) || !sameInode(want, fstatSync(this.#want.fd)) || want.size !== marker.length ||
           readSync(this.#want.fd, marker, 0, marker.length, 0) !== marker.length || marker.toString() !== this.grant + '?' ||
           !privateFile(latest) || !same(reading, latest) || latest.ctimeMs !== reading.ctimeMs ||
           latest.size !== reading.size || !owned(fstatSync(this.#dir.fd), 0o700)) return 'stale-request';
@@ -337,14 +442,7 @@ class Request {
 
   async stop(): Promise<void> {
     if (!this.#dir) return;
-    if (this.#want) {
-      if (await removePrivate(this.path + '.want', await this.#want.stat())) {
-        await removePrivate(this.path + '.part');
-        await removePrivate(this.path + '.live');
-      }
-      await this.#want.close();
-      this.#want = undefined;
-    }
+    await this.#release(true);
     // A late rename can follow displacement even after renewal closed #want.
     if (this.#issued) await removeOrphanAsk(this.path);
     this.#issued = false;

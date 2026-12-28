@@ -481,19 +481,20 @@ FROM chat-ui-dist AS chat-ui-pack
 # esbuild records relative module paths in pane.js. Preserve pack-chat-ui's
 # layout so the archive matches the reviewed digest, including before release.
 COPY packages/chat-ui/scripts/build-pane.mjs ./scripts/
+# The pane compiler checks its design system against Remote's exact pin.
+COPY packages/remote/package.json ../remote/
 RUN --network=none --mount=type=bind,from=screen-deps,source=/workspace/packages/remote/node_modules,target=/tmp/chat-ui-pane/node_modules \
     node scripts/build-pane.mjs /tmp/chat-ui-pane/node_modules /tmp/chat-ui-pane/node_modules/@sentropic/pane-design-system-svelte dist/pane
 COPY packages/chat-ui/README.md packages/chat-ui/THEMING.md packages/chat-ui/LICENSE packages/chat-ui/NOTICE ./
 COPY packages/chat-ui/scripts/verify-publish-artifacts.mjs ./scripts/
 COPY scripts/ci/publishable-manifests.mjs scripts/ci/remote-chat-ui.mjs /opt/ci-tools/
-COPY packages/remote/package.json /remote.json
 # Use the offline archive guard. The publication command consults the registry.
 RUN --network=none set -eu; \
     node scripts/verify-publish-artifacts.mjs; \
     mkdir /candidate; npm pack --offline --ignore-scripts --pack-destination /candidate; \
     set -- /candidate/*.tgz; test "$#" -eq 1; \
     MANIFEST_GUARD_TOOL_DIR=/tmp/manifest-tools node /opt/ci-tools/publishable-manifests.mjs check --source /chat-ui.json --tarball "$1"; \
-    node /opt/ci-tools/remote-chat-ui.mjs /chat-ui.json /remote.json /candidate /checked-chat-ui
+    node /opt/ci-tools/remote-chat-ui.mjs /chat-ui.json ../remote/package.json /candidate /checked-chat-ui
 
 FROM base AS build
 WORKDIR /workspace/api
