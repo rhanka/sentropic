@@ -4,8 +4,9 @@ The overlays `joint-preprod` and `joint-prod` are the overlay of their tier plus
 component: one process, one thread per function, in the pod `remote`.
 `tests/joint-manifests.test.ts` holds the closed list of what they add to Remote alone.
 
-- **Preprod only.** `joint-prod` is rendered and tested. Nobody applies it before the
-  owner opens Remote in production, and it needs more quota there too.
+- **Production releases require the owner's approval and go through the
+  sentropic-apps pipeline only.** The pipeline selects `joint-prod` for a shared
+  rollout. Confirm production quota before release. The steps below are for preprod.
 - **Every release and every renewal of Remote now uses the joint tier.** The overlay
   `preprod` removes Pages from the pod while the Service `pages` still points to it.
 - **Every roll cuts both functions** for some seconds. Release Pages with Remote's renewal.

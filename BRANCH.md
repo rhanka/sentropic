@@ -1,47 +1,58 @@
-# Fix: CI coverage for private package files
+# Feature: Production release rendering for Remote and Pages
 
 ## Objective
-- [x] Classify private library files using manifest and validation evidence.
+- [x] Provide the migration and rollout bundles consumed by the sentropic-apps pipeline from a fixed main commit.
 
 ## Scope / Guardrails
-- [x] Keep changes local in the `tmp/phone-questions` worktree and reserve test execution for the conductor.
+- [x] Work in `tmp/phone-questions` on `feat/remote-prod-render`.
+- [x] Limit changes to release rendering, its existing tests, the release guides and the requested branch report.
+- [x] Reserve production releases for the sentropic-apps pipeline with the owner's approval.
+- [x] Keep this handoff local and uncommitted. The task excludes Make, containers, npm, test execution and cluster access.
+- [x] Use a dedicated test environment with `ENV` last for subsequent Make validation.
 
 ## Branch Scope Boundaries (MANDATORY)
-- [x] **Allowed Paths (implementation scope)**:
-  - [x] `scripts/ci/**`
+- [x] **Allowed Paths (implementation scope)**
   - [x] `BRANCH.md`
-- [x] **Forbidden Paths (must not change in this branch)**:
+  - [x] `.h2a/REPORT-PROD-RENDER.md`
+  - [x] `packages/remote/Makefile`
+  - [x] `packages/remote/scripts/preprod-release.ts`
+  - [x] `packages/remote/scripts/release.ts`
+  - [x] `packages/remote/tests/activation-render.test.ts`
+  - [x] `packages/remote/deploy/README.md`
+  - [x] `packages/remote/deploy/k8s/joint/README.md`
+- [x] **Forbidden Paths (must not change in this branch)**
+  - [x] `Makefile`
   - [x] `docker-compose*.yml`
   - [x] `.cursor/rules/**`
-- [x] **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
-  - [x] `Makefile`
-  - [x] `.github/workflows/ci.yml`
-- [x] **Exception process**:
-  - [x] Record reason, impact and rollback in the feedback loop.
+  - [x] `plan/NN-BRANCH_*.md`
+  - [x] `packages/remote/src/**`
+  - [x] `packages/remote/deploy/**/*.yaml`
+- [x] **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**
+  - [x] `api/drizzle/*.sql`
+  - [x] `.github/workflows/**`
+- [x] **Exception process**
+  - [x] Record any exception ID, reason, impact and rollback in the feedback loop before touching a conditional or forbidden path.
 
 ## Feedback Loop
-- [x] `acknowledge` BR83-EX5 — The conductor approved `--no-renames` in the verifier recipe and both package-bump workflow diffs.
-  - [x] Reason — Git rename detection hides the source path from name-only diffs.
-  - [x] Impact — All three changed-path lists include the source and destination.
-  - [x] Rollback — Remove the three `--no-renames` flags together.
+- [x] `deferred` — Reserve runtime validation for an environment authorized to run the Remote manifest gate.
 
 ## AI Flaky tests
-- [x] Scope covers deterministic CI fixtures.
+- [x] Limit changes to deterministic manifest cases.
 
 ## Orchestration Mode (AI-selected)
-- [x] **Mono-branch + cherry-pick** — One integrated CI correction in the existing worktree.
+- [x] **Mono-branch + cherry-pick** — Keep the renderer, tests and guides together in one worktree.
 
 ## UAT Management (in orchestration context)
-- [x] Validate through CI fixtures for the verifier and workflow gates.
+- [ ] Qualify the bundle contract in the sentropic-apps pipeline against the fixed main commit, with owner approval for production.
 
 ## Plan / Todo (lot-based)
 - [x] **Lot 0 — Baseline & constraints**
-  - [x] Check the Pages manifest on `origin/main`, capture PR #1388's files and verify the review findings.
-- [x] **Lot 1 — Classifier and consumer selection**
-  - [x] Require ownership evidence and preserve existing file areas in `scripts/ci/compatibility-classifier.test.mjs`.
-  - [x] Cover joint validation under full selection in `scripts/ci/consumer-contracts.test.mjs`.
-  - [x] Exercise the verifier on a Pages layout file in `scripts/ci/publishable-ci-wiring.test.mjs`.
-  - [x] Run the classifier, consumer-contract and workflow wiring Make targets in the report.
-- [ ] **Lot 2 — Changed paths**
-  - [x] Cover a Comments-to-Pages rename in `scripts/ci/ci-affected-set-git.test.mjs`.
-  - [ ] Run the affected-set Git fixture step in the CI `changes` job.
+  - [x] Verify the expected branch with harness and inspect the tier overlays and startup validators.
+  - [x] Record the permitted paths and the task's execution limits.
+- [x] **Lot 1 — Release rendering**
+  - [x] Add all four tiers and keep the preprod target compatible through a shared recipe.
+  - [x] Extend `packages/remote/tests/activation-render.test.ts` for tier, namespace, Pages, clock bound and expiry validation.
+  - [x] Update both release guides.
+- [x] **Lot 2 — Final validation**
+  - [x] Verify local scope with harness and write the handoff report.
+  - [x] Run `make -f packages/remote/Makefile test-remote-manifests ENV=test-remote-prod-render` in an authorized environment.

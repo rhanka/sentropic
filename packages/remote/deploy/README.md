@@ -168,6 +168,20 @@ make -f packages/remote/Makefile render-remote-preprod API_PORT=9221 UI_PORT=542
 7. After the first application audit event, prove backup and restore with
    steps e–f of the tenant guide and retain the evidence for the tier receipt.
 
+## Production release
+
+Production releases go through the sentropic-apps pipeline only and require
+the owner's approval. The pipeline renders from its pinned `main` commit with
+`render-remote-release TIER=prod` for Remote alone or `TIER=joint-prod` for
+[Remote and Pages in one pod](k8s/joint/README.md). It supplies the verified
+`REMOTE_UTC_ERROR_BOUND_MS` from its reviewed settings as a whole number from
+1 to 250. Production uses 200 and the target has no default. The expiry defaults
+to seven days and must be in the future and no more than 14 days ahead.
+
+The pipeline keeps the bundle private and applies `migration.yaml` first. It
+waits for the migration Job to complete successfully before applying
+`rollout.yaml`.
+
 ## Workloads
 
 | Object | Name | Identity |
@@ -256,7 +270,7 @@ and per deployment:
 
 | Setting | Requirement |
 | --- | --- |
-| `REMOTE_UTC_ERROR_BOUND_MS` | Verified bound, whole milliseconds in 1..250, with its synchronization source. Preprod requires 100 ms. Production has no approved value yet. |
+| `REMOTE_UTC_ERROR_BOUND_MS` | Verified bound, whole milliseconds in 1..250, with its synchronization source. Preprod requires 100 ms. Production uses 200 ms. `clock-watch` measured a worst total error of 79.278 ms on the nodes that can run Remote, from 2026-12-18 to 2026-12-28 (2,841 samples, no gap). Review the bound if a reading exceeds 150 ms. The node synchronization source is not confirmed yet. |
 | `REMOTE_V1_EXPIRES_AT` | Issued for each deployment, never staged in the overlays. Startup refuses a past value or one more than 14 days ahead. |
 | `REMOTE_OWNER_USER_ID`, `REMOTE_AUTH_ALLOWED_USER_IDS` | Real owner subject of the tier identity provider; both name the same owner. |
 | `REMOTE_PINNED_NODE_ID`, Secret `remote-pinned-node` | Real workstation id and its Ed25519 public key in PEM. |
