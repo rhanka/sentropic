@@ -53,6 +53,7 @@
   - `api/drizzle/*.sql`, `.github/workflows/**`
 - **Exception process**:
   - [x] BR02-EX7. The owner requested the approved list gesture after a stop lifted elsewhere. Keep the stop protocol and assertions intact. Revert the test change with this exception to roll back.
+  - [x] Check stable conversation parts across reconnects and the approved session names and tool marks.
   - [x] BR02-EX6. Two added exports require a minor chat-ui release. Align both locks, archive checks and version tests. Qualify the tarball returned by the guarded pack. Revert these metadata and CI changes together.
   - [x] BR02-EX5. Merge Pages #1388 at 345b20ec97 and retain Remote's approved Svelte shell. Preserve both header behaviours and lock trees. Check the full delta against ac501503f8 and the Remote delta against the Pages parent. Revert the merge as a unit to roll back.
   - [x] BR02-EX4. Integrate the approved answer head fcb4f3fb20 with its unchanged broker, dependencies and tests. Check C2 against that parent. Preserve the Svelte host and guard late answers. Roll back the merge as a unit.
