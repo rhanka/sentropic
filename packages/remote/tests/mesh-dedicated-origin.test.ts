@@ -324,3 +324,137 @@ test('a HEAD probe of the root leaves the connection usable, as its own root doe
     assert.equal(received.match(/^HTTP\/1\.1 302 /gmu)?.length, 2, `${name}: ${received}`);
   }
 });
+
+
+const liveCredential = (path: string) => path.endsWith('_KEY') ? Buffer.alloc(32, 7).toString('base64')
+  : path.endsWith('_SECRET') ? 'test-secret' : 'postgres://test@127.0.0.1:1/test';
+
+test('only qualification standalone accepts test dependencies', t => {
+  const { config, deps } = fixture(t);
+  for (const profile of ['production', 'enterprise'] as const) {
+    const options = { ...config, base: { ...config.base, profile } };
+    assert.throws(() => createMondayRemoteRuntime(options, deps), /qualification/);
+    assert.throws(() => createMondayRemoteRuntime(options, { useLiveAuth: true, clock: deps.clock }), /qualification/);
+  }
+  const runtime = meshRuntime();
+  assert.throws(() => createRemoteService(config, { ...deps, runtime }), /unsupported/i);
+  assert.throws(() => createRemoteModule(config, { runtime: undefined! }), /requires/);
+});
+
+test('late credential and profile checks precede pools, failed mounting rolls back all resources', async t => {
+  const { config } = fixture(t);
+  const pools = t.mock.method(pg.Pool.prototype, 'on');
+  const ended = t.mock.method(pg.Pool.prototype, 'end');
+  const sockets = t.mock.method(WebSocketServer.prototype, 'close');
+  assert.throws(() => createRemoteService(config, {
+    runtime: meshRuntime(), readCredential: path => path.endsWith('NONCE_KEY') ? 'invalid' : liveCredential(path),
+  }), /REMOTE_REFRESH_NONCE_KEY_REF/);
+  const clientProfilePath = join(config.uiDistDir, 'bad.json');
+  writeFileSync(clientProfilePath, 'sensitive invalid profile');
+  assert.throws(() => createRemoteService({ ...config, clientProfilePath }, { runtime: meshRuntime(), readCredential: liveCredential }),
+    /^Error: Invalid Remote profile input$/);
+  assert.equal(pools.mock.callCount(), 0);
+  const failure = { ...config, get uiDistDir(): string { throw Error('mount failed'); } };
+  assert.throws(() => createRemoteService(failure, { runtime: meshRuntime(), readCredential: liveCredential }), /mount failed/);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(ended.mock.callCount(), 7);
+  assert.equal(sockets.mock.callCount(), 2);
+});
+
+test('host binds scoped authority first and drains both upgrade routes and HTTP before admission', async t => {
+  const { config } = fixture(t);
+  const receipts: string[] = [];
+  const runtime = meshRuntime(receipts);
+  const queries = t.mock.method(pg.Pool.prototype, 'query', async () => { throw Error('offline'); });
+  const service = createRemoteModule({ ...config, v1ExpiresAtMs: Date.now() + 60_000 },
+    { runtime, readCredential: liveCredential, log() {} });
+  t.after(() => service.close());
+  assert.equal(service.state(), 'unavailable');
+  const scoped = { context: service.authority.context, receipts: runtime.receiptPort, generationId };
+  const namespaces = [{ ...service.module, createRouter: () => service.module.createRouter(scoped),
+    createUpgrade: () => service.module.createUpgrade!(scoped) }];
+  const mounts = { '/apps': '/' };
+  const view = createClusterMeshPlugin({ runtime, namespaces, mounts });
+  const bridge = createClusterMeshUpgradeBridge({ namespaces, mounts, ...scoped });
+  const server = createServer(getRequestListener(view.fetch, { overrideGlobalObjects: false }));
+  server.on('upgrade', bridge.handle);
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const port = (server.address() as { port: number }).port;
+  assert.equal((await observe(port, probes[0])).status, 503);
+  assert.deepEqual(receipts, []);
+  const abandoned = createRemoteModule(config, { runtime, readCredential: liveCredential });
+  await abandoned.close();
+  abandoned.activate();
+  assert.equal(queries.mock.callCount(), 0);
+  service.activate();
+  const started = queries.mock.callCount();
+  service.activate();
+  assert.equal(queries.mock.callCount(), started);
+  assert.equal(service.state(), 'locked');
+  await observe(port, probes[0]);
+  assert.deepEqual(receipts, [generationId]);
+  assert.ok(queries.mock.callCount() > 0);
+  const trunk = new WebSocket('ws://127.0.0.1:' + port + '/trunk/v1');
+  let handshakes = 0;
+  trunk.on('upgrade', () => { handshakes++; });
+  await new Promise<void>((resolve, reject) => {
+    trunk.once('error', reject);
+    trunk.once('open', resolve);
+  });
+  trunk.terminate();
+  assert.equal(handshakes, 1);
+  assert.equal(service.stop(), undefined);
+  assert.equal(service.state(), 'unavailable');
+  assert.equal((await observe(port, probes[0])).status, 503);
+  for (const route of ['/ws/v1', '/trunk/v1']) {
+    const peer = new WebSocket('ws://127.0.0.1:' + port + route);
+    await new Promise<void>((resolve, reject) => {
+      peer.once('error', reject);
+      peer.once('unexpected-response', (_, response) => {
+        response.resume();
+        assert.equal(response.statusCode, 503);
+        resolve();
+      });
+    });
+  }
+  assert.deepEqual(receipts, [generationId, generationId]);
+  assert.equal(service.close(), service.close());
+  await service.close();
+  assert.ok(server.listening);
+});
+
+test('credential failures cannot disclose reader diagnostics', t => {
+  const { config } = fixture(t);
+  assert.throws(() => createRemoteModule(config, {
+    runtime: meshRuntime(),
+    readCredential() { throw new Error('sensitive-test-value'); },
+  }), /^Error: Remote credential unavailable: \/run\/remote\/credentials\/REMOTE_AUDIT_DB_URL$/u);
+});
+
+test('import is inert and the standalone entry reports configuration failure without values', () => {
+  const env = { NODE_OPTIONS: process.env.NODE_OPTIONS, REMOTE_OWNER_USER_ID: 'sensitive value' };
+  const imported = spawnSync(process.execPath, ['--input-type=module', '-e', `
+    import assert from 'node:assert/strict';
+    import { Server } from 'node:net';
+    Server.prototype.listen = () => assert.fail('unexpected listener');
+    const fs = (await import('node:fs')).default;
+    const read = fs.readFileSync;
+    fs.readFileSync = (path, ...args) => {
+      assert.doesNotMatch(String(path), /step-up-schema[.]sql/);
+      return read(path, ...args);
+    };
+    (await import('node:module')).syncBuiltinESMExports();
+    const signals = () => ['SIGINT', 'SIGTERM'].map(name => process.listenerCount(name));
+    const before = signals();
+    await import('./src/main.ts');
+    assert.deepEqual(signals(), before);
+  `], { env, encoding: 'utf8' });
+  assert.equal(imported.status, 0, imported.stderr);
+  const cli = spawnSync(process.execPath, ['src/main.ts'], { env, encoding: 'utf8' });
+  assert.equal(cli.status, 1);
+  assert.match(cli.stderr, /Invalid Remote Monday configuration: REMOTE_OWNER_USER_ID/u);
+  assert.doesNotMatch(cli.stderr, /sensitive value/u);
+});
+
+
