@@ -9,6 +9,34 @@ import { workstation } from '../fixtures/live/peers.ts';
 import { menuReview } from '../fixtures/ui/tape.ts';
 import { words } from '../../src/ui/chat/words.ts';
 
+test('should centre enrolment and keep the whole fingerprint readable on a phone', async t => {
+  const { page, origin } = await liveBrowser(t);
+  const fingerprint = 'ABCD-EFGH-IJKL-MNOP-QRST-UVWX-YZ23-4567';
+  await page.route('**/api/v1/enrollment/view', route => route.fulfill({ json: {
+    deviceName: 'Office', publicOrigin: origin, fingerprint, usages: ['sessions.observe', 'sessions.operate'],
+  } }));
+  await page.goto(origin + '/enrolment/approve?ceremonyRef=fixture123');
+  const code = page.getByRole('textbox', { name: messages['enrol.code'].fr });
+  const card = page.getByRole('main').locator('section').first();
+  await code.waitFor();
+  await page.evaluate(() => document.fonts.ready);
+  for (const width of [1280, 390]) {
+    await page.setViewportSize({ width, height: 820 });
+    const box = (await card.boundingBox())!;
+    const header = (await page.locator('header').boundingBox())!;
+    assert.ok(Math.abs(box.x + box.width / 2 - width / 2) <= 1);
+    assert.ok(Math.abs(box.y + box.height / 2 - (820 + header.height) / 2) <= 1);
+    assert.ok(box.x >= 12 && box.width >= 280 && box.width <= 544);
+    assert.equal(await card.evaluate(el => getComputedStyle(el.parentElement!).borderLeftWidth), '0px');
+  }
+  await code.fill('ABCD234567');
+  await code.press('Enter');
+  const key = page.getByText(fingerprint, { exact: true });
+  await key.waitFor();
+  assert.ok(await key.evaluate(el => document.activeElement === el && el.scrollWidth <= el.clientWidth));
+  assert.ok(await card.evaluate(el => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().right < innerWidth));
+});
+
 // Both themes, including the conversation and the recovery controls.
 for (const [locale, lang, theme] of [
   ['fr-CA', 'fr', 'light'], ['en-US', 'en', 'light'], ['fr-CA', 'fr', 'dark'], ['en-US', 'en', 'dark'],

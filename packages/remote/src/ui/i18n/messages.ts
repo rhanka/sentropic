@@ -476,7 +476,7 @@ export const messages = {
 
   // Enrolment of a workstation
   'enrol.title': { en: 'Enroll this workstation', fr: 'Inscrire ce poste' },
-  'enrol.code': { en: '10-character code from h2a', fr: 'Code à 10 caractères affiché par h2a' },
+  'enrol.code': { en: '10-character code on your workstation', fr: 'Code à 10 caractères affiché sur ton poste' },
   'enrol.check': { en: 'Review request', fr: 'Examiner la demande' },
   'enrol.workstation': { en: 'Workstation', fr: 'Poste' },
   'enrol.site': { en: 'Site', fr: 'Site' },
@@ -484,8 +484,8 @@ export const messages = {
   'enrol.usages': { en: 'Permissions', fr: 'Autorisations' },
   'enrol.home': { en: 'Back to Remote', fr: 'Retour à Remote' },
   'enrol.review': {
-    en: 'Compare the fingerprint with your terminal. Approve Remote for this workstation only. It can view and control sessions you choose to share.',
-    fr: 'Compare l’empreinte avec celle du terminal. Autorise Remote pour ce poste uniquement. Il pourra voir et contrôler les sessions que tu choisis de partager.',
+    en: 'Compare the fingerprint with the one on your workstation. Approve Remote for this workstation only. It can view and control sessions you choose to share.',
+    fr: 'Compare l’empreinte avec celle affichée sur ton poste. Autorise Remote pour ce poste uniquement. Il pourra voir et contrôler les sessions que tu choisis de partager.',
   },
   'enrol.usage.sessions.observe': { en: 'view', fr: 'voir' },
   'enrol.usage.sessions.operate': { en: 'control', fr: 'contrôler' },
@@ -493,7 +493,7 @@ export const messages = {
   'enrol.approve': { en: 'Approve with passkey', fr: 'Approuver avec ta passkey' },
   'enrol.deny': { en: 'Deny with passkey', fr: 'Refuser avec ta passkey' },
   'enrol.waiting': { en: 'Complete authentication in the new tab.', fr: 'Termine l’authentification dans le nouvel onglet.' },
-  'enrol.invalid': { en: 'Check the code in your terminal and try again.', fr: 'Vérifie le code dans le terminal et réessaie.' },
+  'enrol.invalid': { en: 'Check the code on your workstation and try again.', fr: 'Vérifie le code sur ton poste et réessaie.' },
   'enrol.failed': { en: 'Request failed. Try again.', fr: 'Échec de la demande. Réessaie.' },
   'enrol.expired': { en: 'Request expired or unavailable. Start enrollment again.', fr: 'Demande expirée ou indisponible. Relance l’inscription.' },
   'enrol.approved': { en: 'Workstation enrolled.', fr: 'Poste inscrit.' },
