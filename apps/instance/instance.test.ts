@@ -1,14 +1,21 @@
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { connect, Server, Socket } from 'node:net';
-import { createServer } from 'node:http';
+import { Agent, createServer, request } from 'node:http';
 import { once } from 'node:events';
+import { channel } from 'node:diagnostics_channel';
 import { createHash, randomInt, randomUUID } from 'node:crypto';
 import type { Duplex } from 'node:stream';
 import { networkInterfaces } from 'node:os';
 import { Hono } from 'hono';
+import type { HttpBindings } from '@hono/node-server';
+import { ChatViews } from '../../packages/remote/src/chat/views.ts';
+import { mountChatCommands } from '../../packages/remote/src/server/chat-command-routes.ts';
+import { createRemoteMeshRouterFromHandler, createRemoteNodeHandler } from '../../packages/remote/src/server/mesh.ts';
+import { nodeToWebStream } from '../../packages/remote/src/server/stream-bridge.ts';
 import { parseConfig } from './config.ts';
 import { serve } from './host.ts';
+import { probePath } from './relay.ts';
 import { onSigterm } from './shutdown.ts';
 import type { Entry } from './registry.ts';
 
@@ -132,10 +139,635 @@ test('disjoint mounts share a host, shadowing and missing migrations fail', asyn
 
 const probe = (path: string) => fetch('http://127.0.0.1:' + host.health + path);
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+
+async function uploadHost(t: TestContext) {
+  const socketPath = '/tmp/' + randomUUID();
+  const calls: string[] = [];
+  const refused = Promise.withResolvers<void>();
+  const worker = createServer((req, res) => {
+    if (req.url === probePath) return res.writeHead(204).end();
+    calls.push(req.url!);
+    if (req.url === '/held') return res.write('held');
+    if (req.method === 'GET') return res.end('ok');
+    if (req.url === '/complete') return req.resume().once('end', () => res.end('ok'));
+    if (req.url === '/partial' || req.url === '/partial-chunked') {
+      res.writeHead(403, req.url === '/partial' ? { 'Content-Length': 30 } : { 'Transfer-Encoding': 'chunked' });
+      return res.write('partial', () => res.destroy());
+    }
+    res.once('finish', refused.resolve);
+    res.writeHead(403, { Connection: 'close', 'Content-Length': 7 }).end('refused');
+  });
+  await once(worker.listen(socketPath), 'listening');
+  t.after(() => { worker.close(); worker.closeAllConnections(); });
+  const local: Entry = { ...fake, namespace: '/apps', load: async () => async () => ({
+    state: () => 'serving', stop() {}, async close() {},
+    module: { enabled: true, namespace: '/apps', createRouter(authority) {
+      const router = createRemoteMeshRouterFromHandler(async () => assert.fail('unexpected admission'),
+        ['/deny'], { ...authority, generationId: authority.generationId! });
+      return router.post('/unread', c => {
+        // Remote can also refuse after creating its Fetch body, without consuming it.
+        nodeToWebStream((c.env as HttpBindings).incoming);
+        return c.text('refused', 403);
+      });
+    } }
+  }) };
+  const site = { ...second, mode: 'worker', limits: { ...slot.limits, connections: 1, bufferKiB: 32 } };
+  const modules = [{ ...slot, use: 'remote' }, site];
+  const config = parseConfig(JSON.stringify({ ...file, modules }), new Map<string, Entry>([
+    ['remote', local], ['fake', { ...fake, async worker() { throw Error('worker in host'); } }]
+  ]));
+  config.modules[1].relay!.socketPath = socketPath;
+  const app = await serve(config);
+  t.after(app.close);
+  return { app, calls, refused: refused.promise };
+}
+
+test('a streaming TCP proxy can finish writing after the worker refuses an upload', { timeout: 3000 }, async t => {
+  const { calls, refused } = await uploadHost(t);
+  const agent = new Agent({ keepAlive: true });
+  const proxy = createServer((req, res) => {
+    const out = request({ host: '127.0.0.1', port, agent, method: 'POST', path: '/upload',
+      headers: { Host: 'two.test', 'Content-Length': req.headers['content-length']! } });
+    // Delay reading the answer until the proxy has sent the remaining bytes.
+    out.on('socket', socket => socket.pause());
+    out.on('finish', () => out.socket!.resume());
+    out.on('response', reply => { res.writeHead(reply.statusCode!); reply.pipe(res); });
+    out.on('error', () => { if (!res.headersSent) res.writeHead(502).end(); });
+    req.pipe(out);
+  });
+  await once(proxy.listen(0, '127.0.0.1'), 'listening');
+  t.after(() => { agent.destroy(); proxy.close(); proxy.closeAllConnections(); });
+  const address = proxy.address();
+  assert.ok(address && typeof address !== 'string');
+  const size = 1024 * 1024;
+  const client = request({ host: '127.0.0.1', port: address.port, method: 'POST', headers: { 'Content-Length': size } });
+  const response = once(client, 'response');
+  client.write('x');
+  await refused;
+  await sleep(10);
+  client.end(Buffer.alloc(size - 1));
+  const [reply] = await response;
+  let body = '';
+  for await (const chunk of reply) body += chunk;
+  assert.equal(reply.statusCode, 403);
+  assert.equal(body, 'refused');
+  assert.deepEqual(calls, ['/upload']);
+});
+
+test('early refusals close after the upload, without holding a slot or accepting another request', { timeout: 3000 }, async t => {
+  const { calls } = await uploadHost(t);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const [name, path, status] of [
+    ['two.test', '/upload', 403], ['one.test', '/deny', 403], ['two.test', probePath, 404],
+    ['two.test', '/invalid', 400], ['unknown.test', '/', 421], ['two.test', '/busy', 503]
+  ] as const) {
+    if (status === 503) {
+      const held = connect(port, '127.0.0.1');
+      t.after(() => { held.destroy(); });
+      held.write('GET /held HTTP/1.1\r\nHost: two.test\r\n\r\n');
+      await once(held, 'data');
+    }
+    const socket = connect(port, '127.0.0.1');
+    t.after(() => { socket.destroy(); });
+    const ended = once(socket, 'end');
+    const connection = status === 400 ? 'Host' : 'keep-alive';
+    socket.write(`POST ${path} HTTP/1.1\r\nHost: ${name}\r\nConnection: ${connection}\r\nContent-Length: 2\r\n\r\nx`);
+    let reply = '';
+    socket.on('data', chunk => { reply += chunk; });
+    await once(socket, 'data');
+    if (status !== 503) assert.match(await wire('two.test', '/next'), /^HTTP\/1.1 200/);
+    else assert.equal((await probe('/readyz')).status, 200);
+    assert.equal(socket.readableEnded, false);
+    socket.write('yGET /unwanted HTTP/1.1\r\nHost: two.test\r\n\r\n');
+    await ended;
+    assert.ok(reply.startsWith('HTTP/1.1 ' + status));
+    assert.match(reply, /connection: close/i);
+    if (name === 'one.test') assert.match(reply, /authority_refused/);
+    assert.equal(reply.split('HTTP/1.1').length, 2);
+  }
+  assert.deepEqual(calls, ['/upload', ...Array(5).fill('/next'), '/held']);
+});
+
+test('a trickling upload cannot extend the deadline or delay SIGTERM', { timeout: 2000 }, async t => {
+  const { app } = await uploadHost(t);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  async function open() {
+    const socket = connect(port, '127.0.0.1');
+    t.after(() => { socket.destroy(); });
+    socket.write('POST /upload HTTP/1.1\r\nHost: two.test\r\nTransfer-Encoding: chunked\r\n\r\n1\r\nx\r\n');
+    const [reply] = await once(socket, 'data');
+    assert.match(reply.toString(), /^HTTP\/1.1 403/);
+    return socket;
+  }
+  const first = await open();
+  const ended = once(first, 'end');
+  t.mock.timers.tick(499);
+  first.write('1\r\ny\r\n');
+  assert.match(await wire('two.test'), /^HTTP\/1.1 200/);
+  assert.equal(first.readableEnded, false);
+  t.mock.timers.tick(1);
+  await ended;
+  const abandoned = await open();
+  let extra = '';
+  abandoned.on('data', chunk => { extra += chunk; });
+  abandoned.end();
+  await once(abandoned, 'end');
+  assert.doesNotMatch(extra, /HTTP\/1\.1/);
+  const second = await open();
+  const stopped = once(second, 'end');
+  t.after(onSigterm(app.close));
+  process.emit('SIGTERM');
+  await Promise.all([app.close(), stopped]);
+});
+
+test('discard drains an unread Remote stream', { timeout: 3000 }, async t => {
+  await uploadHost(t);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const remote = await unfinished(t, '/unread', 'Content-Length: 1048577', 'x', 'one.test');
+  assert.match(remote.reply, /^HTTP\/1.1 403/);
+  const ended = once(remote.socket, 'end');
+  remote.socket.write(Buffer.alloc(1024 * 1024));
+  await ended;
+});
+
+function onResponseFinish(t: TestContext, watch: (socket: Socket, status: number) => void) {
+  const finishes = channel('http.server.response.finish');
+  const observe = (event: unknown) => {
+    const { socket, response } = event as { socket: Socket; response: HttpBindings['outgoing'] };
+    watch(socket, response.statusCode);
+  };
+  finishes.subscribe(observe);
+  t.after(() => { finishes.unsubscribe(observe); });
+}
+
+for (const [status, chunked, mib] of [
+  [403, false, 64], [403, true, 64], [421, false, 2], [400, false, 2], [404, false, 2], [404, true, 2]
+] as const) {
+  test(`${status} has a ${mib} MiB wire budget for a ${chunked ? 'chunked' : 'fixed'} upload`, async t => {
+    await uploadHost(t);
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    let peer: Socket;
+    onResponseFinish(t, socket => { if (socket.localPort === port) peer = socket; });
+    const block = Buffer.alloc(64 * 1024);
+    if (chunked) {
+      // 65,528 bytes of payload and eight of chunk framing in each 64 KiB.
+      block.write('fff8\r\n');
+      block.write('\r\n', block.length - 2);
+    }
+    const path = status === 404 ? probePath : '/unread';
+    const name = status === 421 ? 'unknown.test' : status === 403 ? 'one.test' : 'two.test';
+    const headers = chunked ? 'Transfer-Encoding: chunked' : 'Content-Length: 100000000';
+    const upload = await unfinished(t, path, headers + (status === 400 ? '\r\nConnection: Host' : ''),
+      chunked ? '1\r\nx\r\n' : 'x', name);
+    const { socket } = upload;
+    assert.ok(upload.reply.startsWith('HTTP/1.1 ' + status));
+    const server = peer!;
+    const limit = mib * 1024 * 1024;
+    const threshold = server.bytesRead + limit;
+    for (let sent = 0; sent < limit - block.length; sent += block.length) {
+      if (!socket.write(block)) await once(socket, 'drain');
+    }
+    assert.equal(socket.readableEnded, false);
+    socket.write(block.subarray(0, -1));
+    while (server.bytesRead < threshold - 1 && !server.destroyed) await once(server, 'data');
+    assert.equal(server.bytesRead, threshold - 1);
+    assert.equal(server.destroyed, false);
+    const closed = new Promise<void>(resolve => socket.once('close', () => resolve()));
+    socket.on('error', (error: NodeJS.ErrnoException) => assert.ok(['EPIPE', 'ECONNRESET'].includes(error.code!)));
+    const crossing = once(server, 'data');
+    socket.write(block.subarray(-1));
+    await crossing;
+    assert.equal(server.bytesRead, threshold);
+    assert.ok(server.destroyed, 'connection still open at the wire limit');
+    await closed;
+  });
+}
+
+test('completed uploads reuse the connection and a truncated refusal stays incomplete', { timeout: 2000 }, async t => {
+  await uploadHost(t);
+  const agent = new Agent({ keepAlive: true, maxSockets: 1 });
+  t.after(() => agent.destroy());
+  const options = { host: '127.0.0.1', port, agent, method: 'POST', headers: { Host: 'two.test', 'Content-Length': 4 } };
+  for (const reused of [false, true]) {
+    const client = request({ ...options, path: '/complete' });
+    client.end('body');
+    const [reply] = await once(client, 'response');
+    reply.resume();
+    await once(reply, 'end');
+    assert.equal(reply.statusCode, 200);
+    assert.equal(client.reusedSocket, reused);
+  }
+  for (const path of ['/partial', '/partial-chunked']) {
+    const client = request({ ...options, path });
+    client.write('x');
+    const [reply] = await once(client, 'response');
+    assert.equal(reply.statusCode, 403);
+    reply.resume();
+    await assert.rejects(once(reply, 'end'), { code: 'ECONNRESET' });
+    assert.equal(reply.complete, false);
+  }
+});
+
 function pair(entry: Entry) {
   return parseConfig(JSON.stringify({ ...file, modules: [slot, { ...second, use: 'other' }] }),
     new Map(registry).set('other', entry));
 }
+
+async function localHost(t: TestContext, router: Hono) {
+  const app = await serve(pair({ ...fake, load: async () => async () => ({
+    state: () => 'serving', stop() {}, async close() {},
+    module: { namespace: '/chat', enabled: true, createRouter: () => router }
+  }) }));
+  t.after(app.close);
+  return app;
+}
+
+async function unfinished(t: TestContext, path: string, headers = 'Content-Length: 2', body = 'x', name = 'two.test', method = 'POST') {
+  const socket = connect(port, '127.0.0.1');
+  t.after(() => { socket.destroy(); });
+  let reply = '';
+  const head = Promise.withResolvers<void>();
+  socket.on('data', chunk => {
+    reply += chunk;
+    if (reply.includes('\r\n\r\n')) head.resolve();
+  });
+  const closed = () => head.reject(Error('closed before response headers'));
+  socket.once('close', closed);
+  socket.once('error', head.reject);
+  socket.write(`${method} ${path} HTTP/1.1\r\nHost: ${name}\r\n${headers}\r\n\r\n${body}`);
+  await head.promise;
+  socket.off('close', closed);
+  socket.off('error', head.reject);
+  return { socket, get reply() { return reply; } };
+}
+
+for (const status of [200, 302]) {
+  test(`an early ${status} keeps its promised connection for the next request`, async t => {
+    await localHost(t, new Hono().post('/redirect', c => c.redirect('/x')));
+    const agent = new Agent({ keepAlive: true, maxSockets: 1 });
+    t.after(() => agent.destroy());
+    const options = { host: '127.0.0.1', port, agent };
+    const client = request({ ...options, method: 'POST', path: status === 200 ? '/api/v1/kill' : '/redirect',
+      headers: { Host: status === 200 ? 'one.test' : 'two.test', 'Content-Length': 2 } });
+    client.write('x');
+    const [reply] = await once(client, 'response');
+    reply.resume();
+    await once(reply, 'end');
+    assert.equal(reply.statusCode, status);
+    assert.equal(reply.headers.connection, 'keep-alive');
+    client.end('y');
+    await once(client, 'close');
+    const next = request({ ...options, path: '/x', headers: { Host: 'one.test' } });
+    next.end();
+    const [again] = await once(next, 'response');
+    again.resume();
+    await once(again, 'end');
+    assert.equal(again.statusCode, 200);
+    assert.ok(next.reusedSocket);
+  });
+}
+
+test('an early success with Connection: close uses the normal Node close', async t => {
+  await nativeHost(t, ({ outgoing }) => outgoing.writeHead(204, { Connection: 'close' }).end());
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const upload = await unfinished(t, '/');
+  assert.match(upload.reply, /^HTTP\/1.1 204/);
+  await wire('one.test');
+  assert.ok(upload.socket.readableEnded);
+});
+
+test('96 unfinished contract GETs leave room for a refused upload', async t => {
+  await uploadHost(t);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const contracts = [];
+  for (let i = 0; i < 96; i++) {
+    const contract = await unfinished(t, '/assets/instance-contract.json', 'Content-Length: 1000', 'x', 'two.test', 'GET');
+    assert.match(contract.reply, /^HTTP\/1.1 200/);
+    contracts.push(contract.socket);
+  }
+  const upload = await unfinished(t, '/upload');
+  assert.match(upload.reply, /^HTTP\/1.1 403/);
+  await wire('two.test');
+  t.mock.timers.tick(499);
+  assert.equal(upload.socket.readableEnded, false);
+  const ended = once(upload.socket, 'end');
+  t.mock.timers.tick(1);
+  await ended;
+  assert.ok(contracts.every(socket => !socket.readableEnded));
+  for (const socket of contracts) socket.end('x'.repeat(999));
+});
+
+test('Remote answers 413 after cancelling the reader of an oversized chunked chat message', async t => {
+  const origin = 'https://two.test';
+  const session = { siteSessionId: 'session', expiresAt: Date.now() + 60000, meshId: 'mesh', tenantId: 't', userId: 'u' };
+  const root = new Hono();
+  mountChatCommands(root, {
+    origin, views: new ChatViews(), verifyOwnerSession: async () => session,
+    resolveChatView: () => ({ ...session, nodeId: 'node', enrolmentRef: 'enrolled', sid: 'sid', generation: 'one',
+      incarnation: 'one', chatViewRef: 'view', channelId: 'a', connectionId: 'c', ch: 1 }),
+    submit: async () => assert.fail('oversized message submitted')
+  });
+  const handler = createRemoteNodeHandler(root, { origin });
+  let cancelled = false, incoming: HttpBindings['incoming'];
+  await localHost(t, createRemoteMeshRouterFromHandler(async (req, res) => {
+    incoming = req;
+    res.once('finish', () => { cancelled = req.destroyed && !req.complete && req.socket === null; });
+    await handler(req, res);
+  }, ['/api/v1/chat'], {
+    generationId: 'test', receipts: { async append() {} },
+    context: { verify: async input => ({ ...input,
+      principal: { principalId: 'u', kind: 'human', verifierId: 'test' },
+      workspace: { bindingId: 'b', workspaceId: 'w', revision: '1' },
+      scopes: ['remote.control'], policyRevision: '1', issuedAt: new Date().toISOString()
+    }) }
+  }));
+  const headers = ['Transfer-Encoding: chunked', 'Origin: ' + origin, 'Content-Type: application/json',
+    'X-Remote-View: view', 'X-Remote-Epoch: 1', 'X-Remote-Revision: 1', 'Idempotency-Key: message'];
+  const message = JSON.stringify({ content: 'x'.repeat(16_385) });
+  const upload = await unfinished(t, '/api/v1/chat/sessions/sid/messages', headers.join('\r\n'),
+    message.length.toString(16) + '\r\n' + message + '\r\n');
+  assert.match(upload.reply, /^HTTP\/1.1 413/);
+  assert.match(upload.reply, /Sentropic-Chat-Protocol: 1/i);
+  assert.ok(cancelled);
+  const ended = once(upload.socket, 'end');
+  // Further chunks cause the HTTP parser to pause again on the destroyed stream.
+  upload.socket.write('20000\r\n' + ' '.repeat(128 * 1024) + '\r\n0\r\n\r\n');
+  await ended;
+  assert.equal(incoming!.complete, true);
+  assert.match(upload.reply, /"reason":"too-large"/);
+  assert.match(await wire('one.test'), /^HTTP\/1.1 200/);
+});
+
+function nativeHost(t: TestContext, send: (bindings: HttpBindings) => unknown) {
+  return localHost(t, new Hono().post('*', async c => {
+    await send(c.env as HttpBindings);
+    return new Response(null, { headers: { 'x-hono-already-sent': 'true' } });
+  }));
+}
+
+for (const mode of ['keep-alive', 'Upgrade', 'tuple headers', 'retry', 'double', 'implicit write', 'implicit end']) {
+  test(`early refusal with ${mode} leaves the socket methods intact`, async t => {
+    let intact = false;
+    await nativeHost(t, ({ incoming: req, outgoing: res }) => {
+      const socket = req.socket, original = socket.destroySoon;
+      res.once('finish', () => { intact = socket.destroySoon === original; });
+      res.statusCode = 403;
+      if (mode === 'keep-alive') res.writeHead(403, { Connection: mode });
+      if (mode === 'Upgrade') res.writeHead(403, 'Forbidden', ['Connection', mode]);
+      if (mode === 'tuple headers') res.writeHead(403, [['Connection', 'keep-alive']]);
+      if (mode === 'retry') {
+        assert.throws(() => res.writeHead(42), { code: 'ERR_HTTP_INVALID_STATUS_CODE' });
+        res.writeHead(403);
+      }
+      if (mode === 'double') {
+        res.writeHead(403);
+        assert.throws(() => res.writeHead(500), { code: 'ERR_HTTP_HEADERS_SENT' });
+      }
+      if (mode === 'implicit write') res.write('early ');
+      res.end('refused');
+    });
+    const upload = await unfinished(t, '/');
+    assert.ok(intact, 'destroySoon changed after finish');
+    assert.match(upload.reply, /^HTTP\/1.1 403/);
+    assert.match(upload.reply, /connection: close/i);
+    const ended = once(upload.socket, 'end');
+    upload.socket.write('y');
+    await ended;
+    assert.match(upload.reply, /refused/);
+  });
+}
+
+test('a half-closed refusal schedules only one cleanup deadline', async t => {
+  await nativeHost(t, ({ outgoing }) => outgoing.writeHead(403).end());
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  // Node's mock clock needs an explicit delay for the adapter's setTimeout(fn).
+  const schedule = globalThis.setTimeout;
+  const scheduled = t.mock.method(globalThis, 'setTimeout',
+    (callback: () => void, ms = 1) => schedule(callback, ms));
+  const cleared = t.mock.method(globalThis, 'clearTimeout');
+  const upload = await unfinished(t, '/');
+  // The adapter can schedule its cleanup two timer turns after response close.
+  t.mock.timers.tick(1);
+  t.mock.timers.tick(1);
+  const ended = once(upload.socket, 'end');
+  upload.socket.end();
+  await ended;
+  await wire('one.test');
+  const deadlines = scheduled.mock.calls.filter(c => c.arguments[1] === 500);
+  assert.equal(deadlines.length, 1);
+  assert.ok(cleared.mock.calls.some(c => c.arguments[0] === deadlines[0].result));
+});
+
+test('unknown hosts and invalid requests cannot take any of the 96 drains from real refusals', async t => {
+  const { calls } = await uploadHost(t);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const premature: number[] = [];
+  onResponseFinish(t, (socket, status) => { if (socket.destroyed) premature.push(status); });
+  const strangers = [];
+  for (let i = 0; i < 96; i++) {
+    const upload = await unfinished(t, '/', 'Content-Length: 1000', 'x', 'unknown.test');
+    assert.match(upload.reply, /^HTTP\/1.1 421/);
+    strangers.push(upload.socket);
+  }
+  await wire('one.test');
+  assert.equal(strangers.filter(socket => !socket.readableEnded).length, 8);
+  const invalid = [];
+  for (let i = 0; i < 96; i++) {
+    const upload = i % 2 ? await unfinished(t, probePath) : await unfinished(t, '/', 'Content-Length: 2\r\nConnection: Host');
+    assert.ok(upload.reply.startsWith(i % 2 ? 'HTTP/1.1 404' : 'HTTP/1.1 400'));
+    invalid.push(upload.socket);
+  }
+  await wire('one.test');
+  assert.ok(strangers.every(socket => socket.readableEnded));
+  assert.ok(invalid.every(socket => !socket.readableEnded));
+  const uploads = [];
+  for (let i = 0; i < 97; i++) {
+    const upload = await unfinished(t, '/upload');
+    assert.match(upload.reply, /^HTTP\/1.1 403/);
+    uploads.push(upload.socket);
+  }
+  const overflow = uploads.pop()!;
+  await wire('one.test');
+  assert.ok(overflow.readableEnded);
+  t.mock.timers.tick(499);
+  assert.equal(calls.length, 97);
+  assert.equal(uploads.filter(socket => !socket.readableEnded).length, 96);
+  assert.ok(invalid.every(socket => socket.readableEnded));
+  const ends = uploads.map(socket => once(socket, 'end'));
+  t.mock.timers.tick(1);
+  await Promise.all(ends);
+  assert.deepEqual(premature, [], 'overflow destroyed before Node could finish the response');
+});
+
+test('expired 421 uploads release capacity before their socket close events', async t => {
+  const app = await serve(parse(file));
+  t.after(app.close);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const open = () => unfinished(t, '/', 'Content-Length: 2', 'x', 'unknown.test');
+  const previous = await Promise.all(Array.from({ length: 8 }, open));
+  // Expire all eight in the same event loop turn as the next request.
+  const starts = channel('http.server.request.start');
+  const expire = () => {
+    starts.unsubscribe(expire);
+    t.mock.timers.tick(500);
+  };
+  starts.subscribe(expire);
+  t.after(() => { starts.unsubscribe(expire); });
+  const next = await open();
+  assert.match(next.reply, /^HTTP\/1.1 421/);
+  await wire('one.test');
+  assert.ok(previous.every(upload => upload.socket.readableEnded));
+  assert.equal(next.socket.readableEnded, false);
+  const ended = once(next.socket, 'end');
+  next.socket.write('y');
+  await ended;
+});
+
+test('a refusal during shutdown leaves the close to Node', async t => {
+  const app = await nativeHost(t, ({ outgoing }) => {
+    void app.close();
+    outgoing.writeHead(403).end();
+  });
+  const premature: number[] = [];
+  onResponseFinish(t, (socket, status) => { if (socket.destroyed) premature.push(status); });
+  const upload = await unfinished(t, '/');
+  assert.match(upload.reply, /^HTTP\/1.1 403/);
+  await once(upload.socket, 'end');
+  assert.deepEqual(premature, []);
+});
+
+test('malformed chunk framing after a refusal does not append a 400', async t => {
+  await nativeHost(t, ({ outgoing }) => outgoing.writeHead(403).end());
+  const upload = await unfinished(t, '/', 'Transfer-Encoding: chunked', '1\r\nx\r\n');
+  const ended = once(upload.socket, 'end');
+  upload.socket.write('bad-chunk\r\n');
+  await ended;
+  assert.match(upload.reply, /^HTTP\/1.1 403/);
+  assert.equal(upload.reply.match(/HTTP\/1\.1/g)?.length, 1);
+  assert.match(await wire('one.test\r\nBad Header'), /^HTTP\/1.1 400/);
+  assert.match(await wire('one.test\r\nX-Large: ' + 'x'.repeat(18000)), /^HTTP\/1.1 431/);
+});
+
+test('an upgrade sent with the final upload byte cannot enter a module', async t => {
+  await nativeHost(t, ({ outgoing }) => outgoing.writeHead(403).end());
+  assert.equal(await wire('one.test', '/ws', 'Upgrade: websocket\r\n'), 'accepted hello');
+  const upload = await unfinished(t, '/');
+  const ended = once(upload.socket, 'end');
+  upload.socket.write('yGET /ws HTTP/1.1\r\nHost: one.test\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\nhello');
+  await ended;
+  assert.match(upload.reply, /^HTTP\/1.1 403/);
+  assert.doesNotMatch(upload.reply, /accepted|101 Switching/);
+});
+
+for (const expect of ['100-continue', 'unknown']) {
+  test(`Expect: ${expect} with the final upload byte cannot append a second response`, async t => {
+    const { calls } = await uploadHost(t);
+    // Node can also reply 400 for a missing Host before it checks Expect.
+    for (const host of ['Host: two.test\r\n', '']) {
+      const upload = await unfinished(t, '/upload');
+      assert.match(upload.reply, /^HTTP\/1.1 403/);
+      assert.match(upload.reply, /connection: close/i);
+      const ended = once(upload.socket, 'end');
+      upload.socket.write(`yPOST /next HTTP/1.1\r\n${host}Expect: ${expect}\r\nContent-Length: 5\r\n\r\n`);
+      await ended;
+      assert.deepEqual(upload.reply.match(/HTTP\/1\.1 \d+/g), ['HTTP/1.1 403']);
+    }
+    assert.deepEqual(calls, ['/upload', '/upload']);
+    const normal = await wire('two.test\r\nExpect: ' + expect, '/next');
+    assert.deepEqual(normal.match(/HTTP\/1\.1 \d+/g), expect === '100-continue'
+      ? ['HTTP/1.1 100', 'HTTP/1.1 200'] : ['HTTP/1.1 417']);
+  });
+}
+
+test('a leftover readable listener cannot stall an upload paused by backpressure', async t => {
+  let request: HttpBindings['incoming'];
+  await nativeHost(t, async ({ incoming, outgoing }) => {
+    request = incoming;
+    incoming.on('readable', () => {});
+    await once(incoming.socket, 'pause');
+    outgoing.writeHead(403).end();
+  });
+  const block = 'x'.repeat(512 * 1024);
+  const upload = await unfinished(t, '/', 'Content-Length: 1048576', block);
+  assert.equal(request!.readableFlowing, true);
+  const ended = once(upload.socket, 'end');
+  upload.socket.write(block);
+  await ended;
+  assert.equal(request!.complete, true);
+});
+
+test('a full-duplex echo keeps the connection when the body finishes before the response', async t => {
+  const app = await serve(parse(file));
+  t.after(app.close);
+  const agent = new Agent({ keepAlive: true, maxSockets: 1 });
+  t.after(() => agent.destroy());
+  const options = { agent, host: '127.0.0.1', port, headers: { Host: 'one.test' } };
+  const client = request({ ...options, method: 'POST', path: '/echo' });
+  const response = once(client, 'response');
+  client.write('first');
+  const [reply] = await response;
+  const [first] = await once(reply, 'data');
+  assert.equal(first.toString(), 'first');
+  const last = once(reply, 'data'), ended = once(reply, 'end');
+  client.end('last');
+  assert.equal((await last)[0].toString(), 'last');
+  await ended;
+  assert.equal(reply.headers.connection, 'keep-alive');
+  const next = request({ ...options, path: '/x' });
+  next.end();
+  const [again] = await once(next, 'response');
+  again.resume();
+  await once(again, 'end');
+  assert.ok(next.reusedSocket);
+});
+
+test('cleanup errors close just the refused connection', async t => {
+  await nativeHost(t, ({ incoming, outgoing }) => {
+    t.mock.method(incoming, 'unpipe', () => { throw Error('cannot detach'); });
+    outgoing.writeHead(403).end();
+  });
+  const upload = await unfinished(t, '/');
+  await once(upload.socket, 'end');
+  assert.match(upload.reply, /^HTTP\/1.1 403/);
+  assert.match(await wire('one.test'), /^HTTP\/1.1 200/);
+});
+
+test('cancellation before reading the body still drains the upload', async t => {
+  let req: HttpBindings['incoming'];
+  await nativeHost(t, ({ incoming, outgoing }) => {
+    req = incoming;
+    void nodeToWebStream(incoming).cancel().catch(() => {});
+    outgoing.writeHead(413).end();
+  });
+  const upload = await unfinished(t, '/');
+  const ended = once(upload.socket, 'end');
+  upload.socket.write('y');
+  await ended;
+  assert.match(upload.reply, /^HTTP\/1.1 413/);
+  assert.equal(req!.complete, true);
+});
+
+test('a failed resume after cancellation closes only that upload', async t => {
+  let failed = false;
+  await nativeHost(t, async ({ incoming, outgoing }) => {
+    const socket = incoming.socket;
+    const reader = nodeToWebStream(incoming).getReader();
+    await reader.read();
+    await reader.cancel().catch(() => {});
+    outgoing.once('finish', () => t.mock.method(socket, 'resume', () => {
+      failed = true;
+      throw Error('resume failed');
+    }));
+    outgoing.writeHead(413).end();
+  });
+  const upload = await unfinished(t, '/', 'Content-Length: 1000');
+  const ended = once(upload.socket, 'end');
+  upload.socket.write('y');
+  await ended;
+  assert.ok(failed);
+  assert.match(upload.reply, /^HTTP\/1.1 413/);
+  assert.match(await wire('one.test'), /^HTTP\/1.1 200/);
+});
 
 test('a started but unavailable module receives emergency stop and upgrades', async t => {
   const factory = await fake.load();
