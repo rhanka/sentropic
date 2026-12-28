@@ -11,6 +11,7 @@
   import Toolbar from './Toolbar.svelte';
   import Overlay from './Overlay.svelte';
   import Draft from './Draft.svelte';
+  import { submitTouch } from './submit-touch.ts';
 
   let { frame, origin, source, comments, author, canWrite, pageOnly, onReady, pageId, post, children, panelOpen, activeId = $bindable(), closePanel, rememberPin, startLegacyCapture }: {
     onReady: () => void;
@@ -42,13 +43,24 @@
   });
   const threads = $derived(groupCommentsIntoThreads(comments));
   const attached = $derived(threads.filter(row => row.anchor?.t === 'element' && row.sectionKey));
+  function wholePage(handle: number) {
+    const row = attached[handle];
+    const anchor = row?.anchor;
+    return anchor?.t === 'element' && anchor.v === source?.release && anchor.sel === ':scope' &&
+      !anchor.aid && !anchors.has(row.threadId);
+  }
   // Filter the very first watch, including when the companion never answers.
   // The block agent can resolve a fallback key before a selection is verified.
   const geometry = $derived.by(() => {
-    if (!source || !frame || source.getPhase() !== 'bound') return;
-    return geometrySource(source,{reveal:(index,fraction)=>port?.reveal(index,fraction)},frame,handle => {
+    if (!source || !frame) return;
+    return geometrySource(source,{
+      reveal:(index,fraction)=>port?.reveal(index,fraction),
+      revealPage:()=>port?.revealPage(),
+    },frame,handle => {
       const row = attached[handle];
-      return row && anchors.get(row.threadId);
+      const anchor = row && anchors.get(row.threadId);
+      if (wholePage(handle)) return 'page';
+      return source.getPhase() === 'bound' ? anchor : undefined;
     });
   });
   const enhanced = $derived(geometry?.source);
@@ -91,7 +103,9 @@
     },
     reveal: (id: string) => {
       const handle = attached.findIndex(row => row.threadId === id);
-      if (handle >= 0 && (handle < 128 || (enhanced && anchors.has(id)))) (enhanced ?? source)?.reveal(handle);
+      if (handle >= 0 && (handle < 128 || (enhanced && (anchors.has(id) || wholePage(handle))))) {
+        (enhanced ?? source)?.reveal(handle);
+      }
     },
   });
   setContext("pages-review", (key?: string) => {
@@ -103,7 +117,7 @@
   });
   $effect(() => {
     const base = source, node = frame, layer = geometry;
-    if (!base || !node || !layer) return;
+    if (!base || !node || !layer || base.getPhase() !== 'bound') return;
     const leave = () => { hover = undefined; };
     node.addEventListener('pointerleave',leave);
     const connection = selectionPort(node,origin,base.release,message => {
@@ -122,6 +136,7 @@
         if (limited) hover = undefined;
         layer.update(items,limited);
       } else if (canWrite && tool) {
+        if (pick && message.type !== 'pick') return;
         // A failed gesture says nothing about the index or existing pins.
         if (message.type === 'invalid' || message.type === 'limited') {
           hover = undefined;
@@ -141,7 +156,7 @@
     return () => {
       node.removeEventListener('pointerleave',leave);
       connection.close();
-      port = tool = pick = hover = undefined;
+      port = tool = hover = undefined;
       items = [];
       pending = true;
       limited = false;
@@ -152,10 +167,10 @@
       anchor.elements.map(ref=>({...ref,block:anchor.kind==='block'}))));
   });
   $effect(() => {
-    if (!canWrite || !panelOpen || !port) {
+    if (!canWrite || !panelOpen || pick && pick.anchor.context.version !== source?.release) {
       if (tool) port?.stop();
       tool = pick = hover = undefined;
-    } else if (!pick && !tool) {
+    } else if (port && !pick && !tool) {
       tool = 'block';
       invalid = false;
       port.arm(tool,$locale);
@@ -186,7 +201,8 @@
     }
   }
   async function submit(body: string) {
-    if (!canWrite || !pick || !source || source.getPhase() !== 'bound') throw new Error('Disconnected');
+    if (!canWrite || !pick || pick.anchor.context.version !== source?.release) throw new Error('Disconnected');
+    port?.stop();
     const draft = pick;
     const [selected] = draft.anchor.elements;
     const index = draft.choices.findIndex(ref => ref.role === selected.role && ref.path === selected.path);
@@ -203,7 +219,7 @@
   {/if}
 {/snippet}
 <!-- Reserve the pin gutter before measuring the very first selection too. -->
-<div class="reader-review" class:marked={threads.length > 0 || !!tool} class:choosing={!!pick}
+<div class="reader-review" use:submitTouch class:marked={threads.length > 0 || !!tool} class:choosing={!!pick}
   class:writable={canWrite} data-anchor-survey={anchors.size ? pending ? 'pending' : 'settled' : undefined}>
   {#if pageOnly && panelOpen}
     <Toolbar tool={undefined} loading={source?.getPhase() === 'idle'} {change} invalid={false} limited={false} drafting={false}/>
@@ -218,6 +234,6 @@
   {/if}
   {@render children(enhanced ?? source,overlay)}
   {#if pick && canWrite}
-    <Draft bind:this={editor} bind:pick items={draftItems} {author} {submit} {close}/>
+    <Draft bind:this={editor} bind:pick items={draftItems} {author} {submit} {close} lock={() => port?.stop()}/>
   {/if}
 </div>
