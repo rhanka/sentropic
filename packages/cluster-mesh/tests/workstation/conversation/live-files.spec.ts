@@ -477,20 +477,38 @@ describe('exclusive answer files', () => {
   });
 
   it('never replaces a back file created at the instant of retraction', async () => {
-    const { reader, receipt, path } = await offer();
+    const { reader, receipt, path, dir } = await offer();
     fault.move = to => { if (to.endsWith('.back')) writeFileSync(to, 'other', { flag: 'wx', mode: 0o600 }); };
     try {
       expect(receipt.check(true)).toBe('unproved');
       expect(readFileSync(path('back'), 'utf8')).toBe('other');
       expect(existsSync(path('answer'))).toBe(false);
-    } finally { fault.move = () => {}; await reader.close(); }
+    } finally { fault.move = () => {}; unlinkSync(path('back')); await reader.close(); }
+    expect(readdirSync(dir)).toEqual([]);
   });
 
-  it('honours a hook rename between linking the back file and unlinking the answer', async () => {
+  it.each(['taking', 'taken'])('honours a concurrent hook rename to .%s during retraction', async state => {
     const { reader, receipt, path, dir } = await offer();
-    fault.remove = name => { if (name.endsWith('.answer')) renameSync(name, path('taken')); };
-    try { expect(receipt.check(true)).toBe('taken'); }
+    fault.remove = name => { if (name.endsWith('.answer')) renameSync(name, path(state)); };
+    try {
+      if (state === 'taking') {
+        expect(receipt.check(true)).toBeNull();
+        renameSync(path('taking'), path('taken'));
+      }
+      expect(receipt.check(true)).toBe('taken');
+    }
     finally { fault.remove = () => {}; await reader.close(); }
+    expect(readdirSync(dir)).toEqual([]);
+  });
+
+  it.each(['taking', 'taken'])('requires confirmation after a claim (%s)', async state => {
+    const { reader, receipt, path, dir } = await offer();
+    try {
+      renameSync(path('answer'), path('taking'));
+      expect(receipt.check(false)).toBeNull();
+      if (state === 'taken') renameSync(path('taking'), path('taken'));
+      expect(receipt.check(true, true)).toBe(state === 'taken' ? 'taken' : 'unproved');
+    } finally { await reader.close(); }
     expect(readdirSync(dir)).toEqual([]);
   });
 
@@ -519,10 +537,13 @@ describe('exclusive answer files', () => {
     pair('new-wait', 'part', 'answer', false);
     pair('other-id', 'answer', 'unrelated');
     const keep = readdirSync(dir);
-    for (const from of ['part', 'back']) for (const to of ['answer', 'taken']) {
+    for (const from of ['part', 'back']) for (const to of ['answer', 'taking', 'taken']) {
       pair(from + '-' + to, from, to);
     }
-    try { await reader.renew(); } finally { await reader.close(); }
+    try {
+      await reader.renew();
+      await reader.renew();
+    } finally { await reader.close(); }
     expect(readdirSync(dir)).toEqual(keep);
   });
 });

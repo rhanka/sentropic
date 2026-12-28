@@ -246,7 +246,7 @@ export interface TerminalInputModule {
   ): Promise<ClaudeFinal | null>;
   /** Callback only checks admission. For effects pass input ID/text or alias/argsDigest. Rejection means uncertain. */
   withChatLease(ch: number, request: ChatLeaseRequest,
-    enqueue: ((lease: TerminalControlLease) => void) | { id: string; value: string }): Promise<boolean>;
+    enqueue: ((lease: TerminalControlLease, remainingMs: number) => void) | { id: string; value: string }): Promise<boolean>;
   attachChannel(attachment: TerminalInputChannelAttachment): void;
   onRecord(ch: number, record: TrunkTerminalRecord): void;
   onChannelClose(ch: number, reason: TerminalChannelCloseReason): void;
@@ -1989,7 +1989,12 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
         checkClockContinuity();
         if (!current() || !timely() || checkLocalControlGuard(sid, shareRevision) !== null) return false;
         if (await port.validateRemoteOperation?.(lease, operation, decision) !== true) return false;
-        if (typeof enqueue === "function") return handoff(() => { enqueue(lease); return true; });
+        if (typeof enqueue === "function") return handoff(() => {
+          const remainingMs = clock.remainingMs(deadline);
+          if (!Number.isFinite(remainingMs) || remainingMs <= 0) return false;
+          enqueue(lease, remainingMs);
+          return true;
+        });
         const control = port.chatControl?.bind(port);
         if (!control) return false;
         const ticket = await handoff(() => control(lease, command));
