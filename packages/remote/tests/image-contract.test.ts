@@ -42,18 +42,15 @@ test('Remote image carries the built browser shell and production dependencies o
   const [, build, dependencies, runtime] = stages();
   assert.deepEqual(only(build, /^COPY packages\/site-header/u), ['COPY packages/site-header/src /site-header/src']);
   // The shell is built from the committed lock, never copied from a host.
-  const { chatUiCandidate, chatUiSha256, siteDsSha256 } = JSON.parse(read('package.json')).config;
+  const { chatUiCandidate, chatUiSha256 } = JSON.parse(read('package.json')).config;
   assert.equal(chatUiCandidate, '1.5.0');
-  assert.equal(chatUiSha256, '069e15a9e0f19208f8d65f965e9b98a20ed9d2ea9ca478ec4194cea72f2a9858');
-  assert.equal(siteDsSha256, 'b975db9c6b7faa2d465c287274712f4f3151fbfe51b0d2fd370a4200408920de');
+  assert.equal(chatUiSha256, 'c964432cdb3a7afe29bfa73375a23da072b5b81644f778715bab0f6df2ad84e7');
   const page = 'sentropic-chat-ui-' + chatUiCandidate + '.tgz';
-  assert.deepEqual(only(build, /^COPY --from=/iu), [`COPY --from=candidates /page/${page} /page/site-ds.tgz /candidates/page/`]);
+  assert.deepEqual(only(build, /^COPY --from=/iu), [`COPY --from=candidates /page/${page} /candidates/page/`]);
   assert.deepEqual(only(build, /^RUN\b/iu), [
     'RUN npm ci --ignore-scripts --no-audit --no-fund ' +
       `&& node -p "require('./package.json').config.chatUiSha256 + '  /candidates/page/${page}'" | sha256sum -c - ` +
-      `&& node -p "require('./package.json').config.siteDsSha256 + '  /candidates/page/site-ds.tgz'" | sha256sum -c - ` +
-      '&& mkdir -p node_modules/@sentropic/chat-ui node_modules/@sentropic/pane-design-system-svelte ' +
-      '&& tar -xzf /candidates/page/site-ds.tgz -C node_modules/@sentropic/pane-design-system-svelte ' +
+      '&& mkdir -p node_modules/@sentropic/chat-ui ' +
       `&& tar -xzf /candidates/page/${page} -C node_modules/@sentropic/chat-ui --strip-components=1 && node build.mjs`,
   ]);
   assert.deepEqual(only(dependencies, /^ENV\b/iu), ['ENV npm_config_omit=dev npm_config_ignore_scripts=true npm_config_replace_registry_host=never']);
@@ -129,10 +126,10 @@ test('Remote package lock agrees with the manifest and pins package integrity', 
         assert.equal(lock.packages['node_modules/' + name].version, '0.19.2');
       } else if (name === '@sentropic/pane-design-system-svelte') {
         // The optional Cluster Mesh peer keeps its own 0.34 range. The page has a direct, exact alias.
-        assert.equal(version, 'npm:@sentropic/design-system-svelte@0.75.1');
+        assert.equal(version, 'npm:@sentropic/design-system-svelte@0.75.2');
         const pane = lock.packages['node_modules/' + name];
         assert.equal(pane.name, '@sentropic/design-system-svelte');
-        assert.equal(pane.version, '0.75.1');
+        assert.equal(pane.version, '0.75.2');
       } else assert.equal(lock.packages['node_modules/' + name]?.version, version, name);
     }
   }

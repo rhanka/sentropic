@@ -1,4 +1,5 @@
 # Allowlist of the Remote image context (repository root).
+# The lock supplies the design system. The separate candidates context supplies Chat UI.
 *
 !package-lock.json
 !scripts/ci/locked-consumer.mjs
