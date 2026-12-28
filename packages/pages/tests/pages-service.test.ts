@@ -105,3 +105,130 @@ test('two services isolate hosts, storage, readiness and shutdown', async (t) =>
   assert.equal(env.S3_WRITER_SECRET_KEY, 'writer-test-secret');
 });
 
+test('concurrent and subsequent close calls wait for the same in-flight request', async (t) => {
+  const s3 = storage();
+  let entered!: () => void, release!: () => void;
+  const started = new Promise<void>(resolve => { entered = resolve; });
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const service = createPagesService(parsePagesOptions(env), { s3Fetch: async (input, init) => {
+    entered();
+    await gate;
+    return s3(input, init);
+  } });
+  t.after(release);
+  const call = await listen(t, service.handler);
+  const response = call('/readyz');
+  await Promise.race([started, response.then(() => assert.fail('probe did not reach storage'))]);
+  service.stop();
+  assert.equal(await service.ready(), false);
+  const refused = await call('/healthz');
+  assert.equal(refused.status, 503);
+  assert.deepEqual(JSON.parse(refused.body), { code: 'storage_unavailable' });
+  assert.equal(refused.headers.connection, 'close');
+  assert.equal(refused.headers['cache-control'], 'no-store');
+  assert.equal(refused.headers['referrer-policy'], 'no-referrer');
+  assert.equal(refused.headers['x-content-type-options'], 'nosniff');
+  assert.match(String(refused.headers['permissions-policy']), /publickey-credentials-get/);
+  assert.ok(refused.headers['content-security-policy']);
+  assert.equal((await call('/', { host: 'unknown.test' })).status, 404);
+  const closing = service.close();
+  assert.equal(service.close(), closing);
+  let closed = false;
+  void closing.then(() => { closed = true; });
+  const raw = await call('/_reader/nonce', { host: randomUUID() + '.' + rawBase });
+  assert.equal(raw.status, 503);
+  assert.equal(raw.headers.vary, 'Service-Worker, Sec-Fetch-Dest');
+  assert.ok(String(raw.headers['content-security-policy']).endsWith('frame-ancestors ' + site));
+  assert.equal(raw.headers['set-cookie'], undefined);
+  assert.equal((await call('/readyz')).status, 503);
+  assert.equal(closed, false);
+  release();
+  assert.equal((await response).status, 200);
+  await closing;
+  assert.equal(service.close(), closing);
+  assert.equal(s3.requests.length, 1);
+});
+
+async function mesh(t: TestContext, issuer = env.OIDC_ISSUER, mode = 'legacy') {
+  const pages = createPagesModule(parsePagesOptions({ ...env, OIDC_ISSUER: issuer, PAGES_ARTIFACTS: mode }), { s3Fetch: storage() });
+  t.after(() => pages.close());
+  const runtime = createClusterMeshRuntime({
+    generationId: 'pages-test', config: { capacity: { poolSize: 1 } },
+    context: { async verify() { throw new Error('unexpected verification'); } },
+    registration: { async authorize() { return { ok: false, reason: 'missing_registration' } as const; } },
+    receipts: { async append() {} },
+  });
+  const plugin = createClusterMeshPlugin({ runtime, namespaces: [pages.namespace], mounts: pages.mounts });
+  return listen(t, getRequestListener(plugin.fetch));
+}
+
+test('the root mesh mount passes native site and UUID requests through unchanged', async (t) => {
+  const call = await mesh(t);
+  assert.equal((await call('/healthz')).body, '{"status":"ok"}');
+  assert.equal((await call('/pages/healthz')).status, 404);
+  assert.equal((await call('/healthz', { host: rawBase + ':443' })).status, 404);
+  const host = randomUUID() + '.' + rawBase;
+  const nonce = await call('/_reader/nonce', { host });
+  assert.match(nonce.headers['set-cookie']?.[0] ?? '', /^__Host-artifacts_nonce=/);
+  const raw = await call('/_reader/bridge', { host });
+  assert.equal(raw.status, 200);
+  assert.ok(String(raw.headers['content-security-policy']).endsWith('frame-ancestors ' + site));
+  assert.equal(raw.headers.vary, 'Service-Worker, Sec-Fetch-Dest');
+});
+
+test('mesh HEAD preserves the raw redirect, security headers and empty body', async (t) => {
+  const call = await mesh(t, env.OIDC_ISSUER, 'off');
+  const id = randomUUID();
+  const head = await call('/', { method: 'HEAD', host: id + '.' + rawBase });
+  assert.equal(head.status, 302);
+  assert.equal(head.headers.location, site + '/p/' + id);
+  assert.equal(head.headers.vary, 'Service-Worker, Sec-Fetch-Dest');
+  assert.equal(head.body, '');
+});
+
+test('mesh streams signed uploads, drains anonymous bodies and closes on 413', async (t) => {
+  const idp = await startFakeIdp(t, site);
+  const call = await mesh(t, idp.issuer);
+  const session = await signIn(call, idp.authorize);
+  const headers = { ...sameOrigin(site), Cookie: session };
+  const chunks = [Buffer.from(testHtml), Buffer.alloc(65536, 32), Buffer.from('<p>last chunk</p>')];
+  const published = await streamPublish(call.port, headers, chunks);
+  assert.equal(published.status, 201, published.body);
+  await readPublishedPage(call, session, JSON.parse(published.body).artifactId, {
+    expectedHtml: Buffer.concat(chunks).toString(), grantConsent: true, documentStatus: 403,
+  });
+  assert.equal((await streamPublish(call.port, sameOrigin(site), chunks)).status, 401);
+  const refused = await call('/upload/publish?title=Large', {
+    method: 'POST', headers: { ...headers, 'Content-Type': 'text/html', 'Content-Length': 64 * 1024 * 1024 + 1 },
+    body: Buffer.alloc(1024),
+  });
+  assert.equal(refused.status, 413);
+  assert.equal(refused.headers.connection, 'close');
+  assert.equal(JSON.parse(refused.body).code, 'body_too_large');
+});
+
+test('aborting a mesh upload releases the body reader and its large upload slot', { timeout: 10000 }, async (t) => {
+  const idp = await startFakeIdp(t, site);
+  const call = await mesh(t, idp.issuer);
+  const headers = { ...sameOrigin(site), Cookie: await signIn(call, idp.authorize) };
+  const received = once(call.server, 'request') as Promise<[IncomingMessage]>;
+  const req = request({ hostname: '127.0.0.1', port: call.port, path: '/upload/publish?title=Interrupted', method: 'POST',
+    headers: { ...headers, Host: rawBase, 'Content-Type': 'text/html', 'Content-Length': 2 * 1024 * 1024 } });
+  req.on('error', () => undefined);
+  t.after(() => { req.destroy(); });
+  req.write(testHtml);
+  const [incoming] = await received;
+  while (!incoming.listenerCount('readable') && !incoming.destroyed) await turn();
+  assert.equal(incoming.destroyed, false);
+  const closed = new Promise<void>(resolve => incoming.once('close', resolve));
+  const busy = await call('/upload/publish?title=Busy', { method: 'POST',
+    headers: { ...headers, 'Content-Type': 'text/html' }, body: Buffer.alloc(1024 * 1024 + 1, 32) });
+  assert.equal(busy.status, 503);
+  assert.equal(JSON.parse(busy.body).code, 'upload_busy');
+  req.destroy();
+  await closed;
+  assert.equal(incoming.aborted, true);
+  const next = await streamPublish(call.port, headers, [Buffer.from(testHtml), Buffer.alloc(1024 * 1024, 32)]);
+  assert.equal(next.status, 201, next.body);
+});
+
