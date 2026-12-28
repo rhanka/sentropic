@@ -1,8 +1,8 @@
 <script lang="ts">
   import { tick, setContext, type Snippet } from 'svelte';
-  import { encodeAnchor, groupCommentsIntoThreads, type CollaborationActor } from '@sentropic/design-system-review-core';
+  import { decodeAnchor, encodeAnchor, groupCommentsIntoThreads, tryEncodeAnchor, type CollaborationActor } from '@sentropic/design-system-review-core';
   import type { CommentLayerFrameSource } from '@sentropic/design-system-svelte';
-  import type { ReviewAnchor } from '../../../../core/src/review/anchor.ts';
+  import type { ElementRef, ReviewAnchor } from '../../../../core/src/review/anchor.ts';
   import type { ReaderRow, ReaderPost } from '../reader-comments.ts';
   import { locale, translate } from '../locale.ts';
   import { selectionPort, type Box, type Item, type Pick, type SelectionPort, type Tool } from './port.ts';
@@ -12,6 +12,7 @@
   import Overlay from './Overlay.svelte';
   import Draft from './Draft.svelte';
   import { submitTouch } from './submit-touch.ts';
+  import { createDraftStore, pageDraftKey, placeDraftKey, threadDraftKey } from './drafts.ts';
 
   let { frame, origin, source, comments, author, canWrite, pageOnly, onReady, pageId, post, children, panelOpen, activeId = $bindable(), closePanel, rememberPin, startLegacyCapture }: {
     onReady: () => void;
@@ -33,6 +34,27 @@
   let invalid = $state(false);
   let limited = $state(false);
   let openPage = $state<() => void>();
+  const drafts = createDraftStore();
+  let draftVersion = $state(0);
+  let pickKey = $state('');
+  let pickSerial = $state(0);
+  let replySending = $state(false);
+  let releaseFocusKey = $state<string>();
+  type ParkedDraft = { key: string; anchor: ReviewAnchor; box: Box; choices: ElementRef[]; keys: string[]; label: string };
+  let parked = $state.raw<ParkedDraft>();
+  let orphan = $state<{ key: string; label: string }>();
+  const orphaned = $derived.by(() => {
+    void draftVersion;
+    if (!orphan) return undefined;
+    const text = drafts.body(orphan.key);
+    return text ? { ...orphan, text } : undefined;
+  });
+  function stashPick() {
+    if (pick && drafts.has(pickKey)) {
+      parked = { key: pickKey, anchor: pick.anchor, box: pick.box, choices: pick.choices, keys: pick.keys,
+        label: describe(pick.anchor, $translate).slice(0, 140) };
+    }
+  }
   const pageLabel = $derived($translate('Page entière','Whole page'));
   const anchors = $derived.by(() => {
     const map = new Map<string, ReviewAnchor>();
@@ -82,7 +104,30 @@
       // The element codec resolves :scope without an aid to the publication root.
       const sectionKey = encodeAnchor({ t:'element', sel:':scope', v:source.release });
       await post({ body, sectionKey, target:{ kind:'artifact', id:pageId } });
+      drafts.clear(pageDraftKey(pageId, author.actorId));
+      draftVersion++;
     },
+    get pageDraftKey() { return pageDraftKey(pageId, author.actorId); },
+    threadDraftKey: (threadId: string) => threadDraftKey(pageId, author.actorId, threadId),
+    getDraftBody: (key: string) => { void draftVersion; return drafts.body(key); },
+    setDraft: (key: string, text: string) => { drafts.save(key, text); draftVersion++; },
+    clearDraft: (key: string) => { drafts.clear(key); draftVersion++; },
+    get orphanedDraft() { return orphaned; },
+    moveOrphanToPage: () => {
+      if (!orphan) return false;
+      const text = drafts.body(orphan.key);
+      const pageKey = pageDraftKey(pageId, author.actorId);
+      if (!text) { orphan = undefined; return false; }
+      if (drafts.has(pageKey)) return false;
+      drafts.save(pageKey, text);
+      drafts.clear(orphan.key);
+      orphan = undefined;
+      draftVersion++;
+      return true;
+    },
+    noteSending: (busy: boolean) => { replySending = busy; },
+    get focusKey() { return releaseFocusKey; },
+    clearFocus: () => { releaseFocusKey = undefined; },
     rememberPin: (pin: HTMLElement) => rememberPin(pin),
     label: (id: string) => {
       const anchor = anchors.get(id);
@@ -143,13 +188,16 @@
           invalid = true;
           return;
         }
-        if (message.type === 'cancel') closePanel();
+        if (message.type === 'cancel') { if (!replySending) closePanel(); }
         if (message.type === 'hover' && !selectedId) hover = { ...message.item, box: message.box };
-        if (message.type === 'pick') {
+        if (message.type === 'pick' && !replySending) {
           invalid = false;
           hover = undefined;
           activeId = null;
           pick = message;
+          pickKey = placeDraftKey(pageId, author.actorId, message.anchor);
+          pickSerial++;
+          if (orphan?.key === pickKey) orphan = undefined;
         }
       }
     });
@@ -167,7 +215,8 @@
       anchor.elements.map(ref=>({...ref,block:anchor.kind==='block'}))));
   });
   $effect(() => {
-    if (!canWrite || !panelOpen || pick && pick.anchor.context.version !== source?.release) {
+    if (!canWrite || !panelOpen || (pick && source && pick.anchor.context.version !== source.release)) {
+      stashPick();
       if (tool) port?.stop();
       tool = pick = hover = undefined;
     } else if (port && !pick && !tool) {
@@ -176,10 +225,42 @@
       port.arm(tool,$locale);
     }
   });
+  $effect(() => {
+    const saved = parked;
+    if (!saved || pick || !panelOpen) return;
+    const release = source?.release;
+    if (!release) return;
+    if (source.getPhase() === 'closed') {
+      parked = undefined;
+      orphan = { key: saved.key, label: saved.label };
+      return;
+    }
+    if (!port || source.getPhase() !== 'bound' || pending) return;
+    const anchor = { ...saved.anchor, context: { ...saved.anchor.context, version: release,
+      width: frame?.clientWidth || saved.anchor.context.width, height: frame?.clientHeight || saved.anchor.context.height } };
+    const fail = () => { parked = undefined; orphan = { key: saved.key, label: saved.label }; };
+    if (!locate(items, anchor)) return fail();
+    const keys: string[] = [];
+    for (const key of saved.keys) {
+      const decoded = decodeAnchor(key);
+      if (decoded?.t !== 'element') return fail();
+      const encoded = tryEncodeAnchor({ t: 'element', sel: decoded.sel, aid: decoded.aid, v: release });
+      if (!encoded.ok) return fail();
+      keys.push(encoded.sectionKey);
+    }
+    parked = undefined;
+    orphan = undefined;
+    pick = { anchor, box: saved.box, choices: saved.choices, keys };
+    pickKey = saved.key;
+    pickSerial++;
+    if (releaseFocusKey === saved.key) releaseFocusKey = undefined;
+  });
   export function drafting() { return !!pick; }
+  export function sendingReply() { return replySending; }
+  export function noteReleaseFocus(key: string | undefined) { if (key) releaseFocusKey = key; }
   export function retained(node: HTMLIFrameElement) { return port?.retained(node); }
   function change(next: Tool) {
-    if (!canWrite || pick) return;
+    if (!canWrite || pick || replySending) return;
     hover = undefined;
     invalid = false;
     activeId = null;
@@ -188,13 +269,14 @@
     frame?.focus();
   }
   function close() {
+    stashPick();
     port?.stop();
     tool = pick = hover = undefined;
     void tick().then(() => frame?.focus());
   }
   function keydown(event: KeyboardEvent) {
     if (!tool || event.defaultPrevented || (!pick && (event.target as Element)?.closest?.('.st-review-panel'))) return;
-    if (event.key === 'Escape') { event.preventDefault(); if (editor) editor.back(); else closePanel(); }
+    if (event.key === 'Escape') { event.preventDefault(); if (editor) editor.back(); else if (!replySending) closePanel(); }
     if (pick && event.altKey && ['ArrowUp','ArrowDown'].includes(event.key)) {
       event.preventDefault();
       editor?.step(event.key === 'ArrowUp' ? 1 : -1);
@@ -208,6 +290,8 @@
     const index = draft.choices.findIndex(ref => ref.role === selected.role && ref.path === selected.path);
     const sectionKey = draft.keys[Math.max(0,index)];
     await post({body,sectionKey,target:{kind:'artifact',id:pageId},reviewAnchor:draft.anchor});
+    drafts.clear(pickKey);
+    draftVersion++;
     if (draft === pick) close();
   }
 </script>
@@ -234,6 +318,10 @@
   {/if}
   {@render children(enhanced ?? source,overlay)}
   {#if pick && canWrite}
-    <Draft bind:this={editor} bind:pick items={draftItems} {author} {submit} {close} lock={() => port?.stop()}/>
+    {#key pickSerial}
+      <Draft bind:this={editor} bind:pick items={draftItems} {author} {submit} {close} lock={() => port?.stop()}
+        draftKey={pickKey} initialBody={drafts.body(pickKey)}
+        onDraftChange={(text) => { drafts.save(pickKey, text); draftVersion++; }}/>
+    {/key}
   {/if}
 </div>
