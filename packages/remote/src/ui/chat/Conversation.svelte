@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { flushSync, onMount } from 'svelte';
   import { ChatThread } from '@sentropic/design-system-svelte';
   import ChatTimeline from '@sentropic/chat-ui/components/ChatTimeline.svelte';
   import type { ChatTimelineItem } from '@sentropic/chat-ui/components/ChatTimeline.svelte';
@@ -63,7 +63,8 @@
             unsure = state.unsure && state.canAcquire;
             unavailable = state.refused || commands.blocked() === 'unavailable';
             refresh = () => { controls = controlState(parent.ownerDocument, commands, closed, hasStatus); };
-            refresh();
+            if (closed) flushSync(refresh);
+            else refresh();
           },
         };
       },

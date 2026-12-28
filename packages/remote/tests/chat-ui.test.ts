@@ -373,6 +373,18 @@ test('opt-out destroys visible text and the actionable view before late events',
   assert.ok(!f.root.querySelector('[aria-label="Terminal output"]'));
 });
 
+test('a not-opted-in exit immediately clears the held composer and ignores a late grant', async t => {
+  const f = await fixture(t);
+  f.edit('unsent draft');
+  f.socket.emit({ t: 'term.exit', ch: 2, sid: work.sid, reason: 'not-opted-in' });
+  assert.equal(f.input.value, '');
+  assert.ok(f.input.disabled);
+  f.socket.emit({ ...address, t: 'term.ctl.state', state: 'granted', epoch: 7 });
+  await f.paint();
+  assert.ok(f.input.disabled);
+  assert.equal(f.posts.length, 0);
+});
+
 test('changing the source revision fences a held controller until a fresh grant', async t => {
   const f = await fixture(t);
   f.grant();
