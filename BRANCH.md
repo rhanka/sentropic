@@ -1,6 +1,7 @@
 # Feature: Comment on published HTML in Pages
 
 ## Pages reader
+- [x] Move section key encoding to the reader, validate bounded targets there and cap the minified companion at the original 43,033 bytes.
 - [x] BR02-EX12. Integrate approved server 5611f3f5ee with compressed scripts before author code. Verify the server against that parent and revert the merge as a unit to roll back.
 - [ ] Check intercept first, then the 12-page matrix with the integrated server. Compare blocking bytes and first paint with 8ec1d27dc7.
 - [ ] Start the initial frame watch for comments, keep renewals independent and verify a stalled script, a late retry and whole-page posting.

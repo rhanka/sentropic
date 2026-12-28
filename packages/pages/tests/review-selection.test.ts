@@ -23,8 +23,8 @@ const anchor: ReviewAnchor = {
   container: { path:'#table', points }, elements:[{ ...cell, share:1, points }],
 };
 import { encodeAnchor, ReviewFrameHost } from '@sentropic/design-system-review-core';
-const key = (v:string,sel:string) => encodeAnchor({t:'element',v,sel});
-const pick = { type:'pick', serial:1, anchor, box, choices:[], keys:[key('v1','#table')] };
+const target = { t:'element' as const, v:'v1', sel:'#table' };
+const pick = { type:'pick', serial:1, anchor, box, choices:[], targets:[target] };
 const parse = (data: unknown, serial: number | null = 1) => parseSelection(JSON.stringify(data),'v1',serial,'rect',390,700);
 
 test('only the current frame, origin and challenge can receive a review port', () => {
@@ -87,14 +87,19 @@ test('the table edge yields to cell interiors and neighbouring text', async () =
 });
 
 test('only an armed, bounded selection from the active viewport can open a draft', () => {
-  assert.equal(parse(pick)?.type, 'pick');
+  const stable = { ...target, aid:'stable-id' };
+  const result = parse({ ...pick, choices:[cell,cell], targets:[target,stable] });
+  assert.ok(result?.type === 'pick');
+  assert.deepEqual(result.keys, [encodeAnchor(target),encodeAnchor(stable)]);
   assert.equal(parse(pick,null), undefined);
   assert.equal(parse(pick,2), undefined);
   for (const data of [
     { ...pick, near:[{ ...cell, box, html:'bad' }] }, { ...pick, near:[null] }, { ...pick, near:Array(65).fill({...cell,box}) },
     { ...pick, body:'untrusted' }, { ...pick, type:'submit' }, { ...pick, choices:[null] },
-    { ...pick, keys:[] }, { ...pick, keys:[null] }, { ...pick, keys:[key('v2','#table')] },
-    { ...pick, keys:[key('v1','unsafe *')] }, { ...pick, keys:[...pick.keys,...pick.keys] },
+    { ...pick, targets:[] }, { ...pick, targets:[null] }, { ...pick, targets:[{...target,v:'v2'}] },
+    { ...pick, targets:[{...target,sel:'unsafe *'}] }, { ...pick, targets:[target,target] },
+    { ...pick, targets:[{...target,t:'text'}] }, { ...pick, targets:[{...target,body:'untrusted'}] },
+    { ...pick, targets:[{...target,aid:123}] }, { ...pick, targets:[{...target,aid:'字'.repeat(512)}] },
     { ...pick, box:{ ...box, top:-30 } }, { ...pick, box:{ ...box, width:-1 } },
     { ...pick, box:{ ...box, left:390 } }, { ...pick, box:{ ...box, x:0 } },
     { ...pick, anchor:{ ...anchor, kind:'block' } },
