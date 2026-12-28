@@ -58,6 +58,7 @@ function hoverRef(item) {
 export function capture(options, send, signal, listen, indexed) {
   const {kind, version, theme, locale} = options
   const drawing = kind === 'rect' || kind === 'lasso'
+  const words = kind === 'text' ? new Intl.Segmenter(locale,{granularity:'word'}) : null
   const context = () => ({version,theme,width:innerWidth,height:innerHeight,zoom:devicePixelRatio * (visualViewport?.scale || 1)})
   let hover, depth = 0, keyboard = 0
   const point = event => [event.clientX, event.clientY]
@@ -119,7 +120,7 @@ export function capture(options, send, signal, listen, indexed) {
       elements:[{...brief(item),points:unit,share:1}]}
     commit(view,anchor, rect(item.box,view.origin), available.map(blockKey), available.map(brief))
   }
-  function pickArea(view, points, quote) {
+  async function pickArea(view, points, quote) {
     let shape
     try { shape = saveShape(view, quote ? 'text' : kind, points, context()) }
     catch (error) {
@@ -130,6 +131,13 @@ export function capture(options, send, signal, listen, indexed) {
     shape.elements = shape.elements.map(item => ({...item,...brief(item)}))
     if (quote) shape.quote = quote
     else {
+      // Paint the existing preview in its own task. The stroke and the hit
+      // list already belong to this gesture, independent of the idle survey.
+      await new Promise(resolve => setTimeout(resolve,0))
+      if (signal.aborted) return
+      if (view.root !== document.body || view.items.some(item => !item.node.isConnected)) {
+        return send({type:'invalid'})
+      }
       try { shape.image = thumbnail(view,points) } catch { return send({type:'invalid'}) }
     }
     const box = bounds(points.map(([left,top]) => ({left,top,width:0,height:0})))
@@ -229,7 +237,7 @@ export function capture(options, send, signal, listen, indexed) {
     stop(event)
     if (drawing) return
     const node = event.composedPath()[0]
-    const word = kind === 'text' && getSelection().isCollapsed ? selectWord(node,event,locale) : undefined
+    const word = words && getSelection().isCollapsed ? selectWord(node,event,words) : undefined
     if (!readText(word) && kind === 'block') {
       if (event.detail) pointer(event,true)
       else pickBlock(localView(node),node)

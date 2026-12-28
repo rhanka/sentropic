@@ -57,7 +57,7 @@ export function gestures(page:Page, name:string, kind:Tool, touch:boolean) {
     if (drawing) await frame.locator('html > canvas').waitFor({state:'attached'});
     if (name === 'long' || dense) {
       const align = !dense || kind==='block' ? 'center' : name.startsWith('dense-single') ? 'end' : 'start';
-      await target.evaluate((n,block)=>n.scrollIntoView({block}),align);
+      await target.evaluate((n,block:ScrollLogicalPosition)=>n.scrollIntoView({block}),align);
     }
     const {x,y,width,height} = await position();
     if (drawing) {
