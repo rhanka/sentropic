@@ -1,6 +1,7 @@
 # Feature: Comment on published HTML in Pages
 
 ## Pages reader
+- [x] Bound descriptor text, compact deep paths and measure table cells without materializing large grids.
 - [x] BR02-EX11. Merge the requested server at cd5a7b1dcf. Check the Pages delta against that parent. Keep server files identical to it and revert the merge as a unit if needed.
 - [x] Integrate the approved phone corrections at 4d6f7fdd00 and retain the upstream Remote archive check.
 - [x] Integrate the Remote reconnect test from 9066c99ff3.
