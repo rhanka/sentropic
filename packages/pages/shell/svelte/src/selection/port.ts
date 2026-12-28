@@ -7,7 +7,7 @@ export type Item = ElementRef & { box: Box };
 import { isSafeSelector, isValidStableId, tryEncodeAnchor } from '@sentropic/design-system-review-core';
 export type Pick = { anchor: ReviewAnchor; box: Box; keys: string[]; choices: ElementRef[]; near?: Item[] };
 type Result = { type: 'pick' } & Pick | { type: 'hover'; box: Box; item: ElementRef } |
-  { type: 'invalid' | 'cancel' | 'limited' | 'pending' } | { type: 'view'; items: Item[]; limited: boolean } | { type: 'ready' };
+  { type: 'invalid' | 'cancel' | 'limited' | 'pending' } | { type: 'view'; items: Item[]; limited: boolean; held?: boolean } | { type: 'ready' };
 type Batch = {type:'index'; revision:number; offset:number; refs:ElementRef[]; done:boolean};
 
 function box(value: unknown): value is Box {
@@ -28,9 +28,13 @@ export function parseSelection(input: unknown, version: string, serial: number |
       data.type === 'index' && data.serial === watch && Number.isSafeInteger(data.revision) &&
       Number.isSafeInteger(data.offset) && typeof data.done === 'boolean' && Array.isArray(data.refs) &&
       data.refs.length <= 96 && data.refs.every(ref => elementRef(ref))) return data as Batch;
-  if (watch !== null && fields(data, ['type','items','serial'], ['limited']) && data.type === 'view' && data.serial === watch) {
+  if (watch !== null && fields(data, ['type','items','serial'], ['limited','held']) && data.type === 'view' && data.serial === watch) {
     if (data.limited === true && Array.isArray(data.items) && !data.items.length) return { type:'view', items:[], limited:true };
-    if (data.limited === undefined && Array.isArray(data.items) && data.items.length <= 1000 &&
+    // A held view only refreshes the boxes of the previous tracked set while
+    // its replacement index is rebuilt. It must never settle the watch.
+    if (data.held === true && data.limited === undefined && Array.isArray(data.items) && data.items.length <= 1000 &&
+        data.items.every(i => box(i?.box) && elementRef(i, ['box']))) return { type: 'view', items: data.items, limited:false, held:true };
+    if (data.held === undefined && data.limited === undefined && Array.isArray(data.items) && data.items.length <= 1000 &&
         data.items.every(i => box(i?.box) && elementRef(i, ['box']))) return { type: 'view', items: data.items, limited:false };
     return;
   }
@@ -68,7 +72,7 @@ export function selectionPort(frame: HTMLIFrameElement, targetOrigin: string, ve
   let serial: number | null = null, watch: number | null = null;
   let beforeDraft: {width:number;height:number} | undefined;
   let tool: Tool = 'block';
-  let revision = 0, saved: ElementRef[] = [];
+  let revision = 0, saved: ElementRef[] = [], sentWatch: string | undefined;
   let collect: ReturnType<typeof collectCandidates> | undefined;
   let probe: { serial: number; finish: (alive: boolean) => void } | undefined;
   port1.onmessage = event => {
@@ -141,6 +145,12 @@ export function selectionPort(frame: HTMLIFrameElement, targetOrigin: string, ve
     stop,
     watch(enabled: boolean, refs: ElementRef[] = []) {
       saved = refs;
+      // A refetch that only rebuilt the same anchor list (an edit, a reply
+      // or a resolve) must not restart the frame index: the tracked set it
+      // already holds is still the answer for these refs.
+      const key = JSON.stringify([enabled,refs]);
+      if (key === sentWatch && (enabled ? watch !== null : watch === null)) return;
+      sentWatch = key;
       collect = undefined;
       watch = enabled ? ++counter : null;
       port1.postMessage({type:'watch',enabled,serial:watch});

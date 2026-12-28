@@ -44,11 +44,17 @@ attach(window,'message', function bind(event) {
   detach(window,'message',bind,true)
   const port = portsOf(event)[0]
   let controller, serial, scheduled = 0, watching = false, nodes = []
-  let cancel, index, tracked, revision = 0
+  let cancel, index, tracked, revision = 0, held = false
   const send = data => post(port,stringify(data))
   function invalidate() {
     cancel?.()
-    cancel = index = tracked = undefined
+    cancel = index = undefined
+    // Keep the previous tracked nodes: while the replacement index is
+    // rebuilt, a scroll or resize can still refresh their boxes (sent as
+    // held views, see refresh) so retained pins follow the page instead
+    // of staying at stale places. Disconnected nodes drop out of that
+    // refresh, and the track answer replaces the whole set.
+    held = !!(tracked?.length)
     nodes = []
     revision++
     if (watching) send({type:'pending',serial})
@@ -94,7 +100,7 @@ attach(window,'message', function bind(event) {
       nodes[nodes.length] = item.node
       items[items.length] = entry
     }
-    send({type:'view',serial,items})
+    send(held ? {type:'view',serial,items,held:true} : {type:'view',serial,items})
   }
   function queue() {
     if (!scheduled && tracked) scheduled = requestAnimationFrame(refresh)
@@ -159,6 +165,7 @@ attach(window,'message', function bind(event) {
       mutationTimer = undefined
       serial = data.serial
       watching = data.enabled
+      if (!watching) tracked = undefined
       invalidate()
       scan()
     } else if (data.type === 'track' && index && data.serial === serial && data.revision === revision) {
@@ -167,6 +174,7 @@ attach(window,'message', function bind(event) {
       // same slice and cancellation rules until all candidates are ready.
       cancel = survey(document.body,null,view => {
         tracked = view ? items : []
+        held = false
         queue()
       },function* (view) {
         view.positions = index.positions
@@ -194,6 +202,7 @@ attach(window,'message', function bind(event) {
       if (controller) abort(controller)
       stopSize(resize)
       watching = false
+      tracked = undefined
       invalidate()
       clearTimeout(mutationTimer)
       cancelAnimationFrame(scheduled)

@@ -181,8 +181,19 @@
         port = connection;
         onReady();
       } else if (message.type === 'pending') {
+        // Keep the last settled items, and their pins, until the next view:
+        // a rebuild on the same document must not blank the page. Dropping
+        // them is left to the effect cleanup on navigation, a release
+        // change or losing the bound phase, and to a settled view that
+        // no longer locates an anchor.
         pending = true;
-        items = [];
+        layer.update(items,true);
+      } else if (message.type === 'view' && message.held) {
+        // Fresh boxes for the previous tracked set while its replacement
+        // is rebuilt, so retained pins follow a scroll or a resize. The
+        // watch stays pending: nothing is missing yet, and no parked
+        // draft is reopened on partial positions.
+        items = message.items;
         layer.update(items,true);
       } else if (message.type === 'view') {
         pending = false;
