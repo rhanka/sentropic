@@ -49,7 +49,7 @@
   - [ ] Cover `tests/node/enroll-cli-claude-code.test.ts` and retain the provider and service regression tests.
 - [ ] **Lot 2 — Direct SDK**
   - [x] Project canonical Messages requests, tools, prior results and reasoning controls.
-  - [ ] Validate the direct application profile, approved scope and expiry before each direct Messages API request.
+  - [x] Validate the direct application profile, approved scope and expiry before each direct Messages API request.
   - [x] Validate assistant messages, tool calls, stop reasons and token counts.
   - [x] Decode bounded Messages SSE frames, cancel readers and reject incomplete turns.
   - [x] Support generation and streaming, cancellation and safe errors without an inference subprocess.

@@ -1,7 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
 import { AnthropicAdapter, ClaudeDirectRuntimeClient, type GenerateRequest, type StreamEvent } from '../../src/index.js';
 
-const auth = { type: 'account-transport', provider: 'claude-console', accountId: 'one', accessToken: 'access' } as const;
+const auth = {
+  type: 'account-transport', provider: 'claude-code', accountId: 'one', accessToken: 'access',
+  refreshToken: 'private', expiresAt: new Date(Date.now() + 60_000).toISOString(),
+  metadata: { authClientConfigVersion: 'claude-direct-v1-' + 'a'.repeat(64),
+    enrollmentMethod: 'browser', scopes: ['user:inference'] },
+} as const;
 const tool = { type: 'function', name: 'read', inputSchema: { type: 'object' }, metadata: { private: true } } as const;
 const request: GenerateRequest = {
   modelId: 'claude-sonnet-5', providerId: 'anthropic', tools: [tool], maxOutputTokens: 512,
@@ -11,7 +16,7 @@ const request: GenerateRequest = {
 const message = { id: 'msg_test', type: 'message', role: 'assistant', model: request.modelId,
   usage: { input_tokens: 3, cache_read_input_tokens: 2, output_tokens: 5, private: 'hidden' } };
 const adapter = (fetch: typeof globalThis.fetch) =>
-  new AnthropicAdapter({ client: new ClaudeDirectRuntimeClient({ fetch, acceptWorkspaceBilling: true }) });
+  new AnthropicAdapter({ client: new ClaudeDirectRuntimeClient({ fetch }) });
 const block = { type: 'tool_use', id: 'call_1', name: 'read', input: { page: 3 } };
 const start = { type: 'message_start', message };
 const textFrames = [
@@ -33,7 +38,7 @@ async function collect(response: Response, input = request) {
   return events;
 }
 
-describe('Claude Console direct Messages', () => {
+describe('Claude direct Messages', () => {
   it('projects tools, reasoning and results while excluding private fields and CLI headers', async () => {
     const fetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async () =>
       Response.json({ ...message, content: [block], stop_reason: 'tool_use' }));
@@ -45,7 +50,7 @@ describe('Claude Console direct Messages', () => {
     expect(fetch.mock.calls[0]).toMatchObject(['https://api.anthropic.com/v1/messages',
       { method: 'POST', redirect: 'error', credentials: 'omit' }]);
     const init = fetch.mock.calls[0][1]!;
-    expect(init.headers).toEqual({ Authorization: 'Bearer access', 'anthropic-version': '2026-10-21',
+    expect(init.headers).toEqual({ Authorization: 'Bearer access', 'User-Agent': '@sentropic/llm-mesh', 'anthropic-version': '2026-10-21',
       'Content-Type': 'application/json' });
     expect(JSON.parse(String(init.body))).toMatchObject({ max_tokens: 512, stream: false,
       output_config: { effort: 'high' }, system: [{ type: 'text', text: 'system' }],
@@ -94,7 +99,8 @@ describe('Claude Console direct Messages', () => {
 
   it('rejects subscription and key sources, then reports only status on refusal without retries', async () => {
     const fetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async () => new Response('private', { status: 403 }));
-    for (const source of [{ ...auth, provider: 'claude-code' }, { ...auth, provider: 'muse' },
+    for (const source of [{ ...auth, metadata: { ...auth.metadata, authClientConfigVersion: 'claude-code-oauth' } },
+      { ...auth, metadata: { ...auth.metadata, scopes: ['openid'] } }, { ...auth, provider: 'muse' },
       { ...auth, accessToken: 'sk-ant-api03-secret' }, { ...auth, expiresAt: 'invalid' },
       { type: 'direct-token' as const, token: 'key' }]) {
       await expect(adapter(fetch).generate({ ...request, auth: source })).rejects.toMatchObject({ status: 401 });
