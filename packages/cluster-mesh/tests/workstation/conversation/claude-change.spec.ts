@@ -420,3 +420,129 @@ it.each(['150x45', '180x49', '197x63'] as const)(
     expect(readFileSync(defaults, 'utf8')).toBe(saved);
   });
 
+it('waits for a newline before proving a native effort change', async () => {
+  const path = join(temporaryFolder(), 'main.jsonl');
+  writeFileSync(path, '');
+  const file = (await identifyFile(path))!;
+  const proof = new PickerProof(file, sid, cwd);
+  const follower = new Follower(file, 0);
+  const read = async () => {
+    const poll = await follower.poll();
+    if (poll.state === 'ok') for (const row of poll.lines) proof.line(row);
+    return poll.state;
+  };
+  const expected = { type: 'user', stdout: 'Set effort level to high (this session only): Comprehensive implementation with extensive testing and documentation' } as const;
+  proof.arm('effort', await proof.boundary());
+  appendFileSync(path, rows[4] + '\n');
+  await read();
+  proof.mark(await proof.boundary());
+  appendFileSync(path, rows[5]!);
+  for (let i = 0; i < 2; i++) {
+    expect(await read()).toBe('ok');
+    expect(proof.matches(expected)).toBeUndefined();
+  }
+  appendFileSync(path, '\n');
+  expect(await read()).toBe('ok');
+  expect(proof.matches(expected)).toBe(true);
+});
+
+it.each(['old offset', 'wrong effort', 'missing description', 'wrong parent', 'sibling', 'system Set', 'quoted text'] as const)(
+  'does not let %s prove a change', variant => {
+    const proof = new PickerProof({ path: '/unused', dev: 0, ino: 0 }, sid, cwd);
+    const row = (text: string, start: number) => proof.line({ text, start, bytes: text.length, oversized: false });
+    proof.arm('effort', 500);
+    row(rows[4]!, 500);
+    proof.mark(1200);
+    const record = JSON.parse(rows[5]!);
+    if (variant === 'wrong effort') record.message.content = record.message.content.replace('high', 'low');
+    if (variant === 'missing description') record.message.content = record.message.content.replace(highStdout,
+      'Set effort level to high (this session only):');
+    if (variant === 'wrong parent') record.parentUuid = 'unrelated';
+    if (variant === 'sibling') record.isSidechain = true;
+    if (variant === 'system Set') {
+      record.type = 'system';
+      record.subtype = 'local_command';
+      record.isMeta = false;
+      record.content = record.message.content;
+      record.commandRun = { command: 'effort', args: '' };
+      delete record.message;
+    }
+    if (variant === 'quoted text') record.message.content = 'The CLI said ' + record.message.content;
+    row(JSON.stringify(record), variant === 'old offset' ? 1100 : 1200);
+    expect(proof.matches({ type: 'user', stdout: highStdout })).toBe(false);
+  },
+);
+
+it('fails closed when the gateway is set only in Claude settings', async () => {
+  const home = temporaryFolder();
+  const config = join(home, 'settings.json');
+  const session = {
+    pid: 42, cwd: home, procStart: '1', sessionId: sid, status: 'idle', transcript: null,
+  };
+  const key = 'sk-ant-synthetic-12345678901234567890';
+  writeFileSync(join(home, '.claude.json'), JSON.stringify({
+    customApiKeyResponses: { approved: [key.slice(-20)], rejected: [] },
+  }));
+  writeFileSync(config, JSON.stringify({ env: { ANTHROPIC_BASE_URL: 'https://gateway.example' } }));
+  expect(await profile.resolveDirect(session, new Map([
+    ['HOME', home], ['CLAUDE_CONFIG_DIR', home], ['ANTHROPIC_API_KEY', key],
+  ]), ['claude'], join(home, 'managed'))).toBeNull();
+});
+
+it('waits for the complete pasted command and two matching reads before Return', async () => {
+  vi.useFakeTimers();
+  try {
+    const proof = new PickerProof({ path: '/unused', dev: 0, ino: 0 }, sid, cwd);
+    vi.spyOn(proof, 'boundary').mockResolvedValue(0);
+    let frame = { ...captured('after-reply'), seq: 41 };
+    const keys: string[] = [];
+    const run = runClaudeChange({
+      now: () => performance.now(), proof, allowed: ['Sonnet 5.6'], valid: async () => null,
+      port: {
+        snapshot: async () => ({ latestSeq: frame.seq, frame }),
+        writeIfSeq: async (_seq, key) => {
+          keys.push(key);
+          if (key === '/model') frame = { ...captured('partial-paste'), seq: 42 };
+          if (key === '\r') frame = { ...captured('permission'), seq: 46 };
+          return 'written';
+        },
+      },
+    });
+    await vi.advanceTimersByTimeAsync(400);
+    expect(keys).toEqual(['/model']);
+    const complete = captured('model-pasted');
+    frame = { ...complete, seq: 43,
+      alternate: complete.alternate!.map((row, i) => i === 36 ? row.replace('❯', ' ') : row) };
+    await vi.advanceTimersByTimeAsync(200);
+    expect(keys).toEqual(['/model']);
+    frame = { ...complete, seq: 44, tail: '\x1b[' };
+    await vi.advanceTimersByTimeAsync(200);
+    expect(keys).toEqual(['/model']);
+    frame = { ...complete, seq: 45 };
+    await vi.advanceTimersByTimeAsync(150);
+    expect(keys).toEqual(['/model', '\r']);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(await run).toEqual({ disposition: 'uncertain', reason: 'unclean' });
+    expect(keys).toEqual(['/model', '\r']);
+  } finally { vi.useRealTimers(); }
+});
+
+it('binds the native file-history marker and harness caveat to the command before accepting stdout', () => {
+  const native = rows.slice(-4);
+  function test(match: boolean) {
+    const proof = new PickerProof({ path: '/unused', dev: 0, ino: 0 }, sid, cwd);
+    proof.arm('effort', 500);
+    proof.mark(1200);
+    let start = 500;
+    for (const [index, original] of native.entries()) {
+      const text = !match && index === 1 ? original.replace('000000000101', '000000000999') : original;
+      const bytes = Buffer.byteLength(text) + 1;
+      proof.line({text, bytes, start, oversized: false});
+      start += bytes;
+    }
+    return proof.matches({ type: 'user', stdout: 'Set effort level to high (this session only): Comprehensive implementation with extensive testing and documentation' });
+  }
+  expect(test(true)).toBe(true);
+  expect(test(false)).toBe(false);
+});
+
