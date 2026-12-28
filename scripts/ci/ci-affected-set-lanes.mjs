@@ -76,7 +76,7 @@ export const GLOBAL_AREAS = new Set(['e2e', 'tools', 'scripts', 'apps']);
 
 // Areas that select the api lane only (runtime hosts whose image and
 // integration lanes gate on api).
-export const API_AREAS = new Set(['apps/auth-idp', 'apps/artifact-content']);
+export const API_AREAS = new Set(['apps/auth-idp', 'apps/artifact-content', 'apps/instance']);
 
 // deploy/k8s executable inputs (.sh/.sql/.mjs) were in the retired `global`
 // list; the remaining deploy tree keeps its dedicated idp_sync filter.
