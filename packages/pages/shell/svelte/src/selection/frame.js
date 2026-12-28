@@ -1,79 +1,206 @@
-import {snapshot} from './blocks.js'
-import {brief, capture} from './capture.js'
+import {survey} from './survey.js'
+import {attach,clearTimeout,consume,detach,method,rectOf,setTimeout,stringify} from './dom.js'
+import {measurement} from './measure.js'
+import {brief} from './blocks.js'
+import {capture} from './capture.js'
 import {elementRef} from '../../../../core/src/review/anchor.ts'
+
+// Register during parsing, ahead of the publication's capture handlers. Keep
+// the page's own input untouched until the reader explicitly arms a tool.
+let handlers
+function route(event) {
+  if (!event.isTrusted || !handlers) return
+  // A page cancelling touchstart would prevent the native click on a tap.
+  if (event.type === 'touchstart' || event.type === 'touchend') consume(event)
+  handlers[event.type]?.(event)
+}
+const events = ['click','keydown','pointerdown','pointermove','pointerup','pointercancel','touchstart','touchend']
+function inputs() {
+  for (let i=0;i<events.length;i++) {
+    const type = events[i]
+    attach(window,type,route,{capture:true,passive:type.startsWith('touch')})
+  }
+}
+// Use the browser's original accessors and port methods. An author script
+// running later in the same document can replace prototype properties.
+const getter = key => Function.call.bind(Object.getOwnPropertyDescriptor(MessageEvent.prototype,key).get)
+const originOf = getter('origin'), sourceOf = getter('source'), dataOf = getter('data'), portsOf = getter('ports')
+const {parent:hostParent,AbortController} = window
+const abort = method(AbortController,'abort')
+const post = Function.call.bind(MessagePort.prototype.postMessage)
+const start = Function.call.bind(MessagePort.prototype.start)
+const close = Function.call.bind(MessagePort.prototype.close)
+const {MutationObserver,ResizeObserver,requestAnimationFrame,cancelAnimationFrame} = window
+const watchSize = method(ResizeObserver,'observe'), stopSize = method(ResizeObserver,'disconnect')
+const watchChanges = method(MutationObserver,'observe'), stopChanges = method(MutationObserver,'disconnect')
+inputs()
 
 // The parent transfers a private, document-scoped port only after the pinned
 // agent binds. The document never receives comments, old page text or images.
-window.addEventListener('message', function bind(event) {
-  if (event.source !== parent || parent === window || event.data !== 'pages.selection.v1' ||
-      event.ports.length !== 1 || event.origin !== pagesParentOrigin) return
-  window.removeEventListener('message',bind)
-  const [port] = event.ports
+attach(window,'message', function bind(event) {
+  if (!event.isTrusted || sourceOf(event) !== hostParent || hostParent === window || dataOf(event) !== 'pages.selection.v1' ||
+      portsOf(event).length !== 1 || originOf(event) !== pagesParentOrigin) return
+  consume(event)
+  detach(window,'message',bind,true)
+  const port = portsOf(event)[0]
   let controller, serial, scheduled = 0, watching = false, nodes = []
-  const send = data => port.postMessage(JSON.stringify(data))
+  let cancel, index, tracked, revision = 0
+  const send = data => post(port,stringify(data))
+  function invalidate() {
+    cancel?.()
+    cancel = index = tracked = undefined
+    nodes = []
+    revision++
+    if (watching) send({type:'pending',serial})
+  }
+  function scan() {
+    if (!watching || !document.body) return
+    let offset = 0
+    const batch = (refs,done=false) => {
+      send({type:'index',serial,revision,offset,refs,done})
+      offset += refs.length
+    }
+    cancel = survey(document.body,batch,(view,items) => {
+      if (!view) {
+        send({type:'view',serial,items:[]})
+        return
+      }
+      index = view
+      batch(items,true)
+    })
+  }
   function refresh() {
     scheduled = 0
-    if (!watching) return
-    const view = snapshot(document.body)
+    if (!watching || !tracked) return
     nodes = []
     const items = []
     let length = 0
-    for (const item of view.items) {
+    for (let i=0;i<tracked.length;i++) {
+      const item = tracked[i]
+      if (!item.node.isConnected) continue
+      const {left,top,width,height} = rectOf(item.node)
+      if (width===0 || height===0) continue
+      // A deferred descriptor gains its id, label and headers only on track.
       const ref = brief(item)
       if (!elementRef(ref)) continue
-      const {left,top,width,height} = item.box
-      const entry = {...ref,box:{left:left+view.origin.left,top:top+view.origin.top,width,height}}
-      length += JSON.stringify(entry).length+1
-      if (length > 500000 || items.length >= 1000) {
-        // Never project against a partial snapshot with potentially missing duplicates.
+      const entry = {...ref,box:{left,top,width,height}}
+      length += stringify(entry).length+1
+      const dimensions = [left,top,width,height]
+      for (let j=0;j<4;j++) if (length > 500000 || !(Math.abs(dimensions[j])<=1e7)) {
         nodes = []
-        send({type:'view',serial,items:[],limited:true})
+        send({type:'view',serial,items:[]})
         return
       }
-      nodes.push(item.node)
-      items.push(entry)
+      nodes[nodes.length] = item.node
+      items[items.length] = entry
     }
-    send({type:'view',serial,items,limited:view.limited})
+    send({type:'view',serial,items})
   }
   function queue() {
-    if (!scheduled && watching) scheduled = requestAnimationFrame(refresh)
+    if (!scheduled && tracked) scheduled = requestAnimationFrame(refresh)
   }
   const resize = new ResizeObserver(queue)
-  // Animation-driven attribute updates must not schedule a walk per frame.
-  let mutationTimer
-  const mutations = new MutationObserver(() => {
-    if (watching && !mutationTimer) mutationTimer = setTimeout(() => {
+  let mutationTimer, root, body, armed
+  function observe() {
+    root = document.documentElement
+    body = document.body
+    stopSize(resize)
+    if (root) watchSize(resize,root)
+    if (body) watchSize(resize,body)
+    // document.open() clears window listeners but keeps this document,
+    // the mutation observer and the already authenticated port.
+    inputs()
+    attach(window,'resize',queue)
+    attach(window,'scroll',queue,true)
+  }
+  function arm(data) {
+    if (controller) abort(controller)
+    armed = data
+    if (!data) return
+    controller = new AbortController()
+    handlers = Object.create(null)
+    attach(controller.signal,'abort',()=>{handlers=undefined},{once:true})
+    capture(data, message=>send({...message,serial:data.serial}),controller.signal,
+      (type,fn)=>{handlers[type]=fn},()=>index)
+  }
+  const mutations = new MutationObserver(records => {
+    if (root !== document.documentElement || body !== document.body) {
+      clearTimeout(mutationTimer)
       mutationTimer = undefined
-      queue()
-    },150)
+      invalidate()
+      observe()
+      if (body && armed) arm(armed)
+      scan()
+      return
+    }
+    // Animation-driven attribute updates must not schedule a walk per frame.
+    if (!watching || mutationTimer) return
+    for (let i=0;i<records.length;i++) {
+      const r = records[i]
+      if (body?.contains(r.target) || document.head?.contains(r.target) || (r.target===root && r.type==='attributes')) {
+        invalidate()
+        mutationTimer = setTimeout(() => {
+          mutationTimer = undefined
+          scan()
+        },150)
+        break
+      }
+    }
   })
-  resize.observe(document.body)
-  mutations.observe(document.body,{subtree:true,childList:true,characterData:true,attributes:true})
-  window.addEventListener('resize',queue)
-  window.addEventListener('scroll',queue,true)
-  port.onmessage = ({data}) => {
-    if (data.type === 'watch') {
+  observe()
+  watchChanges(mutations,document,{subtree:true,childList:true,characterData:true,attributes:true})
+  attach(port,'message',event => {
+    if (!event.isTrusted || portsOf(event).length) return
+    const data = dataOf(event)
+    if (data.type === 'probe') {
+      send({type:'alive',serial:data.serial})
+    } else if (data.type === 'watch') {
+      clearTimeout(mutationTimer)
+      mutationTimer = undefined
       serial = data.serial
       watching = data.enabled
-      queue()
-    } else if (data.type === 'reveal') nodes[data.index]?.scrollIntoView({block:'center'})
-    else if (data.type === 'stop' || data.type === 'arm') {
-      controller?.abort()
-      if (data.type === 'arm') {
-        controller = new AbortController()
-        capture(data, message=>send({...message,serial:data.serial}),controller.signal)
+      invalidate()
+      scan()
+    } else if (data.type === 'track' && index && data.serial === serial && data.revision === revision) {
+      const items = []
+      // A deferred label can itself span a very large subtree. Keep the
+      // same slice and cancellation rules until all candidates are ready.
+      cancel = survey(document.body,null,view => {
+        tracked = view ? items : []
+        queue()
+      },function* (view) {
+        view.positions = index.positions
+        view.tables = index.tables
+        for (let i=0;i<data.indices.length;i++) {
+          const item = index.items[data.indices[i]]
+          if (!item) throw new RangeError()
+          const measured = item.box ? item : yield* measurement(view,item.node,true,false)
+          if (measured) items[items.length] = measured
+          yield
+        }
+      })
+    } else if (data.type === 'reveal' && data.serial === serial && data.revision === revision) {
+      const node = nodes[data.index]
+      node?.scrollIntoView({block:'center',behavior:'instant'})
+      if (node && data.fraction !== undefined) {
+        const box = rectOf(node)
+        scrollBy({top:box.top+box.height*data.fraction-innerHeight/2,behavior:'instant'})
       }
+    } else if (data.type === 'stop' || data.type === 'arm') {
+      arm(data.type === 'arm' ? data : undefined)
     } else if (data.type === 'close') {
-      controller?.abort()
-      resize.disconnect()
+      if (controller) abort(controller)
+      stopSize(resize)
       watching = false
+      invalidate()
       clearTimeout(mutationTimer)
       cancelAnimationFrame(scheduled)
-      mutations.disconnect()
-      window.removeEventListener('scroll',queue,true)
-      window.removeEventListener('resize',queue)
-      port.close()
+      stopChanges(mutations)
+      detach(window,'scroll',queue,true)
+      detach(window,'resize',queue)
+      close(port)
     }
-  }
+  })
+  start(port)
   send({type:'ready'})
-})
+},true)

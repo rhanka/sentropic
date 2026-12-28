@@ -1,6 +1,8 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { loadReaderAgent } from './reader-agent-pin.ts';
+import { readerAgentPath, readerAgentTag, readerSelectionPath } from './reader-agent-payload.ts';
+import { prepareReaderScript } from './reader-script-response.ts';
 import type { IncomingMessage } from 'node:http';
 import { maskEmailHint, type KeyMutex } from '@sentropic/artifacts/server/ports';
 import { projectArtifactHttpOutcome } from '@sentropic/artifacts/http';
@@ -32,8 +34,6 @@ import type { openPagesArtifacts } from './v1/artifacts.ts';
 import type { createPagesModeration } from './v1/moderation.ts';
 
 const rawControls = new Set(['auth', '_session', 'api', 'upload', 'comments', 'admin']);
-const readerAgentPath = '/_reader/agent.js';
-const readerAgentTag = `<script defer src="${readerAgentPath}"></script><script defer src="/_reader/selection.js"></script>`;
 // @sentropic/design-system-review-core 0.2.2, ./agent export (22,754 bytes).
 const readerAgentDigest = '6e6aecdcbb531c6fb2d65740f07a8e9b7877015ace60f681e8e4db6df7d0cdc5';
 const nonceCookie = '__Host-artifacts_nonce';
@@ -301,33 +301,52 @@ function releaseMime(segments: string[]) {
   return mime && !bundleError([{ path: segments.join('/'), mime, size: 0 }], false) ? mime : '';
 }
 
-/**
- * Where the scripts of the reader (the agent, the links) go in a page, from its first bytes: the parser never sees more than MAX_PREFIX of them.
- * At the end of the head; when the head goes on beyond the window, right after its start, or after the last
- * Content-Security-Policy meta of the author, which applies to the agent as it does at the end of the head.
- */
-export function readerAgentInsertion(bytes: Buffer, scripts = readerAgentTag): Insertion {
+function legacyCharsetCouldMove(html: string, start: number, scriptBytes: number) {
+  const limit = 1024;
+  // Scan raw bytes so declarations in noscript and other non-elements count too.
+  // Each token consumes a quote-aware tag (possibly incomplete) or a loose keyword.
+  const tokens = /<(?:[^>"']|"[^"]*(?:"|$)|'[^']*(?:'|$))*(?:>|$)|charset/gi;
+  const simpleMeta = /^<meta(?:[\t\n\f\r ]+[a-z][\w:-]*(?:[\t\n\f\r ]*=[\t\n\f\r ]*(?:"[^"<]*"|'[^'<]*'|[^\t\n\f\r "'`=<>]+))?)*[\t\n\f\r ]*\/?>$/i;
+  for (const { 0: token, index } of html.slice(0, limit).matchAll(tokens)) {
+    if (!/charset/i.test(token)) continue;
+    const end = index + token.length;
+    if (!simpleMeta.test(token) || (end > start && end + scriptBytes > limit)) return true;
+  }
+  return false;
+}
+
+/** Run the reader scripts before author scripts and policies. Inspect at most MAX_PREFIX bytes. */
+export function readerAgentInsertion(bytes: Buffer, scripts = readerAgentTag, legacy = false): Insertion {
   const prefix = bytes.subarray(0, 3).toString('hex');
   const utf16 = prefix.startsWith('fffe') ? 'utf-16le' : prefix.startsWith('feff') ? 'utf-16be' : undefined;
   const bom = utf16 ? 2 : prefix === 'efbbbf' ? 3 : 0;
-  // Preserve the original bytes. For ASCII-compatible encodings, Latin-1 gives parser offsets in bytes.
+  // HTML delimiters in UTF-8 are ASCII bytes. Latin-1 keeps their parser offsets in bytes.
   const window = bytes.subarray(0, MAX_PREFIX);
   const html = utf16 ? new TextDecoder(utf16).decode(window) : window.toString('latin1', bom);
   const { childNodes } = parseHeadPrefix(html);
   const root = childNodes.filter(defaultTreeAdapter.isElementNode).find((node) => node.tagName === 'html');
   const head = root?.childNodes.filter(defaultTreeAdapter.isElementNode).find((node) => node.tagName === 'head');
-  const body = root?.childNodes.filter(defaultTreeAdapter.isElementNode).find((node) => node.tagName === 'body');
-  const headGoesOn = bytes.length >= MAX_PREFIX && !body?.sourceCodeLocation && !body?.childNodes.length;
-  const policy = headGoesOn ? head?.childNodes.filter(defaultTreeAdapter.isElementNode).findLast((node) =>
-    node.tagName === 'meta' && node.attrs.some(({ name, value }) =>
-      name === 'http-equiv' && value.trim().toLowerCase() === 'content-security-policy')) : undefined;
   const doctype = childNodes.find(defaultTreeAdapter.isDocumentTypeNode);
-  const position = head?.sourceCodeLocation?.endTag?.startOffset ?? policy?.sourceCodeLocation?.endOffset ?? head?.sourceCodeLocation?.startTag?.endOffset ??
-    root?.sourceCodeLocation?.startTag?.endOffset ?? doctype?.sourceCodeLocation?.endOffset ?? 0;
-  const offset = bom + position * (utf16 ? 2 : 1);
+  const doctypeEnd = doctype?.sourceCodeLocation?.endOffset ?? 0;
+  const start = head?.sourceCodeLocation?.startTag?.endOffset ??
+    root?.sourceCodeLocation?.startTag?.endOffset ?? (html[doctypeEnd - 1] === '>' ? doctypeEnd : 0);
+  let position = start;
   const tag = Buffer.from(scripts, utf16 ? 'utf16le' : 'ascii');
   if (utf16 === 'utf-16be') tag.swap16();
-  return { offset, bytes: tag };
+
+  // Bare legacy HTML leaves encoding detection to the browser. Keep the old insertion position when
+  // the page may use escape sequences, or if moving earlier could push a charset declaration out of its window.
+  if (legacy && !bom && (html.includes('\x1b') || legacyCharsetCouldMove(html, start, tag.length))) {
+    const headEnd = head?.sourceCodeLocation?.endTag?.startOffset;
+    const body = root?.childNodes.filter(defaultTreeAdapter.isElementNode).find(node => node.tagName === 'body');
+    const headGoesOn = window.length === MAX_PREFIX && !body?.sourceCodeLocation && !body?.childNodes.length;
+    const lastPolicy = headEnd === undefined && headGoesOn ? head?.childNodes.filter(defaultTreeAdapter.isElementNode).findLast(node =>
+      node.tagName === 'meta' && node.attrs.some(({ name }) => name === 'content') &&
+      node.attrs.some(({ name, value }) => name === 'http-equiv' && value.trim().toLowerCase() === 'content-security-policy'),
+    )?.sourceCodeLocation?.endOffset : undefined;
+    position = headEnd ?? lastPolicy ?? start;
+  }
+  return { offset: bom + position * (utf16 ? 2 : 1), bytes: tag };
 }
 
 type LegacyRaw = { reader: ReleaseReaderPort; verifier: ReaderGrantVerifier; access: PageAccessPort;
@@ -357,9 +376,14 @@ export function createRawRouter(site: string, options: RawOptions & { assets?: s
   if (selection && createHash('sha256').update(selection).digest('hex') !== selectionDigest) {
     throw new Error('Pages selection digest mismatch');
   }
-  const companion = selection && `((pagesParentOrigin)=>{${selection}\n})(${JSON.stringify(site)});`;
+  const agentResponse = agent && prepareReaderScript(Buffer.from(agent));
+  const selectionResponse = selection && prepareReaderScript(
+    Buffer.from(`((pagesParentOrigin)=>{${selection}\n})(${JSON.stringify(site)});`), {
+      'X-Content-Type-Options': 'nosniff',
+      'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'",
+      'Cross-Origin-Resource-Policy': 'same-origin',
+    });
   const scripts = readerLinkScript(site) + (agent ? readerAgentTag : '');
-  const insertion = (bytes: Buffer) => readerAgentInsertion(bytes, scripts);
   const document = (route: Route) => route.req.headersDistinct['sec-fetch-dest']?.includes('document');
   // A service worker would outlive the reader grant and could replay cached bytes after
   // expiry or revocation. Browsers mark its script fetches with Service-Worker: script
@@ -421,7 +445,7 @@ export function createRawRouter(site: string, options: RawOptions & { assets?: s
             if (result.status === 200) {
               // The stored length no longer holds: the answer is chunked.
               headers.delete('Content-Length');
-              if (stream) stream = insertedBody(stream, insertion);
+              if (stream) stream = insertedBody(stream, start => readerAgentInsertion(start, scripts));
             }
           }
           if (stream) {
@@ -456,11 +480,12 @@ export function createRawRouter(site: string, options: RawOptions & { assets?: s
     const file = await legacy.reader.getFile(id, grant.releaseId, segments.join('/'));
     if (!file) return notFound();
     let bytes = Buffer.from(file.bytes);
+    const headers = new Headers({ 'Content-Type': mime });
     if (mime === 'text/html') {
-      const { offset, bytes: tag } = insertion(bytes);
+      const { offset, bytes: tag } = readerAgentInsertion(bytes, scripts, true);
       bytes = Buffer.concat([bytes.subarray(0, offset), tag, bytes.subarray(offset)]);
     }
-    return new Response(method === 'HEAD' ? null : bytes, { headers: { 'Content-Type': mime } });
+    return new Response(method === 'HEAD' ? null : bytes, { headers });
   }
 
   return async (route: Route, id: string) => {
@@ -482,15 +507,8 @@ export function createRawRouter(site: string, options: RawOptions & { assets?: s
         { headers: { 'Content-Type': 'text/html; charset=utf-8' } },
       );
       case 'GET /_reader/bridge.js': return new Response(bridge, { headers: { 'Content-Type': 'text/javascript; charset=utf-8' } });
-      case `GET ${readerAgentPath}`: return agent
-        ? new Response(Buffer.from(agent), { headers: { 'Content-Type': 'text/javascript; charset=utf-8' } }) : notFound();
-      case 'GET /_reader/selection.js': return companion
-        ? new Response(companion, { headers: {
-          'Content-Type': 'text/javascript; charset=utf-8',
-          'X-Content-Type-Options': 'nosniff',
-          'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'",
-          'Cross-Origin-Resource-Policy': 'same-origin',
-        } }) : notFound();
+      case `GET ${readerAgentPath}`: return agentResponse?.(route.req.headers['accept-encoding']) ?? notFound();
+      case `GET ${readerSelectionPath}`: return selectionResponse?.(route.req.headers['accept-encoding']) ?? notFound();
       case 'GET /_reader/nonce': return newNonce();
       case 'POST /_reader/activate': {
         const note: ReaderNote = { pageId: id };

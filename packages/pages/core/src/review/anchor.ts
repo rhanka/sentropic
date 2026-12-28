@@ -77,8 +77,12 @@ export function validAnchor(value: unknown, version: string): value is ReviewAnc
 }
 
 export function encodePin(anchor: ReviewAnchor) {
+  return encodePinJSON(JSON.stringify(anchor));
+}
+
+export function encodePinJSON(json: string) {
   // Keep markup delimiters escaped even when the JSON is embedded as text.
-  return 'pin:1:' + JSON.stringify(anchor).replace(/[<>&]/g, c => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
+  return 'pin:1:' + json.replace(/[<>&]/g, c => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
 }
 
 export function readPin(text: unknown, version: string): ReviewAnchor | undefined {

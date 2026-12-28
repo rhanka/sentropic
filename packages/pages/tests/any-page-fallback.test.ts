@@ -1,0 +1,322 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { chromium } from 'playwright-core';
+import { decodeAnchor, resolveBlockTarget } from '@sentropic/design-system-review-core';
+import { browserOptions } from './fixtures/static-page/browser.ts';
+import { raw, serveReader } from './fixtures/any-page/reader.ts';
+import { gestures } from './fixtures/any-page/gestures.ts';
+
+test('an initial pageshow during activation does not replace the pending bridge', async t => {
+  const browser = await chromium.launch(await browserOptions(t));
+  t.after(()=>browser.close());
+  const page = await browser.newPage();
+  page.setDefaultTimeout(1800);
+  let gates = 0;
+  page.on('request', req => { if (new URL(req.url()).pathname==='/reader-gate') gates++; });
+  await page.addInitScript(()=>{
+    if (window !== top) return;
+    new MutationObserver((_,observer)=>{
+      if (document.querySelector('iframe[src$="/_reader/bridge"]')) {
+        observer.disconnect();
+        dispatchEvent(new PageTransitionEvent('pageshow',{persisted:false}));
+      }
+    }).observe(document,{childList:true,subtree:true});
+  });
+  await serveReader(page,'fragment');
+  await page.getByRole('button',{name:/^Commentaires, 0/}).waitFor();
+  assert.equal(gates,1);
+});
+
+test('the real retry can bind after five seconds without showing a failure', async t=>{
+  const browser = await chromium.launch(await browserOptions(t));
+  t.after(()=>browser.close());
+  const page = await browser.newPage();
+  page.setDefaultTimeout(2500);
+  await page.clock.install();
+  await page.addInitScript(origin=>{
+    if (location.origin!==origin || location.pathname!=='/index.html') return;
+    let attempts=0;
+    window.addEventListener('message',event=>{
+      if (event.data?.kind!=='hello') return;
+      document.body.dataset.attempts=String(++attempts);
+      if (attempts===1) event.stopImmediatePropagation();
+    },true);
+    // Hold the genuine port acknowledgement, leaving its contents intact.
+    const post = MessagePort.prototype.postMessage;
+    MessagePort.prototype.postMessage = function(this:MessagePort,...args:unknown[]) {
+      if (typeof args[0]==='string' && args[0].startsWith('{"type":"ack"')) {
+        document.body.dataset.ack='waiting';
+        setTimeout(()=>Reflect.apply(post,this,args),2200);
+      } else Reflect.apply(post,this,args);
+    };
+  },raw);
+  const store = await serveReader(page,'fragment');
+  const frame = page.frameLocator('iframe.published-page');
+  await frame.locator('body[data-attempts="1"]').waitFor();
+  await page.clock.fastForward(3000);
+  await frame.locator('body[data-attempts="2"][data-ack="waiting"]').waitFor();
+  await page.clock.fastForward(1600);
+  assert.equal(await page.locator('.reader-agent-missing').count(),0);
+  await page.clock.fastForward(750);
+  await gestures(page,'fragment','block',false).open();
+  await page.locator('.review-tools [aria-pressed=true]').waitFor();
+  await frame.locator('p').click();
+  await page.locator('.review-draft textarea').waitFor();
+  assert.equal(await page.locator('.reader-agent-missing').count(),0);
+  assert.equal(store.writes.length,0);
+});
+
+test('a phone reader can post to the whole page before frame load or the failure notice', async t => {
+  const browser = await chromium.launch(await browserOptions(t));
+  t.after(()=>browser.close());
+  const page = await browser.newPage({viewport:{width:390,height:844},hasTouch:true,isMobile:true});
+  page.setDefaultTimeout(1800);
+  const request = page.waitForRequest(raw+'/_reader/selection.js');
+  let release!: () => void;
+  const resume = new Promise<void>(resolve=>release=resolve);
+  const store = await serveReader(page,'fragment',{stallFirst:'selection',resume});
+  await request;
+  const button = page.getByRole('button',{name:'Commentaires, 0 fil ouvert'});
+  await button.waitFor();
+  const frame = page.frame({url:raw+'/index.html'})!;
+  const width = await frame.evaluate(()=>innerWidth);
+  await button.tap();
+  const panel = page.locator('.st-review-panel');
+  await page.locator('.review-tools').getByRole('status').filter({hasText:'La sélection se charge.'}).waitFor();
+  await panel.getByRole('textbox',{name:'Page entière'}).fill('Before load');
+  await panel.getByRole('button',{name:'Publier',exact:true}).tap();
+  await panel.getByText('Before load',{exact:true}).waitFor();
+  assert.equal(await frame.evaluate(()=>document.readyState),'loading');
+  assert.equal(await page.locator('.reader-agent-missing').count(),0);
+  assert.equal(store.writes.length,3);
+  const {anchor} = store.annotations[0].visualAnchors[0];
+  assert.equal(anchor.kind,'ui');
+  assert.deepEqual(decodeAnchor(anchor.surfaceKey),{t:'element',v:store.ctx.releaseId,sel:':scope'});
+  release();
+  await page.locator('.review-tools [aria-pressed=true]').waitFor();
+  assert.equal(await panel.getByText('Before load',{exact:true}).count(),1);
+  assert.equal(await frame.evaluate(()=>innerWidth),width,'the first pin must not reflow the page');
+});
+
+test('a late bind keeps the focused whole-page draft beside the four tools', async t => {
+  const browser = await chromium.launch(await browserOptions(t));
+  t.after(()=>browser.close());
+  const page = await browser.newPage({viewport:{width:1440,height:844}});
+  page.setDefaultTimeout(1800);
+  await page.clock.install();
+  let release!: () => void;
+  const resume = new Promise<void>(resolve=>release=resolve);
+  const request = page.waitForRequest(raw+'/_reader/selection.js');
+  const store = await serveReader(page,'fragment',{stallFirst:'selection',resume});
+  await request;
+  await page.clock.fastForward(4000);
+  await gestures(page,'fragment','block',false).open();
+  const panel = page.locator('.st-review-panel');
+  const input = panel.getByRole('textbox',{name:'Page entière'});
+  await input.fill('Still writing');
+  await input.press('ArrowLeft');
+  const original = await input.elementHandle();
+  release();
+  await page.locator('.review-tools [aria-pressed=true]').waitFor();
+  assert.ok(await original.evaluate(el=>el===document.activeElement && el.isConnected));
+  assert.equal(await input.inputValue(),'Still writing');
+  assert.equal(await input.evaluate(el=>(el as HTMLTextAreaElement).selectionStart),12);
+  const tools = page.locator('.review-tools button:enabled');
+  assert.equal(await tools.count(),4);
+  for (const button of await tools.all()) {
+    await button.click();
+    assert.equal(await button.getAttribute('aria-pressed'),'true');
+  }
+  assert.equal(store.writes.length,0);
+  await panel.getByRole('button',{name:'Publier',exact:true}).click();
+  await panel.getByText('Still writing',{exact:true}).waitFor();
+  assert.equal(store.writes.length,3);
+  const {anchor} = store.annotations[0].visualAnchors[0];
+  assert.equal(anchor.kind,'ui');
+  assert.deepEqual(decodeAnchor(anchor.surfaceKey),{t:'element',v:store.ctx.releaseId,sel:':scope'});
+});
+
+for (const tool of ['agent','selection'] as const) {
+  test('a stalled ' + tool + ' script allows a page comment and a frame reload before load', async t => {
+    const browser = await chromium.launch(await browserOptions(t));
+    t.after(()=>browser.close());
+    const page = await browser.newPage();
+    page.setDefaultTimeout(1800);
+    await page.clock.install();
+    let contexts = 0;
+    page.on('request', req => { if (new URL(req.url()).pathname.endsWith('/context')) contexts++; });
+    const request = page.waitForRequest(raw+'/_reader/'+tool+'.js');
+    const store = await serveReader(page,'intercept',{stallFirst:tool});
+    await request;
+    const frame = page.frame({url:raw+'/index.html'})!;
+    const blocked = () => frame.evaluate(()=>document.readyState==='loading' && !document.body);
+    assert.ok(await blocked());
+    const notice = page.getByText('La sélection est indisponible sur cette page.');
+    await page.clock.fastForward(4000);
+    await notice.waitFor();
+    const reload = page.getByRole('button',{name:'Recharger'});
+    await reload.waitFor();
+    await page.getByRole('button',{name:/^Commentaires, 0/}).click();
+    const panel = page.locator('.st-review-panel');
+    const input = panel.getByRole('textbox');
+    await input.fill('About the whole page');
+    assert.equal(await page.locator('.review-tools button:disabled').count(),4);
+    await page.clock.fastForward(40_000);
+    await page.locator('main[data-reader-state="reading-2"]').waitFor();
+    assert.ok(await notice.isVisible());
+    assert.equal(await input.inputValue(),'About the whole page');
+    await panel.getByRole('button',{name:'Publier',exact:true}).click();
+    await panel.getByText('About the whole page').waitFor();
+    assert.ok(await blocked());
+    assert.equal(store.writes.length,3);
+    const {anchor} = store.annotations[0].visualAnchors[0];
+    assert.equal(anchor.kind,'ui');
+    assert.deepEqual(decodeAnchor(anchor.surfaceKey),{t:'element',v:store.ctx.releaseId,sel:':scope'});
+    await reload.click();
+    await page.frameLocator('iframe.published-page').getByText('Morning observations').waitFor();
+    await notice.waitFor({state:'hidden'});
+    await page.locator('.review-tools [aria-pressed=true]').waitFor();
+    assert.equal(contexts,1);
+    assert.equal(store.writes.length,3);
+  });
+}
+
+for (const width of [1440,390]) {
+  test('page comments survive a blocked tool at ' + width, async t => {
+    const browser = await chromium.launch(await browserOptions(t));
+    t.after(()=>browser.close());
+    const touch = width === 390;
+    const page = await browser.newPage({viewport:{width,height:844},hasTouch:touch,isMobile:touch});
+    if (touch) await page.addInitScript(()=>localStorage.setItem('locale','en'));
+    await page.clock.install();
+    const store = await serveReader(page,'strict',{failAgent:true});
+    const open = async () => {
+      const button = page.getByRole('button',{name:touch ? /^Comments, \d+/ : /^Commentaires, \d+/});
+      await button.waitFor();
+      await page.clock.fastForward(3000);
+      await page.clock.fastForward(3000);
+      if (touch) await button.tap();
+      else await button.click();
+      await page.getByText(touch ? 'Selection is unavailable on this page.' : 'La sélection est indisponible sur cette page.').waitFor();
+      await page.locator('.review-tools button:disabled').first().waitFor();
+      assert.equal(await page.locator('.review-tools button:disabled').count(),4);
+    };
+    await open();
+    const banner = page.locator('.reader-agent-missing');
+    const dismiss = banner.getByRole('button',{name:touch ? 'Close' : 'Fermer',exact:true});
+    if (touch) await dismiss.tap();
+    else await dismiss.click();
+    await banner.waitFor({state:'detached'});
+    const status = page.locator('.review-tools').getByRole('status');
+    assert.equal(await status.count(),1);
+    assert.deepEqual(await status.evaluate(n=>{
+      const {width,height} = n.getBoundingClientRect();
+      return [width,height];
+    }),[1,1]);
+    assert.equal(await status.textContent(),touch
+      ? 'Selection is unavailable. New comments apply to the whole page.'
+      : 'La sélection est indisponible. Les nouveaux commentaires portent sur la page entière.');
+    const panel = page.locator('.st-review-panel');
+    const input = panel.getByRole('textbox');
+    await input.fill('General observation');
+    assert.equal(store.writes.length,0);
+    const send = panel.getByRole('button',{name:touch ? 'Post' : 'Publier',exact:true});
+    if (touch) await send.tap();
+    else await send.click();
+    await panel.getByText('General observation').waitFor();
+    assert.equal(store.writes.length,3);
+    const {anchor,shapeId} = store.annotations[0].visualAnchors[0];
+    assert.equal(shapeId,'pick');
+    assert.equal(anchor.kind,'ui');
+    assert.deepEqual(decodeAnchor(anchor.surfaceKey),{t:'element',v:store.ctx.releaseId,sel:':scope'});
+    const root = {} as Element;
+    assert.deepEqual(resolveBlockTarget(root,anchor.surfaceKey),{status:'resolved',element:root});
+    await page.reload();
+    await open();
+    const summary = panel.locator('.summary');
+    await summary.getByText('General observation').waitFor();
+    await summary.getByText(touch ? 'Whole page' : 'Page entière',{exact:true}).waitFor();
+    assert.equal(await summary.getByText(/Anchor needs review|Repère à revoir/).count(),0);
+    assert.equal(store.writes.length,3);
+  });
+}
+
+for (const width of [390,1440]) for (const locale of ['fr','en']) {
+  test('a failed pick offers a whole-page comment on request at '+width+' in '+locale, async t => {
+    const browser = await chromium.launch(await browserOptions(t));
+    t.after(()=>browser.close());
+    const touch = width === 390, fr = locale === 'fr';
+    const page = await browser.newPage({viewport:{width,height:844},hasTouch:touch,isMobile:touch});
+    page.setDefaultTimeout(1800);
+    await page.addInitScript(lang=>localStorage.setItem('locale',lang),locale);
+    const html = '<p id="'+'a'.repeat(161)+'">Invalid metadata</p><span>No block</span>'+
+      '<span>'.repeat(257)+'<p>Too deep</p>'+'</span>'.repeat(257)+'<p>Good block</p>';
+    const store = await serveReader(page,'failed-pick',{html});
+    const frame = page.frameLocator('.published-page');
+    const tools = page.locator('.review-tools');
+    const label = fr ? 'Page entière' : 'Whole page';
+    const choice = tools.getByRole('button',{name:label});
+    const input = page.getByRole('textbox',{name:label});
+    const panel = page.locator('.st-review-panel');
+    await page.locator('.review-marks').waitFor();
+    await page.getByRole('button',{name:fr ? /^Commentaires, 0/ : /^Comments, 0/}).click();
+    await tools.locator('[aria-pressed=true]').waitFor();
+    assert.equal(await choice.count(),0);
+    const pick = (name:string) => touch ? frame.getByText(name).tap() : frame.getByText(name).click();
+    await pick('Invalid metadata');
+    await tools.getByText(fr ? 'Sélectionnez une zone plus précise.' : 'Select a smaller area.').waitFor();
+    await choice.waitFor();
+    assert.equal(await page.getByRole('textbox').count(),0);
+    if (touch) await choice.tap();
+    else {
+      await page.keyboard.press('Shift+Tab');
+      assert.ok(await choice.evaluate(el=>el===document.activeElement));
+      await page.keyboard.press('Enter');
+    }
+    await input.waitFor();
+    assert.ok(await input.evaluate(el=>el===document.activeElement));
+    await panel.getByText(label,{exact:true}).waitFor();
+    await input.fill('Keep this draft');
+    const original = await input.elementHandle();
+    for (const target of ['No block','Too deep']) {
+      await tools.locator('[aria-pressed=true]').click();
+      await choice.waitFor({state:'hidden'});
+      await pick(target);
+      await choice.waitFor();
+      assert.ok(await original.evaluate(el=>el.isConnected));
+      assert.equal(await input.inputValue(),'Keep this draft');
+    }
+    assert.equal(store.writes.length,0);
+    await panel.getByRole('button',{name:fr ? 'Publier' : 'Post',exact:true}).click();
+    await panel.getByText('Keep this draft',{exact:true}).waitFor();
+    const {anchor} = store.annotations[0].visualAnchors[0];
+    assert.equal(anchor.kind,'ui');
+    assert.deepEqual(decodeAnchor(anchor.surfaceKey),{t:'element',v:store.ctx.releaseId,sel:':scope'});
+    await pick('Invalid metadata');
+    await choice.waitFor();
+    await pick('Good block');
+    await page.locator('.review-draft').getByText(/Good block/).waitFor();
+    assert.equal(await choice.count(),0);
+    assert.equal(await input.count(),0);
+    assert.equal(store.writes.length,3);
+  });
+}
+
+test('a removed block loses its mark and keeps its thread after a publication', async t => {
+  const browser = await chromium.launch(await browserOptions(t));
+  t.after(()=>browser.close());
+  const page = await browser.newPage({viewport:{width:1440,height:844}});
+  const store = await serveReader(page,'fragment');
+  const {select,open} = gestures(page,'fragment','block',false);
+  await select();
+  store.replace();
+  await page.reload();
+  await open();
+  const summary = page.locator('.st-review-panel .summary');
+  await summary.getByText('fragment block',{exact:true}).waitFor();
+  await summary.getByText('Repère à revoir').waitFor();
+  assert.equal(await page.locator('button.st-review-pin').count(),0);
+  await summary.click();
+  await page.getByText('fragment block',{exact:true}).waitFor();
+  assert.equal(store.writes.length,3);
+});

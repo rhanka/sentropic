@@ -1,4 +1,6 @@
-import {boxOf,descriptor,parent,pathOf,resolveItem} from './blocks.js'
+import {ancestors,boxOf,descriptor,parent,pathOf,resolveItem} from './blocks.js'
+import {localWords} from './text.js'
+import {createRange,map,now,rangeRects,rectOf,styleOf} from './dom.js'
 
 export function corners(points,kind){
   if(kind!=='rect') return points
@@ -11,7 +13,7 @@ function clip(points,axis,edge,sign){
   let previous=points.at(-1)
   for(const point of points){
     const a=(previous[axis]-edge)*sign, b=(point[axis]-edge)*sign
-    if((a<0)!==(b<0)) result.push(point.map((v,i)=>v+(previous[i]-v)*b/(b-a)))
+    if((a<0)!==(b<0)) result.push(map(point,(v,i)=>v+(previous[i]-v)*b/(b-a)))
     if(b>=0) result.push(point)
     previous=point
   }
@@ -32,23 +34,19 @@ export function coverage(points,{left,top,width,height}){
 }
 
 function relative(points,box){
-  return points.map(([x,y])=>[(x-box.left)/box.width,(y-box.top)/box.height])
+  return map(points,([x,y])=>[(x-box.left)/box.width,(y-box.top)/box.height])
 }
 
 function commonBox(view,items){
-  const branches=items.map(({node})=>{
-    const nodes=[]
-    for(let n=node;n && n!==view.root;n=parent(n)) nodes.push(n)
-    return [...nodes,view.root]
-  })
-  const node=branches[0].find(n=>branches.every(path=>path.includes(n)) && n.getBoundingClientRect().width && n.getBoundingClientRect().height)
-  return {path:pathOf(view.root,node),box:boxOf(node,view.origin)}
+  const branches=map(items,({node})=>[...ancestors(view,node),view.root])
+  const node=branches[0].find(n=>branches.every(path=>path.includes(n)) && rectOf(n).width && rectOf(n).height)
+  return {path:pathOf(view.root,node,view.positions,view.visit),box:boxOf(node,view.origin)}
 }
 
 export function candidates(view){
   const containers=new Set()
   for(const item of view.items){
-    for(let n=parent(item.node);n && n!==view.root;n=parent(n)) containers.add(n)
+    for(const n of ancestors(view,parent(item.node))) containers.add(n)
   }
   return view.items.filter(item=>!containers.has(item.node) || item.table)
 }
@@ -61,22 +59,27 @@ function encode(item,points,share){
 function touchesText(points,{node,box},check){
   // Only the frame has text ranges. Shell projections use the area threshold.
   if(!node) return false
-  const range=node.ownerDocument.createRange()
-  if(!range.getClientRects) return false
-  const origin=node.getBoundingClientRect()
-  function visit(element){
+  const range=createRange(node.ownerDocument)
+  const origin=rectOf(node)
+  const middle=(axis)=>{
+    const values=map(points,point=>point[axis])
+    return (Math.min(...values)+Math.max(...values))/2
+  }
+  const x=middle(0)+origin.left-box.left, y=middle(1)+origin.top-box.top
+  function visit(element,depth=1){
+    if(depth>256) throw new RangeError('Drawing depth')
     check()
-    const style=node.ownerDocument.defaultView.getComputedStyle(element)
+    const style=styleOf(element)
     if(element.hidden || style.display==='none' || style.visibility!=='visible') return false
     for(const child of (element.shadowRoot||element).childNodes){
       check()
-      if(child.nodeType===1 && visit(child)) return true
+      if(child.nodeType===1 && visit(child,depth+1)) return true
       if(child.nodeType!==3) continue
-      for(const word of child.data.matchAll(/\S+/gu)){
+      for(const word of localWords(child,x,y)){
         check()
         range.setStart(child,word.index)
         range.setEnd(child,word.index+word[0].length)
-        for(const rect of range.getClientRects()){
+        for(const rect of rangeRects(range)){
           check()
           if(coverage(points,{left:box.left+rect.left-origin.left,top:box.top+rect.top-origin.top,
             width:rect.width,height:rect.height})>1e-7) return true
@@ -93,17 +96,17 @@ function hitsElement(points,item,share=coverage(points,item.box),check){
 }
 
 export function saveShape(view,kind,points,context,image){
-  const deadline=performance.now()+24
+  const deadline=now()+24
   let remaining=8192
   function check(){
-    if(--remaining<0 || performance.now()>deadline) throw new RangeError('Drawing budget')
+    if(--remaining<0 || now()>deadline) throw new RangeError('Drawing budget')
   }
-  const hits=candidates(view).map(item=>({item,share:coverage(points,item.box)}))
+  const hits=map(candidates(view),item=>({item,share:coverage(points,item.box)}))
     .filter(({item,share})=>hitsElement(points,item,share,check))
   if(!hits.length) return
-  const {path,box}=commonBox(view,hits.map(hit=>hit.item))
+  const {path,box}=commonBox(view,map(hits,hit=>hit.item))
   return {kind,context,image,container:{path,points:relative(points,box)},
-    elements:hits.map(({item,share})=>encode(item,points,share))}
+    elements:map(hits,({item,share})=>encode(item,points,share))}
 }
 
 // Manual corrections change the interpretation, while retaining the original

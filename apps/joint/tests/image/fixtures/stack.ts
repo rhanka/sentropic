@@ -69,7 +69,7 @@ export type Session = Awaited<ReturnType<typeof startStack>>;
 export async function publish(session: Session, text: string) {
   const html = `<!doctype html><title>Joint image</title><p>${text}</p>`;
   // With comments on, the reader adds the agent and its selection companion.
-  const served = html.replace('<!doctype html>', '<!doctype html><script defer src="/_reader/agent.js"></script><script defer src="/_reader/selection.js"></script>');
+  const served = html.replace('<!doctype html>', '<!doctype html><script src="/_reader/agent.js"></script><script src="/_reader/selection.js"></script>');
   const page = await http.publishAndRead(call, session.session, html, served);
   return page as { artifactId: string; releaseId: string };
 }

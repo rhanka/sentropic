@@ -12,8 +12,10 @@ test('both tier examples enforce their resource ceilings and closed product cont
   for (const tier of ['preproduction', 'production']) {
     const raw = await example(tier);
     const { host, modules: [local, worker] } = parseConfig(raw);
-    assert.deepEqual(host.requests, { cpuMilli: 100, memoryMi: 256 });
-    assert.deepEqual(worker.requests, { cpuMilli: 200, memoryMi: 384 });
+    assert.deepEqual(host.requests, { cpuMilli: 100, memoryMi: 128 });
+    assert.deepEqual(worker.requests, { cpuMilli: 100, memoryMi: 192 });
+    // One pod, a backup and the databases share the production quota of 2 CPU and 2 GiB.
+    assert.ok(host.cpuMilli + worker.limits.cpuMilli <= 800 && host.memoryMi + worker.limits.memoryMi <= 832);
     assert.equal(worker.relay?.socketPath, '/run/instance/slots/site/http.sock');
     assert.equal(local.relay, undefined);
     type Budget = { cpuMilli: number; memoryMi: number };
@@ -21,8 +23,8 @@ test('both tier examples enforce their resource ceilings and closed product cont
       requests: Budget; limits: Record<string, number>; options: Record<string, string>; bindings: Record<string, string>
     }[] };
     const changes: ((config: Data) => void)[] = [
-      config => config.host.requests.memoryMi = 385,
-      config => config.modules[1].requests.cpuMilli = 1001,
+      config => config.host.requests.memoryMi = 257,
+      config => config.modules[1].requests.cpuMilli = 301,
       config => config.modules[1].limits.connections = 97,
       config => config.modules[1].limits.bufferKiB = 65,
       config => config.modules[1].options.DATABASE_URL = 'sensitive',
