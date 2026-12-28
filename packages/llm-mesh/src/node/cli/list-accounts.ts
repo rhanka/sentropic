@@ -92,10 +92,11 @@ export const runList = async (
     if (isTombstoneBlocking(accountId, removedRaw, account.ownerScopeRef, record.removalBarrierRef)) continue;
     const ownerScopeRef = durableOwner(ownerRaw, accountId) ?? cleanString(account.ownerScopeRef);
     const metadata = isPlainObject(account.metadata) ? account.metadata : {};
-    if (direct || isDirectProvider(providerId)) {
+    const directClaude = providerId === 'claude-code' && String(metadata.authClientConfigVersion).startsWith('claude-direct-v1-');
+    if (direct || directClaude) {
       if (direct && providerId === args.provider && durableOwner(ownerRaw, accountId) === args.ownerScope
         && account.ownerScopeRef === args.ownerScope && account.transportProviderId === providerId
-        && (providerId !== 'claude-code' || String(metadata.authClientConfigVersion).startsWith('claude-direct-v1-'))) {
+        && (providerId !== 'claude-code' || directClaude)) {
         writers.out(JSON.stringify({ accountId }));
       }
       continue;
