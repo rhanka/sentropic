@@ -1,6 +1,7 @@
 // A real conversation read on a phone, with one finger: each test starts from what a person could not do
 // on the page of a real trial. 412 px wide, on the page as it is built and served.
 import assert from 'node:assert/strict';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import type { Locator, Page } from 'playwright';
@@ -11,6 +12,7 @@ import type { MessageKey } from '../../src/ui/i18n/messages.ts';
 import { REST_MS } from '../../src/ui/ds/chat-thread.ts';
 import { PHONE, liveBrowser, swipe } from '../fixtures/live/chromium.ts';
 import { workstation } from '../fixtures/live/peers.ts';
+import { empty, fable, ready } from '../fixtures/ui/claude.ts';
 import { capabilities } from '../fixtures/ui/site.ts';
 import { pageOf, saveMenuTest, tape, menuReview } from '../fixtures/ui/tape.ts';
 
@@ -1410,3 +1412,288 @@ for (const width of [390, 1440]) test('should update only the last answer model 
   await model.waitFor({ state: 'detached' });
   assert.equal(await field.inputValue(), 'My draft');
 });
+
+async function pickerSession(t: TestContext, width: number, beforeOpen?: (page: Page) => Promise<void>) {
+  const session = await opened(t, menuReview(), async page => {
+    await page.setViewportSize({ width, height: 844 });
+    await beforeOpen?.(page);
+  }, 'a'.repeat(22));
+  const { page, desk, live, conversation } = session;
+  const query = await desk.next('x-sx-claude', frame => frame.kind === 'query');
+  const field = conversation.getByRole('textbox');
+  const send = sendOf(page);
+  await field.fill('Keep this draft');
+  await send.and(page.locator(':enabled')).waitFor();
+  desk.summary('shell-1', 'claude-opus-4-6');
+  const model = conversation.getByRole('group', { name: words('fr').lastModel, exact: true });
+  const timer = setInterval(() => live.clock.advance(1000), 50);
+  try { await model.getByText('Opus 4.6', { exact: true }).waitFor(); }
+  finally { clearInterval(timer); }
+  await page.evaluate(() => document.fonts.ready.then(() => {}));
+  const picker = conversation.getByRole('group', { name: fr('claude.session'), exact: true });
+  const trigger = picker.getByRole('button').and(picker.locator('[aria-haspopup=dialog]'));
+  const menu = picker.getByRole('dialog', { name: fr('claude.session'), exact: true });
+  const bar = conversation.locator('.chat-composer-footer');
+  const boxes = async () => {
+    const [footer, input, button] = await Promise.all([bar.boundingBox(), field.boundingBox(), send.boundingBox()]);
+    assert.ok(footer && input && button);
+    return { footer, input, button };
+  };
+  const shot = (state: string) => page.screenshot({
+    path: join(process.env.REMOTE_PICKER_SHOTS ?? '/shots', `model-picker-${width}-${state}.png`), animations: 'disabled',
+  });
+  return { ...session, query, field, send, picker, trigger, menu, model, boxes, shot };
+}
+
+for (const width of [390, 1440]) {
+  test('should replace the last answer mark without moving the composer at ' + width, async t => {
+    const { page, desk, query, model, picker, trigger, menu, boxes, shot } = await pickerSession(t, width);
+    assert.equal(await picker.count(), 0);
+    const before = await boxes();
+    assert.equal(before.input.height, 40);
+    assert.equal(before.button.height, 32);
+    await shot('silent');
+    desk.claude(query, { ...empty, availability: 'unavailable', reason: 'no-guard' });
+    await trigger.getByText('Modèle non disponible', { exact: true }).waitFor();
+    assert.equal(await model.count(), 0);
+    assert.equal(await menu.count(), 0);
+    assert.deepEqual(await boxes(), before);
+    const launcher = await trigger.elementHandle();
+    await trigger.press('ArrowDown');
+    const detail = menu.getByText(fr('claude.no-guard'), { exact: true });
+    await detail.waitFor();
+    assert.ok(await inSight(detail));
+    assert.equal(await menu.locator('.details > :first-child').textContent(), fr('claude.no-guard'));
+    assert.equal(await menu.getByText('Modèle non disponible', { exact: true }).count(), 0);
+    assert.ok(await menu.getByRole('group', { name: words('fr').lastModel, exact: true }).isVisible());
+    assert.deepEqual(await boxes(), before);
+    const frame = () => menu.locator('.details').evaluate(content => {
+      const panel = content.parentElement!;
+      const border = getComputedStyle(panel);
+      const outline = getComputedStyle(content);
+      const token = document.createElement('span');
+      panel.append(token);
+      token.style.color = 'var(--st-component-menu-border, var(--st-semantic-border-subtle))';
+      const neutralBorder = getComputedStyle(token).color;
+      token.style.color = 'var(--st-component-control-focusRing, var(--st-semantic-border-interactive))';
+      const focusRing = getComputedStyle(token).color;
+      token.remove();
+      return {
+        neutral: border.borderTopColor === neutralBorder && border.borderTopWidth === '1px',
+        ring: outline.outlineStyle === 'solid' && outline.outlineWidth === '2px' && outline.outlineColor === focusRing,
+        outline: outline.outlineStyle,
+      };
+    });
+    assert.deepEqual(await frame(), { neutral: true, ring: true, outline: 'solid' });
+    await page.keyboard.press('Escape');
+    await menu.waitFor({ state: 'hidden' });
+    assert.ok(await trigger.evaluate((node, original) => node === original && node === document.activeElement, launcher));
+    await trigger.press('Enter');
+    assert.deepEqual(await frame(), { neutral: true, ring: true, outline: 'solid' });
+    await page.keyboard.press('Escape');
+    await menu.waitFor({ state: 'hidden' });
+    for (const act of ['click', 'tap'] as const) {
+      await trigger[act]();
+      assert.deepEqual(await frame(), { neutral: true, ring: false, outline: 'none' });
+      if (act === 'click') await shot('older-h2a-open');
+      await page.keyboard.press('Escape');
+      await menu.waitFor({ state: 'hidden' });
+    }
+  });
+
+  test('should keep the composer boxes through Max, warning, pending and uncertain at ' + width, async t => {
+    const revision = 'DDDDDDDDDDDDDDDDDDDDDA';
+    const longName = 'W'.repeat(48);
+    const { page, desk, live, query, conversation, send, picker, trigger, menu, boxes, shot } = await pickerSession(t, width, async page => {
+      // The workstation protocol has a fixed list of names. Exercise the browser's wider display contract.
+      await page.addInitScript(({ revision, shortName, longName }) => {
+        const fetcher = window.fetch;
+        window.fetch = async (...args) => {
+          const response = await fetcher(...args);
+          if (!response.ok || !response.body || !new URL(response.url).pathname.endsWith('/stream')) return response;
+          let tail = '';
+          const rename = new TransformStream<string, string>({ transform(chunk, output) {
+            const lines = (tail + chunk).split('\n');
+            tail = lines.pop()!;
+            for (const line of lines) {
+              const sample = line.startsWith('data: ') && line.includes('"streamId":"view:claude"') &&
+                line.includes('"revision":"' + revision + '"');
+              output.enqueue((sample ? line.replaceAll('"name":"' + shortName + '"', '"name":"' + longName + '"') : line) + '\n');
+            }
+          } });
+          return new Response(response.body.pipeThrough(new TextDecoderStream()).pipeThrough(rename).pipeThrough(new TextEncoderStream()), response);
+        };
+      }, { revision, shortName: fable.name, longName });
+      await page.reload();
+    });
+    const before = await boxes();
+    const max = { token: 'max', label: 'Max' };
+    const reading = (state: ReturnType<typeof ready>) => desk.claude(query, { ...state, expiresAtMs: live.clock.now() + 30_000 });
+    const logo = trigger.locator('svg').first();
+    const effort = trigger.getByText('Max', { exact: true });
+    const size = async (part: Locator) => {
+      const box = await part.boundingBox();
+      assert.ok(box);
+      return { width: box.width, height: box.height };
+    };
+    const fontSize = (part: Locator) => part.evaluate(node => getComputedStyle(node).fontSize);
+    reading(ready(undefined, fable, max));
+    await effort.waitFor();
+    const original = [await size(logo), await size(effort), await fontSize(trigger.getByText(fable.name, { exact: true }))];
+    reading(ready(revision, fable, max));
+    const modelName = trigger.getByText(longName, { exact: true });
+    await modelName.waitFor();
+    assert.deepEqual([await size(logo), await size(effort), await fontSize(modelName)], original);
+    assert.ok(await inSight(logo) && await inSight(effort));
+    assert.deepEqual(await boxes(), before);
+    assert.equal(await picker.getByText(fr('claude.maxHelp'), { exact: true }).count(), 0);
+    const triggerBox = await trigger.boundingBox();
+    assert.ok(triggerBox);
+    assert.equal(triggerBox.height, 32);
+    if (width === 390) await target(trigger, triggerBox.width, triggerBox.height, true);
+    const clipped = await modelName.evaluate(node => {
+      const css = getComputedStyle(node);
+      return { nowrap: css.whiteSpace === 'nowrap', ellipsis: css.textOverflow === 'ellipsis',
+        clipped: node.scrollWidth > node.clientWidth };
+    });
+    assert.ok(clipped.nowrap && clipped.ellipsis && clipped.clipped);
+    assert.ok(await picker.evaluate(node => getComputedStyle(node).overflow === 'visible'));
+    await shot('long-name');
+
+    await trigger.click();
+    const current = menu.locator('.current');
+    assert.ok(await inSight(current.getByText(longName, { exact: true })));
+    assert.ok(await inSight(current.getByText('Max', { exact: true })));
+    assert.ok(await shows(page, longName));
+    assert.ok(await menu.getByText(fr('claude.maxHelp'), { exact: true }).isVisible());
+    await menu.getByRole('option', { name: 'Sonnet 5.6', exact: true }).click();
+    const warning = picker.getByRole('dialog', { name: fr('claude.switch'), exact: true });
+    await warning.waitFor();
+    assert.deepEqual(await boxes(), before);
+    await warning.getByRole('button', { name: fr('claude.cancel'), exact: true }).click();
+    await warning.waitFor({ state: 'hidden' });
+    assert.ok(await trigger.evaluate(node => node === document.activeElement));
+
+    let finish = () => {};
+    const hold = new Promise<void>(release => { finish = release; });
+    t.after(finish);
+    await page.route('**/changes', async route => {
+      await hold;
+      await route.fulfill({ json: {
+        orderId: route.request().headers()['idempotency-key'], disposition: 'uncertain', reason: 'unproved',
+      } });
+    });
+    await trigger.click();
+    const arrived = page.waitForRequest('**/changes');
+    await menu.getByRole('option', { name: fr('claude.high'), exact: true }).click();
+    await arrived;
+    const notice = conversation.locator('.picker-notice');
+    await notice.getByText("Confirmation du changement d'effort…", { exact: true }).waitFor();
+    assert.deepEqual(await boxes(), before);
+    assert.ok(await send.isDisabled());
+    await shot('pending');
+    finish();
+    const doubt = notice.getByText("Impossible de vérifier le changement d'effort.", { exact: true });
+    await doubt.waitFor();
+    assert.ok(await inSight(doubt));
+    assert.equal(await menu.count(), 0);
+    assert.deepEqual(await boxes(), before);
+    const overlay = (await notice.boundingBox())!;
+    const thread = (await conversation.getByRole('log').boundingBox())!;
+    assert.ok(overlay.y >= thread.y + thread.height);
+    assert.ok(overlay.y + overlay.height <= before.input.y + 10 && overlay.y + overlay.height < before.button.y);
+    await shot('uncertain');
+  });
+
+  test('should show a refusal clear of the permission request, field and Send at ' + width, async t => {
+    const { page, desk, live, query, conversation, picker, trigger, menu, boxes, shot } = await pickerSession(t, width);
+    let refuse = () => {};
+    const hold = new Promise<void>(resolve => { refuse = resolve; });
+    t.after(refuse);
+    await page.route('**/changes', async route => {
+      await hold;
+      await route.fulfill({ status: 409, json: { reason: 'card' } });
+    });
+    desk.claude(query, { ...ready(), expiresAtMs: live.clock.now() + 30_000 });
+    await trigger.getByText('Sonnet 5.6', { exact: true }).waitFor();
+    await trigger.click();
+    const posted = page.waitForRequest('**/changes');
+    if (width === 390) await menu.getByRole('option', { name: fr('claude.high'), exact: true }).click();
+    else {
+      await menu.getByRole('option', { name: fable.name, exact: true }).click();
+      await picker.getByRole('dialog', { name: fr('claude.switch'), exact: true })
+        .getByRole('button', { name: fr('claude.without'), exact: true }).click();
+    }
+    await posted;
+    const request = conversation.locator('.st-chatRequest').filter({ hasText: 'make chart' });
+    desk.goOn(saveMenuTest(command('make chart')));
+    await request.waitFor();
+    const before = await boxes();
+    const card = await request.boundingBox();
+    assert.ok(card && await inSight(request));
+    refuse();
+    const notice = conversation.locator('.picker-notice')
+      .getByText(width === 390 ? "Changement d'effort refusé." : 'Changement de modèle refusé.', { exact: true });
+    await notice.waitFor();
+    const overlay = await notice.boundingBox();
+    assert.ok(overlay && await inSight(notice));
+    assert.deepEqual(await request.boundingBox(), card);
+    assert.deepEqual(await boxes(), before);
+    assert.ok(card.y + card.height <= overlay.y);
+    assert.ok(overlay.y + overlay.height <= Math.min(before.input.y, before.button.y));
+    await shot('refused-request');
+  });
+
+  test('should keep the picker locked through a cut and silent reconnect at ' + width, async t => {
+    const session = await pickerSession(t, width);
+    const { page, desk, live, query, field, picker, trigger, menu, boxes, shot } = session;
+    const before = await boxes();
+    desk.claude(query, { ...ready(), expiresAtMs: live.clock.now() + 30_000 });
+    await trigger.getByText('Sonnet 5.6', { exact: true }).waitFor();
+    assert.deepEqual(await boxes(), before);
+    await shot('ready');
+    await trigger.click();
+    assert.ok(await menu.getByRole('option', { name: 'Fable 5.2', exact: true }).isEnabled());
+    await page.keyboard.press('Escape');
+    await menu.waitFor({ state: 'hidden' });
+    const panel = await picker.elementHandle();
+    assert.ok(panel);
+    const stayed = await picker.evaluateHandle(node => {
+      const removals: Node[] = [];
+      const observer = new MutationObserver(records => {
+        for (const record of records) {
+          for (const removed of record.removedNodes) {
+            if (removed === node || removed.contains(node)) removals.push(removed);
+          }
+        }
+      });
+      observer.observe(node.closest('#conversation')!, { childList: true, subtree: true });
+      return { observer, removals };
+    });
+    await cut(session, async () => {
+      await trigger.click();
+      await menu.getByText(fr('claude.lastKnown'), { exact: true }).waitFor();
+      assert.ok(await menu.getByRole('option', { name: 'Fable 5.2', exact: true }).isDisabled());
+      assert.deepEqual(await boxes(), before);
+      await shot('cut');
+      await page.keyboard.press('Escape');
+      await menu.waitFor({ state: 'hidden' });
+    });
+    await desk.next('x-sx-claude', frame => frame.kind === 'query');
+    await session.send.and(page.locator(':enabled')).waitFor();
+    assert.ok(await picker.evaluate((node, original) => node === original, panel));
+    assert.equal(await stayed.evaluate(({ observer, removals }) => { observer.disconnect(); return removals.length; }), 0);
+    await trigger.click();
+    const lockedChoice = menu.getByRole('option', { name: 'Fable 5.2', exact: true });
+    assert.ok(await lockedChoice.isDisabled());
+    const current = menu.locator('.current');
+    assert.ok(await current.getByText('Sonnet 5.6', { exact: true }).isVisible());
+    assert.ok(await current.getByText(fr('claude.medium'), { exact: true }).isVisible());
+    await lockedChoice.dispatchEvent('click');
+    assert.ok(await menu.isVisible());
+    assert.deepEqual([acquires(desk), desk.all('x-sx-claude').filter(frame => frame.kind === 'order')], [0, []]);
+    assert.equal(await field.inputValue(), 'Keep this draft');
+    assert.deepEqual(await boxes(), before);
+    await shot('reconnected');
+  });
+}
