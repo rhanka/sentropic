@@ -1,0 +1,110 @@
+import { request, type IncomingMessage, type ServerResponse, type OutgoingHttpHeaders } from 'node:http';
+import { connect } from 'node:net';
+
+export const probePath = '/.instance/worker-ready';
+const hop = ['connection', 'keep-alive', 'proxy-connection', 'proxy-authenticate',
+  'proxy-authorization', 'te', 'trailer', 'transfer-encoding', 'upgrade'];
+
+function headers(message: IncomingMessage, inbound: boolean) {
+  const skip = new Set(hop);
+  for (const token of message.headers.connection?.split(',') ?? []) skip.add(token.trim().toLowerCase());
+  const raw = message.rawHeaders;
+  const result: string[] = [];
+  for (let i = 0; i < raw.length; i += 2) {
+    const key = raw[i].toLowerCase();
+    if (inbound && /^(?:forwarded|x-forwarded(?:-.*)?|x-real-ip|expect)$/.test(key)) continue;
+    if (!skip.has(key)) result.push(raw[i], raw[i + 1]);
+  }
+  return result;
+}
+
+export function createRelay({ socketPath, connections, bufferKiB }: {
+  socketPath: string; connections: number; bufferKiB: number;
+}) {
+  if (!Number.isInteger(connections) || connections < 1 || connections > 96 ||
+      !Number.isInteger(bufferKiB) || bufferKiB < 1 || bufferKiB > 64) throw Error('invalid relay limits');
+  const highWaterMark = bufferKiB * 1024;
+  const active = new Set<() => void>();
+  let closed = false, healthy = false;
+  let probe: ReturnType<typeof request> | undefined;
+  function poll() {
+    if (closed || probe) return;
+    probe = request({ socketPath, path: probePath, method: 'HEAD', agent: false }, response => {
+      healthy = response.statusCode === 204;
+      response.resume();
+    });
+    const current = probe;
+    const deadline = setTimeout(() => current.destroy(), 1000).unref();
+    current.on('error', () => { healthy = false; });
+    current.once('close', () => { clearTimeout(deadline); probe = undefined; });
+    current.end();
+  }
+  const timer = setInterval(poll, 1000).unref();
+  poll();
+
+  async function handler(req: IncomingMessage, res: ServerResponse) {
+    const refuse = (code: number) => { res.writeHead(code, { Connection: 'close' }).end(); };
+    if (closed || active.size >= connections) return refuse(503);
+    if (req.url === probePath) return refuse(404);
+    const encoding = req.headers['transfer-encoding'];
+    if (req.headersDistinct.host?.length !== 1 ||
+        /(?:^|,)\s*(host|content-length|transfer-encoding)\s*(?:,|$)/i.test(req.headers.connection ?? '') ||
+        (encoding !== undefined && (encoding.toLowerCase() !== 'chunked' || req.headers['content-length'] !== undefined)))
+      return refuse(400);
+
+    await new Promise<void>(resolve => {
+      const raw = headers(req, true);
+      if (encoding) raw.push('Transfer-Encoding', 'chunked');
+      const options = { path: socketPath, highWaterMark };
+      let out: ReturnType<typeof request>;
+      try {
+        // Node accepts raw pairs but older RequestOptions types only declare a map.
+        out = request({
+          socketPath, createConnection: () => connect(options),
+          method: req.method, path: req.url, headers: raw as unknown as OutgoingHttpHeaders
+        });
+      } catch { refuse(400); return resolve(); }
+      const cancel = () => {
+        req.unpipe(out);
+        out.destroy();
+        if (!res.writableFinished) res.destroy();
+      };
+      active.add(cancel);
+      res.once('close', () => {
+        cancel();
+        active.delete(cancel);
+        resolve();
+      });
+      req.once('aborted', cancel);
+      res.on('error', cancel);
+      out.setTimeout(30_000, () => out.destroy());
+      out.on('error', () => {
+        if (!res.headersSent && !res.destroyed) refuse(503);
+      });
+      out.on('response', response => {
+        response.on('error', cancel);
+        if (res.destroyed) return response.destroy();
+        const raw = headers(response, false);
+        // Allow an early refusal to reach the client before tearing down the upload.
+        if (!out.writableFinished) {
+          req.unpipe(out);
+          raw.push('Connection', 'close');
+        }
+        res.writeHead(response.statusCode!, response.statusMessage, raw);
+        response.pipe(res);
+      });
+      out.flushHeaders();
+      req.pipe(out);
+    });
+  }
+
+  return {
+    handler, ready: () => !closed && healthy,
+    async close() {
+      closed = true;
+      clearInterval(timer);
+      probe?.destroy();
+      for (const cancel of active) cancel();
+    }
+  };
+}
