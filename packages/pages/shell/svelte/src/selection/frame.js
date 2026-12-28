@@ -14,17 +14,25 @@ function route(event) {
 for (const type of ['click','keydown','pointerdown','pointermove','pointerup','pointercancel','touchstart','touchend']) {
   window.addEventListener(type,route,{capture:true,passive:type.startsWith('touch')})
 }
+// Use the browser's original accessors and port methods. An author script
+// running later in the same document can replace prototype properties.
+const getter = key => Function.call.bind(Object.getOwnPropertyDescriptor(MessageEvent.prototype,key).get)
+const originOf = getter('origin'), sourceOf = getter('source'), dataOf = getter('data'), portsOf = getter('ports')
+const consume = Function.call.bind(Event.prototype.stopImmediatePropagation)
+const attach = Function.call.bind(EventTarget.prototype.addEventListener)
 const post = Function.call.bind(MessagePort.prototype.postMessage)
+const start = Function.call.bind(MessagePort.prototype.start)
+const close = Function.call.bind(MessagePort.prototype.close)
 const stringify = JSON.stringify
 
 // The parent transfers a private, document-scoped port only after the pinned
 // agent binds. The document never receives comments, old page text or images.
 window.addEventListener('message', function bind(event) {
-  if (!event.isTrusted || event.source !== parent || parent === window || event.data !== 'pages.selection.v1' ||
-      event.ports.length !== 1 || event.origin !== pagesParentOrigin) return
-  event.stopImmediatePropagation()
+  if (!event.isTrusted || sourceOf(event) !== parent || parent === window || dataOf(event) !== 'pages.selection.v1' ||
+      portsOf(event).length !== 1 || originOf(event) !== pagesParentOrigin) return
+  consume(event)
   window.removeEventListener('message',bind,true)
-  const [port] = event.ports
+  const port = portsOf(event)[0]
   let controller, serial, scheduled = 0, watching = false, nodes = []
   const send = data => post(port,stringify(data))
   function refresh() {
@@ -67,7 +75,9 @@ window.addEventListener('message', function bind(event) {
   mutations.observe(document.documentElement,{subtree:true,childList:true,characterData:true,attributes:true})
   window.addEventListener('resize',queue)
   window.addEventListener('scroll',queue,true)
-  port.onmessage = ({data}) => {
+  attach(port,'message',event => {
+    if (!event.isTrusted || portsOf(event).length) return
+    const data = dataOf(event)
     if (data.type === 'watch') {
       serial = data.serial
       watching = data.enabled
@@ -91,8 +101,9 @@ window.addEventListener('message', function bind(event) {
       mutations.disconnect()
       window.removeEventListener('scroll',queue,true)
       window.removeEventListener('resize',queue)
-      port.close()
+      close(port)
     }
-  }
+  })
+  start(port)
   send({type:'ready'})
 },true)

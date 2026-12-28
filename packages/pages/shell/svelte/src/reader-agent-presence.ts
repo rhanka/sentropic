@@ -1,10 +1,10 @@
-/** Bounded wait for the reader agent's first handshake in the published page frame.
+/** Bounded wait for the reader agent and selection handshakes in the published page frame.
  *
  * A published page can carry its own strict meta CSP (Focus standalone
  * exports allow `script-src 'unsafe-inline'` without `'self'`), which blocks
  * the injected `/_reader/agent.js`. The frame then loads but the agent never
  * answers the shell handshake, so the shell watches for that silence and
- * offers whole-page comments if no port binds.
+ * offers whole-page comments if either step fails.
  */
 export const READER_AGENT_HANDSHAKE_TIMEOUT_MS = 4_000;
 

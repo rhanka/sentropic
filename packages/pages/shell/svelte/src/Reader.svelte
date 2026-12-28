@@ -35,6 +35,10 @@
     openThreadCount?: number | null | 'unavailable';
   } = $props();
   let anchorSource = $state.raw<CommentLayerFrameSource | null>(null);
+  let agentMissing = $state(false);
+  const agentPresence = createReaderAgentPresence((missing) => { agentMissing = missing; });
+  // A missing agent prevents picking a place, but the shell can still target the document.
+  const layerSource = $derived(anchorSource ?? (agentMissing && gate ? createUnattachedSource(gate.releaseId) : null));
   let reviewAccess = $state<{ principal: string; canComment: boolean; canModerate: boolean; lifecycle: boolean }>();
   let comments = $state<ReaderRow[]>([]);
   let commentsClient = $state<ReaderComments>();
@@ -177,10 +181,6 @@
   let lastActive = 0;
   let lastAttempt = 0;
   let refreshing = false;
-  let agentMissing = $state(false);
-  const agentPresence = createReaderAgentPresence((missing) => { agentMissing = missing; });
-  // A missing agent prevents picking a place, but the shell can still target the document.
-  const layerSource = $derived(anchorSource ?? (agentMissing && gate ? createUnattachedSource(gate.releaseId) : null));
   // The panel opens when it can tell: a listing arrived, and its threads have a source to go by.
   const panelReady = $derived(commentsListed && (layerSource !== null || comments.length === 0));
   // Dismissed banner stays dismissed for this page view: only a new gate
@@ -691,8 +691,8 @@
     }
     const close = connectReviewFrame(frame, access, (source) => {
       anchorSource = source;
-      if (source) agentPresence.noteHandshake();
-      else agentPresence.arm();
+      // Binding the block agent alone does not mean the selection script ran.
+      if (!source) agentPresence.arm();
     });
     if (!close) {
       // Frame not yet bindable on this load: threads are not loaded yet.
@@ -932,7 +932,7 @@
         {@const version = gate.releaseId}
         <ReviewCapture bind:this={capture} frame={publishedFrame} origin={targetOrigin} source={layerSource}
           {comments} author={currentUser} canWrite={canWrite && reviewMode === 'review'} {pageId} post={createComment} {panelOpen} bind:activeId
-          {closePanel} {rememberPin} {startLegacyCapture} pageOnly={agentMissing}>
+          {closePanel} {rememberPin} {startLegacyCapture} pageOnly={agentMissing} onReady={agentPresence.noteHandshake}>
           {#snippet children(source,overlay)}
             {#snippet reviewedFrame()}
               {@render frame()}

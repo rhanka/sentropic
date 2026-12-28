@@ -12,7 +12,8 @@
   import Overlay from './Overlay.svelte';
   import Draft from './Draft.svelte';
 
-  let { frame, origin, source, comments, author, canWrite, pageOnly, pageId, post, children, panelOpen, activeId = $bindable(), closePanel, rememberPin, startLegacyCapture }: {
+  let { frame, origin, source, comments, author, canWrite, pageOnly, onReady, pageId, post, children, panelOpen, activeId = $bindable(), closePanel, rememberPin, startLegacyCapture }: {
+    onReady: () => void;
     pageOnly: boolean;
     rememberPin: (pin: HTMLElement) => void;
     frame?: HTMLIFrameElement; origin: string; source: CommentLayerFrameSource | null;
@@ -87,6 +88,7 @@
       if (message.type === 'ready') {
         port = connection;
         enhanced = geometry.source;
+        onReady();
       } else if (message.type === 'view') {
         items = message.items;
         limited = message.limited;
