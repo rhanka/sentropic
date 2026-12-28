@@ -811,3 +811,142 @@ test('a send answered across a republication asks the new release for a listing'
   assert.equal(store.writes.length,4);
 });
 
+test('close, escape and a page tap do not drop a reply being sent', async t => {
+  const browser = await chromium.launch(await browserOptions(t));
+  t.after(()=>browser.close());
+  const page = await browser.newPage({viewport:{width:1440,height:900}});
+  page.setDefaultTimeout(1800);
+  await page.addInitScript(()=>{
+    if (window !== top) return;
+    const send = window.fetch, state = Object.assign(window,{holdPost:false,releasePost:null as null|(()=>void)});
+    window.fetch = async (input,init) => {
+      if (state.holdPost && init?.method === 'POST') {
+        state.holdPost = false;
+        const response = await send(input,init);
+        const body = await response.clone().text();
+        await new Promise<void>((resolve)=>{ state.releasePost = resolve; });
+        return new Response(body,{status:response.status,headers:response.headers});
+      }
+      return send(input,init);
+    };
+  });
+  const store = await serveReader(page,'fragment');
+  await page.getByRole('button',{name:/^Commentaires, 0/}).waitFor();
+  await page.getByRole('button',{name:/^Commentaires/}).click();
+  await page.locator('.review-tools [aria-pressed=true]').waitFor();
+  await page.frameLocator('.published-page').locator('p').first().click();
+  await postBlockNote(page,'First kept');
+  await page.locator('.summary').filter({hasText:'First kept'}).click();
+  await page.evaluate(()=>Object.assign(window,{holdPost:true}));
+  await page.locator('.reply textarea').fill('Sending reply');
+  await page.getByRole('button',{name:'Répondre',exact:true}).click();
+  const close = page.locator('.st-review-panel header').getByRole('button',{name:'Fermer',exact:true});
+  for (let i=0;i<40;i++) {
+    if (await close.isDisabled().catch(()=>false)) break;
+    await page.waitForTimeout(25);
+  }
+  assert.ok(await close.isDisabled(),'the panel close waits for the send');
+  await page.keyboard.press('Escape');
+  assert.equal(await page.locator('.reply textarea').count(),1);
+  await page.frameLocator('.published-page').locator('p').first().click();
+  for (let i=0;i<8;i++) await page.waitForTimeout(100);
+  assert.equal(await page.locator('.review-draft').count(),0,'a page tap cannot start a comment while the reply is sending');
+  assert.equal(await page.locator('.reply textarea').count(),1);
+  await page.evaluate(() => (window as unknown as {releasePost: (()=>void)|null}).releasePost?.());
+  await page.getByText('Sending reply',{exact:true}).waitFor();
+  assert.equal(store.writes.length,4);
+});
+
+test('a replaced MutationObserver does not stop block picks', async t => {
+  const browser = await chromium.launch(await browserOptions(t));
+  t.after(()=>browser.close());
+  const page = await browser.newPage({viewport:{width:1440,height:900}});
+  page.setDefaultTimeout(1800);
+  const html = '<p>Morning observations</p>' +
+    '<script>window.MutationObserver = class { constructor() { throw new Error("replaced"); } };</script>';
+  await serveReader(page,'fragment',{html});
+  await page.getByRole('button',{name:/^Commentaires, 0/}).waitFor();
+  await page.getByRole('button',{name:/^Commentaires/}).click();
+  await page.locator('.review-tools [aria-pressed=true]').waitFor();
+  await page.frameLocator('.published-page').locator('p').first().click();
+  await page.locator('.review-draft').waitFor();
+});
+
+test('a style rewrite on a routed frame keeps text taps routed', async t => {
+  const browser = await chromium.launch(await browserOptions(t));
+  t.after(()=>browser.close());
+  const page = await browser.newPage({viewport:{width:1440,height:900}});
+  page.setDefaultTimeout(1800);
+  const html = '<p>Morning observations</p>' +
+    '<iframe title="Forecast" width="270" height="126" srcdoc="<p>Nested forecast</p>"></iframe>';
+  await serveReader(page,'fragment',{html});
+  const frame = page.frame({url:raw+'/index.html'})!;
+  await page.getByRole('button',{name:/^Commentaires, 0/}).waitFor();
+  await page.getByRole('button',{name:/^Commentaires/}).click();
+  const tools = page.locator('.review-tools');
+  await tools.locator('[aria-pressed=true]').waitFor();
+  await tools.getByRole('button',{name:'Texte',exact:true}).click();
+  await frame.evaluate(()=>document.querySelector('iframe')?.setAttribute('style','border:0'));
+  await frame.evaluate(()=>new Promise((resolve)=>setTimeout(resolve,50)));
+  const box = await frame.locator('iframe').boundingBox();
+  assert.ok(box);
+  const shell = await page.locator('iframe.published-page').boundingBox();
+  assert.ok(shell);
+  await page.mouse.click(shell.x+box.x+box.width/2,shell.y+box.y+box.height/2);
+  await tools.getByText('Sélectionnez une zone plus précise.').waitFor();
+});
+
+test('a frame in an open shadow root is routed when the tool arms', async t => {
+  const browser = await chromium.launch(await browserOptions(t));
+  t.after(()=>browser.close());
+  const page = await browser.newPage({viewport:{width:1440,height:900}});
+  page.setDefaultTimeout(1800);
+  const html = '<p>Morning observations</p><div id="host"></div>' +
+    '<script>document.getElementById("host").attachShadow({mode:"open"}).innerHTML=' +
+    '"<iframe title=\'Nested\' width=\'240\' height=\'95\' srcdoc=\'<p>Shadow nested</p>\'></iframe>";</script>';
+  await serveReader(page,'fragment',{html});
+  const frame = page.frame({url:raw+'/index.html'})!;
+  await page.getByRole('button',{name:/^Commentaires, 0/}).waitFor();
+  await page.getByRole('button',{name:/^Commentaires/}).click();
+  const tools = page.locator('.review-tools');
+  await tools.locator('[aria-pressed=true]').waitFor();
+  await tools.getByRole('button',{name:'Texte',exact:true}).click();
+  const point = await frame.evaluate(()=>{
+    const nested = document.getElementById('host')!.shadowRoot!.querySelector('iframe')!;
+    const rect = nested.getBoundingClientRect();
+    return {x:rect.x+rect.width/2,y:rect.y+rect.height/2};
+  });
+  const shell = await page.locator('iframe.published-page').boundingBox();
+  assert.ok(shell);
+  await page.mouse.click(shell.x+point.x,shell.y+point.y);
+  await tools.getByText('Sélectionnez une zone plus précise.').waitFor();
+});
+
+test('an invisible frame added later does not block a text tap behind it', async t => {
+  const browser = await chromium.launch(await browserOptions(t));
+  t.after(()=>browser.close());
+  const page = await browser.newPage({viewport:{width:1440,height:900}});
+  page.setDefaultTimeout(1800);
+  await serveReader(page,'fragment');
+  const frame = page.frame({url:raw+'/index.html'})!;
+  await page.getByRole('button',{name:/^Commentaires, 0/}).waitFor();
+  await page.getByRole('button',{name:/^Commentaires/}).click();
+  const tools = page.locator('.review-tools');
+  await tools.locator('[aria-pressed=true]').waitFor();
+  await tools.getByRole('button',{name:'Texte',exact:true}).click();
+  await frame.evaluate(()=>{
+    const hidden = document.createElement('iframe');
+    hidden.title = 'Hidden';
+    hidden.style.cssText = 'position:absolute;left:0;top:0;width:300px;height:80px;opacity:0';
+    hidden.srcdoc = '<p>Hidden nested</p>';
+    document.body.appendChild(hidden);
+  });
+  await frame.evaluate(()=>new Promise((resolve)=>setTimeout(resolve,50)));
+  const paragraph = await frame.locator('p').first().boundingBox();
+  assert.ok(paragraph);
+  const shell = await page.locator('iframe.published-page').boundingBox();
+  assert.ok(shell);
+  await page.mouse.click(shell.x+paragraph.x+30,shell.y+paragraph.y+10);
+  await page.locator('.review-draft').waitFor();
+  assert.equal(await tools.getByText('Sélectionnez une zone plus précise.').count(),0);
+});
