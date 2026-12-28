@@ -220,6 +220,7 @@ describe('Focus worker preload with the REAL worker and registry (N1)', () => {
     registerHostPaths(hostPathsFromPackageRoot(writeFixtureHost()));
     const workspace = writeWorkspace();
     const output = join(workspace, 'out', 'dossier.html');
+    mkdirSync(dirname(output), { recursive: true });
     const manager = new FocusBuildManager({
       stateRoot: mkdtempSync(join(scratch, 'state-')),
       workerScript: distWorker,
