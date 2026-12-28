@@ -141,3 +141,51 @@ export async function serve(config: Config, { startMs = 45_000, drainMs = 5000 }
     }
   }
 
+  async function listen(server: Server, port: number, id: string) {
+    servers.push(server);
+    server.on('connection', socket => {
+      sockets.add(socket);
+      socket.once('close', () => sockets.delete(socket));
+    });
+    await new Promise<void>((resolve, reject) => {
+      const error = () => reject(Error(`instance: ${id} listen failed`));
+      server.once('error', error);
+      server.listen(port, '0.0.0.0', () => { server.off('error', error); resolve(); });
+    });
+  }
+  try {
+    for (const port of new Set(config.modules.map(s => s.port))) {
+      const groups = [...config.claims].filter(([, group]) => group[0].port === port);
+      function select(req: IncomingMessage) {
+        if (signal.aborted) return 503;
+        const name = authority(req, port);
+        if (!name || name.includes('{')) return 421;
+        const group = groups.find(([pattern]) => matches(pattern, name))?.[1];
+        if (!group) return 421;
+        const path = req.url!.split('?', 1)[0];
+        const slot = group.find(s => s.mount === '/' || path === s.mount || path.startsWith(s.mount + '/'));
+        if (!slot) return 404;
+        return handlers.get(slot.id) ?? 503;
+      }
+      const server = createServer((req, res) => {
+        const handler = select(req);
+        if (typeof handler === 'number') return res.writeHead(handler, { Connection: 'close' }).end();
+        void handler.http(req, res);
+      });
+      server.on('upgrade', (req, socket, head) => {
+        socket.on('error', () => socket.destroy());
+        const handler = select(req);
+        if (typeof handler === 'number')
+          return socket.end(`HTTP/1.1 ${handler} ${STATUS_CODES[handler]}\r\nConnection: close\r\n\r\n`);
+        handler.upgrade(req, socket, head);
+      });
+      await listen(server, port, groups[0][1][0].id);
+    }
+    await listen(status.server, config.host.health, 'health');
+  } catch (error) {
+    await close();
+    throw error;
+  }
+  for (const slot of config.modules) void start(slot);
+  return { close };
+}
