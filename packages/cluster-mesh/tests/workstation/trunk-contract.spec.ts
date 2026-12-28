@@ -1,3 +1,4 @@
+import { createStaticTrunkContractProvider as stationCodec } from "../../src/workstation/local/h2a/runtime/remote-agent/trunk-contract.js";
 import { generateKeyPairSync } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import {
@@ -106,4 +107,26 @@ describe('workstation/link verbatim types.ts and trunk-contract.ts', () => {
     expect(plan.partCount).toBeGreaterThanOrEqual(1);
     expect(plan.totalEncodedBytes).toBeGreaterThan(0);
   });
+});
+
+it('rejects noncanonical, duplicate-key and wrong-direction Claude frames', () => {
+  const codec = stationCodec();
+  const query = { v: 1, t: 'x-sx-claude', s: 7, ch: 2, sid: 'synthetic', kind: 'query' };
+  const encode = (body: string) => {
+    const length = Buffer.byteLength(body);
+    const frame = Buffer.alloc(4 + length);
+    frame.writeUInt32BE(length, 0);
+    frame.write(body, 4);
+    return frame;
+  };
+  const canonical = canonicalTrunkJson(query);
+  expect(codec.decodeFrame(encode(canonical))).toMatchObject({ ok: true, record: query });
+  for (const invalid of [
+    ' ' + canonical, '\ufeff' + canonical, canonical.replace('"s":7', '"s":7,"s":7'),
+    canonical.replace('"s":7', '"\\u0073":7,"s":7'),
+    canonical.replace('"query"', '"state"'), canonical.replace('"ch":2', '"ch":1'),
+    canonical.replace('"sid":"synthetic"', '"sid":"' + 'x'.repeat(8193) + '"'),
+  ]) {
+    expect(codec.decodeFrame(encode(invalid))).toMatchObject({ ok: false, code: 'invalid-claude-frame', discardedSequence: 7 });
+  }
 });
