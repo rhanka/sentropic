@@ -485,6 +485,41 @@ RUN npx --no-install esbuild ../apps/artifact-content/src/index.ts \
     --outfile=../apps/artifact-content/dist/index.js \
     --external:@sentropic/artifacts --external:pg --external:@aws-sdk/* --external:@smithy/* --sourcemap
 
+# Keep sources and build checks out of the pruned production workspace.
+WORKDIR /workspace
+COPY apps/instance ./apps/instance
+RUN ./node_modules/.bin/tsc -p apps/instance
+RUN node --input-type=module <<'EOF'
+import { build } from 'esbuild';
+import { dirname } from 'node:path';
+// esbuild resolves the mesh's .js specifiers against TS directly. Replace
+// only the development loader until these exports live in mesh.mjs itself.
+const { metafile } = await build({
+  entryPoints: ['apps/instance/main.ts'], outdir: '/host', outExtension: { '.js': '.mjs' },
+  bundle: true, splitting: true, platform: 'node', target: 'node24', format: 'esm',
+  minify: true, metafile: true,
+  plugins: [{ name: 'mesh-exports', setup(builder) {
+    builder.onLoad({ filter: /\/apps\/instance\/mesh\.mjs$/ }, ({ path }) => ({
+      resolveDir: dirname(path),
+      contents: `
+        export { createClusterMeshRuntime } from '../../packages/cluster-mesh/src/runtime/generation.ts';
+        export { createClusterMeshPlugin } from '../../packages/cluster-mesh/src/hono/plugin.ts';
+        export { createClusterMeshUpgradeBridge } from '../../packages/cluster-mesh/src/hono/upgrade-bridge.ts';
+      `
+    }));
+  }}]
+});
+// Check the entire graph, including chunks not loaded during startup.
+for (const path of Object.keys(metafile.inputs)) {
+  if (/(^|\/)(api|drizzle|migrations?)\//.test(path)) throw Error('Forbidden host input ' + path);
+}
+for (const output of Object.values(metafile.outputs)) {
+  for (const edge of output.imports) {
+    if (edge.external && !edge.path.startsWith('node:')) throw Error('External host import ' + edge.path);
+  }
+}
+EOF
+
 FROM base AS production-dependencies
 WORKDIR /workspace
 ENV NODE_ENV=production
@@ -519,5 +554,6 @@ COPY --from=build /workspace/api/dist /workspace/api/dist
 COPY --from=build /workspace/apps/auth-idp/dist /workspace/apps/auth-idp/dist
 COPY --from=build /workspace/apps/artifact-content/dist /workspace/apps/artifact-content/dist
 COPY --from=idp-web-build /workspace/apps/auth-idp/web/build /workspace/apps/auth-idp/web/build
+COPY --from=build /host /workspace/host
 WORKDIR /workspace/api
 CMD ["node", "dist/index.js"]

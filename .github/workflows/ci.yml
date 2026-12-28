@@ -766,6 +766,9 @@ jobs:
             api-static-v1-${{ runner.os }}-${{ runner.arch }}-${{ matrix.lane }}-${{ hashFiles('package-lock.json') }}-${{ hashFiles('**/tsconfig*.json', '**/eslint.config.*', '**/.eslintrc*', 'api/package.json', 'api/Dockerfile', 'scripts/ci/tool-locks.json', 'scripts/ci/ci-static.mk') }}-
       - name: Run complete compiler or linter program
         run: make ci-${{ matrix.lane }}-api ENV=test-ci-static
+      - name: Typecheck and test the instance host
+        if: matrix.lane == 'typecheck'
+        run: make test-instance ENV=test-ci-static
 
   idp-web-static:
     runs-on: ubuntu-latest
@@ -1837,6 +1840,9 @@ jobs:
       - name: Build API image
         if: needs.changes.outputs.ui == 'true' || needs.changes.outputs.api == 'true' || needs.changes.outputs.global == 'true'
         run: make ci-build-api ENV=test-ci-images
+      - name: Check the instance entrypoint in the API image
+        if: needs.changes.outputs.ui == 'true' || needs.changes.outputs.api == 'true' || needs.changes.outputs.global == 'true'
+        run: make test-instance-image ENV=test-ci-images
       - name: Save API image as artifact
         if: needs.changes.outputs.ui == 'true' || needs.changes.outputs.api == 'true' || needs.changes.outputs.global == 'true'
         run: make save-api
