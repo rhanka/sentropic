@@ -4,6 +4,7 @@
 - [x] BR02-EX11. Merge the requested server at cd5a7b1dcf. Check the Pages delta against that parent. Keep server files identical to it and revert the merge as a unit if needed.
 - [x] Integrate the approved phone corrections at 4d6f7fdd00 and retain the upstream Remote archive check.
 - [x] Integrate the Remote reconnect test from 9066c99ff3.
+- [x] Replace manual script insertion with the real v1 raw router and its counted storage fixture. Record the earlier author listener on intercept for Sentropic.
 - [ ] Verify synchronous delivery and rerun the corpus against the merged server.
 - [ ] Pick dense content locally and resolve saved pins only from complete evidence.
 - [ ] Observe document replacements and suppress failure throughout the retry.

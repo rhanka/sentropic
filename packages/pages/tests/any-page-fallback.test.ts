@@ -14,7 +14,7 @@ for (const width of [1440,390]) {
     const page = await browser.newPage({viewport:{width,height:844},hasTouch:touch,isMobile:touch});
     if (touch) await page.addInitScript(()=>localStorage.setItem('locale','en'));
     await page.clock.install();
-    const store = await serveReader(page,'strict',false);
+    const store = await serveReader(page,'strict',{failAgent:true});
     const open = async () => {
       const button = page.getByRole('button',{name:touch ? /^Comments, \d+/ : /^Commentaires, \d+/});
       await button.waitFor();
