@@ -8,7 +8,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { BOOTSTRAP_TARGETS, PACK_TARGETS, STEADY_STATE_PUBLISHERS, dependencyFloor, publishFilter, waitForVersion } from './publishable-manifests.mjs';
-import { evaluateSelection } from './ci-expected-results.mjs';
+import { evaluateExpected, evaluateSelection, workflowExpected } from './ci-expected-results.mjs';
 import { loadBoundaries, verifyDispatch } from './consumer-contracts.mjs';
 import { tupleForApp } from './installed-tuple.mjs';
 import { classifyCompatibility } from './compatibility-classifier.mjs';
@@ -809,6 +809,56 @@ test('consumer contracts (BR-83): computed selection selects every boundary cons
   assert.equal(mesh.cluster_mesh, 'true', 'cluster-mesh selects its own lane');
 });
 
+test('private product validations are dispatched and must all pass', async () => {
+  const { lanesForFiles } = await import('./ci-affected-set-lanes.mjs');
+  const boundaries = loadBoundaries(path.join(root, 'scripts/ci/consumer-boundaries.json'));
+  for (const [slug, validators] of [
+    ['pages', ['validate-pages', 'validate-joint']],
+    ['remote', ['validate-remote', 'validate-joint']],
+    ['site-header', ['validate-pages', 'validate-remote', 'validate-joint']],
+  ]) {
+    const files = [slug === 'pages' ? 'packages/pages/server/router.ts' : `packages/${slug}/package.json`];
+    const changes = await lanesForFiles(root, files);
+    const input = { kind: 'internal-fix', slugs: [slug], boundaries, workflow: ci, changes };
+    const manifest = JSON.parse(fs.readFileSync(path.join(root, 'packages', slug, 'package.json'), 'utf8'));
+    const packages = [{ slug, published: manifest, candidate: manifest }];
+    const result = spawnSync(process.execPath, ['scripts/ci/consumer-contracts.mjs', '--verify',
+      '--files', JSON.stringify(files), '--packages', JSON.stringify(packages),
+      '--changes', JSON.stringify(changes), '--event', 'pull_request'], { cwd: root, encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+    const verdict = JSON.parse(result.stdout);
+    assert.equal(verdict.selection, 'boundary', slug);
+    assert.deepEqual(verdict.required.map(({ identity }) => identity).sort(), validators.sort());
+    const expected = workflowExpected(ci, { changes, event: 'pull_request' })
+      .filter(({ job }) => validators.includes(job));
+    const executed = validators.map((job) => ({ job, conclusion: 'success' }));
+    assert.equal(evaluateExpected({ expected, executed }).ok, true);
+    for (const job of validators) {
+      assert.ok(needsOf('ci-gate').includes(job), job);
+      const workflow = structuredClone(ci);
+      workflow.jobs[job].if = 'false';
+      assert.equal(verifyDispatch({ ...input, workflow }).ok, false, job);
+      const others = executed.filter((row) => row.job !== job);
+      assert.equal(evaluateExpected({ expected, executed: others }).ok, false, job);
+      assert.equal(evaluateExpected({ expected, executed: [...others, { job, conclusion: 'failure' }] }).ok, false, job);
+    }
+  }
+});
+
+test('a private product README beside API code does not demand the product validations', async () => {
+  const { lanesForFiles } = await import('./ci-affected-set-lanes.mjs');
+  const files = ['api/src/index.ts', 'packages/pages/README.md'];
+  const changes = await lanesForFiles(root, files);
+  assert.notEqual(changes.pages, 'true');
+  const manifest = JSON.parse(fs.readFileSync(path.join(root, 'packages/pages/package.json'), 'utf8'));
+  const result = spawnSync(process.execPath, ['scripts/ci/consumer-contracts.mjs', '--verify',
+    '--files', JSON.stringify(files), '--packages', JSON.stringify([{ slug: 'pages', published: manifest, candidate: manifest }]),
+    '--changes', JSON.stringify(changes), '--event', 'pull_request'], { cwd: root, encoding: 'utf8' });
+  const verdict = JSON.parse(result.stdout);
+  assert.equal(verdict.kind, 'runtime-security');
+  assert.deepEqual(verdict.problems.filter((problem) => /validate-(?:pages|joint)/.test(problem)), []);
+});
+
 test('consumer contracts (BR-83): candidate contract lanes are wired into CI', () => {
   // The API contracts run in the new contracts suite of the API integration job.
   const matrix = jobs['test-api-unit-integration'].strategy.matrix.include.map((row) => row.suite);
@@ -987,12 +1037,14 @@ test('consumer contracts: documentation-only PR agrees with real workflow dispat
   });
   const installed = Object.fromEntries(['api', 'ui'].map(appDir =>
     [appDir, tupleForApp({ root, appDir, candidates: [] })]));
-  for (const files of [['README.md'], ['docs/guide.md', 'BRANCH.md'], ['scripts/README.md']]) {
+  const privateDocs = ['pages', 'remote', 'site-header'].flatMap(slug =>
+    ['README.md', 'CHANGELOG.md'].map(file => [`packages/${slug}/${file}`]));
+  for (const files of [['README.md'], ['docs/guide.md', 'BRANCH.md'], ['scripts/README.md'], ...privateDocs]) {
     const changes = await lanesForFiles(root, files);
     assert.ok(Object.values(changes).every(value => value === 'false' || value === ''),
       `documentation-only change selects no lane: ${JSON.stringify(changes)}`);
     const { kind } = classifyCompatibility({ files, packages });
-    assert.equal(kind, 'documentation-only');
+    assert.equal(kind, 'documentation-only', files.join(', '));
     const result = verifyDispatch({ kind, boundaries, workflow: ci, workflowText, changes,
       tuples: { before: installed, after: installed }, event: 'pull_request', ref: 'refs/pull/1/merge' });
     assert.equal(result.ok, true, result.problems.join('; '));
