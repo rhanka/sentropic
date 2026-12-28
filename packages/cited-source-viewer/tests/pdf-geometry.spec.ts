@@ -11,7 +11,7 @@ import {
  * Pure geometry half of the pdf.js engine: quote -> text-layer rects. Verifies
  * the radar #82 space split (position via viewport.transform, dimensions via
  * renderScale) without loading pdf.js (computeHighlightRects is plain math).
- * Behavior-pinned port of the graphify interim citedSourcePdfEngine suite.
+ * Behavior-pinned port of the engram interim citedSourcePdfEngine suite.
  */
 describe("pdfEngine.computeHighlightRects", () => {
   const scale = 2;

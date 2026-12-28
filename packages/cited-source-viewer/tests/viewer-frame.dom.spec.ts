@@ -14,7 +14,7 @@ import type {
 /**
  * Frame tests for the canonical S.6 UX — markdown body path (mounts fully in
  * jsdom; the PDF body's logic is covered by the pure engine tests — pdf.js
- * itself never loads in jsdom). Ports the qualified graphify interim suite and
+ * itself never loads in jsdom). Ports the qualified engram interim suite and
  * extends it with the S.6 extended API: grouped thread, scope toggle, entity
  * navigator, focus events, and REAL-DS-component presence.
  */
@@ -284,7 +284,7 @@ describe("CitedSourceViewer qualified toolbar (immo parity)", () => {
   });
 });
 
-describe("CitedSourceViewer grouped thread — graphify scope parity (§S.6.1)", () => {
+describe("CitedSourceViewer grouped thread — engram scope parity (§S.6.1)", () => {
   const GROUP_NOTES_TEXT =
     "# Notes\n\nHere is a passage from the second document indeed.\n\n" +
     "Later, the doctor wrote his notes by the fire.";

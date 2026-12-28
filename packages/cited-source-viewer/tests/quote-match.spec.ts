@@ -8,9 +8,9 @@ import {
 import { renderSourceHtml } from "../src/markdownSource.js";
 
 /**
- * Pure quote-matcher port (radar pdf-citation-match lift via the graphify
+ * Pure quote-matcher port (radar pdf-citation-match lift via the engram
  * interim) — the deterministic core shared by the PDF text-layer highlight and
- * the markdown mark. Ported with the graphify interim test suite so the lift
+ * the markdown mark. Ported with the engram interim test suite so the lift
  * is behavior-pinned: exact match, normalized (whitespace/accents/ligatures)
  * match, clipped-quote fallback, and not-found (graceful degradation).
  */

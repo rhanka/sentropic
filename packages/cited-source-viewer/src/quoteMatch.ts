@@ -2,8 +2,8 @@
  * Verbatim quote matching against a source text (a pdf.js page text layer or a
  * markdown/plain-text document).
  *
- * PURE logic — no pdf.js, no DOM, no graphify import. TypeScript port of the
- * qualified graphify interim `studio/src/lib/cited-source/quoteMatch.js`
+ * PURE logic — no pdf.js, no DOM, no engram import. TypeScript port of the
+ * qualified engram interim `studio/src/lib/cited-source/quoteMatch.js`
  * (itself ported from radar-immobilier `pdf-citation-match.ts`, the
  * architect-ratified SignalPdfOverlay seed). Logic is intentionally unchanged
  * (SPEC_WP_CITED_SOURCE_VIZ §S.2: "one matcher, two callers"). Strategy:

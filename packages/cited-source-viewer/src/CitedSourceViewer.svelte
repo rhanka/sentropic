@@ -5,7 +5,7 @@
    * immo/radar SignalPdfOverlay parity — "one UX, many bodies").
    *
    * PURITY CONTRACT (§S.5(b), enforced by tests/purity.spec.ts): this
-   * component imports NOTHING from graphify — only Svelte, the design system
+   * component imports NOTHING from engram — only Svelte, the design system
    * (`@sentropic/design-system-svelte`), and the package's own pure modules.
    * All consumer glue (reading node.citations, projecting to CitedSourceRef,
    * fetching bytes) lives in the consumer adapter (§Lot 4).

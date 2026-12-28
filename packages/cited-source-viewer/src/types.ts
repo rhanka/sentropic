@@ -4,11 +4,11 @@
  * LOCAL MIRROR OF THE FROZEN CONTRACT (purity by construction).
  * ------------------------------------------------------------
  * `CitedSourceRef` / `OntologyCitation` below are a verbatim re-declaration of
- * graphify's frozen cited-source seam (SPEC_WP_CITED_SOURCE_VIZ §S.1 + §0.2.1;
- * graphify `src/types.ts` as of 2026-07-04). They are re-declared here ON
+ * engram's frozen cited-source seam (SPEC_WP_CITED_SOURCE_VIZ §S.1 + §0.2.1;
+ * engram `src/types.ts` as of 2026-07-04). They are re-declared here ON
  * PURPOSE — the architect's §S.5 condition (b) requires this package to carry
- * ZERO graphify dependency (runtime OR type-time), so the contract is
- * mirrored, not imported. Any divergence from the graphify types is a
+ * ZERO engram dependency (runtime OR type-time), so the contract is
+ * mirrored, not imported. Any divergence from the engram types is a
  * contract-review event between the two owners, never a silent local edit.
  * The purity test gate (`tests/purity.spec.ts`) enforces the no-import side.
  */
@@ -29,8 +29,8 @@ export type CitationConfidence = "EXTRACTED" | "INFERRED";
 
 /**
  * The reference the viewer consumes (one citation occurrence, projected by the
- * consumer via graphify's `citationToCitedSourceRef` or an equivalent mapper).
- * Mirror of graphify `CitedSourceRef` — see the module header.
+ * consumer via engram's `citationToCitedSourceRef` or an equivalent mapper).
+ * Mirror of engram `CitedSourceRef` — see the module header.
  */
 export interface CitedSourceRef {
   /** Content-addressed document hash (no `sha256:` prefix when exchanged with Radar). */
@@ -61,9 +61,9 @@ export interface CitedSourceRef {
 }
 
 /**
- * Mirror of graphify's post-Lot-0 `OntologyCitation` (§S.1) — provided so
- * consumers that hold raw graphify citations can type their own projection to
- * `CitedSourceRef` against this package without importing graphify.
+ * Mirror of engram's post-Lot-0 `OntologyCitation` (§S.1) — provided so
+ * consumers that hold raw engram citations can type their own projection to
+ * `CitedSourceRef` against this package without importing engram.
  */
 export interface OntologyCitation {
   source_file: string;
@@ -83,10 +83,10 @@ export interface OntologyCitation {
   source_location?: string;
   quote?: string;
   /**
-   * Grounding strength. Mirrors graphify HEAD exactly (string enum only).
+   * Grounding strength. Mirrors engram HEAD exactly (string enum only).
    * NOTE: SPEC_WP_CITED_SOURCE_VIZ §S.1 still shows `| number` (0..1) — the
-   * implemented graphify contract narrowed it to the enum; flagged to the
-   * architect in the Lot-2 attestation (2026-07-05, graphify @ 29689f05).
+   * implemented engram contract narrowed it to the enum; flagged to the
+   * architect in the Lot-2 attestation (2026-07-05, engram @ 29689f05).
    */
   confidence?: CitationConfidence;
 }
@@ -234,7 +234,7 @@ export interface CitedSourceViewerProps {
   class?: string;
   /** Close callback; the ✕ button is hidden when absent (non-modal host owns it). */
   onClose?: (() => void) | null;
-  /** Fired only from in-viewer navigation with graphify's primary signature. */
+  /** Fired only from in-viewer navigation with engram's primary signature. */
   onFocusChange?: ((groupId: string | null, refIndex: number) => void) | null;
   /** Optional package extension: enriched focus details for the same navigation events. */
   onFocusDetail?: ((focus: CitedSourceFocus) => void) | null;
