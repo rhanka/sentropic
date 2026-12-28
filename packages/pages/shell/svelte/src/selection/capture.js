@@ -1,4 +1,4 @@
-import { captureBlockAnchor, encodeAnchor, isSafeSelector } from '@sentropic/design-system-review-core'
+import { ANCHOR_KEY_PREFIX, MAX_SECTION_KEY_LENGTH, captureBlockAnchor, isSafeSelector } from '@sentropic/design-system-review-core'
 import { draw } from './draw.js'
 import { descriptor, levels, bounds, tableEdge } from './blocks.js'
 import { localView, areaView } from './local.js'
@@ -63,9 +63,14 @@ export function capture(options, send, signal, listen, indexed) {
   let hover, depth = 0, keyboard = 0
   const point = event => [event.clientX, event.clientY]
   const stop = event => { event.preventDefault(); event.stopImmediatePropagation() }
-  // Use the same root priority and block codec as the pinned Pages agent.
-  // Older readers can still place a pin on the block surrounding a drawing.
-  function blockKey({node,path:measured}) {
+  // Only the frame can try a shorter ancestor. Check the unpadded base64url
+  // length here and leave the section key codec in the trusted reader.
+  function boundedTarget(target) {
+    const payload = {t:'element',v:version,...target}
+    const bytes = new TextEncoder().encode(JSON.stringify(payload)).length
+    if (ANCHOR_KEY_PREFIX.length + Math.ceil(bytes*4/3) <= MAX_SECTION_KEY_LENGTH) return payload
+  }
+  function blockTarget({node,path:measured}) {
     const root = node.closest('[data-st-dossier]') ??
       node.closest('article.focus-document[data-ref]') ??
       node.closest('[data-focus-document]') ?? node.closest('article[data-ref]') ?? document.body
@@ -74,7 +79,8 @@ export function capture(options, send, signal, listen, indexed) {
     const sel = measured.replace(/^:scope > /,'')
     if (root === document.body && isSafeSelector(sel) && !sel.startsWith('#') &&
         !node.closest('[data-anchor-id],iframe,input,textarea,select,[contenteditable],[data-review-passthrough]')) {
-      try { return encodeAnchor({t:'element',v:version,sel}) } catch { /* Use a bounded ancestor. */ }
+      const target = boundedTarget({sel})
+      if (target) return target
     }
     while (node && !root.contains(node)) node = node.getRootNode().host
     // Keep the legacy section key bounded even for deeply nested targets.
@@ -83,20 +89,18 @@ export function capture(options, send, signal, listen, indexed) {
     if (path.length>8) node=path.at(-8)
     while (node && root.contains(node)) {
       const target = captureBlockAnchor(root,node)
-      if (target) {
-        try { return encodeAnchor({t:'element',v:version,...target}) }
-        catch { /* A shorter ancestor may fit the design system key budget. */ }
-      }
+      const payload = target && boundedTarget(target)
+      if (payload) return payload
       node = node.parentElement
     }
   }
-  function commit(view, anchor, box, keys, choices = []) {
+  function commit(view, anchor, box, targets, choices = []) {
     const compact = JSON.parse(JSON.stringify(anchor, precision))
     if (!validAnchor(compact, version) || new TextEncoder().encode(encodePin(compact)).length > 8192) {
       send({type:'invalid'})
       return
     }
-    if (keys.some(key => !key)) return send({type:'invalid'})
+    if (targets.some(target => !target)) return send({type:'invalid'})
     // The draft may be drawn before the first idle callback. Its local
     // geometry is private to this gesture, never an input for saved pins.
     const near = []
@@ -109,7 +113,7 @@ export function capture(options, send, signal, listen, indexed) {
       if (length > 24000 || near.length >= 64) break
       near.push(entry)
     }
-    send({type:'pick',anchor:compact,box,keys,choices,near})
+    send({type:'pick',anchor:compact,box,targets,choices,near})
   }
   function pickBlock(view, node) {
     const chain = levels(view, node).slice(0, 12)
@@ -118,7 +122,7 @@ export function capture(options, send, signal, listen, indexed) {
     const available = chain.filter(entry => elementRef(brief(entry)))
     const anchor = {kind:'block',context:context(),container:{path:item.path,points:unit},
       elements:[{...brief(item),points:unit,share:1}]}
-    commit(view,anchor, rect(item.box,view.origin), available.map(blockKey), available.map(brief))
+    commit(view,anchor, rect(item.box,view.origin), available.map(blockTarget), available.map(brief))
   }
   async function pickArea(view, points, quote) {
     let shape
@@ -143,7 +147,7 @@ export function capture(options, send, signal, listen, indexed) {
     const box = bounds(points.map(([left,top]) => ({left,top,width:0,height:0})))
     const target = view.items.find(item => item.path === shape.container.path) ??
       view.items.find(item => item.path === shape.elements[0].path)
-    if (!signal.aborted) commit(view,shape,rect(box,view.origin),[target && blockKey(target)])
+    if (!signal.aborted) commit(view,shape,rect(box,view.origin),[target && blockTarget(target)])
   }
   function readText(word) {
     // A document Selection can be retargeted to a shadow host, or be empty

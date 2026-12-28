@@ -4,7 +4,7 @@ import { collectCandidates } from './match.ts';
 export type Tool = ReviewAnchor['kind'];
 export interface Box { left: number; top: number; width: number; height: number }
 export type Item = ElementRef & { box: Box };
-import { decodeAnchor, isSafeSelector, isValidStableId } from '@sentropic/design-system-review-core';
+import { isSafeSelector, isValidStableId, tryEncodeAnchor } from '@sentropic/design-system-review-core';
 export type Pick = { anchor: ReviewAnchor; box: Box; keys: string[]; choices: ElementRef[]; near?: Item[] };
 type Result = { type: 'pick' } & Pick | { type: 'hover'; box: Box; item: ElementRef } |
   { type: 'invalid' | 'cancel' | 'limited' | 'pending' } | { type: 'view'; items: Item[]; limited: boolean } | { type: 'ready' };
@@ -34,23 +34,27 @@ export function parseSelection(input: unknown, version: string, serial: number |
         data.items.every(i => box(i?.box) && elementRef(i, ['box']))) return { type: 'view', items: data.items, limited:false };
     return;
   }
-  if (serial === null || input.length > 48000 || !fields(data,['type','serial'],['anchor','box','item','choices','keys','near']) ||
+  if (serial === null || input.length > 48000 || !fields(data,['type','serial'],['anchor','box','item','choices','targets','near']) ||
       data.serial !== serial) return;
-  const { type, box: rect, anchor, choices, keys, item, near } = data;
+  const { type, box: rect, anchor, choices, targets, item, near } = data;
   if ((type === 'invalid' || type === 'cancel' || type === 'limited') && fields(data,['type','serial'])) return { type };
   if (!box(rect) || rect.left >= width || rect.top >= height || rect.left + rect.width <= 0 || rect.top + rect.height <= 0) return;
   if (type === 'hover' && fields(data,['type','serial','item','box']) && elementRef(item)) return { type, item, box: rect };
-  if (type !== 'pick' || !fields(data,['type','serial','anchor','box','choices','keys'],['near']) || !validAnchor(anchor, version) ||
+  if (type !== 'pick' || !fields(data,['type','serial','anchor','box','choices','targets'],['near']) || !validAnchor(anchor, version) ||
       (near !== undefined && (!Array.isArray(near) || near.length>64 || !near.every(i=>box(i?.box) && elementRef(i,['box'])))) ||
       (anchor.kind !== tool && !(tool === 'block' && anchor.kind === 'text')) ||
       anchor.context.width !== width || anchor.context.height !== height ||
       new TextEncoder().encode(encodePin(anchor)).length > 8192 ||
       !Array.isArray(choices) || choices.length > 12 || !choices.every(ref => elementRef(ref))) return;
-  if (!Array.isArray(keys) || keys.length !== Math.max(1,choices.length) || !keys.every(key => {
-    const target = typeof key === 'string' && decodeAnchor(key);
-    return target && target.t === 'element' && target.v === version && isSafeSelector(target.sel) &&
-      (target.aid === undefined || isValidStableId(target.aid));
-  })) return;
+  if (!Array.isArray(targets) || targets.length !== Math.max(1,choices.length)) return;
+  const keys: string[] = [];
+  for (const target of targets) {
+    if (!fields(target,['t','v','sel'],['aid']) || target.t !== 'element' || target.v !== version ||
+        !isSafeSelector(target.sel) || (target.aid !== undefined && !isValidStableId(target.aid))) return;
+    const encoded = tryEncodeAnchor({ t:'element', v:version, sel:target.sel, aid:target.aid });
+    if (!encoded.ok) return;
+    keys.push(encoded.sectionKey);
+  }
   return { type, anchor, box: rect, choices, keys, near };
 }
 
