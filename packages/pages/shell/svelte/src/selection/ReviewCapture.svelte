@@ -2,7 +2,7 @@
   import { tick, setContext, type Snippet } from 'svelte';
   import { encodeAnchor, groupCommentsIntoThreads, type CollaborationActor } from '@sentropic/design-system-review-core';
   import type { CommentLayerFrameSource } from '@sentropic/design-system-svelte';
-  import type { ElementRef, ReviewAnchor } from '../../../../core/src/review/anchor.ts';
+  import type { ReviewAnchor } from '../../../../core/src/review/anchor.ts';
   import type { ReaderRow, ReaderPost } from '../reader-comments.ts';
   import { locale, translate } from '../locale.ts';
   import { selectionPort, type Box, type Item, type Pick, type SelectionPort, type Tool } from './port.ts';
@@ -44,6 +44,8 @@
   let hoveredId = $state<string>();
   const selectedId = $derived(hoveredId ?? (panelOpen ? activeId : null));
   const active = $derived(selectedId ? anchors.get(selectedId) : undefined);
+  const watching = $derived(!!tool || anchors.size > 0);
+  const draftItems = $derived(pick?.near && !locate(items,pick.anchor) ? pick.near : items);
   setContext('pages-panel', {
     get pageOnly() { return pageOnly && canWrite; },
     submitPage: async (body: string) => {
@@ -131,9 +133,7 @@
     };
   });
   $effect(() => {
-    const refs: ElementRef[] = [...anchors.values()].flatMap(anchor=>anchor.elements);
-    if (pick) refs.push(...pick.anchor.elements,...pick.choices);
-    port?.watch(!!tool || anchors.size > 0,refs);
+    port?.watch(watching,[...anchors.values()].flatMap(anchor=>anchor.elements));
   });
   $effect(() => {
     if (!canWrite || !panelOpen || !port) {
@@ -183,7 +183,7 @@
 <svelte:window onkeydown={keydown}/>
 {#snippet overlay()}
   {#if port}
-    <Overlay {items} hover={selectedId ? undefined : hover} {pick} {active} widen={() => editor?.step(1)}/>
+    <Overlay items={draftItems} hover={selectedId ? undefined : hover} {pick} {active} widen={() => editor?.step(1)}/>
   {/if}
 {/snippet}
 <!-- Reserve the pin gutter before measuring the very first selection too. -->
@@ -200,6 +200,6 @@
   {/if}
   {@render children(enhanced ?? source,overlay)}
   {#if pick && canWrite}
-    <Draft bind:this={editor} bind:pick {items} {author} {submit} {close}/>
+    <Draft bind:this={editor} bind:pick items={draftItems} {author} {submit} {close}/>
   {/if}
 </div>

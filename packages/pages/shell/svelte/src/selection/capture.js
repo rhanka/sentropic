@@ -89,14 +89,26 @@ export function capture(options, send, signal, listen, indexed) {
       node = node.parentElement
     }
   }
-  function commit(anchor, box, keys, choices = []) {
+  function commit(view, anchor, box, keys, choices = []) {
     const compact = JSON.parse(JSON.stringify(anchor, precision))
     if (!validAnchor(compact, version) || new TextEncoder().encode(encodePin(compact)).length > 8192) {
       send({type:'invalid'})
       return
     }
     if (keys.some(key => !key)) return send({type:'invalid'})
-    send({type:'pick', anchor:compact, box, keys, choices})
+    // The draft may be drawn before the first idle callback. Its local
+    // geometry is private to this gesture, never an input for saved pins.
+    const near = []
+    let length = 0
+    for (const item of view.items) {
+      const ref = brief(item)
+      if (!elementRef(ref)) continue
+      const entry = {...ref,box:rect(item.box,view.origin)}
+      length += JSON.stringify(entry).length
+      if (length > 24000 || near.length >= 64) break
+      near.push(entry)
+    }
+    send({type:'pick',anchor:compact,box,keys,choices,near})
   }
   function pickBlock(view, node) {
     const chain = levels(view, node).slice(0, 12)
@@ -105,7 +117,7 @@ export function capture(options, send, signal, listen, indexed) {
     const available = chain.filter(entry => elementRef(brief(entry)))
     const anchor = {kind:'block',context:context(),container:{path:item.path,points:unit},
       elements:[{...brief(item),points:unit,share:1}]}
-    commit(anchor, rect(item.box,view.origin), available.map(blockKey), available.map(brief))
+    commit(view,anchor, rect(item.box,view.origin), available.map(blockKey), available.map(brief))
   }
   function pickArea(view, points, quote) {
     let shape
@@ -123,7 +135,7 @@ export function capture(options, send, signal, listen, indexed) {
     const box = bounds(points.map(([left,top]) => ({left,top,width:0,height:0})))
     const target = view.items.find(item => item.path === shape.container.path) ??
       view.items.find(item => item.path === shape.elements[0].path)
-    if (!signal.aborted) commit(shape,rect(box,view.origin),[target && blockKey(target)])
+    if (!signal.aborted) commit(view,shape,rect(box,view.origin),[target && blockKey(target)])
   }
   function readText(word) {
     // A document Selection can be retargeted to a shadow host, or be empty
