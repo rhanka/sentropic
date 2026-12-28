@@ -31,6 +31,12 @@
     open = true;
     await tick();
     if (!open) return;
+    // MenuPopover sets a menu ID for its own Menu. This panel contains a listbox instead.
+    const options = list?.querySelector<HTMLElement>('[role=listbox]');
+    if (options && trigger) {
+      options.id = id + '-options';
+      trigger.setAttribute('aria-controls', options.id);
+    }
     const selected = list?.querySelector<HTMLElement>('[aria-selected=true]') ?? list?.querySelector<HTMLElement>('[role=option]');
     selected?.focus({ preventScroll: true });
     selected?.scrollIntoView?.({ block: 'nearest' });
@@ -61,7 +67,7 @@
     onclick={() => open ? close() : show()}>
     {@render caption()}<ChevronDown size={14} aria-hidden="true"/>
   </button>
-  <MenuPopover {trigger} bind:open placement="top-start" {label} onkeydown={keyboard}
+  <MenuPopover {trigger} bind:open placement={revision && !provider ? 'top-end' : 'top-start'} {label} onkeydown={keyboard}
     class={revision ? 'remote-setting-menu session-menu' : 'remote-setting-menu'}>
     <div {id} bind:this={list}>
       <SelectableList {label} {value} onchange={next => {
@@ -92,8 +98,12 @@
   .session { min-width: 44px; min-height: 44px; height: auto; }
   .session[aria-disabled] { cursor: default; color: var(--st-semantic-text-secondary); }
   .session span { overflow-wrap: anywhere; white-space: normal; text-align: start; }
-  :global(.session-menu.st-menuPopover) { max-width: calc(100vw - 1rem); }
+  /* Leave room for Send beside the right-aligned effort trigger even at 320 px. */
+  :global(.session-menu.st-menuPopover) {
+    min-width: 0; width: min(15rem, calc(100vw - 5.5rem)); max-width: none;
+  }
   :global(.session-menu [role=option]) { min-height: 44px; border-radius: 0; font-size: .75rem; }
+  :global(.session-menu [role=option]:focus-visible) { outline-offset: -2px; }
   :global(.session-menu .st-selectableRow__content) { white-space: normal; overflow-wrap: anywhere; }
   span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   button :global(svg), .setting :global(svg) { flex: none; }

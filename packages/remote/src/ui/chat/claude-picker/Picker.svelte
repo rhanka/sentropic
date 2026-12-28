@@ -59,7 +59,9 @@
     {#if screen.recover}
       {messages['claude.uncertain'][locale]} {messages['claude.menu'][locale]}
     {/if}
-    {#if screen.status !== 'ready' && screen.status !== 'inspect' && screen.status !== 'busy' && screen.status !== 'uncertain'}
+    {#if screen.status === 'unavailable'}
+      <strong>{messages['claude.unavailable'][locale]}</strong>
+    {:else if screen.status !== 'ready' && screen.status !== 'inspect' && screen.status !== 'busy' && screen.status !== 'uncertain'}
       {messages[`claude.${screen.status}`][locale]}
     {/if}
     {#if screen.reason && screen.status !== 'pending'}
@@ -95,6 +97,7 @@
   .last :global(svg) { flex: none; }
   .last span { overflow: hidden; text-overflow: ellipsis; }
   [role=status]:not(:empty) { font-size: .75rem; padding: .25rem; }
+  [role=status] strong { display: block; font-weight: 600; }
   .inspect :global(.st-button) {
     min-height: 44px; flex: none; font-size: .6875rem; padding-inline: .5rem; border-radius: 0;
   }

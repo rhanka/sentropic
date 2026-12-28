@@ -120,6 +120,7 @@
     display: flex; align-items: center; gap: .375rem; min-width: 0;
   }
   .compose :global(.ml-auto) { margin-left: auto; flex: none; }
+  .compose :global(.picker:has(.choices) + .ml-auto) { align-self: flex-start; margin-top: 6px; }
   .compose :global(.ml-auto button) {
     width: 2rem; height: 2rem; display: grid; place-items: center; border: none; cursor: pointer;
     color: var(--st-semantic-action-primaryText, white); background: var(--st-semantic-action-primary); border-radius: .25rem;

@@ -68,6 +68,7 @@
   - [x] Record BR02-EXn with rationale, impact and rollback before expanding scope.
 
 ## Feedback Loop
+- [x] Keep 44 px options in view and pair each session trigger with its actual listbox. Verify the 320 px effort menu in Chromium.
 - [x] Provide an interactive local Claude example driven by the measured view fixture and the real composer.
 - [x] Render the current model and only its effort choices in the composer. Keep catalogue history separate.
 - [x] Use the pinned menu primitives and a compact, focus-trapped reread dialog with explicit consent.
