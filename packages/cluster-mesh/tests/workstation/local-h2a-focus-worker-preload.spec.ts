@@ -7,7 +7,7 @@
  * way the thin host wires it: `registerHostPaths(hostPathsFromPackageRoot(root))`
  * and no manager option — the package must derive the preload by itself.
  */
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import ts from 'typescript';
@@ -17,7 +17,8 @@ import {
   registerHostPaths,
   resetInjectionsForTesting,
 } from '../../src/workstation/local/h2a/inject-ports.js';
-import { FocusBuildManager } from '../../src/workstation/local/h2a/runtime/mcp/focus-jobs.js';
+import { handleH2aFocusCheck, handleH2aFocusSubmitBuild } from '../../src/workstation/local/h2a/runtime/mcp/focus.js';
+import { FOCUS_WORKER_RESULT_MARKER, FocusBuildManager } from '../../src/workstation/local/h2a/runtime/mcp/focus-jobs.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const probeDir = join(here, 'fixtures', 'focus-worker-probe');
@@ -53,6 +54,75 @@ describe('Focus worker preload (D2)', () => {
     expect(result.ok).toBe(false);
   }, 30_000);
 });
+
+describe('Focus host check transport', () => {
+  const host = hostPathsFromPackageRoot(join(scratch, 'check-host'));
+  const workspace = join(realpathSync(scratch), 'check-workspace');
+  const docs = join(workspace, 'docs');
+  const input = join(workspace, 'linked.json');
+  const previousManifest = join(workspace, 'manifest.json');
+  const versionStatus = () => ({ servedVersion: '1.0.0', installedVersion: '1.1.0' });
+
+  beforeAll(() => {
+    registerHostPaths(host);
+    mkdirSync(host.focusKitDir, { recursive: true });
+    mkdirSync(docs, { recursive: true });
+    writeFileSync(join(docs, 'dossier.json'), '{}');
+    symlinkSync('docs/dossier.json', input);
+    writeFileSync(previousManifest, '{"revisionSeq":1}');
+    writeFileSync(join(host.focusKitDir, 'validator.mjs'), `
+      export const checkFocusArtifact = (document, options) => ({
+        ok: true, documentType: 'report', schemaId: 'fixture', bindingName: 'fixture',
+        documentDigest: JSON.stringify(options ?? {}, (_, value) => value ?? null),
+        bytes: 2, anchors: [], retiredRefs: [],
+        revisionSeq: 2, warnings: ['Host check warning']
+      });
+    `);
+  });
+  afterAll(() => resetInjectionsForTesting());
+
+  it.each([false, true])('passes the resolved image directory with manifest supplied=%s', async (withManifest) => {
+    const result = await handleH2aFocusCheck({ input, ...(withManifest ? { previousManifest } : {}) }, workspace, versionStatus);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(JSON.parse(result.documentDigest)).toEqual({
+      imageBaseDir: docs,
+      ...(withManifest ? { previousManifest: { revisionSeq: 1 } } : {}),
+    });
+  });
+
+  it('returns host warnings alongside the stale renderer warning', async () => {
+    const result = await handleH2aFocusCheck({ input }, workspace, versionStatus);
+    expect(result.ok).toBe(true);
+    expect(result.staleWarning?.code).toBe('focus-renderer-stale');
+    expect(result.warnings).toEqual(['Host check warning', result.staleWarning?.message]);
+  });
+});
+
+it.each(['stdout', 'stderr'] as const)('preserves split UTF-8 on worker %s', async (stream) => {
+  const workerScript = join(scratch, `${stream}.mjs`);
+  const message = stream === 'stdout'
+    ? `${FOCUS_WORKER_RESULT_MARKER}${JSON.stringify({ ok: true, warnings: ['café'] })}\n`
+    : 'café\n';
+  writeFileSync(workerScript, `
+    const bytes = Buffer.from(${JSON.stringify(message)});
+    const split = bytes.indexOf(0xc3) + 1;
+    process.${stream}.write(bytes.subarray(0, split), () => {
+      setTimeout(() => process.${stream}.write(bytes.subarray(split)), 100);
+    });
+  `);
+  const manager = new FocusBuildManager({ stateRoot: mkdtempSync(join(scratch, 'state-')), workerScript });
+  try {
+    const submitted = manager.submit({ workspaceRoot: scratch, input: 'dossier.json' });
+    expect(submitted.ok).toBe(true);
+    if (!submitted.ok) return;
+    expect(await manager.getResult(submitted.jobId, 15_000)).toMatchObject(stream === 'stdout'
+      ? { ok: true, warnings: ['café'] }
+      : { ok: false, refusals: [{ code: 'worker_failed', message: expect.stringContaining('café') }] });
+  } finally {
+    await manager.close();
+  }
+}, 30_000);
 
 describe('Focus worker preload with the REAL worker and registry (N1)', () => {
   const packageRoot = join(here, '..', '..');
@@ -102,7 +172,7 @@ describe('Focus worker preload with the REAL worker and registry (N1)', () => {
         "import { mkdirSync, writeFileSync } from 'node:fs';",
         "import { dirname } from 'node:path';",
         `registerHostPaths(hostPathsFromPackageRoot(${JSON.stringify(hostRoot)}));`,
-        "registerFocusReleaseBundleBuilder(() => ({ html: '<html>real-worker</html>', warnings: [], renderBundle: { build: { rendererSha256: 'fixture' } } }));",
+        "registerFocusReleaseBundleBuilder((_, options) => { if (options.mode === 'report' && options.renderer === 'svelte') throw new Error('Host refused report renderer'); return { html: '<html>real-worker</html>', warnings: [], renderBundle: { build: { rendererSha256: 'fixture' } } }; });",
         'registerFocusArtifactWriter((path, content) => { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, content); });',
         '',
       ].join('\n'),
@@ -116,7 +186,7 @@ describe('Focus worker preload with the REAL worker and registry (N1)', () => {
     return workspace;
   }
 
-  it('the thin-host wiring alone (registerHostPaths, no option) builds via the real worker', async () => {
+  it.each([{}, { mode: 'report' }, { mode: 'report', renderer: 'svelte' }])('lets the thin host decide support for %j', async (options) => {
     // Exactly what h2a cm-injections-early.ts registers today; nothing else.
     registerHostPaths(hostPathsFromPackageRoot(writeFixtureHost()));
     const workspace = writeWorkspace();
@@ -126,12 +196,20 @@ describe('Focus worker preload with the REAL worker and registry (N1)', () => {
       workerScript: distWorker,
     });
     try {
-      const submitted = manager.submit({ workspaceRoot: workspace, input: 'dossier.json', output, options: {} });
+      const submitted = await handleH2aFocusSubmitBuild({
+        input: join(workspace, 'dossier.json'), output, ...options,
+      }, workspace, manager);
       expect(submitted.ok).toBe(true);
       if (!submitted.ok) return;
       const result = await manager.getResult(submitted.jobId, 15_000);
-      expect(result.ok, JSON.stringify(result)).toBe(true);
-      expect(readFileSync(output, 'utf8')).toBe('<html>real-worker</html>');
+      if ('renderer' in options) {
+        expect(result).toMatchObject({
+          ok: false, error: 'Host refused report renderer', refusals: [{ message: 'Host refused report renderer' }],
+        });
+      } else {
+        expect(result.ok, JSON.stringify(result)).toBe(true);
+        expect(readFileSync(output, 'utf8')).toBe('<html>real-worker</html>');
+      }
     } finally {
       await manager.close();
     }
