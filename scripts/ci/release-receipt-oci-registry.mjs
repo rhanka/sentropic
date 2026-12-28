@@ -41,6 +41,9 @@ async function ghcrToken(repository, fetchImpl, auth) {
 // read; omit it only for an anonymous read of a public package.
 export async function readRemoteManifest(repo, tag, fetchImpl = fetch, auth) {
   const token = await ghcrToken(repo, fetchImpl, auth);
+  const fetchBlob = (digest) => fetchImpl(`https://ghcr.io/v2/${repo}/blobs/${digest}`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
   const accept = 'application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json';
   const response = await fetchImpl(`https://ghcr.io/v2/${repo}/manifests/${tag}`, {
     headers: { Authorization: `Bearer ${token}`, Accept: accept },
@@ -58,38 +61,44 @@ export async function readRemoteManifest(repo, tag, fetchImpl = fetch, auth) {
   let labels = {};
   const configDigest = manifest.config?.digest;
   if (configDigest) {
-    const configResponse = await fetchImpl(`https://ghcr.io/v2/${repo}/blobs/${configDigest}`, {
-      headers: { Authorization: `Bearer ${token}` },
-    });
+    const configResponse = await fetchBlob(configDigest);
     if (!configResponse.ok) throw Error(`Cannot read the image config of ${repo}:${tag} (HTTP ${configResponse.status})`);
     const configBytes = Buffer.from(await configResponse.arrayBuffer());
     if (sha256Of(configBytes) !== configDigest) throw Error(`GHCR config digest mismatch for ${repo}:${tag}`);
     labels = JSON.parse(configBytes.toString('utf8')).config?.Labels ?? {};
   }
-  return { digest, manifest, labels };
+  return { digest, manifest, labels, fetchBlob };
 }
 
-// The immutability guard: an existing tag is never overwritten. The guard
-// compares the receipt file digest recorded in the image config labels of the
-// existing tag with the digest of the bytes about to be pushed.
-// Returns null when the push may proceed (tag absent), 'identical' when the tag
-// already holds exactly these bytes (idempotent no-op), or a problem string.
-export function immutabilityGuard(existing, receiptBytes) {
-  if (existing === null) return null;
-  const layers = existing.manifest?.layers ?? [];
-  if (layers.length !== 1) return `tag already holds an unexpected manifest (${layers.length} layers)`;
-  const recorded = existing.labels?.[RECEIPT_FILE_DIGEST_LABEL];
-  const actual = sha256Of(receiptBytes);
-  if (recorded !== actual) return `immutable tag already exists with different receipt bytes (recorded ${recorded ?? 'none'}, actual ${actual})`;
-  return 'identical';
+// The scratch image has one compressed tar layer with the receipt at its root.
+// Read it from the verified manifest's layer and extract only to stdout.
+export async function readRecordedReceipt({ manifest, labels, fetchBlob }) {
+  const layers = manifest.layers;
+  if (!Array.isArray(layers) || layers.length !== 1) throw Error('Release receipt tag has an unexpected manifest layer count');
+  const layerDigest = layers[0]?.digest;
+  if (!/^sha256:[a-f0-9]{64}$/.test(layerDigest ?? '')) throw Error('Invalid release receipt layer digest');
+  const recordedDigest = labels[RECEIPT_FILE_DIGEST_LABEL];
+  if (!/^sha256:[a-f0-9]{64}$/.test(recordedDigest ?? '')) throw Error('Missing or invalid release receipt digest label');
+  const response = await fetchBlob(layerDigest);
+  if (!response.ok) throw Error(`Cannot read the release receipt layer (HTTP ${response.status})`);
+  const layer = Buffer.from(await response.arrayBuffer());
+  if (sha256Of(layer) !== layerDigest) throw Error('Release receipt layer digest mismatch');
+  let bytes;
+  try {
+    bytes = execFileSync('tar', ['-xzOf', '-', RECEIPT_FILE], { input: layer, stdio: ['pipe', 'pipe', 'pipe'] });
+  } catch (cause) {
+    throw Error('Cannot extract the recorded release receipt', { cause });
+  }
+  if (sha256Of(bytes) !== recordedDigest) throw Error('Recorded release receipt digest mismatch');
+  return bytes;
 }
 
 const docker = (...args) => execFileSync('docker', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] }).trim();
 
 // Push the receipt as a scratch OCI image whose single layer carries exactly the
 // receipt file (same push mechanism as scripts/ci/api-tool-registry.mjs). The
-// receipt file digest is recorded as an image config LABEL, which is what the
-// immutability guard compares on a re-run; --provenance=false keeps the push a
+// receipt file digest is recorded as an image config LABEL for verifying the
+// extracted receipt on a re-run; --provenance=false keeps the push a
 // single manifest (no attestation index). `buildAndPush` is injectable for
 // tests; the real path shells out to docker.
 export function pushReceiptArtifact({ repo, tag, workDir, receiptFile, buildAndPush, dockerCli }) {
