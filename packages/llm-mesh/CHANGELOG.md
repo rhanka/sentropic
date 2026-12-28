@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.38.22
+
+- Add browser PKCE enrollment and renewal for applications authorized by
+  Anthropic for direct inference. All provider requests use HTTP.
+- Add `createClaudeDirectMesh` and `enrollClaudeDirect` to the Node entry,
+  and `ClaudeDirectRuntimeClient` to the core SDK. Messages generation,
+  streaming and tool use go directly to Anthropic. The CLI probe returns
+  a usage receipt and omits model output.
+
 ## 0.38.21
 
 - Relicense the package under Apache-2.0 and include the release notice.
