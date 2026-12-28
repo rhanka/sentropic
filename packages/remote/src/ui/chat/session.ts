@@ -113,20 +113,19 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
     const answerable = requests.filter(feed.takes);
     given.keep(answerable);
     if (state !== 'live') actions.freeze();
-    // A cut is not an answer: what is on screen stays there.
+    // Keep the transcript through a cut. Only a live feed can confirm a pending request.
     if (state !== 'connecting' && state !== 'offline') available = state === 'live';
     say(state, !messages.length);
     const now = Date.now();
     const pending = waitingIn(turn);
-    const open = available ? pending.filter(block => block.expiresAt > now) : [];
-    const shown = pending.filter(block => open.includes(block) || given.of(block)?.refused);
+    const shown = pending.filter(block => requests.includes(block) || given.of(block)?.refused);
     log.keep(undefined, () => log.render({ messages, agent: agent(), working: turn !== undefined, older,
       requests: shown, answerable, given: given.of }));
     // The composer reads the catalogue's pending count through waiting().
     panes(available, requests.length);
     panel.render(state === 'closed', !messages.length && banner.textContent !== '', state === 'live');
     clearTimeout(expiry);
-    const next = Math.min(...open.map(({ expiresAt }) => expiresAt));
+    const next = Math.min(...requests.map(({ expiresAt }) => expiresAt));
     if (Number.isFinite(next)) expiry = setTimeout(draw, Math.min(next - now, 2 ** 31 - 1));
   }
 
