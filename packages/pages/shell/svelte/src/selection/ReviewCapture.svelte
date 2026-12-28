@@ -6,7 +6,7 @@
   import type { ReaderRow, ReaderPost } from '../reader-comments.ts';
   import { locale, translate } from '../locale.ts';
   import { selectionPort, type Box, type Item, type Pick, type SelectionPort, type Tool } from './port.ts';
-  import { geometrySource, locate } from './geometry.ts';
+  import { geometrySource, locate, tableIndex } from './geometry.ts';
   import { describe, hoverLabel } from './labels.ts';
   import Toolbar from './Toolbar.svelte';
   import Overlay from './Overlay.svelte';
@@ -74,7 +74,7 @@
     highlight: (id: string) => !pick && !active && id === selectedId,
     pin: (box: Box, id: string, size: { width: number; height: number }) => {
       const path = anchors.get(id)?.elements[0].table?.path;
-      const target = path && items.find(item => item.path === path);
+      const target = path && items[tableIndex(items,path)];
       const edge = target ? target.box.left + target.box.width : box.left + box.width;
       return {
         left: Math.max(0, Math.min(size.width - 38, edge + 8)),
