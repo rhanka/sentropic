@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { createServer, STATUS_CODES, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import { createServer, STATUS_CODES, type IncomingMessage, type Server } from 'node:http';
 import type { Socket } from 'node:net';
 import { getRequestListener } from '@hono/node-server';
 import { matches, type Config, type Slot } from './config.ts';
@@ -36,65 +36,11 @@ function authority(req: IncomingMessage, port: number) {
   return name;
 }
 
-// Match @hono/node-server's discard limits and the largest allowed relay pool.
-const discardBytes = 64 * 1024 * 1024, discardMs = 500, maxDiscards = 96;
-
-function discardUpload(req: IncomingMessage, discarding: Set<Socket>) {
-  const { socket } = req;
-  discarding.add(socket);
-  const close = () => socket.destroy();
-  const deadline = setTimeout(close, discardMs).unref();
-  let bytes = 0;
-  // Count wire bytes, including chunk framing, even when HTTP discards the body itself.
-  const count = (chunk: Buffer) => {
-    if ((bytes += chunk.length) >= discardBytes) close();
-  };
-  socket.on('data', count);
-  // A sender may stop at the refusal. Close before HTTP answers its premature EOF with a 400.
-  socket.prependOnceListener('end', close);
-  req.once('end', close);
-  socket.once('close', () => {
-    clearTimeout(deadline);
-    socket.off('data', count);
-    socket.off('end', close);
-    req.off('end', close);
-    discarding.delete(socket);
-  });
-  // An abandoned Fetch body would pause the request again as soon as its queue filled.
-  req.unpipe();
-  req.removeAllListeners('data');
-  req.resume();
-}
-
-function protectEarlyReply(req: IncomingMessage, res: ServerResponse, discarding: Set<Socket>, signal: AbortSignal) {
-  if (!req.headers['transfer-encoding'] && !(Number(req.headers['content-length']) > 0)) return;
-  const writeHead = res.writeHead;
-  res.writeHead = function (...args) {
-    if (!req.complete) {
-      this.shouldKeepAlive = false;
-      this.prependOnceListener('finish', deferClose);
-    }
-    return Reflect.apply(writeHead, this, args);
-  };
-  function deferClose() {
-    const { socket } = req;
-    if (req.complete || socket.destroyed || signal.aborted || discarding.size >= maxDiscards) return;
-    // Node 24 calls destroySoon in its finish listener for Connection: close.
-    // Defer only that call. The response still closes and frees its relay slot now.
-    const destroySoon = socket.destroySoon;
-    socket.destroySoon = () => {
-      socket.destroySoon = destroySoon;
-      discardUpload(req, discarding);
-    };
-  }
-}
-
 export async function serve(config: Config, {
   startMs = 45_000, drainMs = 5000, root = '/run/instance/secrets', assets = '/workspace/host/assets'
 } = {}) {
   const drain = new AbortController();
   const { signal } = drain;
-  const discarding = new Set<Socket>();
   const generationId = randomUUID();
   const deny = async () => { throw Error('missing authority'); };
   const runtime = createClusterMeshRuntime({
@@ -118,7 +64,6 @@ export async function serve(config: Config, {
   }
   async function stop() {
     drain.abort();
-    for (const socket of discarding) socket.destroy();
     const stopped = Array.from(services, ([id, service]) => halt(id, service));
     for (const attempt of attempts) attempt.abort();
     for (const timer of retries) clearTimeout(timer);
@@ -286,8 +231,6 @@ export async function serve(config: Config, {
         return handler ?? 503;
       }
       const server = createServer({ headersTimeout: 10000, requestTimeout: 30000 }, (req, res) => {
-        if (discarding.has(req.socket)) return req.socket.destroy();
-        protectEarlyReply(req, res, discarding, signal);
         const handler = select(req);
         if (typeof handler === 'number') return res.writeHead(handler, { Connection: 'close' }).end();
         if (req.method === 'GET' && req.url === handler.contractPath) {
@@ -299,7 +242,6 @@ export async function serve(config: Config, {
       });
       server.on('upgrade', (req, socket, head) => {
         socket.on('error', () => socket.destroy());
-        if (discarding.has(req.socket)) return socket.destroy();
         const handler = select(req);
         if (typeof handler === 'number')
           return socket.end(`HTTP/1.1 ${handler} ${STATUS_CODES[handler]}\r\nConnection: close\r\n\r\n`);
