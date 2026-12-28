@@ -375,3 +375,68 @@ test('a nested text tap reports recovery and the page pin ignores an inert root'
   await page.locator('button.st-review-pin').waitFor();
   assert.equal(store.writes.length,3);
 });
+
+test('a comment sent while the listing is refused stays visible, without a reload', async t => {
+  const browser = await chromium.launch(await browserOptions(t));
+  t.after(()=>browser.close());
+  const page = await browser.newPage({viewport:{width:390,height:844},hasTouch:true,isMobile:true});
+  page.setDefaultTimeout(1800);
+  await page.addInitScript(()=>{
+    if (window !== top) return;
+    const send = window.fetch, state = Object.assign(window,{refuse:true});
+    window.fetch = (input,init) => state.refuse && String(input).includes('/threads/by-resource')
+      ? Promise.resolve(Response.json({code:'comments_unavailable'},{status:503}))
+      : send(input,init);
+  });
+  const store = await serveReader(page,'fragment');
+  await page.getByText('Les commentaires n’ont pas pu être chargés.').waitFor();
+  await page.getByRole('button',{name:/^Commentaires/}).tap();
+  await page.locator('.review-tools [aria-pressed=true]').waitFor();
+  await page.frameLocator('.published-page').locator('p').first().tap();
+  const draft = page.locator('.review-draft');
+  await draft.getByRole('button',{name:'Commenter',exact:true}).tap();
+  await draft.getByRole('textbox').fill('Kept');
+  await draft.getByRole('button',{name:'Publier',exact:true}).tap();
+  const saved = page.locator('.summary').filter({hasText:'Kept'});
+  await saved.waitFor();
+  await page.evaluate(()=>Object.assign(window,{refuse:false}));
+  await page.getByRole('button',{name:'Réessayer'}).tap();
+  await page.getByRole('button',{name:/^Commentaires, 1/}).waitFor();
+  assert.equal(await saved.count(),1);
+  assert.equal(store.writes.length,3);
+});
+
+test('after a failed listing following an edit, a new comment asks again and the warning stays', async t => {
+  const browser = await chromium.launch(await browserOptions(t));
+  t.after(()=>browser.close());
+  const page = await browser.newPage({viewport:{width:1440,height:900}});
+  page.setDefaultTimeout(1800);
+  await page.addInitScript(()=>{
+    if (window !== top) return;
+    const send = window.fetch, state = Object.assign(window,{refuse:false});
+    window.fetch = (input,init) => state.refuse && String(input).includes('/threads/by-resource')
+      ? Promise.resolve(Response.json({code:'comments_unavailable'},{status:503}))
+      : send(input,init);
+  });
+  const store = await serveReader(page,'fragment');
+  await page.getByRole('button',{name:/^Commentaires, 0/}).waitFor();
+  await page.getByRole('button',{name:/^Commentaires/}).click();
+  await page.locator('.review-tools [aria-pressed=true]').waitFor();
+  await page.frameLocator('.published-page').locator('p').first().click();
+  const draft = page.locator('.review-draft');
+  await draft.getByRole('textbox').fill('First kept');
+  await draft.getByRole('button',{name:'Publier',exact:true}).click();
+  await page.locator('.summary').filter({hasText:'First kept'}).waitFor();
+  assert.equal(store.writes.length,3);
+  await page.evaluate(()=>Object.assign(window,{refuse:true}));
+  await page.locator('.summary').filter({hasText:'First kept'}).click();
+  await page.getByRole('button',{name:'Modifier le commentaire'}).click();
+  await page.getByRole('textbox',{name:'Modifier le commentaire'}).fill('First edited');
+  await page.getByRole('button',{name:'Enregistrer',exact:true}).click();
+  await page.getByRole('button',{name:'Réessayer'}).waitFor();
+  await page.locator('.reply textarea').fill('Second kept');
+  await page.getByRole('button',{name:'Répondre',exact:true}).click();
+  await page.getByRole('button',{name:'Réessayer'}).waitFor();
+  await page.getByText('Second kept',{exact:true}).waitFor();
+  assert.equal(store.writes.length,5);
+});
