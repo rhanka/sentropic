@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { ClaudeInbound, SxPermission, SxWatch } from '../../trunk/index.js';
 import { ClaudeChange } from './claude-change.js';
 import { deliver } from './answers.js';
-import { ClaudeMetadataUnreadable, claudeSource, sameClaudeSource, type ClaudeSession } from './claude-session.js';
+import { claudeSource, sameClaudeSource, type ClaudeSession } from './claude-session.js';
 import type { ClaudeTurns, TurnEvent } from './claude-turns.js';
 import type { TranscriptPage } from './snapshot.js';
 import type { LiveReader, LiveTextFiles } from './live-files.js';
@@ -61,7 +61,6 @@ export class ConversationStream {
   #resync = false;
   #updating = false; // Only a scheduled poll can retry a contested share read.
   #handoffFailures = 0;
-  #metadataMisses = 0;
   #misses = 0;
   #slowPage?: { ino: number; reads: number };
   #readAfterSnapshot = false;
@@ -185,17 +184,12 @@ export class ConversationStream {
     const turnId = 'view:' + randomUUID();
     let reserved = false;
     let outcome;
-    if (this.#metadataMisses) outcome = { disposition: 'refused' as const, reason: 'not-taken' };
-    else if (this.#answer) outcome = { disposition: 'refused' as const, reason: 'already-answered' };
+    if (this.#answer) outcome = { disposition: 'refused' as const, reason: 'already-answered' };
     else {
       const controller = new AbortController();
       const done = deliver(record, channel, controller.signal, this.#live, this.#notices, this.#session,
-        adapter.lookup, this.options.now, () => reserved = !this.#metadataMisses && this.#log.reserve(turnId, requestId))
-        .catch(error => {
-          if (!(error instanceof ClaudeMetadataUnreadable)) return { disposition: 'refused' as const, reason: 'stale-request' };
-          if (this.#channel === channel) this.#pauseMetadata();
-          return { disposition: 'refused' as const, reason: 'not-taken' };
-        });
+        adapter.lookup, this.options.now, () => reserved = this.#log.reserve(turnId, requestId))
+        .catch(() => ({ disposition: 'refused' as const, reason: 'stale-request' }));
       this.#answer = { requestId, controller, done };
       outcome = await done;
       if (controller.signal.aborted || this.#channel !== channel) return;
@@ -203,7 +197,7 @@ export class ConversationStream {
     }
     (reserved ? this.#reservedReceipts : this.#receipts).push(screenedEvent(turnId, 'status',
       { status: 'delivery', metadata: { requestId, ...outcome } }));
-    if (!this.#metadataMisses) await this.tick();
+    await this.tick();
   }
 
   detach(): void {
@@ -249,17 +243,11 @@ export class ConversationStream {
       }, current) > 0);
       return;
     }
-    try {
-      if (record.kind === 'query') {
-        this.#claudeOptIn = true;
-        if (this.#updating) return;
-        if (this.#claude) await this.#claude.query(true);
-        else if (!this.#running) await this.tick();
-      } else if (!this.#updating) await this.#claude?.run(record, allowed);
-    } catch (error) {
-      if (!(error instanceof ClaudeMetadataUnreadable)) throw error;
-      if (this.#channel === channel) this.#pauseMetadata();
-    }
+    if (record.kind === 'query') {
+      this.#claudeOptIn = true;
+      if (this.#claude) await this.#claude.query(true);
+      else if (!this.#running) await this.tick();
+    } else await this.#claude?.run(record, allowed);
   }
 
   async #updateClaude(channel: ConversationChannel, session: ClaudeSession, adapter: ClaudeAdapter) {
@@ -274,7 +262,7 @@ export class ConversationStream {
         source: session, revision, root: channel.root ?? null, env: this.options.claudeEnv ?? {}, port,
         current: () => this.#channel === channel && this.#claude === binding && this.producer === producer &&
           this.#log.revision === revision && !!this.#session && sameClaudeSource(session, this.#session) &&
-          !this.#closed && !this.#resync && !this.#misses && !this.#updating,
+          !this.#closed && !this.#resync && !this.#misses,
         check: async cleanup => {
           if (!await this.#permitted(channel, claudeSource(session))) return 'denied';
           if (this.#notices?.blocked || this.#answer) return 'card';
@@ -321,10 +309,6 @@ export class ConversationStream {
       if (handoff && allowed) this.#handoffFailures = 0;
     } catch (error) {
       if (this.#channel !== channel) return false;
-      if (error instanceof ClaudeMetadataUnreadable) {
-        this.#pauseMetadata();
-        return false;
-      }
       if (error instanceof ShareUpdateInProgress || handoff) {
         this.#updating = true;
         if (!(error instanceof ShareUpdateInProgress) && ++this.#handoffFailures > READ_RETRIES) {
@@ -335,7 +319,7 @@ export class ConversationStream {
     }
     if (this.#channel !== channel) return false;
     if (!allowed) this.close('access-refused');
-    return allowed && !this.#updating;
+    return allowed;
   }
 
   async #handoff(channel: ConversationChannel, send: (current: Current) => boolean): Promise<boolean> {
@@ -344,7 +328,7 @@ export class ConversationStream {
       let sent: boolean | undefined;
       try {
         await channel.handoff(current => {
-          sent = this.#channel === channel && current() && (this.#updating || send(current));
+          sent = this.#channel === channel && current() && send(current);
         }, source);
       } catch (error) {
         // Pin setup failed without a decision. Cleanup failure after dispatch
@@ -371,15 +355,8 @@ export class ConversationStream {
     this.#slowPage = undefined;
   }
 
-  #pauseMetadata(): void {
-    if (this.#updating) return;
-    this.#updating = true;
-    if (++this.#metadataMisses > READ_RETRIES) this.close('transcript-unavailable');
-  }
-
   async #miss(channel: ConversationChannel, error?: unknown): Promise<void> {
     if (this.#channel !== channel) return;
-    if (error instanceof ClaudeMetadataUnreadable) return this.#pauseMetadata();
     this.#retireClaude();
     const stop = sourceStop(error);
     if (stop) return this.close(stop.reason);
@@ -467,7 +444,7 @@ export class ConversationStream {
     if (this.#openingReady) this.#readAfterSnapshot = false;
     this.#updating = false;
     try {
-      if (!await this.#permitted(channel, this.#metadataMisses ? this.#source : null)) return;
+      if (!await this.#permitted(channel, null)) return;
       const adapter = await this.#adapter;
       if (this.#channel !== channel) return;
       if (!isClaudeAdapter(adapter)) {
@@ -600,13 +577,7 @@ export class ConversationStream {
           async () => await this.#permitted(channel) && this.#history === history && !this.#misses && !this.#resync,
           record => this.#handoff(channel, current => channel.send(record, current) > 0));
       }
-    } catch (error) {
-      if (!(error instanceof ClaudeMetadataUnreadable)) throw error;
-      if (this.#channel === channel) this.#pauseMetadata();
-    } finally {
-      if (!this.#updating) this.#metadataMisses = 0;
-      this.#running = false;
-    }
+    } finally { this.#running = false; }
     // The plugin can publish while the opening snapshot waits for credit.
     // Once it drains, make one fresh, authorized reading without waiting
     // for the next timer, even if the last grant arrived during dispatch.

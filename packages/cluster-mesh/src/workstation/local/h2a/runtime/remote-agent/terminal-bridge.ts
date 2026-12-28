@@ -28,7 +28,6 @@ import type {
   TerminalLeaseReleaseReport
 } from "./terminal-input.js";
 import type { ConversationModule } from "../../../../conversation/index.js";
-import { ClaudeMetadataUnreadable } from "../../../../conversation/claude-session.js";
 import { readRoot } from "../../../../conversation/adapters/registry.js";
 import type { Cli, Root } from "../../../../conversation/adapters/contract.js";
 import { boundedTerminalPaint, type HistoryPage, type ScreenFrame } from "../../../../terminal/screen-shadow.js";
@@ -1165,10 +1164,7 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
           target.generation !== channel.generation || target.incarnation !== channel.incarnation ||
           target.pid !== channel.pid || target.startedAt !== channel.startedAt) return null;
       if (!target.cliHost || target.cliHost !== channel.cliHost ||
-          await catalogue.conversationAllowed?.(sid, revision, target.generation, target.incarnation, target.cliHost).catch(error => {
-            if (error instanceof ClaudeMetadataUnreadable) return false;
-            throw error;
-          }) !== true) return null;
+          await catalogue.conversationAllowed?.(sid, revision, target.generation, target.incarnation, target.cliHost) !== true) return null;
       const matches = await Promise.resolve().then(() => options.readCaptureEvidence!(target)).catch(() => []);
       if (matches.length !== 1 || channel.closed || channels.get(ch) !== channel) return null;
       let projection: CaptureProjection | null = null;

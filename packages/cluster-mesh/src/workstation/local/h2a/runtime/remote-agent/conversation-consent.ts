@@ -2,7 +2,6 @@
 import { join } from "node:path";
 import { createRegistry, probeRoot, readRoot } from "../../../../conversation/adapters/registry.js";
 import type { Binding, Cli } from "../../../../conversation/adapters/contract.js";
-import { ClaudeMetadataUnreadable } from "../../../../conversation/claude-session.js";
 import type { CaptureSource } from "../../../../conversation/handoff.js";
 import { matchesClaude, transcriptProof, type FindClaude } from "./resume-shares.js";
 import type { RemoteNativeSessionSnapshot } from "./catalogue-watch.js";
@@ -58,13 +57,8 @@ export async function isConversationAllowed(input: ExclusionsLocationOptions & S
     if (!expectedClaude && !source) return true;
     if (!input.owner) return false;
     const expected = expectedClaude;
-    try {
-      return await matchesClaude(input.owner, input.env ?? process.env, input.findClaude, source, expected) &&
-        await check() && expectedClaude === expected;
-    } catch (error) {
-      if (error instanceof ClaudeMetadataUnreadable && (!await check() || expectedClaude !== expected)) return false;
-      throw error;
-    }
+    return await matchesClaude(input.owner, input.env ?? process.env, input.findClaude, source, expected) &&
+      await check() && expectedClaude === expected;
   }
   if (!input.owner || input.finishedSummary || (source && (!("cli" in source) || source.cli !== tool))) return false;
   proof = await captureProof(tool, input.sid, input.owner, input.shareRevision, source);
