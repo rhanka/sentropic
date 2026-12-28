@@ -19,6 +19,9 @@ const { metafile } = await build({
   format: 'esm',
   target: 'es2022',
   preserveSymlinks: true,
+  // esbuild resolves aliases from absWorkingDir. Use Pages' version for the
+  // shared header too, even when the workspace hoists an older design system.
+  alias: { '@sentropic/design-system-svelte': '@sentropic/design-system-svelte' },
   metafile: true,
   plugins: [{
     name: 'svelte',
@@ -136,8 +139,10 @@ await build({
   absWorkingDir: app,
   entryPoints: ['shell/svelte/src/selection/frame.js'],
   outfile: 'dist/selection.js',
-  // Keep module comments relative to Pages even when node_modules is linked.
-  preserveSymlinks: true,
+  // The images omit tsconfig.json. Pin strict mode here and omit esbuild's
+  // path comments so the digest depends on neither config discovery nor layout.
+  tsconfigRaw: { compilerOptions: { alwaysStrict: true } },
+  minifyWhitespace: true,
   bundle: true,
   format: 'iife',
   target: 'es2022',

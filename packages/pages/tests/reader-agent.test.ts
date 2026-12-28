@@ -80,25 +80,23 @@ test('serves the pinned agent bytes on the raw script route', async () => {
   assert.equal(await extension.text(), `((pagesParentOrigin)=>{${selection}\n})(${JSON.stringify(site)});`);
 });
 
-test('rejects a changed selection companion independently of the pinned agent', (t) => {
-  const agent = fs.readFileSync(new URL(import.meta.resolve('@sentropic/design-system-review-core/agent')));
-  t.mock.method(fs, 'readFileSync', (path: URL) => path.pathname.endsWith('/selection.js') ? Buffer.from('changed') : agent);
-  syncBuiltinESMExports();
-  try {
-    assert.throws(() => raw(true), /selection digest mismatch/);
-  } finally {
-    t.mock.restoreAll();
+for (const [name, file, mismatch] of [
+  ['selection', new URL('../dist/selection.js', import.meta.url), /selection digest mismatch/],
+  ['agent', new URL(import.meta.resolve('@sentropic/design-system-review-core/agent')), /reader agent digest mismatch/],
+] as const) {
+  test(`rejects a single changed byte in the ${name} at startup`, (t) => {
+    const read = fs.readFileSync;
+    t.mock.method(fs, 'readFileSync', (path: URL) => {
+      const bytes = read(path);
+      if (path.href === file.href) bytes[0] ^= 1;
+      return bytes;
+    });
     syncBuiltinESMExports();
-  }
-});
-
-test('rejects a changed agent at startup', (t) => {
-  t.mock.method(fs, 'readFileSync', () => Buffer.from('changed agent'));
-  syncBuiltinESMExports();
-  try {
-    assert.throws(() => raw(true), /reader agent.*digest/i);
-  } finally {
-    t.mock.restoreAll();
-    syncBuiltinESMExports();
-  }
-});
+    try {
+      assert.throws(() => raw(true), mismatch);
+    } finally {
+      t.mock.restoreAll();
+      syncBuiltinESMExports();
+    }
+  });
+}
