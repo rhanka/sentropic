@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { createDraftStore, pageDraftKey, placeDraftKey, threadDraftKey, type DraftAnchor } from '../shell/svelte/src/selection/drafts.ts';
+import { createDraftStore, pageDraftKey, placeDraftKey, threadDraftKey } from '../shell/svelte/src/selection/drafts.ts';
+import type { ReviewAnchor } from '../core/src/review/anchor.ts';
 
-const block = (path: string, version = 'release-1'): DraftAnchor => ({
+const block = (path: string, version = 'release-1'): ReviewAnchor => ({
   kind: 'block',
   context: { version, width: 390, height: 844, zoom: 1, theme: 'light' },
   container: { path, points: [[0, 0], [1, 0], [1, 1], [0, 1]] },
@@ -11,8 +12,17 @@ const block = (path: string, version = 'release-1'): DraftAnchor => ({
 
 test('a block draft key stays with the place across a republication', () => {
   const before = placeDraftKey('page-1', 'reader-1', block('#a'));
-  const after = placeDraftKey('page-1', 'reader-1', block('#a', 'release-2'));
+  // A republication changes the version, and may change the frame size and
+  // theme with it: the place key must still find the kept text.
+  const republication: ReviewAnchor = {
+    ...block('#a', 'release-2'),
+    context: { version: 'release-2', width: 1440, height: 900, zoom: 2, theme: 'dark' },
+  };
+  const after = placeDraftKey('page-1', 'reader-1', republication);
   assert.equal(after, before);
+  const store = createDraftStore();
+  store.save(before, 'Unsent across releases');
+  assert.equal(store.body(after), 'Unsent across releases');
   assert.notEqual(placeDraftKey('page-1', 'reader-1', block('#b')), before);
   assert.notEqual(placeDraftKey('page-2', 'reader-1', block('#a')), before);
   assert.notEqual(placeDraftKey('page-1', 'reader-2', block('#a')), before);
@@ -55,4 +65,8 @@ test('a draft is kept until it is cleared or emptied', () => {
   store.clear(place);
   assert.equal(store.body(place), '');
   assert.equal(store.body('other'), 'Untouched');
+  store.save(place, 'Unsent note');
+  store.clearAll();
+  assert.equal(store.body(place), '');
+  assert.equal(store.body('other'), '');
 });
