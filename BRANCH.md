@@ -19,7 +19,7 @@
   - [x] `.github/workflows/ci.yml`
 
 ## Feedback Loop
-- [x] BR-LIM-EX1 — Allow one `Makefile` target and one step after the image upload in `ci.yml`. Impact: the image job runs one more test. Rollback: remove both.
+- [x] BR-LIM-EX1 — Allow one `Makefile` target and one step in the image guard job of `ci.yml`. Impact: the guard job runs one more test. Rollback: remove both.
 
 ## AI Flaky tests
 - [x] No model call in this branch.
