@@ -63,6 +63,8 @@
    * The host manages the flash timer and passes the boolean here.
    */
   export let isCopied: boolean = false;
+  /** Show the user actions on touch devices and in hosts without utility CSS. */
+  export let compact = false;
 
   /**
    * Current feedback vote stored on the message (1 = up, -1 = down, null = none).
@@ -117,6 +119,7 @@
 -->
 {#if role === 'user' && (available.copy || available.edit)}
   <div
+    class:compact
     class="mt-1 flex items-center justify-end gap-1 text-[11px] text-slate-400 opacity-0 group-hover:opacity-100 transition-opacity"
   >
     {#if available.copy}
@@ -134,7 +137,7 @@
         {/if}
       </button>
     {/if}
-    {#if available.edit}
+    {#if available.edit && (!compact || onEdit)}
       <button
         class="chat-message-action-button inline-flex items-center rounded px-1.5 py-0.5 hover:bg-slate-100"
         type="button"
@@ -147,6 +150,28 @@
     {/if}
   </div>
 {/if}
+
+<style>
+  .compact {
+    display: flex;
+    gap: .25rem;
+    opacity: 1;
+    color: var(--st-semantic-text-secondary, inherit);
+  }
+  .compact button {
+    display: inline-grid;
+    place-items: center;
+    background: transparent;
+    color: inherit;
+    border: 0;
+    border-radius: .25rem;
+    width: 1.625rem;
+    height: 1.5rem;
+    padding: 0;
+  }
+  .compact button:hover { background: var(--st-semantic-surface-subtle, ButtonFace); }
+  .compact :global(svg) { width: .875rem; height: .875rem; }
+</style>
 
 <!--
   Assistant message action row — visible on group-hover (owner UAT 2026-07-05:

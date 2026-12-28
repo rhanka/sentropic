@@ -19,6 +19,9 @@ export interface ChatCheckpoint {
 
 type Grant = Omit<SxWatch, 'v' | 's'>;
 
+/** The largest record of this link: the receipt of a command must still fit in what the site lets through. */
+const RECEIPT_BYTES = 8192;
+
 /** One journal and one independent receive window for the lifetime of a mapping. */
 export class ChatWatch {
   readonly #credit = new CreditLedger();
@@ -40,6 +43,19 @@ export class ChatWatch {
   }
 
   get closed() { return this.#closed; }
+
+  /**
+   * The workstation may still send one record of any size, a receipt included, without new credit,
+   * and the page keeps up: fewer records wait for it than slots stay free. The workstation reserves
+   * the receipt's record before it writes an answer and refuses `not-taken` without room, so a
+   * record that crosses the write cannot strand the receipt. The site only keeps a stalled page,
+   * whose unread records fill the window, from spending an answer on that refusal. One record that
+   * arrives between a page's pulls does not refuse its tap.
+   */
+  canDeliver(): boolean {
+    return !this.#closed && this.#live() && this.#credit.canSend(RECEIPT_BYTES) &&
+      this.#pending < this.#credit.limitSeq - this.#credit.seq;
+  }
 
   start(clock: BrokerClock, discoveryMs: number): boolean {
     this.#cancel = clock.schedule(discoveryMs, () => {

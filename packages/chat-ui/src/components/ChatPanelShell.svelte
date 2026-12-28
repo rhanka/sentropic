@@ -21,6 +21,7 @@
   import type { CommentHost } from '@sentropic/chat-core/runtime/comments/host';
   import type { CommentState } from '@sentropic/chat-core/runtime/comments';
   import type { CommentThreadSummary } from '../comments/types.js';
+  import ChatComposerActions from './ChatComposerActions.svelte';
   import ChatComposer from './ChatComposer.svelte';
   import ChatTimeline from './ChatTimeline.svelte';
   import ModelSelector from './ModelSelector.svelte';
@@ -747,39 +748,9 @@
     {/snippet}
 
     {#snippet renderRightActions()}
-          {#if showStopButton}
-            <button
-              class="chat-composer-stop-button rounded text-slate-600 w-8 h-8 flex items-center justify-center hover:bg-slate-100 disabled:opacity-60"
-              on:click={onStopAssistant}
-              disabled={stopInFlight}
-              type="button"
-              aria-label="Stopper"
-              title="Stopper"
-            >
-              {#if renderStopIcon}{@render renderStopIcon()}{/if}
-            </button>
-          {/if}
-          <button
-            class="rounded bg-primary hover:bg-primary/90 text-white w-8 h-8 flex items-center justify-center disabled:opacity-60"
-            on:click={onPrimaryAction}
-            disabled={primaryDisabled}
-            type="button"
-            aria-label={primaryShowsSteer
-              ? labels('chat.steer.submit')
-              : labels('common.send')}
-            title={primaryShowsSteer
-              ? labels('chat.steer.submit')
-              : labels('common.send')}
-            data-testid={primaryShowsSteer
-              ? 'chat-composer-steer-button'
-              : 'chat-composer-send-button'}
-          >
-            {#if primaryShowsSteer}
-              {#if renderSteerIcon}{@render renderSteerIcon()}{/if}
-            {:else}
-              {#if renderSendIcon}{@render renderSendIcon()}{/if}
-            {/if}
-          </button>
+      <ChatComposerActions {labels} {showStopButton} {stopInFlight} {onStopAssistant}
+        {primaryDisabled} {primaryShowsSteer} {onPrimaryAction}
+        {renderStopIcon} {renderSteerIcon} {renderSendIcon} />
     {/snippet}
 
     <ChatComposer

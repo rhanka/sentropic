@@ -1,5 +1,5 @@
 import { enrollmentPage } from './enrollment.ts';
-import { mountRemote } from '../catalogue/index.ts';
+import { mountRemote, type RemoteOptions } from '../catalogue/index.ts';
 import type { ConnState } from '../catalogue/index.ts';
 import { readable } from '../catalogue/naming.ts';
 import type { ConnectBrowser } from '../catalogue/transport.ts';
@@ -35,6 +35,7 @@ export interface RemoteShellSessionInfo {
 export interface BootstrapRemoteShellOptions {
   readonly fetchImpl?: typeof fetch;
   readonly connect?: ConnectBrowser;
+  readonly modelSettings?: RemoteOptions['modelSettings'];
   readonly terminal?: MountTerminal;
   readonly stopIfIncarnation?: StopIfIncarnation;
   readonly stepUp?: StepUpClientPort;
@@ -160,15 +161,13 @@ function mountRemoteShell(
   options: BootstrapRemoteShellOptions,
 ): { dispose(): void } {
   const doc = root.ownerDocument;
-  const container = Object.assign(doc.createElement('div'), { className: 'st-appShell st-appShell--workspace' });
-  container.dataset.panelCollapse = 'accordion';
-  const chrome = Object.assign(doc.createElement('div'), { className: 'st-appShell__topChrome' });
-  const header = siteHeader(doc, {
+  const header = siteHeader(root, {
     email: session.email, organisation: readable(session.tenantId, session.userId),
-    stop() {
+    stop(restoreFocus) {
       // Pressed again while a stop is on its way: the same one leaves at once, and the card says where it is.
       if (stops.pending) { stops.go(true); return; }
       killConfirm.hide();
+      returnToAccount = () => restoreFocus(false);
       killConfirm.show('stop.explain');
     },
     localize() {
@@ -179,6 +178,8 @@ function mountRemoteShell(
     },
     signOut,
   });
+  const { shell } = header;
+  const { container, chrome, workspace } = shell;
   const status = doc.createElement('p');
   status.setAttribute('role', 'status');
   // What a person closed, or has to look at, with the passkey that opens it again: a stop, a quarantine.
@@ -199,11 +200,6 @@ function mountRemoteShell(
     recoveryRestart.hidden = next !== true;
     recoveryReconnect.hidden = next !== 'reconnect';
   }
-  const workspace = doc.createElement('div');
-  chrome.append(header.root);
-  // mountRemote supplies the AppShell body, including the main-panel slot.
-  container.append(chrome);
-  root.replaceChildren(container);
   const viewport = doc.defaultView?.visualViewport;
   function fitViewport() {
     // Leave the browser's pan and zoom behavior available when the user magnifies the page.
@@ -303,6 +299,7 @@ function mountRemoteShell(
     enrollment?.dispose();
     remote?.dispose();
     remote = undefined;
+    shell.dispose();
     redirectToLogin(root);
   }
   // Whether it failed: the session then stays open, and the menu says so.
@@ -311,14 +308,28 @@ function mountRemoteShell(
     if (left) endSession();
     return !left;
   }
-  // While the review is open, the page behind takes no key: neither the terminal nor the chat.
+  // Keep the account and recovery controls available while the workspace is inert.
+  const review = Object.assign(doc.createElement('div'), { className: 'remote-stop' });
+  chrome.append(review);
+  let returnToAccount: (() => void) | undefined;
   let reviewing = false;
-  const killConfirm = confirmation(chrome, 'stop.confirm', 'stop.cancel', () => { stops.place(); }, undefined, {
+  const killConfirm = confirmation(review, 'stop.confirm', 'stop.cancel', () => { stops.place(); }, undefined, {
     onToggle(open) {
       reviewing = open;
       workspace.inert = open;
       remote?.visibilityChanged();
+      if (!open) {
+        if (!disposed && !signedOut && review.contains(doc.activeElement)) returnToAccount?.();
+        returnToAccount = undefined;
+      }
     },
+  });
+  review.querySelector('button')!.classList.replace('st-button--secondary', 'st-button--danger');
+  review.addEventListener('keydown', event => {
+    if (!reviewing || event.key !== 'Escape') return;
+    event.preventDefault();
+    event.stopPropagation();
+    killConfirm.hide();
   });
   // The person was about to stop the site, and something else closes the review.
   function dropReview() {
@@ -793,7 +804,6 @@ function mountRemoteShell(
   }
 
   chrome.append(status, notice, latchBanner);
-  container.append(workspace);
 
   const stepUp = options.stepUp ?? createBrowserStepUpClient({
     schedule: options.schedule,
@@ -801,10 +811,12 @@ function mountRemoteShell(
   });
   if (doc.location?.pathname === '/enrolment/approve') {
     const ref = new URLSearchParams(doc.location.search).get('ceremonyRef') ?? '';
+    shell.body.hidden = true;
     enrollment = enrollmentPage(workspace, ref, fetchFn);
   } else remote = mountRemote(workspace, {
+    shell,
     connect: options.connect, terminal: options.terminal, stopIfIncarnation: options.stopIfIncarnation,
-    fetchImpl: fetchFn, autoReconnect: true, schedule: options.schedule,
+    fetchImpl: fetchFn, autoReconnect: true, schedule: options.schedule, modelSettings: options.modelSettings,
     stopping: () => confirmedOn !== undefined || stops.pending !== undefined,
     onRecoverChallenge,
     onRecoverRefused,
@@ -874,7 +886,7 @@ function mountRemoteShell(
       enrollment?.dispose();
       remote?.dispose();
       remote = undefined;
-      container.remove();
+      if (!signedOut) shell.dispose();
     },
   };
 }
@@ -884,11 +896,6 @@ if (typeof document !== 'undefined') {
   const mountPoint = document.getElementById('remote-root');
   if (mountPoint) {
     document.documentElement.lang = preferredLocale(window);
-    // Select the matching Entropic palette before the terminal reads its colours.
-    const scheme = window.matchMedia('(prefers-color-scheme: dark)');
-    const applyTheme = () => { document.documentElement.dataset.colorMode = scheme.matches ? 'dark' : 'light'; };
-    applyTheme();
-    scheme.addEventListener('change', applyTheme);
     void bootstrapRemoteShell(mountPoint);
   }
 }

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { Page } from 'playwright';
+import { words } from '../../src/ui/chat/words.ts';
 import { messages } from '../../src/ui/i18n/messages.ts';
 import { PHONE, liveBrowser } from '../fixtures/live/chromium.ts';
 import { capabilities } from '../fixtures/ui/site.ts';
@@ -19,9 +20,9 @@ async function projection(page: Page, empty = false, approval = false) {
   page.setDefaultTimeout(7000);
   const acquires: Record<string, unknown>[] = [];
   const posted: { content: unknown; epoch: string }[] = [];
-  const answered: { decision: unknown; epoch: string }[] = [];
+  const answered: { decision: unknown; argsDigest: string; epoch: string }[] = [];
   const events = approval ? saveMenuTest({
-    detail: 'Ajouter le test du focus du menu ?', approvalId: 'handle-menu-test', argsDigest: 'fixture-menu',
+    detail: 'Ajouter le test du focus du menu ?', approvalId: 'handle-menu-test', argsDigest: 'a'.repeat(64),
     target: JSON.stringify({ file_path: 'tests/menu-focus.spec.ts', content: 'test("Escape restores focus", checkFocus);' }),
   }) : empty ? [] : run.events;
   await page.route('**/bootstrap', route => route.fulfill({ json: {
@@ -56,8 +57,8 @@ async function projection(page: Page, empty = false, approval = false) {
   });
   await page.route('**/answers', route => {
     const request = route.request();
-    const { approvalId, decision } = request.postDataJSON();
-    answered.push({ decision, epoch: request.headers()['x-remote-epoch'] });
+    const { approvalId, decision, argsDigest } = request.postDataJSON();
+    answered.push({ decision, argsDigest, epoch: request.headers()['x-remote-epoch'] });
     return route.fulfill({ json: { approvalId, disposition: 'applied' } });
   });
   await page.routeWebSocket('**/ws/v1', socket => {
@@ -108,7 +109,7 @@ for (const theme of ['light', 'dark'] as const) {
     };
     await page.getByRole('button', { name: title, exact: true }).waitFor();
     await takeShot('sessions');
-    await page.getByRole('button', { name: fr('pane.open') + ' ' + title, exact: true }).tap();
+    await page.locator('button[data-session-id]:not([aria-disabled])').and(page.getByRole('button', { name: title, exact: true })).tap();
     const conversation = page.locator('#conversation');
     await conversation.getByText('La reprise garde le curseur du terminal. J’ai ajouté un test qui coupe le broker et vérifie que la sortie reprend au bon endroit.', { exact: true }).waitFor();
     assert.equal(await page.locator('#terminal-panel').isVisible(), false, 'the conversation opens first');
@@ -144,8 +145,11 @@ for (const theme of ['light', 'dark'] as const) {
 
     const stop = page.getByRole('button', { name: fr('stop.remote'), exact: true });
     assert.equal(await stop.count(), 0);
+    await page.getByRole('button', { name: 'Menu', exact: true }).tap();
     const account = page.getByRole('button', { name: fr('account.menu'), exact: true });
-    assert.equal(await account.innerText(), 'CM');
+    assert.equal(await account.locator('.initials').innerText(), 'CM');
+    await account.tap();
+    assert.equal(await stop.count(), 0);
     await account.tap();
     assert.equal(await page.getByRole('button', { name: fr('account.signOut'), exact: true }).isVisible(), true);
     await takeShot('account');
@@ -159,14 +163,14 @@ test('a permission card uses the same signed-in control without opening a popup'
   let popups = 0;
   page.on('popup', () => { popups++; });
   const { acquires, answered } = await projection(page, false, true);
-  await page.getByRole('button', { name: fr('pane.open') + ' ' + title, exact: true }).tap();
-  const choice = page.locator('#conversation').getByRole('button', { name: fr('chat.answer.once'), exact: true });
+  await page.locator('button[data-session-id]:not([aria-disabled])').and(page.getByRole('button', { name: title, exact: true })).tap();
+  const choice = page.locator('#conversation').getByRole('button', { name: words('fr').allow + ': Write', exact: true });
   await choice.waitFor();
   // The card ignores taps while it is still new under the finger.
   await page.waitForTimeout(1000);
   await choice.tap();
-  await page.locator('#conversation').getByText(fr('chat.answer.applied').replace('{agent}', 'Claude'), { exact: true }).waitFor();
-  assert.deepEqual(answered, [{ decision: 'allow-once', epoch: '1' }]);
+  await page.locator('#conversation').getByText(fr('chat.answer.applied'), { exact: true }).waitFor();
+  assert.deepEqual(answered, [{ decision: 'allow-once', argsDigest: 'a'.repeat(64), epoch: '1' }]);
   assert.equal(acquires.length, 1);
   assert.equal(popups, 0);
 });
@@ -174,7 +178,7 @@ test('a permission card uses the same signed-in control without opening a popup'
 test('a phone with no messages shows one centered state above the composer', async t => {
   const { page } = await liveBrowser(t, {}, 'fr', 'dark', { ...PHONE, viewport: { width: 390, height: 844 } });
   await projection(page, true);
-  await page.getByRole('button', { name: fr('pane.open') + ' ' + title, exact: true }).tap();
+  await page.locator('button[data-session-id]:not([aria-disabled])').and(page.getByRole('button', { name: title, exact: true })).tap();
   const conversation = page.locator('#conversation');
   const status = conversation.getByText(fr('chat.feed.live'), { exact: true });
   await status.waitFor();

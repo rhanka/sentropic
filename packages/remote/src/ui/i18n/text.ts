@@ -5,7 +5,7 @@ export type Locale = 'en' | 'fr';
 export type Values = Readonly<Record<string, string | number>>;
 type Keys = MessageKey | readonly MessageKey[];
 
-const STORED_LOCALE = 'locale';
+const STORED_LOCALE = 'sentropic.remote.locale';
 const isLocale = (value: unknown): value is Locale => value === 'en' || value === 'fr';
 
 /** The language chosen by hand on this browser, if any. A detected language is never one. */

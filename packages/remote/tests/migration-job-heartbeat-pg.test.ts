@@ -2,8 +2,10 @@ import { seedWorkspace } from './fixtures/identity-pg.ts';
 import { tab, workstation } from './fixtures/live/peers.ts';
 import { liveRuntime, siteKeys } from './fixtures/live/runtime.ts';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { after, test, type TestContext } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
 import { systemClock, type BrowserFrame, type BrowserRecord } from '../src/broker/protocol.ts';
 import { WebSocket } from 'ws';
 import { once } from 'node:events';
@@ -289,6 +291,8 @@ for (const reason of ['broker-superseded', 'killed', 'public-key-revoked'] as co
 }
 
 test('broker-superseded reconnects the mounted terminal to its successor without a gesture with the same cookie and cursor', { skip }, async t => {
+  // The database job starts in a clean package without the UI suite's compiled Svelte fixture.
+  execFileSync(process.execPath, [fileURLToPath(new URL('../build.mjs', import.meta.url)), '--test-shell']);
   const { browserFixture, button } = await import('./fixtures/ui/browser.ts');
   const { mountRemote } = await import('../src/ui/catalogue/index.ts');
   await setup();

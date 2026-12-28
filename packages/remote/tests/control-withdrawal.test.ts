@@ -701,6 +701,8 @@ test('a workspace miss blocks pending approvals and previews while terminal inpu
   const ref = owner.socket.last('term.opened').chatViewRef;
   const view = h.broker.resolveChatView(h.session, ref)!;
   assert.ok(view);
+  // As the composition root does at bootstrap: the workstation has room to send the receipt.
+  assert.ok(h.broker.watchChat(view, { onEvent() {}, onUnavailable() {}, onClose() {} }));
   const wait = h.hold('sx-permission-intent');
   const pending = h.broker.mutateChat(h.session, view, {
     payload: { t: 'sx.permission', requestId: 'native-alias', argsDigest: 'b'.repeat(64), decision: 'allow' },

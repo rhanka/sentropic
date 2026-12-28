@@ -15,9 +15,6 @@
   .remote-bar { gap: var(--st-spacing-2); padding-inline: var(--st-spacing-3); }
   .remote-bar-end { gap: var(--st-spacing-1); }
 }
-/* What is said of a stop, above its card, keeps away from the side of the screen like the rest of the page. */
-.st-appShell__topChrome > p:not(:empty) { padding: var(--st-spacing-2) var(--st-spacing-4); }
-
 [data-color-mode=dark] .st-appChrome__brandMark { filter: brightness(2.8); }
 
 /* Embedded Elements adapter. Inherit the host theme and its inverse terminal. */
@@ -99,37 +96,28 @@ st-chat-code-workspace > #main-panel {
 .remote-step { counter-increment: remote-step; display: block; padding-inline-start: 1.75em; position: relative; }
 .remote-step + .remote-step { margin-block-start: .5em; }
 .remote-step::before { color: var(--st-semantic-text-secondary); content: counter(remote-step); inset-inline-start: 0; position: absolute; user-select: none; }
-/* The head of an open session: the way back to the list, the name over what the session does, then its two views and the buttons of its
-   terminal. The state always has its line: what is under it stays under the finger. */
-.remote-back { flex: none; margin-inline-start: calc(-1 * var(--st-spacing-2)); }
-/* The drawer covers this button as it opens, while the native tap highlight is still painted. */
-.remote-back > button { -webkit-tap-highlight-color: transparent; }
-.remote-back svg { block-size: 1.5rem; inline-size: 1.5rem; }
-.remote-back > .st-tooltip__content { inset-inline: 0 auto; transform: none; }
-.remote-name { flex: 1 1 100%; line-height: 1.3; min-inline-size: 0; }
-.remote-name > strong { display: block; }
-.remote-state { font-size: var(--remote-chat-detail-size); min-block-size: max(1lh, 1rem); }
-.remote-state > small { font-size: inherit; }
-.remote-work { color: var(--st-semantic-text-secondary); display: flex; gap: var(--st-spacing-2); }
-.remote-work > .st-chatSessionList__sign { font-size: inherit; }
-.remote-work > :last-child::first-letter { text-transform: uppercase; }
-/* The buttons of the terminal go to another line among themselves, never away from the views. */
-#main-panel > [slot=header-actions] > .st-filterBar { flex: 1 1 0; gap: var(--st-spacing-1); }
-@media (min-width: 48rem) { #main-panel > [slot=header-actions] > .st-filterBar { padding-block: var(--st-spacing-2); } }
-@media (min-width: 75rem) {
-  .remote-name { flex-basis: 12rem; }
-  #main-panel > [slot=header-actions] > .st-filterBar { flex: 0 1 auto; padding-block: 0; }
+#main-panel > [slot=header-actions] {
+  width: min(100%, 840px); margin-inline: auto; padding: 0 .75rem; gap: 0;
 }
-@media (max-width: 47.999rem) {
-  #main-panel:not(:has(> [slot=header-actions][hidden])) { gap: var(--st-spacing-2); padding-block-start: var(--st-spacing-1); }
-  #main-panel > [slot=header-actions] { align-items: center; gap: var(--st-spacing-1); }
-  .remote-name { flex-basis: 0; }
-  #main-panel .remote-name > strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .remote-tabs { flex: 1 0 100%; }
-  .remote-tabs > .st-contentSwitcher__option { flex: 1 1 0; }
-  /* Beside the conversation the field takes control by itself. Only the ways out that nothing else gives stay above it. */
-  #main-panel:has(> #terminal-panel[hidden]) > [slot=header-actions] > .st-filterBar:not(.remote-way) > :not(.remote-way),
-  #main-panel:has(> #terminal-panel[hidden]) > [slot=header-actions] > .st-filterBar:not(.remote-way, :has(> .remote-way:not([hidden]))) { display: none; }
+.remote-name {
+  display: flex; align-items: center; min-width: 0; font-size: .96875rem; line-height: 1.5rem;
+}
+#main-panel .remote-name > strong, .remote-name > span:first-of-type {
+  white-space: pre; overflow: hidden; text-overflow: ellipsis;
+}
+.remote-name > strong:has(+ span:not(:empty)) { flex: none; }
+.remote-name > span:first-of-type { min-width: 0; }
+.remote-work { display: flex; flex: none; order: 3; margin-left: .375rem; }
+.remote-name[data-tool]::after { margin-left: .375rem; }
+#remote-root #main-panel:has(.remote-name) { padding: .75rem 0 0; gap: 0; }
+/* Selection, resuming and offline instructions share the same readable column. */
+#remote-root #main-panel > [slot=empty] {
+  justify-self: center;
+  inline-size: min(34rem, 100% - 2 * var(--st-spacing-4));
+  grid-template-columns: minmax(0, 1fr);
+  padding: var(--st-spacing-4) 0;
+  border: 0;
+  background: transparent;
 }
 #conversation, #terminal-panel { min-block-size: 0; min-inline-size: 0; overflow: auto; }
 #remote-root {
@@ -138,28 +126,20 @@ st-chat-code-workspace > #main-panel {
   --remote-chat-detail-size: var(--st-component-badge-sm-fontSize, .6875rem);
 }
 #conversation, .remote-pane { font-size: var(--remote-chat-text-size); }
-.remote-name > strong, .remote-tabs > .st-contentSwitcher__option, #main-panel > [slot=header-actions] .st-button,
 .remote-bar :is(button, a), st-chat-code-workspace > aside > .st-navShell__header button { font-size: var(--remote-chat-text-size); }
-.remote-tabs > .st-contentSwitcher__option, #main-panel > [slot=header-actions] .st-button { min-block-size: 44px; min-inline-size: 44px; }
 #conversation {
   display: flex;
   flex-direction: column;
   gap: var(--st-spacing-2);
   padding-block-end: env(safe-area-inset-bottom);
 }
-/* The turns scroll inside the thread: what is under them stays on screen. */
-#conversation > st-chat-thread { flex: 1 1 auto; min-block-size: 5rem; }
-#conversation > p, st-chat-composer p { color: var(--st-semantic-text-secondary); font-size: var(--remote-chat-detail-size); margin: 0; }
-#conversation > p:empty { display: none; }
-#conversation > p[data-empty]:not(:empty) { display: grid; flex: 1; place-content: center; text-align: center; }
-#conversation:has(> p[data-empty]:not(:empty)) > st-chat-thread { flex: none; min-block-size: 0; }
+st-chat-composer p { color: var(--st-semantic-text-secondary); font-size: var(--remote-chat-detail-size); margin: 0; }
 /* The list of a phone lies over the conversation: a card that comes back in sight is new under the finger. */
 #main-panel[inert] > #conversation { display: none; }
 /* The field grows with its text, then scrolls. Its button stays beside the last line. What the page says of them goes under both. */
 st-chat-composer {
   align-items: end;
-  border: 1px solid var(--st-semantic-border-strong);
-  border-radius: var(--st-radius-lg, .5rem);
+  border: none;
   display: flex;
   flex: none;
   flex-wrap: wrap;
@@ -185,7 +165,6 @@ st-chat-composer p:empty { padding: 0; position: absolute; }
 @media (max-width: 47.999rem) {
   /* The turns and the field have the same sides as the views above them. */
   #conversation { padding-block-end: max(var(--st-spacing-1), env(safe-area-inset-bottom)); }
-  #conversation .st-chatThread { padding-inline: 0; }
   #conversation > st-chat-thread { min-block-size: 0; }
   st-chat-composer textarea { max-block-size: min(9rem, calc(var(--remote-viewport-height, 100dvh) * .3)); }
   st-chat-code-workspace > #main-panel { grid-area: 1 / 1; }
@@ -194,6 +173,10 @@ st-chat-composer p:empty { padding: 0; position: absolute; }
   st-chat-code-workspace[data-has-sessions=true] > #main-panel:has([slot=empty]:not([hidden])) { display: none; }
   st-chat-code-workspace[data-has-sessions=false]:has([slot=empty]:not([hidden])) {
     grid-template-rows: min(48dvh, 19rem) minmax(0, 1fr);
+  }
+  /* Leave room for the recovery steps and Copy below the empty list. */
+  st-chat-code-workspace[data-has-sessions=false]:has([slot=empty]:not([hidden]) .remote-step) {
+    grid-template-rows: min(40dvh, 13rem) minmax(0, 1fr);
   }
   st-chat-code-workspace[data-has-sessions=false] > #main-panel:has([slot=empty]:not([hidden])) { grid-area: 2 / 1; }
 }
@@ -249,8 +232,7 @@ st-chat-code-workspace #terminal-panel #terminal-output[data-host-grid=true] {
 .remote-screen > #terminal-output { isolation: isolate; }
 .remote-screen-end:not([hidden]) { align-items: center; display: flex; gap: var(--st-spacing-1); inline-size: max-content; justify-content: center; }
 [slot=header-actions] small { color: var(--st-semantic-text-secondary); }
-st-chat-composer:focus-within { outline: 2px solid var(--st-semantic-text-link, currentColor); outline-offset: -2px; }
-st-chat-composer textarea:focus { outline: none; }
+st-chat-composer textarea:focus { outline: none; border: none; box-shadow: none; }
 
 /* The field keeps its width on a phone: the words of its button go under it. */
 #terminal-panel form { flex-wrap: wrap; }
@@ -285,18 +267,35 @@ st-chat-thread { display: block; min-inline-size: 0; }
 .st-chatSessionList__title, .st-chatSessionList__preview { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .st-chatSessionList__title { color: var(--st-semantic-text-primary); font-size: var(--remote-chat-text-size); font-weight: 550; grid-area: 1 / 2; }
 .st-chatSessionList__sign, .st-chatSessionList__end { align-items: center; align-self: start; display: flex; font-size: .875rem; min-block-size: 1lh; }
-/* The signs are under each other, so that the eye goes down them. Red has a ring around its dot, orange has none: the
-   colour never says it alone. */
 .st-chatSessionList__sign { grid-area: 1 / 1; inline-size: 1rem; justify-content: center; }
-.st-chatSessionList__sign > svg { block-size: 1rem; inline-size: 1rem; }
-.st-chatSessionList__sign--info { color: var(--st-semantic-feedback-info); }
-.st-chatSessionList__sign--pause > svg { stroke-width: 3; }
-.st-chatSessionList__sign--play > svg { fill: currentColor; }
-.st-chatSessionList__sign > .st-statusDot__dot--error { outline: 1.5px solid currentColor; outline-offset: 2px; }
-@media (prefers-reduced-motion: no-preference) {
-  .st-chatSessionList__sign--play > svg { animation: st-chatSessionList-play 2s ease-in-out infinite; }
+/* Match compact PaneSign for the DOM rows and their session header. */
+.st-chatSessionList__sign {
+  --sign-light: var(--st-pane-sign-grey, #687486);
+  --sign-dark: var(--st-pane-sign-grey, #bdb3ba);
+  color: var(--sign-light);
 }
-@keyframes st-chatSessionList-play { 50% { opacity: .35; } }
+.st-chatSessionList__sign::before { content: attr(data-glyph); font: 1rem/1 system-ui, sans-serif; }
+.st-chatSessionList__sign--more::before { font-size: 10px; letter-spacing: -1px; }
+.st-chatSessionList__sign--error {
+  --sign-light: var(--st-pane-sign-red, #d83033);
+  --sign-dark: var(--st-pane-sign-red, #ff4b4b);
+}
+.st-chatSessionList__sign--warning {
+  --sign-light: var(--st-pane-sign-orange, #b56209);
+  --sign-dark: var(--st-pane-sign-orange, #ff9a1f);
+}
+.st-chatSessionList__sign--play {
+  --sign-light: var(--st-pane-sign-green, #1b8a45);
+  --sign-dark: var(--st-pane-sign-green, #3ec46d);
+}
+[data-color-mode=dark] .st-chatSessionList__sign { color: var(--sign-dark); }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-color-mode=light]) .st-chatSessionList__sign { color: var(--sign-dark); }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .st-chatSessionList__sign--play::before { animation: st-chatSessionList-play 2.25s ease-in-out infinite; }
+}
+@keyframes st-chatSessionList-play { 50% { transform: scale(.88); } }
 .st-chatSessionList__end { gap: var(--st-spacing-2, .5rem); grid-area: 1 / 3; white-space: nowrap; }
 .st-chatSessionList__end:empty { display: none; }
 .st-chatSessionList__unread {

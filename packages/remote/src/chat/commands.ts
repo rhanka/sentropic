@@ -2,7 +2,7 @@ import type { ChatMutation, ChatOutcome, RemoteBroker } from '../broker/broker.t
 import type { CommandRequest } from '../server/chat-command-routes.ts';
 import type { BrokerClock } from '../broker/protocol.ts';
 import { recordLength } from '../server/jcs-wire.ts';
-import { permission, validDecision } from './permission.ts';
+import { permission, validAnswer } from './permission.ts';
 import { refuse, type CommandStore, type Reply, type Reservation } from './reservations.ts';
 
 export type Payload = ChatMutation['payload'];
@@ -14,6 +14,9 @@ export interface Plan {
 export type Dispatch = (req: CommandRequest, row: Reservation, payload: Payload, ch: number, finish: ChatOutcome) => () => void;
 
 const qualified = 'installed-qualified';
+/** The key of a command: the decimal controller epoch it was sent under, a colon and a random nonce. */
+const keyOf = (key: string, epoch: number) => key.startsWith(epoch + ':') && /^\d+:[\w-]{16,}$/.test(key);
+
 function literal(req: CommandRequest): Plan | Reply {
   const { key, epoch, body, feed } = req;
   const { content, clientCapabilities: caps } = body;
@@ -23,7 +26,7 @@ function literal(req: CommandRequest): Plan | Reply {
       typeof content !== 'string' || !content.trim() || /[\x00-\x1f\x7f-\x9f\ud800-\udfff]/u.test(content)) {
     return refuse(400, 'invalid-message');
   }
-  if (!key.startsWith(epoch + ':') || !/^\d+:[\w-]{16,}$/.test(key)) return refuse(409, 'stale-epoch');
+  if (!keyOf(key, epoch)) return refuse(409, 'stale-epoch');
   return {
     payload: { t: 'sx.input', inputId: key, text: content },
     current: () => feed.capabilities?.literalInput === qualified && feed.capabilities.readyForInput === true,
@@ -36,14 +39,38 @@ export function createCommands(clock: BrokerClock, store: CommandStore,
   return async (req: CommandRequest): Promise<Reply> => {
     const { view, session, feed, revision, epoch, key, body, signal } = req;
     const { approval } = req;
-    if (approval && !validDecision(body)) return refuse(400, 'invalid-decision');
+    if (approval && !validAnswer(body)) return refuse(400, 'invalid-decision');
+    if (approval && !keyOf(key, epoch)) return refuse(409, 'stale-epoch');
+    // Check control before touching an offer. mutateChat checks it again at dispatch.
+    if (approval && feed.controllerEpoch?.() !== epoch) return refuse(403, 'not-controller');
     const input = approval ? undefined : literal(req);
     if (input && 'status' in input) return input;
-    const target = approval ? [approval.messageId, approval.approvalId, body.decision, body.argsDigest]
+    const target = approval ? [approval.approvalId, body.decision, body.argsDigest, body.answers]
       : [body.content, body.clientCapabilities];
-    const row = store.reserve(view, approval ? 'sx.permission' : 'sx.input', key, [epoch, revision, ...target], clock.now());
-    if ('status' in row) return row;
-    const reject = (error: Reply) => store.complete(row, error);
+    // A site session holds a bounded share of answer reservations.
+    const row = store.reserve(view, approval ? 'sx.permission' : 'sx.input', key, [epoch, revision, ...target], clock.now(),
+      approval ? session.siteSessionId : undefined);
+    const noteUse = ({ status, reason, receipt }: Reply) => {
+      if (!approval || receipt) return;
+      const retryable = status === 403 || reason === 'reacquire-control' || reason === 'not-ready' ||
+        (status === 503 && reason === 'unavailable');
+      if (!retryable) feed.noteUse(approval.approvalId, clock.now());
+    };
+    if ('status' in row) {
+      noteUse(row);
+      return row;
+    }
+    const reject = (error: Reply) => {
+      noteUse(error);
+      const claimed = !!row.claim;
+      const result = store.complete(row, error);
+      // Nothing left: every view of the session instance may offer the request again, once.
+      if (claimed) {
+        feed.restore(clock.now());
+        store.restore(view, clock.now());
+      }
+      return result;
+    };
     // Do not queue a second prompt behind a slow intent, even with another nonce.
     if (admitting.has(feed)) return reject(refuse(409, 'in-progress'));
     const caps = feed.capabilities;
@@ -66,15 +93,18 @@ export function createCommands(clock: BrokerClock, store: CommandStore,
     let armed = false;
     try {
       const status = await broker.mutateChat(session, view, {
-        epoch, byteCount, payload, current,
+        epoch, byteCount, payload, current, ...(approval ? { approvalId: approval.approvalId } : {}),
         dispatch: (ch, finish) => {
           const lost = dispatch(req, row, payload, ch, finish);
           plan.consume?.();
+          if (approval && !row.reply) store.complete(row, { status: 202, receipt: { ...id, disposition: 'pending' } });
           armed = true;
           return lost;
         },
       });
-      if (status !== 202) return reject(refuse(status, status === 403 ? 'not-controller' : 'unavailable'));
+      if (status !== 202) {
+        return reject(refuse(status, status === 403 ? 'not-controller' : status === 413 ? 'too-large' : 'unavailable'));
+      }
       return row.reply ?? store.complete(row, { status, receipt: { ...id, disposition: 'pending' } });
     } catch {
       if (!armed) return reject(refuse(503, 'unavailable'));
