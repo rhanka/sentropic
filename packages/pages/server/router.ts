@@ -1,12 +1,12 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { loadReaderAgent } from './reader-agent-pin.ts';
-import { readerAgentPath, readerAgentSrcTag } from './reader-agent-payload.ts';
+import { readerAgentPath, readerAgentTag } from './reader-agent-payload.ts';
 import type { IncomingMessage } from 'node:http';
 import { maskEmailHint, type KeyMutex } from '@sentropic/artifacts/server/ports';
 import { projectArtifactHttpOutcome } from '@sentropic/artifacts/http';
 import { validateFileBytes } from '@sentropic/artifacts/server/mime';
-import { defaultTreeAdapter, type DefaultTreeAdapterTypes } from 'parse5';
+import { defaultTreeAdapter } from 'parse5';
 import type { PageAccessChange } from '../core/src/ports/pages.ts';
 import { assetMime, bundleError, maxReleaseBytes } from '../core/src/ports/profile.ts';
 import { pageIdPattern, type createShell } from '../shell/svelte/host.ts';
@@ -33,7 +33,6 @@ import type { openPagesArtifacts } from './v1/artifacts.ts';
 import type { createPagesModeration } from './v1/moderation.ts';
 
 const rawControls = new Set(['auth', '_session', 'api', 'upload', 'comments', 'admin']);
-const readerAgentTag = readerAgentSrcTag + '<script defer src="/_reader/selection.js"></script>';
 // @sentropic/design-system-review-core 0.2.2, ./agent export (22,754 bytes).
 const readerAgentDigest = '6e6aecdcbb531c6fb2d65740f07a8e9b7877015ace60f681e8e4db6df7d0cdc5';
 const nonceCookie = '__Host-artifacts_nonce';
@@ -301,13 +300,21 @@ function releaseMime(segments: string[]) {
   return mime && !bundleError([{ path: segments.join('/'), mime, size: 0 }], false) ? mime : '';
 }
 
-function hasPolicy(meta: DefaultTreeAdapterTypes.Element) {
-  return meta.attrs.some(({ name, value }) => name === 'http-equiv' && value.trim().toLowerCase() === 'content-security-policy') &&
-    meta.attrs.some(({ name }) => name === 'content');
+function legacyCharsetCouldMove(html: string, start: number, scriptBytes: number) {
+  const limit = 1024;
+  // Scan raw bytes so declarations in noscript and other non-elements count too.
+  // Each token consumes a quote-aware tag (possibly incomplete) or a loose keyword.
+  const tokens = /<(?:[^>"']|"[^"]*(?:"|$)|'[^']*(?:'|$))*(?:>|$)|charset/gi;
+  const simpleMeta = /^<meta(?:[\t\n\f\r ]+[a-z][\w:-]*(?:[\t\n\f\r ]*=[\t\n\f\r ]*(?:"[^"<]*"|'[^'<]*'|[^\t\n\f\r "'`=<>]+))?)*[\t\n\f\r ]*\/?>$/i;
+  for (const { 0: token, index } of html.slice(0, limit).matchAll(tokens)) {
+    if (!/charset/i.test(token)) continue;
+    const end = index + token.length;
+    if (!simpleMeta.test(token) || (end > start && end + scriptBytes > limit)) return true;
+  }
+  return false;
 }
 
-/** Classic deferred scripts start fetching when parsed, before any author policy takes effect.
- * Keep the usual end-of-head position on pages without one. Only inspect the first MAX_PREFIX bytes. */
+/** Run the reader scripts before author scripts and policies. Inspect at most MAX_PREFIX bytes. */
 export function readerAgentInsertion(bytes: Buffer, scripts = readerAgentTag, legacy = false): Insertion {
   const prefix = bytes.subarray(0, 3).toString('hex');
   const utf16 = prefix.startsWith('fffe') ? 'utf-16le' : prefix.startsWith('feff') ? 'utf-16be' : undefined;
@@ -318,28 +325,25 @@ export function readerAgentInsertion(bytes: Buffer, scripts = readerAgentTag, le
   const { childNodes } = parseHeadPrefix(html);
   const root = childNodes.filter(defaultTreeAdapter.isElementNode).find((node) => node.tagName === 'html');
   const head = root?.childNodes.filter(defaultTreeAdapter.isElementNode).find((node) => node.tagName === 'head');
-  const metas = head?.childNodes.filter(defaultTreeAdapter.isElementNode).filter(node => node.tagName === 'meta') ?? [];
   const doctype = childNodes.find(defaultTreeAdapter.isDocumentTypeNode);
   const doctypeEnd = doctype?.sourceCodeLocation?.endOffset ?? 0;
   const start = head?.sourceCodeLocation?.startTag?.endOffset ??
     root?.sourceCodeLocation?.startTag?.endOffset ?? (html[doctypeEnd - 1] === '>' ? doctypeEnd : 0);
-  const headEnd = head?.sourceCodeLocation?.endTag?.startOffset;
-  let position = metas.some(hasPolicy) ? start : headEnd ?? start;
+  let position = start;
   const tag = Buffer.from(scripts, utf16 ? 'utf16le' : 'ascii');
   if (utf16 === 'utf-16be') tag.swap16();
 
-  // Bare legacy HTML leaves encoding detection to the browser. Keep the old insertion
-  // position if moving earlier could push a raw charset declaration out of its window.
-  if (legacy && !bom && position === start && start < 1024) {
-    const prescan = html.slice(start, 1024);
-    for (const match of prescan.matchAll(/charset[^>]*>?/gi)) {
-      if (start + match.index + match[0].length + tag.length <= 1024) continue;
-      const body = root?.childNodes.filter(defaultTreeAdapter.isElementNode).find(node => node.tagName === 'body');
-      const headGoesOn = window.length === MAX_PREFIX && !body?.sourceCodeLocation && !body?.childNodes.length;
-      const lastPolicy = headGoesOn ? metas.findLast(hasPolicy)?.sourceCodeLocation?.endOffset : undefined;
-      position = headEnd ?? lastPolicy ?? start;
-      break;
-    }
+  // Bare legacy HTML leaves encoding detection to the browser. Keep the old insertion position when
+  // the page may use escape sequences, or if moving earlier could push a charset declaration out of its window.
+  if (legacy && !bom && (html.includes('\x1b') || legacyCharsetCouldMove(html, start, tag.length))) {
+    const headEnd = head?.sourceCodeLocation?.endTag?.startOffset;
+    const body = root?.childNodes.filter(defaultTreeAdapter.isElementNode).find(node => node.tagName === 'body');
+    const headGoesOn = window.length === MAX_PREFIX && !body?.sourceCodeLocation && !body?.childNodes.length;
+    const lastPolicy = headEnd === undefined && headGoesOn ? head?.childNodes.filter(defaultTreeAdapter.isElementNode).findLast(node =>
+      node.tagName === 'meta' && node.attrs.some(({ name }) => name === 'content') &&
+      node.attrs.some(({ name, value }) => name === 'http-equiv' && value.trim().toLowerCase() === 'content-security-policy'),
+    )?.sourceCodeLocation?.endOffset : undefined;
+    position = headEnd ?? lastPolicy ?? start;
   }
   return { offset: bom + position * (utf16 ? 2 : 1), bytes: tag };
 }

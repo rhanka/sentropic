@@ -1,2 +1,2 @@
 export const readerAgentPath = '/_reader/agent.js';
-export const readerAgentSrcTag = `<script defer src="${readerAgentPath}"></script>`;
+export const readerAgentTag = `<script src="${readerAgentPath}"></script><script src="/_reader/selection.js"></script>`;

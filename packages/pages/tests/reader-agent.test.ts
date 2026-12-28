@@ -12,7 +12,7 @@ import { site } from './fixtures/v0/server-http.ts';
 const page = 'e3ac5ba5-8ee3-47a0-8f82-16ca40c85bbc';
 const path = '/_reader/agent.js';
 const links = readerLinkScript(site);
-const tag = links + '<script defer src="/_reader/agent.js"></script><script defer src="/_reader/selection.js"></script>';
+const tag = links + '<script src="/_reader/agent.js"></script><script src="/_reader/selection.js"></script>';
 const digest = '6e6aecdcbb531c6fb2d65740f07a8e9b7877015ace60f681e8e4db6df7d0cdc5';
 const html = '<!doctype html>\r\n<head><script>const text = "</head>";</script></head><p>Bonjour</p>';
 const image = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0, 0xff]);
@@ -46,10 +46,10 @@ function raw(commentsEnabled: boolean) {
   };
 }
 
-test('serves exactly one deferred same-origin agent tag in each enabled HTML release response', async () => {
+test('serves exactly one synchronous same-origin agent tag in each enabled HTML release response', async () => {
   const get = raw(true);
   const index = await get('/index.html');
-  assert.equal(await index.text(), html.replace('</script></head>', `</script>${tag}</head>`));
+  assert.equal(await index.text(), html.replace('<head>', `<head>${tag}`));
   const nested = await get('/nested/notes.HTML');
   assert.equal(await nested.text(), `<!doctype html>${tag}<p>Café</p>`);
   assert.equal((await get('/index.html', 'iframe', false)).status, 404);
@@ -87,7 +87,7 @@ test('preserves non-HTML bytes; without comments a page gets the script for its 
   const png = await raw(true)('/image.png');
   assert.deepEqual(Buffer.from(await png.arrayBuffer()), image);
   const get = raw(false);
-  assert.equal(await (await get('/index.html')).text(), html.replace('</script></head>', `</script>${links}</head>`));
+  assert.equal(await (await get('/index.html')).text(), html.replace('<head>', `<head>${links}`));
   assert.equal((await get(path, 'script')).status, 404);
   assert.equal((await get('/_reader/selection.js', 'script')).status, 404);
 });
