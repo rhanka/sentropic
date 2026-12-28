@@ -1418,7 +1418,7 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
           return input.withChatLease(ch, {
             sid: chState.sid, epoch, grantExpiresAtMs, operation: "sx.permission",
             decision: decision === "allow" ? "allow-once" : "deny"
-          }, publish);
+          }, (_lease, remainingMs) => publish(remainingMs));
         },
         allowed: async source => !chState.closed && await chState.ctx.authorized() && !chState.closed &&
           await catalogue.conversationAllowed?.(chState.sid, shareRevision, generation, incarnation, chState.cliHost, source) === true &&

@@ -22,7 +22,7 @@ export interface ConversationChannel {
   captureInstalled?(binding: Binding): Promise<boolean>;
   allowed(source: CaptureSource | null): boolean | Promise<boolean>;
   /** Absent when the agreement of this share does not cover answers. */
-  withLease?(record: SxPermission, publish: () => void): Promise<boolean>;
+  withLease?(record: SxPermission, publish: (remainingMs: number) => void): Promise<boolean>;
   readonly claudeChange?: ClaudeStationPort;
   /** Revalidate inside the withdrawal barrier and dispatch at most once. */
   handoff: Handoff;
