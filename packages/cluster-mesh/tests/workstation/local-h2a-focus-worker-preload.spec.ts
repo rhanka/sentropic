@@ -28,6 +28,9 @@ const packageTmp = join(here, '..', '..', 'tmp');
 mkdirSync(packageTmp, { recursive: true });
 const scratch = mkdtempSync(join(packageTmp, 'focus-worker-preload-'));
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
+// Focus tools reject workspaces under /tmp, where the container runs this package.
+const workspaces = mkdtempSync(join(existsSync('/dev/shm') ? '/dev/shm' : packageTmp, 'focus-workspaces-'));
+afterAll(() => rmSync(workspaces, { recursive: true, force: true }));
 
 async function runOnce(withPreload: boolean) {
   const stateRoot = mkdtempSync(join(scratch, 'state-'));
@@ -59,7 +62,7 @@ describe('Focus worker preload (D2)', () => {
 
 describe('Focus host check transport', () => {
   const host = hostPathsFromPackageRoot(join(scratch, 'check-host'));
-  const workspace = join(realpathSync(scratch), 'check-workspace');
+  const workspace = join(realpathSync(workspaces), 'check-workspace');
   const docs = join(workspace, 'docs');
   const input = join(workspace, 'linked.json');
   const previousManifest = join(workspace, 'manifest.json');
@@ -210,7 +213,7 @@ describe('Focus worker preload with the REAL worker and registry (N1)', () => {
   }
 
   function writeWorkspace(): string {
-    const workspace = mkdtempSync(join(scratch, 'ws-'));
+    const workspace = mkdtempSync(join(workspaces, 'ws-'));
     writeFileSync(join(workspace, 'dossier.json'), JSON.stringify({ title: 'fixture' }));
     return workspace;
   }
