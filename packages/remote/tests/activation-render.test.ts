@@ -65,48 +65,76 @@ test('the overlays generate an immutable configuration and leave the expiry to t
   }
 });
 
-if (renders) test('preprod release pins only the app and isolates the migration and its policy', async () => {
-  const { release } = await import('../scripts/preprod-release.ts');
-  const fixture = readFileSync(join(renders, 'activation-1', 'preprod.yaml'), 'utf8');
-  const input = fixture.replaceAll('owner-from-the-receipt', 'one-owner').replaceAll('node-from-the-receipt', 'one-node');
-  const digest = 'sha256:' + 'a'.repeat(64);
-  const expiry = Date.parse(values(1).REMOTE_V1_EXPIRES_AT);
-  const now = expiry - 86_400_000;
-  const { migration, rollout } = release(input, digest, now);
-  assert.deepEqual(migration.map(r => r.kind), ['NetworkPolicy', 'ConfigMap', 'Job']);
-  assert.deepEqual(rollout.map(r => r.kind), ['NetworkPolicy', 'ConfigMap', 'Service', 'Deployment']);
-  assert.equal(rollout[3].spec.template.spec.containers[0].image, 'ghcr.io/rhanka/sentropic-apps-remote@' + digest);
-  const original = parseAllDocuments(input).map(doc => doc.toJS());
-  for (const object of [...migration, ...rollout.slice(0, 3)]) {
-    assert.deepEqual(object, original.find(r => r.kind === object.kind && r.metadata.name === object.metadata.name));
-  }
-  for (const bad of ['latest', 'sha256:' + '0'.repeat(64), digest + '0']) {
-    assert.throws(() => release(input, bad, now), /digest/);
-  }
-  assert.throws(() => release(input, digest, expiry), /EXPIRES_AT/);
-  assert.throws(() => release(fixture, digest, now), /receipt/);
-  assert.throws(() => release(input.replace('one-owner', 'two-owners'), digest, now));
-  assert.throws(() => release(input.replaceAll('remote-preprod', 'remote-prod'), digest, now));
-});
+for (const tier of renders ? ['preprod', 'prod'] : []) {
+  test(`${tier} release pins only the app and isolates the migration and its policy`, async () => {
+    const { release } = await import('../scripts/release.ts');
+    const fixture = readFileSync(join(renders!, 'activation-1', `${tier}.yaml`), 'utf8');
+    const input = fixture.replaceAll('owner-from-the-receipt', 'one-owner').replaceAll('node-from-the-receipt', 'one-node');
+    const digest = 'sha256:' + 'a'.repeat(64);
+    const expiry = Date.parse(values(1).REMOTE_V1_EXPIRES_AT);
+    const now = expiry - 86_400_000;
+    const { migration, rollout } = release(input, digest, tier, now);
+    assert.deepEqual(migration.map(r => r.kind), ['NetworkPolicy', 'ConfigMap', 'Job']);
+    assert.deepEqual(rollout.map(r => r.kind), ['NetworkPolicy', 'ConfigMap', 'Service', 'Deployment']);
+    assert.equal(rollout[3].spec.template.spec.containers[0].image, 'ghcr.io/rhanka/sentropic-apps-remote@' + digest);
+    const original = parseAllDocuments(input).map(doc => doc.toJS());
+    for (const object of [...migration, ...rollout.slice(0, 3)]) {
+      assert.deepEqual(object, original.find(r => r.kind === object.kind && r.metadata.name === object.metadata.name));
+    }
+    for (const bad of ['latest', 'sha256:' + '0'.repeat(64), digest + '0']) {
+      assert.throws(() => release(input, bad, tier, now), /digest/);
+    }
+    assert.throws(() => release(input, digest, tier, expiry), /EXPIRES_AT/);
+    const cutoff = expiry - 14 * 86_400_000;
+    assert.doesNotThrow(() => release(input, digest, tier, cutoff));
+    assert.throws(() => release(input, digest, tier, cutoff - 1), /EXPIRES_AT/);
+    assert.throws(() => release(fixture, digest, tier, now), /receipt/);
+    assert.throws(() => release(input.replace('one-owner', 'two-owners'), digest, tier, now));
+    const wrongTier = tier === 'preprod' ? 'prod' : 'preprod';
+    assert.throws(() => release(input, digest, wrongTier, now), /namespace/);
+    assert.throws(() => release(input, digest, 'staging', now), /release tier/);
+    const wrongNamespace = input.replace(`namespace: sentropic-apps-remote-${tier}`, 'namespace: default');
+    assert.throws(() => release(wrongNamespace, digest, tier, now), /namespace/);
+    const wrongMesh = input.replace(/^([ \t]+REMOTE_MESH_ID: ).+$/mu, '$1remote-other');
+    assert.throws(() => release(wrongMesh, digest, tier, now), /mesh ID/);
 
-if (renders) test('preprod release with Pages in the pod adds its two objects and leaves the migration alone', async () => {
-  const { release } = await import('../scripts/preprod-release.ts');
-  const issued = (tier: string) => readFileSync(join(renders, 'activation-1', tier + '.yaml'), 'utf8')
-    .replaceAll('owner-from-the-receipt', 'one-owner').replaceAll('node-from-the-receipt', 'one-node');
-  const input = issued('joint-preprod');
-  const digest = 'sha256:' + 'a'.repeat(64);
-  const now = Date.parse(values(1).REMOTE_V1_EXPIRES_AT) - 86_400_000;
-  const { migration, rollout } = release(input, digest, now);
-  assert.deepEqual(migration, release(issued('preprod'), digest, now).migration);
-  assert.deepEqual(rollout.map(r => r.kind + '/' + r.metadata.name.replace(/-[a-z0-9]{10}$/u, '')), ['NetworkPolicy/remote',
-    'ConfigMap/remote-config', 'ConfigMap/pages-v0', 'Service/remote', 'Service/pages', 'Deployment/remote']);
-  const original = parseAllDocuments(input).map(doc => doc.toJS());
-  const [container] = original.find(({ kind }) => kind === 'Deployment').spec.template.spec.containers;
-  container.image = container.image.replace(/sha256:0+$/u, digest);
-  for (const object of rollout) {
-    assert.deepEqual(object, original.find(r => r.kind === object.kind && r.metadata.name === object.metadata.name));
-  }
-  // The Service `pages` may only move to a pod that runs both functions.
-  assert.throws(() => release(input.replace('value: pages,remote', 'value: remote'), digest, now), /both functions/);
-  assert.throws(() => release(input.replace(/^  name: pages$/mu, '  name: other'), digest, now));
-});
+    const boundLine = /^([ \t]+REMOTE_UTC_ERROR_BOUND_MS: ).+\n/mu;
+    assert.throws(() => release(input.replace(boundLine, ''), digest, tier, now), /REMOTE_UTC_ERROR_BOUND_MS/);
+    const withBound = (bound: string) => input.replace(boundLine, `$1'${bound}'\n`);
+    if (tier === 'prod') {
+      for (const bound of ['1', '250']) assert.doesNotThrow(() => release(withBound(bound), digest, tier, now));
+      for (const bound of ['0', '251', '99.5']) {
+        assert.throws(() => release(withBound(bound), digest, tier, now), /REMOTE_UTC_ERROR_BOUND_MS/);
+      }
+    } else {
+      assert.throws(() => release(withBound('99'), digest, tier, now), /REMOTE_UTC_ERROR_BOUND_MS/);
+    }
+  });
+
+  test(`joint-${tier} release with Pages adds its two objects and leaves the migration alone`, async () => {
+    const { release } = await import('../scripts/release.ts');
+    const issued = (overlay: string) => readFileSync(join(renders!, 'activation-1', overlay + '.yaml'), 'utf8')
+      .replaceAll('owner-from-the-receipt', 'one-owner').replaceAll('node-from-the-receipt', 'one-node');
+    const jointTier = 'joint-' + tier;
+    const input = issued(jointTier);
+    const digest = 'sha256:' + 'a'.repeat(64);
+    const now = Date.parse(values(1).REMOTE_V1_EXPIRES_AT) - 86_400_000;
+    const { migration, rollout } = release(input, digest, jointTier, now);
+    assert.deepEqual(migration, release(issued(tier), digest, tier, now).migration);
+    assert.deepEqual(rollout.map(r => r.kind + '/' + r.metadata.name.replace(/-[a-z0-9]{10}$/u, '')), ['NetworkPolicy/remote',
+      'ConfigMap/remote-config', 'ConfigMap/pages-v0', 'Service/remote', 'Service/pages', 'Deployment/remote']);
+    const original = parseAllDocuments(input).map(doc => doc.toJS());
+    const [container] = original.find(({ kind }) => kind === 'Deployment').spec.template.spec.containers;
+    container.image = container.image.replace(/sha256:0+$/u, digest);
+    for (const object of rollout) {
+      assert.deepEqual(object, original.find(r => r.kind === object.kind && r.metadata.name === object.metadata.name));
+    }
+    // The Service `pages` may only move to a pod that runs both functions.
+    assert.throws(() => release(input.replace('value: pages,remote', 'value: remote'), digest, jointTier, now), /both functions/);
+    assert.throws(() => release(input.replace(/^  name: pages$/mu, '  name: other'), digest, jointTier, now), /Pages Service/);
+    assert.throws(() => release(issued(tier), digest, jointTier, now), /Pages Service/);
+    assert.throws(() => release(input, digest, tier, now), /Pages Service/);
+    const wrongPrefix = input.replace(/^([ \t]+S3_PREFIX: ).+$/mu, '$1other');
+    assert.throws(() => release(wrongPrefix, digest, jointTier, now), /Pages storage prefix/);
+  });
+}
