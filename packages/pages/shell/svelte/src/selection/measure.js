@@ -2,9 +2,13 @@ import {boxOf,label,pathOf,roleOf,tableGrid} from './blocks.js'
 import {rectOf} from './dom.js'
 export {visible} from './blocks.js'
 
-// Pointer input needs a bounded local grid before the idle survey completes.
+// Reuse a completed survey. Before it finishes, only hover may use a
+// partial grid. A saved pick needs the same logical slots as its replay.
 function cellPosition(table,cell,view){
-  if(!view.tables.has(table)) tableGrid(table,view.tables,true).next()
+  const grid=view.indexed?.get(table) ?? view.tables.get(table)
+  if(grid) return grid(cell)
+  const steps=tableGrid(table,view.tables,view.hover)
+  while(!steps.next().done) {}
   return view.tables.get(table)(cell)
 }
 

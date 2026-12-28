@@ -161,14 +161,14 @@ export function structuralPath(path){
 
 // Logical positions, including holes left by rowspans. A grouped header can
 // contribute to several columns and a merged body cell can have several labels.
-export function* tableGrid(table,tables,local=false){
+export function* tableGrid(table,tables,hover=false){
   const grid=[], cells=new Map(), heads=[]
   let slots=0, r=0
   // Keep the same logical slots as the original snapshot. Only header
   // cells contribute to the column label, in document order, once each.
   // Without spans or headers, rowIndex, cellIndex and the first cell
   // already give the complete grid. Avoid allocating slots for plain data.
-  const rows=!local && !table.querySelector('th,[scope],[rowspan],[colspan]') ? [] : table.rows
+  const rows=table.querySelector('th,[scope],[rowspan],[colspan]') ? table.rows : []
   rows: for(const row of rows){
     let c=0
     const line=grid[r]??=[]
@@ -177,7 +177,7 @@ export function* tableGrid(table,tables,local=false){
       const left=cell.rowSpan===1?1:row.parentElement.rows.length-row.sectionRowIndex
       const rowSpan=Math.min(cell.rowSpan||left,left), columnSpan=cell.colSpan
       slots+=rowSpan*columnSpan
-      if(slots>10000 || (local && cells.size>=128)) break rows
+      if(slots>10000 || (hover && cells.size>=128)) break rows
       const pos={row:r,column:c,rowSpan,columnSpan}
       cells.set(cell,pos)
       if(cell.localName==='th' && !cell.scope.startsWith('row') &&
@@ -187,11 +187,11 @@ export function* tableGrid(table,tables,local=false){
         for(let x=c;x<c+columnSpan;x++) slots[x]=cell
       }
       c+=columnSpan
-      if(!local && cells.size%64===0) yield
+      if(!hover && cells.size%64===0) yield
     }
     r++
-    if(local && r>=32) break
-    if(!local && r%64===0) yield
+    if(hover && r>=32) break
+    if(!hover && r%64===0) yield
   }
   tables.set(table,cell=>{
     const row=cell.parentElement

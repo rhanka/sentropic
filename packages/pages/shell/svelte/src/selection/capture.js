@@ -167,7 +167,7 @@ export function capture(options, send, signal, register, indexed) {
     const range = word ?? getSelection().getRangeAt(0)
     const box = rangeRect(range)
     const points = corners([[box.left,box.top],[box.right,box.bottom]],'rect')
-    const view = areaView(points,range)
+    const view = areaView(points,indexed(),range)
     pickArea(view,map(points,([x,y])=>[x-view.origin.left,y-view.origin.top]),quote).catch(invalid)
     return true
   }
@@ -185,13 +185,13 @@ export function capture(options, send, signal, register, indexed) {
     const [x,y] = point(event)
     let view
     if (click || target !== start) {
-      view = localView(start,x,y,frames)
+      view = localView(start,indexed(),x,y,frames,!click)
       tables = map(view.items.filter(item => item.role === 'table'),item => item.node)
     }
     const touch = event.pointerType === 'touch'
     const next = kind === 'block' && tableEdge(tables,x,y,touch ? undefined : edge)
     if (!click && start === target && next === edge && start !== document.documentElement && start !== document.body) return
-    view ??= localView(start,x,y,frames)
+    view ??= localView(start,indexed(),x,y,frames,!click)
     // Project the border onto its adjacent cell to keep the full level path.
     let node = hitTarget(view,start,x,y)
     if (next) {
@@ -233,10 +233,10 @@ export function capture(options, send, signal, register, indexed) {
     stop(event)
     const view = indexed()
     const step = event.key === 'ArrowUp' ? -1 : 1
-    if (event.altKey && hover?.isConnected) { depth -= step; outline(localView(hover),hover); return }
+    if (event.altKey && hover?.isConnected) { depth -= step; outline(localView(hover,view),hover); return }
     if (event.key === 'Enter') {
       const node = hover?.isConnected ? hover : view?.items[0]?.node ?? document.body.firstElementChild
-      if (node) pickBlock(localView(node),node)
+      if (node) pickBlock(localView(node,view),node)
       return
     }
     if (!view?.items.length) return
@@ -244,7 +244,7 @@ export function capture(options, send, signal, register, indexed) {
     const item = view.items[keyboard]
     target = edge = undefined
     item.node.scrollIntoView({block:'nearest'})
-    outline(localView(item.node),item.node)
+    outline(localView(item.node,view),item.node)
   })
   listen('click', event => {
     stop(event)
@@ -253,7 +253,7 @@ export function capture(options, send, signal, register, indexed) {
     const word = words && getSelection().isCollapsed ? selectWord(node,event,words) : undefined
     if (!readText(word) && kind === 'block') {
       if (event.detail) pointer(event,true)
-      else pickBlock(localView(node),node)
+      else pickBlock(localView(node,indexed()),node)
     }
   })
   if (!drawing) {
@@ -264,5 +264,5 @@ export function capture(options, send, signal, register, indexed) {
     })
     return
   }
-  draw(kind,listen,point,stop,send,signal,pickArea)
+  draw(kind,listen,point,stop,send,signal,pickArea,indexed)
 }

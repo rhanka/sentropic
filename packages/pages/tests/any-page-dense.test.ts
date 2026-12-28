@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import { chromium, type Page } from 'playwright-core';
+import { readPin } from '../core/src/review/anchor.ts';
 import { browserOptions } from './fixtures/static-page/browser.ts';
 import { serveReader, raw } from './fixtures/any-page/reader.ts';
 import { gestures, modes } from './fixtures/any-page/gestures.ts';
@@ -49,6 +51,57 @@ for (const [kind,bytes,width] of [
     }
   });
 }
+
+test('new comments use the same table grid on selection and reload', async t => {
+  const browser = await chromium.launch(await browserOptions(t));
+  t.after(()=>browser.close());
+  const saved = JSON.parse(await readFile(new URL('./fixtures/any-page/f94acc539f.json',import.meta.url),'utf8'));
+  for (const name of Object.keys(saved).filter(n=>n.startsWith('grid '))) {
+    await t.test(name,async t=>{
+      const page = await browser.newPage({viewport:{width:1440,height:844}});
+      t.after(()=>page.close());
+      page.setDefaultTimeout(1800);
+      const {html,repeat,shape} = saved[name];
+      const column = name.endsWith(' column');
+      const early = !name.includes('row header');
+      if (early) await holdSurvey(page);
+      const store = await serveReader(page,name,{html:html.replace('@',repeat[0].repeat(repeat[1]))});
+      const expected = readPin(shape,'b0000000-0000-4000-8000-000000000001')!;
+      const {open,select,verify} = gestures(page,'dense-grid',expected.kind,false);
+      const frame = page.frameLocator('.published-page');
+      if (column) {
+        await open();
+        await page.locator('.review-tools [aria-pressed=true]').waitFor();
+        const cell = frame.locator('[data-target]');
+        await cell.evaluate(()=>window.focus());
+        await cell.hover();
+        await page.keyboard.press('Alt+ArrowUp');
+        await page.keyboard.press('Alt+ArrowUp');
+        await page.keyboard.press('Enter');
+        const input = page.locator('.review-draft textarea');
+        await input.fill(name);
+        await input.press('Control+Enter');
+        await input.waitFor({state:'hidden'});
+      } else await select();
+      assert.equal(store.writes.length,3);
+      const pin = readPin(store.annotations[0].visualAnchors[0].shapeId,store.ctx.releaseId)!;
+      assert.equal(pin.elements[0].role,expected.elements[0].role);
+      assert.deepEqual(pin.elements[0].table,expected.elements[0].table);
+      if (early) await frame.locator('body').evaluate(()=>sessionStorage.setItem('resume','yes'));
+      if (!column) return verify();
+      await page.reload();
+      await page.locator('button.st-review-pin').click();
+      await page.getByText(name,{exact:true}).waitFor();
+      const table = (await frame.locator('table').boundingBox())!;
+      const cell = (await frame.locator('[data-target]').boundingBox())!;
+      const mark = page.locator('.review-marks rect');
+      await mark.waitFor();
+      const box = (await mark.boundingBox())!;
+      assert.ok(Math.abs(box.x-cell.x)<2 && Math.abs(box.width-cell.width)<2);
+      assert.ok(Math.abs(box.y-table.y)<2 && Math.abs(box.height-table.height)<2);
+    });
+  }
+});
 
 test('a pick inside 5,000 scripted wrappers stops early and leaves the next pick usable', async t=>{
   const browser = await chromium.launch(await browserOptions(t));
