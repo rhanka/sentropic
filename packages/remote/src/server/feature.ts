@@ -22,6 +22,7 @@ export type RemoteFeatureModule = ClusterMeshHonoNamespaceModule & {
 
 export interface RemoteFeatureOptions {
   readonly active?: () => boolean;
+  readonly beginRequest?: (request: Parameters<RemoteRequestHandler>[0]) => (() => void) | undefined;
   readonly drain?: AbortSignal;
   readonly enabled: boolean;
   // Runtime generation that owns this feature module when the mesh host
@@ -202,7 +203,7 @@ export function createRemoteFeatureModule(options: RemoteFeatureOptions): Remote
       // this router enforces (B5, round 2 — no cast).
       const authority = bindAuthority(input);
       handler ??= options.createHandler(input);
-      return createRemoteMeshRouterFromHandler(handler, claims, authority, options.drain, options.active);
+      return createRemoteMeshRouterFromHandler(handler, claims, authority, options.drain, options.active, options.beginRequest);
     },
     createUpgrade: options.createUpgrade
       ? (input) => {

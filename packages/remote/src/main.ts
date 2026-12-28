@@ -895,6 +895,8 @@ function composeRemote<T extends BrokerHost>(
     },
   });
 
+  own({ close: async () => { trunk.close(); } });
+
   const siteLogin = createSiteLoginAdapter({
     backend: deps.siteLoginBackend ?? liveAuth?.backend,
     origin: config.base.publicOrigin,
@@ -943,7 +945,7 @@ function composeRemote<T extends BrokerHost>(
     },
   });
 
-  const accepting = () => !stopped && server.isAccepting() && !superseded;
+  const accepting = () => activated && !stopped && server.isAccepting() && !superseded;
   const controlReady = () => generationConfirmed() && brokerGeneration.barrierComplete() &&
     controlState.isOperational() && !controlState.pendingRestrictive() &&
     !controlState.isKeyRevoked(trunk.keyFingerprint) && server.isAuditHealthy();
@@ -952,7 +954,9 @@ function composeRemote<T extends BrokerHost>(
     const login = siteLogin.isAvailable();
     const proof = stepUpGate.isAvailable?.() ?? true;
     if (typeof login === 'boolean' && typeof proof === 'boolean') return login && proof;
-    return Promise.all([login, proof]).then(([a, b]) => a === true && b === true);
+    // state() is synchronous. Reject asynchronous qualification adapters consistently.
+    void Promise.allSettled([login, proof]);
+    return false;
   };
   const health = createRemoteHealth(config.base, {
     authority: {
@@ -1185,13 +1189,13 @@ function composeRemote<T extends BrokerHost>(
   }
 
   async function shutdown() {
-    let reported = false;
+    let reported: Promise<void> | undefined;
     const report = (outcome: 'applied' | 'refused' | 'uncertain', reason?: string) => {
-      if (reported) return;
-      reported = true;
+      if (reported) return reported;
       // Keep the reason available even when the audit database itself is down.
       if (reason) log(`Remote clean-stop ${outcome} (${reason})`);
-      return audit.record('clean-stop', 1, { outcome, reason });
+      reported = audit.record('clean-stop', 1, { outcome, reason });
+      return reported;
     };
     let deadline: ReturnType<typeof setTimeout>;
     // Preserve normal shutdown order. If a closer stalls, the deadline starts
@@ -1208,6 +1212,7 @@ function composeRemote<T extends BrokerHost>(
     async function drain() {
       try {
         if (!activated) {
+          trunk.close();
           await host.close();
           return;
         }
@@ -1237,25 +1242,44 @@ function composeRemote<T extends BrokerHost>(
         await release();
       }
     }
-    const timeout = new Promise<never>((_, reject) => {
-      deadline = setTimeout(() => {
-        void report('uncertain', 'drain-timeout');
-        brokerGeneration.stop();
-        void host.close().catch(() => undefined);
-        reconciler.stop();
-        void Promise.allSettled(remaining.splice(0).map(async resource => resource?.close?.()));
-        reject(Error('Remote drain timed out'));
-      }, shutdownTimeoutMs - 1_000);
+    const timeout = new Promise<boolean>(resolve => {
+      deadline = setTimeout(() => resolve(true), shutdownTimeoutMs - 1_000);
     });
-    try { await Promise.race([drain(), timeout]); }
-    finally { clearTimeout(deadline!); }
+    try {
+      if (!await Promise.race([drain().then(() => false), timeout])) return;
+    } finally {
+      clearTimeout(deadline!);
+    }
+
+    // Take ownership before the stalled drain can resume. Reserve part of
+    // the final second for flushing the receipt and part for pool shutdown.
+    const pendingReleases = remaining.splice(0);
+    const receipt = report('uncertain', 'drain-timeout');
+    brokerGeneration.stop();
+    reconciler.stop();
+    async function bounded(work: Promise<unknown>) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([work, new Promise(resolve => { timer = setTimeout(resolve, 400); })]);
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+    const writes = bounded(receipt.catch(() => undefined));
+    const releases = Promise.allSettled([host.close(), ...pendingReleases.map(async resource => {
+      if (resource === auditSink) await writes;
+      await resource?.close?.();
+    })]);
+    await writes;
+    await bounded(releases);
+    throw Error('Remote drain timed out');
   }
 
   return {
     config, host, trunk, audit, controlState, stop, close,
     state(): 'serving' | 'locked' | 'unavailable' {
       // The live login and proof adapters both expose synchronous availability.
-      if (!activated || !accepting() || authReady() !== true) return 'unavailable';
+      if (!accepting() || authReady() !== true) return 'unavailable';
       return controlReady() ? 'serving' : 'locked';
     },
     activate() {
@@ -1285,7 +1309,9 @@ function composeRemote<T extends BrokerHost>(
   };
 }
 
-const serviceKeys = new Set(['runtime', 'readCredential', 'log', 'onSuperseded']);
+const sharedKeys = ['readCredential', 'log', 'onSuperseded'];
+const serviceKeys = new Set(['runtime', ...sharedKeys]);
+const standaloneKeys = new Set(['useLiveAuth', ...sharedKeys]);
 
 export function createRemoteService(options: RemoteOptions, dependencies: RemoteDependencies) {
   if (!dependencies?.runtime) throw new Error('Remote module requires a Cluster Mesh runtime');
@@ -1297,7 +1323,7 @@ export function createRemoteService(options: RemoteOptions, dependencies: Remote
     origin: options.base.publicOrigin, meshId: options.base.meshId, tenantId: options.tenantId,
   });
   return {
-    module: broker.host.module,
+    module: broker.host.module, probe: broker.host.probe,
     authority: { context: ports.context, receiptPort: ports.receipts },
     state: broker.state, activate: broker.activate, stop: broker.stop, close: broker.close,
   };
@@ -1310,7 +1336,7 @@ export function createMondayRemoteRuntime(
   deps: MondayRuntimeDeps = {},
 ): MondayRemoteRuntime {
   if (config.base.profile !== 'qualification') {
-    if (deps.useLiveAuth === false || Object.keys(deps).some(key => key !== 'useLiveAuth' && !serviceKeys.has(key))) {
+    if (deps.useLiveAuth === false || Object.keys(deps).some(key => !standaloneKeys.has(key))) {
       throw Error('Remote test dependencies require the qualification profile');
     }
     deps = { readCredential: deps.readCredential, log: deps.log, onSuperseded: deps.onSuperseded, useLiveAuth: true };
@@ -1332,6 +1358,15 @@ export function createMondayRemoteRuntime(
   };
 }
 
+export async function stopStandalone(runtime: Pick<MondayRemoteRuntime, 'stop'>, superseded: () => boolean) {
+  try {
+    await runtime.stop();
+    return superseded() ? 1 : 0;
+  } catch {
+    return 1;
+  }
+}
+
 async function runCli(): Promise<void> {
   const config = parseRemoteOptions(process.env);
   let superseded = false;
@@ -1350,9 +1385,9 @@ async function runCli(): Promise<void> {
     shutdownStarted = true;
     const hardStop = setTimeout(() => { process.exit(1); }, shutdownTimeoutMs);
     hardStop.unref();
-    void runtime.stop().finally(() => {
+    void stopStandalone(runtime, () => superseded).then(code => {
       clearTimeout(hardStop);
-      process.exit(superseded ? 1 : 0);
+      process.exit(code);
     });
   };
   process.once('SIGTERM', shutdown);
