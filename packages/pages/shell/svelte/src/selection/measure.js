@@ -1,8 +1,9 @@
 import {boxOf,labelOf,pathOf,roleOf,tableGrid} from './blocks.js'
+import {rectOf,styleOf} from './dom.js'
 
 export function visible(node){
   if(node.hidden || ['script','style','template','noscript'].includes(node.localName)) return false
-  const style=node.ownerDocument.defaultView.getComputedStyle(node)
+  const style=styleOf(node)
   return style.display!=='none' && style.visibility==='visible' && style.contentVisibility!=='hidden'
 }
 
@@ -34,7 +35,7 @@ function cellPosition(table,cell,view){
 }
 
 export function createView(root){
-  return {root,origin:root.getBoundingClientRect(),items:[],byNode:new Map(),
+  return {root,origin:rectOf(root),items:[],byNode:new Map(),
     positions:new WeakMap(),tables:new WeakMap()}
 }
 

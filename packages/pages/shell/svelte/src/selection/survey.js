@@ -1,5 +1,8 @@
 import {createView,measure,visible} from './measure.js'
 
+const {requestIdleCallback,cancelIdleCallback,setTimeout,clearTimeout} = globalThis
+const now = performance.now.bind(performance)
+
 // Yield even for hidden and non-commentable elements. A loop over thousands
 // of siblings, or a tower of wrappers, must never occupy one callback.
 export function* walk(view){
@@ -33,10 +36,10 @@ export function survey(root,batch,complete){
   const steps=walk(view)
   let idle, count=0
   const schedule=()=>{
-    idle=window.requestIdleCallback ? requestIdleCallback(run,{timeout:8}) : setTimeout(run,0)
+    idle=requestIdleCallback ? requestIdleCallback(run,{timeout:8}) : setTimeout(run,0)
   }
   function run(deadline){
-    const until=performance.now()+6
+    const until=now()+6
     let items=[]
     try {
       do {
@@ -51,7 +54,7 @@ export function survey(root,batch,complete){
           batch(items)
           items=[]
         }
-      } while(count%1024 && performance.now()<until &&
+      } while(count%1024 && now()<until &&
         (!deadline || deadline.didTimeout || deadline.timeRemaining()>1))
       if(items.length) batch(items)
     } catch {
@@ -62,5 +65,5 @@ export function survey(root,batch,complete){
     schedule()
   }
   schedule()
-  return ()=>window.cancelIdleCallback ? cancelIdleCallback(idle) : clearTimeout(idle)
+  return ()=>cancelIdleCallback ? cancelIdleCallback(idle) : clearTimeout(idle)
 }

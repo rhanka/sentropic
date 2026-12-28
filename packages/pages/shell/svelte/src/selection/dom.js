@@ -1,0 +1,18 @@
+// Capture methods while the parser is still blocked, before author scripts.
+// Pure geometry tests supply DOM-shaped objects outside a browser.
+export const method = (type,key) => type ? Function.call.bind(type.prototype[key]) :
+  (node,...args) => node[key]?.(...args)
+const {Element,Range,Document,TreeWalker,ShadowRoot,getComputedStyle} = globalThis
+export const styleOf = getComputedStyle ?? (node=>node.ownerDocument.defaultView.getComputedStyle(node))
+const elementRect = method(Element,'getBoundingClientRect')
+export const rangeRect = method(Range,'getBoundingClientRect')
+export const rectOf = node => Range && node instanceof Range ? rangeRect(node) : elementRect(node)
+export const rangeRects = method(Range,'getClientRects')
+export const createRange = method(Document,'createRange')
+export const walkerOf = method(Document,'createTreeWalker')
+export const nextNode = method(TreeWalker,'nextNode')
+export const hitAt = method(Document,'elementFromPoint')
+export const shadowHit = method(ShadowRoot,'elementFromPoint')
+const position = Document && !Document.prototype.caretPositionFromPoint ? null : method(Document,'caretPositionFromPoint')
+const caretRange = Document && !Document.prototype.caretRangeFromPoint ? null : method(Document,'caretRangeFromPoint')
+export const caretOf = (doc,x,y,options) => position?.(doc,x,y,options) ?? caretRange?.(doc,x,y)

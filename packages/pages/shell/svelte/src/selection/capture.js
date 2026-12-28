@@ -1,5 +1,6 @@
 import { ANCHOR_KEY_PREFIX, MAX_SECTION_KEY_LENGTH, captureBlockAnchor, isSafeSelector } from '@sentropic/design-system-review-core'
 import { draw } from './draw.js'
+import { hitAt, rangeRect, rectOf } from './dom.js'
 import { descriptor, levels, bounds, tableEdge } from './blocks.js'
 import { localView, areaView } from './local.js'
 import { corners, saveShape } from './shapes.js'
@@ -156,7 +157,7 @@ export function capture(options, send, signal, listen, indexed) {
     if (!quote) return false
     signal.addEventListener("abort", () => getSelection().removeAllRanges(), {once:true})
     const range = word ?? getSelection().getRangeAt(0)
-    const box = range.getBoundingClientRect()
+    const box = rangeRect(range)
     const points = corners([[box.left,box.top],[box.right,box.bottom]],'rect')
     const view = areaView(points,range)
     pickArea(view,points.map(([x,y])=>[x-view.origin.left,y-view.origin.top]),quote)
@@ -186,8 +187,8 @@ export function capture(options, send, signal, listen, indexed) {
     // Project the border onto its adjacent cell to keep the full level path.
     let node = hitTarget(view,start,x,y)
     if (next) {
-      const {left,right,top,bottom} = next.getBoundingClientRect()
-      const inside = document.elementFromPoint(Math.max(left+2,Math.min(x,right-2)),
+      const {left,right,top,bottom} = rectOf(next)
+      const inside = hitAt(document,Math.max(left+2,Math.min(x,right-2)),
         Math.max(top+2,Math.min(y,bottom-2)))
       node = next.contains(inside) ? inside : next
       view.add(node)
