@@ -8,7 +8,7 @@ import { freshPlugin, pane, type Loop, type PaneFacts } from './pane.js';
 import { MessageCounter } from './pane-messages.js';
 import { GatewaySample } from './pane-gateway.js';
 import { sourceStop } from './transcript-file.js';
-import { claudeSource, findClaudeSession, sameClaudeSource, type ClaudeSession } from './claude-session.js';
+import { ClaudeMetadataUnreadable, claudeSource, findClaudeSession, sameClaudeSource, type ClaudeSession } from './claude-session.js';
 import { readPage } from './snapshot.js';
 import { wellFormed } from './wire-text.js';
 import { screenedSummary } from './wire-screen.js';
@@ -279,7 +279,10 @@ export class SummaryPublisher {
       const adapter = await this.adapter(target);
       if (this.#stopped || target.visible?.() === false) return null;
       if (adapter && !isClaudeAdapter(adapter)) return this.nativeSummary(target, adapter);
-      const session = isClaudeAdapter(adapter) ? await adapter.lookup(target.pid, null).catch(() => null) : null;
+      const session = isClaudeAdapter(adapter) ? await adapter.lookup(target.pid, null).catch(error => {
+        if (error instanceof ClaudeMetadataUnreadable) throw error;
+        return null;
+      }) : null;
       // A lookup that outlived its terminal must not restore a discarded binding.
       if (this.#stopped || target.visible?.() === false) return null;
       if (session) {
@@ -328,7 +331,10 @@ export class SummaryPublisher {
         const bound = this.#sessions.get(target.sid)?.session;
         if (bound && isClaudeAdapter(adapter)) {
           try { await adapter.lookup(target.pid, bound); }
-          catch (error) { finished = sourceStop(error)?.reason === 'session-ended'; }
+          catch (error) {
+            if (error instanceof ClaudeMetadataUnreadable) throw error;
+            finished = sourceStop(error)?.reason === 'session-ended';
+          }
         }
       }
     }
