@@ -6,6 +6,10 @@ This file links each former digest to the new one. The records keep their result
 - A review, test or receipt that names a new digest was made on the content of the former digest. The only differences are the former name and the digests that depend on it.
 - [p3-owner-authorization.json](../memory-mcp-l5/p3-owner-authorization.json) is unchanged. It keeps the former digest that the owner authorized; its new equivalent is in the last table.
 
+The canonical contract text went from 4,012 to 3,990 bytes. Published packages are unchanged: every Engram version before 0.38.0 and every cluster-mesh version before 0.55.11 keep the former digests and the former command. Where a record gives a new value for one of them, the value measured was the former one.
+
+Commit ids cited in files are the ids before the history rewrite of 28 December 2026; the conductor keeps the correspondence table outside the repository.
+
 ## Contract digests
 
 | Digest | Old | New |
@@ -20,6 +24,7 @@ This file links each former digest to the new one. The records keep their result
 | profile scope-outbox-v1 | sha256:d4f1e16890c9541fada3e71e4ba7ba2016da5b07e26383979e29e42b7916b1ed | sha256:cb3217cabdac9a70312840988e8cbe2bd9a8d0c715facf9d97bd93f829e3078b |
 | profile fenced-writers-v1 | sha256:48cfb030a1a9c614de6170588116d1afe3d7c94acda79b4322b6b6d7d5156900 | sha256:5a283271de303a77028e0f16f220a58238526122774adfb36f6926aaa9f4dbee |
 | profile leased-snapshots-v1 | sha256:66bbb70f8645b21707f5635e9544dd806d67f8b9d19ecb7be7413ac33d995b51 | sha256:80e3ed819f0b8aa30f035417faf5835323a7b8cad447c060f6d6819089ecbc09 |
+| emitted declaration of the neutral contract | 5a8c13c51eb00b350fae0b271d5357f54bdb01c930d607f679372bebff773229 | 34881e8c5df8bcf911de5773366bb74fb639c976a9bf99892e1b6060d1fa3308 |
 
 ## Converted documents
 
@@ -32,6 +37,17 @@ This file links each former digest to the new one. The records keep their result
 | workspace-resolved | c8ebe0e25953323c4f6640619b7453ab3b5574b385e70bb1d381e2e08167293f | 742c3101723a3dd0b5900bf7549cf6cf362db91a2d76b9db919a17bfbb9cb189 |
 | tool-locks.json | f63aec7ee2e76f87c6b25c8d50b4e8bd1b4e6a4161fe219effb0521809433a76 | 61934730d8159640dc372f848dcc1a4961aadf3898d305888c27dcfcb236edcd |
 | fixture memory-mcp-spec-rules.ts | 64b44d834db6d07c10856118824c51422255799558d0ce6b2e96461d6caf7f2a | edef79afd38f37e7b97009b4a02528dfc1fd890e8c404839ebba0ac4c77ed438 |
+| docs/baselines/app-cm-w0/published-tuple.json | 964aef9d575c182cf9231211f11f5c64d40715e1fb9f289926e1b7bba70b83c6 | 68bb8df8887ddc7c0a4b2af02c65e2d32627c56e1ed523296ad17a26f2aff280 |
+| docs/comments-annotations/evidence/owner-decisions.md | d2c37f82e82f2e39aa36d9e1359898a71e15128a240fd60f840132282b14dff2 | 4aaed8f4c10906d27c6eb6756458d8600362892a7880b317e9464dcb72f5f15c |
+| docs/governance/validation/README.md | aa7b1223d6eb5c6bcd9ae0b987266d04561ebdd090992c6979939e3eea18b0e1 | bb83e994de3f75aeabb048380a58e95126f0c411c0fc90e654c214a0dafbcb5d |
+| docs/governance/validation/browser-review.json | 891e2e015ccf83db654072e0f0908af7a4340740680439a6094a6b20c524e40e | 85d92c8d311ceb86dd2f9c9d6bd3222e48d7c45e57a7bddd3bf2a67078dabd5f |
+| docs/governance/validation/converge32.md | 378760143e5d24c384549078383929706989e709e11f82a67090c71cd468c702 | 6825fc511799765352b7f6cf2fd1464664c8e6c6baf2c3771285bd98bd43483f |
+| docs/governance/validation/r11-acceptance.json | 44d56bbfa426db0032111d93e847063f18bd0676a304ba250b937a151db36a07 | cb3ffbefcfa105a7cc6159bd94b4b7dce6edf1106664a26d0641ad19da89a356 |
+| docs/governance/validation/r11-baseline.json | d490d3f8c38f7f2a43522b5dff952ca3d68a77d024abd6bef000881d99a3ccad | c64a7100fa70413dbef069abca1d8739f21a9c954a07dcfdcbfc834e6c6673d6 |
+| docs/governance/validation/rebuild.sha256 | 6e1b6e302df2c88770d712f96393e5debfcdfcaf790cf298219e253912ed49a1 | 30599fa98cc9f628bf73c394fd99c728d7de1d716680bf0f7f7e351e7c370989 |
+| docs/governance/validation/supplement-review.json | 22e12233e383fdabf8a17426875f5cd03671b5641d84a2435fa07a9c4262ca26 | eacffbb215300e7b51ed5a106a8a32a3d213e17dbf2c4223242335e78729d85d |
+| tools/memory-mcp-l5/fixtures/l0/60a8bfa828b5eabd360232ea5865391c23f99f48/index.json | 7b956be8394e9ac9f14770a6a63a7803c8f0dabc89bcd021df9423a13ddc5f39 | cb98a6b4b2997989057c536080d94dc1d3f2fe2e9229b4a491f2999d1b945d70 |
+| tools/memory-mcp-l5/artifacts/pre-candidate-manifest.json | 3fac224876004fe1e9eabb81621c90b7f07343c1b065d03a0ef20468745bee2e | 1d4f7ea363ccdb4643b851688a0d0289a4ac0f71864301509928ec5891bd89b9 |
 
 ## Lock snapshots
 

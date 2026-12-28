@@ -35,4 +35,4 @@ All versions are `1`. Each QUALIFIED claim binds its named passing cases, instal
 
 ## Remaining handoff
 
-Qualify reserved stable bytes/locks; conductor integration → main PR and exact-head CI; CI-only cluster-mesh@0.24.0 publication under the reservation; published-byte recheck; explicit producer C9 ACK; independent receiving ACK. C9 must name this tuple and explicitly acknowledge the `dff737ce…` → `56225f52…` digest supersession under unchanged neutral contract `1.0.0` (additive intentHash, #821). The separate L4 MCP 0.22.0 candidate is excluded from this E2 tuple.
+Qualify reserved stable bytes/locks; conductor integration → main PR and exact-head CI; CI-only cluster-mesh@0.24.0 publication under the reservation; published-byte recheck; explicit producer C9 ACK; independent receiving ACK. C9 must name this tuple and explicitly acknowledge the `dff737ce…` → `dd0cccbd…` digest supersession (additive intentHash, #821), then the `dd0cccbd…` → `56225f52…` rename, under unchanged neutral contract `1.0.0`. The separate L4 MCP 0.22.0 candidate is excluded from this E2 tuple.

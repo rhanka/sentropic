@@ -102,6 +102,13 @@
 - [ ] **Lot 5 — Contract group and sealed records (second pull request)**
   - [x] Prepare `contract-group.patch` with regenerated digests for the domain/digest contract files.
   - [x] Apply it, convert the sealed records and link each former digest to the new one in `spec/evidence/engram-rename/DIGEST-MAP.md`.
+  - [x] Declaration hash updated in the three named places (point 2)
+  - [x] Five shortened former digests replaced (point 6)
+  - [x] Twelve rows and paragraph added to `spec/evidence/engram-rename/DIGEST-MAP.md` (point 7)
+  - [x] Last two sentences added to `C6-FREEZE.md` (point 7)
+  - [x] Three supersession texts corrected in `tools/engram-e11` (point 7)
+  - [x] Owner authorization parenthesis added in `p3-handoff.md` and `p3-validation.md`
+  - [x] History-rewrite commit-id note added to `spec/evidence/engram-rename/DIGEST-MAP.md`
   - [ ] Raise @sentropic/engram to the release that renames its domains and regenerate the lockfiles.
 - [ ] **Lot 6 — Final validation**
   - [ ] `make typecheck-cluster-mesh ENV=test-engram-name`
