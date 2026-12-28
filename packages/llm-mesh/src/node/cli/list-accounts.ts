@@ -5,10 +5,13 @@
 // only. Never reads `:envelope`, never writes, works on `:ro` mounts.
 // Output is one secret-free JSON line per active/reauth_required account.
 
+import { claudeDirectProfile } from '../../enrollment/claude-code.js';
+import { isExternalSeatAccount } from '../../external-seat-marker.js';
 import { isTombstoneBlocking } from './cloud-code-account-guard.js';
 import { ACCOUNT_INDEX_KEY, parseAccountIndex } from './cloud-code-record.js';
 import {
   defaultWriters,
+  isDirectProvider,
   EXIT_CODES,
   fail,
   openKeyringForCli,
@@ -43,9 +46,17 @@ export const runList = async (
     return fail(writers, EXIT_CODES.usage, `flag '--${args.missingValueFlags[0]}' requires a non-empty value`);
   }
   if (!args.keyringDir) return fail(writers, EXIT_CODES.usage, 'missing --keyring-dir <dir>');
+  const direct = isDirectProvider(args.provider);
+  const owner = args.ownerScope?.trim();
+  if (direct && !owner) return fail(writers, EXIT_CODES.usage, 'missing --owner-scope <ref>');
+  let profileId: string | undefined;
+  if (args.provider === 'claude-code') {
+    try { profileId = claudeDirectProfile(env.SENTROPIC_CLAUDE_OAUTH_CLIENT_ID ?? '').id; }
+    catch { return fail(writers, EXIT_CODES.usage, 'Set SENTROPIC_CLAUDE_OAUTH_CLIENT_ID to a dedicated authorized client ID'); }
+  }
   // Provider-agnostic discovery: allow the local `.key` when no explicit
   // key env is named, exactly like the cloud-code CLI paths.
-  const opened = openKeyringForCli('cloud-code', args.keyringDir, args.keyringKeyEnv, env);
+  const opened = openKeyringForCli(direct ? args.provider : 'cloud-code', args.keyringDir, args.keyringKeyEnv, env);
   if (!opened.keyring) return fail(writers, EXIT_CODES.keyringKey, opened.error ?? 'keyring error');
   const { keyring } = opened;
 
@@ -89,6 +100,19 @@ export const runList = async (
     if (isTombstoneBlocking(accountId, removedRaw, account.ownerScopeRef, record.removalBarrierRef)) continue;
     const ownerScopeRef = durableOwner(ownerRaw, accountId) ?? cleanString(account.ownerScopeRef);
     const metadata = isPlainObject(account.metadata) ? account.metadata : {};
+    const directClaude = providerId === 'claude-code' && String(metadata.authClientConfigVersion).startsWith('claude-direct-v1-');
+    if (direct || directClaude) {
+      if (direct && providerId === args.provider && durableOwner(ownerRaw, accountId) === owner
+        && account.ownerScopeRef === owner && account.transportProviderId === providerId
+        && account.accountId === accountId && account.status === status && record.status === status
+        && account.targetProviderId === (providerId === 'claude-code' ? 'anthropic' : 'mistral')
+        && !isExternalSeatAccount({ accountId, metadata })
+        && (providerId !== 'claude-code' || (metadata.enrollmentMethod === 'browser'
+          && metadata.authClientConfigVersion === profileId))) {
+        writers.out(JSON.stringify({ accountId, ...(status === 'reauth_required' ? { status } : {}) }));
+      }
+      continue;
+    }
     const project = cleanString(metadata.cloudaicompanionProject);
     const tier = cleanString(metadata.cloudCodeTier);
     const updatedAt = cleanString(record.updatedAt);

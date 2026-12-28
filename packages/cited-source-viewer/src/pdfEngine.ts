@@ -2,7 +2,7 @@
  * pdf.js engine for the cited-source viewer: lazy module + worker singleton,
  * page rendering, and text-layer highlight-rect computation.
  *
- * NO graphify import. TypeScript port of the qualified graphify interim
+ * NO engram import. TypeScript port of the qualified engram interim
  * `studio/src/lib/cited-source/pdfEngine.js`, seeded from radar-immobilier
  * `SignalPdfOverlay.svelte` (#82/#89 lessons kept):
  *   - pdf.js + its worker are imported ONCE and memoized (module-level), so

@@ -3,7 +3,7 @@
  * `validateMemoryNoteShape` (see `./port-v1.ts`) BEFORE a note is dispatched, so
  * a malformed note never reaches the wire. This module does not reimplement the
  * check: it calls the shared predicate the port publishes, so h2a's local reject
- * stays byte-for-byte the same rule the graphify gate re-checks on admission
+ * stays byte-for-byte the same rule the engram gate re-checks on admission
  * (minus `verifyVerbatim`, the citation check, which needs source resolution and
  * therefore stays gate-side — see the port's own doc comment).
  */

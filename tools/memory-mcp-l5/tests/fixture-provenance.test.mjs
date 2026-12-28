@@ -34,7 +34,7 @@ describe('P03.tooling.fixture-provenance — L5 fixture provenance index contrac
     expect(checkFixtureProvenance(dup).join(' ')).toMatch(/duplicate path/);
 
     const trav = makeValidFixtureIndex();
-    trav.files[0].upstreamPath = '../graphify/tests/fixtures/memory-mcp-spec-rules.ts';
+    trav.files[0].upstreamPath = '../engram/tests/fixtures/memory-mcp-spec-rules.ts';
     expect(checkFixtureProvenance(trav).join(' ')).toMatch(/invalid entry/);
   });
 });

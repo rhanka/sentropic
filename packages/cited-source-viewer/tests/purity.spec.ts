@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 /**
  * PURITY GATES — the architect's §S.5 conditions as executable checks.
  *
- * (b) The package stays PURE: no graphify dependency (runtime OR type-time —
+ * (b) The package stays PURE: no engram dependency (runtime OR type-time —
  *     the seam types are a LOCAL mirror in src/types.ts), no radar import
  *     (the radar code was the SEED, lifted, not linked), no `$lib`/app-alias
  *     import (the package must never silently re-couple to a host app).
@@ -16,7 +16,7 @@ import { describe, expect, it } from "vitest";
  * package tests run.
  */
 
-// vitest runs from the package root (same convention as the graphify interim
+// vitest runs from the package root (same convention as the engram interim
 // purity test); avoid __dirname (ESM test transform).
 const PKG_ROOT = process.cwd();
 const SRC_ROOT = path.join(PKG_ROOT, "src");
@@ -51,11 +51,11 @@ const ALLOWED_EXTERNAL = [
 ];
 
 const FORBIDDEN_PATTERNS: { re: RegExp; why: string }[] = [
-  { re: /graphify/i, why: "no graphify dependency (S.5(b))" },
+  { re: /engram/i, why: "no engram dependency (S.5(b))" },
   { re: /^\$lib(\/|$)/, why: "no host-app $lib alias import" },
   { re: /^\$app(\/|$)/, why: "no SvelteKit app alias import" },
   { re: /radar/i, why: "radar was the seed, lifted not linked" },
-  { re: /^@sentropic\/graph(\/|$)/, why: "no graphify-side package dependency" },
+  { re: /^@sentropic\/graph(\/|$)/, why: "no engram-side package dependency" },
 ];
 
 describe("purity gates (architect S.5 conditions)", () => {
@@ -87,7 +87,7 @@ describe("purity gates (architect S.5 conditions)", () => {
     }
   });
 
-  it("package.json declares no graphify/radar dependency and only ratified externals", () => {
+  it("package.json declares no engram/radar dependency and only ratified externals", () => {
     const pkg = JSON.parse(fs.readFileSync(path.join(PKG_ROOT, "package.json"), "utf8")) as {
       dependencies?: Record<string, string>;
       peerDependencies?: Record<string, string>;
@@ -98,7 +98,7 @@ describe("purity gates (architect S.5 conditions)", () => {
       ...Object.keys(pkg.peerDependencies ?? {}),
     ];
     for (const name of [...runtimeDeps, ...Object.keys(pkg.devDependencies ?? {})]) {
-      expect(name).not.toMatch(/graphify/i);
+      expect(name).not.toMatch(/engram/i);
       expect(name).not.toMatch(/radar/i);
     }
     // v1 ratified runtime surface, exactly.

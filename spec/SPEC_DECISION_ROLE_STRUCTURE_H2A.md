@@ -135,7 +135,7 @@ Sentropic reste **control-plane typé**, pas god-runtime.
 | **`scale`** | `scope:foundations` | BR-60 outbox-v0 (en cours) · BR-59 registry-v0 · BR-61 ubo-storage · BR-52 artifact-store-port · BR-71a-e resource-plane · contrat storage/scale (gated rhanka) · infra preprod-CD + ARCH-17. BR-45/48 = impl follow-up (études mergées). | **ACK** |
 | **`sentropic-chat`** | `scope:chat` | host-tools / `LocalToolName` ouvert (#1, débloque diag+openerp) · WP-CHAT B · chat-server wire (F1 openerp) · BR-58 ARCH-08 h2a-chat · résidu BR-38c. | **émis (lane à reconnecter)** |
 | **`39etc`** | `scope:auth` | **BR-39e DÉJÀ FAIT** (#283, auth-hono 0.5.0). Clôture : clients OAuth openerp #288 (tenantId=null) + DS · fédération openerp (contrat IdP-side + D1-D5) · smoke UAT IdP · rotation secrets · 39n role-claim (mineur). Prérequis : `fix/ci-artifact-version-skew`. | **ACK** |
-| **`apps-diag` / `apps-immo` / `apps-graphify`** *(à créer)* | `scope:apps:*` | BR-62 Diag (ARCH-03) · BR-63 Immo (repo org-B, ARCH-04) · BR-34 graphify-fusion. | à créer |
+| **`apps-diag` / `apps-immo` / `apps-engram`** *(à créer)* | `scope:apps:*` | BR-62 Diag (ARCH-03) · BR-63 Immo (repo org-B, ARCH-04) · BR-34 engram-fusion. | à créer |
 
 L'`architect` garde ARCH-02/05/06/09/10/15/16/17 + les mutations de CONTRACT/POLICY.
 

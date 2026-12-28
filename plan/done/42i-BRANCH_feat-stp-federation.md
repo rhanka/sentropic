@@ -105,7 +105,7 @@ Extend `@sentropic/cli` with a `VerbRegistry` + optional `deps.verbRegistry` fie
 - [x] **Lot 2 — Federation manifest + discovery loader**
   - [x] Add `packages/cli/src/federation.ts`:
     - [x] `FederationEntry` interface: `{ name: string; summary: string; importSpecifier: string }` (specifier taken verbatim from manifest, e.g. `@sentropic/track/cli`)
-    - [x] `FEDERATION_MANIFEST: readonly FederationEntry[]` — 6 cross-repo entries (all but `app` in-repo and `harness` GATED_D7): `h2a` (`@sentropic/h2a/cli`), `knowledge` (`@sentropic/graphify/cli`), `remote` (`sentropic-remote/cli`), `track` (`@sentropic/track/cli`), `design` (`@sentropic/design-system-skills/cli`), `agent-stats` (`@sentropic/agent-stats/cli`). `harness` documented as GATED_D7 code comment, NOT a manifest entry.
+    - [x] `FEDERATION_MANIFEST: readonly FederationEntry[]` — 6 cross-repo entries (all but `app` in-repo and `harness` GATED_D7): `h2a` (`@sentropic/h2a/cli`), `knowledge` (`@sentropic/engram/cli`), `remote` (`sentropic-remote/cli`), `track` (`@sentropic/track/cli`), `design` (`@sentropic/design-system-skills/cli`), `agent-stats` (`@sentropic/agent-stats/cli`). `harness` documented as GATED_D7 code comment, NOT a manifest entry.
     - [x] `loadFederatedSubcommands(registry: SubcommandRegistry, deps?: LoadFederationDeps): Promise<void>` — discovery loader. `LoadFederationDeps` adds injectable `importer` (default: `import(spec)`) for test isolation without vitest mock-hoisting.
       - True absence (ERR_MODULE_NOT_FOUND / ERR_PACKAGE_PATH_NOT_EXPORTED) → **silently skip**
       - Installed-but-broken (any other import error, missing `run`/`version`, `InvalidSubcommandError` from registration) → **fail loudly**: write offending package + error to `deps.error` and rethrow
@@ -166,4 +166,4 @@ Extend `@sentropic/cli` with a `VerbRegistry` + optional `deps.verbRegistry` fie
 ## Deferred (cross-repo, not this branch)
 - Cross-repo CLIs adopting the `./cli` export contract (R42i-2) — each repo self-updates on its own schedule; until then, their manifest entries are treated as absent (graceful skip)
 - Broader verb vocabulary (`status`/`ingest`/`init`/`doctor`/`verify`/`commit`/`knowledge`) — B6-followup, user-validated per alias before freeze
-- `graphify`→`knowledge` rename (B3 from gap-spec §9.2) — graphify owner's decision
+- `engram`→`knowledge` rename (B3 from gap-spec §9.2) — engram owner's decision

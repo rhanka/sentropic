@@ -10,14 +10,14 @@
  * *assembly*. Launching the two model legs and interpreting/reading verdict
  * FILES is out of scope here — a "leg" is an opaque `{model, session}` pair
  * and a verdict ref is an opaque locator string, both supplied by the caller
- * (the conductor orchestrating the legs). graphify's gate is the other half
+ * (the conductor orchestrating the legs). engram's gate is the other half
  * of this boundary: it re-checks structurally (refs + attestation shape), it
  * never trusts this client's say-so either — this module's own refusal is a
  * courtesy that saves a round trip, not the authority.
  *
  * REF, NOT INLINE: `independence_attestation` in `PromotionEvidence` is a
  * LOCATOR string, exactly like `leg1_verdict_ref`/`leg2_verdict_ref` (§9.4).
- * graphify's evidence holds the three refs; the attestation ARTIFACT (a file
+ * engram's evidence holds the three refs; the attestation ARTIFACT (a file
  * — see `./d11-ceremony.ts`, which writes it) holds the actual
  * `IndependenceAttestation` content that ref points to. This module never
  * serializes the attestation object itself into the evidence — the caller
@@ -40,7 +40,7 @@
  * distinctness and the author/session collision from the VERDICTS'
  * own `leg` field, never from `attestation.distinctModels` /
  * `attestation.distinctSessions` — those booleans are a self-report from the
- * orchestrator and reach graphify only by reference (the attestation
+ * orchestrator and reach engram only by reference (the attestation
  * ARTIFACT, not this in-memory object — see the REF note above), but this
  * client does not treat them as authoritative for its own local refusal. A
  * lying attestation cannot paper over two identical verdict legs.
@@ -109,7 +109,7 @@ export interface IndependenceAttestation {
  * port's `PromotionEvidence` shape. Pure: same inputs → same output, no I/O.
  *
  * `attestationRef` is a LOCATOR string, exactly like `leg1Ref`/`leg2Ref` — NOT
- * the `IndependenceAttestation` object serialized inline. graphify's evidence
+ * the `IndependenceAttestation` object serialized inline. engram's evidence
  * holds the three refs; the attestation ARTIFACT (a file, written by whoever
  * ran the ceremony — see `./d11-ceremony.ts`) holds the actual
  * `{leg1,leg2,distinct*,...}` content that ref points to. Passed through

@@ -2,7 +2,7 @@
 
 This bounded extract records the source governing C0 and subsequent comments storage work. It supplies no new implementation, host acknowledgement or review verdict. It supersedes earlier proposals in the specification, plans and historical treatment extracts where they conflict.
 
-Source: `L3a-spec-v4.1-frozen.md`, SHA-256 `c7111c9e7293ee270a0b4dde277f1cfc40fa3c863c3915c6f9ccdd6935c46294`, from the graphify live-git-indexing design. Sections below identify the original text; this extract is not the complete frozen specification.
+Source: `L3a-spec-v4.1-frozen.md`, SHA-256 `c7111c9e7293ee270a0b4dde277f1cfc40fa3c863c3915c6f9ccdd6935c46294`, from the engram live-git-indexing design. Sections below identify the original text; this extract is not the complete frozen specification.
 
 ## Contract and qualification boundaries
 

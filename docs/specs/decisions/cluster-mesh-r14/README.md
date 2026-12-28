@@ -29,8 +29,8 @@ are committed here per owner directive D25 ("commit the dossiers with their revi
   and as a hook inside Sentropic agentic workflows. The dossier must present the architecture,
   the context-projection capabilities, and a benchmark (rtk, other tools, and our proposal).
 - **Library suite must be disentangled** and their call paths made explicit:
-  Context Projection (rtk-equivalent), the GREYWALL-equivalent authority library, **graphify
-  code** (code indexation for token economy) and **graphify memory** (context memory) — these
+  Context Projection (rtk-equivalent), the GREYWALL-equivalent authority library, **engram
+  code** (code indexation for token economy) and **engram memory** (context memory) — these
   are DISTINCT and were conflated; r15 must separate them and show how each is invoked.
 - **D19 / D21 (context admission, terminal-free execution):** explain how others do it
   (rtk and equivalents; the CLIs; claude.ai / codex / chatgpt) and our proposed approach,
@@ -39,8 +39,8 @@ are committed here per owner directive D25 ("commit the dossiers with their revi
   logging/observability and from context/memory optimizations, across execution modes
   (`h2a run claude` local CLI, same remote on k8s, remote-controlled via the app).
 - **D22 (effect authority):** define PDP/PEP, present the GREYWALL principle and a comparison,
-  add schemas; likely split into several questions, articulated with rtk, graphify memory and
-  graphify code.
+  add schemas; likely split into several questions, articulated with rtk, engram memory and
+  engram code.
 - **D24 (measurement = validation, not an integration gate):** accepted (A).
 - **D25 (lineage archival):** accepted (A) — this commit.
 

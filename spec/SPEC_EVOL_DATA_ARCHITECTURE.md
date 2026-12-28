@@ -25,7 +25,7 @@ data architecture for:
   shared across Sentropic apps AND independent builders such as OpenERP (B2B2B
   org B) — where the hypothesis that ~90% of a business app's objects can be
   expressed in a universal model is exactly that, a HYPOTHESIS to falsify;
-- a knowledge layer where graphify reconciles named entities across
+- a knowledge layer where engram reconciles named entities across
   workspaces, documents, chats, and business objects;
 - agents that legitimately create AD-HOC data shapes at runtime (today: raw
   JSON in `.data` columns) and need a governed promotion path;
@@ -124,7 +124,7 @@ review.
   in JS. Agent stats/track live OUTSIDE the product (`stp track`).
 - Zero knowledge infrastructure in-runtime: no pgvector, no tsvector/FTS, no
   entity extraction, no reconciliation. `entity_links` is manual and
-  unreconciled. Graphify is external (`graphifyy@0.7.10`, `stp knowledge`),
+  unreconciled. Engram is external (`@sentropic/engram@0.7.10`, `stp knowledge`),
   fusion gated on `plan/34` Lot 0 (ARCH-06). There is NO search of any kind
   across business objects today.
 
@@ -246,7 +246,7 @@ review.
 - Entity types and relation types are registered with the same
   sourceLevel+lineage governance, so tenants extend the ontology without
   forking the platform.
-- **Graphify as the reconciliation engine** (ARCH-06 frame): flow-invoked
+- **Engram as the reconciliation engine** (ARCH-06 frame): flow-invoked
   indexing jobs on runners, S3 `IndexSnapshot` artifacts, extracting named
   entities from repos/docs/chats AND business-object payloads (respecting
   the registry's PII/secret classification flags).
@@ -255,17 +255,17 @@ review.
   confidence + snapshotRef), queryable through `knowledge_search`. Manual
   links remain the human-confirmed tier. ARCH-06 frame additions: resolution
   lifecycle when a newer `IndexSnapshot` supersedes an older one
-  (invalidation/GC), and the mapping between graphify's own node taxonomy
-  and registered entity types (graphify is an external tool — same
+  (invalidation/GC), and the mapping between engram's own node taxonomy
+  and registered entity types (engram is an external tool — same
   consumer-co-design constraint as OpenERP).
 - **Embeddings are an opt-in binding (DD5)** behind a KnowledgeQueryPort,
   gated on a real retrieval consumer. Owner orientation (DD5 rider): the
-  knowledge base is primarily the LLM-wiki/graph layer produced via graphify;
+  knowledge base is primarily the LLM-wiki/graph layer produced via engram;
   vector retrieval is an ADDITION (pgvector preferred binding) subordinate to
   the graph layer. **Plain keyword search is NOT gated**:
   opt-in tsvector generated columns per registered type are a reversible
   default (there is zero search today; basic search must not be hostage to
-  the vector or graphify gates).
+  the vector or engram gates).
 - **Provenance is mandatory**: every knowledge assertion carries source
   revision, extraction run, and confidence.
 
@@ -357,7 +357,7 @@ The tier ladder, hardened:
   `initiatives.data`, served through the envelope union view, plus the
   OpenERP mapping exercise including order→lines→invoice = UBO proof (or
   revised hypothesis).
-- Axis C: graphify indexing job over one workspace producing an
+- Axis C: engram indexing job over one workspace producing an
   `IndexSnapshot` whose entities resolve to business objects via
   `entity_resolutions` with provenance = knowledge proof (gated on fusion
   Lot 0).
@@ -422,7 +422,7 @@ The tier ladder, hardened:
 - Assignments into existing studies: control-plane families → ARCH-01/11/13/
   14 (+ the namespace/no-new-cross-FK rule, + ledger write-path posture to
   ARCH-13); knowledge pipeline → ARCH-06 (+ entity_resolutions lifecycle +
-  graphify-taxonomy mapping); retention/GDPR/erasure-across-planes + PII
+  engram-taxonomy mapping); retention/GDPR/erasure-across-planes + PII
   classification → ARCH-15.
 - Coupling corrections: ARCH-19's real gates are ARCH-11 (tenant) and
   ARCH-14 (events) — NOT ARCH-13 (the ledger references objects by loose ID;
@@ -444,7 +444,7 @@ against this table.
 | DD2b | Validation ladder — Tier-2 agentic types | A warn default WITH in-tool-result warnings to the writing agent + per-type conformance counters + explicit enforce-flip criterion; B enforce-by-default at registration | A — a log-only warn is a delay, not a ladder (agents don't read logs); B breaks first workflows blind | DECIDED A |
 | DD3 | OpenERP co-design gate (blocks the STANDARD-SET FREEZE only, never registry mechanics) | A Sentropic defines standard types alone; B time-boxed mapping with claude:openerp, corpus MUST include ≥1 transactional document chain (order→lines→invoice); C defer OpenERP | B — the 90% claim is theirs to falsify; master data alone would fake-validate it. Rider: standard type NAMES (incl. `account` vs `company`) get owner sign-off at the freeze | DECIDED B (naming sign-off at freeze) |
 | DD4 | Analytical/state-export gate (the outbox itself is an ARCH-14 prerequisite, not this decision) | A build lake infrastructure now; B export lands with its first committed consumer (ledger reporting or track) + consumer-owned cost & backup/restore model; logical replication (slot+wal2json, no Debezium/Kafka) recorded as the state-export fallback; C never (PG/JS reporting only) | B | DECIDED B |
-| DD5 | Embeddings/vector binding (FTS is NOT in this gate — see defaults) | A pgvector now; B defer behind KnowledgeQueryPort until a retrieval consumer ships; C external vector DB now | B. Owner note (decision rider): the knowledge base is primarily the LLM-wiki/graph layer produced via graphify, NOT vector-first — when the retrieval consumer ships, pgvector (A) is the preferred ADDITION, subordinate to the graph layer | DECIDED B (then A as addition) |
+| DD5 | Embeddings/vector binding (FTS is NOT in this gate — see defaults) | A pgvector now; B defer behind KnowledgeQueryPort until a retrieval consumer ships; C external vector DB now | B. Owner note (decision rider): the knowledge base is primarily the LLM-wiki/graph layer produced via engram, NOT vector-first — when the retrieval consumer ships, pgvector (A) is the preferred ADDITION, subordinate to the graph layer | DECIDED B (then A as addition) |
 | DD6 | UBO contract package home + publication timing | A separate in-repo workspace package from v0, npm publication DEFERRED until the envelope is proven (first proof or first external consumer — OpenERP needs schemas for the DD3 paper mapping, not a tarball); B separate package published immediately; C fold into `@sentropic/contracts` as a subpath, extract later | A — both round-2 auditors landed here independently. Against C: every envelope iteration becomes a contracts version event for comments/chat-* under D11, extraction is a guaranteed future breaking move, and D11 forbids landing a contracts mutation before ARCH-12 (a NEW package is not a contracts mutation). Against B: the chat-ui publish-trap history argues for zero publish-pipeline exposure while incubating. Package NAME = owner durable-naming call at publication time | DECIDED A |
 | DD7 | Relationship/composition model in the registry | A nested-in-payload only (documents are blobs — no cross-document queries); B typed reference fields: lookup + containment, cardinality, on-delete policy, IDs not DB FKs; C relational promotion (Tier 3) required for any document type | B — A kills the ERP claim on line items, C kills agentic creation of document types. Frozen into the published wire format → blocking | DECIDED B |
 | DD8 | Registered-type schema evolution policy | A per-row `payloadSchemaVersion` + additive-compatible default + explicit migration transforms + supersede-with-v2 as correction path; B validate-on-read against latest, free re-versioning; C immutable types, new type per change | A — gates any enforce flip; without it a wrong promotion can only be fixed by deleting data | DECIDED A |

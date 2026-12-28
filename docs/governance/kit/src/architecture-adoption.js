@@ -862,7 +862,7 @@ export const ROUTED_NEEDS = [
     nonOwnerGuard: 'Les temps de jobs CI ne remplacent jamais les temps de codage/revue ; une prédiction ne permet jamais de sauter une porte de qualification.',
     readiness: {
       decision: 'actée par le propriétaire (D1=C)',
-      source: 'sur branche (#698, .graphify/scratch/design/velocity/) & fusionné (agent-stats 0.1.0)',
+      source: 'sur branche (#698, .engram/scratch/design/velocity/) & fusionné (agent-stats 0.1.0)',
       release: 'non publié pour D1=C (interne)',
       host: 'non raccordé (déploiement au jalon M4)',
     },

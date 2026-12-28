@@ -37,11 +37,11 @@ The plugin is optional. A provider may be mounted directly by another Hono appli
 - No federation, distributed consensus or general exactly-once guarantee.
 - No provider implementation copied into `cluster-mesh`.
 - No provider secret, OAuth token, private key, PTY handle or connector credential stored by the plugin.
-- No second Graphify memory engine, Track log, MCP protocol implementation, LLM routing authority or chat runtime.
+- No second Engram memory engine, Track log, MCP protocol implementation, LLM routing authority or chat runtime.
 - No per-session MCP server in the TARGET.
 - No permanent dual route, dual writer or compatibility fallback after a namespace cutover.
 - No application mirror for `LOCAL_ONLY` state.
-- No external h2a or Graphify source change on this branch.
+- No external h2a or Engram source change on this branch.
 - No remote-action activation based only on a live process, claimed presence or transport receipt.
 - No migration generated after the single migration file has been accepted; later namespace lots must reuse existing domain tables or stop as a source-gap.
 
@@ -65,7 +65,7 @@ The plugin is optional. A provider may be mounted directly by another Hono appli
 | h2a qualification | The r13 qualification records 0 central listener, 44 per-session `mcp-serve` processes, `missing-registration`, empty relaunch results and ghost presence. | These are CURRENT failure measurements to reproduce before build and replace with A1–A3 evidence; they are not target capacities. |
 | PTY driver | No concrete PTY/tmux driver was found in the inspected Sentropic sources. | `/session` and `/cli` define injectable PTY ports. A1 requires a real h2a adapter/qualification; a fake driver cannot close A1. |
 | Track | No `packages/track` source exists in this checkout; Focus consumes an external `@sentropic/track`. | `/track` is a TARGET adapter module and remains fail-closed until the external contract/source is pinned. |
-| Graphify | Graphify implementation is absent from the inspected Sentropic sources. | `/memory` is a TARGET adapter over the existing h2a↔Graphify contract; it may ship only fail-closed fixtures until the public contract is pinned. |
+| Engram | Engram implementation is absent from the inspected Sentropic sources. | `/memory` is a TARGET adapter over the existing h2a↔Engram contract; it may ship only fail-closed fixtures until the public contract is pinned. |
 | Bookmarklet | `api/src/app.ts` contains CORP middleware for two bookmarklet URLs; no corresponding mounted bookmarklet router was found. `api/src/upstream/injected-script.ts` still emits bookmarklet URLs. | `/clients` owns the inventory. The cutover must either mount the proven client handlers or delete stale middleware/script branches together; it may not preserve an unverified path. |
 
 ## Accepted r13 decisions
@@ -74,12 +74,12 @@ The plugin is optional. A provider may be mounted directly by another Hono appli
 |---|---|
 | D1 | **B**: autonomous, disableable provider/router modules composed by the plugin; no provider-to-cluster-mesh dependency. |
 | D2 | Establish a neutral, injectable `VerifiedInvocationContext` once at ingress; domain routers apply their own authorization rules. |
-| D3 | Sentropic/Cluster Mesh owns integrated runtime, transport, admission/lifecycle, PTY actuation boundary and neutral enforcement; h2a owns collaboration semantics, tool authorization, consumer adapter and thin stdio bridge; Graphify owns memory. |
+| D3 | Sentropic/Cluster Mesh owns integrated runtime, transport, admission/lifecycle, PTY actuation boundary and neutral enforcement; h2a owns collaboration semantics, tool authorization, consumer adapter and thin stdio bridge; Engram owns memory. |
 | D4 | Persistence, migration, backfill and rollback proof precede every application cutover; one canonical author exists per namespace/domain. |
 | D5 | Immutable event envelope, idempotency key, generation, outbox and distinct transported/verified/acted receipts. |
 | D6 | One composed MCP capability, authored by `mcp-platform` and `mcp-auth`, reusable without Cluster Mesh. |
 | D7 | Signed/verified message plus registration, possession and domain authorization before preferred PTY actuation. |
-| D8 | Reuse the h2a↔Graphify memory contract; Graphify owns canonical store, ranking, revalidation and projections. |
+| D8 | Reuse the h2a↔Engram memory contract; Engram owns canonical store, ranking, revalidation and projections. |
 | D9 | Keep deterministic Focus rendering and architecture evidence separate from runtime ownership. |
 | D10 | OAuth/MCP/NIST-NHI verification sediment applies to all actionable routes; no new wire profile is selected here. |
 | D11 | Per namespace: shadow read/compare, single-author cutover, observation, rollback proof, then legacy path deletion in the replacement lot. |
@@ -242,11 +242,11 @@ Relative to dossier D13, the spec+plan freeze deliberately assigns both `api/src
 
 | Owner | Owns | Explicitly excludes |
 |---|---|---|
-| Sentropic / `cluster-mesh` | Hono composition plugin, integrated runtime, generation/transport, admission/lifecycle, capacity, neutral registration enforcement, preferred PTY actuation boundary, namespace enablement and neutral receipts. | h2a collaboration semantics/tool authorization, provider secrets/codecs, Graphify memory semantics. |
-| h2a | Collaboration semantics, drive tool authorization, registration producer/consumer adapter, PTY host adapter, thin stdio MCP bridge, h2a↔Graphify consumer contract. | Separate control authority, per-session control authority, canonical Graphify memory. |
-| Graphify | Memory store, ranking, revalidation, graph/vector projections, retention and rebuild. | Session admission, PTY, MCP or Cluster Mesh policy syntax. |
+| Sentropic / `cluster-mesh` | Hono composition plugin, integrated runtime, generation/transport, admission/lifecycle, capacity, neutral registration enforcement, preferred PTY actuation boundary, namespace enablement and neutral receipts. | h2a collaboration semantics/tool authorization, provider secrets/codecs, Engram memory semantics. |
+| h2a | Collaboration semantics, drive tool authorization, registration producer/consumer adapter, PTY host adapter, thin stdio MCP bridge, h2a↔Engram consumer contract. | Separate control authority, per-session control authority, canonical Engram memory. |
+| Engram | Memory store, ranking, revalidation, graph/vector projections, retention and rebuild. | Session admission, PTY, MCP or Cluster Mesh policy syntax. |
 
-The absent Sentropic PTY driver and absent Graphify/Track sources stay explicit source-gaps. Adapter contracts and fail-closed fixtures do not close A1, D8 or `/track` production activation by themselves.
+The absent Sentropic PTY driver and absent Engram/Track sources stay explicit source-gaps. Adapter contracts and fail-closed fixtures do not close A1, D8 or `/track` production activation by themselves.
 
 ## D13 namespace inventory and migration ownership
 
@@ -259,7 +259,7 @@ All 29 rows are mandatory plan scope. “Application module” means an injectab
 | 3 | `/focus` | `api/src/routes/api/focus.ts`; `packages/focus` services | `packages/focus` Hono factory with injected owner-signature/Track/tenant ports; absorbs `/api/v1/focus/*`. |
 | 4 | `/llm-mesh` | `llm-mesh` contracts; `models.ts`, provider-connections and AI settings routes/services | `llm-mesh` Hono enrollment/pool factory; absorbs model and provider-enrollment sub-surfaces without moving secrets. |
 | 5 | `/track` | external `@sentropic/track` consumed by Focus; package source absent | Standalone neutral adapter factory, fail-closed until Track contract is pinned; no copied Track log. |
-| 6 | `/memory` | Graphify contract/implementation absent from checkout | Standalone Graphify adapter factory over the pinned h2a↔Graphify port; fail-closed while source/release proof is absent. |
+| 6 | `/memory` | Engram contract/implementation absent from checkout | Standalone Engram adapter factory over the pinned h2a↔Engram port; fail-closed while source/release proof is absent. |
 | 7 | `/session` | `createClusterMeshAppAdapter`; auth `session.ts`/`device.ts`; no central drive/wake router | Cluster Mesh session module with injected product session and h2a PTY ports; registration/capacity/drive/wake authority. |
 | 8 | `/oauth` | auth `oauth.ts`, `service-s2s.ts`, `well-known.ts`; auth-hono factories | `auth-hono:createOAuthRouter` and `createWellKnownRouter` with product adapters; root projections as defined above. |
 | 9 | `/auth` | remaining `api/src/routes/auth/**`, `me.ts`; auth-hono factory | `auth-hono:createAuthRouter` with product identity ports; excludes oauth and session authority. |
@@ -451,7 +451,7 @@ inventory found only dead middleware/URL emission.
 15. Migration/backfill/rollback precede app cutover, and there is no second SQL migration.
 16. Shadow mode never duplicates effects; cutover selects one author; replacement deletes the legacy path.
 17. `LOCAL_ONLY` has no application mirror; `APP_MANAGED` has one fenced canonical writer.
-18. Track and Graphify activation remain fail-closed while their source/release contract is a source-gap.
+18. Track and Engram activation remain fail-closed while their source/release contract is a source-gap.
 19. Process presence is not acceptance; acted receipt and observable effect close A1.
 20. D17 gates are enforced by the conductor without owner re-ratification.
 
@@ -466,14 +466,14 @@ inventory found only dead middleware/URL emission.
 - No provider package depends on `@sentropic/cluster-mesh`.
 - C2 executes groups `00` through `10`, with the new group actually selected.
 - C4/C5 provenance and historical-synthesis qualifiers remain present.
-- Any unresolved Track, Graphify, PTY adapter, bookmarklet or legacy UI branch gap is reported as source-gap/partial/N-A and cannot receive a green production claim.
+- Any unresolved Track, Engram, PTY adapter, bookmarklet or legacy UI branch gap is reported as source-gap/partial/N-A and cannot receive a green production claim.
 
 ## Source gaps for independent review
 
 - A production Sentropic PTY driver remains absent. A1 qualification closes through the real h2a adapter and a non-production-only shared-secret verifier, not through an in-memory actuator; production `/session/control/*` requires Ed25519 and remains fail-closed.
 - h2a is outside this branch, so removal of its 44 per-session servers and its standalone fallback are cross-repository qualification, not a local source edit.
 - `@sentropic/track` source is not present under `packages/`; `/track` ownership and wire surface require a pinned external package contract.
-- Graphify source/release is absent; `/memory` stays fail-closed until the existing h2a↔Graphify contract and provider release are pinned.
+- Engram source/release is absent; `/memory` stays fail-closed until the existing h2a↔Engram contract and provider release are pinned.
 - The bookmarklet middleware and generated URLs exist without a mounted router in the inspected table; `/clients` must prove whether this is dead code or an omitted mount.
 - The residual “non-ratified” UI branch was not located by repository search; deletion requires a concrete locator rather than inference.
 - The r12 review residual n2 says the portable decision-kit HTML omits the convergence-provenance block, while n3 records three labels exactly at the accepted 210px routing cap with leader lines and no overlap. This branch does not edit the kit renderer; source provenance is repeated here, and renderer work is N-A unless `/focus` changes that presentation surface.

@@ -37,7 +37,7 @@ P1 does not trigger publication.
 
 ## Import migration notice
 
-Web, Chrome, VSCode, cowork, scaffold, DS docs, drawing-skills/graphify and immo maintainers:
+Web, Chrome, VSCode, cowork, scaffold, DS docs, drawing-skills/engram and immo maintainers:
 runtime consumers must migrate removed `@sentropic/chat-ui` imports to the corresponding
 `@sentropic/chat-core/runtime` public subpaths. This committed release notice records the breaking change;
 it does not claim recipient acknowledgement or external consumer qualification.

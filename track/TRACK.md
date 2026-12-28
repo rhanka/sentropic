@@ -42,7 +42,7 @@ Fixed here (PLAN was stale / self-contradictory — both auditors HIGH):
 - Open PRs registered as gates: #272 (BR-38c documents) and #257
   (chat-loop-guard, chat-core runtime) — both sit on seams the ARCH program
   edits.
-- Gate edges added: BR-57 → BR-49 (run model) + BR-34 Lot 0 (graphify);
+- Gate edges added: BR-57 → BR-49 (run model) + BR-34 Lot 0 (engram);
   BR-65 → BR-60 (outbox) + DD4 committed consumer; BR-71 → BR-45/ARCH-01
   (`/apps`); BR-59 BR-46 gate relaxed to soft (DD6=A unpublished package is
   not a `contracts` mutation).
@@ -63,7 +63,7 @@ Open blocking decisions (owner — see §5).
 | (fix) | chat-loop-guard-v2 | **open-PR #257** | **chat-core/runtime-tool-dispatch, runtime, runtime-run-prepare**, api/chat-service | — | — |
 | BR-25 | rules-skills-audit | study 17/46 | harness, skills, rules/docs | BR-04B | harness CLI |
 | BR-33 | managed-marketplace | plan | new `@sentropic/marketplace`, skills, api | BR-19 | governance policy |
-| BR-34 | graphify-fusion | plan (NOT standalone — gates BR-57) | new `@sentropic/graphify`, harness (peerDep), cli | — | graphify npm-transfer fork |
+| BR-34 | engram-fusion | plan (NOT standalone — gates BR-57) | new `@sentropic/engram`, harness (peerDep), cli | — | engram npm-transfer fork |
 | BR-35 | persistence-git-adapter | plan | new `@sentropic/persistence-git`, chat-core (CheckpointStore) | BR-14b | git checkpoint |
 | BR-36 | external-triggers | plan | flow, api | BR-32 | webhook/schedule/email/file-watch |
 | BR-38b | image-generation-tool | plan | llm-mesh, chat-core, chat-ui, events, api, ui | BR-38a | image providers |
@@ -73,7 +73,7 @@ Open blocking decisions (owner — see §5).
 | BR-42g | events-bigquery-sink | plan (re-gate DD4=B) | events, api | events | BigQuery |
 | BR-43 | llm-mesh-gcp | plan | **llm-mesh**, api | BR-14c | GCP/Vertex |
 | BR-40b/c | xlsx-multitab-query / folder-xlsx-export | plan | api, skills, ui | unresolved `feat/xlsx-gsheet-indexing` (40b) | document query / export |
-| BR-07/10/11/12/15/16b/16c/17/18/20/21a/22 | product backlog | plan | api, ui (most); chat-ui (11); skills (15); llm-mesh (17 via Cohere) | per PLAN §3 | gdrive/chrome/voice. NB BR-17 RAG must honor DD5 (graphify/KnowledgeQueryPort first, pgvector later) |
+| BR-07/10/11/12/15/16b/16c/17/18/20/21a/22 | product backlog | plan | api, ui (most); chat-ui (11); skills (15); llm-mesh (17 via Cohere) | per PLAN §3 | gdrive/chrome/voice. NB BR-17 RAG must honor DD5 (engram/KnowledgeQueryPort first, pgvector later) |
 | BR-09 | sso-google | deferred | api, ui, auth-* | BR-00 | Google OAuth |
 | BR-21 | cv-transpose-profiles | parked | api, ui | BR-04, opt BR-21a | CV/proposal |
 
@@ -94,7 +94,7 @@ Open blocking decisions (owner — see §5).
 | BR-54 | arch05-code-workspace-remote study | gated | 2 | *spec; frames cowork-bridge, api, edge proxy* | BR-45; **cowork backend split**; +BR-55 coord | cowork lane; **owner: D5 preview-domain name** |
 | BR-55 | arch17-deployment-plane study | dispatchable | 2 | *spec; frames deploy/k8s, k8s-ops contract* | none | claude:poc-k8s |
 | BR-56 | arch15-data-lifecycle study | dispatchable | 2 | *spec; frames api, api/drizzle (retention/GDPR)* | none | — |
-| BR-57 | arch06-knowledge study | gated | 2 | *spec; frames graphify, api indexer, events* | **BR-34 Lot 0 + BR-49** | graphify fusion |
+| BR-57 | arch06-knowledge study | gated | 2 | *spec; frames engram, api indexer, events* | **BR-34 Lot 0 + BR-49** | engram fusion |
 | BR-58 | arch08-h2a-chat study | gated | 2 | *spec; frames api (h2a transport), chat-core* | BR-49 | h2a (a2a-cli) |
 | BR-59 | arch19-registry-v0 | gated | 2 | new **unpublished UBO package** (object_type_definitions + envelope), api; NO storage | **BR-50 done**; BR-44; BR-46 soft | **owner: DD6 package name** |
 | BR-60 | arch14-outbox-v0 | gated | 2 | **api** (outbox table + producers), **comments** (replace bespoke NOTIFY), events | **BR-44 landed**; BR-48 | — |
@@ -114,7 +114,7 @@ registry). BR-27..BR-30: RESERVED (OpenERP impl follow-ups of BR-26).
 | ID | Title | Status | Scope | Depends-on | External lanes |
 |---|---|---|---|---|---|
 | BR-70 | resource-plane-v0 (ARCH-21a) | dispatchable after BR-44 | **chat-core** (ResourceProvider PORT, ToolRegistry.resolve reuse, async resume), api/services/catalog (PROJECTS the catalog — consumes, does NOT own sources), **chat-ui** (RF11 tree, file chips, terminal pane, custom-renderer slot), skills (`accessMethods`), chat-server, flow, events, llm-mesh (tool family), ui | **BR-44**; **+ PR #257** (runtime) + catalog-authz; **+ BR-42j (catalog→ResourceProvider adapter) + BR-42i (MCP resources)**; chat-ui lane settled | chat-ui host-tool ext |
-| BR-71 | resource-plane-21b (ARCH-21b) | gated (SPLIT recommended) | api (`/workspace`, `query`), graphify/events (`/knowledge`, watch), chat-ui (watch UI), apps (`/apps`), cowork-* (remote bash), build-cli | **BR-61 + BR-60 + BR-57 + BR-45** (apps) + ARCH-05/16/17 | graphify fusion; cowork remote |
+| BR-71 | resource-plane-21b (ARCH-21b) | gated (SPLIT recommended) | api (`/workspace`, `query`), engram/events (`/knowledge`, watch), chat-ui (watch UI), apps (`/apps`), cowork-* (remote bash), build-cli | **BR-61 + BR-60 + BR-57 + BR-45** (apps) + ARCH-05/16/17 | engram fusion; cowork remote |
 
 **WP-CATALOG (added 2026-06-11, owner correction): Capability catalog & MCP**
 (ARCH-01/BR-42b lineage; accountable=architect). The MCP work belongs to the
@@ -132,7 +132,7 @@ W4.b supersession (PR #807): `McpCatalogSource` is retired. The sole MCP catalog
 (ResourceProvider + verb dispatch + async resume; gated BR-44) + BR-70viz
 (RF11 trace/chips/terminal/custom-renderer; runs INSIDE the serialized chat-ui
 lane, §5 Q1). BR-71 → five gated sub-branches: `/workspace`+query (ARCH-19
-resolver), `/knowledge`+watch (ARCH-14 outbox + ARCH-06 + graphify fusion),
+resolver), `/knowledge`+watch (ARCH-14 outbox + ARCH-06 + engram fusion),
 `/apps` mount (ARCH-01/BR-45), real bash + `remote-fs` (ARCH-05/17), canvas
 edit-back (ARCH-16). Sub-branch numbering reserved at the BR-70/71 split point
 (do not reuse BR-68/69).
@@ -155,7 +155,7 @@ edit-back (ARCH-16). Sub-branch numbering reserved at the BR-70/71 split point
 - BR-39n (auth token claim-set) → gates BR-53, BR-62. IdP repo / `apps/auth-idp`.
 - BR-39e (auth multi-tenant memberships) → gates BR-63. IdP repo.
 - Cowork backend tool-driving split (owner/branch TO CONFIRM) → BR-54.
-- Graphify fusion `plan/34` Lot 0 (npm transfer-vs-republish fork) → BR-34 → BR-57.
+- Engram fusion `plan/34` Lot 0 (npm transfer-vs-republish fork) → BR-34 → BR-57.
 - chat-ui host-tool open extension point (OpenERP/Diag `LocalToolName` finding) → BR-62, chat lane.
 - h2a `claude:openerp` (DD3 UBO mapping incl. order→lines→invoice) → BR-50.
 

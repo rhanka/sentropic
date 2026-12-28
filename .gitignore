@@ -57,9 +57,9 @@ registry/
 /tmp/
 /.tmp/ci-prod-image/
 
-# Graphify runtime state
-.graphify/
-graphify-out/
+# Engram runtime state
+.engram/
+engram-out/
 
 # Security scan artifacts (keep vulnerability-register.yaml)
 .security/sast-*

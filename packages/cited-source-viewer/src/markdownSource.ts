@@ -1,14 +1,14 @@
 /**
  * Markdown / plain-text source rendering with the cited quote highlighted.
  *
- * PURE (no DOM, no graphify import): given the raw source text and the quote,
+ * PURE (no DOM, no engram import): given the raw source text and the quote,
  * emit safe HTML — everything escaped, minimal markdown affordances re-enabled
  * (headings + bold/italic), and the matched quote range wrapped in
  * `<mark class="csv-mark">`. The markdown body injects the result via {@html}
  * and scrolls to the mark. Deliberately self-contained (ZERO markdown
  * dependency — within the v1 ratified-deps budget; swapping in `markdown-it`
  * for richer rendering is a v1.x architect decision, not a seam change).
- * TypeScript port of the qualified graphify interim
+ * TypeScript port of the qualified engram interim
  * `studio/src/lib/cited-source/markdownSource.js`; logic unchanged.
  */
 

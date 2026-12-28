@@ -2,11 +2,11 @@
 
 Shared cited-source viewer — **one canonical UX, many modality bodies**.
 
-This is Lot 2 of the cited-source-visualization WP (graphify #24), the shared
+This is Lot 2 of the cited-source-visualization WP (engram #24), the shared
 package the architect ratified under §S.5 (2026-07-04): package home
 `packages/cited-source-viewer`, **ARCHITECT-owned public API**, DS-themed and
 built on real `@sentropic/design-system-svelte` components. The frame UX is the
-one the principal qualified on the graphify interim viewer (§S.6, immo/radar
+one the principal qualified on the engram interim viewer (§S.6, immo/radar
 `SignalPdfOverlay` parity): the SAME frame serves every modality; only the body
 swaps.
 
@@ -27,17 +27,17 @@ over its canvas/main view and keeps its side panels live. A new `refs`/`groups`
 array (+ `activeGroupIndex` and group-relative `activeIndex`) **retargets** an
 open viewer — no stacking.
 
-The default behavior is graphify-iso. Sentropic keeps only neutral architecture
+The default behavior is engram-iso. Sentropic keeps only neutral architecture
 extensions around that behavior: `labels`, `class`, the body registry, the
 closed v1 payload union, and generic body props. With defaults, the visible UX
-and primary callbacks match the Graphify-qualified viewer.
+and primary callbacks match the Engram-qualified viewer.
 
 ## Purity contract (§S.5(b), CI-gated)
 
-- **Zero graphify dependency**, runtime or type-time. The seam types
+- **Zero engram dependency**, runtime or type-time. The seam types
   (`CitedSourceRef`, `OntologyCitation`) are a **local mirror of the frozen
   contract** (`src/types.ts`) — re-declared on purpose, never imported. Drift
-  is a contract-review event between graphify and the architect.
+  is a contract-review event between engram and the architect.
 - **No radar import** (radar's `SignalPdfOverlay`/`pdf-citation-match` was the
   *seed*: lifted, not linked), **no `$lib`/`$app` host-app aliases**.
 - **v1 ratified deps only**: `pdfjs-dist` (peer, PDF body), the design system
@@ -111,7 +111,7 @@ Typed by `CitedSourceViewerProps` in `src/types.ts`.
 | `sourceHref` | `(ref) => string \| null` | `null` | Raw-source URL for "Ouvrir ↗" (DS Link, new tab). Null/absent hides it. |
 | `onClose` | `() => void \| null` | `null` | ✕ + Escape. Hidden/inert when absent. |
 | `onScopeChange` | `(scope) => void` | `null` | Fired when the user toggles Entité/Sélection. |
-| `onFocusChange` | `(groupId, refIndex) => void` | `null` | Primary graphify callback. Fired only from in-viewer navigation; `refIndex` is group-relative. It is not fired on mount or prop-driven retarget. |
+| `onFocusChange` | `(groupId, refIndex) => void` | `null` | Primary engram callback. Fired only from in-viewer navigation; `refIndex` is group-relative. It is not fired on mount or prop-driven retarget. |
 | `onFocusDetail` | `(focus: CitedSourceFocus) => void` | `null` | Optional Sentropic extension for the same navigation events, with `{ index, ref, scope, groupId, groupIndex, groupRefIndex, docLocator, docIndex, docCount }`. |
 | `labels` | `Partial<CitedSourceViewerLabels>` | `{}` | i18n overrides, merged over the qualified defaults (`Citation`, `Doc`, `Page`, `Entité`, `Sélection`, `Ouvrir ↗`, …). |
 | `class` | `string` | `""` | Extra class(es) appended to the frame's root `<section class="csv">` (host layout hook). |
@@ -240,9 +240,9 @@ richer body via `registerBodyRenderer`.
 
 ## Migration notes
 
-- **graphify-studio** (interim `studio/src/components/CitedSourceViewer.svelte`):
+- **engram-studio** (interim `studio/src/components/CitedSourceViewer.svelte`):
   drop the app-local component + `lib/cited-source/*` and depend on this
-  package. The behavioral seam is graphify-iso: `refs`, `groups`,
+  package. The behavioral seam is engram-iso: `refs`, `groups`,
   `activeGroupIndex`, group-relative `activeIndex`, `scope`, `resolveSource`,
   `sourceHref`, `title`, `onClose`, `onFocusChange(groupId, refIndex)`, and
   `onScopeChange(scope)`. The studio wiring (`citationToCitedSourceRef`
@@ -250,7 +250,7 @@ richer body via `registerBodyRenderer`.
   changed: toolbar buttons are now DS `IconButton`/`Button` (assert
   `st-iconButton` instead of `csv-tb-btn` in UAT scripts). `labels`, `class`,
   `onFocusDetail`, and the body registry are package extensions; leaving them
-  unused preserves Graphify's qualified behavior.
+  unused preserves Engram's qualified behavior.
 - **immo/radar** (`SignalPdfOverlay.svelte`): this frame is the qualified
   parity target of that overlay (Doc x/y, page nav, − % + zoom with fit-width
   reset, Ouvrir ↗). Replace the bespoke overlay with a thin consumer: resolver
@@ -278,7 +278,7 @@ review passes.
 
 ## Open questions for the architect (API review)
 
-1. **Scope control beyond graphify-iso**: v1 matches Graphify: `scope` is an
+1. **Scope control beyond engram-iso**: v1 matches Engram: `scope` is an
    initial/retarget prop, internal toolbar toggles call `onScopeChange(scope)`,
    and `onFocusChange` is not used for scope reporting. A future fully
    controlled `bind:scope` API would be additive and requires separate review.
@@ -295,5 +295,5 @@ review passes.
 5. **`region` fast-path (LM-2c)**: `CitedSourceRef.bbox`/`region` are carried
    but the PDF body still highlights via text-match only. Schedule the
    geometric `region` overlay as v2 alongside DOCX/PPTX?
-6. **Package name/major**: `0.2.0` carries the graphify-iso API realignment;
+6. **Package name/major**: `0.2.0` carries the engram-iso API realignment;
    the `enforce-package-bump` CI gate applies from the first publish.

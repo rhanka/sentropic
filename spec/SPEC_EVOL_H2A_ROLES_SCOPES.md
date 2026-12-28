@@ -15,8 +15,8 @@ accountable to `architect`.
 - **The architect builds nothing.** `architect` owns design/contracts/policy/studies/benchmarks +
   resource-plane *design*. Every build lands in a builder lane.
 - **Knowledge is not a Sentropic build lane.** It is co-owned by architecture *(design)* +
-  graphify *(repo)* + h2a *(protocol)*. Its study part lives in architecture; its build lives in
-  graphify/h2a (outside the Sentropic WP grid).
+  engram *(repo)* + h2a *(protocol)*. Its study part lives in architecture; its build lives in
+  engram/h2a (outside the Sentropic WP grid).
 - **Tooling/infrastructure is separated** into its own role `infra` (not folded into canevas).
 - **Registries are a shared primitive**, not a WP: the substrate is `infra`; `mcp` / `canevas` /
   `infra` each manage their own registry instance.

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.55.9
+
+- Rename leftover identifiers to Engram. No behaviour change.
+
 ## 0.55.8
 
 - Read the current Claude model and effort of an open session and change them for that session only, from Remote. Saved defaults stay unchanged. The change needs a terminal host that supports guarded writes; other hosts report that it is unavailable.
@@ -821,13 +825,10 @@ lists 0.44.0 as latest, so all change sets first ship together in
 
 ## 0.30.15
 
-- Legacy Graphify memory port retired (6A-S3, row 25): `./memory` keeps only the
-  capability-gated replication surface. The `H2aGraphifyMemoryPort` structural
-  contract, its `GraphifyMemoryContractEvidence` evidence carrier, the
-  shadow-adapter factory and the `GraphifyMemoryAvailability` /
-  `GraphifyMemoryShadowResult` vocabulary leave the public surface, and a
-  retirement scan over the package sources and its test tree fails on every
-  identifier that still carries a `GraphifyMemory` name.
+- Former memory port retired (6A-S3, row 25): `./memory` keeps only the
+  capability-gated replication surface. The structural port, its evidence
+  carrier, the shadow-adapter factory and their availability and result types
+  leave the public surface.
 
 ## 0.30.14
 

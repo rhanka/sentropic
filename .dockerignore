@@ -50,8 +50,8 @@ data/
 tmp/
 .tmp/
 artifacts/
-.graphify/
-graphify-out/
+.engram/
+engram-out/
 .security/sast-*
 .security/sca-*
 .security/iac-*

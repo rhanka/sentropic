@@ -2,7 +2,7 @@
 
 ## Intention
 
-Turn the strongest parts of Sentropic conductor practice, Graphify, Superpowers, GSD-style execution discipline, GitHub Spec Kit, and current AI coding-agent ecosystems into a durable, shareable method for AI-assisted development.
+Turn the strongest parts of Sentropic conductor practice, Engram, Superpowers, GSD-style execution discipline, GitHub Spec Kit, and current AI coding-agent ecosystems into a durable, shareable method for AI-assisted development.
 
 ## Product boundary
 
@@ -10,7 +10,7 @@ This branch is about developer-agent operating methods, rules, specs, skills, pl
 
 ## Benchmark families
 
-- Graphify: knowledge graph extraction, community clustering, audit reports, visual publication, traceability from raw material to conclusions.
+- Engram: knowledge graph extraction, community clustering, audit reports, visual publication, traceability from raw material to conclusions.
 - Superpowers: brainstorming, writing plans, TDD, worktrees, verification, subagent-driven development, branch finishing.
 - Sentropic conductor: `PLAN.md`, `BRANCH.md`, branch lanes, port isolation, make-only discipline, spec_vol/spec_evol, commit discipline, conductor reports.
 - GSD-style execution: small loops, explicit next actions, low ceremony, progress visibility, interruption recovery, outcome bias.
@@ -51,7 +51,7 @@ The two branches may share vocabulary, but they must not share implementation ow
 
 | Method family | Best pattern | Weak point | Sentropic adoption target |
 | --- | --- | --- | --- |
-| Graphify | Evidence graph from raw inputs to clustered insights and an audit trail. | Can become a report generator without action discipline if not tied to decisions. | Use for benchmark publication, incident taxonomy, and rule-evolution traceability. |
+| Engram | Evidence graph from raw inputs to clustered insights and an audit trail. | Can become a report generator without action discipline if not tied to decisions. | Use for benchmark publication, incident taxonomy, and rule-evolution traceability. |
 | Superpowers | Explicit skills for brainstorming, planning, TDD, worktrees, verification, subagents, and finishing. | Skill invocation can become ritual if every task forces all skills. | Convert repeated Sentropic workflows into narrow skills with trigger rules and small outputs. |
 | Sentropic conductor | Strong branch lanes, worktree isolation, port discipline, make-only execution, allowed/forbidden paths, and conductor reporting. | Too much policy is written prose rather than mechanically enforced. | Keep conductor as the repo-native control plane, then add targeted checks for repeated violations. |
 | GSD-style execution | Short loops, visible next action, low ceremony, interruption recovery, and outcome bias. | Can under-document why decisions were made if optimized too hard for speed. | Use for session cadence: small deltas, explicit blockers, and fast handoff notes. |
@@ -71,7 +71,7 @@ Best-of-breed behavior separates raw user intent from execution interpretation. 
 
 BR25 should preserve that split. The branch-specific `spec_vol` section in `BRANCH.md` can record proposed intention during study, but must not masquerade as a validated `SPEC_VOL`. For this branch, the correct output is a study recommendation and review packet, not a binding product spec.
 
-Graphify improves intention capture by retaining traceability from source statements to derived concepts. Superpowers improves it by requiring brainstorming before creative implementation. GitHub Spec Kit improves it by keeping specs close to tasks. Sentropic improves it by binding intent to branch scope and forbidden paths.
+Engram improves intention capture by retaining traceability from source statements to derived concepts. Superpowers improves it by requiring brainstorming before creative implementation. GitHub Spec Kit improves it by keeping specs close to tasks. Sentropic improves it by binding intent to branch scope and forbidden paths.
 
 Recommended durable primitive: every serious agent task should record `intent`, `non-goals`, `decision owner`, `review state`, and `evidence links`. The review state must distinguish draft, study, validated, superseded, and rejected.
 
@@ -184,7 +184,7 @@ Best-of-breed memory is layered:
 - Incident reports: evidence for changing rules.
 - Agent-local memory: personal/session preference, never source of truth.
 
-Graphify-style graphs are useful for incident memory because they preserve relationships among failures, rules, commits, branches, and corrective actions. They should complement, not replace, `PLAN.md`, `BRANCH.md`, and specs.
+Engram-style graphs are useful for incident memory because they preserve relationships among failures, rules, commits, branches, and corrective actions. They should complement, not replace, `PLAN.md`, `BRANCH.md`, and specs.
 
 ### Publication strategy
 
@@ -280,7 +280,7 @@ Reusable naming conventions:
 - Verify current GitHub Spec Kit conventions before publishing compatibility claims.
 - Verify current Codex plugin/skill packaging constraints before committing to file layout.
 - Verify Claude and Gemini command/plugin conventions before shipping cross-agent templates.
-- Explore whether Graphify output should become a default report format for incident audits or only an optional publication path.
+- Explore whether Engram output should become a default report format for incident audits or only an optional publication path.
 - Decide whether Sentropic should publish a standalone CLI or first ship repo-local make targets.
 
 ## Architecture hypothesis
@@ -307,7 +307,7 @@ The preferred sequencing is:
 - Prefer public, reusable primitives over project-specific rituals when publishing.
 - Prefer mechanical checks for repeated failures and written guidance for judgment-heavy behavior.
 - Do not add enforcement until the benchmark identifies the target behavior and rollback path.
-- Use Graphify-style evidence when comparing methods, not preference-only claims.
+- Use Engram-style evidence when comparing methods, not preference-only claims.
 
 ## Expected output
 

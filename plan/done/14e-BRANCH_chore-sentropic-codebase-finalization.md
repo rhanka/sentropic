@@ -69,7 +69,7 @@ Baseline measured on `main` 2026-05-30 and rechecked during Claude 14e recovery:
 
 - Update living docs only: `README.md`, `TODO.md`, and non-historical `TRANSITION.md` lines.
 - Keep historical evidence verbatim (`docs/uat/2026-05-28-decommission-*`, `plan/done/**`).
-- Exclude `.graphify/**` generated artifacts from manual edits; record them in the residual report.
+- Exclude `.engram/**` generated artifacts from manual edits; record them in the residual report.
 - Preserve intentional business-case references where `Top AI Ideas` means the first application built on Sentropic.
 
 ## Lot 6 - Bucket/operator residual handling

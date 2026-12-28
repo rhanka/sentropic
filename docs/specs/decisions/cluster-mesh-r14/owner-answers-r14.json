@@ -145,7 +145,7 @@
       "ownerRemarks": [
         {
           "round": "r10",
-          "text": "Graphify est la baseline mémoire."
+          "text": "Engram est la baseline mémoire."
         }
       ],
       "briefProvenance": null,
@@ -325,7 +325,7 @@
     "D18": {
       "option": "A",
       "decisionStatus": "proposed-how",
-      "note": "ce doit être une lib autonome\nelle doit pouvoir être activée :\n- en hook comme rtk pour chaque chaque cli (claude, ...)\n- éventuellement en gw (il me faut une évaluation)\n- en hook dans les workflow agentique sentropic\n\nLe dossier actuel ne présente pas assez l'architecture, ni les capacités de projection de contexte (benchmark rtk, autres, ce qu'on propose)\n\nFaut aussi être au clair avec notre lib qui fera l'équivalent grewyall mais aussi graphify (indexation code économie token) et memoire graphify (la c pour le contexte - a voir avec graphify). tout doit pas être dans cette page, mais il faut bien comprendre comment les appels seront fait pour pas faire n'importe quoi",
+      "note": "ce doit être une lib autonome\nelle doit pouvoir être activée :\n- en hook comme rtk pour chaque chaque cli (claude, ...)\n- éventuellement en gw (il me faut une évaluation)\n- en hook dans les workflow agentique sentropic\n\nLe dossier actuel ne présente pas assez l'architecture, ni les capacités de projection de contexte (benchmark rtk, autres, ce qu'on propose)\n\nFaut aussi être au clair avec notre lib qui fera l'équivalent grewyall mais aussi engram (indexation code économie token) et memoire engram (la c pour le contexte - a voir avec engram). tout doit pas être dans cette page, mais il faut bien comprendre comment les appels seront fait pour pas faire n'importe quoi",
       "ownerRemarks": [],
       "briefProvenance": null,
       "responses": [],
@@ -334,7 +334,7 @@
     "D19": {
       "option": null,
       "decisionStatus": "proposed-how",
-      "note": "c pas clair, faudrait m'explique comment font les autres (rtk, autre) et comment tu proposes de faire\npour graphify, tu sembles pas faire la différence entre le graphify memoire et le graphify code. donc je pense que ma remarque pour la décision précédente était justifiée",
+      "note": "c pas clair, faudrait m'explique comment font les autres (rtk, autre) et comment tu proposes de faire\npour engram, tu sembles pas faire la différence entre le engram memoire et le engram code. donc je pense que ma remarque pour la décision précédente était justifiée",
       "ownerRemarks": [],
       "briefProvenance": null,
       "responses": [],
@@ -361,7 +361,7 @@
     "D22": {
       "option": null,
       "decisionStatus": "proposed-how",
-      "note": "PDP PEP meme pas définis\nGreywall cité mais principes et comparaison non présentés\naucun schema\na reprendre et probablement en plus de question, bien articulé avec rtk, et graphify memoire et graphify code",
+      "note": "PDP PEP meme pas définis\nGreywall cité mais principes et comparaison non présentés\naucun schema\na reprendre et probablement en plus de question, bien articulé avec rtk, et engram memoire et engram code",
       "ownerRemarks": [],
       "briefProvenance": null,
       "responses": [],

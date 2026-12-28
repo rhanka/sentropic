@@ -82,7 +82,7 @@ function buildRegistry() {
         version: BUILD_CLI_VERSION,
         run: (argv) => runAppCli(argv),
     });
-    // Reserved federation points (stp graphify / stp h2a / stp remote) live in their own
+    // Reserved federation points (stp engram / stp h2a / stp remote) live in their own
     // repos and self-register through this same seam later — OUT of BR-42a scope.
     return registry;
 }
@@ -96,7 +96,7 @@ Key observations:
   packages. `packages/cli/src/**` (the distributed library) imports zero subcommand packages.
 - `stp app` is wired by the bin importing `@sentropic/build-cli` and calling `runAppCli` as
   the `run` function. This is the model every federated CLI follows.
-- The comment explicitly names the reserved points: `stp graphify` / `stp h2a` / `stp remote`
+- The comment explicitly names the reserved points: `stp engram` / `stp h2a` / `stp remote`
   — all cross-repo, all use the same `Subcommand` contract.
 
 ### 2.4 `packages/build-cli/src/cli.ts` — the `stp app` reference implementation
@@ -116,7 +116,7 @@ every cross-repo CLI will expose as its `run(argv)` function.
 |---|---|---|---|---|
 | `stp app` | `@sentropic/build-cli` (this repo, `packages/build-cli`) | **in-repo** | App scaffolder/builder | Shipped (BR-42a) |
 | `stp h2a` | `@sentropic/h2a` (`rhanka/h2a`) | **cross-repo** | Agent-to-agent trust/coordination | Live CLI; reserved point named in `bin/stp.mjs` |
-| `stp knowledge` | `@sentropic/graphify` → knowledge-manager (`rhanka/graphify` / BR-34) | **cross-repo** | Retrieval/index only (rename from `graphify` per gap-spec §5/B3) | Pending rename (B3 decision) |
+| `stp knowledge` | `@sentropic/engram` → knowledge-manager (`rhanka/engram` / BR-34) | **cross-repo** | Retrieval/index only (rename from `engram` per gap-spec §5/B3) | Pending rename (B3 decision) |
 | `stp remote` | `sentropic-remote` (`rhanka/remote`) | **cross-repo** | Session secrets + deploy target | Live CLI; reserved point named in `bin/stp.mjs` |
 | `stp track` | `@sentropic/track` (`rhanka/track`) | **cross-repo** | Acceptance/realization, decisions, status | Live CLI |
 | `stp design` | `@sentropic/design-system-skills` | **cross-repo** | DS lint / a11y / tokens | Live (skill `sent-tech-design`) |
@@ -431,7 +431,7 @@ change (they self-update their own packages). Reversible.
   its own CLI surface.
 - BR-42k: à-la-carte manifest, lazy-skill loading, conflict-avoidance mode (§12 gap-spec) —
   a separate lot consuming the BR-42b catalog as its substrate.
-- The `graphify` → `knowledge` rename (B3 from gap-spec §9.2) — graphify owner's decision;
+- The `engram` → `knowledge` rename (B3 from gap-spec §9.2) — engram owner's decision;
   BR-42i uses `knowledge` in the manifest but the actual package name change is cross-repo.
 
 ---
@@ -455,7 +455,7 @@ change (they self-update their own packages). Reversible.
 |---|---|---|---|---|
 | **B6** | Collision policy (Option A single-owner) + initial alias (`report`) | §4.3, §8 | coordinator | **DECIDED** (reversible) — conductor took it post-MF5 |
 | **B6-followup** | Broader verb vocabulary (`status`/`init`/`verify`/…) | §4.2, §8 | coordinator + **user** | DEFERRED — validate each alias before freeze (durable naming) |
-| **B-graphify-rename** | `stp knowledge` name depends on B3 (graphify→KM rename) | §3.1 | graphify owner | pending (cross-repo) |
+| **B-engram-rename** | `stp knowledge` name depends on B3 (engram→KM rename) | §3.1 | engram owner | pending (cross-repo) |
 | **B-harness-precondition** | `stp harness` D7 wiring needs harness package created+published first | §5 | BR-42h | pending (D7) |
 
 ---
