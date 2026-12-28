@@ -4,7 +4,7 @@ import type { Socket } from 'node:net';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { once } from 'node:events';
-import { createServer, request, type RequestListener, type IncomingMessage, type RequestOptions } from 'node:http';
+import { createServer, request, type ClientRequest, type RequestListener, type IncomingMessage, type RequestOptions } from 'node:http';
 import { randomUUID } from 'node:crypto';
 import { test, type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -109,14 +109,94 @@ for (const status of [413, 503]) test('early ' + status + ' during upload', asyn
   const { send } = await setup(t, (req, res) => {
     req.once('data', () => res.writeHead(status).end('refused'));
   });
-  const { client, response } = send({ method: 'POST', headers: { 'Content-Length': '1000000' } });
+  const { client, response } = send({ method: 'POST', headers: { 'Content-Length': '1000000', Connection: 'keep-alive' } });
   client.write('first');
   const res = await response;
   assert.equal(res.statusCode, status);
+  assert.equal(res.headers.connection, 'close');
   let body = '';
   for await (const part of res) body += part;
   assert.equal(body, 'refused');
   client.destroy();
+});
+
+for (const status of [413, 429, 503, 401]) test('late upload write preserves the worker’s ' + status, async t => {
+  const sent = Promise.withResolvers<void>();
+  let calls = 0;
+  const body = status === 503 ? '{"code":"upload_busy"}' : 'refused';
+  const { send } = await setup(t, (req, res) => {
+    calls++;
+    req.once('data', () => {
+      req.pause();
+      res.once('close', () => sent.resolve());
+      res.setHeader('Connection', 'close');
+      if (status === 503) res.setHeader('Retry-After', '5');
+      res.writeHead(status).end(body);
+    });
+  });
+  const chunked = status === 503 || status === 429;
+  const { client, response } = send({ method: 'POST', headers: chunked ? {} : { 'Content-Length': 9 } });
+  // Hold the relay's read side until its last write, after the worker has sent the reply.
+  const pause = (message: unknown) => {
+    const { request: out } = message as { request: ClientRequest };
+    if (out.method !== 'POST') return;
+    out.once('socket', socket => socket.pause());
+    out.once('finish', () => out.socket!.resume());
+  };
+  subscribe('http.client.request.created', pause);
+  t.after(() => unsubscribe('http.client.request.created', pause));
+  client.write('first');
+  await sent.promise;
+  client.end('last');
+  const res = await response;
+  let received = '';
+  for await (const part of res) received += part;
+  assert.equal(res.statusCode, status);
+  assert.equal(received, body);
+  if (status === 503) assert.equal(res.headers['retry-after'], '5');
+  assert.equal(calls, 1);
+});
+
+for (const reply of [true, false]) test('a trailing empty write after the worker closes ' +
+    (reply ? 'preserves its reply' : 'still fails without a reply'), async t => {
+  const started = Promise.withResolvers<void>();
+  const closed = Promise.withResolvers<void>();
+  const { send, get } = await setup(t, (req, res) => {
+    if (req.method === 'GET') return res.end();
+    started.resolve();
+    req.socket.once('close', () => closed.resolve());
+    req.resume().once('end', () => {
+      if (!reply) return req.socket.destroy();
+      res.writeHead(201, { Connection: 'close', Location: '/item' }).end('stored');
+    });
+  });
+  const { client, response } = send({ method: 'POST', headers: { 'Content-Length': 4 } });
+  // Hold completion of the body write so end() queues its empty buffer behind it.
+  const delayEnd = (message: unknown) => {
+    const { request: out } = message as { request: ClientRequest };
+    if (out.method !== 'POST') return;
+    out.once('socket', socket => {
+      socket.pause();
+      const write = socket._write;
+      socket._write = function (chunk, encoding, done) {
+        if (chunk.length !== 4) return write.call(this, chunk, encoding, done);
+        write.call(this, chunk, encoding, error => void closed.promise.then(() => done(error)));
+      };
+    });
+    out.once('finish', () => out.socket!.resume());
+  };
+  subscribe('http.client.request.created', delayEnd);
+  t.after(() => unsubscribe('http.client.request.created', delayEnd));
+  client.flushHeaders();
+  await started.promise;
+  client.end('data');
+  const res = await response;
+  let body = '';
+  for await (const part of res) body += part;
+  assert.equal(res.statusCode, reply ? 201 : 503);
+  assert.equal(res.headers.location, reply ? '/item' : undefined);
+  assert.equal(body, reply ? 'stored' : '');
+  assert.equal((await get()).statusCode, 200);
 });
 
 test('a stalled probe cannot delay traffic or be reached by the public path', async t => {
