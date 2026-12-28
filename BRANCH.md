@@ -56,6 +56,7 @@
 - [ ] Check real signed-in phone and full CI at integration.
 
 ## Plan / Todo (lot-based)
+- [x] Check conversation header, draft and send position across reconnects at 412, 768 and 1440 px.
 - [x] Cover capacity refusal, reopening, takeover, guide, stop replay and passkey recovery through the conversation.
 - [x] Restore visible, named invisible signs and a scroll hint on overflowing permission details without moving the decision buttons.
 - [x] Verify observation, withheld drafts, deliberate stop and fresh input during replay without exposing any grid content.
