@@ -1,6 +1,7 @@
 # Feature: Comment on published HTML in Pages
 
 ## Pages reader
+- [x] Bring the actual glyphs of phone-height cells into view for input only and exercise the full 5 MB table before idle.
 - [x] Drop the first hello, delay the real retry acknowledgement until 5.2 seconds and verify the draft opens with no failure banner.
 - [x] Prepare word segmentation when arming the tool and schedule drawing previews separately from pointer release.
 - [x] Avoid collapsing native mouse selections on very tall pages and verify a multi-word drag before the survey.
