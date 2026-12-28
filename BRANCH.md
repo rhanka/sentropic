@@ -17,7 +17,8 @@
 - [x] Exercise forged events and stale ports in the browser and tests/review-selection.test.ts.
 - [x] Compare author CSS, fetch and worker policy violations with a working no-meta control in tests/any-page-messages.test.ts.
 - [x] Verify long-page projection and reopening from the list using tests/any-page.test.ts.
-- [ ] Verify the selection pin, type checks, regression suites, captures and server handoff.
+- [x] Verify the selection pin, type checks, regression suites, captures and server handoff.
+- [x] Record 47 of 96 before and 96 of 96 after with early scripts on the two CSP fixtures and the input interceptor. Send the injection order requirement to Sentropic in the handoff.
 
 ## Inherited remote integration
 
