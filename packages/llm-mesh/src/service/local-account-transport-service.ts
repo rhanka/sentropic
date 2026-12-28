@@ -270,7 +270,7 @@ export class LocalAccountTransportService {
     }
     if (providerId !== 'claude-code') {
       const session = await provider.start(input);
-      this.enrollmentProviders.set(session.enrollmentId, providerId);
+      if (provider.pollForCompletion) this.enrollmentProviders.set(session.enrollmentId, providerId);
       return session;
     }
     const ownerScope = this.requireOwnerScope(input.ownerScope);
@@ -399,6 +399,7 @@ export class LocalAccountTransportService {
     const [targetProviderId, transportProviderId] =
       POLL_ENROLLMENT_SERVING_IDS[providerId] ?? ['openai', 'codex'];
     const res = await provider.pollForCompletion(enrollmentId);
+    this.enrollmentProviders.delete(enrollmentId);
     if (res.credential) {
       const removalBarrierRef = await this.removalBarrierForEnrollment(
         res.accountId,
@@ -1028,6 +1029,7 @@ export class LocalAccountTransportService {
   }
 
   async cancel(enrollmentId: string): Promise<void> {
+    this.enrollmentProviders.delete(enrollmentId);
     const session = this.claudeSessions.get(enrollmentId);
     if (session) clearTimeout(session.timer);
     this.claudeSessions.delete(enrollmentId);
@@ -1094,6 +1096,14 @@ export class LocalAccountTransportService {
       await this.keyring.setSecret(this.removalKey(accountId), JSON.stringify(tombstone));
     }
 
+    this.evictCachedAccount(accountId);
+    await this.keyring.deleteSecret(`sentropic-llm-mesh:${accountId}:envelope`);
+    await this.keyring.deleteSecret(`sentropic-llm-mesh:${accountId}:public`);
+    await this.keyring.deleteSecret(this.seatRecordKey(accountId));
+    return { accountId, removed: true };
+  }
+
+  private evictCachedAccount(accountId: string): void {
     this.coordinator.removeAccount(accountId);
     this.accountsMap.delete(accountId);
     this.credentialVersions.delete(accountId);
@@ -1102,10 +1112,6 @@ export class LocalAccountTransportService {
     this.museDeviceGrants.delete(accountId);
     this.persistedPublicRaw.delete(accountId);
     this.persistedEnvelopeRaw.delete(accountId);
-    await this.keyring.deleteSecret(`sentropic-llm-mesh:${accountId}:envelope`);
-    await this.keyring.deleteSecret(`sentropic-llm-mesh:${accountId}:public`);
-    await this.keyring.deleteSecret(this.seatRecordKey(accountId));
-    return { accountId, removed: true };
   }
 
   // ── Account Registration for Coordinator ──────────────────────────────
@@ -1141,15 +1147,23 @@ export class LocalAccountTransportService {
     const { accountId, ownerScopeRef, transportProviderId, targetProviderId } = input;
     const unavailable = () => new AccountTransportAcquireError('Selected account unavailable', 'no_active_account');
     if (!accountId?.trim() || !ownerScopeRef?.trim()) throw unavailable();
-    const record = await this.readPublicRecord(accountId);
+    const publicRaw = await this.keyring.getSecret(`sentropic-llm-mesh:${accountId}:public`);
+    const record = publicRaw ? this.parsePublicRecord(accountId, publicRaw) : null;
+    // Only a caller sharing this service's active renewal may join behind its no-replay fence.
+    const ownFence = record?.status === 'reauth_required' && record.account.status === 'reauth_required'
+      && this.accountsMap.get(accountId)?.status === 'active' && this.refreshInFlight.has(accountId);
     const owner = await this.readOwnerClaim(accountId);
     if (!record || owner?.ownerScopeRef !== ownerScopeRef || record.account.ownerScopeRef !== ownerScopeRef
       || record.providerId !== transportProviderId || record.account.transportProviderId !== transportProviderId
       || record.account.targetProviderId !== targetProviderId || record.account.accountId !== accountId
-      || record.status !== 'active' || record.account.status !== 'active' || await this.isPublicRecordRemoved(record)
+      || (!ownFence && (record.status !== 'active' || record.account.status !== 'active'))
+      || await this.isPublicRecordRemoved(record)
       || isExternalSeatAccount(record.account)
       || (transportProviderId === 'claude-code' && (!profileId || record.account.metadata?.enrollmentMethod !== 'browser'
         || record.account.metadata.authClientConfigVersion !== profileId))) throw unavailable();
+    // Another keyring writer may have committed a new grant since our last acquisition.
+    if (!ownFence && !this.refreshInFlight.has(accountId) && this.accountsMap.has(accountId)
+      && publicRaw !== this.persistedPublicRaw.get(accountId)) this.evictCachedAccount(accountId);
     await this.restorePersistedAccounts();
     if (profileId && this.credentialVersions.get(accountId) !== profileId) throw unavailable();
     return this.acquire(input);
@@ -1253,6 +1267,16 @@ export class LocalAccountTransportService {
   async release(acquisition: AccountTransportAcquisition): Promise<void> {
     // Q2B abort -> release reservation without recording an outcome / zero account impact
     await acquisition.release?.();
+  }
+
+  async recordDirectAuthFailure(acquisition: AccountTransportAcquisition): Promise<void> {
+    const { accountId } = acquisition.lease;
+    const account = this.accountsMap.get(accountId);
+    // A late 401 for an older credential must not invalidate its replacement.
+    if (account?.status !== 'active' || account.accessToken !== acquisition.material.accessToken
+      || this.refreshInFlight.has(accountId)) return;
+    await acquisition.recordOutcome({ status: 'auth_failed' });
+    await this.persistAccountState(account);
   }
 
   createRouteDirectory(runtime: Pick<LlmMesh, 'generate' | 'stream'>): AccountDirectoryPort {
@@ -2166,14 +2190,7 @@ export class LocalAccountTransportService {
       const ownerClaimMismatch = ownerClaim
         && ownerClaim.ownerScopeRef !== account?.ownerScopeRef;
       if (!ownerClaimMismatch && !(await this.isAccountRemoved(accountId))) continue;
-      this.coordinator.removeAccount(accountId);
-      this.accountsMap.delete(accountId);
-      this.credentialVersions.delete(accountId);
-      this.credentialIssuedAtMs.delete(accountId);
-      this.accountRemovalBarrierRefs.delete(accountId);
-      this.museDeviceGrants.delete(accountId);
-      this.persistedPublicRaw.delete(accountId);
-      this.persistedEnvelopeRaw.delete(accountId);
+      this.evictCachedAccount(accountId);
     }
     const rawIndex = await this.keyring.getSecret(LocalAccountTransportService.accountIndexKey);
     for (const accountId of this.parseAccountIndex(rawIndex)) {

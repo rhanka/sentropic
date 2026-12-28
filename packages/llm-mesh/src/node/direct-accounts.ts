@@ -32,7 +32,7 @@ function openDirectAccounts(options: DirectAccountOptions) {
     ? new ClaudeCodeEnrollmentProvider({ configResolver, fetchFn })
     : new MistralVibeEnrollmentProvider({ fetchFn });
   const service = new LocalAccountTransportService(keyring, new Map([[provider, enrollment]]), configResolver);
-  return { service, profile, fetchFn };
+  return { service, profile, fetchFn, ownerScope: ownerScope.trim() };
 }
 
 export class DirectAccountUnavailableError extends Error {
@@ -46,10 +46,10 @@ export interface DirectAccountConsent {
 
 /** One credential owner per keyring. Both providers reuse the service's persistence and acquisition. */
 export function createDirectAccounts(options: DirectAccountOptions) {
-  const { provider, ownerScope } = options;
-  const { service, profile, fetchFn } = openDirectAccounts(options);
+  const { provider } = options;
+  const { service, profile, fetchFn, ownerScope } = openDirectAccounts(options);
   const targetProviderId = profile ? 'anthropic' : 'mistral';
-  const client = profile ? new ClaudeDirectRuntimeClient({ fetch: fetchFn }) : new MistralRuntimeClient({ fetch: fetchFn });
+  const Client = profile ? ClaudeDirectRuntimeClient : MistralRuntimeClient;
   const Adapter = profile ? AnthropicAdapter : MistralAdapter;
 
   async function enroll(authorize: (consent: DirectAccountConsent) => Promise<string | void>) {
@@ -75,17 +75,23 @@ export function createDirectAccounts(options: DirectAccountOptions) {
         accountId, ownerScopeRef: ownerScope, transportProviderId: provider, targetProviderId, modelId,
       }, profile?.id).catch(() => { throw new DirectAccountUnavailableError(); });
       const { refreshToken: _private, ...auth } = lease.material;
-      return { auth, release: () => service.release(lease) };
+      // Bind the outcome to the exact lease, and count only a provider HTTP 401.
+      const client = new Client({ fetch: async (url, init) => {
+        const response = await fetchFn(url, init);
+        if (response.status === 401) await service.recordDirectAuthFailure(lease).catch(() => {});
+        return response;
+      } });
+      return { client, auth, release: () => service.release(lease) };
     };
     const bound: ProviderAdapterClient = {
       async generate(request) {
-        const { auth, release } = await acquire(request.modelId, request.signal);
+        const { client, auth, release } = await acquire(request.modelId, request.signal);
         try { return await client.generate(request, { auth }); }
         finally { await release(); }
       },
       async stream(request) {
         return (async function* () {
-          const { auth, release } = await acquire(request.modelId, request.signal);
+          const { client, auth, release } = await acquire(request.modelId, request.signal);
           try { yield* await client.stream(request, { auth }); }
           finally { await release(); }
         })();
