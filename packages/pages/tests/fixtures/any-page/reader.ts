@@ -13,8 +13,11 @@ function publication(html: string) {
   return rawFixture([{path:'index.html',mimeType:'text/html',bytes:Buffer.from(html)}]);
 }
 
-export async function serveReader(page: Page, name: string, options: { html?: string; failAgent?: boolean } = {}) {
+export async function serveReader(page: Page, name: string, options: {
+  html?: string; failAgent?: boolean; stallFirst?: 'agent' | 'selection';
+} = {}) {
   let published = publication(options.html ?? await readFile(new URL(name + '.html', import.meta.url), 'utf8'));
+  let stalled = false;
   const ctx = { scope:{tenantId:'t1',workspaceId:'w1'}, pageId, releaseId:pageId };
   const annotations: ReturnType<typeof createAnnotationRevision>[] = [];
   const threads: ReturnType<typeof createThreadStructureRevision>[] = [];
@@ -32,6 +35,11 @@ export async function serveReader(page: Page, name: string, options: { html?: st
       // script order and response headers intact, including on reload.
       if (path === '/_reader/activate') return route.fulfill({status:204});
       if (options.failAgent && path === '/_reader/agent.js') return route.abort();
+      if (!stalled && options.stallFirst && path === '/_reader/' + options.stallFirst + '.js') {
+        stalled = true;
+        // Leave this request unresolved until the frame is discarded.
+        return;
+      }
       const response = await published.get(path);
       return route.fulfill({status:response.status,headers:Object.fromEntries(response.headers),
         body:Buffer.from(await response.arrayBuffer())});
@@ -73,7 +81,7 @@ export async function serveReader(page: Page, name: string, options: { html?: st
     return response ? route.fulfill({body:Buffer.from(await response.arrayBuffer()),
       headers:Object.fromEntries(response.headers)}) : route.abort();
   });
-  await page.goto(site + '/p/' + pageId);
+  await page.goto(site + '/p/' + pageId, {waitUntil: options.stallFirst ? 'domcontentloaded' : 'load'});
   return {writes,annotations,comments,ctx,replace() {
     ctx.releaseId = 'b0000000-0000-4000-8000-000000000002';
     published = publication('<h2>Revised</h2>');
