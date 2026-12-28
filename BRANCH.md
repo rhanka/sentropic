@@ -43,6 +43,7 @@
   - [x] Record BR02-EXn with rationale, impact and rollback before expanding scope.
 
 ## Feedback Loop
+- [x] Verify that one Svelte frame enables Send after cancellation and blocks it on a new workstation question in chat-composer.test.ts.
 - [ ] Conductor to align published DS, chat-ui versions, locks and candidate digest before release. No unpublished pin.
 
 ## AI Flaky tests
