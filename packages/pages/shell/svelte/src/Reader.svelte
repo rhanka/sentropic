@@ -599,11 +599,19 @@
   // longer reads twice, with the Alert buried under the Drawer at 360 px
   // (R2-N1). A failed relist after a successful write only records the
   // listing error: the write itself must not read as failed.
-  async function writeComment(run: () => Promise<void>, kind: CommentWrite = 'post') {
+  async function writeComment(run: () => Promise<void | ReaderRow>, kind: CommentWrite = 'post') {
+    const generation = reviewGeneration;
     commentError = '';
     commentErrorSignIn = false;
     try {
-      await run();
+      const row = await run();
+      if (disposed || generation !== reviewGeneration) return;
+      if (row) {
+        lastListing++;
+        commentsAnswered();
+        comments = [...comments.filter(item=>item.id !== row.id),row];
+        return;
+      }
     } catch (cause) {
       // An edit or a delete refused because the page is out of date: show the current state before the next try.
       if ((kind === 'edit' || kind === 'delete') && cause instanceof CommentsRequestError &&
@@ -685,9 +693,14 @@
       const retained = await capture?.retained(frame);
       if (retained || loadedFrame !== frame || frameLoads !== load || !frame.isConnected || disposed) return;
     }
-    // openRelease already reset the first document. Keep a header click made
-    // while it loaded, but discard the old review on navigation or remount.
-    if (!initialDocument || stopReview) resetReview();
+    // A new document needs fresh ports. The list, rights and drafts belong
+    // to the release, which only openRelease (or revoked access) can reset.
+    if (!initialDocument || stopReview) {
+      stopReview?.();
+      stopReview = undefined;
+      anchorSource = null;
+      selectionFailed = false;
+    }
     const access = gate;
     const id = access?.artifactId ?? artifactId;
     if (disposed) return;
