@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.55.7
+
+- Keep the private details of a Claude permission request when the reader renews its lease while the request is being admitted.
+- Store consent and renewal in separate private files. Older readers and plugins keep the previous single-file behavior.
+- Remove a private preview that lands on disk while sharing stops.
+
 ## 0.55.2
 
 - Bind Remote conversation consent to the selected tool and source. Require a current matching owner for live reads of a pinned Claude conversation.
