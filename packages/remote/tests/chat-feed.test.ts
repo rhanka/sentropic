@@ -550,3 +550,30 @@ test('requires a live handle, digest and qualified revision before offering an a
   await site.say({ ...qualified, permissionResponse: undefined });
   assert.equal(feed.takes(request), false);
 });
+
+test('Claude feed replays the current reading only to its view without reducing chat', async t => {
+  const site = conversationSite();
+  const reading = { streamId: 'view:claude', sequence: 2, data: {
+    availability: 'inspect', reason: null, revision: null, expiresAtMs: null,
+    current: { model: null, level: null }, choices: [], change: { ready: false, reason: 'not-controller' },
+  } } as const;
+  site.next.bootstrap = { claude: reading, claudeReceipts: [] };
+  let changes = 0;
+  const heard: unknown[] = [];
+  const callbacks = { bootstrap: (value: unknown) => heard.push(value), reading() {}, result() {} };
+  const feed = conversationFeed({ sid: 's', fetcher: site.fetch, changed: () => { changes++; }, receipt() {} });
+  t.after(() => feed.dispose());
+  feed.open('v1');
+  await flow();
+  const before = changes;
+  const off = feed.claude.subscribe('v1', callbacks);
+  assert.deepEqual(heard, [{ claude: reading, claudeReceipts: [] }]);
+  assert.equal(changes, before);
+  off();
+  feed.claude.subscribe('foreign', callbacks);
+  site.next.bootstrap = {};
+  feed.open('v2');
+  await flow();
+  feed.claude.subscribe('v2', callbacks);
+  assert.equal(heard.length, 1);
+});

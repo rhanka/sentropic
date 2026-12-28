@@ -110,3 +110,23 @@ test('a closed selection ignores a late answer and never opens the stream', asyn
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(calls, 1);
 });
+
+test('Claude readings and receipts use a separate sequence and preserve the chat cursor', async t => {
+  const heard: unknown[] = [];
+  const readingFrame = { streamId: 'view:claude', sequence: 1, data: {
+    availability: 'inspect', reason: null, revision: null, expiresAtMs: null,
+    current: { model: null, level: null }, choices: [], change: { ready: false, reason: 'not-controller' },
+  } };
+  const result = { streamId: 'view:claude-result', sequence: 2,
+    data: { orderId: '7:00000000-0000-4000-8000-000000000001', disposition: 'refused', reason: 'busy' } };
+  const answer = await reading(t, [() => bootstrap({ claude: null, claudeReceipts: [] }), () => stream(ready +
+    frame('initial', 'session_claude', readingFrame) + frame('initial', 'claude_result', result) +
+    frame('initial', 'session_claude', readingFrame) + frame('forged', 'session_claude', { ...readingFrame, sequence: 3 }) +
+    frame('delta', 'content_delta', { streamId: 'turn', sequence: 1, data: { delta: 'ordinary' } }))], 'offline', {
+    claude: { bootstrap: value => heard.push(value), reading: value => heard.push(value), result: value => heard.push(value) },
+  });
+  assert.deepEqual(answer.calls.map(call => call.headers.get('x-remote-claude')), ['1', '1']);
+  assert.deepEqual(heard, [{ claude: null, claudeReceipts: [] }, readingFrame, result]);
+  assert.equal(answer.events.length, 1);
+  assert.equal(answer.cursor, 'delta');
+});
