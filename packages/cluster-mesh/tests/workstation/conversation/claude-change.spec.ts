@@ -668,3 +668,59 @@ it('admits a waiting launcher and three non-reading workers but blocks a reading
   expect(await check()).toBe('layout');
 });
 
+it('releases the station after an abandoned run and ignores its late continuation', async () => {
+  const started = Promise.withResolvers<void>();
+  const late = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const writeIfSeq = vi.fn();
+  let first = true;
+  let work: Promise<unknown> | undefined;
+  const frame = subscription('empty');
+  const send = vi.fn<ConstructorParameters<typeof ClaudeChange>[0]['send']>(async () => true);
+  const station = new ClaudeChange({
+    id, revision: 1, source: { pid: 42, cwd, procStart: '1', sessionId: sid, status: 'idle', transcript: null },
+    root: null, env: {}, current: () => true, check: async () => null, lookup: async () => null,
+    invalidateSiblings: vi.fn(), send,
+    port: {
+      now: () => 1, busy: () => false,
+      observe: async () => {
+        if (first) { first = false; await late.promise; }
+        return { frame, latestSeq: frame.seq, lastHumanActivityAt: null, wallNow: 1 };
+      },
+      begin: async (request, _binding, _current, run) => {
+        work = run({ snapshot: async () => ({ frame, latestSeq: frame.seq }), writeIfSeq }, () => 'control-lost');
+        started.resolve();
+        await resume.promise;
+        return { orderId: request.orderId, disposition: 'uncertain', reason: 'timeout' };
+      },
+    },
+  });
+  const pending = station.run(order, true);
+  await started.promise;
+  expect(station.active).toBe(true);
+  resume.resolve();
+  await pending;
+  expect.soft(station.active).toBe(false);
+  await station.query(true);
+  expect(send.mock.lastCall?.[0]).toMatchObject({ kind: 'state' });
+  late.resolve();
+  await work;
+  expect(writeIfSeq).not.toHaveBeenCalled();
+});
+
+
+it('returns the completed order receipt after its reading is gone', async () => {
+  const receipt = {
+    orderId: order.orderId, disposition: 'inspected', revision: id,
+    current: { model: { id, name: 'Sonnet 5.6', provider: { key: 'anthropic', name: 'Anthropic' } }, level: null },
+  } as const;
+  const send = vi.fn<ConstructorParameters<typeof ClaudeChange>[0]['send']>(async () => true);
+  const station = new ClaudeChange({
+    id, revision: 1, source: { pid: 42, cwd, procStart: '1', sessionId: sid, status: 'idle', transcript: null },
+    root: null, env: {}, current: () => true, check: async () => null, lookup: async () => null,
+    invalidateSiblings: vi.fn(), send,
+    port: { now: () => 1, busy: () => false, observe: vi.fn(), begin: async () => receipt },
+  });
+  await station.run(order, true);
+  expect(send.mock.calls).toEqual([[{ kind: 'result', receipt }]]);
+});
