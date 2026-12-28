@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-import { findClaudeSession, readRoot, sameClaudeSource, type ClaudeSession } from '../../claude-session.js';
+import { ClaudeMetadataUnreadable, findClaudeSession, readRoot, sameClaudeSource, type ClaudeSession } from '../../claude-session.js';
 import type { ClaudeTurns, TurnEvent } from '../../claude-turns.js';
 import { Follower } from '../../follower.js';
 import { screened } from '../../masking.js';
@@ -124,6 +124,7 @@ export function createClaudeAdapter(find: Lookup, inspect: typeof readRoot = rea
       let session;
       try { session = await lookup(root.pid, prior ? sessions.get(prior) ?? null : null); }
       catch (error) {
+        if (error instanceof ClaudeMetadataUnreadable) return { state: await current() ? 'ambiguous' : 'changed' };
         const reason = sourceStop(error)?.reason;
         return { state: reason === 'session-ended' ? 'ended' : reason === 'identity-changed' ? 'changed' : 'refused' };
       }

@@ -6,7 +6,7 @@
  * open, so the process table cannot name it. The link is therefore: the process
  * of the shared terminal, the record that process wrote about itself, then the
  * file of that exact session. Only a confirmed stop or refusal ends a watch
- * immediately. An inconclusive lookup returns null.
+ * immediately. A status row being rewritten is retried separately from absence.
  */
 import { readFile, stat, readlink } from 'node:fs/promises';
 import { localOrigin } from './pane-gateway.js';
@@ -52,6 +52,11 @@ export interface ClaudeSessionOptions {
 
 const SESSION_ID = /^[a-z0-9][a-z0-9-]{7,63}$/i;
 const MAX_DESCENDANTS = 64;
+const METADATA_ATTEMPTS = 3;
+
+export class ClaudeMetadataUnreadable extends Error {
+  constructor() { super('Claude session metadata temporarily unreadable'); }
+}
 
 /** A procfs race belongs to one process, not to the whole generation. */
 function processFault(error: unknown, bound: boolean): null {
@@ -111,14 +116,31 @@ async function configDir(proc: string, pid: number, env: ClaudeSessionOptions['e
 }
 
 /** Only the session's own directory is an authority. Never guess from siblings. */
-async function metadata(path: string): Promise<Record<string, unknown> | null> {
-  const file = await identifyFile(path);
-  if (!file) return null;
-  return withFile(file, async (handle, size) => {
-    if (size === 0 || size > 64 * 1024) return null;
-    const value = JSON.parse((await readRange(handle, 0, size)).toString('utf8'));
-    return value && typeof value === 'object' ? value : null;
-  });
+export async function readClaudeMetadata(path: string): Promise<Record<string, unknown> | null> {
+  for (let attempt = 0; attempt < METADATA_ATTEMPTS; attempt++) {
+    const file = await identifyFile(path);
+    if (!file) return null;
+    try {
+      const row = await withFile(file, async (handle, size, mtime) => {
+        if (size > 64 * 1024) throw new SourceStopped('access-refused');
+        if (size === 0) return null;
+        const bytes = await readRange(handle, 0, size);
+        if (bytes.length !== size) return null;
+        const after = await handle.stat({ bigint: true });
+        if (after.nlink !== 1n || Number(after.size) !== size ||
+            Number(after.mtimeMs) + Number(after.mtimeNs % 1000000n) / 1e6 !== mtime) return null;
+        const value: unknown = JSON.parse(bytes.toString('utf8'));
+        if (!value || typeof value !== 'object' || Array.isArray(value)) throw new SourceStopped('access-refused');
+        return value as Record<string, unknown>;
+      });
+      if (row) return row;
+    } catch (error) {
+      if (!(error instanceof SyntaxError) && (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    }
+  }
+  // The final open can have raced an unlink. A now-missing row is decisive.
+  if (!await identifyFile(path)) return null;
+  throw new ClaudeMetadataUnreadable();
 }
 
 type Candidate = Omit<ClaudeSession, 'transcript'> & { path: string };
@@ -135,11 +157,19 @@ async function sessionOf(pid: number, options: ClaudeSessionOptions, bound: bool
   if (!config) return null;
   const ticks = await startTicks(proc, pid, bound);
   if (!ticks || !/^\d+$/.test(ticks)) return null;
-  const record = await metadata(join(config.dir, 'sessions', `${pid}.json`)).catch(error => {
+  const record = await readClaudeMetadata(join(config.dir, 'sessions', `${pid}.json`)).catch(async error => {
+    if (error instanceof ClaudeMetadataUnreadable) {
+      const current = await startTicks(proc, pid, bound);
+      if (current === ticks) throw error;
+      if (bound) throw new SourceStopped('identity-changed');
+    }
     if (!bound) return null;
     throw error;
   });
-  if (!record) return null;
+  if (!record) {
+    if (bound) throw new SourceStopped('access-refused');
+    return null;
+  }
   if (record.pid !== pid || record.procStart !== ticks) {
     if (bound) throw new SourceStopped('identity-changed');
     return null;
@@ -183,12 +213,23 @@ export async function findClaudeSession(
     for (let seen = 0; generation.length > 0;) {
       seen += generation.length;
       if (seen > MAX_DESCENDANTS) return null;
-      const sessions = (await Promise.all(generation.map(item => sessionOf(item, options, item === prior?.pid))))
-        .filter((item): item is Candidate => item !== null);
+      const rows = await Promise.all(generation.map(item => sessionOf(item, options, item === prior?.pid).catch(error => {
+        if (error instanceof ClaudeMetadataUnreadable) return error;
+        throw error;
+      })));
+      const sessions = rows.filter((item): item is Candidate => item !== null && !(item instanceof ClaudeMetadataUnreadable));
       if (sessions.length > 1) {
         const bound = sessions.find(item => item.pid === prior?.pid);
         if (bound) await identifyFile(bound.path); // a definite refusal still wins
         return null;
+      }
+      const unreadable = rows.find(item => item instanceof ClaudeMetadataUnreadable);
+      if (unreadable) {
+        if (prior?.transcript) await identifyFile(prior.transcript.path);
+        const current = await startTicks(proc, pid, !!prior);
+        if (!current) return null;
+        if (current !== rootStart) throw new SourceStopped('identity-changed');
+        throw unreadable;
       }
       const candidate = sessions[0];
       if (candidate) {
@@ -215,6 +256,7 @@ export async function findClaudeSession(
         .catch(error => processFault(error, item === prior?.pid || (item === pid && !!prior)) ?? [])))).flat();
     }
   } catch (error) {
+    if (error instanceof ClaudeMetadataUnreadable) throw error;
     const stop = sourceStop(error);
     if (stop) throw stop;
   }
