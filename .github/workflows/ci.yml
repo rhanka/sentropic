@@ -147,7 +147,7 @@ jobs:
           mkdir -p tmp/engram-e2-bump
           printf 'base=%s\nbase-sha=%s\nmerge-base=%s\nhead=%s\n' "$BASE" "$BASE_SHA" "$MERGE_BASE" "$HEAD_SHA" | tee tmp/engram-e2-bump/context.txt
           sha256sum packages/cluster-mesh/package.json package-lock.json > tmp/engram-e2-bump/manifest-lock.sha256
-          CHANGED="$(git diff --name-only "$MERGE_BASE" "$HEAD_SHA")"
+          CHANGED="$(git diff --name-only --no-renames "$MERGE_BASE" "$HEAD_SHA")"
           FAIL=""
           for pkg_dir in packages/*/; do
             [ -d "$pkg_dir" ] || continue
@@ -193,7 +193,7 @@ jobs:
           node -e '
             const { execSync } = require("node:child_process");
             const boundaries = require("./scripts/ci/consumer-boundaries.json");
-            const files = execSync(`git diff --name-only ${process.env.MERGE_BASE} ${process.env.HEAD_SHA}`, { encoding: "utf8" }).split("\n");
+            const files = execSync(`git diff --name-only --no-renames ${process.env.MERGE_BASE} ${process.env.HEAD_SHA}`, { encoding: "utf8" }).split("\n");
             const changed = new Set(files.map((f) => (f.match(/^packages\/([^/]+)\//) || [])[1]).filter(Boolean));
             const known = new Set(boundaries.components.map((c) => c.slug));
             const missing = [...changed].filter((slug) => !known.has(slug));
