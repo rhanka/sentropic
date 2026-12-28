@@ -278,3 +278,97 @@ it('refuses a short grant and binds an exact order to one effect on its lease', 
 });
 
 
+it('binds the Claude root through terminal.open and the station query', async () => {
+  const fake = fakeClaude([user('u', 'prompt') + answer('a', 'reply') + turnEnd('end')]);
+  const lookup = vi.fn(() => findClaudeSession(fake.pid, fake));
+  const onClose = vi.fn();
+  const conversation = createConversationModule({ env: fake.env, findSession: lookup, onClose, intervalMs: 20 });
+  const qualify = vi.spyOn(profile, 'qualify').mockResolvedValue({ stamp: 'fixture', allowed: ['Sonnet 5.6'] });
+  onTestFinished(() => qualify.mockRestore());
+  const watch = vi.spyOn(conversation, 'watch');
+  const { input } = await stationControl();
+  const native = observer(input, 0, {
+    conversation,
+    catalogue: {
+      resolveOpen: async sid => ({ ok: true, sid, nativeId: 'demo', socketPath: 'fake',
+        generation: 'g', incarnation: 'i', cliHost: 'claude', pid: process.pid, startedAt: 123 }),
+      conversationAllowed: async () => true,
+      conversationHandoff: () => async send => { send(() => true); },
+    },
+  });
+  native.state.pid = process.pid;
+  Object.assign(native.client, { writeIfSeq: vi.fn() });
+  Object.assign(native.shot.state, { pid: process.pid, writeIfSeq: 1, lastHumanActivityAt: null });
+  const page = await native.page(2, 8, 8);
+  await page.result;
+  await vi.waitFor(() => expect(page.types()).toContain('term.opened'));
+  const sent: Record<string, unknown>[] = [];
+  Object.assign(page.ctx, { authorized: async () => true,
+    sendMeasured: (record: Record<string, unknown>) => { sent.push(record); return Buffer.byteLength(JSON.stringify(record)); } });
+  const query = { v: 1, s: 2, t: 'x-sx-claude', ch: 2, sid: 'session', kind: 'query' } as const;
+  native.bridge.onConversationWatch(2, query);
+  expect(watch).toHaveBeenCalledWith(expect.objectContaining({ cliHost: 'claude',
+    root: { sid: 'session', identity: '["session","g","i","rev"]', pid: process.pid, start: expect.stringMatching(/^\d+$/),
+      uid: process.getuid?.() } }), query, undefined);
+  const station = watch.mock.calls[0]?.[0].claudeChange;
+  expect(station).toBeDefined();
+  expect(await station!.observe()).toMatchObject({ latestSeq: 8 });
+  native.client.snapshot.mockResolvedValueOnce({ ...native.shot, state: { ...native.shot.state, latestSeq: 9 } });
+  expect(await station!.observe()).toBeNull();
+  native.client.snapshot.mockRejectedValueOnce(new Error('synthetic snapshot timeout'));
+  expect(await station!.observe()).toBeNull();
+  native.client.snapshot.mockResolvedValueOnce({ ...native.shot, state: { ...native.shot.state, writeIfSeq: undefined } });
+  expect(await station!.observe()).toBe('no-guard');
+
+  const frame = captured('after-reply');
+  native.shot.frame = { ...frame, seq: 8 };
+  Object.assign(native.shot.state, { cols: frame.cols, rows: frame.rows });
+  const attach = {
+    v: 1, s: 3, ch: 2, sid: 'session', t: 'x-sx-watch', producer: null, afterCliSeq: 0,
+    receivedThroughSeq: 0, receivedThroughBytes: 0, sendLimitSeq: 8, sendLimitBytes: 131072,
+  } as const;
+  expect(isSxWatch(attach)).toBe(true);
+  native.bridge.onConversationWatch(2, attach);
+  await vi.waitFor(() => expect(lookup).toHaveBeenCalled());
+  await vi.waitFor(() => expect(sent.map(record => [record.t, record.kind]),
+    JSON.stringify(onClose.mock.calls)).toContainEqual(['sx.event', 'done']));
+  native.bridge.onConversationWatch(2, { ...query, s: 3 });
+  await vi.waitFor(() => expect(sent).toContainEqual(expect.objectContaining({
+    t: 'x-sx-claude', kind: 'state', value: expect.objectContaining({ availability: 'inspect' }),
+  })), { timeout: 1500 });
+  expect(qualify).toHaveBeenCalledWith(process.pid, expect.stringMatching(/^\d+$/), expect.any(Object),
+    expect.any(Object), undefined);
+});
+
+it('uses one snapshot before entering the walk and classifies seq skew as stale', async () => {
+  const { input, order, port, state } = await stationControl();
+  const snapshot = vi.spyOn(port, 'snapshot');
+  const run = vi.fn(async () => ({ orderId: order.orderId, disposition: 'refused', reason: 'stale' } as const));
+  await input.beginChange(2, order, 'binding', () => true, run);
+  expect.soft(snapshot).toHaveBeenCalledTimes(1);
+  snapshot.mockResolvedValue({ ...state, latestSeq: 42, state, frame: { ...captured('after-reply'), seq: 41 } });
+  const skewed = { ...order, orderId: '1:00000000-0000-4000-8000-000000000002' };
+  expect(await input.beginChange(2, skewed, 'binding', () => true, run)).toMatchObject({ reason: 'stale' });
+  expect(run).toHaveBeenCalledOnce();
+});
+
+it('closes a timed-out change epoch and drops a late native validation', async () => {
+  const { input, order, port, conditional } = await stationControl();
+  const entered = Promise.withResolvers<void>();
+  const validation = Promise.withResolvers<boolean>();
+  port.validateRemoteOperation = async () => { entered.resolve(); return validation.promise; };
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+  onTestFinished(() => vi.useRealTimers());
+  const work = input.beginChange(2, order, 'binding', () => true, async guarded => {
+    await guarded.writeIfSeq(41, '/model');
+    return { orderId: order.orderId, disposition: 'refused', reason: 'stale' };
+  });
+  await entered.promise;
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(await work).toMatchObject({ disposition: 'uncertain', reason: 'timeout' });
+  expect(input.changeBusy(order.sid)).toBe(false);
+  validation.resolve(true);
+  await tick();
+  expect(port.close).toHaveBeenCalledOnce();
+  expect(conditional).not.toHaveBeenCalled();
+});
