@@ -71,6 +71,7 @@
   - [x] Reproduce thirteen additional misses with real picks on transformed labels, empty block prefixes and deferred wide paths.
   - [x] Use the original visible-content budget for native labels. Complete deferred measurements in cancellable survey slices before publishing any geometry.
   - [x] Replay the six grouped columns across 127–129 siblings. Compare the parent table path even when a stable ID shortens the cell path. Verify 999–1,001 matching paths.
+  - [x] Verify 293 original picks, including all 280 positions resolved by main. Pass 672 tests across 77 Pages files, Svelte check and 23 dense checks at each speed. The served selection tool is 12,080 bytes Brotli, up 355 bytes from 899a22c360.
   - [ ] Pass an independent review of the joined branch.
 
 ## Follow-up
