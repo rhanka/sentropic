@@ -60,6 +60,7 @@
   - [x] Record BR02-EXn with rationale, impact and rollback before expanding scope.
 
 ## Feedback Loop
+- [x] Resolve question fields and answers from the pane alias in standalone and workspace NodeNext checks. Exercise the packed question contract.
 - [x] Check the conversation heading, history across reconnects and the actual waiting sessions in Decisions. The revised browser cases still need Chromium on the release candidate.
 - [x] Keep the standalone pane examples independent of the idle catalogue and assert the reviewer's role, name and decision status.
 - [x] BR02-EX5. Keep the next theme on Remote and the current appearance on Pages. Preserve the phone drawer's destructive actions, focus return and busy states.
