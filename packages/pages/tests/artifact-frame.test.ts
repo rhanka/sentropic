@@ -1736,8 +1736,9 @@ test('saved f94acc539f comments keep their markers on a fresh reader load', asyn
   const saved = JSON.parse(await readFile(new URL('./fixtures/any-page/f94acc539f.json',import.meta.url),'utf8'));
   const missing = [];
   for (const name of Object.keys(saved)) {
-    const {html,selector,shape,key,box,main} = saved[name];
-    const published = Buffer.from('<!doctype html><head>'+readerAgentTag+'</head>'+html);
+    const {html,repeat,selector,shape,key,box,main} = saved[name];
+    const body = repeat ? html.replace('@',repeat[0].repeat(repeat[1])) : html;
+    const published = Buffer.from('<!doctype html><head>'+readerAgentTag+'</head>'+body);
     const {page} = await openCommentsProbe(t,{anchor:'sel',lifecycle:'open',selection:true,
       shapes:[shape],surfaceKey:key,published});
     await page.locator('[data-anchor-survey=settled]').waitFor({timeout:1800});
