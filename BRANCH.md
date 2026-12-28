@@ -15,6 +15,8 @@
   - [x] `spec/SPEC_EVOL_LLM_MESH_CLAUDE_SEAT.md`
   - [x] `package-lock.json`
   - [x] `api/package-lock.json`
+  - [x] `packages/cluster-mesh/tests/packaging/fixtures/selected/package.json`
+  - [x] `packages/cluster-mesh/tests/packaging/fixtures/selected/package-lock.json`
 - [x] **Forbidden Paths (must not change in this branch)**:
   - [x] `docker-compose*.yml`
   - [x] `.cursor/rules/**`
@@ -30,6 +32,7 @@
 - [x] BR77-Q2 (conductor, 2026-12-28). Publish on the compatible 0.38.x line required by llm-gateway, cluster-mesh and the release invariants. Latest 0.38.21 verified through Make.
 - [x] BR77-Q3 (owner, 2026-12-28). Extend the SDK and optional mesh probe to Mistral Vibe using its browser PKCE provider and direct runtime. Keep the historical Claude Code bridge separate.
 - [x] BR77-Q4 (implementation, 2026-12-28). The default local Docker runner denied process termination with `kill EACCES`. Both full suites passed using the existing CI container init process. No test filters, timeout increases or CI changes.
+- [x] BR77-EX1 (conductor approved, 2026-12-28). CI job 161788739945 rejected the selected consumer's frozen 0.38.21 pin against the 0.38.22 sibling. Update only that fixture's exact manifest and lock entry. Runtime dependencies and integrity checks stay unchanged. Revert both pins with a rollback to 0.38.21. Verify the sibling SHA-512 and run `test-lazy-package` with the same-commit receipts.
 
 ## AI Flaky tests
 - [x] No flaky allowance. Never increase timeouts.
@@ -76,4 +79,5 @@
   - [x] Pass `make test-llm-mesh 'ARTIFACTS_RUN=$(CM_RUN)'` (2,297 tests in 141 files), including release invariants, account enrollment and transport coverage for Claude, Vibe, Muse and Cloud Code.
   - [x] Check scope, clean test resources and verify no running branch services.
   - [x] Open draft PR #1402.
+  - [x] Match the selected consumer fixture to the llm-mesh 0.38.22 archive verified against CI (BR77-EX1).
   - [ ] Conductor monitors CI and removes BRANCH.md after UAT and CI pass.
