@@ -9,6 +9,7 @@ import { COMMENTS_CAPACITY } from '../server/comments/comments.ts';
 import { encodePin, readPin, type Point } from '../core/src/review/anchor.ts';
 import { chromium, type Browser } from 'playwright-core';
 import { readerLinkScript } from '../server/reader-links.ts';
+import { readerAgentTag } from '../server/reader-agent-payload.ts';
 import { rawCsp, readerAgentInsertion } from '../server/router.ts';
 import { createShell } from '../shell/svelte/host.ts';
 import { browserOptions } from './fixtures/static-page/browser.ts';
@@ -362,6 +363,7 @@ async function openCommentsProbe(t: TestContext, options: {
   // observe the header while the first listing is still in flight.
   delayThreadsByResourceMs?: number;
   published?: Buffer;
+  publishedType?: string;
   failAgent?: boolean;
   // Fail the comments context call, so no client is ever opened.
   contextFails?: boolean;
@@ -484,7 +486,7 @@ async function openCommentsProbe(t: TestContext, options: {
     if (origin === raw && pathname === '/_reader/agent.js') return options.failAgent
       ? route.abort() : route.fulfill({ contentType: 'text/javascript; charset=utf-8', body: agent });
     if (origin === raw && pathname === '/index.html') {
-      return route.fulfill({ contentType: 'text/html', body: options.published ??
+      return route.fulfill({ contentType: options.publishedType ?? 'text/html', body: options.published ??
       `<head></head>${options.tall ? '<div style="height:3000px">Spacer</div>' : ''}<h1 data-anchor-id="heading">Published page</h1><p>Intro paragraph</p>${options.selection ? selectionTable : ""}<script defer src="/_reader/agent.js"></script>`,
       headers: { 'Content-Security-Policy': rawCsp(site) } });
     }
@@ -1680,6 +1682,11 @@ const rewrite = `<script type="module" nonce="own">/*${filler}*/
   document.body.replaceWith(replacement);
   ${allowed}</script>`;
 const meta = (policy: string) => `<meta http-equiv="Content-Security-Policy" content="${policy}">`;
+function publishedWithReader(stored: Buffer, legacy = false) {
+  const { offset, bytes } = readerAgentInsertion(stored, readerLinkScript(site) + readerAgentTag, legacy);
+  return Buffer.concat([stored.subarray(0, offset), bytes, stored.subarray(offset)]);
+}
+
 for (const { policy, author = '', prefix = '<!doctype html><head>', suffix = '</head>', wide = false, noScript = false } of [
   { policy: "script-src 'none'" },
   { policy: "script-src 'unsafe-inline'" },
@@ -1697,8 +1704,7 @@ for (const { policy, author = '', prefix = '<!doctype html><head>', suffix = '</
     const head = prefix + meta(policy) + author + blocked + suffix;
     const html = noScript ? (head + '<!--').padEnd(860_000 - body.length - 3, 'x') + '-->' + body : head + body;
     const stored = wide ? Buffer.from('\ufeff' + html, 'utf16le') : Buffer.from(html);
-    const { offset, bytes } = readerAgentInsertion(stored);
-    const published = Buffer.concat([stored.subarray(0, offset), bytes, stored.subarray(offset)]);
+    const published = publishedWithReader(stored);
     const { page } = await openCommentsProbe(t, { anchor: 'aid', lifecycle: 'open', selection: true, openThreads: 0, published });
     const { annotations, threads, comments } = await recordComments(page);
     let refused = false;
@@ -1742,6 +1748,96 @@ for (const { policy, author = '', prefix = '<!doctype html><head>', suffix = '</
     await page.getByText('Check this heading', { exact: true }).first().waitFor();
   });
 }
+
+const earlyAuthor = `document.documentElement.dataset.readerBeforeBody =
+  String(document.body === null && typeof StReviewAgent === 'object' &&
+    [...document.querySelectorAll('script[src^="/_reader/"]')].map(script =>
+      [script.getAttribute('src'), script.defer, script.async].join(':')).join(',') ===
+    '/_reader/agent.js:false:false,/_reader/selection.js:false:false');`;
+
+for (const { name, head, heading, encoding, legacy = false } of [
+  { name: 'a page without an author policy', head: `<!doctype html><head><script>${earlyAuthor}</script>`,
+    heading: 'Published page', encoding: 'UTF-8' },
+  { name: 'the ISO-2022-JP legacy fallback',
+    head: `<!doctype html><!--\x1b$B--><head><meta charset="iso-2022-jp">${meta("script-src 'none'")}<!--\x1b(B-->`,
+    heading: 'Published page', encoding: 'ISO-2022-JP', legacy: true },
+  { name: 'the legacy noscript charset fallback',
+    head: `<!doctype html><head><noscript><meta charset="windows-1252" data-x=">${'a'.repeat(350)}"></noscript>`,
+    heading: 'Café', encoding: 'windows-1252', legacy: true },
+]) {
+  test(`opens block and rectangle comments on ${name}`, async t => {
+    const stored = Buffer.from(head + `</head><h1>${heading}</h1>`, 'latin1');
+    const published = publishedWithReader(stored, legacy);
+    if (legacy) assert.equal(published.indexOf('<script>'), head.length);
+    const { page } = await openCommentsProbe(t, {
+      anchor: 'aid', lifecycle: 'open', selection: true, openThreads: 0,
+      published, publishedType: legacy ? 'text/html' : 'text/html; charset=utf-8',
+    });
+    const { annotations, threads, comments } = await recordComments(page);
+    await page.reload();
+    const frame = page.frameLocator('.published-page');
+    const target = frame.getByRole('heading', { name: heading });
+    assert.equal(await target.evaluate(element => element.ownerDocument.characterSet), encoding);
+    if (!legacy) assert.equal(await frame.locator('html').getAttribute('data-reader-before-body'), 'true');
+    await addFromBar(page);
+    const dialog = page.getByRole('dialog', { name: 'Nouveau commentaire' });
+    await target.click();
+    const draft = dialog.getByRole('textbox');
+    await draft.waitFor();
+    await dialog.getByRole('button', { name: 'Annuler' }).click();
+    await page.getByRole('button', { name: 'Rectangle' }).click();
+    await frame.locator('html > canvas').waitFor();
+    const box = await target.boundingBox();
+    assert.ok(box);
+    await page.mouse.move(box.x + 2, box.y + 2);
+    await page.mouse.down();
+    await page.mouse.move(box.x + 100, box.y + box.height - 2, { steps: 4 });
+    await page.mouse.up();
+    await draft.fill('Check this rectangle');
+    await draft.press('Control+Enter');
+    const pin = page.locator('button.st-review-pin');
+    await pin.waitFor();
+    assert.deepEqual([annotations.length, threads.length, comments.length], [1, 1, 1]);
+    assert.equal(comments[0].body.text, 'Check this rectangle');
+    await page.reload();
+    await pin.click();
+    await page.getByText('Check this rectangle', { exact: true }).first().waitFor();
+  });
+}
+
+test('the reader scripts execute before the first author window capture handlers', async t => {
+  const stored = Buffer.from(`<!doctype html><head><script>${earlyAuthor}
+    window.cancelGestures = true;
+    for (const type of ['pointerdown', 'pointerup', 'click']) {
+      window.addEventListener(type, event => {
+        if (!window.cancelGestures) return;
+        document.documentElement.setAttribute('data-cancelled-' + event.type, 'yes');
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      }, true);
+    }
+  </script></head><h1>Published page</h1>`);
+  const { page } = await openCommentsProbe(t, {
+    anchor: 'aid', lifecycle: 'open', selection: true, openThreads: 0, published: publishedWithReader(stored),
+  });
+  const frame = page.frameLocator('.published-page');
+  const html = frame.locator('html');
+  const target = frame.getByRole('heading', { name: 'Published page' });
+  const draft = page.getByRole('dialog', { name: 'Nouveau commentaire' }).getByRole('textbox');
+  assert.equal(await html.getAttribute('data-reader-before-body'), 'true');
+  await addFromBar(page);
+  await target.click();
+  const cancelled = await html.getAttribute('data-cancelled-click');
+  if (cancelled) {
+    assert.equal(await html.getAttribute('data-cancelled-pointerdown'), 'yes');
+    assert.equal(await html.getAttribute('data-cancelled-pointerup'), 'yes');
+    assert.equal(await draft.count(), 0);
+    t.diagnostic('The pinned companion registers capture on arm, so the author handler still cancels the gesture.');
+    await html.evaluate(() => Reflect.set(window, 'cancelGestures', false));
+    await target.click();
+  }
+  await draft.waitFor();
+});
 
 // Set PAGES_ROLLBACK_ROOT to a built, unmodified apps/pages at sentropic-apps
 // 21fef8969c (#145 + #146). Ordinary runs exercise the same round trip locally.
