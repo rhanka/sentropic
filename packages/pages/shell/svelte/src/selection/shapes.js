@@ -66,13 +66,14 @@ function touchesText(points,{node,box},check){
     return (Math.min(...values)+Math.max(...values))/2
   }
   const x=middle(0)+origin.left-box.left, y=middle(1)+origin.top-box.top
-  function visit(element){
+  function visit(element,depth=1){
+    if(depth>256) throw new RangeError('Drawing depth')
     check()
     const style=styleOf(element)
     if(element.hidden || style.display==='none' || style.visibility!=='visible') return false
     for(const child of (element.shadowRoot||element).childNodes){
       check()
-      if(child.nodeType===1 && visit(child)) return true
+      if(child.nodeType===1 && visit(child,depth+1)) return true
       if(child.nodeType!==3) continue
       for(const word of localWords(child,x,y)){
         check()

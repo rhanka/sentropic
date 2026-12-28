@@ -20,7 +20,8 @@ export function preview(view,points,asCanvas=false){
   ctx.translate(-left,-top)
   const range=createRange(doc)
   const deadline=now()+24
-  function paint(node){
+  function paint(node,depth=1){
+    if(depth>256) throw new RangeError('Preview depth')
     if(now()>deadline) throw new RangeError('Preview budget')
     const box=boxOf(node,view.origin),style=styleOf(node)
     if(box.left+box.width<left || box.left>left+width || box.top+box.height<top || box.top>top+height ||
@@ -46,7 +47,7 @@ export function preview(view,points,asCanvas=false){
       return
     }
     for(const child of (node.shadowRoot||node).childNodes){
-      if(child.nodeType===1) paint(child)
+      if(child.nodeType===1) paint(child,depth+1)
       if(child.nodeType!==3) continue
       ctx.font=style.fontWeight+' '+style.fontSize+' '+style.fontFamily
       ctx.textBaseline='middle'
