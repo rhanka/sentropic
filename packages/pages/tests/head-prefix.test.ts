@@ -6,13 +6,13 @@ import { MAX_PREFIX, parseHeadPrefix } from '../server/head-prefix.ts';
 import { readerLinkScript } from '../server/reader-links.ts';
 import { readerAgentInsertion } from '../server/router.ts';
 import { insertedBody } from '../server/stream.ts';
-const tag = '<script defer src="/_reader/agent.js"></script><script defer src="/_reader/selection.js"></script>';
+const tag = '<script src="/_reader/agent.js"></script><script src="/_reader/selection.js"></script>';
 function injectReaderAgent(bytes: Buffer) {
   const { offset, bytes: unit } = readerAgentInsertion(bytes);
   return Buffer.concat([bytes.subarray(0, offset), unit, bytes.subarray(offset)]);
 }
-// Verbatim pre-fix injectReaderAgent, for full-parse offset equivalence.
-function injectOld(bytes: Buffer) {
+// Find the opening tags with a full parse to compare against bounded insertion.
+function injectFullParse(bytes: Buffer) {
   const prefix = bytes.subarray(0, 3).toString('hex');
   const utf16 = prefix.startsWith('fffe') ? 'utf-16le' : prefix.startsWith('feff') ? 'utf-16be' : undefined;
   const bom = utf16 ? 2 : prefix === 'efbbbf' ? 3 : 0;
@@ -21,14 +21,13 @@ function injectOld(bytes: Buffer) {
   const root = childNodes.filter(defaultTreeAdapter.isElementNode).find((n) => n.tagName === 'html');
   const head = root?.childNodes.filter(defaultTreeAdapter.isElementNode).find((n) => n.tagName === 'head');
   const doctype = childNodes.find(defaultTreeAdapter.isDocumentTypeNode);
-  const position = head?.sourceCodeLocation?.endTag?.startOffset ?? head?.sourceCodeLocation?.startTag?.endOffset ??
+  const position = head?.sourceCodeLocation?.startTag?.endOffset ??
     root?.sourceCodeLocation?.startTag?.endOffset ?? doctype?.sourceCodeLocation?.endOffset ?? 0;
   const offset = bom + position * (utf16 ? 2 : 1);
   const unit = Buffer.from(tag, utf16 ? 'utf16le' : 'ascii'); if (utf16 === 'utf-16be') unit.swap16();
   return Buffer.concat([bytes.subarray(0, offset), unit, bytes.subarray(offset)]);
 }
 const policy = '<meta http-equiv="Content-Security-Policy" content="script-src \'nonce-own\'">';
-// A head without an author policy keeps the position of the full parse.
 // Edge corpus: fake </head>/<body> in scripts, styles, titles, comments, attributes; implicit heads; templates.
 const corpus = [
   '<!doctype html><head><title>t</title></head><body>x</body>', '<head><script>const t="</head>";</script></head><p>x', '<head><!-- </head> --></head><p>x',
@@ -58,7 +57,7 @@ const corpus = [
   '<head><meta http-equiv="Content-Security-Policy-Report-Only" content="default-src \'none\'"></head>',
   `<head><title>t</title></head><body>${policy}`,
 ];
-// 64 KiB fallback expectations: the head goes on beyond the window, so the full parse is not followed.
+// A head or comment may extend beyond the 64 KiB window.
 // Each page is given as what precedes the tag and what follows it.
 const long = `<script>/*${'x'.repeat(70_000)}*/</script>`;
 const fallback = [
@@ -75,9 +74,9 @@ const encoded = (s: string, e: 'utf-8' | 'utf-16le' | 'utf-16be') => {
 };
 
 test('injection bytes match the full-parse result on every corpus case and encoding', () => {
-  for (const source of corpus) assert.deepEqual(injectReaderAgent(Buffer.from(source, 'latin1')), injectOld(Buffer.from(source, 'latin1')), source);
+  for (const source of corpus) assert.deepEqual(injectReaderAgent(Buffer.from(source, 'latin1')), injectFullParse(Buffer.from(source, 'latin1')), source);
   for (const e of ['utf-8', 'utf-16le', 'utf-16be'] as const) {
-    for (const source of [corpus[0], corpus[1], corpus[6], corpus[12]]) assert.deepEqual(injectReaderAgent(encoded(source, e)), injectOld(encoded(source, e)), `${e} ${source}`);
+    for (const source of [corpus[0], corpus[1], corpus[6], corpus[12]]) assert.deepEqual(injectReaderAgent(encoded(source, e)), injectFullParse(encoded(source, e)), `${e} ${source}`);
   }
 });
 
@@ -106,9 +105,42 @@ test('an incomplete doctype puts the scripts immediately after the BOM', () => {
   assert.equal(readerAgentInsertion(Buffer.from('<!doctype html')).offset, 0);
 });
 
-test('a CSP meta without content leaves the scripts at the end of the head', () => {
+test('legacy pages keep the end of the head when their encoding could hide or lose the scripts', () => {
+  const start = '<!doctype html><head>';
+  const scripts = readerLinkScript('https://pages.sent-tech.ca') + tag;
+  const quoted = `<meta charset="windows-1252" data-x=">${'a'.repeat(260)}">`;
+  assert.ok(start.length + policy.length + '<noscript>'.length + quoted.length + scripts.length > 1024);
+  const cases = [
+    ['<!doctype html><!--\x1b$B--><head>', `<meta charset="iso-2022-jp">${policy}<!--\x1b(B-->`],
+    [start, `${policy}<noscript>${quoted}</noscript>`],
+    [start, '<title>charset=utf-8></title>'],
+    [start, "<meta charset=utf-8'>"],
+    [start, '<meta data-x="<meta charset=utf-8>" data-tail="' + 'a'.repeat(350) + '">'],
+    [start, '<noscript><meta charset=utf-8 ' + 'data-x=1 '.repeat(120) + '></noscript>'],
+    [start, '<!--' + ' '.repeat(1024) + '\x1b-->'],
+  ];
+  for (const [before, head] of cases) {
+    const page = Buffer.from(before + head + '</head><body>x', 'latin1');
+    const insertion = readerAgentInsertion(page, scripts, true);
+    assert.equal(insertion.offset, (before + head).length, head.slice(0, 100));
+    assert.equal(insertion.bytes.toString(), scripts);
+    assert.equal(readerAgentInsertion(page, scripts).offset, before.length);
+    assert.equal(readerAgentInsertion(encoded(before + head + '</head><body>x', 'utf-8'), scripts, true).offset, before.length + 3);
+  }
+  for (const meta of ['<meta charset="utf-8">', '<meta http-equiv="Content-Type" content="text/html; charset=utf-8" />',
+    '<meta content="text/html; charset=utf-8" http-equiv="Content-Type">', '<meta charset=utf-8 data-x=">">']) {
+    const before = start.padEnd(1024 - scripts.length - meta.length);
+    const head = before + meta + policy;
+    assert.equal(readerAgentInsertion(Buffer.from(head + '</head><body>x'), scripts, true).offset, start.length);
+    assert.equal(readerAgentInsertion(Buffer.from(' ' + head + '</head><body>x'), scripts, true).offset, head.length + 1);
+  }
+  const beforeLongHead = start + '<!--\x1b-->' + policy;
+  assert.equal(readerAgentInsertion(Buffer.from(beforeLongHead + long + '</head><body>x'), scripts, true).offset, beforeLongHead.length);
+});
+
+test('a CSP meta without content follows the scripts', () => {
   const before = '<!doctype html><head><meta http-equiv="Content-Security-Policy"><title>Café</title>';
-  assert.deepEqual(injectReaderAgent(Buffer.from(before + '</head>')), Buffer.from(before + tag + '</head>'));
+  assert.deepEqual(injectReaderAgent(Buffer.from(before + '</head>')), Buffer.from(before.replace('<head>', '<head>' + tag) + '</head>'));
 });
 
 test('the first real head policy follows the scripts without changing any original bytes, attributes or document mode', () => {
@@ -193,17 +225,17 @@ test('a page received in any chunks gets the bytes of the page read whole', asyn
   for (const e of ['utf-8', 'utf-16le', 'utf-16be'] as const) {
     for (let shift = 0; shift < 4; shift++) {
       const bytes = encoded(`<head><title>${'x'.repeat(shift)}</title></head>${'\u{1f600}'.repeat(20_000)}`, e);
-      assert.deepEqual(await cut(bytes, 64 * 1024), injectOld(bytes), `${e} ${shift}`);
+      assert.deepEqual(await cut(bytes, 64 * 1024), injectFullParse(bytes), `${e} ${shift}`);
     }
   }
 });
 
-test('a head that ends with the window gets the tag at its end; one unit longer, right after its start', () => {
+test('the scripts follow the opening head whether it ends inside or outside the window', () => {
   for (const e of ['utf-8', 'utf-16le', 'utf-16be'] as const) {
     const wide = e === 'utf-8' ? 1 : 2;
     const units = (MAX_PREFIX - (e === 'utf-8' ? 3 : 2)) / wide;
     const page = (extra: number) => encoded(`<head><!--${'x'.repeat(units - '<head><!----></head>'.length + extra)}--></head><p>y</p>`, e);
-    assert.deepEqual(injectReaderAgent(page(0)), injectOld(page(0)), e);
+    assert.deepEqual(injectReaderAgent(page(0)), injectFullParse(page(0)), e);
     const { offset } = readerAgentInsertion(page(1));
     assert.equal(offset, MAX_PREFIX - units * wide + '<head>'.length * wide, e);
   }
@@ -228,7 +260,7 @@ test('publishedIcon finds the head icon without parsing the large body', async (
 
 test('consecutive scripts and styles in head terminate and match the full parse', { timeout: 10_000 }, () => {
   const source = `<head>${'<script>a</script><style>b</style>'.repeat(1024)}</head><p>x</p>`;
-  assert.deepEqual(injectReaderAgent(Buffer.from(source, 'latin1')), injectOld(Buffer.from(source, 'latin1')));
+  assert.deepEqual(injectReaderAgent(Buffer.from(source, 'latin1')), injectFullParse(Buffer.from(source, 'latin1')));
 });
 
 test('a head that closes beyond the window uses the defined prefix fallback', { timeout: 30_000 }, () => {
