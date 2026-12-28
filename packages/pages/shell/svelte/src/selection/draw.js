@@ -1,4 +1,4 @@
-import {snapshot} from './blocks.js'
+import {areaView} from './local.js'
 import {corners} from './shapes.js'
 
 export function draw(kind,listen,point,stop,send,signal,pickArea) {
@@ -46,11 +46,13 @@ export function draw(kind,listen,point,stop,send,signal,pickArea) {
     if (!stroke || event.pointerId !== pointer) return
     stop(event)
     stroke.push(point(event))
-    const view = snapshot(document.body)
     const count = Math.min(stroke.length,24)
     const sampled = Array.from({length:count},(_,i)=>stroke[Math.round(i*(stroke.length-1)/(count-1))])
     stroke = null
-    const points = corners(sampled,kind).map(([x,y])=>[x-view.origin.left,y-view.origin.top])
-    pickArea(view,points)
+    const points = corners(sampled,kind)
+    surface.style.setProperty('pointer-events','none','important')
+    const view = areaView(points)
+    surface.style.setProperty('pointer-events','auto','important')
+    pickArea(view,points.map(([x,y])=>[x-view.origin.left,y-view.origin.top]))
   })
 }

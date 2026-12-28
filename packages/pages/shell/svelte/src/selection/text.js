@@ -3,21 +3,13 @@ export function blockOf(article,node){
   return node?.nodeType===1 ? node : null
 }
 
-function offset(block,node,index){
-  const range = block.ownerDocument.createRange()
-  range.selectNodeContents(block)
-  range.setEnd(node,index)
-  return range.toString().length
-}
-
 export function selectedText(article){
   const selection=article.ownerDocument.getSelection()
   if(!selection.rangeCount || selection.isCollapsed) return
   const range=selection.getRangeAt(0)
   const a=blockOf(article,range.startContainer), b=blockOf(article,range.endContainer)
   if(!a || !b || !range.toString().trim()) return
-  return {block:a.id, last:b.id, quote:range.toString(),
-    start:offset(a,range.startContainer,range.startOffset),end:offset(b,range.endContainer,range.endOffset)}
+  return {quote:range.toString()}
 }
 
 // A tap in Text mode starts a real browser selection, adjustable with touch handles.
@@ -30,13 +22,14 @@ export function selectWord(node,event,locale){
   const text=caret?.offsetNode??caret?.startContainer
   if(!text || text.nodeType!==3 || !node.contains(text)) return
   const offset=caret.offset??caret.startOffset
-  const words=new Intl.Segmenter(locale,{granularity:'word'}).segment(text.data)
-  const word=words.containing(offset)
-  const hit=word?.isWordLike?word:words.containing(offset-1)
+  const base=Math.max(0,offset-1024)
+  const words=new Intl.Segmenter(locale,{granularity:'word'}).segment(text.substringData(base,2048))
+  const word=words.containing(offset-base)
+  const hit=word?.isWordLike?word:words.containing(offset-base-1)
   if(!hit?.isWordLike) return
   const range=document.createRange()
-  range.setStart(text,hit.index)
-  range.setEnd(text,hit.index+hit.segment.length)
+  range.setStart(text,base+hit.index)
+  range.setEnd(text,base+hit.index+hit.segment.length)
   const selection=document.getSelection()
   selection.removeAllRanges()
   selection.addRange(range)
