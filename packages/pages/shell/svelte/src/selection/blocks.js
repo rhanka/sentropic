@@ -290,6 +290,16 @@ export function descriptor({id,role,text,path,table}){
   return {id,role,text,path,table}
 }
 
+export function brief(item) {
+  const ref = descriptor(item)
+  ref.text = ref.text.slice(0, 256)
+  if (ref.table) {
+    ref.table = { ...ref.table }
+    for (const key of ['columnHeader','rowHeader','columnKey','rowKey']) ref.table[key] = ref.table[key].slice(0,160)
+  }
+  return ref
+}
+
 export function matcher(saved){
   const structural=structuralPath(saved.path)
   return item=>{

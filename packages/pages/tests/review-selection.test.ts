@@ -261,7 +261,7 @@ test('idle survey paths count hidden siblings without walking backwards for each
   const root = {getBoundingClientRect:()=>box};
   const ownerDocument = {createTreeWalker:()=>({nextNode:()=>null}),defaultView:{getComputedStyle:()=>({visibility:'visible'})}};
   const children = ['p','div','p','p'].map((localName,index)=>({
-    nodeType:1, localName, parentElement:root, parentNode:root, hidden:index<2,ownerDocument,
+    nodeType:1, localName, id:'', parentElement:root, parentNode:root, hidden:index<2,ownerDocument,
     children:[], getBoundingClientRect:()=>box, getAttribute:()=>null, closest:()=>null, innerText:'Paragraph',
     get previousElementSibling(): never { throw new Error('Repeated sibling scan'); },
   }));
