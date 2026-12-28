@@ -413,10 +413,14 @@ test('after a failed listing following an edit, a new comment asks again and the
   page.setDefaultTimeout(1800);
   await page.addInitScript(()=>{
     if (window !== top) return;
-    const send = window.fetch, state = Object.assign(window,{refuse:false});
-    window.fetch = (input,init) => state.refuse && String(input).includes('/threads/by-resource')
-      ? Promise.resolve(Response.json({code:'comments_unavailable'},{status:503}))
-      : send(input,init);
+    const send = window.fetch, state = Object.assign(window,{refuse:false,lists:0});
+    window.fetch = (input,init) => {
+      if (state.refuse && String(input).includes('/threads/by-resource')) {
+        state.lists++;
+        return Promise.resolve(Response.json({code:'comments_unavailable'},{status:503}));
+      }
+      return send(input,init);
+    };
   });
   const store = await serveReader(page,'fragment');
   await page.getByRole('button',{name:/^Commentaires, 0/}).waitFor();
@@ -434,9 +438,141 @@ test('after a failed listing following an edit, a new comment asks again and the
   await page.getByRole('textbox',{name:'Modifier le commentaire'}).fill('First edited');
   await page.getByRole('button',{name:'Enregistrer',exact:true}).click();
   await page.getByRole('button',{name:'Réessayer'}).waitFor();
+  assert.equal(await page.evaluate(() => (window as unknown as {lists:number}).lists),1);
   await page.locator('.reply textarea').fill('Second kept');
   await page.getByRole('button',{name:'Répondre',exact:true}).click();
   await page.getByRole('button',{name:'Réessayer'}).waitFor();
   await page.getByText('Second kept',{exact:true}).waitFor();
+  for (let i=0;i<40;i++) {
+    if (await page.evaluate(() => (window as unknown as {lists:number}).lists) >= 2) break;
+    await page.waitForTimeout(25);
+  }
+  assert.ok(await page.evaluate(() => (window as unknown as {lists:number}).lists) >= 2,
+    'the reply asked for a new listing instead of trusting its receipt');
   assert.equal(store.writes.length,5);
 });
+
+async function postBlockNote(page: import('playwright-core').Page, text: string) {
+  const draft = page.locator('.review-draft');
+  await draft.getByRole('textbox').fill(text);
+  await draft.getByRole('button',{name:'Publier',exact:true}).click();
+  await page.locator('.summary').filter({hasText:text}).waitFor();
+}
+
+test('a reply draft survives tapping another block and returns to its thread', async t => {
+  const browser = await chromium.launch(await browserOptions(t));
+  t.after(()=>browser.close());
+  const page = await browser.newPage({viewport:{width:1440,height:900}});
+  page.setDefaultTimeout(1800);
+  const store = await serveReader(page,'fragment');
+  const frame = page.frameLocator('.published-page');
+  await page.getByRole('button',{name:/^Commentaires, 0/}).waitFor();
+  await page.getByRole('button',{name:/^Commentaires/}).click();
+  await page.locator('.review-tools [aria-pressed=true]').waitFor();
+  await frame.locator('p').first().click();
+  await postBlockNote(page,'First note');
+  await page.locator('.summary').filter({hasText:'First note'}).click();
+  const reply = page.locator('.reply textarea');
+  await reply.fill('Unsent reply about the water level.');
+  await frame.getByText('Field notes').click();
+  const draft = page.locator('.review-draft');
+  await draft.waitFor();
+  assert.equal(await draft.getByRole('textbox').inputValue(),'');
+  await draft.getByRole('button',{name:'Fermer',exact:true}).click();
+  await page.locator('.summary').filter({hasText:'First note'}).click();
+  assert.equal(await page.locator('.reply textarea').inputValue(),'Unsent reply about the water level.');
+  assert.equal(store.writes.length,3);
+});
+
+test('a reply draft survives tapping another pin and returns to its thread', async t => {
+  const browser = await chromium.launch(await browserOptions(t));
+  t.after(()=>browser.close());
+  const page = await browser.newPage({viewport:{width:1440,height:900}});
+  page.setDefaultTimeout(1800);
+  const store = await serveReader(page,'fragment');
+  const frame = page.frameLocator('.published-page');
+  await page.getByRole('button',{name:/^Commentaires, 0/}).waitFor();
+  await page.getByRole('button',{name:/^Commentaires/}).click();
+  await page.locator('.review-tools [aria-pressed=true]').waitFor();
+  await frame.locator('p').first().click();
+  await postBlockNote(page,'Note one');
+  await frame.getByText('Field notes').click();
+  await postBlockNote(page,'Note two');
+  assert.equal(store.writes.length,6);
+  const pins = page.locator('button.st-review-pin');
+  await pins.nth(1).waitFor();
+  await page.locator('.summary').filter({hasText:'Note one'}).click();
+  await page.locator('.reply textarea').fill('Draft for one');
+  await pins.nth(1).evaluate((el: HTMLElement)=>el.click());
+  assert.equal(await page.locator('.reply textarea').inputValue(),'');
+  await page.getByRole('button',{name:'Tous les fils'}).click();
+  await page.locator('.summary').filter({hasText:'Note one'}).click();
+  assert.equal(await page.locator('.reply textarea').inputValue(),'Draft for one');
+  assert.equal(store.writes.length,6);
+});
+
+test('a reply draft stays in its field across a republication', async t => {
+  const browser = await chromium.launch(await browserOptions(t));
+  t.after(()=>browser.close());
+  const page = await browser.newPage({viewport:{width:1440,height:900}});
+  page.setDefaultTimeout(1800);
+  await page.clock.install();
+  const store = await serveReader(page,'fragment');
+  const frame = page.frameLocator('.published-page');
+  await page.getByRole('button',{name:/^Commentaires, 0/}).waitFor();
+  await page.getByRole('button',{name:/^Commentaires/}).click();
+  await page.locator('.review-tools [aria-pressed=true]').waitFor();
+  await frame.locator('p').first().click();
+  await postBlockNote(page,'First note');
+  await page.locator('.summary').filter({hasText:'First note'}).click();
+  const reply = page.locator('.reply textarea');
+  await reply.click();
+  await reply.fill('Written before republication');
+  store.replace('<h1>Field notes</h1><p>Morning observations</p>');
+  await page.clock.fastForward(40_000);
+  await page.locator('main[data-reader-state="reading-2"]').waitFor();
+  await page.locator('.st-review-panel').waitFor();
+  for (let i=0;i<30;i++) {
+    if (await reply.inputValue().catch(()=>'') === 'Written before republication') break;
+    await page.clock.fastForward(500);
+  }
+  assert.equal(await reply.inputValue(),'Written before republication');
+  assert.ok(await reply.evaluate((el: HTMLTextAreaElement)=>el===document.activeElement),
+    'the reply field kept the focus');
+  await page.getByRole('button',{name:'Répondre',exact:true}).click();
+  await page.getByText('Written before republication',{exact:true}).waitFor();
+  assert.equal(store.writes.length,4);
+});
+
+test('a block draft reopens on its block after a republication', async t => {
+  const browser = await chromium.launch(await browserOptions(t));
+  t.after(()=>browser.close());
+  const page = await browser.newPage({viewport:{width:1440,height:900}});
+  page.setDefaultTimeout(1800);
+  await page.clock.install();
+  const store = await serveReader(page,'fragment');
+  await page.getByRole('button',{name:/^Commentaires, 0/}).waitFor();
+  await page.getByRole('button',{name:/^Commentaires/}).click();
+  await page.locator('.review-tools [aria-pressed=true]').waitFor();
+  await page.frameLocator('.published-page').locator('p').first().click();
+  const box = page.locator('.review-draft textarea');
+  await box.click();
+  await box.fill('Block draft before republication');
+  store.replace('<h1>Field notes</h1><p>Morning observations</p>');
+  await page.clock.fastForward(40_000);
+  await page.locator('main[data-reader-state="reading-2"]').waitFor();
+  await page.locator('.review-draft').waitFor();
+  for (let i=0;i<30;i++) {
+    if (await box.inputValue().catch(()=>'') === 'Block draft before republication') break;
+    await page.clock.fastForward(500);
+  }
+  assert.equal(await box.inputValue(),'Block draft before republication');
+  assert.ok(await box.evaluate((el: HTMLTextAreaElement)=>el===document.activeElement),
+    'the block draft kept the focus');
+  await page.getByRole('button',{name:'Publier',exact:true}).click();
+  await page.locator('.summary').filter({hasText:'Block draft before republication'}).waitFor();
+  assert.equal(store.writes.length,3);
+  const {anchor} = store.annotations[0].visualAnchors[0];
+  assert.equal(decodeAnchor(anchor.surfaceKey)?.v, store.ctx.releaseId);
+});
+

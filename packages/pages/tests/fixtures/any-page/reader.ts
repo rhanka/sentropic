@@ -82,8 +82,8 @@ export async function serveReader(page: Page, name: string, options: {
       headers:Object.fromEntries(response.headers)}) : route.abort();
   });
   await page.goto(site + '/p/' + pageId, {waitUntil: options.stallFirst ? 'domcontentloaded' : 'load'});
-  return {writes,annotations,comments,ctx,replace() {
+  return {writes,annotations,comments,ctx,replace(html = '<h2>Revised</h2>') {
     ctx.releaseId = 'b0000000-0000-4000-8000-000000000002';
-    published = publication('<h2>Revised</h2>');
+    published = publication(html);
   }};
 }
