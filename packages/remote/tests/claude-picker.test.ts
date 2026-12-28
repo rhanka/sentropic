@@ -109,3 +109,98 @@ test('only a different level of the current model is allowed and a busy refusal 
   assert.equal(f.screen().status, 'refused');
   assert.equal(f.posts.length, 1);
 });
+
+test('a lost response hides all choices until an explicit inspection has both proofs in the same view', async t => {
+  const f = setup(t, async orderId => {
+    if (f.posts.length === 1) throw new Error('offline');
+    return Response.json({ orderId, disposition: 'pending' }, { status: 202 });
+  });
+  f.source.read(ready());
+  f.screen().choose({ level: high.token });
+  await flush();
+  assert.equal(f.screen().status, 'uncertain');
+  f.source.read(ready(next));
+  assert.equal(f.screen().selection, undefined);
+  f.screen().choose({ model: fable.id });
+  assert.equal(f.control(), 1);
+  f.screen().choose({ inspect: true });
+  const [lost, check] = f.posts;
+  assert.deepEqual(check.action, { inspect: true });
+  assert.notEqual(check.orderId, lost.orderId);
+  const proof = ready('EEEEEEEEEEEEEEEEEEEEEA', sonnet, high);
+  const { current, revision } = proof;
+  f.source.result({ orderId: lost.orderId, disposition: 'applied', current, revision });
+  assert.equal(f.screen().status, 'pending');
+  f.source.bootstrap(proof, [{ orderId: check.orderId, disposition: 'inspected', current, revision }]);
+  assert.deepEqual(f.screen().selection?.current, current);
+  assert.equal(f.screen().recover, false);
+  assert.equal(f.changing(), false);
+  assert.equal(f.posts.length, 2);
+});
+
+test('a malformed success, a lost grant or a 30 second timeout is final even after a late success', t => {
+  for (const cause of ['control', 'timeout', 'mismatch']) {
+    const f = setup(t);
+    f.source.read(ready());
+    f.screen().choose({ level: high.token });
+    const { orderId } = f.posts[0];
+    if (cause === 'control') {
+      f.state.writable = false;
+      f.refresh();
+    } else if (cause === 'timeout') t.mock.timers.tick(30_000);
+    else f.source.result({ orderId, disposition: 'applied', revision: next, current: ready().current });
+    assert.equal(f.screen().status, 'uncertain');
+    const proof = ready(next, sonnet, high);
+    f.source.read(proof);
+    f.source.result({ orderId, disposition: 'applied', revision: next, current: proof.current });
+    assert.equal(f.screen().recover, true);
+    assert.equal(f.screen().selection, undefined);
+    assert.equal(f.posts.length, 1);
+    t.mock.timers.reset();
+  }
+});
+
+test('a busy input, unfinished conversation or changed capability at grant cannot send a change', t => {
+  const f = setup(t);
+  f.source.read(ready());
+  for (const field of ['catchingUp', 'inputBusy', 'unsure'] as const) {
+    f.state[field] = true;
+    f.screen().choose({ level: high.token });
+    f.state[field] = false;
+  }
+  f.context.blocked = true;
+  f.screen().choose({ inspect: true });
+  assert.equal(f.control(), 0);
+  f.context.blocked = false;
+  f.state.writable = false;
+  f.screen().choose({ level: high.token });
+  f.context.capRevision++;
+  f.acquire();
+  assert.deepEqual(f.posts, []);
+  assert.equal(f.screen().status, 'refused');
+});
+
+test('the replacement view starts silent and never inherits a pending inspection', t => {
+  const f = setup(t);
+  f.source.read({ ...empty, availability: 'inspect', reason: null });
+  f.screen().choose({ inspect: true });
+  f.state.view = 'other';
+  f.refresh();
+  f.source.read(ready());
+  assert.equal(f.screen(), undefined);
+  assert.equal(f.changing(), false);
+  assert.deepEqual(f.posts.map(p => p.action), [{ inspect: true }]);
+});
+
+test('a rejected stale revision stays discarded across a control update', async t => {
+  const f = setup(t, async () => Response.json({ reason: 'stale' }, { status: 409 }));
+  f.source.read(ready());
+  f.screen().choose({ level: high.token });
+  await flush();
+  f.source.read(ready(), false);
+  assert.equal(f.screen().reason, 'stale');
+  assert.equal(f.screen().selection, undefined);
+  assert.equal(f.screen().inspect, true);
+  f.source.read(ready(next));
+  assert.equal(f.screen().selection?.revision, next);
+});

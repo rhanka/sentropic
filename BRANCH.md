@@ -73,7 +73,7 @@
 - [x] Correlate the one-field change request with its own final and a fresh matching measurement.
 - [x] Cover silent sites, explicit discovery, one-shot consent, the control race and late receipts in claude-picker.test.ts.
 - [x] Define the closed screen contract and typed view fixture for Remote. Leave discovery, transport events and chat reduction to Sentropic.
-- [ ] Exercise the observer, consent, expiry and proof transitions in packages/remote/tests/claude-picker.test.ts.
+- [x] Exercise the observer, consent, expiry and proof transitions in packages/remote/tests/claude-picker.test.ts.
 - [ ] Gate changes against concurrent writing, decisions and control loss. Check chat-composer, chat-ui and chat-return.
 - [ ] Present bilingual choices and recovery next to the composer. Check ui-language and keyboard access.
 - [ ] Compare 320 and 390 px light and dark captures with 8a0ce4a3e0 and inspect all example states.
