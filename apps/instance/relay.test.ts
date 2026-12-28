@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { subscribe, unsubscribe } from 'node:diagnostics_channel';
+import type { Socket } from 'node:net';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { once } from 'node:events';
@@ -35,6 +37,32 @@ async function setup(t: TestContext, handler: RequestListener, ready = async () 
   }
   return { get, send, worker, relay };
 }
+
+// A fast worker answers and closes at once. Any later write fails and loses its answer.
+test('a request without a body reaches the worker in one write', async t => {
+  const { get, relay } = await setup(t, (_, res) => { res.end('ok'); });
+  while (!relay.ready()) await delay(20);
+  const writes: string[] = [];
+  const watch = (message: unknown) => {
+    const { socket } = message as { socket: Socket };
+    const write = socket._write;
+    socket._write = function (chunk, encoding, done) {
+      writes.push(String(chunk));
+      return write.call(this, chunk, encoding, done);
+    };
+  };
+  subscribe('net.client.socket', watch);
+  t.after(() => unsubscribe('net.client.socket', watch));
+  for (const method of ['GET', 'HEAD', 'DELETE']) {
+    writes.length = 0;
+    const res = await get({ method, headers: { Host: 'x', 'X-Forwarded-For': 'client' } });
+    res.resume();
+    assert.equal(res.statusCode, 200);
+    // Leave out the test's own client and the health probe.
+    const sent = writes.filter(text => !text.includes('X-Forwarded-For') && !text.includes(probePath));
+    assert.deepEqual(sent.map(text => text.split(' ')[0]), [method]);
+  }
+});
 
 test('HEAD preserves raw fields and range and strips hop and forwarding fields', async t => {
   let seen: IncomingMessage | undefined;
