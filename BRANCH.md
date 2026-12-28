@@ -1,265 +1,51 @@
-# Feature: Comment on published HTML in Pages
-
-## Pages reader
-- [x] Move section key encoding to the reader, validate bounded targets there and cap the minified companion at the original 43,033 bytes.
-- [x] BR02-EX12. Integrate approved server 5611f3f5ee with compressed scripts before author code. Verify the server against that parent and revert the merge as a unit to roll back.
-- [x] Run intercept first (8/8), then the 12-page matrix (96/96) through the integrated Pages server and PostgreSQL. Check both stalled scripts before the first frame load.
-- [x] Compare with 8ec1d27dc7. The selection file fell from 43,033 to 30,320 bytes. At 4× CPU slowdown and 1.6 Mb/s, median first paint rose from 48 to 144 ms for the fragment and from 60 to 224 ms for 900,000 bytes of prose.
-- [x] Arm the first frame watch for comments, keep renewals independent and share one listing across timeout and load. Verify stalled requests for each script, a late retry and whole-page posting in any-page-fallback.test.ts.
-- [x] Bring the actual glyphs of phone-height cells into view for input only and exercise the full 5 MB table before idle.
-- [x] Drop the first hello, delay the real retry acknowledgement until 5.2 seconds and verify the draft opens with no failure banner.
-- [x] Prepare word segmentation when arming the tool and schedule drawing previews separately from pointer release.
-- [x] Avoid collapsing native mouse selections on very tall pages and verify a multi-word drag before the survey.
-- [x] Measure words near the caret in long text nodes and test the last line of a single large paragraph.
-- [x] Defer draft focus until after the first paint and render optional correction controls only when opened.
-- [x] Keep local draft geometry separate from saved pins and validate its bounds without restarting the survey for each gesture.
-- [x] Exercise dense text, 5000 rows and deep wrappers before any idle callback. Check late duplicate rejection and geometry after edits.
-- [x] Defer layout of long lists until structural paths match, and share ordinal work across block levels.
-- [x] Prevent initial pageshow from replacing the activation bridge. Reveal the saved part of tall paragraphs.
-- [x] Use the completed index for keyboard traversal and remove the blocking snapshot and its obsolete ceilings.
-- [x] Traverse visible content during idle time and refresh only confirmed targets on scroll and resize.
-- [x] Collect all potential matches across validated batches and defer list reveals until the survey completes.
-- [x] Use pointer and range hits for all four modes, including the blocks painted in the existing preview.
-- [x] Bound descriptor text, compact deep paths and measure table cells without materializing large grids.
-- [x] BR02-EX11. Merge cd5a7b1dcf with deferred delivery. Check the Pages delta against that parent and revert the merge as a unit if needed.
-- [x] Integrate the approved phone corrections at 4d6f7fdd00 and retain the upstream Remote archive check.
-- [x] Integrate the Remote reconnect test from 9066c99ff3.
-- [x] Replace manual script insertion with the real v1 raw router and its counted storage fixture. Record the earlier author listener on intercept for Sentropic.
-- [x] Check the real router at cd5a7b1dcf on the 12 publications. Record the eight failures on intercept and report the deferred delivery to SENTROPIC.
-- [x] Compare the isolated 5611f3f5ee router using the same reader before approval. All 96 gestures and both policy and message tests pass.
-- [x] Pick dense content locally in all four modes and wait for a complete survey before placing a stored pin. Verify 48 desktop and phone round trips on 0.9 MB and 5 MB pages.
-- [x] Reproduce a false failure at five seconds. Defer to the actual handshake and bind deadlines, with separate reload and selection waits.
-- [x] Reconnect after body and document replacements.
-- [x] BR02-EX9. Owner requests selection on arbitrary HTML from 8d00afb786. Limit new changes to the Pages shell, selection digest, tests and this checklist. Revert those changes together to roll back. Keep the inherited integration record below.
-- [x] Work in pages-any with isolated test-pages-any and e2e-pages-any, synthetic data and shared locks. No live previews or server edits.
-- [x] Add synthetic fixtures for independent exports, dynamic documents, hostile CSS and input, long and embedded content.
-- [x] Route synthetic reader requests locally and retain D1-validated revisions in memory across reloads.
-- [x] Drive touch and mouse input at real target coordinates and check the reloaded outline.
-- [x] Exercise the real reader at 1440 and 390 in tests/any-page.test.ts with all four gestures, validated writes and reload.
-- [x] Fall back when only the block agent binds and refuse unsolicited legacy picks while focus remains in the shell.
-- [x] Check the author's CSP with early scripts in the first pass's test copy. The production server still emitted deferred scripts at 8ec1d27dc7.
-- [x] Keep the fallback composer compact on phones and verify read-only access when scripts are blocked.
-- [x] Verify missing-agent UI, stored page target and retained threads in tests/artifact-frame.test.ts.
-- [x] Prove validated root creation and replacement of the original block in tests/any-page-fallback.test.ts.
-- [x] Restore selection under author styles, open shadow trees and embedded surfaces. Keep the existing resource budgets.
-- [x] Rerun desktop and phone cases with the final selection digest.
-- [x] Exercise forged events and stale ports in the browser and tests/review-selection.test.ts.
-- [x] Compare author CSS, fetch and worker policy violations with a working no-meta control in tests/any-page-messages.test.ts.
-- [x] Verify long-page projection and reopening from the list using tests/any-page.test.ts.
-- [x] Verify the selection pin, type checks, regression suites, captures and server handoff.
-- [x] Record the first pass's 47 of 96 before and 96 of 96 after in the test copy. Send the injection order requirement to Sentropic.
-
-## Inherited remote integration
+# Feature: Comments on any published page
 
 ## Objective
-- [x] Use the approved pane, conversation, composer and request cards with real session data.
+- [x] Let readers comment on every published page, whatever tool produced it.
 
 ## Scope / Guardrails
-- [x] Work offline in remote-chat on feat/remote-site-chat with ENV=test-remote-chat last. Loopback synthetic preview only.
-- [x] Preserve command, answer and request protocols, drafts, CSP and reconnect behavior.
+- [x] Keep the page encoding, the page policy and the author scripts unchanged.
+- [x] Never publish an npm package or change a deployment file in this branch.
 
 ## Branch Scope Boundaries (MANDATORY)
-- **Allowed Paths (implementation scope)**:
-  - `BRANCH.md`
-  - `Makefile` (BR02-EX9, Chat UI pane DOM profile only)
-  - `scripts/ci/tool-locks.json` (BR02-EX9, matching pane profile only)
-  - `packages/chat-ui/**`
-  - `packages/remote/src/ui/catalogue/**`
-  - `packages/remote/src/ui/i18n/messages.ts`
-  - `packages/remote/src/ui/ds/**`
-  - `packages/remote/src/ui/terminal/**`
-  - `packages/remote/package.json`
-  - `packages/remote/Dockerfile` (BR02-EX3/6/9, verified Chat UI archive)
-  - `packages/remote/Dockerfile.dockerignore` (BR02-EX3/9, repository context)
-  - `packages/remote/Makefile` (BR02-EX3/6/9, remove the design system archive only)
-  - `packages/remote/package-lock.json` (BR02-EX3/9, published pane alias)
-  - `packages/remote/src/ui/i18n/text.ts` (BR02-EX3, inherited only)
-  - `package-lock.json` (BR02-EX3/4/5/6/9, retain each product's dependency tree)
-  - `ui/package-lock.json` (BR02-EX6/9, chat-ui workspace entry)
-  - `.github/workflows/ci.yml` (BR02-EX6, validate-chat-ui pack output)
-  - `scripts/ci/publishable-ci-wiring.test.mjs` (BR02-EX6, chat pair wiring)
-  - `packages/remote/README.md` (BR02-EX4/9)
-  - `packages/remote/equivalence.json` (BR02-EX4/9)
-  - `packages/remote/src/audit/broker.ts` (BR02-EX4)
-  - `packages/remote/src/broker/broker.ts` (BR02-EX4)
-  - `packages/remote/src/broker/chat-watch.ts` (BR02-EX4)
-  - `packages/remote/src/chat/**` (BR02-EX4)
-  - `packages/remote/src/main.ts` (BR02-EX4)
-  - `packages/remote/src/server/chat-command-routes.ts` (BR02-EX4)
-  - `packages/remote/src/server/chat-stream.ts` (BR02-EX4)
-  - `packages/remote/src/server/remote.ts` (BR02-EX4)
-  - `packages/remote/build.mjs`
-  - `packages/remote/tests/**`
-  - `packages/remote/tests/stop-order-ui.test.ts` (BR02-EX7, session list reopening only)
-  - `packages/remote/src/ui/shell/**`
-  - `packages/remote/src/ui/chat/**`
-  - `packages/remote/tests/chat-*.test.ts`
-  - `packages/remote/tests/fixtures/ui/conversation.ts`
-  - `packages/pages/shell/**` (BR02-EX9)
-  - `packages/pages/core/src/review/selection-pin.ts` (BR02-EX9)
-  - `packages/pages/tests/**` (BR02-EX9)
-  - `packages/pages/shell/svelte/src/style.css` (BR02-EX8)
-  - `packages/pages/shell/svelte/src/selection/review.css` (BR02-EX8/10)
-  - `packages/pages/shell/svelte/src/selection/Overlay.svelte` (BR02-EX10)
-  - `packages/pages/tests/artifact-frame.test.ts` (BR02-EX10)
-  - `packages/pages/shell/svelte/src/selection/Panel.svelte` (BR02-EX8)
-  - `packages/pages/tests/shell-font.test.ts` (BR02-EX8)
-  - `apps/joint/tests/image/fixtures/slow-downloads.ts` (BR02-EX5, inherited only)
-  - `apps/joint/tests/image/fixtures/stack.ts` (BR02-EX5, inherited only)
-  - `packages/site-header/src/**` (BR02-EX5, shared header integration)
-- **Forbidden Paths (must not change in this branch)**:
-  - `packages/pages/server/**`
-  - `docker-compose*.yml`, `.cursor/rules/**`, `plan/NN-BRANCH_*.md`
-  - `packages/remote/src/ui/session-controls/**`
-- **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
-  - `api/drizzle/*.sql`, `.github/workflows/**`
-- **Exception process**:
-  - [x] BR02-EX10. Fix phone comment layout in pages-phone on fix/pages-phone-comment. Keep table labels, block choices and drawing intact. Revert the overlay, CSS and browser regression together.
-  - [x] BR02-EX9. Use the published 0.75.2 controls for Remote and the Chat UI pane tests. Keep Pages on its own pin. Revert the lock, packaging and digest changes together to roll back.
-  - [x] BR02-EX8. The owner requested the bundled font across Pages. Bind the shell tokens and native controls without changing published frames. Revert the shell styles and font test together to roll back.
-  - [x] BR02-EX7. The owner requested the approved list gesture after a stop lifted elsewhere. Keep the stop protocol and assertions intact. Revert the test change with this exception to roll back.
-  - [x] Check stable conversation parts across reconnects and the approved session names and tool marks.
-  - [x] Centre empty conversation status, hide pending requests during a cut and verify the permission response digest.
-  - [x] Exercise scrolling inside the actual tree, load the standalone pane stylesheet and check the compact child count and phone navigation highlight.
-  - [x] Prove the signed-in composer sends nothing before a grant and requires a fresh gesture after a reconnect.
-  - [x] Wait for the session list breakpoint before measuring the header across a disconnect.
-  - [x] BR02-EX6. Two added exports require a minor chat-ui release. Align both locks, archive checks and version tests. Qualify the tarball returned by the guarded pack. Revert these metadata and CI changes together.
-  - [x] BR02-EX5. Merge Pages #1388 at 345b20ec97 and retain Remote's approved Svelte shell. Preserve both header behaviours and lock trees. Check the full delta against ac501503f8 and the Remote delta against the Pages parent. Revert the merge as a unit to roll back.
-  - [x] BR02-EX4. Integrate the approved answer head fcb4f3fb20 with its unchanged broker, dependencies and tests. Check C2 against that parent. Preserve the Svelte host and guard late answers. Roll back the merge as a unit.
-  - [x] BR02-EX1. The conductor requested integration of phone answers. Check C2 against the approved parent and verify that Pages and site-header match base 03c2c0cda7 byte-for-byte. No edits allowed there. Revert the merge as a unit if integration fails.
-  - [x] BR02-EX2. Adapt the conversation test fixture to the Svelte surface, retaining compatibility with the DOM host. No runtime change. Revert with its tests.
-  - [x] BR02-EX3. Assemble SHELL, pin both candidates and expose the existing session channel without its terminal view for Remote. Roll back the assembly series together. No changes to server checks or stop orders.
-  - [x] Record BR02-EXn with rationale, impact and rollback before expanding scope.
+- [x] **Allowed Paths (implementation scope)**:
+  - [x] `packages/pages/**`
+  - [x] `BRANCH.md`
+- [x] **Forbidden Paths (must not change in this branch)**:
+  - [x] `Makefile`
+  - [x] `docker-compose*.yml`
+  - [x] `.cursor/rules/**`
+- [x] **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
+  - [x] `.github/workflows/**`
+- [x] **Exception process**:
+  - [x] Record reason, impact and rollback in the feedback loop.
 
 ## Feedback Loop
-- [x] SENTROPIC. Both scripts used defer at cd5a7b1dcf and the earlier listener observed the port. Synchronous delivery was approved at 5611f3f5ee.
-- [x] Pages. At 4× CPU slowdown on 0.9 MB prose, the median longest renderer task fell for each gesture after the script reduction. One lasso run reached 51.2 ms across 20 runs.
-- [ ] Pages. The earlier dense-page comparison exceeded 50 ms in 16 of 24 runs, peaking at 120.7 ms. Leave the 5 MB cases and further panel reflow and painting work for a separate performance pass.
-- [x] Verify the confirmation bar in French and English at 320, 360, 390 and 430 px, label clearance, and mouse and touch posting at 390 px on ENV=test-pages-phone.
-- [x] Bind Pages headings and controls to the bundled face. Check rendered fonts and text bounds in Pages and Remote at 390 and 1440 px, keeping published documents independent.
-- [x] Keep the return link's keyboard focus square after enrolment expires. Use the primary text colour for selected model and effort options on dark surfaces.
-- [x] Inset the failed sign-out message and make room for the recovery instructions below the empty list on phones.
-- [x] Centre the resuming and offline messages without a frame. Inset reconnect, recovery and session errors and check the actual restart sequence in unlock.browser.ts.
-- [x] Bound the stop panel, keep both actions together and restore account focus on cancellation. Exercise Escape, touch targets and zero stop requests on cancellation.
-- [x] Centre the enrolment card in the space below the header, wrap the key without clipping and name the workstation in both languages. Check at 1280 and 390 in language.browser.ts.
-- [x] Merge main at 49af425bc2 (#1394). Keep the shared host, Pages worker and CI matrices, retain the compiler integrity check and reconcile the Remote inventory.
-- [x] Clear and disable the held composer synchronously on opt-out. Keep the immediate assertion in chat-ui.test.ts and check a late grant after not-opted-in.
-- [x] Compile typed pane snippets from a freshly packed Chat UI 1.5.0 with local DS 0.75.2 in both Remote bundles. Exercise the packed component in asset-fingerprints.test.ts.
-- [x] Resolve question fields and answers from the pane alias in standalone and workspace NodeNext checks. Exercise the packed question contract.
-- [x] Check the conversation heading, history across reconnects and the actual waiting sessions in Decisions. The revised browser cases still need Chromium on the release candidate.
-- [x] Keep the standalone pane examples independent of the idle catalogue and assert the reviewer's role, name and decision status.
-- [x] BR02-EX5. Keep the next theme on Remote and the current appearance on Pages. Preserve the phone drawer's destructive actions, focus return and busy states.
-- [x] Verify that one Svelte frame enables Send after cancellation and blocks it on a new workstation question in chat-composer.test.ts.
-- [x] Align chat-ui 1.5.0, both workspace locks, the local candidate and the installed-pair check.
-- [x] Resolve the same reviewed Svelte compiler for Remote in both locks. Leave the shared version in place for other workspaces.
-- [x] Align Remote and the DOM tools on the published design system 0.75.2, retire the local overlay and pin two matching guarded Chat UI 1.5.0 packs.
+- [x] No exception requested.
+- [x] Finding 1. The deferred server let an earlier listener receive the selection port. Merge ce45e39631 with the same synchronous server tree as 5611f3f5ee.
+- [x] Finding 2. The conductor applies the 50 ms limit to our handlers, timers and idle slices. At 4× CPU slowdown they peaked at 28.3, 39.7 and 16.5 ms respectively. Browser layout and paint on 5 MB documents can take longer and are accepted.
 
 ## AI Flaky tests
-- [x] No model calls.
+- [x] No model call in this branch.
 
 ## Orchestration Mode (AI-selected)
-- [x] Multi-branch. Integrate the SHELL mount once its conversation contract lands.
+- [x] **Mono-branch + cherry-pick** — The reader tool branch is merged here once final.
 
 ## UAT Management (in orchestration context)
-- [x] Compare 1440, 390 and 360 light and dark, keyboard, long messages and simulated mobile viewport.
-- [ ] Check real signed-in phone and full CI at integration.
+- [ ] Comment on a page made outside the design system, on phone and desktop, in preproduction.
 
 ## Plan / Todo (lot-based)
-- [x] Reopen from the session list after a stop lifted elsewhere and check that only the person can reopen it.
-- [x] Check conversation header, draft and send position across reconnects at 412, 768 and 1440 px.
-- [x] Cover capacity refusal, reopening, takeover, guide, stop replay and passkey recovery through the conversation.
-- [x] Restore visible, named invisible signs and a scroll hint on overflowing permission details without moving the decision buttons.
-- [x] Verify observation, withheld drafts, deliberate stop and fresh input during replay without exposing any grid content.
-- [x] Check wheel reading, return to latest and follow-up typing in the conversation. Retire the grid-only repair button flow.
-- [x] Retire tests for raw keyboard entry and focus on the unmounted grid. Retain the conversation replay scenario.
-- [x] Retire raw cursor-follow and terminal progress checks after removal of the grid viewport.
-- [x] Remove obsolete xterm dimensions, keyboard viewport and wheel tests for the wide grid.
-- [x] Retire xterm phone cell, pan and redraw assertions for the removed grid. Keep conversation reading and replay coverage.
-- [x] Distinguish held and retained control, check older workstation stop refusal and exercise two tabs competing for a single share.
-- [x] Check both languages and themes on the open conversation, stop, restart, lock and passkey pages.
-- [x] Keep the three restart commands unchanged, localize their instructions and remove the standalone composer frame.
-- [x] Exercise real summary changes with permissions, a selected question and an existing grant, including offline removal and stable send geometry.
-- [x] Show the last answer's short model name only in a live conversation without host settings.
-- [x] Merge fcb4f3fb20 and preserve answer outcomes, expiry and reread behavior on the conversation surface.
-- [x] Check focus with the enabled send action at 1440 and 390 in both themes and wait for fallback layout.
-- [x] Wait for the replacement connection before starting a recovery challenge after stop.
-- [x] Offer per-session settings only from an explicit host, with no terminal fallback.
-- [x] Prepare typed per-model levels and accessible grouped pickers using the design system.
-- [x] Give the role intrinsic width and keep focus decoration off the message text only.
-- [x] Retire unused terminal, navigation and request messages from the shipped dictionary.
-- [x] Keep independent conversation readers for two tabs observing the same gate share.
-- [x] Qualify search-independent decisions, touch splitter and composer fallback in Chromium.
-- [x] Qualify composer delivery, refusal, isolated tabs, release by switching and the signed-in lease in the candidate driver.
-- [x] Read the gate's real command result in the conversation and count input and control requests.
-- [x] Expose the candidate workstation's real shell output through a per-share conversation feed in the browser gate.
-- [x] Exercise answer refusal and uncertainty, delayed grants, one-line phone layout and real touch hit testing.
-- [x] Restore read positions synchronously across a missing part, load failure, late offer and repair.
-- [x] Exercise reacquisition and stop during screen repair and verify observation at the workstation.
-- [x] Verify first send, duplicate taps, withheld grants, uncertain input, explicit retry and observe-only reopening.
-- [x] Replace phone navigation to terminal questions with read-only cards, return to latest and in-place resolution.
-- [x] Build the shell before package tests and release scroll observations and outstanding draws on disposal.
-- [x] Enter the signed-in conversation in Chromium and exercise thread tools, replay, draft focus and card submission.
-- [x] Give Remote actions distinct touch targets, inset the field and keep only session roles bold.
-- [x] Keep Decisions and the phone shortcut independent of catalogue search, including live removals.
-- [x] Merge SHELL cf57a92db3 and verify the two assembly digests.
-- [x] Replace workstation links with bilingual instructions on read-only requests.
-- [x] Remove the switcher, back arrow and automatic terminal return from this conversation.
-- [x] Keep the broker controller, bracketed paste and explicit uncertainty check without a mounted terminal.
-- [x] Keep session identity on one line, use a single accessible status and restore active row focus after drawer layout.
-- [x] Display optional role, portfolio and parent data without grouping by unverified names.
-- [x] Project only visible waiting sessions into Decisions and fold the band without requests.
-- [x] Exercise first-answer acquisition, disabled gestures, expiry and loss of offer without fallback controls.
-- [x] Assert a single literal post after a grant, including stale fallback events and frozen drafts.
-- [x] Retire tests for the removed automatic switch back from the terminal.
-- [x] Cover read-only replacement, resolution and disconnect in both locales.
-- [x] Assert one responsive heading across widths and workstation updates.
-- [x] Test drafts on the single composer and retain separate controller submission coverage.
-- [x] Cover delayed delivery, distinct question actions, sequential reconnect frames and standalone form activation.
-- [x] Match compact status glyphs and single marks in the pane and header.
-- [x] Exercise keyboard, reconnect, lease and refusal scenarios in a test-only standalone controller next to the page.
-- [x] Reveal the active session through folded ancestors when returning to the drawer.
-- [x] Indent children beyond the conductor guide and centre the empty selection prompt without a card.
-- [x] Restore the last visible share in page memory or open the only waiting session in observe mode.
-- [x] Exercise changing roles and parent links with a live draft and keep stopped sessions closed.
-- [x] Test live shell, step-up, language, site locks and workstation loss without a terminal toolbar on Remote.
-- [x] Align the conductor with its guide and keep the phone conversation gutters in the approved reference.
-- [x] Pass 453 targeted Remote tests and 12 bilingual browser comparisons with the two assembly archives.
-- [x] Run 117 card cases against the shared shell including resync, held keys and all receipt orders.
-- [x] Check 54 draft, composer and session tests against the Svelte shell.
-- [x] Fence pending approvals across a replay even if both the revision and the handle repeat.
-- [x] Enforce the guard again when controls return and present confirmed answers in the session language.
-- [x] Prepare ordered fields and reject partial, mixed or invalid entries without enabling unsupported answers.
-- [x] Update composer action labels immediately on a locale change.
-- [x] Verify accessible status, selection and keyboard focus with the reference DS in 39 pane tests.
-- [ ] Integrate the reviewed phone answers contract when approved. The answers team owns session, answers and i18n messages.
-- [x] Keep the session API intact and bind live revision checks to each mounted conversation.
-- [x] Classify both public primitives and cover local styles in 583 unit checks.
-- [x] Check stale cards, read-only states, ordered choices and delivery on the Svelte surface.
-- [x] Render ordered single-choice questions and one-time permissions. Fold only on confirmed delivery.
-- [x] Guard new answer buttons from early taps, held keys and gestures started on another card.
-- [x] Compile the verified pane archive with TypeScript template expressions intact.
-- [x] Use typed reactive bindings and verify the banded DS candidate with svelte-check.
-- [x] Validate live handles and cancel pending control acquisition on a revision change. Pass 29 feed tests.
-- [x] Mount the typed session with ChatThread and ChatTimeline and dispose it on session change.
-- [x] Show turns, tool results, exact arguments and user actions without editing read-only drafts.
-- [x] Use one responsive composer with IME handling and read-only session metadata.
-- [x] Follow the live end, page older turns and restore text anchors after Svelte layout.
-- [x] Share the delivery state and connect session subscriptions to the shell render surface.
-- [x] Verify the packed standalone pane against the exact DS pin and a single runtime.
-- [x] Apply compact band spacing and test resizing, focus and search in portfolio-pane.dom.spec.ts.
-- [x] Expose independent section state, focus, split storage, search and inactive filter.
-- [x] Present compact tree rows, tool marks and measured activity with accessible names.
-- [x] Merge the SHELL conversation contract and mount at 192c44b6ae.
-- [x] Export typed pane and composer components and opt into compact message actions.
-- [x] Share send, steer and stop buttons with ChatPanelShell.
-- [x] Lot 0 — Read server limitations, freeze source references and verify C1.
-- [x] Lot 2 — Share the pane, composer actions and compact message actions.
-  - [x] Expose typed component entry points and verify export-surface.spec.ts.
-  - [x] Check pane-activity, chat-panel-shell, composer-wired and message-actions DOM suites and candidate pack.
-- [x] Lot 6 — Connect live and older messages, copying, draft reuse and send/interrupt.
-  - [x] Check chat-thread, chat-composer, chat-drafts, chat-ui and ui-language.
-  - [x] Recheck terminal-ui with the locked DOM and conversation-head session focus with SHELL.
-- [x] Lot 7 — Show only qualified requests and confirmed answers.
-  - [x] Check chat-answers-ui, chat-request and card interactions with pending and stale data.
-  - [x] Declare pending requests before dependent shortcuts and align the fixture with the broker generation type.
-  - [ ] Enable grouped responses only after the reviewed server decoder lands.
+- [x] **Lot 1 — Server**
+  - [x] Place both reader scripts first in every page.
+  - [x] Serve them compressed and without waiting for the database.
+  - [x] Pass an independent review.
+- [ ] **Lot 2 — Reader tool**
+  - [ ] Merge the final reader tool branch.
+  - [x] Prove selection and comments on varied and very long pages with the real server. Cover 96 gestures on 12 fixtures and 48 on dense prose, tables and nested pages.
+  - [x] Keep whole-page posting available on a stalled frame and hide unresolved pins until the survey is complete.
+  - [ ] Preserve the whole-page draft, focus and target when selection becomes ready.
+  - [ ] Keep observing changes and measuring the page when author scripts replace browser APIs.
+  - [ ] Bound ancestor depth and visits, including a page with 5,000 wrappers.
+  - [ ] Keep a French and English screen-reader explanation after dismissal of the notice.
+  - [ ] Recheck the private port and all four gestures with mouse and touch on intercept and strict pages.
+  - [ ] Pass an independent review of the joined branch.

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { compileFunction } from 'node:vm';
 import ts from 'typescript';
@@ -100,7 +100,7 @@ async function exercise(scenario: Scenario, target?: number, occurrence?: number
     h.ask();
     h.faults.add('rename');
   }
-  if (scenario === 'cleanup') h.afterRename(() => unlinkSync(h.file('want')));
+  if (scenario === 'cleanup') h.afterRename(h.detach);
   if (scenario === 'preview') writeFileSync(h.file('part'), 'occupied');
 
   armed = true;
@@ -192,7 +192,7 @@ it.each(['first consent', 'renewal', 'same tick', 'clock failure'])(
     expect(h.calls).not.toContain('write');
   });
 
-it.each(['first consent', 'renewal', 'same tick', 'clock failure'])(
+it.each(['first consent', 'renewal', 'same digest', 'same tick', 'clock failure'])(
   'stamps permission dispatch before its first microtask on %s', async why => {
     const h = host();
     if (why !== 'first consent') h.ask(true);
@@ -202,8 +202,12 @@ it.each(['first consent', 'renewal', 'same tick', 'clock failure'])(
     expect(h.permission()).toEqual({ received: [true], unchanged: true });
     if (why !== 'clock failure') {
       if (why !== 'same tick') now += 200;
-      writeFileSync(h.file('want'), renewed + '?');
+      const grant = why === 'same digest' ? fixtureGrant : renewed;
+      writeFileSync(h.file('next'), grant + '?', { mode: 0o600 });
+      renameSync(h.file('next'), h.file('want'));
       utimesSync(h.file('want'), new Date(now), new Date(now));
+      writeFileSync(h.file('lease'), '', { mode: 0o600 });
+      utimesSync(h.file('lease'), new Date(now), new Date(now));
       now++;
     }
     h.state();
