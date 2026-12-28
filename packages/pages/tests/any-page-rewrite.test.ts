@@ -83,3 +83,28 @@ test('the saved mark and input follow a new body, root and document.open after b
   await page.locator('.review-draft textarea').waitFor();
   assert.equal(store.writes.length,3);
 });
+
+for (const empty of [true,false]) {
+  test('a sibling with zero height keeps the other pins '+(empty?'on load':'on refresh'), async t => {
+    const browser = await chromium.launch(await browserOptions(t));
+    t.after(()=>browser.close());
+    const page = await browser.newPage({viewport:{width:1440,height:844}});
+    page.setDefaultTimeout(1800);
+    const html = `<style></style><p>Morning observations</p><p>${empty?'':'Evening'}</p>`+'<br>'.repeat(130);
+    await serveReader(page,'fragment',{html});
+    const {select,verify} = gestures(page,'fragment','block',false);
+    await select();
+    await verify();
+    const frame = page.frame({url:raw+'/index.html'})!;
+    // CSSOM changes don't trigger a new DOM survey. Move the remaining
+    // paragraph as well, so that a stale, unrefreshed mark cannot pass.
+    await frame.evaluate(()=>{
+      document.styleSheets[0].insertRule('p+p {display:none}');
+      document.styleSheets[0].insertRule('p {margin-top:120px}');
+      dispatchEvent(new Event('scroll'));
+    });
+    await page.waitForFunction(top=>Math.abs((document.querySelector('.review-marks rect')
+      ?.getBoundingClientRect().top ?? 0)-top)<2,(await frame.locator('p').first().boundingBox())!.y);
+    assert.equal(await page.locator('button.st-review-pin').count(),1);
+  });
+}
