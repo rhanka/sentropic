@@ -5,15 +5,19 @@
   import ModelMark from './ModelMark.svelte';
   import type { SettingOption } from './contract.ts';
 
-  let { label, value, display, groups, choose, model = false }: {
+  let { label, value, display, groups, choose, model = false, provider, revision, locked = false }: {
     label: string;
     value?: string;
     display: string;
     groups: { provider?: string; entries: readonly SettingOption[] }[];
     choose?(id: string): void;
     model?: boolean;
+    provider?: 'anthropic';
+    revision?: string;
+    locked?: boolean;
   } = $props();
   let open = $state(false);
+  let openedAt = $state<string>();
   let trigger = $state<HTMLButtonElement | null>(null);
   let list = $state<HTMLDivElement>();
   const id = $props.id();
@@ -22,12 +26,18 @@
     trigger?.focus({ preventScroll: true });
   }
   async function show() {
+    if (locked) return;
+    openedAt = revision;
     open = true;
     await tick();
+    if (!open) return;
     const selected = list?.querySelector<HTMLElement>('[aria-selected=true]') ?? list?.querySelector<HTMLElement>('[role=option]');
     selected?.focus({ preventScroll: true });
     selected?.scrollIntoView?.({ block: 'nearest' });
   }
+  $effect(() => {
+    if (open && (locked || openedAt !== revision)) close();
+  });
   function keyboard(event: KeyboardEvent) {
     if (event.defaultPrevented || event.isComposing) return;
     if (!open && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
@@ -41,20 +51,22 @@
 </script>
 
 {#snippet caption()}
-  {#if model}<ModelMark model={display}/>{/if}
+  {#if provider === 'anthropic' || model}<ModelMark model={provider ?? display}/>{/if}
   <span>{display}</span>
 {/snippet}
 {#if choose && groups.length}
   <button type="button" bind:this={trigger} aria-label={label + ' · ' + display} aria-expanded={open}
+    class:session={!!revision} aria-disabled={locked || undefined}
     aria-haspopup="listbox" aria-controls={open ? id : undefined} onkeydown={keyboard}
     onclick={() => open ? close() : show()}>
     {@render caption()}<ChevronDown size={14} aria-hidden="true"/>
   </button>
-  <MenuPopover {trigger} bind:open placement="top-start" {label} onkeydown={keyboard} class="remote-setting-menu">
+  <MenuPopover {trigger} bind:open placement="top-start" {label} onkeydown={keyboard}
+    class={revision ? 'remote-setting-menu session-menu' : 'remote-setting-menu'}>
     <div {id} bind:this={list}>
       <SelectableList {label} {value} onchange={next => {
         close();
-        if (typeof next === 'string' && next !== value) choose?.(next);
+        if (!locked && openedAt === revision && typeof next === 'string' && next !== value) choose?.(next);
       }}>
         {#each groups as group}
           <div role="group" aria-label={group.provider ?? label}>
@@ -77,6 +89,12 @@
     font-size: .6875rem; color: var(--st-semantic-text-primary);
   }
   button { background: transparent; border: 0; cursor: pointer; height: 2rem; }
+  .session { min-width: 44px; min-height: 44px; height: auto; }
+  .session[aria-disabled] { cursor: default; color: var(--st-semantic-text-secondary); }
+  .session span { overflow-wrap: anywhere; white-space: normal; text-align: start; }
+  :global(.session-menu.st-menuPopover) { max-width: calc(100vw - 1rem); }
+  :global(.session-menu [role=option]) { min-height: 44px; border-radius: 0; font-size: .75rem; }
+  :global(.session-menu .st-selectableRow__content) { white-space: normal; overflow-wrap: anywhere; }
   span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   button :global(svg), .setting :global(svg) { flex: none; }
   strong { padding: .25rem .75rem; }
@@ -90,7 +108,7 @@
   }
   @media (any-pointer: coarse) {
     button { position: relative; min-width: 44px; }
-    button::after { content: ''; position: absolute; inset: 0 0 -12px; }
+    button:not(.session)::after { content: ''; position: absolute; inset: 0 0 -12px; }
     :global(.remote-setting-menu [role=option]) { min-height: 44px; }
   }
 </style>
