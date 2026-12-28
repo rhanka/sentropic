@@ -2850,11 +2850,13 @@ jobs:
           CHANGES: ${{ toJSON(needs.changes.outputs) }}
         with:
           script: |
-            const { sourceProblems } = require('./scripts/ci/source-matrices.mjs');
-            const manifest = require('./tmp/ci-capacity/expected.json');
+            const { pathToFileURL } = require('node:url');
+            const { publicationProblems } = await import(pathToFileURL(process.env.GITHUB_WORKSPACE + '/scripts/ci/source-matrices.mjs'));
+            const manifest = JSON.parse(require('node:fs').readFileSync('tmp/ci-capacity/expected.json', 'utf8'));
             const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRunAttempt,
               { ...context.repo, run_id: context.runId, attempt_number: Number(process.env.GITHUB_RUN_ATTEMPT), per_page: 100 });
-            const problems = sourceProblems(JSON.parse(process.env.CHANGES), manifest, jobs);
+            const problems = publicationProblems(JSON.parse(process.env.CHANGES), manifest, jobs,
+              { runId: context.runId, headSha: context.sha, attempt: process.env.GITHUB_RUN_ATTEMPT });
             if (problems.length) core.setFailed(problems.join(', '));
       - name: Download API image artifact
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7

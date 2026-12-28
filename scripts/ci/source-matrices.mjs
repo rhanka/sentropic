@@ -1,3 +1,5 @@
+import { qualificationProblems } from './tested-tree.mjs';
+
 // Keep the measured API shard order. Module tests run directly from source,
 // even when the API toolbox producer is skipped.
 export function sourceMatrices(changes = {}) {
@@ -55,4 +57,17 @@ export function sourceProblems(changes, manifest, jobs) {
     }
   }
   return problems;
+}
+
+// Publication is irreversible and precedes the final join, so it verifies the
+// manifest's run, commit, attempt and tree evidence itself.
+export function publicationProblems(changes, manifest, jobs, run) {
+  const { identity = {}, matrices, qualification } = manifest;
+  const problems = [];
+  if (!matrices) problems.push('missing source matrices');
+  if (!run.runId || String(identity.runId) !== String(run.runId)) problems.push('manifest from another run');
+  if (!run.headSha || identity.headSha !== run.headSha) problems.push('manifest from another commit');
+  if (!(Number(identity.attempt) > 0 && Number(identity.attempt) <= Number(run.attempt))) problems.push('manifest from another attempt');
+  problems.push(...qualificationProblems(qualification, { runId: run.runId, sha: run.headSha, tree: identity.tree }));
+  return [...problems, ...sourceProblems(changes, { ...manifest, matrices: matrices ?? {} }, jobs)];
 }
