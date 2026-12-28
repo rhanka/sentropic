@@ -115,15 +115,24 @@ export function capture(options, send, signal, listen) {
       view.items.find(item => item.path === shape.elements[0].path)
     if (!signal.aborted) commit(shape,rect(box,view.origin),[blockKey(target?.node)])
   }
-  function readText() {
-    const selection = selectedText(document.body)
-    if (selection) signal.addEventListener("abort", () => getSelection().removeAllRanges(), {once:true})
-    if (!selection) return false
+  function readText(word) {
+    // A document Selection can be retargeted to a shadow host, or be empty
+    // under user-select:none. Keep the actual hit range for a single tap.
+    const quote = word?.toString() || selectedText(document.body)?.quote
+    if (!quote) return false
+    signal.addEventListener("abort", () => getSelection().removeAllRanges(), {once:true})
     const view = snapshot(document.body)
-    const box = getSelection().getRangeAt(0).getBoundingClientRect()
+    const box = (word ?? getSelection().getRangeAt(0)).getBoundingClientRect()
     const start = [box.left-view.origin.left,box.top-view.origin.top]
-    pickArea(view,corners([start,[start[0]+box.width,start[1]+box.height]],'rect'),selection.quote)
+    pickArea(view,corners([start,[start[0]+box.width,start[1]+box.height]],'rect'),quote)
     return true
+  }
+  // Events inside a child browsing context never bubble into this document.
+  // During a block pick, hit the frame as a single object without entering it.
+  if (kind === 'block') for (const frame of document.querySelectorAll('iframe')) {
+    const previous = frame.style.pointerEvents, priority = frame.style.getPropertyPriority('pointer-events')
+    frame.style.setProperty('pointer-events','none','important')
+    signal.addEventListener('abort',()=>frame.style.setProperty('pointer-events',previous,priority),{once:true})
   }
   let target, edge, tables = []
   function pointer(event, click) {
@@ -136,10 +145,10 @@ export function capture(options, send, signal, listen) {
     }
     const touch = event.pointerType === 'touch'
     const next = kind === 'block' && tableEdge(tables,x,y,touch ? undefined : edge)
-    if (!click && start === target && next === edge) return
+    if (!click && start === target && next === edge && start !== document.documentElement && start !== document.body) return
     view ??= snapshot(document.body)
     // Project the border onto its adjacent cell to keep the full level path.
-    let node = start
+    let node = hitTarget(view,start,x,y)
     if (next) {
       const {left,right,top,bottom} = next.getBoundingClientRect()
       const inside = document.elementFromPoint(Math.max(left+2,Math.min(x,right-2)),
@@ -153,6 +162,16 @@ export function capture(options, send, signal, listen) {
     edge = next
     if (click) pickBlock(view,node)
     else outline(view,node,depth)
+  }
+  function hitTarget(view,start,x,y) {
+    // An author may turn off hit testing on all visible descendants.
+    const fallback = start === document.body || start === document.documentElement
+    const hit = view.items.findLast(({node,box}) => {
+      if (!fallback && node.localName !== 'iframe') return false
+      const left = box.left+view.origin.left, top = box.top+view.origin.top
+      return x>=left && x<=left+box.width && y>=top && y<=top+box.height
+    })
+    return hit?.node ?? start
   }
   function outline(view, node, index = hover === node ? depth : 0) {
     if (view.limited) return send({type:'limited'})
@@ -182,8 +201,8 @@ export function capture(options, send, signal, listen) {
     stop(event)
     if (drawing) return
     const node = event.composedPath()[0]
-    if (kind === 'text' && getSelection().isCollapsed) selectWord(node,event,locale)
-    if (!readText() && kind === 'block') {
+    const word = kind === 'text' && getSelection().isCollapsed ? selectWord(node,event,locale) : undefined
+    if (!readText(word) && kind === 'block') {
       if (event.detail) pointer(event,true)
       else pickBlock(snapshot(document.body),node)
     }

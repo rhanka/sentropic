@@ -72,7 +72,7 @@ export function gestures(page:Page, name:string, kind:Tool, touch:boolean) {
   };
   const verify = async () => {
     await page.reload();
-    await position();
+    if (name === 'long') await position();
     await press(page.locator('button.st-review-pin'));
     await page.getByText(name + ' ' + kind,{exact:true}).first().waitFor();
     const mark = page.locator('.review-marks ' + (kind === 'block' ? 'rect' : 'polygon.selected'));

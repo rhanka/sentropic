@@ -5,7 +5,13 @@ export function draw(kind,listen,point,stop,send,signal,pickArea) {
   const surface = document.createElement('canvas')
   surface.width = innerWidth
   surface.height = innerHeight
-  Object.assign(surface.style,{position:'fixed',inset:'0',zIndex:'2147483647',touchAction:'none',cursor:'crosshair'})
+  // CSSOM properties work under a strict style-src. Override author resets
+  // only on this temporary, reader-owned drawing surface.
+  for (const [key,value] of Object.entries({
+    all:'initial',display:'block',position:'fixed',inset:'0','z-index':'2147483647',
+    'touch-action':'none','pointer-events':'auto',cursor:'crosshair',
+    width:'100vw',height:'100vh',visibility:'visible',
+  })) surface.style.setProperty(key,value,'important')
   document.documentElement.append(surface)
   const ctx = surface.getContext('2d')
   signal.addEventListener('abort',()=>surface.remove(),{once:true})
