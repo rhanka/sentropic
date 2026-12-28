@@ -246,3 +246,142 @@ export async function runClaudeChange(walk: ChangeWalk): Promise<ChangeOutcome> 
     return read;
   };
 
+  try {
+    const empty = await stable(0, panel => panel.kind === 'composer' && !panel.text);
+    const list = await command(empty, 'model');
+    if (list.panel.kind !== 'model') return fail('layout');
+    const original = list.panel;
+    const model = original.currentModel;
+    if (!model || !walk.allowed.includes(model)) return fail(model ? 'denied' : 'layout');
+    if (revision && (revision.model !== model || revision.current !== original.current || !same(revision.names, original.names))) return fail('stale');
+    const reading: Measurement = { model, current: original.current, level: null, names: original.names, levels: [] };
+    if (target && 'model' in target) {
+      const index = original.names.indexOf(target.model);
+      if (index < 0 || !walk.allowed.includes(target.model)) return fail('denied');
+      if (target.model === model) return fail('unchanged');
+      const moved = await move(list, index, original);
+      const decision = await key(moved, 's', panel => panel.kind === 'composer' && !panel.text ||
+        panel.kind === 'confirm' && panel.target === target.model, mark);
+      if (decision.panel.kind === 'confirm') {
+        if (!target.reread) {
+          const back = await key(decision, esc, panel => panel.kind === 'model' &&
+            panel.current === original.current && panel.currentModel === model && same(panel.names, original.names));
+          await cancel(back, kept(model));
+          return { disposition: 'refused', reason: 'reread-required' };
+        }
+        await key(decision, '\r', panel => panel.kind === 'composer' && !panel.text, mark);
+      }
+      if (!await prove({ type: 'user', stdout: 'Set model to `' + target.model + '` for this session only' })) {
+        return { disposition: 'uncertain', reason: 'unproved' };
+      }
+      return { disposition: 'applied', reading: { ...reading, model: target.model, current: index }, seq: settledSeq };
+    }
+
+    const composer = await cancel(list, kept(model));
+    if (!effortModels.includes(model)) {
+      if (target) return fail('denied');
+      return { disposition: 'inspected', reading, seq: settledSeq };
+    }
+    const slider = await command(composer, 'effort');
+    if (slider.panel.kind !== 'effort') return fail('layout');
+    const panel = slider.panel;
+    const level = panel.levels[panel.focus]!;
+    reading.levels = panel.levels;
+    reading.level = level;
+    if (!target) {
+      await cancel(slider, cancelled);
+      return { disposition: 'inspected', reading, seq: settledSeq };
+    }
+    if (!revision || revision.level !== null && revision.level !== level ||
+        revision.levels.length > 0 && !same(revision.levels, panel.levels)) return fail('stale');
+    const index = panel.levels.indexOf(target.level);
+    if (index < 0) return fail('denied');
+    if (index === panel.focus) return fail('unchanged');
+    const moved = await move(slider, index, panel);
+    await key(moved, 's', panel => panel.kind === 'composer' && !panel.text, mark);
+    const stdout = `Set effort level to ${target.level} (this session only): ${effortDescription[target.level]}`;
+    if (!await prove({ type: 'user', stdout })) return { disposition: 'uncertain', reason: 'unproved' };
+    return { disposition: 'applied', reading: { ...reading, level: target.level }, seq: settledSeq };
+  } catch (error) {
+    const reason = error instanceof Interrupted ? error.reason : 'stale';
+    if (reason === 'control-lost') return { disposition: 'uncertain', reason };
+    if (unknown) return { disposition: 'uncertain', reason: reason === 'lost-link' ? reason : 'unproved' };
+    if (wrote) {
+      cleanup = true;
+      limit = Math.min(stop, now() + 2_000);
+      try {
+        const transition = pending;
+        let current = await stable(transition?.after ?? 0, panel =>
+          (transition ? transition.accepts(panel) : same(panel, owned)) ||
+          panel.kind === 'composer' && (!panel.text || pasted?.startsWith(panel.text) === true));
+        if (current.panel.kind === 'confirm') {
+          if (transition?.modelDecision) saved = false;
+          current = await key(current, esc, panel => panel.kind === 'model' &&
+            !!revision && same(panel.names, revision.names) && panel.current === revision.current && panel.currentModel === revision.model);
+        }
+        while (current.panel.kind === 'composer' && current.panel.text) {
+          const text = current.panel.text.slice(0, -1);
+          current = await key(current, '\x7f', panel => panel.kind === 'composer' && panel.text === text);
+        }
+        if (!clean(current)) await key(current, esc, panel => panel.kind === 'composer' && !panel.text);
+      } catch (cleanupError) {
+        const loss = cleanupError instanceof Interrupted && cleanupError.reason;
+        return { disposition: 'uncertain', reason: loss === 'control-lost' ? loss :
+          loss === 'lost-link' || reason === 'lost-link' ? 'lost-link' : 'unclean' };
+      }
+      if (reason === 'lost-link') return { disposition: 'uncertain', reason };
+      if (saved) return { disposition: 'uncertain', reason: reason === 'timeout' ? 'timeout' : 'unproved' };
+    }
+    return reason === 'lost-link' ? { disposition: 'uncertain', reason } : { disposition: 'refused', reason };
+  }
+}
+
+export interface ClaudeObservation extends ClaudeSnapshot {
+  lastHumanActivityAt: number | null;
+  wallNow: number;
+}
+export interface ClaudeStationPort {
+  observe(): Promise<ClaudeObservation | 'no-guard' | null>;
+  now(): number | null;
+  busy(): boolean;
+  begin(order: ClaudeOrder, binding: string, current: () => boolean,
+    run: (port: GuardedClaudePort, valid: (cleanup: boolean) => GuardReason | null) => Promise<ClaudeFinal>,
+  ): Promise<ClaudeFinal | null>;
+}
+type Reading = { state: ClaudeState; measured: Measurement; seq: number; human: number | null };
+type Off = typeof claudeOff[number];
+type Block = Extract<ClaudeRefusal, 'busy' | 'queued' | 'card' | 'draft' | 'recent-human' | 'unsafe-screen'>;
+const vacant = (availability: ClaudeState['availability'], reason: ClaudeState['reason'] = null): ClaudeState =>
+  ({ availability, reason, revision: null, expiresAtMs: null, current: { model: null, level: null }, choices: [] });
+const opaque = () => randomBytes(16).toString('base64url');
+
+type StationFrame = { kind: 'state'; value: ClaudeState } | { kind: 'result'; receipt: ClaudeFinal };
+export interface ChangeBinding {
+  id: string;
+  source: ClaudeSession;
+  revision: number;
+  root: Root | null;
+  env: ClaudeSessionOptions['env'];
+  port: ClaudeStationPort;
+  current(): boolean;
+  check(cleanup: boolean): Promise<Block | Off | null>;
+  lookup(): Promise<ClaudeSession | null>;
+  send(frame: StationFrame): Promise<boolean>;
+  invalidateSiblings(): void;
+}
+
+const queuedMessages = /press (?:up|↑) to edit queued messages/i;
+
+function composerActivity(frame: ScreenFrame): Extract<Block, 'busy' | 'queued'> | null {
+  const rows = activeRows(frame).map(plainRow);
+  const { y } = frame.cursor;
+  const footer = rows.slice(y + 2);
+  // Only native status lines above the separator belong to the live composer.
+  const status = rows.slice(Math.max(0, y - 10), y - 1).filter(line =>
+    /^ *[✢✳✶✻✽·⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]|^ *(?:compacting conversation|summarizing conversation|generating summary)\b/i.test(line) ||
+    /^ *\(?press (?:up|↑) to edit queued messages[.)]? *$/i.test(line));
+  const chrome = [...status, ...footer].join('\n');
+  if (queuedMessages.test(chrome)) return 'queued';
+  return paneHasBlockingActivity(chrome) ? 'busy' : null;
+}
+
