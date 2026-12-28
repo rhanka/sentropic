@@ -310,6 +310,26 @@ async function concurrentTabs(first, second) {
   await release(first, shells.main);
   await submit(second, shells.grant, 'INDEPENDENT', false);
   await release(second, shells.grant);
+
+  // Both tabs now observe main. A refusal must leave the first lease intact.
+  await observe(first, shells.main);
+  await submit(first, shells.main, 'HOLDER', true);
+  const writes = await count('term-in', shells.main);
+  const before = await acquisitions(shells.main);
+  const draft = second.locator(field);
+  await draft.fill('echo NEXT-$((40+2))');
+  await sendButton(second).click();
+  const held = second.getByText('Another connection holds control. Try again in a moment.', { exact: true });
+  await held.waitFor();
+  assert.equal(await draft.inputValue(), 'echo NEXT-$((40+2))');
+  assert.equal(await count('term-in', shells.main), writes);
+  assert.equal(await acquisitions(shells.main), before, 'the broker refused before the workstation');
+  await submit(first, shells.main, 'STILL-HOLDER', false);
+  await release(first, shells.main);
+  assert.equal(await draft.inputValue(), 'echo NEXT-$((40+2))');
+  await submit(second, shells.main, 'NEXT', true);
+  assert.equal(await held.isVisible(), false);
+  await release(second, shells.main);
 }
 
 const latch = (page) => page.locator('.remote-latch-banner');

@@ -96,7 +96,7 @@
       </ChatComposerActions>
     {/snippet}
   </ChatComposer>
-  <p role="status">{state.hint}</p>
+  <p role="status">{state.hint}{#if state.controlNotice} <span>{messages[state.controlNotice][locale]}</span>{/if}</p>
 </div>
 <style>
   .compose { min-width: 0; padding: .5rem; border-top: 1px solid var(--st-semantic-border-subtle); }
