@@ -27,8 +27,7 @@ test('a confirmed comment is usable without rereading the page and a retry uses 
   let releaseList: (() => void) | undefined;
   const gate = new Promise<void>((resolve)=>{releaseList=resolve;});
   const json = (body: unknown) => Response.json(body);
-  // A minimal valid listing: one seed thread by the reader. It also seeds
-  // the label cache the receipt path needs for the reader's own name.
+  // A minimal valid listing: one seed thread by the reader.
   const seedResource = {
     records: [
       {kind:'annotation-revision',annotationId:'annotation-1',hash:'annotation-hash',secondary:[],
@@ -168,5 +167,53 @@ test('a first comment by an unlabelled reader is shown at once under the reader 
   // comment stays visible even when the listing keeps failing.
   const first = await client.create(draft);
   assert.equal(first?.body,'First');
+  assert.equal(first?.authorship.author.displayLabel,'Vous');
   assert.equal(writes.length,3, 'the comment was still committed exactly once');
+});
+
+test('an edit returns the accepted text and pins the next edit to the new hash', async t=>{
+  const storage = Object.getOwnPropertyDescriptor(globalThis,'localStorage');
+  Object.defineProperty(globalThis,'localStorage',{configurable:true,value:{getItem:()=>null}});
+  t.after(()=>{
+    if(storage) Object.defineProperty(globalThis,'localStorage',storage);
+    else Reflect.deleteProperty(globalThis,'localStorage');
+  });
+  const {openReaderComments} = await import('../shell/svelte/src/reader-comments.ts');
+  const scope = {tenantId:'tenant',workspaceId:'workspace'};
+  const bodyCodec = {format:'text',codecId:'text',specDigest:'digest',extensions:[] as readonly string[]};
+  const ctx = {scope,releaseId:'edition',principal:'reader',resource:{scope,kind:'page',id:'page',namespace:'pages'},
+    attribution:{},bodyCodec,canComment:true,lifecycle:true} as CommentsContext;
+  const client = openReaderComments('page','edition',ctx);
+  const originalFetch = globalThis.fetch;
+  t.after(()=>{globalThis.fetch=originalFetch;});
+  const writes: string[] = [];
+  let editions = 0;
+  globalThis.fetch = async (url,init)=>{
+    assert.equal(init?.method,'POST');
+    const target = String(url);
+    const {content} = JSON.parse(String(init.body));
+    writes.push(String(init.body));
+    if (target.endsWith('/annotations')) return Response.json({hash:'annotation'});
+    if (target.endsWith('/threads')) return Response.json({hash:'structure'});
+    if (target.includes('/revisions')) {
+      editions += 1;
+      return Response.json({...content,scope,kind:'comment-revision',hash:'edit-'+editions,
+        provenance:{registration:{registeredAt:2000+editions*1000,principal:'reader'}}});
+    }
+    return Response.json({...content,scope,kind:'comment-revision',hash:'revision',
+      link:{sequence:1,previousHash:null},
+      provenance:{registration:{registeredAt:1000,principal:'reader'}}});
+  };
+  const draft = {sectionKey:'root',body:'Start',target:{kind:'artifact' as const,id:'page'},
+    reviewAnchor:{kind:'block' as const,context:{version:'edition',theme:'light' as const,width:390,height:844,zoom:1},
+      container:{path:'#target',points:[]},elements:[]}};
+  const created = await client.create(draft);
+  assert.ok(created);
+  const edited = await client.edit(created.id,'Edited text');
+  assert.equal(edited?.body,'Edited text');
+  assert.equal(edited?.authorship.author.displayLabel,'Vous');
+  assert.equal(JSON.parse(writes[3]).expected.revisionHash,'revision');
+  const again = await client.edit(created.id,'Edited again');
+  assert.equal(again?.body,'Edited again');
+  assert.equal(JSON.parse(writes[4]).expected.revisionHash,'edit-1');
 });

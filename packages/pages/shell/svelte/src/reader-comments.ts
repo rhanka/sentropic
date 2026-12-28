@@ -56,8 +56,8 @@ export interface ReaderComments {
   list(awaited?: () => boolean): Promise<ReaderRow[]>;
   create(payload: ReaderPost): Promise<ReaderRow | undefined>;
   reply(threadId: string, body: string): Promise<ReaderRow | undefined>;
-  /** New text for one's own comment. The server refuses anybody but the author. */
-  edit(commentId: string, body: string): Promise<void>;
+  /** New text for one's own comment, with the accepted row. The server refuses anybody but the author. */
+  edit(commentId: string, body: string): Promise<ReaderRow | undefined>;
   /** Final deletion of one comment; the replies of its thread stay. */
   remove(commentId: string): Promise<void>;
   setClosed(threadId: string, closed: boolean): Promise<void>;
@@ -379,14 +379,14 @@ export function openReaderComments(pageId: string, releaseId: string, context: C
     return commit(thread,comment);
   }
 
-  async function edit(commentId: string, body: string): Promise<void> {
+  async function edit(commentId: string, body: string): Promise<ReaderRow | undefined> {
     checkBodySize(body);
     const meta = comments.get(commentId);
     const thread = [...threads.values()].find(({ rows }) => rows.some((row) => row.commentId === commentId));
     const row = thread?.rows.find((entry) => entry.commentId === commentId);
     if (!meta || !thread || !row) throw new CommentsRequestError(404, 'not_found');
     if (row.text === body) return;
-    await post(`/${encodeURIComponent(commentId)}/revisions`, {
+    const saved = await post(`/${encodeURIComponent(commentId)}/revisions`, {
       scope: context.scope, decisionRef: '', expected: { kind: 'revision', revisionHash: meta.hash },
       // The same text on the same revision replays; another text is another command.
       idempotencyKey: `edit:${commentId}:${meta.hash}:${await sha256(body) ?? crypto.randomUUID()}`,
@@ -397,7 +397,18 @@ export function openReaderComments(pageId: string, releaseId: string, context: C
         body: { text: body, codec: context.bodyCodec },
         provenance: { attribution: context.attribution },
       },
-    });
+    }) as { hash?: unknown; provenance?: { registration?: { registeredAt?: unknown } } };
+    const registeredAt = saved?.provenance?.registration?.registeredAt;
+    const nextMeta: CommentMeta = {
+      ...meta,
+      editedAt: typeof registeredAt === 'number' && Number.isFinite(registeredAt) ? registeredAt : Date.now(),
+      ...(typeof saved?.hash === 'string' && saved.hash ? { hash: saved.hash } : {}),
+    };
+    comments.set(commentId, nextMeta);
+    const nextThread = { ...thread, rows: thread.rows.map((entry) => entry.commentId === commentId ? { ...entry, text: body } : entry) };
+    threads.set(thread.threadId, nextThread);
+    const [result] = rowsFor([nextThread], new Map([[commentId, nextMeta]]));
+    return result;
   }
 
   async function remove(commentId: string): Promise<void> {
