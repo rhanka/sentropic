@@ -29,22 +29,28 @@ const normalize=text=>text.replace(/\s+/g,' ').trimStart()
 
 // Never ask the browser for the entire rendered text of a multi-MB root.
 // Stop at the saved prefix, preserving inline words and block boundaries.
-function prefix(node){
-  let text='', left=2048
-  function read(n,depth){
-    if(--left<0 || depth>256 || text.length>256) return
+function* prefix(node,indexing){
+  let text='', work=0
+  function* read(n,depth){
+    if(depth>256 || text.length>256) return
+    if(++work%256===0 && indexing) yield
     if(n.nodeType===3){
-      text=normalize(text+n.substringData(0,8192))
-    }else if(n.nodeType===1){
+      for(let i=0;i<n.length && text.length<=256;i+=1024){
+        text=normalize(text+n.substringData(i,1024))
+        if(++work%64===0 && indexing) yield
+        if(!indexing && work>=2048) break
+      }
+    }else if(n.nodeType===1 && !n.hidden){
       const style=styleOf(n)
       if(style.display==='none' || style.visibility!=='visible') return
       const space=n.localName==='br' || !/^(inline|contents)/.test(style.display)
       if(space) text+=' '
-      for(let c=n.firstChild;c && left>0 && text.length<=256;c=c.nextSibling) read(c,depth+1)
+      for(let c=n.firstChild;c && (indexing || work<2048) && text.length<=256;c=c.nextSibling)
+        yield* read(c,depth+1)
       if(space) text+=' '
     }
   }
-  read(node,0)
+  yield* read(node,0)
   return text
 }
 
@@ -61,7 +67,7 @@ export function* label(node,indexing){
       break
     }
     if(i>=4000 || (child.nodeType===3 && (remaining-=child.length)<0)){
-      text=prefix(node)
+      text=yield* prefix(node,indexing)
       break
     }
     if(indexing && i%256===255) yield
@@ -148,7 +154,10 @@ export function* tableGrid(table,tables,local=false){
   let slots=0, r=0
   // Keep the same logical slots as the original snapshot. Only header
   // cells contribute to the column label, in document order, once each.
-  rows: for(const row of table.rows){
+  // Without spans or headers, rowIndex, cellIndex and the first cell
+  // already give the complete grid. Avoid allocating slots for plain data.
+  const rows=!local && !table.querySelector('th,[scope],[rowspan],[colspan]') ? [] : table.rows
+  rows: for(const row of rows){
     let c=0
     const line=grid[r]??=[]
     for(const cell of row.cells){
@@ -189,7 +198,7 @@ export function* tableGrid(table,tables,local=false){
   })
 }
 
-export function roleOf(node,children,root){
+export function* roleOf(node,children,root,indexing){
   const role=node.getAttribute('role')
   if(role && !['none','presentation','main','document'].includes(role)) return role
   const tag=node.localName
@@ -200,8 +209,10 @@ export function roleOf(node,children,root){
     table:'table',blockquote:'quote',pre:'code',input:'input',video:'video',canvas:'img',svg:'img',iframe:'img'}
   if(semantic[tag]) return semantic[tag]
   if(tag!=='div' && !tag.includes('-')) return
-  let own=false, remaining=4000
-  for(let n=node.firstChild;n && remaining--;n=n.nextSibling){
+  let own=false, work=0
+  for(let n=node.firstChild;n;n=n.nextSibling){
+    if(++work%256===0 && indexing) yield
+    if(!indexing && work>8192) break
     if(n.nodeType===3 && /\S/.test(n.data)){ own=true; break }
   }
   if(!own && children.length===1){

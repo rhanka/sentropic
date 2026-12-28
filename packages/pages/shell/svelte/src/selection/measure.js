@@ -24,7 +24,7 @@ export function measure(view,node){
 
 export function* measurement(view,node,indexing){
   const children=(node.shadowRoot||node).children
-  const role=roleOf(node,children,view.root)
+  const role=yield* roleOf(node,children,view.root,indexing)
   if(!role) return
   const path=pathOf(view.root,node,view.positions,view.visit)
   // A structural reference cannot match a different path. Defer layout,
