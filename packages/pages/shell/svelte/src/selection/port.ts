@@ -66,6 +66,7 @@ export function selectionPort(frame: HTMLIFrameElement, targetOrigin: string, ve
   const { port1, port2 } = new MessageChannel();
   let ready = false, closed = false, counter = 0;
   let serial: number | null = null, watch: number | null = null;
+  let beforeDraft: {width:number;height:number} | undefined;
   let tool: Tool = 'block';
   let revision = 0, saved: ElementRef[] = [];
   let collect: ReturnType<typeof collectCandidates> | undefined;
@@ -76,7 +77,14 @@ export function selectionPort(frame: HTMLIFrameElement, targetOrigin: string, ve
       probe.finish(true);
       return;
     }
-    const result = parseSelection(event.data, version, serial, tool, frame.clientWidth, frame.clientHeight, watch);
+    const width = frame.clientWidth, height = frame.clientHeight;
+    let result = parseSelection(event.data, version, serial, tool, width, height, watch);
+    // Opening the sheet changes the frame height. A second block pick
+    // already in flight can still reference the preceding, checked viewport.
+    if (!result && beforeDraft && width === beforeDraft.width && height !== beforeDraft.height) {
+      const queued = parseSelection(event.data,version,serial,tool,width,beforeDraft.height);
+      if (queued?.type === 'pick') result = queued;
+    }
     if (!result || (result.type === 'ready') === ready) return;
     if (result.type === 'pending') collect = undefined;
     if (result.type === 'index') {
@@ -93,11 +101,15 @@ export function selectionPort(frame: HTMLIFrameElement, targetOrigin: string, ve
       return;
     }
     if (result.type === 'ready') ready = true;
-    if (result.type === 'pick' || result.type === 'cancel') stop();
+    if (result.type === 'pick' && tool === 'block') beforeDraft ??= {width,height};
+    // Keep accepting subsequent block choices until the editor takes over.
+    if (result.type === 'cancel' || (result.type === 'pick' && tool !== 'block')) stop();
     receive(result);
   };
   target?.postMessage('pages.selection.v1', targetOrigin, [port2]);
   function stop() {
+    if (serial === null) return;
+    beforeDraft = undefined;
     serial = null;
     port1.postMessage({ type: 'stop' });
   }
@@ -122,6 +134,7 @@ export function selectionPort(frame: HTMLIFrameElement, targetOrigin: string, ve
     arm(kind: Tool, locale: string) {
       if (!ready || closed) return;
       tool = kind;
+      beforeDraft = undefined;
       serial = ++counter;
       port1.postMessage({ type: 'arm', kind, serial, locale, version, theme: document.documentElement.dataset.colorMode ?? 'light' });
     },
@@ -133,6 +146,7 @@ export function selectionPort(frame: HTMLIFrameElement, targetOrigin: string, ve
       port1.postMessage({type:'watch',enabled,serial:watch});
     },
     reveal(index: number, fraction?: number) { port1.postMessage({type:'reveal',index,fraction,serial:watch,revision}); },
+    revealPage() { port1.postMessage({type:'revealPage'}); },
     close() {
       probe?.finish(false);
       closed = true;

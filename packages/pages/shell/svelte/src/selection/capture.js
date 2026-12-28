@@ -1,6 +1,6 @@
 import { ANCHOR_KEY_PREFIX, MAX_SECTION_KEY_LENGTH, captureBlockAnchor, isSafeSelector } from '@sentropic/design-system-review-core'
 import { draw } from './draw.js'
-import { attach, consume, hitAt, map, parse, path, prevent, rangeRect, rectOf, setTimeout, stringify } from './dom.js'
+import { attach, consume, hitAt, map, method, parse, path, prevent, rangeRect, rectOf, setTimeout, stringify } from './dom.js'
 import { brief, levels, bounds, tableEdge } from './blocks.js'
 import { localView, areaView } from './local.js'
 import { finishLabels } from './measure.js'
@@ -8,6 +8,10 @@ import { corners, saveShape } from './shapes.js'
 import { preview } from './preview.js'
 import { dragSelection, selectedText, selectWord } from './text.js'
 import { elementRef, validAnchor, encodePinJSON } from '../../../../core/src/review/anchor.ts'
+
+// Keep the browser's own observer even if the page replaces the global one.
+const {MutationObserver} = globalThis
+const watch = method(MutationObserver,'observe'), unwatch = method(MutationObserver,'disconnect')
 
 // The preview never leaves the frame as an arbitrary image file.
 function thumbnail(view, points) {
@@ -55,15 +59,19 @@ export function capture(options, send, signal, register, indexed) {
   const words = kind === 'text' ? new Intl.Segmenter(locale,{granularity:'word'}) : null
   const context = () => ({version,theme,width:innerWidth,height:innerHeight,zoom:devicePixelRatio * (visualViewport?.scale || 1)})
   let hover, depth = 0, keyboard = 0
+  let attempt = 0
   function invalid(error) {
-    if (!(error instanceof RangeError)) throw error
+    if (signal.aborted) return
     hover = target = edge = undefined
-    send({type:'limited'})
+    send({type:error instanceof RangeError ? 'limited' : 'invalid'})
   }
   function listen(type,handler) {
     register(type,async event=>{
+      if ((!drawing && type==='click') || (drawing && type==='pointerup') ||
+          (type==='keydown' && event.key==='Enter')) attempt++
+      const current = attempt
       try { await handler(event) } catch (error) {
-        if (type !== 'pointermove' || !(error instanceof RangeError)) invalid(error)
+        if (current === attempt && type !== 'pointermove') invalid(error)
       }
     })
   }
@@ -128,8 +136,12 @@ export function capture(options, send, signal, register, indexed) {
     send({type:'pick',anchor:compact,box,targets,choices,near})
   }
   async function pickBlock(view, node) {
-    const level = depth
-    if (view.pending && !await finishLabels(view,signal)) return
+    const level = depth, current = attempt
+    if (view.pending) {
+      const done = await finishLabels(view,signal)
+      if (signal.aborted || current !== attempt) return
+      if (!done) return send({type:'invalid'})
+    }
     const chain = levels(view, node).slice(0, 12)
     if (!chain.length) return send({type:'invalid'})
     const item = chain[Math.min(level,chain.length-1)]
@@ -139,7 +151,12 @@ export function capture(options, send, signal, register, indexed) {
     commit(view,anchor, rect(item.box,view.origin), map(available,entry=>blockTarget(entry,view.visit)), map(available,brief))
   }
   async function pickArea(view, points, quote) {
-    if (view.pending && !await finishLabels(view,signal)) return
+    const current = attempt
+    if (view.pending) {
+      const done = await finishLabels(view,signal)
+      if (signal.aborted || current !== attempt) return
+      if (!done) return send({type:'invalid'})
+    }
     let shape
     try { shape = saveShape(view, quote ? 'text' : kind, points, context()) }
     catch (error) {
@@ -153,7 +170,7 @@ export function capture(options, send, signal, register, indexed) {
       // Paint the existing preview in its own task. The stroke and the hit
       // list already belong to this gesture, independent of the idle survey.
       await new Promise(resolve => setTimeout(resolve,0))
-      if (signal.aborted) return
+      if (signal.aborted || current !== attempt) return
       if (view.root !== document.body || view.items.some(item => !item.node.isConnected)) {
         return send({type:'invalid'})
       }
@@ -174,16 +191,36 @@ export function capture(options, send, signal, register, indexed) {
     const box = rangeRect(range)
     const points = corners([[box.left,box.top],[box.right,box.bottom]],'rect')
     const view = areaView(points,indexed(),range)
-    pickArea(view,map(points,([x,y])=>[x-view.origin.left,y-view.origin.top]),quote).catch(invalid)
+    const current = attempt
+    pickArea(view,map(points,([x,y])=>[x-view.origin.left,y-view.origin.top]),quote)
+      .catch(error=>{ if (current === attempt) invalid(error) })
     return true
   }
   // Events inside a child browsing context never bubble into this document.
-  // During a block pick, hit the frame as a single object without entering it.
-  const frames = kind === 'block' && window.length ? document.querySelectorAll('iframe') : []
-  for (const frame of frames) {
+  // Keep taps in the outer document for both tools. A text tap cannot
+  // infer a range inside another browsing context.
+  const frames = []
+  function applyFrame(frame) {
+    for (const known of frames) if (known === frame) return
+    frames.push(frame)
     const previous = frame.style.pointerEvents, priority = frame.style.getPropertyPriority('pointer-events')
     frame.style.setProperty('pointer-events','none','important')
     attach(signal,'abort',()=>frame.style.setProperty('pointer-events',previous,priority),{once:true})
+  }
+  if (!drawing) {
+    if (window.length) for (const frame of document.querySelectorAll('iframe')) applyFrame(frame)
+    // A frame inserted after arming keeps taps in its own context unless the
+    // same routing is applied to it when it appears.
+    const inserted = new MutationObserver(records => {
+      for (const record of records) for (const node of record.addedNodes) {
+        if (node.nodeName === 'IFRAME') applyFrame(node)
+        else for (const frame of node.querySelectorAll?.('iframe') ?? []) applyFrame(frame)
+      }
+    })
+    if (document.body) {
+      watch(inserted,document.body,{childList:true,subtree:true})
+      attach(signal,'abort',()=>unwatch(inserted),{once:true})
+    }
   }
   let target, edge, tables = []
   function pointer(event, click) {
@@ -256,6 +293,11 @@ export function capture(options, send, signal, register, indexed) {
     stop(event)
     if (drawing) return
     const node = path(event)[0]
+    if (words && event.detail) for (const frame of frames) {
+      const {left,top,right,bottom} = rectOf(frame)
+      if (event.clientX>=left && event.clientX<right && event.clientY>=top && event.clientY<bottom)
+        return send({type:'invalid'})
+    }
     const word = words && getSelection().isCollapsed ? selectWord(node,event,words) : undefined
     if (readText(word)) return
     if (kind !== 'block') return send({type:'invalid'})

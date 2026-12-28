@@ -39,7 +39,8 @@
   {#each tools as [kind, Icon, label]}
     <button disabled={drafting || !tool} aria-pressed={tool === kind} onclick={() => change(kind)}><Icon size={15}/>{label}</button>
   {/each}
-  <span role="status" class:review-announcement={!tool}>{hint}</span>
+  <span role="status" class:review-announcement={!tool}>{hint}{#if invalid && !drafting && onPage}
+    <span class="review-announcement">{pageLabel}</span>{/if}</span>
   {#if invalid && !drafting && onPage}
     <button class="whole-page" onclick={onPage}>{pageLabel}</button>
   {/if}

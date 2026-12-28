@@ -6,7 +6,10 @@ import {createView,measure,visible} from './measure.js'
 // gesture. In particular it cannot establish uniqueness for a saved pin.
 export function localView(start,index,x,y,frames=[],hover=false){
   const view=createView(document.body)
-  if(index?.root===view.root) view.indexed=index.tables
+  if(index?.root===view.root) {
+    view.indexed=index.tables
+    view.positions=index.positions
+  }
   view.hover=hover
   view.visit=visitBudget()
   const seen=new Set()

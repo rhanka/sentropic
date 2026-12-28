@@ -23,14 +23,14 @@ export function locate(items: Item[], anchor: ReviewAnchor): Location | undefine
 
 // Join the DS watch stream to portable annotations in the trusted shell.
 // The frame receives only an index in its own snapshot when revealing a pin.
-export function geometrySource(base: CommentLayerFrameSource, port: Pick<SelectionPort,'reveal'>, frame: HTMLIFrameElement,
-  anchorFor: (handle: number) => ReviewAnchor | undefined) {
+export function geometrySource(base: CommentLayerFrameSource, port: Pick<SelectionPort,'reveal'> & { revealPage?: () => void }, frame: HTMLIFrameElement,
+  anchorFor: (handle: number) => ReviewAnchor | 'page' | undefined) {
   let items: Item[] | undefined;
   let pending = true;
   let requested: number | undefined;
   let legacy: FrameSourceGeometry[] = [];
   const capacity = 128;
-  const drawings = new Map<number, ReviewAnchor>();
+  const drawings = new Map<number, ReviewAnchor | 'page'>();
   let watched: number[] = [];
   let promoted: number | undefined;
   const listeners = new Set<FrameSourceGeometryListener>();
@@ -39,8 +39,19 @@ export function geometrySource(base: CommentLayerFrameSource, port: Pick<Selecti
     // selection. Leave the agent's original block subscription intact.
     const active = promoted === undefined ? watched : [...watched.slice(0,-1),promoted];
     const rows = legacy.filter(row => !drawings.has(row.handle)).slice(0,capacity-active.length);
-    if (items) for (const handle of active) {
-      const location = locate(items, drawings.get(handle)!);
+    for (const handle of active) {
+      const anchor = drawings.get(handle);
+      if (anchor === 'page') {
+        // A whole-page comment belongs to the release. Never infer its
+        // bounds from author metadata or wait for a DOM survey.
+        const width = frame.clientWidth, height = frame.clientHeight;
+        rows.push(width && height
+          ? { handle, state: 'visible', rect: { x:0, y:0, width, height } }
+          : { handle, state: 'hidden' });
+        continue;
+      }
+      if (!items || !anchor) continue;
+      const location = locate(items, anchor);
       if (!location) {
         rows.push({ handle, state: pending ? 'hidden' : 'missing' });
         continue;
@@ -78,7 +89,10 @@ export function geometrySource(base: CommentLayerFrameSource, port: Pick<Selecti
     subscribeGeometry(listener) {
       listeners.add(listener);
       const unsubscribe = base.subscribeGeometry(rows => { legacy = rows; emit(); });
-      return () => { listeners.delete(listener); unsubscribe(); };
+      const resize = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(emit);
+      resize?.observe(frame);
+      emit();
+      return () => { listeners.delete(listener); resize?.disconnect(); unsubscribe(); };
     },
     reveal(handle) {
       const anchor = drawings.get(handle);
@@ -89,6 +103,7 @@ export function geometrySource(base: CommentLayerFrameSource, port: Pick<Selecti
       }
       requested = undefined;
       if (!anchor) return base.reveal(handle);
+      if (anchor === 'page') return port.revealPage?.();
       if (pending) {
         requested = handle;
         return;
@@ -107,7 +122,7 @@ export function geometrySource(base: CommentLayerFrameSource, port: Pick<Selecti
       }
       const block = items[target.index]?.box;
       const y = target.box.top + target.box.height / 2;
-      port.reveal(target.index, block && block.height > frame.clientHeight ?
+      port.reveal(target.index, block && (anchor.kind !== 'block' || block.height > frame.clientHeight) ?
         Math.max(0, Math.min(1, (y - block.top) / block.height)) : undefined);
     },
   };
