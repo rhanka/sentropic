@@ -177,7 +177,7 @@
   let lastAttempt = 0;
   let refreshing = false;
   // The panel opens when it can tell: a listing arrived, and its threads have a source to go by.
-  const panelReady = $derived(commentsListed && (layerSource !== null || comments.length === 0));
+  const panelReady = $derived((commentsListed || comments.length > 0) && (layerSource !== null || comments.length === 0));
   // Dismissed banner stays dismissed for this page view: only a new gate
   // (openRelease) clears it, never a re-arm within the same view.
   let agentBannerDismissed = $state(false);
@@ -479,6 +479,8 @@
   // Only the last listing, and the last context, asked for may change the page: an older one can end after it.
   let lastListing = 0;
   let lastOpening = 0;
+  // A write whose answer was lost may still be saved: the next receipt row must not skip the listing.
+  let writeUncertain = false;
 
   // One time for the context and the listing; the button asks again for the one that is missing.
   function expectComments(retry: () => Promise<void>) {
@@ -518,6 +520,7 @@
         commentsFailed = false;
         commentError = '';
         commentErrorSignIn = false;
+        writeUncertain = false;
       }
     } catch (cause) {
       if (awaited()) {
@@ -605,14 +608,18 @@
     commentErrorSignIn = false;
     try {
       const row = await run();
-      if (disposed || generation !== reviewGeneration) return;
+      if (disposed) return;
+      if (generation !== reviewGeneration) return await reloadComments();
       if (row) {
+        // The receipt is enough only when the list on screen is complete and no listing is running.
+        const current = commentsListed && !commentsFailed && commentsLate === undefined && !writeUncertain;
         lastListing++;
         commentsAnswered();
         comments = [...comments.filter(item=>item.id !== row.id),row];
-        if (commentsListed) return;
+        if (current) return;
       }
     } catch (cause) {
+      if (!(cause instanceof CommentsRequestError && cause.status < 500)) writeUncertain = true;
       // An edit or a delete refused because the page is out of date: show the current state before the next try.
       if ((kind === 'edit' || kind === 'delete') && cause instanceof CommentsRequestError &&
           [403, 404, 409].includes(cause.status)) await reloadComments();

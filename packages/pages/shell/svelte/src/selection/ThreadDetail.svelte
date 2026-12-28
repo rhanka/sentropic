@@ -85,7 +85,7 @@
 </script>
 
 <div class="bar">
-  <IconButton size="sm" aria-label={labels.panelAllThreads} title={labels.panelAllThreads} onclick={back}><ArrowLeft size={16}/></IconButton>
+  <IconButton size="sm" disabled={busy} aria-label={labels.panelAllThreads} title={labels.panelAllThreads} onclick={back}><ArrowLeft size={16}/></IconButton>
   {#if action}
     <Button size="sm" variant="secondary" disabled={busy || !!editing || !!deleting} onclick={change}>
       {#if closed}<Undo2 size={14}/>{labels.reopen}{:else}<CheckCheck size={15}/>{labels.resolve}{/if}

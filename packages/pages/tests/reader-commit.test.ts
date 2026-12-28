@@ -133,7 +133,7 @@ test('a confirmed comment is usable without rereading the page and a retry uses 
   receiptMutator = null;
 });
 
-test('a first comment by an unlabelled reader falls back to the listing for its name', async t=>{
+test('a first comment by an unlabelled reader is shown at once under the reader name', async t=>{
   const storage = Object.getOwnPropertyDescriptor(globalThis,'localStorage');
   Object.defineProperty(globalThis,'localStorage',{configurable:true,value:{getItem:()=>null}});
   t.after(()=>{
@@ -163,9 +163,10 @@ test('a first comment by an unlabelled reader falls back to the listing for its 
   const draft = {sectionKey:'root',body:'First',target:{kind:'artifact' as const,id:'page'},
     reviewAnchor:{kind:'block' as const,context:{version:'edition',theme:'light' as const,width:390,height:844,zoom:1},
       container:{path:'#target',points:[]},elements:[]}};
-  // The receipt is valid, but this reader has no cached label: showing the
-  // row now would name them as a former participant. The client must fall
-  // back to the listing (which fetches labels) while still committing.
-  assert.equal(await client.create(draft),undefined);
+  // The receipt is valid and this reader has no cached label: the row is
+  // shown at once under the reader name (Vous), with no listing, so the
+  // comment stays visible even when the listing keeps failing.
+  const first = await client.create(draft);
+  assert.equal(first?.body,'First');
   assert.equal(writes.length,3, 'the comment was still committed exactly once');
 });
