@@ -1053,4 +1053,110 @@ test('an invisible frame added later does not block a text tap behind it', async
   assert.equal(await frame.evaluate(()=>document.querySelector('iframe')?.contentDocument?.body.dataset.clicked),'1',
     'the added frame receives clicks again after the tool closed');
 });
+
+test('a whole-page draft stays in its field across a republication', async t => {
+  const browser = await chromium.launch(await browserOptions(t));
+  t.after(()=>browser.close());
+  const page = await browser.newPage({viewport:{width:1440,height:900}});
+  page.setDefaultTimeout(1800);
+  await page.clock.install();
+  const store = await serveReader(page,'fragment',{failAgent:true});
+  await page.getByRole('button',{name:/^Commentaires, 0/}).waitFor();
+  await page.clock.fastForward(3000);
+  await page.clock.fastForward(3000);
+  await page.getByRole('button',{name:/^Commentaires/}).click();
+  const panel = page.locator('.st-review-panel');
+  const entry = panel.getByRole('textbox',{name:'Page entière'});
+  await entry.waitFor();
+  await entry.fill('Unsent whole page');
+  store.replace('<h1>Field notes</h1><p>Morning observations</p>');
+  await page.clock.fastForward(40_000);
+  await page.locator('main[data-reader-state="reading-2"]').waitFor();
+  for (let i=0;i<30;i++) {
+    if (await entry.inputValue().catch(()=>'') === 'Unsent whole page') break;
+    await page.clock.fastForward(500);
+  }
+  assert.equal(await entry.inputValue(),'Unsent whole page');
+  assert.ok(await entry.evaluate(el=>el===document.activeElement),'the whole-page field kept the focus');
+  await panel.getByRole('button',{name:'Publier',exact:true}).click();
+  await panel.locator('.summary').filter({hasText:'Unsent whole page'}).waitFor();
+  assert.equal(store.writes.length,3);
+  const {anchor} = store.annotations[0].visualAnchors[0];
+  assert.deepEqual(decodeAnchor(anchor.surfaceKey),{t:'element',v:store.ctx.releaseId,sel:':scope'});
+});
+
+test('Annuler, Escape and a closed text draft keep their text reachable', async t => {
+  const browser = await chromium.launch(await browserOptions(t));
+  t.after(()=>browser.close());
+  const page = await browser.newPage({viewport:{width:1440,height:900}});
+  page.setDefaultTimeout(1800);
+  const store = await serveReader(page,'fragment');
+  const frame = page.frameLocator('.published-page');
+  await page.getByRole('button',{name:/^Commentaires, 0/}).waitFor();
+  await page.getByRole('button',{name:/^Commentaires/}).click();
+  await page.locator('.review-tools [aria-pressed=true]').waitFor();
+  await frame.locator('p').first().click();
+  const draft = page.locator('.review-draft');
+  await draft.getByRole('textbox').fill('Block text kept');
+  await draft.getByRole('button',{name:'Annuler',exact:true}).click();
+  await draft.waitFor({state:'detached'});
+  await frame.locator('p').first().click();
+  assert.equal(await draft.getByRole('textbox').inputValue(),'Block text kept',
+    'Annuler kept the block text for the same block');
+  for (let i=0;i<12 && await draft.count();i++) {
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(100);
+  }
+  assert.equal(await draft.count(),0,'Escape closed the dialog');
+  await frame.locator('p').first().click();
+  assert.equal(await draft.getByRole('textbox').inputValue(),'Block text kept',
+    'Escape kept the block text for the same block');
+  await draft.getByRole('button',{name:'Fermer',exact:true}).click();
+  await draft.waitFor({state:'detached'});
+  await page.locator('.review-tools').getByRole('button',{name:'Texte',exact:true}).click();
+  await frame.locator('p').first().click();
+  await draft.getByRole('textbox').fill('Text draft kept');
+  await draft.getByRole('button',{name:'Fermer',exact:true}).click();
+  await draft.waitFor({state:'detached'});
+  const orphan = page.locator('.review-orphan');
+  await orphan.waitFor();
+  assert.match(await orphan.textContent() ?? '',/n’a pas été retrouvé/);
+  assert.match(await orphan.textContent() ?? '',/Text draft kept/);
+  await page.getByRole('button',{name:'Porter sur la page entière'}).click();
+  const entry = page.locator('.st-review-panel').getByRole('textbox',{name:'Page entière'});
+  assert.equal(await entry.inputValue(),'Text draft kept');
+  assert.equal(store.writes.length,0);
+});
+
+test('a block draft on a page of 100 blocks reopens after a republication', async t => {
+  const browser = await chromium.launch(await browserOptions(t));
+  t.after(()=>browser.close());
+  const page = await browser.newPage({viewport:{width:1440,height:900}});
+  page.setDefaultTimeout(1800);
+  await page.clock.install();
+  const html = Array.from({length:100},(_,i)=>'<p>Block ' + i + ' text</p>').join('');
+  const store = await serveReader(page,'fragment',{html});
+  await page.getByRole('button',{name:/^Commentaires, 0/}).waitFor();
+  await page.getByRole('button',{name:/^Commentaires/}).click();
+  await page.locator('.review-tools [aria-pressed=true]').waitFor();
+  await page.frameLocator('.published-page').getByText('Block 99 text',{exact:true}).click();
+  const box = page.locator('.review-draft textarea');
+  await box.fill('Last block draft');
+  store.replace(html);
+  await page.clock.fastForward(40_000);
+  await page.locator('main[data-reader-state="reading-2"]').waitFor();
+  for (let i=0;i<30;i++) {
+    if (await box.inputValue().catch(()=>'') === 'Last block draft') break;
+    await page.clock.fastForward(500);
+  }
+  assert.equal(await box.inputValue(),'Last block draft');
+  assert.equal(await page.locator('.review-orphan').count(),0,
+    'a block still on screen is not declared gone');
+  await page.locator('.review-draft').getByRole('button',{name:'Publier',exact:true}).click();
+  await page.locator('.summary').filter({hasText:'Last block draft'}).waitFor();
+  assert.equal(store.writes.length,3);
+  const {anchor} = store.annotations[0].visualAnchors[0];
+  assert.equal(decodeAnchor(anchor.surfaceKey)?.v, store.ctx.releaseId);
+});
+
 });
