@@ -4,6 +4,7 @@ import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } 
 
 // PORT-EDGE: inject (P8)
 import {
+  getFocusArtifactChecker,
   getFocusThemeValidator,
   // PORT-EDGE: inject (P8b)
   getFocusKitDir,
@@ -926,7 +927,8 @@ export async function handleH2aFocusCheck(
 
   // PORT-EDGE: inject (P8)
   // PORT-EDGE: inject (P8b)
-  const { checkFocusArtifact } = await import(pathToFileURL(join(getFocusKitDir(), "validator.mjs")).href) as FocusArtifactCheckPort;
+  const checkFocusArtifact = getFocusArtifactChecker() ??
+    (await import(pathToFileURL(join(getFocusKitDir(), "validator.mjs")).href) as FocusArtifactCheckPort).checkFocusArtifact;
   const result = checkFocusArtifact(document, {
     imageBaseDir: dirname(request.input),
     ...(previousManifest !== undefined ? { previousManifest } : {})
