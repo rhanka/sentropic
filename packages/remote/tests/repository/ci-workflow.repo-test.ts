@@ -35,7 +35,7 @@ test('the Remote job requires all three installation topologies, deployment cont
   const targets = makes.flatMap((step) => step.run!.slice(prefix.length).split(' ').filter((word) => !word.includes('=')));
   assert.deepEqual(targets, [
     'typecheck-remote', 'lint-remote', 'build-remote', 'test-remote', 'test-remote-workspace', 'test-remote-packed',
-    'test-remote-manifests', 'test-remote-pipeline', 'test-remote-db',
+    'test-remote-manifests', 'test-remote-pipeline', 'test-remote-db', 'test-remote-login',
   ]);
   assert.ok(workflow.jobs!['ci-gate'].needs?.includes('validate-remote'), 'the merge gate requires the Remote job');
 });
