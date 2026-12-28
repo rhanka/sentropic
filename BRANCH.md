@@ -56,14 +56,14 @@
   - [ ] Independent review by another model family.
   - [ ] Merge with every GitHub check green.
 - [ ] **Lot 2 — Drafts review fixes (findings 1–4, 6–8)**
-  - [ ] Keep the draft store, parked draft, orphan draft and focus key in `Reader.svelte`; stash the pick at release change.
-  - [ ] Count sends in the Reader (`writing`); defer a release change and pin taps while a send is in flight.
-  - [ ] Return `principal` from the reader gate (v1 and legacy); drop every kept text when the signer changes.
-  - [ ] Closing a block dialog no longer reopens it; a closed text or drawing is offered in the panel (neutral sentence, FR/EN).
-  - [ ] Watch the parked block anchor too, so a block past the 96-block survey limit is not declared gone.
-  - [ ] Route frames in shadow roots at arming; a moved frame keeps the pointer-events value recorded before our correction.
-  - [ ] Keep reply retry ids across a version in the Reader; clear kept comments when only the comments access is refused.
-  - [ ] Single-attempt focus restore on the keyed field; the panel never steals focus from another field or dialog.
-  - [ ] Tests: `reader-drafts.test.ts` typed on `ReviewAnchor`; browser cases for closing with text, pin tap during a send, another signer, 100 blocks, whole-page draft, moved frame, click-through restored, comments-only refusal, focus guard.
+  - [x] Keep the draft store, parked draft, orphan draft and focus key in `Reader.svelte`; stash the pick at release change.
+  - [x] Count sends in the Reader (`writing`); defer a release change and pin taps while a send is in flight.
+  - [x] Return `principal` from the reader gate (v1 and legacy); drop every kept text when the signer changes.
+  - [x] Closing a block dialog no longer reopens it; a closed text or drawing is offered in the panel (neutral sentence, FR/EN).
+  - [x] Watch the parked block anchor too, so a block past the 96-block survey limit is not declared gone.
+  - [x] Route frames in shadow roots at arming; a moved frame keeps the pointer-events value recorded before our correction.
+  - [x] Keep reply retry ids across a version in the Reader; clear kept comments when only the comments access is refused.
+  - [x] Single-attempt focus restore on the keyed field; the panel never steals focus from another field or dialog.
+  - [x] Tests: `reader-drafts.test.ts` typed on `ReviewAnchor`; browser cases for closing with text, pin tap during a send, another signer, 100 blocks, whole-page draft, moved frame, click-through restored, comments-only refusal, focus guard.
   - [ ] Refresh the selection digest pin from a `make build-pages` run (must come from a build; not done in this round).
   - [ ] Lot gate: typecheck, lint and the scoped browser tests on `ENV=test-*` (not run in this round).

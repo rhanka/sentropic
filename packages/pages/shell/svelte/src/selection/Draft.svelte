@@ -32,12 +32,16 @@
     // Let the overlay and dialog mount before focus asks for their layout.
     let timer: ReturnType<typeof setTimeout>;
     const id = requestAnimationFrame(() => {
-      timer = setTimeout(() => { autofocus = confirm || !dialog.contains(document.activeElement); },0);
+      timer = setTimeout(() => {
+        const at = document.activeElement;
+        autofocus = confirm || (!dialog.contains(at) &&
+          !at?.closest?.('input, textarea, select, [contenteditable], [role=dialog]'));
+      },0);
     });
     return () => { cancelAnimationFrame(id); clearTimeout(timer); };
   });
   let busy = $state(false);
-  let confirm = $state(untrack(() => pick.anchor.kind === 'block' && matchMedia('(max-width:47.999rem)').matches));
+  let confirm = $state(untrack(() => pick.anchor.kind === 'block' && !initialBody && matchMedia('(max-width:47.999rem)').matches));
   const depth = $derived(pick.choices.findIndex(item =>
     anchor.elements[0].role === item.role && anchor.elements[0].path === item.path));
   export function step(delta: number) {

@@ -23,8 +23,8 @@
     getDraftBody: (key: string) => string;
     setDraft: (key: string, text: string) => void;
     clearDraft: (key: string) => void;
-    orphanedDraft?: { key: string; text: string; label: string };
-    moveOrphanToPage: () => boolean;
+    orphanedDrafts: { key: string; text: string; label: string }[];
+    moveOrphanToPage: (key: string) => boolean;
     writing: boolean;
     focusKey?: string;
     clearFocus: () => void;
@@ -35,8 +35,8 @@
     return stored ? stored : undefined;
   }));
   let pageSerial = $state(0);
-  function moveOrphan() {
-    if (review.moveOrphanToPage()) {
+  function moveOrphan(key: string) {
+    if (review.moveOrphanToPage(key)) {
       closed = false;
       pageDraft = review.getDraftBody(review.pageDraftKey);
       pageSerial++;
@@ -149,19 +149,18 @@
           <p>{closed ? $translate('Aucun fil résolu.','No resolved threads.') : $translate('Aucun fil ouvert.','No open threads.')}</p>
         {/each}
       </div>
-      {#if review.orphanedDraft}
-        {@const orphanDraft = review.orphanedDraft}
+      {#each review.orphanedDrafts as orphanDraft (orphanDraft.key)}
         <div class="review-orphan" role="status">
-          <p>{$translate('Votre brouillon n’a pas été retrouvé dans cette version. Votre texte est conservé : « ' + orphanDraft.label + ' ».',
-            'Your draft was not found in this version. Your text is kept: “' + orphanDraft.label + '”.')}</p>
+          <p>{$translate('Votre brouillon est conservé : « ' + orphanDraft.label + ' ».',
+            'Your draft is kept: “' + orphanDraft.label + '”.')}</p>
           <p class="orphan-text">{orphanDraft.text}</p>
           {#if review.getDraftBody(review.pageDraftKey)}
             <p>{$translate('Le brouillon de la page entière est conservé tel quel.','The whole-page draft is kept as it is.')}</p>
           {:else}
-            <Button size="sm" variant="secondary" onclick={moveOrphan}>{$translate('Porter sur la page entière','Move to the whole page')}</Button>
+            <Button size="sm" variant="secondary" onclick={() => moveOrphan(orphanDraft.key)}>{$translate('Porter sur la page entière','Move to the whole page')}</Button>
           {/if}
         </div>
-      {/if}
+      {/each}
       {#if review.canWrite && (review.pageOnly || pageDraft !== undefined) && !closed}
         <div class="review-entry" data-draft-key={review.pageDraftKey}>
           {#key pageSerial}

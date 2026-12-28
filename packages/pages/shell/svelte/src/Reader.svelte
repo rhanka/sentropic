@@ -56,7 +56,7 @@
   // during a send cannot resurrect a text the answer has just emptied.
   const drafts = createDraftStore();
   let parked = $state.raw<ParkedDraft>();
-  let orphan = $state<OrphanDraft>();
+  let orphans = $state<OrphanDraft[]>([]);
   let focusKey = $state<string>();
   let writing = $state(0);
   // Retry ids for lost answers, kept across releases for the same signer.
@@ -426,7 +426,7 @@
         if (personChanged) {
           drafts.clearAll();
           parked = undefined;
-          orphan = undefined;
+          orphans = [];
           focusKey = undefined;
           retryDrafts.clear();
           resetReview();
@@ -682,7 +682,13 @@
 
   function replyComment(threadId: string, body: string) {
     const client = commentsClient;
-    return sendNew(() => client ? client.reply(threadId, body) : missingClient());
+    // Just after a new version the field is usable before its listing
+    // arrives: the client does not know the thread yet, so list first
+    // instead of failing the reply with a spurious error.
+    return sendNew(async () => {
+      if (!commentsListed) await reloadComments();
+      return client ? client.reply(threadId, body) : missingClient();
+    });
   }
 
   function editComment(commentId: string, body: string) {
@@ -1015,7 +1021,7 @@
         {@const pageId = gate.artifactId ?? artifactId ?? ''}
         {@const version = gate.releaseId}
         <ReviewCapture bind:this={capture} frame={publishedFrame} origin={targetOrigin} source={layerSource}
-          {drafts} bind:parked bind:orphan bind:focusKey {writing}
+          {drafts} bind:parked bind:orphans bind:focusKey {writing}
           {comments} author={currentUser} canWrite={canWrite && reviewMode === 'review'} {pageId} post={createComment} {panelOpen} bind:activeId
           {closePanel} {rememberPin} {startLegacyCapture} {pageOnly} onReady={() => { selectionFailed = false; agentPresence.noteHandshake(); }}>
           {#snippet children(source,overlay)}

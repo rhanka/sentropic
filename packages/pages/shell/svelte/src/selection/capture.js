@@ -232,28 +232,38 @@ export function capture(options, send, signal, register, indexed) {
     }
     return found
   }
-  function applyFrame(frame) {
+  function applyFrame(frame, initial = false) {
     let record = routed.get(frame)
     if (!record) {
       record = { value: frame.style.getPropertyValue('pointer-events'),
         priority: frame.style.getPropertyPriority('pointer-events'), reapplies: 0 }
+      // A frame inserted after arming whose style is already exactly our
+      // correction was cloned from a corrected frame: keeping 'none' as its
+      // own value would leave it unusable after the tool closes.
+      if (!initial && record.value === 'none' && record.priority === 'important') {
+        record.value = ''
+        record.priority = ''
+      }
       routed.set(frame,record)
       frames.push(frame)
       attach(signal,'abort',()=>frame.style.setProperty('pointer-events',record.value,record.priority),{once:true})
     }
-    if (record.reapplies < 20 &&
-        (frame.style.getPropertyValue('pointer-events') !== 'none' ||
-         frame.style.getPropertyPriority('pointer-events') !== 'important')) {
+    if (frame.style.getPropertyValue('pointer-events') !== 'none' ||
+        frame.style.getPropertyPriority('pointer-events') !== 'important') {
       // Record the page's current value before correcting it, so closing
       // the tool restores what the page last chose, not an older snapshot.
+      // Past the correction cap we stop correcting but keep recording, so
+      // closing never puts back a value from before the cap.
       record.value = frame.style.getPropertyValue('pointer-events')
       record.priority = frame.style.getPropertyPriority('pointer-events')
-      record.reapplies++
-      frame.style.setProperty('pointer-events','none','important')
+      if (record.reapplies < 20) {
+        record.reapplies++
+        frame.style.setProperty('pointer-events','none','important')
+      }
     }
   }
   if (!drawing) {
-    for (const frame of framesIn(document)) applyFrame(frame)
+    for (const frame of framesIn(document)) applyFrame(frame,true)
     // A frame inserted after arming keeps taps in its own context unless the
     // same routing is applied to it when it appears.
     const inserted = new MutationObserver(records => {
