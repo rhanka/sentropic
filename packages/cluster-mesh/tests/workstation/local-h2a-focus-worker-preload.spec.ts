@@ -11,11 +11,13 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import ts from 'typescript';
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   hostPathsFromPackageRoot,
+  registerFocusArtifactChecker,
   registerHostPaths,
   resetInjectionsForTesting,
+  type FocusArtifactCheckPort,
 } from '../../src/workstation/local/h2a/inject-ports.js';
 import { handleH2aFocusCheck, handleH2aFocusSubmitBuild } from '../../src/workstation/local/h2a/runtime/mcp/focus.js';
 import { FOCUS_WORKER_RESULT_MARKER, FocusBuildManager } from '../../src/workstation/local/h2a/runtime/mcp/focus-jobs.js';
@@ -64,7 +66,6 @@ describe('Focus host check transport', () => {
   const versionStatus = () => ({ servedVersion: '1.0.0', installedVersion: '1.1.0' });
 
   beforeAll(() => {
-    registerHostPaths(host);
     mkdirSync(host.focusKitDir, { recursive: true });
     mkdirSync(docs, { recursive: true });
     writeFileSync(join(docs, 'dossier.json'), '{}');
@@ -79,7 +80,35 @@ describe('Focus host check transport', () => {
       });
     `);
   });
-  afterAll(() => resetInjectionsForTesting());
+  beforeEach(() => registerHostPaths(host));
+  afterEach(() => resetInjectionsForTesting());
+
+  it('passes both options to the registered checker without a host validator file', async () => {
+    registerHostPaths(hostPathsFromPackageRoot(join(scratch, 'host-without-validator')));
+    const checker = vi.fn<FocusArtifactCheckPort['checkFocusArtifact']>(() => ({
+      ok: true, documentType: 'decision', schemaId: 'fixture', bindingName: 'fixture',
+      documentDigest: 'registered-checker', bytes: 2, anchors: [], retiredRefs: [],
+      revisionSeq: 2, warnings: ['Registered checker warning'],
+    }));
+    registerFocusArtifactChecker(checker);
+
+    const result = await handleH2aFocusCheck({ input, previousManifest }, workspace, versionStatus);
+    expect(checker).toHaveBeenCalledExactlyOnceWith({}, { imageBaseDir: docs, previousManifest: { revisionSeq: 1 } });
+    expect(result).toMatchObject({ ok: true, documentDigest: 'registered-checker' });
+    expect(result.warnings).toEqual(['Registered checker warning', result.staleWarning?.message]);
+
+    resetInjectionsForTesting();
+    registerHostPaths(host);
+    const fallback = await handleH2aFocusCheck({ input, previousManifest }, workspace, versionStatus);
+    expect(fallback).toMatchObject({ ok: true, documentType: 'report' });
+    expect(checker).toHaveBeenCalledTimes(1);
+  });
+
+  it('propagates exceptions from the registered checker', async () => {
+    const error = new Error('Registered checker failed');
+    registerFocusArtifactChecker(() => { throw error; });
+    await expect(handleH2aFocusCheck({ input }, workspace, versionStatus)).rejects.toBe(error);
+  });
 
   it.each([false, true])('passes the resolved image directory with manifest supplied=%s', async (withManifest) => {
     const result = await handleH2aFocusCheck({ input, ...(withManifest ? { previousManifest } : {}) }, workspace, versionStatus);

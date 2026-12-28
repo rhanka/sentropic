@@ -30,6 +30,7 @@ import {
   getUiRenderInlineDir,
   getH2aEntrypointPath,
   hostPathsFromPackageRoot,
+  getFocusArtifactChecker,
   getFocusArtifactWriter,
   getFocusDossierValidator,
   getFocusReleaseBundleBuilder,
@@ -73,6 +74,7 @@ import {
   tryGetProviderEvidenceSync,
   tryGetWorkerPreload,
   tryResolvePeerPackage,
+  registerFocusArtifactChecker,
   registerFocusArtifactWriter,
   registerFocusDossierValidator,
   registerFocusReleaseBundleBuilder,
@@ -100,6 +102,8 @@ import * as entry from '../../src/workstation/local/h2a/index.js';
 
 beforeEach(() => resetInjectionsForTesting());
 afterEach(() => resetInjectionsForTesting());
+
+const requiredSeams = INJECTION_SEAMS.filter((seam) => seam !== 'registerFocusArtifactChecker');
 
 function registerAll(): void {
   registerMcpServe(() => 0);
@@ -160,10 +164,11 @@ function registerAll(): void {
 }
 
 describe('workstation/local/h2a injection seams (P8 + P8b)', () => {
-  it('lists all 21 seams once, exported from the subpath entry', () => {
-    expect(INJECTION_SEAMS).toHaveLength(21);
-    expect(new Set(INJECTION_SEAMS).size).toBe(21);
+  it('lists all 22 seams once, exported from the subpath entry', () => {
+    expect(INJECTION_SEAMS).toHaveLength(22);
+    expect(new Set(INJECTION_SEAMS).size).toBe(22);
     expect(INJECTION_MANIFEST.map((e) => e.seam)).toEqual([...INJECTION_SEAMS]);
+    expect(INJECTION_MANIFEST.find((e) => e.seam === 'registerFocusArtifactChecker')?.defaultBehavior).toBe('falls back');
     for (const seam of INJECTION_SEAMS) {
       expect(typeof (entry as Record<string, unknown>)[seam]).toBe('function');
     }
@@ -266,14 +271,14 @@ describe('workstation/local/h2a injection seams (P8 + P8b)', () => {
     expect(getHostOperatorNoticesReader()()).toEqual(['second']);
   });
 
-  it('assertInjected fails fast until every seam is registered', () => {
-    expect(listMissingInjections()).toEqual([...INJECTION_SEAMS]);
+  it('assertInjected fails fast until every required seam is registered', () => {
+    expect(listMissingInjections()).toEqual(requiredSeams);
     expect(listRegisteredInjections()).toEqual([]);
     expect(() => assertInjected()).toThrow(/registerMcpServe/);
 
     registerAll();
     expect(listMissingInjections()).toEqual([]);
-    expect(listRegisteredInjections()).toEqual([...INJECTION_SEAMS]);
+    expect(listRegisteredInjections()).toEqual(requiredSeams);
     expect(() => assertInjected()).not.toThrow();
     expect(trackRegistryPackageManifest.entries).toHaveLength(1);
     expect(Object.keys(V2_KEYS)).toEqual(['enqueue']);
@@ -347,7 +352,7 @@ describe('workstation/local/h2a injection seams (P8 + P8b)', () => {
       caught = error;
     }
     expect(caught).toBeInstanceOf(InjectionNotRegisteredError);
-    expect((caught as InjectionNotRegisteredError).missing).toEqual([...INJECTION_SEAMS]);
+    expect((caught as InjectionNotRegisteredError).missing).toEqual(requiredSeams);
     expect((caught as InjectionNotRegisteredError).injection).toBe(INJECTION_SEAMS[0]);
   });
 
@@ -379,8 +384,13 @@ describe('workstation/local/h2a injection seams (P8 + P8b)', () => {
 
   it('reset restores the unregistered state', () => {
     registerAll();
+    const checker = () => ({ ok: false as const, issues: [] });
+    registerFocusArtifactChecker(checker);
+    expect(getFocusArtifactChecker()).toBe(checker);
+    expect(listRegisteredInjections()).toEqual([...INJECTION_SEAMS]);
     resetInjectionsForTesting();
-    expect(listMissingInjections()).toEqual([...INJECTION_SEAMS]);
+    expect(listMissingInjections()).toEqual(requiredSeams);
+    expect(getFocusArtifactChecker()).toBeUndefined();
     expect(() => getTrackEngine()).toThrow(InjectionNotRegisteredError);
     expect(captureHostOperatorNotices()).toEqual([]);
     expect(tryGetHostPaths()).toBeUndefined();
