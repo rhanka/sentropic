@@ -1,18 +1,25 @@
-# Fix: CI coverage for private package files
+# Feature: Generic instance host
 
 ## Objective
-- [x] Classify private library files using manifest and validation evidence.
+- [x] Serve configured local modules through one shared mesh generation.
 
 ## Scope / Guardrails
-- [x] Keep changes local in the `tmp/phone-questions` worktree and reserve test execution for the conductor.
+- [x] Keep sign-in external and refuse isolated workers until approved.
 
 ## Branch Scope Boundaries (MANDATORY)
 - [x] **Allowed Paths (implementation scope)**:
+  - [x] `apps/instance/**`
+  - [x] `api/Dockerfile`
   - [x] `scripts/ci/**`
+  - [x] `scripts/instance/**`
+  - [x] `packages/pages/**`
+  - [x] `packages/remote/**`
   - [x] `BRANCH.md`
 - [x] **Forbidden Paths (must not change in this branch)**:
+  - [x] `Makefile`
   - [x] `docker-compose*.yml`
   - [x] `.cursor/rules/**`
+  - [x] `.github/workflows/**`
 - [x] **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
   - [x] `Makefile`
   - [x] `.github/workflows/ci.yml`
@@ -20,28 +27,23 @@
   - [x] Record reason, impact and rollback in the feedback loop.
 
 ## Feedback Loop
-- [x] `acknowledge` BR83-EX5 — The conductor approved `--no-renames` in the verifier recipe and both package-bump workflow diffs.
-  - [x] Reason — Git rename detection hides the source path from name-only diffs.
-  - [x] Impact — All three changed-path lists include the source and destination.
-  - [x] Rollback — Remove the three `--no-renames` flags together.
+- [x] BR-INST-EX1 — Allow `Makefile` and `.github/workflows/ci.yml` to hash host inputs and run the instance checks in existing jobs. Impact: API tag and validation time, no added publication. Rollback: revert both changes together.
+- [ ] Retire the Remote and joint workflow jobs in the separate CI change.
 
 ## AI Flaky tests
-- [x] Scope covers deterministic CI fixtures.
+- [x] Use local fake modules and real sockets.
 
 ## Orchestration Mode (AI-selected)
-- [x] **Mono-branch + cherry-pick** — One integrated CI correction in the existing worktree.
+- [x] **Mono-branch + cherry-pick** — Keep changes uncommitted for integration.
 
 ## UAT Management (in orchestration context)
-- [x] Validate through CI fixtures for the verifier and workflow gates.
+- [x] Exercise public dispatch, private health, abort and shutdown with Node 24.
 
 ## Plan / Todo (lot-based)
-- [x] **Lot 0 — Baseline & constraints**
-  - [x] Check the Pages manifest on `origin/main`, capture PR #1388's files and verify the review findings.
-- [x] **Lot 1 — Classifier and consumer selection**
-  - [x] Require ownership evidence and preserve existing file areas in `scripts/ci/compatibility-classifier.test.mjs`.
-  - [x] Cover joint validation under full selection in `scripts/ci/consumer-contracts.test.mjs`.
-  - [x] Exercise the verifier on a Pages layout file in `scripts/ci/publishable-ci-wiring.test.mjs`.
-  - [x] Run the classifier, consumer-contract and workflow wiring Make targets in the report.
-- [ ] **Lot 2 — Changed paths**
-  - [x] Cover a Comments-to-Pages rename in `scripts/ci/ci-affected-set-git.test.mjs`.
-  - [ ] Run the affected-set Git fixture step in the CI `changes` job.
+- [x] **Lot 0 — Baseline and configuration**
+  - [x] Check the branch and cover the closed configuration in `apps/instance/instance.test.ts`.
+- [x] **Lot 1 — Runtime**
+  - [x] Verify HTTP and upgrade dispatch in `apps/instance/instance.test.ts`.
+  - [x] Verify startup, import boundaries and SIGTERM in `apps/instance/main.test.ts`.
+- [x] **Lot 2 — Image policy**
+  - [x] Run `scripts/ci/no-product-image.test.mjs` and identify active publishers.
