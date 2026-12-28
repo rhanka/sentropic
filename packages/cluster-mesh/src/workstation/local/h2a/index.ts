@@ -6,9 +6,9 @@
  * (0f224e6c4) (big bang P1-P7). This barrel itself is new: it exports only
  * the injection API; the h2a surface is reachable through the deep exports.
  * Registration seams for host-injected edges (P8, host paths P8b) are exported from
- * `./inject-ports.js`: call every `registerX(impl)` at startup, then
- * `assertInjected()` to fail fast on a missing edge. `INJECTION_MANIFEST`
- * lists all 21 seams (the shipped-entry digest tables joined in D3).
+ * `./inject-ports.js`: register required seams at startup, then call
+ * `assertInjected()` to fail fast on a missing required edge. `INJECTION_MANIFEST`
+ * also lists the optional Focus artifact checker.
  */
 
 export * from "./inject-ports.js";

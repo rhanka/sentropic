@@ -14,6 +14,7 @@ import {
   detectTmuxLaunchContext
 } from "../drive/index.js";
 import { MutationLockUnavailableError, withoutLockOwnership, withRequestLockBudget } from "../handover/mutation.js";
+import { observeProcess } from "../handover/admission.js";
 import { createLocalStore } from "../local-files/index.js";
 import { launchedTerminal, listPresence, reapDeadInstancePresence, reapDeadInstancePresenceAsync, startPresenceJanitor } from "../local-files/presence.js";
 import { agentVersion } from "../version/agent-version.js";
@@ -653,7 +654,15 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
       // would be the central's pid. With no agent pid known the registry
       // refuses pid-less opens instead of naming the wrong owner.
       ...(options.agentPid !== undefined ? { defaultPid: options.agentPid } : {}),
-      ...(options.centralAttachment && options.agentPid === undefined ? { requireExplicitPid: true } : {})
+      ...(options.centralAttachment && options.agentPid === undefined ? { requireExplicitPid: true } : {}),
+      ...(options.centralAttachment ? { observeStartTime: (pid: number) =>
+        pid === options.agentPid ? options.agentStartTime : undefined
+      } : !options.participant ? { observeStartTime: (pid: number) => {
+        if (!Number.isSafeInteger(pid) || pid <= 0 || pid !== autoOpenPid()) return undefined;
+        const startTime = observeProcess(pid).startTime;
+        if (startTime === undefined || observeProcess(pid).startTime !== startTime || pid !== autoOpenPid()) return undefined;
+        return startTime;
+      } } : {})
     },
     notifications: {
       onError: (error) => {
@@ -950,7 +959,7 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
     return options.centralAttachment ? undefined : process.pid;
   }
   function autoOpenStartTime(): number | undefined {
-    return options.agentStartTime;
+    return options.centralAttachment ? options.agentStartTime : undefined;
   }
   function traceOpen(row: H2ASession) {
     wakeTrace = createWakeTrace(sessionEnv, !!options.centralAttachment, row);
