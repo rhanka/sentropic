@@ -6,8 +6,10 @@ import { messages } from '../../src/ui/i18n/messages.ts';
 import { foreignTexts } from '../fixtures/ui/language.ts';
 import { liveBrowser, locked, screenshots } from '../fixtures/live/chromium.ts';
 import { workstation } from '../fixtures/live/peers.ts';
+import { menuReview } from '../fixtures/ui/tape.ts';
+import { words } from '../../src/ui/chat/words.ts';
 
-// Both themes: the page follows the browser, and its terminal reads its colours when it opens.
+// Both themes, including the conversation and the recovery controls.
 for (const [locale, lang, theme] of [
   ['fr-CA', 'fr', 'light'], ['en-US', 'en', 'light'], ['fr-CA', 'fr', 'dark'], ['en-US', 'en', 'dark'],
 ] as const) {
@@ -34,11 +36,12 @@ for (const [locale, lang, theme] of [
     await page.getByRole('button', { name: messages['stop.confirm'][lang], exact: true }).waitFor();
     await check('stop');
     await page.getByRole('button', { name: messages['stop.cancel'][lang], exact: true }).click();
-    await workstation(t, live, ['shell-1'], 'state.active', { workspaceId: 'ws-live', name: 'Menu review' });
+    await workstation(t, live, ['shell-1'], 'state.active', { workspaceId: 'ws-live', name: 'Menu review' }, menuReview());
     await page.locator('button[data-session-id]:not([aria-disabled])').and(page.getByRole('button', { name: 'Menu review', exact: true })).click();
-    await page.getByRole('button', { name: messages['control.take'][lang], exact: true }).waitFor();
-    assert.equal(await page.locator('#terminal-panel').isVisible(), true);
-    await page.locator('#terminal-heading').getByText('Menu review', { exact: true }).waitFor();
+    await page.getByRole('log').getByText('All three checks passed.').waitFor();
+    await page.getByRole('textbox', { name: words(lang).write }).waitFor();
+    await page.getByRole('button', { name: messages['chat.send'][lang], exact: true }).waitFor();
+    await page.locator('.remote-name').getByText('Menu review', { exact: true }).waitFor();
     await check('session');
     // The stop that was just sent, then what the next connection says of it.
     await page.getByRole('button', { name: messages['account.menu'][lang], exact: true }).click();
@@ -52,7 +55,7 @@ for (const [locale, lang, theme] of [
     assert.equal('workstationAcked' in receipt, false);
     const card = page.locator('.remote-latch-banner');
     await card.getByText(messages['stop.doneAt'][lang].split('{')[0]).waitFor();
-    await page.locator('[slot=header-actions]').getByText(messages['terminal.closedByStop'][lang]).waitFor();
+    assert.equal(await page.locator('#conversation textarea:enabled, #conversation .compose button:enabled').count(), 0);
     await check('stopped');
   });
 
