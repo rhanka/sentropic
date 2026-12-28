@@ -1,20 +1,24 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { once } from 'node:events';
 import { readFile } from 'node:fs/promises';
+import { createServer, type Socket } from 'node:net';
 import { test, type TestContext } from 'node:test';
 import { encodeAnchor, FRAME_PROTOCOL } from '@sentropic/design-system-review-core';
 import { createAnnotationRevision, createCommentRevision, createThreadStructureRevision } from '@sentropic/comments';
 import { validateD1Creation, BODY_CODEC, ATTRIBUTION } from '../server/comments/validate-d12.ts';
 import { COMMENTS_CAPACITY } from '../server/comments/comments.ts';
+import { createPagesServer } from '../server/app.ts';
 import { encodePin, readPin, type Point } from '../core/src/review/anchor.ts';
 import { chromium, type Browser, type Page } from 'playwright-core';
 import { readerLinkScript } from '../server/reader-links.ts';
+import { readerAgentTag } from '../server/reader-agent-payload.ts';
 import { rawCsp, readerAgentInsertion } from '../server/router.ts';
 import { createShell } from '../shell/svelte/host.ts';
 import { browserOptions } from './fixtures/static-page/browser.ts';
 import { waitForEmptyComments } from './fixtures/reader-comments.ts';
 import { checkReaderDownloads } from './fixtures/reader-downloads.ts';
-import { rawBase, site } from './fixtures/v0/server-http.ts';
+import { client, rawBase, site } from './fixtures/v0/server-http.ts';
 
 test('Chromium allows the Pages shell and refuses a foreign frame ancestor', async (t) => {
   let browser: Browser | undefined;
@@ -42,6 +46,11 @@ const raw = `https://${id}.${rawBase}`;
 const attackerUrl = `${raw}/attacker.html`;
 const polishScope = { tenantId: 't1', workspaceId: 'w1' };
 const resource = () => ({ scope: polishScope, namespace: 'artifacts', kind: 'artifact', id });
+
+async function selectionScript() {
+  const body = await readFile(new URL('../dist/selection.js', import.meta.url));
+  return { contentType: 'text/javascript; charset=utf-8', body: `((pagesParentOrigin)=>{${body}\n})(${JSON.stringify(site)});` };
+}
 
 async function addFromBar(page: import('playwright-core').Page, legacy = false) {
   // The header is clickable before the frame loads. A count belongs to the settled listing.
@@ -86,8 +95,9 @@ async function openReviewPage(t: TestContext, inlineScript = '', head = '', fail
       parent.postMessage({type:'reader-nonce',nonce:'${'A'.repeat(43)}'}, '${site}');
       onmessage = () => parent.postMessage({type:'reader-active'}, '${site}');</script>` });
     }
-    if (origin === raw && pathname === '/_reader/agent.js') {
+    if (origin === raw && (pathname === '/_reader/agent.js' || (failAgent && pathname === '/_reader/selection.js'))) {
       if (failAgent === 'always' || (failAgent === 'first' && pageLoads === 1)) return route.abort();
+      if (pathname === '/_reader/selection.js') return route.fulfill(await selectionScript());
       return route.fulfill({ contentType: 'text/javascript; charset=utf-8', body: agent });
     }
     if (script && origin === raw && pathname === '/app.js') return route.fulfill({ contentType: 'text/javascript', body: script });
@@ -96,7 +106,8 @@ async function openReviewPage(t: TestContext, inlineScript = '', head = '', fail
     if (origin === raw && pathname === '/index.html') {
       pageLoads += 1;
       return route.fulfill({ contentType: 'text/html', body: published ??
-      `<head>${head}</head><h1 data-anchor-id="heading">Published page</h1>${inlineScript}<script defer src="/_reader/agent.js"></script>`,
+      `<head>${failAgent ? readerAgentTag : ''}${head}</head><h1 data-anchor-id="heading">Published page</h1>${inlineScript}` +
+      (failAgent ? '' : '<script defer src="/_reader/agent.js"></script>'),
       headers: { 'Content-Security-Policy': rawCsp(site) } });
     }
     const response = await shell.render(pathname, id);
@@ -378,7 +389,8 @@ async function openCommentsProbe(t: TestContext, options: {
   // observe the header while the first listing is still in flight.
   delayThreadsByResourceMs?: number;
   published?: Buffer;
-  failAgent?: boolean;
+  publishedType?: string;
+  failAgent?: 'abort' | '404';
   // Fail the comments context call, so no client is ever opened.
   contextFails?: boolean;
   // Fail the by-resource listing, so the first list() rejects.
@@ -493,15 +505,19 @@ async function openCommentsProbe(t: TestContext, options: {
       parent.postMessage({type:'reader-nonce',nonce:'${'A'.repeat(43)}'}, '${site}');
       onmessage = () => parent.postMessage({type:'reader-active'}, '${site}');</script>` });
     }
-    if (options.selection && origin === raw && pathname === "/_reader/selection.js") {
-      const body = await readFile(new URL("../dist/selection.js",import.meta.url));
-      return route.fulfill({ contentType: 'text/javascript; charset=utf-8', body: `((pagesParentOrigin)=>{${body}\n})(${JSON.stringify(site)});` });
+    if (options.failAgent && origin === raw && (pathname === '/_reader/agent.js' || pathname === '/_reader/selection.js')) {
+      return options.failAgent === 'abort' ? route.abort() : route.fulfill({ status: 404, body: '' });
     }
-    if (origin === raw && pathname === '/_reader/agent.js') return options.failAgent
-      ? route.abort() : route.fulfill({ contentType: 'text/javascript; charset=utf-8', body: agent });
+    if (options.selection && origin === raw && pathname === '/_reader/selection.js') {
+      return route.fulfill(await selectionScript());
+    }
+    if (origin === raw && pathname === '/_reader/agent.js') {
+      return route.fulfill({ contentType: 'text/javascript; charset=utf-8', body: agent });
+    }
     if (origin === raw && pathname === '/index.html') {
-      return route.fulfill({ contentType: 'text/html', body: options.published ??
-      `<head></head>${options.tall ? '<div style="height:3000px">Spacer</div>' : ''}<h1 data-anchor-id="heading">Published page</h1><p>Intro paragraph</p>${options.selection ? selectionTable : ""}<script defer src="/_reader/agent.js"></script>`,
+      return route.fulfill({ contentType: options.publishedType ?? 'text/html', body: options.published ??
+      `<head>${options.failAgent ? readerAgentTag : ''}</head>${options.tall ? '<div style="height:3000px">Spacer</div>' : ''}<h1 data-anchor-id="heading">Published page</h1><p>Intro paragraph</p>${options.selection ? selectionTable : ""}` +
+      (options.failAgent ? '' : '<script defer src="/_reader/agent.js"></script>'),
       headers: { 'Content-Security-Policy': rawCsp(site) } });
     }
     const response = await shell.render(pathname, id);
@@ -602,24 +618,33 @@ test('on a phone the page stays visible above the comment sheet', { timeout: 90_
   assert.equal(sheet.width,390);
 });
 
-test('a page whose agent download failed still lists its threads and offers a page comment', { timeout: 90_000 }, async (t) => {
-  const { page } = await openCommentsProbe(t, { anchor: 'aid', lifecycle: 'open', openThreads: 2, viewport: { width: 1440, height: 900 },
-    failAgent: true });
-  const button = page.getByRole('button', { name: 'Commentaires, 2 fils ouverts' });
-  await button.waitFor({ timeout: 30_000 });
-  await button.click();
-  await page.getByText('La sélection est indisponible sur cette page.').waitFor({ timeout: 30_000 });
-  await page.getByText('Great heading').first().waitFor();
-  assert.equal(await page.getByText('Great heading').count(), 2);
-  assert.equal(await page.getByText('Aucun fil').count(), 0);
-  assert.equal(await page.locator('.review-tools button:disabled').count(),4);
-  assert.equal(await page.locator('.st-review-panel textarea').count(),1);
-  for (const name of ['Ajouter un commentaire', 'Répondre', 'Fermer le fil']) assert.equal(await page.getByRole('button', { name }).count(), 0, name);
-});
+for (const failAgent of ['abort', '404'] as const) {
+  test(`both synchronous scripts can fail with ${failAgent} and the page still renders and lists its threads`, { timeout: 90_000 }, async (t) => {
+    const { page } = await openCommentsProbe(t, { anchor: 'aid', lifecycle: 'open', openThreads: 2, viewport: { width: 1440, height: 900 },
+      failAgent });
+    const frame = page.frameLocator('iframe.published-page');
+    await frame.getByRole('heading', { name: 'Published page' }).waitFor();
+    const scripts = await frame.locator('head script[src]').evaluateAll(elements =>
+      elements.map(script => [script.getAttribute('src'), script.hasAttribute('defer'), script.hasAttribute('async')]));
+    assert.deepEqual(scripts, [['/_reader/agent.js', false, false], ['/_reader/selection.js', false, false]]);
+    const button = page.getByRole('button', { name: 'Commentaires, 2 fils ouverts' });
+    await button.waitFor({ timeout: 30_000 });
+    await button.click();
+    await page.getByText('La sélection est indisponible sur cette page.').waitFor({ timeout: 30_000 });
+    await page.getByText('Great heading').first().waitFor();
+    assert.equal(await page.getByText('Great heading').count(), 2);
+    assert.equal(await page.getByText('Aucun fil').count(), 0);
+    assert.equal(await page.locator('.review-tools button:disabled').count(), 4);
+    assert.equal(await page.locator('.st-review-panel textarea').count(), 1);
+    for (const name of ['Ajouter un commentaire', 'Répondre', 'Fermer le fil']) {
+      assert.equal(await page.getByRole('button', { name }).count(), 0, name);
+    }
+  });
+}
 
 test('a missing agent never grants write access to a viewer', async t => {
   const {page} = await openCommentsProbe(t, {anchor:'aid',lifecycle:'open',canComment:false,
-    failAgent:true});
+    failAgent:'abort'});
   await page.getByRole('button',{name:'Commentaires, 1 fil ouvert'}).click();
   await page.locator('.reader-agent-missing').waitFor();
   await page.locator('.summary').click();
@@ -1777,6 +1802,118 @@ const rewrite = `<script type="module" nonce="own">/*${filler}*/
   document.body.replaceWith(replacement);
   ${allowed}</script>`;
 const meta = (policy: string) => `<meta http-equiv="Content-Security-Policy" content="${policy}">`;
+function publishedWithReader(stored: Buffer, legacy = false) {
+  const { offset, bytes } = readerAgentInsertion(stored, readerLinkScript(site) + readerAgentTag, legacy);
+  return Buffer.concat([stored.subarray(0, offset), bytes, stored.subarray(offset)]);
+}
+
+test('both synchronous scripts load and the published body renders while import approval stalls', { timeout: 20_000 }, async t => {
+  const sockets = new Set<Socket>();
+  let started!: () => void;
+  const queryStarted = new Promise<void>(resolve => { started = resolve; });
+  let closed!: () => void;
+  const connectionsClosed = new Promise<void>(resolve => { closed = resolve; });
+  let approvalQueries = 0;
+  let disconnected = 0;
+  const database = createServer(socket => {
+    sockets.add(socket);
+    socket.on('error', () => undefined);
+    socket.once('close', () => { sockets.delete(socket); });
+    socket.once('data', () => {
+      // AuthenticationOk and ReadyForQuery. Receive the query but never send its result.
+      socket.write(Buffer.from([82, 0, 0, 0, 8, 0, 0, 0, 0, 90, 0, 0, 0, 5, 73]));
+      socket.once('data', data => {
+        // Comments open their own pool and run BEGIN at startup.
+        if (!data.includes('v0_import_completions')) return socket.destroy();
+        approvalQueries += 1;
+        socket.once('close', () => { if (++disconnected === 4) closed(); });
+        started();
+      });
+    });
+  }).listen(0, '127.0.0.1');
+  t.after(() => {
+    for (const socket of sockets) socket.destroy();
+    database.close();
+  });
+  await once(database, 'listening');
+  const databaseAddress = database.address();
+  assert.ok(databaseAddress && typeof databaseAddress !== 'string');
+  const server = createPagesServer({ log: () => undefined, env: {
+    PUBLIC_URL: site, PAGES_RAW_BASE: rawBase, OIDC_ISSUER: 'https://issuer.test',
+    PAGES_ARTIFACTS: 'readonly', PAGES_COMMENTS: 'on',
+    DATABASE_URL: `postgres://test@127.0.0.1:${databaseAddress.port}/pages`,
+    PAGES_V0_IMPORT_DIGEST: 'ab'.repeat(32), PAGES_V0_IMPORT_COMPLETION_ID: id,
+    PAGES_V1_S3_ENDPOINT: 'http://storage.test', PAGES_V1_S3_REGION: 'test', PAGES_V1_S3_BUCKET: 'pages',
+    PAGES_V1_S3_WRITER_ACCESS_KEY: 'writer', PAGES_V1_S3_WRITER_SECRET_KEY: 'writer-secret',
+    PAGES_V1_S3_READER_ACCESS_KEY: 'reader', PAGES_V1_S3_READER_SECRET_KEY: 'reader-secret',
+    SESSION_ENCRYPTION_KEY: '01'.repeat(32), READER_TICKET_HMAC_KEY: '02'.repeat(32), COMMENTS_CURSOR_KEY: '03'.repeat(32),
+  } }).listen(0, '127.0.0.1');
+  t.after(() => { server.close(); server.closeAllConnections(); });
+  await once(server, 'listening');
+  const address = server.address();
+  assert.ok(address && typeof address !== 'string');
+  const call = client(address.port);
+  const host = new URL(raw).host;
+  const request = (path: string, options: Parameters<typeof call>[1] = {}) =>
+    call(path, { host, timeoutMs: 8000, ...options });
+  const browser = await chromium.launch(await browserOptions(t));
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  const scriptStatuses = new Map<string, number>();
+  const scripts = ['/_reader/agent.js', '/_reader/selection.js'];
+  await page.route(`${raw}/**`, async route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path === '/index.html') {
+      return route.fulfill({ contentType: 'text/html', body: publishedWithReader(Buffer.from(
+        '<!doctype html><head></head><body><h1>Published page</h1></body>')),
+      });
+    }
+    if (!scripts.includes(path)) return route.abort();
+    const response = await request(path, { headers: { 'Sec-Fetch-Dest': 'script' } }).catch(() => undefined);
+    if (!response) return route.abort();
+    scriptStatuses.set(path, response.status);
+    const headers = Object.fromEntries(Object.entries(response.headers)
+      .filter((entry): entry is [string, string] => typeof entry[1] === 'string'));
+    return route.fulfill({ status: response.status, headers, body: response.body });
+  });
+
+  const start = performance.now();
+  const gated = Promise.all([
+    request('/_reader/bridge'),
+    request('/_reader/agent.js', { method: 'HEAD' }),
+    request('/_reader/selection.js', { method: 'POST' }),
+    request('/_reader/%61gent.js'),
+  ]);
+  void gated.catch(() => undefined);
+  await queryStarted;
+  await page.goto(raw + '/index.html');
+  assert.deepEqual(scripts.map(path => scriptStatuses.get(path)), [200, 200]);
+  assert.ok(await page.getByRole('heading', { name: 'Published page' }).isVisible());
+  assert.ok(await page.evaluate(() => 'StReviewAgent' in window));
+
+  for (const path of scripts) {
+    const script = await request(path + '?unused=1');
+    assert.equal(script.status, 200);
+    assert.equal(script.headers['cache-control'], 'no-store');
+    assert.equal(script.headers.vary, 'Service-Worker, Sec-Fetch-Dest, Accept-Encoding');
+    const worker = await request(path, { headers: { 'Service-Worker': 'script' } });
+    assert.equal(worker.status, 404);
+    assert.equal(worker.headers['clear-site-data'], '"storage"');
+    assert.equal((await request(path, { headers: { 'Sec-Fetch-Dest': 'serviceworker' } })).status, 404);
+    assert.equal((await request(path, { headers: { 'Sec-Fetch-Dest': 'document' } })).status, 403);
+    assert.equal((await request(path, { host: 'foreign.test' })).status, 404);
+  }
+  const unavailable = await gated;
+  assert.equal(approvalQueries, 4);
+  for (const response of unavailable) {
+    assert.equal(response.status, 503);
+    assert.equal(response.headers.vary, 'Service-Worker, Sec-Fetch-Dest');
+  }
+  assert.deepEqual(JSON.parse(unavailable[0].body), { code: 'storage_unavailable' });
+  assert.ok(performance.now() - start >= 4900);
+  await connectionsClosed;
+});
+
 for (const { policy, author = '', prefix = '<!doctype html><head>', suffix = '</head>', wide = false, noScript = false } of [
   { policy: "script-src 'none'" },
   { policy: "script-src 'unsafe-inline'" },
@@ -1794,8 +1931,7 @@ for (const { policy, author = '', prefix = '<!doctype html><head>', suffix = '</
     const head = prefix + meta(policy) + author + blocked + suffix;
     const html = noScript ? (head + '<!--').padEnd(860_000 - body.length - 3, 'x') + '-->' + body : head + body;
     const stored = wide ? Buffer.from('\ufeff' + html, 'utf16le') : Buffer.from(html);
-    const { offset, bytes } = readerAgentInsertion(stored);
-    const published = Buffer.concat([stored.subarray(0, offset), bytes, stored.subarray(offset)]);
+    const published = publishedWithReader(stored);
     const { page } = await openCommentsProbe(t, { anchor: 'aid', lifecycle: 'open', selection: true, openThreads: 0, published });
     const { annotations, threads, comments } = await recordComments(page);
     let refused = false;
@@ -1839,6 +1975,96 @@ for (const { policy, author = '', prefix = '<!doctype html><head>', suffix = '</
     await page.getByText('Check this heading', { exact: true }).first().waitFor();
   });
 }
+
+const earlyAuthor = `document.documentElement.dataset.readerBeforeBody =
+  String(document.body === null && typeof StReviewAgent === 'object' &&
+    [...document.querySelectorAll('script[src^="/_reader/"]')].map(script =>
+      [script.getAttribute('src'), script.defer, script.async].join(':')).join(',') ===
+    '/_reader/agent.js:false:false,/_reader/selection.js:false:false');`;
+
+for (const { name, head, heading, encoding, legacy = false } of [
+  { name: 'a page without an author policy', head: `<!doctype html><head><script>${earlyAuthor}</script>`,
+    heading: 'Published page', encoding: 'UTF-8' },
+  { name: 'the ISO-2022-JP legacy fallback',
+    head: `<!doctype html><!--\x1b$B--><head><meta charset="iso-2022-jp">${meta("script-src 'none'")}<!--\x1b(B-->`,
+    heading: 'Published page', encoding: 'ISO-2022-JP', legacy: true },
+  { name: 'the legacy noscript charset fallback',
+    head: `<!doctype html><head><noscript><meta charset="windows-1252" data-x=">${'a'.repeat(350)}"></noscript>`,
+    heading: 'Café', encoding: 'windows-1252', legacy: true },
+]) {
+  test(`opens block and rectangle comments on ${name}`, async t => {
+    const stored = Buffer.from(head + `</head><h1>${heading}</h1>`, 'latin1');
+    const published = publishedWithReader(stored, legacy);
+    if (legacy) assert.equal(published.indexOf('<script>'), head.length);
+    const { page } = await openCommentsProbe(t, {
+      anchor: 'aid', lifecycle: 'open', selection: true, openThreads: 0,
+      published, publishedType: legacy ? 'text/html' : 'text/html; charset=utf-8',
+    });
+    const { annotations, threads, comments } = await recordComments(page);
+    await page.reload();
+    const frame = page.frameLocator('.published-page');
+    const target = frame.getByRole('heading', { name: heading });
+    assert.equal(await target.evaluate(element => element.ownerDocument.characterSet), encoding);
+    if (!legacy) assert.equal(await frame.locator('html').getAttribute('data-reader-before-body'), 'true');
+    await addFromBar(page);
+    const dialog = page.getByRole('dialog', { name: 'Nouveau commentaire' });
+    await target.click();
+    const draft = dialog.getByRole('textbox');
+    await draft.waitFor();
+    await dialog.getByRole('button', { name: 'Annuler' }).click();
+    await page.getByRole('button', { name: 'Rectangle' }).click();
+    await frame.locator('html > canvas').waitFor();
+    const box = await target.boundingBox();
+    assert.ok(box);
+    await page.mouse.move(box.x + 2, box.y + 2);
+    await page.mouse.down();
+    await page.mouse.move(box.x + 100, box.y + box.height - 2, { steps: 4 });
+    await page.mouse.up();
+    await draft.fill('Check this rectangle');
+    await draft.press('Control+Enter');
+    const pin = page.locator('button.st-review-pin');
+    await pin.waitFor();
+    assert.deepEqual([annotations.length, threads.length, comments.length], [1, 1, 1]);
+    assert.equal(comments[0].body.text, 'Check this rectangle');
+    await page.reload();
+    await pin.click();
+    await page.getByText('Check this rectangle', { exact: true }).first().waitFor();
+  });
+}
+
+test('the reader scripts execute before the first author window capture handlers', async t => {
+  const stored = Buffer.from(`<!doctype html><head><script>${earlyAuthor}
+    window.cancelGestures = true;
+    for (const type of ['pointerdown', 'pointerup', 'click']) {
+      window.addEventListener(type, event => {
+        if (!window.cancelGestures) return;
+        document.documentElement.setAttribute('data-cancelled-' + event.type, 'yes');
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      }, true);
+    }
+  </script></head><h1>Published page</h1>`);
+  const { page } = await openCommentsProbe(t, {
+    anchor: 'aid', lifecycle: 'open', selection: true, openThreads: 0, published: publishedWithReader(stored),
+  });
+  const frame = page.frameLocator('.published-page');
+  const html = frame.locator('html');
+  const target = frame.getByRole('heading', { name: 'Published page' });
+  const draft = page.getByRole('dialog', { name: 'Nouveau commentaire' }).getByRole('textbox');
+  assert.equal(await html.getAttribute('data-reader-before-body'), 'true');
+  await addFromBar(page);
+  await target.click();
+  const cancelled = await html.getAttribute('data-cancelled-click');
+  if (cancelled) {
+    assert.equal(await html.getAttribute('data-cancelled-pointerdown'), 'yes');
+    assert.equal(await html.getAttribute('data-cancelled-pointerup'), 'yes');
+    assert.equal(await draft.count(), 0);
+    t.diagnostic('The pinned companion registers capture on arm, so the author handler still cancels the gesture.');
+    await html.evaluate(() => Reflect.set(window, 'cancelGestures', false));
+    await target.click();
+  }
+  await draft.waitFor();
+});
 
 // Set PAGES_ROLLBACK_ROOT to a built, unmodified apps/pages at sentropic-apps
 // 21fef8969c (#145 + #146). Ordinary runs exercise the same round trip locally.
