@@ -1153,6 +1153,52 @@ test('Annuler, Escape and a closed text draft keep their text reachable', async 
   assert.equal(store.writes.length,0);
 });
 
+test('a block comment recorded with a lost answer moved to the whole page exists once', async t => {
+  const browser = await chromium.launch(await browserOptions(t));
+  t.after(()=>browser.close());
+  const page = await browser.newPage({viewport:{width:1440,height:900}});
+  page.setDefaultTimeout(1800);
+  await page.addInitScript(()=>{
+    if (window !== top) return;
+    const send = window.fetch, state = Object.assign(window,{loseComment:false});
+    window.fetch = async (input,init) => {
+      const url = String(input);
+      if (state.loseComment && init?.method === 'POST' && !url.includes('/annotations') && !url.includes('/threads')) {
+        state.loseComment = false;
+        await send(input,init);
+        throw new TypeError('connection lost');
+      }
+      return send(input,init);
+    };
+  });
+  const store = await serveReader(page,'fragment');
+  const frame = page.frameLocator('.published-page');
+  await page.getByRole('button',{name:/^Commentaires, 0/}).waitFor();
+  await page.getByRole('button',{name:/^Commentaires/}).click();
+  await page.locator('.review-tools [aria-pressed=true]').waitFor();
+  await frame.locator('p').first().click();
+  const draft = page.locator('.review-draft');
+  await draft.getByRole('textbox').fill('Moved whole note');
+  await page.evaluate(()=>Object.assign(window,{loseComment:true}));
+  await draft.getByRole('button',{name:'Publier',exact:true}).click();
+  for (let i=0;i<40 && store.writes.length < 3;i++) await page.waitForTimeout(25);
+  assert.equal(store.writes.length,3,'the block comment was recorded before its answer was lost');
+  await draft.getByRole('button',{name:'Fermer',exact:true}).click();
+  await draft.waitFor({state:'detached'});
+  const orphan = page.locator('.review-orphan').filter({hasText:'Moved whole note'});
+  await orphan.waitFor();
+  await orphan.getByRole('button',{name:'Porter sur la page entière'}).click();
+  const entry = page.locator('.st-review-panel').getByRole('textbox',{name:'Page entière'});
+  assert.equal(await entry.inputValue(),'Moved whole note');
+  await page.locator('.st-review-panel').getByRole('button',{name:'Publier',exact:true}).click();
+  await page.locator('.summary').filter({hasText:'Moved whole note'}).waitFor();
+  for (let i=0;i<40 && store.writes.length === 3;i++) await page.waitForTimeout(25);
+  assert.equal(store.writes.length,3,'publishing the moved text posted nothing again');
+  assert.equal(store.comments.length,1,'the text exists once on the server');
+  assert.equal(await page.locator('.st-review-panel').getByText('Moved whole note',{exact:true}).count(),1,
+    'the text is visible once in the panel');
+});
+
 test('a block draft on a page of 100 blocks reopens after a republication', async t => {
   const browser = await chromium.launch(await browserOptions(t));
   t.after(()=>browser.close());
@@ -1304,7 +1350,9 @@ test('« Modifier la sélection » keeps neighbouring blocks on a page of 100 bl
   t.after(()=>browser.close());
   const page = await browser.newPage({viewport:{width:1440,height:900}});
   page.setDefaultTimeout(1800);
-  const html = Array.from({length:100},(_,i)=>'<p>Block ' + i + ' text</p>').join('');
+  // The top padding keeps the rectangle below off Block 51's text, so it
+  // touches only the block's box and Block 51 is a neighbour, not a hit.
+  const html = Array.from({length:100},(_,i)=>'<p style="padding-top:8px">Block ' + i + ' text</p>').join('');
   const store = await serveReader(page,'fragment',{html});
   await page.getByRole('button',{name:/^Commentaires, 0/}).waitFor();
   await page.getByRole('button',{name:/^Commentaires/}).click();
@@ -1632,17 +1680,20 @@ test('a pin follows its block when the page moves it without a scroll', async t 
   await page.locator('.reader-review[data-anchor-survey="settled"]').waitFor();
   const published = page.frame({url:raw+'/index.html'})!;
   // A style change moves the block without any scroll or resize. The
-  // 150 ms survey debounce cannot answer inside the polling window, so
-  // only the immediate held refresh can move the pin in time; the same
-  // refresh drops a block that disappears instead of moving.
-  const polling = page.evaluate(() => new Promise<boolean>((resolve) => {
+  // 150 ms survey debounce cannot answer that fast, so only the immediate
+  // held refresh can move the pin in time. Compare the instant the block
+  // moved, noted in the frame, with the instant the pin was seen moved in
+  // the reader, instead of a window started before the round trips that
+  // set this up; the same refresh drops a block that disappears instead
+  // of moving.
+  const polling = page.evaluate(() => new Promise<number|null>((resolve) => {
     const el = document.querySelector('button.st-review-pin[data-pin-index="1"]')!;
     const start = performance.now();
     const top0 = el.getBoundingClientRect().top;
     (window as unknown as {__pinPolling?: boolean}).__pinPolling = true;
     const check = () => {
-      if (el.getBoundingClientRect().top > top0 + 100) return resolve(true);
-      if (performance.now() - start > 130) return resolve(false);
+      if (el.getBoundingClientRect().top > top0 + 100) return resolve(Date.now());
+      if (performance.now() - start > 1500) return resolve(null);
       requestAnimationFrame(check);
     };
     requestAnimationFrame(check);
@@ -1651,10 +1702,13 @@ test('a pin follows its block when the page moves it without a scroll', async t 
     if (await page.evaluate(() => (window as unknown as {__pinPolling?: boolean}).__pinPolling).catch(()=>false)) break;
     await page.waitForTimeout(5);
   }
-  await published.evaluate(() => {
+  const movedAt = await published.evaluate(() => {
     document.querySelectorAll('p')[1]!.style.transform = 'translateY(120px)';
+    return Date.now();
   });
-  assert.ok(await polling, 'the pin followed the moved block before the next survey');
+  const pinMovedAt = await polling;
+  assert.ok(pinMovedAt !== null && pinMovedAt >= movedAt && pinMovedAt - movedAt < 150,
+    'the pin followed the moved block before the next survey');
   await page.waitForTimeout(500);
   assert.equal(await pin.count(),1,'the pin is still there after the survey settles');
 });

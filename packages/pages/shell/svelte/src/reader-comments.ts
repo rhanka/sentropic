@@ -387,7 +387,7 @@ export function openReaderComments(pageId: string, releaseId: string, context: C
     let entry = drafts.get(draft) as KeptCreate | undefined;
     if (entry && entry.content !== JSON.stringify([await buildAnnotation(entry), payload.body])) {
       const landed = await landedRow(entry.commentId);
-      if (landed) return landed;
+      if (landed?.body === payload.body) return landed;
       entry = undefined;
     }
     checkBodySize(payload.body);
@@ -434,7 +434,7 @@ export function openReaderComments(pageId: string, releaseId: string, context: C
     let entry = drafts.get(draft) as KeptReply | undefined;
     if (entry && entry.content !== JSON.stringify(build(entry.commentId))) {
       const landed = await landedRow(entry.commentId);
-      if (landed) return landed;
+      if (landed?.body === body) return landed;
       entry = undefined;
     }
     checkBodySize(body);

@@ -63,9 +63,9 @@
   function stashPick() {
     // A waiting text is offered in the panel before a second dialog takes
     // its single waiting slot, so neither text loses its way back.
-    if (parked && parked.key !== pickKey && drafts.has(parked.key))
-      offerOrphan({ key: parked.key, label: parked.label, actorId: parked.actorId });
     if (pick && drafts.has(pickKey)) {
+      if (parked && parked.key !== pickKey && drafts.has(parked.key))
+        offerOrphan({ key: parked.key, label: parked.label, actorId: parked.actorId });
       parked = { key: pickKey, anchor: pick.anchor, box: pick.box, choices: pick.choices, keys: pick.keys,
         label: describe(pick.anchor, $translate).slice(0, 140), actorId: author.actorId };
     }
@@ -136,6 +136,8 @@
       if (!text) { dropOrphan(entry.key); return false; }
       if (drafts.has(pageKey)) return false;
       drafts.save(pageKey, text);
+      const kept = retries.get(createRetryKey(entry.key));
+      if (kept) { retries.set(createRetryKey(pageKey), kept); retries.delete(createRetryKey(entry.key)); }
       drafts.clear(entry.key);
       dropOrphan(entry.key);
       draftVersion++;
@@ -232,7 +234,7 @@
           pickKey = placeDraftKey(pageId, author.actorId, message.anchor);
           pickSerial++;
           dropOrphan(pickKey);
-          if (parked?.key === pickKey) parked = undefined;
+          if (parked?.key === pickKey) { parked = undefined; offerForKey = ''; }
         }
       }
     });
