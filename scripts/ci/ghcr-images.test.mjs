@@ -52,6 +52,8 @@ test('should reject private packages, corrupt bytes and a changed pinned digest'
 test('should reject an external registry or a package outside the approved three', async () => {
   await assert.rejects(publicImage('registry.example/sentropic-api:abcdef'), /Expected a public/);
   await assert.rejects(publicImage('ghcr.io/rhanka/other:abcdef'), /Expected a public/);
+  await assert.rejects(publicImage('ghcr.io/rhanka/sentropic-remote:abcdef'), /Expected a public/);
+  await assert.rejects(publicImage('ghcr.io/rhanka/sentropic-apps-remote:abcdef'), /Expected a public/);
 });
 
 test('should reject a retired registry in hidden tracked files without printing file contents', () => {

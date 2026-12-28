@@ -4,6 +4,12 @@
 The production image runs `src/main.ts` on Node 26. Remote defaults to port 8080,
 Pages to 8081, and the joint health server to 9091.
 
+CI runs the joint typecheck, lint and tests in `validate-pages`. The local
+`test-joint` target also runs `remote-real.test.ts`, which needs the pinned
+Remote image. Image checks remain available locally. CI no longer builds or
+publishes either product image. No new fix for Pages or Remote can be
+published until the generic cluster-mesh image exists.
+
 ## Games
 
 Add `games` to `JOINT_FUNCTIONS` to run the Games API and site-login on port

@@ -95,7 +95,7 @@ test('should keep validators independent without static capacity mutexes', () =>
   const validators = Object.entries(workflow.jobs).filter(([name]) =>
     /^validate-/.test(name) && !['validate-publishable-manifests', 'validate-ci-capacity-metrics', 'validate-idp-sync'].includes(name)
     || name === 'memory-l5-qualification');
-  assert.equal(validators.length, 29);
+  assert.equal(validators.length, 28);
   assert.equal(independentValidators(workflow), true);
   for (const [name, job] of validators) {
     const consumers = ['validate-cluster-mesh', 'validate-llm-mesh', 'validate-llm-gateway'];
@@ -459,6 +459,11 @@ exec '${process.execPath}' '${script}' --expected-file "$expected" --executed-fi
     };
     const good = run(needs);
     assert.equal(good.status, 0, good.stderr);
+    for (const { job, selected } of gateExpected) {
+      if (!selected) continue;
+      const failed = { ...needs, [job]: { result: 'failure' } };
+      assert.equal(reconcileRun({ expected, gateExpected }, { executed }, failed).ok, false, job);
+    }
     assert.notEqual(run({ changes: needs.changes }).status, 0);
     // Q4: test-e2e is deferred on pull_request, so the missing-member proof
     // uses a matrix job that stays selected there (test-api-unit-integration).

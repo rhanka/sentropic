@@ -2,10 +2,8 @@
 // receipt shape — build and validate the release-receipt.json carried by the
 // immutable GHCR tag release-receipt-<main sha>. Per image: configDigest,
 // archiveDigest, pushed manifest digest; plus the tested_tree qualification,
-// the api-tool image digest, and the published library digests. `images` is an
-// ARRAY (not a kind-keyed map) so another lane (ci/publish-remote-image,
-// Helium) can append a `remote` image entry without changing the schema — same
-// array-of-publications pattern as scripts/ci/release-receipt.mjs.
+// the api-tool image digest, and the published library digests. The images
+// array also accepts kinds recorded in earlier releases.
 import { createHash } from 'node:crypto';
 
 export const RECEIPT_FILE = 'release-receipt.json';
@@ -23,7 +21,7 @@ export const receiptTag = (sha) => {
 export const sha256Of = (bytes) => `sha256:${createHash('sha256').update(bytes).digest('hex')}`;
 
 // One published image entry: the identity fields produced by
-// scripts/ci/publish-image.mjs / publish-remote-image.mjs
+// scripts/ci/publish-image.mjs
 // (`*-image.published.json`). Missing or invalid fields fail closed.
 export function imageEntry(kind, published, sourceSha) {
   if (!published || typeof published !== 'object') throw Error(`Missing publication receipt for ${kind}`);
