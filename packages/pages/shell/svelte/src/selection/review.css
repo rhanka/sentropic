@@ -102,7 +102,7 @@
   }
   .review-tools {gap:1px; padding:1px 4px}
   .review-tools > button {padding-inline:7px; gap:4px}
-  .review-tools [role=status] {order:1; width:100%; text-align:center; padding:3px}
+  .review-tools [role=status]:not(.review-announcement) {order:1; width:100%; text-align:center; padding:3px}
   .review-draft button,.review-entry button,.review-tools > button,.review-draft label {min-height:44px; min-width:44px}
   .review-entry textarea.st-review-composer__textarea {font-size:16px}
 }

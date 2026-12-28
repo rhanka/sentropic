@@ -209,6 +209,10 @@ for (const width of [1440,390]) {
     await banner.waitFor({state:'detached'});
     const status = page.locator('.review-tools').getByRole('status');
     assert.equal(await status.count(),1);
+    assert.deepEqual(await status.evaluate(n=>{
+      const {width,height} = n.getBoundingClientRect();
+      return [width,height];
+    }),[1,1]);
     assert.equal(await status.textContent(),touch
       ? 'Selection is unavailable. New comments apply to the whole page.'
       : 'La sélection est indisponible. Les nouveaux commentaires portent sur la page entière.');
