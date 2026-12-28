@@ -222,6 +222,145 @@ describe('lease interleavings', () => {
     } finally { stamp.release(); list.release(); await renewal; await reader.close(); }
   });
 
+  it('3 lets a takeover finish when the displaced lease is renewed', async () => {
+    const { root, file, reader, write } = setup();
+    const next = sibling(root);
+    const renew = barrier();
+    const observed = barrier();
+    let oldRenewal: Promise<void> | undefined;
+    let takeover: Promise<void> | undefined;
+    let pauseRenewal = false;
+    let openedSuccessor = false;
+    leaseIO.open = async (path, handle) => {
+      if (path.endsWith('.want') && pauseRenewal && !(await handle.stat()).size) openedSuccessor = true;
+      if (!path.endsWith('.lease')) return;
+      const utimes = handle.utimes.bind(handle);
+      handle.utimes = async (...args) => {
+        if (pauseRenewal && !openedSuccessor) await renew.pause();
+        await utimes(...args);
+      };
+    };
+    try {
+      const start = Date.now();
+      await reader.renew();
+      for (const suffix of ['want', 'lease']) {
+        if (existsSync(file(suffix))) utimesSync(file(suffix), new Date(start - 100), new Date(start - 100));
+      }
+      const oldWant = lstatSync(file('want'));
+      const oldLease = lstatSync(file('lease'), { throwIfNoEntry: false });
+      pauseRenewal = true;
+      vi.setSystemTime(start + 1);
+      oldRenewal = reader.renew();
+      const pending = await Promise.race([renew.entered.then(() => true), oldRenewal.then(() => false)]);
+      leaseIO.stat = async (path, entry) => {
+        if (openedSuccessor && path.endsWith('.lease') && entry.ino === oldLease?.ino) await observed.pause();
+      };
+      takeover = next.renew();
+      if (pending) {
+        expect(await Promise.race([observed.entered.then(() => true), takeover.then(() => false)])).toBe(true);
+        renew.release();
+        await oldRenewal;
+      }
+      observed.release();
+      await takeover;
+      expect(lstatSync(file('want')).ino).not.toBe(oldWant.ino);
+      expect(lstatSync(file('lease')).ino).not.toBe(oldLease?.ino);
+      write(JSON.stringify(sample('successor ')));
+      await reader.renew();
+      expect(await reader.read()).toBeNull();
+      expect(await next.read()).toEqual(sample('successor '));
+    } finally { renew.release(); observed.release(); await oldRenewal; await takeover; await reader.close(); await next.close(); }
+  });
+
+  it.each(['displaced reader', 'sibling sweep'])('keeps the takeover when the %s removes the observed lease', async cleanup => {
+    const { root, dir, file, reader, write } = setup();
+    const next = sibling(root);
+    const sweeper = sibling(root, 'sweep-session');
+    const observed = barrier();
+    let takeover: Promise<void> | undefined;
+    try {
+      const start = Date.now();
+      await reader.renew();
+      const oldLease = lstatSync(file('lease'));
+      let openedSuccessor = false;
+      leaseIO.open = async path => { if (path.endsWith('.want')) openedSuccessor = true; };
+      leaseIO.stat = async (path, entry) => {
+        if (!openedSuccessor || !path.endsWith('/' + SESSION + '.lease') || entry.ino !== oldLease.ino) return;
+        leaseIO.stat = async () => {};
+        await observed.pause();
+      };
+      if (cleanup === 'sibling sweep') vi.setSystemTime(start + 11_000);
+      takeover = next.renew();
+      expect(await Promise.race([observed.entered.then(() => true), takeover.then(() => false)])).toBe(true);
+      const successorWant = lstatSync(file('want'));
+      expect(successorWant.size).toBe(0);
+      if (cleanup === 'displaced reader') await reader.renew();
+      else await sweeper.renew();
+      expect(existsSync(file('lease'))).toBe(false);
+      observed.release();
+      await takeover;
+      expect(agreementWritten(file('want'))).toBe(true);
+      expect(lstatSync(file('want')).ino).toBe(successorWant.ino);
+      const successorLease = lstatSync(file('lease'));
+      write(JSON.stringify(sample('successor ')));
+      await reader.renew();
+      expect(await reader.read()).toBeNull();
+      expect(await next.read()).toEqual(sample('successor '));
+      expect(lstatSync(file('lease')).ino).toBe(successorLease.ino);
+    } finally { observed.release(); await takeover; await reader.close(); await next.close(); await sweeper.close(); }
+    expect(readdirSync(dir)).toEqual([]);
+  });
+
+  it.each([false, true])('drains a late non-final preview on withdrawal (successor: %s)', async withSuccessor => {
+    const { root, dir, file, reader } = setup();
+    const next = sibling(root);
+    const h = host(-1, false, root);
+    const nextHook = host(-1, false, root);
+    const unlinking = barrier();
+    const unlinked = barrier();
+    let stopping: Promise<void> | undefined;
+    h.setClock(Date.now);
+    nextHook.setClock(Date.now);
+    try {
+      const start = Date.now();
+      await reader.renew();
+      leaseIO.unlink = path => path.endsWith('.want') ? unlinking.pause() : Promise.resolve();
+      leaseIO.unlinked = path => path.endsWith('.want') ? unlinked.pause() : Promise.resolve();
+      stopping = reader.close();
+      expect(await Promise.race([unlinking.entered.then(() => true), stopping.then(() => false)])).toBe(true);
+      vi.setSystemTime(start + 1);
+      await h.run([piece('late private preview ')]);
+      expect(h.read()).toEqual(sample('late private preview '));
+      expect(h.timers).toHaveLength(1);
+      unlinking.release();
+      if (withSuccessor) {
+        expect(await Promise.race([unlinked.entered.then(() => true), stopping.then(() => false)])).toBe(true);
+        await next.renew();
+        expect(agreementWritten(file('want'))).toBe(true);
+        vi.setSystemTime(start + 2);
+        await nextHook.run([piece('successor preview ')]);
+        expect(nextHook.read()).toEqual(sample('successor preview '));
+        writeFileSync(file('part'), 'successor staging', { mode: 0o600 });
+      }
+      unlinked.release();
+      await stopping;
+      if (withSuccessor) {
+        expect(await next.read()).toEqual(sample('successor preview '));
+        expect(readFileSync(file('part'), 'utf8')).toBe('successor staging');
+      } else {
+        expect(readdirSync(dir)).toEqual([]);
+      }
+    } finally {
+      unlinking.release();
+      unlinked.release();
+      await stopping;
+      await reader.close();
+      await next.close();
+      await h.end();
+      await nextHook.end();
+    }
+  });
+
 describe('exclusive answer files', () => {
   const id = '67d7b090-76ea-411a-a0e4-b092c2717e6b';
   async function offer() {
