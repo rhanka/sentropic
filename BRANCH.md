@@ -1,14 +1,17 @@
-# Fix: refused uploads keep their answer
+# Fix: comments on every published page
 
 ## Objective
-- [ ] Deliver the server's answer when it refuses an upload before the visitor has sent it all.
+- [ ] Let an authorized reader always start a comment on the whole page, keep a draft until it is sent, and find every saved comment again.
 
 ## Scope / Guardrails
-- [x] Change the public HTTP listener only. Keep every request slot, timeout and shutdown rule.
+- [x] Change the Pages reader only. No server API, database, access rule, screen, translation or package.
+- [x] An exact place inside a foreign or closed frame cannot be guaranteed. The reader offers the whole page there.
 
 ## Branch Scope Boundaries (MANDATORY)
 - [x] **Allowed Paths (implementation scope)**:
-  - [x] `apps/instance/*.ts`
+  - [x] `packages/pages/core/src/review/selection-pin.ts`
+  - [x] `packages/pages/shell/svelte/src/**`
+  - [x] `packages/pages/tests/**`
   - [x] `BRANCH.md`
 - [x] **Forbidden Paths (must not change in this branch)**:
   - [x] `Makefile`
@@ -18,7 +21,9 @@
   - [x] None.
 
 ## Feedback Loop
-- [x] Preproduction lost 4 of 701 refusals of 1 MiB uploads through the public address.
+- [x] A tap on Publish could keep the text without a send or a warning.
+- [x] The whole-page pin was missing when the page starts with a JSON script.
+- [x] Partial selections came back off centre, and very long pages lost their places.
 
 ## AI Flaky tests
 - [x] No model call in this branch.
@@ -27,12 +32,13 @@
 - [x] **Mono-branch + cherry-pick**
 
 ## UAT Management (in orchestration context)
-- [ ] Repeat the refused uploads through the public preproduction address.
+- [ ] Design system session replays its 34 cases at both widths before the merge.
+- [ ] Repeat the comment trial on preproduction with the built image.
 
 ## Plan / Todo (lot-based)
-- [ ] **Lot 1 — Read the rest of a refused upload**
-  - [x] Answer at once, then discard at most 64 MiB during at most 500 ms, on at most 96 connections.
-  - [x] Measure 15,000 refusals behind a local proxy: 5,400 lost before, none after.
-  - [x] Leave ordinary replies to Node and allow no second reply after a refusal.
-  - [x] Add the three tests asked for by the review of the relay.
+- [ ] **Lot 1 — Reader correction**
+  - [x] Keep the release pin and its size in the reader, and centre partial selections.
+  - [x] Keep the choice and the draft across a remount, and signal every refused pick.
+  - [x] Send once on a complete touch, and use the server's receipt without a new listing.
+  - [ ] Independent review by another model family.
   - [ ] Merge with every GitHub check green.
