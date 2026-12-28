@@ -16,12 +16,15 @@
   - `packages/remote/src/ui/ds/**`
   - `packages/remote/src/ui/terminal/**`
   - `packages/remote/package.json`
-  - `packages/remote/Dockerfile` (BR02-EX3, inherited only)
+  - `packages/remote/Dockerfile` (BR02-EX3/6, verified page archive)
   - `packages/remote/Dockerfile.dockerignore` (BR02-EX3, inherited only)
-  - `packages/remote/Makefile` (BR02-EX3, inherited only)
+  - `packages/remote/Makefile` (BR02-EX3/6, verified page archive)
   - `packages/remote/package-lock.json` (BR02-EX3, inherited only)
   - `packages/remote/src/ui/i18n/text.ts` (BR02-EX3, inherited only)
-  - `package-lock.json` (BR02-EX3/4/5, retain each product's dependency tree)
+  - `package-lock.json` (BR02-EX3/4/5/6, retain each product's dependency tree)
+  - `ui/package-lock.json` (BR02-EX6, chat-ui workspace entry)
+  - `.github/workflows/ci.yml` (BR02-EX6, validate-chat-ui pack output)
+  - `scripts/ci/publishable-ci-wiring.test.mjs` (BR02-EX6, chat pair wiring)
   - `packages/remote/README.md` (BR02-EX4)
   - `packages/remote/equivalence.json` (BR02-EX4)
   - `packages/remote/src/audit/broker.ts` (BR02-EX4)
@@ -48,6 +51,7 @@
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
   - `api/drizzle/*.sql`, `.github/workflows/**`
 - **Exception process**:
+  - [x] BR02-EX6. Two added exports require a minor chat-ui release. Align both locks, archive checks and version tests. Qualify the tarball returned by the guarded pack. Revert these metadata and CI changes together.
   - [x] BR02-EX5. Merge Pages #1388 at 345b20ec97 and retain Remote's approved Svelte shell. Preserve both header behaviours and lock trees. Check the full delta against ac501503f8 and the Remote delta against the Pages parent. Revert the merge as a unit to roll back.
   - [x] BR02-EX4. Integrate the approved answer head fcb4f3fb20 with its unchanged broker, dependencies and tests. Check C2 against that parent. Preserve the Svelte host and guard late answers. Roll back the merge as a unit.
   - [x] BR02-EX1. The conductor requested integration of phone answers. Check C2 against the approved parent and verify that Pages and site-header match base 03c2c0cda7 byte-for-byte. No edits allowed there. Revert the merge as a unit if integration fails.
@@ -59,7 +63,8 @@
 - [x] Check the conversation heading, history across reconnects and the actual waiting sessions in Decisions. The revised browser cases still need Chromium on the release candidate.
 - [x] BR02-EX5. Keep the next theme on Remote and the current appearance on Pages. Preserve the phone drawer's destructive actions, focus return and busy states.
 - [x] Verify that one Svelte frame enables Send after cancellation and blocks it on a new workstation question in chat-composer.test.ts.
-- [ ] Conductor to align published DS, chat-ui versions, locks and candidate digest before release. No unpublished pin.
+- [x] Align chat-ui 1.5.0, both workspace locks, the local candidate and the installed-pair check.
+- [ ] Conductor to align the published DS, test tools and locks, retire the site archive and verify two guarded chat-ui packs before release. No unpublished registry pin.
 
 ## AI Flaky tests
 - [x] No model calls.

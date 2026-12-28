@@ -50,7 +50,7 @@ REMOTE_REPO_RUN = $(REMOTE_CONTAINER) \
 # GNU tar restores the mode of the archive root, which fails on the root-owned
 # /work tmpfs: the closure extracts into a directory the container user owns.
 REMOTE_PAGE_MOUNT = --mount "type=bind,source=$(REMOTE_CANDIDATES_DIR)/page,target=/candidates/page,readonly"
-REMOTE_PAGE_FILE := sentropic-chat-ui-1.4.1.tgz
+REMOTE_PAGE_FILE := sentropic-chat-ui-1.5.0.tgz
 # Supply the verified site archive alongside chat-ui until the shared release is published.
 REMOTE_SITE_FILE := site-ds.tgz
 REMOTE_PAGE_VERIFY = node -p "require(\"./package.json\").config.chatUiSha256 + \"  /candidates/page/$(REMOTE_PAGE_FILE)\"" | sha256sum -c -; \

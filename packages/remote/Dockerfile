@@ -11,13 +11,13 @@ ENV npm_config_cache=/tmp/npm-cache
 COPY --chown=65532:65532 packages/remote/package.json packages/remote/package-lock.json packages/remote/build.mjs ./
 COPY packages/remote/src ./src
 COPY packages/site-header/src /site-header/src
-COPY --from=candidates /page/sentropic-chat-ui-1.4.1.tgz /page/site-ds.tgz /candidates/page/
+COPY --from=candidates /page/sentropic-chat-ui-1.5.0.tgz /page/site-ds.tgz /candidates/page/
 RUN npm ci --ignore-scripts --no-audit --no-fund \
-  && node -p "require('./package.json').config.chatUiSha256 + '  /candidates/page/sentropic-chat-ui-1.4.1.tgz'" | sha256sum -c - \
+  && node -p "require('./package.json').config.chatUiSha256 + '  /candidates/page/sentropic-chat-ui-1.5.0.tgz'" | sha256sum -c - \
   && node -p "require('./package.json').config.siteDsSha256 + '  /candidates/page/site-ds.tgz'" | sha256sum -c - \
   && mkdir -p node_modules/@sentropic/chat-ui node_modules/@sentropic/pane-design-system-svelte \
   && tar -xzf /candidates/page/site-ds.tgz -C node_modules/@sentropic/pane-design-system-svelte \
-  && tar -xzf /candidates/page/sentropic-chat-ui-1.4.1.tgz -C node_modules/@sentropic/chat-ui --strip-components=1 \
+  && tar -xzf /candidates/page/sentropic-chat-ui-1.5.0.tgz -C node_modules/@sentropic/chat-ui --strip-components=1 \
   && node build.mjs
 
 # Production dependencies. The entrypoint needs the cluster-mesh upgrade bridge,
