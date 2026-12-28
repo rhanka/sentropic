@@ -24,21 +24,23 @@ export function selectedText(article){
 export function selectWord(node,event,locale){
   const document=node.ownerDocument
   const {clientX:x,clientY:y}=event
-  const caret=document.caretPositionFromPoint?.(x,y)??document.caretRangeFromPoint?.(x,y)
+  const shadowRoots=[]
+  for(let root=node.getRootNode();root.host;root=root.host.getRootNode()) shadowRoots.push(root)
+  const caret=document.caretPositionFromPoint?.(x,y,{shadowRoots})??document.caretRangeFromPoint?.(x,y)
   const text=caret?.offsetNode??caret?.startContainer
-  if(!text || text.nodeType!==3 || !node.contains(text)) return false
+  if(!text || text.nodeType!==3 || !node.contains(text)) return
   const offset=caret.offset??caret.startOffset
   const words=new Intl.Segmenter(locale,{granularity:'word'}).segment(text.data)
   const word=words.containing(offset)
   const hit=word?.isWordLike?word:words.containing(offset-1)
-  if(!hit?.isWordLike) return false
+  if(!hit?.isWordLike) return
   const range=document.createRange()
   range.setStart(text,hit.index)
   range.setEnd(text,hit.index+hit.segment.length)
   const selection=document.getSelection()
   selection.removeAllRanges()
   selection.addRange(range)
-  return true
+  return range
 }
 
 function locate(block,index){

@@ -10,7 +10,8 @@
 - [ ] Check browser behavior with the reader scripts first, preserving the author's CSP. Record baseline and final results.
 - [x] Verify missing-agent UI, stored page target and retained threads in tests/artifact-frame.test.ts.
 - [x] Prove validated root creation and replacement of the original block in tests/any-page-fallback.test.ts.
-- [ ] Restore selection under author styles, open shadow trees and embedded surfaces. Keep the existing resource budgets.
+- [x] Restore selection under author styles, open shadow trees and embedded surfaces. Keep the existing resource budgets.
+- [ ] Rerun desktop and phone cases with the final selection digest.
 - [x] Exercise forged events and stale ports in the browser and tests/review-selection.test.ts.
 - [ ] Verify long-page projection and reopening from the list using tests/any-page.test.ts.
 - [ ] Verify the selection pin, type checks, regression suites, captures and server handoff.

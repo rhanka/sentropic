@@ -6,6 +6,7 @@ export function parent(node){
 
 export function labelOf(node){
   return (node.innerText || node.getAttribute('alt') || node.getAttribute('aria-label') ||
+    (node.localName==='iframe' && node.title) ||
     node.textContent || '').replace(/\s+/g,' ').trim()
 }
 
@@ -89,7 +90,7 @@ function roleOf(node,children,root){
   const semantic={td:'cell',th:node.scope==='row'?'rowheader':'columnheader',tr:'row',
     p:'paragraph',li:'listitem',ul:'list',ol:'list',a:'link',img:'img',figcaption:'caption',
     article:'card',section:'section',aside:'aside',header:'header',button:'button',figure:'figure',
-    table:'table',blockquote:'quote',pre:'code',input:'input',video:'video',canvas:'img'}
+    table:'table',blockquote:'quote',pre:'code',input:'input',video:'video',canvas:'img',svg:'img',iframe:'img'}
   if(semantic[tag]) return semantic[tag]
   if(tag!=='div' && !tag.includes('-')) return
   const own=[...node.childNodes].some(n=>n.nodeType===3 && n.data.trim())
@@ -246,6 +247,7 @@ export function resolveItem(view,saved){
       if(t.rowHeader!==next.rowHeader) return false
       if(t.rowHeader && t.columnHeader) return true
     }
+    if(!saved.text && saved.role==='img') return !item.text && item.path===saved.path
     return item.text===saved.text && !!saved.text
   })
   if(matches.length!==1) return
