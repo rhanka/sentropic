@@ -4,7 +4,7 @@ import { registry, lookup, type Entry } from './registry.ts';
 function check(ok: unknown, field: string): asserts ok {
   if (!ok) throw Error('invalid ' + field);
 }
-function decode(text: string) {
+export function decode(text: string) {
   let value;
   try { value = JSON.parse(text); } catch { throw Error('invalid JSON'); }
   const stack: Set<string>[] = [];
@@ -51,12 +51,22 @@ function overlaps(a: string, b: string) {
 function resources(data: Record<string, unknown>) {
   return { cpuMilli: integer(data.cpuMilli, 'cpuMilli'), memoryMi: integer(data.memoryMi, 'memoryMi') };
 }
+function requests(data: Record<string, unknown>, limits: ReturnType<typeof resources>) {
+  if (!Object.hasOwn(data, 'requests')) return;
+  const req = resources(record(data.requests, 'requests', ['cpuMilli', 'memoryMi']));
+  check(req.cpuMilli <= limits.cpuMilli && req.memoryMi <= limits.memoryMi, 'requests');
+  return req;
+}
+function optionalRequests(value: unknown, name: string, fields: string[]) {
+  if (Object.hasOwn(record(value, name), 'requests')) fields.push('requests');
+  return record(value, name, fields);
+}
 function list(value: unknown, field: string): unknown[] {
   check(Array.isArray(value), field);
   return value;
 }
 function parseSlot(value: unknown, catalog: ReadonlyMap<string, Entry>, replicas: number) {
-  const m = record(value, 'modules', ['id', 'use', 'mode', 'port', 'hosts', 'mount', 'limits', 'options', 'bindings']);
+  const m = optionalRequests(value, 'modules', ['id', 'use', 'mode', 'port', 'hosts', 'mount', 'limits', 'options', 'bindings']);
   const use = id(m.use, 'use');
   check(m.mode === 'local' || m.mode === 'worker', 'mode');
   const hosts = list(m.hosts, 'hosts').map(name => {
@@ -72,20 +82,21 @@ function parseSlot(value: unknown, catalog: ReadonlyMap<string, Entry>, replicas
   const limits = record(m.limits, 'limits', fields);
   const budget = resources(limits);
   const oldMi = integer(limits.oldMi, 'oldMi', 1, budget.memoryMi - 1);
-  if (m.mode === 'worker') {
-    integer(limits.connections, 'connections');
-    integer(limits.bufferKiB, 'bufferKiB');
-    throw Error('mode worker not available yet');
-  }
   const entry = lookup(catalog, use);
+  check((m.mode === 'worker') === !!entry.worker, 'mode');
+  const relay = m.mode === 'worker' ? {
+    socketPath: '/run/instance/slots/' + id(m.id, 'id') + '/http.sock',
+    connections: integer(limits.connections, 'connections', 1, 96),
+    bufferKiB: integer(limits.bufferKiB, 'bufferKiB', 1, 64)
+  } : undefined;
   check(replicas <= (entry.maxReplicas ?? 1), 'replicas');
   const refs = record(m.bindings, 'bindings', entry.bindings);
   const bindings = Object.fromEntries(entry.bindings.map(k => [k, id(refs[k], 'bindings.' + k)]));
   let options;
-  try { options = entry.parse(record(m.options, 'options')); } catch { throw Error('invalid options'); }
+  try { options = entry.parse(record(m.options, 'options'), hosts, mount); } catch { throw Error('invalid options'); }
   return {
     id: id(m.id, 'id'), use, mode: m.mode, port: integer(m.port, 'port', 1024, 65535), hosts, mount,
-    limits: { ...budget, oldMi }, options, bindings, entry
+    relay, requests: requests(m, budget), limits: { ...budget, oldMi }, options, bindings, entry
   };
 }
 export type Slot = ReturnType<typeof parseSlot>;
@@ -95,8 +106,8 @@ export function parseConfig(text: string, catalog = registry) {
   check(data.version === 1, 'version');
   const instance = id(data.instance, 'instance');
   const replicas = integer(data.replicas, 'replicas');
-  const h = record(data.host, 'host', ['health', 'cpuMilli', 'memoryMi']);
-  const host = { ...resources(h), health: integer(h.health, 'health', 1024, 65535) };
+  const h = optionalRequests(data.host, 'host', ['health', 'cpuMilli', 'memoryMi']);
+  const host = { ...resources(h), requests: requests(h, resources(h)), health: integer(h.health, 'health', 1024, 65535) };
   const modules: Slot[] = [];
   let signInSeen = false;
   for (const value of list(data.modules, 'modules')) {
