@@ -270,3 +270,69 @@ test('only disabled sign-in is skipped and worker limits are closed before refus
     assert.throws(() => withExtra({ ...worker, limits: invalid }), /invalid/);
 });
 
+test('health and logs share one state sample per second, including locked and probe failure', async t => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const lines: string[] = [];
+  t.mock.method(console, 'log', (line: string) => lines.push(line));
+  let polls = 0;
+  const factory = await fake.load();
+  const config = pair({ ...fake, load: async () => async input => ({
+    ...await factory(input),
+    state() {
+      polls++;
+      if (polls === 3) throw Error('secret');
+      return polls < 3 ? 'locked' : 'serving';
+    }
+  }) });
+  const app = await serve(config);
+  t.after(() => app.close());
+  assert.equal((await probe('/readyz')).status, 200);
+  assert.deepEqual((await (await probe('/functions')).json()).functions[1], { id: 'two', state: 'locked', ready: true });
+  assert.match(await wire('two.test'), /two\/x/);
+  t.mock.timers.tick(999);
+  assert.equal(polls, 1);
+  t.mock.timers.tick(1);
+  assert.equal(polls, 2);
+  t.mock.timers.tick(1000);
+  assert.equal((await probe('/readyz')).status, 503);
+  assert.match(await wire('two.test'), /two\/x/);
+  t.mock.timers.tick(1000);
+  assert.equal((await probe('/readyz')).status, 200);
+  await app.close();
+  t.mock.timers.tick(1000);
+  assert.equal(polls, 4);
+  const events = lines.map(line => JSON.parse(line));
+  for (const [id, states] of [
+    ['one', ['starting', 'serving', 'stopped']],
+    ['two', ['starting', 'locked', 'unavailable', 'serving', 'stopped']]
+  ] as const) {
+    assert.deepEqual(events.filter(e => e.id === id), states.map(state => ({ event: 'module', id, state, hash: config.hash })));
+  }
+});
+
+for (const early of [false, true]) {
+  test('supersession ' + (early ? 'during' : 'after') + ' startup retires only that module permanently', async t => {
+    let supersede!: () => void;
+    const events: string[] = [];
+    const factory = await fake.load();
+    const app = await serve(pair({ ...fake, load: async () => async input => {
+      events.push('start');
+      supersede = input.onSuperseded;
+      input.signal.onabort = () => events.push('abort');
+      if (early) supersede();
+      return { ...await factory(input), stop() { events.push('stop'); }, async close() { events.push('close'); } };
+    }}));
+    t.after(() => app.close());
+    if (!early) assert.match(await wire('two.test'), /two\/x/);
+    supersede();
+    supersede();
+    assert.match(await wire('two.test'), /^HTTP\/1.1 503/);
+    assert.match(await wire('two.test', '/ws', 'Upgrade: websocket\r\n'), /^HTTP\/1.1 503/);
+    await sleep(1100);
+    assert.match(await wire('one.test'), /one\/x/);
+    assert.equal((await (await probe('/functions')).json()).functions[1].state, 'unavailable');
+    assert.deepEqual(events, ['start', 'abort', 'stop', 'close']);
+    await app.close();
+    assert.equal(events.length, 4);
+  });
+}
