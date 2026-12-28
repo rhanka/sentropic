@@ -146,3 +146,41 @@ test('paused download backpressures the writer and streams 128 MiB with bounded 
   assert.ok(peak < 8 * 1024 * 1024, String(peak));
 });
 
+test('chunked upload delivers the first part before the last is sent', async t => {
+  const first = Promise.withResolvers<void>();
+  const { send } = await setup(t, async (req, res) => {
+    let body = '';
+    for await (const part of req) {
+      body += part;
+      first.resolve();
+    }
+    res.end(body);
+  });
+  const { client, response } = send({ method: 'PATCH' });
+  client.write('first');
+  await first.promise;
+  await delay(30);
+  client.end('last');
+  let body = '';
+  for await (const part of await response) body += part;
+  assert.equal(body, 'firstlast');
+});
+
+test('a disconnected reader cancels the worker response after upload completion', async t => {
+  const closed = Promise.withResolvers<void>();
+  const { get } = await setup(t, (_, res) => {
+    res.once('close', () => closed.resolve());
+    res.write('begin');
+  });
+  const reader = await get();
+  reader.destroy();
+  await closed.promise;
+});
+
+test('invalid budgets and ambiguous connection fields are refused', async t => {
+  for (const [connections, bufferKiB] of [[0, 1], [97, 1], [1, 0], [1, 65]]) {
+    assert.throws(() => createRelay({ socketPath: '/unused', connections, bufferKiB }));
+  }
+  const { get } = await setup(t, (_, res) => res.end());
+  assert.equal((await get({ headers: { Connection: 'Host' } })).statusCode, 400);
+});
