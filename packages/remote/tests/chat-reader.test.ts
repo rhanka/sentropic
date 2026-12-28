@@ -138,10 +138,12 @@ test('should replay the current Claude reading after a stream cut and accept an 
   const current = { streamId: 'view:claude', sequence: 1, data };
   const stale = { ...current, sequence: 2, data: { ...data, change: { ready: false, reason: 'stale' } } };
   const first = frame('initial', 'session_claude', current);
+  const second = frame('initial', 'session_claude', stale);
   const { calls } = await reading(t, [bootstrap, () => stream(ready + first),
-    () => stream(ready + first + frame('initial', 'session_claude', stale))], 'closed', {
+    () => stream(ready + first + second), () => stream(ready + first + second)], 'closed', {
     claude: { bootstrap() {}, reading: value => heard.push(value), result() {} },
   });
-  assert.deepEqual(heard, [current, current, stale]);
-  assert.deepEqual(calls.map(({ path }) => path), ['bootstrap', 'stream', 'stream', 'stream']);
+  // The last stream repeats the newest reading, never the one it replaced.
+  assert.deepEqual(heard, [current, current, stale, stale]);
+  assert.deepEqual(calls.map(({ path }) => path), ['bootstrap', 'stream', 'stream', 'stream', 'stream']);
 });

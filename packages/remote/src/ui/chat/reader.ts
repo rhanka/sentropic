@@ -57,6 +57,7 @@ export async function bounded(response: Response, signal: AbortSignal, limit: nu
 export function connectChat(fetcher: typeof fetch, sid: string, view: string, consumer: Consumer, previous?: string) {
   let cursor = previous;
   let claudeSequence = 0;
+  let repeatClaude = false;
   let resultSequence = 0;
   const finals = new Set<string>();
   const remember = (orderId: string) => {
@@ -114,6 +115,7 @@ export function connectChat(fetcher: typeof fetch, sid: string, view: string, co
         const picker = consumer.claude && claudeBootstrap(data);
         if (picker) {
           claudeSequence = picker.claude?.sequence ?? 0;
+          repeatClaude = false;
           resultSequence = 0;
           finals.clear();
           for (const receipt of picker.claudeReceipts) if (receipt.disposition !== 'pending') remember(receipt.orderId);
@@ -138,7 +140,9 @@ export function connectChat(fetcher: typeof fetch, sid: string, view: string, co
             if (!consumer.claude || id !== cursor || new TextEncoder().encode(data).length > 8192 + 512) return;
             let value: unknown;
             try { value = JSON.parse(data); } catch { return; }
-            if (event === 'session_claude' && isClaudeReading(value) && value.sequence > claudeSequence) {
+            if (event === 'session_claude' && isClaudeReading(value) &&
+                (value.sequence > claudeSequence || (repeatClaude && value.sequence === claudeSequence))) {
+              repeatClaude = false;
               claudeSequence = value.sequence;
               consumer.claude.reading(value);
             } else if (event === 'claude_result' && isClaudeResult(value) && value.sequence > resultSequence) {
@@ -189,7 +193,7 @@ export function connectChat(fetcher: typeof fetch, sid: string, view: string, co
     } finally { clearTimeout(deadline); request.abort(); }
     if (stopped) return;
     // A resumed stream repeats its current reading independently of the chat cursor.
-    claudeSequence = 0;
+    repeatClaude = true;
     if (Date.now() - since >= SOUND_MS) attempt = 0;
     const delay = attempt ? Math.min(15000, 1000 * 2 ** (attempt - 1)) : FIRST_RETRY_MS;
     attempt++;

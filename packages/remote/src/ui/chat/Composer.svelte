@@ -128,11 +128,11 @@
   <p role="status">{#if linkHint}<span class="st-visually-hidden">{state.hint}</span>{:else}{state.hint}{/if}{#if state.controlNotice} <span>{messages[state.controlNotice][locale]}</span>{/if}</p>
   <div aria-live="polite" aria-atomic="true">
     <span class="st-visually-hidden">{announcement}</span>
-    {#if pickerNotice || linkHint}
-      <span class="picker-notice" class:refused={picker?.status === 'refused'}
-        aria-hidden="true">{pickerNotice || state.hint}</span>
-    {/if}
   </div>
+  {#if pickerNotice || linkHint}
+    <span class="picker-notice" class:refused={picker?.status === 'refused'}
+      aria-hidden="true">{pickerNotice || state.hint}</span>
+  {/if}
 </div>
 <style>
   .compose { min-width: 0; padding: .5rem; border-top: 1px solid var(--st-semantic-border-subtle); position: relative; }
