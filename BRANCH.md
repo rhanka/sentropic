@@ -1,27 +1,25 @@
-# Fix: Production render of the shared server
+# Test: Pages under its production limits
 
 ## Objective
-- [x] Let the shared server renderer produce a real production release.
+- [ ] Prove that Pages starts and serves in the shared server image with the limits of the production release.
 
 ## Scope / Guardrails
-- [x] Rendering only. No cluster access, image change or package publication.
-- [x] Refuse example values outside a rehearsal in every tier.
+- [x] Read the limits from the production configuration. Change no product code.
 
 ## Branch Scope Boundaries (MANDATORY)
 - [x] **Allowed Paths (implementation scope)**:
-  - [x] `apps/instance/deploy/**`
-  - [x] `apps/instance/examples/**`
-  - [x] `apps/instance/products.test.ts`
+  - [x] `scripts/instance/**`
+  - [x] `packages/pages/tests/fixtures/v0/**`
   - [x] `BRANCH.md`
 - [x] **Forbidden Paths (must not change in this branch)**:
-  - [x] `Makefile`
   - [x] `docker-compose*.yml`
   - [x] `.cursor/rules/**`
 - [x] **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
-  - [x] None.
+  - [x] `Makefile`
+  - [x] `.github/workflows/ci.yml`
 
 ## Feedback Loop
-- [x] No exception requested.
+- [x] BR-LIM-EX1 — Allow one `Makefile` target and one step after the image upload in `ci.yml`. Impact: the image job runs one more test. Rollback: remove both.
 
 ## AI Flaky tests
 - [x] No model call in this branch.
@@ -30,12 +28,9 @@
 - [x] **Mono-branch + cherry-pick**
 
 ## UAT Management (in orchestration context)
-- [x] No screen changes. Production keeps its own owner approval.
+- [x] No screen changes.
 
 ## Plan / Todo (lot-based)
-- [x] **Lot 1 — Production tier**
-  - [x] Accept `--tier prod` without `--rehearsal`.
-  - [x] Cover the production clock bound, example values and the rehearsal.
-- [x] **Lot 2 — Limits within the current quota**
-  - [x] Keep Remote at its current 500m and 256 MiB, and give Pages 300m and 576 MiB (200m and 512 MiB today).
-  - [ ] Verify one 64 MiB upload with readers in preproduction before the production release.
+- [ ] **Lot 1 — Limits test**
+  - [x] Publish two 64 MiB archives while 16 readers download slowly and one visitor reads a page.
+  - [ ] Pass on the built image.

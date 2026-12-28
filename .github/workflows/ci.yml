@@ -1758,6 +1758,9 @@ jobs:
           path: |
             api-image.tar.zst
             api-image.json
+      - name: Start and load Pages under its production limits
+        if: needs.changes.outputs.ui == 'true' || needs.changes.outputs.api == 'true' || needs.changes.outputs.global == 'true'
+        run: make test-instance-pages-limits ENV=test-ci-images
             .tmp/ci-prod-image/api-image-id
           include-hidden-files: true
           compression-level: 0
