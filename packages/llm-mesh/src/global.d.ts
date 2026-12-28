@@ -104,6 +104,7 @@ declare module 'node:child_process' {
     | readonly ['ignore' | 'pipe' | 'inherit', 'ignore' | 'pipe' | 'inherit', 'ignore' | 'pipe' | 'inherit'];
   export interface ChildProcessReadable {
     on(event: 'data', listener: (chunk: Buffer) => void): void;
+    once(event: 'error', listener: () => void): void;
     destroy(): void;
     [Symbol.asyncIterator](): AsyncIterator<Buffer>;
   }

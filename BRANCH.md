@@ -1,49 +1,63 @@
-# Feature: Repository chat-ui in the server image
+# Feature: Enroll and call Claude directly in llm-mesh
 
 ## Objective
-- [x] Build the Remote chat pane from this repository in the server image, without an npm release first.
+- [ ] Enroll a personal Claude account with browser consent and call Anthropic Messages directly through the SDK and CLI probe.
 
 ## Scope / Guardrails
-- [x] Keep the current chat-ui version and its reviewed digest until the new Remote screen is merged here.
+- [x] Require explicit Claude Console workspace billing. Keep sign-in and renewal in the official ant CLI. Use the encrypted keyring for owner binding. No client impersonation, credential extraction, automatic retry, paid API fallback or shared seats.
+- [x] BR-77 slot 0, `tmp/mesh-levels`, `feat/llm-mesh-claude-direct`. Use Make with API 9385, UI 5585, Maildev UI 1485 and `ENV=test-llm-mesh-claude-direct` last. Reserve `ENV=e2e-llm-mesh-claude-direct` for E2E. Keep dev untouched.
 
 ## Branch Scope Boundaries (MANDATORY)
 - [x] **Allowed Paths (implementation scope)**:
-  - [x] `api/Dockerfile`
-  - [x] `.dockerignore`
-  - [x] `scripts/ci/**`
-  - [x] `scripts/test-api-image-canonical.sh`
-  - [x] `packages/remote/**`
-  - [x] `packages/chat-ui/**`
-  - [x] `api/tests/api/cluster-mesh-migration.test.ts`
   - [x] `BRANCH.md`
+  - [x] `packages/llm-mesh/**`
+  - [x] `spec/SPEC_EVOL_LLM_MESH_CLAUDE_SEAT.md`
+  - [x] `package-lock.json`
+  - [x] `api/package-lock.json`
 - [x] **Forbidden Paths (must not change in this branch)**:
   - [x] `docker-compose*.yml`
   - [x] `.cursor/rules/**`
+  - [x] `.github/workflows/**`
 - [x] **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
   - [x] `Makefile`
-  - [x] `.github/workflows/ci.yml`
 - [x] **Exception process**:
-  - [x] Record reason, impact and rollback in the feedback loop.
+  - [x] Obtain approval and record reason, impact and rollback under BR77-EXn before touching conditional paths.
 
 ## Feedback Loop
-- [x] BR-CUI-EX1 — Allow `Makefile` to hash chat-ui in the API tag and share its build script. Impact: a chat-ui change rebuilds the server image. Rollback: revert with the Dockerfile change.
+- [x] No dedicated provider grant supplied. Use a real temporary encrypted keyring and fake provider responses for automated qualification.
+- [x] BR77-Q1 (conductor, 2026-12-28). Use documented Claude Console browser login and direct Messages, with explicit workspace billing consent. Keep Claude.ai subscription credentials isolated. See [Anthropic CLI scripting](https://platform.claude.com/docs/en/cli-sdks-libraries/cli/scripting).
 
 ## AI Flaky tests
-- [x] No model call in this branch.
+- [x] No flaky allowance. Never increase timeouts.
 
 ## Orchestration Mode (AI-selected)
-- [x] **Mono-branch + cherry-pick** — The Remote screen branch is merged here once final.
+- [x] **Mono-branch + cherry-pick**. One SDK and CLI change. No dependency on historical PLAN.md branches.
 
 ## UAT Management (in orchestration context)
-- [ ] Check the new Remote screen on phone and desktop in preproduction.
+- [x] Qualify the same pushed revision. No changes to application API, browser, Chrome or VS Code.
 
 ## Plan / Todo (lot-based)
 - [x] **Lot 0 — Baseline**
-  - [x] Reproduce the published pane from the repository, byte for byte.
-- [ ] **Lot 1 — Image**
-  - [x] Pass static, DAG, filter and wiring checks.
-  - [ ] Pass the real image build and its checks on GitHub.
-  - [x] Keep the recorded release receipt when a later attempt re-runs a job.
-  - [x] Give the cluster mesh migration test its own database.
-- [ ] **Lot 2 — Remote screen**
-  - [ ] Merge the final Remote screen branch.
+  - [x] Read rules, README, TODO, PLAN, enrollment and egress specs. Verify branch, isolated ports and registry versions via harness and Make.
+  - [x] Check Muse, Cloud Code and Vibe. Vibe uses Mistral enrollment and direct MistralRuntimeClient.
+- [ ] **Lot 1 — Enrollment**
+  - [x] Delegate browser login and renewable credential custody to ant with bounded execution and private output.
+  - [ ] Bind the selected workspace and owner to an isolated profile with encrypted persistence and a redacted CLI receipt.
+  - [ ] Cover enrollment and refusals in `tests/node/enroll-cli-claude-code.test.ts`. Retain `tests/enrollment/claude-code.test.ts` and `tests/service/local-account-transport-service-claude.test.ts`.
+- [ ] **Lot 2 — Direct SDK**
+  - [ ] Project validated Claude access and canonical requests onto the Messages API.
+  - [ ] Support generation and streaming, tools, cancellation, usage and safe errors without a subprocess.
+  - [ ] Cover `tests/transport/claude-direct-runtime-client.test.ts` and rerun `tests/transport/claude-code-runtime-client.test.ts`.
+- [ ] **Lot 3 — Probe**
+  - [ ] Acquire only the selected owner and account. Emit a minimal receipt with no response text.
+  - [ ] Exercise enrollment, restart, list, probe, refresh and wrong owner/provider in `tests/node/enroll-cli-claude-code.test.ts`.
+- [ ] **Lot 4 — UAT on pushed revision**
+  - [ ] Approve a dedicated authorized account in the browser. Verify that list reports its public id only and that the keyring is encrypted.
+  - [ ] Probe that id and issue one streamed SDK request. Verify usage or a sanitized refusal, and no API fallback.
+  - [ ] Check wrong owner, revoked access and cancellation. Confirm Muse, Cloud Code and Vibe regression tests.
+- [ ] **Lot 5 — Documentation and publication**
+  - [ ] Update the README, Claude seat spec and package release notes, bump the package and refresh locks via Make.
+- [ ] **Lot 6 — Final validation**
+  - [ ] Run `make typecheck-llm-mesh lint-llm-mesh build-llm-mesh test-llm-mesh`. Include `tests/node/mesh-release-invariants.test.ts` and existing account and transport suites.
+  - [ ] Check scope, clean test resources and verify no running branch services.
+  - [ ] Conductor creates the PR, monitors CI and removes BRANCH.md after UAT and CI pass.
