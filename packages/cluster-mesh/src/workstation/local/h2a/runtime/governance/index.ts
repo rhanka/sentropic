@@ -1,8 +1,10 @@
 export {
   conductorFor,
+  conductorView,
   type ConductorCandidate,
   type ConductorForOptions,
-  type ConductorResolution
+  type ConductorResolution,
+  type ConductorView
 } from "./conductor.js";
 
 export {
