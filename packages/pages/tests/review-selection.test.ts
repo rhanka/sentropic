@@ -156,6 +156,21 @@ test('a late duplicate prevents a pin and a truncated survey cannot release cand
   assert.equal(batch(Array(97).fill(ref)),undefined);
 });
 
+test('candidate overflow keeps late cells, their table and real duplicates across batches', () => {
+  for (const count of [255,256,257,5000]) {
+    const collect = collectCandidates([cell]);
+    const unrelated = {...cell,text:'Other',path:'#other'};
+    const table = {id:'',role:'table',text:'',path:cell.table.path};
+    for (let offset=0;offset<count;offset+=96)
+      collect(offset,Array(Math.min(96,count-offset)).fill(unrelated),false);
+    const duplicate = {...cell,path:'#again'};
+    const indices = collect(count,[table,cell,duplicate],true)!;
+    assert.deepEqual(indices.slice(-3),[count,count+1,count+2]);
+    assert.ok(indices.length<=256);
+    assert.equal(locate([{...cell,box},{...duplicate,box}],anchor),undefined);
+  }
+});
+
 test('projection follows a labeled column and refuses ambiguous or removed cells', () => {
   const target = { ...cell, box };
   assert.deepEqual(locate([target],anchor)?.box, box);
