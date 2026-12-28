@@ -1627,7 +1627,9 @@ export class TrunkClient {
     }
     // The last test and socket handoff run in one turn, inside the registered
     // send. Never queue a protected frame or spend its sequence on cancellation.
-    if ((current || guard === "catalogue") && !this.#mayServeAutomatically(conn)) return false;
+    // The notice carries no session content: it may still leave once an automatic agent has lost its permission.
+    const notice = partial.t === "err" || partial.t === "term.close";
+    if (!notice && (current || guard === "catalogue") && !this.#mayServeAutomatically(conn)) return false;
     if (current && this.#instanceManager?.isRegistryCorrupt()) return false;
     if (partial.t === "x-workstation-name" && (partial.ch !== 0 || !conn.watching ||
         typeof partial.name !== "string" ||
@@ -2834,6 +2836,7 @@ export class TrunkClient {
       if (conn.latest === null) {
         return;
       }
+      let latest: CatalogueProjection = conn.latest;
 
       // Re-read admissions before every send: a list held for credit, or
       // the unsent remainder of a series, must not carry a withdrawn row.
@@ -2841,19 +2844,20 @@ export class TrunkClient {
       let excludeSids: readonly string[] | undefined;
       if (shareSids !== undefined) {
         const admitted = new Set(shareSids ?? []);
-        const keptRows = conn.latest.rows.filter(row => admitted.has(row.sessionId));
-        if (keptRows.length !== conn.latest.rows.length) {
-          conn.latest = { rows: keptRows, truncatedRows: 0 };
-        }
+        const keptRows = latest.rows.filter(row => admitted.has(row.sessionId));
+        if (keptRows.length !== latest.rows.length) latest = { rows: keptRows, truncatedRows: 0 };
+        // A failed read sends the empty list this once, but the kept rows
+        // stay for the next attempt instead of being forgotten for good.
+        if (shareSids !== null) conn.latest = latest;
         excludeSids = [...new Set((conn.inFlight?.projection.rows ?? []).map(row => row.sessionId))]
           .filter(sid => !admitted.has(sid));
       }
 
       if (conn.inFlight === null) {
-        const sameRefusal = conn.refused !== null && planCatalogueUpdate(conn.refused, conn.latest).kind === "none";
+        const sameRefusal = conn.refused !== null && planCatalogueUpdate(conn.refused, latest).kind === "none";
         if (sameRefusal && conn.catalogueRetry !== undefined) return;
 
-        const plan = planCatalogueUpdate(conn.delivered, conn.latest);
+        const plan = planCatalogueUpdate(conn.delivered, latest);
         if (plan.kind === "none") {
           return;
         }
@@ -2861,14 +2865,14 @@ export class TrunkClient {
         if (plan.kind === "snapshot") {
           const snapId = randomUUID();
           let metrics: { partCount: number; totalEncodedBytes: number };
-          try { metrics = contract.planCatalogueSnapshot({ nodeId: this.#opts.enrolment.nodeId, snapId, rows: conn.latest.rows, truncatedRows: conn.latest.truncatedRows }); }
+          try { metrics = contract.planCatalogueSnapshot({ nodeId: this.#opts.enrolment.nodeId, snapId, rows: latest.rows, truncatedRows: latest.truncatedRows }); }
           catch { metrics = { partCount: CATALOGUE_SNAPSHOT_MAX_PARTS + 1, totalEncodedBytes: CATALOGUE_SNAPSHOT_MAX_BYTES + 1 }; }
           if (
             metrics.partCount > CATALOGUE_SNAPSHOT_MAX_PARTS ||
             metrics.totalEncodedBytes > CATALOGUE_SNAPSHOT_MAX_BYTES
           ) {
             conn.delivered = null;
-            conn.refused = conn.latest;
+            conn.refused = latest;
             // A transient planning failure can leave an unchanged list silent.
             if (conn.catalogueRetry !== undefined) this.#opts.clock.clearTimeout(conn.catalogueRetry);
             conn.catalogueRetry = this.#opts.clock.setTimeout(() => {
@@ -2905,14 +2909,14 @@ export class TrunkClient {
           conn.inFlight = {
             mode: "snapshot",
             snapId,
-            projection: conn.latest,
+            projection: latest,
             cursor: null,
             sentSids: new Set<string>()
           };
         } else {
           conn.inFlight = {
             mode: "delta",
-            projection: conn.latest,
+            projection: latest,
             removes: plan.removes,
             upserts: plan.upserts,
             cursor: null,

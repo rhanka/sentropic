@@ -200,27 +200,49 @@ it('closes withdrawn channels with their notice on recheck', async () => {
 });
 
 it('rechecks channels before the link cuts itself when serving stops', async () => {
-  const closeWithdrawnChannels = vi.fn();
+  const { bridge, withdraw } = observer();
   const box = createRemoteAgentSandbox();
   vi.stubGlobal('fetch', () => Promise.reject(new Error('offline')));
   try {
-    const { client, advance, renew } = await rollingLink({
-      terminalConsumer: { onOpen() {}, closeWithdrawnChannels }
-    }, 120_000, box);
-    await tick();
+    const { client, send, sent, renew } = await rollingLink({ terminalConsumer: bridge }, 120_000, box);
+    send('term.open', { ch: 2, sid: 'session', mode: 'observe', afterSeq: null, receivedSegBytes: 0, shareRevision: 'rev' });
+    send('credit', credit);
+    for (let i = 0; i < 50 && !sent.includes('term.opened'); i++) await tick();
+    expect(sent).toContain('term.opened');
+    withdraw();
     disableRemoteControlServing(box.root, epoch);
     // The fixture endpoint is legacy /trunk, so no PairingRenewal retry exists
     // (trunk-client only creates one for /trunk/v1); the site's next
     // authority.renew is the running-link path that rechecks serving
     // (#qualifyClock -> #renewalEnabled -> disabled cut).
     renew(9800);
-    advance(2_500);
     await tick();
-    advance(2_500);
-    await tick();
-    expect(closeWithdrawnChannels).toHaveBeenCalledOnce();
+    expect(sent.slice(-2)).toEqual(['err', 'term.close']);
     expect(client.getState()).toBe('disabled');
   } finally {
     vi.unstubAllGlobals();
   }
+});
+
+it('sends the withdrawal notice after an automatic agent loses its permission', async () => {
+  const { bridge, withdraw } = observer();
+  let selected = true;
+  const { client, send, sent, advance, renew } = await rollingLink({
+    terminalConsumer: bridge,
+    automatic: { selected: () => selected, bootDeadline: 1_000_000 },
+    clockSampler: { sample: async () => ({ ok: true, sample: { utcMs: epoch, bootTimeMs: 100_000, utcErrorBoundMs: 10 } }) },
+  });
+  renew(7800);
+  await tick();
+  send('term.open', { ch: 2, sid: 'session', mode: 'observe', afterSeq: null, receivedSegBytes: 0, shareRevision: 'rev' });
+  send('credit', credit);
+  for (let i = 0; i < 50 && !sent.includes('term.opened'); i++) await tick();
+  expect(sent).toContain('term.opened');
+  withdraw();
+  selected = false;
+  // The kill watchdog is the next cut: it must close the channel with its
+  // notice before tearing the link down, even without permission to serve.
+  advance(500);
+  expect(sent.slice(-2)).toEqual(['err', 'term.close']);
+  expect(client.getState()).toBe('disabled');
 });
