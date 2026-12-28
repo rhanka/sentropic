@@ -528,6 +528,68 @@ describe('exclusive answer files', () => {
 });
 
 describe('one private request per followed Claude session', () => {
+  it.each(['replaced', 'linked', 'expired'])('refuses reads and answers with a %s lease', async fault => {
+    const { file, reader, write } = setup(true);
+    await reader.renew();
+    write(JSON.stringify(sample('visible ')));
+    writeFileSync(file('ask'), JSON.stringify({ v: 1, source: 'claude-code', session: SESSION,
+      ...liveProof(), since: 1, at: 1, asks: [] }), { mode: 0o600 });
+    try {
+      const ask = await reader.readAsk();
+      expect(ask).not.toBeNull();
+      if (fault === 'expired') utimesSync(file('lease'), 1, 1);
+      else {
+        renameSync(file('lease'), file('retired'));
+        if (fault === 'linked') symlinkSync(file('retired'), file('lease'));
+        else writeFileSync(file('lease'), '', { mode: 0o600 });
+      }
+      expect(await reader.read()).toBeNull();
+      expect(await reader.readAsk()).toBeNull();
+      const id = '67d7b090-76ea-411a-a0e4-b092c2717e6b';
+      expect(reader.publish(ask!, id, 'choice')).toBe('stale-request');
+      expect(existsSync(file(id + '.answer'))).toBe(false);
+    } finally { await reader.close(); }
+  });
+
+  it('leaves an interrupted agreement inert and reclaims it after expiry', async () => {
+    const { root, dir, file, reader, write } = setup(true);
+    const plugin = host(-1, false, root);
+    // The creating reader crashed after the exclusive .want open.
+    writeFileSync(file('want'), '', { mode: 0o600 });
+    try {
+      plugin.permission();
+      plugin.state();
+      await plugin.advance(0);
+      expect(existsSync(file('ask'))).toBe(false);
+      expect(plugin.calls).not.toContain('tool_input');
+      await reader.renew();
+      expect(readdirSync(dir)).toEqual([SESSION + '.want']);
+      utimesSync(file('want'), 1, 1);
+      await reader.renew();
+      expect(readFileSync(file('want'), 'utf8')).toBe(fixtureGrant + '?');
+      expect(lstatSync(file('lease')).size).toBe(0);
+      write(JSON.stringify(sample('visible ')));
+      expect(await reader.read()).toEqual(sample('visible '));
+    } finally { await reader.close(); }
+    expect(readdirSync(dir)).toEqual([]);
+  });
+
+  it('rolls back the agreement if exclusive lease creation fails', async () => {
+    const { dir, file, reader } = setup();
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    symlinkSync(file('target'), file('lease'));
+    try {
+      await reader.renew();
+      expect(readdirSync(dir)).toEqual([SESSION + '.lease']);
+      expect(lstatSync(file('lease')).isSymbolicLink()).toBe(true);
+      expect(await reader.read()).toBeNull();
+      unlinkSync(file('lease'));
+      await reader.renew();
+      expect(readFileSync(file('want'), 'utf8')).toBe(fixtureGrant);
+    } finally { await reader.close(); }
+    expect(readdirSync(dir)).toEqual([]);
+  });
+
   it.each(['', '?'])('replaces only expired pre-upgrade requests (%j)', async marker => {
     const { reader, dir, file } = setup();
     mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -591,7 +653,7 @@ describe('one private request per followed Claude session', () => {
       expect(await reader.readAsk()).toBeNull();
       unlinkSync(ask);
       replace(raw);
-      utimesSync(file('want'), 0, 0);
+      utimesSync(file('lease'), 0, 0);
       expect(await reader.readAsk()).toBeNull();
     } finally { await reader.close(); }
     expect(existsSync(ask)).toBe(false);
@@ -606,10 +668,12 @@ describe('one private request per followed Claude session', () => {
       utimesSync(join(dir, name), 0, 0);
     }
     writeFileSync(join(dir, 'new-session.want'), fixtureGrant + '?', { mode: 0o600 });
+    utimesSync(join(dir, 'new-session.want'), 0, 0);
+    writeFileSync(join(dir, 'new-session.lease'), '', { mode: 0o600 });
     writeFileSync(join(dir, 'text-only.want'), fixtureGrant, { mode: 0o600 });
     await reader.renew();
     await reader.close();
-    expect(readdirSync(dir).sort()).toEqual(['new-session.ask', 'new-session.want', 'text-only.want']);
+    expect(readdirSync(dir).sort()).toEqual(['new-session.ask', 'new-session.lease', 'new-session.want', 'text-only.want']);
   });
 
   it('enables notices only for their readers and drops the request when the last one leaves', async () => {
@@ -645,7 +709,7 @@ describe('one private request per followed Claude session', () => {
     expect(existsSync(dir)).toBe(false);
     const first = new Reader(module, fake, 3);
     first.grant();
-    await until(() => existsSync(join(dir, SESSION + '.want')));
+    await until(() => agreementWritten(join(dir, SESSION + '.want')));
     writeFileSync(join(dir, SESSION + '.live'), JSON.stringify(sample('discarded ', {}, fake)), { mode: 0o600 });
     await until(() => first.text === 'discarded ');
     module.detach(3);
@@ -662,16 +726,21 @@ describe('one private request per followed Claude session', () => {
     await until(() => readdirSync(dir).length === 0);
   });
 
-  it('renews only while watched and removes the three files with the last reader', async () => {
+  it('renews only the private lease while watched and removes the files with the last reader', async () => {
     const { dir, file, files, reader, write } = setup();
     expect(existsSync(dir)).toBe(false);
     await reader.renew();
     expect(lstatSync(dir).mode & 0o777).toBe(0o700);
     expect(lstatSync(file('want')).mode & 0o777).toBe(0o600);
-    utimesSync(file('want'), 1, 1);
+    const agreement = lstatSync(file('want'));
+    expect(lstatSync(file('lease'))).toMatchObject({ size: 0 });
+    expect(lstatSync(file('lease')).mode & 0o777).toBe(0o600);
+    const recentlyRenewed = new Date(Date.now() - 5_000);
+    utimesSync(file('lease'), recentlyRenewed, recentlyRenewed);
     const second = files.follow(fixtureSource, 'fixture');
     await second.renew();
-    expect(lstatSync(file('want')).mtimeMs).toBeGreaterThan(Date.now() - 10_000);
+    expect(lstatSync(file('lease')).mtimeMs).toBeGreaterThan(Date.now() - 10_000);
+    expect(lstatSync(file('want'))).toMatchObject({ mtimeMs: agreement.mtimeMs, ctimeMs: agreement.ctimeMs });
     write(JSON.stringify(sample('safe ')));
     writeFileSync(file('part'), '', { mode: 0o600 });
     await reader.close();
@@ -692,7 +761,7 @@ describe('one private request per followed Claude session', () => {
       expect(await reader.read()).toBeNull();
       expect(await newer.read()).toEqual(sample('new '));
       if (why === 'close') await newer.close();
-      else utimesSync(file('want'), 1, 1);
+      else utimesSync(file('lease'), 1, 1);
       await reader.renew();
       expect(await reader.read()).toBeNull();
       write(JSON.stringify(sample('resumed ')));
@@ -761,12 +830,13 @@ describe('one private request per followed Claude session', () => {
     for (let i = 0; i < 12; i++) {
       const session = 'ended-id-' + i;
       if (i) old(session + '.want', fixtureGrant);
+      old(session + '.lease');
       old(session + '.live', JSON.stringify(sample('old ', { session })));
       old(session + '.part', 'partial');
     }
     const remaining = () => readdirSync(dir).filter(name => name.startsWith('ended-id-')).length;
     await reader.renew();
-    expect(remaining()).toBeLessThan(36);
+    expect(remaining()).toBeLessThan(48);
     expect(remaining()).toBeGreaterThan(0);
     for (let i = 0; i < 5 && remaining(); i++) await reader.renew();
     await reader.close();
@@ -850,6 +920,24 @@ describe('one private request per followed Claude session', () => {
     expect(lstatSync(file('retired')).mtimeMs).toBe(1000);
     expect(await reader.read()).toBeNull();
     await reader.close();
+  });
+
+  it('does not renew through a symlinked lease', async () => {
+    const { reader, file, write } = setup();
+    await reader.renew();
+    write(JSON.stringify(sample('PRIVATE ')));
+    expect(await reader.read()).toEqual(sample('PRIVATE '));
+    renameSync(file('lease'), file('retired'));
+    symlinkSync(file('retired'), file('lease'));
+    const stamp = new Date(Date.now() - 5_000);
+    utimesSync(file('retired'), stamp, stamp);
+    const retired = lstatSync(file('retired'));
+    try {
+      await reader.renew();
+      expect(lstatSync(file('lease')).isSymbolicLink()).toBe(true);
+      expect(lstatSync(file('retired')).mtimeMs).toBe(retired.mtimeMs);
+      expect(await reader.read()).toBeNull();
+    } finally { await reader.close(); }
   });
 
   it('refuses unsafe folders, linked ancestors and requests without touching their targets', async () => {
