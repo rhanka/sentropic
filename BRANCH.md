@@ -62,8 +62,10 @@
   - [x] Exercise both tiers, body cells and columns around 32 rows and 128 cells, 254–257 cells for each drawing gesture, and every supported path length above 740.
   - [x] Share compaction between candidate collection and final matching. Recover all 28 old paths at lengths 741 through 768 while preserving structural checks.
   - [x] Prioritize paths and semantic matches across every batch. Keep duplicate evidence after 256 cells and in 5,000-row tables. Check the late candidates in review-selection.test.ts.
+  - [x] Use indexed access for message copying, geometry, watches and mutations. Exercise all four modes and an observed DOM change in any-page-messages.test.ts.
   - [ ] Pass an independent review of the joined branch.
 
 ## Follow-up
+- [ ] Pages reader and agent. The indexed message loops remove the reviewed array calls. Other shared JavaScript prototypes and DOM methods remain replaceable by the publication, which may still affect capture or tracking. Address isolation with the pre-load document replacement follow-up.
 - [ ] Joined 2 (Pages reader and agent). Before the first frame load, `document.open()` can remove both startup listeners. An ordinary rewrite leaves the document readable with whole-page comments only after the retry. A replacement page that answers the handshake can receive both ports, open a selection draft without input and infer matches from tracked indices. It cannot submit a comment by itself or read the site session. A missing selection script also leaves its port unclaimed when the agent binds.
 - [ ] Verify the original listeners are present before either port transfer, including a missing companion. A post-bind observer starts too late and a focus check alone cannot protect the ports. Keep post-bind rewrites working and test both sides of the first load.
