@@ -12,6 +12,8 @@ const packageJson = new URL('../node_modules/@sentropic/design-system-review-cor
 
 test('the selection companion retains strict mode without build paths', () => {
   const script = readFileSync(new URL('../dist/selection.js', import.meta.url), 'utf8');
+  // This file blocks parsing. Keep its uncompressed size within 8ec1d27dc7.
+  assert.ok(Buffer.byteLength(script) <= 43_033);
   assert.match(script, /^"use strict";/);
   assert.doesNotMatch(script, /(?:node_modules|shell\/svelte|core\/src)\//);
 });

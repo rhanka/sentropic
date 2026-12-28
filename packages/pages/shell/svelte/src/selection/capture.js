@@ -1,9 +1,10 @@
-import { captureBlockAnchor, encodeAnchor } from '@sentropic/design-system-review-core'
+import { ANCHOR_KEY_PREFIX, MAX_SECTION_KEY_LENGTH, captureBlockAnchor, isSafeSelector } from '@sentropic/design-system-review-core'
 import { draw } from './draw.js'
-import { descriptor, snapshot, levels, bounds, tableEdge } from './blocks.js'
+import { descriptor, levels, bounds, tableEdge } from './blocks.js'
+import { localView, areaView } from './local.js'
 import { corners, saveShape } from './shapes.js'
 import { preview } from './preview.js'
-import { selectedText, selectWord } from './text.js'
+import { dragSelection, selectedText, selectWord } from './text.js'
 import { elementRef, validAnchor, encodePin } from '../../../../core/src/review/anchor.ts'
 
 export function brief(item) {
@@ -39,7 +40,7 @@ function thumbnail(view, points) {
 }
 
 const unit = [[0,0],[1,0],[1,1],[0,1]]
-const precision = (_, value) => typeof value === 'number' ? Math.round(value * 10000) / 10000 : value
+const precision = (_, value) => typeof value === 'number' ? Math.round(value * 1e8) / 1e8 : value
 const rect = ({left,top,width,height}, origin) =>
   ({left:left+origin.left, top:top+origin.top, width, height})
 
@@ -54,51 +55,76 @@ function hoverRef(item) {
   return ref
 }
 
-export function capture(options, send, signal) {
+export function capture(options, send, signal, listen, indexed) {
   const {kind, version, theme, locale} = options
   const drawing = kind === 'rect' || kind === 'lasso'
+  const words = kind === 'text' ? new Intl.Segmenter(locale,{granularity:'word'}) : null
   const context = () => ({version,theme,width:innerWidth,height:innerHeight,zoom:devicePixelRatio * (visualViewport?.scale || 1)})
-  const listen = (type, fn) => window.addEventListener(type, fn, {capture:true,signal})
   let hover, depth = 0, keyboard = 0
   const point = event => [event.clientX, event.clientY]
   const stop = event => { event.preventDefault(); event.stopImmediatePropagation() }
-  // Use the same root priority and block codec as the pinned Pages agent.
-  // Older readers can still place a pin on the block surrounding a drawing.
-  function blockKey(node) {
-    const root = document.querySelector('[data-st-dossier]') ??
-      document.querySelector('article.focus-document[data-ref]') ??
-      document.querySelector('[data-focus-document]') ?? document.querySelector('article[data-ref]') ?? document.body
+  // Only the frame can try a shorter ancestor. Check the unpadded base64url
+  // length here and leave the section key codec in the trusted reader.
+  function boundedTarget(target) {
+    const payload = {t:'element',v:version,...target}
+    const bytes = new TextEncoder().encode(JSON.stringify(payload)).length
+    if (ANCHOR_KEY_PREFIX.length + Math.ceil(bytes*4/3) <= MAX_SECTION_KEY_LENGTH) return payload
+  }
+  function blockTarget({node,path:measured}) {
+    const root = node.closest('[data-st-dossier]') ??
+      node.closest('article.focus-document[data-ref]') ??
+      node.closest('[data-focus-document]') ?? node.closest('article[data-ref]') ?? document.body
+    // The ordinal path has already counted every sibling in this branch.
+    // Avoid recomputing it for the cell, row and column of a long table.
+    const sel = measured.replace(/^:scope > /,'')
+    if (root === document.body && isSafeSelector(sel) && !sel.startsWith('#') &&
+        !node.closest('[data-anchor-id],iframe,input,textarea,select,[contenteditable],[data-review-passthrough]')) {
+      const target = boundedTarget({sel})
+      if (target) return target
+    }
     while (node && !root.contains(node)) node = node.getRootNode().host
+    // Keep the legacy section key bounded even for deeply nested targets.
+    const path = []
+    for (let n=node; n && n!==root; n=n.parentElement) path.push(n)
+    if (path.length>8) node=path.at(-8)
     while (node && root.contains(node)) {
       const target = captureBlockAnchor(root,node)
-      if (target) {
-        try { return encodeAnchor({t:'element',v:version,...target}) }
-        catch { /* A shorter ancestor may fit the design system key budget. */ }
-      }
+      const payload = target && boundedTarget(target)
+      if (payload) return payload
       node = node.parentElement
     }
   }
-  function commit(anchor, box, keys, choices = []) {
+  function commit(view, anchor, box, targets, choices = []) {
     const compact = JSON.parse(JSON.stringify(anchor, precision))
     if (!validAnchor(compact, version) || new TextEncoder().encode(encodePin(compact)).length > 8192) {
       send({type:'invalid'})
       return
     }
-    if (keys.some(key => !key)) return send({type:'invalid'})
-    send({type:'pick', anchor:compact, box, keys, choices})
+    if (targets.some(target => !target)) return send({type:'invalid'})
+    // The draft may be drawn before the first idle callback. Its local
+    // geometry is private to this gesture, never an input for saved pins.
+    const near = []
+    let length = 0
+    for (const item of view.items) {
+      const ref = brief(item)
+      if (!elementRef(ref)) continue
+      const entry = {...ref,box:rect(item.box,view.origin)}
+      length += JSON.stringify(entry).length
+      if (length > 24000 || near.length >= 64) break
+      near.push(entry)
+    }
+    send({type:'pick',anchor:compact,box,targets,choices,near})
   }
   function pickBlock(view, node) {
-    if (view.limited) return send({type:'limited'})
     const chain = levels(view, node).slice(0, 12)
     if (!chain.length) return
     const item = chain[Math.min(depth,chain.length-1)]
     const available = chain.filter(entry => elementRef(brief(entry)))
     const anchor = {kind:'block',context:context(),container:{path:item.path,points:unit},
       elements:[{...brief(item),points:unit,share:1}]}
-    commit(anchor, rect(item.box,view.origin), available.map(entry=>blockKey(entry.node)), available.map(brief))
+    commit(view,anchor, rect(item.box,view.origin), available.map(blockTarget), available.map(brief))
   }
-  function pickArea(view, points, quote) {
-    if (view.limited) return send({type:'limited'})
+  async function pickArea(view, points, quote) {
     let shape
     try { shape = saveShape(view, quote ? 'text' : kind, points, context()) }
     catch (error) {
@@ -109,22 +135,40 @@ export function capture(options, send, signal) {
     shape.elements = shape.elements.map(item => ({...item,...brief(item)}))
     if (quote) shape.quote = quote
     else {
+      // Paint the existing preview in its own task. The stroke and the hit
+      // list already belong to this gesture, independent of the idle survey.
+      await new Promise(resolve => setTimeout(resolve,0))
+      if (signal.aborted) return
+      if (view.root !== document.body || view.items.some(item => !item.node.isConnected)) {
+        return send({type:'invalid'})
+      }
       try { shape.image = thumbnail(view,points) } catch { return send({type:'invalid'}) }
     }
     const box = bounds(points.map(([left,top]) => ({left,top,width:0,height:0})))
     const target = view.items.find(item => item.path === shape.container.path) ??
       view.items.find(item => item.path === shape.elements[0].path)
-    if (!signal.aborted) commit(shape,rect(box,view.origin),[blockKey(target?.node)])
+    if (!signal.aborted) commit(view,shape,rect(box,view.origin),[target && blockTarget(target)])
   }
-  function readText() {
-    const selection = selectedText(document.body)
-    if (selection) signal.addEventListener("abort", () => getSelection().removeAllRanges(), {once:true})
-    if (!selection) return false
-    const view = snapshot(document.body)
-    const box = getSelection().getRangeAt(0).getBoundingClientRect()
-    const start = [box.left-view.origin.left,box.top-view.origin.top]
-    pickArea(view,corners([start,[start[0]+box.width,start[1]+box.height]],'rect'),selection.quote)
+  function readText(word) {
+    // A document Selection can be retargeted to a shadow host, or be empty
+    // under user-select:none. Keep the actual hit range for a single tap.
+    const quote = word?.toString() || selectedText(document.body)?.quote
+    if (!quote) return false
+    signal.addEventListener("abort", () => getSelection().removeAllRanges(), {once:true})
+    const range = word ?? getSelection().getRangeAt(0)
+    const box = range.getBoundingClientRect()
+    const points = corners([[box.left,box.top],[box.right,box.bottom]],'rect')
+    const view = areaView(points,range)
+    pickArea(view,points.map(([x,y])=>[x-view.origin.left,y-view.origin.top]),quote)
     return true
+  }
+  // Events inside a child browsing context never bubble into this document.
+  // During a block pick, hit the frame as a single object without entering it.
+  const frames = kind === 'block' && window.length ? document.querySelectorAll('iframe') : []
+  for (const frame of frames) {
+    const previous = frame.style.pointerEvents, priority = frame.style.getPropertyPriority('pointer-events')
+    frame.style.setProperty('pointer-events','none','important')
+    signal.addEventListener('abort',()=>frame.style.setProperty('pointer-events',previous,priority),{once:true})
   }
   let target, edge, tables = []
   function pointer(event, click) {
@@ -132,20 +176,21 @@ export function capture(options, send, signal) {
     const [x,y] = point(event)
     let view
     if (click || target !== start) {
-      view = snapshot(document.body)
+      view = localView(start,x,y,frames)
       tables = view.items.filter(item => item.role === 'table').map(item => item.node)
     }
     const touch = event.pointerType === 'touch'
     const next = kind === 'block' && tableEdge(tables,x,y,touch ? undefined : edge)
-    if (!click && start === target && next === edge) return
-    view ??= snapshot(document.body)
+    if (!click && start === target && next === edge && start !== document.documentElement && start !== document.body) return
+    view ??= localView(start,x,y,frames)
     // Project the border onto its adjacent cell to keep the full level path.
-    let node = start
+    let node = hitTarget(view,start,x,y)
     if (next) {
       const {left,right,top,bottom} = next.getBoundingClientRect()
       const inside = document.elementFromPoint(Math.max(left+2,Math.min(x,right-2)),
         Math.max(top+2,Math.min(y,bottom-2)))
       node = next.contains(inside) ? inside : next
+      view.add(node)
     }
     if (touch || next !== edge || node !== hover) {
       depth = next ? Math.max(0,levels(view,node).findIndex(item => item.node === next)) : 0
@@ -155,8 +200,17 @@ export function capture(options, send, signal) {
     if (click) pickBlock(view,node)
     else outline(view,node,depth)
   }
+  function hitTarget(view,start,x,y) {
+    // An author may turn off hit testing on all visible descendants.
+    const fallback = start === document.body || start === document.documentElement
+    const hit = view.items.findLast(({node,box}) => {
+      if (!fallback && node.localName !== 'iframe') return false
+      const left = box.left+view.origin.left, top = box.top+view.origin.top
+      return x>=left && x<=left+box.width && y>=top && y<=top+box.height
+    })
+    return hit?.node ?? start
+  }
   function outline(view, node, index = hover === node ? depth : 0) {
-    if (view.limited) return send({type:'limited'})
     const chain = levels(view,node)
     hover = node
     depth = Math.max(0,Math.min(index,chain.length-1))
@@ -168,30 +222,36 @@ export function capture(options, send, signal) {
     if (event.key === 'Enter' && readText()) return stop(event)
     if (!['ArrowUp','ArrowDown','Enter'].includes(event.key)) return
     stop(event)
-    const view = snapshot(document.body)
-    if (!view.items.length) return send({type:view.limited?'limited':'invalid'})
+    const view = indexed()
     const step = event.key === 'ArrowUp' ? -1 : 1
-    if (event.altKey && hover) { depth -= step; outline(view,hover); return }
-    if (event.key === 'Enter') return pickBlock(view, hover || view.items[0].node)
+    if (event.altKey && hover?.isConnected) { depth -= step; outline(localView(hover),hover); return }
+    if (event.key === 'Enter') {
+      const node = hover?.isConnected ? hover : view?.items[0]?.node ?? document.body.firstElementChild
+      if (node) pickBlock(localView(node),node)
+      return
+    }
+    if (!view?.items.length) return
     keyboard = (keyboard + step + view.items.length) % view.items.length
     const item = view.items[keyboard]
     target = edge = undefined
     item.node.scrollIntoView({block:'nearest'})
-    outline(snapshot(document.body),item.node)
+    outline(localView(item.node),item.node)
   })
   listen('click', event => {
     stop(event)
     if (drawing) return
     const node = event.composedPath()[0]
-    if (kind === 'text' && getSelection().isCollapsed) selectWord(node,event,locale)
-    if (!readText() && kind === 'block') {
+    const word = words && getSelection().isCollapsed ? selectWord(node,event,words) : undefined
+    if (!readText(word) && kind === 'block') {
       if (event.detail) pointer(event,true)
-      else pickBlock(snapshot(document.body),node)
+      else pickBlock(localView(node),node)
     }
   })
   if (!drawing) {
+    const drag = dragSelection(listen)
     listen('pointermove', event => {
-      if (!event.buttons && event.pointerType === "mouse") pointer(event,false)
+      if (event.buttons) return drag(event)
+      if (event.pointerType === "mouse") pointer(event,false)
     })
     return
   }

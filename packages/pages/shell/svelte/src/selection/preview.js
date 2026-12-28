@@ -1,4 +1,5 @@
 import {boxOf} from './blocks.js'
+import {localWords} from './text.js'
 
 // Paint the local reading surface, with native line breaks, into a bounded PNG.
 // No screen capture, cloned page, external image fetch or network fallback.
@@ -49,7 +50,7 @@ export function preview(view,points,asCanvas=false){
       ctx.font=style.fontWeight+' '+style.fontSize+' '+style.fontFamily
       ctx.textBaseline='middle'
       ctx.fillStyle=style.color
-      for(const word of child.data.matchAll(/\S+/gu)){
+      for(const word of localWords(child,left+width/2+view.origin.left,top+height/2+view.origin.top)){
         if(performance.now()>deadline) throw new RangeError('Preview budget')
         range.setStart(child,word.index)
         range.setEnd(child,word.index+word[0].length)
@@ -58,7 +59,13 @@ export function preview(view,points,asCanvas=false){
       }
     }
   }
-  paint(view.root)
+  // Start with the blocks under the stroke. Walking from the body would
+  // revisit every sibling before reaching the selected part of a long page.
+  const parents=new Set()
+  for(const {node} of view.items){
+    for(let n=node.parentElement;n && n!==view.root;n=n.parentElement) parents.add(n)
+  }
+  for(const {node} of view.items) if(!parents.has(node)) paint(node)
   ctx.beginPath()
   for(const [x,y] of points) ctx.lineTo(x,y)
   ctx.closePath()
