@@ -49,7 +49,8 @@
 - [ ] **Lot 2 — Direct SDK**
   - [x] Project canonical Messages requests, tools, prior results and reasoning controls.
   - [ ] Validate Claude Console access before each direct Messages API request.
-  - [ ] Support generation and streaming, tools, cancellation, usage and safe errors without a subprocess.
+  - [x] Validate assistant messages, tool calls, stop reasons and token counts.
+  - [ ] Support generation and streaming, cancellation and safe errors without an inference subprocess.
   - [ ] Cover `tests/transport/claude-direct-runtime-client.test.ts` and rerun `tests/transport/claude-code-runtime-client.test.ts`.
 - [ ] **Lot 3 — Probe**
   - [ ] Acquire only the selected owner and account. Emit a minimal receipt with no response text.
