@@ -55,7 +55,8 @@
   - [x] Support generation and streaming, cancellation and safe errors without an inference subprocess.
   - [x] Cover `tests/transport/claude-direct-runtime-client.test.ts` including cancellation, malformed streams and refusals. Rerun `tests/transport/claude-code-runtime-client.test.ts` with the final suite.
 - [ ] **Lot 3 — Probe**
-  - [ ] Acquire only the selected owner and account. Emit a minimal receipt with no response text.
+  - [x] Acquire only the selected owner, provider and account. Bind the same grant profile on refresh and release every reservation.
+  - [ ] Emit a minimal receipt with no response text.
   - [ ] Exercise enrollment, restart, list, probe, refresh and wrong owner/provider in `tests/node/enroll-cli-claude-code.test.ts`.
 - [ ] **Lot 4 — UAT on pushed revision**
   - [ ] Verify Vibe browser login and direct HTTP after restart in `tests/node/enroll-cli-mistral-vibe.test.ts`. Retain `tests/enrollment/mistral-vibe.test.ts` and `tests/transport/mistral-runtime-client.test.ts`.

@@ -1,4 +1,6 @@
 export type { KeyringAdapter } from '../service/facade.js';
+export { createDirectAccounts, DirectAccountUnavailableError,
+  type DirectAccountConsent, type DirectAccountOptions } from './direct-accounts.js';
 export type {
   SeatAccessProjection,
   SeatAuthority,

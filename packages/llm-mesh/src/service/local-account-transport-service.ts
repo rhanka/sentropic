@@ -1135,6 +1135,26 @@ export class LocalAccountTransportService {
   }
 
   // ── Runtime (called via facade by h2a gateway) ─────────────────────────
+  /** Verify the persisted application and owner before acquire can rotate a credential. */
+  async acquireDirect(input: AccountTransportAcquireInput & { accountId: string; ownerScopeRef: string },
+    profileId?: string): Promise<AccountTransportAcquisition> {
+    const { accountId, ownerScopeRef, transportProviderId, targetProviderId } = input;
+    const unavailable = () => new AccountTransportAcquireError('Selected account unavailable', 'no_active_account');
+    if (!accountId?.trim() || !ownerScopeRef?.trim()) throw unavailable();
+    const record = await this.readPublicRecord(accountId);
+    const owner = await this.readOwnerClaim(accountId);
+    if (!record || owner?.ownerScopeRef !== ownerScopeRef || record.account.ownerScopeRef !== ownerScopeRef
+      || record.providerId !== transportProviderId || record.account.transportProviderId !== transportProviderId
+      || record.account.targetProviderId !== targetProviderId || record.account.accountId !== accountId
+      || record.status !== 'active' || record.account.status !== 'active' || await this.isPublicRecordRemoved(record)
+      || isExternalSeatAccount(record.account)
+      || (transportProviderId === 'claude-code' && (!profileId || record.account.metadata?.enrollmentMethod !== 'browser'
+        || record.account.metadata.authClientConfigVersion !== profileId))) throw unavailable();
+    await this.restorePersistedAccounts();
+    if (profileId && this.credentialVersions.get(accountId) !== profileId) throw unavailable();
+    return this.acquire(input);
+  }
+
   async acquire(input: AccountTransportAcquireInput): Promise<AccountTransportAcquisition> {
     await this.restorePersistedAccounts();
     // A pinned account held under another owner scope is a hard safety
