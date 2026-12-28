@@ -362,6 +362,8 @@ for (const theme of ['light', 'dark'] as const) for (const device of ['phone', '
         tracking: rowsForScope(fixture, scope.scope, 'tracking'),
       });
       host.replaceChildren();
+      // The standalone fixture supplies its own decisions after replacing the idle catalogue.
+      host.classList.remove('noRequests');
       const pane = mountPortfolioPane(host, {
         layout: 'rail', nodes, expanded, ...activity(),
         words: {
@@ -414,8 +416,9 @@ for (const theme of ['light', 'dark'] as const) for (const device of ['phone', '
       assert.ok(treeBox.x + treeBox.width - counterBox.x - counterBox.width >= 11.5,
         'the child counter clears the drawer edge by at least 12 px');
     }
-    await target.getByRole('button', { name: 'Relecture du menu', exact: true }).click();
-    assert.equal(await target.getByRole('button', { name: 'Relecture du menu', exact: true }).getAttribute('aria-current'), 'true');
+    const reviewer = target.getByRole('button', { name: 'reviewer · Relecture du menu · ' + paneSignLabels.fr.blocking, exact: true });
+    await reviewer.click();
+    assert.equal(await reviewer.getAttribute('aria-current'), 'true');
     await target.getByText('Rendre le focus au bouton').waitFor();
     await target.getByRole('tab', { name: 'Suivi', exact: true }).click();
     await target.getByText('Rejouer les tests clavier').waitFor();
@@ -468,6 +471,7 @@ for (const theme of ['light', 'dark'] as const) {
       const [portfolio] = nodes;
       const [workspace] = portfolio.children;
       host.replaceChildren();
+      host.classList.remove('noRequests');
       mountPortfolioPane(host, {
         layout: 'rail', nodes, expanded: [portfolio.key, workspace.key],
         selectedKey: workspace.key, scope: workspace.scope, scopeLabel: workspace.label,
