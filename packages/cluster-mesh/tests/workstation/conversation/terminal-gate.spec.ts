@@ -1,3 +1,12 @@
+import { createConversationModule } from '../../../src/workstation/conversation/index.js';
+import { findClaudeSession } from '../../../src/workstation/conversation/claude-session.js';
+import * as profile from '../../../src/workstation/conversation/claude-profile.js';
+import { observer, tick } from '../fixtures/terminal-observer.js';
+import { isSxWatch } from '../../../src/trunk/sx.js';
+import type { ClaudeOrder } from "../../../src/trunk/claude-change.js";
+import { createLeaseDeadlineClock } from "../../../src/workstation/local/h2a/runtime/remote-agent/lease-deadline.js";
+import { createTerminalInput, type TerminalControlPort } from "../../../src/workstation/local/h2a/runtime/remote-agent/terminal-input.js";
+import { captured } from "./fixtures/claude-picker.js";
 import { HISTORY_CONSENT } from '../../../src/workstation/conversation/consent.js';
 import { mkdirSync, readFileSync, renameSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { open } from 'node:fs/promises';
@@ -11,7 +20,7 @@ import * as local from '../../../src/workstation/local/h2a/runtime/remote-agent/
 import { clearSessionExcluded, resolveExclusionsFilePath, resolveExclusionsLockPath, setSessionExcluded } from '../../../src/workstation/local/h2a/runtime/remote-agent/exclusions.js';
 import { resolveShareServingStatePath } from '../../../src/workstation/local/h2a/runtime/remote-agent/serving-state.js';
 import { createRemoteAgentSandbox } from '../fixtures/remote-agent-sandbox.js';
-import { user } from './fixtures.js';
+import { answer, fakeClaude, turnEnd, user } from './fixtures.js';
 import { opened } from './poll.js';
 
 vi.mock('node:fs/promises', async load => {
