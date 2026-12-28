@@ -42,7 +42,11 @@
   - `packages/remote/src/ui/chat/**`
   - `packages/remote/tests/chat-*.test.ts`
   - `packages/remote/tests/fixtures/ui/conversation.ts`
-  - `packages/pages/**` (BR02-EX5, inherited only)
+  - `packages/pages/**` (BR02-EX5, inherited only except BR02-EX8)
+  - `packages/pages/shell/svelte/src/style.css` (BR02-EX8)
+  - `packages/pages/shell/svelte/src/selection/review.css` (BR02-EX8)
+  - `packages/pages/shell/svelte/src/selection/Panel.svelte` (BR02-EX8)
+  - `packages/pages/tests/shell-font.test.ts` (BR02-EX8)
   - `apps/joint/tests/image/fixtures/slow-downloads.ts` (BR02-EX5, inherited only)
   - `apps/joint/tests/image/fixtures/stack.ts` (BR02-EX5, inherited only)
   - `packages/site-header/src/**` (BR02-EX5, shared header integration)
@@ -52,6 +56,7 @@
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
   - `api/drizzle/*.sql`, `.github/workflows/**`
 - **Exception process**:
+  - [x] BR02-EX8. The owner requested the bundled font across Pages. Bind the shell tokens and native controls without changing published frames. Revert the shell styles and font test together to roll back.
   - [x] BR02-EX7. The owner requested the approved list gesture after a stop lifted elsewhere. Keep the stop protocol and assertions intact. Revert the test change with this exception to roll back.
   - [x] Check stable conversation parts across reconnects and the approved session names and tool marks.
   - [x] Centre empty conversation status, hide pending requests during a cut and verify the permission response digest.
@@ -67,6 +72,7 @@
   - [x] Record BR02-EXn with rationale, impact and rollback before expanding scope.
 
 ## Feedback Loop
+- [x] Bind Pages headings and controls to the bundled face. Check rendered fonts and text bounds in Pages and Remote at 390 and 1440 px, keeping published documents independent.
 - [x] Keep the return link's keyboard focus square after enrolment expires. Use the primary text colour for selected model and effort options on dark surfaces.
 - [x] Inset the failed sign-out message and make room for the recovery instructions below the empty list on phones.
 - [x] Centre the resuming and offline messages without a frame. Inset reconnect, recovery and session errors and check the actual restart sequence in unlock.browser.ts.
