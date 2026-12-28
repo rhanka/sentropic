@@ -1,0 +1,16 @@
+{
+  "compilerOptions": {
+    "target": "ESNext",
+    "module": "NodeNext",
+    "strict": true,
+    "allowJs": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "allowImportingTsExtensions": true,
+    "paths": {
+      "@sentropic/contracts": ["../../packages/contracts/src/index.ts"],
+      "@sentropic/events": ["../../packages/events/src/index.ts"]
+    }
+  },
+  "include": ["*.ts"]
+}
