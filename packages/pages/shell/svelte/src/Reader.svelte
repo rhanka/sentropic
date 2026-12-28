@@ -93,6 +93,7 @@
     return document.querySelector<HTMLElement>('.reader-surface .site-control[aria-expanded]:not([aria-haspopup])');
   }
   function closePanel() {
+    if (capture?.sendingReply()) return;
     panelOpen = false;
     activeId = null;
     const previous = invoker;
@@ -102,7 +103,7 @@
     invoker = undefined;
   }
   export function toggleComments() {
-    if (composer || capture?.drafting()) return;
+    if (composer || capture?.drafting() || capture?.sendingReply()) return;
     if (panelOpen) return closePanel();
     invoker = commentsButton() ?? undefined;
     panelOpen = true;
@@ -418,7 +419,9 @@
   }
 
   function openRelease(id: string, access: ReaderGate) {
-    resetReview();
+    const focused = document.activeElement?.closest?.('[data-draft-key]')?.getAttribute('data-draft-key');
+    capture?.noteReleaseFocus(focused ?? undefined);
+    resetReview(true);
     agentBannerDismissed = false;
     handleMessage?.stop();
     handleMessage = controlReaderBridge(
@@ -450,18 +453,20 @@
     gate = access;
   }
 
-  function resetReview() {
+  function resetReview(preservePanel = false) {
     stopReview?.();
     stopReview = undefined;
     anchorSource = null;
     selectionFailed = false;
     reviewAccess = undefined;
     commentsClient = undefined;
-    comments = [];
-    activeId = null;
+    if (!preservePanel) {
+      comments = [];
+      activeId = null;
+      panelOpen = false;
+    }
     commentError = '';
     commentErrorSignIn = false;
-    panelOpen = false;
     contextDone = false;
     commentsStarted = false;
     commentsSettled = false;
@@ -510,6 +515,7 @@
     if (!client || disposed) return;
     const generation = reviewGeneration;
     const turn = ++lastListing;
+    const uncertain = writeUncertain;
     const awaited = () => !disposed && generation === reviewGeneration && turn === lastListing;
     expectComments(reloadComments);
     try {
@@ -520,7 +526,7 @@
         commentsFailed = false;
         commentError = '';
         commentErrorSignIn = false;
-        writeUncertain = false;
+        if (uncertain) writeUncertain = false;
       }
     } catch (cause) {
       if (awaited()) {
@@ -604,8 +610,6 @@
   // listing error: the write itself must not read as failed.
   async function writeComment(run: () => Promise<void | ReaderRow>, kind: CommentWrite = 'post') {
     const generation = reviewGeneration;
-    commentError = '';
-    commentErrorSignIn = false;
     try {
       const row = await run();
       if (disposed) return;
@@ -616,7 +620,10 @@
         lastListing++;
         commentsAnswered();
         comments = [...comments.filter(item=>item.id !== row.id),row];
-        if (current) return;
+        if (kind !== 'edit') {
+          if (!current) void reloadComments();
+          return;
+        }
       }
     } catch (cause) {
       if (!(cause instanceof CommentsRequestError && cause.status < 500)) writeUncertain = true;
