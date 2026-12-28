@@ -306,7 +306,10 @@ export function matcher(saved){
     if(saved.id && saved.role!=='column') return item.id===saved.id
     const t=saved.table, next=item.table
     if(t){
-      if(!next || t.path!==next.path || t.columnSpan!==next.columnSpan) return false
+      // A cell ID stops its own path before the table. Its table path can
+      // still have acquired the structural prefix independently.
+      if(!next || t.columnSpan!==next.columnSpan) return false
+      if(t.path!==next.path && structuralPath(t.path)!==next.path) return false
       const sameColumn=t.columnKey ? t.columnKey===next.columnKey :
         t.columnHeader ? t.columnHeader===next.columnHeader : t.column===next.column
       if(!sameColumn) return false

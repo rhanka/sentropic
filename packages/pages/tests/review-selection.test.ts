@@ -186,6 +186,18 @@ test('a complete survey can end on either side of a batch, never past the docume
   }
 });
 
+test('the entire original snapshot can match by path without exposing a partial result', () => {
+  for (const count of [999,1000,1001]) {
+    const refs = Array.from({length:count},(_,i)=>({
+      id:'',role:'paragraph',path:'p:nth-of-type('+(i+1)+')',text:'Line '+i,
+    }));
+    const collect = collectCandidates(refs);
+    for (let offset=0;offset<count;offset+=96)
+      assert.equal(collect(offset,refs.slice(offset,offset+96),false),undefined);
+    assert.deepEqual(collect(count,[],true),count<=1000 ? refs.map((_,i)=>i) : []);
+  }
+});
+
 test('local paths stop after the last permitted ancestor or sibling', async () => {
   const {pathOf} = await import(new URL('../shell/svelte/src/selection/blocks.js',import.meta.url).href);
   const root = {};
