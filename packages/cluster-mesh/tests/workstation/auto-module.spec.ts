@@ -396,7 +396,7 @@ it.each(['record', 'lock', 'both', 'old pending list'])('a retry ignores a crash
   const pid = 2147483647;
   if (state !== 'lock') expect(writeRemoteRunnerRecord(box, { runnerId: 'dead', socketPath: '/unused', pid })).toBe(true);
   if (state !== 'record') writeFileSync(resolveRunnerLockPath(box), JSON.stringify({
-    pid, hostname: hostname(), startedAt: new Date().toISOString(), token: 'dead',
+    pid, hostname: hostname(), startedAt: new Date().toISOString(), token: 'dead', reads: 5,
   }));
   await disableRemoteModule(box.env);
   expect(readRemoteRunnerRecord(box)).toBeNull();
@@ -511,7 +511,7 @@ it('a dead lock does not conceal a different live record', async () => {
   await box.enable();
   expect(writeRemoteRunnerRecord(box, { runnerId: 'live', socketPath: '/unused', pid: process.pid })).toBe(true);
   writeFileSync(resolveRunnerLockPath(box), JSON.stringify({
-    pid: 2147483647, hostname: hostname(), startedAt: new Date().toISOString(), token: 'dead',
+    pid: 2147483647, hostname: hostname(), startedAt: new Date().toISOString(), token: 'dead', reads: 5,
   }));
   await expect(disableRemoteModule(box.env)).rejects.toThrow('remote-stop-unconfirmed');
   clearRemoteRunnerRecord(box);

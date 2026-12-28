@@ -11,6 +11,7 @@ import { verifyAutomaticShares } from "./resume-shares.js";
 import { readShareAllowlist } from "./share-allowlist.js";
 import { createChronyClockSampler, type QualifiedClockSampler } from "./qualified-native-clock.js";
 import { runnerMayBeRunning } from "./runner-control.js";
+import { outdatedAgent, outdatedAgentMessage } from "./runner-lock.js";
 import { defaultIsInteractive } from "./service.js";
 import { writeLinkStatusFile } from "./trunk-client.js";
 import { pairingScope, type RemoteUpRunnerOptions } from "./up-runner.js";
@@ -26,6 +27,10 @@ interface EnableOptions {
 /** The host passes its explicit store addresses and chosen cluster, never a set of connection overrides. */
 export async function enableRemoteAutoStart({ root, configDir, clusterId, confirm, env }: EnableOptions): Promise<string> {
   if (!defaultIsInteractive() || confirm !== "autostart") throw new LocalRefusal("remote-terminal-required");
+  // Before the switch is saved (SPEC §2.3): an older running agent cannot
+  // read what an automatic resume may write, so nothing is armed.
+  const outdated = outdatedAgent({ configDir, env });
+  if (outdated) throw new LocalRefusal(outdatedAgentMessage("on", outdated));
   const uid = userId();
   const { controlSocket } = localServicePaths(env, uid);
   const choice = { root, configDir, clusterId };

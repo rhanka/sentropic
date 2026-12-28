@@ -48,7 +48,7 @@ import { readLinkStatusFile, writeLinkStatusFile, RESUME_HOLD_OFF_MS, type Trunk
 import { readShareAllowlist, reserveShareRevision, revokeAllShareOptIns, setShareOptIn, shareStoreStamp } from "./share-allowlist.js";
 import { ANSWER_NOTICE, askConversationConsent, HISTORY_CONSENT, MASKING_NOTICE, type ConversationAnswer } from "../../../../conversation/consent.js";
 import { runnerMayBeRunning } from "./runner-control.js";
-import { acquireRunnerLock } from "./runner-lock.js";
+import { acquireRunnerLock, outdatedAgent, outdatedAgentMessage } from "./runner-lock.js";
 import { clearTrunkPongAnchor, obsoletePongAnchor, readTrunkPongAnchorBootMs } from "./trunk-pong-anchor.js";
 import { ownerAccessWarningLines } from "./up-runner.js";
 import { revokeAllSessionShares, revokeSessionShare } from "./share-revocation.js";
@@ -532,6 +532,16 @@ async function remoteOff(
       message: "h2a remote off: invalid-session: the opt-in target must be a canonical catalogue sid"
     };
   }
+  // SPEC §2.4 — the single place deciding what `off <session>` does while an
+  // older agent runs: refuse, and the session stays shared. To choose the
+  // other rule (stop everything), replace this branch with the revoke-all
+  // path; `revokeAllShareOptIns` stays unguarded, so `down`/`kill` already
+  // use it. The store-level guard in `clearShareOptIn` is only a safety net
+  // for an agent that appears after this check.
+  const outdatedOff = outdatedAgent(options);
+  if (outdatedOff) {
+    return { ok: false, verb: "off", reason: "agent-outdated", message: outdatedAgentMessage("off", outdatedOff) };
+  }
   const result = await revokeSessionShare({
     root: options.root,
     ...(options.configDir !== undefined ? { configDir: options.configDir } : {}),
@@ -539,6 +549,11 @@ async function remoteOff(
     sid,
     ...(options.ackTimeoutMs !== undefined ? { ackTimeoutMs: options.ackTimeoutMs } : {})
   });
+  if (!result.ok && result.reason === "agent-outdated") {
+    // An older agent appeared after the check above: the store refused, so
+    // nothing was committed and the serving latch stays as it was.
+    return { ok: false, verb: "off", reason: "agent-outdated", message: outdatedAgentMessage("off", outdatedAgent(options) ?? {}) };
+  }
   if (!result.ok) {
     // A failed commit or missing confirmation both require the serving latch.
     try {
@@ -581,6 +596,12 @@ async function remoteOn(
   options: RemoteControlRunOptions,
   env: Readonly<Record<string, string | undefined>>
 ): Promise<RemoteControlResult> {
+  // First, before the latch, the inventory and any prompt (SPEC §2.3): an
+  // older running agent cannot read what `on` may write, so nothing changes.
+  const outdatedOn = outdatedAgent(options);
+  if (outdatedOn) {
+    return { ok: false, verb: "on", reason: "agent-outdated", message: outdatedAgentMessage("on", outdatedOn) };
+  }
   // A latched runner serves nothing: `on` cannot re-enable it, only a fresh
   // interactive `up` after verified native denial can.
   const serving = readRemoteControlServingState(options.root);

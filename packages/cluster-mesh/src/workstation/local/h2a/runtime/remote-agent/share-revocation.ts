@@ -313,7 +313,7 @@ export type ShareRevocationResult =
     }
   | {
       readonly ok: false;
-      readonly reason: "invalid-session" | "share-allowlist-unavailable" | "deny-unconfirmed";
+      readonly reason: "invalid-session" | "share-allowlist-unavailable" | "deny-unconfirmed" | "agent-outdated";
       readonly message: string;
     };
 
