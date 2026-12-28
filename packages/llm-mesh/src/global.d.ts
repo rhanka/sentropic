@@ -61,7 +61,6 @@ declare module 'node:fs/promises' {
     path: string,
     options: { recursive: true; mode?: number },
   ): Promise<string | undefined>;
-  export function mkdir(path: string, options: { mode: number }): Promise<void>;
   export function readdir(path: string): Promise<string[]>;
   export function readFile(path: string): Promise<Buffer>;
   export function readFile(path: string, encoding: 'utf8'): Promise<string>;
@@ -105,7 +104,6 @@ declare module 'node:child_process' {
     | readonly ['ignore' | 'pipe' | 'inherit', 'ignore' | 'pipe' | 'inherit', 'ignore' | 'pipe' | 'inherit'];
   export interface ChildProcessReadable {
     on(event: 'data', listener: (chunk: Buffer) => void): void;
-    once(event: 'error', listener: () => void): void;
     destroy(): void;
     [Symbol.asyncIterator](): AsyncIterator<Buffer>;
   }

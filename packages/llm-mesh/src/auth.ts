@@ -13,7 +13,6 @@ export const accountTransportProviderIds = [
   'codex',
   'cloud-code',
   'claude-code',
-  'claude-console',
   // Antigravity: unified Google account transport fronting a multi-model fleet
   // (Cloud Code `cloudcode-pa.googleapis.com`). Replaced the dead classic
   // gemini-cli Code Assist path (see api/antigravity-provider-auth.ts).
@@ -166,7 +165,6 @@ export const executableAccountTransportProviderIds = [
   'codex',
   'cloud-code',
   'claude-code',
-  'claude-console',
   'antigravity',
   'muse',
   'mistral-vibe',

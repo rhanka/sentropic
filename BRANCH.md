@@ -27,6 +27,7 @@
 - [x] No dedicated provider grant supplied. Use a real temporary encrypted keyring and fake provider responses for automated qualification.
 - [x] BR77-Q1 (owner, 2026-12-28). Use llm-mesh alone for browser PKCE, token renewal and Messages. Require an authorized application client ID and user:inference. No external binary at any stage.
 - [x] BR77-Q2 (conductor, 2026-12-28). Publish on the compatible 0.38.x line required by llm-gateway, cluster-mesh and the release invariants. Latest 0.38.21 verified through Make.
+- [x] BR77-Q3 (owner, 2026-12-28). Extend the SDK and optional mesh probe to Mistral Vibe using its browser PKCE provider and direct runtime. Remove all external authentication tools and related fixtures.
 
 ## AI Flaky tests
 - [x] No flaky allowance. Never increase timeouts.
@@ -55,6 +56,7 @@
   - [ ] Acquire only the selected owner and account. Emit a minimal receipt with no response text.
   - [ ] Exercise enrollment, restart, list, probe, refresh and wrong owner/provider in `tests/node/enroll-cli-claude-code.test.ts`.
 - [ ] **Lot 4 — UAT on pushed revision**
+  - [ ] Verify Vibe browser login and direct HTTP after restart in `tests/node/enroll-cli-mistral-vibe.test.ts`. Retain `tests/enrollment/mistral-vibe.test.ts` and `tests/transport/mistral-runtime-client.test.ts`.
   - [ ] Approve a dedicated authorized account in the browser. Verify that list reports its public id only and that the keyring is encrypted.
   - [ ] Probe that id and issue one streamed SDK request. Verify usage or a sanitized refusal, and no API fallback.
   - [ ] Check wrong owner, revoked access and cancellation. Confirm Muse, Cloud Code and Vibe regression tests.
