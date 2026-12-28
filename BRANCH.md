@@ -40,5 +40,11 @@
   - [x] Keep the release pin and its size in the reader, and centre partial selections.
   - [x] Keep the choice and the draft across a remount, and signal every refused pick.
   - [x] Send once on a complete touch, and use the server's receipt without a new listing.
+  - [x] B1: the receipt shortcut relists until a listing has succeeded, so a comment posted after a failed listing stays discoverable.
+  - [x] B2: the touch-send recovery covers the reply composer, not only new-thread drafts.
+  - [x] B3: a frame inserted after the tool is armed gets pointer routing until the tool stops; selection bundle pin updated.
+  - [x] O2: a first comment by an unlabelled reader falls back to the listing for the right name.
+  - [x] O1: receipt checks pin sequence, previous hash, hash type and body codec, with a listing/commit race test.
+  - [x] O8: a whole-page comment keeps its pin after a republish (release version equality dropped).
   - [ ] Independent review by another model family.
   - [ ] Merge with every GitHub check green.
