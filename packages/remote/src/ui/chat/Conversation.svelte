@@ -129,6 +129,12 @@
   }
   .status :global(p) { margin: .5rem; text-align: center; font-size: .8125rem; }
   .status :global(p:empty) { display: none; }
+  .column:has(> .status > :global(p[data-empty]:not(:empty))) {
+    grid-template-rows: minmax(0, 1fr) 0 auto auto;
+  }
+  .status :global(p[data-empty]:not(:empty)) {
+    display: grid; height: 100%; place-content: center; margin: 0;
+  }
   @media (any-pointer: coarse) {
     .timeline :global(.compact:has(.chat-message-action-button)) { gap: 18px; }
     .timeline :global(.chat-message-action-button) { position: relative; }

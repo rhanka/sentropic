@@ -20,9 +20,9 @@ async function projection(page: Page, empty = false, approval = false) {
   page.setDefaultTimeout(7000);
   const acquires: Record<string, unknown>[] = [];
   const posted: { content: unknown; epoch: string }[] = [];
-  const answered: { decision: unknown; epoch: string }[] = [];
+  const answered: { decision: unknown; argsDigest: string; epoch: string }[] = [];
   const events = approval ? saveMenuTest({
-    detail: 'Ajouter le test du focus du menu ?', approvalId: 'handle-menu-test', argsDigest: 'fixture-menu',
+    detail: 'Ajouter le test du focus du menu ?', approvalId: 'handle-menu-test', argsDigest: 'a'.repeat(64),
     target: JSON.stringify({ file_path: 'tests/menu-focus.spec.ts', content: 'test("Escape restores focus", checkFocus);' }),
   }) : empty ? [] : run.events;
   await page.route('**/bootstrap', route => route.fulfill({ json: {
@@ -57,8 +57,8 @@ async function projection(page: Page, empty = false, approval = false) {
   });
   await page.route('**/answers', route => {
     const request = route.request();
-    const { approvalId, decision } = request.postDataJSON();
-    answered.push({ decision, epoch: request.headers()['x-remote-epoch'] });
+    const { approvalId, decision, argsDigest } = request.postDataJSON();
+    answered.push({ decision, argsDigest, epoch: request.headers()['x-remote-epoch'] });
     return route.fulfill({ json: { approvalId, disposition: 'applied' } });
   });
   await page.routeWebSocket('**/ws/v1', socket => {
@@ -164,13 +164,13 @@ test('a permission card uses the same signed-in control without opening a popup'
   page.on('popup', () => { popups++; });
   const { acquires, answered } = await projection(page, false, true);
   await page.locator('button[data-session-id]:not([aria-disabled])').and(page.getByRole('button', { name: title, exact: true })).tap();
-  const choice = page.locator('#conversation').getByRole('button', { name: words('fr').allow, exact: true });
+  const choice = page.locator('#conversation').getByRole('button', { name: words('fr').allow + ': Write', exact: true });
   await choice.waitFor();
   // The card ignores taps while it is still new under the finger.
   await page.waitForTimeout(1000);
   await choice.tap();
   await page.locator('#conversation').getByText(fr('chat.answer.applied'), { exact: true }).waitFor();
-  assert.deepEqual(answered, [{ decision: 'allow-once', epoch: '1' }]);
+  assert.deepEqual(answered, [{ decision: 'allow-once', argsDigest: 'a'.repeat(64), epoch: '1' }]);
   assert.equal(acquires.length, 1);
   assert.equal(popups, 0);
 });
