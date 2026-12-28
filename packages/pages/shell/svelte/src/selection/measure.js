@@ -1,11 +1,6 @@
 import {boxOf,label,pathOf,roleOf,tableGrid} from './blocks.js'
-import {rectOf,styleOf} from './dom.js'
-
-export function visible(node){
-  if(node.hidden || ['script','style','template','noscript'].includes(node.localName)) return false
-  const style=styleOf(node)
-  return style.display!=='none' && style.visibility==='visible' && style.contentVisibility!=='hidden'
-}
+import {rectOf} from './dom.js'
+export {visible} from './blocks.js'
 
 // Pointer input needs a bounded local grid before the idle survey completes.
 function cellPosition(table,cell,view){
@@ -22,14 +17,14 @@ export function measure(view,node){
   return measurement(view,node,false).next().value
 }
 
-export function* measurement(view,node,indexing){
+export function* measurement(view,node,indexing,defer=indexing){
   const children=(node.shadowRoot||node).children
   const role=yield* roleOf(node,children,view.root,indexing)
   if(!role) return
   const path=pathOf(view.root,node,view.positions,view.visit)
   // A structural reference cannot match a different path. Defer layout,
   // table metadata and text for these entries until the parent requests them.
-  if(indexing && path.startsWith(':scope > ')){
+  if(defer && path.startsWith(':scope > ')){
     const candidate={node,role,path,id:'',text:''}
     view.items.push(candidate)
     return candidate

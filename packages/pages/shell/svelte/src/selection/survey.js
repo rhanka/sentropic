@@ -33,9 +33,9 @@ export function* walk(view){
 
 // Schedule work only while watched. Time and visit limits are independent
 // because the browser can reduce the precision of the clock.
-export function survey(root,batch,complete){
+export function survey(root,batch,complete,visit=walk){
   const view=createView(root)
-  const steps=walk(view)
+  const steps=visit(view)
   let idle, count=0
   const schedule=()=>{
     idle=requestIdleCallback ? requestIdleCallback(run,{timeout:8}) : setTimeout(run,0)
@@ -66,6 +66,7 @@ export function survey(root,batch,complete){
     }
     schedule()
   }
-  schedule()
+  if(batch) schedule()
+  else run()
   return ()=>cancelIdleCallback ? cancelIdleCallback(idle) : clearTimeout(idle)
 }
