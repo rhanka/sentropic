@@ -2,7 +2,8 @@
 
 ## 0.55.10
 
-- Refuse share changes (`on`, `off`, `autostart`) while a Remote agent too old to read the current share list is running. A running agent now advertises the highest share list version it reads (`reads: 5`) in `.runner.lock`. `down` and `kill` are unchanged.
+- Refuse `on` and `autostart` while a Remote agent too old to read the current share list is running. A running agent now advertises the highest share list version it reads (`reads: 5`) in `.runner.lock`. `off <session>` under such an agent is never refused: it stops every shared session, in a version 1 empty share list the older agent can read, and says so. `down` and `kill` are unchanged.
+- Keep a repository's durable workspace id under hostile git settings and on SHA-256 repositories: the root-commit read pins `trailer.separators=:` for that one command, 64-digit commit ids are kept whole, and a 64-digit `Rewritten-From:` value replaces the own id like a 40-digit one.
 - Stop sending a withdrawn session's title, label, state and presence: the catalogue rechecks shares when a coalesced update leaves, while a list waits for credit, and before each remaining part of a list already started (the started list ends without that row).
 - Refuse a key whose share is withdrawn during its input-log flush instead of typing it; the log entry settles as refused.
 - Decide a withdrawn share by an unlocked read, without the lock's disk flush, so the withdrawal notice is no longer delayed by two flushes; an allowed effect still takes the lock.

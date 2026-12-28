@@ -2,7 +2,8 @@
 
 ## Objective
 - [x] Build row S1 of `.tmp/share-all/SPEC.md` section 7 only (SPEC section 2): `on`, `off` and `autostart` refuse before any write while an older agent runs.
-- [x] `off <session>` keeps the SPEC rule (refuse, session STILL SHARED) in one single place in `service.ts`.
+- [x] Owner decision of 28/12 (S1B): `off <session>` under an older agent stops every shared session instead of refusing; `on` and `autostart` stay refused.
+- [x] Repository identity hardened (S1B Part C): pinned trailer separator, SHA-256 root ids kept whole.
 - [x] Bump `@sentropic/cluster-mesh` from 0.55.9 to 0.55.10 with its changelog entry.
 
 ## Scope / Guardrails
@@ -34,7 +35,7 @@
   - [x] Record reason, impact and rollback in the feedback loop.
 
 ## Feedback Loop
-- [x] `share-revocation.ts` joins the SPEC S1 file list for one reason only: the `agent-outdated` reason must propagate through `ShareRevocationResult` so a store-level refusal sends no signal and latches nothing; impact: one union member; rollback: drop the reason and the service race branch.
+- [x] `share-revocation.ts` joins the SPEC S1 file list for one reason only: the `agent-outdated` reason must propagate through `ShareRevocationResult`; impact: one union member; rollback: drop the reason and the service race branch. (S1B: the race branch now stops every share instead of refusing.)
 - [x] No other exception requested.
 
 ## AI Flaky tests
@@ -85,3 +86,10 @@
   - [x] C4 implementation: bridge `closeWithdrawnChannels`, called before both disabled cuts.
   - [x] One changelog line per correction under `## 0.55.10`.
   - [ ] Run the Lot 5 tests and gates (deferred: exact commands in `.tmp/remote-off/FIX-REPORT.md`).
+- [ ] **Lot 6 — S1B: owner decision, review gaps, repository identity**
+  - [x] Part A tests first, then code: `off` under an older agent writes a literal `{version: 1, entries: []}`, signals all, waits for the exact-seq ack; `stoppedAll`/`stoppedCount` and a plain message on the result; latch closed without an ack, open with one; MCP handler returns the flag without reaching the runner.
+  - [x] `autostart` refusal thrown as a plain `Error` with its own first line.
+  - [x] Part B verified in code and gaps fixed: `agent-outdated` typed in every result type, `bindResumedShares` returns `UNCHECKED_SHARES` before any write, `reads` accepted only as a safe integer ≥ 1, existence/death/`reads` judged from one lock read (only `ENOENT` means no agent).
+  - [x] Part C: `-c trailer.separators=:` before `log` at both root-commit read sites; 64-hex own ids kept whole and accepted as `Rewritten-From:` values; fixture SHA-256 cases and a real hostile-config repository test.
+  - [x] Changelog `## 0.55.10` updated.
+  - [ ] Run the Lot 6 tests and gates (deferred: exact commands in `.tmp/share-all/S1B-REPORT.md`).
