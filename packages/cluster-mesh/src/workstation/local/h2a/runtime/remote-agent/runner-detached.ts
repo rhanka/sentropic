@@ -222,7 +222,7 @@ export async function stopDetachedRunner(
       Array.isArray(response.timedOut) && response.timedOut.includes("conversation")) {
     process.stderr.write(
       "Sharing stopped. We could not confirm removal of private conversation files before the deadline. " +
-      "Files ending in .want, .live, .ask or .part may remain in ~/.config/sentropic/live-text " +
+      "Files ending in .want, .lease, .live, .ask or .part may remain in ~/.config/sentropic/live-text " +
       "(or $XDG_CONFIG_HOME/sentropic/live-text if configured). They can contain live text or approval requests.\n"
     );
   }

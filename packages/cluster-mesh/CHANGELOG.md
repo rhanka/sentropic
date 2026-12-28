@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.55.7
+
+- Keep the private details of a Claude permission request when the reader renews its lease while the request is being admitted.
+- Store consent and renewal in separate private files. Older readers and plugins keep the previous single-file behavior.
+- Remove a private preview that lands on disk while sharing stops.
+
 ## 0.55.6
 
 - Let hosts register a Focus artifact checker to match their builder. Fall back to the host's `focus-kit/validator.mjs` when no checker is registered. Pass the resolved image directory to Focus checks and surface host warnings. Let the host decide report renderer support and preserve UTF-8 across worker output chunks.
