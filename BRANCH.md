@@ -58,6 +58,7 @@
   - [x] Joined minor 1. Cap both word hit testing and preview painting at 256 levels. Exercise level 257 in review-selection.test.ts.
   - [x] Joined minor 2. Keep the hidden toolbar announcement at 1 by 1 CSS pixel at both 390 and 1440 px in any-page-fallback.test.ts.
   - [x] Joined verification. Type the synthetic DOM root in review-selection.test.ts. Pass svelte-check and all 23 dense checks at normal speed and 6× slowdown, including the 5 MB cases. The blocking selection script transfers in 11,725 bytes Brotli and 12,872 bytes gzip.
+  - [x] Replay the 83 large composite labels, 24 cell and header gestures, and six path boundaries captured at f94acc539f. The first replay at 899a22c360 lost 87 markers.
   - [ ] Pass an independent review of the joined branch.
 
 ## Follow-up
