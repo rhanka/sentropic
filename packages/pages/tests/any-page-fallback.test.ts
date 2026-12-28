@@ -241,6 +241,67 @@ for (const width of [1440,390]) {
   });
 }
 
+for (const width of [390,1440]) for (const locale of ['fr','en']) {
+  test('a failed pick offers a whole-page comment on request at '+width+' in '+locale, async t => {
+    const browser = await chromium.launch(await browserOptions(t));
+    t.after(()=>browser.close());
+    const touch = width === 390, fr = locale === 'fr';
+    const page = await browser.newPage({viewport:{width,height:844},hasTouch:touch,isMobile:touch});
+    page.setDefaultTimeout(1800);
+    await page.addInitScript(lang=>localStorage.setItem('locale',lang),locale);
+    const html = '<p id="'+'a'.repeat(161)+'">Invalid metadata</p><span>No block</span>'+
+      '<span>'.repeat(257)+'<p>Too deep</p>'+'</span>'.repeat(257)+'<p>Good block</p>';
+    const store = await serveReader(page,'failed-pick',{html});
+    const frame = page.frameLocator('.published-page');
+    const tools = page.locator('.review-tools');
+    const label = fr ? 'Page entière' : 'Whole page';
+    const choice = tools.getByRole('button',{name:label});
+    const input = page.getByRole('textbox',{name:label});
+    const panel = page.locator('.st-review-panel');
+    await page.locator('.review-marks').waitFor();
+    await page.getByRole('button',{name:fr ? /^Commentaires, 0/ : /^Comments, 0/}).click();
+    await tools.locator('[aria-pressed=true]').waitFor();
+    assert.equal(await choice.count(),0);
+    const pick = (name:string) => touch ? frame.getByText(name).tap() : frame.getByText(name).click();
+    await pick('Invalid metadata');
+    await tools.getByText(fr ? 'Sélectionnez une zone plus précise.' : 'Select a smaller area.').waitFor();
+    await choice.waitFor();
+    assert.equal(await page.getByRole('textbox').count(),0);
+    if (touch) await choice.tap();
+    else {
+      await page.keyboard.press('Shift+Tab');
+      assert.ok(await choice.evaluate(el=>el===document.activeElement));
+      await page.keyboard.press('Enter');
+    }
+    await input.waitFor();
+    assert.ok(await input.evaluate(el=>el===document.activeElement));
+    await panel.getByText(label,{exact:true}).waitFor();
+    await input.fill('Keep this draft');
+    const original = await input.elementHandle();
+    for (const target of ['No block','Too deep']) {
+      await tools.locator('[aria-pressed=true]').click();
+      await choice.waitFor({state:'hidden'});
+      await pick(target);
+      await choice.waitFor();
+      assert.ok(await original.evaluate(el=>el.isConnected));
+      assert.equal(await input.inputValue(),'Keep this draft');
+    }
+    assert.equal(store.writes.length,0);
+    await panel.getByRole('button',{name:fr ? 'Publier' : 'Post',exact:true}).click();
+    await panel.getByText('Keep this draft',{exact:true}).waitFor();
+    const {anchor} = store.annotations[0].visualAnchors[0];
+    assert.equal(anchor.kind,'ui');
+    assert.deepEqual(decodeAnchor(anchor.surfaceKey),{t:'element',v:store.ctx.releaseId,sel:':scope'});
+    await pick('Invalid metadata');
+    await choice.waitFor();
+    await pick('Good block');
+    await page.locator('.review-draft').getByText(/Good block/).waitFor();
+    assert.equal(await choice.count(),0);
+    assert.equal(await input.count(),0);
+    assert.equal(store.writes.length,3);
+  });
+}
+
 test('a removed block loses its mark and keeps its thread after a publication', async t => {
   const browser = await chromium.launch(await browserOptions(t));
   t.after(()=>browser.close());

@@ -31,6 +31,8 @@
   let pending = $state(true);
   let invalid = $state(false);
   let limited = $state(false);
+  let openPage = $state<() => void>();
+  const pageLabel = $derived($translate('Page entière','Whole page'));
   const anchors = $derived.by(() => {
     const map = new Map<string, ReviewAnchor>();
     for (const row of comments) {
@@ -56,6 +58,11 @@
   const watching = $derived(!!tool || anchors.size > 0);
   const draftItems = $derived(pick?.near && !locate(items,pick.anchor) ? pick.near : items);
   setContext('pages-panel', {
+    get pageLabel() { return pageLabel; },
+    registerPage: (open: () => void) => {
+      openPage = open;
+      return () => { openPage = undefined; };
+    },
     get pageOnly() { return pageOnly; },
     get canWrite() { return canWrite; },
     submitPage: async (body: string) => {
@@ -115,16 +122,16 @@
         if (limited) hover = undefined;
         layer.update(items,limited);
       } else if (canWrite && tool) {
-        if (message.type === 'limited') {
+        // A failed gesture says nothing about the index or existing pins.
+        if (message.type === 'invalid' || message.type === 'limited') {
           hover = undefined;
-          limited = true;
+          invalid = true;
           return;
         }
-        invalid = message.type === 'invalid';
-        if (invalid) hover = undefined;
         if (message.type === 'cancel') closePanel();
         if (message.type === 'hover' && !selectedId) hover = { ...message.item, box: message.box };
         if (message.type === 'pick') {
+          invalid = false;
           hover = undefined;
           activeId = null;
           pick = message;
@@ -201,7 +208,8 @@
   {#if pageOnly && panelOpen}
     <Toolbar tool={undefined} loading={source?.getPhase() === 'idle'} {change} invalid={false} limited={false} drafting={false}/>
   {:else if tool}
-    <Toolbar {tool} {change} {invalid} {limited} drafting={!!pick}/>
+    <Toolbar {tool} {change} {invalid} {limited} drafting={!!pick} {pageLabel}
+      onPage={openPage && (() => { invalid = false; openPage?.(); })}/>
     <span class="review-announcement" role="status">{hover ? hoverLabel(hover,$translate) : ''}</span>
   {:else if panelOpen && canWrite && !port}
     <div class="review-tools">

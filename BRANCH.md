@@ -77,6 +77,7 @@
   - [x] Use the same table lookup for placing pins and centring columns. In artifact-frame.test.ts check the slot and click each saved pin, including paths under 129 siblings and table paths of 741 and 768 characters.
   - [x] Keep the accessible name of SVG images ahead of their descendant text, with and without an ID. Both original sales chart pins return in artifact-frame.test.ts.
   - [x] Sweep finding. Finish the rendered label across bounded input slices before committing a selection. In any-page-dense.test.ts retain the transformed word after 8,191–8,193 hidden children, even with the idle survey held.
+  - [x] Offer the existing whole-page composer beside retry advice after invalid, limited or empty picks. In any-page-fallback.test.ts check explicit keyboard and touch activation, draft retention, posting to `:scope` and a successful retry in both languages at 390 and 1440 px.
   - [ ] Pass an independent review of the joined branch.
 
 ## Follow-up
