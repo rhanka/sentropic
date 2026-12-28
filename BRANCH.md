@@ -3,7 +3,8 @@
 ## Pages reader
 - [x] Move section key encoding to the reader, validate bounded targets there and cap the minified companion at the original 43,033 bytes.
 - [x] BR02-EX12. Integrate approved server 5611f3f5ee with compressed scripts before author code. Verify the server against that parent and revert the merge as a unit to roll back.
-- [ ] Check intercept first, then the 12-page matrix with the integrated server. Compare blocking bytes and first paint with 8ec1d27dc7.
+- [x] Run intercept first (8/8), then the 12-page matrix (96/96) through the integrated Pages server and PostgreSQL. Check both stalled scripts before the first frame load.
+- [x] Compare with 8ec1d27dc7. The selection file fell from 43,033 to 30,320 bytes. At 4× CPU slowdown and 1.6 Mb/s, median first paint rose from 48 to 144 ms for the fragment and from 60 to 224 ms for 900,000 bytes of prose.
 - [x] Arm the first frame watch for comments, keep renewals independent and share one listing across timeout and load. Verify stalled requests for each script, a late retry and whole-page posting in any-page-fallback.test.ts.
 - [x] Bring the actual glyphs of phone-height cells into view for input only and exercise the full 5 MB table before idle.
 - [x] Drop the first hello, delay the real retry acknowledgement until 5.2 seconds and verify the draft opens with no failure banner.
@@ -36,7 +37,7 @@
 - [x] Drive touch and mouse input at real target coordinates and check the reloaded outline.
 - [x] Exercise the real reader at 1440 and 390 in tests/any-page.test.ts with all four gestures, validated writes and reload.
 - [x] Fall back when only the block agent binds and refuse unsolicited legacy picks while focus remains in the shell.
-- [x] Check browser behavior with the reader scripts first, preserving the author's CSP. Record baseline and final results.
+- [x] Check the author's CSP with early scripts in the first pass's test copy. The production server still emitted deferred scripts at 8ec1d27dc7.
 - [x] Keep the fallback composer compact on phones and verify read-only access when scripts are blocked.
 - [x] Verify missing-agent UI, stored page target and retained threads in tests/artifact-frame.test.ts.
 - [x] Prove validated root creation and replacement of the original block in tests/any-page-fallback.test.ts.
@@ -46,7 +47,7 @@
 - [x] Compare author CSS, fetch and worker policy violations with a working no-meta control in tests/any-page-messages.test.ts.
 - [x] Verify long-page projection and reopening from the list using tests/any-page.test.ts.
 - [x] Verify the selection pin, type checks, regression suites, captures and server handoff.
-- [x] Record 47 of 96 before and 96 of 96 after with early scripts on the two CSP fixtures and the input interceptor. Send the injection order requirement to Sentropic in the handoff.
+- [x] Record the first pass's 47 of 96 before and 96 of 96 after in the test copy. Send the injection order requirement to Sentropic.
 
 ## Inherited remote integration
 
@@ -132,7 +133,8 @@
 
 ## Feedback Loop
 - [x] SENTROPIC. Both scripts used defer at cd5a7b1dcf and the earlier listener observed the port. Synchronous delivery was approved at 5611f3f5ee.
-- [ ] Pages. At 4× CPU slowdown the longest gesture handler took 28.3 ms and the longest idle slice took 16.5 ms. Full renderer tasks still exceeded 50 ms in 16 of 24 runs, peaking at 120.7 ms during selection. Track panel reflow and painting separately in the next performance pass.
+- [x] Pages. At 4× CPU slowdown on 0.9 MB prose, the median longest renderer task fell for each gesture after the script reduction. One lasso run reached 51.2 ms across 20 runs.
+- [ ] Pages. The earlier dense-page comparison exceeded 50 ms in 16 of 24 runs, peaking at 120.7 ms. Leave the 5 MB cases and further panel reflow and painting work for a separate performance pass.
 - [x] Verify the confirmation bar in French and English at 320, 360, 390 and 430 px, label clearance, and mouse and touch posting at 390 px on ENV=test-pages-phone.
 - [x] Bind Pages headings and controls to the bundled face. Check rendered fonts and text bounds in Pages and Remote at 390 and 1440 px, keeping published documents independent.
 - [x] Keep the return link's keyboard focus square after enrolment expires. Use the primary text colour for selected model and effort options on dark surfaces.
