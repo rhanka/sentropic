@@ -553,3 +553,27 @@ test('Claude rejects expired or wrong-model levels and leaves open card handles 
   assert.deepEqual(writes, []);
 });
 
+test('a rebuilt feed retains sequences and receipts only for the same authorized view', async () => {
+  const { feed, views, view, session, caps, clock, post } = setup(true);
+  feed.configureClaude(clock);
+  feed.optInClaude();
+  const state = { availability: 'inspect', reason: null, revision: null, expiresAtMs: null,
+    current: { model: null, level: null }, choices: [] } as const;
+  const value = { ...state, choices: [] };
+  feed.claudeState(value);
+  assert.equal((await post({ inspect: true }, {}, '/api/v1/chat/sessions/sid/changes')).status, 202);
+  const final = { orderId: inputId, disposition: 'refused', reason: 'busy' } as const;
+  feed.claudeResult(final);
+  const before = feed.claudeBootstrap().claude!.sequence;
+  views.remove(view);
+  const next = views.open(session, view, clock.now())!.feed;
+  next.onClaudeQuery = () => true;
+  assert.deepEqual(next.claudeBootstrap(), { claude: null, claudeReceipts: [final] });
+  next.receive({ sid: view.sid, producer: 'new', cliSeq: 1, kind: 'status',
+    payload: { turnId: 'capabilities', sequence: 1, data: { status: 'capabilities', metadata: caps } } }, clock.now());
+  next.optInClaude();
+  next.claudeState(value);
+  assert.ok(next.claudeBootstrap().claude!.sequence > before);
+  const foreign = views.open(session, { ...view, chatViewRef: 'different' }, clock.now())!.feed;
+  assert.deepEqual(foreign.claudeBootstrap(), { claude: null, claudeReceipts: [] });
+});
