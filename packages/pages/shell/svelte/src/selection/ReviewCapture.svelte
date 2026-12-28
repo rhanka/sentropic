@@ -46,7 +46,7 @@
   function wholePage(handle: number) {
     const row = attached[handle];
     const anchor = row?.anchor;
-    return anchor?.t === 'element' && anchor.v === source?.release && anchor.sel === ':scope' &&
+    return anchor?.t === 'element' && anchor.sel === ':scope' &&
       !anchor.aid && !anchors.has(row.threadId);
   }
   // Filter the very first watch, including when the companion never answers.
