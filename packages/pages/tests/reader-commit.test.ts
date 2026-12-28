@@ -314,7 +314,7 @@ test('two clients sharing retry drafts replay a lost reply and create across a v
   assert.deepEqual((await client2.list()).map((entry)=>entry.body),['Seed']);
 
   // A reply whose answer is lost on the old version replays its ids on the new one.
-  lostPosts = 1;
+  losePosts = 1;
   await assert.rejects(client1.reply('thread-seed','Same reply'),/connection lost/);
   const lostReply = JSON.parse(writes.at(-1)!);
   assert.equal((await client2.reply('thread-seed','Same reply'))?.body,'Same reply');
@@ -325,8 +325,9 @@ test('two clients sharing retry drafts replay a lost reply and create across a v
   assert.equal((await client2.reply('thread-seed','Same reply'))?.body,'Same reply');
   assert.notEqual(JSON.parse(writes.at(-1)!).content.commentId,lostReply.content.commentId,
     'an identical reply after a confirmed success is posted as a new comment');
-  // A different text after a lost answer never posts a second reply: the
-  // listing decides first, and while it cannot be read nothing is sent.
+  // A different text after a lost answer is posted with new ids once the
+  // listing can be read: the listing decides first, and while it cannot be
+  // read nothing is sent.
   losePosts = 1;
   await assert.rejects(client2.reply('thread-seed','Lost other text'),/connection lost/);
   const lostOther = JSON.parse(writes.at(-1)!);
@@ -336,10 +337,11 @@ test('two clients sharing retry drafts replay a lost reply and create across a v
   assert.equal(writes.length,beforeFail,'nothing is sent while the listing cannot be read');
   failLists = false;
   const settled = await client2.reply('thread-seed','Corrected other text');
-  assert.equal(settled?.body,'Lost other text',
-    'the recorded reply reads as sent instead of posting the changed text again');
-  assert.equal(settled?.id,lostOther.content.commentId);
-  assert.equal(writes.length,beforeFail,'no second reply was posted');
+  assert.equal(settled?.body,'Corrected other text',
+    'the corrected reply is posted instead of reading as the lost one');
+  assert.notEqual(settled?.id,lostOther.content.commentId,
+    'the corrected reply takes a new id');
+  assert.equal(writes.length,beforeFail+1,'the corrected reply was posted once');
 
   // A whole-page comment that never reached the server is sent on the new
   // version with fresh ids: its content carries the old version, so the
@@ -437,4 +439,72 @@ test('a send that never answers times out and its retry reuses the same ids', as
   assert.equal((await client.create(draft))?.body,'Never answered');
   assert.equal(writes.length,4,'one timed-out attempt, then the three posts of the retry');
   assert.equal(writes[1],writes[0],'the retry replays the timed-out attempt exactly');
+});
+
+test('a corrected reply after a lost answer is posted and both texts are listed', async t=>{
+  const storage = Object.getOwnPropertyDescriptor(globalThis,'localStorage');
+  Object.defineProperty(globalThis,'localStorage',{configurable:true,value:{getItem:()=>null}});
+  const win = Object.getOwnPropertyDescriptor(globalThis,'window');
+  Object.defineProperty(globalThis,'window',{configurable:true,value:{innerWidth:390,innerHeight:844}});
+  t.after(()=>{
+    if(storage) Object.defineProperty(globalThis,'localStorage',storage);
+    else Reflect.deleteProperty(globalThis,'localStorage');
+    if(win) Object.defineProperty(globalThis,'window',win);
+    else Reflect.deleteProperty(globalThis,'window');
+  });
+  const {openReaderComments} = await import('../shell/svelte/src/reader-comments.ts');
+  const scope = {tenantId:'tenant',workspaceId:'workspace'};
+  const bodyCodec = {format:'text',codecId:'text',specDigest:'digest',extensions:[] as readonly string[]};
+  const ctx = {scope,releaseId:'edition',principal:'reader',
+    resource:{scope,namespace:'artifacts',kind:'artifact',id:'page'},
+    attribution:{},bodyCodec,canComment:true,lifecycle:true} as CommentsContext;
+  const client = openReaderComments('page','edition',ctx);
+  const originalFetch = globalThis.fetch;
+  t.after(()=>{globalThis.fetch=originalFetch;});
+  const writes: string[] = [];
+  let loseComment = false;
+  const commentRecords: Record<string, any>[] = [{
+    kind:'comment-revision',commentId:'seed-1',threadId:'thread-seed',parentCommentId:null,
+    body:{text:'Seed',codec:bodyCodec},hash:'seed-hash',
+    provenance:{registration:{principal:'reader',registeredAt:1000}}}];
+  globalThis.fetch = async (url,init)=>{
+    const target = String(url);
+    if (init?.method === 'GET') {
+      if (target.includes('/labels')) return Response.json({reader:'Reader One'});
+      if (target.includes('/lifecycle')) return Response.json({records:[],nextCursor:null});
+      if (target.includes('by-resource')) return Response.json({records:[
+        {kind:'annotation-revision',annotationId:'annotation-1',hash:'annotation-hash',secondary:[],
+          visualAnchors:[{anchor:{kind:'ui',resource:{scope,namespace:'artifacts',kind:'artifact',id:'page'},surfaceKey:'root'}}]},
+        {kind:'thread-structure-revision',threadId:'thread-seed',annotationId:'annotation-1',hash:'structure-hash'}],nextCursor:null});
+      const threadId = decodeURIComponent(target.match(/\/threads\/([^/]+)\/comments/)?.[1] ?? '');
+      const own = commentRecords.filter(record=>record.threadId===threadId);
+      return Response.json({records:own,
+        states:own.map(()=>({author:'reader',createdAt:1000,editedAt:null})),nextCursor:null});
+    }
+    assert.equal(init?.method,'POST');
+    const body = String(init.body);
+    writes.push(body);
+    const {content} = JSON.parse(body);
+    const record = {...content,scope,kind:'comment-revision',hash:'revision',
+      link:{sequence:1,previousHash:null},
+      provenance:{...content.provenance,registration:{principal:'reader',registeredAt:1000}}};
+    commentRecords.push(record);
+    if (loseComment) {
+      loseComment = false;
+      throw new TypeError('connection lost');
+    }
+    return Response.json(record);
+  };
+  assert.deepEqual((await client.list()).map((entry)=>entry.body),['Seed']);
+  loseComment = true;
+  await assert.rejects(client.reply('thread-seed','Lost original'),/connection lost/);
+  const lostId = JSON.parse(writes[0]).content.commentId;
+  const settled = await client.reply('thread-seed','Corrected reply');
+  assert.equal(settled?.body,'Corrected reply','the corrected text was posted, not read as the lost one');
+  assert.notEqual(settled?.id,lostId,'the corrected reply takes a new id');
+  assert.equal(writes.length,2,'one lost post and one corrected post');
+  const bodies = (await client.list()).map((entry)=>entry.body);
+  assert.equal(bodies.filter((text)=>text==='Lost original').length,1,'the lost text is still listed once');
+  assert.equal(bodies.filter((text)=>text==='Corrected reply').length,1,'the corrected text is listed once too');
+  assert.equal(bodies.filter((text)=>text==='Seed').length,1);
 });
