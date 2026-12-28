@@ -62,7 +62,7 @@ attach(window,'message', function bind(event) {
     }
     cancel = survey(document.body,batch,(view,items) => {
       if (!view) {
-        send({type:'view',serial,items:[]})
+        send({type:'view',serial,items:[],limited:true})
         return
       }
       index = view
@@ -88,7 +88,7 @@ attach(window,'message', function bind(event) {
       const dimensions = [left,top,width,height]
       for (let j=0;j<4;j++) if (length > 500000 || !(Math.abs(dimensions[j])<=1e7)) {
         nodes = []
-        send({type:'view',serial,items:[]})
+        send({type:'view',serial,items:[],limited:true})
         return
       }
       nodes[nodes.length] = item.node
@@ -179,6 +179,8 @@ attach(window,'message', function bind(event) {
           yield
         }
       })
+    } else if (data.type === 'revealPage') {
+      document.body?.scrollIntoView({block:'center',behavior:'instant'})
     } else if (data.type === 'reveal' && data.serial === serial && data.revision === revision) {
       const node = nodes[data.index]
       node?.scrollIntoView({block:'center',behavior:'instant'})
