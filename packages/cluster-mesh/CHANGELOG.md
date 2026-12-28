@@ -6,6 +6,7 @@
 - Refuse a change while Claude works, shows a card or a menu, or while a person types. Report a change as applied only after the session transcript and screen prove it.
 - Answer several questions of one Claude request from the phone, with free text and multiple choices, within the time left on the live link.
 - Keep the detail and the answer controls of a permission request that quickly follows another wait. Earlier versions could show only a generic card.
+- Keep a Remote conversation open when Claude rewrites its status during a read. Earlier versions could close it as refused.
 
 ## 0.55.7
 
