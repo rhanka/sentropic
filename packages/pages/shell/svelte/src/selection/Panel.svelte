@@ -25,7 +25,7 @@
     clearDraft: (key: string) => void;
     orphanedDraft?: { key: string; text: string; label: string };
     moveOrphanToPage: () => boolean;
-    noteSending: (busy: boolean) => void;
+    writing: boolean;
     focusKey?: string;
     clearFocus: () => void;
   }>('pages-panel');
@@ -35,10 +35,9 @@
     return stored ? stored : undefined;
   }));
   let pageSerial = $state(0);
-  let replySending = $state(false);
-  $effect(() => { review.noteSending(replySending); });
   function moveOrphan() {
     if (review.moveOrphanToPage()) {
+      closed = false;
       pageDraft = review.getDraftBody(review.pageDraftKey);
       pageSerial++;
     }
@@ -53,20 +52,13 @@
   });
   $effect(() => {
     const key = review.focusKey;
-    if (!key || !props.open) return;
-    let tries = 0;
-    let frame = 0;
-    const attempt = () => {
-      const selector = key === review.pageDraftKey ? '.review-entry textarea' : '.reply textarea';
-      const area = panel?.querySelector<HTMLTextAreaElement>(selector);
-      if (area) {
-        review.clearFocus();
-        area.focus({ preventScroll: true });
-        return;
-      }
-      if (++tries < 40) frame = requestAnimationFrame(attempt);
-    };
-    frame = requestAnimationFrame(attempt);
+    if (!key || !props.open || !review.canWrite) return;
+    const frame = requestAnimationFrame(() => {
+      const at = document.activeElement;
+      if (!at || at === document.body || panel?.contains(at))
+        panel?.querySelector<HTMLElement>(`[data-draft-key="${CSS.escape(key)}"] textarea`)?.focus({ preventScroll: true });
+      review.clearFocus();
+    });
     return () => cancelAnimationFrame(frame);
   });
   let panel = $state<HTMLElement>();
@@ -98,7 +90,7 @@
     if (row) review.reveal(row.threadId);
   }
   function escape(event: KeyboardEvent) {
-    if (replySending || !panel?.contains(event.target as Node) || event.key !== 'Escape' || event.defaultPrevented) return;
+    if (review.writing || !panel?.contains(event.target as Node) || event.key !== 'Escape' || event.defaultPrevented) return;
     event.preventDefault();
     if (active) select();
     else props.onClose?.();
@@ -109,7 +101,10 @@
   $effect(() => {
     const id = props.activeThreadId;
     if (!props.open) return;
-    void tick().then(() => panel?.querySelector<HTMLElement>(id ? '.bar button' : '[aria-selected=true]')?.focus({ preventScroll:true }));
+    void tick().then(() => {
+      if (document.activeElement?.closest?.('input, textarea, select, [contenteditable], [role=dialog]')) return;
+      panel?.querySelector<HTMLElement>(id ? '.bar button' : '[aria-selected=true]')?.focus({ preventScroll:true });
+    });
     return () => review.hover();
   });
 </script>
@@ -119,18 +114,17 @@
   <aside bind:this={panel} class="st-review-panel" aria-label={props.labels?.panelTitle} tabindex="-1">
     <header>
       <h2>{active ? $translate('Fil nº ','Thread ')+review.number(active.threadId) : props.labels?.panelTitle}</h2>
-      <IconButton size="sm" disabled={replySending} aria-label={props.labels?.panelClose ?? $translate('Fermer','Close')} onclick={props.onClose}><X size={17}/></IconButton>
+      <IconButton size="sm" disabled={review.writing} aria-label={props.labels?.panelClose ?? $translate('Fermer','Close')} onclick={props.onClose}><X size={17}/></IconButton>
     </header>
     {#if active}
       {#key active.threadId}
         <ReviewThreadView thread={active} {props} number={review.number(active.threadId)}
-          orphan={missing.has(active.threadId)} place={place(active)} back={() => select()} reveal={() => review.reveal(active.threadId)}
-          onSending={(busy) => { replySending = busy; }}/>
+          orphan={missing.has(active.threadId)} place={place(active)} back={() => select()} reveal={() => review.reveal(active.threadId)}/>
       {/key}
     {:else}
       <div class="tabs">
         <Tabs label={props.labels?.panelFilterGroup} items={tabs} controlled activeValue={String(closed)}
-          onchange={v => closed = v === 'true'}/>
+          onchange={v => { if (!review.writing) closed = v === 'true'; }}/>
       </div>
       <div class="scroll">
         {#each rows.filter(row => (row.state === 'closed') === closed) as row (row.threadId)}
@@ -158,8 +152,8 @@
       {#if review.orphanedDraft}
         {@const orphanDraft = review.orphanedDraft}
         <div class="review-orphan" role="status">
-          <p>{$translate('Le bloc de votre brouillon n’existe plus dans cette version. Votre texte est conservé : « ' + orphanDraft.label + ' ».',
-            'The block for your draft no longer exists in this version. Your text is kept: “' + orphanDraft.label + '”.')}</p>
+          <p>{$translate('Votre brouillon n’a pas été retrouvé dans cette version. Votre texte est conservé : « ' + orphanDraft.label + ' ».',
+            'Your draft was not found in this version. Your text is kept: “' + orphanDraft.label + '”.')}</p>
           <p class="orphan-text">{orphanDraft.text}</p>
           {#if review.getDraftBody(review.pageDraftKey)}
             <p>{$translate('Le brouillon de la page entière est conservé tel quel.','The whole-page draft is kept as it is.')}</p>
@@ -172,7 +166,7 @@
         <div class="review-entry" data-draft-key={review.pageDraftKey}>
           {#key pageSerial}
             <CommentComposer author={props.currentUser} layout="reply" labels={props.labels} autofocus={false}
-              initialBody={pageDraft} clearOnSubmit onDraftChange={body => { pageDraft = body; review.setDraft(review.pageDraftKey, body); }}
+              initialBody={untrack(() => review.getDraftBody(review.pageDraftKey))} clearOnSubmit onDraftChange={body => { pageDraft = body; review.setDraft(review.pageDraftKey, body); }}
               trapFocus={false} label={pageLabel} submitLabel={$translate('Publier','Post')} onSubmit={review.submitPage}/>
           {/key}
           <span>{pageLabel}</span>

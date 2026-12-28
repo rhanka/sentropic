@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { getContext, onDestroy, tick, untrack } from 'svelte';
+  import { getContext, tick, untrack } from 'svelte';
   import { Button, CommentComposer, IconButton, resolveReviewLabels, type ThreadPanelProps } from '@sentropic/design-system-svelte';
   import { canEditOrDeleteComment, type ReviewThread } from '@sentropic/design-system-review-core';
   import { ArrowLeft, CheckCheck, Pencil, Trash, Undo2, X } from '@lucide/svelte';
@@ -10,10 +10,9 @@
   import Byline from './Byline.svelte';
   import Thumbnail from './Thumbnail.svelte';
 
-  let { thread, props, number, place, orphan, back, reveal, onSending }: {
+  let { thread, props, number, place, orphan, back, reveal }: {
     thread: ReviewThread; props: ThreadPanelProps; number: number; place: string;
     orphan: boolean; back: () => void; reveal: () => void;
-    onSending?: (busy: boolean) => void;
   } = $props();
   const lookup = getContext<(key?: string) => { anchor: ReviewAnchor; missing: boolean; limited: boolean } | undefined>('pages-review');
   const review = getContext<{
@@ -23,9 +22,6 @@
     clearDraft: (key: string) => void;
   } | undefined>('pages-panel');
   const draftKey = $derived(review?.threadDraftKey(thread.threadId) ?? '');
-  let sendingReply = $state(false);
-  $effect(() => { onSending?.(sendingReply); });
-  onDestroy(() => onSending?.(false));
   const saved = $derived(lookup(thread.threadId));
   const labels = $derived(resolveReviewLabels(props.labels));
   const closed = $derived(thread.state === 'closed');
@@ -85,7 +81,6 @@
   async function reply(body: string) {
     if (!props.onReply || closed || busy) throw new Error($translate('Réponse indisponible.','Reply unavailable.'));
     busy = true;
-    sendingReply = true;
     notice = '';
     try {
       await props.onReply(thread.threadId,body);
@@ -93,7 +88,7 @@
       notice = labels.replyPosted;
       await tick();
       messages?.scrollTo(0,messages.scrollHeight);
-    } finally { busy = false; sendingReply = false; }
+    } finally { busy = false; }
   }
 </script>
 
