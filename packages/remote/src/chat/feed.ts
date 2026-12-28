@@ -1,3 +1,6 @@
+import { isDeepStrictEqual } from 'node:util';
+import type { ClaudeDoubt, ClaudeFinal, ClaudeState } from '#cluster-mesh/trunk';
+import { systemClock, type BrokerClock } from '../broker/protocol.ts';
 import { randomBytes } from 'node:crypto';
 import type { Entry, ProjectionStore } from './journal.ts';
 import type { ChatEvent, Fields, SourceEvent } from './projection.ts';
@@ -23,7 +26,141 @@ const qualified = 'installed-qualified';
 /** The deadlines of the cards of this feed, kept after a sweep so that a refresh cannot extend one. */
 const DEADLINES = 512;
 
+const inspect: ClaudeState = { availability: 'inspect', reason: null, revision: null, expiresAtMs: null,
+  current: { model: null, level: null }, choices: [] };
+type ClaudeReceipt = ClaudeFinal | { orderId: string; disposition: 'pending' };
+type ClaudeResult = { streamId: 'view:claude-result'; sequence: number; data: ClaudeFinal };
+type ClaudeReading = {
+  streamId: 'view:claude'; sequence: number;
+  data: ClaudeState & { change: { ready: boolean; reason: ClaudeState['reason'] | 'not-controller' } };
+};
+
+export interface ClaudeViewHistory {
+  readingSequence: number;
+  resultSequence: number;
+  receipts: Map<string, ClaudeResult | { data: ClaudeReceipt }>;
+  uncertain?: boolean;
+}
+
 export class ChatFeed implements Peer {
+  readonly #claudeHistory: ClaudeViewHistory;
+  #claudeClock: BrokerClock = systemClock;
+  #claudeEnabled = false;
+  #claudeUnavailable = false;
+  #claudeReading: ClaudeReading | null = null;
+  #claudeSource?: ClaudeState;
+  #claudeExpiry?: () => void;
+  #claudeSeen = new Set<string>();
+  #claudeBound = false;
+  onClaudeQuery?: (invalidate?: boolean) => boolean;
+  onClaudeLost?: (reason: ClaudeDoubt) => void;
+  onClaudeResult?: (receipt: ClaudeFinal) => void;
+  claudeControl?: () => 'busy' | 'queued' | 'not-controller' | null;
+
+  configureClaude(clock: BrokerClock) { this.#claudeClock = clock; }
+
+  optInClaude() {
+    if (this.closed) return;
+    this.#claudeEnabled = true;
+    this.#queryClaude();
+  }
+
+  #queryClaude() {
+    if (!this.#claudeEnabled || this.#claudeBound || this.reason !== 'live' || !this.store.head.producer) return;
+    this.#claudeBound = this.onClaudeQuery?.() ?? false;
+  }
+
+  get claudeSource() { return this.#claudeSource; }
+
+  get claudeChoice() {
+    const value = this.#claudeSource;
+    if (!value) return;
+    if (value.availability !== 'ready') return value;
+    return this.#claudeHistory.uncertain || value.expiresAtMs! <= this.#claudeClock.now() ? inspect : value;
+  }
+
+  claudeState(value: ClaudeState) {
+    if (this.closed || !this.#claudeEnabled || !this.#claudeBound || this.reason !== 'live' ||
+        !this.store.head.producer) return;
+    if (isDeepStrictEqual(this.#claudeSource, value)) return;
+    // A replay may neither reinstate an expired revision nor extend its lifetime.
+    if (value.revision) {
+      if (this.#claudeSeen.has(value.revision)) return;
+      this.#claudeSeen.add(value.revision);
+      if (this.#claudeSeen.size > 64) this.#claudeSeen.delete(this.#claudeSeen.values().next().value!);
+    }
+    this.#claudeSource = value;
+    this.#claudeUnavailable = false;
+    this.#claudeExpiry?.();
+    this.#claudeExpiry = undefined;
+    if (value.expiresAtMs && value.expiresAtMs > this.#claudeClock.now()) {
+      this.#claudeExpiry = this.#claudeClock.schedule(value.expiresAtMs - this.#claudeClock.now(), () => this.refreshClaude());
+    }
+    this.refreshClaude();
+  }
+
+  get claudeBusy() { return !!this.onClaudeResult; }
+
+  get claudeBlock() {
+    const now = this.#claudeClock.now();
+    for (const item of this.#pending.values()) if (item.deadline > now) return 'card';
+    if (this.onDelivery || this.claudeBusy) return 'busy';
+    return null;
+  }
+
+  refreshClaude() {
+    const value = this.claudeChoice ?? (this.#claudeUnavailable ? { ...inspect, availability: 'busy' as const, reason: 'busy' as const } : undefined);
+    if (!value) return;
+    const epoch = this.controllerEpoch?.();
+    const reason: ClaudeReading['data']['change']['reason'] = value.reason ?? this.claudeBlock ??
+      (epoch !== undefined && this.needsFreshControl(epoch) ? 'not-controller' :
+        this.claudeControl ? this.claudeControl() : epoch === undefined ? 'not-controller' : null);
+    const data = { ...value, change: { ready: reason === null, reason } };
+    if (isDeepStrictEqual(this.#claudeReading?.data, data)) return;
+    this.#claudeReading = { streamId: 'view:claude', sequence: ++this.#claudeHistory.readingSequence, data };
+    queueMicrotask(() => this.#reader?.wake());
+  }
+
+  claudeBootstrap() {
+    this.refreshClaude();
+    return { claude: this.#claudeReading, claudeReceipts: [...this.#claudeHistory.receipts.values()].map(row => row.data) };
+  }
+
+  claudeEvent(reading: number, result: number) {
+    this.refreshClaude();
+    if (this.#claudeReading && this.#claudeReading.sequence > reading) return this.#claudeReading;
+    for (const row of this.#claudeHistory.receipts.values()) if ('sequence' in row && row.sequence > result) return row;
+  }
+
+  claudeResult(receipt: ClaudeFinal) { this.onClaudeResult?.(receipt); }
+
+  claudeLost() {
+    this.onClaudeLost?.('lost-link');
+    this.#claudeExpiry?.();
+    this.#claudeExpiry = undefined;
+    this.#claudeUnavailable = !!this.#claudeReading;
+    this.#claudeSource = undefined;
+    this.#claudeBound = false;
+    this.#claudeSeen.clear();
+    this.onClaudeQuery?.(true);
+    this.refreshClaude();
+  }
+
+  saveClaude(receipt: ClaudeReceipt) {
+    this.#claudeHistory.receipts.delete(receipt.orderId);
+    const value = receipt.disposition === 'pending' ? { data: receipt } :
+      { streamId: 'view:claude-result' as const, sequence: ++this.#claudeHistory.resultSequence, data: receipt };
+    this.#claudeHistory.receipts.set(receipt.orderId, value);
+    if (this.#claudeHistory.receipts.size > 64) this.#claudeHistory.receipts.delete(this.#claudeHistory.receipts.keys().next().value!);
+    this.refreshClaude();
+    queueMicrotask(() => this.#reader?.wake());
+  }
+
+  trustClaude(trusted: boolean) {
+    this.#claudeHistory.uncertain = !trusted;
+    this.refreshClaude();
+  }
+
   readonly store: ProjectionStore;
   readonly sid: string;
   #replayThrough: number;
@@ -76,7 +213,9 @@ export class ChatFeed implements Peer {
     this.#reader?.wake();
   }
 
-  constructor(sid: string, store: ProjectionStore, replayThrough = 0) {
+  constructor(sid: string, store: ProjectionStore, replayThrough = 0,
+    claudeHistory: ClaudeViewHistory = { readingSequence: 0, resultSequence: 0, receipts: new Map() }) {
+    this.#claudeHistory = claudeHistory;
     this.#replayThrough = replayThrough;
     this.sid = sid;
     this.store = store;
@@ -224,6 +363,7 @@ export class ChatFeed implements Peer {
   }
 
   unavailable(reason: string) {
+    if (reason !== 'unsupported' || this.#claudeSource) this.claudeLost();
     if (reason === 'gap') this.#fencedEpoch = this.controllerEpoch?.();
     this.onDisconnect?.();
     // Disconnect converts an in-flight answer to unknown and installs its late matcher.
@@ -289,6 +429,7 @@ export class ChatFeed implements Peer {
           event.data.completePermissionContext !== 'installed-qualified') this.invalidate();
       this.#capabilities = row;
       this.#reason = event.data.structuredDeltas === 'installed-qualified' ? 'live' : 'unavailable';
+      if (this.#reason !== 'live' && this.#claudeEnabled) this.claudeLost();
     }
     if (state === 'delivery' || (state === 'user_message' && metadata.inputId)) {
       let match = this.onDelivery?.(state === 'delivery' ? metadata :
@@ -356,6 +497,8 @@ export class ChatFeed implements Peer {
       this.retired?.(event.streamId, undefined, ended);
     }
     this.pending(now);
+    if (this.reason === 'live') this.#queryClaude();
+    this.refreshClaude();
     this.#reader?.wake();
   }
 }
