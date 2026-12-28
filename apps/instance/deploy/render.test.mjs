@@ -137,3 +137,65 @@ for (const tier of ['preprod', 'prod']) test(tier + ' renders the two roles and 
   assert.equal(readFileSync(join(out, 'rollout.yaml'), 'utf8'), rollout);
 });
 
+test('the rendered preload stops the default CMD before the entry or its migration executes', t => {
+  const { root, out, render } = fixture(t);
+  assert.equal(render().status, 0);
+  const docs = readFileSync(join(out, 'rollout.yaml'), 'utf8').split('\n---\n').map(s => JSON.parse(s));
+  const { containers } = docs.find(d => d.kind === 'Deployment').spec.template.spec;
+  const main = fileURLToPath(new URL('../main.ts', import.meta.url));
+  const cwd = join(root, 'api');
+  mkdirSync(join(cwd, 'dist'), { recursive: true });
+  writeFileSync(join(cwd, 'dist/index.js'), "console.log('entry'); require('./migrate.js')");
+  writeFileSync(join(cwd, 'dist/migrate.js'),
+    "new (require('node:sqlite').DatabaseSync)('canary.db').exec('CREATE TABLE product(id INTEGER)')");
+  const run = (args, env) => spawnSync(process.execPath, args, { cwd, env, encoding: 'utf8', timeout: 3000 });
+  for (const { env, args } of containers) {
+    const core = Object.fromEntries(env.map(({ name, value }) => [name, value.replace(args[0], main)]));
+    const db = { ...core, DATABASE_URL: 'postgres://127.0.0.1:5432/canary' };
+    for (const [argv, settings, message] of [
+      [['dist/index.js'], core, 'invalid core command'],
+      [['dist/index.js'], db, 'invalid core command'],
+      [[main, ...args.slice(1)], db, 'invalid DATABASE_URL'],
+      [[main, 'dist/index.js'], core, 'usage: serve --config <file> | worker --config <file> --slot <id>'],
+    ]) {
+      const result = run(argv, settings);
+      assert.equal(result.status, 1);
+      assert.equal(result.stdout, '');
+      assert.equal(result.stderr.trim(), message);
+    }
+  }
+  assert.deepEqual(readdirSync(cwd), ['dist']);
+  const control = run(['dist/index.js'], {});
+  assert.equal(control.status, 0, control.stderr);
+  assert.equal(control.stdout, 'entry\n');
+  assert.ok(statSync(join(cwd, 'canary.db')).size > 0);
+});
+
+test('rejects bad input before writing and reports just the field', t => {
+  const { out, render } = fixture(t);
+  for (const [field, data, tier, args, image] of [
+    ['REMOTE_PINNED_NODE_ID', { ...values, REMOTE_PINNED_NODE_ID: 'staged-node' }],
+    ['REMOTE_PINNED_NODE_ID', { ...values, REMOTE_PINNED_NODE_ID: 'node-from-the-receipt' }],
+    ['REMOTE_PINNED_NODE_ID', { ...values, REMOTE_PINNED_NODE_ID: 'not a node' }],
+    ['REMOTE_OWNER_USER_ID', { ...values, REMOTE_OWNER_USER_ID: 'example-owner', REMOTE_AUTH_ALLOWED_USER_IDS: 'example-owner' }],
+    ['REMOTE_AUTH_ALLOWED_USER_IDS', { ...values, REMOTE_AUTH_ALLOWED_USER_IDS: 'someone-else' }],
+    ['REMOTE_V1_EXPIRES_AT', { ...values, REMOTE_V1_EXPIRES_AT: '2020-01-01T00:00:00Z' }],
+    ['REMOTE_V1_EXPIRES_AT', { ...values, REMOTE_V1_EXPIRES_AT: new Date(Date.now() + 15 * 86400000).toISOString() }],
+    ['REMOTE_UTC_ERROR_BOUND_MS', { ...values, REMOTE_UTC_ERROR_BOUND_MS: '101' }],
+    ['REMOTE_UTC_ERROR_BOUND_MS', { ...values, REMOTE_UTC_ERROR_BOUND_MS: '251' }, 'prod', ['--rehearsal']],
+    ['REMOTE_OWNER_USER_ID', { ...values, REMOTE_OWNER_USER_ID: undefined }],
+    ['DATABASE_URL', { ...values, DATABASE_URL: 'private' }],
+    ['values', '{'],
+    ['values', '{"REMOTE_OWNER_USER_ID":"private",' + JSON.stringify(values).slice(1)],
+    ['tier', values, 'prod'],
+    ['tier', values, 'unknown'],
+    ['command', values, 'preprod', ['--command', 'dist/index.js']],
+    ['digest', values, 'preprod', [], 'sha256:' + '0'.repeat(64)],
+    ['digest', values, 'preprod', ['--digest', digest]],
+  ]) {
+    const result = render(data, tier, args, image);
+    assert.equal(result.status, 1);
+    assert.equal(result.stderr, field + '\n');
+    assert.deepEqual(readdirSync(out), []);
+  }
+});
