@@ -22,8 +22,6 @@
 
 ## Feedback Loop
 - [x] No exception requested.
-- [x] Finding 1. The deferred server let an earlier listener receive the selection port. Merge ce45e39631 with the same synchronous server tree as 5611f3f5ee.
-- [x] Finding 2. The conductor applies the 50 ms limit to our handlers, timers and idle slices. At 4× CPU slowdown they peaked at 28.3, 39.7 and 16.5 ms respectively. Browser layout and paint on 5 MB documents can take longer and are accepted.
 
 ## AI Flaky tests
 - [x] No model call in this branch.
@@ -41,11 +39,5 @@
   - [x] Pass an independent review.
 - [ ] **Lot 2 — Reader tool**
   - [ ] Merge the final reader tool branch.
-  - [x] Prove selection and comments on varied and very long pages with the real server. Cover 96 gestures on 12 fixtures and 48 on dense prose, tables and nested pages.
-  - [x] Keep whole-page posting available on a stalled frame and hide unresolved pins until the survey is complete.
-  - [x] Finding 4. Preserve the whole-page draft, focus, caret and target through a late bind. Exercise all four tools before posting once to `:scope` in any-page-fallback.test.ts.
-  - [x] Finding 3. Capture observers, scheduling and measurement methods before author scripts. Verify pin removal on changed text even with a reused ID, then restoration in any-page-rewrite.test.ts. Same-realm code can still change the DOM, replace other APIs or block the event loop.
-  - [x] Finding 5. Cap local climbs at 256 levels and 8,192 visits, including sibling ordinals. Reject the 5,000-wrapper pick and accept the next shallow one in any-page-dense.test.ts. Check wide paths in review-selection.test.ts.
-  - [x] Finding 6. Keep the toolbar status available in French and English after the notice is dismissed. Verify both languages in any-page-fallback.test.ts.
-  - [x] Finding 1. Verify that the author listener receives no selection port in any-page-messages.test.ts. Pass all 16 mouse and touch gestures on intercept and strict pages in any-page.test.ts.
+  - [ ] Prove selection and comments on varied and very long pages with the real server.
   - [ ] Pass an independent review of the joined branch.
