@@ -21,21 +21,34 @@
   - `packages/remote/Makefile` (BR02-EX3, inherited only)
   - `packages/remote/package-lock.json` (BR02-EX3, inherited only)
   - `packages/remote/src/ui/i18n/text.ts` (BR02-EX3, inherited only)
-  - `package-lock.json` (BR02-EX3/4, combine the two parent version pins only)
+  - `package-lock.json` (BR02-EX3/4/5, retain each product's dependency tree)
+  - `packages/remote/README.md` (BR02-EX4)
+  - `packages/remote/equivalence.json` (BR02-EX4)
+  - `packages/remote/src/audit/broker.ts` (BR02-EX4)
+  - `packages/remote/src/broker/broker.ts` (BR02-EX4)
+  - `packages/remote/src/broker/chat-watch.ts` (BR02-EX4)
+  - `packages/remote/src/chat/**` (BR02-EX4)
+  - `packages/remote/src/main.ts` (BR02-EX4)
+  - `packages/remote/src/server/chat-command-routes.ts` (BR02-EX4)
+  - `packages/remote/src/server/chat-stream.ts` (BR02-EX4)
+  - `packages/remote/src/server/remote.ts` (BR02-EX4)
   - `packages/remote/build.mjs`
   - `packages/remote/tests/**`
   - `packages/remote/src/ui/shell/**`
   - `packages/remote/src/ui/chat/**`
   - `packages/remote/tests/chat-*.test.ts`
   - `packages/remote/tests/fixtures/ui/conversation.ts`
-  - `packages/pages/**` (BR02-EX1, inherited only)
-  - `packages/site-header/**` (BR02-EX1, inherited only)
+  - `packages/pages/**` (BR02-EX5, inherited only)
+  - `apps/joint/tests/image/fixtures/slow-downloads.ts` (BR02-EX5, inherited only)
+  - `apps/joint/tests/image/fixtures/stack.ts` (BR02-EX5, inherited only)
+  - `packages/site-header/src/**` (BR02-EX5, shared header integration)
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`, `docker-compose*.yml`, `.cursor/rules/**`, `plan/NN-BRANCH_*.md`
   - `packages/remote/src/ui/session-controls/**`, `packages/remote/tests/stop-order-ui.test.ts`
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
   - `api/drizzle/*.sql`, `.github/workflows/**`
 - **Exception process**:
+  - [x] BR02-EX5. Merge Pages #1388 at 345b20ec97 and retain Remote's approved Svelte shell. Preserve both header behaviours and lock trees. Check the full delta against ac501503f8 and the Remote delta against the Pages parent. Revert the merge as a unit to roll back.
   - [x] BR02-EX4. Integrate the approved answer head fcb4f3fb20 with its unchanged broker, dependencies and tests. Check C2 against that parent. Preserve the Svelte host and guard late answers. Roll back the merge as a unit.
   - [x] BR02-EX1. The conductor requested integration of phone answers. Check C2 against the approved parent and verify that Pages and site-header match base 03c2c0cda7 byte-for-byte. No edits allowed there. Revert the merge as a unit if integration fails.
   - [x] BR02-EX2. Adapt the conversation test fixture to the Svelte surface, retaining compatibility with the DOM host. No runtime change. Revert with its tests.
@@ -43,6 +56,7 @@
   - [x] Record BR02-EXn with rationale, impact and rollback before expanding scope.
 
 ## Feedback Loop
+- [x] BR02-EX5. Keep the next theme on Remote and the current appearance on Pages. Preserve the phone drawer's destructive actions, focus return and busy states.
 - [x] Verify that one Svelte frame enables Send after cancellation and blocks it on a new workstation question in chat-composer.test.ts.
 - [ ] Conductor to align published DS, chat-ui versions, locks and candidate digest before release. No unpublished pin.
 

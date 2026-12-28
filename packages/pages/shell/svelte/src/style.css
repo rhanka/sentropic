@@ -1,8 +1,11 @@
 @import '@sentropic/design-system-themes/css/entropic.css';
+@import './selection/review.css';
 
 * { box-sizing: border-box; }
 :root { color-scheme: light dark; }
 body { margin: 0; overflow-wrap: anywhere; }
+/* The longest entry of the page menu, « Télécharger les commentaires (Markdown) », is wider than the default. */
+.st-overflowMenu { --st-component-menu-maxWidth: min(22rem, calc(100vw - 1rem)); }
 
 .app-surface {
   min-height: 100svh;
@@ -122,11 +125,9 @@ p { margin: 0; }
   border: 0;
   background: #fff;
 }
-.reader-review { display: grid; grid-template-rows: minmax(0, 1fr) auto; place-self: stretch; min-height: 0; }
 /* In 0.75.1 controls="none" only covers popovers. Keep panel mode and its
    capture prompt, cancel and composer. Standalone documents have no bar. */
 .site-bar ~ .reader .reader-review .st-review-layer__flow > button:first-child { display: none; }
-.site-bar ~ .reader .reader-review .st-review-layer__flow { margin-top: 0; }
 .reader-error, .header-feedback {
   position: absolute;
   inset-inline: var(--st-spacing-4);
@@ -142,6 +143,10 @@ main.reader .reader-error {
   /* The overlay must never block the published page beneath it: only real
      actions (such as the sign-in button) stay clickable. */
   pointer-events: none;
+}
+main.reader .reader-error .st-alert__actions {
+  flex: none;
+  white-space: nowrap;
 }
 main.reader .reader-error button,
 main.reader .reader-error a {

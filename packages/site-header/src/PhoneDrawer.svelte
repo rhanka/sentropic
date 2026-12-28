@@ -55,7 +55,7 @@
     {#each services as service}
       {#if service.items}
         {#each service.items as action}
-          <button type="button" disabled={action.disabled} onclick={() => run(action.onclick)}>
+          <button type="button" class:danger={action.danger} disabled={action.disabled} onclick={() => run(action.onclick)}>
             {#if typeof action.icon === 'function'}<span aria-hidden="true"><action.icon size={16} /></span>{/if}
             {action.label}
           </button>
@@ -132,5 +132,10 @@
   }
   button:enabled:hover { background: var(--st-semantic-surface-subtle); }
   button:disabled { opacity: .6; cursor: default; }
+  .danger { color: var(--st-component-menu-dangerText, var(--st-semantic-feedback-error)); }
+  .danger:enabled:is(:hover, :focus-visible) {
+    background: var(--st-component-menu-dangerHoverBackground,
+      var(--st-component-control-hoverBackground, var(--st-semantic-surface-subtle)));
+  }
   span[aria-hidden] { display: inline-grid; }
 </style>
