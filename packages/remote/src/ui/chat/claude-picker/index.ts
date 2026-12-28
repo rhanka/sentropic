@@ -31,9 +31,16 @@ export function claudePicker({ sid, fetcher, source, terminal, context, render }
   let acquiring: object | undefined;
   let pending: ReturnType<typeof order> | undefined;
   let outcome: Outcome | undefined;
+  let outcomeRevision: string | null | undefined;
   let recover = false;
   let lastView: string | undefined;
   const feed = readings(source, () => {
+    // A previous result must not describe a different list or hide a new block.
+    const state = feed.state;
+    if (outcome && (state?.availability !== 'ready' || state.revision !== outcomeRevision ||
+        state.expiresAtMs <= Date.now() || (state.change.reason && state.change.reason !== 'not-controller'))) {
+      outcome = recover ? { status: 'uncertain' } : undefined;
+    }
     pending?.observe(feed.selection);
     paint();
   }, result => pending?.settle(result));
@@ -81,6 +88,7 @@ export function claudePicker({ sid, fetcher, source, terminal, context, render }
     if (value.status === 'uncertain' || value.status === 'refused' && value.reason === 'stale' &&
         revision === feed.selection?.revision) feed.discard();
     outcome = value;
+    outcomeRevision = feed.state?.revision;
     paint();
   }
 

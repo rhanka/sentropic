@@ -204,6 +204,24 @@ test('a rejected stale revision stays discarded across a control update', async 
   assert.equal(f.screen().inspect, true);
   f.source.read(ready(next));
   assert.equal(f.screen().selection?.revision, next);
+  assert.equal(f.screen().status, 'ready');
+  assert.equal(f.screen().reason, undefined);
+});
+
+test('after a refusal the next block explains what currently prevents the change', t => {
+  const f = setup(t);
+  f.source.read(ready());
+  f.screen().choose({ level: high.token });
+  f.source.result({ orderId: f.posts[0].orderId, disposition: 'refused', reason: 'deadline' });
+  assert.equal(f.screen().reason, 'deadline');
+  f.source.read({ ...empty, availability: 'busy', reason: 'card' });
+  assert.equal(f.screen().status, 'busy');
+  assert.equal(f.screen().reason, 'card');
+  assert.equal(f.screen().locked, true);
+  f.source.bootstrap(null);
+  assert.equal(f.screen().status, 'loading');
+  t.mock.timers.tick(2000);
+  assert.equal(f.screen().status, 'unavailable');
 });
 
 test('a cut ends an order and reconnecting the same view cannot clear uncertainty or retry', t => {

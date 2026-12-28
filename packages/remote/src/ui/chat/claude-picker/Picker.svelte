@@ -65,6 +65,7 @@
     {/if}
     {#if screen.status === 'unavailable'}
       <strong>{messages['claude.unavailable'][locale]}</strong>
+      {#if !screen.reason}{messages['claude.noReply'][locale]}{/if}
     {:else if screen.status !== 'ready' && screen.status !== 'inspect' && screen.status !== 'busy' && screen.status !== 'uncertain'}
       {messages[`claude.${screen.status}`][locale]}
     {/if}

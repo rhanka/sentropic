@@ -63,7 +63,8 @@ export function example(root: HTMLElement, scene: string, french: boolean) {
       }
       const current = state.current;
       const row = state.choices.find(item => item.id === ('model' in action ? action.model : current.model.id))!;
-      const level = 'model' in action ? null : 'level' in action ? row.levels.find(item => item.token === action.level)! : current.level ?? high;
+      const level = 'model' in action ? null : 'level' in action ? row.levels.find(item => item.token === action.level)!
+        : current.level ?? row.levels.find(item => item.token === high.token) ?? null;
       state = measure({ id: row.id, name: row.name, provider: row.provider }, level);
       source.read(state);
       source.result({ orderId, disposition: 'inspect' in action ? 'inspected' : 'applied',

@@ -413,6 +413,7 @@ export const messages = {
     fr: 'Regarde ton poste avant d’appuyer sur Entrée. Un menu de Claude est peut-être encore ouvert.',
   },
   'claude.unavailable': { en: 'Not available', fr: 'Non disponible' },
+  'claude.noReply': { en: 'No response from your workstation yet.', fr: 'Ton poste n’a pas encore répondu.' },
   'claude.effortOff': { en: 'Effort unavailable', fr: 'Effort non disponible' },
   'claude.switch': { en: 'Switch model?', fr: 'Changer de modèle\u00a0?' },
   'claude.warning': {
