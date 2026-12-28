@@ -458,3 +458,145 @@ test('import is inert and the standalone entry reports configuration failure wit
 });
 
 
+test('failed standalone public bind releases health without claiming a generation', async t => {
+  const { config, deps } = fixture(t);
+  const occupied = createServer();
+  await new Promise<void>(resolve => occupied.listen(0, '127.0.0.1', resolve));
+  t.after(() => occupied.close());
+  const port = (occupied.address() as { port: number }).port;
+  const claims = t.mock.method(deps.brokerGeneration!, 'claim');
+  const runtime = createMondayRemoteRuntime({ ...config, publicPort: port }, deps);
+  const health = t.mock.method(runtime.host, 'listenHealth');
+  await assert.rejects(runtime.start(), { code: 'EADDRINUSE' });
+  assert.equal(claims.mock.callCount(), 0);
+  const released = await health.mock.calls[0].result;
+  const check = createServer();
+  t.after(() => check.close());
+  await new Promise<void>((resolve, reject) => {
+    check.once('error', reject);
+    check.listen(released, '127.0.0.1', resolve);
+  });
+});
+
+test('a slow login sees cancellation and cannot pin the generation or block a sibling', { timeout: 4000 }, async t => {
+  const { config, deps } = fixture(t);
+  const other = await dedicatedRuntime(t);
+  const entered = Promise.withResolvers<AbortSignal>();
+  const held = Promise.withResolvers<null>();
+  const runtime = createMondayRemoteRuntime(config, {
+    ...deps, siteLoginBackend: { ...deps.siteLoginBackend!,
+      authorizeRequest(request) { entered.resolve(request.signal); return held.promise; },
+    },
+  });
+  t.after(async () => { held.resolve(null); await runtime.stop(); });
+  const { publicPort } = await runtime.start();
+  const request = observe(publicPort, probes[2]);
+  const signal = await entered.promise;
+  const closing = runtime.stop();
+  assert.ok(signal.aborted);
+  assert.equal((await request).status, 503);
+  for (const path of ['/api/v1/kill', '/auth/logout']) {
+    const probe = probes.find(p => p.path === path && p.status === 200)!;
+    assert.equal((await observe(other.publicPort, probe)).status, 200);
+  }
+  await closing;
+  assert.equal(runtime.controlState.snapshot().killed, false);
+});
+
+for (const path of ['/api/v1/kill', '/auth/logout']) {
+  test('drain finishes an admitted POST ' + path + ' before the clean marker', { timeout: 4000 }, async t => {
+    const { config, deps } = fixture(t);
+    const entered = Promise.withResolvers<AbortSignal>();
+    const release = Promise.withResolvers<void>();
+    const marker = t.mock.method(deps.brokerGeneration!, 'markCleanStop');
+    const runtime = createMondayRemoteRuntime(config, {
+      ...deps, siteLoginBackend: { ...deps.siteLoginBackend!,
+        async authorizeRequest(request) {
+          entered.resolve(request.signal);
+          await release.promise;
+          return deps.siteLoginBackend!.authorizeRequest!(request);
+        },
+      },
+    });
+    t.after(async () => { release.resolve(); await runtime.stop(); });
+    const { publicPort } = await runtime.start();
+    const response = observe(publicPort, probes.find(p => p.path === path && p.status === 200)!);
+    const signal = await entered.promise;
+    const closing = runtime.stop();
+    assert.equal(signal.aborted, false);
+    assert.equal(marker.mock.callCount(), 0);
+    release.resolve();
+    assert.equal((await response).status, 200);
+    await closing;
+    assert.equal(marker.mock.callCount(), 1);
+    assert.equal(runtime.controlState.snapshot().killed, path.endsWith('kill'));
+  });
+}
+
+test('state follows serving readiness while an owner stop locks only control', async t => {
+  const { config, deps, clock } = fixture(t);
+  const runtime = createMondayRemoteRuntime(config, deps);
+  t.after(() => runtime.stop());
+  assert.equal(runtime.state(), 'unavailable');
+  const { publicPort, healthPort } = await runtime.start();
+  const status = async (path: string) => (await fetch('http://127.0.0.1:' + healthPort + path)).status;
+  assert.equal(await status('/readyz'), 200);
+  assert.equal(runtime.state(), 'serving');
+  const probe = probes.find(p => p.path === '/api/v1/kill' && p.status === 200)!;
+  assert.equal((await observe(publicPort, probe)).status, 200);
+  assert.equal(await status('/readyz'), 200);
+  assert.equal(await status('/readyz/control'), 503);
+  assert.equal(runtime.state(), 'locked');
+  const state = runtime.controlState;
+  assert.ok((await state.permit('reactivate', state.snapshot().stateGeneration, 'key')).ok);
+  assert.equal(runtime.state(), 'serving');
+  clock.advance(config.v1ExpiresAtMs - clock.now());
+  assert.equal(await status('/readyz'), 503);
+  assert.equal(runtime.state(), 'unavailable');
+});
+
+test('a blocked flush cannot hold the generation past the shutdown budget', async t => {
+  const { config, deps } = fixture(t);
+  const release = t.mock.method(deps.brokerGeneration!, 'close');
+  const marker = t.mock.method(deps.brokerGeneration!, 'markCleanStop');
+  const blocked = Promise.withResolvers<void>();
+  t.mock.method(deps.controlStateStore!, 'flushPending', () => {
+    blocked.resolve();
+    return new Promise(() => {});
+  });
+  const runtime = createMondayRemoteRuntime(config, deps);
+  await runtime.start();
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const closing = runtime.stop();
+  await blocked.promise;
+  t.mock.timers.tick(14_000);
+  await assert.rejects(closing, /timed out/);
+  assert.equal(release.mock.callCount(), 1);
+  assert.equal(marker.mock.callCount(), 0);
+});
+
+test('standalone waits for a running private probe before releasing the generation', async t => {
+  const { config, deps } = fixture(t);
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<boolean>();
+  const order: string[] = [];
+  t.mock.method(deps.controlStateStore!, 'isReady', async () => {
+    entered.resolve();
+    const result = await release.promise;
+    order.push('probe');
+    return result;
+  });
+  t.mock.method(deps.brokerGeneration!, 'stop', () => { order.push('stop'); });
+  t.mock.method(deps.brokerGeneration!, 'markCleanStop', async () => { order.push('marker'); return true; });
+  const runtime = createMondayRemoteRuntime(config, deps);
+  t.after(async () => { release.resolve(false); await runtime.stop(); });
+  const { healthPort } = await runtime.start();
+  const request = fetch('http://127.0.0.1:' + healthPort + '/healthz/control').catch(() => undefined);
+  await entered.promise;
+  const closing = runtime.stop();
+  await request;
+  assert.deepEqual(order, []);
+  release.resolve(false);
+  await closing;
+  assert.deepEqual(order, ['probe', 'stop', 'marker']);
+});
