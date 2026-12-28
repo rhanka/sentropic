@@ -58,7 +58,13 @@ export function preview(view,points,asCanvas=false){
       }
     }
   }
-  paint(view.root)
+  // Start with the blocks under the stroke. Walking from the body would
+  // revisit every sibling before reaching the selected part of a long page.
+  const parents=new Set()
+  for(const {node} of view.items){
+    for(let n=node.parentElement;n && n!==view.root;n=n.parentElement) parents.add(n)
+  }
+  for(const {node} of view.items) if(!parents.has(node)) paint(node)
   ctx.beginPath()
   for(const [x,y] of points) ctx.lineTo(x,y)
   ctx.closePath()

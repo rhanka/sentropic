@@ -42,7 +42,7 @@ function commonBox(view,items){
     return [...nodes,view.root]
   })
   const node=branches[0].find(n=>branches.every(path=>path.includes(n)) && n.getBoundingClientRect().width && n.getBoundingClientRect().height)
-  return {path:pathOf(view.root,node),box:boxOf(node,view.origin)}
+  return {path:pathOf(view.root,node,view.positions),box:boxOf(node,view.origin)}
 }
 
 export function candidates(view){

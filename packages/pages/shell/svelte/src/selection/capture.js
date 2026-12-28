@@ -1,6 +1,7 @@
 import { captureBlockAnchor, encodeAnchor } from '@sentropic/design-system-review-core'
 import { draw } from './draw.js'
 import { descriptor, snapshot, levels, bounds, tableEdge } from './blocks.js'
+import { localView, areaView } from './local.js'
 import { corners, saveShape } from './shapes.js'
 import { preview } from './preview.js'
 import { selectedText, selectWord } from './text.js'
@@ -39,7 +40,7 @@ function thumbnail(view, points) {
 }
 
 const unit = [[0,0],[1,0],[1,1],[0,1]]
-const precision = (_, value) => typeof value === 'number' ? Math.round(value * 10000) / 10000 : value
+const precision = (_, value) => typeof value === 'number' ? Math.round(value * 1e8) / 1e8 : value
 const rect = ({left,top,width,height}, origin) =>
   ({left:left+origin.left, top:top+origin.top, width, height})
 
@@ -64,10 +65,14 @@ export function capture(options, send, signal, listen) {
   // Use the same root priority and block codec as the pinned Pages agent.
   // Older readers can still place a pin on the block surrounding a drawing.
   function blockKey(node) {
-    const root = document.querySelector('[data-st-dossier]') ??
-      document.querySelector('article.focus-document[data-ref]') ??
-      document.querySelector('[data-focus-document]') ?? document.querySelector('article[data-ref]') ?? document.body
+    const root = node.closest('[data-st-dossier]') ??
+      node.closest('article.focus-document[data-ref]') ??
+      node.closest('[data-focus-document]') ?? node.closest('article[data-ref]') ?? document.body
     while (node && !root.contains(node)) node = node.getRootNode().host
+    // Keep the legacy section key bounded even for deeply nested targets.
+    const path = []
+    for (let n=node; n && n!==root; n=n.parentElement) path.push(n)
+    if (path.length>8) node=path.at(-8)
     while (node && root.contains(node)) {
       const target = captureBlockAnchor(root,node)
       if (target) {
@@ -87,7 +92,6 @@ export function capture(options, send, signal, listen) {
     send({type:'pick', anchor:compact, box, keys, choices})
   }
   function pickBlock(view, node) {
-    if (view.limited) return send({type:'limited'})
     const chain = levels(view, node).slice(0, 12)
     if (!chain.length) return
     const item = chain[Math.min(depth,chain.length-1)]
@@ -97,7 +101,6 @@ export function capture(options, send, signal, listen) {
     commit(anchor, rect(item.box,view.origin), available.map(entry=>blockKey(entry.node)), available.map(brief))
   }
   function pickArea(view, points, quote) {
-    if (view.limited) return send({type:'limited'})
     let shape
     try { shape = saveShape(view, quote ? 'text' : kind, points, context()) }
     catch (error) {
@@ -121,15 +124,17 @@ export function capture(options, send, signal, listen) {
     const quote = word?.toString() || selectedText(document.body)?.quote
     if (!quote) return false
     signal.addEventListener("abort", () => getSelection().removeAllRanges(), {once:true})
-    const view = snapshot(document.body)
-    const box = (word ?? getSelection().getRangeAt(0)).getBoundingClientRect()
-    const start = [box.left-view.origin.left,box.top-view.origin.top]
-    pickArea(view,corners([start,[start[0]+box.width,start[1]+box.height]],'rect'),quote)
+    const range = word ?? getSelection().getRangeAt(0)
+    const box = range.getBoundingClientRect()
+    const points = corners([[box.left,box.top],[box.right,box.bottom]],'rect')
+    const view = areaView(points,range)
+    pickArea(view,points.map(([x,y])=>[x-view.origin.left,y-view.origin.top]),quote)
     return true
   }
   // Events inside a child browsing context never bubble into this document.
   // During a block pick, hit the frame as a single object without entering it.
-  if (kind === 'block') for (const frame of document.querySelectorAll('iframe')) {
+  const frames = kind === 'block' && window.length ? document.querySelectorAll('iframe') : []
+  for (const frame of frames) {
     const previous = frame.style.pointerEvents, priority = frame.style.getPropertyPriority('pointer-events')
     frame.style.setProperty('pointer-events','none','important')
     signal.addEventListener('abort',()=>frame.style.setProperty('pointer-events',previous,priority),{once:true})
@@ -140,13 +145,13 @@ export function capture(options, send, signal, listen) {
     const [x,y] = point(event)
     let view
     if (click || target !== start) {
-      view = snapshot(document.body)
+      view = localView(start,x,y,frames)
       tables = view.items.filter(item => item.role === 'table').map(item => item.node)
     }
     const touch = event.pointerType === 'touch'
     const next = kind === 'block' && tableEdge(tables,x,y,touch ? undefined : edge)
     if (!click && start === target && next === edge && start !== document.documentElement && start !== document.body) return
-    view ??= snapshot(document.body)
+    view ??= localView(start,x,y,frames)
     // Project the border onto its adjacent cell to keep the full level path.
     let node = hitTarget(view,start,x,y)
     if (next) {
@@ -154,6 +159,7 @@ export function capture(options, send, signal, listen) {
       const inside = document.elementFromPoint(Math.max(left+2,Math.min(x,right-2)),
         Math.max(top+2,Math.min(y,bottom-2)))
       node = next.contains(inside) ? inside : next
+      view.add(node)
     }
     if (touch || next !== edge || node !== hover) {
       depth = next ? Math.max(0,levels(view,node).findIndex(item => item.node === next)) : 0
@@ -174,7 +180,6 @@ export function capture(options, send, signal, listen) {
     return hit?.node ?? start
   }
   function outline(view, node, index = hover === node ? depth : 0) {
-    if (view.limited) return send({type:'limited'})
     const chain = levels(view,node)
     hover = node
     depth = Math.max(0,Math.min(index,chain.length-1))
@@ -204,7 +209,7 @@ export function capture(options, send, signal, listen) {
     const word = kind === 'text' && getSelection().isCollapsed ? selectWord(node,event,locale) : undefined
     if (!readText(word) && kind === 'block') {
       if (event.detail) pointer(event,true)
-      else pickBlock(snapshot(document.body),node)
+      else pickBlock(localView(node),node)
     }
   })
   if (!drawing) {
