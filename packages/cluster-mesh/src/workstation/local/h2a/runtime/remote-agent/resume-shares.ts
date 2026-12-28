@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { lstatSync, type BigIntStats } from "node:fs";
 import { lstat } from "node:fs/promises";
-import { findClaudeSession, sameClaudeSource, type ClaudeSession, type ClaudeSource } from "../../../../conversation/claude-session.js";
+import { ClaudeMetadataUnreadable, findClaudeSession, sameClaudeSource, type ClaudeSession, type ClaudeSource } from "../../../../conversation/claude-session.js";
 import type { RemoteEnvironment } from "../../../remote-setting.js";
 import { isInternalCompanionNativeId } from "./catalogue.js";
 import type { RemoteNativeInventory, RemoteNativeInventoryReader, RemoteNativeSessionSnapshot } from "./catalogue-watch.js";
@@ -24,7 +24,7 @@ export function transcriptProof(session: ClaudeSource, birth = session.transcrip
 }
 
 /** No transcript bytes or display names. Only a checked, live session can name the file. */
-function fingerprint(session: ClaudeSession, stat: BigIntStats): string | undefined {
+function fingerprint(session: ClaudeSource, stat: BigIntStats): string | undefined {
   const file = session.transcript;
   if (!file || !stat.isFile() || Number(stat.uid) !== process.getuid?.() || (stat.mode & 0o022n) ||
       stat.nlink !== 1n || stat.birthtimeNs <= 0n ||
@@ -41,7 +41,9 @@ async function proofFor(owner: RemoteNativeSessionSnapshot, session: ClaudeSessi
 
 export async function claudeProof(owner: RemoteNativeSessionSnapshot, env: RemoteEnvironment, find?: FindClaude) {
   try { return await proofFor(owner, await findOwner(owner, env, find)); }
-  catch { return; }
+  catch (error) {
+    if (error instanceof ClaudeMetadataUnreadable) throw error;
+  }
 }
 
 /** Legacy terminal-scoped grants still require a live match for new bytes.
@@ -53,7 +55,14 @@ export async function matchesClaude(owner: RemoteNativeSessionSnapshot, env: Rem
     if (!current) return !expected && sampled?.cached === true;
     if (sampled && !sameClaudeSource(current, sampled)) return false;
     return !expected || await proofFor(owner, current) === expected;
-  } catch { return false; }
+  } catch (error) {
+    if (!(error instanceof ClaudeMetadataUnreadable)) return false;
+    if (sampled?.transcript && expected) {
+      const stat = await lstat(sampled.transcript.path, { bigint: true }).catch(() => undefined);
+      if (!stat || fingerprint(sampled, stat) !== expected) return false;
+    }
+    throw error;
+  }
 }
 
 function owners(inventory: RemoteNativeInventory) {
