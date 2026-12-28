@@ -25,7 +25,7 @@ const workerFactory: Factory = async ({ slot }) => {
     return router;
   }
   return { module: { enabled: true, namespace: slot.entry.namespace, createRouter },
-    state: () => relay.ready() ? 'serving' : 'unavailable', stop() {}, close: relay.close };
+    state: () => relay.ready() ? 'serving' : 'unavailable', stop: relay.stop, close: relay.close };
 };
 
 function authority(req: IncomingMessage, port: number) {
@@ -49,9 +49,8 @@ export async function serve(config: Config, {
   });
   const services = new Map<string, Service>();
   const status = health(config, signal, services);
-  const retired: Promise<boolean>[] = [];
-  const servers: Server[] = [];
-  const sockets = new Set<Socket>();
+  const retired = new Map<string, Promise<boolean>>();
+  const listeners: (() => Promise<boolean>)[] = [];
   const handlers = new Map<string, ReturnType<typeof view>>();
   const retries = new Set<NodeJS.Timeout>();
   const attempts = new Set<AbortController>();
@@ -68,10 +67,7 @@ export async function serve(config: Config, {
     const stopped = Array.from(services, ([id, service]) => halt(id, service));
     for (const attempt of attempts) attempt.abort();
     for (const timer of retries) clearTimeout(timer);
-    const timer = setTimeout(() => { for (const socket of sockets) socket.destroy(); }, drainMs);
-    await Promise.all(servers.map(server => new Promise<void>(resolve => server.close(() => resolve()))));
-    clearTimeout(timer);
-    const closed = await Promise.all([...retired, ...Array.from(services, ([id, service]) => release(id, service))]);
+    const closed = await Promise.all(listeners.map(closeListener => closeListener()));
     for (const { id } of config.modules) status.change(id, 'stopped');
     if (stopped.includes(false) || closed.includes(false)) throw Error('module shutdown failed');
   }
@@ -115,7 +111,7 @@ export async function serve(config: Config, {
       status.change(id, 'unavailable');
       if (current) {
         const stopped = halt(id, current);
-        retired.push(release(id, current).then(closed => stopped && closed));
+        retired.set(id, release(id, current).then(closed => stopped && closed));
       }
     }
     function poll(current: Service) {
@@ -183,10 +179,33 @@ export async function serve(config: Config, {
   }
 
   async function listen(server: Server, port: number, id: string) {
-    servers.push(server);
+    const sockets = new Set<Socket>();
     server.on('connection', socket => {
       sockets.add(socket);
       socket.once('close', () => sockets.delete(socket));
+    });
+    listeners.push(async () => {
+      const slots = config.modules.filter(slot => slot.port === port);
+      function dispose({ id }: Slot) {
+        const service = services.get(id);
+        return service ? release(id, service) : retired.get(id) ?? true;
+      }
+      const ended = new Promise<void>(resolve => server.close(() => resolve()));
+      const force = () => { for (const socket of sockets) socket.destroy(); };
+      // Local modules own their control responses and upgrade handshakes (up to 14.8 s).
+      const limit = setTimeout(force, 16_000);
+      const local = slots.filter(slot => !slot.relay).map(dispose);
+      const grace = Promise.withResolvers<void>();
+      const timer = setTimeout(grace.resolve, drainMs);
+      await Promise.race([ended, grace.promise]);
+      clearTimeout(timer);
+      // A relay can share this port with a local module. Cancel only its own requests.
+      const relays = slots.filter(slot => slot.relay).map(dispose);
+      const results = await Promise.all([...local, ...relays]);
+      clearTimeout(limit);
+      force();
+      await ended;
+      return results.every(Boolean);
     });
     await new Promise<void>((resolve, reject) => {
       const error = () => reject(Error(`instance: ${id} listen failed`));
@@ -195,6 +214,7 @@ export async function serve(config: Config, {
     });
   }
   try {
+    await listen(status.server, config.host.health, 'health');
     for (const port of new Set(config.modules.map(s => s.port))) {
       const groups = [...config.claims].filter(([, group]) => group[0].port === port);
       function select(req: IncomingMessage) {
@@ -229,7 +249,6 @@ export async function serve(config: Config, {
       });
       await listen(server, port, groups[0][1][0].id);
     }
-    await listen(status.server, config.host.health, 'health');
   } catch (error) {
     await close();
     throw error;

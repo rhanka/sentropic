@@ -3,6 +3,7 @@ import { chmod, lstat, unlink } from 'node:fs/promises';
 import { createServer, type RequestListener } from 'node:http';
 import { connect } from 'node:net';
 import { probePath } from './relay.ts';
+import { onSigterm } from './shutdown.ts';
 
 export interface WorkerService {
   handler: RequestListener;
@@ -39,6 +40,7 @@ export async function serveWorker({ socketPath, service, drainMs = 5000 }: {
   socketPath: string; service: WorkerService; drainMs?: number;
 }) {
   let closing: Promise<void> | undefined;
+  let unregister: (() => void) | undefined;
   let checking: Promise<boolean> | undefined;
   const limits = { requestTimeout: 30_000, headersTimeout: 10_000 };
   const server = createServer(limits, async (req, res) => {
@@ -54,7 +56,7 @@ export async function serveWorker({ socketPath, service, drainMs = 5000 }: {
     }
   });
   async function shutdown() {
-    process.off('SIGTERM', terminate);
+    unregister?.();
     try {
       service.stop();
     } finally {
@@ -65,14 +67,11 @@ export async function serveWorker({ socketPath, service, drainMs = 5000 }: {
     }
   }
   const close = () => closing ??= shutdown();
-  function terminate() {
-    void close().catch(() => { process.exitCode = 1; });
-  }
   try {
     await clearStale(socketPath);
     await once(server.listen(socketPath), 'listening');
     await chmod(socketPath, 0o660);
-    process.once('SIGTERM', terminate);
+    unregister = onSigterm(close, drainMs + 5000);
     return { close };
   } catch (error) {
     await close();

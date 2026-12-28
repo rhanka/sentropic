@@ -98,12 +98,17 @@ export function createRelay({ socketPath, connections, bufferKiB }: {
     });
   }
 
+  function stop() {
+    if (closed) return;
+    closed = true;
+    clearInterval(timer);
+    probe?.destroy();
+  }
   return {
     handler, ready: () => !closed && healthy,
+    stop,
     async close() {
-      closed = true;
-      clearInterval(timer);
-      probe?.destroy();
+      stop();
       for (const cancel of active) cancel();
     }
   };
