@@ -36,13 +36,20 @@ export function example(root: HTMLElement, scene: string, french: boolean) {
     { eventType: 'done', streamId: 'turn', sequence: 3, data: { finishReason: 'stop' } },
   ] };
 
+  const opus = { ...sonnet, name: 'Opus 5.6' };
+  const haiku = { ...sonnet, name: 'Haiku 5.5' };
   const id = () => btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(16))))
     .replaceAll('/', '_').replaceAll('+', '-').slice(0, 22);
   function measure(model: Model, level: Level | null): Ready {
-    const choices = ready().choices.map(row => ({ ...row, id: id() }));
+    const choices = [...ready().choices,
+      { ...opus, levels: [{ token: 'low', label: 'Low' }, medium, high,
+        { token: 'xhigh', label: 'Very high' }, { token: 'max', label: 'Max' }] },
+      { ...haiku, levels: [] },
+    ].map(row => ({ ...row, id: id() }));
     return { ...ready(id()), choices, current: { model: { ...model, id: choices.find(row => row.name === model.name)!.id }, level } };
   }
-  let state = measure(scene === 'fable' ? fable : sonnet, scene === 'fable' ? high : scene === 'unknown' ? null : medium);
+  const initial = scene === 'fable' ? fable : scene === 'opus' ? opus : scene === 'empty' ? haiku : sonnet;
+  let state = measure(initial, initial === fable ? high : scene === 'unknown' || initial === haiku ? null : medium);
   const fetcher: typeof fetch = async (url, init) => {
     if (!String(url).endsWith('/changes')) return site.fetch(url, init);
     const orderId = new Headers(init?.headers).get('Idempotency-Key')!;
@@ -66,7 +73,8 @@ export function example(root: HTMLElement, scene: string, french: boolean) {
   };
   shell.openConversation({
     terminal: session, sid: address.sid, fetcher, draft: { text: '' }, agent: () => 'Claude',
-    metadata: () => ({ model: 'Opus 4.6' }), waiting: () => false, panes() {},
+    metadata: () => ({ title: french ? 'Relecture sur téléphone' : 'Phone review', model: 'Opus 4.6' }),
+    waiting: () => false, panes() {},
     claude: scene === 'absent' ? undefined : source,
   });
   session.start();
@@ -78,13 +86,7 @@ export function example(root: HTMLElement, scene: string, french: boolean) {
   else if (scene === 'busy') source.read({ ...empty, availability: 'busy', reason: 'busy' });
   else if (scene === 'loading') source.bootstrap(null);
   else if (scene === 'inspect') source.read({ ...empty, availability: 'inspect', reason: null }, false);
-  else {
-    if (scene === 'empty') {
-      state.choices[0].levels = [];
-      state.current.level = null;
-    }
-    source.read(state, false);
-  }
+  else source.read(state, false);
 
   // Drive the actual visible gestures for the examples of intermediate states.
   if (['models', 'effort', 'warning', 'pending', 'refused', 'applied', 'uncertain'].includes(scene)) {

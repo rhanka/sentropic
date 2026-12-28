@@ -44,6 +44,7 @@ const choose = document.querySelector('select');
 choose.setAttribute('aria-label', label('État à afficher', 'Example state'));
 for (const [value, fr, en] of [
   ['ready','Essayer · Sonnet 5.6','Try · Sonnet 5.6'], ['fable','Essayer · Fable 5.2','Try · Fable 5.2'],
+  ['opus','Essayer · Opus 5.6','Try · Opus 5.6'],
   ['models','Modèles','Models'], ['effort','Efforts','Efforts'], ['warning','Coût de la relecture','Reread cost'],
   ['inspect','Charger les choix','Load choices'], ['unknown','Effort inconnu','Unknown effort'],
   ['empty','Aucun effort proposé','No effort choices'], ['loading','Chargement (2 s)','Loading (2 s)'],
