@@ -161,8 +161,10 @@ function writePresenceUnfenced(
           const bootId = readKernelBootId();
           // B8: stamp the process start time beside bootId when absent, so a
           // live legacy row heals at its next heartbeat. A present value is
-          // never overwritten; mirrored rows keep the origin's stamp.
-          const startTime = session.pid !== undefined && session.startTime === undefined
+          // never overwritten; mirrored rows keep the origin's stamp. Only the
+          // row's own process vouches for itself: another writer (keepalive
+          // refreshing a dead row whose pid was reused) must never stamp it.
+          const startTime = session.pid !== undefined && session.pid === process.pid && session.startTime === undefined
             ? readProcFrame(session.pid, true)?.startTime
             : undefined;
           return {
@@ -952,7 +954,9 @@ function liveForeignOwner(row: H2ASession, session: H2ASession): boolean {
   if (row.mirroredAt !== undefined) return false;
   const cliPid = row.launchContext?.nativePty?.cliPid;
   if (cliPid !== undefined && !defaultPidAlive(cliPid)) return false;
-  if (row.pid !== undefined && row.pid === session.pid && row.startTime === session.startTime &&
+  if (row.pid !== undefined && row.pid === session.pid &&
+    (row.startTime === session.startTime ||
+      (session.startTime === undefined && row.startTime === readProcFrame(row.pid, true)?.startTime)) &&
     (row.bootId === undefined || row.bootId === (session.bootId ?? readKernelBootId()))) return false;
   if (presenceFromAnotherBoot(row)) return false;
   const beat = Date.parse(row.heartbeatAt);

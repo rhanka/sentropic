@@ -5,6 +5,7 @@
  * A present (even different) value is never overwritten, a mirrored record
  * is never touched, and an unreadable pid simply stays unstamped.
  */
+import { spawn } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -80,5 +81,30 @@ describe('presence startTime stamp at write (B8)', () => {
     writeFileSync(presenceFile(localStorePaths(root), 'sess:other'), `${JSON.stringify(other)}\n`, 'utf8');
     const kept = presence.updatePresence(root, 'sess:other', { heartbeatAt: new Date().toISOString() });
     expect(kept?.startTime).toBe(7);
+  });
+
+  it('accepts a second superseding open by the same process that observes no start time', () => {
+    const root = fixtureRoot();
+    presence.writePresence(root, session({ pid: process.pid }));
+    const stamped = presence.readPresence(root, 'sess:starttime')?.startTime;
+    expect(stamped).toBe(presence.readProcFrame(process.pid, true)?.startTime);
+    const second = presence.writePresenceSuperseding(root, session({ sessionId: 'sess:second', pid: process.pid }));
+    expect(second.liveConflict).toBeUndefined();
+    expect(second.superseded).toEqual(['sess:starttime']);
+    expect(presence.readPresence(root, 'sess:second')?.startTime).toBe(stamped);
+  });
+
+  it('does not stamp the start time of another live process', () => {
+    const root = fixtureRoot();
+    const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+    try {
+      const pid = child.pid;
+      if (pid === undefined) throw new Error('spawned child has no pid');
+      expect(presence.readProcFrame(pid, true)?.startTime).toBeGreaterThan(0);
+      presence.writePresence(root, session({ pid }));
+      expect(presence.readPresence(root, 'sess:starttime')?.startTime).toBeUndefined();
+    } finally {
+      child.kill();
+    }
   });
 });
