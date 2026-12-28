@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import { MediaQuery } from 'svelte/reactivity';
   import { Globe, LogIn, LogOut, Monitor, Moon, Power, Sun, User } from '@lucide/svelte';
   import { AppHeader, deriveInitials } from '@sentropic/design-system-svelte';
@@ -15,27 +16,44 @@
   const systemDark = new MediaQuery('(prefers-color-scheme: dark)');
   const modes = ['light', 'dark', 'auto'] as const;
   type Mode = typeof modes[number];
-  const saved = localStorage.getItem('colorMode');
+  const modeKey = untrack(() => product === 'Remote' ? 'sentropic.remote.colorMode' : 'colorMode');
+  let saved: string | null = null;
+  try { saved = localStorage.getItem(modeKey); } catch { /* browser preferences only */ }
   let mode = $state<Mode>(saved === 'light' || saved === 'dark' ? saved : 'auto');
   const dark = $derived(mode === 'auto' ? systemDark.current : mode === 'dark');
   $effect(() => { document.documentElement.dataset.colorMode = dark ? 'dark' : 'light'; });
 
   function changeMode(next: Mode) {
     mode = next;
-    localStorage.setItem('colorMode', next);
+    try { localStorage.setItem(modeKey, next); } catch { /* this page only */ }
+  }
+
+  let language = $state.raw<ReturnType<typeof BarControl>>();
+  let account = $state.raw<ReturnType<typeof BarControl>>();
+  let drawer = $state.raw<ReturnType<typeof PhoneDrawer>>();
+  export function closeMenus() {
+    for (const control of [drawer, account, language]) control?.close(false);
+  }
+  export function closeTopMenu() {
+    return Boolean(drawer?.close() || account?.close() || language?.close());
+  }
+  export function restoreAccount(reopen: boolean) {
+    (drawer ?? account)?.restoreAccount(reopen);
   }
 
   let signingOut = $state(false);
   const t = $derived((fr: string, en: string) => locale === 'fr' ? fr : en);
   const namedAccountLabel = $derived(accountName
-    ? t(`Compte de ${accountName}`, `Account for ${accountName}`)
+    ? product === 'Remote' ? t('Compte', 'Account') : t(`Compte de ${accountName}`, `Account for ${accountName}`)
     : t('Se connecter', 'Sign in'));
-  const initials = $derived(accountName && deriveInitials(accountName.split('@')[0]));
+  const initials = $derived(accountName && deriveInitials(
+    product === 'Remote' ? accountName.split('@')[0].replace(/[^\p{L}\p{N}]+/gu, ' ') : accountName.split('@')[0]
+  ));
   const accountItems = $derived<HeaderAction[]>(accountName
     ? [
         ...(onStop ? [{ value: 'stop', label: t('Couper Remote', 'Disconnect Remote'), icon: Power,
-          disabled: stopPending, onclick: onStop }] : []),
-        { value: 'logout', label: t('Se déconnecter', 'Sign out'), icon: LogOut, disabled: signingOut, onclick: signOut },
+          busy: stopPending, onclick: onStop }] : []),
+        { value: 'logout', label: t('Se déconnecter', 'Sign out'), icon: LogOut, busy: signingOut, keepOpen: product === 'Remote', disabled: signingOut, onclick: signOut },
       ]
     : [{ value: 'login', label: t('Se connecter', 'Sign in'), icon: LogIn, onclick: onSignIn }]);
   const languages = $derived<HeaderAction[]>([
@@ -81,11 +99,11 @@
     {/snippet}
     {#snippet actions()}
       <div class="controls">
-        {#each services.filter(service => !phone.current || service.mobileBar) as service}
+        {#each services.filter(service => phone.current ? service.mobileBar : !service.phoneOnly) as service}
           <BarControl {service} />
         {/each}
         {#if phone.current}
-          <PhoneDrawer {title} {accountName} {accountEmail} {initials} {accountItems} accountLabel={namedAccountLabel}
+          <PhoneDrawer bind:this={drawer} {title} {accountName} {accountEmail} {initials} {accountItems} accountLabel={namedAccountLabel}
             menuTitle={t('Menu du site', 'Site menu')}
             closeLabel={t('Fermer', 'Close')} services={services.filter(service => !service.mobileBar)}
             groups={[
@@ -93,11 +111,14 @@
               { label: t('Langue', 'Language'), items: languages },
             ]} />
         {:else}
-          <BarControl service={{ icon: dark ? Moon : Sun, label: appearanceLabel, onclick: nextMode.onclick }}
+          <BarControl service={{ icon: dark ? Moon : Sun,
+            label: product === 'Remote' ? nextMode.label : appearanceLabel, onclick: nextMode.onclick }}
             mutedSun={!dark} />
-          <BarControl service={{ label: t('Changer la langue', 'Change language'), text: locale.toUpperCase(),
+          <BarControl bind:this={language} service={{ label: t('Changer la langue', 'Change language'),
+            panelId: product === 'Remote' ? 'language-choices' : undefined, text: locale.toUpperCase(),
             icon: Globe, size: 14, items: languages }} />
-          <BarControl {accountName} {accountEmail} service={{ label: namedAccountLabel, icon: User, initials,
+          <BarControl bind:this={account} {accountName} {accountEmail} service={{ label: namedAccountLabel,
+            panelId: product === 'Remote' ? 'account-actions' : undefined, icon: User, initials,
             items: accountName ? accountItems : undefined, onclick: onSignIn }} />
         {/if}
       </div>

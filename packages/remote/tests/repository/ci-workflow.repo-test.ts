@@ -158,3 +158,13 @@ test('each source test has one primary owner across the module legs', () => {
   assert.deepEqual(joint.filter(file => /^[^/]+\.(test|spec)\.ts$/.test(file)), joint);
   assert.ok(pages.length && joint.length);
 });
+
+test('the Remote workspace resolves the same Svelte compiler as the standalone build', () => {
+  const read = (path: string) => JSON.parse(readFileSync(join(repository!, path), 'utf8'));
+  const root = read('package-lock.json').packages;
+  const standalone = read('packages/remote/package-lock.json').packages['node_modules/svelte'];
+  const workspace = root['packages/remote/node_modules/svelte'] ?? root['node_modules/svelte'];
+  assert.equal(standalone.version, read('packages/remote/package.json').devDependencies.svelte);
+  assert.equal(workspace.version, standalone.version);
+  assert.equal(workspace.integrity, standalone.integrity);
+});

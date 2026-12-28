@@ -54,6 +54,8 @@ const CUSTOM_CLASS_PREFIXES = ['chat-', 'topai-'];
 const SCOPED_PANE_CLASSES = new Set([
   'entry', 'title', 'chevron', 'name', 'label', 'open',
   'remote', 'noScope', 'leaf', 'unknownRole', 'painted',
+  'groupLine', 'disclose', 'repo', 'agents',
+  'actions', 'end', 'search', 'inactive', 'reply',
 ]);
 
 const isCustomClass = (cls: string): boolean =>
@@ -121,6 +123,10 @@ describe('theme stylesheet drift guard', () => {
       const source = readFileSync(file, 'utf8');
       for (const cls of extractClasses(source)) {
         if (isCustomClass(cls)) continue;
+        if (file === join(SRC_ROOT, 'components', 'MessageActions.svelte') && cls === 'compact') {
+          expect(source).toMatch(/<style>[^]*\.compact button\s*\{/);
+          continue;
+        }
         if (file.startsWith(SRC_ROOT + '/pane/') && SCOPED_PANE_CLASSES.has(cls)) continue;
         const selector = `.${cssEscapeClass(cls)}`;
         if (!css.includes(selector)) {

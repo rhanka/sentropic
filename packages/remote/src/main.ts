@@ -839,7 +839,11 @@ function composeRemote<T extends BrokerHost>(
     // cookie. A fresh visit can reach Stop while login and data stay closed.
     const shell = method === 'GET' && (path === '/' || path.startsWith('/assets/') || path === '/auth/session');
     if (pending && !shell && !(method === 'POST' && path === killPath)) {
-      return new Response(null, { status: 503, headers: { 'Cache-Control': 'no-store', 'Retry-After': '2' } });
+      const headers = { 'Cache-Control': 'no-store', 'Retry-After': '2' };
+      if (method === 'POST' && /^\/api\/v1\/chat\/sessions\/[^/]+\/answers$/.test(path)) {
+        return context.json({ reason: 'unavailable' }, 503, headers);
+      }
+      return new Response(null, { status: 503, headers });
     }
     return next();
   });

@@ -46,6 +46,26 @@ export function installOutputPolicy(terminal: Pick<Terminal, 'parser'>, reply: (
   });
 }
 
+/** The broker streams output on the same channel as chat input. Keep the parser for
+ * bracketed paste and flow control, without opening a viewport or a keyboard. */
+export const conversationParser: MountTerminal = () => {
+  const parser = new Terminal({ cols: 40, rows: 18, scrollback: 0, disableStdin: true });
+  installOutputPolicy(parser, () => {});
+  return {
+    get cols() { return parser.cols; },
+    get rows() { return parser.rows; },
+    get pasteMode() { return parser.modes.bracketedPasteMode; },
+    write(bytes, _reply, done) { parser.write(bytes, done); },
+    hostSize(cols, rows) {
+      if (gridOf({ cols, rows })) parser.write('', () => parser.resize(cols, rows));
+    },
+    reset() { parser.write(Uint8Array.of(0x18, 0x1b, 0x63)); },
+    setInputEnabled() {},
+    focus() {},
+    dispose() { parser.dispose(); },
+  };
+};
+
 export const createXterm: MountTerminal = (host, callbacks) => {
   const tokens = host.ownerDocument.defaultView!.getComputedStyle(host);
   const token = (name: string) => tokens.getPropertyValue('--st-terminal-' + name).trim();

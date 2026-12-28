@@ -140,6 +140,9 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
       if (current?.key) finish('uncertain');
     },
     get outcome() { return outcome; },
+    get controlNotice() {
+      return outcome === 'kept' || outcome === 'stopUnsent' ? terminal.snapshot().controlNotice : undefined;
+    },
     get draft() { return draft.text; },
     /** What a tap does now: it can take control first. */
     get reach() { return terminal.snapshot().send; },

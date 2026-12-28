@@ -2,8 +2,15 @@
 @import './selection/review.css';
 
 * { box-sizing: border-box; }
-:root { color-scheme: light dark; }
+:root[data-st-theme] {
+  color-scheme: light dark;
+  /* Resolve component typography on the same element as the theme, including dark mode. */
+  --st-font-sans: "Site Inter", system-ui, sans-serif;
+  --st-font-display: var(--st-font-sans);
+  font-family: var(--st-font-sans);
+}
 body { margin: 0; overflow-wrap: anywhere; }
+button, input, select, textarea, ::file-selector-button { font-family: inherit; }
 /* The longest entry of the page menu, « Télécharger les commentaires (Markdown) », is wider than the default. */
 .st-overflowMenu { --st-component-menu-maxWidth: min(22rem, calc(100vw - 1rem)); }
 

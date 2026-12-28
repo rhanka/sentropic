@@ -37,9 +37,10 @@ test('a row says its name, then its sign, what no sign says, its tool, its figur
   }));
   const row = button(list, 'Session a');
   const said = row.getAttribute('aria-describedby')!.split(' ').map((id) => doc.getElementById(id)!).map((node) => node.getAttribute('aria-label') ?? node.textContent);
-  assert.deepEqual(said, ['waits for you', 'out of tokens', 'Claude', 'Opus 5.6', 'served by GPT-5.4', 'Atelier', 'context left: 62%', 'quota left: 57%', 'Which version?',
+  assert.deepEqual(said, ['waits for you', 'out of tokens', 'Opus 5.6', 'served by GPT-5.4', 'Atelier', 'context left: 62%', 'quota left: 57%', 'Which version?',
     'last progress 14:20', '2 requests', 'New']);
-  assert.doesNotMatch(row.textContent!, /waits for you/, 'a sign has no word next to it');
+  assert.equal(row.dataset.tool, '0');
+  assert.doesNotMatch(row.textContent!, /waits for you|Claude/, 'a sign has no word next to it');
   assert.equal(row.querySelector('.st-visually-hidden')!.textContent, 'last progress ', 'nor has the hour');
   only(session('a'));
   assert.equal(row.querySelector('.st-chatSessionList__title')!.textContent, 'Session a');
@@ -54,10 +55,10 @@ test('a sign has a name and a shape: a dot in its colour, or a drawing', (t) => 
   const sign = (row: Element) => row.querySelector('.st-chatSessionList__sign[role="img"]')!;
   assert.deepEqual([waiting, working, other].map((row) => sign(row).getAttribute('aria-label')), ['waits for you', 'at work', 'rebooting']);
   assert.deepEqual([waiting, working, other].map((row) => row.title), ['waits for you', 'at work', 'rebooting'], 'a mouse has its name too');
-  assert.ok(sign(waiting).querySelector('.st-statusDot__dot--error'));
-  assert.equal(sign(working).querySelector('svg')!.getAttribute('aria-hidden'), 'true');
-  same(sign(working).querySelector('.st-statusDot__dot'), null);
-  assert.ok(sign(other).querySelector('.st-statusDot__dot--neutral'), 'a word that the page does not know has no colour');
+  assert.equal(sign(waiting).getAttribute('data-glyph'), '●');
+  assert.equal(sign(working).getAttribute('data-glyph'), '▶');
+  assert.equal(sign(waiting).childElementCount, 0, 'one mark without a second ring');
+  assert.ok(sign(other).classList.contains('st-chatSessionList__sign--neutral'), 'an unknown word stays neutral');
 });
 
 test('a text of a session is never markup', (t) => {
@@ -66,7 +67,8 @@ test('a text of a session is never markup', (t) => {
   const texts = { title: markup, note: markup, agent: markup, model: markup, served: markup, detail: markup, preview: markup, relativeTime: markup };
   draw([{ id: 'all', label: '', sessions: [session('a', { status: markup, facts: [markup], ...texts })] }], { legend: markup });
   same(list.querySelector('img'), null);
-  assert.equal(list.textContent!.split(markup).length - 1, 10);
+  assert.equal(list.textContent!.split(markup).length - 1, 9);
+  assert.equal(list.querySelectorAll('[data-tool]').length, 0, 'unknown tools cannot supply an image');
 });
 
 test('what holds for the figures of all sessions is said once, under them, and only while a row has some', (t) => {
@@ -119,6 +121,17 @@ test('the focus follows its row to another group, and stays in the list when the
   same(doc.activeElement, button(list, 'Session c'));
   only(session('c', { disabled: true }));
   assert.equal(pane.focusSession('c'), false);
+});
+
+test('restoring focus to the active session reveals it under a folded conductor', t => {
+  const { list, draw, pane, doc } = mounted(t);
+  draw([{ id: 'all', label: '', sessions: [
+    session('a', { role: 'conductor' }), session('b', { role: 'reviewer', parentId: 'a' }),
+  ] }], { activeId: 'b' });
+  list.querySelector<HTMLButtonElement>('.st-agentRow__toggle')!.click();
+  assert.throws(() => button(list, 'reviewer · Session b'));
+  assert.ok(pane.focusSession('b'));
+  same(doc.activeElement, button(list, 'reviewer · Session b'));
 });
 
 test('an element that the design system brings is not replaced', (t) => {

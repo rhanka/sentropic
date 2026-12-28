@@ -12,15 +12,17 @@ const BACK = new Map<unknown, readonly MessageKey[]>([
 ]);
 /** The site has no such way, or cannot read what came: it passed nothing on, also when it does not say why. */
 const NO_WAY: readonly number[] = [400, 404];
-type Step = 'asking' | 'sent' | 'applied' | 'refused' | 'uncertain' | 'unsent';
+type Step = 'asking' | 'sent' | 'applied' | 'refused' | 'uncertain' | 'unsent' | 'retry';
 const SAID: Readonly<Record<Step, MessageKey>> = {
   asking: 'control.requesting', sent: 'chat.answer.sent', applied: 'chat.answer.applied', refused: 'chat.answer.refused',
-  uncertain: 'chat.answer.uncertain', unsent: 'chat.answer.unsent',
+  uncertain: 'chat.answer.uncertain', unsent: 'chat.answer.unsent', retry: 'chat.answer.retry',
 };
+const canAnswer = (step: Step) => step === 'unsent' || step === 'retry';
 type Card = NonNullable<Permission['card']>;
 /** One tap on one card. What was on screen at that moment does not change any more. */
 interface Answer {
   readonly card: Card; readonly value: string;
+  readonly source?: string;
   step: Step; why: readonly MessageKey[];
   post?: AbortController; deadline?: ReturnType<typeof setTimeout>;
   afterEpoch?: number;
@@ -33,8 +35,9 @@ interface Context {
 /** What became of the answer to a request. */
 export interface Given {
   readonly value: string; readonly said: readonly MessageKey[];
-  /** `open`: nothing left, it can be answered. `lost`: only the terminal can answer it. */
+  /** `open`: another tap is allowed. `lost`: the reader should check the workstation. */
   readonly open: boolean; readonly lost: boolean;
+  readonly refused?: { readonly request: string };
 }
 
 /** `allow-once` and `deny` are the words of the site. Any other value is the place of one option of the question. */
@@ -43,8 +46,8 @@ const decisionOf = (value: string) => value === 'allow-once' || value === 'deny'
 const isHere = ({ approvalId, argsDigest }: Card, requests: readonly Permission[]) =>
   requests.some(({ card }) => card?.approvalId === approvalId && card.argsDigest === argsDigest);
 
-/** The answers given on the cards of the conversation: each one leaves once, for the card that was tapped, or never. */
-export function answers(sid: string, fetcher: typeof fetch, terminal: Pick<Reach, 'snapshot' | 'withControl'>, context: () => Context, changed: () => void) {
+/** Answer state shared by the cards and the session status. */
+export function sessionAnswers(sid: string, fetcher: typeof fetch, terminal: Pick<Reach, 'snapshot' | 'withControl'>, context: () => Context, changed: () => void) {
   const cards = new Map<string, Answer>();
 
   function turn(answer: Answer, step: Step, why: readonly MessageKey[] = []) {
@@ -65,7 +68,7 @@ export function answers(sid: string, fetcher: typeof fetch, terminal: Pick<Reach
     const { approvalId, argsDigest } = answer.card;
     const { signal } = answer.post = new AbortController();
     turn(answer, 'sent');
-    // What has not left by then never does.
+    // Aborting the wait cannot tell us whether the answer already left.
     answer.deadline = setTimeout(() => { turn(answer, 'uncertain'); answer.post!.abort(); changed(); }, RECEIPT_MS);
     let reply: { readonly ok: boolean; readonly said: Fields } | undefined;
     let status = 0;
@@ -84,7 +87,8 @@ export function answers(sid: string, fetcher: typeof fetch, terminal: Pick<Reach
     else if (changes(answer)) {
       const reason = reply?.said.reason;
       if (reason === 'reacquire-control') answer.afterEpoch = epoch;
-      if (BACK.has(reason)) turn(answer, 'unsent', BACK.get(reason));
+      if (status === 503 && reason === 'unavailable') turn(answer, 'retry');
+      else if (BACK.has(reason)) turn(answer, 'unsent', BACK.get(reason));
       else turn(answer, typeof reason === 'string' || NO_WAY.includes(status) ? 'refused' : 'uncertain');
     }
     changed();
@@ -103,11 +107,11 @@ export function answers(sid: string, fetcher: typeof fetch, terminal: Pick<Reach
   return {
     reconcile,
     /** One tap. Everything after it speaks of this card, also when another one takes its place on screen. */
-    choose({ card }: Permission, value: string) {
+    choose({ card, source }: Permission, value: string) {
       if (!card || !isHere(card, context().requests)) return;
       const before = cards.get(card.approvalId);
-      if (before && before.step !== 'unsent') return;
-      const answer: Answer = { card, value, step: 'asking', why: [] };
+      if (before && !canAnswer(before.step)) return;
+      const answer: Answer = { card, source, value, step: 'asking', why: [] };
       cards.set(card.approvalId, answer);
       terminal.withControl(() => leave(answer), () => {
         if (answer.step !== 'asking') return;
@@ -120,12 +124,21 @@ export function answers(sid: string, fetcher: typeof fetch, terminal: Pick<Reach
     keep(waiting: readonly Permission[]) {
       for (const answer of cards.values()) if (answer.step === 'asking' && !isHere(answer.card, waiting)) turn(answer, 'unsent');
     },
-    /** Only the answer given on this very card. A request that is told again has another card, or none, and keeps no word of the one before. */
-    of({ card }: Permission): Given | undefined {
-      const answer = card && cards.get(card.approvalId);
+    /** A reread can replace the whole turn. Keep unknown delivery separate from any new card. */
+    detachedUnknown(shown: readonly Permission[]) {
+      for (const answer of cards.values()) {
+        if (answer.step === 'uncertain' && !isHere(answer.card, shown)) return true;
+      }
+      return false;
+    },
+    /** The refusal remains readable if the same event is reread while its handle is withdrawn. */
+    of({ card, source }: Permission): Given | undefined {
+      const answer = card ? cards.get(card.approvalId) : source && [...cards.values()].find(answer =>
+        answer.step === 'refused' && answer.source === source);
       if (!answer) return undefined;
       const { value, step, why } = answer;
-      return { value, said: [SAID[step], ...why], open: step === 'unsent', lost: step === 'refused' || step === 'uncertain' };
+      return { value, said: [SAID[step], ...why], open: canAnswer(step), lost: step === 'refused' || step === 'uncertain',
+        ...(step === 'refused' ? { refused: { request: answer.card.request } } : {}) };
     },
     dispose() {
       for (const answer of cards.values()) { clearTimeout(answer.deadline); answer.post?.abort(); }
@@ -133,4 +146,11 @@ export function answers(sid: string, fetcher: typeof fetch, terminal: Pick<Reach
     },
   };
 }
-export type Answers = ReturnType<typeof answers>;
+
+export type Answers = Omit<ReturnType<typeof sessionAnswers>, 'detachedUnknown'>;
+/** The answers given on the cards of the conversation. */
+export function answers(sid: string, fetcher: typeof fetch, terminal: Pick<Reach, 'snapshot' | 'withControl'>,
+  context: () => Context, changed: () => void): Answers {
+  const { detachedUnknown: _, ...cards } = sessionAnswers(sid, fetcher, terminal, context, changed);
+  return cards;
+}

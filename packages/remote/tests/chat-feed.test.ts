@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import { CLOSED_MS, LONGEST_MS, QUIET_MS, conversationFeed } from '../src/ui/chat/feed.ts';
 import { turnsOf } from '../src/ui/chat/model.ts';
-import type { Message } from '../src/ui/chat/model.ts';
+import type { Message, Permission } from '../src/ui/chat/model.ts';
 import type { ChatEvent } from '../src/ui/chat/reader.ts';
 import { capabilities, conversationSite, flow } from './fixtures/ui/site.ts';
 import { pageOf, tape } from './fixtures/ui/tape.ts';
@@ -525,4 +525,28 @@ test('after another view the older turns stay, and the next gesture brings what 
   await feed.askOlder();
   assert.equal(shown(), 'a b c d e', 'one gesture, whatever the page already shows, and one new start');
   assert.deepEqual(site.asked('history').slice(1).map(({ query }) => query), ['', '?before=' + place(7), '', '?before=' + place(8)]);
+});
+
+test('requires a live handle, digest and qualified revision before offering an answer', async (t) => {
+  const { feed, site, wait } = await opened(t);
+  const qualified = { ...capabilities, permissionResponse: 'installed-qualified', completePermissionContext: 'installed-qualified' };
+  const card = { approvalId: 'handle', argsDigest: 'a'.repeat(64), request: '{"command":"date"}' };
+  const request: Permission = { type: 'permission', key: 'one', tool: 'Bash', target: card.request,
+    detail: 'date', scope: 'once', expiresAt: Date.now() + 60_000, cut: false, card };
+  await site.say(qualified);
+  assert.equal(feed.takes(request), false);
+  await site.say({ state: 'approval_required', ...card, displayId: 'one', toolName: request.tool,
+    target: request.target, detail: request.detail, scope: request.scope, expiresAt: request.expiresAt });
+  await wait(QUIET_MS);
+  assert.equal(feed.takes(request), true);
+  assert.equal(feed.takes({ ...request, expiresAt: Date.now() }), false);
+  assert.equal(feed.takes({ ...request, card: { ...card, argsDigest: 'missing' } }), false);
+  for (const revision of [undefined, '4', -1, 1.5]) {
+    await site.say({ ...qualified, revision });
+    assert.equal(feed.takes(request), false);
+  }
+  await site.say({ ...qualified, revision: 5 });
+  assert.equal(feed.takes(request), true);
+  await site.say({ ...qualified, permissionResponse: undefined });
+  assert.equal(feed.takes(request), false);
 });

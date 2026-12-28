@@ -6,6 +6,9 @@ import { connectChat } from './reader.ts';
 import type { ChatEvent, FeedState, Fields } from './reader.ts';
 
 export const QUALIFIED = 'installed-qualified';
+// A card keeps a link to the live source so a gesture cannot cross revisions.
+const revisions = new WeakMap<Permission, () => unknown>();
+export const revisionOf = (request: Permission) => revisions.get(request)?.();
 /** A new reading replaces the one on screen in one drawing, once nothing more comes for this long. */
 export const QUIET_MS = 150;
 const FIRST_MS = 1000;
@@ -37,7 +40,11 @@ export function conversationFeed({ sid, fetcher, changed, receipt }: Options) {
   // What was told to this view: the word of the workstation on itself, and the handles of its requests. Nothing that was told to a
   // former one counts: another program can be there by now, and the site forgot these handles.
   let word: Fields | undefined;
-  let handles = new Set<unknown>();
+  let generation = 0;
+  // A complete replay may contain the same handle and revision. It must not
+  // inherit a gesture still waiting for the previous view's control grant.
+  const offerVersion = () => generation + '/' + (Number.isSafeInteger(word?.revision) ? word!.revision : '');
+  let handles = new Set<string>();
   let cursor: string | undefined;
   let stop: (() => string | undefined) | undefined;
   let closing: ReturnType<typeof setTimeout> | undefined;
@@ -116,8 +123,18 @@ export function conversationFeed({ sid, fetcher, changed, receipt }: Options) {
 
   function apply(event: ChatEvent) {
     const { state, approvalId } = event.type === 'status' ? event.data : {};
+    if (state === 'approval_offers') {
+      const { approvalIds: ids } = event.data;
+      const cards = (incoming ?? live).messages.flatMap(({ blocks }) => blocks.flatMap(block =>
+        block.type === 'permission' && block.card ? [block.card.approvalId] : []));
+      // A new handle needs its full card. Suppression leaves the card in the projection.
+      if (!Array.isArray(ids) || ids.some(id => !cards.includes(id))) throw new Error('Refresh approval cards');
+      handles = new Set(ids);
+      changed();
+      return;
+    }
     if (state === 'capabilities') word = event.data;
-    if (state === 'approval_required') handles.add(approvalId);
+    if (state === 'approval_required' && typeof approvalId === 'string') handles.add(approvalId);
     // What was told to a former view, and is told again to this one, counts from now on.
     if (!(incoming ?? live).apply(event)) { if (state) changed(); return; }
     if (event.type === 'status') receipt(event.data);
@@ -125,6 +142,7 @@ export function conversationFeed({ sid, fetcher, changed, receipt }: Options) {
   }
 
   function forgetWord() {
+    generation++;
     word = undefined;
     handles = new Set();
   }
@@ -240,8 +258,14 @@ export function conversationFeed({ sid, fetcher, changed, receipt }: Options) {
     get older() { return older(); },
     get capabilities() { return (incoming ?? live).capabilities; },
     /** Whether this request can be answered here: the workstation shows its requests whole and takes the answers, and the site has this handle. */
-    takes: ({ card }: Permission) => card !== undefined && handles.has(card.approvalId) &&
-      word?.completePermissionContext === QUALIFIED && word.permissionResponse === QUALIFIED,
+    takes(request: Permission) {
+      const { card, expiresAt } = request;
+      revisions.set(request, offerVersion);
+      return card !== undefined && handles.has(card.approvalId) &&
+        !!card.approvalId.trim() && /^[a-f0-9]{64}$/i.test(card.argsDigest) &&
+        Number.isSafeInteger(word?.revision) && Number(word?.revision) >= 0 && Number.isFinite(expiresAt) && expiresAt > Date.now() &&
+        word?.completePermissionContext === QUALIFIED && word.permissionResponse === QUALIFIED;
+    },
     /** The last turns are on their way: they show in one drawing. */
     get reading() { return incoming !== undefined; },
     /** The same, for a few seconds at most: a source that tells nothing more keeps nobody waiting. */

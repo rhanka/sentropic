@@ -63,11 +63,12 @@ function status(source: SourceEvent, now: number): Fields | undefined {
       return { state, message, ...(inputId ? { inputId } : {}), ...preview(m) };
     }
     case 'approval_required': {
-      // Without the CLI's own ordered choices the whole request stays on the
-      // workstation: a read-only card with a public reason and no handle.
+      // Only an exact, eligible request carries a request ID (spec 7.6). Every other card stays on
+      // the workstation with a public reason. The native ID never leaves: a reader receives an
+      // opaque handle of its own view, on a separate live pending lookup.
       const { toolCallId, toolName, argsDigest, scope, expiresAt, detail, target } = m;
       return { state, displayId, toolCallId, toolName, argsDigest, scope, expiresAt, detail, target,
-        reason: 'choices-unavailable' };
+        ...(typeof m.requestId === 'string' ? {} : { reason: 'choices-unavailable' }) };
     }
     case 'approval_resolved': return { state, displayId, outcome: m.outcome };
   }

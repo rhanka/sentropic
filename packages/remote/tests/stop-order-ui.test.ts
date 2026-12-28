@@ -1,8 +1,7 @@
-import { openConversation } from './fixtures/ui/browser.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { messages } from '../src/ui/i18n/messages.ts';
-import { button, work } from './fixtures/ui/browser.ts';
+import { button, openConversation, work } from './fixtures/ui/browser.ts';
 import { settled, stopSite } from './fixtures/ui/stop-site.ts';
 
 const writing = [messages['stop.writing'].en];
@@ -119,6 +118,7 @@ test('should take the word of the next server for a stop that was written before
   for (const lifted of [false, true]) {
     const site = stopSite(t);
     const { root, log } = site;
+    site.window.happyDOM.setInnerWidth(1280);
     await site.load();
     openConversation(root, work.name!).click();
     await settled();
@@ -136,8 +136,11 @@ test('should take the word of the next server for a stop that was written before
     const [, order, ...after] = log;
     assert.deepEqual([...new Set(after)], [order], 'it is not stopped again under another number, and nothing opens by itself');
     if (!lifted) continue;
-    button(root, messages['terminal.reopen'].en).click();
+    const session = openConversation(root, work.name!);
+    assert.equal(session.closest('[hidden], [inert]'), null, 'the session is available in the list');
+    session.click();
     assert.equal(log.at(-1), 'term.open', 'the person opens it again');
+    assert.deepEqual(log.filter((said) => opens.test(said)), ['term.open', 'term.open']);
   }
 });
 
