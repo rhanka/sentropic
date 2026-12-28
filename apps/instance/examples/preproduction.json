@@ -1,0 +1,87 @@
+{
+  "version": 1,
+  "instance": "preproduction",
+  "replicas": 1,
+  "host": {
+    "health": 9090,
+    "cpuMilli": 500,
+    "memoryMi": 384,
+    "requests": {
+      "cpuMilli": 100,
+      "memoryMi": 256
+    }
+  },
+  "modules": [
+    {
+      "id": "broker",
+      "use": "remote",
+      "mode": "local",
+      "port": 8080,
+      "hosts": [
+        "preprod.remote.example.org"
+      ],
+      "mount": "/",
+      "limits": {
+        "cpuMilli": 500,
+        "memoryMi": 384,
+        "oldMi": 256
+      },
+      "options": {
+        "REMOTE_CLUSTER_PROFILE": "qualification",
+        "REMOTE_MESH_ID": "example-mesh",
+        "REMOTE_TENANT_ID": "example-tenant",
+        "REMOTE_UTC_ERROR_BOUND_MS": "100",
+        "REMOTE_OIDC_ISSUER": "https://identity.example.org",
+        "REMOTE_OIDC_CLIENT_ID": "example-broker"
+      },
+      "bindings": {
+        "identity": "node-identity",
+        "session": "broker-session",
+        "database": "broker-store",
+        "audit": "audit-store",
+        "pinned": "node-key",
+        "refresh": "broker-refresh",
+        "oidc": "broker-oidc"
+      }
+    },
+    {
+      "id": "reader",
+      "use": "pages",
+      "mode": "worker",
+      "port": 8081,
+      "hosts": [
+        "preprod.pages.sent-tech.ca",
+        "{uuid}.preprod.pages.sent-tech.ca"
+      ],
+      "mount": "/",
+      "requests": {
+        "cpuMilli": 200,
+        "memoryMi": 384
+      },
+      "limits": {
+        "cpuMilli": 1000,
+        "memoryMi": 1088,
+        "oldMi": 768,
+        "connections": 64,
+        "bufferKiB": 32
+      },
+      "options": {
+        "OIDC_ISSUER": "https://identity.example.org",
+        "PAGES_ARTIFACTS": "on"
+      },
+      "bindings": {
+        "session": "reader-session",
+        "storage": "reader-storage",
+        "database": "reader-store",
+        "admin": "reader-admin",
+        "comments": "reader-comments"
+      }
+    }
+  ],
+  "migrations": [
+    {
+      "id": "broker",
+      "target": "broker-store"
+    }
+  ]
+}
