@@ -18,7 +18,7 @@ export function locate(items: Item[], anchor: ReviewAnchor): Location | undefine
 
 // Join the DS watch stream to portable annotations in the trusted shell.
 // The frame receives only an index in its own snapshot when revealing a pin.
-export function geometrySource(base: CommentLayerFrameSource, port: SelectionPort, frame: HTMLIFrameElement,
+export function geometrySource(base: CommentLayerFrameSource, port: Pick<SelectionPort,'reveal'>, frame: HTMLIFrameElement,
   anchorFor: (handle: number) => ReviewAnchor | undefined) {
   let items: Item[] | undefined;
   let pending = true;

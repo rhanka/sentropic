@@ -388,6 +388,8 @@ async function openCommentsProbe(t: TestContext, options: {
   openThreads?: number;
   shapes?: string[];
   surfaceKey?: string;
+  surfaceKeys?: string[];
+  companion?: 'delayed' | 'missing';
   // Extra delay before the by-resource listing answers, so a test can
   // observe the header while the first listing is still in flight.
   delayThreadsByResourceMs?: number;
@@ -468,7 +470,7 @@ async function openCommentsProbe(t: TestContext, options: {
       return route.fulfill({ json: { records: threads.slice(0, shown).flatMap((thread, index) => [
         { kind: 'annotation-revision', annotationId: thread.annotationId, secondary: [],
           visualAnchors: [{ shapeId: options.shapes?.[index],
-            anchor: { kind: 'ui', resource: resource(), surfaceKey: options.surfaceKey ?? sectionKey(), renderVersion: id } }], hash: `ah${index + 1}` },
+            anchor: { kind: 'ui', resource: resource(), surfaceKey: options.surfaceKeys?.[index] ?? options.surfaceKey ?? sectionKey(), renderVersion: id } }], hash: `ah${index + 1}` },
         { kind: 'thread-structure-revision', threadId: thread.threadId, annotationId: thread.annotationId, hash: `sh${index + 1}` },
       ]), nextCursor: null } });
     }
@@ -512,6 +514,27 @@ async function openCommentsProbe(t: TestContext, options: {
       return options.failAgent === 'abort' ? route.abort() : route.fulfill({ status: 404, body: '' });
     }
     if (options.selection && origin === raw && pathname === '/_reader/selection.js') {
+      if (options.companion === 'missing') return route.abort();
+      if (options.companion === 'delayed') {
+        // Hold the companion's first reply, then the first survey, independently.
+        const script = await selectionScript();
+        script.body = `{
+          const post = MessagePort.prototype.postMessage;
+          MessagePort.prototype.postMessage = function (data) {
+            if (data === '{"type":"ready"}') window.reply = () => post.call(this,data);
+            else post.call(this,data);
+          };
+          const idle = requestIdleCallback;
+          window.requestIdleCallback = (...args) => {
+            window.measurePage = () => idle(...args);
+            return 0;
+          };
+          ${script.body}
+          MessagePort.prototype.postMessage = post;
+          window.requestIdleCallback = idle;
+        }`;
+        return route.fulfill(script);
+      }
       return route.fulfill(await selectionScript());
     }
     if (origin === raw && pathname === '/_reader/agent.js') {
@@ -1766,6 +1789,37 @@ test('saved f94acc539f comments keep their markers on a fresh reader load', asyn
   }
   assert.deepEqual(missing,[]);
 });
+
+for (const companion of ['missing','delayed'] as const) {
+  test('only page and design system pins appear with a '+companion+' selection script', async t => {
+    const {block} = JSON.parse(await readFile(new URL('./fixtures/any-page/f94acc539f.json',import.meta.url),'utf8'));
+    const published = Buffer.from('<!doctype html><head>'+readerAgentTag+'</head>'+block.html+
+      '<h1 data-anchor-id="heading">Report</h1>');
+    const {page} = await openCommentsProbe(t,{anchor:'sel',lifecycle:'open',selection:true,companion,
+      published,openThreads:3,shapes:[block.shape],surfaceKeys:[block.key,
+        encodeAnchor({t:'element',v:id,aid:'heading',sel:':scope'}),encodeAnchor({t:'element',v:id,sel:':scope'})]});
+    const pins = page.locator('button.st-review-pin');
+    const selection = pins.and(page.locator('[aria-label*="Morning observations"]'));
+    await pins.nth(1).waitFor({timeout:1800});
+    assert.equal(await selection.count(),0);
+    assert.equal(await pins.count(),2);
+    if (companion==='missing') {
+      await page.getByRole('button',{name:/^Commentaires, 3/}).click();
+      await page.getByRole('textbox',{name:'Page entière'}).waitFor();
+      assert.equal(await selection.count(),0);
+      assert.equal(await pins.count(),2);
+    } else {
+      const frame = page.frame({url:raw+'/index.html'})!;
+      await frame.evaluate(()=>Reflect.get(window,'reply')());
+      await frame.waitForFunction(()=>Reflect.has(window,'measurePage'));
+      assert.equal(await selection.count(),0);
+      assert.equal(await pins.count(),2);
+      await frame.evaluate(()=>Reflect.get(window,'measurePage')());
+      await selection.waitFor({timeout:1800});
+      assert.equal(await pins.count(),3);
+    }
+  });
+}
 
 test('shared surface keys preserve the distinct geometry of each annotation', async t => {
   const points: Point[] = [[0,0],[1,0],[1,1],[0,1]];
