@@ -18,8 +18,12 @@ subscription entitlement is claimed. The constraints under Terms of use
 continue to apply.
 
 `ClaudeDirectRuntimeClient` sends HTTPS POST requests to
-`https://api.anthropic.com/v1/messages` with a Bearer token, API version
-`2026-10-21` and the mesh user agent. It supports JSON and SSE, function tools,
+`https://api.anthropic.com/v1/messages` with a Bearer token, Anthropic
+[API version `2026-10-21`](https://platform.claude.com/docs/en/api/versioning)
+and the mesh user agent. The [Messages response](https://platform.claude.com/docs/en/api/messages/create)
+identifies the model. The direct catalog uses [pinned model IDs](https://platform.claude.com/docs/en/about-claude/models/model-ids-and-versions)
+from Claude 4.6 onward, including `claude-sonnet-5`. A different returned ID
+is a protocol error. It supports bounded JSON and SSE, function tools,
 usage, cancellation and sanitized failures. It rejects unsupported request
 features before inference. There is no subprocess, key fallback, redirect or
 automatic replay. Tests use an encrypted temporary keyring and fake HTTP

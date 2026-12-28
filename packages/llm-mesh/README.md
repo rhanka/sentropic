@@ -194,15 +194,16 @@ for await (const event of await claude.mesh(account.accountId).stream({
 }
 ```
 
-Each bound mesh supports `generate` and `stream`. Keep one service per grant to
-serialize renewals. Claude refreshes expired grants on acquisition. Re-enroll
-Vibe if its long-lived key expires or is revoked. The direct path sends
+Each bound mesh supports `generate` and `stream`. Calls on the same instance
+share one renewal of an expired Claude grant. If another process renews it,
+the next acquisition reloads the saved grant. A provider HTTP 401 marks the
+account `reauth_required`. Re-enroll after revocation or Vibe key expiry. The direct path sends
 `User-Agent: @sentropic/llm-mesh` and never retries a failed inference.
 
 The optional mesh executable calls the same SDK. Supply a 32-byte key encoded
 as hex or base64 through the named environment variable. For Claude set
-`SENTROPIC_CLAUDE_OAUTH_CLIENT_ID` to the application's public ID. For Vibe
-replace `claude-code` with `mistral-vibe` and omit the client ID.
+`SENTROPIC_CLAUDE_OAUTH_CLIENT_ID` to the application's public ID for all
+three commands. Vibe needs no client ID.
 
 ```sh
 set -- --provider claude-code --owner-scope "$OWNER" --keyring-dir "$KEYRING" --keyring-key-env MESH_KEY
@@ -215,7 +216,48 @@ On enrollment, open the displayed link in a local browser. For Claude,
 return the one-time `code#state` at the hidden prompt within five minutes.
 Vibe polls for consent. Save the returned `accountId`. The probe sends one
 short prompt and prints a receipt without model text. It may renew an expired
-Claude grant, so the keyring must be writable.
+Claude grant, so the keyring must be writable. Direct `list` shows the public ID
+for the selected owner, provider and application. A grant that needs a new
+sign-in also includes `"status":"reauth_required"`.
+
+### Try Vibe from the packed archive
+
+Start in a directory containing one trusted `sentropic-llm-mesh-*.tgz`.
+To build it before publication, run
+`make pack-llm-mesh PACK_DESTINATION=tmp/vibe-try ENV=test-llm-mesh-claude-direct`
+at the repository root and enter `tmp/vibe-try`. Use a private terminal with
+Node.js and tar. Open the displayed URL and approve the request with a
+Vibe-enabled account. The probe uses the account's Vibe quota. This trial
+discards the local key and keyring on exit. It does not revoke the provider grant.
+
+```sh
+(
+  set +x
+  set -eu
+  umask 077
+  trial=$(mktemp -d)
+  trap 'rm -rf -- "$trial"' EXIT
+  tar -xzf ./sentropic-llm-mesh-*.tgz -C "$trial"
+  cli="$trial/package/dist/node/cli/bin.js"
+  OWNER="vibe-trial:$(id -u)"
+  KEYRING="$trial/keyring"
+  MESH_KEY=$(node -p 'require("node:crypto").randomBytes(32).toString("hex")')
+  export MESH_KEY
+  set -- --provider mistral-vibe --owner-scope "$OWNER" --keyring-dir "$KEYRING" --keyring-key-env MESH_KEY
+  ACCOUNT_ID=$(
+    node "$cli" enroll "$@" | node --input-type=module -e '
+      import { createInterface } from "node:readline"
+      for await (const line of createInterface({ input: process.stdin })) {
+        const { authorizationUrl, accountId } = JSON.parse(line)
+        if (authorizationUrl) console.error(authorizationUrl)
+        if (accountId) console.log(accountId)
+      }'
+  )
+  test -n "$ACCOUNT_ID"
+  node "$cli" list "$@"
+  node "$cli" probe "$@" --account "$ACCOUNT_ID"
+)
+```
 
 ## Enrollment & probe CLI (`llm-mesh-enroll`)
 
@@ -223,7 +265,9 @@ The `llm-mesh-enroll` bin enrolls seat-billed device-flow accounts
 (`muse-code` and `codex`, repeatable for N accounts), re-enrolls or creates
 `cloud-code` seats (`--from-agy`, memory-only `--credential-stdin`, or
 `--oauth-paste`), lists accounts read-only, and probes stored `muse-code` or
-`cloud-code` accounts. For `muse-code` and `codex`, `--keyring-key-env` is
+`cloud-code` accounts. It also supports browser enrollment, listing and direct
+HTTP probes for `claude-code` and `mistral-vibe` as shown above.
+For `muse-code`, `codex`, `claude-code` and `mistral-vibe`, `--keyring-key-env` is
 mandatory (32 bytes as 64 hex chars or 44/43-char base64; passphrases
 refused). For `cloud-code`, `--keyring-key-env` is optional when the
 directory uses `.key`; the CLI refuses to create a `.key` next to existing
