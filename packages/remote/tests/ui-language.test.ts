@@ -21,6 +21,10 @@ test('every message has both languages, with the same values', () => {
   }
 });
 
+test('the restart guide uses neutral wording in both languages', () => {
+  for (const text of Object.values(messages['empty.lines'])) assert.doesNotMatch(text, /terminal/i);
+});
+
 test('what a long opening says in French leaves no sign alone at the start of a line', () => {
   for (const key of ['terminal.past', 'terminal.pastSeen'] as const) assert.doesNotMatch(messages[key].fr, / [:;?!%»]/, key);
 });
