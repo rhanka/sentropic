@@ -5,6 +5,7 @@
 // members are rejected. A legitimately unselected job (selected: false, or
 // absent from the expected set with a skipped conclusion) never blocks.
 // Runs only behind root Make targets.
+import { sourceMatrices, sourceName, sourceOutputs, sourceProblems } from './source-matrices.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
@@ -83,6 +84,9 @@ const BLOCKING = new Set(['failed', 'cancelled', 'timed_out', 'stale']);
 // bipartite matching counts slots that cannot share a dependency chain.
 export function capacityDemand(workflow, selectedJobs = null) {
   const jobs = workflow.jobs;
+  const full = sourceMatrices({ global: 'true' });
+  const memberCount = (name, job) => typeof job.strategy?.matrix === 'string'
+    ? full[name].length : job.strategy?.matrix?.include?.length ?? 1;
   const ancestors = new Map();
   const visiting = new Set();
   const visit = name => {
@@ -102,7 +106,7 @@ export function capacityDemand(workflow, selectedJobs = null) {
   };
   const slots = Object.entries(jobs).flatMap(([name, job]) => {
     visit(name);
-    const count = job.strategy?.matrix?.include?.length ?? 1;
+    const count = memberCount(name, job);
     const width = Math.min(count, job.strategy?.['max-parallel'] ?? count);
     if (!Number.isInteger(width) || width < 1) throw new Error(`Invalid capacity width: ${name}`);
     return selectedJobs && !selectedJobs.has(name) ? [] : Array(width).fill(name);
@@ -126,7 +130,7 @@ export function capacityDemand(workflow, selectedJobs = null) {
   for (const [name, job] of Object.entries(jobs)) {
     if (selectedJobs && !selectedJobs.has(name)) continue;
     const group = job.concurrency?.group;
-    const count = job.strategy?.matrix?.include?.length ?? 1;
+    const count = memberCount(name, job);
     if (group?.startsWith('ci-capacity-') || group?.startsWith('capacity-')) {
       if (job.concurrency.queue !== 'max' || job.concurrency['cancel-in-progress'] !== false) {
         throw new Error(`Unsafe capacity queue: ${name}`);
@@ -246,6 +250,18 @@ export function workflowExpected(workflow, context = {}) {
   return Object.entries(jobs).filter(([name]) => !['ci-gate', 'ci-capacity-receipts'].includes(name))
     .flatMap(([name, job]) => {
       const matrix = job.strategy?.matrix;
+      if (sourceOutputs[name] && typeof matrix === 'string') {
+        if (matrix !== '${{ fromJSON(needs.changes.outputs.' + sourceOutputs[name] + ') }}') {
+          throw new Error('Unsupported source matrix: ' + name);
+        }
+        const rows = sourceMatrices(context.changes)[name];
+        const wanted = new Set(rows.map(row => sourceName(name, row)));
+        if (wanted.size !== rows.length || (selection(name) && !wanted.size)) throw Error('Invalid source matrix: ' + name);
+        return sourceMatrices({ global: 'true' })[name].map(row => {
+          const job = sourceName(name, row);
+          return { job, required: true, selected: selection(name) && wanted.has(job) };
+        });
+      }
       if (matrix && (Object.keys(matrix).some((key) => key !== 'include') || !Array.isArray(matrix.include))) {
         throw new Error(`Unsupported workflow matrix: ${name}`);
       }
@@ -368,6 +384,15 @@ export function reconcileRun(manifest, capture, needs = null) {
     verdict.executionIdentity = actual;
   }
   if (needs !== null) {
+    if (manifest.matrices && !needs.changes?.outputs) {
+      verdict.failures.push({ job: 'source-matrices', reason: 'missing changes outputs' });
+    }
+    if (needs.changes?.outputs && Array.isArray(manifest.expected)) {
+      const jobs = [...executed.values()].map(({ job, conclusion }) => ({ name: job, conclusion }));
+      for (const reason of sourceProblems(needs.changes.outputs, manifest, jobs)) {
+        verdict.failures.push({ job: 'source-matrices', reason });
+      }
+    }
     if (!Array.isArray(manifest.gateExpected) || manifest.gateExpected.length === 0) {
       verdict.failures.push({ job: 'manifest', reason: 'missing-gate-expected-set' });
     } else {
@@ -441,11 +466,12 @@ if (process.argv[1] && import.meta.url.endsWith(process.argv[1].split('/').pop()
       const noCapacityMutexes = Object.values(workflow.jobs).every(job => !job.concurrency?.group.startsWith('ci-capacity-'));
       const matrixWidths = { api: workflow.jobs['test-api-unit-integration'].strategy['max-parallel'],
         e2e: workflow.jobs['test-e2e'].strategy['max-parallel'],
-        clusterMesh: workflow.jobs['validate-cluster-mesh'].strategy['max-parallel'] };
+        clusterMesh: workflow.jobs['validate-cluster-mesh'].strategy['max-parallel'],
+        static: sourceMatrices(changes)['api-static'].length };
       const proofs = args.flatMap((arg, i) => arg === '--proof-file' ? [JSON.parse(fs.readFileSync(args[i + 1], 'utf8'))] : []);
       const proof = wallClockProof(proofs, policyDigest(workflow));
-      const shapeValid = independent && noCapacityMutexes && matrixWidths.api === 20 && matrixWidths.e2e === 6
-        && matrixWidths.clusterMesh === 7;
+      const shapeValid = independent && noCapacityMutexes && matrixWidths.api === 27 && matrixWidths.e2e === 6
+        && matrixWidths.clusterMesh === 10 && matrixWidths.static === 4;
       console.log(JSON.stringify({ perRunSlots: demand, observedSlotsLowerBound: OBSERVED_SLOTS_LOWER_BOUND, releaseGroups: 2,
         scenarios, independentValidators: independent, noCapacityMutexes, matrixWidths, shapeValid, wallClockProof: proof,
         source: 'Per-run DAG demand; observed slots = executed peak of run 42393158936; account quota remains to-measure', admitted: null }, null, 2));
@@ -470,7 +496,9 @@ if (process.argv[1] && import.meta.url.endsWith(process.argv[1].split('/').pop()
         && (row.job === job || row.job.startsWith(`${job} (`))) }));
     const dependencies = Object.fromEntries(Object.entries(workflow.jobs).map(([name, job]) =>
       [name, typeof job.needs === 'string' ? [job.needs] : job.needs ?? []]));
-    const manifest = { identity: context.identity, policyDigest: policyDigest(workflow), qualification,
+    const matrices = Object.fromEntries(Object.entries(sourceMatrices(context.changes))
+      .map(([id, include]) => [sourceOutputs[id], { include }]));
+    const manifest = { matrices, identity: context.identity, policyDigest: policyDigest(workflow), qualification,
       expected, gateExpected, dependencies };
     fs.writeFileSync(manifestFile, JSON.stringify(manifest, null, 2));
     process.exit(0);
