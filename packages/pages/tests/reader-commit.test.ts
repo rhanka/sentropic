@@ -11,27 +11,72 @@ test('a confirmed comment is usable without rereading the page and a retry uses 
   });
   const {openReaderComments} = await import('../shell/svelte/src/reader-comments.ts');
   const scope = {tenantId:'tenant',workspaceId:'workspace'};
+  const bodyCodec = {format:'text',codecId:'text',specDigest:'digest',extensions:[] as readonly string[]};
   const ctx = {scope,releaseId:'edition',principal:'reader',resource:{scope,kind:'page',id:'page',namespace:'pages'},
-    attribution:{},bodyCodec:{},canComment:true,lifecycle:true} as CommentsContext;
+    attribution:{},bodyCodec,canComment:true,lifecycle:true} as CommentsContext;
   const client = openReaderComments('page','edition',ctx);
   const originalFetch = globalThis.fetch;
   t.after(()=>{globalThis.fetch=originalFetch;});
   const writes: string[] = [];
   let interrupted = true;
+  let receiptPrincipal = 'reader';
+  let bareReceipt = false;
+  let receiptMutator: ((receipt: Record<string, any>) => void) | null = null;
+  let holdList = false;
+  let listHeld = false;
+  let releaseList: (() => void) | undefined;
+  const gate = new Promise<void>((resolve)=>{releaseList=resolve;});
+  const json = (body: unknown) => Response.json(body);
+  // A minimal valid listing: one seed thread by the reader. It also seeds
+  // the label cache the receipt path needs for the reader's own name.
+  const seedResource = {
+    records: [
+      {kind:'annotation-revision',annotationId:'annotation-1',hash:'annotation-hash',secondary:[],
+        visualAnchors:[{anchor:{kind:'ui',resource:{scope,namespace:'artifacts',kind:'artifact',id:'page'},surfaceKey:'root'}}]},
+      {kind:'thread-structure-revision',threadId:'thread-seed',annotationId:'annotation-1',hash:'structure-hash'},
+    ],
+    nextCursor:null,
+  };
+  const seedComments = {
+    records: [
+      {kind:'comment-revision',commentId:'seed-1',threadId:'thread-seed',parentCommentId:null,
+        body:{text:'Seed',codec:bodyCodec},hash:'seed-hash',
+        provenance:{registration:{principal:'reader',registeredAt:1000}}},
+    ],
+    states:[{author:'reader',createdAt:1000,editedAt:null}],
+    nextCursor:null,
+  };
   globalThis.fetch = async (url,init)=>{
+    const target = String(url);
+    if (init?.method === 'GET') {
+      if (target.includes('/labels')) return json({reader:'Reader One'});
+      if (target.includes('/lifecycle')) return json({records:[],nextCursor:null});
+      if (target.includes('by-resource')) {
+        if (holdList) { holdList = false; listHeld = true; await gate; }
+        return json(seedResource);
+      }
+      return json(seedComments);
+    }
     assert.equal(init?.method,'POST');
     const body = String(init.body);
     const {content} = JSON.parse(body);
     writes.push(body);
-    if (String(url).endsWith('/annotations')) return Response.json({hash:'annotation'});
-    if (String(url).endsWith('/threads')) return Response.json({hash:'structure'});
+    if (target.endsWith('/annotations')) return json({hash:'annotation'});
+    if (target.endsWith('/threads')) return json({hash:'structure'});
+    if (target.includes('/revisions')) return json({hash:'edited'});
     if (interrupted) {
       interrupted=false;
       throw new TypeError('connection lost');
     }
-    return Response.json({...content,scope,kind:'comment-revision',hash:'revision',
-      provenance:{registration:{registeredAt:1000,principal:'reader'}}});
+    if (bareReceipt) return json({hash:'old server'});
+    const receipt: Record<string, any> = {...content,scope,kind:'comment-revision',hash:'revision',
+      link:{sequence:1,previousHash:null},
+      provenance:{registration:{registeredAt:1000,principal:receiptPrincipal}}};
+    receiptMutator?.(receipt);
+    return json(receipt);
   };
+  const seeded = await client.list();
+  assert.deepEqual(seeded.map((entry)=>entry.body),['Seed']);
   const draft = {sectionKey:'root',body:'Start',target:{kind:'artifact' as const,id:'page'},
     reviewAnchor:{kind:'block' as const,context:{version:'edition',theme:'light' as const,width:390,height:844,zoom:1},
       container:{path:'#target',points:[]},elements:[]}};
@@ -55,6 +100,72 @@ test('a confirmed comment is usable without rereading the page and a retry uses 
   }
   assert.equal((await client.reply(row!.threadId,'Last'))?.threadId,row!.threadId);
   assert.equal(writes.length,8+299*3+1);
-  globalThis.fetch = async () => Response.json({hash:'old server'});
+  bareReceipt = true;
   assert.equal(await client.reply(row!.threadId,'Missing receipt'),undefined);
+  bareReceipt = false;
+
+  // A listing that started before a commit must not discard the commit's
+  // pins: the reply stays editable against the receipt hash afterwards.
+  holdList = true;
+  const listing = client.list();
+  for (let i=0; i<200 && !listHeld; i++) await new Promise((resolve)=>setTimeout(resolve,0));
+  assert.ok(listHeld,'listing reached the held read');
+  const raced = await client.reply(row!.threadId,'Raced reply');
+  assert.equal(raced?.body,'Raced reply');
+  releaseList!();
+  await listing;
+  await client.edit(raced!.id,'Raced edit');
+  assert.equal(JSON.parse(writes.at(-1)!).expected.revisionHash,'revision');
+  assert.equal((await client.reply(row!.threadId,'After race'))?.body,'After race');
+
+  // Every receipt field the commit relies on is checked: one mismatch
+  // anywhere and the row comes from the ordinary listing instead.
+  const mismatches: Array<[string, (receipt: Record<string, any>) => void]> = [
+    ['sequence', (receipt) => { receipt.link.sequence = 2; }],
+    ['previous hash', (receipt) => { receipt.link.previousHash = 'earlier'; }],
+    ['numeric hash', (receipt) => { receipt.hash = 42; }],
+    ['codec', (receipt) => { receipt.body = {...receipt.body,codec:{...bodyCodec,format:'other'}}; }],
+  ];
+  for (const [name, mutate] of mismatches) {
+    receiptMutator = mutate;
+    assert.equal(await client.reply(row!.threadId,'Mismatch '+name),undefined,name);
+  }
+  receiptMutator = null;
+});
+
+test('a first comment by an unlabelled reader falls back to the listing for its name', async t=>{
+  const storage = Object.getOwnPropertyDescriptor(globalThis,'localStorage');
+  Object.defineProperty(globalThis,'localStorage',{configurable:true,value:{getItem:()=>null}});
+  t.after(()=>{
+    if(storage) Object.defineProperty(globalThis,'localStorage',storage);
+    else Reflect.deleteProperty(globalThis,'localStorage');
+  });
+  const {openReaderComments} = await import('../shell/svelte/src/reader-comments.ts');
+  const scope = {tenantId:'tenant',workspaceId:'workspace'};
+  const bodyCodec = {format:'text',codecId:'text',specDigest:'digest',extensions:[] as readonly string[]};
+  const ctx = {scope,releaseId:'edition',principal:'newcomer',resource:{scope,kind:'page',id:'page',namespace:'pages'},
+    attribution:{},bodyCodec,canComment:true,lifecycle:true} as CommentsContext;
+  const client = openReaderComments('page','edition',ctx);
+  const originalFetch = globalThis.fetch;
+  t.after(()=>{globalThis.fetch=originalFetch;});
+  const writes: string[] = [];
+  globalThis.fetch = async (url,init)=>{
+    assert.equal(init?.method,'POST');
+    const target = String(url);
+    const {content} = JSON.parse(String(init.body));
+    writes.push(String(init.body));
+    if (target.endsWith('/annotations')) return Response.json({hash:'annotation'});
+    if (target.endsWith('/threads')) return Response.json({hash:'structure'});
+    return Response.json({...content,scope,kind:'comment-revision',hash:'revision',
+      link:{sequence:1,previousHash:null},
+      provenance:{registration:{registeredAt:1000,principal:'newcomer'}}});
+  };
+  const draft = {sectionKey:'root',body:'First',target:{kind:'artifact' as const,id:'page'},
+    reviewAnchor:{kind:'block' as const,context:{version:'edition',theme:'light' as const,width:390,height:844,zoom:1},
+      container:{path:'#target',points:[]},elements:[]}};
+  // The receipt is valid, but this reader has no cached label: showing the
+  // row now would name them as a former participant. The client must fall
+  // back to the listing (which fetches labels) while still committing.
+  assert.equal(await client.create(draft),undefined);
+  assert.equal(writes.length,3, 'the comment was still committed exactly once');
 });
