@@ -10,8 +10,8 @@ export const nonceName = '__Host-artifacts_nonce';
 export const grantName = '__Host-artifacts_grant';
 
 /** A page as served, without the script for its links (reader-links.test.ts), which every page carries once. */
-export function withoutLinkScript(served: string) {
-  const parts = served.split(readerLinkScript(site));
+export function withoutLinkScript(served: string, origin = site) {
+  const parts = served.split(readerLinkScript(origin));
   assert.equal(parts.length, 2);
   return parts.join('');
 }
@@ -21,10 +21,11 @@ type Options = {
   method?: string;
   headers?: OutgoingHttpHeaders;
   body?: string | Uint8Array | Iterable<Uint8Array>;
+  timeoutMs?: number;
 };
 
 export function client(port: number) {
-  return (path: string, { host = new URL(site).host, method = 'GET', headers, body }: Options = {}) =>
+  return (path: string, { host = new URL(site).host, method = 'GET', headers, body, timeoutMs = 5000 }: Options = {}) =>
     new Promise<{ status: number; headers: IncomingHttpHeaders; body: string }>((resolve, reject) => {
       const req = request({ hostname: '127.0.0.1', port, path, method, agent: false, headers: { Host: host, ...headers } }, (res) => {
         res.setEncoding('utf8');
@@ -33,7 +34,7 @@ export function client(port: number) {
         res.on('error', reject);
         res.on('end', () => resolve({ status: res.statusCode!, headers: res.headers, body: data }));
       });
-      req.setTimeout(5000, () => req.destroy(new Error(`Pages HTTP fixture timed out: ${method} ${path.split('?', 1)[0]}`)));
+      req.setTimeout(timeoutMs, () => req.destroy(new Error(`Pages HTTP fixture timed out: ${method} ${path.split('?', 1)[0]}`)));
       req.on('error', reject);
       if (typeof body === 'string' || body instanceof Uint8Array) req.end(body);
       else if (body) {
@@ -87,13 +88,13 @@ export async function publishAndRead(call: Client, session: string, html = testH
 }
 
 export async function readPublishedPage(call: Client, session: string, artifactId: string, {
-  selector = artifactId, channel = 'stable', expectedHtml = testHtml, grantConsent = false, documentStatus = 302,
+  selector = artifactId, channel = 'stable', expectedHtml = testHtml, grantConsent = false, documentStatus = 302, origin = site,
 } = {}) {
-  const siteHeaders = { ...sameOrigin(site), Cookie: session };
+  const siteHeaders = { ...sameOrigin(origin), Cookie: session };
   const post = (path: string, body: object) => call(path, {
     method: 'POST', headers: { ...siteHeaders, 'Content-Type': 'application/json' }, body: JSON.stringify(body),
   });
-  const host = `${selector}.${rawBase}`;
+  const host = `${selector}.${new URL(origin).hostname}`;
   const targetOrigin = `https://${host}`;
   const page = await call(`/p/${selector}`, { headers: { Cookie: session } });
   assert.equal(page.status, 200);
@@ -135,10 +136,10 @@ export async function readPublishedPage(call: Client, session: string, artifactI
   const grant = cookie(active.headers, grantName);
   const raw = await call('/index.html', { host, headers: { Cookie: grant, 'Sec-Fetch-Dest': 'iframe' } });
   assert.equal(raw.status, 200);
-  assert.equal(withoutLinkScript(raw.body), expectedHtml);
+  assert.equal(withoutLinkScript(raw.body, origin), expectedHtml);
   const csp = String(raw.headers['content-security-policy']);
   assert.match(csp, /^sandbox allow-scripts allow-same-origin;/);
-  assert.ok(csp.endsWith(`frame-ancestors ${site}`));
+  assert.ok(csp.endsWith(`frame-ancestors ${origin}`));
   assert.equal(raw.headers['permissions-policy'], 'publickey-credentials-get=(), publickey-credentials-create=()');
   assert.equal((await call('/index.html', { host, headers: { Cookie: grant, 'Sec-Fetch-Dest': 'document' } })).status, documentStatus);
   return { artifactId, releaseId, host, grant, post };

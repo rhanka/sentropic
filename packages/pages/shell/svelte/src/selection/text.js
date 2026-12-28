@@ -1,13 +1,10 @@
-export function blockOf(article,node){
-  while(node && node.parentNode!==article) node=node.parentNode
-  return node?.nodeType===1 ? node : null
-}
+import {caretOf,createRange,nextNode,path,prevent,walkerOf} from './dom.js'
+import {visitBudget} from './blocks.js'
 
-function offset(block,node,index){
-  const range = block.ownerDocument.createRange()
-  range.selectNodeContents(block)
-  range.setEnd(node,index)
-  return range.toString().length
+export function blockOf(article,node){
+  const visit=visitBudget()
+  for(let depth=1;node && node.parentNode!==article;node=node.parentNode) visit(depth++)
+  return node?.nodeType===1 ? node : null
 }
 
 export function selectedText(article){
@@ -16,34 +13,81 @@ export function selectedText(article){
   const range=selection.getRangeAt(0)
   const a=blockOf(article,range.startContainer), b=blockOf(article,range.endContainer)
   if(!a || !b || !range.toString().trim()) return
-  return {block:a.id, last:b.id, quote:range.toString(),
-    start:offset(a,range.startContainer,range.startOffset),end:offset(b,range.endContainer,range.endOffset)}
+  return {quote:range.toString()}
+}
+
+// A publication can consist of a single text node many screens long.
+// Start the word measurements at the stroke, not at byte zero of the page.
+export function* localWords(text,x,y){
+  let base=0
+  if(text.length>2048){
+    const doc=text.ownerDocument
+    const caret=caretOf(doc,x,y)
+    if((caret?.offsetNode ?? caret?.startContainer)!==text) return
+    base=Math.max(0,(caret.offset ?? caret.startOffset)-48)
+  }
+  const sample=text.length>2048 ? text.substringData(base,96) : text.data
+  for(const word of sample.matchAll(/\S+/gu)){
+    word.index+=base
+    yield word
+  }
+}
+
+function caretAt(node,x,y){
+  const document=node.ownerDocument
+  const shadowRoots=[]
+  const visit=visitBudget()
+  for(let root=node.getRootNode();root.host;root=root.host.getRootNode()) visit(shadowRoots.push(root))
+  const caret=caretOf(document,x,y,{shadowRoots})
+  const text=caret?.offsetNode??caret?.startContainer
+  if(text?.nodeType===3) return [text,caret.offset??caret.startOffset]
+}
+
+// On very tall pages Chromium may traverse the document to place a collapsed
+// selection on mouse down. Only create a native selection on an actual drag.
+export function dragSelection(listen){
+  let start
+  listen('pointerdown',event=>{
+    start=undefined
+    if(event.pointerType!=='mouse' || event.button!==0 || event.shiftKey ||
+        document.documentElement.scrollHeight<100000) return
+    prevent(event)
+    start=caretAt(path(event)[0],event.clientX,event.clientY)
+    if(!getSelection().isCollapsed) getSelection().removeAllRanges()
+  })
+  listen('pointercancel',()=>{start=undefined})
+  listen('pointerup',()=>{start=undefined})
+  return event=>{
+    if(!start || !(event.buttons&1)) return
+    const end=caretAt(path(event)[0],event.clientX,event.clientY)
+    if(end && start[0].isConnected) getSelection().setBaseAndExtent(...start,...end)
+  }
 }
 
 // A tap in Text mode starts a real browser selection, adjustable with touch handles.
-export function selectWord(node,event,locale){
+export function selectWord(node,event,segmenter){
   const document=node.ownerDocument
-  const {clientX:x,clientY:y}=event
-  const caret=document.caretPositionFromPoint?.(x,y)??document.caretRangeFromPoint?.(x,y)
-  const text=caret?.offsetNode??caret?.startContainer
-  if(!text || text.nodeType!==3 || !node.contains(text)) return false
-  const offset=caret.offset??caret.startOffset
-  const words=new Intl.Segmenter(locale,{granularity:'word'}).segment(text.data)
-  const word=words.containing(offset)
-  const hit=word?.isWordLike?word:words.containing(offset-1)
-  if(!hit?.isWordLike) return false
-  const range=document.createRange()
-  range.setStart(text,hit.index)
-  range.setEnd(text,hit.index+hit.segment.length)
-  const selection=document.getSelection()
-  selection.removeAllRanges()
-  selection.addRange(range)
-  return true
+  const [text,offset]=caretAt(node,event.clientX,event.clientY) ?? []
+  if(!text || !node.contains(text)) return
+  const base=Math.max(0,offset-1024)
+  const words=segmenter.segment(text.substringData(base,2048))
+  const word=words.containing(offset-base)
+  const hit=word?.isWordLike?word:words.containing(offset-base-1)
+  if(!hit?.isWordLike) return
+  const range=createRange(document)
+  range.setStart(text,base+hit.index)
+  range.setEnd(text,base+hit.index+hit.segment.length)
+  if(event.pointerType!=='mouse'){
+    const selection=document.getSelection()
+    selection.removeAllRanges()
+    selection.addRange(range)
+  }
+  return range
 }
 
 function locate(block,index){
-  const walker=block.ownerDocument.createTreeWalker(block,4)
-  while(walker.nextNode()){
+  const walker=walkerOf(block.ownerDocument,block,4)
+  while(nextNode(walker)){
     const node=walker.currentNode
     if(index<=node.length) return [node,index]
     index-=node.length
@@ -59,7 +103,7 @@ export function textRange(article,anchor,quote){
   if(start<0) return
   const a=locate(first,start), b=locate(last,anchor.end??start+quote.length)
   if(!a || !b) return
-  const range=document.createRange()
+  const range=createRange(document)
   range.setStart(...a)
   range.setEnd(...b)
   if(range.toString()===quote) return range

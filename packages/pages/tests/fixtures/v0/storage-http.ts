@@ -2,12 +2,11 @@ import { once } from 'node:events';
 import { createServer, type RequestListener } from 'node:http';
 import { createServer as createHttpsServer } from 'node:https';
 import type { TestContext } from 'node:test';
-import selfsigned from 'selfsigned';
 import { createFakeS3Fetch, FakeS3Store } from './s3.ts';
 
 export async function startStorage(t: TestContext, store = new FakeS3Store(),
-  keys = { bucket: 'pages', writerKey: 'writer', readerKey: 'reader' }, browserOrigin?: string) {
-  const tls = browserOrigin && await selfsigned.generate([{ name: 'commonName', value: '127.0.0.1' }], {
+  keys = { bucket: 'pages', writerKey: 'writer', readerKey: 'reader' }, browserOrigin?: string, port = 0) {
+  const tls = browserOrigin && await (await import('selfsigned')).default.generate([{ name: 'commonName', value: '127.0.0.1' }], {
     keySize: 2048,
     extensions: [{ name: 'subjectAltName', altNames: [{ type: 7, ip: '127.0.0.1' }] }],
   });
@@ -53,7 +52,7 @@ export async function startStorage(t: TestContext, store = new FakeS3Store(),
       res.writeHead(500).end();
     }
   };
-  const server = (tls ? createHttpsServer({ key: tls.private, cert: tls.cert }, serve) : createServer(serve)).listen(0, '127.0.0.1');
+  const server = (tls ? createHttpsServer({ key: tls.private, cert: tls.cert }, serve) : createServer(serve)).listen(port, '127.0.0.1');
   t.after(() => { server.close(); server.closeAllConnections(); });
   await once(server, 'listening');
   const address = server.address();
