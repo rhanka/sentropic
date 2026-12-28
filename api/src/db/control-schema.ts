@@ -1340,6 +1340,7 @@ export const clusterMeshExecutionSessions = controlSchema.table(
     providerAccountId: text('provider_account_id'),
     providerConversationId: text('provider_conversation_id'),
     status: text('status').notNull().default('pending'),
+    transitionRevision: bigint('transition_revision', { mode: 'bigint' }).notNull().default(0n),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().default(sql`now()`),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().default(sql`now()`),
   },
@@ -1352,6 +1353,7 @@ export const clusterMeshExecutionSessions = controlSchema.table(
     generationIdCheck: check('cluster_mesh_execution_sessions_generation_id_check', sql`char_length(btrim(${table.generationId})) > 0`),
     executionGenerationCheck: check('cluster_mesh_execution_sessions_execution_generation_check', sql`${table.executionGeneration} >= 1`),
     statusCheck: check('cluster_mesh_execution_sessions_status_check', sql`${table.status} IN ('pending', 'active', 'quiescing', 'checkpointed', 'transferring', 'suspended', 'closed')`),
+    transitionRevisionCheck: check('cluster_mesh_execution_sessions_transition_revision_check', sql`${table.transitionRevision} >= 0`),
   }),
 );
 
