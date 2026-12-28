@@ -1,6 +1,7 @@
 # Feature: Comment on published HTML in Pages
 
 ## Pages reader
+- [x] Drop the first hello, delay the real retry acknowledgement until 5.2 seconds and verify the draft opens with no failure banner.
 - [x] Prepare word segmentation when arming the tool and schedule drawing previews separately from pointer release.
 - [x] Avoid collapsing native mouse selections on very tall pages and verify a multi-word drag before the survey.
 - [x] Measure words near the caret in long text nodes and test the last line of a single large paragraph.

@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { chromium } from 'playwright-core';
 import { decodeAnchor, resolveBlockTarget } from '@sentropic/design-system-review-core';
 import { browserOptions } from './fixtures/static-page/browser.ts';
-import { serveReader } from './fixtures/any-page/reader.ts';
+import { raw, serveReader } from './fixtures/any-page/reader.ts';
 import { gestures } from './fixtures/any-page/gestures.ts';
 
 test('an initial pageshow during activation does not replace the pending bridge', async t => {
@@ -25,6 +25,45 @@ test('an initial pageshow during activation does not replace the pending bridge'
   await serveReader(page,'fragment');
   await page.getByRole('button',{name:/^Commentaires, 0/}).waitFor();
   assert.equal(gates,1);
+});
+
+test('the real retry can bind after five seconds without showing a failure', async t=>{
+  const browser = await chromium.launch(await browserOptions(t));
+  t.after(()=>browser.close());
+  const page = await browser.newPage();
+  page.setDefaultTimeout(2500);
+  await page.clock.install();
+  await page.addInitScript(origin=>{
+    if (location.origin!==origin || location.pathname!=='/index.html') return;
+    let attempts=0;
+    window.addEventListener('message',event=>{
+      if (event.data?.kind!=='hello') return;
+      document.body.dataset.attempts=String(++attempts);
+      if (attempts===1) event.stopImmediatePropagation();
+    },true);
+    // Hold the genuine port acknowledgement, leaving its contents intact.
+    const post = MessagePort.prototype.postMessage;
+    MessagePort.prototype.postMessage = function(this:MessagePort,...args:unknown[]) {
+      if (typeof args[0]==='string' && args[0].startsWith('{"type":"ack"')) {
+        document.body.dataset.ack='waiting';
+        setTimeout(()=>Reflect.apply(post,this,args),2200);
+      } else Reflect.apply(post,this,args);
+    };
+  },raw);
+  const store = await serveReader(page,'fragment');
+  const frame = page.frameLocator('iframe.published-page');
+  await frame.locator('body[data-attempts="1"]').waitFor();
+  await page.clock.fastForward(3000);
+  await frame.locator('body[data-attempts="2"][data-ack="waiting"]').waitFor();
+  await page.clock.fastForward(1600);
+  assert.equal(await page.locator('.reader-agent-missing').count(),0);
+  await page.clock.fastForward(750);
+  await gestures(page,'fragment','block',false).open();
+  await page.locator('.review-tools [aria-pressed=true]').waitFor();
+  await frame.locator('p').click();
+  await page.locator('.review-draft textarea').waitFor();
+  assert.equal(await page.locator('.reader-agent-missing').count(),0);
+  assert.equal(store.writes.length,0);
 });
 
 for (const width of [1440,390]) {
