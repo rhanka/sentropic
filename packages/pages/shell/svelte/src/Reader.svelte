@@ -36,14 +36,20 @@
   } = $props();
   let anchorSource = $state.raw<CommentLayerFrameSource | null>(null);
   let agentMissing = $state(false);
+  // A late load resets the notice before the handshake. Keep the page
+  // source and its write access until selection actually becomes ready.
+  let pageOnly = $state(false);
   const agentPresence = createReaderAgentPresence((missing) => {
     agentMissing = missing;
     // A parser-blocking script can prevent load altogether. The shell
     // still has its own grant for reading and posting page comments.
-    if (missing) startComments();
+    if (missing) {
+      pageOnly = true;
+      startComments();
+    }
   });
   // A missing agent prevents picking a place, but the shell can still target the document.
-  const layerSource = $derived(anchorSource ?? (agentMissing && gate ? createUnattachedSource(gate.releaseId) : null));
+  const layerSource = $derived(anchorSource ?? (pageOnly && gate ? createUnattachedSource(gate.releaseId) : null));
   let reviewAccess = $state<{ principal: string; canComment: boolean; canModerate: boolean; lifecycle: boolean }>();
   let comments = $state<ReaderRow[]>([]);
   let commentsClient = $state<ReaderComments>();
@@ -461,6 +467,7 @@
     stopReview?.();
     stopReview = undefined;
     anchorSource = null;
+    pageOnly = false;
     reviewAccess = undefined;
     commentsClient = undefined;
     comments = [];
@@ -958,7 +965,7 @@
         {@const version = gate.releaseId}
         <ReviewCapture bind:this={capture} frame={publishedFrame} origin={targetOrigin} source={layerSource}
           {comments} author={currentUser} canWrite={canWrite && reviewMode === 'review'} {pageId} post={createComment} {panelOpen} bind:activeId
-          {closePanel} {rememberPin} {startLegacyCapture} pageOnly={agentMissing} onReady={agentPresence.noteHandshake}>
+          {closePanel} {rememberPin} {startLegacyCapture} {pageOnly} onReady={() => { pageOnly = false; agentPresence.noteHandshake(); }}>
           {#snippet children(source,overlay)}
             {#snippet reviewedFrame()}
               {@render frame()}

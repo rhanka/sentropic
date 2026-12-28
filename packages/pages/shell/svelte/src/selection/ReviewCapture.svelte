@@ -47,9 +47,10 @@
   const watching = $derived(!!tool || anchors.size > 0);
   const draftItems = $derived(pick?.near && !locate(items,pick.anchor) ? pick.near : items);
   setContext('pages-panel', {
-    get pageOnly() { return pageOnly && canWrite; },
+    get pageOnly() { return pageOnly; },
+    get canWrite() { return canWrite; },
     submitPage: async (body: string) => {
-      if (!pageOnly || !canWrite || !source) throw new Error('Disconnected');
+      if (!canWrite || !source) throw new Error('Disconnected');
       // The element codec resolves :scope without an aid to the publication root.
       const sectionKey = encodeAnchor({ t:'element', sel:':scope', v:source.release });
       await post({ body, sectionKey, target:{ kind:'artifact', id:pageId } });
