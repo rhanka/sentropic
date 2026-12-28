@@ -9,6 +9,12 @@ export const SESSION = '11111111-2222-4333-8444-555555555555';
 export const aiTitle = (aiTitle: string, sessionId = SESSION) =>
   JSON.stringify({ type: 'ai-title', aiTitle, sessionId }) + '\n';
 export const fixtureGrant = createHash('sha256').update('fixture').digest('hex');
+export function agreementWritten(want: string) {
+  const size = lstatSync(want, { throwIfNoEntry: false })?.size;
+  return (size === 64 || size === 65) &&
+    lstatSync(want.slice(0, -'.want'.length) + '.lease', { throwIfNoEntry: false })?.size === 0;
+}
+
 export const fixtureSource = { pid: 4242, procStart: '777', cwd: '/work', sessionId: SESSION,
   transcript: { path: '/synthetic/' + SESSION + '.jsonl', dev: 1, ino: 2, birthtimeNs: '1700000000123456789' } };
 export function liveProof(claude?: FakeClaude) {
