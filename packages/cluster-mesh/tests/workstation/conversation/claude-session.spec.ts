@@ -6,7 +6,7 @@ import * as transcriptFile from '../../../src/workstation/conversation/transcrip
 import { fakeClaude, SESSION } from './fixtures.js';
 import { rewriteStatus, rewrites, statusPath } from './status-rewrite.js';
 
-it.each(rewrites)('rereads a rewritten status row after %s', async kind => {
+it.each([...rewrites, 'shorter row'] as const)('rereads a rewritten status row after %s', async kind => {
   const claude = fakeClaude([]);
   claude.setSession({ name: 'previous longer status row' });
   const prior = await findClaudeSession(claude.pid, claude);
