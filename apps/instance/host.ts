@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { createServer, STATUS_CODES, type IncomingMessage, type Server } from 'node:http';
+import { IncomingMessage, Server, STATUS_CODES, type ServerResponse } from 'node:http';
 import type { Socket } from 'node:net';
 import { getRequestListener } from '@hono/node-server';
 import { matches, type Config, type Slot } from './config.ts';
@@ -36,11 +36,139 @@ function authority(req: IncomingMessage, port: number) {
   return name;
 }
 
+// Match @hono/node-server's discard limits and the largest allowed relay pool.
+const discardBytes = 64 * 1024 * 1024, discardMs = 500, maxDiscards = 96;
+// Borrowed places only need room for the 1 MiB proxy upload and framing.
+const borrowedBytes = 2 * 1024 * 1024, maxUnclaimed = 8;
+
+function discardUpload(req: IncomingMessage, socket: Socket, limit: number) {
+  const close = () => socket.destroy();
+  const deadline = setTimeout(close, discardMs).unref();
+  let bytes = 0;
+  // HTTP parses each read first. A cancelled Fetch reader has no request socket
+  // or end event, and pushing into the destroyed stream pauses the socket.
+  const count = (chunk: Buffer) => {
+    try {
+      if (req.complete || (bytes += chunk.length) >= limit) close();
+      else if (req.destroyed) socket.resume();
+    } catch { close(); }
+  };
+  // Installing a data listener detaches Node's native HTTP resume handler.
+  // Let it restart a paused TCP read before switching to wire byte accounting.
+  const watch = () => {
+    try { socket.on('data', count); } catch { close(); }
+  };
+  socket.once('close', () => {
+    clearTimeout(deadline);
+    socket.off('resume', watch);
+    socket.off('data', count);
+  });
+  if (socket.isPaused()) {
+    socket.once('resume', watch);
+    socket.resume();
+  } else watch();
+  if (req.destroyed) return;
+  // An abandoned Fetch body would pause the request again as soon as its queue filled.
+  req.unpipe();
+  req.removeAllListeners('data');
+  req.removeAllListeners('readable');
+  req.resume();
+}
+
+function closeOnRefusal(req: IncomingMessage, res: ServerResponse) {
+  const writeHead = res.writeHead;
+  res.writeHead = function (...args) {
+    // An echo may still be reading the upload when it sends its first bytes.
+    if (args[0] >= 400 && !req.complete && !this.headersSent) {
+      this.shouldKeepAlive = false;
+      if (this.hasHeader('connection')) this.setHeader('Connection', 'close');
+      // Explicit headers override shouldKeepAlive, including raw pairs from the relay.
+      const headers = args.at(-1);
+      if (Array.isArray(headers)) {
+        const raw = Array.isArray(headers[0]) ? headers.flat() : headers;
+        args[args.length - 1] = raw.map((value, i) =>
+          i % 2 && String(raw[i - 1]).toLowerCase() === 'connection' ? 'close' : value);
+      } else if (headers && typeof headers === 'object') {
+        args[args.length - 1] = Object.fromEntries(Object.entries(headers).map(([key, value]) =>
+          [key, key.toLowerCase() === 'connection' ? 'close' : value]));
+      }
+    }
+    return Reflect.apply(writeHead, this, args);
+  };
+}
+
 export async function serve(config: Config, {
   startMs = 45_000, drainMs = 5000, root = '/run/instance/secrets', assets = '/workspace/host/assets'
 } = {}) {
   const drain = new AbortController();
   const { signal } = drain;
+  const discarding = new Set<Socket>();
+  const unclaimed = new Set<Socket>();
+  const invalid = new Set<Socket>();
+  function releaseDiscard(socket: Socket) {
+    discarding.delete(socket);
+    unclaimed.delete(socket);
+    invalid.delete(socket);
+  }
+  function atCapacity(pool: Set<Socket>, limit: number) {
+    if (pool.size < limit) return false;
+    // A destroyed socket can still be waiting for its close event this turn.
+    for (const socket of pool) if (socket.destroyed) releaseDiscard(socket);
+    return pool.size >= limit;
+  }
+  function protectEarlyReply(req: IncomingMessage, res: ServerResponse) {
+    if (!req.headers['transfer-encoding'] && !(Number(req.headers['content-length']) > 0)) return;
+    closeOnRefusal(req, res);
+    res.prependOnceListener('finish', () => {
+      if (res.statusCode < 400 || req.complete || signal.aborted) return;
+      const socket = res.socket ?? req.socket;
+      if (!socket || socket.destroyed) return;
+      try {
+        // Only defer a close Node has already announced. Leave keep-alive,
+        // shutdown and overflow to Node's own finish listener.
+        const response = res as ServerResponse & { _last?: boolean };
+        if (response._last !== true) return;
+        // A 421 can borrow idle capacity. A 400/404 takes precedence over it
+        // but must in turn yield to a real refusal when the pool fills.
+        const pool = res.statusCode === 421 ? unclaimed :
+          res.statusCode === 400 || res.statusCode === 404 ? invalid : undefined;
+        if (pool === unclaimed && atCapacity(unclaimed, maxUnclaimed)) return;
+        if (atCapacity(discarding, maxDiscards)) {
+          const victim = unclaimed.values().next().value ?? (!pool && invalid.values().next().value);
+          if (pool === unclaimed || !victim) return;
+          victim.destroy();
+          releaseDiscard(victim);
+        }
+        // Node 24 checks _last to call destroySoon after freeing the slot.
+        response._last = false;
+        socket.once('close', () => releaseDiscard(socket));
+        discarding.add(socket);
+        pool?.add(socket);
+        discardUpload(req, socket, pool ? borrowedBytes : discardBytes);
+      } catch {
+        socket.destroy();
+      }
+    });
+  }
+  class PublicRequest extends IncomingMessage {
+    constructor(socket: Socket) {
+      super(socket);
+      // The final upload read can also start a new request. Stop it before
+      // Node answers Expect or a missing Host, ahead of the request event.
+      if (discarding.has(socket)) socket.destroy();
+    }
+  }
+  class PublicServer extends Server {
+    // A clientError listener would also disable Node's default 400/408/431
+    // handling on ordinary requests. Suppress only a second reply during discard.
+    override emit(event: string, ...args: unknown[]) {
+      if (event === 'clientError' && discarding.has(args[1] as Socket)) {
+        (args[1] as Socket).destroy();
+        return true;
+      }
+      return super.emit(event, ...args);
+    }
+  }
   const generationId = randomUUID();
   const deny = async () => { throw Error('missing authority'); };
   const runtime = createClusterMeshRuntime({
@@ -64,6 +192,7 @@ export async function serve(config: Config, {
   }
   async function stop() {
     drain.abort();
+    for (const socket of discarding) socket.destroy();
     const stopped = Array.from(services, ([id, service]) => halt(id, service));
     for (const attempt of attempts) attempt.abort();
     for (const timer of retries) clearTimeout(timer);
@@ -88,7 +217,7 @@ export async function serve(config: Config, {
       context: runtime.context, receipts: runtime.receiptPort
     });
     return {
-      http: getRequestListener(plugin.fetch, { overrideGlobalObjects: false }), upgrade: bridge.handle,
+      http: getRequestListener(plugin.fetch, { overrideGlobalObjects: false, autoCleanupIncoming: false }), upgrade: bridge.handle,
       contractPath: (slot.mount === '/' ? '' : slot.mount) + '/assets/instance-contract.json',
       contract: JSON.stringify({ id: slot.id, contract: slot.entry.contract }),
     };
@@ -230,7 +359,11 @@ export async function serve(config: Config, {
         if (path === handler?.contractPath && !slot.hosts.includes(name)) return 404;
         return handler ?? 503;
       }
-      const server = createServer({ headersTimeout: 10000, requestTimeout: 30000 }, (req, res) => {
+      const server = new PublicServer({
+        IncomingMessage: PublicRequest, headersTimeout: 10000, requestTimeout: 30000
+      }, (req, res) => {
+        if (discarding.has(req.socket)) return;
+        protectEarlyReply(req, res);
         const handler = select(req);
         if (typeof handler === 'number') return res.writeHead(handler, { Connection: 'close' }).end();
         if (req.method === 'GET' && req.url === handler.contractPath) {
@@ -242,6 +375,7 @@ export async function serve(config: Config, {
       });
       server.on('upgrade', (req, socket, head) => {
         socket.on('error', () => socket.destroy());
+        if (discarding.has(req.socket)) return;
         const handler = select(req);
         if (typeof handler === 'number')
           return socket.end(`HTTP/1.1 ${handler} ${STATUS_CODES[handler]}\r\nConnection: close\r\n\r\n`);
