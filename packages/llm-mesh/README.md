@@ -196,9 +196,16 @@ for await (const event of await claude.mesh(account.accountId).stream({
 
 Each bound mesh supports `generate` and `stream`. Calls on the same instance
 share one renewal of an expired Claude grant. If another process renews it,
-the next acquisition reloads the saved grant. A provider HTTP 401 marks the
-account `reauth_required`. Re-enroll after revocation or Vibe key expiry. The direct path sends
-`User-Agent: @sentropic/llm-mesh` and never retries a failed inference.
+the next acquisition reloads the saved grant and preserves requests in flight.
+The direct path sends `User-Agent: @sentropic/llm-mesh` and never retries a
+failed inference.
+
+A Claude Messages HTTP 401 expires the current access token in memory. The
+next call on that instance attempts renewal, even if the local clock still
+shows time left. A successful renewal lets that call proceed. A revoked grant
+(`invalid_grant`) or a lost renewal response requires a new sign-in. Vibe keys
+cannot be renewed, so a Vibe HTTP 401 immediately marks the account
+`reauth_required`. A late 401 for an old token leaves its replacement intact.
 
 The optional mesh executable calls the same SDK. Supply a 32-byte key encoded
 as hex or base64 through the named environment variable. For Claude set
@@ -237,6 +244,8 @@ discards the local key and keyring on exit. It does not revoke the provider gran
   umask 077
   trial=$(mktemp -d)
   trap 'rm -rf -- "$trial"' EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
   tar -xzf ./sentropic-llm-mesh-*.tgz -C "$trial"
   cli="$trial/package/dist/node/cli/bin.js"
   OWNER="vibe-trial:$(id -u)"
