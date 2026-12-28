@@ -7,6 +7,72 @@ export const fields = (value: unknown): Fields =>
 export const string = (value: unknown): string => typeof value === 'string' ? value : '';
 
 export type Line = Pick<TranscriptLine, 'text' | 'oversized' | 'bytes' | 'start'>;
+export type PickerCommand = 'model' | 'effort';
+type PickerSource = {
+  type: 'user' | 'system'; uuid: string; parent: string | null; prompt: string; start: number;
+};
+export type PickerRow = PickerSource & ({ command: PickerCommand } | { stdout: string; commandRun?: PickerCommand });
+const barePicker = /^<command-name>\/(model|effort)<\/command-name>\n {12}<command-message>\1<\/command-message>\n {12}<command-args><\/command-args>$/;
+const pickerOutput = /^<local-command-stdout>([^\r\n<>]{1,240})<\/local-command-stdout>$/;
+const pickerCaveat = "<local-command-caveat>The command below was run directly in Claude Code, not sent to you as a request, and its output goes straight to the user. It's recorded here as context for later messages.</local-command-caveat>";
+
+function nativePicker(record: Fields, start: number): PickerRow | null {
+  if (record.version !== '2.1.358' || record.entrypoint !== 'cli' || record.isMeta ||
+      record.isCompactSummary || record.isVisibleInTranscriptOnly || record.sourceToolAssistantUUID ||
+      record.isSidechain !== false || record.agentId || !string(record.uuid) ||
+      record.parentUuid !== null && !string(record.parentUuid)) return null;
+  const { type } = record;
+  const message = fields(record.message);
+  let content: string;
+  if (type === 'user' && record.rowSource === 'local' && message.role === 'user' && string(record.promptId)) {
+    content = string(message.content);
+  } else if (type === 'system' && record.subtype === 'local_command' && record.isMeta === false) {
+    content = string(record.content);
+  } else return null;
+  const source: PickerSource = { type, uuid: string(record.uuid), parent: string(record.parentUuid) || null,
+    prompt: string(record.promptId), start };
+  const command = barePicker.exec(content)?.[1] as PickerCommand | undefined;
+  if (command && record.commandRun === undefined) return { ...source, command };
+  const stdout = pickerOutput.exec(content)?.[1];
+  if (!stdout) return null;
+  if (type === 'user' && record.commandRun === undefined) return { ...source, stdout };
+  const run = fields(record.commandRun);
+  if (type === 'system' && (run.command === 'model' || run.command === 'effort') &&
+      run.args === '' && Object.keys(run).length === 2) return { ...source, stdout, commandRun: run.command };
+  return null;
+}
+
+export function pickerRow(line: Line, session: string, cwd: string): PickerRow | null {
+  if (line.oversized || line.bytes > 8192) return null;
+  try {
+    const record = fields(JSON.parse(line.text));
+    return record.sessionId === session && record.cwd === cwd ? nativePicker(record, line.start) : null;
+  } catch { return null; }
+}
+
+/** The native harness wraps user-form local commands in a caveat and file-history marker. */
+export function pickerContext(line: Line, session: string, cwd: string) {
+  if (line.oversized || line.bytes > 8192) return null;
+  try {
+    const row = fields(JSON.parse(line.text));
+    if (row.type === 'file-history-snapshot' && Object.keys(row).length === 4) {
+      const snapshot = fields(row.snapshot);
+      const id = string(row.messageId);
+      if (id && row.isSnapshotUpdate === false && snapshot.messageId === id &&
+          Number.isFinite(Date.parse(string(snapshot.timestamp))) && snapshot.trackedFileBackups &&
+          typeof snapshot.trackedFileBackups === 'object') return { snapshot: id } as const;
+    }
+    const message = fields(row.message);
+    if (row.type === 'user' && row.sessionId === session && row.cwd === cwd && row.isMeta === true &&
+        row.isSidechain === false && !row.agentId && row.version === '2.1.358' && row.entrypoint === 'cli' &&
+        row.rowSource === 'harness' && string(row.uuid) && string(row.promptId) &&
+        message.role === 'user' && message.content === pickerCaveat) {
+      return { parent: string(row.uuid), prompt: string(row.promptId) } as const;
+    }
+    return null;
+  } catch { return null; }
+}
+
 export function parseRecord(line: Line, session: string, cwd?: string, onMeta?: (marker: Fields) => void): Fields | null {
   if (line.oversized) return null;
   let record: Fields;
@@ -24,6 +90,8 @@ export function parseRecord(line: Line, session: string, cwd?: string, onMeta?: 
   if (record.type !== 'user' && record.type !== 'assistant') return null;
   const { role, model, content } = fields(record.message);
   if (role !== record.type) return null;
+  if (record.type === 'user' && typeof content === 'string' && barePicker.test(content) &&
+      nativePicker(record, line.start)) return null;
   if (role === 'assistant' && model === '<synthetic>') {
     const text = Array.isArray(content) && content.every(block => fields(block).type === 'text')
       ? content.map(block => string(fields(block).text)).join('') : content;
