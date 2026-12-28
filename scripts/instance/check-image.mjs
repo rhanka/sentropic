@@ -10,7 +10,8 @@ const root = '/workspace/host';
 const main = root + '/main.mjs';
 let bytes = 0;
 let gzip = 0;
-for (const name of readdirSync(root)) {
+for (const name of readdirSync(root, { recursive: true })) {
+  if (name === 'assets' || name.startsWith('assets/') || ['lib', 'lib/src', 'lib/src/chunks'].includes(name)) continue;
   assert.match(name, /\.mjs$/);
   const code = readFileSync(root + '/' + name);
   assert.doesNotMatch(code.toString(), /registerHooks/);
@@ -26,8 +27,13 @@ function refuses(args, message) {
   assert.equal(result.stderr.trim(), message);
   assert.equal(result.stdout, '');
 }
-const usage = 'usage: serve --config <file>';
+const usage = 'usage: serve --config <file> | worker --config <file> --slot <id>';
+for (const file of ['pages/agent.js', 'pages/shell.js', 'pages/0001_ledger.sql', 'storage/postgres/manifest.json',
+  'remote/ui/index.html', 'remote/ui/auth/step-up/done.html', 'remote/step-up-schema.sql'])
+  assert.ok(readFileSync(root + '/assets/' + file).length);
 refuses([], usage);
+refuses(['worker', '--config', 'package.json'], usage);
+refuses(['worker', '--config', '/missing-config', '--slot', 'reader'], 'cannot read config');
 refuses(['migrate', '--config', 'package.json'], usage);
 refuses(['serve', '--config', '/missing-config'], 'cannot read config');
 refuses(['serve', '--config', main], 'invalid JSON');
