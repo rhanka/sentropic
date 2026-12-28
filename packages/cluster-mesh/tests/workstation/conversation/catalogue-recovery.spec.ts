@@ -362,6 +362,23 @@ it('retries a stable refusal after a minute and reads grants again', async () =>
   expect(broker.of('cat.snapshot.end')[2]!.totalRows).toBe(0);
 });
 
+it('sends a list made to fit by withdrawal without waiting for the retry minute', async () => {
+  const { broker, sid, where, starts, fail, recover } = await watched();
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    fail();
+    expect(clearShareOptIn(sid, where).ok).toBe(true);
+    // The refused list itself is unchanged, but with its only row withdrawn
+    // the filtered list is empty and fits, so the watch restarts at once
+    // instead of waiting for the retry timer (not advanced here).
+    recover(1);
+    expect(starts).toHaveBeenCalledTimes(2);
+    expect(broker.of('err')).toHaveLength(1);
+  } finally { vi.useRealTimers(); }
+  await until(() => broker.of('cat.snapshot.end').length === 3);
+  expect(broker.of('cat.snapshot.end')[2]!.totalRows).toBe(0);
+});
+
 it('reports each changed refusal once and cancels its retry on watch stop', async () => {
   const { broker, fail, recover, contract, starts, onAudit } = await watched();
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });

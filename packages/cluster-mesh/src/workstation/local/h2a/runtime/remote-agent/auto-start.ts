@@ -11,6 +11,7 @@ import { verifyAutomaticShares } from "./resume-shares.js";
 import { readShareAllowlist } from "./share-allowlist.js";
 import { createChronyClockSampler, type QualifiedClockSampler } from "./qualified-native-clock.js";
 import { runnerMayBeRunning } from "./runner-control.js";
+import { outdatedAgent, outdatedAgentMessage } from "./runner-lock.js";
 import { defaultIsInteractive } from "./service.js";
 import { writeLinkStatusFile } from "./trunk-client.js";
 import { pairingScope, type RemoteUpRunnerOptions } from "./up-runner.js";
@@ -26,6 +27,8 @@ interface EnableOptions {
 /** The host passes its explicit store addresses and chosen cluster, never a set of connection overrides. */
 export async function enableRemoteAutoStart({ root, configDir, clusterId, confirm, env }: EnableOptions): Promise<string> {
   if (!defaultIsInteractive() || confirm !== "autostart") throw new LocalRefusal("remote-terminal-required");
+  const outdated = outdatedAgent({ configDir, env });
+  if (outdated) throw new Error(outdatedAgentMessage("autostart", outdated));
   const uid = userId();
   const { controlSocket } = localServicePaths(env, uid);
   const choice = { root, configDir, clusterId };

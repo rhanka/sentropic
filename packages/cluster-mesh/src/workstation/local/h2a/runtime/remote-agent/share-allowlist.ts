@@ -48,6 +48,7 @@ import {
   REMOTE_CONTROL_DISABLED_REASON,
   REMOTE_CONTROL_OFF_ENV
 } from "./flag.js";
+import { outdatedAgent } from "./runner-lock.js";
 import { isCanonicalCatalogueSid, nativeCatalogueSid } from "./wire-ids.js";
 
 export const SHARE_MODE_OPT_IN = "opt-in" as const;
@@ -128,13 +129,14 @@ export type ShareOptInResult =
         | "invalid-session"
         | "excluded"
         | "exclusion-state-unavailable"
+        | "agent-outdated"
         | "share-allowlist-unavailable";
       readonly message: string;
     };
 
 export type ShareOptOutResult =
   | { readonly ok: true; readonly sessionId: string; readonly removed: boolean; readonly entries: readonly StoredShareOptInEntry[] }
-  | { readonly ok: false; readonly reason: "invalid-session" | "share-allowlist-unavailable" | "deny-unconfirmed"; readonly message: string };
+  | { readonly ok: false; readonly reason: "invalid-session" | "share-allowlist-unavailable" | "deny-unconfirmed" | "agent-outdated"; readonly message: string };
 
 export type ShareRevokeAllResult =
   | { readonly ok: true; readonly revoked: number; readonly entries: readonly StoredShareOptInEntry[] }
@@ -395,6 +397,13 @@ export function withShareGateDecision(
     hostGeneration: input.hostGeneration,
     incarnation: input.incarnation
   };
+  // A withdrawal is one rename: an unlocked read that no longer finds the
+  // sid already decides, without taking the lock (and its disk flushes).
+  // Anything else still takes the lock below and re-reads under it.
+  const beforeLock = readShareAllowlistUnlocked(filePath);
+  if (beforeLock.ok && !beforeLock.file.entries.some(e => e.sid === triple.sid)) {
+    return { allowed: false, reason: "excluded" };
+  }
   try {
     ensurePrivateDir(dir);
     return withLockSync(lockPath, (): ShareGateDecision => {
@@ -537,6 +546,15 @@ function preflight(
   };
 }
 
+/**
+ * Second check under the write lock (SPEC §2.3): an older agent appeared
+ * after the caller's own check. `revokeAllShareOptIns` is deliberately not
+ * guarded — `down`/`kill` must end with nothing shared.
+ */
+function agentOutdatedMessage(): string {
+  return "agent-outdated: the running Remote agent is an older version and cannot read the share list this command writes; nothing was changed";
+}
+
 function unavailable(err: unknown): string {
   return err instanceof LockTimeoutError
     ? "share-allowlist-unavailable: lock timeout on remote-control state"
@@ -579,6 +597,9 @@ export function setShareOptIn(
   try {
     ensurePrivateDir(pre.dir);
     return withLockSync(pre.lockPath, (): ShareOptInResult => {
+      if (outdatedAgent(input)) {
+        return { ok: false, reason: "agent-outdated", message: agentOutdatedMessage() };
+      }
       const exclusions = readExclusions(input);
       if (!exclusions.ok) {
         return { ok: false, reason: "exclusion-state-unavailable", message: exclusions.message };
@@ -646,6 +667,9 @@ export function clearShareOptIn(target: string, options: ShareAllowlistOptions):
     ensurePrivateDir(pre.dir);
     let confirmed = false;
     const result = withLockSync(pre.lockPath, (): ShareOptOutResult => {
+      if (outdatedAgent(options)) {
+        return { ok: false, reason: "agent-outdated", message: agentOutdatedMessage() };
+      }
       const current = readShareAllowlistUnlocked(pre.filePath);
       if (!current.ok) return current;
       // An off queued on the old ID must close the actual channel if a move won the lock.
@@ -692,6 +716,7 @@ export function bindResumedShares(input: ShareAllowlistOptions & {
   const dir = resolveExclusionsDir(input);
   try {
     return withLockSync(join(dir, ".exclusions.lock"), () => {
+      if (outdatedAgent(input)) return UNCHECKED_SHARES;
       const grants = readShareAllowlist(input);
       const exclusions = readExclusions(input);
       if (!grants.ok || !exclusions.ok || shareStoreStamp(input) !== input.stamp || !input.current()) return UNCHECKED_SHARES;
@@ -796,5 +821,38 @@ export function revokeAllShareOptIns(
     return { ok: false, reason: "deny-unconfirmed", message: WITHDRAWAL_PENDING };
   } catch (err) {
     return withdrawalFailure(err, published);
+  }
+}
+
+export type ShareEmptyForOlderAgentResult =
+  | { readonly ok: true; readonly revoked: number }
+  | { readonly ok: false; readonly revoked: number; readonly reason: "share-allowlist-unavailable" | "deny-unconfirmed"; readonly message: string };
+
+/**
+ * Empty the share list in the one form an older agent reads: a literal
+ * version 1 with no entries and no other field.
+ */
+export function emptyShareAllowlistForOlderAgent(options: ShareAllowlistOptions): ShareEmptyForOlderAgentResult {
+  const dir = resolveExclusionsDir(options);
+  const filePath = resolveShareAllowlistFilePath(options);
+  const lockPath = join(dir, ".exclusions.lock");
+  let published = false;
+  let revoked = 0;
+  try {
+    ensurePrivateDir(dir);
+    let confirmed = false;
+    const result = withLockSync(lockPath, (): ShareEmptyForOlderAgentResult => {
+      const current = readShareAllowlistUnlocked(filePath);
+      if (!current.ok) return { ...current, revoked: 0 };
+      revoked = current.file.entries.length;
+      confirmed = atomicWriteJson0600(dir, filePath, { version: 1, entries: [] }, () => { published = true; });
+      return { ok: true, revoked };
+    });
+    if (!result.ok) return result;
+    if (confirmed || drainHandoffs(dir)) return result;
+    return { ok: false, revoked, reason: "deny-unconfirmed", message: WITHDRAWAL_PENDING };
+  } catch (err) {
+    const failure = withdrawalFailure(err, published);
+    return failure.ok ? { ok: true, revoked } : { ...failure, revoked };
   }
 }

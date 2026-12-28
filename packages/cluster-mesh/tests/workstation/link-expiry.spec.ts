@@ -196,6 +196,35 @@ it('rejects a delayed summary and permission check from the previous catalogue w
   expect(sent).toEqual([]);
 });
 
+it('keeps the kept catalogue rows after one unreadable share read', async () => {
+  let shares: readonly string[] | null = ['s-a', 's-b'];
+  const catalogue = createEmptyCatalogueSource();
+  const watches: Parameters<typeof catalogue.startWatch>[] = [];
+  catalogue.startWatch = (...args) => { watches.push(args); };
+  catalogue.currentShareSids = () => shares;
+  const { send, sent } = await rollingLink({ catalogue });
+  send('credit', { ch: 1, receivedThroughSeq: 0, receivedThroughBytes: 0, sendLimitSeq: 8, sendLimitBytes: 4096 });
+  send('watch.start', { ch: 1 });
+  const emit = watches[0]![0];
+  const projection = {
+    rows: [
+      { sessionId: 's-a', state: 'running', hostKind: 'native' as const, operable: true },
+      { sessionId: 's-b', state: 'running', hostKind: 'native' as const, operable: true },
+    ],
+    truncatedRows: 0,
+  };
+  emit(projection);
+  expect(sent).toEqual(['cat.snapshot.part', 'cat.snapshot.end']);
+  // One failed read sends the empty list, but must not empty the kept rows.
+  shares = null;
+  emit(projection);
+  expect(sent.at(-1)).toBe('cat.delta');
+  shares = ['s-a', 's-b'];
+  // A gained credit re-pumps the kept rows without any row changing.
+  send('credit', { ch: 1, receivedThroughSeq: 0, receivedThroughBytes: 0, sendLimitSeq: 8, sendLimitBytes: 4097 });
+  expect(sent.filter(t => t === 'cat.delta')).toHaveLength(2);
+});
+
 it('ends watches when the scan starts, even if the boot clock returns before the queued kill', async () => {
   const stopWatch = vi.fn();
   const onClose = vi.fn();

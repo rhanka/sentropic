@@ -23,6 +23,7 @@ import { dirname, join } from "node:path";
 import { ensureDurableDirectory, replaceDurably } from "../identity/durable.js";
 import {
   clearShareOptIn,
+  emptyShareAllowlistForOlderAgent,
   revokeAllShareOptIns,
   type ShareAllowlistOptions,
   type ShareRevokeAllResult
@@ -313,7 +314,7 @@ export type ShareRevocationResult =
     }
   | {
       readonly ok: false;
-      readonly reason: "invalid-session" | "share-allowlist-unavailable" | "deny-unconfirmed";
+      readonly reason: "invalid-session" | "share-allowlist-unavailable" | "deny-unconfirmed" | "agent-outdated";
       readonly message: string;
     };
 
@@ -345,6 +346,60 @@ export function revokeAllSessionShares(options: RevokeSessionShareOptions): Shar
     typeShareRevocationSignal({ seq, at: seq, scope: options.scope ?? "default", all: true })
   );
   return result;
+}
+
+export type ShareOlderAgentStopResult =
+  | {
+      readonly ok: true;
+      readonly revoked: number;
+      readonly acked: boolean;
+      readonly ackWaitMs: number;
+      readonly signalPath: string;
+      readonly stepFailed: boolean;
+    }
+  | {
+      readonly ok: false;
+      readonly reason: "share-allowlist-unavailable" | "deny-unconfirmed";
+      readonly message: string;
+    };
+
+export async function stopAllSharesForOlderAgent(
+  options: RevokeSessionShareOptions
+): Promise<ShareOlderAgentStopResult> {
+  const sleep = options.sleep ?? defaultSleep;
+  const scope = options.scope ?? "default";
+  const signalPath = resolveShareRevocationSignalPath({ root: options.root });
+  const emptied = emptyShareAllowlistForOlderAgent(options);
+  if (!emptied.ok && emptied.reason !== "deny-unconfirmed") return emptied;
+  const stepFailed = !emptied.ok;
+  const seq = Date.now();
+  const signalled = writeRevocationRecord(
+    signalPath,
+    typeShareRevocationSignal({ seq, at: seq, scope, all: true })
+  );
+  if (!signalled) {
+    return { ok: true, revoked: emptied.revoked, acked: false, ackWaitMs: 0, signalPath, stepFailed: true };
+  }
+  const ackPath = resolveShareRevocationAckPath({ root: options.root, scope });
+  const startedAt = Date.now();
+  const deadline = startedAt + (options.ackTimeoutMs ?? SHARE_REVOCATION_ACK_TIMEOUT_MS);
+  const pollMs = options.pollMs ?? SHARE_REVOCATION_POLL_INTERVAL_MS;
+  for (;;) {
+    const ack = readJsonFile<ShareRevocationAck>(ackPath);
+    if (
+      ack !== null &&
+      ack.t === "revoked" &&
+      ack.sys === "ack" &&
+      ack.seq === seq &&
+      ack.all === true &&
+      ack.sid === undefined
+    ) {
+      return { ok: true, revoked: emptied.revoked, acked: true, ackWaitMs: Date.now() - startedAt, signalPath, stepFailed };
+    }
+    if (Date.now() >= deadline) break;
+    await sleep(pollMs);
+  }
+  return { ok: true, revoked: emptied.revoked, acked: false, ackWaitMs: Date.now() - startedAt, signalPath, stepFailed };
 }
 
 /**

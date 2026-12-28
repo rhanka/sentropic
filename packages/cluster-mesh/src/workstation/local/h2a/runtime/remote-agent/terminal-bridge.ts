@@ -186,6 +186,12 @@ export interface TerminalBridge extends TrunkTerminalConsumer {
    * caller; nothing else may close channels behind the bridge's back.
    */
   revokeLocal(sid: string, current?: StoredShareOptInEntry): readonly number[];
+  /**
+   * Recheck every open channel now and close the refused ones with their
+   * notice (`err` plus `term.close`). The trunk client calls this before
+   * cutting its own link on a disabled stop, so the notice still leaves.
+   */
+  closeWithdrawnChannels(): void;
   /** The channels currently open for `sid`, for the closure record. */
   openChannels(sid: string): readonly number[];
   /** Includes readers parked during a socket change. */
@@ -1202,6 +1208,14 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
       conversation?.withdraw(sid, current &&
         captureShareIdentity({ sid, generation: current.hostGeneration, incarnation: current.incarnation }, current.shareRevision));
       return closed;
+    },
+
+    closeWithdrawnChannels(): void {
+      for (const chState of [...channels.values()]) {
+        if (chState.closed || !chState.openedSent) continue;
+        const shareRes = catalogue.withShareAllowed(chState.sid, () => {}, shareFrame(chState.open));
+        if (!shareRes.allowed) abortChannelWithErr(chState, shareRes.reason, false, true);
+      }
     },
 
     openChannels(sid: string): readonly number[] {

@@ -1,5 +1,5 @@
 import { HISTORY_CONSENT } from '../../src/workstation/conversation/consent.js';
-import { existsSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { inputLogFilePath } from '../../src/workstation/local/h2a/runtime/remote-agent/terminal-input-log.js';
 import { setRemoteControlKillFlag } from '../../src/workstation/local/h2a/runtime/remote-agent/service.js';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -10,6 +10,24 @@ import { createCatalogueProjector as link, type RemoteNativeInventory } from '..
 import { createCatalogueProjector as local } from '../../src/workstation/local/h2a/runtime/remote-agent/catalogue-watch.js';
 import { holdControl } from './fixtures/held-control.js';
 import { createRemoteAgentSandbox } from './fixtures/remote-agent-sandbox.js';
+
+// The key-log flush is identified by the file being synced, so a withdrawal
+// can land inside that flush and nowhere else.
+const disk = vi.hoisted(() => ({ hook: null as null | (() => void), lastOpen: '' }));
+vi.mock('node:fs', async original => {
+  const fs = await original<typeof import('node:fs')>();
+  return {
+    ...fs,
+    openSync(path: string, ...rest: unknown[]) {
+      disk.lastOpen = path;
+      return (fs.openSync as (p: string, ...r: unknown[]) => number)(path, ...rest);
+    },
+    fsyncSync(fd: number) {
+      if (disk.lastOpen.endsWith('.jsonl')) disk.hook?.();
+      return fs.fsyncSync(fd);
+    }
+  };
+});
 
 const native = { id: 'demo', generation: 'g1', incarnation: 'i1', status: 'running', socketPath: '/demo' } as const;
 const sid = nativeCatalogueSid(native.id);
@@ -24,7 +42,7 @@ function presence() {
     launchContext: { cwd: '/example', command: 'test', nativePty: { session: native.id } } } as const;
 }
 
-afterEach(() => { vi.useRealTimers(); });
+afterEach(() => { disk.hook = null; vi.useRealTimers(); });
 
 // The automatic start confirms every share again. It must keep the same list behaviour.
 const automatic: typeof local = options => local({ ...options, automatic: { selected: () => true, withheld: () => {} } });
@@ -86,6 +104,25 @@ describe.each([['link', link], ['local', local], ['automatic', automatic]] as co
     await advance(10_000);
     expect(port.write).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ epoch: 1 }), 'a');
     expect(held()).toBe(1);
+  });
+
+  it('refuses a key withdrawn during its log flush instead of typing it', async () => {
+    const { box, bridge, port, key, sendControl } = await controlling();
+    disk.hook = () => {
+      disk.hook = null;
+      const path = resolveShareAllowlistFilePath(box);
+      const data = JSON.parse(readFileSync(path, 'utf8')) as { entries: unknown[] };
+      const tmp = `${path}.withdraw.tmp`;
+      writeFileSync(tmp, JSON.stringify({ ...data, entries: [] }));
+      renameSync(tmp, path);
+    };
+    bridge.onRecord!(2, key);
+    await advance(0);
+    await advance(0);
+    expect(port.write).not.toHaveBeenCalled();
+    expect(sendControl).toHaveBeenCalledWith(expect.objectContaining({
+      t: 'term.in.ack', result: 'refused', reason: 'excluded'
+    }));
   });
 
   it.each([
@@ -434,5 +471,31 @@ describe.each([['link', link], ['local', local], ['automatic', automatic]] as co
       expect((await watch.resolveOpen(sid)).ok).toBe(false);
       expect(read).toHaveBeenCalledTimes(1);
     }
+  });
+});
+
+describe('local projector coalesced withdrawal', () => {
+  it('does not emit a withdrawn row when the coalesce timer fires', async () => {
+    const box = createRemoteAgentSandbox();
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    const presences: ReturnType<typeof presence>[] = [];
+    const watch = local({ ...box, readPresences: () => presences, readNativeInventory: async () => good });
+    onTestFinished(() => { watch.stopWatch(); box.dispose(); });
+    const grant = setShareOptIn({ ...box, sid, hostGeneration: 'g1', incarnation: 'i1' });
+    if (!grant.ok) throw new Error(grant.message);
+    const emit = vi.fn();
+    watch.startWatch(emit);
+    await advance(0);
+    expect(watch.getProjection()?.rows).toContainEqual(expect.objectContaining({ sessionId: sid, operable: true }));
+    const emitted = emit.mock.calls.length;
+    presences.push(presence());
+    await advance(2_000);
+    expect(emit.mock.calls.length).toBe(emitted);
+    expect(clearShareOptIn(sid, box).ok).toBe(true);
+    await advance(250);
+    for (const [projection] of emit.mock.calls.slice(emitted)) {
+      expect(projection.rows).not.toContainEqual(expect.objectContaining({ sessionId: sid }));
+    }
+    expect(watch.getProjection()?.rows ?? []).not.toContainEqual(expect.objectContaining({ sessionId: sid }));
   });
 });

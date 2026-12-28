@@ -388,13 +388,27 @@ export function createStaticTrunkContractProvider(
     if (request.mode === "snapshot") {
       const cursor = (request.cursor ?? null) as Cursor | null;
       if (cursor?.phase === "done") return null;
-      const wireRows = [...(cursor?.wireRows ?? request.rows.map(toWireRow))];
+      let wireRows = [...(cursor?.wireRows ?? request.rows.map(toWireRow))];
       if (cursor?.pages === undefined) {
         assertUniqueWireSid(wireRows);
         wireRows.sort(compareWireSid);
       }
-      const pages = cursor?.pages ?? buildSnapshotPages(wireRows, nodeId, request.snapId);
+      let pages = cursor?.pages ?? buildSnapshotPages(wireRows, nodeId, request.snapId);
       const partIndex = cursor?.partIndex ?? 0;
+      if (request.excludeSids !== undefined && request.excludeSids.length > 0) {
+        // Parts already sent keep their rows (they cannot be recalled);
+        // the parts still to send drop excluded rows, and the end then
+        // completes the snapshot the site actually staged. A shortened
+        // capped list reports complete, as the site refuses a truncated
+        // end whose rows no longer fill the cap.
+        const excluded = new Set(request.excludeSids);
+        const sentRows = pages.slice(0, partIndex).flat();
+        const unsentRows = pages.slice(partIndex).flat();
+        const remainingRows = unsentRows.filter(row => !excluded.has(String(row["sid"] ?? "")));
+        pages = [...pages.slice(0, partIndex), ...buildSnapshotPages(remainingRows, nodeId, request.snapId)];
+        wireRows = [...sentRows, ...remainingRows];
+      }
+      const endTruncatedRows = wireRows.length < request.rows.length ? 0 : request.truncatedRows;
 
       const record: CatalogueSnapshotPart | CatalogueSnapshotEnd =
         partIndex < pages.length
@@ -419,7 +433,7 @@ export function createStaticTrunkContractProvider(
               snapId: request.snapId,
               partCount: pages.length,
               totalRows: wireRows.length,
-              truncatedRows: request.truncatedRows
+              truncatedRows: endTruncatedRows
             };
       const encodedBytes = measureJcsBytes(record);
       if (encodedBytes > maxCatalogueRecordBytes) {
@@ -445,9 +459,13 @@ export function createStaticTrunkContractProvider(
     // CATALOGUE_DELTA_MAX_ENTRIES entries and the catalogue bound per record.
     const cursor = (request.cursor ?? null) as Cursor | null;
     const removesLeft = cursor ? [...(cursor.removesLeft ?? [])] : [...request.removes];
-    const upsertsLeft = cursor
+    let upsertsLeft = cursor
       ? [...(cursor.upsertsLeft ?? [])]
       : request.upserts.map(toWireRow).sort(compareWireSid);
+    if (request.excludeSids !== undefined && request.excludeSids.length > 0) {
+      const excluded = new Set(request.excludeSids);
+      upsertsLeft = upsertsLeft.filter(row => !excluded.has(String(row["sid"] ?? "")));
+    }
     if (removesLeft.length === 0 && upsertsLeft.length === 0) return null;
 
     const chosenRemoves: string[] = [];
