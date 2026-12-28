@@ -122,7 +122,9 @@ it('answers stoppedAll from the MCP off handler under an older agent, without re
       if (seq === undefined) await new Promise(resolve => setTimeout(resolve, 10));
     }
     expect(seq).toBeTypeOf('number');
-    writeFileSync(resolveShareRevocationAckPath({ root }), `${JSON.stringify({ t: 'revoked', sys: 'ack', seq, at: Date.now(),
+    const ackPath = resolveShareRevocationAckPath({ root });
+    mkdirSync(dirname(ackPath), { recursive: true, mode: 0o700 });
+    writeFileSync(ackPath, `${JSON.stringify({ t: 'revoked', sys: 'ack', seq, at: Date.now(),
       scope: 'default', all: true, channels: [], sids: [] })}\n`, { mode: 0o600 });
     const result = await pending;
     expect(result).toMatchObject({ ok: true, stoppedAll: true, stoppedCount: 1 });
