@@ -93,8 +93,12 @@ export function createRelay({ socketPath, connections, bufferKiB }: {
         res.writeHead(response.statusCode!, response.statusMessage, raw);
         response.pipe(res);
       });
-      out.flushHeaders();
-      req.pipe(out);
+      // A bodiless request takes one write: a fast worker can close before a second one, even empty.
+      if (!encoding && !Number(req.headers["content-length"] ?? 0)) out.end();
+      else {
+        out.flushHeaders();
+        req.pipe(out);
+      }
     });
   }
 

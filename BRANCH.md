@@ -12,6 +12,8 @@
   - [x] `apps/instance/deploy/**`
   - [x] `apps/instance/examples/**`
   - [x] `apps/instance/products.test.ts`
+  - [x] `apps/instance/relay.ts`
+  - [x] `apps/instance/relay.test.ts`
   - [x] `BRANCH.md`
 - [x] **Forbidden Paths (must not change in this branch)**:
   - [x] `Makefile`
@@ -39,3 +41,5 @@
 - [x] **Lot 2 — Limits within the current quota**
   - [x] Keep Remote at its current 500m and 256 MiB, and give Pages 300m and 576 MiB (200m and 512 MiB today).
   - [ ] Verify one 64 MiB upload with readers in preproduction before the production release.
+- [x] **Lot 3 — Fast answers through the relay**
+  - [x] Send a request without a body in one write. A second, empty write failed when the worker had already closed, and lost its answer.
