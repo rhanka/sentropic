@@ -1,8 +1,9 @@
 import * as profile from '../../../src/workstation/conversation/claude-profile.js';
 import * as claudeSession from "../../../src/workstation/conversation/claude-session.js";
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { ClaudeChange, PickerProof, runClaudeChange, type GuardedClaudePort } from '../../../src/workstation/conversation/claude-change.js';
+import { parsePanel } from '../../../src/workstation/terminal/claude-picker.js';
 import { pickerRow } from '../../../src/workstation/conversation/claude-record.js';
 import { isClaudeAction, isClaudeFrame, type ClaudeOrder } from '../../../src/trunk/claude-change.js';
 import { captured, long80, sizedSubscription, subscription } from './fixtures/claude-picker.js';
@@ -59,7 +60,7 @@ describe('guarded picker transitions', () => {
   };
 
   async function trial(steps: Step[], target?: Walk['target'], race?: { before: number; reason: 'stale-screen' | 'stale-epoch' | 'busy'; covered?: boolean },
-    start = captured('after-reply')) {
+    start = captured('after-reply'), animate?: (frame: typeof start, attempt: number) => typeof start | 'unknown', continuous?: 'xhigh' | 'max') {
     vi.useFakeTimers();
     try {
       const proof = new PickerProof({ path: '/unused', dev: 0, ino: 0 }, sid, cwd);
@@ -68,15 +69,40 @@ describe('guarded picker transitions', () => {
       let frame = start;
       let seq = 41;
       const keys: string[] = [];
+      let attempts = 0;
       const request = runClaudeChange({
         proof, now: () => performance.now(), target, revision: target ? revision : undefined,
         allowed: ['Opus 5.6', 'Sonnet 5.6', 'Haiku 5.5', 'Fable 5.2'],
         valid: async cleanup => !cleanup && race?.reason === 'busy' && keys.length >= race.before ? 'busy' : null,
         port: {
-          snapshot: async () => ({ latestSeq: seq, frame: {...frame, seq} }),
+          snapshot: async () => {
+            const panel = continuous && parsePanel(frame);
+            if (panel && panel.kind === 'effort' && panel.levels[panel.focus] === continuous) {
+              const alternate = frame.alternate!.map(row => {
+                if (!row.includes('tab to toggle')) return row;
+                if (continuous === 'xhigh') {
+                  return row.replace(/(\x1b\[0;1;38;5;)\d+m(?:x(?:\x1b\[0;1;38;5;\d+m)?)?high/,
+                    (_, prefix) => prefix + (seq % 2 ? '189' : '147') + 'mx' + prefix + '147mhigh');
+                }
+                return row.replace(/(\x1b\[0;1;38;5;)\d+(m)/g,
+                  (_, prefix, suffix) => prefix + (seq % 2 ? '151' : '146') + suffix);
+              });
+              return { latestSeq: ++seq, frame: { ...frame, alternate, seq } };
+            }
+            return { latestSeq: seq, frame: { ...frame, seq } };
+          },
           writeIfSeq: async (expected, key) => {
             if (race?.before === keys.length && race.reason !== 'busy') return race.reason;
             expect(expected).toBe(seq);
+            if (key === 's' && animate) {
+              const next = animate(frame, ++attempts);
+              if (next === 'unknown') throw Error('write reply lost');
+              if (next !== frame) {
+                frame = next;
+                seq++;
+                return 'stale-screen';
+              }
+            }
             const [data, screen, evidence] = steps[keys.length]!;
             expect(key).toBe(data);
             keys.push(key);
@@ -94,7 +120,7 @@ describe('guarded picker transitions', () => {
         },
       });
       await vi.advanceTimersByTimeAsync(11_000);
-      return { result: await request, keys };
+      return { result: await request, keys, attempts };
     } finally { vi.useRealTimers(); }
   }
 
@@ -149,6 +175,42 @@ describe('guarded picker transitions', () => {
     const { result, keys } = await trial(steps, { level: 'max' });
     expect(result).toMatchObject({ disposition: 'applied', reading: { model: 'Sonnet 5.6', level: 'max' } });
     expect(keys).toEqual(steps.map(([key]) => key));
+  });
+
+  it.each(['xhigh', 'max'] as const)('settles %s with a new animation frame on every snapshot', async level => {
+    const steps: Step[] = [...model, kept, ...effort, ['\x1b[C', 'effort-right'], ['\x1b[C', 'effort-xhigh']];
+    if (level === 'max') steps.push(['\x1b[C', 'effort-max-different-keys']);
+    steps.push(['s', 'effort-set', [4, rows[5]!.replace(highStdout, level === 'max' ? maxStdout : xhighStdout)]]);
+    const { result, keys } = await trial(steps, { level }, undefined, undefined, undefined, level);
+    expect(result).toMatchObject({ disposition: 'applied' });
+    expect(keys.filter(key => key === 's')).toHaveLength(1);
+  });
+
+  it.each(['animation', 'persistent', 'semantic', 'foreign-output', 'unknown'] as const)('handles a Max save %s race', async race => {
+    const steps: Step[] = [...model, kept, ...effort, ['\x1b[C', 'effort-right'],
+      ['\x1b[C', 'effort-xhigh'], ['\x1b[C', 'effort-max-different-keys'],
+      race === 'animation' ? ['s', 'effort-set', [4, rows[5]!.replace(highStdout, maxStdout)]]
+        : ['\x1b', 'effort-cancelled']];
+    const { result, keys, attempts } = await trial(steps, { level: 'max' }, undefined, undefined, (frame, attempt) => {
+      if (race === 'unknown') return 'unknown';
+      if (race === 'animation' && attempt > 1) return frame;
+      const alternate = frame.alternate!.map((row, y) => {
+        if (race === 'foreign-output') return y === 0 ? 'New output\x1b[K' : row;
+        if (race === 'semantic') return row.replace('tab to toggle', 'Tab to toggle');
+        return row.includes('xhigh') ? row.replace(/(\x1b\[0;1;38;5;)\d+(m)/g, (_, prefix, suffix) => prefix + (attempt % 2 ? '151' : '146') + suffix) : row;
+      });
+      return { ...frame, alternate };
+    });
+    if (race === 'animation') {
+      expect(result).toMatchObject({ disposition: 'applied' });
+      expect(keys.filter(key => key === 's')).toHaveLength(1);
+      expect(attempts).toBe(2);
+    } else {
+      expect(result).toEqual(race === 'persistent' || race === 'foreign-output' ? { disposition: 'refused', reason: 'stale' }
+        : { disposition: 'uncertain', reason: race === 'unknown' ? 'unproved' : 'unclean' });
+      expect(keys).not.toContain('s');
+      expect(attempts).toBe(race === 'persistent' ? 3 : 1);
+    }
   });
 
   it.each(['on', 'unknown', ''])('refuses an Ultracode reading of %j as layout', async status => {
@@ -245,12 +307,11 @@ import { Follower } from '../../../src/workstation/conversation/follower.js';
 import { identifyFile } from '../../../src/workstation/conversation/transcript-file.js';
 
 it.each(['150x45', '180x49', '197x63'] as const)(
-  'publishes subscription Max and applies a model change, a lower effort, and Max again at %s',
+  'walks native dialog-open model and effort panels through the station at %s',
   async (size) => {
   const screen = (name: Parameters<typeof subscription>[0]) =>
     size === '150x45' ? subscription(name) : sizedSubscription(size, name);
-    const home = mkdtempSync('/tmp/claude-subscription-');
-    onTestFinished(() => rmSync(home, { recursive: true, force: true }));
+    const home = temporaryFolder();
     writeFileSync(join(home, '.claude.json'), JSON.stringify({ oauthAccount: { accountUuid: 'synthetic' } }));
     const pane = join(home, 'sentropic', 'pane');
     mkdirSync(pane, { recursive: true, mode: 0o700 });
@@ -341,7 +402,13 @@ it.each(['150x45', '180x49', '197x63'] as const)(
     const station = new ClaudeChange({
       id, source, revision: 1, env: { XDG_CONFIG_HOME: home },
       root: { pid: 41, start: '1', sid, identity: 'fixture', uid: process.getuid!() },
-      current: () => true, check: async () => null, lookup: async () => ({ ...source, status: keys.length >= interruptAt ? 'busy' : 'idle' }),
+      current: () => true, check: async () => null, lookup: async () => {
+        if (keys.length >= interruptAt) return { ...source, status: 'busy' };
+        if (parsePanel({ ...frame, seq })?.kind !== 'composer') {
+          return { ...source, status: 'waiting', waitingFor: 'dialog open' };
+        }
+        return source;
+      },
       invalidateSiblings: vi.fn(), send,
       port: {
         observe: async () => {
@@ -546,9 +613,64 @@ it('binds the native file-history marker and harness caveat to the command befor
   expect(test(false)).toBe(false);
 });
 
+it('accepts only one native last-prompt row linked to the proven result', () => {
+  const result = JSON.parse(rows[5]!);
+  const bookkeeping = { type: 'last-prompt', lastPrompt: 'Previous prompt', leafUuid: result.uuid, sessionId: sid };
+  for (const [extra, expected] of [
+    [[bookkeeping], true],
+    [[{ ...bookkeeping, leafUuid: 'other-leaf' }], false],
+    [[{ ...bookkeeping, sessionId: 'other-session' }], false],
+    [[{ ...bookkeeping, message: { role: 'user' } }], false],
+    [[bookkeeping, bookkeeping], false],
+    [[bookkeeping, JSON.parse(rows[4]!)], false],
+    [[bookkeeping, { type: 'user', sessionId: sid, cwd, message: { role: 'user', content: 'new input' } }], false],
+  ] as const) {
+    const proof = new PickerProof({ path: '/unused', dev: 0, ino: 0 }, sid, cwd);
+    proof.arm('effort', 0);
+    proof.mark(1);
+    for (const [start, text] of [rows[4]!, rows[5]!, ...extra.map(row => JSON.stringify(row))].entries()) {
+      proof.line({ text, start, bytes: Buffer.byteLength(text), oversized: false });
+    }
+    expect(proof.matches({ type: 'user', stdout: highStdout })).toBe(expected);
+  }
+});
+
+it('keeps picker proof across the measured route and cost bookkeeping on a resumed session', () => {
+  const route = { type: 'api-request-route', provider: 'customEndpoint', credential: 'key', sessionId: sid };
+  const cost = { type: 'cost-state', sessionId: sid, totalCostUSD: 0.00064, totalAPIDuration: 1926,
+    totalAPIDurationWithoutRetries: 1838, totalToolDuration: 0, totalLinesAdded: 0, totalLinesRemoved: 0,
+    totalDuration: 15702, startTime: 1798445998161, modelUsage: { 'claude-sonnet-5-6': {
+      inputTokens: 160, outputTokens: 16, thinkingTokens: 0, cacheReadInputTokens: 1600, cacheCreationInputTokens: 0,
+      cacheCreationEphemeral5mInputTokens: 0, cacheCreationEphemeral1hInputTokens: 0, webSearchRequests: 0, costUSD: 0.00064,
+    } }, hasUnknownModelCost: false };
+  const metadata = [
+    { type: 'mode', mode: 'normal', sessionId: sid },
+    { type: 'permission-mode', permissionMode: 'default', sessionId: sid },
+    { type: 'atis-latch', atis: '', sessionId: sid },
+  ];
+  for (const [before, after, expected] of [
+    [route, cost, true],
+    [{ ...route, sessionId: 'other-session' }, cost, false],
+    [route, { ...cost, content: 'other input' }, false],
+    [{ ...route, provider: 'anthropic', credential: 'login' }, { type: 'permission-mode', permissionMode: 'auto', sessionId: sid }, true],
+    [{ ...route, provider: 'anthropic', credential: 'none' }, { type: 'permission-mode', permissionMode: 'bypassPermissions', sessionId: sid }, true],
+    [{ ...route, provider: 'unrecorded', credential: 'unrecorded' }, cost, true],
+    [{ ...route, provider: 'other' }, cost, false],
+    [route, { type: 'permission-mode', permissionMode: 'unknown-mode', sessionId: sid }, false],
+    [{ type: 'api-request', sessionId: sid }, cost, false],
+  ] as const) {
+    const proof = new PickerProof({ path: '/unused', dev: 0, ino: 0 }, sid, cwd);
+    proof.arm('effort', 0);
+    proof.mark(2);
+    for (const [start, text] of [JSON.stringify(before), rows[4]!, rows[5]!, ...metadata.map(row => JSON.stringify(row)), JSON.stringify(route), JSON.stringify(after)].entries()) {
+      proof.line({ text, start, bytes: Buffer.byteLength(text), oversized: false });
+    }
+    expect(proof.matches({ type: 'user', stdout: highStdout })).toBe(expected);
+  }
+});
+
 it('admits direct subscription sign-in with user and project defaults and optional policy', async ({ onTestFinished }) => {
-  const home = mkdtempSync('/tmp/claude-route-');
-  onTestFinished(() => rmSync(home, { recursive: true, force: true }));
+  const home = temporaryFolder();
   const project = join(home, 'project');
   const session = { pid: 42, cwd: project, procStart: '1', sessionId: sid, status: 'idle', transcript: null };
   const env = new Map([['HOME', home]]);
@@ -647,6 +769,8 @@ it('admits a waiting launcher and three non-reading workers but blocks a reading
   };
   const parent = add(41, 'bash', 1);
   fd(parent, 0, '0100000');
+  fd(parent, 1, '02');
+  fd(parent, 2, '02');
   add(42, 'claude', 41);
   const node = add(43, 'node', 42);
   add(44, 'node', 42);
@@ -655,6 +779,11 @@ it('admits a waiting launcher and three non-reading workers but blocks a reading
   const check = () => profile.qualify(41, '100', source, { env: {}, proc });
   // Reaching the executable fingerprint proves the fixture passed the layout checks.
   expect.soft(await check()).toBe('version');
+  writeFileSync(join(parent, 'fdinfo', '0'), 'flags:\t02\n');
+  expect.soft(await check()).toBe('version');
+  fd(parent, 3, '02');
+  expect(await check()).toBe('layout');
+  rmSync(join(parent, 'fd', '3'));
   fd(node, 1, '0100001');
   expect.soft(await check()).toBe('version');
   fd(node, 2, '0100002');
