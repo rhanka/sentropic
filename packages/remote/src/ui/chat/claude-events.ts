@@ -48,7 +48,8 @@ export function isClaudeReading(value: unknown): value is Reading {
   if (!exact(data, 'availability', 'reason', 'revision', 'expiresAtMs', 'current', 'choices', 'change')) return false;
   const change = data.change;
   if (!exact(change, 'ready', 'reason') || typeof change.ready !== 'boolean' ||
-      (change.ready ? change.reason !== null : !oneOf(change.reason, [...off, ...block, 'not-controller']))) return false;
+      (change.ready ? change.reason !== null : !oneOf(change.reason, [...off, ...block, 'not-controller', 'stale'])) ||
+      (change.reason === 'stale' && data.availability !== 'inspect')) return false;
   if (data.availability !== 'ready') {
     const valid = data.availability === 'busy' ? oneOf(data.reason, block) :
       data.availability === 'unavailable' ? oneOf(data.reason, off) : data.availability === 'inspect' && data.reason === null;

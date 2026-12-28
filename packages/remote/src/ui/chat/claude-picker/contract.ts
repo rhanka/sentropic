@@ -20,7 +20,7 @@ export type State = Ready | (Empty & (
 ));
 export type Reading = {
   streamId: 'view:claude'; sequence: number;
-  data: State & { change: { ready: boolean; reason: Off | Block | 'not-controller' | null } };
+  data: State & { change: { ready: boolean; reason: Off | Block | 'not-controller' | 'stale' | null } };
 };
 
 export type Action = { inspect: true } | { revision: string; model: string; allowReread?: boolean }
@@ -34,9 +34,9 @@ export interface ClaudeEvents {
   bootstrap(data: { claude: Reading | null; claudeReceipts: Receipt[] }): void;
   reading(value: Reading): void;
   result(value: { streamId: 'view:claude-result'; sequence: number; data: Final }): void;
+  offline?(): void;
 }
 
 export interface ClaudeFeed {
-  /** Silence means the extension is absent. Only an explicit null starts discovery. */
   subscribe(view: string, events: ClaudeEvents): () => void;
 }

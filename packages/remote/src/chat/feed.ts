@@ -32,7 +32,7 @@ type ClaudeReceipt = ClaudeFinal | { orderId: string; disposition: 'pending' };
 type ClaudeResult = { streamId: 'view:claude-result'; sequence: number; data: ClaudeFinal };
 type ClaudeReading = {
   streamId: 'view:claude'; sequence: number;
-  data: ClaudeState & { change: { ready: boolean; reason: ClaudeState['reason'] | 'not-controller' } };
+  data: ClaudeState & { change: { ready: boolean; reason: ClaudeState['reason'] | 'not-controller' | 'stale' } };
 };
 
 export interface ClaudeViewHistory {
@@ -76,7 +76,8 @@ export class ChatFeed implements Peer {
     const value = this.#claudeSource;
     if (!value) return;
     if (value.availability !== 'ready') return value;
-    return this.#claudeHistory.uncertain || value.expiresAtMs! <= this.#claudeClock.now() ? inspect : value;
+    if (value.expiresAtMs! <= this.#claudeClock.now()) return;
+    return this.#claudeHistory.uncertain ? inspect : value;
   }
 
   claudeState(value: ClaudeState) {
@@ -109,10 +110,12 @@ export class ChatFeed implements Peer {
   }
 
   refreshClaude() {
-    const value = this.claudeChoice ?? (this.#claudeUnavailable ? { ...inspect, availability: 'busy' as const, reason: 'busy' as const } : undefined);
+    const choice = this.claudeChoice;
+    const stale = this.#claudeUnavailable || !!this.#claudeSource && !choice;
+    const value = stale ? inspect : choice;
     if (!value) return;
     const epoch = this.controllerEpoch?.();
-    const reason: ClaudeReading['data']['change']['reason'] = value.reason ?? this.claudeBlock ??
+    const reason: ClaudeReading['data']['change']['reason'] = stale ? 'stale' : value.reason ?? this.claudeBlock ??
       (epoch !== undefined && this.needsFreshControl(epoch) ? 'not-controller' :
         this.claudeControl ? this.claudeControl() : epoch === undefined ? 'not-controller' : null);
     const data = { ...value, change: { ready: reason === null, reason } };

@@ -188,6 +188,8 @@ export function connectChat(fetcher: typeof fetch, sid: string, view: string, co
       }
     } finally { clearTimeout(deadline); request.abort(); }
     if (stopped) return;
+    // A resumed stream repeats its current reading independently of the chat cursor.
+    claudeSequence = 0;
     if (Date.now() - since >= SOUND_MS) attempt = 0;
     const delay = attempt ? Math.min(15000, 1000 * 2 ** (attempt - 1)) : FIRST_RETRY_MS;
     attempt++;

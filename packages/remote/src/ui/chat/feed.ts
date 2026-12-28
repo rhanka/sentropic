@@ -181,6 +181,10 @@ export function conversationFeed({ sid, fetcher, changed, receipt }: Options) {
       clearTimeout(closing);
       if (value === 'closed') closing = setTimeout(() => { erase(); state = 'closed'; changed(); }, CLOSED_MS);
       state = value === 'closed' ? 'offline' : value;
+      if (state !== 'live') {
+        claudeReading = undefined;
+        hearClaude(events => events.offline?.());
+      }
       empty ||= value === 'unavailable' && !messages().length;
       changed();
     },
