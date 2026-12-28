@@ -10,6 +10,8 @@
 ## Branch Scope Boundaries (MANDATORY)
 - [x] **Allowed Paths (implementation scope)**:
   - [x] `apps/instance/deploy/**`
+  - [x] `apps/instance/examples/**`
+  - [x] `apps/instance/products.test.ts`
   - [x] `BRANCH.md`
 - [x] **Forbidden Paths (must not change in this branch)**:
   - [x] `Makefile`
@@ -34,3 +36,6 @@
 - [x] **Lot 1 — Production tier**
   - [x] Accept `--tier prod` without `--rehearsal`.
   - [x] Cover the production clock bound, example values and the rehearsal.
+- [x] **Lot 2 — Limits within the current quota**
+  - [x] Keep Remote at its current 500m and 256 MiB, and give Pages 300m and 576 MiB (200m and 512 MiB today).
+  - [ ] Verify one 64 MiB upload with readers in preproduction before the production release.
