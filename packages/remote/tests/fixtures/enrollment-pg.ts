@@ -202,6 +202,50 @@ export async function exerciseEnrollment(t: TestContext, db: pg.Client, database
     const next = await reserve(source, { ...otherRun, requestId: 'pair-c' });
     assert.notEqual(next.siteThreadId, one.siteThreadId);
     assert.notEqual(next.pairId, one.pairId);
+    const { confirm, allows } = scoped.pairs;
+    const shareRevision = 'a'.repeat(22);
+    const pair = { ...one, sid: 'session', generation: 'gen', incarnation: 'inc',
+      shareRevision, liveChatRevision: shareRevision, operate: true };
+    const policy = { revision: 'v1', observe: true, operate: true, expiresAt: clock.now() + 30000 };
+    const live = () => ({ pair, policy });
+    assert.equal(await allows(source, owner, pair, live), false, 'reservation grants nothing');
+    assert.equal(await confirm(source, owner, pair, { ...pair, runId: next.runId }, policy), 'denied');
+    assert.equal(await confirm(source, owner, pair, pair, policy), 'denied', 'a refusal is final');
+    const current = { ...pair, requestId: 'pair-b', shareRevision: 'b'.repeat(22), liveChatRevision: 'b'.repeat(22) };
+    const snapshot = () => ({ pair: current, policy });
+    assert.equal(await confirm(source, owner, current, current, policy), 'sessions.operate');
+    assert.equal(await allows(source, owner, current, snapshot), true);
+    assert.equal(await allows(source, owner, current, live), false);
+    assert.equal(await allows(source, owner, current, () => undefined), false);
+    assert.equal(await allows(source, owner, { ...current, siteThreadId: next.siteThreadId }, snapshot), false);
+    assert.equal(await allows(source, owner, current, () => ({ ...snapshot(), policy: { ...policy, revision: 'v2' } })), false);
+    assert.equal(await allows(source, { ...owner, userId: 'other' }, current, snapshot), false);
+    const writer = {
+      connectionId: 'browser', clockQualified: true, active: true,
+      grant: { ...owner, connectionId: 'browser', grantedAtMs: clock.now(), expiresAtMs: policy.expiresAt,
+        brokerGeneration: 1, bootId: 'boot', authorizationFence: 1, jti: 'proof' },
+      control: { t: 'term.ctl.state', ch: 2, sid: current.sid, generation: current.generation, incarnation: current.incarnation,
+        shareRevision: current.shareRevision, state: 'granted', epoch: 7 },
+      lease: { sid: current.sid, epoch: 7, connectionId: 'browser', leaseExpiresAtMs: policy.expiresAt },
+    };
+    const send = (changes = {}, rules = policy) => allows(source, owner, current, () => ({
+      pair: current, policy: rules, writer: { ...writer, ...changes },
+    }), 'sessions.operate');
+    assert.equal(await allows(source, owner, current, snapshot, 'sessions.operate'), false);
+    assert.equal(await send(), true);
+    for (const changed of [{ clockQualified: false }, { active: false }, { connectionId: 'other' },
+      { grant: { ...writer.grant, siteSessionId: 'other' } }, { grant: { ...writer.grant, expiresAtMs: clock.now() } }, { lease: { ...writer.lease, epoch: 8 } },
+      { lease: { ...writer.lease, leaseExpiresAtMs: clock.now() } },
+      { control: { ...writer.control, state: 'released' } }]) assert.equal(await send(changed), false);
+    assert.equal(await send({}, { ...policy, operate: false }), false);
+    assert.equal(await confirm(source, owner, { ...current, ...next }, { ...current, ...next }, policy), 'denied');
+    const last = await reserve(source, { ...otherRun, requestId: 'pair-d' });
+    const view = { ...current, ...last, shareRevision: 'c'.repeat(22), liveChatRevision: 'c'.repeat(22) };
+    assert.equal(await confirm(source, owner, { ...view, pairVersion: 2 }, view, policy), 'denied');
+    const readOnly = { ...policy, operate: false };
+    assert.equal(await confirm(source, owner, view, view, readOnly), 'sessions.observe');
+    assert.equal(await allows(source, owner, view, () => ({ pair: view, policy: readOnly })), true);
+    assert.equal(await allows(source, owner, view, () => ({ pair: view, policy, writer }), 'sessions.operate'), false);
   } finally {
     await scoped.close();
   }

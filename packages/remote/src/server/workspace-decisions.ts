@@ -3,7 +3,7 @@ import type { EnrolmentSqlSession as Session } from '@sentropic/cluster-mesh/nod
 import type { BrowserSession } from '../broker/protocol.ts';
 import type { CatalogueAttachment } from '../catalogue/read-model.ts';
 
-export type ActiveNodeTransaction = <T>(source: CatalogueAttachment, act: (tx: Session) => Promise<T>) => Promise<T>;
+export type ActiveNodeTransaction = <T>(source: CatalogueAttachment, act: (tx: Session, expiresAt: number) => Promise<T>) => Promise<T>;
 
 type Choice = { decision: 'cancel' | 'create' } | { decision: 'link'; workspaceId: string };
 export type WorkspaceRequest = { requestId: string; localWorkspaceId: string };

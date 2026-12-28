@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, type KeyObject } from 'node:crypto';
 import pg from 'pg';
+import { pairAuthority } from './pair-authority.ts';
 import { workspaceDecisions, type ActiveNodeTransaction } from './workspace-decisions.ts';
 import {
   createEnrolmentStore as createStore, createPostgresEnrolmentAdapter as postgres,
@@ -90,6 +91,7 @@ export function createEnrollmentStore(config: MondayServerConfig, connectionStri
   async function schemaCompatible() {
     await initialize();
     await pool.query('select accepted_services from remote.cme_enrolments limit 0');
+    await pool.query('select confirmation_digest,outcome from remote.pair_decisions limit 0');
     await pool.query('select enrolment_ref,decision from remote.workspace_decisions limit 0');
     await pool.query('select digest, expires_at from remote.status_replays limit 0');
     return true;
@@ -211,12 +213,13 @@ export function createEnrollmentStore(config: MondayServerConfig, connectionStri
     const { nodeId, enrolmentRef } = source;
     await tx.all('select enrolment_ref from remote.cme_enrolments where enrolment_ref=? for update', [enrolmentRef]);
     return context.run(tx, async () => {
-      if (!await lookup(nodeId, enrolmentRef)) throw new Error('Inactive workstation');
-      return act(tx);
+      const key = await lookup(nodeId, enrolmentRef);
+      if (!key) throw new Error('Inactive workstation');
+      return act(tx, key.expiresAt);
     });
   });
 
-  return { ownerNode, workspaces: workspaceDecisions(active, now),
+  return { pairs: pairAuthority(active, now), ownerNode, workspaces: workspaceDecisions(active, now),
     authority, ownerUserId: userId, ownerWorkstations, withOwnerRecord, withRenewableKey, acceptRemote, initialize, schemaCompatible, lookup, serialized,
     async close() { authority.stop(); await pool.end(); } };
 }

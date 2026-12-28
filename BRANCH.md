@@ -1,6 +1,7 @@
-# feat(remote): store individual workspace decisions and private run reservations
+# feat(remote): verify pair confirmations and fence first sends by writer lease
 
 ## Objective
+- [x] Keep site confirmation separate from transport, enrollment and the per-effect lease.
 - [x] Persist one workspace decision at a time and reserve a private thread for an opaque h2a #1185 run.
 - [x] Require an owner passkey bound to one anomaly snapshot or one enrollment revocation.
 - [x] Extend #1281 with the existing Cluster Mesh signed status and refresh protocol.
@@ -34,6 +35,7 @@
   - [x] BR1281-EX2 (2026-12-19, same conductor exception) — the owner revocation purpose requires auth-hono 0.19.4. Pin only the selected fixture and lock to the packed sibling to preserve the packaging gate. Roll both back to 0.19.3 with the revocation change.
 
 ## Feedback Loop
+- [ ] Wire the authenticated exchange when h2a publishes increments 19, 20 and 25. The site cannot infer confirmation from a bare request or a catalogue row.
 - [x] The conductor confirmed the nonce-free unknown poll result and authorized the missing denial purpose in auth-hono.
 
 ## AI Flaky tests
@@ -46,6 +48,10 @@
 - [ ] On preprod, compare the CLI fingerprint and code, confirm with a passkey and check remote up. Repeat with denial.
 
 ## Plan / Todo (lot-based)
+- [x] Record one scoped decision per reserved request in the rollout database and include it in migration-job-pg.test.ts.
+- [x] Exercise agreement, conflict, replay, read-only policy and writer expiry in fixtures/enrollment-pg.ts.
+- [x] Apply the site checks to h2a #1149 share revisions and #1151 grant and lease deadlines.
+- [x] Run type checks, database, manifest and Remote suites.
 - [x] Expose one pending workspace at a time to the signed-in owner and test create, link, cancel, origin and hold checks in enrollment-pg.ts.
 - [x] Preserve per-workstation recovery and workspace checks in the same enrollment store.
 - [x] Apply workspace and pair storage twice and cover backup counts in migration-job-pg.test.ts.
