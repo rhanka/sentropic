@@ -337,6 +337,9 @@ export function createCatalogueProjector(
   let lastPublishedProjection: CatalogueProjection | null = null;
   let lastAuditedTruncatedRows = 0;
   let latestProjection: CatalogueProjection | null = null;
+  // The rows as they were before the withdrawal filter: a later incomplete
+  // reading still announces a withdrawal the filter already removed here.
+  let preFilterProjection: CatalogueProjection | null = null;
 
   function emitUnavailable(event: CatalogueUnavailableEvent): void {
     for (const listener of [...unavailableListeners]) {
@@ -424,6 +427,7 @@ export function createCatalogueProjector(
 
   function publishOrSchedule(projection: CatalogueProjection, at: number, cycleId: number, complete = false): void {
     if (!watching || cycleId !== watchCycleId || !emitFn) return;
+    preFilterProjection = projection;
     const filtered = dropWithdrawnRows(projection);
     continuity.update(filtered.rows, complete, at, () => {
       if (lastNativeInventory.complete) lastNativeInventory = { complete: false, sessions: [] };
@@ -827,7 +831,7 @@ export function createCatalogueProjector(
     const nowIso = new Date(now).toISOString();
     if (shareRes.ok && !inventory.complete) {
       const shared = new Set(shareRes.file.entries.map(entry => entry.sid));
-      for (const { sessionId: sid, shareRevision } of latestProjection?.rows ?? []) {
+      for (const { sessionId: sid, shareRevision } of preFilterProjection?.rows ?? []) {
         if (shareRevision && privateIndex.has(sid) && !knownExcludedSids.has(sid) && !shared.has(sid)) {
           emitUnavailable({ sid, reason: "excluded" });
         }
@@ -1068,6 +1072,7 @@ export function createCatalogueProjector(
     activeAbort = new AbortController();
     lastPublishedProjection = null;
     latestProjection = null;
+    preFilterProjection = null;
     lastAuditedTruncatedRows = 0;
     pollInFlight = false;
     void runPollCycle(cycleId);
@@ -1093,6 +1098,7 @@ export function createCatalogueProjector(
     pollInFlight = false;
     lastPublishedProjection = null;
     latestProjection = null;
+    preFilterProjection = null;
     lastAuditedTruncatedRows = 0;
   }
 
