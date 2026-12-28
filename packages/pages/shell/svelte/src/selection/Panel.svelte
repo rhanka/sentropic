@@ -113,6 +113,9 @@
   .tabs {display:flex; align-items:center; justify-content:space-between; padding-inline:10px;
     --st-component-tabs-tabPaddingBlock:10px; --st-component-tabs-tabPaddingInline:5px; --st-spacing-4:0px}
   .scroll {flex:1; min-height:0; overflow:auto; overscroll-behavior:contain}
+  @media(max-width:47.999rem){
+    aside > .review-entry :global(textarea.st-review-composer__textarea) {min-height:44px}
+  }
   button.summary {background:none; display:flex; width:100%; text-align:left; gap:10px; font-size:12px; line-height:1.5;
     color:inherit; border:0; padding:14px; align-items:flex-start; border-bottom:1px solid var(--line); cursor:pointer}
   button.summary:hover {background:var(--st-semantic-surface-subtle)}

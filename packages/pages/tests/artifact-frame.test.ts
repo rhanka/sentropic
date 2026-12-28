@@ -615,6 +615,17 @@ test('a page whose own policy blocks the agent still lists its threads and offer
   for (const name of ['Ajouter un commentaire', 'Répondre', 'Fermer le fil']) assert.equal(await page.getByRole('button', { name }).count(), 0, name);
 });
 
+test('a missing agent never grants write access to a viewer', async t => {
+  const {page} = await openCommentsProbe(t, {anchor:'aid',lifecycle:'open',canComment:false,
+    pageHead:`<meta http-equiv="Content-Security-Policy" content="default-src 'none'">`});
+  await page.getByRole('button',{name:'Commentaires, 1 fil ouvert'}).click();
+  await page.locator('.reader-agent-missing').waitFor();
+  await page.locator('.summary').click();
+  assert.equal(await page.locator('.review-tools button:disabled').count(),4);
+  await page.getByText('Great heading').first().waitFor();
+  assert.equal(await page.locator('.st-review-panel textarea').count(),0);
+});
+
 test('two clicks on the button start one reading, and the button waits for its end', { timeout: 90_000 }, async (t) => {
   let release!: () => void;
   const resume = new Promise<void>((resolve) => { release = resolve; });
