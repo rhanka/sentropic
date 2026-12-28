@@ -73,6 +73,50 @@ export function pickerContext(line: Line, session: string, cwd: string) {
   } catch { return null; }
 }
 
+export function pickerLastPrompt(line: Line, session: string, leaf: string): boolean {
+  if (line.oversized || line.bytes > 8192) return false;
+  try {
+    const row = fields(JSON.parse(line.text));
+    return Object.keys(row).length === 4 && row.type === 'last-prompt' &&
+      row.sessionId === session && row.leafUuid === leaf && typeof row.lastPrompt === 'string';
+  } catch { return false; }
+}
+
+const costTotals = ['totalCostUSD', 'totalAPIDuration', 'totalAPIDurationWithoutRetries', 'totalToolDuration',
+  'totalLinesAdded', 'totalLinesRemoved', 'totalDuration', 'startTime'];
+const usageTotals = ['inputTokens', 'outputTokens', 'thinkingTokens', 'cacheReadInputTokens',
+  'cacheCreationInputTokens', 'cacheCreationEphemeral5mInputTokens', 'cacheCreationEphemeral1hInputTokens',
+  'webSearchRequests', 'costUSD'];
+const counter = (value: unknown) => typeof value === 'number' && Number.isFinite(value) && value >= 0;
+
+const routes = new Set(['customEndpoint/key', 'anthropic/login', 'anthropic/none', 'unrecorded/unrecorded']);
+const permissionModes = new Set<unknown>(['default', 'auto', 'acceptEdits', 'plan', 'dontAsk', 'bypassPermissions']);
+
+/** Pinned bookkeeping that carries neither a command nor a new prompt. */
+export function pickerAccounting(line: Line, session: string): boolean {
+  if (line.oversized || line.bytes > 8192) return false;
+  try {
+    const row = fields(JSON.parse(line.text));
+    if (row.sessionId !== session) return false;
+    if (row.type === 'api-request-route') {
+      return Object.keys(row).length === 4 && routes.has(`${row.provider}/${row.credential}`);
+    }
+    if (Object.keys(row).length === 3) {
+      return row.type === 'mode' && row.mode === 'normal' ||
+        row.type === 'permission-mode' && permissionModes.has(row.permissionMode) ||
+        row.type === 'atis-latch' && row.atis === '';
+    }
+    const usage = fields(row.modelUsage);
+    return row.type === 'cost-state' && Object.keys(row).length === costTotals.length + 4 &&
+      typeof row.hasUnknownModelCost === 'boolean' && row.modelUsage === usage &&
+      costTotals.every(key => counter(row[key])) && Object.entries(usage).every(([model, value]) => {
+        const totals = fields(value);
+        return /^claude-[a-z0-9-]+(?:\[1m\])?$/.test(model) && Object.keys(totals).length === usageTotals.length &&
+          usageTotals.every(key => counter(totals[key]));
+      });
+  } catch { return false; }
+}
+
 export function parseRecord(line: Line, session: string, cwd?: string, onMeta?: (marker: Fields) => void): Fields | null {
   if (line.oversized) return null;
   let record: Fields;
