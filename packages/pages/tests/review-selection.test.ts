@@ -255,3 +255,28 @@ test('manual edits respect the element cap and keep at least one covered element
   assert.equal(shape.elements.length,31);
   assert.equal(toggleElement(shape,item(31),points).elements.length,32);
 });
+
+for (const step of ['words','preview']) {
+  test('drawing stops at 256 nested elements while measuring '+step, async ()=>{
+    const {preview} = await import(new URL('../shell/svelte/src/selection/preview.js',import.meta.url).href);
+    const noop = ()=>{};
+    const context = {fillRect:noop,scale:noop,translate:noop,beginPath:noop,lineTo:noop,closePath:noop,fill:noop,stroke:noop};
+    const ownerDocument = {
+      defaultView:{getComputedStyle:()=>({visibility:'visible'})},
+      createRange:()=>({}),createElement:()=>({getContext:()=>context}),
+    };
+    const root = {ownerDocument};
+    Object.assign(ownerDocument,{body:root});
+    const element = () => ({nodeType:1,ownerDocument,childNodes:[] as Element[],getBoundingClientRect:()=>box});
+    const node = {...element(),parentElement:root};
+    let current: ReturnType<typeof element> = node;
+    for (let i=0;i<256;i++) {
+      const child = element();
+      current.childNodes.push(child as unknown as Element);
+      current = child;
+    }
+    const view = {root:root as Element, origin:{left:0,top:0},items:[{...cell,node:node as unknown as Element,box}]};
+    const points: Point[] = [[20,60],[21,60],[21,88],[20,88]];
+    assert.throws(()=>step==='words' ? saveShape(view,'rect',points,anchor.context) : preview(view,points,true),/depth/);
+  });
+}

@@ -55,6 +55,7 @@
   - [x] Joined 5. Skip empty and disconnected siblings individually during tracking and refresh. Verify the surviving marker moves with its paragraph in any-page-rewrite.test.ts.
   - [x] Joined 1 and 6. Capture the parent, clock, abort controller, event methods and timers at startup. Test parent replacement and touch input with instrumented browser functions in any-page-messages.test.ts.
   - [x] Joined 3. Serialize bounded own fields without inherited hooks, and bind the mapping and encoding functions. Cover all four modes and saved marker tracking in any-page-messages.test.ts.
+  - [x] Joined minor 1. Cap both word hit testing and preview painting at 256 levels. Exercise level 257 in review-selection.test.ts.
   - [ ] Pass an independent review of the joined branch.
 
 ## Follow-up
