@@ -2,7 +2,8 @@
   import { tick, setContext, type Snippet } from 'svelte';
   import { decodeAnchor, encodeAnchor, groupCommentsIntoThreads, tryEncodeAnchor, type CollaborationActor } from '@sentropic/design-system-review-core';
   import type { CommentLayerFrameSource } from '@sentropic/design-system-svelte';
-  import type { ReviewAnchor } from '../../../../core/src/review/anchor.ts';
+  import type { ElementRef, ReviewAnchor } from '../../../../core/src/review/anchor.ts';
+  import { resolveItem } from './blocks.js';
   import type { ReaderRow, ReaderPost } from '../reader-comments.ts';
   import { locale, translate } from '../locale.ts';
   import { selectionPort, type Box, type Item, type Pick, type SelectionPort, type Tool } from './port.ts';
@@ -14,16 +15,16 @@
   import { submitTouch } from './submit-touch.ts';
   import { pageDraftKey, placeDraftKey, threadDraftKey, type DraftStore, type OrphanDraft, type ParkedDraft } from './drafts.ts';
 
-  // `drafts`, `parked`, `orphan` and `focusKey` belong to the Reader: this
+  // `drafts`, `parked`, `orphans` and `focusKey` belong to the Reader: this
   // component is unmounted by every republication, the Reader is not.
-  let { frame, origin, source, comments, author, canWrite, pageOnly, onReady, pageId, post, children, panelOpen, drafts, parked = $bindable(), orphan = $bindable(), focusKey = $bindable(), writing, activeId = $bindable(), closePanel, rememberPin, startLegacyCapture }: {
+  let { frame, origin, source, comments, author, canWrite, pageOnly, onReady, pageId, post, children, panelOpen, drafts, parked = $bindable(), orphans = $bindable([] as OrphanDraft[]), focusKey = $bindable(), writing, activeId = $bindable(), closePanel, rememberPin, startLegacyCapture }: {
     onReady: () => void;
     pageOnly: boolean;
     rememberPin: (pin: HTMLElement) => void;
     frame?: HTMLIFrameElement; origin: string; source: CommentLayerFrameSource | null;
     comments: ReaderRow[]; author: CollaborationActor; canWrite: boolean;
     pageId: string; post: (payload: ReaderPost) => Promise<void>; panelOpen: boolean;
-    drafts: DraftStore; parked?: ParkedDraft; orphan?: OrphanDraft; focusKey?: string; writing: number;
+    drafts: DraftStore; parked?: ParkedDraft; orphans?: OrphanDraft[]; focusKey?: string; writing: number;
     activeId: string | null;
     closePanel: () => void; startLegacyCapture: () => void;
     children: Snippet<[CommentLayerFrameSource | null, Snippet]>;
@@ -41,12 +42,22 @@
   let draftVersion = $state(0);
   let pickKey = $state('');
   let pickSerial = $state(0);
-  const orphaned = $derived.by(() => {
+  const orphanedDrafts = $derived.by(() => {
     void draftVersion;
-    if (!orphan || orphan.actorId !== author.actorId) return undefined;
-    const text = drafts.body(orphan.key);
-    return text ? { ...orphan, text } : undefined;
+    return orphans.filter(entry => entry.actorId === author.actorId)
+      .map(entry => ({ ...entry, text: drafts.body(entry.key) }))
+      .filter(entry => entry.text);
   });
+  function offerOrphan(draft: OrphanDraft) {
+    orphans = [...orphans.filter(entry => entry.key !== draft.key), draft];
+  }
+  function dropOrphan(key: string) {
+    if (orphans.some(entry => entry.key === key)) orphans = orphans.filter(entry => entry.key !== key);
+  }
+  function refOf(item: Item) {
+    return { id: item.id, role: item.role, path: item.path, text: item.text,
+      ...(item.table ? { table: item.table } : {}) };
+  }
   function stashPick() {
     if (pick && drafts.has(pickKey)) {
       parked = { key: pickKey, anchor: pick.anchor, box: pick.box, choices: pick.choices, keys: pick.keys,
@@ -110,16 +121,17 @@
     getDraftBody: (key: string) => { void draftVersion; return drafts.body(key); },
     setDraft: (key: string, text: string) => { drafts.save(key, text); draftVersion++; },
     clearDraft: (key: string) => { drafts.clear(key); draftVersion++; },
-    get orphanedDraft() { return orphaned; },
-    moveOrphanToPage: () => {
-      if (!orphan || orphan.actorId !== author.actorId) return false;
-      const text = drafts.body(orphan.key);
+    get orphanedDrafts() { return orphanedDrafts; },
+    moveOrphanToPage: (key: string) => {
+      const entry = orphans.find(item => item.key === key);
+      if (!entry || entry.actorId !== author.actorId) return false;
+      const text = drafts.body(entry.key);
       const pageKey = pageDraftKey(pageId, author.actorId);
-      if (!text) { orphan = undefined; return false; }
+      if (!text) { dropOrphan(entry.key); return false; }
       if (drafts.has(pageKey)) return false;
       drafts.save(pageKey, text);
-      drafts.clear(orphan.key);
-      orphan = undefined;
+      drafts.clear(entry.key);
+      dropOrphan(entry.key);
       draftVersion++;
       return true;
     },
@@ -186,6 +198,13 @@
           invalid = true;
           return;
         }
+        // The port stops itself on Escape and on a text or drawing pick:
+        // during a send the gesture is refused, so the tool must be re-armed
+        // or its toolbar would stay active with taps doing nothing.
+        if (!pick && writing && (message.type === 'cancel' || message.type === 'pick')) {
+          connection.arm(tool, $locale);
+          return;
+        }
         if (message.type === 'cancel') { if (!writing) closePanel(); }
         if (message.type === 'hover' && !selectedId) hover = { ...message.item, box: message.box };
         if (message.type === 'pick' && !writing) {
@@ -195,7 +214,8 @@
           pick = message;
           pickKey = placeDraftKey(pageId, author.actorId, message.anchor);
           pickSerial++;
-          if (orphan?.key === pickKey) orphan = undefined;
+          dropOrphan(pickKey);
+          if (parked?.key === pickKey) parked = undefined;
         }
       }
     });
@@ -209,10 +229,11 @@
     };
   });
   $effect(() => {
-    // A parked block is asked for too: on a page over 96 blocks the frame
-    // reports only asked-for blocks, so without this its draft would be
-    // declared gone while it is still on screen.
-    port?.watch(watching || !!parked, [...anchors.values(), ...(parked ? [parked.anchor] : [])].flatMap(anchor =>
+    // A parked or reopened block is asked for too: on a page over 96 blocks
+    // the frame reports only asked-for blocks, so without this its draft
+    // would be declared gone (or lose its outline) while still on screen.
+    port?.watch(watching || !!parked || !!pick, [...anchors.values(), ...(parked ? [parked.anchor] : []),
+      ...(pick ? [pick.anchor] : [])].flatMap(anchor =>
       anchor.elements.map(ref=>({...ref,block:anchor.kind==='block'}))));
   });
   $effect(() => {
@@ -234,29 +255,64 @@
     const release = source?.release;
     if (!release) return;
     if (saved.actorId !== author.actorId) { parked = undefined; return; }
-    if (source.getPhase() === 'closed') {
+    if (source.getPhase() === 'closed' || (pageOnly && source.getPhase() === 'bound')) {
       parked = undefined;
-      orphan = { key: saved.key, label: saved.label, actorId: saved.actorId };
+      offerOrphan({ key: saved.key, label: saved.label, actorId: saved.actorId });
       return;
     }
     if (!port || source.getPhase() !== 'bound' || pending) return;
     const anchor = { ...saved.anchor, context: { ...saved.anchor.context, version: release,
       width: frame?.clientWidth || saved.anchor.context.width, height: frame?.clientHeight || saved.anchor.context.height } };
-    const fail = () => { parked = undefined; orphan = { key: saved.key, label: saved.label, actorId: saved.actorId }; };
-    if (!locate(items, anchor)) return fail();
+    const fail = () => { parked = undefined; offerOrphan({ key: saved.key, label: saved.label, actorId: saved.actorId }); };
+    const located = locate(items, anchor);
+    if (!located) return fail();
+    // Re-resolve every saved reference in the new snapshot: blocks added
+    // above must not let the fallback key, a level choice or the anchor
+    // itself keep naming the place the saved position used to occupy.
+    const choices: ElementRef[] = [];
+    const choiceItems: (Item | undefined)[] = [];
+    for (const choice of saved.choices) {
+      const item = resolveItem({ items }, choice);
+      choiceItems.push(item);
+      choices.push(item ? refOf(item) : choice);
+    }
+    const elements = anchor.elements.map(element => {
+      const item = resolveItem({ items }, element);
+      return item ? { ...refOf(item), points: element.points, share: element.share,
+        ...(element.excluded ? { excluded: true } : {}) } : element;
+    });
     const keys: string[] = [];
-    for (const key of saved.keys) {
+    for (const [index, key] of saved.keys.entries()) {
       const decoded = decodeAnchor(key);
       if (decoded?.t !== 'element') return fail();
-      const encoded = tryEncodeAnchor({ t: 'element', sel: decoded.sel, aid: decoded.aid, v: release });
-      if (!encoded.ok) return fail();
-      keys.push(encoded.sectionKey);
+      if (decoded.aid) {
+        const encoded = tryEncodeAnchor({ t: 'element', sel: decoded.sel, aid: decoded.aid, v: release });
+        if (!encoded.ok) return fail();
+        keys.push(encoded.sectionKey);
+        continue;
+      }
+      const item = choiceItems[index] ?? (index === 0 ? items[located.index] : undefined);
+      const sel = item?.path.replace(/^:scope > /, '');
+      // Only transplant when the saved key was the plain path of that same
+      // choice: a scoped selector minted in the frame keeps its own form.
+      const prior = (index < saved.choices.length ? saved.choices[index].path : anchor.elements[0]?.path)
+        ?.replace(/^:scope > /, '');
+      const encoded = sel && prior === decoded.sel && !sel.includes('>>>')
+        ? tryEncodeAnchor({ t: 'element', sel, v: release }) : undefined;
+      if (encoded?.ok) { keys.push(encoded.sectionKey); continue; }
+      const fallback = tryEncodeAnchor({ t: 'element', sel: decoded.sel, v: release });
+      if (!fallback.ok) return fail();
+      keys.push(fallback.sectionKey);
     }
     parked = undefined;
-    orphan = undefined;
-    pick = { anchor, box: saved.box, choices: saved.choices, keys };
+    dropOrphan(saved.key);
+    pick = { anchor: { ...anchor, elements,
+        container: anchor.kind === 'block'
+          ? { ...anchor.container, path: elements[0]?.path ?? anchor.container.path } : anchor.container },
+      box: located.box, choices, keys };
     pickKey = saved.key;
     pickSerial++;
+    port.stop();
     if (focusKey === saved.key) focusKey = undefined;
   });
   export function drafting() { return !!pick; }
@@ -276,7 +332,7 @@
     // text stays in the store and returns when the block is tapped again.
     // A drawing is hard to remake exactly, so offer its text in the panel.
     if (pick && pick.anchor.kind !== 'block' && drafts.has(pickKey))
-      orphan = { key: pickKey, label: describe(pick.anchor, $translate).slice(0, 140), actorId: author.actorId };
+      offerOrphan({ key: pickKey, label: describe(pick.anchor, $translate).slice(0, 140), actorId: author.actorId });
     port?.stop();
     tool = pick = hover = undefined;
     void tick().then(() => frame?.focus());
