@@ -576,3 +576,118 @@ test('a block draft reopens on its block after a republication', async t => {
   assert.equal(decodeAnchor(anchor.surfaceKey)?.v, store.ctx.releaseId);
 });
 
+test('a block draft whose block is gone is offered on the whole page', async t => {
+  const browser = await chromium.launch(await browserOptions(t));
+  t.after(()=>browser.close());
+  const page = await browser.newPage({viewport:{width:1440,height:900}});
+  page.setDefaultTimeout(1800);
+  await page.clock.install();
+  const store = await serveReader(page,'fragment');
+  await page.getByRole('button',{name:/^Commentaires, 0/}).waitFor();
+  await page.getByRole('button',{name:/^Commentaires/}).click();
+  await page.locator('.review-tools [aria-pressed=true]').waitFor();
+  await page.frameLocator('.published-page').locator('p').first().click();
+  await page.locator('.review-draft textarea').fill('Draft for a vanished block');
+  store.replace();
+  await page.clock.fastForward(40_000);
+  await page.locator('main[data-reader-state="reading-2"]').waitFor();
+  const orphan = page.locator('.review-orphan');
+  for (let i=0;i<30;i++) {
+    if (await orphan.count()) break;
+    await page.clock.fastForward(500);
+  }
+  await orphan.waitFor();
+  assert.match(await orphan.textContent() ?? '',/n’existe plus/);
+  assert.match(await orphan.textContent() ?? '',/Draft for a vanished block/);
+  await page.getByRole('button',{name:'Porter sur la page entière'}).click();
+  const entry = page.locator('.st-review-panel').getByRole('textbox',{name:'Page entière'});
+  assert.equal(await entry.inputValue(),'Draft for a vanished block');
+  await page.locator('.st-review-panel').getByRole('button',{name:'Publier',exact:true}).click();
+  await page.locator('.summary').filter({hasText:'Draft for a vanished block'}).waitFor();
+  assert.equal(store.writes.length,3);
+  const {anchor} = store.annotations[0].visualAnchors[0];
+  assert.deepEqual(decodeAnchor(anchor.surfaceKey),{t:'element',v:store.ctx.releaseId,sel:':scope'});
+});
+
+test('a whole-page comment keeps its pin after a republication', async t => {
+  const browser = await chromium.launch(await browserOptions(t));
+  t.after(()=>browser.close());
+  const page = await browser.newPage({viewport:{width:1440,height:900}});
+  page.setDefaultTimeout(1800);
+  const html = '<p id="'+'a'.repeat(161)+'">Invalid metadata</p><p>Good block</p>';
+  const store = await serveReader(page,'failed-pick',{html});
+  const frame = page.frameLocator('.published-page');
+  await page.getByRole('button',{name:/^Commentaires, 0/}).waitFor();
+  await page.getByRole('button',{name:/^Commentaires/}).click();
+  await page.locator('.review-tools [aria-pressed=true]').waitFor();
+  await frame.getByText('Invalid metadata').click();
+  const choice = page.getByRole('button',{name:'Page entière'});
+  await choice.waitFor();
+  await choice.click();
+  const input = page.getByRole('textbox',{name:'Page entière'});
+  await input.fill('Whole page note');
+  await page.getByRole('button',{name:'Publier',exact:true}).click();
+  await page.locator('.summary').filter({hasText:'Whole page note'}).waitFor();
+  assert.equal(store.writes.length,3);
+  store.replace('<p>Changed entirely</p>');
+  await page.reload();
+  await page.getByRole('button',{name:/^Commentaires,/}).click();
+  const summary = page.locator('.st-review-panel .summary').filter({hasText:'Whole page note'});
+  await summary.waitFor();
+  await summary.getByText('Page entière',{exact:true}).waitFor();
+  assert.equal(await summary.getByText(/Repère à revoir/).count(),0);
+  await page.locator('button.st-review-pin').waitFor();
+});
+
+test('a reply sent while a listing is still running asks for a listing again', async t => {
+  const browser = await chromium.launch(await browserOptions(t));
+  t.after(()=>browser.close());
+  const page = await browser.newPage({viewport:{width:1440,height:900}});
+  page.setDefaultTimeout(1800);
+  await page.addInitScript(()=>{
+    if (window !== top) return;
+    const send = window.fetch, state = Object.assign(window,{refuse:false,hold:false,lists:0,releaseList:null as null|(()=>void)});
+    window.fetch = async (input,init) => {
+      if (!String(input).includes('/threads/by-resource')) return send(input,init);
+      if (state.refuse) {
+        state.lists++;
+        return Response.json({code:'comments_unavailable'},{status:503});
+      }
+      if (state.hold) {
+        state.hold = false;
+        state.lists++;
+        const response = await send(input,init);
+        const body = await response.clone().text();
+        await new Promise<void>((resolve)=>{ state.releaseList = resolve; });
+        return new Response(body,{status:response.status,headers:response.headers});
+      }
+      return send(input,init);
+    };
+  });
+  const store = await serveReader(page,'fragment');
+  await page.getByRole('button',{name:/^Commentaires, 0/}).waitFor();
+  await page.getByRole('button',{name:/^Commentaires/}).click();
+  await page.locator('.review-tools [aria-pressed=true]').waitFor();
+  await page.frameLocator('.published-page').locator('p').first().click();
+  await postBlockNote(page,'First kept');
+  await page.evaluate(()=>Object.assign(window,{refuse:true}));
+  await page.locator('.summary').filter({hasText:'First kept'}).click();
+  await page.getByRole('button',{name:'Modifier le commentaire'}).click();
+  await page.getByRole('textbox',{name:'Modifier le commentaire'}).fill('First edited');
+  await page.getByRole('button',{name:'Enregistrer',exact:true}).click();
+  await page.getByRole('button',{name:'Réessayer'}).waitFor();
+  await page.evaluate(()=>Object.assign(window,{refuse:false,hold:true}));
+  await page.getByRole('button',{name:'Réessayer'}).click();
+  for (let i=0;i<40;i++) {
+    if (await page.evaluate(() => (window as unknown as {lists:number}).lists) >= 2) break;
+    await page.waitForTimeout(25);
+  }
+  assert.ok(await page.evaluate(() => (window as unknown as {lists:number}).lists) >= 2);
+  await page.locator('.reply textarea').fill('Second kept');
+  await page.getByRole('button',{name:'Répondre',exact:true}).click();
+  await page.evaluate(() => (window as unknown as {releaseList: (()=>void)|null}).releaseList?.());
+  await page.getByText('Second kept',{exact:true}).waitFor();
+  assert.equal(await page.locator('.st-review-panel').getByText('Second kept',{exact:true}).count(),1);
+  assert.equal(store.writes.length,5);
+});
+
