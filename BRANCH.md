@@ -1,6 +1,7 @@
 # Feature: Comment on published HTML in Pages
 
 ## Pages reader
+- [x] Prepare word segmentation when arming the tool and schedule drawing previews separately from pointer release.
 - [x] Avoid collapsing native mouse selections on very tall pages and verify a multi-word drag before the survey.
 - [x] Measure words near the caret in long text nodes and test the last line of a single large paragraph.
 - [x] Defer draft focus until after the first paint and render optional correction controls only when opened.

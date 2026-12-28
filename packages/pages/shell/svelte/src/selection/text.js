@@ -60,12 +60,12 @@ export function dragSelection(listen){
 }
 
 // A tap in Text mode starts a real browser selection, adjustable with touch handles.
-export function selectWord(node,event,locale){
+export function selectWord(node,event,segmenter){
   const document=node.ownerDocument
   const [text,offset]=caretAt(node,event.clientX,event.clientY) ?? []
   if(!text || !node.contains(text)) return
   const base=Math.max(0,offset-1024)
-  const words=new Intl.Segmenter(locale,{granularity:'word'}).segment(text.substringData(base,2048))
+  const words=segmenter.segment(text.substringData(base,2048))
   const word=words.containing(offset-base)
   const hit=word?.isWordLike?word:words.containing(offset-base-1)
   if(!hit?.isWordLike) return

@@ -42,7 +42,7 @@ export function draw(kind,listen,point,stop,send,signal,pickArea) {
     ctx.stroke()
   })
   listen('pointercancel',()=>{stroke=null;ctx.clearRect(0,0,surface.width,surface.height)})
-  listen('pointerup',event=>{
+  listen('pointerup',async event=>{
     if (!stroke || event.pointerId !== pointer) return
     stop(event)
     stroke.push(point(event))
@@ -54,7 +54,7 @@ export function draw(kind,listen,point,stop,send,signal,pickArea) {
     try {
       // Word measurements also need the caret under the stroke.
       const view = areaView(points)
-      pickArea(view,points.map(([x,y])=>[x-view.origin.left,y-view.origin.top]))
+      await pickArea(view,points.map(([x,y])=>[x-view.origin.left,y-view.origin.top]))
     } finally {
       surface.style.setProperty('pointer-events','auto','important')
     }
