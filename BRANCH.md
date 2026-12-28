@@ -52,4 +52,5 @@
   - [x] Post a whole-page comment at 390 px before load or the failure notice in any-page-fallback.test.ts. Exercise opening before the count arrives in artifact-frame.test.ts.
   - [x] Separate frame readiness and restored geometry from dense gestures in fixtures/any-page/gestures.ts. Keep the first survey blocked until posting and each gesture limited to 1,800 ms.
   - [x] Joined 4. Replay 46 actual Chromium picks from f94acc539f in artifact-frame.test.ts. Recover all 45 main matches and the merged-cell case. Keep changed text unpinned in any-page-rewrite.test.ts.
+  - [x] Joined 5. Skip empty and disconnected siblings individually during tracking and refresh. Verify the surviving marker moves with its paragraph in any-page-rewrite.test.ts.
   - [ ] Pass an independent review of the joined branch.

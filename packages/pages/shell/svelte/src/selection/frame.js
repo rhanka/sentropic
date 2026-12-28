@@ -76,10 +76,12 @@ window.addEventListener('message', function bind(event) {
     const items = []
     let length = 0
     for (const item of tracked) {
+      if (!item.node.isConnected) continue
       const {left,top,width,height} = rectOf(item.node)
+      if (width===0 || height===0) continue
       const entry = {...brief(item),box:{left,top,width,height}}
       length += stringify(entry).length+1
-      if (length > 500000 || !item.node.isConnected || !width || !height ||
+      if (length > 500000 ||
           [left,top,width,height].some(n=>!Number.isFinite(n) || Math.abs(n)>1e7)) {
         nodes = []
         send({type:'view',serial,items:[]})
@@ -153,11 +155,13 @@ window.addEventListener('message', function bind(event) {
     } else if (data.type === 'track' && index && data.serial === serial && data.revision === revision) {
       const view = createView(document.body)
       view.positions = index.positions
-      tracked = data.indices.map(i=>{
+      tracked = []
+      for (const i of data.indices) {
         const item = index.items[i]
-        return item.box ? item : measure(view,item.node)
-      })
-      if (tracked.some(item=>!item)) tracked = []
+        if (!item) { tracked = []; break }
+        const measured = item.box ? item : measure(view,item.node)
+        if (measured) tracked.push(measured)
+      }
       queue()
     } else if (data.type === 'reveal' && data.serial === serial && data.revision === revision) {
       const node = nodes[data.index]
