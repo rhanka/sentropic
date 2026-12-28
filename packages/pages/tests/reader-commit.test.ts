@@ -234,7 +234,7 @@ test('two clients sharing retry drafts replay a lost reply and create across a v
   const scope = {tenantId:'tenant',workspaceId:'workspace'};
   const bodyCodec = {format:'text',codecId:'text',specDigest:'digest',extensions:[] as readonly string[]};
   const makeCtx = (releaseId: string) => ({scope,releaseId,principal:'reader',
-    resource:{scope,kind:'page',id:'page',namespace:'pages'},
+    resource:{scope,namespace:'artifacts',kind:'artifact',id:'page'},
     attribution:{},bodyCodec,canComment:true,lifecycle:true} as CommentsContext);
   // One retry map, as the Reader holds it across a republication: the first
   // client is the old version, the second is the new one.
@@ -244,40 +244,66 @@ test('two clients sharing retry drafts replay a lost reply and create across a v
   const originalFetch = globalThis.fetch;
   t.after(()=>{globalThis.fetch=originalFetch;});
   const writes: string[] = [];
-  let lostPosts = 0;
-  const seedResource = {
-    records: [
-      {kind:'annotation-revision',annotationId:'annotation-1',hash:'annotation-hash',secondary:[],
-        visualAnchors:[{anchor:{kind:'ui',resource:{scope,namespace:'artifacts',kind:'artifact',id:'page'},surfaceKey:'root'}}]},
-      {kind:'thread-structure-revision',threadId:'thread-seed',annotationId:'annotation-1',hash:'structure-hash'},
-    ],
-    nextCursor:null,
-  };
-  const seedComments = {
-    records: [
-      {kind:'comment-revision',commentId:'seed-1',threadId:'thread-seed',parentCommentId:null,
-        body:{text:'Seed',codec:bodyCodec},hash:'seed-hash',
-        provenance:{registration:{principal:'reader',registeredAt:1000}}},
-    ],
-    states:[{author:'reader',createdAt:1000,editedAt:null}],
-    nextCursor:null,
-  };
+  // The fake server remembers the body of each idempotency key and answers
+  // 409 when it changes, like the real one: replaying changed content
+  // under kept ids can never succeed here either.
+  const byKey = new Map<string, string>();
+  let dropPosts = 0; // the request never reaches the server
+  let losePosts = 0; // recorded, then the answer is lost
+  let loseComment = false; // the comment post is recorded, then its answer is lost
+  let failLists = false;
+  const annotationRecords: Record<string, unknown>[] = [{
+    kind:'annotation-revision',annotationId:'annotation-1',hash:'annotation-hash',secondary:[],
+    visualAnchors:[{anchor:{kind:'ui',resource:{scope,namespace:'artifacts',kind:'artifact',id:'page'},surfaceKey:'root'}}]}];
+  const threadRecords: Record<string, unknown>[] = [
+    {kind:'thread-structure-revision',threadId:'thread-seed',annotationId:'annotation-1',hash:'structure-hash'}];
+  const commentRecords: Record<string, any>[] = [{
+    kind:'comment-revision',commentId:'seed-1',threadId:'thread-seed',parentCommentId:null,
+    body:{text:'Seed',codec:bodyCodec},hash:'seed-hash',
+    provenance:{registration:{principal:'reader',registeredAt:1000}}}];
   globalThis.fetch = async (url,init)=>{
     const target = String(url);
     if (init?.method === 'GET') {
+      if (failLists && target.includes('by-resource')) return Response.json({code:'unavailable'},{status:500});
       if (target.includes('/labels')) return Response.json({reader:'Reader One'});
       if (target.includes('/lifecycle')) return Response.json({records:[],nextCursor:null});
-      if (target.includes('by-resource')) return Response.json(seedResource);
-      return Response.json(seedComments);
+      if (target.includes('by-resource'))
+        return Response.json({records:[...annotationRecords,...threadRecords],nextCursor:null});
+      const threadId = decodeURIComponent(target.match(/\/threads\/([^/]+)\/comments/)?.[1] ?? '');
+      const own = commentRecords.filter(record=>record.threadId===threadId);
+      return Response.json({records:own,
+        states:own.map(()=>({author:'reader',createdAt:1000,editedAt:null})),nextCursor:null});
     }
     assert.equal(init?.method,'POST');
     const body = String(init.body);
     writes.push(body);
-    if (lostPosts > 0) {
-      lostPosts--;
+    const {content,idempotencyKey} = JSON.parse(body);
+    const seen = byKey.get(idempotencyKey);
+    if (seen !== undefined && seen !== body)
+      return Response.json({code:'conflict'},{status:409});
+    if (dropPosts > 0) {
+      dropPosts--;
       throw new TypeError('connection lost');
     }
-    const {content} = JSON.parse(body);
+    if (seen === undefined) {
+      byKey.set(idempotencyKey, body);
+      const kind = target.endsWith('/annotations') ? 'annotation-revision'
+        : target.endsWith('/threads') ? 'thread-structure-revision' : 'comment-revision';
+      const record = {...content,kind,
+        hash: kind === 'annotation-revision' ? 'annotation' : kind === 'thread-structure-revision' ? 'structure' : 'revision',
+        provenance:{...content.provenance,registration:{principal:'reader',registeredAt:1000}}};
+      if (kind === 'annotation-revision') annotationRecords.push(record);
+      else if (kind === 'thread-structure-revision') threadRecords.push(record);
+      else commentRecords.push({...record,link:{sequence:1,previousHash:null}});
+    }
+    if (loseComment && !target.endsWith('/annotations') && !target.endsWith('/threads')) {
+      loseComment = false;
+      throw new TypeError('connection lost');
+    }
+    if (losePosts > 0) {
+      losePosts--;
+      throw new TypeError('connection lost');
+    }
     if (target.endsWith('/annotations')) return Response.json({hash:'annotation'});
     if (target.endsWith('/threads')) return Response.json({hash:'structure'});
     return Response.json({...content,scope,kind:'comment-revision',hash:'revision',
@@ -299,43 +325,65 @@ test('two clients sharing retry drafts replay a lost reply and create across a v
   assert.equal((await client2.reply('thread-seed','Same reply'))?.body,'Same reply');
   assert.notEqual(JSON.parse(writes.at(-1)!).content.commentId,lostReply.content.commentId,
     'an identical reply after a confirmed success is posted as a new comment');
-  // A different text after a lost answer never replays the lost ids.
-  lostPosts = 1;
+  // A different text after a lost answer never posts a second reply: the
+  // listing decides first, and while it cannot be read nothing is sent.
+  losePosts = 1;
   await assert.rejects(client2.reply('thread-seed','Lost other text'),/connection lost/);
   const lostOther = JSON.parse(writes.at(-1)!);
-  assert.equal((await client2.reply('thread-seed','Corrected other text'))?.body,'Corrected other text');
-  assert.notEqual(JSON.parse(writes.at(-1)!).content.commentId,lostOther.content.commentId,
-    'a different text never replays the lost ids');
+  failLists = true;
+  const beforeFail = writes.length;
+  await assert.rejects(client2.reply('thread-seed','Corrected other text'));
+  assert.equal(writes.length,beforeFail,'nothing is sent while the listing cannot be read');
+  failLists = false;
+  const settled = await client2.reply('thread-seed','Corrected other text');
+  assert.equal(settled?.body,'Lost other text',
+    'the recorded reply reads as sent instead of posting the changed text again');
+  assert.equal(settled?.id,lostOther.content.commentId);
+  assert.equal(writes.length,beforeFail,'no second reply was posted');
 
-  // A whole-page comment whose answer is lost replays its ids across the version.
+  // A whole-page comment that never reached the server is sent on the new
+  // version with fresh ids: its content carries the old version, so the
+  // kept ids could only conflict there.
   const whole = (v: string, body: string) => ({sectionKey:encodeAnchor({t:'element',sel:':scope',v}),body,
     target:{kind:'artifact' as const,id:'page'}});
-  lostPosts = 1;
+  dropPosts = 1;
   await assert.rejects(client1.create(whole('edition-1','Whole note')),/connection lost/);
   const lostWhole = JSON.parse(writes.at(-1)!);
   assert.equal((await client2.create(whole('edition-2','Whole note')))?.body,'Whole note');
-  assert.equal(JSON.parse(writes.at(-3)!).content.annotationId,lostWhole.content.annotationId,
-    'the new version replays the lost whole-page annotation id');
-  assert.equal(JSON.parse(writes.at(-3)!).idempotencyKey,lostWhole.idempotencyKey);
+  const wholeRetry = JSON.parse(writes.at(-3)!);
+  assert.notEqual(wholeRetry.content.annotationId,lostWhole.content.annotationId,
+    'a whole-page note that never landed takes fresh ids on the new version');
   assert.equal((await client2.create(whole('edition-2','Different note')))?.body,'Different note');
-  assert.notEqual(JSON.parse(writes.at(-3)!).content.annotationId,lostWhole.content.annotationId,
-    'a different whole-page text gets fresh ids');
+  assert.notEqual(JSON.parse(writes.at(-3)!).content.annotationId,wholeRetry.content.annotationId,
+    'a different whole-page text after a confirmed send gets fresh ids');
 
-  // A block comment whose answer is lost replays its ids across the version.
+  // A block comment whose annotation was recorded but whose comment never
+  // landed takes fresh ids on the new version instead of conflicting.
   const block = (v: string, body: string) => ({sectionKey:encodeAnchor({t:'element',sel:'p:nth-of-type(1)',v}),body,
     target:{kind:'artifact' as const,id:'page'},
     reviewAnchor:{kind:'block' as const,context:{version:v,theme:'light' as const,width:390,height:844,zoom:1},
       container:{path:'#target',points:[]},elements:[]}});
-  lostPosts = 1;
+  losePosts = 1;
   await assert.rejects(client1.create(block('edition-1','Block note')),/connection lost/);
   const lostBlock = JSON.parse(writes.at(-1)!);
   assert.equal((await client2.create(block('edition-2','Block note')))?.body,'Block note');
-  assert.equal(JSON.parse(writes.at(-3)!).content.annotationId,lostBlock.content.annotationId,
-    'the new version replays the lost block annotation id');
-  assert.equal(JSON.parse(writes.at(-3)!).idempotencyKey,lostBlock.idempotencyKey);
+  const blockRetry = JSON.parse(writes.at(-3)!);
+  assert.notEqual(blockRetry.content.annotationId,lostBlock.content.annotationId,
+    'a block note that never landed takes fresh ids on the new version');
   assert.equal((await client2.create(block('edition-2','Different block')))?.body,'Different block');
-  assert.notEqual(JSON.parse(writes.at(-3)!).content.annotationId,lostBlock.content.annotationId,
-    'a different block text gets fresh ids');
+  assert.notEqual(JSON.parse(writes.at(-3)!).content.annotationId,blockRetry.content.annotationId,
+    'a different block text after a confirmed send gets fresh ids');
+
+  // A recorded comment retried after a frame size change posts nothing
+  // again: the listing holds its id, so the resized retry reads as sent.
+  const sized = (width: number, height: number) => ({...block('edition-2','Sized note'),
+    reviewAnchor:{kind:'block' as const,context:{version:'edition-2',theme:'light' as const,width,height,zoom:1},
+      container:{path:'#target',points:[]},elements:[]}});
+  loseComment = true;
+  await assert.rejects(client2.create(sized(390,844)),/connection lost/);
+  const sizedWrites = writes.length;
+  assert.equal((await client2.create(sized(1440,900)))?.body,'Sized note');
+  assert.equal(writes.length,sizedWrites,'a resized retry of a recorded comment posts nothing again');
 });
 
 test('a send that never answers times out and its retry reuses the same ids', async t=>{
@@ -363,8 +411,11 @@ test('a send that never answers times out and its retry reuses the same ids', as
     writes.push(body);
     if (hang) return new Promise((_resolve,reject)=>{
       const signal = init!.signal!;
-      if (signal.aborted) reject(signal.reason);
-      else signal.addEventListener('abort',()=>reject(signal.reason),{once:true});
+      // AbortSignal.timeout uses an unref'd timer in Node, so keep the loop
+      // alive until it fires or Node cancels the test first.
+      const keepAlive = setTimeout(()=>{},1000);
+      if (signal.aborted) { clearTimeout(keepAlive); reject(signal.reason); }
+      else signal.addEventListener('abort',()=>{ clearTimeout(keepAlive); reject(signal.reason); },{once:true});
     });
     const target = String(url);
     const {content} = JSON.parse(body);

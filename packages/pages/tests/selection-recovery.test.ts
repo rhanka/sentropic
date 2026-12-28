@@ -187,6 +187,7 @@ test('a frame inserted after the tool is armed gets pointer routing and stops wi
   function style() {
     return {
       pointerEvents: '', priority: '',
+      getPropertyValue() { return this.pointerEvents; },
       getPropertyPriority() { return this.priority; },
       setProperty(name: unknown, value: unknown, priority: unknown) {
         calls.push([name, value, priority]);
@@ -196,7 +197,7 @@ test('a frame inserted after the tool is armed gets pointer routing and stops wi
   }
   function iframe() {
     const node = {
-      nodeName: 'IFRAME', style: style(),
+      nodeName: 'IFRAME', localName: 'iframe', nodeType: 1, style: style(),
       querySelectorAll: () => [],
       get contentWindow(): never { throw new Error('frame content must not be touched'); },
       get contentDocument(): never { throw new Error('frame content must not be touched'); },
@@ -232,11 +233,11 @@ test('a frame inserted after the tool is armed gets pointer routing and stops wi
   assert.equal(observers.length, 1, 'arming installs one observer for later frames');
   const observer = observers[0];
   assert.equal(observer.target, body);
-  assert.deepEqual(observer.options, { childList: true, subtree: true });
+  assert.deepEqual(observer.options, { childList: true, subtree: true, attributes: true, attributeFilter: ['style'] });
   const deliver = (records: unknown[]) => { if (observer.active) observer.callback(records); };
   const nested = iframe();
   const direct = iframe();
-  const wrapper = { nodeName: 'DIV', querySelectorAll: (selector: string) => selector === 'iframe' ? [nested] : [] };
+  const wrapper = { nodeName: 'DIV', nodeType: 1, querySelectorAll: (selector: string) => selector === 'iframe' || selector === '*' ? [nested] : [] };
   deliver([{ addedNodes: [wrapper, direct, { nodeName: '#text' }] }]);
   assert.equal(nested.style.pointerEvents, 'none', 'iframe inside an added subtree is routed');
   assert.equal(direct.style.pointerEvents, 'none', 'a directly added iframe is routed');
