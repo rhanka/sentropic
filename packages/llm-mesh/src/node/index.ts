@@ -151,6 +151,3 @@ export {
   parseClaudeCodeLine,
   renderClaudeCodeCliPrompt,
 } from './claude-code-cli-wire.js';
-export { enrollClaudeConsole, type ClaudeConsoleOptions } from './claude-console-account.js';
-export { ClaudeConsoleError } from './claude-console-ant.js';
-export { createClaudeConsoleMesh, type ClaudeConsoleMeshOptions } from './claude-console-mesh.js';
