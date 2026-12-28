@@ -636,6 +636,102 @@ test('a refusal during shutdown leaves the close to Node', async t => {
   assert.deepEqual(premature, []);
 });
 
+test('malformed chunk framing after a refusal does not append a 400', async t => {
+  await nativeHost(t, ({ outgoing }) => outgoing.writeHead(403).end());
+  const upload = await unfinished(t, '/', 'Transfer-Encoding: chunked', '1\r\nx\r\n');
+  const ended = once(upload.socket, 'end');
+  upload.socket.write('bad-chunk\r\n');
+  await ended;
+  assert.match(upload.reply, /^HTTP\/1.1 403/);
+  assert.equal(upload.reply.match(/HTTP\/1\.1/g)?.length, 1);
+  assert.match(await wire('one.test\r\nBad Header'), /^HTTP\/1.1 400/);
+  assert.match(await wire('one.test\r\nX-Large: ' + 'x'.repeat(18000)), /^HTTP\/1.1 431/);
+});
+
+test('an upgrade sent with the final upload byte cannot enter a module', async t => {
+  await nativeHost(t, ({ outgoing }) => outgoing.writeHead(403).end());
+  assert.equal(await wire('one.test', '/ws', 'Upgrade: websocket\r\n'), 'accepted hello');
+  const upload = await unfinished(t, '/');
+  const ended = once(upload.socket, 'end');
+  upload.socket.write('yGET /ws HTTP/1.1\r\nHost: one.test\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\nhello');
+  await ended;
+  assert.match(upload.reply, /^HTTP\/1.1 403/);
+  assert.doesNotMatch(upload.reply, /accepted|101 Switching/);
+});
+
+for (const expect of ['100-continue', 'unknown']) {
+  test(`Expect: ${expect} with the final upload byte cannot append a second response`, async t => {
+    const { calls } = await uploadHost(t);
+    // Node can also reply 400 for a missing Host before it checks Expect.
+    for (const host of ['Host: two.test\r\n', '']) {
+      const upload = await unfinished(t, '/upload');
+      assert.match(upload.reply, /^HTTP\/1.1 403/);
+      assert.match(upload.reply, /connection: close/i);
+      const ended = once(upload.socket, 'end');
+      upload.socket.write(`yPOST /next HTTP/1.1\r\n${host}Expect: ${expect}\r\nContent-Length: 5\r\n\r\n`);
+      await ended;
+      assert.deepEqual(upload.reply.match(/HTTP\/1\.1 \d+/g), ['HTTP/1.1 403']);
+    }
+    assert.deepEqual(calls, ['/upload', '/upload']);
+    const normal = await wire('two.test\r\nExpect: ' + expect, '/next');
+    assert.deepEqual(normal.match(/HTTP\/1\.1 \d+/g), expect === '100-continue'
+      ? ['HTTP/1.1 100', 'HTTP/1.1 200'] : ['HTTP/1.1 417']);
+  });
+}
+
+test('a leftover readable listener cannot stall an upload paused by backpressure', async t => {
+  let request: HttpBindings['incoming'];
+  await nativeHost(t, async ({ incoming, outgoing }) => {
+    request = incoming;
+    incoming.on('readable', () => {});
+    await once(incoming.socket, 'pause');
+    outgoing.writeHead(403).end();
+  });
+  const block = 'x'.repeat(512 * 1024);
+  const upload = await unfinished(t, '/', 'Content-Length: 1048576', block);
+  assert.equal(request!.readableFlowing, true);
+  const ended = once(upload.socket, 'end');
+  upload.socket.write(block);
+  await ended;
+  assert.equal(request!.complete, true);
+});
+
+test('a full-duplex echo keeps the connection when the body finishes before the response', async t => {
+  const app = await serve(parse(file));
+  t.after(app.close);
+  const agent = new Agent({ keepAlive: true, maxSockets: 1 });
+  t.after(() => agent.destroy());
+  const options = { agent, host: '127.0.0.1', port, headers: { Host: 'one.test' } };
+  const client = request({ ...options, method: 'POST', path: '/echo' });
+  const response = once(client, 'response');
+  client.write('first');
+  const [reply] = await response;
+  const [first] = await once(reply, 'data');
+  assert.equal(first.toString(), 'first');
+  const last = once(reply, 'data'), ended = once(reply, 'end');
+  client.end('last');
+  assert.equal((await last)[0].toString(), 'last');
+  await ended;
+  assert.equal(reply.headers.connection, 'keep-alive');
+  const next = request({ ...options, path: '/x' });
+  next.end();
+  const [again] = await once(next, 'response');
+  again.resume();
+  await once(again, 'end');
+  assert.ok(next.reusedSocket);
+});
+
+test('cleanup errors close just the refused connection', async t => {
+  await nativeHost(t, ({ incoming, outgoing }) => {
+    t.mock.method(incoming, 'unpipe', () => { throw Error('cannot detach'); });
+    outgoing.writeHead(403).end();
+  });
+  const upload = await unfinished(t, '/');
+  await once(upload.socket, 'end');
+  assert.match(upload.reply, /^HTTP\/1.1 403/);
+  assert.match(await wire('one.test'), /^HTTP\/1.1 200/);
+});
+
 test('a started but unavailable module receives emergency stop and upgrades', async t => {
   const factory = await fake.load();
   const app = await serve(pair({ ...fake, load: async () => async input => ({
