@@ -14,6 +14,7 @@
   - [x] `scripts/test-api-image-canonical.sh`
   - [x] `packages/remote/**`
   - [x] `packages/chat-ui/**`
+  - [x] `api/tests/api/cluster-mesh-migration.test.ts`
   - [x] `BRANCH.md`
 - [x] **Forbidden Paths (must not change in this branch)**:
   - [x] `docker-compose*.yml`
@@ -42,5 +43,7 @@
 - [ ] **Lot 1 — Image**
   - [x] Pass static, DAG, filter and wiring checks.
   - [ ] Pass the real image build and its checks on GitHub.
+  - [x] Keep the recorded release receipt when a later attempt re-runs a job.
+  - [x] Give the cluster mesh migration test its own database.
 - [ ] **Lot 2 — Remote screen**
   - [ ] Merge the final Remote screen branch.
