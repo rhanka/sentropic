@@ -157,7 +157,9 @@ tag_inputs_cover_builds() {
     esac
   done < <(grep -o 'npm --workspace @sentropic/[a-z0-9-]* run build' api/Dockerfile)
   test "$missing" -eq 0 || return 1
-  for required in api apps/auth-idp apps/artifact-content apps/llm-gateway e2e/tests/fixtures ui/package.json packages/auth-ui packages/skills packages/mcp-platform packages/llm-gateway .security/audit-gate.mjs .security/audit-allowlist.json .dockerignore package.json package-lock.json; do
+  for required in api apps/auth-idp apps/artifact-content apps/llm-gateway e2e/tests/fixtures ui/package.json packages/auth-ui packages/skills packages/mcp-platform packages/llm-gateway \
+    packages/chat-ui packages/remote scripts/ci/locked-tools.mjs scripts/ci/tool-locks.json scripts/ci/publishable-manifests.mjs scripts/ci/chat-ui-dist.sh scripts/ci/remote-chat-ui.mjs \
+    .security/audit-gate.mjs .security/audit-allowlist.json .dockerignore package.json package-lock.json; do
     grep -Fxq "$required" <<< "$inputs" || { echo "FAIL: shipped build input '$required' missing from API_VERSION" >&2; return 1; }
   done
   echo "PASS: every shipped build input is hashed into the canonical tag (runtime change -> new tag)"
@@ -170,7 +172,7 @@ tag_inputs_exclude_global() {
     Makefile .github/workflows/ci.yml scripts/publish-api-image.sh scripts/resolve-api-image.sh
     tools spec plan docs rules track deploy BRANCH.md
     ui/src e2e/tests
-    packages/chat-ui packages/cited-source-viewer packages/cowork-bridge packages/cowork-desktop
+    packages/cited-source-viewer packages/cowork-bridge packages/cowork-desktop
     packages/harness packages/mcp-broker packages/mcp-connector-github
   )
   local path input bad=0
@@ -269,15 +271,17 @@ retained_exclusions() {
   fi
   local image="${registry}/${API_IMAGE_NAME:-sentropic-api}:${version}"
   local missing=0 path
-  for path in api/package.json e2e/package.json e2e/tests/fixtures apps/llm-gateway apps/auth-idp apps/artifact-content/dist/index.js ui/package.json .security/audit-gate.mjs; do
+  for path in api/package.json e2e/package.json e2e/tests/fixtures apps/llm-gateway apps/auth-idp apps/artifact-content/dist/index.js ui/package.json .security/audit-gate.mjs \
+    host/assets/remote/ui/assets/app.js host/assets/remote/ui/assets/pane.css; do
     if ! docker run --rm "$image" sh -ec "test -e '/workspace/$path'" >/dev/null 2>&1; then
       echo "FAIL: retained input '$path' missing from the canonical image" >&2
       missing=1
     fi
   done
-  for path in ui/src e2e/global.setup.ts e2e/tests/00-access-control.spec.ts packages/harness Makefile spec docs tools; do
+  for path in ui/src e2e/global.setup.ts e2e/tests/00-access-control.spec.ts packages/harness Makefile spec docs tools \
+    packages/chat-ui/package.json packages/chat-core/node_modules/@sentropic/chat-ui/package.json packages/remote/node_modules; do
     if docker run --rm "$image" sh -ec "test -e '/workspace/$path'" >/dev/null 2>&1; then
-      echo "FAIL: unhashed source '$path' is retained in the canonical image" >&2
+      echo "FAIL: unexpected build input '$path' is retained in the canonical image" >&2
       missing=1
     fi
   done

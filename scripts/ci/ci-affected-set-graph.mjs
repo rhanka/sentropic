@@ -110,6 +110,8 @@ export function isImagePath(file) {
 }
 
 export function isIgnoredPath(file) {
+  // Even README.md is part of the digest-pinned package consumed by Remote.
+  if (file.startsWith('packages/chat-ui/')) return false;
   return IGNORED_PATTERNS.some((pattern) => pattern.test(file))
     || isDocBasenameMarkdown(file);
 }

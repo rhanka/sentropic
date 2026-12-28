@@ -13,6 +13,7 @@ export const RECEIPT_FILE_DIGEST_LABEL = 'org.sentropic.release-receipt.sha256';
 const DIGEST = /^sha256:[a-f0-9]{64}$/;
 const SHA = /^[a-f0-9]{40}$/;
 const TREE = /^[a-f0-9]{40}$/;
+const POSITIVE_INTEGER = /^[1-9][0-9]*$/;
 export const receiptTag = (sha) => {
   if (!SHA.test(sha ?? '')) throw Error(`Invalid main SHA for the release-receipt tag: ${sha}`);
   return `release-receipt-${sha}`;
@@ -105,6 +106,8 @@ export function validateReceipt(receipt) {
   if (receipt?.kind !== 'release-receipt' || receipt.schema !== 1) throw Error('Invalid release-receipt schema');
   if (!SHA.test(receipt.sourceSha ?? '')) throw Error('Invalid release-receipt sourceSha');
   if (!TREE.test(receipt.tree ?? '')) throw Error('Invalid release-receipt tree');
+  if (typeof receipt.runId !== 'string' || !POSITIVE_INTEGER.test(receipt.runId)) throw Error('Invalid release-receipt runId');
+  if (typeof receipt.attempt !== 'string' || !POSITIVE_INTEGER.test(receipt.attempt)) throw Error('Invalid release-receipt attempt');
   if (!DIGEST.test(receipt.apiTool?.digest ?? '')) throw Error('Invalid release-receipt apiTool digest');
   if (typeof receipt.apiTool?.image !== 'string' || !receipt.apiTool.image.startsWith('ghcr.io/')) throw Error('Invalid release-receipt apiTool image');
   if (!Array.isArray(receipt.images) || receipt.images.length === 0) throw Error('Release receipt carries no image');

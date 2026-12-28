@@ -89,6 +89,9 @@ scripts/*
 scripts/ci/*
 !scripts/ci/locked-tools.mjs
 !scripts/ci/tool-locks.json
+!scripts/ci/chat-ui-dist.sh
+!scripts/ci/remote-chat-ui.mjs
+!scripts/ci/publishable-manifests.mjs
 tools/
 spec/
 plan/

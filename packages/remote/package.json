@@ -15,7 +15,7 @@
     "chatUiSha256": "069e15a9e0f19208f8d65f965e9b98a20ed9d2ea9ca478ec4194cea72f2a9858",
     "siteDsSha256": "b975db9c6b7faa2d465c287274712f4f3151fbfe51b0d2fd370a4200408920de",
     "chatServerCandidate": "0.5.1",
-    "clusterMeshCandidate": "0.55.2"
+    "clusterMeshCandidate": "0.55.6"
   },
   "imports": {
     "#remote-composition": {
