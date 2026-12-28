@@ -100,7 +100,10 @@ export function geometrySource(base: CommentLayerFrameSource, port: SelectionPor
           return;
         }
       }
-      port.reveal(target.index);
+      const block = items[target.index]?.box;
+      const y = target.box.top + target.box.height / 2;
+      port.reveal(target.index, block && block.height > frame.clientHeight ?
+        Math.max(0, Math.min(1, (y - block.top) / block.height)) : undefined);
     },
   };
   return { source, update(next: Item[], waiting: boolean) {

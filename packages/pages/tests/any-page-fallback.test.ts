@@ -6,6 +6,27 @@ import { browserOptions } from './fixtures/static-page/browser.ts';
 import { serveReader } from './fixtures/any-page/reader.ts';
 import { gestures } from './fixtures/any-page/gestures.ts';
 
+test('an initial pageshow during activation does not replace the pending bridge', async t => {
+  const browser = await chromium.launch(await browserOptions(t));
+  t.after(()=>browser.close());
+  const page = await browser.newPage();
+  page.setDefaultTimeout(1800);
+  let gates = 0;
+  page.on('request', req => { if (new URL(req.url()).pathname==='/reader-gate') gates++; });
+  await page.addInitScript(()=>{
+    if (window !== top) return;
+    new MutationObserver((_,observer)=>{
+      if (document.querySelector('iframe[src$="/_reader/bridge"]')) {
+        observer.disconnect();
+        dispatchEvent(new PageTransitionEvent('pageshow',{persisted:false}));
+      }
+    }).observe(document,{childList:true,subtree:true});
+  });
+  await serveReader(page,'fragment');
+  await page.getByRole('button',{name:/^Commentaires, 0/}).waitFor();
+  assert.equal(gates,1);
+});
+
 for (const width of [1440,390]) {
   test('page comments survive a blocked tool at ' + width, async t => {
     const browser = await chromium.launch(await browserOptions(t));

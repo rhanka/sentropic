@@ -127,7 +127,7 @@ export function selectionPort(frame: HTMLIFrameElement, targetOrigin: string, ve
       watch = enabled ? ++counter : null;
       port1.postMessage({type:'watch',enabled,serial:watch});
     },
-    reveal(index: number) { port1.postMessage({type:'reveal',index,serial:watch,revision}); },
+    reveal(index: number, fraction?: number) { port1.postMessage({type:'reveal',index,fraction,serial:watch,revision}); },
     close() {
       probe?.finish(false);
       closed = true;
