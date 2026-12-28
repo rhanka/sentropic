@@ -123,3 +123,95 @@ function effortPanel(rows: readonly string[], bottom: number, warningRows: numbe
   return { kind: 'effort', focus, levels, ultracodeOff: ruler[4] === 'off' };
 }
 
+export function parsePanel(frame: ScreenFrame): Panel | null {
+  if (!completeClaudeFrame(frame, frame.seq) || frame.cols < 80 ||
+      frame.scrollRegion || frame.origin) return null;
+  const rows = activeRows(frame);
+  const plain = rows.map(plainRow);
+  if (rows.length !== frame.rows) return null;
+  const { x, y } = frame.cursor;
+  const wrapped = frame.alternate ? frame.alternateWrapped : frame.normalWrapped;
+  const block = (start: number, end: number) => start >= 0 && end < rows.length &&
+    !wrapped?.slice(start, end + 1).some(Boolean) &&
+    rows.slice(start, end + 1).every(row => !row.replace(/\x1b\[0(?:;[0-9;]+)?m|\x1b\[K$/g, '').includes('\x1b'));
+  const divider = (index: number) => /^─+$/.test(plain[index] ?? '') && plain[index]!.length === frame.cols;
+  const at = (n: number) => rows[n] ?? '';
+  const bottom = frame.alternate ? rows.length - 1 : rows.map(row => !blank(row)).lastIndexOf(true);
+  const legend = at(bottom);
+  const warningBefore = (end: number) => [1, 2].find(count =>
+    joinedText(plain.slice(end - count, end)) === maxWarning) ?? 0;
+  if (legend.endsWith(erase) && plain[bottom] === '  ↑/↓ to navigate' + footer) {
+    const warning = warningBefore(bottom - 1);
+    const effort = bottom - 2 - warning;
+    const last = effort - 2;
+    const title = plain.lastIndexOf('  Select model', last - 1);
+    const first = title + 3;
+    if (title < 1 || !frame.alternate && !divider(title - 1) || !block(title - 1, bottom) || x !== 2 || y < first || y > last ||
+        plain[title + 1] !== '  Your pick is the default for new sessions. For other models, use --model.' ||
+        ![title + 2, last + 1, bottom - 1].every(i => blank(at(i))) ||
+        !markedEffort.test(plain[effort] ?? '') || (warning > 0) !== (plain[effort]?.startsWith('  ◈ Max') ?? false)) return null;
+    return modelPanel(rows, first, last + 1, y);
+  }
+  const max = plain[bottom] === maxLegend;
+  if (legend.endsWith(erase) && (max || plain[bottom] === '  ←/→ to adjust' + footer)) {
+    const warning = max ? warningBefore(bottom - 1) : 0;
+    const start = bottom - 8 - warning;
+    const cursorRow = frame.alternate ? bottom : Math.min(bottom + 1, frame.rows - 1);
+    if (max && !warning || !frame.alternate && !divider(start) || !block(start, bottom) || x !== 0 || y !== cursorRow) return null;
+    return effortPanel(rows, bottom, warning);
+  }
+  if (plain[bottom] === '  enter to confirm · esc to cancel') {
+    const title = plain.lastIndexOf('  Switch model?', y - 1);
+    const styled = (row: number, text: string, column: number, pen: string) =>
+      plain[row] === text && penAt(at(row), column) === pen;
+    if (!block(title - 1, bottom) || !frame.alternate && !divider(title - 1) ||
+        x !== 2 || y !== bottom - 3 || y - title < 5 || y - title > 6 ||
+        !styled(title, '  Switch model?', 2, '1;38;5;220') ||
+        !styled(title + 1, '  Your next response will be slower and use more tokens', 2, '38;5;248') ||
+        ![title + 2, y - 1, bottom - 1].every(i => blank(at(i))) ||
+        !styled(y + 1, '    2. No, go back', 4, '38;5;248') ||
+        penAt(legend, 2) !== '38;5;248' || penAt(at(y), 2) !== '38;5;153') return null;
+    const warning = plain.slice(title + 3, y - 1);
+    const target = claudeNames.find(name => {
+      const prefix = 'This conversation is cached for the current model. Switching to ';
+      const row = warning.findIndex(line => line.includes(name));
+      const column = warning[row]?.indexOf(name) ?? -1;
+      return joinedText(warning) === prefix + name + ' means the full history gets re-read.' &&
+        column >= 0 && Array.from(name).every((_, i) => penAt(at(title + 3 + row), column + i) === '1') &&
+        styled(y, '  ❯ 1. Yes, switch to ' + name, 7, '38;5;153');
+    });
+    return target ? { kind: 'confirm', target } : null;
+  }
+
+  if (!divider(y - 1) || !divider(y + 1) || !block(y - 1, y + 1)) return null;
+  const lower = plain.slice(y + 2, bottom + 1);
+  const lowerText = lower.join('\n');
+  if (detectCliQuestion(lowerText, 'claude') || detectHostModal(lowerText, 'claude')) return null;
+  const hasStatusSpace = lower.every(row => !panelRow.test(row));
+  const editor = at(y);
+  if (x === 2 && /^❯ \x1b\[0;2mTry "[^"\x1b]+"\x1b\[0m\x1b\[K$/.test(editor)) {
+    if (!hasStatusSpace) return null;
+    return { kind: 'composer', text: '' };
+  }
+  const input = /^❯ (?:((?:\x1b\[0;38;5;153m)?)(\/[a-z]*))?(?:\x1b\[0;7m \x1b\[0m *|\x1b\[0m)?\x1b\[K$/.exec(editor);
+  const text = input?.[2] ?? '';
+  if (!input || x !== 2 + text.length || text && !['/model', '/effort'].some(command => command.startsWith(text))) return null;
+  if (!text || frame.alternate) {
+    if (!hasStatusSpace) return null;
+  } else if (!block(y + 1, Math.max(y + 1, bottom))) return null;
+  if (text && text !== '/model' && text !== '/effort' && !hasStatusSpace) {
+    if (!/^  ❯ \/[a-z-]+ +\S/.test(lower[0] ?? '') || penAt(at(y + 2), 2) !== '38;5;153' ||
+        lower.slice(1).some(row => panelRow.test(row) && !completionRow.test(row))) return null;
+  }
+  if (text === '/model' || text === '/effort') {
+    if (!input[1] || !frame.alternate && lower.slice(1).some(row => panelRow.test(row) && !completionRow.test(row))) return null;
+    const completions = frame.alternate ? rows.slice(y - 6, y - 1) : rows.slice(y + 2, bottom + 1);
+    const selected = completions.filter(row => plainRow(row).startsWith('  ❯'));
+    if (!frame.alternate && selected[0] !== at(y + 2) || frame.alternate && !block(y - 6, y - 2)) return null;
+    const detail = selected[0] && plainRow(selected[0]).replace(/ +/g, ' ');
+    if (selected.length !== 1 || penAt(selected[0]!, 2) !== '38;5;153' ||
+        (text === '/model' ? !/^ ❯ \/model Switch model \(currently [^)]+\)$/.test(detail ?? '') :
+          detail !== " ❯ /effort Set the model's effort level")) return null;
+  }
+  return { kind: 'composer', text };
+}
