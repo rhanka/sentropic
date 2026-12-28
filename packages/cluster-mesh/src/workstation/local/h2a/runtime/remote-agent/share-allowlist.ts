@@ -823,3 +823,36 @@ export function revokeAllShareOptIns(
     return withdrawalFailure(err, published);
   }
 }
+
+export type ShareEmptyForOlderAgentResult =
+  | { readonly ok: true; readonly revoked: number }
+  | { readonly ok: false; readonly revoked: number; readonly reason: "share-allowlist-unavailable" | "deny-unconfirmed"; readonly message: string };
+
+/**
+ * Empty the share list in the one form an older agent reads: a literal
+ * version 1 with no entries and no other field.
+ */
+export function emptyShareAllowlistForOlderAgent(options: ShareAllowlistOptions): ShareEmptyForOlderAgentResult {
+  const dir = resolveExclusionsDir(options);
+  const filePath = resolveShareAllowlistFilePath(options);
+  const lockPath = join(dir, ".exclusions.lock");
+  let published = false;
+  let revoked = 0;
+  try {
+    ensurePrivateDir(dir);
+    let confirmed = false;
+    const result = withLockSync(lockPath, (): ShareEmptyForOlderAgentResult => {
+      const current = readShareAllowlistUnlocked(filePath);
+      if (!current.ok) return { ...current, revoked: 0 };
+      revoked = current.file.entries.length;
+      confirmed = atomicWriteJson0600(dir, filePath, { version: 1, entries: [] }, () => { published = true; });
+      return { ok: true, revoked };
+    });
+    if (!result.ok) return result;
+    if (confirmed || drainHandoffs(dir)) return result;
+    return { ok: false, revoked, reason: "deny-unconfirmed", message: WITHDRAWAL_PENDING };
+  } catch (err) {
+    const failure = withdrawalFailure(err, published);
+    return failure.ok ? { ok: true, revoked } : { ...failure, revoked };
+  }
+}

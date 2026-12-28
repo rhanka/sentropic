@@ -122,7 +122,7 @@ function parseOwner(raw: string): RunnerLockRecord | null {
     hostname: rec["hostname"],
     startedAt: rec["startedAt"],
     token: rec["token"],
-    ...(typeof rec["reads"] === "number" && Number.isSafeInteger(rec["reads"]) ? { reads: rec["reads"] } : {}),
+    ...(typeof rec["reads"] === "number" && Number.isSafeInteger(rec["reads"]) && rec["reads"] >= 1 ? { reads: rec["reads"] } : {}),
     ...(rec["provenance"] !== undefined ? { provenance: parseProvenance(rec["provenance"], rec["pid"]) } : {})
   };
 }
@@ -191,21 +191,25 @@ export function deadRunnerLock(options: NodeKeyOptions): RunnerLockOwner | undef
  * older: writing the current format for them would stop every share.
  */
 export function outdatedAgent(options: NodeKeyOptions = {}): { readonly startedAt?: string } | null {
-  if (!recordExists(options) || deadRunnerLock(options)) return null;
-  const owner = readRunnerLockOwner(options);
-  if ((owner?.reads ?? 0) >= SHARE_FILE_VERSION) return null;
-  return owner ? { startedAt: owner.startedAt } : {};
+  let raw: string;
+  try {
+    raw = readFileSync(resolveRunnerLockPath(options), "utf8");
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === "ENOENT" ? null : {};
+  }
+  const record = parseOwner(raw);
+  if (record === null) return {};
+  if (ownerProvenDead(record)) return null;
+  if ((record.reads ?? 0) >= SHARE_FILE_VERSION) return null;
+  return { startedAt: record.startedAt };
 }
 
-/** The exact refusal text for `on` / `off` while an older agent runs (SPEC §2.4). */
-export function outdatedAgentMessage(verb: "on" | "off", outdated: { readonly startedAt?: string }): string {
+/** The exact refusal text for `on` / `autostart` while an older agent runs. */
+export function outdatedAgentMessage(verb: "on" | "autostart", outdated: { readonly startedAt?: string }): string {
   const since = outdated.startedAt
     ? `${outdated.startedAt.replace("T", " ").replace(/(\.\d+)?Z$/, " UTC")}`
     : "an unknown date";
-  const head = `The Remote agent running since ${since} is an older version and cannot read the share list this command writes.\nWriting it would stop every session you share now.`;
-  return verb === "off"
-    ? `h2a remote off: nothing was changed. This session is STILL SHARED.\n${head}\nTo stop them all now: h2a remote down`
-    : `h2a remote on: nothing was changed.\n${head} Restart the agent once, in a terminal on this workstation.\nThis ends the current shares:\n  h2a remote down\n  h2a remote up --confirm up\nThen share your sessions again.`;
+  return `h2a remote ${verb}: nothing was changed.\nThe Remote agent running since ${since} is an older version and cannot read the share list this command writes.\nWriting it would stop every session you share now. Restart the agent once, in a terminal on this workstation.\nThis ends the current shares:\n  h2a remote down\n  h2a remote up --confirm up\nThen share your sessions again.`;
 }
 
 /**
