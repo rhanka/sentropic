@@ -61,6 +61,7 @@
 
 ## Feedback Loop
 - [x] Check the conversation heading, history across reconnects and the actual waiting sessions in Decisions. The revised browser cases still need Chromium on the release candidate.
+- [x] Keep the standalone pane examples independent of the idle catalogue and assert the reviewer's role, name and decision status.
 - [x] BR02-EX5. Keep the next theme on Remote and the current appearance on Pages. Preserve the phone drawer's destructive actions, focus return and busy states.
 - [x] Verify that one Svelte frame enables Send after cancellation and blocks it on a new workstation question in chat-composer.test.ts.
 - [x] Align chat-ui 1.5.0, both workspace locks, the local candidate and the installed-pair check.
