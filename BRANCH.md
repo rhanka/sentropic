@@ -44,6 +44,7 @@
   - [x] Check Muse, Cloud Code and Vibe. Vibe uses Mistral enrollment and direct MistralRuntimeClient.
 - [ ] **Lot 1 — Enrollment**
   - [x] Remove subprocess sign-in and storage in provider profiles. Derive a fail-closed inference profile from an authorized public OAuth client ID.
+  - [x] Keep one encrypted mesh keyring for Claude and Vibe and reuse their enrollment providers.
   - [ ] Bind owner and authorized application to PKCE with a masked return, encrypted persistence and redacted receipt.
   - [ ] Cover `tests/node/enroll-cli-claude-code.test.ts` and retain the provider and service regression tests.
 - [ ] **Lot 2 — Direct SDK**
