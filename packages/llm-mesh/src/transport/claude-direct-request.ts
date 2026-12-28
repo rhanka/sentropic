@@ -12,7 +12,7 @@ type Block = Record<string, unknown>;
 function blocks(content: MessageContent, allowImage: boolean): Block[] {
   if (typeof content === 'string') return content ? [{ type: 'text', text: content }] : [];
   return content.map((part) => {
-    if (part.type === 'text') return { type: 'text', text: part.text };
+    if (part.type === 'text' && typeof part.text === 'string' && part.text) return { type: 'text', text: part.text };
     if (allowImage && part.type === 'image' && part.data && !part.url
       && /^image\/(jpeg|png|gif|webp)$/.test(part.mediaType ?? '')) {
       return { type: 'image', source: { type: 'base64', media_type: part.mediaType, data: part.data } };
@@ -85,7 +85,7 @@ export function claudeDirectBody(request: StreamRequest, stream: boolean): strin
     ...(system.length ? { system } : {}),
     ...(tools?.length ? { tools } : {}),
     ...(choice || parallel !== undefined ? { tool_choice: {
-      ...toolChoice, ...(parallel !== undefined ? { disable_parallel_tool_use: !parallel } : {}),
+      ...toolChoice, ...(parallel !== undefined && choice !== 'none' ? { disable_parallel_tool_use: !parallel } : {}),
     } } : {}),
     ...(effort ? { output_config: { effort } } : {}),
   });
