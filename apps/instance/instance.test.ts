@@ -1,14 +1,18 @@
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { connect, Server, Socket } from 'node:net';
-import { createServer } from 'node:http';
+import { Agent, createServer, request } from 'node:http';
 import { once } from 'node:events';
 import { createHash, randomInt, randomUUID } from 'node:crypto';
 import type { Duplex } from 'node:stream';
 import { networkInterfaces } from 'node:os';
 import { Hono } from 'hono';
+import type { HttpBindings } from '@hono/node-server';
+import { createRemoteMeshRouterFromHandler } from '../../packages/remote/src/server/mesh.ts';
+import { nodeToWebStream } from '../../packages/remote/src/server/stream-bridge.ts';
 import { parseConfig } from './config.ts';
 import { serve } from './host.ts';
+import { probePath } from './relay.ts';
 import { onSigterm } from './shutdown.ts';
 import type { Entry } from './registry.ts';
 
@@ -132,6 +136,115 @@ test('disjoint mounts share a host, shadowing and missing migrations fail', asyn
 
 const probe = (path: string) => fetch('http://127.0.0.1:' + host.health + path);
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+
+async function uploadHost(t: TestContext) {
+  const socketPath = '/tmp/' + randomUUID();
+  const calls: string[] = [];
+  const refused = Promise.withResolvers<void>();
+  const worker = createServer((req, res) => {
+    if (req.url === probePath) return res.writeHead(204).end();
+    calls.push(req.url!);
+    if (req.url === '/held') return res.write('held');
+    if (req.method === 'GET') return res.end('ok');
+    if (req.url === '/complete') return req.resume().once('end', () => res.end('ok'));
+    if (req.url === '/partial' || req.url === '/partial-chunked') {
+      res.writeHead(403, req.url === '/partial' ? { 'Content-Length': 30 } : { 'Transfer-Encoding': 'chunked' });
+      return res.write('partial', () => res.destroy());
+    }
+    res.once('finish', refused.resolve);
+    res.writeHead(403, { Connection: 'close', 'Content-Length': 7 }).end('refused');
+  });
+  await once(worker.listen(socketPath), 'listening');
+  t.after(() => { worker.close(); worker.closeAllConnections(); });
+  const local: Entry = { ...fake, namespace: '/apps', load: async () => async () => ({
+    state: () => 'serving', stop() {}, async close() {},
+    module: { enabled: true, namespace: '/apps', createRouter(authority) {
+      const router = createRemoteMeshRouterFromHandler(async () => assert.fail('unexpected admission'),
+        ['/deny'], { ...authority, generationId: authority.generationId! });
+      return router.post('/unread', c => {
+        // Remote can also refuse after creating its Fetch body, without consuming it.
+        nodeToWebStream((c.env as HttpBindings).incoming);
+        return c.text('refused', 403);
+      });
+    } }
+  }) };
+  const site = { ...second, mode: 'worker', limits: { ...slot.limits, connections: 1, bufferKiB: 32 } };
+  const modules = [{ ...slot, use: 'remote' }, site];
+  const config = parseConfig(JSON.stringify({ ...file, modules }), new Map<string, Entry>([
+    ['remote', local], ['fake', { ...fake, async worker() { throw Error('worker in host'); } }]
+  ]));
+  config.modules[1].relay!.socketPath = socketPath;
+  const app = await serve(config);
+  t.after(app.close);
+  return { app, calls, refused: refused.promise };
+}
+
+test('a streaming TCP proxy can finish writing after the worker refuses an upload', { timeout: 3000 }, async t => {
+  const { calls, refused } = await uploadHost(t);
+  const agent = new Agent({ keepAlive: true });
+  const proxy = createServer((req, res) => {
+    const out = request({ host: '127.0.0.1', port, agent, method: 'POST', path: '/upload',
+      headers: { Host: 'two.test', 'Content-Length': req.headers['content-length']! } });
+    // Delay reading the answer until the proxy has sent the remaining bytes.
+    out.on('socket', socket => socket.pause());
+    out.on('finish', () => out.socket!.resume());
+    out.on('response', reply => { res.writeHead(reply.statusCode!); reply.pipe(res); });
+    out.on('error', () => { if (!res.headersSent) res.writeHead(502).end(); });
+    req.pipe(out);
+  });
+  await once(proxy.listen(0, '127.0.0.1'), 'listening');
+  t.after(() => { agent.destroy(); proxy.close(); proxy.closeAllConnections(); });
+  const address = proxy.address();
+  assert.ok(address && typeof address !== 'string');
+  const size = 1024 * 1024;
+  const client = request({ host: '127.0.0.1', port: address.port, method: 'POST', headers: { 'Content-Length': size } });
+  const response = once(client, 'response');
+  client.write('x');
+  await refused;
+  await sleep(10);
+  client.end(Buffer.alloc(size - 1));
+  const [reply] = await response;
+  let body = '';
+  for await (const chunk of reply) body += chunk;
+  assert.equal(reply.statusCode, 403);
+  assert.equal(body, 'refused');
+  assert.deepEqual(calls, ['/upload']);
+});
+
+test('early replies close after the upload, without holding a slot or accepting another request', { timeout: 3000 }, async t => {
+  const { calls } = await uploadHost(t);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const [name, path, status] of [
+    ['two.test', '/upload', 403], ['one.test', '/deny', 403], ['two.test', probePath, 404],
+    ['two.test', '/invalid', 400], ['unknown.test', '/', 421], ['two.test', '/busy', 503]
+  ] as const) {
+    if (status === 503) {
+      const held = connect(port, '127.0.0.1');
+      t.after(() => { held.destroy(); });
+      held.write('GET /held HTTP/1.1\r\nHost: two.test\r\n\r\n');
+      await once(held, 'data');
+    }
+    const socket = connect(port, '127.0.0.1');
+    t.after(() => { socket.destroy(); });
+    const ended = once(socket, 'end');
+    const connection = status === 400 ? 'Host' : 'keep-alive';
+    socket.write(`POST ${path} HTTP/1.1\r\nHost: ${name}\r\nConnection: ${connection}\r\nContent-Length: 2\r\n\r\nx`);
+    let reply = '';
+    socket.on('data', chunk => { reply += chunk; });
+    await once(socket, 'data');
+    if (status !== 503) assert.match(await wire('two.test', '/next'), /^HTTP\/1.1 200/);
+    else assert.equal((await probe('/readyz')).status, 200);
+    assert.equal(socket.readableEnded, false);
+    socket.write('yGET /unwanted HTTP/1.1\r\nHost: two.test\r\n\r\n');
+    await ended;
+    assert.ok(reply.startsWith('HTTP/1.1 ' + status));
+    assert.match(reply, /connection: close/i);
+    if (name === 'one.test') assert.match(reply, /authority_refused/);
+    assert.equal(reply.split('HTTP/1.1').length, 2);
+  }
+  assert.deepEqual(calls, ['/upload', ...Array(5).fill('/next'), '/held']);
+});
+
 function pair(entry: Entry) {
   return parseConfig(JSON.stringify({ ...file, modules: [slot, { ...second, use: 'other' }] }),
     new Map(registry).set('other', entry));
