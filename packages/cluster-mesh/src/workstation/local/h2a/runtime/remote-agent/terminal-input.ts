@@ -17,7 +17,10 @@ import {
 import type { ShareAllowedResult } from "./exclusions.js";
 import { readRemoteControlKillFlag } from "./service.js";
 import type { LeaseDeadlineClock } from "./lease-deadline.js";
-import type { NativeObserverSessionState } from "./terminal-bridge.js";
+import type { NativeObserverScreen, NativeObserverSessionState } from "./terminal-bridge.js";
+import type { ClaudeFinal, ClaudeOrder, ClaudeRefusal } from "../../../../../trunk/claude-change.js";
+import { completeClaudeFrame } from "../../../../terminal/claude-picker.js";
+import { claudeKeys, type ClaudeKey, type ClaudeWrite, type GuardedClaudePort } from "../../../../conversation/claude-change.js";
 import {
   inputLogFilePath,
   openTerminalInputLog,
@@ -126,6 +129,8 @@ type ChatLeaseRequest = {
   { operation: "sx.permission"; decision: "allow-once" | "deny" });
 
 export interface TerminalControlPort {
+  snapshot?(id: string): Promise<NativeObserverScreen>;
+  writeIfSeq?(lease: TerminalControlLease, expectedSeq: number, data: string): Promise<ClaudeWrite>;
   chatControl?(lease: TerminalControlLease, action: unknown): Promise<unknown>;
   validateRemoteOperation?(lease: TerminalControlLease, operation: ChatLeaseRequest["operation"],
     decision?: ChatLeaseRequest["decision"]): Promise<boolean>;
@@ -226,12 +231,19 @@ export interface TerminalInputChannelAttachment {
   readonly socketPath: string;
   readonly generation: string;
   readonly incarnation: string;
+  readonly pid?: number;
+  readonly startedAt?: number;
   readonly ctx: TrunkChannelContext;
   /** P1-2: the revision named by the `term.open` that created this channel. */
   readonly shareRevision?: string;
 }
 
 export interface TerminalInputModule {
+  changeBusy(sid: string): boolean;
+  changeNow(): number | null;
+  beginChange(ch: number, request: ClaudeOrder, binding: string, current: () => boolean,
+    run: (port: GuardedClaudePort, valid: (cleanup: boolean) => ClaudeRefusal | "control-lost" | "lost-link" | null) => Promise<ClaudeFinal>,
+  ): Promise<ClaudeFinal | null>;
   /** Callback only checks admission. For effects pass input ID/text or alias/argsDigest. Rejection means uncertain. */
   withChatLease(ch: number, request: ChatLeaseRequest,
     enqueue: ((lease: TerminalControlLease) => void) | { id: string; value: string }): Promise<boolean>;
@@ -276,6 +288,8 @@ interface AttachedChannelState {
   readonly socketPath: string;
   readonly generation: string;
   readonly incarnation: string;
+  readonly pid?: number;
+  readonly startedAt?: number;
   readonly ctx: TrunkChannelContext;
   readonly replyFilter: TerminalReplyFilter;
   /**
@@ -299,6 +313,9 @@ interface ActiveLeaseState {
   allocation: symbol;
   boundCh: number | null;
   queue: Promise<void>;
+  ordinaryEffects?: number;
+  change?: { stopAt?: number; done?: Promise<unknown>; cleanup: boolean };
+  orders?: Map<string, { digest: string; receipt?: ClaudeFinal }>;
   releasing?: Promise<boolean>;
   closing: boolean;
   incarnationEnded: boolean;
@@ -334,6 +351,8 @@ export async function defaultConnectNativeControlPort(
           activityWindowMs: number
         ): Promise<TerminalControlAcquireResult>;
         chatControl?: TerminalControlPort["chatControl"];
+        snapshot?: TerminalControlPort["snapshot"];
+        writeIfSeq?: TerminalControlPort["writeIfSeq"];
         validateRemoteOperation?: TerminalControlPort["validateRemoteOperation"];
         write(lease: TerminalControlLease, data: string): Promise<void>;
         resize(lease: TerminalControlLease, cols: number, rows: number): Promise<void>;
@@ -361,6 +380,8 @@ export async function defaultConnectNativeControlPort(
     acquire: (id, controllerId, activityWindowMs) =>
       client.acquireRemoteControllerIfNoRecentHuman(id, controllerId, activityWindowMs),
     chatControl: client.chatControl?.bind(client),
+    snapshot: client.snapshot?.bind(client),
+    writeIfSeq: client.writeIfSeq?.bind(client),
     validateRemoteOperation: client.validateRemoteOperation?.bind(client),
     write: (lease, data) => client.write(lease, data),
     resize: (lease, cols, rows) => client.resize(lease, cols, rows),
@@ -425,6 +446,7 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
   const logsByIncarnation = new Map<string, TerminalInputLog>();
   const leasesBySid = new Map<string, ActiveLeaseState>();
   const acquireInFlight = new Set<string>();
+  const stopsInFlight = new Map<string, number>();
   let disposed = false;
 
   /**
@@ -891,10 +913,13 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
     if (lease.closing || lease.incarnationEnded) return Promise.resolve(false);
     // Stop accepting work now. Waiting for in-flight input and confirming
     // release share one budget, including when the native port never answers.
+    const change = lease.change;
+    if (change) change.stopAt = performance.now() + 2000;
     lease.closing = true;
     clearLeaseTimers(lease);
     const deadline = performance.now() + TERMINAL_CONTROL_PORT_TIMEOUT_MS;
     const request = async () => {
+      if (change?.done) await settlesWithin(change.done, 2000);
       if (after) await after;
       if (leasesBySid.get(lease.sid) !== lease || performance.now() >= deadline) return false;
       return releaseConfirmed(lease.lease, await lease.port.release(lease.lease));
@@ -970,6 +995,7 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
     }
     // A close and the next acquire can arrive in the same poll. Wait only
     // for this session and run all authorization checks after the wait.
+    if (leasesBySid.get(chState.sid)?.change) return sendControlState(chState, "refused-held");
     const pending = leasesBySid.get(chState.sid)?.releasing;
     if (pending) {
       const released = await pending;
@@ -1227,6 +1253,11 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
       sendTermInAck(chState, rec.inSeq, "refused", "log-full");
       return;
     }
+    if (lease.change) {
+      log.recordRefusal(rec.epoch, rec.inSeq, "channel-not-ready");
+      sendTermInAck(chState, rec.inSeq, "refused", "channel-not-ready");
+      return;
+    }
 
     // 5. Payload, origin, and reply filter (refusal stored).
     const decodedText = decodeStrictInputPayload(rec.dataB64);
@@ -1395,7 +1426,8 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
       liveLease.lease.epoch === rec.epoch
     ) {
       const boundary = chState.outputBoundary?.();
-      liveLease.queue = liveLease.queue.then(() => processTermIn(chState, liveLease, rec, boundary));
+      if (liveLease.change) void processTermIn(chState, liveLease, rec, boundary);
+      else enqueueEffect(liveLease, () => processTermIn(chState, liveLease, rec, boundary));
       return;
     }
 
@@ -1524,19 +1556,21 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
 
   function handleTermInSync(chState: AttachedChannelState, rec: TermInSync): void {
     const liveLease = leasesBySid.get(chState.sid);
+    if (liveLease?.change) return sendErr(chState, "not-controller", false);
     if (
       liveLease &&
       !liveLease.closing &&
       (liveLease.boundCh === chState.ch || liveLease.boundCh === null) &&
       liveLease.lease.epoch === rec.epoch
     ) {
-      liveLease.queue = liveLease.queue.then(() => executeTermInSync(chState, rec));
+      enqueueEffect(liveLease, () => executeTermInSync(chState, rec));
       return;
     }
     executeTermInSync(chState, rec);
   }
 
   function handleTermResize(chState: AttachedChannelState, rec: TermResize): void {
+    if (leasesBySid.get(chState.sid)?.change) return sendErr(chState, "change-busy", false);
     const entryGuard = checkLocalControlGuard(chState.sid, chState.shareRevision);
     if (entryGuard !== null) {
       sendErr(chState, entryGuard, false);
@@ -1568,7 +1602,7 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
     }
     const cols = rec.cols;
     const rows = rec.rows;
-    existing.queue = existing.queue.then(async () => {
+    enqueueEffect(existing, async () => {
       if (chState.closed || disposed) {
         return;
       }
@@ -1630,6 +1664,7 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
   }
 
   async function handleTermStop(chState: AttachedChannelState, rec: TermStop): Promise<void> {
+    if (leasesBySid.get(chState.sid)?.change) return sendErr(chState, "change-busy", false);
     if (!matchesChannelIncarnation(chState, rec)) {
       sendErr(chState, "stale-incarnation", false);
       return;
@@ -1779,6 +1814,18 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
     );
     return { released, timedOut };
   }
+
+  function enqueueEffect(held: ActiveLeaseState, effect: () => void | Promise<void>) {
+    held.ordinaryEffects = (held.ordinaryEffects ?? 0) + 1;
+    held.queue = held.queue.then(effect).finally(() => { held.ordinaryEffects!--; });
+  }
+
+  const decisionNow = () => {
+    const clock = liveDeadlineClock();
+    if (!clock?.suspendAware || !clock.certain() || clock.earliestExpired() !== null) return null;
+    const now = clock.estServerNow();
+    return Number.isFinite(now) && now > 0 ? now : null;
+  };
 
   return {
     async withChatLease(ch, { sid, epoch, operation, decision, grantExpiresAtMs }, enqueue) {
