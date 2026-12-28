@@ -5,10 +5,10 @@
   "host": {
     "health": 9090,
     "cpuMilli": 500,
-    "memoryMi": 384,
+    "memoryMi": 256,
     "requests": {
       "cpuMilli": 100,
-      "memoryMi": 256
+      "memoryMi": 128
     }
   },
   "modules": [
@@ -23,8 +23,8 @@
       "mount": "/",
       "limits": {
         "cpuMilli": 500,
-        "memoryMi": 384,
-        "oldMi": 256
+        "memoryMi": 256,
+        "oldMi": 160
       },
       "options": {
         "REMOTE_CLUSTER_PROFILE": "qualification",
@@ -58,13 +58,13 @@
       ],
       "mount": "/",
       "requests": {
-        "cpuMilli": 200,
-        "memoryMi": 384
+        "cpuMilli": 100,
+        "memoryMi": 192
       },
       "limits": {
-        "cpuMilli": 1000,
-        "memoryMi": 1088,
-        "oldMi": 768,
+        "cpuMilli": 300,
+        "memoryMi": 576,
+        "oldMi": 320,
         "connections": 64,
         "bufferKiB": 32
       },
