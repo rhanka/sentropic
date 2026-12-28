@@ -436,11 +436,105 @@ test('an early success with Connection: close uses the normal Node close', async
   assert.ok(upload.socket.readableEnded);
 });
 
+test('96 unfinished contract GETs leave room for a refused upload', async t => {
+  await uploadHost(t);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const contracts = [];
+  for (let i = 0; i < 96; i++) {
+    const contract = await unfinished(t, '/assets/instance-contract.json', 'Content-Length: 1000', 'x', 'two.test', 'GET');
+    assert.match(contract.reply, /^HTTP\/1.1 200/);
+    contracts.push(contract.socket);
+  }
+  const upload = await unfinished(t, '/upload');
+  assert.match(upload.reply, /^HTTP\/1.1 403/);
+  await wire('two.test');
+  t.mock.timers.tick(499);
+  assert.equal(upload.socket.readableEnded, false);
+  const ended = once(upload.socket, 'end');
+  t.mock.timers.tick(1);
+  await ended;
+  assert.ok(contracts.every(socket => !socket.readableEnded));
+  for (const socket of contracts) socket.end('x'.repeat(999));
+});
+
+test('Remote answers 413 after cancelling the reader of an oversized chunked chat message', async t => {
+  const origin = 'https://two.test';
+  const session = { siteSessionId: 'session', expiresAt: Date.now() + 60000, meshId: 'mesh', tenantId: 't', userId: 'u' };
+  const root = new Hono();
+  mountChatCommands(root, {
+    origin, views: new ChatViews(), verifyOwnerSession: async () => session,
+    resolveChatView: () => ({ ...session, nodeId: 'node', enrolmentRef: 'enrolled', sid: 'sid', generation: 'one',
+      incarnation: 'one', chatViewRef: 'view', channelId: 'a', connectionId: 'c', ch: 1 }),
+    submit: async () => assert.fail('oversized message submitted')
+  });
+  const handler = createRemoteNodeHandler(root, { origin });
+  let cancelled = false, incoming: HttpBindings['incoming'];
+  await localHost(t, createRemoteMeshRouterFromHandler(async (req, res) => {
+    incoming = req;
+    res.once('finish', () => { cancelled = req.destroyed && !req.complete && req.socket === null; });
+    await handler(req, res);
+  }, ['/api/v1/chat'], {
+    generationId: 'test', receipts: { async append() {} },
+    context: { verify: async input => ({ ...input,
+      principal: { principalId: 'u', kind: 'human', verifierId: 'test' },
+      workspace: { bindingId: 'b', workspaceId: 'w', revision: '1' },
+      scopes: ['remote.control'], policyRevision: '1', issuedAt: new Date().toISOString()
+    }) }
+  }));
+  const headers = ['Transfer-Encoding: chunked', 'Origin: ' + origin, 'Content-Type: application/json',
+    'X-Remote-View: view', 'X-Remote-Epoch: 1', 'X-Remote-Revision: 1', 'Idempotency-Key: message'];
+  const message = JSON.stringify({ content: 'x'.repeat(16_385) });
+  const upload = await unfinished(t, '/api/v1/chat/sessions/sid/messages', headers.join('\r\n'),
+    message.length.toString(16) + '\r\n' + message + '\r\n');
+  assert.match(upload.reply, /^HTTP\/1.1 413/);
+  assert.match(upload.reply, /Sentropic-Chat-Protocol: 1/i);
+  assert.ok(cancelled);
+  const ended = once(upload.socket, 'end');
+  // Further chunks cause the HTTP parser to pause again on the destroyed stream.
+  upload.socket.write('20000\r\n' + ' '.repeat(128 * 1024) + '\r\n0\r\n\r\n');
+  await ended;
+  assert.equal(incoming!.complete, true);
+  assert.match(upload.reply, /"reason":"too-large"/);
+  assert.match(await wire('one.test'), /^HTTP\/1.1 200/);
+});
+
 function nativeHost(t: TestContext, send: (bindings: HttpBindings) => unknown) {
   return localHost(t, new Hono().post('*', async c => {
     await send(c.env as HttpBindings);
     return new Response(null, { headers: { 'x-hono-already-sent': 'true' } });
   }));
+}
+
+for (const mode of ['keep-alive', 'Upgrade', 'tuple headers', 'retry', 'double', 'implicit write', 'implicit end']) {
+  test(`early refusal with ${mode} leaves the socket methods intact`, async t => {
+    let intact = false;
+    await nativeHost(t, ({ incoming: req, outgoing: res }) => {
+      const socket = req.socket, original = socket.destroySoon;
+      res.once('finish', () => { intact = socket.destroySoon === original; });
+      res.statusCode = 403;
+      if (mode === 'keep-alive') res.writeHead(403, { Connection: mode });
+      if (mode === 'Upgrade') res.writeHead(403, 'Forbidden', ['Connection', mode]);
+      if (mode === 'tuple headers') res.writeHead(403, [['Connection', 'keep-alive']]);
+      if (mode === 'retry') {
+        assert.throws(() => res.writeHead(42), { code: 'ERR_HTTP_INVALID_STATUS_CODE' });
+        res.writeHead(403);
+      }
+      if (mode === 'double') {
+        res.writeHead(403);
+        assert.throws(() => res.writeHead(500), { code: 'ERR_HTTP_HEADERS_SENT' });
+      }
+      if (mode === 'implicit write') res.write('early ');
+      res.end('refused');
+    });
+    const upload = await unfinished(t, '/');
+    assert.ok(intact, 'destroySoon changed after finish');
+    assert.match(upload.reply, /^HTTP\/1.1 403/);
+    assert.match(upload.reply, /connection: close/i);
+    const ended = once(upload.socket, 'end');
+    upload.socket.write('y');
+    await ended;
+    assert.match(upload.reply, /refused/);
+  });
 }
 
 test('a started but unavailable module receives emergency stop and upgrades', async t => {
