@@ -84,7 +84,8 @@ export async function retryCommentRead<T>(read: () => Promise<T>, awaited: () =>
   }
 }
 
-export function openReaderComments(pageId: string, releaseId: string, context: CommentsContext): ReaderComments {
+export function openReaderComments(pageId: string, releaseId: string, context: CommentsContext,
+  keptDrafts: Map<string, object> = new Map()): ReaderComments {
   const mount = `/api/comments/${encodeURIComponent(pageId)}`;
   const releaseHeaders = { 'x-pages-release': releaseId };
   const resource = context.resource;
@@ -282,7 +283,9 @@ export function openReaderComments(pageId: string, releaseId: string, context: C
 
   // What a draft sends is kept until a definitive answer. When the connection is lost, the comment may
   // be recorded or not: posted again, the same draft has the same ids, so the server records it once.
-  const drafts = new Map<string, object>();
+  // The map belongs to the Reader, not to this client: a lost answer followed by a republication still
+  // replays the same ids for a reply instead of creating a second comment.
+  const drafts = keptDrafts;
   function kept<T extends object>(draft: string, build: () => T): T {
     const built = drafts.get(draft) as T | undefined ?? build();
     drafts.set(draft, built);

@@ -2,7 +2,7 @@
   import { tick, setContext, type Snippet } from 'svelte';
   import { decodeAnchor, encodeAnchor, groupCommentsIntoThreads, tryEncodeAnchor, type CollaborationActor } from '@sentropic/design-system-review-core';
   import type { CommentLayerFrameSource } from '@sentropic/design-system-svelte';
-  import type { ElementRef, ReviewAnchor } from '../../../../core/src/review/anchor.ts';
+  import type { ReviewAnchor } from '../../../../core/src/review/anchor.ts';
   import type { ReaderRow, ReaderPost } from '../reader-comments.ts';
   import { locale, translate } from '../locale.ts';
   import { selectionPort, type Box, type Item, type Pick, type SelectionPort, type Tool } from './port.ts';
@@ -12,15 +12,19 @@
   import Overlay from './Overlay.svelte';
   import Draft from './Draft.svelte';
   import { submitTouch } from './submit-touch.ts';
-  import { createDraftStore, pageDraftKey, placeDraftKey, threadDraftKey } from './drafts.ts';
+  import { pageDraftKey, placeDraftKey, threadDraftKey, type DraftStore, type OrphanDraft, type ParkedDraft } from './drafts.ts';
 
-  let { frame, origin, source, comments, author, canWrite, pageOnly, onReady, pageId, post, children, panelOpen, activeId = $bindable(), closePanel, rememberPin, startLegacyCapture }: {
+  // `drafts`, `parked`, `orphan` and `focusKey` belong to the Reader: this
+  // component is unmounted by every republication, the Reader is not.
+  let { frame, origin, source, comments, author, canWrite, pageOnly, onReady, pageId, post, children, panelOpen, drafts, parked = $bindable(), orphan = $bindable(), focusKey = $bindable(), writing, activeId = $bindable(), closePanel, rememberPin, startLegacyCapture }: {
     onReady: () => void;
     pageOnly: boolean;
     rememberPin: (pin: HTMLElement) => void;
     frame?: HTMLIFrameElement; origin: string; source: CommentLayerFrameSource | null;
     comments: ReaderRow[]; author: CollaborationActor; canWrite: boolean;
-    pageId: string; post: (payload: ReaderPost) => Promise<void>; panelOpen: boolean; activeId: string | null;
+    pageId: string; post: (payload: ReaderPost) => Promise<void>; panelOpen: boolean;
+    drafts: DraftStore; parked?: ParkedDraft; orphan?: OrphanDraft; focusKey?: string; writing: number;
+    activeId: string | null;
     closePanel: () => void; startLegacyCapture: () => void;
     children: Snippet<[CommentLayerFrameSource | null, Snippet]>;
   } = $props();
@@ -34,25 +38,19 @@
   let invalid = $state(false);
   let limited = $state(false);
   let openPage = $state<() => void>();
-  const drafts = createDraftStore();
   let draftVersion = $state(0);
   let pickKey = $state('');
   let pickSerial = $state(0);
-  let replySending = $state(false);
-  let releaseFocusKey = $state<string>();
-  type ParkedDraft = { key: string; anchor: ReviewAnchor; box: Box; choices: ElementRef[]; keys: string[]; label: string };
-  let parked = $state.raw<ParkedDraft>();
-  let orphan = $state<{ key: string; label: string }>();
   const orphaned = $derived.by(() => {
     void draftVersion;
-    if (!orphan) return undefined;
+    if (!orphan || orphan.actorId !== author.actorId) return undefined;
     const text = drafts.body(orphan.key);
     return text ? { ...orphan, text } : undefined;
   });
   function stashPick() {
     if (pick && drafts.has(pickKey)) {
       parked = { key: pickKey, anchor: pick.anchor, box: pick.box, choices: pick.choices, keys: pick.keys,
-        label: describe(pick.anchor, $translate).slice(0, 140) };
+        label: describe(pick.anchor, $translate).slice(0, 140), actorId: author.actorId };
     }
   }
   const pageLabel = $derived($translate('Page entière','Whole page'));
@@ -114,7 +112,7 @@
     clearDraft: (key: string) => { drafts.clear(key); draftVersion++; },
     get orphanedDraft() { return orphaned; },
     moveOrphanToPage: () => {
-      if (!orphan) return false;
+      if (!orphan || orphan.actorId !== author.actorId) return false;
       const text = drafts.body(orphan.key);
       const pageKey = pageDraftKey(pageId, author.actorId);
       if (!text) { orphan = undefined; return false; }
@@ -125,9 +123,9 @@
       draftVersion++;
       return true;
     },
-    noteSending: (busy: boolean) => { replySending = busy; },
-    get focusKey() { return releaseFocusKey; },
-    clearFocus: () => { releaseFocusKey = undefined; },
+    get writing() { return writing > 0; },
+    get focusKey() { return focusKey; },
+    clearFocus: () => { focusKey = undefined; },
     rememberPin: (pin: HTMLElement) => rememberPin(pin),
     label: (id: string) => {
       const anchor = anchors.get(id);
@@ -188,9 +186,9 @@
           invalid = true;
           return;
         }
-        if (message.type === 'cancel') { if (!replySending) closePanel(); }
+        if (message.type === 'cancel') { if (!writing) closePanel(); }
         if (message.type === 'hover' && !selectedId) hover = { ...message.item, box: message.box };
-        if (message.type === 'pick' && !replySending) {
+        if (message.type === 'pick' && !writing) {
           invalid = false;
           hover = undefined;
           activeId = null;
@@ -211,7 +209,10 @@
     };
   });
   $effect(() => {
-    port?.watch(watching,[...anchors.values()].flatMap(anchor=>
+    // A parked block is asked for too: on a page over 96 blocks the frame
+    // reports only asked-for blocks, so without this its draft would be
+    // declared gone while it is still on screen.
+    port?.watch(watching || !!parked, [...anchors.values(), ...(parked ? [parked.anchor] : [])].flatMap(anchor =>
       anchor.elements.map(ref=>({...ref,block:anchor.kind==='block'}))));
   });
   $effect(() => {
@@ -227,18 +228,21 @@
   });
   $effect(() => {
     const saved = parked;
-    if (!saved || pick || !panelOpen) return;
+    // `!canWrite` first: the frame can be ready before the comment rights
+    // arrive, and reopening then would loop with the effect above.
+    if (!saved || pick || !panelOpen || !canWrite) return;
     const release = source?.release;
     if (!release) return;
+    if (saved.actorId !== author.actorId) { parked = undefined; return; }
     if (source.getPhase() === 'closed') {
       parked = undefined;
-      orphan = { key: saved.key, label: saved.label };
+      orphan = { key: saved.key, label: saved.label, actorId: saved.actorId };
       return;
     }
     if (!port || source.getPhase() !== 'bound' || pending) return;
     const anchor = { ...saved.anchor, context: { ...saved.anchor.context, version: release,
       width: frame?.clientWidth || saved.anchor.context.width, height: frame?.clientHeight || saved.anchor.context.height } };
-    const fail = () => { parked = undefined; orphan = { key: saved.key, label: saved.label }; };
+    const fail = () => { parked = undefined; orphan = { key: saved.key, label: saved.label, actorId: saved.actorId }; };
     if (!locate(items, anchor)) return fail();
     const keys: string[] = [];
     for (const key of saved.keys) {
@@ -253,14 +257,13 @@
     pick = { anchor, box: saved.box, choices: saved.choices, keys };
     pickKey = saved.key;
     pickSerial++;
-    if (releaseFocusKey === saved.key) releaseFocusKey = undefined;
+    if (focusKey === saved.key) focusKey = undefined;
   });
   export function drafting() { return !!pick; }
-  export function sendingReply() { return replySending; }
-  export function noteReleaseFocus(key: string | undefined) { if (key) releaseFocusKey = key; }
+  export function stash() { stashPick(); }
   export function retained(node: HTMLIFrameElement) { return port?.retained(node); }
   function change(next: Tool) {
-    if (!canWrite || pick || replySending) return;
+    if (!canWrite || pick || writing) return;
     hover = undefined;
     invalid = false;
     activeId = null;
@@ -269,14 +272,18 @@
     frame?.focus();
   }
   function close() {
-    stashPick();
+    // No stash here: parking a block would reopen this dialog at once. The
+    // text stays in the store and returns when the block is tapped again.
+    // A drawing is hard to remake exactly, so offer its text in the panel.
+    if (pick && pick.anchor.kind !== 'block' && drafts.has(pickKey))
+      orphan = { key: pickKey, label: describe(pick.anchor, $translate).slice(0, 140), actorId: author.actorId };
     port?.stop();
     tool = pick = hover = undefined;
     void tick().then(() => frame?.focus());
   }
   function keydown(event: KeyboardEvent) {
     if (!tool || event.defaultPrevented || (!pick && (event.target as Element)?.closest?.('.st-review-panel'))) return;
-    if (event.key === 'Escape') { event.preventDefault(); if (editor) editor.back(); else if (!replySending) closePanel(); }
+    if (event.key === 'Escape') { event.preventDefault(); if (editor) editor.back(); else if (!writing) closePanel(); }
     if (pick && event.altKey && ['ArrowUp','ArrowDown'].includes(event.key)) {
       event.preventDefault();
       editor?.step(event.key === 'ArrowUp' ? 1 : -1);
