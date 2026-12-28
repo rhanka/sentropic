@@ -71,7 +71,8 @@
       "options": {
         "OIDC_ISSUER": "https://identity.example.org",
         "S3_PREFIX": "preprod",
-        "PAGES_ARTIFACTS": "on"
+        "PAGES_ARTIFACTS": "on",
+        "PAGES_ARTIFACTS_BROWSER_UPLOAD": "on"
       },
       "bindings": {
         "database": "pages-db",

@@ -449,7 +449,7 @@ spec:
                     # final listing and fail the count assertion below. Nothing
                     # younger than the cutoff was deleted, and the next schedule
                     # trims the extra key, so a manual run outside the 04:00
-                    # window stays quiet.
+                    # America/Toronto window stays quiet.
                     head -n "${prune}" "${work}/dumps.txt" > "${work}/prune.txt" \
                       || die "cannot compute the prune set"
                     # Two runs may also pick the same oldest victim. The one that

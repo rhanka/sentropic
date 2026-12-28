@@ -18,6 +18,8 @@ test('both tier examples enforce their resource ceilings and closed product cont
     assert.ok(host.cpuMilli + worker.limits.cpuMilli <= 800 && host.memoryMi + worker.limits.memoryMi <= 832);
     assert.equal(worker.relay?.socketPath, '/run/instance/slots/site/http.sock');
     assert.equal(local.relay, undefined);
+    assert.equal(JSON.parse(raw).modules[1].options.PAGES_ARTIFACTS_BROWSER_UPLOAD,
+      tier === 'preproduction' ? 'on' : undefined);
     type Budget = { cpuMilli: number; memoryMi: number };
     type Data = { host: { requests: Budget }; modules: {
       requests: Budget; limits: Record<string, number>; options: Record<string, string>; bindings: Record<string, string>
