@@ -211,6 +211,10 @@ export function capture(options, send, signal, register, indexed) {
   }
   function framesIn(root, found = []) {
     if (!root?.querySelectorAll) return found
+    // The root itself may be a shadow host (an inserted component), and
+    // window.length never counts frames inside shadow roots. Closed shadow
+    // roots stay invisible: a tap in such a frame does nothing (known limit).
+    if (root.shadowRoot) framesIn(root.shadowRoot,found)
     for (const node of root.querySelectorAll('*')) {
       if (node.localName === 'iframe') found.push(node)
       if (node.shadowRoot) framesIn(node.shadowRoot,found)
@@ -219,6 +223,7 @@ export function capture(options, send, signal, register, indexed) {
   }
   function shadowRootsIn(root, found = []) {
     if (!root?.querySelectorAll) return found
+    if (root.shadowRoot) { found.push(root.shadowRoot); shadowRootsIn(root.shadowRoot,found) }
     for (const node of root.querySelectorAll('*')) {
       if (node.shadowRoot) {
         found.push(node.shadowRoot)
@@ -239,12 +244,16 @@ export function capture(options, send, signal, register, indexed) {
     if (record.reapplies < 20 &&
         (frame.style.getPropertyValue('pointer-events') !== 'none' ||
          frame.style.getPropertyPriority('pointer-events') !== 'important')) {
+      // Record the page's current value before correcting it, so closing
+      // the tool restores what the page last chose, not an older snapshot.
+      record.value = frame.style.getPropertyValue('pointer-events')
+      record.priority = frame.style.getPropertyPriority('pointer-events')
       record.reapplies++
       frame.style.setProperty('pointer-events','none','important')
     }
   }
   if (!drawing) {
-    if (window.length) for (const frame of framesIn(document)) applyFrame(frame)
+    for (const frame of framesIn(document)) applyFrame(frame)
     // A frame inserted after arming keeps taps in its own context unless the
     // same routing is applied to it when it appears.
     const inserted = new MutationObserver(records => {
@@ -260,13 +269,10 @@ export function capture(options, send, signal, register, indexed) {
             for (const root of shadowRootsIn(node)) observeRoot(root)
           }
         }
-        for (const node of record.removedNodes) {
-          const gone = node.localName === 'iframe' ? [node] : framesIn(node)
-          for (const frame of gone) {
-            routed.delete(frame)
-            for (let i=frames.length-1;i>=0;i--) if (frames[i] === frame) frames.splice(i,1)
-          }
-        }
+        // Removed frames keep their record: the page may move a frame while
+        // a tool is active, and re-insertion must restore the value recorded
+        // before our own correction, never the correction itself.
+        // visibleFrame() already skips frames no longer in the page.
       }
     })
     function observeRoot(root) {
