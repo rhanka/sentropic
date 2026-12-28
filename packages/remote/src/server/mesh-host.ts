@@ -231,15 +231,12 @@ function standaloneListeners(
     },
 
     close() {
-      closing ??= (async () => {
-        drain.abort();
-        await upgrades.close();
+      return binding.close(async () => {
         await Promise.all(servers.map((server) => new Promise<void>((resolve) => {
           server.close(() => { resolve(); });
           server.closeAllConnections();
         })));
-      })();
-      return closing;
+      });
     },
   };
 }
