@@ -1,5 +1,5 @@
-import { isSxRecord, isSxWatch, trunkRecordJcsBytes } from '#cluster-mesh/trunk';
-import type { SxEvent, SxWatch } from '#cluster-mesh/trunk';
+import { isClaudeFrame, isSxRecord, isSxWatch, trunkRecordJcsBytes } from '#cluster-mesh/trunk';
+import type { ClaudeOutbound, ClaudeQuery, SxEvent, SxWatch } from '#cluster-mesh/trunk';
 import { CreditLedger, windowBytes, windowRecords } from './flow.ts';
 import type { BrokerClock } from './protocol.ts';
 
@@ -8,6 +8,9 @@ export interface ChatSink {
   authorized?(): boolean;
   /** Resolve only after the bounded projection has room for more records. */
   onEvent(event: SxEvent): void | Promise<void>;
+  onClaude?(frame: ClaudeOutbound): void;
+  onControl?(): void;
+  onClaudeLost?(): void;
   onUnavailable(): void;
   onClose(reason: 'parked' | 'closed'): void;
 }
@@ -28,19 +31,45 @@ export class ChatWatch {
   readonly #start: Pick<Grant, 'ch' | 'sid' | 'producer' | 'afterCliSeq'>;
   readonly #sink: ChatSink;
   readonly #live: () => boolean;
-  readonly #send: (grant: Grant) => boolean;
+  readonly #send: (grant: Grant | Omit<ClaudeQuery, 'v' | 's'>) => boolean;
+  #queried = false;
   #cancel?: () => void;
   #closed = false;
   #pending = 0;
 
   constructor(ch: number, sid: string, sink: ChatSink, live: () => boolean,
-              send: (grant: Grant) => boolean, checkpoint?: ChatCheckpoint) {
+              send: (grant: Grant | Omit<ClaudeQuery, 'v' | 's'>) => boolean, checkpoint?: ChatCheckpoint) {
     this.#start = { ch, sid, producer: checkpoint ? checkpoint.producer : null,
       afterCliSeq: checkpoint ? checkpoint.afterCliSeq : 0 };
     this.#sink = sink;
     this.#live = () => live() && (sink.authorized?.() ?? true);
     this.#send = send;
   }
+
+  get queried() { return this.#queried && !this.#closed && this.#live(); }
+
+  query(): boolean {
+    if (this.#queried || this.#closed || !this.#live()) return false;
+    const { ch, sid } = this.#start;
+    const frame = { t: 'x-sx-claude', kind: 'query', ch, sid } as const;
+    if (!isClaudeFrame({ ...frame, v: 1, s: 1 }, 'site-to-station')) return false;
+    this.#queried = this.#send(frame);
+    return this.#queried;
+  }
+
+  invalidateClaude() { this.#queried = false; }
+
+  loseClaude(): void {
+    if (!this.#queried) return;
+    this.invalidateClaude();
+    this.#sink.onClaudeLost?.();
+  }
+
+  claude(frame: ClaudeOutbound): void {
+    if (this.queried && frame.sid === this.#start.sid && frame.ch === this.#start.ch) this.#sink.onClaude?.(frame);
+  }
+
+  controlChanged(): void { this.#sink.onControl?.(); }
 
   get closed() { return this.#closed; }
 

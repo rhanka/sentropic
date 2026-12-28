@@ -393,6 +393,7 @@ export interface Err {
 }
 
 export type BrowserErrorCode =
+  | 'change-busy'
   | 'not-available'
   | 'protocol-error'
   | 'capacity'
@@ -439,6 +440,7 @@ export type BrowserFrame = BrowserMessage & { v: 1; s: number };
 /** Untrusted channel-zero extension. Only readSummary selects fields for a page. */
 export type SummaryNotice = { t: 'x-sx-summary'; ch: 0 } & Record<string, unknown>;
 export type TrunkRecord =
+  | import('#cluster-mesh/trunk').ClaudeOutbound
   | SxEvent
   | SummaryNotice
   | CatalogueRecord
@@ -454,7 +456,10 @@ export type TrunkRecord =
   | Err;
 // Hop sequence and version are owned by the static adapter.
 export type ChatCommand = Omit<SxInput, 's' | 'v'> | Omit<SxPermission, 's' | 'v'>;
+export type ClaudeCommand = Omit<import('#cluster-mesh/trunk').ClaudeOrder, 's' | 'v' | 'ch' | 'sid' | 'epoch' | 'grantExpiresAtMs'>;
 export type TrunkFrame =
+  | Omit<import('#cluster-mesh/trunk').ClaudeQuery, 's' | 'v'>
+  | Omit<import('#cluster-mesh/trunk').ClaudeOrder, 's' | 'v'>
   | ChatCommand
   | Omit<SxWatch, 's' | 'v'>
   | Open

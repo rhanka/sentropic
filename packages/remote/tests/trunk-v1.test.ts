@@ -648,3 +648,25 @@ test('should emit hard-expired instead of public-key-revoked when async revalida
   assert.equal(peer.closeCodes.at(-1), 1008);
   assert.equal(adapter.activeLinkCount(), 0);
 });
+
+test('Claude frames require canonical bytes, closed payloads and the correct direction', () => {
+  const { peer, received, socket } = chatPeer();
+  const value = { availability: 'inspect', reason: null, revision: null, expiresAtMs: null,
+    current: { model: null, level: null }, choices: [] };
+  const state = { v: 1, t: 'x-sx-claude', s: 3, ch: 2, sid: 'one', kind: 'state', value };
+  const query = { t: 'x-sx-claude', kind: 'query', sid: 'one', ch: 2 } as const;
+  const outbound = Number(peer.records().at(-1)?.s);
+  assert.equal(socket.write({ ...query, ch: 1 }), false);
+  assert.equal(socket.write(query), true);
+  assert.deepEqual(peer.last('x-sx-claude'), { ...query, v: 1, s: outbound + 1 });
+  peer.send({ ...query, v: 1, s: 3 });
+  peer.send({ ...state, s: 4, value: { ...value, choices: [{ id: 'invalid' }] } });
+  const canonical = Buffer.from(canonicalBytes({ ...state, s: 5 })).toString();
+  peer.raw(Buffer.from(canonical.replace('"sid":"one"', '"sid":"other","sid":"one"')));
+  const oversized = Buffer.from(canonicalBytes({ ...state, s: 6 })).toString();
+  peer.raw(Buffer.from(oversized + ' '.repeat(8193 - Buffer.byteLength(oversized))));
+  const valid = { ...state, s: 7 };
+  peer.send(valid);
+  assert.deepEqual(received, [{ record: valid, bytes: canonicalBytes(valid).length }]);
+  assert.equal(peer.closes, 0);
+});

@@ -1,5 +1,5 @@
 import { createHash, createPublicKey, randomBytes, verify } from 'node:crypto';
-import { encodeTrunkFrame, isSxRecord, isSxWatch, trunkRecordDirection, trunkRecordJcsBytes } from '#cluster-mesh/trunk';
+import { CLAUDE_FRAME_BYTES, isClaudeFrame, encodeTrunkFrame, isSxRecord, isSxWatch, trunkRecordDirection, trunkRecordJcsBytes } from '#cluster-mesh/trunk';
 import type { KeyObject } from 'node:crypto';
 import { isRemoteDecision } from '../chat/decisions.ts';
 import type { ApprovedKey } from './enrollment-store.ts';
@@ -415,6 +415,7 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
   // Consume the sequence even for an ignored extension. Only remember the
   // length of a canonical summary, with a depth bound before recursive encoding.
   const summaries = new WeakMap<object, number>();
+  const claude = new WeakMap<object, number>();
   function bounded(value: unknown, depth = 8): boolean {
     if (typeof value === 'number') return Number.isFinite(value);
     if (!value || typeof value !== 'object') return true;
@@ -423,6 +424,11 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
 
   // Check before x-* extension handling, casts and recursive canonicalization.
   function acceptInbound(frame: Record<string, unknown>, bytes: Buffer): boolean {
+    if (frame.t === 'x-sx-claude') {
+      if (bytes.length <= CLAUDE_FRAME_BYTES && isClaudeFrame(frame, 'station-to-site') &&
+          bytes.equals(canonicalBytes(frame))) claude.set(frame, bytes.length);
+      return true;
+    }
     if (frame.t === 'x-sx-summary') {
       if (frame.ch === 0 && bytes.length <= CATALOGUE_RECORD_MAX_BYTES && bounded(frame) &&
           bytes.equals(canonicalBytes(frame))) summaries.set(frame, bytes.length);
@@ -436,6 +442,13 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
 
   function emit(link: Link, record: Record<string, unknown>): boolean {
     if (link.closed) return false;
+    if (record.t === 'x-sx-claude') {
+      const frame = { ...record, v: 1, s: link.outbound.last + 1 };
+      if (!link.live || link.probing || !isClaudeFrame(frame, 'site-to-station')) return false;
+      const bytes = encodeRecord(frame, CLAUDE_FRAME_BYTES);
+      link.outbound.reserve();
+      return link.transport.write(bytes);
+    }
     if (structured(record.t)) {
       if (record.t === 'sx.permission' && !isRemoteDecision(record.decision)) return false;
       const frame = { ...record, v: 1, s: link.outbound.last + 1 };
@@ -1160,6 +1173,11 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
   function deliver(link: Link, record: Record<string, unknown>): void {
     // Data already in flight cannot reach the broker or preempt the removal reply.
     if (link.awaitingKillBye && (record.ch !== 0 || record.t !== 'bye')) return;
+    if (record.t === 'x-sx-claude') {
+      const bytes = claude.get(record);
+      if (bytes && link.live && !link.probing && !link.closed) link.connection?.receive(record as TrunkRecord, bytes);
+      return;
+    }
     if (record.t === 'x-sx-summary') {
       const bytes = summaries.get(record);
       if (bytes && link.live && !link.probing && !link.closed) link.connection?.receive(record as SummaryNotice, bytes);

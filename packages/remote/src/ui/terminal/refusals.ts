@@ -14,7 +14,7 @@ export type Lock = Extract<BrowserErrorCode, 'killed' | 'node-quarantined'>;
  * Every reason of the site has its sentence and its way out: the type refuses a list with a hole. A stop ends the terminal
  * instead, and the site no longer locks itself after a restart.
  */
-const REFUSALS: Readonly<Record<Exclude<BrowserErrorCode, 'killed' | 'recovery-required'>, Refusal>> = {
+const REFUSALS: Readonly<Record<Exclude<BrowserErrorCode, 'killed' | 'recovery-required' | 'change-busy'>, Refusal>> = {
   'not-available': { say: 'refused.not-available', way: 'retry' },
   capacity: { say: 'refused.capacity', way: 'retry' },
   'stale-incarnation': { say: 'refused.stale-incarnation', way: 'list' },

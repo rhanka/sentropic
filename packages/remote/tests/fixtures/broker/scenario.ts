@@ -143,6 +143,7 @@ export function scenario(t: TestContext, clock = new Clock()) {
         });
       },
       drop: () => link.disconnect(),
+      quiet: (quiet: boolean) => link.quiet?.(quiet),
     };
   }
 

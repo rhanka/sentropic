@@ -1449,6 +1449,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
           if (frame.reason !== undefined) close.focus();
           return;
         case 'err': {
+          if (frame.code === 'change-busy') return;
           if (frame.code === 'killed') { stopped(); return; }
           if (frame.retryable && frame.resuming) {
             admit();

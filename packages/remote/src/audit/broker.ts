@@ -11,6 +11,7 @@ export type BrokerEvent =
   | 'authorizations-invalidated'
   | 'term-ctl-intent' | 'term-ctl-outcome'
   | 'term-in-intent' | 'term-in-outcome'
+  | 'sx-claude-intent' | 'sx-claude-outcome'
   | 'sx-input-intent' | 'sx-input-outcome'
   | 'sx-permission-intent' | 'sx-permission-outcome'
   | 'term-resize-intent' | 'term-resize-outcome'
@@ -131,7 +132,9 @@ const bootIdPattern = /^[A-Za-z0-9._:-]{1,64}$/u;
 const decimalDigitsPattern = /^\d+$/u;
 
 const chatReasons = new Set(['revoked', 'audit-unavailable', 'link-unavailable', 'native-refusal', 'lost-link', 'timeout',
-  'native-uncertain']);
+  'native-uncertain', 'tool', 'version', 'no-guard', 'route', 'layout', 'denied', 'busy', 'queued',
+  'card', 'draft', 'recent-human', 'unsafe-screen', 'not-controller', 'deadline', 'stale', 'conflict',
+  'unchanged', 'reread-required', 'control-lost', 'unproved', 'unclean']);
 
 /**
  * Normalizes a generation to its canonical decimal string.
@@ -180,7 +183,7 @@ export function sanitizeReceipt(
     if (!chat && typeof meta.inSeq === 'number' && Number.isSafeInteger(meta.inSeq)) clean.inSeq = meta.inSeq;
     if (!chat && (meta.origin === 'user' || meta.origin === 'terminal-reply')) clean.origin = meta.origin;
     // The size of an answer would tell its decision or its option (spec 7.6): an answer row has none.
-    if (!event.startsWith('sx-permission-') && typeof meta.byteCount === 'number' &&
+    if (!event.startsWith('sx-permission-') && !event.startsWith('sx-claude-') && typeof meta.byteCount === 'number' &&
         Number.isSafeInteger(meta.byteCount) && meta.byteCount >= 0) {
       clean.byteCount = meta.byteCount;
     }

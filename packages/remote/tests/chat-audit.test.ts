@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { BrokerAudit, type BrokerReceipt } from '../src/audit/broker.ts';
 import { WriteAheadAuditGate } from '../src/broker/operation-authorizer.ts';
 
-for (const kind of ['sx-input', 'sx-permission'] as const) {
+for (const kind of ['sx-input', 'sx-permission', 'sx-claude'] as const) {
   test(kind + ' writes only correlated metadata and fails closed on storage loss', async () => {
     const rows: BrokerReceipt[] = [];
     let available = true;
