@@ -50,6 +50,7 @@
   - [x] Project canonical Messages requests, tools, prior results and reasoning controls.
   - [ ] Validate Claude Console access before each direct Messages API request.
   - [x] Validate assistant messages, tool calls, stop reasons and token counts.
+  - [x] Decode bounded Messages SSE frames, cancel readers and reject incomplete turns.
   - [ ] Support generation and streaming, cancellation and safe errors without an inference subprocess.
   - [ ] Cover `tests/transport/claude-direct-runtime-client.test.ts` and rerun `tests/transport/claude-code-runtime-client.test.ts`.
 - [ ] **Lot 3 — Probe**
