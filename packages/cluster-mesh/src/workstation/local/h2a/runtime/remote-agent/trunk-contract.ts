@@ -46,6 +46,7 @@ import {
   canonicalTrunkJson,
   isTrunkRecord
 } from "./types.js";
+import { CLAUDE_FRAME_BYTES, isClaudeFrame } from "../../../../../trunk/claude-change.js";
 import type {
   CatalogueDelta,
   CatalogueSessionRow,
@@ -144,6 +145,9 @@ export function createStaticTrunkContractProvider(
   }
 
   function encodeFrame(record: TrunkRecord | Record<string, unknown>): Uint8Array {
+    if (record.t === "x-sx-claude" && !isClaudeFrame(record, "station-to-site")) {
+      throw new Error("encodeFrame rejected: invalid-claude-frame");
+    }
     const body = Buffer.from(canonicalTrunkJson(record), "utf8");
     const refused = limitRefusal(record as Record<string, unknown>, body.byteLength);
     if (refused !== null) throw new Error(`encodeFrame rejected: ${refused}`);
@@ -157,7 +161,7 @@ export function createStaticTrunkContractProvider(
     frame: Uint8Array | string
   ):
     | { readonly ok: true; readonly record: TrunkRecord; readonly encodedBodyBytes: number }
-    | { readonly ok: false; readonly code: string } {
+    | { readonly ok: false; readonly code: string; readonly discardedSequence?: number } {
     if (!(frame instanceof Uint8Array)) return { ok: false, code: "text-frame-not-allowed" };
     if (frame.byteLength < 4) return { ok: false, code: "truncated-frame" };
     const view = new DataView(frame.buffer, frame.byteOffset, frame.byteLength);
@@ -184,6 +188,12 @@ export function createStaticTrunkContractProvider(
       };
     }
     if (!isObject(parsed)) return { ok: false, code: "invalid-record-object" };
+    if (parsed.t === "x-sx-claude" && (declaredLen > CLAUDE_FRAME_BYTES ||
+        !isClaudeFrame(parsed, "site-to-station") || canonicalTrunkJson(parsed) !== text ||
+        frame[4] !== 123)) {
+      return { ok: false, code: "invalid-claude-frame",
+        ...(Number.isSafeInteger(parsed.s) && { discardedSequence: parsed.s as number }) };
+    }
     // SIZE BEFORE SCHEMA. A record over its bound is refused for being too
     // large, never for the shape it happens to have: the bound is what stops a
     // peer from making this process parse an arbitrarily big object, so it must

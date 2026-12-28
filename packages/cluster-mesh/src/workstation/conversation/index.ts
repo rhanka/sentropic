@@ -3,7 +3,7 @@
  * The site asks with `x-sx-watch`. Nothing is read before it asks.
  */
 import { LiveTextFiles } from './live-files.js';
-import { isSxRecord, isSxWatch } from '../../trunk/index.js';
+import { isClaudeFrame, isSxRecord, isSxWatch } from '../../trunk/index.js';
 import { findClaudeSession } from './claude-session.js';
 import { createClaudeAdapter } from './adapters/claude/index.js';
 import { createRegistry } from './adapters/registry.js';
@@ -14,7 +14,7 @@ export type { ConversationChannel } from './journal.js';
 
 export interface ConversationModule {
   /** A watch record on an open channel: a new reader, a resume, or more credit. */
-  watch(channel: ConversationChannel, record: unknown): void;
+  watch(channel: ConversationChannel, record: unknown, changeAllowed?: boolean): void;
   /** The channel closed or the link dropped. A reader can resume for two minutes. */
   detach(ch: number, resumable?: boolean): void;
   parkedSids(): readonly string[];
@@ -118,6 +118,10 @@ export function createConversationModule(options: ConversationOptions): Conversa
       adapterFor, cliHost: channel.cliHost === undefined && options.findSession ? 'claude' : channel.cliHost,
       installed: options.installed, inspectRoot: options.inspectRoot,
       now, liveText, sendWaitNotices: SEND_WAIT_NOTICES, answers: !!channel.withLease,
+      claudeEnv: options.env,
+      invalidateClaudeSiblings: () => {
+        for (const other of live.values()) if (other !== stream && other.sid === channel.sid) other.invalidateClaude();
+      },
       onWithdrawn: reason => {
         for (const [ch, item] of live) if (item === stream) {
           live.delete(ch);
@@ -129,8 +133,15 @@ export function createConversationModule(options: ConversationOptions): Conversa
   }
 
   return {
-    watch(channel, record) {
+    watch(channel, record, changeAllowed) {
       const current = live.get(channel.ch);
+      if ((record as { t?: string } | null)?.t === 'x-sx-claude') {
+        if (current?.identity === channel.identity && isClaudeFrame(record, 'site-to-station') &&
+            record.sid === channel.sid && record.ch === channel.ch) {
+          void current.claude(record, changeAllowed === true).catch(() => undefined);
+        }
+        return;
+      }
       if ((record as { t?: string } | null)?.t === 'sx.permission') {
         if (current?.identity === channel.identity && isSxRecord(record) && record.t === 'sx.permission') {
           void current.answer(record).catch(() => undefined);
