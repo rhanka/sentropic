@@ -1,5 +1,7 @@
 import type { StreamHubEvent } from '@sentropic/chat-core/runtime/client/streamTypes';
 import { createParser } from 'eventsource-parser';
+import type { ClaudeEvents } from './claude-picker/contract.ts';
+import { claudeBootstrap, isClaudeReading, isClaudeResult } from './claude-events.ts';
 
 export type Fields = Record<string, unknown>;
 export type ChatEvent = Extract<StreamHubEvent, { streamId: string }> & { data: Fields };
@@ -18,6 +20,7 @@ export interface Consumer {
   start(from: Start): void;
   apply(event: ChatEvent): void;
   receipt?(data: Fields): void;
+  claude?: ClaudeEvents;
 }
 
 export const sessionPath = (sid: string) => '/api/v1/chat/sessions/' + encodeURIComponent(sid);
@@ -53,6 +56,13 @@ export async function bounded(response: Response, signal: AbortSignal, limit: nu
 
 export function connectChat(fetcher: typeof fetch, sid: string, view: string, consumer: Consumer, previous?: string) {
   let cursor = previous;
+  let claudeSequence = 0;
+  let resultSequence = 0;
+  const finals = new Set<string>();
+  const remember = (orderId: string) => {
+    finals.add(orderId);
+    if (finals.size > 64) finals.delete(finals.values().next().value!);
+  };
   let bootstrap = true;
   let unsupported = false;
   let stopped = false;
@@ -73,7 +83,7 @@ export function connectChat(fetcher: typeof fetch, sid: string, view: string, co
     const get = (endpoint: string, accept: string) => {
       const { headers, ...options } = requestOptions(view);
       return fetcher(sessionPath(sid) + endpoint, { ...options, signal: request.signal,
-        headers: { ...headers, Accept: accept, 'X-Remote-Server-Tool-Approval': '1',
+        headers: { ...headers, Accept: accept, 'X-Remote-Server-Tool-Approval': '1', 'X-Remote-Claude': '1',
           ...(cursor ? { 'Last-Event-ID': cursor } : {}) } });
     };
     const check = (response: Response) => {
@@ -101,6 +111,14 @@ export function connectChat(fetcher: typeof fetch, sid: string, view: string, co
         if (Array.isArray(data.receipts)) {
           for (const receipt of data.receipts) consumer.receipt?.(receipt);
         }
+        const picker = consumer.claude && claudeBootstrap(data);
+        if (picker) {
+          claudeSequence = picker.claude?.sequence ?? 0;
+          resultSequence = 0;
+          finals.clear();
+          for (const receipt of picker.claudeReceipts) if (receipt.disposition !== 'pending') remember(receipt.orderId);
+          consumer.claude?.bootstrap(picker);
+        }
         cursor = data.cursor;
         bootstrap = false;
         unsupported = data.reason === 'unsupported';
@@ -116,6 +134,21 @@ export function connectChat(fetcher: typeof fetch, sid: string, view: string, co
         onError() { throw new Resync(); },
         onEvent({ event, id, data }) {
           if (stopped) return;
+          if (event === 'session_claude' || event === 'claude_result') {
+            if (!consumer.claude || id !== cursor || new TextEncoder().encode(data).length > 8192 + 512) return;
+            let value: unknown;
+            try { value = JSON.parse(data); } catch { return; }
+            if (event === 'session_claude' && isClaudeReading(value) && value.sequence > claudeSequence) {
+              claudeSequence = value.sequence;
+              consumer.claude.reading(value);
+            } else if (event === 'claude_result' && isClaudeResult(value) && value.sequence > resultSequence) {
+              resultSequence = value.sequence;
+              if (finals.has(value.data.orderId)) return;
+              remember(value.data.orderId);
+              consumer.claude.result(value);
+            }
+            return;
+          }
           if (new TextEncoder().encode(data).length > 65536) throw new Resync();
           const row = JSON.parse(data);
           if (event === 'ping') {

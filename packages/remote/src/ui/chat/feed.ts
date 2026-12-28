@@ -2,6 +2,7 @@ import { olderTurns } from './history.ts';
 import type { OlderState } from './history.ts';
 import { above, distinct, joined, projection, tellsAgain } from './model.ts';
 import type { Message, Permission, Projection } from './model.ts';
+import type { ClaudeEvents, Reading, Receipt } from './claude-picker/contract.ts';
 import { connectChat } from './reader.ts';
 import type { ChatEvent, FeedState, Fields } from './reader.ts';
 
@@ -37,6 +38,16 @@ interface Options {
 export function conversationFeed({ sid, fetcher, changed, receipt }: Options) {
   let state: FeedState = 'connecting';
   let view: string | undefined;
+  let claudeReading: Reading | null | undefined;
+  const claudeReceipts = new Map<string, Receipt>();
+  const claudeListeners = new Map<ClaudeEvents, string>();
+  const hearClaude = (hear: (events: ClaudeEvents) => void) => {
+    for (const [events, ref] of claudeListeners) if (view === ref) hear(events);
+  };
+  const clearClaude = () => {
+    claudeReading = undefined;
+    claudeReceipts.clear();
+  };
   // What was told to this view: the word of the workstation on itself, and the handles of its requests. Nothing that was told to a
   // former one counts: another program can be there by now, and the site forgot these handles.
   let word: Fields | undefined;
@@ -185,6 +196,24 @@ export function conversationFeed({ sid, fetcher, changed, receipt }: Options) {
     },
     apply,
     receipt,
+    claude: {
+      bootstrap(value) {
+        clearClaude();
+        claudeReading = value.claude;
+        for (const receipt of value.claudeReceipts) claudeReceipts.set(receipt.orderId, receipt);
+        hearClaude(events => events.bootstrap(value));
+      },
+      reading(value) {
+        claudeReading = value;
+        hearClaude(events => events.reading(value));
+      },
+      result(value) {
+        claudeReceipts.delete(value.data.orderId);
+        claudeReceipts.set(value.data.orderId, value.data);
+        if (claudeReceipts.size > 64) claudeReceipts.delete(claudeReceipts.keys().next().value!);
+        hearClaude(events => events.result(value));
+      },
+    } satisfies ClaudeEvents,
   };
 
   const older = (): OlderState => {
@@ -197,10 +226,20 @@ export function conversationFeed({ sid, fetcher, changed, receipt }: Options) {
   };
 
   return {
+    claude: {
+      subscribe(ref: string, events: ClaudeEvents) {
+        claudeListeners.set(events, ref);
+        if (view === ref && claudeReading !== undefined) {
+          events.bootstrap({ claude: claudeReading, claudeReceipts: [...claudeReceipts.values()] });
+        }
+        return () => { claudeListeners.delete(events); };
+      },
+    },
     /** Another view of the same session, or none while there is no link: the page keeps its place. */
     open(next: string | undefined) {
       if (next === view) return;
       cursor = halt() ?? cursor;
+      clearClaude();
       view = next;
       forgetWord();
       if (view) stop = connectChat(fetcher, sid, view, consumer, cursor);
@@ -211,10 +250,11 @@ export function conversationFeed({ sid, fetcher, changed, receipt }: Options) {
       halt();
       erase();
       view = undefined;
+      clearClaude();
       state = 'closed';
       changed();
     },
-    dispose() { halt(); erase(); },
+    dispose() { halt(); erase(); clearClaude(); claudeListeners.clear(); },
     /** Nobody spoke of a conversation for long enough: there is none yet. */
     silence() { empty ||= !messages().length; },
     /** Asks for older turns, until one shows at the top. Without a gesture nothing says so before the answer. */
