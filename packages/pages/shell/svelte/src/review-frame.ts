@@ -24,6 +24,16 @@ export function connectReviewFrame(frame: HTMLIFrameElement, { releaseId, target
   const frameWindow = frame.contentWindow;
   if (!frameWindow) return;
   const { host, source } = createReviewFrameSource({ frameWindow, targetOrigin, release: releaseId });
+  // A legacy block pick requires the reader to have actually entered this
+  // frame. A response to arm while focus is still in the shell is unsolicited.
+  const bound: CommentLayerFrameSource = {
+    ...source,
+    async capture(version) {
+      const pick = await source.capture(version);
+      return frame.isConnected && frame.contentWindow === frameWindow &&
+        frame.ownerDocument.activeElement === frame ? pick : null;
+    },
+  };
   const timeout = () => host.noteHandshakeFailed();
   let timer = setTimeout(() => {
     const hello = host.retryHandshake();
@@ -40,13 +50,14 @@ export function connectReviewFrame(frame: HTMLIFrameElement, { releaseId, target
     const port: InboundHostPort = { postMessage: (data) => port1.postMessage(data), close: () => port1.close(), onmessage: null };
     host.attachPort(port, 1);
     port1.onmessage = (message) => {
+      if (!message.isTrusted || message.ports.length || !frame.isConnected || frame.contentWindow !== frameWindow) return;
       const previous = host.getPhase();
       host.setViewport({ width: frame.clientWidth, height: frame.clientHeight });
       port.onmessage?.(message);
       const phase = host.getPhase();
       if (phase === previous) return;
       clearTimeout(timer);
-      setSource(phase === 'bound' ? source : null);
+      setSource(phase === 'bound' ? bound : null);
     };
     port1.onmessageerror = () => {
       if (host.getPhase() !== 'closed') setSource(null);

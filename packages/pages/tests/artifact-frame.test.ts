@@ -284,10 +284,20 @@ test('reloading the frame re-arms the wait and a handshake clears the banner', {
   assert.equal(bridgeLoads(), 1);
 });
 
-test('a same-realm ready and forged picks can only open an empty composer for an in-viewport anchor', { timeout: 60_000 }, async (t) => {
+test('a bound agent without a selection companion falls back to the page', async t => {
+  const { page } = await openReviewPage(t);
+  await page.getByRole('button', {name:/^Commentaires, 0/}).click();
+  await page.getByRole('button', {name:'Bloc', exact:true}).waitFor();
+  await page.clock.fastForward(5000);
+  await page.getByText('La sélection est indisponible sur cette page.').waitFor();
+  assert.equal(await page.locator('.review-tools button:disabled').count(),4);
+  await page.locator('.st-review-panel textarea').waitFor();
+});
+
+test('same-realm ready and forged picks without entering the page cannot open the composer', { timeout: 60_000 }, async (t) => {
   const anchor = (aid: string) => encodeAnchor({ t: 'element', v: id, aid, sel: ':scope' });
   // This inline variant registers before the deferred DS agent. Both share the iframe realm.
-  const { arm, composer, commentWrites } = await openReviewPage(t, `<script>
+  const { page, arm, composer, commentWrites } = await openReviewPage(t, `<script>
     addEventListener('message', ({ source, origin, data, ports }) => {
       if (source !== parent || origin !== ${JSON.stringify(site)} || data?.protocol !== ${JSON.stringify(FRAME_PROTOCOL)}) return;
       if (data.kind === 'hello') parent.postMessage({ protocol: data.protocol, kind: 'ready', nonce: data.nonce }, origin);
@@ -301,19 +311,16 @@ test('a same-realm ready and forged picks can only open an empty composer for an
         }));
         pick(${JSON.stringify(anchor('forged-offscreen'))}, innerWidth + 1000);
         pick(${JSON.stringify(anchor('heading'))}, 1);
+        document.body.dataset.sent = 'yes';
       });
       port.start();
     });
   </script>`);
 
   await arm();
-  // A host that accepts the first pick consumes the capture and displays its anchor instead.
-  await composer.getByRole('textbox').waitFor();
-  assert.equal(await composer.getByText('Titre de la page', { exact: true }).count(), 1);
-  assert.equal(await composer.getByRole('textbox').inputValue(), '');
-  assert.equal(await composer.getByRole('alert').count(), 0);
-  await composer.getByRole('button', { name: 'Annuler' }).click();
-  await composer.waitFor({ state: 'hidden' });
+  await page.frameLocator('iframe.published-page').locator('body[data-sent=yes]').waitFor();
+  await page.getByRole('button', {name:'Annuler',exact:true}).waitFor({state:'hidden'});
+  assert.equal(await composer.count(), 0);
   assert.deepEqual(commentWrites, []);
 });
 

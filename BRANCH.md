@@ -6,13 +6,14 @@
 - [x] Add synthetic fixtures for independent exports, dynamic documents, hostile CSS and input, long and embedded content.
 - [x] Route synthetic reader requests locally and retain D1-validated revisions in memory across reloads.
 - [x] Drive touch and mouse input at real target coordinates and check the reloaded outline.
-- [ ] Exercise the real reader at 1440 and 390 in tests/any-page.test.ts with all four gestures, validated writes and reload.
+- [x] Exercise the real reader at 1440 and 390 in tests/any-page.test.ts with all four gestures, validated writes and reload.
+- [x] Fall back when only the block agent binds and refuse unsolicited legacy picks while focus remains in the shell.
 - [x] Check browser behavior with the reader scripts first, preserving the author's CSP. Record baseline and final results.
 - [x] Keep the fallback composer compact on phones and verify read-only access when scripts are blocked.
 - [x] Verify missing-agent UI, stored page target and retained threads in tests/artifact-frame.test.ts.
 - [x] Prove validated root creation and replacement of the original block in tests/any-page-fallback.test.ts.
 - [x] Restore selection under author styles, open shadow trees and embedded surfaces. Keep the existing resource budgets.
-- [ ] Rerun desktop and phone cases with the final selection digest.
+- [x] Rerun desktop and phone cases with the final selection digest.
 - [x] Exercise forged events and stale ports in the browser and tests/review-selection.test.ts.
 - [x] Verify long-page projection and reopening from the list using tests/any-page.test.ts.
 - [ ] Verify the selection pin, type checks, regression suites, captures and server handoff.
