@@ -1,4 +1,4 @@
-import {caretOf,createRange,nextNode,rangeRects,rectOf,walkerOf} from './dom.js'
+import {caretOf,createRange,map,nextNode,rangeRects,rectOf,walkerOf} from './dom.js'
 
 // A snapshot belongs to one reader root. Only descriptors, never DOM references,
 // cross the boundary into a saved comment.
@@ -52,9 +52,9 @@ export function boxOf(node,origin){
 }
 
 export function bounds(boxes){
-  const left=Math.min(...boxes.map(b=>b.left)), top=Math.min(...boxes.map(b=>b.top))
-  return {left,top,width:Math.max(...boxes.map(b=>b.left+b.width))-left,
-    height:Math.max(...boxes.map(b=>b.top+b.height))-top}
+  const left=Math.min(...map(boxes,b=>b.left)), top=Math.min(...map(boxes,b=>b.top))
+  return {left,top,width:Math.max(...map(boxes,b=>b.left+b.width))-left,
+    height:Math.max(...map(boxes,b=>b.top+b.height))-top}
 }
 
 export function pathOf(root,node,positions,visit=visitBudget()){
@@ -107,7 +107,7 @@ export function pathOf(root,node,positions,visit=visitBudget()){
 // contribute to several columns and a merged body cell can have several labels.
 export function tableGrid(table,check=()=>{}){
   let slots=0
-  const rows=[...table.rows], grid=rows.map(()=>[]), cells=new Map()
+  const rows=[...table.rows], grid=map(rows,()=>[]), cells=new Map()
   for(const [r,row] of rows.entries()){
     let c=0
     for(const cell of row.cells){
@@ -129,11 +129,11 @@ export function tableGrid(table,check=()=>{}){
     const isHead=cell.closest('thead') || (r===0 && cell.localName==='th' && cell.scope!=='row')
     const columns=unique(grid.slice(0,r+1).flatMap(line=>line.slice(c,c+columnSpan))
       .filter(n=>n?.localName==='th' && !n.scope.startsWith('row') && (n.closest('thead') || n.scope.startsWith('col') || cells.get(n).row===0)))
-    const headers=isHead?[]:unique(grid.slice(r,r+rowSpan).map(line=>
+    const headers=isHead?[]:unique(map(grid.slice(r,r+rowSpan),line=>
       line.find(n=>n?.scope?.startsWith('row')) || line[0]))
-    pos.columnHeader=columns.map(labelOf).join(' / ')
-    pos.rowHeader=headers.map(labelOf).join(' / ')
-    pos.columnKey=columns.map(n=>n.id).filter(Boolean).join('/')
+    pos.columnHeader=map(columns,labelOf).join(' / ')
+    pos.rowHeader=map(headers,labelOf).join(' / ')
+    pos.columnKey=map(columns,n=>n.id).filter(Boolean).join('/')
     pos.rowKey=cell.parentElement.id
   }
   return cells
@@ -205,7 +205,7 @@ export function levels(view,start){
       const matches=view.items.filter(({table:t})=>t?.path===path && t.column<column+columnSpan && t.column+t.columnSpan>column)
       // Clip spanning headers to the chosen column's horizontal extent.
       result.push({...cell,role:'column',box:{...cell.box,top:item.box.top,height:item.box.height},
-        text:cell.table.columnHeader || matches.map(n=>n.text).join(' ')})
+        text:cell.table.columnHeader || map(matches,n=>n.text).join(' ')})
     }
     result.push(item)
     if(item.role==='table' || (!cell && item.role!=='row' && !node.closest('table'))) break

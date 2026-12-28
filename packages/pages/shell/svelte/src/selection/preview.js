@@ -1,12 +1,12 @@
 import {ancestors,boxOf} from './blocks.js'
 import {localWords} from './text.js'
-import {createRange,now,rangeRect,styleOf} from './dom.js'
+import {createRange,map,now,rangeRect,styleOf} from './dom.js'
 
 // Paint the local reading surface, with native line breaks, into a bounded PNG.
 // No screen capture, cloned page, external image fetch or network fallback.
 export function preview(view,points,asCanvas=false){
   const doc=view.root.ownerDocument, win=doc.defaultView
-  const xs=points.map(p=>p[0]),ys=points.map(p=>p[1])
+  const xs=map(points,p=>p[0]),ys=map(points,p=>p[1])
   const left=Math.min(...xs)-16,top=Math.min(...ys)-16
   const width=Math.max(...xs)-left+16,height=Math.max(...ys)-top+16
   const scale=Math.min(2,560/width,340/height)

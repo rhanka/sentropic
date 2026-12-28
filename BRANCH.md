@@ -54,4 +54,5 @@
   - [x] Joined 4. Replay 46 actual Chromium picks from f94acc539f in artifact-frame.test.ts. Recover all 45 main matches and the merged-cell case. Keep changed text unpinned in any-page-rewrite.test.ts.
   - [x] Joined 5. Skip empty and disconnected siblings individually during tracking and refresh. Verify the surviving marker moves with its paragraph in any-page-rewrite.test.ts.
   - [x] Joined 1 and 6. Capture the parent, clock, abort controller, event methods and timers at startup. Test parent replacement and touch input with instrumented browser functions in any-page-messages.test.ts.
+  - [x] Joined 3. Serialize bounded own fields without inherited hooks, and bind the mapping and encoding functions. Cover all four modes and saved marker tracking in any-page-messages.test.ts.
   - [ ] Pass an independent review of the joined branch.

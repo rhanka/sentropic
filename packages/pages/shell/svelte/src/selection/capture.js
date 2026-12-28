@@ -1,12 +1,12 @@
 import { ANCHOR_KEY_PREFIX, MAX_SECTION_KEY_LENGTH, captureBlockAnchor, isSafeSelector } from '@sentropic/design-system-review-core'
 import { draw } from './draw.js'
-import { attach, consume, hitAt, path, prevent, rangeRect, rectOf, setTimeout } from './dom.js'
+import { attach, consume, hitAt, map, parse, path, prevent, rangeRect, rectOf, setTimeout, stringify } from './dom.js'
 import { descriptor, levels, bounds, tableEdge } from './blocks.js'
 import { localView, areaView } from './local.js'
 import { corners, saveShape } from './shapes.js'
 import { preview } from './preview.js'
 import { dragSelection, selectedText, selectWord } from './text.js'
-import { elementRef, validAnchor, encodePin } from '../../../../core/src/review/anchor.ts'
+import { elementRef, validAnchor, encodePinJSON } from '../../../../core/src/review/anchor.ts'
 
 export function brief(item) {
   const ref = descriptor(item)
@@ -41,6 +41,8 @@ function thumbnail(view, points) {
 }
 
 const unit = [[0,0],[1,0],[1,1],[0,1]]
+const encoder = new TextEncoder()
+const encode = encoder.encode.bind(encoder)
 const precision = (_, value) => typeof value === 'number' ? Math.round(value * 1e8) / 1e8 : value
 const rect = ({left,top,width,height}, origin) =>
   ({left:left+origin.left, top:top+origin.top, width, height})
@@ -78,7 +80,7 @@ export function capture(options, send, signal, register, indexed) {
   // length here and leave the section key codec in the trusted reader.
   function boundedTarget(target) {
     const payload = {t:'element',v:version,...target}
-    const bytes = new TextEncoder().encode(JSON.stringify(payload)).length
+    const bytes = encode(stringify(payload)).length
     if (ANCHOR_KEY_PREFIX.length + Math.ceil(bytes*4/3) <= MAX_SECTION_KEY_LENGTH) return payload
   }
   function blockTarget({node,path:measured},visit) {
@@ -111,8 +113,9 @@ export function capture(options, send, signal, register, indexed) {
     }
   }
   function commit(view, anchor, box, targets, choices = []) {
-    const compact = JSON.parse(JSON.stringify(anchor, precision))
-    if (!validAnchor(compact, version) || new TextEncoder().encode(encodePin(compact)).length > 8192) {
+    const json = stringify(anchor, precision)
+    const compact = parse(json)
+    if (!validAnchor(compact, version) || encode(encodePinJSON(json)).length > 8192) {
       send({type:'invalid'})
       return
     }
@@ -125,7 +128,7 @@ export function capture(options, send, signal, register, indexed) {
       const ref = brief(item)
       if (!elementRef(ref)) continue
       const entry = {...ref,box:rect(item.box,view.origin)}
-      length += JSON.stringify(entry).length
+      length += stringify(entry).length
       if (length > 24000 || near.length >= 64) break
       near.push(entry)
     }
@@ -138,7 +141,7 @@ export function capture(options, send, signal, register, indexed) {
     const available = chain.filter(entry => elementRef(brief(entry)))
     const anchor = {kind:'block',context:context(),container:{path:item.path,points:unit},
       elements:[{...brief(item),points:unit,share:1}]}
-    commit(view,anchor, rect(item.box,view.origin), available.map(entry=>blockTarget(entry,view.visit)), available.map(brief))
+    commit(view,anchor, rect(item.box,view.origin), map(available,entry=>blockTarget(entry,view.visit)), map(available,brief))
   }
   async function pickArea(view, points, quote) {
     let shape
@@ -148,7 +151,7 @@ export function capture(options, send, signal, register, indexed) {
       throw error
     }
     if (!shape || shape.elements.length > 32) return send({type:'invalid'})
-    shape.elements = shape.elements.map(item => ({...item,...brief(item)}))
+    shape.elements = map(shape.elements,item => ({...item,...brief(item)}))
     if (quote) shape.quote = quote
     else {
       // Paint the existing preview in its own task. The stroke and the hit
@@ -160,7 +163,7 @@ export function capture(options, send, signal, register, indexed) {
       }
       try { shape.image = thumbnail(view,points) } catch { return send({type:'invalid'}) }
     }
-    const box = bounds(points.map(([left,top]) => ({left,top,width:0,height:0})))
+    const box = bounds(map(points,([left,top]) => ({left,top,width:0,height:0})))
     const target = view.items.find(item => item.path === shape.container.path) ??
       view.items.find(item => item.path === shape.elements[0].path)
     if (!signal.aborted) commit(view,shape,rect(box,view.origin),[target && blockTarget(target,view.visit)])
@@ -175,7 +178,7 @@ export function capture(options, send, signal, register, indexed) {
     const box = rangeRect(range)
     const points = corners([[box.left,box.top],[box.right,box.bottom]],'rect')
     const view = areaView(points,range)
-    pickArea(view,points.map(([x,y])=>[x-view.origin.left,y-view.origin.top]),quote).catch(invalid)
+    pickArea(view,map(points,([x,y])=>[x-view.origin.left,y-view.origin.top]),quote).catch(invalid)
     return true
   }
   // Events inside a child browsing context never bubble into this document.
@@ -193,7 +196,7 @@ export function capture(options, send, signal, register, indexed) {
     let view
     if (click || target !== start) {
       view = localView(start,x,y,frames)
-      tables = view.items.filter(item => item.role === 'table').map(item => item.node)
+      tables = map(view.items.filter(item => item.role === 'table'),item => item.node)
     }
     const touch = event.pointerType === 'touch'
     const next = kind === 'block' && tableEdge(tables,x,y,touch ? undefined : edge)

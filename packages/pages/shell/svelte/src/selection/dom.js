@@ -3,6 +3,20 @@
 export const method = (type,key) => type ? Function.call.bind(type.prototype[key]) :
   (node,...args) => node[key]?.(...args)
 const {Element,Range,Document,TreeWalker,ShadowRoot,getComputedStyle} = globalThis
+export const map = method(Array,'map')
+const {keys,setPrototypeOf} = Object
+const {isArray} = Array
+const {parse,stringify:json} = JSON
+export {parse}
+// JSON calls inherited toJSON before a replacer sees the value. Copy only
+// own fields of our bounded records and arrays without either prototype.
+function plain(value){
+  if(!value || typeof value!=='object') return value
+  const copy=isArray(value) ? setPrototypeOf([],null) : {__proto__:null}
+  for(const key of keys(value)) copy[key]=plain(value[key])
+  return copy
+}
+export const stringify = (value,replacer) => json(plain(value),replacer)
 export const now = performance.now.bind(performance)
 export const {setTimeout,clearTimeout} = globalThis
 export const attach = method(EventTarget,'addEventListener')

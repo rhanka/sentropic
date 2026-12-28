@@ -136,3 +136,52 @@ test('input and preview use the original clock, events, timers and abort control
     await page.close();
   }
 });
+
+test('selection messages ignore page JSON, inherited serializers and array mapping', async t=>{
+  const browser = await chromium.launch(await browserOptions(t));
+  t.after(()=>browser.close());
+  const results = [];
+  for (const kind of ['block','text','rect','lasso'] as const) {
+    const page = await browser.newPage({viewport:{width:1440,height:844}});
+    page.setDefaultTimeout(1800);
+    const store = await serveReader(page,'fragment');
+    await page.locator('.review-marks').waitFor();
+    const paragraph = page.frameLocator('.published-page').locator('p').first();
+    await paragraph.evaluate(()=>{
+      const calls = new Set<string>();
+      Object.assign(window,{calls});
+      for (const proto of [Object.prototype,Array.prototype]) {
+        Object.defineProperty(proto,'toJSON',{value() {
+          calls.add(Array.isArray(this)?'array.toJSON':'object.toJSON');
+          return this;
+        }});
+      }
+      for (const [object,key] of [[JSON,'parse'],[JSON,'stringify'],[Array.prototype,'map'],
+        [TextEncoder.prototype,'encode']] as const) {
+        Reflect.set(object,key,new Proxy(Reflect.get(object,key),{
+          apply(fn,self,args){ calls.add(key); return Reflect.apply(fn,self,args); },
+        }));
+      }
+    });
+    const {open,select,verify} = gestures(page,'fragment',kind,false);
+    if (kind==='rect' || kind==='lasso') await select();
+    else {
+      await open();
+      await page.locator('.review-tools [aria-pressed=true]').waitFor();
+      if (kind==='text') await page.getByRole('button',{name:'Texte',exact:true}).click();
+      await paragraph.hover();
+      await page.locator('.review-marks rect').waitFor();
+      assert.equal(await page.locator('.review-draft').count(),0);
+      await paragraph.click({position:{x:14,y:8}});
+      const draft = page.locator('.review-draft');
+      await draft.getByRole('textbox').fill('fragment '+kind);
+      await draft.getByRole('button',{name:'Publier'}).click();
+    }
+    await page.locator('[data-anchor-survey=settled]').waitFor();
+    results.push([kind,await paragraph.evaluate(()=>Array.from(Reflect.get(window,'calls')))]);
+    await verify();
+    assert.equal(store.writes.length,3);
+    await page.close();
+  }
+  assert.deepEqual(results,[['block',[]],['text',[]],['rect',[]],['lasso',[]]]);
+});

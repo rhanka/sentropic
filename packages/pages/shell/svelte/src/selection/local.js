@@ -1,5 +1,5 @@
 import {ancestors,visitBudget} from './blocks.js'
-import {caretOf,hitAt,rectOf,shadowHit} from './dom.js'
+import {caretOf,hitAt,map,rectOf,shadowHit} from './dom.js'
 import {createView,measure,visible} from './measure.js'
 
 // Input never waits for the background index. Keep this view local to the
@@ -59,7 +59,7 @@ export function areaView(points,range){
   const view=localView(range?.startContainer)
   if(range && range.startContainer===range.endContainer && view.items.length) return view
   if(range) view.add(range.endContainer)
-  const xs=points.map(p=>p[0]), ys=points.map(p=>p[1])
+  const xs=map(points,p=>p[0]), ys=map(points,p=>p[1])
   const left=Math.min(...xs), top=Math.min(...ys)
   const width=Math.max(...xs)-left, height=Math.max(...ys)-top
   // Sample inside the stroke bounds, then test the real polygon against

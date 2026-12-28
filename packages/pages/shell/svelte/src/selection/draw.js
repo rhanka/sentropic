@@ -1,4 +1,4 @@
-import {attach,method} from './dom.js'
+import {attach,map,method} from './dom.js'
 import {areaView} from './local.js'
 import {corners} from './shapes.js'
 
@@ -57,7 +57,7 @@ export function draw(kind,listen,point,stop,send,signal,pickArea) {
     try {
       // Word measurements also need the caret under the stroke.
       const view = areaView(points)
-      await pickArea(view,points.map(([x,y])=>[x-view.origin.left,y-view.origin.top]))
+      await pickArea(view,map(points,([x,y])=>[x-view.origin.left,y-view.origin.top]))
     } finally {
       surface.style.setProperty('pointer-events','auto','important')
     }
