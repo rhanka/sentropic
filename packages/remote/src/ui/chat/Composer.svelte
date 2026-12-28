@@ -32,6 +32,29 @@
     return () => sendLabel;
   });
   const writing = $derived(words(locale).write);
+  const changeNotice = $derived.by(() => {
+    if (!picker?.subject) return '';
+    const { status, subject, reason } = picker;
+    if (status === 'refused' && !reason) return messages[`claude.${subject}.unknownReason`][locale];
+    if (status === 'pending' || status === 'refused') return messages[`claude.${subject}.${status}`][locale];
+    if (status === 'applied' && subject !== 'inspect') return messages[`claude.${subject}.applied`][locale];
+    return '';
+  });
+  const pickerNotice = $derived([picker?.recoverySubject ? messages[`claude.${picker.recoverySubject}.uncertain`][locale] : '', changeNotice]
+    .filter(Boolean).join(' '));
+  const linkHint = $derived(!!picker && state.hint === messages['chat.cut'][locale]);
+  const announcement = $derived.by(() => {
+    if (!picker) return '';
+    const { status, reason, recover } = picker;
+    const notice = pickerNotice ||
+      (status === 'stale' ? messages['claude.lastKnown'][locale] :
+        status === 'unavailable' || status === 'inspected' ? messages[`claude.${status}`][locale] : '');
+    const current = picker.selection?.current;
+    return [notice, status === 'inspected' || status === 'applied' ? current?.model.name : undefined,
+      recover && status === 'uncertain' ? messages['claude.menu'][locale] : undefined,
+      status !== 'pending' && !recover && reason ? messages[`claude.${reason}`][locale] : undefined]
+      .filter(Boolean).join(' ');
+  });
   export function focus() { input.focus(); }
   export async function reuse(text: string) {
     if (state.readOnly || state.disabled) return;
@@ -102,10 +125,28 @@
       </ChatComposerActions>
     {/snippet}
   </ChatComposer>
-  <p role="status">{state.hint}{#if state.controlNotice} <span>{messages[state.controlNotice][locale]}</span>{/if}</p>
+  <p role="status">{#if linkHint}<span class="st-visually-hidden">{state.hint}</span>{:else}{state.hint}{/if}{#if state.controlNotice} <span>{messages[state.controlNotice][locale]}</span>{/if}</p>
+  <div aria-live="polite" aria-atomic="true">
+    <span class="st-visually-hidden">{announcement}</span>
+    {#if pickerNotice || linkHint}
+      <span class="picker-notice" class:refused={picker?.status === 'refused'}
+        aria-hidden="true">{pickerNotice || state.hint}</span>
+    {/if}
+  </div>
 </div>
 <style>
-  .compose { min-width: 0; padding: .5rem; border-top: 1px solid var(--st-semantic-border-subtle); }
+  .compose { min-width: 0; padding: .5rem; border-top: 1px solid var(--st-semantic-border-subtle); position: relative; }
+  /* Use the space above the field's text, inside the existing composer padding. */
+  .picker-notice {
+    position: absolute; inset: 0 .5rem auto; pointer-events: none;
+    font-size: .6875rem; line-height: .875rem; color: var(--st-semantic-text-secondary);
+    text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  /* Place the refusal above the field's border box without moving the composer. */
+  .picker-notice.refused {
+    inset-block-start: -.375rem; width: max-content; max-width: calc(100% - 1rem); box-sizing: border-box;
+    margin-inline: auto; padding-inline: .375rem; background: var(--st-semantic-surface-default);
+  }
   .compose :global(.chat-composer-surface) {
     border-radius: 0; padding: 0 .5rem; background: var(--st-semantic-surface-default);
     min-width: 0; overflow-y: auto; overflow-x: hidden;
@@ -120,7 +161,6 @@
     display: flex; align-items: center; gap: .375rem; min-width: 0;
   }
   .compose :global(.ml-auto) { margin-left: auto; flex: none; }
-  .compose :global(.picker:has(.choices) + .ml-auto) { align-self: flex-start; margin-top: 6px; }
   .compose :global(.ml-auto button) {
     width: 2rem; height: 2rem; display: grid; place-items: center; border: none; cursor: pointer;
     color: var(--st-semantic-action-primaryText, white); background: var(--st-semantic-action-primary); border-radius: .25rem;
