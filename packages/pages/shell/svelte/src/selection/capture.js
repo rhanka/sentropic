@@ -1,4 +1,4 @@
-import { captureBlockAnchor, encodeAnchor } from '@sentropic/design-system-review-core'
+import { captureBlockAnchor, encodeAnchor, isSafeSelector } from '@sentropic/design-system-review-core'
 import { draw } from './draw.js'
 import { descriptor, levels, bounds, tableEdge } from './blocks.js'
 import { localView, areaView } from './local.js'
@@ -64,10 +64,17 @@ export function capture(options, send, signal, listen, indexed) {
   const stop = event => { event.preventDefault(); event.stopImmediatePropagation() }
   // Use the same root priority and block codec as the pinned Pages agent.
   // Older readers can still place a pin on the block surrounding a drawing.
-  function blockKey(node) {
+  function blockKey({node,path:measured}) {
     const root = node.closest('[data-st-dossier]') ??
       node.closest('article.focus-document[data-ref]') ??
       node.closest('[data-focus-document]') ?? node.closest('article[data-ref]') ?? document.body
+    // The ordinal path has already counted every sibling in this branch.
+    // Avoid recomputing it for the cell, row and column of a long table.
+    const sel = measured.replace(/^:scope > /,'')
+    if (root === document.body && isSafeSelector(sel) && !sel.startsWith('#') &&
+        !node.closest('[data-anchor-id],iframe,input,textarea,select,[contenteditable],[data-review-passthrough]')) {
+      try { return encodeAnchor({t:'element',v:version,sel}) } catch { /* Use a bounded ancestor. */ }
+    }
     while (node && !root.contains(node)) node = node.getRootNode().host
     // Keep the legacy section key bounded even for deeply nested targets.
     const path = []
@@ -98,7 +105,7 @@ export function capture(options, send, signal, listen, indexed) {
     const available = chain.filter(entry => elementRef(brief(entry)))
     const anchor = {kind:'block',context:context(),container:{path:item.path,points:unit},
       elements:[{...brief(item),points:unit,share:1}]}
-    commit(anchor, rect(item.box,view.origin), available.map(entry=>blockKey(entry.node)), available.map(brief))
+    commit(anchor, rect(item.box,view.origin), available.map(blockKey), available.map(brief))
   }
   function pickArea(view, points, quote) {
     let shape
@@ -116,7 +123,7 @@ export function capture(options, send, signal, listen, indexed) {
     const box = bounds(points.map(([left,top]) => ({left,top,width:0,height:0})))
     const target = view.items.find(item => item.path === shape.container.path) ??
       view.items.find(item => item.path === shape.elements[0].path)
-    if (!signal.aborted) commit(shape,rect(box,view.origin),[blockKey(target?.node)])
+    if (!signal.aborted) commit(shape,rect(box,view.origin),[target && blockKey(target)])
   }
   function readText(word) {
     // A document Selection can be retargeted to a shadow host, or be empty

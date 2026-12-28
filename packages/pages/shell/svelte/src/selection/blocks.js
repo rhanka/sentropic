@@ -46,6 +46,7 @@ export function pathOf(root,node,positions){
     const container=node.parentNode
     if(container.childElementCount>128) ordered=true
     let index=positions?.get(node)
+    if(!index && tag==='tr' && node.sectionRowIndex>=0) index=node.sectionRowIndex+1
     if(!index){
       index=1
       for(let prev=node.previousElementSibling;prev;prev=prev.previousElementSibling)

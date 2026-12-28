@@ -1,6 +1,7 @@
 # Feature: Comment on published HTML in Pages
 
 ## Pages reader
+- [x] Defer layout of long lists until structural paths match, and share ordinal work across block levels.
 - [x] Prevent initial pageshow from replacing the activation bridge. Reveal the saved part of tall paragraphs.
 - [x] Use the completed index for keyboard traversal and remove the blocking snapshot and its obsolete ceilings.
 - [x] Traverse visible content during idle time and refresh only confirmed targets on scroll and resize.
