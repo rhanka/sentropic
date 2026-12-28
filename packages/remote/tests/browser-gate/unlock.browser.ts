@@ -70,6 +70,17 @@ test('lease loss asks for nothing and the next confirmed connection shows the se
   await held;
   const card = page.locator('.remote-latch-banner');
   await page.getByRole('heading', { name: messages['terminal.resuming'].fr, exact: true }).waitFor();
+  const empty = page.locator('#main-panel > [slot=empty]');
+  for (const width of [1280, 390]) {
+    await page.setViewportSize({ width, height: 820 });
+    assert.ok(await empty.evaluate(el => {
+      const content = el.parentElement!.getBoundingClientRect();
+      const box = el.getBoundingClientRect();
+      return getComputedStyle(el).borderLeftWidth === '0px' && box.left - content.left >= 12 &&
+        content.right - box.right >= 12 && Math.abs(box.left + box.right - content.left - content.right) <= 1;
+    }), `unframed resumption with gutters at ${width}px`);
+  }
+  await page.setViewportSize({ width: 1440, height: 900 });
   assert.equal(await card.getByRole('button').count(), 0);
   confirmed = true;
   const back = reconnection(page);

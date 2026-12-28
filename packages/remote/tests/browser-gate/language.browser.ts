@@ -37,6 +37,57 @@ test('should centre enrolment and keep the whole fingerprint readable on a phone
   assert.ok(await card.evaluate(el => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().right < innerWidth));
 });
 
+test('should keep stop actions together and cancel safely from the keyboard or touch', async t => {
+  const { page } = await liveBrowser(t, {}, 'fr-CA', 'light', { hasTouch: true });
+  const sent: string[] = [];
+  page.on('request', request => {
+    if (new URL(request.url()).pathname === '/api/v1/kill') sent.push(request.method());
+  });
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  const cancel = button(messages['stop.cancel'].fr);
+  const confirm = button(messages['stop.confirm'].fr);
+  for (const width of [1280, 390]) {
+    await page.setViewportSize({ width, height: 820 });
+    const trigger = button(width === 390 ? 'Menu' : messages['account.menu'].fr);
+    await trigger.click();
+    await button(messages['stop.allName'].fr).click();
+    await cancel.waitFor();
+    assert.ok(await cancel.evaluate(el => document.activeElement === el));
+    const group = page.getByRole('group', { name: messages['stop.confirm'].fr });
+    const panel = (await group.boundingBox())!;
+    assert.ok(panel.width <= 544 && panel.x >= 12 && panel.x + panel.width <= width - 12);
+    const left = (await confirm.boundingBox())!;
+    const right = (await cancel.boundingBox())!;
+    assert.ok(left.y === right.y && left.x + left.width < right.x);
+    for (const box of [left, right]) {
+      assert.ok(box.width < 200 && box.height >= (width === 390 ? 44 : 36));
+    }
+    if (width === 390) await cancel.tap();
+    else {
+      await page.keyboard.press('Shift+Tab');
+      assert.ok(await confirm.evaluate(el => document.activeElement === el));
+      await page.keyboard.press('Escape');
+    }
+    assert.ok(await confirm.isHidden());
+    assert.ok(await trigger.evaluate(el => document.activeElement === el));
+  }
+  assert.deepEqual(sent, []);
+});
+
+test('should leave space around a failed sign-out below the site header', async t => {
+  const { page } = await liveBrowser(t);
+  await page.route('**/auth/logout', route => route.fulfill({ status: 503 }));
+  await page.getByRole('button', { name: messages['account.menu'].fr, exact: true }).click();
+  await page.getByRole('button', { name: messages['account.signOut'].fr, exact: true }).click();
+  const error = page.getByRole('alert').filter({ hasText: messages['account.signOutFailed'].fr });
+  await error.waitFor();
+  for (const width of [1280, 390]) {
+    await page.setViewportSize({ width, height: 820 });
+    const box = (await error.boundingBox())!;
+    assert.ok(box.x >= 12 && box.x + box.width <= width - 12);
+  }
+});
+
 // Both themes, including the conversation and the recovery controls.
 for (const [locale, lang, theme] of [
   ['fr-CA', 'fr', 'light'], ['en-US', 'en', 'light'], ['fr-CA', 'fr', 'dark'], ['en-US', 'en', 'dark'],

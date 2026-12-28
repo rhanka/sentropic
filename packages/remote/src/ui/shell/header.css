@@ -27,6 +27,43 @@
   .remote-enrollment .st-filterBar button { inline-size: 100%; }
 }
 
+/* A failed session check and the passkey windows have no workspace or navigation. */
+#remote-root > main.st-appShell { display: grid; overflow: auto; }
+#remote-root > main.st-appShell > .st-empty-state,
+body > main.st-empty-state {
+  align-self: safe center;
+  max-inline-size: 36rem;
+  margin-inline: auto;
+  padding: var(--st-spacing-4);
+  background: transparent;
+  border: 0;
+}
+body > main.st-empty-state { min-block-size: 100dvh; align-content: center; }
+body > main.st-empty-state h1 { font-size: 1.125rem; }
+
+.remote-stop > .st-card,
+.site-bar > p[role=alert],
+.st-appShell__topChrome > :is(.remote-latch-banner, .st-alert, p:not(:empty)) {
+  inline-size: min(30rem, 100% - 2 * var(--st-spacing-4));
+  margin: var(--st-spacing-4) auto;
+}
+.remote-stop > .st-card {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  row-gap: var(--st-spacing-4);
+}
+.remote-stop p { flex-basis: 100%; line-height: 1.5; }
+.remote-latch-banner {
+  display: grid;
+  justify-items: start;
+  gap: var(--st-spacing-2);
+  line-height: 1.5;
+}
+.st-appShell__topChrome > .st-alert { flex-wrap: wrap; }
+.st-appShell__topChrome > .st-alert .st-alert__actions:not(:has(button:not([hidden]))) { display: none; }
+.st-appShell__topChrome .st-button { min-block-size: 2.5rem; }
+
 #remote-root st-chat-code-workspace[data-rail=true] {
   grid-template-columns: 3rem minmax(0, 1fr);
 }
@@ -36,6 +73,7 @@
 }
 #remote-root .remote-pane { font-size: 1rem; }
 #remote-root .remote-pane .st-navShell__body { padding: 0; }
+#remote-root aside > .st-filterBar { padding: var(--st-spacing-3); align-items: center; }
 #remote-root aside > .st-filterBar:not(:has(button:not([hidden]), p:not(:empty))) { display: none; }
 @media (min-width: 768px) {
   #remote-root st-chat-code-workspace[data-rail=false] {
@@ -43,6 +81,9 @@
   }
 }
 @media (max-width: 767px) {
+  #remote-root :is(.st-appShell__topChrome, aside > .st-filterBar, [slot=empty], .remote-guide, main.st-appShell) .st-button {
+    min-block-size: 44px;
+  }
   #remote-root st-chat-code-workspace[data-drawer=true] > aside {
     grid-area: 1 / 1 / -1 / -1;
     background: transparent;
