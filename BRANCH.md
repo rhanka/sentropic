@@ -23,6 +23,7 @@
   - [x] `api/package-lock.json`
   - [x] `package-lock.json`
   - [x] `packages/cluster-mesh/**`
+  - [x] `packages/llm-mesh/CHANGELOG.md`
   - [x] `packages/remote/package.json`
 - [x] **Forbidden Paths (must not change in this branch)**:
   - [x] `Makefile`
