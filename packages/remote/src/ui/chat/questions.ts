@@ -1,4 +1,4 @@
-import type { ChatQuestionAnswer, ChatQuestionField } from '@sentropic/design-system-svelte';
+import type { ChatQuestionAnswer, ChatQuestionField } from '@sentropic/pane-design-system-svelte';
 import type { ChatChoice, ChatText } from '../ds/contract.ts';
 
 // Multiple groups, multi-select and free text await Sentropic's reviewed decoder.
