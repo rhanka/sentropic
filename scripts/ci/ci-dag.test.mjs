@@ -175,7 +175,11 @@ test('should keep every selected scan, matrix member and UI child in the final v
   const expected = workflowExpected(workflow, context);
   const good = expected.filter(row => row.selected).map(row => ({ job: row.job, conclusion: 'success' }));
   assert.equal(evaluateExpected({ expected, executed: good }).ok, true);
-  for (const row of good.filter(row => /security-|typecheck-|build-ui|test-ui|extension|desktop|test-e2e/.test(row.job))) {
+  for (const [id, count] of [['test-api-unit-integration', 27], ['api-static', 4], ['validate-cluster-mesh', 10]]) {
+    assert.equal(good.filter(row => row.job.startsWith(id + ' (')).length, count);
+    for (const join of ['ci-gate', 'ci-capacity-receipts']) assert.ok(workflow.jobs[join].needs.includes(id));
+  }
+  for (const row of good.filter(row => /security-|typecheck-|build-ui|test-ui|extension|desktop|test-e2e|api-static|test-api-unit-integration|validate-cluster-mesh/.test(row.job))) {
     for (const conclusion of ['failure', 'cancelled', 'skipped', 'neutral', '']) {
       const executed = good.map(other => other === row ? { ...row, conclusion } : other);
       assert.equal(evaluateExpected({ expected, executed }).ok, false, `${row.job}: ${conclusion}`);
@@ -216,4 +220,48 @@ test('should publish measured readiness and preserve missing or unexecuted spans
   assert.equal(row.executions[0].admissionSeconds, 4);
   assert.equal(readiness([], { browser: ['artifact'] })[0].readyAt, null);
   assert.equal(readiness([{ ...jobs[0], conclusion: 'failure' }, jobs[1]], { browser: ['artifact'] })[0].readyAt, null);
+});
+
+test('source dispatch matches affected files and rejects incomplete publication or gate evidence', async () => {
+  const { sourceMatrices, sourceOutputs, sourceName, sourceProblems } = await import('./source-matrices.mjs');
+  const { lanesForFiles } = await import('./ci-affected-set-lanes.mjs');
+  const { reconcileRun } = await import('./ci-expected-results.mjs');
+  for (const [file, count] of [['api/src/index.ts', 22], ['packages/remote/package.json', 9],
+    ['packages/pages/server/router.ts', 3], ['apps/joint/src/main.ts', 31], ['README.md', 0]]) {
+    const changes = await lanesForFiles(process.cwd(), [file]);
+    const selected = workflowExpected(workflow, { ...context, changes })
+      .filter(row => row.selected && /^(api-static|test-api-unit-integration) \(/.test(row.job));
+    const matrices = {};
+    const names = Object.entries(sourceMatrices(changes)).flatMap(([id, include]) => {
+      matrices[sourceOutputs[id]] = { include };
+      changes[sourceOutputs[id]] = JSON.stringify({ include });
+      return include.map(member => sourceName(id, member));
+    });
+    assert.deepEqual(selected.map(row => row.job), names);
+    assert.equal(names.length, count, file);
+    if (count === 22) assert.ok(names.every(name => !/\((pages|remote)/.test(name)));
+    if (count === 9) assert.ok(names.every(name => /\((pages|remote)/.test(name)));
+    const jobs = names.map(name => ({ name, conclusion: 'success' }));
+    const manifest = { matrices, expected: selected, gateExpected: [{ job: 'changes', selected: true }] };
+    assert.deepEqual(sourceProblems(changes, manifest, jobs), []);
+    if (!count) continue;
+    const needs = { changes: { result: 'success', outputs: changes } };
+    assert.equal(reconcileRun(manifest, { jobs }, needs).ok, true);
+    for (const key of Object.values(sourceOutputs)) {
+      for (const output of ['', '{"include":[]}']) {
+        const outputs = { ...changes, [key]: output };
+        assert.ok(sourceProblems(outputs, manifest, jobs).length);
+        assert.equal(reconcileRun(manifest, { jobs }, { changes: { ...needs.changes, outputs } }).ok, false);
+      }
+    }
+    for (const name of names) {
+      const others = jobs.filter(job => job.name !== name);
+      assert.ok(sourceProblems(changes, manifest, others).length);
+      const incomplete = { ...manifest, expected: selected.filter(row => row.job !== name) };
+      assert.equal(reconcileRun(incomplete, { jobs }, needs).ok, false);
+      for (const conclusion of ['failure', 'cancelled', 'skipped', null]) {
+        assert.ok(sourceProblems(changes, manifest, [...others, { name, conclusion }]).length);
+      }
+    }
+  }
 });

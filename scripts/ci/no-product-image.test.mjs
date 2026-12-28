@@ -15,8 +15,10 @@ function forbidden(path, source) {
       /(?:pages|remote|joint)[-_]image[-_](?:build|publish|push)\b/i.test(step) ||
       (product.test(step) && /(?:docker|podman|buildah)\s+(?:buildx\s+)?(?:build|push|tag)\b|docker\/build-push-action|buildctl\s+build/i.test(step)));
   }
+  // The shared image bundles every module, but never takes one's identity or command.
+  const instructions = path === 'api/Dockerfile' ? 'CMD|ENTRYPOINT|FROM|LABEL|WORKDIR' : 'CMD|ENTRYPOINT|FROM|LABEL|RUN|WORKDIR';
   return product.test(path.split('/').slice(-2).join('/')) ||
-    /^(?:CMD|ENTRYPOINT|FROM|LABEL|RUN|WORKDIR)\s+.*\b(?:pages|remote|joint)\b/im.test(code);
+    new RegExp('^(?:' + instructions + ')\\s+.*\\b(?:pages|remote|joint)\\b', 'im').test(code);
 }
 
 test('recognize product recipes, actions and direct builds with exact local exceptions', () => {
@@ -28,6 +30,9 @@ test('recognize product recipes, actions and direct builds with exact local exce
   assert.ok(!forbidden(workflow, 'run: make test-pages'));
   assert.ok(!forbidden('packages/pages/Dockerfile', 'CMD ["pages"]'));
   assert.ok(forbidden('other/pages/Dockerfile', 'FROM scratch'));
+  assert.ok(!forbidden('api/Dockerfile', 'RUN node packages/pages/build.mjs'));
+  assert.ok(forbidden('api/Dockerfile', 'CMD ["node","/app/remote/main.js"]'));
+  assert.ok(forbidden('other/Dockerfile', 'RUN node packages/pages/build.mjs'));
   assert.ok(forbidden('other/Dockerfile', 'CMD ["node","/app/remote/main.js"]'));
 });
 

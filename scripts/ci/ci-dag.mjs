@@ -66,6 +66,11 @@ export function checkDag(workflow, context) {
       if (!parents.has(name)) errors.push(`${publisher}: missing release barrier ${name}`);
     }
   }
+  for (const id of ['api-static', 'test-api-unit-integration']) {
+    for (const join of ['ci-gate', 'ci-capacity-receipts', 'publish-api-image']) {
+      if (!needsOf(jobs[join]).includes(id)) errors.push(`${join}: missing source barrier ${id}`);
+    }
+  }
   return { ok: errors.length === 0, errors, expected };
 }
 

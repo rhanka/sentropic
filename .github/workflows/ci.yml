@@ -343,6 +343,8 @@ jobs:
       artifacts_publish: ${{ inputs.capacity_publish_dry_run && 'true' || steps.filter.outputs.artifacts_publish }}
       harness: ${{ steps.filter.outputs.harness }}
       local_scheduler: ${{ steps.filter.outputs.local_scheduler }}
+      static_matrix: ${{ steps.ci_expected.outputs.static_matrix }}
+      test_matrix: ${{ steps.ci_expected.outputs.test_matrix }}
       pages: ${{ steps.filter.outputs.pages }}
       remote: ${{ steps.filter.outputs.remote }}
       live_speech: ${{ steps.filter.outputs.live_speech }}
@@ -609,6 +611,7 @@ jobs:
           export CHECKOUT_TREE="$(git rev-parse 'HEAD^{tree}')"
           export CI_SELECTION_CONTEXT="$(node -e 'const context = JSON.parse(process.env.CI_SELECTION_CONTEXT); context.identity.tree = process.env.CHECKOUT_TREE; context.changes.engram_e2 = process.env.ENGRAM_E2_SELECTED; context.changes.merge_train = process.env.MERGE_TRAIN ?? ""; if (context.inputs.capacity_publish_dry_run) for (const key of Object.keys(context.changes)) if (key.endsWith("_publish")) context.changes[key] = "true"; process.stdout.write(JSON.stringify(context));')"
           make ci-expected-manifest ENV=test-ci-62
+          jq -er '.matrices | to_entries[] | "\(.key)=\(.value | tojson)"' tmp/ci-capacity/expected.json >> "$GITHUB_OUTPUT"
       # BR92-EX3: the manifest is the single decision; skipped members record
       # the PR run and job that satisfied them.
       - name: Publish the tested-tree decision and its evidence (BR92-EX3)
@@ -742,22 +745,29 @@ jobs:
   api-static:
     runs-on: ubuntu-latest
     needs: [changes, build-api-tool-image]
-    if: needs.changes.outputs.tested_tree != 'true' && (needs.changes.outputs.api == 'true' || needs.changes.outputs.global == 'true')
+    # A module-only change skips the toolbox. API legs still require its success.
+    if: >-
+      !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.tested_tree != 'true' &&
+      (needs.changes.outputs.api == 'true' || needs.changes.outputs.global == 'true' || needs.changes.outputs.pages == 'true' || needs.changes.outputs.remote == 'true') &&
+      (needs.build-api-tool-image.result == 'success' || (needs.build-api-tool-image.result == 'skipped' && needs.changes.outputs.api != 'true' && needs.changes.outputs.global != 'true'))
+    permissions:
+      contents: read
+    timeout-minutes: ${{ matrix.lane == 'pages' && 20 || 360 }}
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - lane: typecheck
-          - lane: lint
+      matrix: ${{ fromJSON(needs.changes.outputs.static_matrix) }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - uses: actions/download-artifact@v7
+        if: "matrix.lane == 'typecheck' || matrix.lane == 'lint'"
         with:
           name: api-tool-image
           path: .
       - name: Load qualified toolbox
+        if: "matrix.lane == 'typecheck' || matrix.lane == 'lint'"
         run: make load-api-tool ENV=test-ci-static
       - name: Restore incremental diagnostics
+        if: "matrix.lane == 'typecheck' || matrix.lane == 'lint'"
         uses: actions/cache@v4
         with:
           path: tmp/ci-static/
@@ -765,10 +775,22 @@ jobs:
           restore-keys: |
             api-static-v1-${{ runner.os }}-${{ runner.arch }}-${{ matrix.lane }}-${{ hashFiles('package-lock.json') }}-${{ hashFiles('**/tsconfig*.json', '**/eslint.config.*', '**/.eslintrc*', 'api/package.json', 'api/Dockerfile', 'scripts/ci/tool-locks.json', 'scripts/ci/ci-static.mk') }}-
       - name: Run complete compiler or linter program
+        if: "matrix.lane == 'typecheck' || matrix.lane == 'lint'"
         run: make ci-${{ matrix.lane }}-api ENV=test-ci-static
       - name: Typecheck and test the instance host
         if: matrix.lane == 'typecheck'
         run: make test-instance ENV=test-ci-static
+      - name: Setup Docker for module checks
+        if: matrix.lane == 'remote' || matrix.lane == 'pages'
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+      - name: Typecheck, lint and build Remote
+        if: matrix.lane == 'remote'
+        run: make -f packages/remote/Makefile typecheck-remote lint-remote build-remote ENV=test-ci-remote
+      - name: Typecheck and lint Pages and Joint
+        if: matrix.lane == 'pages'
+        run: |
+          make typecheck-pages lint-pages ENV=test-ci-pages
+          make -f apps/joint/Makefile typecheck-joint lint-joint ENV=test-ci-joint
 
   idp-web-static:
     runs-on: ubuntu-latest
@@ -908,21 +930,23 @@ jobs:
     if: always() && !cancelled() && needs.changes.outputs.tested_tree != 'true' && (needs.changes.outputs.cluster_mesh == 'true' || needs.changes.outputs.package_candidates == 'true' || needs.changes.outputs.global == 'true')
     permissions:
       contents: read
-    # BR89-EX1: nine lanes in seven legs, longest first (sizes from run 42408187255, each leg <= ~5 min);
-    # the memory MCP qualification has no matrix input, so exactly one leg (memory: memory-mcp) runs it.
+    # Start long checks first. Only install qualifies memory MCP.
     strategy:
       fail-fast: false
-      max-parallel: 7
+      max-parallel: 10
       matrix:
         include:
-          - lane: source
+          - lane: node22
+          - lane: node24
+          - lane: unit-1
+          - lane: unit-2
           - lane: lazy
           - lane: stateful crash
           - lane: comments installed
           - lane: install
             memory: memory-mcp
           - lane: postgres
-          - lane: major
+          - lane: source major
     env:
       CI_PACKAGE_CANDIDATES: tmp/ci-package-candidates
     steps:
@@ -938,12 +962,12 @@ jobs:
       - name: Export verified sibling archives without packing
         run: make pack-candidate-siblings PACKAGE=cluster-mesh SIBLING_DIR=tmp/ci-manifest-guard/siblings/cluster-mesh ENV=test-ci-br80
       - name: Setup Node 22 for workstation subpath import check
-        if: matrix.lane == 'source'
+        if: matrix.lane == 'node22'
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: '22'
       - name: Verify Node 22 imports and tests of workstation, trunk, and node-enrolment/wire
-        if: matrix.lane == 'source'
+        if: matrix.lane == 'node22'
         run: |
           set -eu
           tmp="$(mktemp -d)"
@@ -1004,12 +1028,12 @@ jobs:
               --environment node --maxWorkers=1 --no-file-parallelism
           )
       - name: Setup Node 24.15 for published floor subpath import check
-        if: matrix.lane == 'source'
+        if: matrix.lane == 'node24'
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: '24.15.0'
       - name: Verify Node 24.15 imports and tests of workstation, trunk, and node-enrolment/wire
-        if: matrix.lane == 'source'
+        if: matrix.lane == 'node24'
         run: |
           set -eu
           tmp="$(mktemp -d)"
@@ -1066,6 +1090,7 @@ jobs:
               --environment node --maxWorkers=1 --no-file-parallelism
           )
       - name: Qualify the isolated package lane
+        if: "!startsWith(matrix.lane, 'node')"
         run: |
           result=0
           for lane in ${{ matrix.lane }}; do
@@ -1083,7 +1108,7 @@ jobs:
           CI_PACKAGE_CANDIDATES: ''
         run: make memory-mcp-qualify E2_LOCK=/tmp/sentropic-docker.lock ENV=test-memory-mcp
       - name: Remove installed comments qualification Postgres service and volume
-        if: always()
+        if: always() && !startsWith(matrix.lane, 'node')
         run: |
           for lane in ${{ matrix.lane }}; do
             make -f Makefile -f packages/cluster-mesh/tests/storage/postgres.mk cluster-mesh-pg-down ENV=test-ci-br80-$lane
@@ -1702,54 +1727,6 @@ jobs:
       - name: Test Live Speech
         run: make test-live-speech ENV=test-ci-live-speech
 
-  # Changes under apps/joint select global. Both products also exercise the joint program.
-  validate-pages:
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    needs: [changes]
-    if: always() && !cancelled() && needs.changes.outputs.tested_tree != 'true' && (needs.changes.outputs.pages == 'true' || needs.changes.outputs.remote == 'true' || needs.changes.outputs.global == 'true')
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-      - name: Setup Docker
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
-      - name: Typecheck, lint and test Pages
-        run: make typecheck-pages lint-pages test-pages ENV=test-ci-pages
-      - name: Test Pages on PostgreSQL (two Docker-only skips)
-        run: make -f packages/pages/Makefile test-pages-db ENV=test-ci-pages
-      # Only remote-real needs the pinned Remote image. Keep the full suite available locally.
-      - name: Typecheck, lint and test the joint program
-        run: |
-          make -f apps/joint/Makefile typecheck-joint lint-joint test-joint \
-            SCOPE='$(filter-out apps/joint/tests/remote-real.test.ts,$(wildcard apps/joint/tests/*.test.ts apps/joint/tests/*.spec.ts))' ENV=test-ci-joint
-
-  # Test Remote with its package lock, the root workspace lock and this commit's
-  # packed contracts and cluster-mesh candidates. Check deployment manifests,
-  # pipeline contracts and PostgreSQL on the same checkout.
-  validate-remote:
-    runs-on: ubuntu-latest
-    needs: [changes]
-    if: always() && !cancelled() && needs.changes.outputs.tested_tree != 'true' && (needs.changes.outputs.remote == 'true' || needs.changes.outputs.global == 'true')
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-      - name: Setup Docker
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
-      - name: Typecheck, lint, build and test Remote from the package lock
-        run: make -f packages/remote/Makefile typecheck-remote lint-remote build-remote test-remote ENV=test-ci-remote
-      - name: Test Remote from the root workspace lock
-        run: make -f packages/remote/Makefile test-remote-workspace ENV=test-ci-remote
-      - name: Test Remote with the packed contracts and cluster-mesh candidates
-        run: make -f packages/remote/Makefile test-remote-packed ENV=test-ci-remote
-      - name: Check the rendered manifests and the pipeline contracts
-        run: make -f packages/remote/Makefile test-remote-manifests test-remote-pipeline ENV=test-ci-remote
-      - name: Witness the migration Job and the stores on PostgreSQL (zero skip)
-        run: make -f packages/remote/Makefile test-remote-db ENV=test-ci-remote
-      - name: Drive the Remote screens from source with a real browser
-        run: make -f packages/remote/Makefile test-remote-login ENV=test-ci-remote
-
   # Build API Docker image (independent from API tests)
   build-api-image:
     runs-on: ubuntu-latest
@@ -1953,7 +1930,13 @@ jobs:
   test-api-unit-integration:
     runs-on: ubuntu-latest
     needs: [changes, build-api-tool-image]
-    if: needs.changes.outputs.tested_tree != 'true' && (needs.changes.outputs.api == 'true' || needs.changes.outputs.global == 'true')
+    # A module-only change skips the toolbox. API legs still require its success.
+    if: >-
+      !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.tested_tree != 'true' &&
+      (needs.changes.outputs.api == 'true' || needs.changes.outputs.global == 'true' || needs.changes.outputs.pages == 'true' || needs.changes.outputs.remote == 'true') &&
+      (needs.build-api-tool-image.result == 'success' || (needs.build-api-tool-image.result == 'skipped' && needs.changes.outputs.api != 'true' && needs.changes.outputs.global != 'true'))
+    permissions:
+      contents: read
     env:
       API_TEST_CI: '1'
       API_TEST_SUT: '0'
@@ -1961,63 +1944,26 @@ jobs:
       API_PORT: '9491'
       UI_PORT: '5691'
       MAILDEV_UI_PORT: '1591'
+    timeout-minutes: ${{ startsWith(matrix.suite, 'pages-') && 20 || 360 }}
     strategy:
-      max-parallel: 20
+      max-parallel: 27
       fail-fast: false
-      matrix:
-        include:
-          # CI10-S4: longest shards first (measured: app-cluster-mesh ~5.3 min, endpoints 2/3/8 ~4.1 min);
-          # max-parallel equals the matrix size so every shard starts at t0 of the wave.
-          # Retain the app/content qualification in a separate isolated lane.
-          - suite: app-cluster-mesh
-            app_shard: 1
-          - suite: app-cluster-mesh
-            app_shard: 2
-          - suite: endpoints
-            endpoints_shard: 8
-          - suite: endpoints
-            endpoints_shard: 2
-          - suite: endpoints
-            endpoints_shard: 3
-          - suite: endpoints
-            endpoints_shard: 4
-          - suite: endpoints
-            endpoints_shard: 6
-          - suite: endpoints
-            endpoints_shard: 5
-          - suite: endpoints
-            endpoints_shard: 1
-          - suite: endpoints
-            endpoints_shard: 7
-          - suite: unit
-            unit_shard: 1
-          - suite: unit
-            unit_shard: 2
-          - suite: unit
-            unit_shard: 3
-          - suite: unit
-            unit_shard: 4
-          - suite: queue
-          - suite: security
-          # BR70-CI1: foundation data-spine dirs (BR-52 artifact-store / BR-59
-          # object-registry / BR-60 outbox), resolved via the test-api-% pattern.
-          - suite: artifact-store
-          - suite: object-registry
-          - suite: outbox
-          # BR83-EX1: consumer-owned candidate contracts (api/tests/contracts/).
-          - suite: contracts
+      matrix: ${{ fromJSON(needs.changes.outputs.test_matrix) }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Download CI toolbox
+        if: "!startsWith(matrix.suite, 'remote-') && !startsWith(matrix.suite, 'pages-')"
         uses: actions/download-artifact@v7
         with:
           name: api-tool-image
           path: .
       - name: Load CI toolbox
+        if: "!startsWith(matrix.suite, 'remote-') && !startsWith(matrix.suite, 'pages-')"
         run: make load-api-tool ENV=test-ci-api
       - name: Start API test stack
+        if: "!startsWith(matrix.suite, 'remote-') && !startsWith(matrix.suite, 'pages-')"
         run: make up-api-test-ci ENV=test-ci-api
       - name: Test API gateway package version evidence
         if: matrix.suite == 'unit' && matrix.unit_shard == 1
@@ -2026,21 +1972,56 @@ jobs:
         if: matrix.suite == 'app-cluster-mesh'
         run: make test-app-cluster-mesh APP_CLUSTER_MESH_ARGS="--no-file-parallelism --shard=${{ matrix.app_shard }}/2" ENV=test-ci-api
       - name: Test API (${{ matrix.suite }})
-        if: matrix.suite != 'app-cluster-mesh'
+        if: matrix.suite != 'app-cluster-mesh' && !startsWith(matrix.suite, 'remote-') && !startsWith(matrix.suite, 'pages-')
         run: |
           if [ "${{ matrix.suite }}" = "endpoints" ]; then
             make test-api-endpoints API_TEST_WORKERS=1 API_TEST_ARGS="--shard=${{ matrix.endpoints_shard }}/8" ENV=test-ci-api
+          elif [ "${{ matrix.suite }}" = "contracts" ]; then
+            make test-api-contracts ENV=test-ci-api
           elif [ "${{ matrix.suite }}" = "unit" ]; then
             make test-api-unit API_TEST_ARGS="--shard=${{ matrix.unit_shard }}/4" ENV=test-ci-api
           else
             make test-api-${{ matrix.suite }} ENV=test-ci-api
           fi
       - name: Show API logs on failure
-        if: failure()
+        if: failure() && !startsWith(matrix.suite, 'remote-') && !startsWith(matrix.suite, 'pages-')
         run: make logs-api-ci ENV=test-ci-api
       - name: Tear down API test stack
-        if: always()
+        if: always() && !startsWith(matrix.suite, 'remote-') && !startsWith(matrix.suite, 'pages-')
         run: make down-api-ci ENV=test-ci-api
+      - name: Test Remote from the package lock
+        if: matrix.suite == 'remote-locks'
+        run: make -f packages/remote/Makefile test-remote ENV=test-ci-remote
+      - name: Test Remote from the root workspace lock
+        if: matrix.suite == 'remote-locks'
+        run: make -f packages/remote/Makefile test-remote-workspace ENV=test-ci-remote
+      - name: Test Remote with the packed contracts and cluster-mesh candidates
+        if: matrix.suite == 'remote-packed'
+        run: make -f packages/remote/Makefile test-remote-packed ENV=test-ci-remote
+      - name: Check the rendered manifests and the pipeline contracts
+        if: matrix.suite == 'remote-packed'
+        run: make -f packages/remote/Makefile test-remote-manifests test-remote-pipeline ENV=test-ci-remote
+      - name: Witness copy, migration and stores on PostgreSQL (zero skip)
+        if: matrix.suite == 'remote-migration'
+        run: make -f packages/remote/Makefile test-remote-db REMOTE_DB_SHARD=migration ENV=test-ci-remote-migration
+      - name: Witness heartbeat and link question on PostgreSQL (zero skip)
+        if: matrix.suite == 'remote-heartbeat'
+        run: make -f packages/remote/Makefile test-remote-db REMOTE_DB_SHARD=heartbeat ENV=test-ci-remote-heartbeat
+      - name: Drive the Remote screens from source with a real browser
+        if: matrix.suite == 'remote-browser'
+        run: make -f packages/remote/Makefile test-remote-login ENV=test-ci-remote
+      - name: Test Pages from source
+        if: matrix.suite == 'pages-joint'
+        run: make test-pages ENV=test-ci-pages
+      - name: Test Pages on PostgreSQL (two Docker-only skips)
+        if: matrix.suite == 'pages-postgres'
+        run: make -f packages/pages/Makefile test-pages-db ENV=test-ci-pages
+      # Only remote-real needs the pinned Remote image. Keep the full suite available locally.
+      - name: Test the joint program
+        if: matrix.suite == 'pages-joint'
+        run: |
+          make -f apps/joint/Makefile test-joint \
+            SCOPE='$(filter-out apps/joint/tests/remote-real.test.ts,$(wildcard apps/joint/tests/*.test.ts apps/joint/tests/*.spec.ts))' ENV=test-ci-joint
 
   # Only these suites qualify the shipped production image. Source suites may
   # start as soon as their independently built toolbox is available.
@@ -2822,12 +2803,13 @@ jobs:
     permissions:
       contents: read
       packages: write
+      actions: read
     concurrency:
       group: api-image-publication
       cancel-in-progress: false
     # BR92-EX3: the transported builds and the image guards always gate; a skipped
     # test barrier counts only on a tested tree (recorded by changes), a failed never.
-    needs: [changes, build-api-image, build-e2e, api-image-guards, api-tool-qualification, typecheck-lint-api, typecheck-lint-ui, security-sast-sca, test-ui, build-ui-static, test-api-unit-integration, test-api-sut, test-api-ai, test-e2e, e2e-vscode, smoke-idp-screens, test-smoke-restore, security-container, security-iac]
+    needs: [changes, build-api-image, build-e2e, api-image-guards, api-tool-qualification, api-static, typecheck-lint-api, typecheck-lint-ui, security-sast-sca, test-ui, build-ui-static, test-api-unit-integration, test-api-sut, test-api-ai, test-e2e, e2e-vscode, smoke-idp-screens, test-smoke-restore, security-container, security-iac]
     if: >-
       !cancelled() &&
       github.ref == 'refs/heads/main' &&
@@ -2838,6 +2820,7 @@ jobs:
       needs.api-image-guards.result == 'success' &&
       (needs.build-ui-static.result == 'success' || (needs.build-ui-static.result == 'skipped' && needs.changes.outputs.ui != 'true' && needs.changes.outputs.global != 'true')) &&
       (needs.api-tool-qualification.result == 'success' || (needs.api-tool-qualification.result == 'skipped' && needs.changes.outputs.tested_tree == 'true')) &&
+      (needs.api-static.result == 'success' || (needs.api-static.result == 'skipped' && needs.changes.outputs.tested_tree == 'true')) &&
       (needs.typecheck-lint-api.result == 'success' || (needs.typecheck-lint-api.result == 'skipped' && needs.changes.outputs.tested_tree == 'true')) &&
       (needs.typecheck-lint-ui.result == 'success' || (needs.typecheck-lint-ui.result == 'skipped' && needs.changes.outputs.tested_tree == 'true')) &&
       (needs.security-sast-sca.result == 'success' || (needs.security-sast-sca.result == 'skipped' && needs.changes.outputs.tested_tree == 'true')) &&
@@ -2857,6 +2840,22 @@ jobs:
       API_IMAGE_NAME: sentropic-api
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: ci-expected-${{ github.run_id }}-${{ needs.changes.outputs.expected_attempt }}
+          path: tmp/ci-capacity
+      - name: Require every selected source member before publication
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        env:
+          CHANGES: ${{ toJSON(needs.changes.outputs) }}
+        with:
+          script: |
+            const { sourceProblems } = require('./scripts/ci/source-matrices.mjs');
+            const manifest = require('./tmp/ci-capacity/expected.json');
+            const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRunAttempt,
+              { ...context.repo, run_id: context.runId, attempt_number: Number(process.env.GITHUB_RUN_ATTEMPT), per_page: 100 });
+            const problems = sourceProblems(JSON.parse(process.env.CHANGES), manifest, jobs);
+            if (problems.length) core.setFailed(problems.join(', '));
       - name: Download API image artifact
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
@@ -4085,8 +4084,6 @@ jobs:
       - validate-harness
       - validate-local-scheduler
       - validate-live-speech
-      - validate-pages
-      - validate-remote
       - build-api-image
       - api-image-guards
       - build-api-tool-image
@@ -4210,7 +4207,7 @@ jobs:
       validate-chat-ui, validate-cited-source-viewer, validate-cowork-bridge, validate-oauth-verify,
       validate-mcp-auth, validate-mcp-platform, validate-connector-host, validate-auth-hono, validate-auth-client,
       validate-auth-ui, validate-cowork-desktop, validate-contracts, validate-events,
-      validate-chat-core, validate-chat-server, validate-comments, validate-live-speech, validate-pages, validate-remote, validate-skills, validate-flow,
+      validate-chat-core, validate-chat-server, validate-comments, validate-live-speech, validate-skills, validate-flow,
       validate-artifacts, artifacts-qualification, validate-harness, validate-local-scheduler, build-api-image, api-image-guards, build-api-tool-image, api-tool-qualification, api-tool-registry-publish,
       test-api-unit-integration, test-api-sut, test-api-ai, build-ui, build-desktop, test-ui, build-ui-static, test-e2e, e2e-vscode, smoke-idp-screens,
       security-sast-sca, security-code-api, security-code-ui, security-iac, security-container, security-container-e2e, security-container-ui, security-container-api-tool, security-container-api, test-smoke-restore, validate-ci-capacity-metrics,
