@@ -97,6 +97,7 @@ test('should select full blocking integration for unknown evidence', () => {
   assert.ok(jobs(verdict).includes('test-e2e'), 'full selection must include e2e');
   assert.ok(jobs(verdict).includes('test-api-unit-integration'), 'full selection must include api integration');
   assert.ok(jobs(verdict).includes('validate-comments'), 'full selection must include the boundary validation');
+  assert.ok(jobs(verdict).includes('validate-joint'), 'full selection must include additional validations');
 });
 
 test('should select full blocking integration for breaking, runtime, and lock changes', () => {
@@ -406,17 +407,18 @@ test('should deduplicate required jobs in fullSelection', () => {
   }
 });
 
-test('should require only the owning validation for a private zero-edge package', () => {
+test('should require every covering validation for a private zero-edge package', () => {
   const verdict = selectConsumers({ kind: 'internal-fix', slugs: ['remote'], boundaries });
   assert.equal(verdict.selection, 'boundary');
   assert.equal(verdict.fastPath, false);
-  assert.deepEqual(jobs(verdict), ['validate-remote']);
+  assert.deepEqual(jobs(verdict), ['validate-remote', 'validate-joint']);
   // Mixing with an unowned or non-standalone package stays fail-closed (full).
   for (const extra of ['mcp-connector-slack', 'mcp-broker']) {
     const mixed = selectConsumers({ kind: 'internal-fix', slugs: ['remote', extra], boundaries });
     assert.equal(mixed.selection, 'full', extra);
   }
-  const workflow = { jobs: { changes: {}, 'ci-gate': { needs: ['validate-remote'] },
+  const workflow = { jobs: { changes: {}, 'ci-gate': { needs: ['validate-remote', 'validate-joint'] },
+    'validate-joint': { if: "needs.changes.outputs.remote == 'true'" },
     'validate-remote': { if: "needs.changes.outputs.remote == 'true'" } } };
   const ok = verifyDispatch({ kind: 'internal-fix', slugs: ['remote'], boundaries,
     workflow, changes: { remote: 'true', api: 'false' } });
