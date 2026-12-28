@@ -9,6 +9,7 @@ import { isTombstoneBlocking } from './cloud-code-account-guard.js';
 import { ACCOUNT_INDEX_KEY, parseAccountIndex } from './cloud-code-record.js';
 import {
   defaultWriters,
+  isDirectProvider,
   EXIT_CODES,
   fail,
   openKeyringForCli,
@@ -43,11 +44,11 @@ export const runList = async (
     return fail(writers, EXIT_CODES.usage, `flag '--${args.missingValueFlags[0]}' requires a non-empty value`);
   }
   if (!args.keyringDir) return fail(writers, EXIT_CODES.usage, 'missing --keyring-dir <dir>');
-  const consoleOnly = args.provider === 'claude-console';
-  if (consoleOnly && !args.ownerScope?.trim()) return fail(writers, EXIT_CODES.usage, 'missing --owner-scope <ref>');
+  const direct = isDirectProvider(args.provider);
+  if (direct && !args.ownerScope?.trim()) return fail(writers, EXIT_CODES.usage, 'missing --owner-scope <ref>');
   // Provider-agnostic discovery: allow the local `.key` when no explicit
   // key env is named, exactly like the cloud-code CLI paths.
-  const opened = openKeyringForCli(consoleOnly ? 'claude-console' : 'cloud-code', args.keyringDir, args.keyringKeyEnv, env);
+  const opened = openKeyringForCli(direct ? args.provider : 'cloud-code', args.keyringDir, args.keyringKeyEnv, env);
   if (!opened.keyring) return fail(writers, EXIT_CODES.keyringKey, opened.error ?? 'keyring error');
   const { keyring } = opened;
 
@@ -91,9 +92,10 @@ export const runList = async (
     if (isTombstoneBlocking(accountId, removedRaw, account.ownerScopeRef, record.removalBarrierRef)) continue;
     const ownerScopeRef = durableOwner(ownerRaw, accountId) ?? cleanString(account.ownerScopeRef);
     const metadata = isPlainObject(account.metadata) ? account.metadata : {};
-    if (consoleOnly || providerId === 'claude-console') {
-      if (consoleOnly && providerId === 'claude-console' && durableOwner(ownerRaw, accountId) === args.ownerScope
-        && account.ownerScopeRef === args.ownerScope && (!args.workspaceId || args.workspaceId === metadata.workspaceId)) {
+    if (direct || isDirectProvider(providerId)) {
+      if (direct && providerId === args.provider && durableOwner(ownerRaw, accountId) === args.ownerScope
+        && account.ownerScopeRef === args.ownerScope && account.transportProviderId === providerId
+        && (providerId !== 'claude-code' || String(metadata.authClientConfigVersion).startsWith('claude-direct-v1-'))) {
         writers.out(JSON.stringify({ accountId }));
       }
       continue;

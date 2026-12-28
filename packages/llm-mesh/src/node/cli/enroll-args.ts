@@ -48,8 +48,6 @@ export interface ParsedArgs {
   keyringDir?: string;
   keyringKeyEnv?: string;
   ownerScope?: string;
-  workspaceId?: string;
-  acceptWorkspaceBilling?: boolean;
   label?: string;
   account?: string;
   model?: string;
@@ -67,7 +65,6 @@ const VALUE_FLAGS = [
   'keyring-dir',
   'keyring-key-env',
   'owner-scope',
-  'workspace-id',
   'label',
   'account',
   'model',
@@ -77,7 +74,6 @@ const VALUE_FLAGS = [
 
 const BOOLEAN_FLAGS = new Set([
   'from-agy',
-  'accept-workspace-billing',
   'credential-stdin',
   'oauth-paste',
   'create-account',
@@ -115,6 +111,9 @@ const rejectUnknownFlags = (argv: string[]): void => {
   }
 };
 
+export const isDirectProvider = (provider: string): provider is 'claude-code' | 'mistral-vibe' =>
+  provider === 'claude-code' || provider === 'mistral-vibe';
+
 export const parseArgs = (argv: string[]): ParsedArgs => {
   const [command, ...rest] = argv;
   if (!command || command === 'help' || argv.includes('--help')) {
@@ -127,34 +126,27 @@ export const parseArgs = (argv: string[]): ParsedArgs => {
   const missingValueFlags = VALUE_FLAGS.filter((name) => hasFlag(rest, name) && flagValue(rest, name) === undefined);
   const maxAttemptsRaw = flagValue(rest, 'max-attempts');
   const provider = flagValue(rest, 'provider') ?? 'muse-code';
-  if (provider !== 'claude-console' && (hasFlag(rest, 'workspace-id') || hasFlag(rest, 'accept-workspace-billing'))) {
-    throw new Error('workspace billing options require --provider claude-console');
-  }
-  if (provider === 'claude-console') {
-    const allowed = new Set(['provider', 'keyring-dir', 'keyring-key-env', 'owner-scope', 'workspace-id']);
-    if (command !== 'list') allowed.add('accept-workspace-billing');
+  if (isDirectProvider(provider)) {
+    const allowed = new Set(['provider', 'keyring-dir', 'keyring-key-env', 'owner-scope']);
     if (command === 'probe') { allowed.add('account'); allowed.add('model'); allowed.add('effort'); }
     for (let i = 0; i < rest.length; i++) {
       const arg = rest[i];
       const name = arg.slice(2).split('=')[0];
       if (!arg.startsWith('--') || !allowed.delete(name)) {
-        throw new Error('invalid or repeated Claude Console option');
+        throw new Error('invalid or repeated direct account option');
       }
       if (!BOOLEAN_FLAGS.has(name) && !arg.includes('=')) i++;
     }
   }
   const defaultModel = provider === 'cloud-code' ? 'gemini-4-hydrogen'
-    : provider === 'claude-console' ? 'claude-sonnet-5' : 'muse-wonder-1.0';
+    : provider === 'claude-code' ? 'claude-sonnet-5'
+    : provider === 'mistral-vibe' ? 'mistral-small-2603' : 'muse-wonder-1.0';
   return {
     command,
     provider,
     keyringDir: flagValue(rest, 'keyring-dir'),
     keyringKeyEnv: flagValue(rest, 'keyring-key-env'),
     ownerScope: flagValue(rest, 'owner-scope'),
-    ...(provider === 'claude-console' ? {
-      workspaceId: flagValue(rest, 'workspace-id'),
-      acceptWorkspaceBilling: hasFlag(rest, 'accept-workspace-billing'),
-    } : {}),
     label: flagValue(rest, 'label'),
     account: flagValue(rest, 'account'),
     model: flagValue(rest, 'model') ?? defaultModel,
@@ -176,19 +168,15 @@ export const usageText = (): string =>
     'llm-mesh-enroll enroll --provider cloud-code (--from-agy | --credential-stdin | --oauth-paste)',
     '  --keyring-dir <dir> (--account <id> | --create-account --owner-scope <ref>)',
     '  [--owner-scope <ref>] [--label <label>] [--keyring-key-env <NAME>]',
-    'llm-mesh-enroll enroll --provider claude-console --workspace-id <wrkspc_...>',
-    '  --owner-scope <ref> --keyring-dir <dir> --keyring-key-env <NAME> --accept-workspace-billing',
-    '  Browser login via ant. Console API usage is billed separately from Claude.ai subscriptions.',
-    'llm-mesh-enroll list --provider claude-console --owner-scope <ref> [--workspace-id <id>]',
-    '  --keyring-dir <dir> --keyring-key-env <NAME>',
+    'llm-mesh-enroll <enroll|list|probe> --provider <claude-code|mistral-vibe>',
+    '  --owner-scope <ref> --keyring-dir <dir> --keyring-key-env <NAME>',
+    '  probe requires --account <id> [--model <model>] [--effort low]',
+    '  Claude enrollment and probe require SENTROPIC_CLAUDE_OAUTH_CLIENT_ID for an authorized app.',
     'llm-mesh-enroll list --keyring-dir <dir> [--keyring-key-env <NAME>]',
     'llm-mesh-enroll probe --provider muse-code --keyring-dir <dir>',
     '  --account <id> --model muse-wonder-1.0 --effort low --keyring-key-env <NAME>',
     'llm-mesh-enroll probe --provider cloud-code --keyring-dir <dir>',
     '  --account <id> [--model gemini-4-hydrogen] [--effort low] [--keyring-key-env <NAME>]',
-    'llm-mesh-enroll probe --provider claude-console --workspace-id <wrkspc_...>',
-    '  --owner-scope <ref> --keyring-dir <dir> --keyring-key-env <NAME> --accept-workspace-billing',
-    '  --account <id> [--model claude-sonnet-5] [--effort low]',
   ].join('\n');
 
 export const defaultWriters = (): CliWriters => ({
