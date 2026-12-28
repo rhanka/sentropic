@@ -110,66 +110,28 @@ function buildService(options: PagesOptions, { s3Fetch = fetch, log = console.er
         }),
         rawRoute: createRawRouter(site, { artifactReader: reader, commentsEnabled: comments.enabled, log }),
       };
-      const zip = createZipReader();
-      const artifacts = openPagesArtifacts(env, log);
-      const contentPool = artifacts?.readerHost.pool;
-      const sessionRegistry = env.PAGES_SESSION_DATABASE_URL;
-      const sessionPool = sessionRegistry && importApproval && (!contentPool || sessionRegistry !== env.DATABASE_URL)
-        ? new pg.Pool({ connectionString: sessionRegistry, max: 2, connectionTimeoutMillis: 2000 }) : undefined;
-      sessionPool?.on('error', () => log('Pages session database connection failed'));
-      // Same reason as the content pool: a connection lost while checked out must not stop the process.
-      sessionPool?.on('connect', (client) => client.on('error', () => undefined));
-      const registryPool = sessionPool ?? contentPool;
-      // The content database can be a writable restore of the issuing registry.
-      const revokeSession = sessionRegistry && registryPool && importApproval
-        ? (id: string) => revokeReaderSession(registryPool, scope, policyRevision, importApproval, id) : undefined;
-      if (artifacts) {
-        const host = artifacts.readerHost;
-        const reader = createPagesReader(host, site, readerKey, registryPool);
-        const sharing = createPagesSharing(host);
-        const readOnly = mode === 'readonly';
-        const auth = createOidcSession({
-          ...sessionOptions, revokeSession, sessions: reader.sessions, sessionAudience: readOnly ? 'v1-readonly' : 'v1',
-          recordSignIn: readOnly ? undefined : async (session) => {
-            await host.recordSignIn(session);
-            await sharing.redeem(session);
-          },
-        });
-        const authority = createArtifactCommentsAuthority(host, reader);
-        const comments = openPagesComments(env, { capabilities: authority.capabilities, resolver: authority.resolver,
-          authorship: authority.authorship, decisions: { resolve: async () => null } }, { authority, readOnly, artifactAuthority: true });
-        return {
-          comments, artifacts, sessionPool,
-          siteRoute: createSiteRouter({
-            shell, auth, zip, comments, log, admission,
-            v1: { artifacts: { ...artifacts, actor: auth.artifactsActor }, reader, sharing, browserUpload: artifacts.browserUpload,
-              moderation: createPagesModeration(host), countUpload: artifacts.countUpload,
-              publishUploadedFiles: artifacts.publishUploadedFiles, readOnly,
-              mcpAuth: createPagesMcpAuth({ siteOrigin: site, oidcIssuer: env.OIDC_ISSUER as string, env }).mcp },
-            ready: artifacts.ready,
-          }),
-          rawRoute: createRawRouter(site, { artifactReader: reader, commentsEnabled: pagesCommentsConfigured(env), log }),
-        };
-      }
+    }
 
-      const { writer, reader, prefix } = createS3ClientsFromEnv({ ...env }, (input, init) =>
+    function legacyRoutes() {
+      if (!options.legacy) throw new Error('PAGES_ARTIFACTS');
+      const { storage, maxPagesPerUser, uploadAttemptsPerHour, lookupAttemptsPerHour } = options.legacy;
+      const { writer, reader, prefix } = createS3Clients(storage, (input, init) =>
         s3Fetch(input, { ...init, redirect: 'error', signal: AbortSignal.timeout(5000) }));
       const readOnly = mode === 'off';
       const pageWrites = createKeyMutex();
       const access = createPageAccess(writer, prefix, pageWrites, Date.now, { readOnly });
-      const pages = createPageStore(writer, {
-        prefix, maxPagesPerUser: limit('PAGES_MAX_PAGES_PER_USER', env.PAGES_MAX_PAGES_PER_USER, 50),
-      });
+      const pages = createPageStore(writer, { prefix, maxPagesPerUser });
       const hasConsent = async (page: PageMetadata, actor: SiteActor) => !!await writer.head(consentKey(prefix, page, actor));
       const authority = createV0CommentsAuthority(scope, pages, access, hasConsent);
-      const commentsEnv = { ...env, DATABASE_URL: env.PAGES_V0_COMMENTS_DATABASE_URL || env.DATABASE_URL };
-      const comments = openPagesComments(commentsEnv, { capabilities: authority.capabilities, resolver: authority.resolver,
+      const probe = () => writer.list(prefix + '/pages/.readiness/');
+      const comments = openPagesComments(options.comments, { capabilities: authority.capabilities, resolver: authority.resolver,
         decisions: { resolve: async () => null } }, { authority, readOnly });
+      onClose(() => comments.close().catch(() => log('Pages comments database shutdown failed')));
       const { issuer: tickets, verifier } = createReaderGrant(readerKey);
       return {
-        comments, sessionPool,
+        artifacts: undefined, probe,
         siteRoute: createSiteRouter({
-          shell, auth: createOidcSession({ ...sessionOptions, revokeSession, recordSignIn: readOnly ? undefined : access.recordSignIn }), zip, comments, log,
+          shell, admission, auth: createOidcSession({ ...sessionOptions, revokeSession, recordSignIn: readOnly ? undefined : access.recordSignIn }), zip, comments, log,
           legacy: {
             pages, reader, tickets, access, hasConsent, pageWrites, readOnly,
             grantConsent: (page, actor) =>
@@ -178,22 +140,19 @@ function buildService(options: PagesOptions, { s3Fetch = fetch, log = console.er
               assertSafeId('release id', releaseId);
               return (await writer.list(releasePrefix(prefix, pageId, releaseId) + '/')).length > 0;
             },
-            uploadAttemptsPerHour: limit('PAGES_UPLOAD_ATTEMPTS_PER_HOUR', env.PAGES_UPLOAD_ATTEMPTS_PER_HOUR, 20),
-            lookupAttemptsPerHour: limit('PAGES_LOOKUP_ATTEMPTS_PER_HOUR', env.PAGES_LOOKUP_ATTEMPTS_PER_HOUR, 30),
+            uploadAttemptsPerHour, lookupAttemptsPerHour,
           },
-          ready: () => writer.list(prefix + '/pages/.readiness/'),
+          ready: probe,
         }),
         rawRoute: createRawRouter(site, { reader, verifier, access, readOnly, commentsEnabled: comments.enabled, log,
           currentReleaseId: async (id) => (await pages.getPage(id))?.releaseId ?? null }),
       };
-    } finally {
-      for (const name of secretNames) delete env[name];
     }
   }
-  const { siteRoute, rawRoute, comments, artifacts, sessionPool } = adapters();
+  const { siteRoute, rawRoute, artifacts, probe } = adapters();
   const requireImport = async () => artifacts?.ready().catch(() => { throw new RequestError(503, 'storage_unavailable'); });
 
-  async function handle(req: IncomingMessage, res: ServerResponse) {
+  async function handle(req: IncomingMessage, res: ServerResponse, stopped: boolean) {
     const arrived = performance.now();
     const host = req.headersDistinct.host?.length === 1 ? req.headers.host : undefined;
     const rawId = host && shell.artifactId(host);
@@ -209,6 +168,13 @@ function buildService(options: PagesOptions, { s3Fetch = fetch, log = console.er
     // An ordinary cached script must never satisfy a service worker script request.
     if (rawId) res.setHeader('Vary', 'Service-Worker, Sec-Fetch-Dest');
     if (rawId || isSite) res.setHeader('Content-Security-Policy', rawId ? rawCsp(site) : shell.csp(isPage ? path.slice(3) : undefined));
+
+    if (stopped) {
+      res.setHeader('Connection', 'close');
+      return send(req, res, rawId || isSite
+        ? Response.json({ code: 'storage_unavailable' }, { status: 503 })
+        : Response.json({ code: 'not_found' }, { status: 404 }));
+    }
 
     let result: Response;
     let failure: unknown;
@@ -242,24 +208,28 @@ function buildService(options: PagesOptions, { s3Fetch = fetch, log = console.er
     await send(req, res, result);
   }
 
-  const requests = new Set<Promise<void>>();
-  const server = createServer({ requestTimeout: 30_000, headersTimeout: 10_000 }, (req, res) => {
-    const request = handle(req, res).catch((error) => {
+  const { track, stop, closing, close } = createPagesDrain(admission.stop, shutdown);
+
+  function handler(req: IncomingMessage, res: ServerResponse) {
+    const stopped = closing();
+    const work = handle(req, res, stopped).catch((error) => {
       log(failureLine(error, 'Pages response failed'));
       res.destroy();
-    }).finally(() => { requests.delete(request); });
-    requests.add(request);
-  });
-  stopOnClose(server, admission);
-  server.once('close', () => {
-    // A disconnected caller can leave a handler running after its socket closes.
-    const closeAdapters = () => {
-      void comments?.close().catch(() => log('Pages comments database shutdown failed'));
-      void sessionPool?.end().catch(() => log('Pages session database shutdown failed'));
-      void artifacts?.close().catch(() => log('Pages Artifacts shutdown failed'));
-    };
-    if (requests.size) void Promise.allSettled(requests).then(closeAdapters);
-    else closeAdapters();
-  });
-  return server;
+    });
+    return stopped ? work : track(work);
+  }
+
+  async function ready() {
+    if (closing()) return false;
+    try {
+      await track(probe().then(() => undefined));
+      return !closing();
+    } catch {
+      return false;
+    }
+  }
+
+  return { handler, ready, stop, stopAdmission: admission.stop, close };
 }
+
+export type PagesService = ReturnType<typeof createPagesService>;
