@@ -13,7 +13,7 @@ Measured SHA-256 identities:
 
 - Catalog: `9bf377b774dda54a3b37189eea57cb845acca7b27b8b55b399f23c20215a1211`; byte-identical to the approved staging file.
 - L0 freeze: `0541b15ba4d5e49ba3b30d92da1c5e3c2fd668e40937e4f942103a678e849bfb`; exactly two field substitutions from `f37b3b9e220ab1043614b14eec34cbd1539b0cb9358d5ecee37f1bf81ad43bc5`.
-- P3 manifest: `1c96bada2a749155f29aae763fa73ea6379c385d619f70614110f59b6b10b730`; exactly two inventory hash substitutions from `f2b094ae034514727dfe2f4c9a89b3742e3d75beafc8f70e5074cd49d7f16642`.
+- P3 manifest: `dfed19ebea1a11e2f3899ae13149dca293cf609b82d32366befdf29ba7f6d659`; exactly two inventory hash substitutions from `da9591367b49d66710e02703f59e74cc8185aa5675183b34b9727c57c430e112`.
 
 All 18 retained P09 suite paths exist at base `22d8a9e68b1abae2665fedb528526d2a84c6bc4d`; the rest of the catalog is unchanged. The comparison with historical P2 reproduces exactly the seven inherited scalar deviations recorded in [p3-handoff.md](p3-handoff.md).
 
