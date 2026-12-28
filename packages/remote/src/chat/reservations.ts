@@ -1,4 +1,5 @@
 import { createHmac, randomBytes } from 'node:crypto';
+import type { ClaudeFinal } from '#cluster-mesh/trunk';
 import type { ChatAdmission, ChatView } from '../broker/broker.ts';
 
 export type Disposition = 'pending' | 'applied' | 'refused' | 'uncertain';
@@ -10,7 +11,7 @@ export interface Receipt {
 }
 export interface Reply {
   status: ChatAdmission | 200 | 400 | 401;
-  receipt?: Receipt;
+  receipt?: Receipt | ClaudeFinal | { orderId: string; disposition: 'pending' };
   reason?: string;
 }
 export interface Reservation {
@@ -22,6 +23,7 @@ export interface Reservation {
   readonly scope: string;
   readonly createdAt: number;
   claim?: Claim;
+  completedAt?: number;
   reply?: Reply;
 }
 
@@ -123,7 +125,7 @@ export class VolatileCommands implements CommandStore {
   // A reply is kept two minutes for the same key. A claim is not: it stays until its request ends.
   #expire(now: number) {
     for (const [key, row] of this.#rows) {
-      if (row.reply && row.reply.status !== 202 && now - row.createdAt >= 120_000) this.#rows.delete(key);
+      if (row.reply && row.reply.status !== 202 && now - (row.completedAt ?? row.createdAt) >= 120_000) this.#rows.delete(key);
     }
     for (const claim of this.#claims.values()) if (claim.until <= now) this.#drop(claim);
   }
@@ -272,7 +274,8 @@ export class VolatileCommands implements CommandStore {
     const lineage = this.#lineage(view, this.#scope(view));
     const receipts: Receipt[] = [];
     for (const row of this.#rows.values()) {
-      if ((row.view === view.chatViewRef || row.lineage === lineage) && row.reply?.receipt) receipts.push(row.reply.receipt);
+      const receipt = row.reply?.receipt;
+      if ((row.view === view.chatViewRef || row.lineage === lineage) && receipt && !('orderId' in receipt)) receipts.push(receipt);
     }
     return receipts.slice(-64);
   }

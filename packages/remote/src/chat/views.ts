@@ -1,7 +1,7 @@
 import type { ChatView } from '../broker/broker.ts';
 import type { BrowserSession } from '../broker/protocol.ts';
 import { CursorSeal } from './cursor.ts';
-import { ChatFeed, type Match } from './feed.ts';
+import { ChatFeed, type ClaudeViewHistory, type Match } from './feed.ts';
 import { VolatileJournal, type Checkpoint, type ProjectionStore } from './journal.ts';
 
 // channelId survives the broker's parked terminal resume, but a fresh open
@@ -29,6 +29,7 @@ type StoreFactory = (key: CursorSeal, scope: string, resume?: Checkpoint) => Pro
 export class ChatViews {
   readonly #key = new CursorSeal();
   readonly #active = new Map<string, Active>();
+  readonly #claude = new WeakMap<ChatView, ClaudeViewHistory>();
   readonly #store: StoreFactory;
 
   constructor(store: StoreFactory = (key, scope, resume) => new VolatileJournal(key, scope, resume)) {
@@ -71,7 +72,9 @@ export class ChatViews {
     // Reserve each view's entire 1 MiB allowance against the process cap.
     if (this.#active.size >= 16) return;
     const store = this.#store(this.#key, JSON.stringify([id, view.chatViewRef]), resume);
-    const feed = new ChatFeed(view.sid, store, replayThrough);
+    const claude = this.#claude.get(view) ?? { readingSequence: 0, resultSequence: 0, receipts: new Map() };
+    this.#claude.set(view, claude);
+    const feed = new ChatFeed(view.sid, store, replayThrough, claude);
     this.#active.set(view.chatViewRef, { view, binding: id, feed, receivedThrough: replayThrough });
     if (cursor && !resume && !retold) feed.unavailable('gap');
     // A valid cursor can also require a full reread. Match only on the original producer.

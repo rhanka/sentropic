@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from 'node:util';
+import type { ClaudeAction, ClaudeDoubt, ClaudeFinal } from '#cluster-mesh/trunk';
 import type { BrokerClock } from '../broker/protocol.ts';
 import type { ChatOutcome } from '../broker/broker.ts';
 import type { ChatFeed } from './feed.ts';
@@ -68,4 +70,50 @@ export function deliveries(clock: BrokerClock, store: CommandStore): Dispatch {
   return ({ feed, approval, key }, row, payload, _ch, finish) =>
     track(clock, store, feed, row, approval ? { approvalId: approval.approvalId } : { inputId: key },
       payload.t === 'sx.permission' ? payload.requestId : undefined, finish);
+}
+
+export function trackClaude(clock: BrokerClock, store: CommandStore, feed: ChatFeed, row: Reservation,
+  orderId: string, action: ClaudeAction, targetName: string | undefined, initialModel: string | undefined,
+  audit: ChatOutcome, release?: () => void) {
+  const initialRevision = feed.claudeSource?.revision;
+  const capRevision = feed.capabilities?.revision;
+  const producer = feed.store.head.producer;
+  function settle(receipt: ClaudeFinal) {
+    if (feed.onClaudeResult !== accept) return;
+    cancel();
+    feed.onClaudeResult = feed.onClaudeLost = undefined;
+    row.completedAt = clock.now();
+    store.complete(row, { status: 200, receipt });
+    audit(receipt.disposition === 'inspected' ? 'applied' : receipt.disposition,
+      'reason' in receipt ? receipt.reason : undefined);
+    if (receipt.disposition === 'uncertain') feed.trustClaude(false);
+    if (receipt.disposition === 'inspected') feed.trustClaude(true);
+    feed.saveClaude(receipt);
+  }
+  const lost = (reason: ClaudeDoubt = 'lost-link') => settle({ orderId, disposition: 'uncertain', reason });
+  function accept(receipt: ClaudeFinal) {
+    if (receipt.orderId !== orderId) return;
+    if (receipt.disposition === 'inspected' || receipt.disposition === 'applied') {
+      const state = feed.claudeSource;
+      if (feed.store.head.producer !== producer || feed.capabilities?.revision !== capRevision || !state || state.availability !== 'ready' ||
+          state.expiresAtMs! <= clock.now() || state.revision === initialRevision ||
+          state.revision !== receipt.revision || !isDeepStrictEqual(state.current, receipt.current) ||
+          ('inspect' in action ? receipt.disposition !== 'inspected' : receipt.disposition !== 'applied' ||
+            ('model' in action ? receipt.current.level !== null || receipt.current.model?.name !== targetName :
+              receipt.current.model?.name !== initialModel || receipt.current.level?.token !== action.level))) {
+        return lost('unproved');
+      }
+    }
+    settle(receipt);
+  }
+  const cancel = clock.schedule(30_000, () => {
+    lost('timeout');
+    release?.();
+  });
+  feed.onClaudeResult = accept;
+  feed.onClaudeLost = lost;
+  const receipt = { orderId, disposition: 'pending' as const };
+  store.complete(row, { status: 202, receipt });
+  feed.saveClaude(receipt);
+  return lost;
 }
