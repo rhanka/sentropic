@@ -7,7 +7,9 @@ import { createRemoteAgentSandbox } from './remote-agent-sandbox.js';
 export const identity = { sid: 'sid', generation: 'gen-host-1', incarnation: 'host-1' };
 export const settle = () => new Promise<void>(resolve => setImmediate(resolve));
 
-export function controls(overrides: Partial<TerminalControlPort> = {}) {
+export function controls(overrides: Partial<TerminalControlPort> = {},
+  { shareRevision, ...options }: Pick<TerminalInputOptions, 'readDeadlineClock' | 'withLiveChatAllowed'> &
+    { shareRevision?: string } = {}) {
   const box = createRemoteAgentSandbox();
   let epoch = 0;
   const port: TerminalControlPort = {
@@ -25,6 +27,7 @@ export function controls(overrides: Partial<TerminalControlPort> = {}) {
   });
   const runnerAuthority = vi.fn<NonNullable<TerminalInputOptions['runnerAuthority']>>(() => ({ allowed: true }));
   const input = createTerminalInput({
+    ...options,
     root: box.root, env: box.env, scope: 'test', connectControlPort: connect,
     withShareAllowed, runnerAuthority,
   });
@@ -36,7 +39,7 @@ export function controls(overrides: Partial<TerminalControlPort> = {}) {
       authorized: async () => false, sendMeasured: () => 0,
       sendControl(record) { frames.push({ ...record, ch }); return true; },
     };
-    input.attachChannel({ ...address, ch, nativeId: address.sid, socketPath: 'test', ctx, outputBoundary });
+    input.attachChannel({ ...address, shareRevision, ch, nativeId: address.sid, socketPath: 'test', ctx, outputBoundary });
   }
   const send = (record: TrunkTerminalRecord) => input.onRecord(record.ch, record);
   function acquire(ch = 2, address = identity) {

@@ -1,6 +1,11 @@
 # Feature: Comment on published HTML in Pages
 
 ## Pages reader
+- [x] BR02-EX10. Merge the requested server at cd5a7b1dcf. Check the Pages delta against that parent. Keep server files identical to it and revert the merge as a unit if needed.
+- [ ] Integrate the approved phone and Remote commits before testing selection.
+- [ ] Verify synchronous delivery and rerun the corpus against the merged server.
+- [ ] Pick dense content locally and resolve saved pins only from complete evidence.
+- [ ] Observe document replacements and suppress failure throughout the retry.
 - [x] BR02-EX9. Owner requests selection on arbitrary HTML from 8d00afb786. Limit new changes to the Pages shell, selection digest, tests and this checklist. Revert those changes together to roll back. Keep the inherited integration record below.
 - [x] Work in pages-any with isolated test-pages-any and e2e-pages-any, synthetic data and shared locks. No live previews or server edits.
 - [x] Add synthetic fixtures for independent exports, dynamic documents, hostile CSS and input, long and embedded content.

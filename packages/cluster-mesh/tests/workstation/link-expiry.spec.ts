@@ -1,12 +1,15 @@
 import { expect, it, onTestFinished, vi } from 'vitest';
+import { createCatalogueProjector } from '../../src/workstation/local/h2a/runtime/remote-agent/catalogue-watch.js';
 import { createLeaseDeadlineClock } from '../../src/workstation/local/h2a/runtime/remote-agent/lease-deadline.js';
-import { checkQualifiedClock } from '../../src/workstation/local/h2a/runtime/remote-agent/qualified-clock.js';
-import { readRunnerAuthority } from '../../src/workstation/local/h2a/runtime/remote-agent/runner-authority-store.js';
-import { readPublishedQualifiedClock } from '../../src/workstation/local/h2a/runtime/remote-agent/qualified-clock-anchor.js';
+import { checkQualifiedClock, localBootDeadline } from '../../src/workstation/local/h2a/runtime/remote-agent/qualified-clock.js';
+import { invalidateRunnerAuthority, publishRunnerAuthority, readRunnerAuthority } from '../../src/workstation/local/h2a/runtime/remote-agent/runner-authority-store.js';
+import { clearQualifiedClockAnchor, publishQualifiedClockAnchor, readPublishedQualifiedClock } from '../../src/workstation/local/h2a/runtime/remote-agent/qualified-clock-anchor.js';
 import { readRemoteControlKillFlag } from '../../src/workstation/local/h2a/runtime/remote-agent/service.js';
+import { createRemoteUpNativeEffects } from '../../src/workstation/local/h2a/runtime/remote-agent/up-native-effects.js';
 import { createEmptyCatalogueSource, createRemoteUpRunner } from '../../src/workstation/local/h2a/runtime/remote-agent/up-runner.js';
 import { createStaticTrunkContractProvider } from '../../src/workstation/local/h2a/runtime/remote-agent/trunk-contract.js';
 import type { TrunkChannelContext, TrunkConnectionHandlers } from '../../src/workstation/local/h2a/runtime/remote-agent/trunk-client.js';
+import { controls, identity as session, settle } from './fixtures/control-link.js';
 import { createRemoteAgentSandbox, FAKE_ENROLMENT } from './fixtures/remote-agent-sandbox.js';
 import { epoch, identity, rollingLink } from './fixtures/rolling-link.js';
 
@@ -22,6 +25,111 @@ it('cannot keep a lease alive with a server mapping from a longer boot', () => {
     readyServerTimeMs: epoch, bootWhenAuthWasSentMs: 57 * 3_600_000, monoWhenAuthWasSentMs: 0,
   });
   expect(clock.expired(epoch + 5000)).toBe(true);
+});
+
+function liveDeadlineClock() {
+  const box = createRemoteAgentSandbox();
+  vi.stubEnv('XDG_RUNTIME_DIR', box.env.XDG_RUNTIME_DIR);
+  let elapsed = 0;
+  const options = { ...box, ...identity, runnerIncarnation: 'runner', readBootMs: () => 100_000 + elapsed,
+    scope: 'link-expiry', catalogue: createCatalogueProjector(box) };
+  const effects = createRemoteUpNativeEffects(options);
+  onTestFinished(() => { effects.dispose(); box.dispose(); vi.unstubAllEnvs(); });
+  function publish(expires: number, serverLead = 0, between?: () => void) {
+    const sample = { bootTimeMs: options.readBootMs(), utcMs: epoch + elapsed, utcErrorBoundMs: 10 };
+    const boundExpiresAtMs = epoch + expires;
+    const bootDeadlineMs = localBootDeadline(sample, boundExpiresAtMs)!;
+    expect(publishQualifiedClockAnchor({ ...box, replace: true,
+      anchor: { ...identity, sample, boundExpiresAtMs, bootDeadlineMs } })).toEqual({ ok: true });
+    between?.();
+    expect(publishRunnerAuthority({ ...options, authorityExpiresAtMs: boundExpiresAtMs,
+      serverNowMs: sample.utcMs + serverLead, now: () => sample.utcMs }).state).toBe('valid');
+    return bootDeadlineMs;
+  }
+  function fence() {
+    expect(invalidateRunnerAuthority(options)).toBe(true);
+    expect(clearQualifiedClockAnchor(box)).toBe(true);
+  }
+  return { effects, publish, fence, at(ms: number) { elapsed = ms; } };
+}
+
+it('projects unseen deadlines from a renewed sample without extending a cached projection', () => {
+  const { effects, publish, at } = liveDeadlineClock();
+  publish(5800);
+  const clock = effects.deadlineClock!;
+  const age = 9 * 3_600_000;
+  const seen = epoch + age + 20_000;
+  expect(clock.checkDeadline(seen).state).toBe('valid');
+
+  // Record a heartbeat from the same long-lived link.
+  at(age);
+  publish(age + 5800, 100, () => expect(effects.deadlineClock).toBeUndefined());
+  expect(effects.deadlineClock).toBe(clock);
+  expect(clock.estServerNow()).toBe(epoch + age + 100);
+  expect(clock.checkDeadline(seen).state).toBe('expired');
+  expect(clock.checkDeadline(seen + 1).state).toBe('valid');
+});
+
+const leaseExpiresAtMs = epoch + 60_000;
+const answerRequest = { sid: session.sid, epoch: 1, operation: 'sx.permission',
+  decision: 'allow-once', grantExpiresAtMs: leaseExpiresAtMs } as const;
+
+function deadlineControls(effects: ReturnType<typeof createRemoteUpNativeEffects>) {
+  const control = controls({
+    validateRemoteOperation: async () => true,
+    state: async () => ({ ...session, id: session.sid, status: 'running', cols: 80, rows: 24,
+      latestSeq: 0, controlled: true, controllerEpoch: 1, holderKind: 'remote', exit: null, stopSignal: null }),
+  }, {
+    readDeadlineClock: () => effects.deadlineClock,
+    shareRevision: '1',
+    withLiveChatAllowed: (_sid, _revision, enqueue) => { enqueue(); return { allowed: true }; },
+  });
+  return { ...control, acquire: () => control.send({ ...session, ch: 2, v: 1, s: 1,
+    t: 'term.ctl', action: 'acquire', shareRevision: '1', leaseExpiresAtMs }) };
+}
+
+it('closes the lease and refuses a phone answer after a suspend across a split renewal', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+  onTestFinished(() => { vi.useRealTimers(); });
+  const { effects, publish, at } = liveDeadlineClock();
+  publish(5800);
+  const { acquire, frames, input } = deadlineControls(effects);
+  acquire();
+  await settle();
+  expect(frames.at(-1)).toMatchObject({ state: 'granted', epoch: 1 });
+  at(1000);
+  vi.advanceTimersByTime(1000);
+
+  at(2000);
+  publish(7800, 0, () => vi.advanceTimersByTime(1000));
+  expect(input.heldLeaseCount()).toBe(1);
+  at(4000); // Boottime advances during suspend while monotonic time stops.
+
+  const answer = vi.fn();
+  expect(await input.withChatLease(2, answerRequest, answer)).toBe(false);
+  expect(answer).not.toHaveBeenCalled();
+  expect(input.heldLeaseCount()).toBe(0);
+  expect(frames.at(-1)).toMatchObject({ state: 'clock-jump', epoch: 1 });
+});
+
+it('admits control after fencing an invalid clock and republishing the same identity', async () => {
+  const { effects, publish, fence, at } = liveDeadlineClock();
+  publish(5800);
+  const invalidated = effects.deadlineClock!;
+  invalidated.invalidate('clock-uncertain');
+  expect(effects.deadlineClock?.certain()).toBe(false);
+
+  fence();
+  expect(effects.deadlineClock).toBeUndefined();
+  at(1000);
+  publish(6800);
+  const { acquire, frames, input } = deadlineControls(effects);
+  acquire();
+  await settle();
+  expect(frames.at(-1)).toMatchObject({ state: 'granted', epoch: 1 });
+  const answer = vi.fn();
+  expect(await input.withChatLease(2, answerRequest, answer)).toBe(true);
+  expect(answer).toHaveBeenCalledOnce();
 });
 
 it('rejects a delayed summary and permission check from the previous catalogue watch', async () => {

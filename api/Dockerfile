@@ -306,6 +306,22 @@ RUN --mount=type=cache,target=/root/.npm \
 COPY .security/audit-gate.mjs .security/audit-allowlist.json ./.security/
 RUN node .security/audit-gate.mjs --omit=dev --workspaces --include-workspace-root
 
+# Outside the npm workspace, at the same depth as /workspace/packages/chat-ui
+# in pack-chat-ui. Only declarations cross into the API compilation.
+FROM ${BASE_FROM} AS chat-ui-dist
+WORKDIR /build/packages/chat-ui
+COPY scripts/ci/chat-ui-dist.sh /opt/ci-tools/
+RUN --mount=type=cache,target=/root/.npm \
+    sh /opt/ci-tools/chat-ui-dist.sh tools && \
+    node /opt/ci-tools/locked-tools.mjs --prefix /tmp/manifest-tools --ignore-scripts semver@7.7.2
+COPY packages/chat-ui/package.json packages/chat-ui/tsconfig.json packages/chat-ui/svelte.config.js ./
+COPY packages/chat-ui/src ./src
+RUN --network=none sh /opt/ci-tools/chat-ui-dist.sh build
+COPY packages/chat-ui/scripts/make-publish-pkgjson.mjs ./scripts/
+RUN --network=none cp package.json /chat-ui.json && node scripts/make-publish-pkgjson.mjs --write && \
+    mkdir /chat-ui-types && cp -R package.json dist /chat-ui-types/ && \
+    find /chat-ui-types/dist -type f ! -name '*.d.ts' -delete
+
 FROM ${BASE_FROM} AS base
 # Explicit production inputs only (fix/api-image-canonical-artifact): no blind
 # `COPY . .`, so unhashed sources (ui/**, e2e suites, non-consumed packages)
@@ -345,14 +361,8 @@ RUN npm --workspace @sentropic/llm-gateway run build
 RUN npm --workspace @sentropic/auth-client run build
 RUN npm --workspace @sentropic/contracts run build
 RUN npm --workspace @sentropic/events run build
-# Compile runtime declarations against published neutral UI contracts.
-RUN set -eu; \
-    peer_dir="$(mktemp -d)"; \
-    trap 'rm -rf "$peer_dir" packages/chat-core/node_modules/@sentropic/chat-ui' EXIT; \
-    node /opt/ci-tools/locked-tools.mjs --prefix "$peer_dir" --ignore-scripts --no-audit --no-fund @sentropic/chat-ui@0.34.1 svelte@5.55.7; \
-    mkdir -p packages/chat-core/node_modules/@sentropic; \
-    rm -rf packages/chat-core/node_modules/@sentropic/chat-ui; \
-    ln -s "$peer_dir/node_modules/@sentropic/chat-ui" packages/chat-core/node_modules/@sentropic/chat-ui; \
+# The optional peer is needed only while compiling chat-core.
+RUN --mount=type=bind,from=chat-ui-dist,source=/chat-ui-types,target=/workspace/packages/chat-core/node_modules/@sentropic/chat-ui \
     npm --workspace @sentropic/chat-core run build
 RUN npm --workspace @sentropic/chat-server run build
 RUN npm --workspace @sentropic/mcp-platform run build
@@ -459,6 +469,32 @@ RUN npm run build
 # (no login page) at runtime. Fail the image build instead of failing silently.
 RUN test -f build/404.html || (echo "IdP screens build missing SPA fallback 404.html" && exit 1)
 
+# Share one standalone install between the pane compiler and its consumer.
+FROM ${BASE_FROM} AS screen-deps
+WORKDIR /workspace
+COPY packages/remote/package.json packages/remote/package-lock.json ./packages/remote/
+RUN --mount=type=cache,target=/root/.npm \
+    npm ci --prefix packages/remote --workspaces=false --ignore-scripts --no-audit --no-fund && \
+    test ! -e packages/remote/node_modules/@sentropic/chat-ui
+
+FROM chat-ui-dist AS chat-ui-pack
+# esbuild records relative module paths in pane.js. Preserve pack-chat-ui's
+# layout so the archive matches the reviewed digest, including before release.
+COPY packages/chat-ui/scripts/build-pane.mjs ./scripts/
+RUN --network=none --mount=type=bind,from=screen-deps,source=/workspace/packages/remote/node_modules,target=/tmp/chat-ui-pane/node_modules \
+    node scripts/build-pane.mjs /tmp/chat-ui-pane/node_modules /tmp/chat-ui-pane/node_modules/@sentropic/pane-design-system-svelte dist/pane
+COPY packages/chat-ui/README.md packages/chat-ui/THEMING.md packages/chat-ui/LICENSE packages/chat-ui/NOTICE ./
+COPY packages/chat-ui/scripts/verify-publish-artifacts.mjs ./scripts/
+COPY scripts/ci/publishable-manifests.mjs scripts/ci/remote-chat-ui.mjs /opt/ci-tools/
+COPY packages/remote/package.json /remote.json
+# Use the offline archive guard. The publication command consults the registry.
+RUN --network=none set -eu; \
+    node scripts/verify-publish-artifacts.mjs; \
+    mkdir /candidate; npm pack --offline --ignore-scripts --pack-destination /candidate; \
+    set -- /candidate/*.tgz; test "$#" -eq 1; \
+    MANIFEST_GUARD_TOOL_DIR=/tmp/manifest-tools node /opt/ci-tools/publishable-manifests.mjs check --source /chat-ui.json --tarball "$1"; \
+    node /opt/ci-tools/remote-chat-ui.mjs /chat-ui.json /remote.json /candidate /checked-chat-ui
+
 FROM base AS build
 WORKDIR /workspace/api
 RUN npm run build
@@ -487,30 +523,18 @@ RUN npx --no-install esbuild ../apps/artifact-content/src/index.ts \
 
 # Keep sources and build checks out of the pruned production workspace.
 WORKDIR /workspace
-# Each screen build uses its existing standalone lock, outside the API closure.
+# Keep the Pages install and build independent of the packed pane.
 COPY packages/site-header/package.json ./packages/site-header/
-COPY packages/site-header/src ./packages/site-header/src
 COPY packages/pages/package.json packages/pages/package-lock.json ./packages/pages/
-COPY packages/remote/package.json packages/remote/package-lock.json ./packages/remote/
 RUN --mount=type=cache,target=/root/.npm \
-    npm ci --prefix packages/pages --workspaces=false --ignore-scripts --no-audit --no-fund && \
-    npm ci --prefix packages/remote --workspaces=false --ignore-scripts --no-audit --no-fund
-# Same pinned chat pane archive as the standalone Remote build.
-RUN node --input-type=module <<'EOF'
-import { createHash } from 'node:crypto';
-import { mkdirSync, readFileSync } from 'node:fs';
-import { execFileSync } from 'node:child_process';
-const { config } = JSON.parse(readFileSync('packages/remote/package.json'));
-const url = 'https://registry.npmjs.org/@sentropic/chat-ui/-/chat-ui-' + config.chatUiCandidate + '.tgz';
-const archive = Buffer.from(await (await fetch(url)).arrayBuffer());
-if (createHash('sha256').update(archive).digest('hex') !== config.chatUiSha256) throw Error('Unexpected chat pane');
-const target = 'packages/remote/node_modules/@sentropic/chat-ui';
-mkdirSync(target, { recursive: true });
-execFileSync('tar', ['-xz', '-C', target, '--strip-components=1'], { input: archive });
-EOF
+    npm ci --prefix packages/pages --workspaces=false --ignore-scripts --no-audit --no-fund
+COPY packages/site-header/src ./packages/site-header/src
 COPY packages/pages/core ./packages/pages/core
 COPY packages/pages/shell/svelte ./packages/pages/shell/svelte
 COPY packages/pages/server ./packages/pages/server
+RUN node packages/pages/shell/svelte/build.mjs
+COPY --from=screen-deps /workspace/packages/remote ./packages/remote
+COPY --from=chat-ui-pack /checked-chat-ui ./packages/remote/node_modules/@sentropic/chat-ui
 COPY packages/remote/src ./packages/remote/src
 COPY packages/remote/build.mjs ./packages/remote/
 COPY packages/remote/deploy/sql/step-up-schema.sql ./packages/remote/deploy/sql/
@@ -518,7 +542,7 @@ COPY apps/instance ./apps/instance
 # Use the workspace live-auth candidate and the product lock's TS compiler.
 RUN mv packages/remote/node_modules/@sentropic/auth-hono /tmp/auth-hono-registry && \
     ln -s /workspace/packages/auth-hono packages/remote/node_modules/@sentropic/auth-hono && \
-    node packages/pages/shell/svelte/build.mjs && node packages/remote/build.mjs && \
+    node packages/remote/build.mjs && \
     node packages/pages/node_modules/typescript/bin/tsc -p apps/instance
 RUN node --input-type=module <<'EOF'
 import { build } from 'esbuild';
