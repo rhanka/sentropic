@@ -30,8 +30,10 @@ import type { BrokerGeneration, BrokerGenerationPool } from './server/broker-gen
 import { mountControlRoutes, stepUpDonePath } from './server/control-routes.ts';
 import { PgControlStateStore } from './server/control-state-store.ts';
 import type { ControlStateStore, DurableControlRow } from './server/control-state-store.ts';
-import { createRemoteMeshHost, healthPort as defaultHealthPort, publicPort as defaultPublicPort } from './server/mesh-host.ts';
-import type { RemoteMeshHost } from './server/mesh-host.ts';
+import {
+  createRemoteBinding, createRemoteMeshHost, dedicatedAuthority, healthPort as defaultHealthPort, publicPort as defaultPublicPort,
+  type RemoteMeshHost, type RemoteMeshHostOptions, type RemoteMeshRuntime,
+} from './server/mesh-host.ts';
 import { createLinuxQualifiedClock } from './server/qualified-clock.ts';
 import type { QualifiedClockPort } from './server/qualified-clock.ts';
 import { mountChatRoutes } from './server/chat-routes.ts';
@@ -149,8 +151,17 @@ function parsePort(env: Environment, key: string, fallback: number): number {
   return port;
 }
 
+const readProjectedFile = (file: string) => readFileSync(file, 'utf8');
+
 function readSecretFile(path: string, reader: (file: string) => string): string {
-  return reader(path).trim();
+  // Keep standalone filesystem diagnostics for the fixed projection paths.
+  if (reader === readProjectedFile) return reader(path).trim();
+  try {
+    return reader(path).trim();
+  } catch {
+    // Paths are canonical projection names, never the reference or contents.
+    throw new Error('Remote credential unavailable: ' + path);
+  }
 }
 
 /** MAJOR-3: the whole kill (persistence + `bye` wait) answers within 2 s. */
@@ -261,11 +272,14 @@ export function decodeSessionKeyFile(contents: string, key: string): Uint8Array 
   return bytes;
 }
 
-export function readMondayServerConfig(
+export { parseRemoteOptions as readMondayServerConfig };
+export type RemoteOptions = MondayServerConfig;
+
+export function parseRemoteOptions(
   env: Environment,
   options: ReadMondayConfigOptions = {},
 ): MondayServerConfig {
-  const readCredential = options.readCredential ?? ((file: string) => readFileSync(file, 'utf8'));
+  const readCredential = options.readCredential ?? readProjectedFile;
   const now = options.now ?? Date.now;
 
   // Strip only the composition-root keys the merged base parser does not know; the
@@ -442,73 +456,82 @@ export interface MondayRemoteRuntime {
   readonly trunk: TrunkAdapter;
   readonly audit: BrokerAudit;
   readonly controlState: ControlStateStore;
+  state(): 'serving' | 'locked' | 'unavailable';
   start(): Promise<{ readonly publicPort: number; readonly healthPort: number }>;
   stop(): Promise<void>;
 }
 
-function createAuditSink(
+function databaseUrl(path: string, read: (file: string) => string) {
+  const value = readSecretFile(path, read);
+  const url = URL.parse(value);
+  if (!url || !['postgres:', 'postgresql:'].includes(url.protocol)) {
+    throw new Error('Invalid Remote database credential');
+  }
+  return value;
+}
+
+function prepareAuditSink(
   config: RemoteConfig,
   readCredential: (file: string) => string,
   clock: BrokerClock,
   log: (message: string) => void,
-): AuditSinkPort<BrokerReceipt> & { close?(): Promise<void> } {
+): () => AuditSinkPort<BrokerReceipt> & { close?(): Promise<void> } {
   if (config.audit.backend === 'postgres') {
-    const connectionString = readSecretFile(config.audit.credentialPath, readCredential);
-    return new AuditPgSink<BrokerReceipt>({ connectionString, now: () => clock.now(), log });
+    const connectionString = databaseUrl(config.audit.credentialPath, readCredential);
+    return () => new AuditPgSink<BrokerReceipt>({ connectionString, now: () => clock.now(), log });
   }
   const url = readSecretFile(config.audit.endpointPath, readCredential);
   const credential = readSecretFile(config.audit.credentialPath, readCredential);
-  return new AuditHttpSink<BrokerReceipt>({ url, credential });
+  return () => new AuditHttpSink<BrokerReceipt>({ url, credential });
 }
 
-export function createMondayRemoteRuntime(
-  config: MondayServerConfig,
-  deps: MondayRuntimeDeps = {},
-): MondayRemoteRuntime {
+export interface RemoteDependencies extends Pick<MondayRuntimeDeps, 'readCredential' | 'log' | 'onSuperseded'> {
+  readonly runtime: RemoteMeshRuntime;
+}
+
+type BrokerHost = Pick<RemoteMeshHost, 'browserPort' | 'stopAccepting' | 'finishControls' | 'closeBrowsers' | 'close'>;
+type Disposable = { close?(): Promise<void> };
+
+function prepareRemote<T extends BrokerHost>(
+  config: RemoteOptions,
+  deps: MondayRuntimeDeps,
+  bind: (options: RemoteMeshHostOptions) => T,
+) {
+  const owned: Disposable[] = [];
+  try {
+    return composeRemote(config, deps, bind, resource => { owned.push(resource); return resource; });
+  } catch (error) {
+    // Construction is synchronous. Start every release before returning the original error.
+    for (const resource of owned.reverse()) {
+      try { void resource.close?.().catch(() => undefined); } catch { /* continue rollback */ }
+    }
+    throw error;
+  }
+}
+
+function composeRemote<T extends BrokerHost>(
+  config: RemoteOptions,
+  deps: MondayRuntimeDeps,
+  bind: (options: RemoteMeshHostOptions) => T,
+  own: <R extends Disposable>(resource: R) => R,
+) {
   const clock = deps.clock ?? systemClock;
-  const readCredential = deps.readCredential ?? ((file: string) => readFileSync(file, 'utf8'));
-  const log = deps.log ?? ((message: string) => { process.stderr.write(message + '\n'); });
+  const readCredential = deps.readCredential ?? readProjectedFile;
+  function log(message: string) {
+    try {
+      if (deps.log) deps.log(message);
+      else process.stderr.write(message + '\n');
+    } catch { /* Diagnostics cannot interrupt fencing or drain. */ }
+  }
 
-  const auditSink = deps.auditSink ?? createAuditSink(config.base, readCredential, clock, log);
-  const audit = new BrokerAudit({
-    requireWriteProbe: true,
-    log: ({ event, reason, orderId }) => {
-      if (isBrokerLeaseLoss(event)) log(`Remote ${event} (${reason})`);
-      // Keep the warning visible even if the audit database is down during a stop.
-      if (event === 'revoke-request-ignored') log(`Remote ${event} (order ${orderId})`);
-    },
-    metric: () => {},
-    audit: auditSink,
-    // MAJOR-4: audit saturation fences write control at once — grants,
-    // ceremonies, tickets and queued forwards die, leases release, and the
-    // trunk closes — instead of mutating while outcomes are shed.
-    onSaturated: () => {
-      if (auditSink instanceof AuditPgSink) auditSink.invalidateReadiness();
-      server.invalidateAuthorizations('audit-saturated');
-      server.releaseAllLeases();
-      trunk.closeTrunk('unconfirmed');
-      server.refreshConnState();
-    },
-  });
-
+  const openAudit = deps.auditSink ? undefined : prepareAuditSink(config.base, readCredential, clock, log);
   const dbConnectionString = !deps.stepUpJtiStore || !deps.controlStateStore
-    ? readSecretFile(credentialFile('REMOTE_DB_URL_REF'), readCredential)
+    ? databaseUrl(credentialFile('REMOTE_DB_URL_REF'), readCredential)
     : undefined;
 
-  const jtiStore = deps.stepUpJtiStore ?? new PgStepUpJtiStore({
-    connectionString: dbConnectionString,
-    now: () => clock.now(),
-    log,
-  });
-  const controlState = deps.controlStateStore ?? new PgControlStateStore({
-    onStopCommit: opId => audit.record('site-kill-all', 1, { opId, phase: 'outcome', outcome: 'applied', ...brokerIdentity() }),
-    connectionString: dbConnectionString,
-    now: () => clock.now(),
-    log,
-  });
   // BLOCKER-5: production replaces the three placeholders at this composition
   // root with the pinned `@sentropic/auth-hono` backends. The JTI store
-  // above doubles as the library's `stepUpJtiStore`, so both sides share one
+  // below doubles as the library's `stepUpJtiStore`, so both sides share one
   // single-use consumption row.
   let liveAuth: LiveAuth | undefined;
   if (deps.useLiveAuth === true) {
