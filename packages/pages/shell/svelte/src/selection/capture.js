@@ -1,6 +1,6 @@
 import { ANCHOR_KEY_PREFIX, MAX_SECTION_KEY_LENGTH, captureBlockAnchor, isSafeSelector } from '@sentropic/design-system-review-core'
 import { draw } from './draw.js'
-import { attach, consume, hitAt, map, method, parse, path, prevent, rangeRect, rectOf, setTimeout, stringify } from './dom.js'
+import { attach, consume, hitAt, map, method, parse, path, prevent, rangeRect, rectOf, setTimeout, stringify, styleOf } from './dom.js'
 import { brief, levels, bounds, tableEdge } from './blocks.js'
 import { localView, areaView } from './local.js'
 import { finishLabels } from './measure.js'
@@ -200,27 +200,83 @@ export function capture(options, send, signal, register, indexed) {
   // Keep taps in the outer document for both tools. A text tap cannot
   // infer a range inside another browsing context.
   const frames = []
+  const routed = new Map()
+  const observed = new Set()
+  function visibleFrame(frame) {
+    if (!frame.isConnected) return false
+    const box = rectOf(frame)
+    if (!(box.width > 0 && box.height > 0)) return false
+    const style = styleOf(frame)
+    return style.visibility !== 'hidden' && style.display !== 'none' && style.opacity !== '0'
+  }
+  function framesIn(root, found = []) {
+    if (!root?.querySelectorAll) return found
+    for (const node of root.querySelectorAll('*')) {
+      if (node.localName === 'iframe') found.push(node)
+      if (node.shadowRoot) framesIn(node.shadowRoot,found)
+    }
+    return found
+  }
+  function shadowRootsIn(root, found = []) {
+    if (!root?.querySelectorAll) return found
+    for (const node of root.querySelectorAll('*')) {
+      if (node.shadowRoot) {
+        found.push(node.shadowRoot)
+        shadowRootsIn(node.shadowRoot,found)
+      }
+    }
+    return found
+  }
   function applyFrame(frame) {
-    for (const known of frames) if (known === frame) return
-    frames.push(frame)
-    const previous = frame.style.pointerEvents, priority = frame.style.getPropertyPriority('pointer-events')
-    frame.style.setProperty('pointer-events','none','important')
-    attach(signal,'abort',()=>frame.style.setProperty('pointer-events',previous,priority),{once:true})
+    let record = routed.get(frame)
+    if (!record) {
+      record = { value: frame.style.getPropertyValue('pointer-events'),
+        priority: frame.style.getPropertyPriority('pointer-events'), reapplies: 0 }
+      routed.set(frame,record)
+      frames.push(frame)
+      attach(signal,'abort',()=>frame.style.setProperty('pointer-events',record.value,record.priority),{once:true})
+    }
+    if (record.reapplies < 20 &&
+        (frame.style.getPropertyValue('pointer-events') !== 'none' ||
+         frame.style.getPropertyPriority('pointer-events') !== 'important')) {
+      record.reapplies++
+      frame.style.setProperty('pointer-events','none','important')
+    }
   }
   if (!drawing) {
-    if (window.length) for (const frame of document.querySelectorAll('iframe')) applyFrame(frame)
+    if (window.length) for (const frame of framesIn(document)) applyFrame(frame)
     // A frame inserted after arming keeps taps in its own context unless the
     // same routing is applied to it when it appears.
     const inserted = new MutationObserver(records => {
-      for (const record of records) for (const node of record.addedNodes) {
-        if (node.nodeName === 'IFRAME') applyFrame(node)
-        else for (const frame of node.querySelectorAll?.('iframe') ?? []) applyFrame(frame)
+      for (const record of records) {
+        if (record.type === 'attributes') {
+          if (routed.has(record.target)) applyFrame(record.target)
+          continue
+        }
+        for (const node of record.addedNodes) {
+          if (node.localName === 'iframe') applyFrame(node)
+          else if (node.nodeType === 1) {
+            for (const frame of framesIn(node)) applyFrame(frame)
+            for (const root of shadowRootsIn(node)) observeRoot(root)
+          }
+        }
+        for (const node of record.removedNodes) {
+          const gone = node.localName === 'iframe' ? [node] : framesIn(node)
+          for (const frame of gone) {
+            routed.delete(frame)
+            for (let i=frames.length-1;i>=0;i--) if (frames[i] === frame) frames.splice(i,1)
+          }
+        }
       }
     })
-    if (document.body) {
-      watch(inserted,document.body,{childList:true,subtree:true})
-      attach(signal,'abort',()=>unwatch(inserted),{once:true})
+    function observeRoot(root) {
+      if (!root || observed.has(root)) return
+      observed.add(root)
+      try { watch(inserted,root,{childList:true,subtree:true,attributes:true,attributeFilter:['style']}) } catch { observed.delete(root) }
     }
+    for (const root of shadowRootsIn(document)) observeRoot(root)
+    observeRoot(document.documentElement ?? document.body)
+    attach(signal,'abort',()=>unwatch(inserted),{once:true})
   }
   let target, edge, tables = []
   function pointer(event, click) {
@@ -294,6 +350,7 @@ export function capture(options, send, signal, register, indexed) {
     if (drawing) return
     const node = path(event)[0]
     if (words && event.detail) for (const frame of frames) {
+      if (!visibleFrame(frame)) continue
       const {left,top,right,bottom} = rectOf(frame)
       if (event.clientX>=left && event.clientX<right && event.clientY>=top && event.clientY<bottom)
         return send({type:'invalid'})
