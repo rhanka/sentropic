@@ -60,7 +60,7 @@ Actions with the following status should be included around tasks only if really
 - **D1 (BR42a-A + BR42a-B)** `acknowledge` — RATIFIED. Umbrella `@sentropic/cli` (binary `stp`, alias
   `sentropic`) federates subcommands; `@sentropic/build-cli` owns `stp app` (`stp app init`,
   `stp app doctor`). BR-42a1 delivers `@sentropic/build-cli` + the subcommand-registration seam in
-  `@sentropic/cli`. Federation of `graphify`/`h2a`/`remote` (separate repos) is OUT of BR-42a1 scope
+  `@sentropic/cli`. Federation of `engram`/`h2a`/`remote` (separate repos) is OUT of BR-42a1 scope
   (deferred — see `## Deferred`).
 - **D2 / D5 / D7 (BR42a-E + plan gate)** `acknowledge` — RATIFIED + SPLIT to **BR-42a0**:
   `@sentropic/chat-server` is extracted and the `api/` migration is done in the PREREQUISITE branch
@@ -327,7 +327,7 @@ Actions with the following status should be included around tasks only if really
         composition root) imports `@sentropic/build-cli` and registers `stp app` — core never imports
         build-cli, so no cycle. `--version` (CLI + registered subcommand versions), `--help` (lists
         subcommands), per-subcommand help (`stp app --help` delegates to `runAppCli`).
-  - [x] Document (in `packages/cli/README.md`) that `stp graphify`/`stp h2a`/`stp remote` are reserved
+  - [x] Document (in `packages/cli/README.md`) that `stp engram`/`stp h2a`/`stp remote` are reserved
         federation points OUT of BR-42a scope (separate repos).
   - [x] Lot gate:
     - [x] `make typecheck-cli` (PASS). (`make lint` deferred to final lot per plan convention.)
@@ -428,8 +428,8 @@ Actions with the following status should be included around tasks only if really
   - [ ] Final gate step 3: once UAT + CI are both `OK`, commit removal of `BRANCH.md`, push, and merge.
 
 ## Deferred (recorded, out of BR-42a)
-- **Umbrella federation of `graphify` / `h2a` / `remote`** (each in its own repo) under `@sentropic/cli`
-  (`stp graphify …`, `stp h2a …`, `stp remote …`) — the seam ships here, the federated subcommands do not.
+- **Umbrella federation of `engram` / `h2a` / `remote`** (each in its own repo) under `@sentropic/cli`
+  (`stp engram …`, `stp h2a …`, `stp remote …`) — the seam ships here, the federated subcommands do not.
 - **`@sentropic/app-template` promotion** — the embedded `templates/chat-app/**` subtree is structured
   for a later lift-and-shift to a separately published package (SPEC §3.3 Option a).
 - **UI-driven evolution loop** (manage spec/evolutions in-app, background branch agents, attention via h2a).

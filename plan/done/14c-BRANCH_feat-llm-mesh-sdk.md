@@ -32,7 +32,7 @@ Lot outline:
 
 - Lot 0 — Baseline and audit:
   - Read project rules and orchestration specs.
-  - Validate Graphify-backed reusable/app-specific function classification.
+  - Validate Engram-backed reusable/app-specific function classification.
   - Confirm branch environment, ports, exceptions, and package ownership.
 - Lot 1 — Public package contract:
   - Define public provider/model IDs, capability matrix, auth descriptors, normalized generation/streaming/tool/result/error contracts.

@@ -2,14 +2,14 @@
 
 Status: **Scoping / brainstorm (planning-only)**. No code, no branch. Decision-oriented. Capitalises the atomic method mapping (2026-06-03), partitions the work (BR25 vs BR-42 vs dispatched actors), and carries the h2a dispatch packets.
 
-Lineage: extends `spec/SPEC_STUDY_HARNESS_WORKFLOW_ARTICULATION.md`. Touches specs OUTSIDE sentropic: `../track/INTENTION.md` + `../track/src/model/item.ts`, `spec/SPEC_VOL_GRAPHIFY.md`, `../agent-stats/`.
+Lineage: extends `spec/SPEC_STUDY_HARNESS_WORKFLOW_ARTICULATION.md`. Touches specs OUTSIDE sentropic: `../track/INTENTION.md` + `../track/src/model/item.ts`, `spec/SPEC_VOL_ENGRAM.md`, `../agent-stats/`.
 
 ## Review log
-- **2026-06-03 (draft)** — Authored after the atomic mapping (Codex+Opus iterated) and user directives (harness↔track, sec/archi/data in harness, graphify→KM + agent-stats, hermes-vs-graphify, BR-42 coordinator).
+- **2026-06-03 (draft)** — Authored after the atomic mapping (Codex+Opus iterated) and user directives (harness↔track, sec/archi/data in harness, engram→KM + agent-stats, hermes-vs-engram, BR-42 coordinator).
 - **2026-06-03 (this revision)** — Hardened after a double adversarial review of the draft (Codex 5.5-xhigh + Opus 4.8). Both converged: the draft **wrongly reversed the harness→track direction** (re-introducing the coupling/circular-dep the articulation spec forbids) and **promoted track's WorkPackage into core** (contradicting track's twice-validated "WP out of core"). Corrected per their consensus (see §2/§3/§5). h2a actors named from live discovery.
 
 ### Must-fixes applied from the double review (traceability)
-1. §2 seam re-stated as **harness emits neutral events / track-adapter ingests** — harness core never depends on track; no harness→track call; no circular dep. 2. §3 multi-level status = **computed projection over linked Items**; WP/hierarchy stays derived (track v2 for first-class). 3. §5 graphify-KM = **retrieval/index only**; track stores decisions, KM indexes/queries; VOL-non-goal-lift demoted to a question for graphify's owner. 4. Added `VerificationRun` + `CompoundSignal` v0 schemas. 5. §7 BR-42h **inherits the D5/D6 (lib) vs D7 (publish) split** and is marked **proposed, not yet in `plan/42`/`PLAN.md`**; single owner for the compound contract. 6. §8 actors named from live h2a discovery; graphify is **BR-34** (the `plan/34` stub still says BR-28 — stale, to fix); `poc-k8s` ≠ remote owner. 7. Citation fixed: supersedes ARTICULATION **§3.1 item 3** (BRANCH.md ownership), not "§3.1.3".
+1. §2 seam re-stated as **harness emits neutral events / track-adapter ingests** — harness core never depends on track; no harness→track call; no circular dep. 2. §3 multi-level status = **computed projection over linked Items**; WP/hierarchy stays derived (track v2 for first-class). 3. §5 engram-KM = **retrieval/index only**; track stores decisions, KM indexes/queries; VOL-non-goal-lift demoted to a question for engram's owner. 4. Added `VerificationRun` + `CompoundSignal` v0 schemas. 5. §7 BR-42h **inherits the D5/D6 (lib) vs D7 (publish) split** and is marked **proposed, not yet in `plan/42`/`PLAN.md`**; single owner for the compound contract. 6. §8 actors named from live h2a discovery; engram is **BR-34** (the `plan/34` stub still says BR-28 — stale, to fix); `poc-k8s` ≠ remote owner. 7. Citation fixed: supersedes ARTICULATION **§3.1 item 3** (BRANCH.md ownership), not "§3.1.3".
 
 ---
 
@@ -65,15 +65,15 @@ Converges ~10 mapping GAPs onto one mechanism (the verify-hook SPI). Checks are 
 
 ---
 
-## 5. graphify → knowledge-manager (retrieval/index only) + agent-stats = answer to hermes
+## 5. engram → knowledge-manager (retrieval/index only) + agent-stats = answer to hermes
 
-hermes compared to **graphify** (not h2a): hermes = persistent memory + auto-skill-from-history + autonomy, but **no signed provenance/audit** (`../agent-stats` draft fact). Our edge = h2a signing.
+hermes compared to **engram** (not h2a): hermes = persistent memory + auto-skill-from-history + autonomy, but **no signed provenance/audit** (`../agent-stats` draft fact). Our edge = h2a signing.
 
-**Correction (both reviewers, HIGH).** graphify-KM must NOT become a competing decision store (track is the system of record) and must NOT silently lift a *confirmed* VOL non-goal:
-- **graphify-KM = retrieval/index ONLY**: it *indexes and queries* code/docs/specs/**track-stored decisions**/incidents — it never *stores* decisions (track does). No duplicate authority (`SPEC_STUDY_HARNESS_WORKFLOW_ARTICULATION.md` double-employment firewall).
-- The VOL evolution (`SPEC_VOL_GRAPHIFY.md:11` "reste dev/exploration / pas d'absorption") is an **amendment → a question for graphify's owner** (B3), not a study fiat.
+**Correction (both reviewers, HIGH).** engram-KM must NOT become a competing decision store (track is the system of record) and must NOT silently lift a *confirmed* VOL non-goal:
+- **engram-KM = retrieval/index ONLY**: it *indexes and queries* code/docs/specs/**track-stored decisions**/incidents — it never *stores* decisions (track does). No duplicate authority (`SPEC_STUDY_HARNESS_WORKFLOW_ARTICULATION.md` double-employment firewall).
+- The VOL evolution (`SPEC_VOL_ENGRAM.md:11` "reste dev/exploration / pas d'absorption") is an **amendment → a question for engram's owner** (B3), not a study fiat.
 - **agent-stats** (`@sentropic/agent-stats`, real CLI: sessions/cost/**anomalies**) → emits a typed **`CompoundSignal`** feed to the harness `compound` ritual.
-- Pipeline owner: **one accountable contract owner** for the compound pipeline (proposed: harness owns the `compound` ritual contract; graphify-KM + agent-stats are sources; h2a signs).
+- Pipeline owner: **one accountable contract owner** for the compound pipeline (proposed: harness owns the `compound` ritual contract; engram-KM + agent-stats are sources; h2a signs).
 
 ### 5.1 `CompoundSignal` v0 (agent-stats → compound ritual; freeze with owners)
 `{ schemaVersion, signalId, kind: recurring-error|frustration|anomaly|usage-pattern, evidence[], firstSeen, lastSeen, count, suggestedArtifact: rule|skill|incident, refs[] }`
@@ -86,12 +86,12 @@ hermes compared to **graphify** (not h2a): hermes = persistent memory + auto-ski
 |---|---|---|---|---|
 | **harness** | ADD | neutral `WorkEvent`/`VerificationRun` emitters + `BranchMdAdapter` (degraded); track adapter is **track-owned** | — (track optional) | **P0** |
 | **harness** | ADD | verify-hook plugins `security`/`boundaries`/`schema`/`contract-diff` | sentropic profile | P1 |
-| **harness** | ADD | `compound` ritual (contract owner) consuming graphify-KM + agent-stats `CompoundSignal` | graphify-KM, agent-stats | P1 |
+| **harness** | ADD | `compound` ritual (contract owner) consuming engram-KM + agent-stats `CompoundSignal` | engram-KM, agent-stats | P1 |
 | **harness** | MODIFY | `report` = work-in-flight only; status roll-up read from track projection | track (optional) | P0 |
 | **track** | ADD | `ingest` adapter (consume harness neutral stream) + `status(level)` **computed projection** | — | **P0** |
 | **track** | DEFER | first-class WP/level typing → track v2 (not MVP) | — | v2 |
-| **graphify** | MODIFY | evolve into **knowledge-manager (retrieval/index only)**; index track decisions, never store | track (read) | P1 |
-| **agent-stats** | ADD | emit `CompoundSignal` feed | graphify-KM/harness | P2 |
+| **engram** | MODIFY | evolve into **knowledge-manager (retrieval/index only)**; index track decisions, never store | track (read) | P1 |
+| **agent-stats** | ADD | emit `CompoundSignal` feed | engram-KM/harness | P2 |
 | **h2a** | ROLE | sign compound-notes/decisions (provenance vs hermes) | — | P2 |
 | **DS-cli** | ADD | a11y lint rule + (option) borrow impeccable "slop-detection" | — | P2 |
 | **remote** | ROLE | session secrets/credentials owner + deploy target | — | P2 |
@@ -109,7 +109,7 @@ hermes compared to **graphify** (not h2a): hermes = persistent memory + auto-ski
 - Rationale: BR-42 owns `@sentropic/cli`/`stp` + `build-cli`/`stp app`. **Caveat**: `plan/42` currently frames BR-42 as **documentation-only** ("No code", `plan/42:8`) covering build-app/modules (a..g), **not yet "all CLIs"**. → **Action: amend `plan/42`/`PLAN.md`** to (a) register BR-42h as the first *code* lot, (b) widen the umbrella to CLI-federation coordination. Until amended, BR-42h is **proposed**, not registered. Optional BR-42i (stp federation) / BR-42j (compound pipeline) at the BR-42 plan gate.
 
 ### 7.3 **Dispatched to other actors** (see §8 for live h2a addresses)
-track · graphify · agent-stats · h2a · remote · DS.
+track · engram · agent-stats · h2a · remote · DS.
 
 ---
 
@@ -120,7 +120,7 @@ Lightweight informational handoffs (inbox), each pointing to this spec §, askin
 | → Actor | h2a instance (live) | Ask | § | Note |
 |---|---|---|---|---|
 | **track** | `claude:track:238a89077319` 🟢 | Own the **`ingest` adapter** + **`status(level)` computed projection**; confirm you stay lean (WP first-class = your v2 call). harness will emit neutral events you ingest — **no reverse dependency**. | §2,§3 | P0 — the load-bearing seam |
-| **graphify** | `claude:graphify:c97273b702e1` 🟢 | Evolve into a **knowledge-manager (retrieval/index only)**; index track-stored decisions, never re-store. This **amends `SPEC_VOL_GRAPHIFY.md:11`** — your decision. Fix the stale **BR-28→BR-34** label in `plan/34`. | §5 | B3 amendment |
+| **engram** | `claude:engram:c97273b702e1` 🟢 | Evolve into a **knowledge-manager (retrieval/index only)**; index track-stored decisions, never re-store. This **amends `SPEC_VOL_ENGRAM.md:11`** — your decision. Fix the stale **BR-28→BR-34** label in `plan/34`. | §5 | B3 amendment |
 | **h2a** | `claude:a2a-cli:07bcd1936752` 🟢 | Provide **signing** for compound-notes/decisions (provenance vs hermes); confirm blockage `raise/resolve` reuse; NHI for harness agents. | §5,§6 | P2 |
 | **remote** | `claude:remote:dd4ce27f32be` 🟢 | Own **session secrets/credentials** + deploy target; define the harness↔remote workspace seam. (`poc-k8s` = cluster-op dep, not you.) | §6 | P2 |
 | **DS** | `claude:sent-tech-design-system:44b4e5a8` 🟢 | Add an **a11y lint rule** to `@sentropic/design-system-skills`; evaluate borrowing impeccable's **slop-detection**. | §6 | P2 |
@@ -134,14 +134,14 @@ Lightweight informational handoffs (inbox), each pointing to this spec §, askin
 ### 9.1 Reversible (decided; user-directed, review-corrected)
 - **R1** — harness **emits neutral events**; track **ingests via its own adapter**. Engine track-optional; `sentropic` profile track-required. No harness→track dependency, no circular dep. *(corrected per review)*
 - **R2** — sec/archi/data = harness verify-hook plugins; decisions = track.
-- **R3 (architecture constraint, decided)** — graphify-KM is **retrieval/index only** (track is the *sole* decision store); the compound ritual is signed by h2a. *(Owner-pending, see §9.2: graphify adopting the KM role = B3; agent-stats building the `CompoundSignal` feed = B5. These are owner calls, not decided here.)*
+- **R3 (architecture constraint, decided)** — engram-KM is **retrieval/index only** (track is the *sole* decision store); the compound ritual is signed by h2a. *(Owner-pending, see §9.2: engram adopting the KM role = B3; agent-stats building the `CompoundSignal` feed = B5. These are owner calls, not decided here.)*
 - **R4** — iii ignored (product, no method-CLI).
 - **R5** — BR-42 = coordinator of all CLIs (user-directed); BR25 successor = **BR-42h** (proposed; `plan/42`/`PLAN.md` amendment + lot letter pending → B4), inheriting the D5/D6-vs-D7 split.
 
 ### 9.2 Blocking / to confirm (dispatched to owners)
 - **B1** — track: ship `status(level)` as a **computed projection now**; first-class WP/hierarchy = **track v2** decision. → track owner.
 - **B2** — track-dependency cadence: engine-optional / sentropic-profile-required / hard-in-fine. Reco as R1.
-- **B3** — graphify-KM = VOL amendment (lift dev/exploration-only). → graphify owner.
+- **B3** — engram-KM = VOL amendment (lift dev/exploration-only). → engram owner.
 - **B4** — BR-42h lot letter + `plan/42`/`PLAN.md` amendment (register BR-42h, widen umbrella). *(durable name → user validation)*.
 - **B5** — compound pipeline single contract owner (proposed: harness owns the ritual contract).
 
@@ -150,8 +150,8 @@ Lightweight informational handoffs (inbox), each pointing to this spec §, askin
 ## 10. Open questions (plan gate)
 1. `VerificationRun` (§2.1) + `WorkEvent` (§2.2) + `CompoundSignal` (§5.1) schema freeze with track/agent-stats owners.
 2. Where the `sentropic` profile lives (inside harness vs `@sentropic/harness-profile-sentropic`).
-3. graphify-KM ↔ track decision-index boundary (store vs index) — confirm with both owners.
-4. The shared embeddable-view contract (track/h2a/graphify/sentropic screens) — coordinate-level, out of scope here.
+3. engram-KM ↔ track decision-index boundary (store vs index) — confirm with both owners.
+4. The shared embeddable-view contract (track/h2a/engram/sentropic screens) — coordinate-level, out of scope here.
 5. Bare-verb ownership + collision policy for `stp <verb>` harmonization (§11.2) — which CLI owns `report`/`status`/`init`/`verify` as a top-level verb; how fan-in vs single-owner resolves.
 6. À-la-carte manifest location/shape + the lazy-skill loading mechanism (thin index in context + on-trigger body fetch) (§12).
 
@@ -166,7 +166,7 @@ Lightweight informational handoffs (inbox), each pointing to this spec §, askin
 |---|---|---|---|
 | `stp app` | `@sentropic/build-cli` (this repo) | app scaffolder/builder | shipped (BR-42a1) |
 | `stp h2a` | `@sentropic/h2a` (rhanka/h2a) | agent-to-agent trust/coordination | live CLI |
-| `stp knowledge` (ex-`graphify`) | `@sentropic/graphify` → knowledge-manager | retrieval/index (KM) only | rename pending (B3) |
+| `stp knowledge` (ex-`engram`) | `@sentropic/engram` → knowledge-manager | retrieval/index (KM) only | rename pending (B3) |
 | `stp remote` | `sentropic-remote` (rhanka/remote) | session secrets + remote/dev + deploy target | live CLI |
 | `stp track` | track (rhanka/track) | acceptance/realization, decisions, status | live CLI |
 | `stp design` | `@sentropic/design-system-*` / `-skills` | DS lint / a11y / tokens (skill `sent-tech-design`) | live |

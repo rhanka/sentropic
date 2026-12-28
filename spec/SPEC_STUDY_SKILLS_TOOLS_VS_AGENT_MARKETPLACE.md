@@ -185,11 +185,11 @@ These are **two distinct packages** with no runtime dependency between them.
 | Scope | scaffold + verify + conduct dev branches | catalog + sandbox + discovery of agentic capabilities |
 | Consumer | CLI users / project maintainers | agents (chat-core, flow, custom CLI) |
 | Distribution | one npm package + CLI binary `harness` (or `sentropic`) | one aggregate npm + one per skill |
-| Imports | `graphify-node` (planned, for `harness graph ...` commands) | tool schemas from `@sentropic/contracts` |
+| Imports | `engram-node` (planned, for `harness graph ...` commands) | tool schemas from `@sentropic/contracts` |
 | Runtime dependency from `@sentropic/*` | none | depended on by `chat-core` (via `ToolRegistry`) and `flow` |
 | Marketplace ambition | none | yes — skills publishable to npm + mcp.so + future Sentropic registry |
 
-Harness is the equivalent of "graphify for ai-dev OS": a project bootstrapper / branch conductor / verify hook runner. Skills is the equivalent of "Gemini Gems" or "Claude skills": a catalog of agentic capabilities.
+Harness is the equivalent of "engram for ai-dev OS": a project bootstrapper / branch conductor / verify hook runner. Skills is the equivalent of "Gemini Gems" or "Claude skills": a catalog of agentic capabilities.
 
 Conceptual layering:
 

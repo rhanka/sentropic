@@ -29,7 +29,7 @@ unifies, behind one addressing scheme (`ResourceRef`) and one small verb set:
   canonical refs underlying;
 - **context** (introspection): where the user is navigating now, current
   view/selection, the active knowledge subgraph;
-- **knowledge**: the graphify-reconciled index, kept fresh by an event-driven
+- **knowledge**: the engram-reconciled index, kept fresh by an event-driven
   indexing stream on every workspace write.
 
 Universal `read`/`edit`; every new MCP registers at the right mount points;
@@ -89,7 +89,7 @@ Verified against `origin/main` (post PR #273); corrected by the double review.
   `EventEnvelope` (the `toEventEnvelope` helper exists but is unused on the
   live emit path).
 - **Knowledge** (ARCH-06, DD5 rider): `IndexSnapshot` is spec/CLI-federation
-  text, NO runtime implementation; graphify external, fusion gated on
+  text, NO runtime implementation; engram external, fusion gated on
   `plan/34` Lot 0.
 - **Flow queue**: `job_queue` has atomic claim (`FOR UPDATE SKIP LOCKED`) +
   status + retry metadata + timestamps, but NO lease/heartbeat/DLQ columns;
@@ -359,7 +359,7 @@ slices backed by EXISTING state:
 
 The event-driven incremental pipeline (write → outbox → indexer → snapshot)
 is the right model BUT cannot ship in v0: there is no outbox (ARCH-14), no
-`IndexSnapshot` runtime (ARCH-06), and graphify fusion is gated (`plan/34`).
+`IndexSnapshot` runtime (ARCH-06), and engram fusion is gated (`plan/34`).
 Freshness corrections for when it does land:
 
 - the outbox guarantees PER-AGGREGATE ordering, not a global sequence — a
@@ -398,7 +398,7 @@ v1 undersold the scope. Honest split:
 **ARCH-21b — net-new, gated**:
 - `/workspace` data + `query` (gated on ARCH-19 resolver + queryable fields);
 - `/knowledge` + `/context/knowledge` + freshness (gated on ARCH-14 outbox +
-  ARCH-06 indexer + graphify fusion);
+  ARCH-06 indexer + engram fusion);
 - generic resource `watch` beyond the per-message `StreamBuffer` (no generic
   streaming exists today; gated on ARCH-14);
 - `/apps` (gated on ARCH-01 app control-plane).
@@ -473,7 +473,7 @@ DEFERRED to 21b: `/workspace`, `/knowledge`, `/context/knowledge`, generic
 | ID | Fork | Decision (corrected) |
 |---|---|---|
 | A | Interface contract | Resolver verbs on a ref-canonical graph + FS as PRESENTATION (non-contractual); id-stability + ref-echo are net-new (RF1) |
-| B | "graphify on every put" | Async via outbox + incremental indexer; **DEFERRED to ARCH-21b** (no outbox/index/graphify-fusion yet); per-partition watermarks, not a global seq |
+| B | "engram on every put" | Async via outbox + incremental indexer; **DEFERRED to ARCH-21b** (no outbox/index/engram-fusion yet); per-partition watermarks, not a global seq |
 | C | Async action model | First-class in v0 but via the EXISTING chat resume (`acceptLocalToolResult`/`resumeFrom`), NOT `/proc` polling and NOT the flow JobQueue; `/proc` = observability only |
 | D | v0 mount scope | Capabilities + MCP tools&resources + `resource_invoke` + `/proc/jobs` + `/context/session` (ARCH-21a). `/knowledge` + `/workspace` + `watch` + `/apps` → 21b (fork D as written was internally inconsistent — `/knowledge` needs the unbuilt outbox) |
 

@@ -89,7 +89,7 @@ Cache strategy:
 ### 1.3 Cross-cutting concerns
 
 - **No nodes_modules on host**: developers and agents never install JS deps natively. nx by default expects a host node_modules tree to invoke its plugins → this is a structural friction point.
-- **Workspace topology**: `package.json` declares 3 workspace roots (`api`, `ui`, `packages/*`). Currently 1 published package (`@sentropic/llm-mesh`). Target landscape (per `SPEC_STUDY_ARCHITECTURE_BOUNDARIES.md` §1) is 11 packages: `contracts`, `events`, `llm-mesh`, `chat-core`, `chat-ui`, `flow`, `persistence-postgres`, `harness`, `graphify`, `skills`, `marketplace`.
+- **Workspace topology**: `package.json` declares 3 workspace roots (`api`, `ui`, `packages/*`). Currently 1 published package (`@sentropic/llm-mesh`). Target landscape (per `SPEC_STUDY_ARCHITECTURE_BOUNDARIES.md` §1) is 11 packages: `contracts`, `events`, `llm-mesh`, `chat-core`, `chat-ui`, `flow`, `persistence-postgres`, `harness`, `engram`, `skills`, `marketplace`.
 - **Affected detection today**: `dorny/paths-filter` with 4 path filters: `global`, `api`, `ui`, `llm_mesh`. Coarse-grained, hand-maintained.
 - **Branch isolation via ENV**: every CI job and dev session uses `ENV=<branch-slug>` as compose project name. nx has no native concept here — nx caches at task/project level, not at ENV level.
 
@@ -173,7 +173,7 @@ flowchart TD
     flow["@sentropic/flow<br/>(future)"]
     persPg["@sentropic/persistence-postgres<br/>(future)"]
     harness["@sentropic/harness<br/>(planned BR25)"]
-    graphify["@sentropic/graphify<br/>(planned BR-graphify)"]
+    engram["@sentropic/engram<br/>(planned BR-engram)"]
     skills["@sentropic/skills<br/>(planned)"]
     marketplace["@sentropic/marketplace<br/>(planned)"]
     api["api/<br/>(Hono)"]
@@ -195,7 +195,7 @@ flowchart TD
     persPg --> api
     skills --> api
     marketplace --> api
-    graphify -.->|cli| harness
+    engram -.->|cli| harness
     api --> e2e
     ui --> e2e
 ```
@@ -224,7 +224,7 @@ flowchart TD
         n_marketplace[marketplace] --> n_api
         n_api --> n_e2e[e2e]
         n_ui --> n_e2e
-        n_graphify[graphify] --> n_harness[harness]
+        n_engram[engram] --> n_harness[harness]
     end
 ```
 

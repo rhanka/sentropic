@@ -92,7 +92,7 @@ Activation order:
 5. Add host adapters and rewire app wrappers to consume the package implementations.
 6. Add throughput/history regression tests before full UAT.
 
-Graphify note: the manual import and responsibility map is sufficiently concrete for Lot 8. Graphify is reserved for a later audit only if the app/package dependency graph becomes ambiguous during code movement.
+Engram note: the manual import and responsibility map is sufficiently concrete for Lot 8. Engram is reserved for a later audit only if the app/package dependency graph becomes ambiguous during code movement.
 
 ## Final Implementation Snapshot
 

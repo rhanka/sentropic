@@ -115,21 +115,21 @@ Known non-goal for BR-14c:
 - Do not build a FinOps platform inside the MVP package.
 - Do not bind the package to Sentropic's database, settings service, encrypted settings storage, or workspace model.
 
-## Graphify Validation
+## Engram Validation
 
-Graphify runtime proof:
+Engram runtime proof:
 
-- `.graphify/.graphify_runtime.json` reports `runtime: typescript`.
+- `.engram/.engram_runtime.json` reports `runtime: typescript`.
 - Runtime version: `0.4.24`.
 - Graph size: 4743 nodes, 6709 edges, 237 communities.
 
-Graphify summary identified `Call LLM` as a key community:
+Engram summary identified `Call LLM` as a key community:
 
 - Community: `Call LLM`.
 - Size: 144 nodes, 222 internal edges.
 - Top nodes: `index.ts`, `model-catalog.ts`, `callLLM()`.
 
-Graphify review analysis for these current runtime files returned high blast radius:
+Engram review analysis for these current runtime files returned high blast radius:
 
 - `api/src/services/provider-runtime.ts`
 - `api/src/services/provider-registry.ts`
@@ -147,7 +147,7 @@ Result:
 - Highest impacted community: `Call LLM`.
 - Test-gap hints were surfaced for `provider-runtime.ts`, `model-catalog.ts`, `llm-runtime/index.ts`, `provider-credentials.ts`, `provider-connections.ts`, and `codex-provider-auth.ts`.
 
-Graphify review analysis for provider adapters returned:
+Engram review analysis for provider adapters returned:
 
 - Blast radius: high, score 122.
 - Impacted files: 14.
@@ -159,7 +159,7 @@ Interpretation:
 
 - `@sentropic/llm-mesh` is not a shallow type extraction. The current code mixes provider contracts, provider SDK adapters, credential resolution, Codex account transport, model selection, schema transforms, streaming normalization, and chat/application orchestration.
 - BR-14c should define the stable package contract, extract reusable primitives, and cut over the application LLM runtime to those primitives. It should avoid broad chat-service rewiring, but it must not leave a duplicate model runtime behind.
-- Graphify did not surface every exported function by name. For example, `resolveProviderCredential` was not directly matched as a node, so direct source inspection remains required for function-level precision.
+- Engram did not surface every exported function by name. For example, `resolveProviderCredential` was not directly matched as a node, so direct source inspection remains required for function-level precision.
 
 ## Current Runtime Inventory
 
