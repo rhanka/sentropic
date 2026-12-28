@@ -7,6 +7,7 @@
 - Answer several questions of one Claude request from the phone, with free text and multiple choices, within the time left on the live link.
 - Keep the detail and the answer controls of a permission request that quickly follows another wait. Earlier versions could show only a generic card.
 - Keep a Remote conversation open when Claude rewrites its status during a read. Earlier versions could close it as refused.
+- Read a page of comment threads or replies with a fixed number of database statements. A page of 100 took more than 1,300 before and takes at most 17 now. Rights, order, cursors and stored data are unchanged.
 
 ## 0.55.7
 
