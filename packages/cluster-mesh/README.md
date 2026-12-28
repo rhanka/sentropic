@@ -333,7 +333,7 @@ providers stay independent packages and never depend on cluster-mesh. They are
 | `/mcp/registry`, `/mcp/stdio` | Embedded `@sentropic/mcp-platform` MCP kernel entries | Platform and SDK installed transitively by mesh |
 | `/compose/mcp`, `/loaders/mcp` | `createMcpNamespaceModule`, `loadMcpPlatform{Registry,Stdio,Bridge,Entry,Hono}` | as its leaf, resolved on call |
 | `/mcp/artifacts` | `createArtifactsBuiltin`, `createArtifactsToolExecutor` | `@sentropic/artifacts >=0.1.3 <0.2.0`; platform embedded in mesh |
-| `/mcp/memory` | `createEngramMemoryBuiltin`, `registerEngramMemoryTools` | Qualified optional engram 0.36 peer (`>=0.36.0 <0.37.0`); explicit PostgreSQL host definition |
+| `/mcp/memory` | `createEngramMemoryBuiltin`, `registerEngramMemoryTools` | Qualified optional engram 0.38 peer (`>=0.38.0 <0.39.0`); explicit PostgreSQL host definition |
 
 The `./mcp/artifacts` export provides the `sentropic.artifacts` builtin factory;
 its optional `@sentropic/artifacts >=0.1.3 <0.2.0` peer must be installed when

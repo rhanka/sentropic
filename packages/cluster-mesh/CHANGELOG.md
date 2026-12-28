@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.55.11
+
+- Require Engram `>=0.38.0 <0.39.0` and pin Engram 0.38.0 in development. Earlier Engram releases keep the former contract digests and the former `graphify` command.
+- Workstation memory stores written under the former name keep their old digests: this release does not rewrite them, and it refuses a store whose recorded contract digest is the former one. Rebuild the memory store under this release before use. Backups written under the former name keep the former digests too, so a restored backup must be rebuilt as well.
+
 ## 0.55.9
 
 - Rename leftover identifiers to Engram. No behaviour change.

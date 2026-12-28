@@ -632,16 +632,16 @@ lock-vite-8-catalog: ## Repin the three vite 8 catalog profiles 8.0.16 -> 8.4.4 
 	@test $$(grep -o '"vite":"8\.4\.4"' scripts/ci/tool-locks.json | wc -l) -eq 6 || (echo "❌ the three vite 8 manifests were not repinned (manifest + lock root)" && exit 1)
 	@! grep -q 'vite@8\.0\.16' scripts/ci/tool-locks.json || (echo "❌ stale vite@8.0.16 profile key remains" && exit 1)
 	@echo "✅ vite 8 catalog profiles repinned; renew them with make lock-ci-tools LOCK_PROFILES=\"vite@8.4.4 vitest@4.1.0 vitest@4.1.5\""
-.PHONY: lock-engram-036-catalog
-lock-engram-036-catalog: ## Repin the four engram catalog profiles 0.33.0 -> 0.36.0 ahead of a lock-ci-tools renewal (BR-ENGRAM-EX1)
+.PHONY: lock-engram-038-catalog
+lock-engram-038-catalog: ## Repin the four engram catalog profiles 0.36.0 -> 0.38.0 ahead of a lock-ci-tools renewal (BR-ENGRAM-EX1)
 	@test -z "$${CI:-}" || { echo 'Lock authoring is forbidden in CI'; exit 1; }
-	@echo "🔒 Repinning @sentropic/engram@0.33.0 -> @sentropic/engram@0.36.0 in scripts/ci/tool-locks.json..."
-	sed -i 's|@sentropic/engram@0\.33\.0|@sentropic/engram@0.36.0|g; s|"@sentropic/engram":"0\.33\.0"|"@sentropic/engram":"0.36.0"|g' scripts/ci/tool-locks.json
-	@test $$(grep -o '@sentropic/engram@0\.36\.0' scripts/ci/tool-locks.json | wc -l) -eq 4 || (echo "❌ the four engram profile keys were not renamed" && exit 1)
-	@test $$(grep -o '"@sentropic/engram":"0\.36\.0"' scripts/ci/tool-locks.json | wc -l) -eq 8 || (echo "❌ the four engram manifests were not repinned (manifest + lock root deps)" && exit 1)
-	@! grep -q '@sentropic/engram@0\.33\.0' scripts/ci/tool-locks.json || (echo "❌ stale @sentropic/engram@0.33.0 profile key remains" && exit 1)
-	@! grep -q '"@sentropic/engram":"0\.33\.0"' scripts/ci/tool-locks.json || (echo "❌ stale engram 0.33.0 manifest spec remains" && exit 1)
-	@echo "✅ engram catalog profiles repinned; renew them with make lock-ci-tools LOCK_PROFILES=\"@sentropic/engram@0.36.0\" and verify the resolved integrity equals $(ENGRAM_0_36_0_INTEGRITY)"
+	@echo "🔒 Repinning @sentropic/engram@0.36.0 -> @sentropic/engram@0.38.0 in scripts/ci/tool-locks.json..."
+	sed -i 's|@sentropic/engram@0\.36\.0|@sentropic/engram@0.38.0|g; s|"@sentropic/engram":"0\.36\.0"|"@sentropic/engram":"0.38.0"|g' scripts/ci/tool-locks.json
+	@test $$(grep -o '@sentropic/engram@0\.38\.0' scripts/ci/tool-locks.json | wc -l) -eq 4 || (echo "❌ the four engram profile keys were not renamed" && exit 1)
+	@test $$(grep -o '"@sentropic/engram":"0\.38\.0"' scripts/ci/tool-locks.json | wc -l) -eq 8 || (echo "❌ the four engram manifests were not repinned (manifest + lock root deps)" && exit 1)
+	@! grep -q '@sentropic/engram@0\.36\.0' scripts/ci/tool-locks.json || (echo "❌ stale @sentropic/engram@0.36.0 profile key remains" && exit 1)
+	@! grep -q '"@sentropic/engram":"0\.36\.0"' scripts/ci/tool-locks.json || (echo "❌ stale engram 0.36.0 manifest spec remains" && exit 1)
+	@echo "✅ engram catalog profiles repinned; renew them with make lock-ci-tools LOCK_PROFILES=\"@sentropic/engram@0.38.0\""
 HONO_4_13_17_INTEGRITY := sha512-vZIcbkvjOR5hHRWERbGkr8fGfF0GGM1ooYkuH448iO3b2AdVEr3AXZSw4Z3Kn+1L5z0CVoVeyV29VGYmFh05kQ==
 HONO_4_13_0_INTEGRITY := sha512-jhunvfHWxd7J5EFfSgH4xsYJzSe/lfqbUCxiyyeaQasUsXeEHXtzVid+7EOGByc5JnFa23SSFL3Y2RV/z1T+eQ==
 HONO_4_13_9_INTEGRITY := sha512-7dMkQmZoC4E6F7AtaQSPhlWAdnBti+j7rreMZl8QB4jFiEhP9TWbGWUMi8WYzBCgmgulxuvLQupKqo+Co6Omyg==
@@ -1422,7 +1422,7 @@ lint-llm-mesh lint-llm-gateway lint-cluster-mesh: lint-%: ## Lint a root-owned m
 .PHONY: typecheck-cluster-mesh test-cluster-mesh build-cluster-mesh pack-cluster-mesh publish-cluster-mesh publish-cluster-mesh-token
 # BRE-EX1: provider leaves need the optional peers' dists at dev time; link them inside the container and remove the links on
 # exit, interrupt or termination (INT/TERM exit through the EXIT trap; `docker run --init` forwards signals to the shell).
-CLUSTER_MESH_PEER_TOOLS := hono@4.13.17 jose@5.10.0 zod@4.6.7 @hono/zod-validator@0.7.5 @simplewebauthn/server@13.2.2 semver@7.7.2 @sentropic/engram@0.36.0 @sentropic/engram-live@0.2.0-pre.1 engram-substrate-receipt@npm:@sentropic/engram@0.21.3
+CLUSTER_MESH_PEER_TOOLS := hono@4.13.17 jose@5.10.0 zod@4.6.7 @hono/zod-validator@0.7.5 @simplewebauthn/server@13.2.2 semver@7.7.2 @sentropic/engram@0.38.0 @sentropic/engram-live@0.2.0-pre.1 engram-substrate-receipt@npm:@sentropic/engram@0.21.3
 typecheck-cluster-mesh: ## Run self-contained cold @sentropic/cluster-mesh type checks
 	@$(MAKE) cluster-mesh-workspace CM_ACTION=typecheck ENV=$(ENV)
 
@@ -1460,7 +1460,7 @@ ci-package-qualification: ci-package-verify
 	    case "$(PACKAGE_LANE)" in \
 	      installed) target=cluster-mesh-comments-installed ;; \
 	      major) target=cluster-mesh-pg-major-upgrade ;; \
-	      install) exec $(MAKE) qualify-published-install TARBALL="$$tarball" SIBLING_ARCHIVES_FILE=tmp/ci-manifest-guard/siblings/cluster-mesh/receipts.json PEERS=@sentropic/llm-mesh@0.38.13,@sentropic/llm-gateway@0.26.1,@sentropic/mcp-auth@0.2.1,@sentropic/auth-hono@0.17.0,@sentropic/artifacts@0.2.0,jose@5.10.0,@sentropic/comments@0.3.1,@sentropic/engram@0.36.0,@sentropic/auth-ui@0.9.0,@sentropic/design-system-svelte@0.34.75 REPORT_DIR=tmp/ci-manifest-guard/qualify-cluster-mesh ENV=$(ENV) ;; \
+	      install) exec $(MAKE) qualify-published-install TARBALL="$$tarball" SIBLING_ARCHIVES_FILE=tmp/ci-manifest-guard/siblings/cluster-mesh/receipts.json PEERS=@sentropic/llm-mesh@0.38.13,@sentropic/llm-gateway@0.26.1,@sentropic/mcp-auth@0.2.1,@sentropic/auth-hono@0.17.0,@sentropic/artifacts@0.2.0,jose@5.10.0,@sentropic/comments@0.3.1,@sentropic/engram@0.38.0,@sentropic/auth-ui@0.9.0,@sentropic/design-system-svelte@0.34.75 REPORT_DIR=tmp/ci-manifest-guard/qualify-cluster-mesh ENV=$(ENV) ;; \
 	    esac; \
 	    $(MAKE) -f Makefile -f packages/cluster-mesh/tests/storage/postgres.mk "$$target" CM_COMMENTS_TARBALL="$$tarball" SIBLING_ARCHIVES_FILE=tmp/ci-manifest-guard/siblings/cluster-mesh/receipts.json CM_COMMENTS_REPORT=tmp/ci-manifest-guard/qualify-cluster-mesh/$(PACKAGE_LANE) ENV=$(ENV) ;; \
 	  *) echo 'Unknown package qualification lane' >&2; exit 1 ;; \
