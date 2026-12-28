@@ -2841,10 +2841,9 @@ export class TrunkClient {
       // Re-read admissions before every send: a list held for credit, or
       // the unsent remainder of a series, must not carry a withdrawn row.
       const shareSids = this.#opts.catalogue.currentShareSids?.();
-      let admitted: ReadonlySet<string> | undefined;
+      const admitted = shareSids === undefined ? undefined : new Set(shareSids ?? []);
       let excludeSids: readonly string[] | undefined;
-      if (shareSids !== undefined) {
-        admitted = new Set(shareSids ?? []);
+      if (admitted !== undefined) {
         const keptRows = latest.rows.filter(row => admitted.has(row.sessionId));
         if (keptRows.length !== latest.rows.length) latest = { rows: keptRows, truncatedRows: 0 };
         // A failed read sends the empty list this once, but the kept rows

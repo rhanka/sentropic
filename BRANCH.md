@@ -77,7 +77,7 @@
   - [x] C3 implementation: unlocked withdrawal read in the share gate; an allowed effect still takes the lock. `locks.ts` unchanged.
   - [x] C4 implementation: bridge `closeWithdrawnChannels`, called before both disabled cuts.
   - [x] One changelog line per correction under `## 0.55.10`.
-  - [x] Run the Lot 5 tests and gates: `catalogue-list` 133/133 and `trunk-contract` 5/5 passed (logs in `.tmp/remote-off/`), `link` 7/7 and `terminal-authority` 18/18 passed after the FIX3 corrections (`.tmp/remote-off/FIX3-REPORT.md`); typecheck clean and lint 0 errors / 7 warnings (logs).
+  - [x] Run the Lot 5 tests and gates: `catalogue-list` 133/133 and `trunk-contract` 5/5 passed (logs in `.tmp/remote-off/`), `link` 7/7 and `terminal-authority` 18/18 passed after the FIX3 corrections (`.tmp/remote-off/FIX3-REPORT.md`); lint 0 errors / 7 warnings (logs).
 - [ ] **Lot 6 — S1B: owner decision, review gaps, repository identity**
   - [x] Part A tests first, then code: `off` under an older agent writes a literal `{version: 1, entries: []}`, signals all, waits for the exact-seq ack; `stoppedAll`/`stoppedCount` and a plain message on the result; latch closed without an ack, open with one; MCP handler returns the flag without reaching the runner.
   - [x] `autostart` refusal thrown as a plain `Error` with its own first line.
@@ -89,7 +89,7 @@
   - [x] `make test-cluster-mesh SCOPE=tests/workstation/agent-reads.spec.ts ENV=test-remote-outdated-agent` — 21/21 passed (`.tmp/remote-off/t-agent-reads.spec.ts.log`).
   - [ ] `make test-cluster-mesh SCOPE=tests/workstation ENV=test-remote-outdated-agent`
   - [ ] `make test-cluster-mesh SCOPE=tests/modules/registry.spec.ts ENV=test-remote-outdated-agent`
-  - [x] `make typecheck-cluster-mesh ENV=test-remote-outdated-agent` — no errors (`.tmp/remote-off/t-typecheck-cluster-mesh.log`).
+  - [ ] `make typecheck-cluster-mesh ENV=test-remote-outdated-agent` — run again after the last corrections.
   - [x] `make lint-cluster-mesh ENV=test-remote-outdated-agent` — 0 errors, 7 warnings (`.tmp/remote-off/t-lint-cluster-mesh.log`).
   - [ ] `make test-cluster-mesh ENV=test-remote-outdated-agent`
   - [ ] `make scope-check ENV=test-remote-outdated-agent`

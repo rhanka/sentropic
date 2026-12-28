@@ -559,7 +559,7 @@ async function stopAllSharesBecauseOlderAgent(
     stoppedAll: true,
     stoppedCount: stopped.revoked,
     message: `h2a remote off: every shared session was stopped (${sessions}) because the running Remote agent is an older version and cannot stop one alone; sharing stays unavailable until Remote is restarted.${
-      confirmed ? "" : " The agent did not confirm the stop (unconfirmed), so Remote serving is blocked until you run `h2a remote up --confirm up`."
+      confirmed ? "" : " The stop is not fully confirmed (unconfirmed), so Remote serving is blocked until you run `h2a remote up --confirm up`."
     }`
   };
 }
