@@ -56,6 +56,7 @@
 - [ ] Check real signed-in phone and full CI at integration.
 
 ## Plan / Todo (lot-based)
+- [x] Verify observation, withheld drafts, deliberate stop and fresh input during replay without exposing any grid content.
 - [x] Check wheel reading, return to latest and follow-up typing in the conversation. Retire the grid-only repair button flow.
 - [x] Retire tests for raw keyboard entry and focus on the unmounted grid. Retain the conversation replay scenario.
 - [x] Retire raw cursor-follow and terminal progress checks after removal of the grid viewport.
