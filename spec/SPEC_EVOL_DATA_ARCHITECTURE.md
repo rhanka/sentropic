@@ -124,7 +124,7 @@ review.
   in JS. Agent stats/track live OUTSIDE the product (`stp track`).
 - Zero knowledge infrastructure in-runtime: no pgvector, no tsvector/FTS, no
   entity extraction, no reconciliation. `entity_links` is manual and
-  unreconciled. Engram is external (`engram@0.7.10`, `stp knowledge`),
+  unreconciled. Engram is external (`@sentropic/engram@0.7.10`, `stp knowledge`),
   fusion gated on `plan/34` Lot 0 (ARCH-06). There is NO search of any kind
   across business objects today.
 

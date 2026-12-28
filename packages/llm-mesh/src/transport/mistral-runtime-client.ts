@@ -13,6 +13,7 @@ const terminalFinish = (args: {
   sawToolCalls: boolean; rawFinish?: string; sawText: boolean; sawCleanEnd?: boolean;
 }): FinishReason => {
   if (args.sawToolCalls || args.rawFinish === 'tool_calls') return 'tool_calls';
+  if (args.rawFinish === 'stop') return 'stop';
   if (args.rawFinish === 'length') return 'length';
   if (args.rawFinish === 'content_filter') return 'content_filter';
   // Spec §16.4 (R4-MIN-3): a stream that ends without finish_reason is a

@@ -91,6 +91,8 @@ describe('MistralVibeEnrollmentProvider', () => {
     expect(completion.credential?.accessToken).toBe('mistral-key-1');
     expect(completion.credential?.refreshToken).toBeUndefined();
     expect(completion.ownerScope).toBe('cli:localhost');
+    await provider.cancel(session.enrollmentId);
+    await expect(provider.complete({ enrollmentId: session.enrollmentId, code: 'x' })).rejects.toThrow(/not found/);
   });
 
   it('fails closed on denied and expired sign-in processes', async () => {
@@ -128,6 +130,26 @@ describe('MistralVibeEnrollmentProvider', () => {
     })).rejects.toThrow(/re-enroll the account/);
     await expect(provider.complete({ enrollmentId: session.enrollmentId, code: 'x' }))
       .rejects.toThrow(/pollForCompletion/);
+  });
+
+  it('discards the result if cancelled while an exchange is pending', async () => {
+    const started = Promise.withResolvers<void>();
+    const exchange = Promise.withResolvers<Response>();
+    const provider = new MistralVibeEnrollmentProvider({
+      fetchFn: async url => {
+        if (String(url) === MISTRAL_VIBE_SIGN_IN_URL) return jsonResponse(200, signResponse());
+        if (String(url).endsWith('/poll')) return jsonResponse(200, { status: 'completed', exchange_token: 'private' });
+        started.resolve();
+        return exchange.promise;
+      },
+    });
+    const { enrollmentId } = await provider.start(startInput);
+    const pending = provider.pollForCompletion(enrollmentId);
+    await started.promise;
+    await provider.cancel(enrollmentId);
+    exchange.resolve(jsonResponse(200, { api_key: 'private' }));
+    await expect(pending).rejects.toThrow(/cancelled/);
+    await expect(provider.complete({ enrollmentId, code: 'x' })).rejects.toThrow(/not found/);
   });
 
   it('cancels an in-flight session', async () => {
