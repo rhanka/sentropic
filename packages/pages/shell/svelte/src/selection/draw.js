@@ -1,5 +1,8 @@
+import {attach,method} from './dom.js'
 import {areaView} from './local.js'
 import {corners} from './shapes.js'
+
+const capturePointer = method(Element,'setPointerCapture')
 
 export function draw(kind,listen,point,stop,send,signal,pickArea) {
   const surface = document.createElement('canvas')
@@ -14,13 +17,13 @@ export function draw(kind,listen,point,stop,send,signal,pickArea) {
   })) surface.style.setProperty(key,value,'important')
   document.documentElement.append(surface)
   const ctx = surface.getContext('2d')
-  signal.addEventListener('abort',()=>surface.remove(),{once:true})
+  attach(signal,'abort',()=>surface.remove(),{once:true})
   let stroke, pointer
   listen('pointerdown',event=>{
     if (!event.isPrimary || event.button !== 0) return
     stop(event)
     pointer = event.pointerId
-    surface.setPointerCapture(pointer)
+    capturePointer(surface,pointer)
     stroke = [point(event)]
   })
   listen('pointermove',event=>{

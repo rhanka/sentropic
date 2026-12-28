@@ -1,6 +1,6 @@
 import {ancestors,boxOf,descriptor,parent,pathOf,resolveItem} from './blocks.js'
 import {localWords} from './text.js'
-import {createRange,rangeRects,rectOf,styleOf} from './dom.js'
+import {createRange,now,rangeRects,rectOf,styleOf} from './dom.js'
 
 export function corners(points,kind){
   if(kind!=='rect') return points
@@ -95,10 +95,10 @@ function hitsElement(points,item,share=coverage(points,item.box),check){
 }
 
 export function saveShape(view,kind,points,context,image){
-  const deadline=performance.now()+24
+  const deadline=now()+24
   let remaining=8192
   function check(){
-    if(--remaining<0 || performance.now()>deadline) throw new RangeError('Drawing budget')
+    if(--remaining<0 || now()>deadline) throw new RangeError('Drawing budget')
   }
   const hits=candidates(view).map(item=>({item,share:coverage(points,item.box)}))
     .filter(({item,share})=>hitsElement(points,item,share,check))

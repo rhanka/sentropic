@@ -3,6 +3,13 @@
 export const method = (type,key) => type ? Function.call.bind(type.prototype[key]) :
   (node,...args) => node[key]?.(...args)
 const {Element,Range,Document,TreeWalker,ShadowRoot,getComputedStyle} = globalThis
+export const now = performance.now.bind(performance)
+export const {setTimeout,clearTimeout} = globalThis
+export const attach = method(EventTarget,'addEventListener')
+export const detach = method(EventTarget,'removeEventListener')
+export const consume = method(Event,'stopImmediatePropagation')
+export const prevent = method(Event,'preventDefault')
+export const path = method(Event,'composedPath')
 export const styleOf = getComputedStyle ?? (node=>node.ownerDocument.defaultView.getComputedStyle(node))
 const elementRect = method(Element,'getBoundingClientRect')
 export const rangeRect = method(Range,'getBoundingClientRect')

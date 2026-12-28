@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import { chromium } from 'playwright-core';
 import { browserOptions } from './fixtures/static-page/browser.ts';
 import { serveReader, raw, site } from './fixtures/any-page/reader.ts';
+import { gestures } from './fixtures/any-page/gestures.ts';
 
 test('page scripts cannot receive the selection port or pick a target by dispatching events', async t => {
   const browser = await chromium.launch(await browserOptions(t));
@@ -76,6 +77,62 @@ test('early reader scripts leave author style, connection and worker policies in
       rule:strict ? '0px' : '19px', attribute:strict ? '0px' : '11px', cssom:'21px',
       connected:control, worker:control, violations:directives.sort(),
     }, name);
+    await page.close();
+  }
+});
+
+test('a late parent replacement leaves the original frame binding intact', async t => {
+  const browser = await chromium.launch(await browserOptions(t));
+  t.after(()=>browser.close());
+  const page = await browser.newPage();
+  page.setDefaultTimeout(1800);
+  const html = `<p>Morning observations</p><script>
+    addEventListener('load',()=>addEventListener('message',event=>{
+      if (event.data?.kind === 'bind') window.parent = null;
+      if (event.data === 'pages.selection.v1') document.body.dataset.forwarded = 'yes';
+    }));
+  </script>`;
+  const state = await serveReader(page,'fragment',{html});
+  await page.getByRole('button',{name:/^Commentaires, 0/}).click();
+  const frame = page.frameLocator('iframe.published-page');
+  await frame.locator('p').waitFor();
+  await Promise.race([page.locator('.review-marks').waitFor(),frame.locator('body[data-forwarded]').waitFor()]);
+  assert.equal(await frame.locator('body').evaluate(()=>window.parent===null),true);
+  assert.equal(await frame.locator('body').getAttribute('data-forwarded'),null);
+  await page.locator('.review-tools [aria-pressed=true]').waitFor();
+  await frame.locator('p').click();
+  await page.locator('.review-draft textarea').waitFor();
+  assert.deepEqual(state.writes,[]);
+});
+
+test('input and preview use the original clock, events, timers and abort controller', async t=>{
+  const browser = await chromium.launch(await browserOptions(t));
+  t.after(()=>browser.close());
+  for (const kind of ['rect','block'] as const) {
+    const page = await browser.newPage({viewport:{width:390,height:844},hasTouch:true,isMobile:true});
+    page.setDefaultTimeout(1800);
+    const state = await serveReader(page,'fragment');
+    await page.locator('.review-marks').waitFor();
+    const frame = page.frame({url:raw+'/index.html'})!;
+    await frame.locator('p').evaluate(()=>{
+      const calls: string[] = [];
+      Object.assign(window,{calls});
+      for (const [object,keys] of [
+        [performance,['now']], [window,['AbortController','setTimeout','clearTimeout']],
+        [Event.prototype,['preventDefault','stopImmediatePropagation','composedPath']],
+        [EventTarget.prototype,['addEventListener','removeEventListener']],
+        [AbortController.prototype,['abort']],
+      ] as const) for (const key of keys) {
+        const original = Reflect.get(object,key);
+        Reflect.set(object,key,new Proxy(original,{
+          apply(fn,self,args){ calls.push(key); return Reflect.apply(fn,self,args); },
+          construct(fn,args){ calls.push(key); return Reflect.construct(fn,args); },
+        }));
+      }
+    });
+    await gestures(page,'fragment',kind,true).select();
+    assert.equal(state.writes.length,3);
+    assert.deepEqual(await frame.evaluate(()=>[...new Set(Reflect.get(window,'calls'))]),[],kind);
     await page.close();
   }
 });

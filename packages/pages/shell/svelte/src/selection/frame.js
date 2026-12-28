@@ -1,5 +1,5 @@
 import {survey} from './survey.js'
-import {method,rectOf} from './dom.js'
+import {attach,clearTimeout,consume,detach,method,rectOf,setTimeout} from './dom.js'
 import {createView,measure} from './measure.js'
 import {brief, capture} from './capture.js'
 import {elementRef} from '../../../../core/src/review/anchor.ts'
@@ -10,7 +10,7 @@ let handlers
 function route(event) {
   if (!event.isTrusted || !handlers) return
   // A page cancelling touchstart would prevent the native click on a tap.
-  if (event.type === 'touchstart' || event.type === 'touchend') event.stopImmediatePropagation()
+  if (event.type === 'touchstart' || event.type === 'touchend') consume(event)
   handlers[event.type]?.(event)
 }
 function inputs() {
@@ -22,24 +22,24 @@ function inputs() {
 // running later in the same document can replace prototype properties.
 const getter = key => Function.call.bind(Object.getOwnPropertyDescriptor(MessageEvent.prototype,key).get)
 const originOf = getter('origin'), sourceOf = getter('source'), dataOf = getter('data'), portsOf = getter('ports')
-const consume = Function.call.bind(Event.prototype.stopImmediatePropagation)
-const attach = Function.call.bind(EventTarget.prototype.addEventListener)
+const {parent:hostParent,AbortController} = window
+const abort = method(AbortController,'abort')
 const post = Function.call.bind(MessagePort.prototype.postMessage)
 const start = Function.call.bind(MessagePort.prototype.start)
 const close = Function.call.bind(MessagePort.prototype.close)
 const stringify = JSON.stringify
-const {MutationObserver,ResizeObserver,requestAnimationFrame,cancelAnimationFrame,setTimeout,clearTimeout} = window
+const {MutationObserver,ResizeObserver,requestAnimationFrame,cancelAnimationFrame} = window
 const watchSize = method(ResizeObserver,'observe'), stopSize = method(ResizeObserver,'disconnect')
 const watchChanges = method(MutationObserver,'observe'), stopChanges = method(MutationObserver,'disconnect')
 inputs()
 
 // The parent transfers a private, document-scoped port only after the pinned
 // agent binds. The document never receives comments, old page text or images.
-window.addEventListener('message', function bind(event) {
-  if (!event.isTrusted || sourceOf(event) !== parent || parent === window || dataOf(event) !== 'pages.selection.v1' ||
+attach(window,'message', function bind(event) {
+  if (!event.isTrusted || sourceOf(event) !== hostParent || hostParent === window || dataOf(event) !== 'pages.selection.v1' ||
       portsOf(event).length !== 1 || originOf(event) !== pagesParentOrigin) return
   consume(event)
-  window.removeEventListener('message',bind,true)
+  detach(window,'message',bind,true)
   const port = portsOf(event)[0]
   let controller, serial, scheduled = 0, watching = false, nodes = []
   let cancel, index, tracked, revision = 0
@@ -110,12 +110,12 @@ window.addEventListener('message', function bind(event) {
     attach(window,'scroll',queue,true)
   }
   function arm(data) {
-    controller?.abort()
+    if (controller) abort(controller)
     armed = data
     if (!data) return
     controller = new AbortController()
     handlers = Object.create(null)
-    controller.signal.addEventListener('abort',()=>{handlers=undefined},{once:true})
+    attach(controller.signal,'abort',()=>{handlers=undefined},{once:true})
     capture(data, message=>send({...message,serial:data.serial}),controller.signal,
       (type,fn)=>{handlers[type]=fn},()=>index)
   }
@@ -173,15 +173,15 @@ window.addEventListener('message', function bind(event) {
     } else if (data.type === 'stop' || data.type === 'arm') {
       arm(data.type === 'arm' ? data : undefined)
     } else if (data.type === 'close') {
-      controller?.abort()
+      if (controller) abort(controller)
       stopSize(resize)
       watching = false
       invalidate()
       clearTimeout(mutationTimer)
       cancelAnimationFrame(scheduled)
       stopChanges(mutations)
-      window.removeEventListener('scroll',queue,true)
-      window.removeEventListener('resize',queue)
+      detach(window,'scroll',queue,true)
+      detach(window,'resize',queue)
       close(port)
     }
   })

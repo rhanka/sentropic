@@ -1,4 +1,4 @@
-import {caretOf,createRange,nextNode,walkerOf} from './dom.js'
+import {caretOf,createRange,nextNode,path,prevent,walkerOf} from './dom.js'
 import {visitBudget} from './blocks.js'
 
 export function blockOf(article,node){
@@ -51,15 +51,15 @@ export function dragSelection(listen){
     start=undefined
     if(event.pointerType!=='mouse' || event.button!==0 || event.shiftKey ||
         document.documentElement.scrollHeight<100000) return
-    event.preventDefault()
-    start=caretAt(event.composedPath()[0],event.clientX,event.clientY)
+    prevent(event)
+    start=caretAt(path(event)[0],event.clientX,event.clientY)
     if(!getSelection().isCollapsed) getSelection().removeAllRanges()
   })
   listen('pointercancel',()=>{start=undefined})
   listen('pointerup',()=>{start=undefined})
   return event=>{
     if(!start || !(event.buttons&1)) return
-    const end=caretAt(event.composedPath()[0],event.clientX,event.clientY)
+    const end=caretAt(path(event)[0],event.clientX,event.clientY)
     if(end && start[0].isConnected) getSelection().setBaseAndExtent(...start,...end)
   }
 }
