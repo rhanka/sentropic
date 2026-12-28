@@ -829,8 +829,10 @@ test('private product validations are dispatched and must all pass', async () =>
     const verdict = JSON.parse(result.stdout);
     assert.equal(verdict.selection, 'boundary', slug);
 
+    // These sources also feed the shared image, which the API lane qualifies.
+    assert.equal(changes.api, 'true', slug);
     const expected = workflowExpected(ci, { changes, event: 'pull_request' })
-      .filter(({ job, selected }) => selected && validators.some(id => job.startsWith(id + ' (')));
+      .filter(({ job, selected }) => selected && validators.some(id => job.startsWith(id + ' (')) && /\((pages|remote)/.test(job));
     const members = expected.map(row => row.job);
     assert.deepEqual(verdict.required.map(({ identity }) => identity).sort(), [...members].sort());
     assert.equal(members.length, slug === 'pages' ? 3 : 9);

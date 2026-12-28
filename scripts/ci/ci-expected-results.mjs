@@ -388,7 +388,9 @@ export function reconcileRun(manifest, capture, needs = null) {
       verdict.failures.push({ job: 'source-matrices', reason: 'missing changes outputs' });
     }
     if (needs.changes?.outputs && Array.isArray(manifest.expected)) {
-      const jobs = [...executed.values()].map(({ job, conclusion }) => ({ name: job, conclusion }));
+      // Keep duplicate rows: the map above would hide an earlier failed member.
+      const jobs = (capture.executed ?? capture.jobs?.map(row => ({ job: row.name, conclusion: row.conclusion })) ?? [])
+        .map(({ job, conclusion }) => ({ name: job, conclusion: conclusion || executed.get(job).conclusion }));
       for (const reason of sourceProblems(needs.changes.outputs, manifest, jobs)) {
         verdict.failures.push({ job: 'source-matrices', reason });
       }
