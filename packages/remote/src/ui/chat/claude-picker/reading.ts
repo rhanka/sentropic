@@ -4,6 +4,7 @@ export function readings(source: ClaudeFeed, changed: () => void, settle: (value
   let unsubscribe: (() => void) | undefined;
   let view: string | undefined;
   let sequence = 0;
+  let generation = 0;
   let state: Reading['data'] | undefined;
   let present = false;
   let loading = false;
@@ -19,7 +20,9 @@ export function readings(source: ClaudeFeed, changed: () => void, settle: (value
     clearTimeout(timer);
     present = true;
     loading = !reading;
-    state = reading?.data;
+    const next = reading?.data;
+    state = next?.availability === 'ready' && state?.revision === next.revision
+      ? { ...next, expiresAtMs: Math.min(state.expiresAtMs, next.expiresAtMs) } : next;
     if (reading) sequence = reading.sequence;
     if (state?.availability === 'ready') {
       const delay = state.expiresAtMs - Date.now();
@@ -30,6 +33,7 @@ export function readings(source: ClaudeFeed, changed: () => void, settle: (value
   }
   function bind(next?: string) {
     if (next === view) return;
+    const current = ++generation;
     unsubscribe?.();
     clearTimeout(timer);
     view = next;
@@ -38,12 +42,12 @@ export function readings(source: ClaudeFeed, changed: () => void, settle: (value
     loading = present = false;
     unsubscribe = next ? source.subscribe(next, {
       bootstrap({ claude, claudeReceipts }) {
-        if (view !== next) return;
+        if (current !== generation) return;
         read(claude);
         for (const receipt of claudeReceipts) if (receipt.disposition !== 'pending') settle(receipt);
       },
-      reading(value) { if (view === next) read(value); },
-      result({ data }) { if (view === next) settle(data); },
+      reading(value) { if (current === generation) read(value); },
+      result({ data }) { if (current === generation) settle(data); },
     }) : undefined;
   }
   return {

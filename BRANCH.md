@@ -68,6 +68,7 @@
   - [x] Record BR02-EXn with rationale, impact and rollback before expanding scope.
 
 ## Feedback Loop
+- [x] Keep uncertainty across a cut, ignore retired subscriptions and ensure late refusals cannot erase newer choices.
 - [x] Add the subscription example models and Opus effort stops from the amended trial. Keep live choices entirely feed-driven.
 - [x] Bundle the interactive examples, language choices and theme controls into one offline HTML file.
 - [x] Keep 44 px options in view and pair each session trigger with its actual listbox. Verify the 320 px effort menu in Chromium.

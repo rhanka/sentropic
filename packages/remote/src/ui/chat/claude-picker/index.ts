@@ -31,6 +31,7 @@ export function claudePicker({ sid, fetcher, source, terminal, context, render }
   let pending: ReturnType<typeof order> | undefined;
   let outcome: Outcome | undefined;
   let recover = false;
+  let lastView: string | undefined;
   const feed = readings(source, () => {
     pending?.observe(feed.selection);
     paint();
@@ -47,7 +48,7 @@ export function claudePicker({ sid, fetcher, source, terminal, context, render }
   }
 
   function paint() {
-    if (!feed.present) return render(undefined);
+    if (!feed.present && !recover) return render(undefined);
     const state = feed.state;
     const locked = !!(pending || acquiring || !allowed());
     const selection = recover ? undefined : pending ? pending.before : feed.selection;
@@ -56,23 +57,26 @@ export function claudePicker({ sid, fetcher, source, terminal, context, render }
     const inspect = state?.availability === 'inspect' || state?.availability === 'ready' && (!selection ||
       !selection.current.level && !!selection.choices.find(row => row.id === selection.current.model.id)?.levels.length);
     const reason = state?.reason ?? (state?.change.reason === 'not-controller' ? null : state?.change.reason);
-    const status = pending || acquiring ? 'pending' : outcome?.status ?? (feed.loading ? 'loading' :
-      reason ? 'busy' : selection ? 'ready' : inspect ? 'inspect' : 'unavailable');
+    const unavailable = state?.availability === 'unavailable';
+    const status = pending || acquiring ? 'pending' : unavailable ? 'unavailable' : outcome?.status ??
+      (feed.loading ? 'loading' : reason ? 'busy' : selection ? 'ready' : inspect ? 'inspect' : 'unavailable');
     const revision = selection?.revision;
-    render({ selection, locked, inspect, recover, warning,
-      status: state?.availability === 'unavailable' && !recover && !pending ? 'unavailable' : status,
-      reason: outcome?.status === 'refused' ? outcome.reason : reason ?? undefined,
-      choose: target => choose(target, revision),
+    const view = feed.view;
+    render({ selection, locked, inspect, recover, warning, status,
+      reason: !unavailable && outcome?.status === 'refused' ? outcome.reason : reason ?? undefined,
+      choose: target => { if (feed.view === view) choose(target, revision); },
     });
   }
 
   function finish(value: Outcome) {
+    const revision = pending?.before?.revision;
     pending?.cancel();
     pending = acquiring = undefined;
     terminal.setChanging(false);
     if (value.status === 'uncertain') recover = true;
     if (value.status === 'inspected') recover = false;
-    if (value.status === 'uncertain' || value.status === 'refused' && value.reason === 'stale') feed.discard();
+    if (value.status === 'uncertain' || value.status === 'refused' && value.reason === 'stale' &&
+        revision === feed.selection?.revision) feed.discard();
     outcome = value;
     paint();
   }
@@ -119,8 +123,11 @@ export function claudePicker({ sid, fetcher, source, terminal, context, render }
     const { view, epoch, writable } = terminal.snapshot();
     if (pending && (!writable || pending.epoch !== epoch || view !== feed.view)) finish({ status: 'uncertain' });
     if (view !== feed.view) {
-      warning = acquiring = outcome = undefined;
-      recover = false;
+      warning = acquiring = undefined;
+      // Keep the safety warning through a cut. A different authorized view starts from scratch.
+      if (view && view !== lastView) recover = false;
+      if (view) lastView = view;
+      outcome = recover ? { status: 'uncertain' } : undefined;
       feed.bind(view);
     }
     paint();

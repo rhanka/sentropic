@@ -204,3 +204,48 @@ test('a rejected stale revision stays discarded across a control update', async 
   f.source.read(ready(next));
   assert.equal(f.screen().selection?.revision, next);
 });
+
+test('a cut ends an order and reconnecting the same view cannot clear uncertainty or retry', t => {
+  const f = setup(t);
+  f.source.read(ready());
+  f.screen().choose({ level: high.token });
+  f.state.view = '';
+  f.refresh();
+  assert.equal(f.changing(), false);
+  assert.equal(f.screen().recover, true);
+  f.state.view = 'view';
+  f.refresh();
+  f.source.bootstrap(ready(next));
+  assert.equal(f.screen().selection, undefined);
+  assert.equal(f.screen().recover, true);
+  assert.equal(f.posts.length, 1);
+  f.screen().choose({ inspect: true });
+  const { orderId } = f.posts[1];
+  f.source.result({ orderId, disposition: 'refused', reason: 'busy' });
+  assert.equal(f.screen().recover, true);
+  assert.equal(f.screen().inspect, true);
+  assert.equal(f.screen().locked, false);
+});
+
+test('a stale rejection cannot discard a newer measurement and a new block replaces an old reason', async t => {
+  const f = setup(t, async () => Response.json({ reason: 'stale' }, { status: 409 }));
+  f.source.read(ready());
+  f.screen().choose({ level: high.token });
+  f.source.read(ready(next, fable, null));
+  await flush();
+  assert.equal(f.screen().selection?.current.model.name, fable.name);
+  f.source.read({ ...empty, availability: 'unavailable', reason: 'route' });
+  assert.equal(f.screen().status, 'unavailable');
+  assert.equal(f.screen().reason, 'route');
+});
+
+test('a control update cannot prolong the lifetime of observations', t => {
+  const f = setup(t);
+  f.source.read(ready(), false);
+  t.mock.timers.tick(28_000);
+  f.source.read(ready());
+  t.mock.timers.tick(2000);
+  assert.equal(f.screen().selection, undefined);
+  assert.equal(f.screen().inspect, true);
+  assert.equal(f.control(), 0);
+});
