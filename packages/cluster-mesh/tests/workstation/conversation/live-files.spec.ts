@@ -72,6 +72,156 @@ function setup(notices = false) {
   return { root, dir, file, files, reader, write };
 }
 
+function barrier() {
+  let enter!: () => void;
+  let release!: () => void;
+  const entered = new Promise<void>(resolve => { enter = resolve; });
+  const released = new Promise<void>(resolve => { release = resolve; });
+  return { entered, release, async pause() { enter(); await released; } };
+}
+
+function sibling(root: string, sessionId = SESSION) {
+  return new LiveTextFiles({ XDG_CONFIG_HOME: root }).follow({ ...fixtureSource, sessionId }, 'fixture');
+}
+
+describe('lease interleavings', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    // Model file creation on the same clock as the reader, including jumps.
+    leaseIO.time = () => Date.now();
+  });
+
+  afterEach(() => {
+    leaseIO.open = leaseIO.stat = leaseIO.unlink = leaseIO.unlinked = async () => {};
+    leaseIO.scan = () => {};
+    leaseIO.time = () => undefined;
+    vi.useRealTimers();
+  });
+
+  it('1a rotates an expired agreement before admitting queued permission events', async () => {
+    const { root, file, reader } = setup(true);
+    const h = host(-1, false, root);
+    const list = barrier();
+    const originalList = h.engine.fs.list;
+    h.engine.fs.list = async path => { await list.pause(); return originalList(path); };
+    h.setClock(Date.now);
+    let pinned: number | undefined;
+    try {
+      vi.setSystemTime(1_000);
+      await reader.renew();
+      for (const suffix of ['want', 'lease']) {
+        if (existsSync(file(suffix))) utimesSync(file(suffix), new Date(1_000), new Date(1_000));
+      }
+      const previous = lstatSync(file('want'));
+      pinned = openSync(file('want'), 'r');
+      vi.setSystemTime(15_000);
+      h.permission();
+      h.state();
+      await list.entered;
+      vi.setSystemTime(15_001);
+      await reader.renew();
+      vi.setSystemTime(15_002);
+      list.release();
+      await h.advance(0);
+      expect(existsSync(file('ask'))).toBe(false);
+      expect(h.calls).not.toContain('tool_input');
+      expect(Math.ceil(lstatSync(file('want')).mtimeMs)).toBe(15_001);
+      expect(lstatSync(file('want')).ino).not.toBe(previous.ino);
+    } finally { if (pinned !== undefined) closeSync(pinned); list.release(); await reader.close(); }
+  });
+
+  it('1b keeps an expired agreement inert while dropping notices during a sweep', async () => {
+    const { root, file, files, reader } = setup();
+    const notice = files.follow(fixtureSource, 'fixture', true);
+    const sweeper = sibling(root, 'sweep-session');
+    const h = host(-1, false, root);
+    h.setClock(Date.now);
+    const removal = barrier();
+    const removed = barrier();
+    let sweep: Promise<void> | undefined;
+    leaseIO.open = async (path, handle) => {
+      if (!path.endsWith('/' + SESSION + '.want') || (await handle.stat()).size) return;
+      const truncate = handle.truncate.bind(handle);
+      handle.truncate = async size => {
+        await truncate(size);
+        await handle.utimes(new Date(), new Date());
+      };
+    };
+    try {
+      const start = Date.now();
+      await reader.renew();
+      for (const suffix of ['want', 'lease']) {
+        if (existsSync(file(suffix))) utimesSync(file(suffix), new Date(start), new Date(start));
+      }
+      vi.setSystemTime(start + 11_000);
+      // Visit the lease first so a later directory entry cannot hide a revival.
+      leaseIO.scan = dir => {
+        const entries: Dirent[] = [];
+        for (let entry = dir.readSync(); entry; entry = dir.readSync()) entries.push(entry);
+        const lease = entries.findIndex(entry => entry.name === SESSION + '.lease');
+        if (lease !== -1) entries.unshift(entries.splice(lease, 1)[0]!);
+        vi.spyOn(dir, 'read').mockImplementation(async () => entries.shift() ?? null);
+      };
+      leaseIO.unlink = path => path.endsWith('/' + SESSION + '.lease') ? removal.pause() : Promise.resolve();
+      leaseIO.unlinked = path => path.endsWith('/' + SESSION + '.lease') ? removed.pause() : Promise.resolve();
+      sweep = sweeper.renew();
+      await Promise.race([removal.entered, sweep]);
+      await notice.close();
+      removal.release();
+      await Promise.race([removed.entered, sweep]);
+      vi.setSystemTime(start + 11_001);
+      await h.run([piece('x')]);
+      expect(existsSync(file('live'))).toBe(false);
+    } finally { removal.release(); removed.release(); await sweep; await notice.close(); await reader.close(); await sweeper.close(); }
+  });
+
+  it('2 keeps consent inert until stamped with the real-time clock', async () => {
+    const { root, file, reader } = setup(true);
+    const h = host(-1, false, root);
+    const during = host(-1, false, root);
+    const list = barrier();
+    const stamp = barrier();
+    const originalList = h.engine.fs.list;
+    h.engine.fs.list = async path => { await list.pause(); return originalList(path); };
+    const t = Date.now();
+    let renewal: Promise<void> | undefined;
+    h.setClock(Date.now);
+    during.setClock(Date.now);
+    leaseIO.open = async (path, handle) => {
+      if (!path.endsWith('.want') || (await handle.stat()).size) return;
+      const write = handle.writeFile.bind(handle);
+      const utimes = handle.utimes.bind(handle);
+      handle.writeFile = async (...args) => {
+        await write(...args);
+        // Emulate a VFS write on the preceding coarse tick exactly.
+        await utimes(new Date(t - 2), new Date(t - 2));
+        await stamp.pause();
+      };
+    };
+    try {
+      vi.setSystemTime(t + 1);
+      h.permission();
+      h.state();
+      await list.entered;
+      vi.setSystemTime(t + 2);
+      renewal = reader.renew();
+      expect(await Promise.race([stamp.entered.then(() => true), renewal.then(() => false)])).toBe(true);
+      during.permission();
+      during.state();
+      await during.advance(0);
+      expect(during.calls).not.toContain('tool_input');
+      expect(existsSync(file('ask'))).toBe(false);
+      stamp.release();
+      await renewal;
+      vi.setSystemTime(t + 3);
+      list.release();
+      await h.advance(0);
+      expect(existsSync(file('ask'))).toBe(false);
+      expect(h.calls).not.toContain('tool_input');
+      expect(Math.ceil(lstatSync(file('want')).mtimeMs)).toBe(t + 2);
+    } finally { stamp.release(); list.release(); await renewal; await reader.close(); }
+  });
+
 describe('exclusive answer files', () => {
   const id = '67d7b090-76ea-411a-a0e4-b092c2717e6b';
   async function offer() {
