@@ -361,6 +361,95 @@ describe('lease interleavings', () => {
     }
   });
 
+  it('keeps an expired lease inert if the clock advances during steady-state renewal', async () => {
+    const { file, reader } = setup();
+    const start = Date.now();
+    let advanceClock = false;
+    let stats = 0;
+    let pinned: number | undefined;
+    leaseIO.open = async (path, handle) => {
+      if (!path.endsWith('.want') || (await handle.stat()).size) return;
+      const stat = handle.stat.bind(handle);
+      handle.stat = async (...args) => {
+        if (advanceClock && ++stats === 2) vi.setSystemTime(start + 11_000);
+        return stat(...args);
+      };
+    };
+    try {
+      await reader.renew();
+      const want = lstatSync(file('want'));
+      const lease = lstatSync(file('lease'));
+      pinned = openSync(file('want'), 'r');
+      vi.setSystemTime(start + 1);
+      advanceClock = true;
+      await reader.renew();
+      expect(Date.now()).toBe(start + 11_000);
+      expect(lstatSync(file('lease'), { throwIfNoEntry: false })?.mtimeMs).toBe(lease.mtimeMs);
+      await reader.renew();
+      expect(lstatSync(file('want')).ino).not.toBe(want.ino);
+    } finally { if (pinned !== undefined) closeSync(pinned); await reader.close(); }
+  });
+
+  it('4 preserves the successor when an expired creator wakes', async () => {
+    const { root, dir, file, reader, write } = setup();
+    const next = sibling(root);
+    const creator = barrier();
+    let renewal: Promise<void> | undefined;
+    leaseIO.open = async path => {
+      if (!path.endsWith('.want')) return;
+      leaseIO.open = async () => {};
+      await creator.pause();
+    };
+    try {
+      const start = Date.now();
+      renewal = reader.renew();
+      await creator.entered;
+      expect(lstatSync(file('want')).size).toBe(0);
+      utimesSync(file('want'), 1, 1);
+      vi.setSystemTime(start + 11_000);
+      await next.renew();
+      const want = lstatSync(file('want'));
+      const lease = lstatSync(file('lease'), { throwIfNoEntry: false });
+      creator.release();
+      await renewal;
+      expect(lstatSync(file('want')).ino).toBe(want.ino);
+      expect(lstatSync(file('lease'), { throwIfNoEntry: false })?.ino).toBe(lease?.ino);
+      write(JSON.stringify(sample('successor ')));
+      expect(await next.read()).toEqual(sample('successor '));
+    } finally { creator.release(); await renewal; await reader.close(); await next.close(); }
+    expect(readdirSync(dir)).toEqual([]);
+  });
+
+  it.each(['symlink', 'zero-byte', 'old-reader'])('5 removes its displaced lease with a %s replacement', async kind => {
+    const { root, file, reader } = setup();
+    const h = host(-1, false, root);
+    const sweeper = sibling(root, 'sweep-session');
+    h.setClock(Date.now);
+    try {
+      const start = Date.now();
+      await reader.renew();
+      renameSync(file('want'), file('retired'));
+      if (kind === 'symlink') symlinkSync(file('retired'), file('want'));
+      else writeFileSync(file('want'), kind === 'old-reader' ? fixtureGrant + '?' : '', { mode: 0o600 });
+      await reader.renew();
+      expect(existsSync(file('lease'))).toBe(false);
+      if (kind === 'old-reader') {
+        vi.setSystemTime(start + 10_001);
+        const renewed = new Date(Date.now() - 1);
+        utimesSync(file('want'), renewed, renewed);
+        await h.run([piece('legacy ')]);
+        expect(h.read()).toEqual(sample('legacy '));
+        writeFileSync(file('ask'), '{}', { mode: 0o600 });
+        for (const suffix of ['live', 'ask']) utimesSync(file(suffix), new Date(start), new Date(start));
+        await sweeper.renew();
+        expect(existsSync(join(h.dir, 'sweep-session.want'))).toBe(true);
+        expect(existsSync(file('live'))).toBe(true);
+        expect(existsSync(file('ask'))).toBe(true);
+      }
+    } finally { await h.end(); await reader.close(); await sweeper.close(); }
+  });
+});
+
 describe('exclusive answer files', () => {
   const id = '67d7b090-76ea-411a-a0e4-b092c2717e6b';
   async function offer() {
