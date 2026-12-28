@@ -247,7 +247,7 @@ test('should skip only test members of the real workflow and keep build, publica
   for (const name of ['test-e2e', 'test-api-unit-integration', 'test-api-sut', 'test-api-ai', 'e2e-vscode', 'test-ui',
     'smoke-idp-screens', 'test-smoke-restore', 'typecheck-lint-ui', 'typecheck-lint-api', 'api-static',
     'security-container', 'security-sast-sca', 'security-iac', 'validate-llm-mesh', 'validate-cluster-mesh',
-    'validate-chat-core', 'artifacts-qualification', 'consumer-contracts', 'memory-l5-qualification']) {
+    'validate-chat-core', 'validate-pages', 'validate-remote', 'artifacts-qualification', 'consumer-contracts', 'memory-l5-qualification']) {
     assert.ok(!selected.has(name), `${name} is satisfied by the PR run`);
   }
   const satisfied = result.expected.filter(row => row.satisfiedBy === 800).map(row => row.job);
