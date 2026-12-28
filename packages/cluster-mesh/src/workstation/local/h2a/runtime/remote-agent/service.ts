@@ -523,12 +523,13 @@ async function stopAllSharesBecauseOlderAgent(
     ...(options.ackTimeoutMs !== undefined ? { ackTimeoutMs: options.ackTimeoutMs } : {})
   });
   if (!stopped.ok) {
+    let latch = "Remote serving is blocked until you run `h2a remote up --confirm up`.";
     try {
       disableRemoteControlServing(options.root);
     } catch {
-      // The latch itself failed; the caller still sees the failure below.
+      latch = "Remote serving could not be blocked either.";
     }
-    return { ok: false, verb: "off", reason: stopped.reason, message: `h2a remote off: ${stopped.message}` };
+    return { ok: false, verb: "off", reason: stopped.reason, message: `h2a remote off: ${stopped.message}${/[.!?]$/.test(stopped.message) ? "" : "."} ${latch}` };
   }
   const confirmed = stopped.acked && !stopped.stepFailed;
   if (!confirmed) {
@@ -558,7 +559,7 @@ async function stopAllSharesBecauseOlderAgent(
     stoppedAll: true,
     stoppedCount: stopped.revoked,
     message: `h2a remote off: every shared session was stopped (${sessions}) because the running Remote agent is an older version and cannot stop one alone; sharing stays unavailable until Remote is restarted.${
-      confirmed ? "" : " The agent did not confirm the stop (unconfirmed), so Remote serving is blocked until Remote is restarted."
+      confirmed ? "" : " The agent did not confirm the stop (unconfirmed), so Remote serving is blocked until you run `h2a remote up --confirm up`."
     }`
   };
 }
