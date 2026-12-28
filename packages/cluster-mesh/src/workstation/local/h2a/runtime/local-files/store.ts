@@ -132,9 +132,11 @@ export interface CreateLocalStoreOptions {
   /**
    * L2: when `true`, every mutating method refuses with a typed
    * `StorageReadonlyError` ("storage_readonly") instead of attempting a write.
-   * Read paths are unaffected. Default `false`.
+   * Registry reads report a torn snapshot without taking a lock. Default `false`.
    */
   readOnly?: boolean;
+  /** Pin registry reads to this read-only store's lifetime and suppress its diagnostics. */
+  registrySnapshot?: boolean;
   /**
    * L2: cap for synchronous advisory-lock waits on the central event loop
    * (default undefined for CLI; 25 ms on the central sharedStore).
@@ -384,10 +386,10 @@ function appendJsonl(file: string, value: unknown): void {
  */
 function ensureSchemaSentinel(
   root: string,
-  options: { allowVersionMismatch: boolean }
+  options: { allowVersionMismatch: boolean; create?: boolean; quiet?: boolean }
 ): void {
   const sentinelPath = join(root, H2A_STORE_SCHEMA_FILE);
-  if (!existsSync(sentinelPath)) {
+  if (options.create !== false && !existsSync(sentinelPath)) {
     const payload: H2AStoreSchemaSentinel = {
       version: H2A_STORE_SCHEMA_VERSION,
       createdAt: new Date().toISOString(),
@@ -422,7 +424,7 @@ function ensureSchemaSentinel(
   if (found === H2A_STORE_SCHEMA_VERSION) return;
 
   if (options.allowVersionMismatch) {
-    process.stderr.write(
+    if (!options.quiet) process.stderr.write(
       `h2a store: schema version mismatch at ${root} (found "${found}", expected "${H2A_STORE_SCHEMA_VERSION}"); proceeding read-only because allowVersionMismatch=true (DEC-036)\n`
     );
     return;
@@ -497,6 +499,7 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
   const paths = localStorePaths(options.root);
   const initialize = options.initialize !== false;
   const readOnly = options.readOnly === true;
+  const registrySnapshot = readOnly && options.registrySnapshot === true;
   if (initialize && !readOnly) {
     withWriterMutation(paths.root, "registry", () => {
     ensureLayout(paths);
@@ -513,7 +516,9 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
     // schema is a refusal, never a silent write); an absent one is left absent.
     if (existsSync(join(paths.root, H2A_STORE_SCHEMA_FILE))) {
       ensureSchemaSentinel(paths.root, {
-        allowVersionMismatch: options.allowVersionMismatch === true
+        allowVersionMismatch: options.allowVersionMismatch === true,
+        create: !readOnly,
+        quiet: registrySnapshot
       });
     }
   }
@@ -576,7 +581,7 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
   function readRegistryRows<T>(file: string): T[] {
     const interrupted = (): RegistryReadInterruptedError => new RegistryReadInterruptedError(`Concurrent write interrupted registry/${file === paths.instances ? "instances.jsonl" : "keys.jsonl"} read`); const parseSnapshot = (fenced: boolean): T[] => { if (!existsSync(file)) return []; const lines = readFileSync(file, "utf8").split("\n").filter((line) => line.length > 0); return lines.map((line, index) => { try { return JSON.parse(line) as T; } catch (error) { if (!fenced && index === lines.length - 1) throw interrupted(); throw error; } }); }; // any syntax error on the last line only: fenced reparse below keeps it permanent if it subsists
     try { return parseSnapshot(false); } catch (error) {
-      if (!(error instanceof RegistryReadInterruptedError)) throw error;
+      if (readOnly || !(error instanceof RegistryReadInterruptedError)) throw error;
       try { return lock(registryLock, () => parseSnapshot(true), { ...lockOpts, timeoutMs: 0, reclaimStale: false }); }
       catch (locked) { if (locked instanceof LockTimeoutError) throw interrupted(); throw locked; }
     }
@@ -830,7 +835,7 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
   // cloned for the same reason `findInstance` clones: a caller must never be
   // able to edit the cache.
   function listInstances(): H2AActorRegistration[] {
-    return getInstanceIndex().all.map(cloneInstance);
+    return (registrySnapshot ? getInstanceSnapshot() : getInstanceIndex()).all.map(cloneInstance);
   }
 
   // The authoritative parse, used only when the cache has to (re)build.
@@ -880,6 +885,19 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
     byId: Map<string, H2AActorRegistration>;
   };
   let instanceIndex: InstanceIndexCache | undefined;
+  let instanceSnapshot: Pick<InstanceIndexCache, "all" | "byId"> | undefined;
+
+  function getInstanceSnapshot() {
+    return instanceSnapshot ??= indexInstances(readInstancesRows());
+  }
+
+  function indexInstances(all: H2AActorRegistration[]) {
+    const byId = new Map<string, H2AActorRegistration>();
+    for (const entry of all) {
+      if (!byId.has(entry.id)) byId.set(entry.id, entry);
+    }
+    return { all, byId };
+  }
 
   function cloneInstance(reg: H2AActorRegistration): H2AActorRegistration {
     return {
@@ -1005,11 +1023,7 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
         }
       }
     }
-    const all = readInstancesFile();
-    const byId = new Map<string, H2AActorRegistration>();
-    for (const entry of all) {
-      if (!byId.has(entry.id)) byId.set(entry.id, entry);
-    }
+    const { all, byId } = indexInstances(readInstancesFile());
     if (Number.isSafeInteger(Number(st.size))) {
       const fileSize = Number(st.size);
       let fd: number | undefined;
@@ -1062,12 +1076,12 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
   }
 
   function findInstance(id: string): H2AActorRegistration | undefined {
-    const indexed = lookupLaunchRows<H2AActorRegistration>(paths.instances, "instances", launchLookupKey(id));
+    const indexed = registrySnapshot ? undefined : lookupLaunchRows<H2AActorRegistration>(paths.instances, "instances", launchLookupKey(id));
     if (indexed !== undefined) {
       const reg = indexed[0];
       return reg ? normalizeInstance(reg) : undefined;
     }
-    const hit = getInstanceIndex().byId.get(id);
+    const hit = (registrySnapshot ? getInstanceSnapshot() : getInstanceIndex()).byId.get(id);
     return hit ? cloneInstance(hit) : undefined;
   }
 
@@ -1096,6 +1110,7 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
   let keyEventsCache: KeyEventsCache | undefined;
 
   function getCachedKeyEvents(): KeyEventsCache {
+    if (registrySnapshot) return keyEventsCache ??= readKeyEvents("");
     const stat = statSync(paths.keys, { bigint: true, throwIfNoEntry: false });
     if (!stat) {
       if (!keyEventsCache || keyEventsCache.stamp !== "") {
@@ -1105,6 +1120,10 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
     }
     const stamp = `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
     if (keyEventsCache && keyEventsCache.stamp === stamp) return keyEventsCache;
+    return keyEventsCache = readKeyEvents(stamp);
+  }
+
+  function readKeyEvents(stamp: string): KeyEventsCache {
     const all = readRegistryRows<H2AKeyEvent>(paths.keys);
     const byInstance = new Map<string, H2AKeyEvent[]>();
     for (const e of all) {
@@ -1112,8 +1131,7 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
       if (!arr) { arr = []; byInstance.set(e.instance, arr); }
       arr.push(e);
     }
-    keyEventsCache = { stamp, all, byInstance };
-    return keyEventsCache;
+    return { stamp, all, byInstance };
   }
 
   // DEC-078: the active public keys for an instance = the keys baked into its
@@ -1121,7 +1139,7 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
   // from append-only sources so a rotation never rewrites a registration.
   function listInstanceKeys(instanceId: string): string[] {
     const fromRegistration = findInstance(instanceId)?.publicKeys ?? [];
-    const indexed = lookupLaunchRows<H2AKeyEvent>(paths.keys, "keys", launchLookupKey(instanceId));
+    const indexed = registrySnapshot ? undefined : lookupLaunchRows<H2AKeyEvent>(paths.keys, "keys", launchLookupKey(instanceId));
     const events = indexed
       ? indexed.filter((e) => e.instance === instanceId)
       : (getCachedKeyEvents().byInstance.get(instanceId) ?? []);
