@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import { ChatPermissionRequest, ChatQuestion, PERMISSION_LABELS_FR } from '@sentropic/design-system-svelte';
   import type { ChatArgument } from '../ds/contract.ts';
   import { messages } from '../i18n/messages.ts';
@@ -20,6 +21,52 @@
   const args = $derived(block.args ?? []);
   const question = $derived(block.toolName === 'AskUserQuestion');
   const first = $derived(args[0]);
+  const detail = $derived(first ? value(first) : block.target);
+  let overflows = $state(false);
+  let more = $state(false);
+
+  // The design system requires a plain detail for permission checks. Decorate only
+  // the exact pieces the reader identified, never lookalike text in the command.
+  function inspect(root: HTMLElement) {
+    $effect(() => {
+      // An unrelated catalogue update can give the same text a new argument object.
+      if (!detail || question) return;
+      const arg = untrack(() => first);
+      const frame = root.querySelector<HTMLElement>('.st-chatPermission__desc pre');
+      const code = frame?.querySelector('code');
+      if (!frame || !code || !arg) return;
+      const original = [...code.childNodes];
+      const lines = 'text' in arg ? [arg.text] : arg.lines.map(line => line.text);
+      if (lines.some(line => typeof line !== 'string')) {
+        const pieces = lines.flatMap((line, i) => [
+          ...(i ? [{ text: '\n' }] : []), ...(typeof line === 'string' ? [{ text: line }] : line),
+        ]);
+        code.replaceChildren(...pieces.map(piece => {
+          if (!piece.name) return text(piece.text);
+          const mark = root.ownerDocument.createElement('span');
+          mark.className = 'st-chatSign';
+          mark.setAttribute('role', 'img');
+          mark.setAttribute('aria-label', piece.name);
+          mark.textContent = text([piece]);
+          return mark;
+        }));
+      }
+      const check = () => {
+        overflows = frame.scrollWidth > frame.clientWidth + 1 || frame.scrollHeight > frame.clientHeight + 1;
+        more = frame.scrollLeft + frame.clientWidth < frame.scrollWidth - 1 ||
+          frame.scrollTop + frame.clientHeight < frame.scrollHeight - 1;
+      };
+      const resize = new root.ownerDocument.defaultView!.ResizeObserver(check);
+      resize.observe(frame);
+      frame.addEventListener('scroll', check);
+      check();
+      return () => {
+        if (original[0] !== code.firstChild) code.replaceChildren(...original);
+        resize.disconnect();
+        frame.removeEventListener('scroll', check);
+      };
+    });
+  }
 
   // Only the qualified single-choice form can be sent through the current session.
   const limits = { selections: 1, characters: 0 };
@@ -41,7 +88,7 @@
   <p role="status">{status}</p>
 {:else}
   {#key block.id + ':' + offered}
-    <div use:guardAnswers={block.disabled}>
+    <div use:guardAnswers={block.disabled} use:inspect>
       {#if question}
         <ChatQuestion compact {locale} title={block.labels.title} questionId={block.id} offerRevision={block.id}
           unavailableReason={offered ? undefined : labels.unavailable} disabled={block.disabled}
@@ -71,7 +118,7 @@
           approvalId={block.id} toolCallId={block.toolCallId} offerRevision={block.id}
           labels={{ ...(locale === 'fr' ? PERMISSION_LABELS_FR : {}), fallbackAction: messages['chat.ask.terminal'][locale] }}
           fallbackReason={offered ? undefined : labels.unavailable}
-          detail={first ? value(first) : block.target}
+          {detail}
           reason={offered ? first?.name === 'command' ? undefined : text(first?.name) : block.detail}
           choices={offered ? [
             { choiceId: 'allow-once', effect: 'allow', lifetime: 'once', label: labels.allow, variant: 'primary' },
@@ -80,6 +127,9 @@
           disabled={block.disabled} {pending} pendingLabel={block.status} {error} expiresAt={block.expiresAt}
           value={applied ? block.chosen : undefined} onchoose={answer}
           outcome={applied ? block.chosen === 'deny' ? 'denied' : 'applied' : undefined}>
+          {#if block.labels.more && overflows}
+            <span class="more" class:seen={!more}>{block.labels.more}</span>
+          {/if}
           <Arguments args={args.slice(1)}/>
         </ChatPermissionRequest>
       {/if}
@@ -93,6 +143,8 @@
 {/if}
 
 <style>
+  .more { color: var(--st-semantic-text-secondary); font-size: .6875rem; }
+  .seen { visibility: hidden; }
   p, pre { margin: .25rem 0; font-size: .75rem; white-space: pre-wrap; overflow-wrap: anywhere; }
   div :global(.st-chatQuestion__stack) { white-space: pre-wrap; overflow-wrap: anywhere; }
 </style>

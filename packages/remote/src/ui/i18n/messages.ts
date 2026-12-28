@@ -445,7 +445,7 @@ export const messages = {
   'chat.answer.once': { en: 'Yes, this time', fr: 'Oui, cette fois' },
   'chat.answer.no': { en: 'No', fr: 'Non' },
   'chat.answer.none': { en: 'Do not answer', fr: 'Ne pas répondre' },
-  'chat.answer.more': { en: 'More below', fr: 'Suite plus bas' },
+  'chat.answer.more': { en: 'Scroll to read more', fr: 'Fais défiler pour lire la suite' },
   'chat.answer.sent': { en: 'Sent…', fr: 'Envoyé…' },
   'chat.answer.applied': { en: 'Answer delivered to your workstation.', fr: 'Réponse transmise au poste.' },
   'chat.answer.refused': { en: 'This request may already have an answer. Check on your workstation.', fr: 'Cette demande a peut-être déjà une réponse. Vérifie sur ton poste.' },
