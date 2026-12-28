@@ -263,7 +263,7 @@ export function openReaderComments(pageId: string, releaseId: string, context: C
             resolveHumanActor: (principal) => ({
               actorId: principal,
               kind: 'human',
-              displayLabel: labels[principal] ?? unknownLabel,
+              displayLabel: labels[principal] ?? (principal === context.principal ? get(translate)('Vous', 'You') : unknownLabel),
               color: '#64748b',
             }),
           }),
@@ -315,9 +315,6 @@ export function openReaderComments(pageId: string, releaseId: string, context: C
         saved.structureRevision.hash !== thread.structureHash || saved.annotationPin?.annotationId !== thread.annotationId ||
         saved.annotationPin.revisionHash !== thread.annotationHash || typeof saved.hash !== 'string' || !saved.hash ||
         registration?.principal !== context.principal || !Number.isFinite(registration.registeredAt)) return;
-    // An author the listing has never labelled would be shown under the
-    // placeholder name; take the listing path, which fetches their label.
-    if (!(registration.principal in labelCache)) return;
     const row = {commentId:saved.commentId,threadId:saved.threadId,parentCommentId:saved.parentCommentId,
       sectionKey:thread.sectionKey,text:saved.body.text,annotationHash:thread.annotationHash,structureHash:thread.structureHash};
     const meta = {principal:registration.principal,registeredAt:registration.registeredAt,editedAt:null,hash:saved.hash};
