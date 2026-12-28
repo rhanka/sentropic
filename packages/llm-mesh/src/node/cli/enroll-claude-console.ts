@@ -1,5 +1,8 @@
 import { enrollClaudeConsole, type ClaudeConsoleOptions } from '../claude-console-account.js';
 import { ClaudeConsoleError } from '../claude-console-ant.js';
+import { createClaudeConsoleMesh } from '../claude-console-mesh.js';
+import { NativeMessagesUpstreamError } from '../../native-messages.js';
+import type { ReasoningEffort } from '../../generation.js';
 import {
   defaultWriters, EXIT_CODES, fail, resolveMasterKey, type EnrollCliDeps, type ParsedArgs,
 } from './enroll-args.js';
@@ -18,10 +21,31 @@ export const runClaudeConsole = async (args: ParsedArgs, deps: EnrollCliDeps): P
     workspaceId: args.workspaceId, acceptWorkspaceBilling: true,
   };
   try {
+    if (args.command === 'probe') {
+      const mesh = createClaudeConsoleMesh({ ...options, accountId: args.account!, fetch: deps.fetchFn });
+      const started = Date.now();
+      const response = await mesh.generate({
+        providerId: 'anthropic', modelId: args.model ?? 'claude-sonnet-5',
+        messages: [{ role: 'user', content: 'Reply with OK.' }],
+        reasoning: { effort: (args.effort ?? 'low') as ReasoningEffort }, maxOutputTokens: 16,
+      });
+      writers.out(JSON.stringify({
+        status: 'ok', latencyMs: Date.now() - started, modelId: response.modelId, effort: args.effort ?? 'low',
+        finishReason: response.finishReason, usage: response.usage,
+      }));
+      return EXIT_CODES.ok;
+    }
     writers.err('Approve sign-in in your local browser. Claude Console API usage is billed to the workspace.');
     writers.out(JSON.stringify(await enrollClaudeConsole(options)));
     return EXIT_CODES.ok;
   } catch (error) {
+    if (args.command === 'probe') {
+      if (error instanceof ClaudeConsoleError) {
+        return fail(writers, error.reason === 'binding' ? EXIT_CODES.accountNotFound : EXIT_CODES.probeFailed, error.message);
+      }
+      const suffix = error instanceof NativeMessagesUpstreamError ? ' (status ' + error.status + ')' : '';
+      return fail(writers, EXIT_CODES.probeFailed, 'Claude Console probe failed' + suffix);
+    }
     return fail(writers, EXIT_CODES.enrollmentFailed,
       error instanceof ClaudeConsoleError ? error.message : 'Claude Console sign-in failed');
   }

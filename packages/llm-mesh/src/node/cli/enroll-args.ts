@@ -143,7 +143,8 @@ export const parseArgs = (argv: string[]): ParsedArgs => {
       if (!BOOLEAN_FLAGS.has(name) && !arg.includes('=')) i++;
     }
   }
-  const defaultModel = provider === 'cloud-code' ? 'gemini-4-hydrogen' : 'muse-wonder-1.0';
+  const defaultModel = provider === 'cloud-code' ? 'gemini-4-hydrogen'
+    : provider === 'claude-console' ? 'claude-sonnet-5' : 'muse-wonder-1.0';
   return {
     command,
     provider,
@@ -185,6 +186,9 @@ export const usageText = (): string =>
     '  --account <id> --model muse-wonder-1.0 --effort low --keyring-key-env <NAME>',
     'llm-mesh-enroll probe --provider cloud-code --keyring-dir <dir>',
     '  --account <id> [--model gemini-4-hydrogen] [--effort low] [--keyring-key-env <NAME>]',
+    'llm-mesh-enroll probe --provider claude-console --workspace-id <wrkspc_...>',
+    '  --owner-scope <ref> --keyring-dir <dir> --keyring-key-env <NAME> --accept-workspace-billing',
+    '  --account <id> [--model claude-sonnet-5] [--effort low]',
   ].join('\n');
 
 export const defaultWriters = (): CliWriters => ({
