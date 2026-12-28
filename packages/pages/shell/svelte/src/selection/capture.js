@@ -1,6 +1,6 @@
 import { ANCHOR_KEY_PREFIX, MAX_SECTION_KEY_LENGTH, captureBlockAnchor, isSafeSelector } from '@sentropic/design-system-review-core'
 import { draw } from './draw.js'
-import { attach, consume, hitAt, map, parse, path, prevent, rangeRect, rectOf, setTimeout, stringify } from './dom.js'
+import { attach, consume, hitAt, map, method, parse, path, prevent, rangeRect, rectOf, setTimeout, stringify } from './dom.js'
 import { brief, levels, bounds, tableEdge } from './blocks.js'
 import { localView, areaView } from './local.js'
 import { finishLabels } from './measure.js'
@@ -8,6 +8,10 @@ import { corners, saveShape } from './shapes.js'
 import { preview } from './preview.js'
 import { dragSelection, selectedText, selectWord } from './text.js'
 import { elementRef, validAnchor, encodePinJSON } from '../../../../core/src/review/anchor.ts'
+
+// Keep the browser's own observer even if the page replaces the global one.
+const {MutationObserver} = globalThis
+const watch = method(MutationObserver,'observe'), unwatch = method(MutationObserver,'disconnect')
 
 // The preview never leaves the frame as an arbitrary image file.
 function thumbnail(view, points) {
@@ -214,8 +218,8 @@ export function capture(options, send, signal, register, indexed) {
       }
     })
     if (document.body) {
-      inserted.observe(document.body,{childList:true,subtree:true})
-      attach(signal,'abort',()=>inserted.disconnect(),{once:true})
+      watch(inserted,document.body,{childList:true,subtree:true})
+      attach(signal,'abort',()=>unwatch(inserted),{once:true})
     }
   }
   let target, edge, tables = []
