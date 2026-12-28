@@ -46,7 +46,7 @@ test('the executable graph excludes the API and migrations, including lazy edges
   assert.ok([...seen].some(path => path.endsWith('/runtime/generation.ts')));
 });
 
-test('SIGTERM aborts and closes a loaded module', { timeout: 5000 }, async t => {
+for (const outcome of ['slow', 'failed', 'stuck']) test('SIGTERM exit with a ' + outcome + ' module', { timeout: 5000 }, async t => {
   const port = randomInt(26000, 32000);
   const limits = { cpuMilli: 10, memoryMi: 32 };
   const fixture = new URL(randomUUID() + '.json', import.meta.url);
@@ -61,9 +61,24 @@ test('SIGTERM aborts and closes a loaded module', { timeout: 5000 }, async t => 
   const child = spawn(process.execPath, [...preload, '--input-type=module', '-e', `
     import { registry } from './registry.ts'
     import { Hono } from 'hono'
+    import { mock } from 'node:test'
+    mock.timers.enable({ apis: ['setTimeout'] })
+    const outcome = ${JSON.stringify(outcome)}
     registry.set('fake',{namespace:'/gw',bindings:[],parse:()=>({}),load:async()=>async({signal})=>({
       module:{namespace:'/gw',enabled:true,createRouter:()=>new Hono()},
-      state:()=>'locked',stop(){},close:async()=>console.log('closed',signal.aborted)
+      state:()=>'locked',stop(){},async close(){
+        console.log('closing',signal.aborted)
+        if (outcome === 'failed') throw Error('private')
+        if (outcome === 'stuck') {
+          mock.timers.tick(19_999)
+          console.log('waiting')
+          mock.timers.tick(1)
+          return new Promise(() => {})
+        }
+        setImmediate(() => mock.timers.tick(14_800))
+        await new Promise(resolve => setTimeout(resolve, 14_800))
+        console.log('flushed')
+      }
     })})
     await import('./main.ts')
   `, 'main.ts', 'serve', '--config', fileURLToPath(fixture)], { cwd: new URL('.', import.meta.url), stdio: ['ignore', 'pipe', 'inherit'] });
@@ -73,8 +88,9 @@ test('SIGTERM aborts and closes a loaded module', { timeout: 5000 }, async t => 
     output += chunk;
     if (output.includes('"state":"locked"') && !child.killed) child.kill('SIGTERM');
   });
-  assert.deepEqual(await once(child, 'close'), [0, null]);
+  assert.deepEqual(await once(child, 'close'), [outcome === 'slow' ? 0 : 1, null]);
   const hash = createHash('sha256').update(readFileSync(fixture)).digest('hex');
   const line = (state: string) => JSON.stringify({ event: 'module', id: 'test', state, hash });
-  assert.deepEqual(output.trim().split('\n'), [line('starting'), line('locked'), 'closed true', line('stopped')]);
+  const tail = outcome === 'stuck' ? ['waiting'] : outcome === 'slow' ? ['flushed', line('stopped')] : [line('stopped')];
+  assert.deepEqual(output.trim().split('\n'), [line('starting'), line('locked'), 'closing true', ...tail]);
 });

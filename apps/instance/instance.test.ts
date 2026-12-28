@@ -1,11 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { connect, Socket } from 'node:net';
-import { randomInt } from 'node:crypto';
+import { connect, Server, Socket } from 'node:net';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
+import { createHash, randomInt, randomUUID } from 'node:crypto';
+import type { Duplex } from 'node:stream';
 import { networkInterfaces } from 'node:os';
 import { Hono } from 'hono';
 import { parseConfig } from './config.ts';
 import { serve } from './host.ts';
+import { onSigterm } from './shutdown.ts';
 import type { Entry } from './registry.ts';
 
 const port = randomInt(20000, 25998);
@@ -63,9 +67,9 @@ test('closed config, redaction, duplicate keys and references before loading', (
     assert.throws(() => parse({ ...file, modules: [slot, { ...second, hosts: [name] }] }));
   assert.equal(loads, 0);
 });
-function wire(name: string, target = '/x?a', extra = '', method = 'GET') {
+function wire(name: string, target = '/x?a', extra = '', method = 'GET', targetPort = port) {
   return new Promise<string>((resolve, reject) => {
-    const s: Socket = connect(port, '127.0.0.1', () => s.write(method + ' ' + target + ' HTTP/1.1\r\nHost: ' + name + '\r\nConnection: ' + (extra ? 'Upgrade' : 'close') + '\r\n' + extra + '\r\n' + (extra ? 'hello' : '')));
+    const s: Socket = connect(targetPort, '127.0.0.1', () => s.write(method + ' ' + target + ' HTTP/1.1\r\nHost: ' + name + '\r\nConnection: ' + (extra ? 'Upgrade' : 'close') + '\r\n' + extra + '\r\n' + (extra ? 'hello' : '')));
     let data = '';
     s.on('data', chunk => data += chunk).on('end', () => resolve(data)).on('error', reject);
   });
@@ -186,29 +190,96 @@ test('timed out starts are cancelled and late services disposed', { timeout: 200
   assert.deepEqual(events, ['abort', 'stop', 'close']);
 });
 
-test('stop precedes listener drain and close waits for the response', async t => {
+test('local shutdown starts immediately and accepted kill and logout responses can flush', async t => {
   const release = Promise.withResolvers<void>(), started = Promise.withResolvers<void>();
   const events: string[] = [];
   const app = await serve(pair({ ...fake, load: async () => async () => ({
     state: () => 'serving', stop() { events.push('stop'); }, async close() { events.push('close'); },
-    module: { namespace: '/chat', enabled: true, createRouter: () => new Hono().get('/x', async c => {
-      started.resolve();
+    module: { namespace: '/chat', enabled: true, createRouter: () => new Hono().post('*', async c => {
+      events.push(c.req.path);
+      if (events.length === 2) started.resolve();
       await release.promise;
       events.push('response');
       return c.text('finished');
     }) }
   }) }));
   t.after(() => app.close());
-  const response = wire('two.test');
+  const responses = ['/api/v1/kill', '/auth/logout'].map(path => wire('two.test', path, '', 'POST'));
   await started.promise;
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const closing = app.close();
-  await sleep(20);
-  assert.deepEqual(events, ['stop']);
+  t.mock.timers.tick(1900);
   release.resolve();
-  assert.match(await response, /finished/);
+  for (const response of await Promise.all(responses)) assert.match(response, /finished/);
   await closing;
-  assert.deepEqual(events, ['stop', 'response', 'close']);
+  assert.deepEqual(events.slice(2), ['stop', 'close', 'response', 'response']);
 });
+
+for (const sitePort of [port + 2, port]) {
+  test('SIGTERM with a stalled relay preserves local close frames on ' +
+    (sitePort === port ? 'a shared listener' : 'separate listeners'), { timeout: 4000 }, async t => {
+    const socketPath = '/tmp/' + randomUUID();
+    const stalled = Promise.withResolvers<void>(), cancelled = Promise.withResolvers<void>();
+    const events: string[] = [];
+    const worker = createServer((req, res) => {
+      if (req.method === 'HEAD') return res.writeHead(204).end();
+      res.once('close', () => { events.push('cancelled'); cancelled.resolve(); });
+      res.write('partial');
+      stalled.resolve();
+    });
+    await once(worker.listen(socketPath), 'listening');
+    t.after(() => { worker.close(); worker.closeAllConnections(); });
+
+    const peers = new Map<string, Duplex>();
+    const goingAway = Buffer.from([0x88, 2, 0x03, 0xe9]); // WebSocket Close 1001
+    const local: Entry = { ...fake, load: async () => async () => ({
+      state: () => 'locked', stop() { events.push('stop'); },
+      async close() {
+        events.push('close');
+        peers.get('/trunk/v1')!.end(goingAway);
+        await sleep(14_800);
+        peers.get('/ws/v1')!.end(goingAway);
+      },
+      module: { namespace: '/chat', enabled: true, createRouter: () => new Hono(),
+        createUpgrade: () => ({ paths: ['/trunk/v1', '/ws/v1'], handle({ path }, { request, socket }) {
+          const accept = createHash('sha1').update(request.headers['sec-websocket-key'] +
+            '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
+          peers.set(path, socket);
+          socket.resume();
+          socket.write('HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: ' + accept + '\r\n\r\n');
+        } })
+      }
+    }) };
+    const site = { ...second, port: sitePort, use: 'worker', mode: 'worker',
+      limits: { ...slot.limits, connections: 1, bufferKiB: 16 } };
+    const modules = [{ ...slot, hosts: ['127.0.0.1'] }, site];
+    const config = parseConfig(JSON.stringify({ ...file, modules }), new Map<string, Entry>([
+      ['fake', local], ['worker', { ...fake, async worker() { throw Error('worker in host'); } }]
+    ]));
+    config.modules[1].relay!.socketPath = socketPath;
+    const app = await serve(config);
+    t.after(app.close);
+    const clients = ['/trunk/v1', '/ws/v1'].map(path => new WebSocket('ws://127.0.0.1:' + port + path));
+    await Promise.all(clients.map(client => once(client, 'open')));
+    const [trunk, browser] = clients.map(client => once(client, 'close'));
+    const page = wire('two.test', '/', '', 'GET', sitePort);
+    await stalled.promise;
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    t.after(onSigterm(app.close));
+    process.emit('SIGTERM');
+    assert.deepEqual(events, ['stop', 'close']);
+    assert.equal((await trunk)[0].code, 1001);
+    t.mock.timers.tick(4999);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(events, ['stop', 'close']);
+    t.mock.timers.tick(1);
+    await Promise.all([page, cancelled.promise]);
+    assert.equal(clients[1].readyState, WebSocket.OPEN);
+    t.mock.timers.tick(9800);
+    assert.equal((await browser)[0].code, 1001);
+    await app.close();
+  });
+}
 
 test('pod probes and reset during upgrade refusal', async t => {
   const app = await serve(parse(file));
@@ -243,7 +314,7 @@ test('load, namespace and cleanup errors reveal only id and phase', async t => {
   assert.match(await wire('one.test', '/a/x'), /one\/a\/x/);
   assert.match(await wire('one.test', '/b/x'), /^HTTP\/1.1 503/);
   assert.deepEqual(lines, ['instance: two load failed', 'instance: three namespace failed', 'instance: three close failed']);
-  await assert.rejects(serve(parse(file)), /^Error: instance: one listen failed$/);
+  await assert.rejects(serve(parse({ ...file, host: { ...host, health: port + 2 } })), /^Error: instance: one listen failed$/);
 });
 
 test('drain cuts an unfinished stream at the deadline', { timeout: 1500 }, async t => {
@@ -356,10 +427,13 @@ test('activation waits for health bind, runs once, and control probes stay priva
       });
     }
   }]]));
-  const blocker = (await import('node:http')).createServer();
+  const blocker = createServer();
   await new Promise<void>(resolve => blocker.listen(host.health, '0.0.0.0', resolve));
   try {
+    const listen = t.mock.method(Server.prototype, 'listen');
     await assert.rejects(serve(config), /health listen failed/);
+    assert.deepEqual(listen.mock.calls.map(call => call.arguments[0]), [host.health]);
+    listen.mock.restore();
     assert.equal(activations, 0);
   } finally { blocker.close(); }
   const app = await serve(config);
