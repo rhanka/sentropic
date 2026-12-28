@@ -52,6 +52,7 @@ export class WaitNotices {
   constructor(private readonly canAnswer: () => boolean) {}
 
   get ready() { return !!this.#offer && !this.#open?.shown; }
+  get blocked() { return !!(this.#wait || this.#offer || this.#open); }
   get settling() { return this.#wait && this.#wait.readings <= 2 && !this.#wait.shown; }
 
   fresh(now: number) { return !!this.#offer && now < this.#offer.until; }
