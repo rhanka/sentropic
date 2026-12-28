@@ -43,3 +43,8 @@
   - [ ] Verify one 64 MiB upload with readers in preproduction before the production release.
 - [x] **Lot 3 — Fast answers through the relay**
   - [x] Send a request without a body in one write. A second, empty write failed when the worker had already closed, and lost its answer.
+- [ ] **Lot 4 — Early answers to uploads**
+  - [x] Deliver the worker's whole answer when it refuses an upload and closes before the last write.
+  - [x] Send no request twice and keep every timeout, slot, cancellation and drain rule.
+  - [x] Measure 28,000 uploads and requests: 2,378 lost answers before, none after.
+  - [ ] Merge with every GitHub check green.

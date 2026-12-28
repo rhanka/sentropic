@@ -1,9 +1,39 @@
 import { request, type IncomingMessage, type ServerResponse, type OutgoingHttpHeaders } from 'node:http';
-import { connect } from 'node:net';
+import { connect, Socket } from 'node:net';
 
 export const probePath = '/.instance/worker-ready';
 const hop = ['connection', 'keep-alive', 'proxy-connection', 'proxy-authenticate',
   'proxy-authorization', 'te', 'trailer', 'transfer-encoding', 'upgrade'];
+
+type WriteDone = (error?: Error | null) => void;
+
+// A worker can close with a complete reply still unread in the Unix socket.
+// Passing a late EPIPE to Writable destroys both sides before HTTP can parse it.
+class UploadSocket extends Socket {
+  private readonly stopUpload: () => void;
+
+  constructor(highWaterMark: number, stopUpload: () => void) {
+    const options = { highWaterMark, allowHalfOpen: false };
+    super(options);
+    this.stopUpload = stopUpload;
+  }
+
+  private afterWrite(done: WriteDone) {
+    return (error?: NodeJS.ErrnoException | null) => {
+      if (error?.code !== 'EPIPE') return done(error);
+      this.stopUpload();
+      done();
+    };
+  }
+
+  override _write(chunk: string | Uint8Array, encoding: BufferEncoding, done: WriteDone) {
+    super._write(chunk, encoding, this.afterWrite(done));
+  }
+
+  override _writev(chunks: { chunk: string | Uint8Array; encoding: BufferEncoding }[], done: WriteDone) {
+    super._writev!(chunks, this.afterWrite(done));
+  }
+}
 
 function headers(message: IncomingMessage, inbound: boolean) {
   const skip = new Set(hop);
@@ -55,12 +85,20 @@ export function createRelay({ socketPath, connections, bufferKiB }: {
     await new Promise<void>(resolve => {
       const raw = headers(req, true);
       if (encoding) raw.push('Transfer-Encoding', 'chunked');
+      const upload = !!encoding || Number(req.headers['content-length']) > 0;
       const options = { path: socketPath, highWaterMark };
       let out: ReturnType<typeof request>;
+      const stopUpload = () => {
+        req.unpipe(out);
+        // The upload may never finish. Read the reply unless it is already streaming.
+        if (!res.headersSent) out.socket?.resume();
+      };
       try {
         // Node accepts raw pairs but older RequestOptions types only declare a map.
         out = request({
-          socketPath, createConnection: () => connect(options),
+          socketPath, createConnection: () => upload
+            ? new UploadSocket(highWaterMark, stopUpload).connect(socketPath)
+            : connect(options),
           method: req.method, path: req.url, headers: raw as unknown as OutgoingHttpHeaders
         });
       } catch { refuse(400); return resolve(); }
@@ -94,7 +132,7 @@ export function createRelay({ socketPath, connections, bufferKiB }: {
         response.pipe(res);
       });
       // A bodiless request takes one write: a fast worker can close before a second one, even empty.
-      if (!encoding && !Number(req.headers["content-length"] ?? 0)) out.end();
+      if (!upload) out.end();
       else {
         out.flushHeaders();
         req.pipe(out);
