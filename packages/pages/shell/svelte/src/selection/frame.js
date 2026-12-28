@@ -162,6 +162,7 @@ attach(window,'message', function bind(event) {
     } else if (data.type === 'track' && index && data.serial === serial && data.revision === revision) {
       const view = createView(document.body)
       view.positions = index.positions
+      view.tables = index.tables
       tracked = []
       for (let i=0;i<data.indices.length;i++) {
         const item = index.items[data.indices[i]]
