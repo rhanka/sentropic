@@ -1,9 +1,12 @@
 // Server-side reading of all the comments of a page, one listing page at a time: only the rows a caller keeps stay
 // in memory, never the whole history. Same visibility rule as the browser (assemble.ts, §4.5).
-import { renderVersionOf, sectionOf, type ListingPage, type ListingReader } from './assemble.ts';
+import { renderVersionOf, reviewAnchorOf, sectionOf, type ListingPage, type ListingReader } from './assemble.ts';
 import { pageResource, type D12Ctx } from './validate-d12.ts';
 
-export interface ListedThread { threadId: string; sectionKey: string; releaseId: string | null; closed: boolean }
+export interface ListedThread {
+  threadId: string; sectionKey: string; releaseId: string | null; closed: boolean;
+  reviewAnchor?: ReturnType<typeof reviewAnchorOf>;
+}
 
 const BATCH = 8;
 
@@ -22,14 +25,14 @@ async function* follow(read: ListingReader, list: Parameters<ListingReader>[0], 
 /** Every listing page of every visible thread, thread after thread, until `signal` aborts. */
 export async function* commentPages(read: ListingReader, ctx: D12Ctx, signal?: AbortSignal): AsyncGenerator<{ thread: ListedThread; page: ListingPage }> {
   const own = pageResource(ctx);
-  const anchors = new Map<string, { sectionKey: string; releaseId: string | null }>();
+  const anchors = new Map<string, Omit<ListedThread,'threadId'|'closed'>>();
   const threads: { threadId: string; annotationId: string; closed: boolean }[] = [];
   for await (const page of follow(read, { kind: 'by-resource' }, signal)) {
     for (const [index, record] of page.records.entries()) {
       if (record?.kind === 'annotation-revision') {
         const sectionKey = sectionOf(record, own);
         if (sectionKey === null) anchors.delete(record.annotationId);
-        else anchors.set(record.annotationId, { sectionKey, releaseId: renderVersionOf(record) });
+        else anchors.set(record.annotationId, { sectionKey, releaseId: renderVersionOf(record), reviewAnchor: reviewAnchorOf(record) });
       } else if (record?.kind === 'thread-structure-revision' && record.annotationId !== null) {
         threads.push({ threadId: record.threadId, annotationId: record.annotationId, closed: page.states?.[index]?.archived === true });
       }

@@ -3,6 +3,7 @@ import { test, type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { chromium, type Page } from 'playwright-core';
 import { createShell } from '../shell/svelte/host.ts';
+import { waitForEmptyComments } from './fixtures/reader-comments.ts';
 import { browserOptions } from './fixtures/static-page/browser.ts';
 import { rawBase, site } from './fixtures/v0/server-http.ts';
 
@@ -288,6 +289,7 @@ test('stale-confirmation-rejected', { timeout: 90_000 }, async (t) => {
     [B]: { html: bHtml },
   }, { clock: true });
   await bundle(page, 'Bundle A').waitFor();
+  await waitForEmptyComments(page);
   await page.frameLocator('iframe.published-page').getByRole('button', { name: 'Vers B' }).click();
   await confirmation(page).waitFor();
   assert.ok((await confirmationText(page)).includes(B), 'confirmation does not name the destination');

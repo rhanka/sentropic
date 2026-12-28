@@ -379,7 +379,7 @@
     "src/server/broker-generation.ts": "4fc9edcff8820e1a9c2fa3e5336ffbd3bb1872eb39c3d5033d2d69e7988c8577",
     "src/server/jcs-wire.ts": "d7832f546cf37ed02b36e71e1e07b2cc2652588636818eb9a869d9ff7e41dcde",
     "src/server/qualified-clock.ts": "4144076d072a0e8161f4d01c7558b0ee2d6f8055b530fb14e5bc9c8c6199a207",
-    "src/server/step-up.ts": "8915cf4f4f37c16a2410ae0732b97920f16e02478f3964e37db515752c6d5d19",
+    "src/server/step-up.ts": "222b8b289467ce7333a2a89197207325882b58cd147bc33ef9d5a4cc031cecd4",
     "src/ui/catalogue/transport.ts": "d60c1f23ef56ea5d1d7da9224d0ccb86fd9e7a73d31486ae0a70b2eb0157439a",
     "src/ui/session-controls/view.ts": "d2d8ec1fd724e8672a4ba2b92e8abf9a4690b1eec621a9e72245f4fe3356bb95",
     "src/ui/terminal/view.ts": "153795544d7dd79415c949001c4911dca0df222df7eefbc976853d96c7b572bb",
@@ -409,7 +409,7 @@
     "tests/sat-fault-harness.test.ts": "1716d90efc925adec6aca28286a5bcb88967513aa2cfc30b038bb2d225e12dea",
     "tests/site-login-live.test.ts": "8c55c9ca1048b40823c5f0e44acd80309ddaa0694b673fa754e1f80b20cb0bbc",
     "tests/step-up-and-authorizer.test.ts": "0b1b927e694301ffdcdcd7a30ec1e8331d89193ee2904786309d9717b29633ce",
-    "tests/step-up-gate.test.ts": "16a53667c7e29e0fa97ea1f182382392435907baf1ec68ba6ab45053c7182da5",
+    "tests/step-up-gate.test.ts": "ac7c65fb2d59a4aa567e71c724059ebcac2df00bda99ffcb4d3e5e1f48a0b1a5",
     "tests/step-up-pg.test.ts": "aead7f2949212b45985ce3d8b73f2e6c09cb6341c758dd646f5d152c48246f7e",
     "tsconfig.json": "9f76fb6a13bbc24cdb727ca6190d793c9afe8dbd1b827c563976e40184da0177"
   }

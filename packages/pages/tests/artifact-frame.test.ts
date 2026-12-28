@@ -2,11 +2,17 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { test, type TestContext } from 'node:test';
 import { encodeAnchor, FRAME_PROTOCOL } from '@sentropic/design-system-review-core';
+import { createAnnotationRevision, createCommentRevision, createThreadStructureRevision } from '@sentropic/comments';
+import { validateD1Creation, BODY_CODEC, ATTRIBUTION } from '../server/comments/validate-d12.ts';
+import { COMMENTS_CAPACITY } from '../server/comments/comments.ts';
+import { encodePin, type Point } from '../core/src/review/anchor.ts';
 import { chromium, type Browser } from 'playwright-core';
 import { readerLinkScript } from '../server/reader-links.ts';
 import { rawCsp, readerAgentInsertion } from '../server/router.ts';
 import { createShell } from '../shell/svelte/host.ts';
 import { browserOptions } from './fixtures/static-page/browser.ts';
+import { waitForEmptyComments } from './fixtures/reader-comments.ts';
+import { checkReaderDownloads } from './fixtures/reader-downloads.ts';
 import { rawBase, site } from './fixtures/v0/server-http.ts';
 
 test('Chromium allows the Pages shell and refuses a foreign frame ancestor', async (t) => {
@@ -33,6 +39,19 @@ test('Chromium allows the Pages shell and refuses a foreign frame ancestor', asy
 const id = 'b0000000-0000-4000-8000-000000000001';
 const raw = `https://${id}.${rawBase}`;
 const attackerUrl = `${raw}/attacker.html`;
+const polishScope = { tenantId: 't1', workspaceId: 'w1' };
+const resource = () => ({ scope: polishScope, namespace: 'artifacts', kind: 'artifact', id });
+
+async function addFromBar(page: import('playwright-core').Page, legacy = false) {
+  // The header is clickable before the frame loads. A count belongs to the settled listing.
+  await page.getByRole('button', { name: /^Commentaires, \d+ fils? ouverts?$/ }).click();
+  if (legacy) {
+    const block = page.getByRole('button', { name: 'Bloc', exact: true });
+    await block.waitFor();
+    assert.equal(await page.getByRole('dialog', { name: 'Ajouter un commentaire' }).count(), 0);
+    await block.click();
+  } else await page.locator('.review-tools button[aria-pressed=true]').waitFor();
+}
 
 async function openReviewPage(t: TestContext, inlineScript = '', head = '', reloadHead?: string, published?: Buffer, script?: string) {
   const browser = await chromium.launch(await browserOptions(t));
@@ -55,7 +74,11 @@ async function openReviewPage(t: TestContext, inlineScript = '', head = '', relo
     if (pathname === '/auth/me') return route.fulfill({ json: { displayName: 'Camille', approved: true } });
     if (pathname === '/reader-gate') return route.fulfill({ json: { releaseId, targetOrigin: raw, consentRequired: false, commentsEnabled: true } });
     if (pathname === '/reader-activation') return route.fulfill({ json: { targetOrigin: raw } });
-    if (pathname.endsWith('/context')) return route.fulfill({ json: { releaseId, principal: 'camille', canComment: true } });
+    if (pathname.endsWith('/context')) return route.fulfill({ json: {
+      releaseId, principal: 'camille', canComment: true, lifecycle: true,
+      scope: polishScope, resource: resource(), bodyCodec: BODY_CODEC, attribution: ATTRIBUTION,
+    } });
+    if (pathname.endsWith('/threads/by-resource')) return route.fulfill({ json: { records: [], nextCursor: null } });
     if (origin === raw && pathname === '/_reader/bridge') {
       bridgeLoads += 1;
       return route.fulfill({ contentType: 'text/html', body: `<script>
@@ -83,9 +106,10 @@ async function openReviewPage(t: TestContext, inlineScript = '', head = '', relo
   });
   await page.clock.install();
   await page.goto(`${site}/p/${id}`);
+  await waitForEmptyComments(page);
   return {
     page, commentWrites,
-    arm: () => page.getByRole('button', { name: 'Ajouter un commentaire' }).click(),
+    arm: () => addFromBar(page,true),
     heading: page.frameLocator('iframe.published-page').getByRole('heading', { name: 'Published page' }),
     composer: page.getByRole('dialog', { name: 'Ajouter un commentaire' }),
     changeRelease: () => { releaseId = 'b0000000-0000-4000-8000-000000000002'; },
@@ -93,6 +117,23 @@ async function openReviewPage(t: TestContext, inlineScript = '', head = '', relo
     bridgeLoads: () => bridgeLoads,
   };
 }
+
+test('opening comments before the first frame load keeps the panel open without starting a capture', async (t) => {
+  const { page, composer, commentWrites } = await openReviewPage(t);
+  let release!: () => void;
+  const resume = new Promise<void>(resolve => { release = resolve; });
+  await page.route('**/_reader/agent.js', async route => {
+    await resume;
+    await route.fallback();
+  });
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.getByRole('button', { name: 'Commentaires, chargement' }).click();
+  release();
+  await page.getByRole('button', { name: 'Commentaires, 0 fil ouvert', expanded: true }).waitFor();
+  await page.getByRole('button', { name: 'Bloc', exact: true }).waitFor();
+  assert.equal(await composer.count(), 0);
+  assert.deepEqual(commentWrites, []);
+});
 
 test('the visible review frame opens a composer and rebinds after navigation', { timeout: 60_000 }, async (t) => {
   const { page, arm, heading, composer, changeRelease } = await openReviewPage(t);
@@ -259,7 +300,7 @@ test('a same-realm ready and forged picks can only open an empty composer for an
           type: 'picked', pickId, sectionKey, rect: { x, y: 1, width: 10, height: 10 }
         }));
         pick(${JSON.stringify(anchor('forged-offscreen'))}, innerWidth + 1000);
-        pick(${JSON.stringify(anchor('forged-visible'))}, 1);
+        pick(${JSON.stringify(anchor('heading'))}, 1);
       });
       port.start();
     });
@@ -268,7 +309,7 @@ test('a same-realm ready and forged picks can only open an empty composer for an
   await arm();
   // A host that accepts the first pick consumes the capture and displays its anchor instead.
   await composer.getByRole('textbox').waitFor();
-  assert.equal(await composer.getByText('#forged-visible', { exact: true }).count(), 1);
+  assert.equal(await composer.getByText('Titre de la page', { exact: true }).count(), 1);
   assert.equal(await composer.getByRole('textbox').inputValue(), '');
   assert.equal(await composer.getByRole('alert').count(), 0);
   await composer.getByRole('button', { name: 'Annuler' }).click();
@@ -301,7 +342,7 @@ test('the DS wrong-origin frame is refused during a live capture', { timeout: 60
   }), { url: attackerUrl, protocol: FRAME_PROTOCOL });
   assert.equal(origin, 'null');
   await heading.click();
-  await composer.getByText('#heading', { exact: true }).waitFor();
+  await composer.getByText('Titre de la page', { exact: true }).waitFor();
   assert.equal(await page.frameLocator(`iframe[src="${attackerUrl}"]`).locator('html').getAttribute('data-bound'), 'false');
 });
 
@@ -309,17 +350,19 @@ test('the DS wrong-origin frame is refused during a live capture', { timeout: 60
 // The shell serves the real built bundle; only the comments mount is
 // stubbed (context, by-resource/thread listings, lifecycle, labels), with
 // mutable scenario state for resolve/reopen legs.
-const polishScope = { tenantId: 't1', workspaceId: 'w1' };
 const polishAnnotationId = '11111111-0000-4000-8000-000000000001';
 const polishThreadId = '22222222-0000-4000-8000-000000000001';
 const polishCommentId = '33333333-0000-4000-8000-000000000001';
 
 type PolishAnchor = 'aid' | 'sel';
+const probeBrowsers = new WeakMap<TestContext, Browser>();
 
 async function openCommentsProbe(t: TestContext, options: {
   anchor: PolishAnchor;
   lifecycle: 'open' | 'closed';
   commentsEnabled?: boolean;
+  canComment?: boolean;
+  selection?: boolean;
   tall?: boolean;
   viewport?: { width: number; height: number };
   pageTitle?: string;
@@ -329,6 +372,7 @@ async function openCommentsProbe(t: TestContext, options: {
   artifacts?: boolean;
   // Number of distinct open threads the probe serves (default 1).
   openThreads?: number;
+  shapes?: string[];
   // Extra delay before the by-resource listing answers, so a test can
   // observe the header while the first listing is still in flight.
   delayThreadsByResourceMs?: number;
@@ -346,8 +390,19 @@ async function openCommentsProbe(t: TestContext, options: {
   // Answer the context with a different release, so no listing is issued.
   releaseMismatch?: boolean;
 }) {
-  const browser = await chromium.launch(await browserOptions(t));
-  t.after(() => browser.close());
+  let browser = probeBrowsers.get(t);
+  if (!browser) {
+    const instance = await chromium.launch(await browserOptions(t));
+    probeBrowsers.set(t, instance);
+    t.after(async () => {
+      for (const context of instance.contexts()) await context.close();
+      await instance.close();
+    });
+    browser = instance;
+  } else {
+    // Each probe supersedes the last fixture in the same test.
+    for (const context of browser.contexts()) await context.close();
+  }
   const page = await browser.newPage({ locale: 'fr-CA', viewport: options.viewport });
   if (options.viewport) await page.setViewportSize(options.viewport);
   page.setDefaultTimeout(8000);
@@ -360,7 +415,6 @@ async function openCommentsProbe(t: TestContext, options: {
   const sectionKey = () => options.anchor === 'aid'
     ? encodeAnchor({ t: 'element', v: id, aid: 'heading', sel: ':scope' })
     : encodeAnchor({ t: 'element', v: id, sel: 'p:nth-of-type(1)' });
-  const resource = () => ({ scope: polishScope, namespace: 'artifacts', kind: 'artifact', id });
   const threadCount = options.openThreads ?? 1;
   const threads = Array.from({ length: threadCount }, (_, index) => {
     const suffix = String(index + 1).padStart(12, '0');
@@ -379,7 +433,7 @@ async function openCommentsProbe(t: TestContext, options: {
       }
       const contextRelease = options.releaseMismatch ? 'b0000000-0000-4000-8000-000000000002' : id;
       return route.fulfill({ json: {
-        releaseId: contextRelease, principal: 'camille', canComment: true, lifecycle: true,
+        releaseId: contextRelease, principal: 'camille', canComment: options.canComment ?? true, lifecycle: true,
         scope: polishScope, resource: resource(),
         bodyCodec: { format: 'text', codecId: 'plain-v1', specDigest: 'd', extensions: [] },
         attribution: { variant: 'authenticated-human', assertionClass: 'human', evidence: 'reader-consent' },
@@ -397,7 +451,8 @@ async function openCommentsProbe(t: TestContext, options: {
       if (resume) await resume;
       return route.fulfill({ json: { records: threads.slice(0, shown).flatMap((thread, index) => [
         { kind: 'annotation-revision', annotationId: thread.annotationId, secondary: [],
-          visualAnchors: [{ anchor: { kind: 'ui', resource: resource(), surfaceKey: sectionKey() } }], hash: `ah${index + 1}` },
+          visualAnchors: [{ shapeId: options.shapes?.[index],
+            anchor: { kind: 'ui', resource: resource(), surfaceKey: sectionKey(), renderVersion: id } }], hash: `ah${index + 1}` },
         { kind: 'thread-structure-revision', threadId: thread.threadId, annotationId: thread.annotationId, hash: `sh${index + 1}` },
       ]), nextCursor: null } });
     }
@@ -437,10 +492,14 @@ async function openCommentsProbe(t: TestContext, options: {
       parent.postMessage({type:'reader-nonce',nonce:'${'A'.repeat(43)}'}, '${site}');
       onmessage = () => parent.postMessage({type:'reader-active'}, '${site}');</script>` });
     }
+    if (options.selection && origin === raw && pathname === "/_reader/selection.js") {
+      const body = await readFile(new URL("../dist/selection.js",import.meta.url));
+      return route.fulfill({ contentType: "text/javascript", body: `((pagesParentOrigin)=>{${body}\n})(${JSON.stringify(site)});` });
+    }
     if (origin === raw && pathname === '/_reader/agent.js') return route.fulfill({ contentType: 'text/javascript', body: agent });
     if (origin === raw && pathname === '/index.html') {
       return route.fulfill({ contentType: 'text/html', body:
-      `<head>${options.pageHead ?? ''}</head>${options.tall ? '<div style="height:3000px">Spacer</div>' : ''}<h1 data-anchor-id="heading">Published page</h1><p>Intro paragraph</p><script defer src="/_reader/agent.js"></script>`,
+      `<head>${options.pageHead ?? ''}</head>${options.tall ? '<div style="height:3000px">Spacer</div>' : ''}<h1 data-anchor-id="heading">Published page</h1><p>Intro paragraph</p>${options.selection ? selectionTable : ""}<script defer src="/_reader/agent.js"></script>`,
       headers: { 'Content-Security-Policy': rawCsp(site) } });
     }
     const response = await shell.render(pathname, id);
@@ -463,6 +522,13 @@ test('comments that cannot be read are never shown as an empty list, and a butto
   const { page, listings } = await openCommentsProbe(t, { anchor: 'aid', lifecycle: 'open', failedListings: 2 });
   await page.getByText(loadFailure).waitFor({ timeout: 30_000 });
   assert.equal(listings(), 2, 'one automatic retry, not a loop');
+  await page.setViewportSize({width:320,height:844});
+  const retry = page.getByRole('button', { name: 'Réessayer' });
+  assert.ok(await retry.evaluate(button => {
+    const label = document.createRange();
+    label.selectNodeContents(button);
+    return label.getBoundingClientRect().height < 24 && button.getBoundingClientRect().right <= innerWidth;
+  }));
   await page.getByRole('button', { name: 'Commentaires', exact: true }).click();
   await page.getByRole('button', { name: 'Réessayer' }).waitFor();
   assert.equal(await page.getByText('Aucun fil').count(), 0, 'a failed reading is not an empty list');
@@ -477,26 +543,25 @@ test('a reading that takes long is announced within five seconds, and its commen
   await page.waitForRequest((request) => request.url().includes('/threads/by-resource'), { timeout: 30_000 });
   await page.getByText(loadFailure).waitFor({ timeout: 5000 });
   assert.equal(await page.getByRole('button', { name: /^Commentaires/ }).first().getAttribute('aria-label'), 'Commentaires', 'no count meanwhile');
-  assert.equal(await page.locator('.comments-button .st-badge').count(), 0);
+  assert.equal(await page.locator('header [data-count]').count(), 0);
   await page.locator('button.st-review-pin').first().waitFor({ timeout: 15_000 });
   assert.equal(await page.getByText(loadFailure).count(), 0);
 });
 
 for (const width of [1440, 1280]) {
   test(`the comments panel stands right of the page, both over the whole height, at ${width} px`, { timeout: 90_000 }, async (t) => {
-    const { page } = await openCommentsProbe(t, { anchor: 'aid', lifecycle: 'open', openThreads: 3, tall: true, viewport: { width, height: 900 } });
+    const { page } = await openCommentsProbe(t, { anchor: 'aid', lifecycle: 'open', selection:true, openThreads: 3, tall: true, viewport: { width, height: 900 } });
     const box = async (selector: string) => {
       const found = await page.locator(selector).first().boundingBox();
       assert.ok(found, selector);
       return { left: found.x, top: found.y, right: found.x + found.width, bottom: found.y + found.height };
     };
     const near = (actual: number, expected: number, what: string) => assert.ok(Math.abs(actual - expected) <= 1, `${what}: ${actual}, not ${expected}`);
-    const add = page.getByRole('button', { name: 'Ajouter un commentaire' });
-    await add.waitFor({ timeout: 30_000 });
+    await page.getByRole('button',{name:/Commentaires, 3 fils/}).waitFor();
     const reader = await box('.reader');
     near(reader.bottom, 900, 'end of the reader');
-    // The page has all the room, the button lies over it.
-    assert.deepEqual(await box('iframe.published-page'), reader);
+    // The page reserves the pin gutter even with the panel closed.
+    assert.deepEqual(await box('iframe.published-page'), {...reader,right:reader.right-38});
 
     await page.getByRole('button', { name: /^Commentaires/ }).first().click();
     await page.getByText('Great heading').first().waitFor();
@@ -506,34 +571,33 @@ for (const width of [1440, 1280]) {
     near(panel.top, reader.top, 'top of the panel');
     near(panel.bottom, 900, 'end of the panel');
     near(shown.left, 0, 'left of the page');
-    near(shown.right, panel.left, 'right of the page');
-    near(shown.top, reader.top, 'top of the page');
+    near(shown.right+38, panel.left, 'right of the pin gutter');
+    const tools = await box('.review-tools');
+    near(tools.top,reader.top,'top of the tools');
+    near(shown.top, tools.bottom, 'top of the page');
     near(shown.bottom, 900, 'end of the page');
     assert.ok(shown.right > width - 27 * 16, 'the page keeps the rest of the width');
-    const button = (await add.boundingBox())!;
-    assert.ok(button.x >= shown.left && button.x + button.width <= shown.right - 32, 'the button lies over the page, clear of the pins');
-
-    // A pick and a draft leave the size of the page as it is.
-    await add.click();
+    near(tools.right,panel.left,'tools clear the panel');
     await page.frameLocator('iframe.published-page').getByText('Intro paragraph').click();
-    await page.getByRole('dialog', { name: 'Ajouter un commentaire' }).getByRole('textbox').waitFor();
+    await page.getByRole('dialog', { name: 'Nouveau commentaire' }).getByRole('textbox').waitFor();
     assert.deepEqual(await box('iframe.published-page'), shown);
   });
 }
 
-test('on a phone the page keeps its place above the button, and the panel is a sheet over it', { timeout: 90_000 }, async (t) => {
-  const { page } = await openCommentsProbe(t, { anchor: 'aid', lifecycle: 'open', viewport: { width: 390, height: 844 } });
-  const add = page.getByRole('button', { name: 'Ajouter un commentaire' });
-  await add.waitFor({ timeout: 30_000 });
+test('on a phone the page stays visible above the comment sheet', { timeout: 90_000 }, async (t) => {
+  const { page } = await openCommentsProbe(t, { anchor: 'aid', lifecycle: 'open', selection:true, viewport: { width: 390, height: 844 } });
+  await page.locator('button.st-review-pin').waitFor();
   const frame = page.locator('iframe.published-page');
   const before = (await frame.boundingBox())!;
-  const button = (await add.boundingBox())!;
-  assert.deepEqual([before.x, before.width], [0, 390]);
-  assert.ok(button.y >= before.y + before.height, 'the button stays below the page');
+  assert.deepEqual([before.x, before.width], [0, 390-38]);
   assert.ok(before.height > 600, `${before.height}`);
   await page.getByRole('button', { name: /^Commentaires/ }).first().click();
   await page.getByText('Great heading').first().waitFor();
-  assert.deepEqual(await frame.boundingBox(), before);
+  const after = (await frame.boundingBox())!;
+  const sheet = (await page.locator('.st-review-panel').boundingBox())!;
+  assert.equal(after.width,before.width);
+  assert.ok(after.height>300 && Math.abs(after.y+after.height-sheet.y)<1);
+  assert.equal(sheet.width,390);
 });
 
 test('a page whose own policy blocks the agent still lists its threads, to read only', { timeout: 90_000 }, async (t) => {
@@ -576,7 +640,7 @@ test('an older reading that ends last does not replace the newer one', { timeout
   const { page, listings } = await openCommentsProbe(t, { anchor: 'aid', lifecycle: 'open', openThreads: 3,
     listing: (n) => n === 1 ? { threads: 1, resume } : { threads: 3 } });
   await page.getByRole('button', { name: 'Réessayer' }).click({ timeout: 30_000 });
-  const badge = page.locator('.comments-button .st-badge');
+  const badge = page.locator('header [data-count]');
   await badge.waitFor({ timeout: 5000 });
   assert.equal((await badge.textContent())?.trim(), '3');
   const oldLabels = page.waitForResponse((response) => new URL(response.url()).pathname.endsWith('/labels'));
@@ -592,10 +656,10 @@ test('a text being written stays when the comments are asked for again', { timeo
     listing: (n) => ({ threads: 1, delayMs: 0, fails: n === 2 || n === 3 }) });
   await page.locator('button.st-review-pin').first().waitFor({ timeout: 30_000 });
   await page.getByRole('button', { name: /^Commentaires/ }).first().click();
-  await page.locator('button.st-review-panel__thread-card').first().click();
-  await page.getByRole('button', { name: 'Fermer le fil', exact: true }).first().click();
+  await page.locator('button.summary').first().click();
+  await page.getByRole('button', { name: 'Résoudre', exact: true }).first().click();
   await page.getByText(loadFailure).waitFor({ timeout: 15_000 });
-  await page.getByRole('button', { name: 'Ajouter un commentaire' }).click();
+  await page.getByRole('button', { name: 'Bloc',exact:true }).click();
   await page.frameLocator('iframe.published-page').getByText('Intro paragraph').click();
   const text = page.getByRole('dialog', { name: 'Ajouter un commentaire' }).getByRole('textbox');
   await text.fill('Being written');
@@ -613,7 +677,7 @@ test('the composer on a block without data-anchor-id shows a human label, never 
   const { page } = await openCommentsProbe(t, { anchor: 'sel', lifecycle: 'open' });
   const paragraph = page.frameLocator('iframe.published-page').getByText('Intro paragraph');
   await paragraph.waitFor({ timeout: 30_000 });
-  await page.getByRole('button', { name: 'Ajouter un commentaire' }).click();
+  await addFromBar(page,true);
   await paragraph.click();
   const composer = page.getByRole('dialog', { name: 'Ajouter un commentaire' });
   await composer.getByRole('textbox').waitFor({ timeout: 15_000 });
@@ -631,12 +695,12 @@ test('an anchored thread never announces as orphan after reload', { timeout: 60_
   await heading.waitFor({ timeout: 30_000 });
   await page.locator('button.st-review-pin').first().waitFor({ timeout: 30_000 });
   await page.waitForTimeout(1500);
-  assert.ok(!/orphan/i.test(await liveText(page)), `unexpected orphan announcement: ${await liveText(page)}`);
+  assert.ok(!/orphan|orphelin/i.test(await liveText(page)), `unexpected orphan announcement: ${await liveText(page)}`);
   await page.reload();
   await heading.waitFor({ timeout: 30_000 });
   await page.locator('button.st-review-pin').first().waitFor({ timeout: 30_000 });
   await page.waitForTimeout(1500);
-  assert.ok(!/orphan/i.test(await liveText(page)), `orphan announcement after reload: ${await liveText(page)}`);
+  assert.ok(!/orphan|orphelin/i.test(await liveText(page)), `orphan announcement after reload: ${await liveText(page)}`);
 });
 
 test('a resolved thread stays reachable at desktop width after reload', { timeout: 90_000 }, async (t) => {
@@ -649,9 +713,10 @@ test('a resolved thread stays reachable at desktop width after reload', { timeou
   await page.waitForTimeout(1500);
   assert.equal(await page.locator('button.st-review-pin').count(), 0);
   await page.getByRole('button', { name: /Commentaires/ }).click();
+  await page.getByRole('tab', { name: 'Résolus (1)' }).click();
   await page.getByText('Great heading').waitFor({ timeout: 15_000 });
-  await page.locator('button.st-review-panel__thread-card').first().click();
-  const reopen = page.getByRole('button', { name: 'Rouvrir le fil', exact: true }).first();
+  await page.locator('button.summary').first().click();
+  const reopen = page.getByRole('button', { name: 'Réouvrir', exact: true }).first();
   await reopen.waitFor({ timeout: 15_000 });
   const answer = page.waitForResponse((response) => {
     const url = new URL(response.url());
@@ -659,7 +724,7 @@ test('a resolved thread stays reachable at desktop width after reload', { timeou
   });
   await reopen.click();
   assert.equal((await answer).status(), 200);
-  await page.getByRole('button', { name: 'Fermer le fil', exact: true }).first().waitFor({ timeout: 15_000 });
+  await page.getByRole('button', { name: 'Résoudre', exact: true }).first().waitFor({ timeout: 15_000 });
 });
 
 test('a resolved thread stays reachable at phone width through the header button', { timeout: 90_000 }, async (t) => {
@@ -673,9 +738,10 @@ test('a resolved thread stays reachable at phone width through the header button
   await page.waitForTimeout(1500);
   assert.equal(await page.locator('button.st-review-pin').count(), 0);
   await page.getByRole('button', { name: /Commentaires/ }).click();
+  await page.getByRole('tab', { name: 'Résolus (1)' }).click();
   await page.getByText('Great heading').waitFor({ timeout: 15_000 });
-  await page.locator('button.st-review-panel__thread-card').first().click();
-  const reopen = page.getByRole('button', { name: 'Rouvrir le fil', exact: true }).first();
+  await page.locator('button.summary').first().click();
+  const reopen = page.getByRole('button', { name: 'Réouvrir', exact: true }).first();
   await reopen.waitFor({ timeout: 15_000 });
   const answer = page.waitForResponse((response) => {
     const url = new URL(response.url());
@@ -683,7 +749,7 @@ test('a resolved thread stays reachable at phone width through the header button
   });
   await reopen.click();
   assert.equal((await answer).status(), 200);
-  await page.getByRole('button', { name: 'Fermer le fil', exact: true }).first().waitFor({ timeout: 15_000 });
+  await page.getByRole('button', { name: 'Résoudre', exact: true }).first().waitFor({ timeout: 15_000 });
 });
 
 test('the header Commentaires button opens the comments panel', { timeout: 60_000 }, async (t) => {
@@ -693,18 +759,54 @@ test('the header Commentaires button opens the comments panel', { timeout: 60_00
   await page.locator('button.st-review-pin').first().waitFor({ timeout: 30_000 });
   const button = page.getByRole('button', { name: /Commentaires/ });
   await button.waitFor({ timeout: 15_000 });
-  // One open thread: the DS badge carries the count into the button name.
+  assert.equal(await page.getByRole('button', { name: 'Ajouter un commentaire' }).count(), 0);
   assert.match((await button.textContent()) ?? '', /1/);
   assert.equal(await button.getAttribute('aria-expanded'), 'false');
   await button.click();
-  await page.getByText('Great heading').waitFor({ timeout: 15_000 });
   assert.equal(await button.getAttribute('aria-expanded'), 'true');
+  assert.equal(await page.getByRole('menuitem').count(), 0);
+  await page.getByRole('tab', { name: 'Ouverts (1)' }).waitFor();
+  await page.getByText('Great heading').waitFor({ timeout: 15_000 });
+  await page.getByRole('button',{name:'Fermer le panneau de commentaires'}).click();
+  assert.equal(await button.getAttribute('aria-expanded'), 'false');
 
   const { page: plain } = await openCommentsProbe(t, { anchor: 'aid', lifecycle: 'open', commentsEnabled: false });
   await plain.frameLocator('iframe.published-page').getByRole('heading', { name: 'Published page' })
     .waitFor({ timeout: 30_000 });
   await plain.waitForTimeout(1500);
   assert.equal(await plain.getByRole('button', { name: /Commentaires/ }).count(), 0);
+});
+
+test('phone comments support keyboard capture and cancellation without a floating button', async (t) => {
+  const { page } = await openCommentsProbe(t, {
+    anchor: 'aid', lifecycle: 'open', viewport: { width: 360, height: 800 },
+  });
+  await page.locator('button.st-review-pin').first().waitFor();
+  const comments = page.getByRole('button', { name: /Commentaires/ });
+  await comments.press('Enter');
+  const tab = page.getByRole('tab', { name:'Ouverts (1)' });
+  await tab.waitFor();
+  assert.ok(await tab.evaluate(item => item === document.activeElement));
+  await page.keyboard.press('Escape');
+  assert.ok(await comments.evaluate(item => item === document.activeElement));
+  await comments.press('Enter');
+  await page.getByRole('button', { name:'Bloc', exact:true }).press('Enter');
+  await page.getByRole('button', { name: 'Annuler', exact: true }).click();
+  assert.equal(await page.getByRole('button', { name: 'Ajouter un commentaire' }).count(), 0);
+  await addFromBar(page,true);
+  await page.frameLocator('iframe.published-page').getByRole('heading', { name: 'Published page' }).click();
+  await page.getByRole('dialog', { name: 'Ajouter un commentaire' }).getByRole('textbox').waitFor();
+});
+
+test('a viewer can list threads from the bar without an add action', async (t) => {
+  const { page } = await openCommentsProbe(t, { anchor: 'aid', lifecycle: 'open', canComment: false });
+  await page.locator('button.st-review-pin').first().waitFor();
+  await page.getByRole('button', { name: /Commentaires/ }).click();
+  const list = page.getByRole('tab', { name: 'Ouverts (1)' });
+  await list.waitFor();
+  assert.equal(await page.getByRole('menuitem', { name: 'Ajouter un commentaire' }).count(), 0);
+  assert.equal(await page.locator('.review-tools').count(), 0);
+  await page.getByText('Great heading').waitFor();
 });
 
 test('the shared header keeps comments accessible on phone and desktop', { timeout: 120_000 }, async (t) => {
@@ -716,20 +818,23 @@ test('the shared header keeps comments accessible on phone and desktop', { timeo
   await page.locator('button.st-review-pin').first().waitFor({ timeout: 30_000 });
   const button = page.getByRole('button', { name: 'Commentaires, 1 fil ouvert', exact: true });
   const language = page.getByRole('button', { name: 'Changer la langue' });
-  const account = page.getByRole('button', { name: 'Mon compte (connecté)', exact: true });
-  for (const width of [360, 414, 600, 820, 1440]) {
+  const account = page.getByRole('button', { name: 'Menu', exact: true });
+  for (const width of [360, 390, 414, 600, 767, 768, 820, 1440]) {
     await page.setViewportSize({ width, height: 640 });
+    await (width < 768 ? account : language).waitFor();
     const buttonBox = await button.boundingBox();
-    const languageBox = await (width <= 640 ? account : language).boundingBox();
+    const languageBox = await (width < 768 ? account : language).boundingBox();
     const bar = await page.getByRole('banner').boundingBox();
     assert.ok(buttonBox && languageBox && bar);
-    assert.equal(bar.height, width <= 640 ? 64 : 80);
+    assert.equal(bar.height, width < 768 ? 64 : 80);
     assert.ok(buttonBox.x < languageBox.x);
-    if (width > 640) assert.ok(Math.abs(buttonBox.height - languageBox.height) <= 1);
+    if (width >= 768) assert.ok(Math.abs(buttonBox.height - languageBox.height) <= 1);
     assert.equal((await button.textContent())?.trim(), '1');
-    assert.equal(await page.getByText(title, { exact: true }).isVisible(), true);
+    assert.equal(await page.getByText(title, { exact: true }).isVisible(), width >= 768);
   }
   await button.click();
+  assert.equal(await page.getByRole('menuitem').count(), 0);
+  await page.getByRole('tab', { name: 'Ouverts (1)' }).waitFor();
   await page.getByText('Great heading').waitFor({ timeout: 15_000 });
 
   await language.click();
@@ -763,7 +868,7 @@ test('the header comments entry names a zero open-thread count in both locales',
     assert.equal(label, expected, `settled header name never observed (last: ${label ?? fallback})`);
   };
   await waitForLabel(button, 'Commentaires, 0 fil ouvert', 'Commentaires, chargement');
-  assert.equal(await page.locator('.comments-button .st-badge').count(), 0);
+  assert.equal(await page.locator('header [data-count]').count(), 0);
 
   await page.addInitScript(() => localStorage.setItem('locale', 'en'));
   await page.reload();
@@ -791,10 +896,10 @@ test('the header comments name shows no count while the first listing is still l
     assert.ok(!name.includes('0 fil'), `false zero count while loading: ${name}`);
   }
   assert.ok(seen.includes('Commentaires, chargement'), `loading name never observed: ${seen.join(' | ')}`);
-  assert.equal(await page.locator('.comments-button .st-badge').count(), 0);
+  assert.equal(await page.locator('header [data-count]').count(), 0);
   await page.locator('button.st-review-pin').first().waitFor({ timeout: 30_000 });
   assert.equal(await button.getAttribute('aria-label'), 'Commentaires, 3 fils ouverts');
-  const badge = page.locator('.comments-button .st-badge');
+  const badge = page.locator('header [data-count]');
   assert.equal(((await badge.textContent()) ?? '').trim(), '3');
 });
 
@@ -817,10 +922,10 @@ test('a delayed listing whose context settles first never exposes the plain head
     assert.ok(!name.includes('0 fil'), `false zero count while loading: ${name}`);
   }
   assert.ok(seen.includes('Commentaires, chargement'), `loading name never observed: ${seen.join(' | ')}`);
-  assert.equal(await page.locator('.comments-button .st-badge').count(), 0);
+  assert.equal(await page.locator('header [data-count]').count(), 0);
   await page.locator('button.st-review-pin').first().waitFor({ timeout: 30_000 });
   assert.equal(await button.getAttribute('aria-label'), 'Commentaires, 3 fils ouverts');
-  const badge = page.locator('.comments-button .st-badge');
+  const badge = page.locator('header [data-count]');
   assert.equal(((await badge.textContent()) ?? '').trim(), '3');
 
   const { page: failed } = await openCommentsProbe(t, { anchor: 'aid', lifecycle: 'open', byResourceFails: true });
@@ -859,7 +964,7 @@ test('the header comments entry names a zero count when the listing holds no thr
     label = await button.getAttribute('aria-label');
   }
   assert.equal(label, 'Commentaires, 0 fil ouvert');
-  assert.equal(await page.locator('.comments-button .st-badge').count(), 0);
+  assert.equal(await page.locator('header [data-count]').count(), 0);
 });
 
 test('the header comments entry shows a plain name when the comments listing fails', { timeout: 90_000 }, async (t) => {
@@ -878,7 +983,7 @@ test('the header comments entry shows a plain name when the comments listing fai
     label = await button.getAttribute('aria-label');
   }
   assert.equal(label, 'Commentaires');
-  assert.equal(await page.locator('.comments-button .st-badge').count(), 0);
+  assert.equal(await page.locator('header [data-count]').count(), 0);
   await page.getByText(loadFailure).waitFor({ timeout: 15_000 });
 });
 
@@ -898,7 +1003,7 @@ test('the header comments entry shows a plain name when no client will list for 
     label = await button.getAttribute('aria-label');
   }
   assert.equal(label, 'Commentaires');
-  assert.equal(await page.locator('.comments-button .st-badge').count(), 0);
+  assert.equal(await page.locator('header [data-count]').count(), 0);
 
   const { page: mismatched } = await openCommentsProbe(t, { anchor: 'aid', lifecycle: 'open', releaseMismatch: true });
   await mismatched.frameLocator('iframe.published-page').getByRole('heading', { name: 'Published page' })
@@ -912,7 +1017,41 @@ test('the header comments entry shows a plain name when no client will list for 
     otherLabel = await other.getAttribute('aria-label');
   }
   assert.equal(otherLabel, 'Commentaires');
-  assert.equal(await mismatched.locator('.comments-button .st-badge').count(), 0);
+  assert.equal(await mismatched.locator('header [data-count]').count(), 0);
+});
+
+test('phone preferences and account actions follow the reader to desktop', async (t) => {
+  const { page } = await openCommentsProbe(t, {
+    anchor: 'aid', lifecycle: 'open', viewport: { width: 360, height: 800 },
+  });
+  await page.emulateMedia({ colorScheme: 'light' });
+  const menu = page.getByRole('button', { name: 'Menu', exact: true });
+  await menu.click();
+  const drawer = page.getByRole('dialog', { name: 'Menu du site' });
+  const identity = drawer.getByRole('button', { name: 'Compte de Camille' });
+  const logout = drawer.getByRole('button', { name: 'Se déconnecter' });
+  await logout.waitFor();
+  await identity.click();
+  assert.equal(await logout.count(), 0);
+  await identity.click();
+  await logout.waitFor();
+  await drawer.getByRole('button', { name: 'Sombre' }).click();
+  await page.locator('html[data-color-mode="dark"]').waitFor();
+  await menu.click();
+  await drawer.getByRole('button', { name: 'English' }).click();
+  await page.reload();
+  await page.locator('html[lang="en"][data-color-mode="dark"]').waitFor();
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.getByRole('button', { name: 'Account for Camille' }).press('Enter');
+  const signOut = page.getByRole('menuitem', { name: 'Sign out' });
+  assert.ok(await signOut.evaluate(item => item === document.activeElement));
+  await page.keyboard.press('Escape');
+  const appearance = page.getByRole('button', { name: 'Appearance: Dark', exact: true });
+  assert.equal(await appearance.getAttribute('title'), 'Appearance: Dark');
+  await appearance.click();
+  await page.locator('html[data-color-mode="light"]').waitFor();
+  await page.getByRole('button', { name: 'Appearance: Automatic', exact: true }).click();
+  await page.getByRole('button', { name: 'Appearance: Light', exact: true }).waitFor();
 });
 
 test('the header opens sharing from the phone menu and desktop toolbar', { timeout: 120_000 }, async (t) => {
@@ -920,9 +1059,9 @@ test('the header opens sharing from the phone menu and desktop toolbar', { timeo
   const { page } = await openCommentsProbe(t, {
     anchor: 'aid', lifecycle: 'open', viewport: { width: 360, height: 640 }, pageTitle: title, canShare: true });
   const share = page.getByRole('button', { name: 'Partager', exact: true });
-  const account = page.getByRole('button', { name: 'Mon compte (connecté)', exact: true });
-  const menu = page.getByRole('dialog', { name: 'Menu', exact: true });
-  for (const width of [360, 414, 600]) {
+  const account = page.getByRole('button', { name: 'Menu', exact: true });
+  const menu = page.getByRole('dialog', { name: 'Menu du site', exact: true });
+  for (const width of [360, 390, 414, 600]) {
     await page.setViewportSize({ width, height: 640 });
     assert.equal(await share.count(), 0);
     await account.click();
@@ -932,6 +1071,7 @@ test('the header opens sharing from the phone menu and desktop toolbar', { timeo
   }
   for (const width of [820, 1440]) {
     await page.setViewportSize({ width, height: 640 });
+    await share.waitFor();
     const comments = await page.getByRole('button', { name: /Commentaires/ }).boundingBox();
     const sharing = await share.boundingBox();
     const locale = await page.getByRole('button', { name: 'Changer la langue' }).boundingBox();
@@ -960,10 +1100,11 @@ test('the Versions dialog returns focus to the page actions trigger', { timeout:
   await page.frameLocator('iframe.published-page').getByRole('heading', { name: 'Published page' })
     .waitFor({ timeout: 30_000 });
   const dialog = page.getByRole('dialog', { name: 'Versions de la page' });
-  const trigger = page.getByRole('button', { name: 'Actions de la page', exact: true });
+  const phone = () => page.viewportSize()!.width < 768;
   const close = async (escape: boolean) => {
+    const trigger = page.getByRole('button', { name: phone() ? 'Menu' : 'Actions de la page', exact: true });
     await trigger.click();
-    await page.getByRole('menuitem', { name: 'Versions', exact: true }).click();
+    await page.getByRole(phone() ? 'button' : 'menuitem', { name: 'Versions', exact: true }).click();
     await dialog.waitFor({ timeout: 15_000 });
     // While the version list loads the dialog is busy and dismissible=false,
     // so wait for the settled publish form before closing either way.
@@ -992,10 +1133,11 @@ test('the publish dialog returns focus to the page actions trigger', { timeout: 
   await page.frameLocator('iframe.published-page').getByRole('heading', { name: 'Published page' })
     .waitFor({ timeout: 30_000 });
   const dialog = page.getByRole('dialog', { name: 'Publier une nouvelle version' });
-  const trigger = page.getByRole('button', { name: 'Actions de la page', exact: true });
+  const phone = () => page.viewportSize()!.width < 768;
   const close = async (escape: boolean) => {
+    const trigger = page.getByRole('button', { name: phone() ? 'Menu' : 'Actions de la page', exact: true });
     await trigger.click();
-    await page.getByRole('menuitem', { name: 'Publier une nouvelle version', exact: true }).click();
+    await page.getByRole(phone() ? 'button' : 'menuitem', { name: 'Publier une nouvelle version', exact: true }).click();
     await dialog.waitFor({ timeout: 15_000 });
     if (escape) await page.keyboard.press('Escape');
     else await dialog.getByRole('button', { name: 'Fermer', exact: true }).click();
@@ -1135,4 +1277,526 @@ test('the home upload-files dialog returns focus to its opener', { timeout: 120_
   await page.setViewportSize({ width: 1440, height: 900 });
   await close(true);
   await close(false);
+});
+
+const selectionTable = `<table style="width:100%;border-spacing:0">
+  <thead><tr><th>Action</th><th>Desktop</th><th>Phone</th></tr></thead>
+  <tbody><tr><td>Reply</td><td>Activity</td><td>Actions</td></tr>
+  <tr><td>Search</td><td>Left pane</td><td>Menu</td></tr></tbody></table>
+  <script defer src="/_reader/selection.js"></script>`;
+
+test('the reader selects a table cell, widens it by keyboard and preserves the draft on failure', async t => {
+  const { page } = await openCommentsProbe(t, {anchor:'aid',lifecycle:'open',selection:true});
+  const posts: string[] = [];
+  await page.route('**/annotations', route => {
+    const {content} = route.request().postDataJSON();
+    assert.equal(content.body.text,'pin');
+    posts.push(content.visualAnchors[0].shapeId);
+    return route.fulfill({status:403,json:{code:'denied'}});
+  });
+  await page.locator('button.st-review-pin').first().waitFor();
+  const frame = page.frameLocator('.published-page');
+  await frame.locator('body').evaluate(body => {
+    const hidden = document.createElement('div');
+    hidden.style.display = 'none';
+    for (let i=0;i<1100;i++) hidden.append(document.createElement('p'));
+    body.append(hidden);
+    for (const tag of ['script','style']) {
+      const node = document.createElement(tag);
+      node.textContent = '/*' + 'a'.repeat(510000) + '*/';
+      body.append(node);
+    }
+    for (let i=0;i<500;i++) {
+      const paragraph = document.createElement('p');
+      paragraph.textContent = 'Published content ' + i;
+      body.append(paragraph);
+    }
+  });
+  await addFromBar(page);
+  const tableElement = frame.getByRole('table');
+  await tableElement.hover({ position: { x: 20, y: 1 } });
+  const table = await tableElement.boundingBox();
+  assert.ok(table);
+  const hover = page.locator('.review-marks text');
+  await hover.waitFor();
+  assert.equal(await hover.textContent(),'Tableau');
+  assert.ok((await hover.boundingBox())!.y >= table.y);
+  await frame.getByText('Activity').click();
+  const dialog = page.getByRole('dialog',{name:'Nouveau commentaire'});
+  const field = dialog.getByRole('textbox');
+  await field.waitFor();
+  assert.equal(await field.inputValue(),'');
+  await dialog.getByText('Cellule · Desktop / Reply').waitFor();
+  assert.equal(await dialog.getByRole('button',{name:'Cellule'}).getAttribute('aria-pressed'),'true');
+  assert.equal(await dialog.locator('nav button').count(),4);
+  await field.press('Alt+ArrowUp');
+  assert.equal(await dialog.locator('nav button:focus').innerText(),'Ligne');
+  assert.equal(await dialog.getByRole('button',{name:'Ligne'}).getAttribute('aria-pressed'),'true');
+  await dialog.getByRole('button',{name:'Colonne'}).click();
+  assert.equal(posts.length,0);
+  await field.fill('Review this column');
+  await field.press('Control+Enter');
+  await dialog.getByRole('alert').waitFor();
+  assert.equal(await field.inputValue(),'Review this column');
+  assert.equal(posts.length,1);
+  assert.equal(JSON.parse(posts[0].slice(6)).elements[0].role,'column');
+  await field.press('Escape');
+  assert.equal(await dialog.getByRole('button',{name:'Ligne'}).getAttribute('aria-pressed'),'true');
+  await field.press('Escape');
+  assert.equal(await dialog.getByRole('button',{name:'Cellule'}).getAttribute('aria-pressed'),'true');
+  await field.press('Escape');
+  await dialog.waitFor({state:'hidden'});
+});
+
+test('a reader without comment rights opens an old thread but cannot arm or reply', async t => {
+  const { page } = await openCommentsProbe(t, {anchor:'aid',lifecycle:'open',selection:true,canComment:false});
+  await page.locator('button.st-review-pin').first().click();
+  await page.getByText('Great heading').waitFor();
+  assert.equal(await page.getByRole('textbox').count(),0);
+  assert.equal(await page.getByRole('button',{name:/Résoudre|Réouvrir|Modifier|Supprimer/}).count(),0);
+  assert.equal(await page.locator('.review-tools').count(),0);
+  await page.getByRole('button',{name:'Fermer le panneau de commentaires'}).click();
+  await page.getByRole('button',{name:/Commentaires/}).click();
+  assert.equal(await page.getByRole('menuitem',{name:'Ajouter un commentaire'}).count(),0);
+});
+
+test('a public document without a comments gate never opens a review channel or fetches threads', async t => {
+  const { page } = await openCommentsProbe(t, {anchor:'aid',lifecycle:'open',commentsEnabled:false});
+  const requests: string[] = [];
+  page.on('request', request => requests.push(request.url()));
+  await page.reload();
+  const frame = page.frameLocator('.published-page');
+  await frame.getByText('Intro paragraph').click();
+  assert.equal(requests.filter(url=>url.includes('/api/comments/')).length,0);
+  assert.equal(await page.locator('.reader-review, .review-tools, .review-draft').count(),0);
+  assert.equal(await page.getByRole('button',{name:/Commentaires/}).count(),0);
+});
+
+test('a drawn column survives resize and reload, then loses its shape when a row disappears', async t => {
+  const { page } = await openCommentsProbe(t, {
+    anchor: 'aid', lifecycle: 'open', selection: true, viewport: { width: 1440, height: 900 },
+  });
+  const frame = page.frameLocator('iframe.published-page');
+  const errors: string[] = [];
+  page.on('pageerror', error => errors.push(error.message));
+  const writes: string[] = [];
+  let annotation: { body: { text: string }; visualAnchors: { shapeId: string }[] } | undefined;
+  let thread: object | undefined;
+  let comment: object | undefined;
+  await page.route('**/api/comments/**', route => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname;
+    if (request.method() === 'POST') {
+      const content = request.postDataJSON().content;
+      writes.push(path.slice(('/api/comments/' + id).length));
+      if (path.endsWith('/annotations')) annotation = content;
+      else if (path.endsWith('/threads')) thread = content;
+      else comment = content;
+      return route.fulfill({ json: { hash: 'record-' + writes.length } });
+    }
+    if (comment && path.endsWith('/threads/by-resource')) return route.fulfill({ json: {
+      records: [{ ...annotation, kind: 'annotation-revision', hash: 'record-1' },
+        { ...thread, kind: 'thread-structure-revision', hash: 'record-2' }], nextCursor: null,
+    } });
+    if (comment && path.endsWith('/comments')) return route.fulfill({ json: {
+      records: [{ ...comment, kind: 'comment-revision', hash: 'record-3',
+        provenance: { registration: { principal: 'camille', registeredAt: Date.now() } } }], nextCursor: null,
+    } });
+    return route.fallback();
+  });
+  await page.locator('button.st-review-pin').first().waitFor();
+  await addFromBar(page);
+  await page.getByRole('button', { name: 'Rectangle' }).click();
+  await frame.locator('html > canvas').waitFor();
+  const start = await frame.getByText('Desktop').boundingBox();
+  const end = await frame.getByText('Left pane').boundingBox();
+  assert.ok(start && end);
+  await page.mouse.move(start.x + 3, start.y + 3);
+  await page.mouse.down();
+  await page.mouse.move(end.x + end.width - 3, end.y + end.height - 3, { steps: 6 });
+  await page.mouse.up();
+  await page.getByText(/colonne Desktop en partie, 3 lignes/).waitFor();
+  assert.deepEqual(writes, []);
+  await page.getByRole('textbox').fill('Check this column');
+  await page.getByRole('button', { name: 'Publier', exact: true }).click();
+  await page.locator('.review-draft').waitFor({ state: 'hidden' });
+  assert.deepEqual(writes, ['/annotations', '/threads', '/']);
+  assert.ok(annotation);
+  assert.equal(annotation.body.text,'pin');
+  const pin = JSON.parse(annotation.visualAnchors[0].shapeId.slice(6));
+  assert.equal(pin.context.version, id);
+  assert.equal(pin.elements.length, 3);
+  assert.equal(pin.image.length, 1792);
+  const polygon = page.locator('svg.review-marks polygon');
+  for (const width of [390, 1024]) {
+    await page.setViewportSize({ width, height: 820 });
+    await page.reload();
+    const marker = page.locator('button.st-review-pin');
+    await marker.waitFor();
+    assert.equal(await polygon.count(),0);
+    await marker.hover();
+    await polygon.waitFor();
+    const shape = await polygon.boundingBox();
+    const heading = await frame.getByText('Desktop').boundingBox();
+    assert.ok(shape && heading && Math.abs(shape.x - heading.x) < 5 && Math.abs(shape.width - heading.width) < 10);
+  }
+  const marker = await page.locator("button.st-review-pin").boundingBox();
+  const selected = await polygon.boundingBox();
+  const table = await frame.locator('table').boundingBox();
+  assert.ok(marker && selected && table && marker.x >= table.x + table.width && marker.x + marker.width <= 1024);
+  await page.mouse.move(0,0);
+  await polygon.waitFor({state:'detached'});
+  await page.locator('button.st-review-pin').click();
+  await page.getByText('Check this column').waitFor();
+  await polygon.waitFor();
+  assert.equal(await page.locator('details').getAttribute('open'),null);
+  await frame.locator('body').evaluate(body => {
+    const excess = document.createElement('div');
+    excess.id = 'excess';
+    for (let i=0;i<1001;i++) excess.append(document.createElement('span'));
+    body.append(excess);
+  });
+  await page.locator('.anchor').getByText(/Vue limitée/).waitFor();
+  assert.equal(await page.getByText('Repère à revoir').count(),0);
+  assert.ok(await page.locator('.anchor .location').isDisabled());
+  await frame.locator('#excess').evaluate(node => node.remove());
+  await polygon.waitFor();
+  await frame.getByText('Activity').evaluate(cell => cell.closest('tr')?.remove());
+  await polygon.waitFor({ state: 'detached' });
+  await page.getByText('Repère à revoir').waitFor();
+  await page.locator('details summary').click();
+  await page.locator('details canvas').waitFor();
+  assert.deepEqual(errors, []);
+});
+
+test('phone selection keeps a compact sheet until confirmation and supports repeated taps', async t => {
+  const { page } = await openCommentsProbe(t, {
+    anchor: 'aid', lifecycle: 'open', selection: true, viewport: { width: 390, height: 844 },
+  });
+  await page.locator('button.st-review-pin').waitFor();
+  await addFromBar(page);
+  await page.frameLocator('.published-page').getByText('Activity').click();
+  const sheet = page.getByRole('dialog', { name: 'Nouveau commentaire' });
+  const confirm = sheet.getByRole('button', { name: 'Commenter', exact: true });
+  await confirm.waitFor();
+  assert.ok(await confirm.evaluate(node => document.activeElement === node));
+  assert.equal(await sheet.getByRole('textbox').count(), 0);
+  for (const name of ['Cellule', 'Ligne', 'Colonne', 'Tableau']) {
+    const box = await sheet.getByRole('button', { name }).boundingBox();
+    assert.ok(box && box.width >= 44 && box.height >= 44);
+  }
+  await page.locator('button.review-widen').click();
+  assert.equal(await sheet.getByRole('button', { name: 'Ligne' }).getAttribute('aria-pressed'), 'true');
+  await confirm.click();
+  const field = sheet.getByRole('textbox');
+  await field.waitFor();
+  assert.ok(await field.evaluate(node => document.activeElement === node));
+  await field.press('Alt+ArrowDown');
+  await field.press('Escape');
+  await sheet.waitFor({ state: 'hidden' });
+});
+
+test('coincident threads have distinct pins and only the current selection is outlined', async t => {
+  const { page } = await openCommentsProbe(t, { anchor:'aid', lifecycle:'open', selection:true, openThreads:2 });
+  const pins = page.locator('button.st-review-pin');
+  await pins.nth(1).waitFor();
+  const outline = page.locator('.review-legacy-outline');
+  assert.equal(await outline.count(),0);
+  assert.deepEqual(await pins.evaluateAll(nodes => nodes.map(node => node.dataset.pinIndex)),['1','2']);
+  const [first, second] = await pins.evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect()));
+  assert.ok(second.top >= first.bottom + 4, 'leave room for the active ring between numbered pins');
+  assert.equal(first.left, second.left, 'keep coincident pins in the same margin');
+  await pins.nth(1).hover();
+  await outline.waitFor();
+  await page.mouse.move(0,0);
+  await outline.waitFor({state:'detached'});
+  await pins.nth(1).click();
+  await page.getByRole('heading',{name:'Fil nº 2'}).waitFor();
+  await outline.waitFor();
+  assert.equal(await page.locator('.message .mine').innerText(),'Great heading');
+  assert.equal(await page.getByText('#heading').count(),0);
+  assert.equal(await page.getByRole('button',{name:'Modifier le commentaire'}).count(),1);
+  assert.equal(await page.getByRole('button',{name:'Supprimer le commentaire'}).count(),1);
+  assert.equal(await page.getByRole('button',{name:/Transmettre/}).count(),0);
+  await page.locator('.st-review-panel header button').click();
+  await page.locator('.st-review-panel').waitFor({state:'detached'});
+  assert.ok(await pins.nth(1).evaluate(node => document.activeElement === node));
+  await pins.nth(1).click();
+  const header = page.getByRole('button',{name:/Commentaires,/});
+  assert.deepEqual(await header.evaluate(button => {
+    const style = getComputedStyle(button);
+    return [style.boxShadow, style.borderColor === style.color];
+  }),['none',false]);
+  await page.getByRole('button',{name:'Tous les fils'}).click();
+  await page.getByRole('tab',{name:'Ouverts (2)'}).waitFor();
+  await page.locator('.summary').first().hover();
+  await outline.waitFor();
+  await page.mouse.move(0,0);
+  await outline.waitFor({state:'detached'});
+  for (const name of ['Cercler','Rectangle','Texte','Bloc']) {
+    const tool = page.getByRole('button',{name,exact:true});
+    await tool.click();
+    assert.equal(await tool.getAttribute('aria-pressed'),'true');
+    assert.equal(await page.locator('.review-tools [aria-pressed=true]').count(),1);
+    assert.equal(await page.locator('.summary').count(),2);
+  }
+});
+
+test('a concurrent edit preserves the draft and deleting the author’s message keeps the guest reply', async t => {
+  const {page} = await openCommentsProbe(t,{anchor:'aid',lifecycle:'open',selection:true});
+  const mine = polishCommentId;
+  const guest = '33333333-0000-4000-8000-000000000002';
+  const record = (commentId:string, text:string, principal:string, hash:string) => ({
+    kind:'comment-revision', commentId, threadId:polishThreadId, body:{text}, hash, parentCommentId:null,
+    provenance:{registration:{principal,registeredAt:Date.now()}},
+  });
+  let author = record(mine,'Original','camille','first');
+  const reply = record(guest,'Guest reply','guest','reply');
+  let removed = false;
+  await page.route('**/threads/*/comments**', route => route.fulfill({json:{
+    records:removed ? [reply] : [author,reply], nextCursor:null,
+  }}));
+  await page.route('**/'+mine+'/revisions', route => {
+    const {content,expected} = route.request().postDataJSON();
+    assert.equal(expected.revisionHash,author.hash);
+    if (author.hash === 'first') {
+      author = record(mine,'Another edit','camille','second');
+      return route.fulfill({status:409,json:{code:'conflict'}});
+    }
+    author = record(mine,content.body.text,'camille','third');
+    return route.fulfill({json:author});
+  });
+  await page.route('**/'+mine+'/lifecycle', route => {
+    assert.equal(route.request().postDataJSON().action,'tombstone');
+    removed = true;
+    return route.fulfill({json:{hash:'removed'}});
+  });
+  await page.reload();
+  await page.locator('button.st-review-pin').click();
+  const button = (name:string) => page.getByRole('button',{name,exact:true});
+  await button('Modifier le commentaire').click();
+  const box = page.getByRole('textbox',{name:'Modifier le commentaire'});
+  assert.equal(await box.inputValue(),'Original');
+  const save = button('Enregistrer');
+  assert.equal(await save.innerText(),'');
+  assert.equal(await save.locator('svg').count(),1);
+  const hint = page.getByText('Ctrl + Entrée',{exact:true});
+  const center = async (node:typeof save) => node.evaluate(el => {
+    const rect = el.getBoundingClientRect();
+    return rect.y + rect.height / 2;
+  });
+  assert.ok(Math.abs(await center(save)-await center(hint)) < 1);
+  await save.hover();
+  await page.getByRole('tooltip',{name:'Enregistrer'}).waitFor();
+  await box.fill('My edit');
+  await button('Enregistrer').click();
+  await page.getByText(/Ce commentaire a changé entre-temps/).waitFor();
+  assert.equal(await box.inputValue(),'My edit');
+  await box.press('Control+Enter');
+  await page.getByText('My edit',{exact:true}).waitFor();
+  await button('Supprimer le commentaire').click();
+  const height = async (name:string) => (await button(name).boundingBox())!.height;
+  assert.equal(await height('Supprimer'),await height('Résoudre'));
+  assert.equal(await height('Annuler'),await height('Résoudre'));
+  await button('Annuler').click();
+  assert.equal(removed,false);
+  await button('Supprimer le commentaire').click();
+  await button('Supprimer').click();
+  await page.getByText('My edit',{exact:true}).waitFor({state:'detached'});
+  await page.getByText('Guest reply',{exact:true}).waitFor();
+  assert.ok(removed);
+  assert.equal(await button('Supprimer le commentaire').count(),0);
+  assert.equal(await button('Modifier le commentaire').count(),0);
+});
+
+test('reader downloads on desktop and mobile report a stopped export', async t => {
+  const {page} = await openCommentsProbe(t,{anchor:'aid',lifecycle:'open',artifacts:true,pageTitle:'Published page'});
+  await page.route('**/export?*',route => {
+    const format = new URL(route.request().url()).searchParams.get('format');
+    if (format === 'markdown') return route.fulfill({contentType:'text/markdown',body:'after the edit'});
+    assert.equal(format,'json');
+    return route.fulfill({json:{text:'after the edit'}});
+  });
+  await checkReaderDownloads(page,id);
+});
+
+test('shared surface keys preserve the distinct geometry of each annotation', async t => {
+  const points: Point[] = [[0,0],[1,0],[1,1],[0,1]];
+  const shapes = [['heading','Published page','h1'],['paragraph','Intro paragraph','p']].map(([role,text,path]) =>
+    encodePin({kind:'block', context:{version:id,width:1280,height:720,zoom:1,theme:'light'},
+      elements:[{role,text,path,id:'',points,share:1}], container:{path,points}}));
+  const {page} = await openCommentsProbe(t,{anchor:'aid',lifecycle:'open',selection:true,openThreads:2,shapes});
+  const pins = page.locator('button.st-review-pin');
+  await pins.nth(1).waitFor();
+  const top = async (index:number) => (await pins.nth(index).boundingBox())!.y;
+  assert.ok(await top(0) < await top(1));
+  const frame = page.frameLocator('.published-page');
+  for (const [index,text] of ['Published page','Intro paragraph'].entries()) {
+    await pins.nth(index).click();
+    await page.getByRole('heading',{name:'Fil nº '+(index+1)}).waitFor();
+    const outline = await page.locator('.review-marks rect').boundingBox();
+    const block = await frame.getByText(text).boundingBox();
+    assert.ok(block && outline && Math.abs(block.y-outline.y) < 2);
+  }
+});
+
+// Set PAGES_ROLLBACK_ROOT to a built, unmodified apps/pages at sentropic-apps
+// 21fef8969c (#145 + #146). Ordinary runs exercise the same round trip locally.
+test('reader rollback retains both the published block and the detailed drawing', async t => {
+  const previous = process.env.PAGES_ROLLBACK_ROOT;
+  const live = previous ? await import(previous + '/server/comments/validate-d12.ts') : {validateD1Creation};
+  const {page} = await openCommentsProbe(t,{anchor:'aid',lifecycle:'open',selection:true});
+  const annotations: ReturnType<typeof createAnnotationRevision>[] = [];
+  const threads: ReturnType<typeof createThreadStructureRevision>[] = [];
+  const comments: ReturnType<typeof createCommentRevision>[] = [];
+  const ctx = {scope:polishScope, pageId:id, releaseId:id};
+  const reader = {
+    readAnnotationHead:(key:string) => annotations.find(a=>a.annotationId===key) ?? null,
+    readThreadHead:(key:string) => threads.find(a=>a.threadId===key) ?? null,
+  };
+  let rolledBack = false;
+  if (previous) await page.route('**/shell.{js,css}', async route => {
+    if (!rolledBack) return route.fallback();
+    const path = new URL(route.request().url()).pathname;
+    return route.fulfill({body:await readFile(previous+'/dist'+path),
+      contentType:path.endsWith('.js') ? 'text/javascript' : 'text/css'});
+  });
+  await page.route('**/api/comments/**', async route => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname;
+    if (path.endsWith('/context')) return route.fulfill({json:{
+      ...ctx, principal:'camille',canComment:true,lifecycle:true,bodyCodec:BODY_CODEC,attribution:ATTRIBUTION,
+      resource:{scope:polishScope,namespace:'artifacts',kind:'artifact',id},
+    }});
+    if (request.method()==='POST') {
+      const {content,scope} = request.postDataJSON();
+      const kind = path.endsWith('/annotations') ? 'annotation' : path.endsWith('/threads') ? 'thread' : 'comment';
+      for (const validate of [validateD1Creation, live.validateD1Creation]) {
+        await validate(kind,content,ctx,undefined,reader);
+      }
+      const input = {...content,scope,provenance:{...content.provenance,
+        registration:{principal:'camille',registeredAt:Date.now()}}};
+      const record = kind==='annotation' ? createAnnotationRevision(null,input,COMMENTS_CAPACITY)
+        : kind==='thread' ? createThreadStructureRevision(null,input,COMMENTS_CAPACITY)
+        : createCommentRevision(null,input,COMMENTS_CAPACITY);
+      if (record.kind==='annotation-revision') annotations.push(record);
+      if (record.kind==='thread-structure-revision') threads.push(record);
+      if (record.kind==='comment-revision') comments.push(record);
+      return route.fulfill({json:record});
+    }
+    if (path.endsWith('/threads/by-resource')) return route.fulfill({json:{records:[...annotations,...threads],nextCursor:null}});
+    if (path.endsWith('/comments')) return route.fulfill({json:{
+      records:comments.filter(c=>path.endsWith('/'+c.threadId+'/comments')), nextCursor:null,
+    }});
+    return route.fallback();
+  });
+  const frame = page.frameLocator('.published-page');
+  const pins = page.locator('button.st-review-pin');
+  await page.reload();
+  await addFromBar(page);
+  await page.getByRole('button',{name:'Rectangle'}).click();
+  await frame.locator('html > canvas').waitFor();
+  const rect = await frame.getByText('Activity').boundingBox();
+  assert.ok(rect);
+  await page.mouse.move(rect.x+2,rect.y+1);
+  await page.mouse.down();
+  await page.mouse.move(rect.x+rect.width-2,rect.y+rect.height-1,{steps:4});
+  await page.mouse.up();
+  const draft = page.getByRole('dialog').getByRole('textbox');
+  await draft.fill('Before rollback');
+  await draft.press('Control+Enter');
+  await pins.first().waitFor();
+  const original = JSON.stringify(annotations[0]);
+  assert.equal(annotations[0].body.text,'pin');
+  assert.match(annotations[0].visualAnchors[0].shapeId,/^pin:1:/);
+
+  rolledBack = true;
+  await page.reload();
+  await pins.first().click();
+  await page.getByText('Before rollback',{exact:true}).first().waitFor();
+  await page.reload();
+  await pins.first().waitFor();
+  if (previous) await page.getByRole('button',{name:'Ajouter un commentaire'}).click();
+  else await addFromBar(page);
+  await frame.getByText('Intro paragraph').click();
+  await draft.fill('During rollback');
+  await draft.press('Control+Enter');
+  await pins.nth(1).waitFor();
+  assert.equal(annotations[1].body.text,'pin');
+  if (previous) assert.equal(annotations[1].visualAnchors[0].shapeId,'pick');
+
+  rolledBack = false;
+  await page.reload();
+  await pins.nth(1).waitFor();
+  assert.equal(await pins.count(),2);
+  await pins.nth(1).click();
+  await page.getByText('During rollback',{exact:true}).waitFor();
+  await pins.first().click();
+  await page.getByText('Before rollback',{exact:true}).waitFor();
+  await page.locator('.review-marks polygon').waitFor();
+  await page.locator('.anchor summary').click();
+  await page.locator('.anchor canvas').waitFor();
+  assert.equal(JSON.stringify(annotations[0]),original);
+});
+
+test('a drawing that only grazes empty cell padding excludes that cell', async t => {
+  const { page } = await openCommentsProbe(t, { anchor:'aid', lifecycle:'open', selection:true });
+  await page.locator('button.st-review-pin').waitFor();
+  await addFromBar(page);
+  const frame = page.frameLocator('.published-page');
+  const cell = frame.getByText('Activity');
+  await cell.evaluate(node => { (node.nextElementSibling as HTMLElement).style.paddingLeft = '30px'; });
+  await page.getByRole('button',{name:'Rectangle'}).click();
+  await frame.locator('html > canvas').waitFor();
+  const box = await cell.boundingBox();
+  assert.ok(box);
+  await page.mouse.move(box.x+2,box.y+1);
+  await page.mouse.down();
+  await page.mouse.move(box.x+box.width+3,box.y+box.height-1,{steps:6});
+  await page.mouse.up();
+  const draft = page.getByRole('dialog',{name:'Nouveau commentaire'});
+  await draft.locator('summary').click();
+  const checked = draft.locator('input:checked');
+  assert.equal(await checked.count(),1);
+  assert.match(await checked.evaluate(node => node.closest('label')!.innerText),/Desktop \/ Reply/);
+});
+
+test('the reply icon retains a failed draft and posts exactly once on retry', async t => {
+  const { page } = await openCommentsProbe(t, { anchor:'aid', lifecycle:'open', selection:true });
+  await page.addInitScript(() => localStorage.setItem('locale','en'));
+  await page.reload();
+  let attempts = 0;
+  let posted: { threadId: string; body: { text: string } } | undefined;
+  await page.route('**/api/comments/**', async route => {
+    const request = route.request();
+    if (request.method() === 'POST') {
+      if (++attempts === 1) return route.fulfill({status:403,json:{code:'denied'}});
+      posted = request.postDataJSON().content;
+      return route.fulfill({json:{hash:'reply'}});
+    }
+    if (posted && new URL(request.url()).pathname.endsWith('/comments')) {
+      const registration = { principal:'camille',registeredAt:Date.now() };
+      return route.fulfill({json:{records:[
+        {kind:'comment-revision',hash:'ch1',commentId:polishCommentId,threadId:posted.threadId,
+          body:{text:'Great heading'},provenance:{registration:{principal:'another',registeredAt:1}}},
+        {...posted,kind:'comment-revision',hash:'reply',provenance:{registration}},
+      ],nextCursor:null}});
+    }
+    return route.fallback();
+  });
+  await page.locator('button.st-review-pin').click();
+  const field = page.getByLabel('Reply to thread');
+  const send = page.getByRole('button',{name:'Reply',exact:true});
+  await field.fill('Please check on mobile.');
+  await send.click();
+  await page.getByRole('alert').waitFor();
+  assert.equal(await field.inputValue(),'Please check on mobile.');
+  await send.click();
+  await page.getByText('Please check on mobile.').waitFor();
+  assert.equal(posted?.body.text,'Please check on mobile.');
+  assert.equal(attempts,2);
+  assert.equal(await page.locator('.message .mine').count(),1);
+  assert.equal(await field.inputValue(),'');
+  await page.getByRole('button',{name:'All threads'}).click();
+  await page.getByText('1 reply').waitFor();
 });

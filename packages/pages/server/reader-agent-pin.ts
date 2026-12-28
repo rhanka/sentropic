@@ -14,7 +14,8 @@ export function verifyReaderAgent(bytes: Buffer, digest: string): ReaderAgentBuf
 }
 
 /** Reads the agent package once, verifies it against the pin and keeps exactly the verified bytes. */
-export function loadReaderAgent(digest: string) {
+export function loadReaderAgent(digest: string, assets?: string) {
+  if (assets) return verifyReaderAgent(readFileSync(assets + '/agent.js'), digest);
   const source = import.meta.resolve('@sentropic/design-system-review-core/agent');
   return verifyReaderAgent(Buffer.from(readFileSync(new URL(source))), digest);
 }

@@ -21,6 +21,9 @@ export type RemoteFeatureModule = ClusterMeshHonoNamespaceModule & {
 };
 
 export interface RemoteFeatureOptions {
+  readonly active?: () => boolean;
+  readonly beginRequest?: (request: Parameters<RemoteRequestHandler>[0]) => (() => void) | undefined;
+  readonly drain?: AbortSignal;
   readonly enabled: boolean;
   // Runtime generation that owns this feature module when the mesh host
   // does not forward `generationId` in `createRouter`/`createUpgrade`.
@@ -77,6 +80,7 @@ function refuseUpgrade(socket: RemoteMeshUpgradeSocket, status: 403 | 503): void
 function withAuthorityAdmission(
   surface: RemoteMeshUpgradeSurface,
   authority: RemoteSharedAuthority,
+  { drain, active }: RemoteFeatureOptions,
   limits: { readonly maxPendingAdmissions: number; readonly admissionTimeoutMs: number },
 ): RemoteMeshUpgradeSurface {
   let unsettledAdmissions = 0;
@@ -86,6 +90,7 @@ function withAuthorityAdmission(
     async handle(request: RemoteMeshUpgradeRequest, socket: RemoteMeshUpgradeSocket) {
       const raw = socket.socket;
       if (raw.destroyed) return;
+      if (drain?.aborted || active?.() === false) return refuseUpgrade(socket, 503);
       if (surface.preflight && !surface.preflight(request, socket)) return;
       if (unsettledAdmissions >= limits.maxPendingAdmissions) {
         refuseUpgrade(socket, 503);
@@ -102,6 +107,7 @@ function withAuthorityAdmission(
       };
       const timer = setTimeout(cancel, limits.admissionTimeoutMs);
       raw.once('close', cancel);
+      drain?.addEventListener('abort', cancel, { once: true });
       socket.signal?.addEventListener('abort', cancel, { once: true });
       // The reservation is held until the authority work settles, not until the
       // socket is answered: the ports take no cancellation, so a stalled
@@ -121,6 +127,7 @@ function withAuthorityAdmission(
       } finally {
         clearTimeout(timer);
         raw.off('close', cancel);
+        drain?.removeEventListener('abort', cancel);
         socket.signal?.removeEventListener('abort', cancel);
       }
       if (raw.destroyed || cancellation.aborted) {
@@ -196,14 +203,14 @@ export function createRemoteFeatureModule(options: RemoteFeatureOptions): Remote
       // this router enforces (B5, round 2 — no cast).
       const authority = bindAuthority(input);
       handler ??= options.createHandler(input);
-      return createRemoteMeshRouterFromHandler(handler, claims, authority);
+      return createRemoteMeshRouterFromHandler(handler, claims, authority, options.drain, options.active, options.beginRequest);
     },
     createUpgrade: options.createUpgrade
       ? (input) => {
         const authority = bindAuthority(input);
         if (!upgrade) {
           const surface = options.createUpgrade?.(input);
-          upgrade = surface ? withAuthorityAdmission(surface, authority, { maxPendingAdmissions, admissionTimeoutMs }) : undefined;
+          upgrade = surface ? withAuthorityAdmission(surface, authority, options, { maxPendingAdmissions, admissionTimeoutMs }) : undefined;
         }
         return upgrade;
       }

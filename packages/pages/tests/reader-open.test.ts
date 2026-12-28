@@ -187,7 +187,7 @@ test('a page of 120 files opened by two readers at once gets every file through 
       body: JSON.stringify({ pageId: artifactId, email: 'viewer@example.test', role: 'viewer' }),
     });
     assert.equal(share.status, 204, share.body);
-    const expectedHtml = pageHtml.replace('<title>', '<script defer src="/_reader/agent.js"></script><title>');
+    const expectedHtml = pageHtml.replace('<title>', '<script defer src="/_reader/agent.js"></script><script defer src="/_reader/selection.js"></script><title>');
     const readers = [];
     for (const session of [owner, viewer]) readers.push(await readPublishedPage(call, session, artifactId, { grantConsent: true, expectedHtml }));
     const statuses = await Promise.all(readers.flatMap(({ host, grant }) => files.map(async ({ path }) =>

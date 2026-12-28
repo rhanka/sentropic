@@ -1,0 +1,113 @@
+import assert from 'node:assert/strict';
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { registerHooks } from 'node:module';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { readBindings } from './bindings.ts';
+import { parseConfig } from './config.ts';
+
+const example = (tier = 'preproduction') => readFile(new URL('./examples/' + tier + '.json', import.meta.url), 'utf8');
+test('both tier examples enforce their resource ceilings and closed product contracts', async () => {
+  for (const tier of ['preproduction', 'production']) {
+    const raw = await example(tier);
+    const { host, modules: [local, worker] } = parseConfig(raw);
+    assert.deepEqual(host.requests, { cpuMilli: 100, memoryMi: 256 });
+    assert.deepEqual(worker.requests, { cpuMilli: 200, memoryMi: 384 });
+    assert.equal(worker.relay?.socketPath, '/run/instance/slots/site/http.sock');
+    assert.equal(local.relay, undefined);
+    type Budget = { cpuMilli: number; memoryMi: number };
+    type Data = { host: { requests: Budget }; modules: {
+      requests: Budget; limits: Record<string, number>; options: Record<string, string>; bindings: Record<string, string>
+    }[] };
+    const changes: ((config: Data) => void)[] = [
+      config => config.host.requests.memoryMi = 385,
+      config => config.modules[1].requests.cpuMilli = 1001,
+      config => config.modules[1].limits.connections = 97,
+      config => config.modules[1].limits.bufferKiB = 65,
+      config => config.modules[1].options.DATABASE_URL = 'sensitive',
+      config => config.modules[0].options.REMOTE_DB_URL_REF = 'sensitive',
+      config => config.modules[0].options.REMOTE_AUTH_ALLOWED_USER_IDS = 'sensitive',
+      config => config.modules[0].bindings.identity = 'sensitive',
+      config => config.modules[1].options.ADMIN_EMAILS = 'sensitive',
+      config => config.modules[0].bindings.database = '../sensitive',
+      config => Object.assign(config.modules[0], { mode: 'worker', limits: config.modules[1].limits }),
+      config => Object.assign(config.modules[1], { mode: 'local', limits: config.modules[0].limits }),
+    ];
+    for (const mutate of changes) {
+      const data = JSON.parse(raw);
+      mutate(data);
+      assert.throws(() => parseConfig(JSON.stringify(data)), /^Error: invalid (?!.*sensitive)/);
+    }
+  }
+});
+
+test('bindings reject missing, extra and non-file keys without exposing paths or values', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'bindings-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const slot = parseConfig(await example()).modules[0];
+  const dir = join(root, slot.bindings.session);
+  const read = () => readBindings(slot, { session: ['KEY'] }, root);
+  await mkdir(dir);
+  await assert.rejects(read, { message: 'invalid binding file KEY' });
+  await writeFile(join(dir, 'KEY'), 'sensitive');
+  const before = process.env.KEY;
+  assert.equal((await read()).get('KEY'), 'sensitive');
+  assert.equal(process.env.KEY, before);
+  await writeFile(join(dir, 'EXTRA'), 'sensitive');
+  await assert.rejects(read, { message: 'invalid binding file EXTRA' });
+  await mkdir(join(dir, 'DIRECTORY'));
+  await assert.rejects(readBindings(slot, { session: ['KEY', 'EXTRA', 'DIRECTORY'] }, root),
+    { message: 'invalid binding file DIRECTORY' });
+});
+
+test('Kubernetes key symlinks must resolve within the active revision', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'projection-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const slot = parseConfig(await example()).modules[0];
+  const dir = join(root, slot.bindings.session);
+  await mkdir(join(dir, '..2026_revision'), { recursive: true });
+  await writeFile(join(dir, '..2026_revision', 'KEY'), 'example');
+  await symlink('..2026_revision', join(dir, '..data'));
+  await symlink('..data/KEY', join(dir, 'KEY'));
+  assert.equal((await readBindings(slot, { session: ['KEY'] }, root)).get('KEY'), 'example');
+  await symlink('../elsewhere', join(dir, 'OTHER'));
+  await assert.rejects(readBindings(slot, { session: ['KEY', 'OTHER'] }, root), { message: 'invalid binding file OTHER' });
+});
+
+test('each single-product configuration reaches only its own lazy import', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'lazy-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const seen: string[] = [];
+  const hook = registerHooks({
+    resolve(specifier, context, next) {
+      const product = specifier.match(/packages\/(pages|remote)\//);
+      if (!product) return next(specifier, context);
+      seen.push(product[1]);
+      throw Error('selected');
+    }
+  });
+  t.after(() => hook.deregister());
+  for (const use of ['pages', 'remote']) {
+    const data = JSON.parse(await example());
+    data.modules = data.modules.filter((m: { use: string }) => m.use === use);
+    data.migrations = data.migrations.filter((m: { id: string }) => m.id === data.modules[0].id);
+    const [slot] = parseConfig(JSON.stringify(data)).modules;
+    assert.deepEqual(seen, []);
+    if (slot.entry.worker) {
+      const files = {
+        session: ['SESSION_ENCRYPTION_KEY', 'READER_TICKET_HMAC_KEY'],
+        comments: ['COMMENTS_CURSOR_KEY'], admin: ['ADMIN_EMAILS'],
+        database: ['DATABASE_URL', 'PAGES_V0_IMPORT_DIGEST', 'PAGES_V0_IMPORT_COMPLETION_ID'],
+        storage: ['ENDPOINT', 'REGION', 'BUCKET', 'WRITER_ACCESS_KEY', 'WRITER_SECRET_KEY', 'READER_ACCESS_KEY', 'READER_SECRET_KEY'].map(k => 'PAGES_V1_S3_' + k),
+      };
+      for (const [key, names] of Object.entries(files)) {
+        const dir = join(root, slot.bindings[key]);
+        await mkdir(dir);
+        for (const name of names) await writeFile(join(dir, name), 'fixture');
+      }
+      await assert.rejects(slot.entry.worker(slot, root), /selected/);
+    } else await assert.rejects(slot.entry.load(), /selected/);
+    assert.deepEqual(seen.splice(0), [use]);
+  }
+});

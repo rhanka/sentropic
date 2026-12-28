@@ -32,6 +32,13 @@ export async function publish(kind, env = process.env, fetchImpl = fetch) {
   const digest = docker('buildx', 'imagetools', 'inspect', ref).match(/^Digest:\s+(sha256:[a-f0-9]{64})$/m)?.[1];
   if (!digest) throw Error('Missing published manifest digest');
   if (anonymous.digest !== digest) throw Error('Anonymous registry digest differs from published manifest');
+  // Deployments resolve the server by the main commit whose checks qualified it.
+  if (kind === 'api') {
+    const commit = `${env.REGISTRY}/sentropic-api:commit-${receipt.sourceSha}`;
+    docker('tag', receipt.imageId, commit);
+    docker('push', commit);
+    if ((await publicImage(commit, fetchImpl)).digest !== digest) throw Error('Commit alias differs from the tested publication digest');
+  }
   // Promote the very same local/tested artifact; never pull a mutable tag.
   docker('tag', receipt.imageId, `${env.REGISTRY}/sentropic-${kind}:main`);
   docker('push', `${env.REGISTRY}/sentropic-${kind}:main`);

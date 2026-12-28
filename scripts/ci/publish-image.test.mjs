@@ -12,7 +12,7 @@ const manifest = JSON.stringify({ config: { digest: configDigest } });
 const digest = text => `sha256:${createHash('sha256').update(text).digest('hex')}`;
 const root = resolve('.');
 
-async function fixture(run, { collision = false, aliasDrift = false, missing = false, kind = 'ui' } = {}) {
+async function fixture(run, { collision = false, aliasDrift = false, commitDrift = false, missing = false, kind = 'ui' } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'ghcr-publisher-'));
   const cwd = process.cwd(), previousPath = process.env.PATH;
   const ref = `ghcr.io/rhanka/sentropic-${kind}:abcdef`;
@@ -32,7 +32,7 @@ async function fixture(run, { collision = false, aliasDrift = false, missing = f
     const env = { REGISTRY: 'ghcr.io/rhanka', [`${kind.toUpperCase()}_VERSION`]: 'abcdef', GITHUB_SHA: 'source', GITHUB_RUN_ID: '123', GITHUB_RUN_ATTEMPT: '1' };
     const publicFetch = async url => {
       if (url.includes('/token?')) return Response.json({ token: 'anonymous-fixture' });
-      const bytes = aliasDrift && url.endsWith('/main') ? JSON.stringify({ config: { digest: configDigest }, annotations: { drift: '1' } }) : manifest;
+      const bytes = (aliasDrift && url.endsWith('/main')) || (commitDrift && url.endsWith('/commit-source')) ? JSON.stringify({ config: { digest: configDigest }, annotations: { drift: '1' } }) : manifest;
       return new Response(bytes, { headers: { 'docker-content-digest': digest(bytes) } });
     };
     const calls = () => existsSync('calls.jsonl') ? readFileSync('calls.jsonl', 'utf8').trim().split('\n').map(line => JSON.parse(line)) : [];
@@ -62,6 +62,11 @@ test('should refuse a main alias with the same config but different manifest byt
   await assert.rejects(publish('ui', env, publicFetch), /Main alias differs/);
 }, { aliasDrift: true }));
 
+test('should refuse a server commit alias with different manifest bytes before promoting main', async () => fixture(async ({ env, publicFetch, calls }) => {
+  await assert.rejects(publish('api', env, publicFetch), /Commit alias differs/);
+  assert(!calls().some(call => call.at(-1).endsWith(':main')));
+}, { kind: 'api', commitDrift: true }));
+
 test('should refuse a receipt from a different qualification run', async () => fixture(async ({ env, publicFetch }) => {
   await assert.rejects(publish('ui', { ...env, GITHUB_RUN_ID: '124' }, publicFetch), /Stale tested image/);
 }));
@@ -71,7 +76,9 @@ for (const kind of ['api', 'ui', 'e2e']) {
     const result = await publish(kind, env, publicFetch);
     assert.equal(result.configDigest, configDigest);
     assert.deepEqual(calls().filter(call => call[0] === 'push'), [
-      ['push', `ghcr.io/rhanka/sentropic-${kind}:abcdef`], ['push', `ghcr.io/rhanka/sentropic-${kind}:main`],
+      ['push', `ghcr.io/rhanka/sentropic-${kind}:abcdef`],
+      ...(kind === 'api' ? [['push', 'ghcr.io/rhanka/sentropic-api:commit-source']] : []),
+      ['push', `ghcr.io/rhanka/sentropic-${kind}:main`],
     ]);
   }, { kind, missing: true }));
   test(`should refuse an existing ${kind} tag with a different config before any write`, async () => fixture(async ({ env, publicFetch, calls }) => {

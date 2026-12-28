@@ -119,6 +119,10 @@ binding or trust a pin obtained from the profile download itself.
 
 ## Image
 
+CI no longer builds or publishes the Remote or Joint image. Production keeps
+running previously published digests. No new fix for Pages or Remote can be
+published until the generic cluster-mesh image exists.
+
 - Repository: `ghcr.io/rhanka/sentropic-apps-remote`, deployed by digest only.
 - Build base: `ghcr.io/rhanka/base/node-dev:26@sha256:11975b72663ddc26496810c2619c41b4cdd398ec5bade50847f222264242f2dd`.
 - Runtime base: `ghcr.io/rhanka/base/node:26@sha256:5b1f222ce36091f57c82023e7c0b45ecdd24f28c72d40879e4f61c2f169ef5f5`.
@@ -134,14 +138,10 @@ binding or trust a pin obtained from the profile download itself.
 
 ## Preprod release
 
-1. On the green merged commit on `main`, `validate-remote` qualifies one build
-   through the PostgreSQL witness, startup, browser and strict h2a interop,
-   then `publish-remote-image` pushes that exact tested image to
-   `ghcr.io/rhanka/sentropic-apps-remote:<main-sha>` (immutable, anonymously
-   pullable) and verifies its manifest, config and archive digests. Download
-   the `ghcr-remote-publication` artifact (`remote-image.published.json`, which
-   retains `source`, `image`, `digest`, `config`, `client`, `configDigest` and
-   `archiveDigest`) and keep it with the activation record.
+1. For an existing release, retrieve its original publication receipt from the
+   activation record. Verify the manifest, config and archive digests against
+   `digest`, `configDigest` and `archiveDigest`. A green `validate-remote` run
+   now ends with the PostgreSQL checks and produces no release image.
 2. Check out its exact `source`. Export `REMOTE_DIGEST` from the receipt's
    `digest` field, `REMOTE_OWNER_USER_ID` from the IdP and `REMOTE_PINNED_NODE_ID`
    from the enrolled workstation. Check its Ed25519 key against the Secret.

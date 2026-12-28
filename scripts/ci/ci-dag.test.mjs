@@ -12,7 +12,7 @@ const context = { changes: { global: 'true' }, event: 'pull_request', ref: 'refs
 
 test('should keep CI candidate producers and consumers independent of the deployment registry', () => {
   for (const [name, job] of Object.entries(workflow.jobs)) {
-    if (['publish-api-image', 'publish-ui-image', 'publish-remote-image', 'publish-joint-image', 'deploy-preprod'].includes(name)) continue;
+    if (['publish-api-image', 'publish-ui-image', 'deploy-preprod'].includes(name)) continue;
     assert.doesNotMatch(JSON.stringify(job), /secrets\.SCW_SECRET_KEY|DOCKER_PASSWORD|DOCKER_USERNAME/, name);
     for (const step of job.steps ?? []) {
       assert.doesNotMatch(step.run ?? '', /\bpull-(?:api(?:-tool)?|ui|e2e)-image\b|\bdocker\s+pull\b/, name);
@@ -175,7 +175,11 @@ test('should keep every selected scan, matrix member and UI child in the final v
   const expected = workflowExpected(workflow, context);
   const good = expected.filter(row => row.selected).map(row => ({ job: row.job, conclusion: 'success' }));
   assert.equal(evaluateExpected({ expected, executed: good }).ok, true);
-  for (const row of good.filter(row => /security-|typecheck-|build-ui|test-ui|extension|desktop|test-e2e/.test(row.job))) {
+  for (const [id, count] of [['test-api-unit-integration', 27], ['api-static', 4], ['validate-cluster-mesh', 10]]) {
+    assert.equal(good.filter(row => row.job.startsWith(id + ' (')).length, count);
+    for (const join of ['ci-gate', 'ci-capacity-receipts']) assert.ok(workflow.jobs[join].needs.includes(id));
+  }
+  for (const row of good.filter(row => /security-|typecheck-|build-ui|test-ui|extension|desktop|test-e2e|api-static|test-api-unit-integration|validate-cluster-mesh/.test(row.job))) {
     for (const conclusion of ['failure', 'cancelled', 'skipped', 'neutral', '']) {
       const executed = good.map(other => other === row ? { ...row, conclusion } : other);
       assert.equal(evaluateExpected({ expected, executed }).ok, false, `${row.job}: ${conclusion}`);
@@ -216,4 +220,57 @@ test('should publish measured readiness and preserve missing or unexecuted spans
   assert.equal(row.executions[0].admissionSeconds, 4);
   assert.equal(readiness([], { browser: ['artifact'] })[0].readyAt, null);
   assert.equal(readiness([{ ...jobs[0], conclusion: 'failure' }, jobs[1]], { browser: ['artifact'] })[0].readyAt, null);
+});
+
+test('source dispatch matches affected files and rejects incomplete publication or gate evidence', async () => {
+  const { sourceMatrices, sourceOutputs, sourceName, sourceProblems, publicationProblems } = await import('./source-matrices.mjs');
+  const { lanesForFiles } = await import('./ci-affected-set-lanes.mjs');
+  const { reconcileRun } = await import('./ci-expected-results.mjs');
+  for (const [file, count] of [['api/src/index.ts', 22], ['packages/remote/package.json', 31],
+    ['packages/pages/server/router.ts', 25], ['apps/joint/src/main.ts', 31], ['README.md', 0]]) {
+    const changes = await lanesForFiles(process.cwd(), [file]);
+    const selected = workflowExpected(workflow, { ...context, changes })
+      .filter(row => row.selected && /^(api-static|test-api-unit-integration) \(/.test(row.job));
+    const matrices = {};
+    const names = Object.entries(sourceMatrices(changes)).flatMap(([id, include]) => {
+      matrices[sourceOutputs[id]] = { include };
+      changes[sourceOutputs[id]] = JSON.stringify({ include });
+      return include.map(member => sourceName(id, member));
+    });
+    assert.deepEqual(selected.map(row => row.job), names);
+    assert.equal(names.length, count, file);
+    if (count === 22) assert.ok(names.every(name => !/\((pages|remote)/.test(name)));
+    const jobs = names.map(name => ({ name, conclusion: 'success' }));
+    const manifest = { matrices, expected: selected, gateExpected: [{ job: 'changes', selected: true }] };
+    assert.deepEqual(sourceProblems(changes, manifest, jobs), []);
+    if (!count) continue;
+    const needs = { changes: { result: 'success', outputs: changes } };
+    assert.equal(reconcileRun(manifest, { jobs }, needs).ok, true);
+    for (const conclusion of ['failure', 'cancelled'])
+      assert.equal(reconcileRun(manifest, { jobs: [{ name: names[0], conclusion }, ...jobs] }, needs).ok, false);
+    const run = { runId: 900, headSha: 'a'.repeat(40), attempt: '2' };
+    const published = { ...manifest, identity: { runId: '900', headSha: run.headSha, attempt: '1' } };
+    assert.deepEqual(publicationProblems(changes, published, jobs, run), []);
+    for (const identity of [undefined, { ...published.identity, runId: '901' }, { ...published.identity, attempt: '3' },
+      { ...published.identity, headSha: 'b'.repeat(40) }]) assert.ok(publicationProblems(changes, { ...published, identity }, jobs, run).length);
+    assert.ok(publicationProblems(changes, { ...published, matrices: undefined }, jobs, run).length);
+    assert.ok(publicationProblems({}, { ...published, matrices: undefined, expected: [] }, [], run).length);
+    assert.ok(publicationProblems(changes, { ...published, qualification: { mode: 'tested-tree', runId: '900' } }, jobs, run).length);
+    for (const key of Object.values(sourceOutputs)) {
+      for (const output of ['', '{"include":[]}']) {
+        const outputs = { ...changes, [key]: output };
+        assert.ok(sourceProblems(outputs, manifest, jobs).length);
+        assert.equal(reconcileRun(manifest, { jobs }, { changes: { ...needs.changes, outputs } }).ok, false);
+      }
+    }
+    for (const name of names) {
+      const others = jobs.filter(job => job.name !== name);
+      assert.ok(sourceProblems(changes, manifest, others).length);
+      const incomplete = { ...manifest, expected: selected.filter(row => row.job !== name) };
+      assert.equal(reconcileRun(incomplete, { jobs }, needs).ok, false);
+      for (const conclusion of ['failure', 'cancelled', 'skipped', null]) {
+        assert.ok(sourceProblems(changes, manifest, [...others, { name, conclusion }]).length);
+      }
+    }
+  }
 });

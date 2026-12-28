@@ -37,11 +37,11 @@ function staged(tier: string) {
     : [parse(readFileSync(new URL('base/deployment.yaml', k8s), 'utf8')), overlayConfig(tier)];
   const pod = documents.find(({ kind }) => kind === 'Deployment').spec.template.spec;
   const config = appConfig(documents);
-  const items: Item[] = pod.volumes.find(({ name }) => name === 'remote-credentials')
-    .projected.sources.flatMap(({ secret }) => secret.items);
+  const items: Item[] = pod.volumes.find(({ name }: { name: string }) => name === 'remote-credentials')
+    .projected.sources.flatMap(({ secret }: { secret: { items: Item[] } }) => secret.items);
   const env: Record<string, string> = {
     ...config.data,
-    ...Object.fromEntries(pod.containers[0].env.map(({ name, value }) => [name, value])),
+    ...Object.fromEntries(pod.containers[0].env.map(({ name, value }: { name: string; value: string }) => [name, value])),
     // The two values the overlays leave to the platform receipt.
     ...issuedExpiry(),
     REMOTE_UTC_ERROR_BOUND_MS: '100',
@@ -69,7 +69,7 @@ async function compose(env: Record<string, string>, items: Item[]): Promise<stri
   clock.advance(Date.parse(env.REMOTE_V1_EXPIRES_AT) - 86_400_000);
   const config = readMondayServerConfig(env, { readCredential, now: () => clock.now() });
   const runtime = createMondayRemoteRuntime(config, {
-    readCredential, clock, useLiveAuth: true, host: '127.0.0.1', log: () => {},
+    readCredential, useLiveAuth: true, log: () => {},
   });
   await runtime.stop();
   return [...new Set(read)].sort();
