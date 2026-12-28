@@ -27,10 +27,8 @@ interface EnableOptions {
 /** The host passes its explicit store addresses and chosen cluster, never a set of connection overrides. */
 export async function enableRemoteAutoStart({ root, configDir, clusterId, confirm, env }: EnableOptions): Promise<string> {
   if (!defaultIsInteractive() || confirm !== "autostart") throw new LocalRefusal("remote-terminal-required");
-  // Before the switch is saved (SPEC §2.3): an older running agent cannot
-  // read what an automatic resume may write, so nothing is armed.
   const outdated = outdatedAgent({ configDir, env });
-  if (outdated) throw new LocalRefusal(outdatedAgentMessage("on", outdated));
+  if (outdated) throw new Error(outdatedAgentMessage("autostart", outdated));
   const uid = userId();
   const { controlSocket } = localServicePaths(env, uid);
   const choice = { root, configDir, clusterId };
