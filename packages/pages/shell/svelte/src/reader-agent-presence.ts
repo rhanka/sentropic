@@ -4,7 +4,7 @@
  * exports allow `script-src 'unsafe-inline'` without `'self'`), which blocks
  * the injected `/_reader/agent.js`. The frame then loads but the agent never
  * answers the shell handshake, so the shell watches for that silence and
- * reports the page as comment-unavailable instead of failing silently.
+ * offers whole-page comments if no port binds.
  */
 export const READER_AGENT_HANDSHAKE_TIMEOUT_MS = 4_000;
 

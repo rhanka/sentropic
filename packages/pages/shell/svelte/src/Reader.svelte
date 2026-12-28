@@ -70,7 +70,7 @@
   // readers see threads but no composer and no lifecycle buttons (PR #53 M1),
   // and Resolve/Reopen additionally require a mount that admits the lifecycle
   // tail (PR #53 M3).
-  const canWrite = $derived(!!anchorSource && reviewAccess?.canComment === true);
+  const canWrite = $derived(!!layerSource && reviewAccess?.canComment === true);
   let layer = $state<ReturnType<typeof CommentLayer>>();
   let composer = $state<ReturnType<typeof CommentComposer>>();
   let capture = $state<ReturnType<typeof ReviewCapture>>();
@@ -179,7 +179,7 @@
   let refreshing = false;
   let agentMissing = $state(false);
   const agentPresence = createReaderAgentPresence((missing) => { agentMissing = missing; });
-  // Without the agent the threads can still be read; `canWrite` stays on the real source.
+  // A missing agent prevents picking a place, but the shell can still target the document.
   const layerSource = $derived(anchorSource ?? (agentMissing && gate ? createUnattachedSource(gate.releaseId) : null));
   // The panel opens when it can tell: a listing arrived, and its threads have a source to go by.
   const panelReady = $derived(commentsListed && (layerSource !== null || comments.length === 0));
@@ -689,8 +689,11 @@
       commentsFailed = true;
       return;
     }
-    const close = connectReviewFrame(event.currentTarget as HTMLIFrameElement, access, (source) => { anchorSource = source; },
-      { onHandshake: () => agentPresence.noteHandshake() });
+    const close = connectReviewFrame(frame, access, (source) => {
+      anchorSource = source;
+      if (source) agentPresence.noteHandshake();
+      else agentPresence.arm();
+    });
     if (!close) {
       // Frame not yet bindable on this load: threads are not loaded yet.
       // Keep the header on loading; a later load may bind and list.
@@ -877,7 +880,7 @@
       {@const { targetOrigin } = gate}
       {#if agentMissing && gate?.commentsEnabled && !agentBannerDismissed}
         <!-- Neutral copy: from the cross-origin parent a failed frame load and a CSP-blocked agent are indistinguishable. -->
-        <div class="reader-agent-missing"><Notification title={$translate('Les commentaires ne sont pas disponibles sur cette page.', 'Comments are not available on this page.')} dismissible dismissLabel={$translate('Fermer', 'Close')} onDismiss={dismissAgentBanner}>
+        <div class="reader-agent-missing"><Notification title={$translate('La sélection est indisponible sur cette page.', 'Selection is unavailable on this page.')} dismissible dismissLabel={$translate('Fermer', 'Close')} onDismiss={dismissAgentBanner}>
           {#snippet actions()}
             <Button variant="secondary" onclick={reloadPublishedFrame}>{$translate('Recharger', 'Reload')}</Button>
           {/snippet}
@@ -904,10 +907,7 @@
         {/key}
       {/snippet}
       {#if gate.commentsEnabled}
-        {#if commentError && !agentMissing}
-          <!-- While the agent is missing the banner above already says comments
-            are unavailable (and stays authoritative through dismiss): a second
-            in-flow Alert would double the signal and shrink the published page. -->
+        {#if commentError}
           <Alert class="reader-error" tone="error" title={commentError}>
             {#snippet actions()}
               {#if commentErrorSignIn}
@@ -932,7 +932,7 @@
         {@const version = gate.releaseId}
         <ReviewCapture bind:this={capture} frame={publishedFrame} origin={targetOrigin} source={layerSource}
           {comments} author={currentUser} canWrite={canWrite && reviewMode === 'review'} {pageId} post={createComment} {panelOpen} bind:activeId
-          {closePanel} {rememberPin} {startLegacyCapture}>
+          {closePanel} {rememberPin} {startLegacyCapture} pageOnly={agentMissing}>
           {#snippet children(source,overlay)}
             {#snippet reviewedFrame()}
               {@render frame()}
