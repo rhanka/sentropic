@@ -1,7 +1,7 @@
 import {createView,measure,visible} from './measure.js'
 
-const {requestIdleCallback,cancelIdleCallback,setTimeout,clearTimeout} = globalThis
-const now = performance.now.bind(performance)
+import {clearTimeout,now,setTimeout} from './dom.js'
+const {requestIdleCallback,cancelIdleCallback} = globalThis
 
 // Yield even for hidden and non-commentable elements. A loop over thousands
 // of siblings, or a tower of wrappers, must never occupy one callback.

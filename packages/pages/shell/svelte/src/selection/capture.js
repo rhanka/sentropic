@@ -1,6 +1,6 @@
 import { ANCHOR_KEY_PREFIX, MAX_SECTION_KEY_LENGTH, captureBlockAnchor, isSafeSelector } from '@sentropic/design-system-review-core'
 import { draw } from './draw.js'
-import { hitAt, rangeRect, rectOf } from './dom.js'
+import { attach, consume, hitAt, path, prevent, rangeRect, rectOf, setTimeout } from './dom.js'
 import { descriptor, levels, bounds, tableEdge } from './blocks.js'
 import { localView, areaView } from './local.js'
 import { corners, saveShape } from './shapes.js'
@@ -73,7 +73,7 @@ export function capture(options, send, signal, register, indexed) {
     })
   }
   const point = event => [event.clientX, event.clientY]
-  const stop = event => { event.preventDefault(); event.stopImmediatePropagation() }
+  const stop = event => { prevent(event); consume(event) }
   // Only the frame can try a shorter ancestor. Check the unpadded base64url
   // length here and leave the section key codec in the trusted reader.
   function boundedTarget(target) {
@@ -170,7 +170,7 @@ export function capture(options, send, signal, register, indexed) {
     // under user-select:none. Keep the actual hit range for a single tap.
     const quote = word?.toString() || selectedText(document.body)?.quote
     if (!quote) return false
-    signal.addEventListener("abort", () => getSelection().removeAllRanges(), {once:true})
+    attach(signal,"abort", () => getSelection().removeAllRanges(), {once:true})
     const range = word ?? getSelection().getRangeAt(0)
     const box = rangeRect(range)
     const points = corners([[box.left,box.top],[box.right,box.bottom]],'rect')
@@ -184,11 +184,11 @@ export function capture(options, send, signal, register, indexed) {
   for (const frame of frames) {
     const previous = frame.style.pointerEvents, priority = frame.style.getPropertyPriority('pointer-events')
     frame.style.setProperty('pointer-events','none','important')
-    signal.addEventListener('abort',()=>frame.style.setProperty('pointer-events',previous,priority),{once:true})
+    attach(signal,'abort',()=>frame.style.setProperty('pointer-events',previous,priority),{once:true})
   }
   let target, edge, tables = []
   function pointer(event, click) {
-    const start = event.composedPath()[0]
+    const start = path(event)[0]
     const [x,y] = point(event)
     let view
     if (click || target !== start) {
@@ -256,7 +256,7 @@ export function capture(options, send, signal, register, indexed) {
   listen('click', event => {
     stop(event)
     if (drawing) return
-    const node = event.composedPath()[0]
+    const node = path(event)[0]
     const word = words && getSelection().isCollapsed ? selectWord(node,event,words) : undefined
     if (!readText(word) && kind === 'block') {
       if (event.detail) pointer(event,true)

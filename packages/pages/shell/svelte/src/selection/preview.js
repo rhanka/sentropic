@@ -1,6 +1,6 @@
 import {ancestors,boxOf} from './blocks.js'
 import {localWords} from './text.js'
-import {createRange,rangeRect,styleOf} from './dom.js'
+import {createRange,now,rangeRect,styleOf} from './dom.js'
 
 // Paint the local reading surface, with native line breaks, into a bounded PNG.
 // No screen capture, cloned page, external image fetch or network fallback.
@@ -19,9 +19,9 @@ export function preview(view,points,asCanvas=false){
   ctx.scale(scale,scale)
   ctx.translate(-left,-top)
   const range=createRange(doc)
-  const deadline=performance.now()+24
+  const deadline=now()+24
   function paint(node){
-    if(performance.now()>deadline) throw new RangeError('Preview budget')
+    if(now()>deadline) throw new RangeError('Preview budget')
     const box=boxOf(node,view.origin),style=styleOf(node)
     if(box.left+box.width<left || box.left>left+width || box.top+box.height<top || box.top>top+height ||
         style.visibility!=='visible' || style.display==='none') return
@@ -52,7 +52,7 @@ export function preview(view,points,asCanvas=false){
       ctx.textBaseline='middle'
       ctx.fillStyle=style.color
       for(const word of localWords(child,left+width/2+view.origin.left,top+height/2+view.origin.top)){
-        if(performance.now()>deadline) throw new RangeError('Preview budget')
+        if(now()>deadline) throw new RangeError('Preview budget')
         range.setStart(child,word.index)
         range.setEnd(child,word.index+word[0].length)
         const rect=rangeRect(range)

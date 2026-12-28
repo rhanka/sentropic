@@ -53,4 +53,5 @@
   - [x] Separate frame readiness and restored geometry from dense gestures in fixtures/any-page/gestures.ts. Keep the first survey blocked until posting and each gesture limited to 1,800 ms.
   - [x] Joined 4. Replay 46 actual Chromium picks from f94acc539f in artifact-frame.test.ts. Recover all 45 main matches and the merged-cell case. Keep changed text unpinned in any-page-rewrite.test.ts.
   - [x] Joined 5. Skip empty and disconnected siblings individually during tracking and refresh. Verify the surviving marker moves with its paragraph in any-page-rewrite.test.ts.
+  - [x] Joined 1 and 6. Capture the parent, clock, abort controller, event methods and timers at startup. Test parent replacement and touch input with instrumented browser functions in any-page-messages.test.ts.
   - [ ] Pass an independent review of the joined branch.
