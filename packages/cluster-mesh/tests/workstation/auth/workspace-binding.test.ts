@@ -126,7 +126,8 @@ describe("workspace binding store", () => {
 });
 
 describe("local workspace identity", () => {
-  const gitFor = (gitDir: string, commonDir: string, roots = "abc\n"): GitRunner => (args) => {
+  const ROOT = "a".repeat(40);
+  const gitFor = (gitDir: string, commonDir: string, roots = `${ROOT}\n`): GitRunner => (args) => {
     const key = args.join(" ");
     if (key === ROOT_COMMITS_LOG_ARGS.join(" ")) return { status: 0, stdout: roots };
     if (key === "rev-parse --git-dir") return { status: 0, stdout: `${gitDir}\n` };
@@ -135,11 +136,11 @@ describe("local workspace identity", () => {
   };
 
   it("derives the same durable ws: id as track and h2a for a primary and a linked worktree", () => {
-    expect(resolveLocalWorkspaceId("/repo", gitFor(".git", ".git"))).toBe(computeDurableWorkspaceId("abc", ""));
-    expect(resolveLocalWorkspaceId("/repo", gitFor(".git", ".git"))).toMatch(/^ws:edeaaff3/);
+    expect(resolveLocalWorkspaceId("/repo", gitFor(".git", ".git"))).toBe(computeDurableWorkspaceId(ROOT, ""));
+    expect(resolveLocalWorkspaceId("/repo", gitFor(".git", ".git"))).toMatch(/^ws:5a84b797/);
     expect(
       resolveLocalWorkspaceId("/wt", gitFor("/repo/.git/worktrees/my-feature", "/repo/.git")),
-    ).toBe(computeDurableWorkspaceId("abc", "my-feature"));
+    ).toBe(computeDurableWorkspaceId(ROOT, "my-feature"));
   });
 
   it("returns undefined outside a git repository", () => {

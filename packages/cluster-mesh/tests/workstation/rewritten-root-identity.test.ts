@@ -54,8 +54,21 @@ function simpleRepo(name: string, message: ((old: string) => string) | null, con
   if (message) amend(dir, message(head(dir)), 1);
   return dir;
 }
+function sha256Repo(name: string, rewritten: boolean): string {
+  const dir = join(base, name);
+  mkdirSync(dir, { recursive: true });
+  git(dir, ["init", "-q", "-b", "main", "--object-format=sha256"]);
+  commit(dir, "root commit", 0);
+  if (rewritten) amend(dir, `root commit\n\n${trailer(head(dir))}`, 1);
+  return dir;
+}
 const builders: Record<string, (name: string) => string> = {
   "no-line": (n) => simpleRepo(n, null),
+  "sha256-root-no-trailer": (n) => sha256Repo(n, false),
+  "sha256-root-rewritten": (n) => sha256Repo(n, true),
+  "trailer-separators-config": (n) => simpleRepo(n, (o) => `root commit\n\n${trailer(o)}`, (d) => git(d, ["config", "trailer.separators", "="])),
+  "one-valid-one-empty": (n) => simpleRepo(n, (o) => `root commit\n\n${trailer(o)}\nRewritten-From:`),
+  "utf16-log-output-config": (n) => simpleRepo(n, (o) => `root commit\n\n${trailer(o)}`, (d) => git(d, ["config", "i18n.logOutputEncoding", "UTF-16"])),
   "one-rewritten-root": (n) => simpleRepo(n, (o) => `root commit\n\n${trailer(o)}`),
   "body-not-trailer": (n) => simpleRepo(n, (o) => `root commit\n\n${trailer(o)}\n\nClosing prose paragraph without trailer syntax.`),
   "two-trailer-lines": (n) => simpleRepo(n, (o) => `root commit\n\n${trailer(o)}\n${trailer("2".repeat(40))}`),
@@ -127,13 +140,25 @@ describe("parseRootCommits", () => {
     expect(parseRootCommits(`${own}\n`)).toBe(own);
     expect(parseRootCommits(`${own} ${old},${"d".repeat(40)}\n`)).toBe(own);
     expect(parseRootCommits(`${own} ${old},${old}\n`)).toBe(own);
+    expect(parseRootCommits(`${own} ${old},\n`)).toBe(own);
     expect(parseRootCommits(`${own} not-a-commit-id\n`)).toBe(own);
     expect(parseRootCommits(`${own} ${"b".repeat(39)}\n`)).toBe(own);
     expect(parseRootCommits(`${own} ${old.toUpperCase()}\n`)).toBe(own);
+  });
+  it("keeps a 64-hex own id whole and accepts a 40- or 64-hex trailer value", () => {
+    const own64 = "a".repeat(64), old64 = "b".repeat(64);
+    expect(parseRootCommits(`${own64} \n`)).toBe(own64);
+    expect(parseRootCommits(`${own64}\n`)).toBe(own64);
+    expect(parseRootCommits(`${own64} ${old64}\n`)).toBe(old64);
+    expect(parseRootCommits(`${own64} ${old}\n`)).toBe(old);
+    expect(parseRootCommits(`${own} ${old64}\n`)).toBe(old64);
+    expect(parseRootCommits(`${own64} ${"b".repeat(65)}\n`)).toBe(own64);
+    expect(parseRootCommits(`${own64} ${old64.toUpperCase()}\n`)).toBe(own64);
   });
   it("tolerates blank lines and CRLF, and parses empty output to an empty string", () => {
     expect(parseRootCommits(`\r\n${own} ${old}\r\n\r\n`)).toBe(old);
     expect(parseRootCommits("")).toBe("");
     expect(parseRootCommits("  \n")).toBe("");
+    expect(parseRootCommits("not a commit line\n")).toBe("");
   });
 });

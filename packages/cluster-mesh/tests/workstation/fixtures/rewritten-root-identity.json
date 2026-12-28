@@ -2,7 +2,10 @@
   "rule": {
     "command": [
       "git",
+      "-c",
+      "trailer.separators=:",
       "log",
+      "--encoding=UTF-8",
       "--no-show-signature",
       "--no-color",
       "--max-parents=0",
@@ -11,7 +14,7 @@
     ],
     "format": "%H %(trailers:key=Rewritten-From,valueonly,separator=%x2C)",
     "identity": "ws: + sha256hex(effectiveRootCommitIds sorted, deduped, joined with \",\" + \"\\n\" + worktreeName)",
-    "replacement": "exactly one Rewritten-From value of 40 lowercase hex digits replaces the commit own id; anything else keeps the own id; replace first, then dedupe, sort, join"
+    "replacement": "exactly one Rewritten-From value of 40 or 64 lowercase hex digits replaces the commit own id; anything else, an extra empty value included, keeps the own id; replace first, then dedupe, sort, join"
   },
   "scenarios": {
     "no-line": {
@@ -99,6 +102,34 @@
       "expectedWorkspaceId": "ws:b70c2dcaf6db3065c826c22dee747d7c80a4792a962e9f126c2d7e5a4a92911f",
       "rewrittenFrom": "3c6b8973f8b77e01f9575663875a7329aa17fc26"
     },
+    "sha256-root-no-trailer": {
+      "rawLogOutput": "022cdea3b584e43a236611d586495dbe68f875680c0d6891f60c70b0550fd542 \n",
+      "effectiveRoots": [
+        "022cdea3b584e43a236611d586495dbe68f875680c0d6891f60c70b0550fd542"
+      ],
+      "worktreeName": "",
+      "expectedWorkspaceId": "ws:d597284024d8f5e7d8566541c7974867c5d7722c91f68c9fa8fb7ea29a4a2673"
+    },
+    "sha256-root-rewritten": {
+      "rawLogOutput": "a9b31a418c0fe7153f470d5211e363a18e222031bf9dd0eb6e817a9aeed265a1 022cdea3b584e43a236611d586495dbe68f875680c0d6891f60c70b0550fd542\n",
+      "effectiveRoots": [
+        "022cdea3b584e43a236611d586495dbe68f875680c0d6891f60c70b0550fd542"
+      ],
+      "worktreeName": "",
+      "expectedWorkspaceId": "ws:d597284024d8f5e7d8566541c7974867c5d7722c91f68c9fa8fb7ea29a4a2673",
+      "rewrittenFrom": "022cdea3b584e43a236611d586495dbe68f875680c0d6891f60c70b0550fd542",
+      "ownRootCommit": "a9b31a418c0fe7153f470d5211e363a18e222031bf9dd0eb6e817a9aeed265a1"
+    },
+    "trailer-separators-config": {
+      "rawLogOutput": "7c6731fc3b1be0d673e535fe1d22ffb0bb5edc6c 3c6b8973f8b77e01f9575663875a7329aa17fc26\n",
+      "effectiveRoots": [
+        "3c6b8973f8b77e01f9575663875a7329aa17fc26"
+      ],
+      "worktreeName": "",
+      "expectedWorkspaceId": "ws:8547026f3b10faa514e1ebc57a4a30ddf0eaaafd1265f7e5026bb1e1b695189e",
+      "rewrittenFrom": "3c6b8973f8b77e01f9575663875a7329aa17fc26",
+      "ownRootCommit": "7c6731fc3b1be0d673e535fe1d22ffb0bb5edc6c"
+    },
     "show-signature-config": {
       "rawLogOutput": "7c6731fc3b1be0d673e535fe1d22ffb0bb5edc6c 3c6b8973f8b77e01f9575663875a7329aa17fc26\n",
       "effectiveRoots": [
@@ -108,6 +139,28 @@
       "expectedWorkspaceId": "ws:8547026f3b10faa514e1ebc57a4a30ddf0eaaafd1265f7e5026bb1e1b695189e",
       "rewrittenFrom": "3c6b8973f8b77e01f9575663875a7329aa17fc26",
       "rawWithoutNoShowSignature": "7c6731fc3b1be0d673e535fe1d22ffb0bb5edc6c 3c6b8973f8b77e01f9575663875a7329aa17fc26\n"
+    },
+    "one-valid-one-empty": {
+      "rawLogOutput": "9e6a01207905aefb002ab708c2d0c8b8d1f46886 3c6b8973f8b77e01f9575663875a7329aa17fc26,\n",
+      "effectiveRoots": [
+        "9e6a01207905aefb002ab708c2d0c8b8d1f46886"
+      ],
+      "worktreeName": "",
+      "expectedWorkspaceId": "ws:f74058a6ecfd9715012c3af80859aa6c0bd02e61b3c6b80e3a158e685645bbc5",
+      "trailerValues": [
+        "3c6b8973f8b77e01f9575663875a7329aa17fc26",
+        ""
+      ]
+    },
+    "utf16-log-output-config": {
+      "rawLogOutput": "7c6731fc3b1be0d673e535fe1d22ffb0bb5edc6c 3c6b8973f8b77e01f9575663875a7329aa17fc26\n",
+      "effectiveRoots": [
+        "3c6b8973f8b77e01f9575663875a7329aa17fc26"
+      ],
+      "worktreeName": "",
+      "expectedWorkspaceId": "ws:8547026f3b10faa514e1ebc57a4a30ddf0eaaafd1265f7e5026bb1e1b695189e",
+      "rewrittenFrom": "3c6b8973f8b77e01f9575663875a7329aa17fc26",
+      "ownRootCommit": "7c6731fc3b1be0d673e535fe1d22ffb0bb5edc6c"
     }
   }
 }
