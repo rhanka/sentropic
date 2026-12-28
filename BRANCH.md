@@ -18,6 +18,8 @@
   - `packages/remote/scripts/candidate-gate.sh`
   - `packages/remote/tests/interop-gate/cases.ts`
   - `packages/remote/tests/interop-verdict.test.ts`
+  - `packages/remote/src/ui/chat/session.ts`
+  - `packages/remote/tests/chat-composer.test.ts`
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`, `docker-compose*.yml`, `.cursor/rules/**`, `plan/NN-BRANCH_*.md`, `packages/remote/src/**`
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
@@ -25,8 +27,10 @@
 - **Exception process**:
   - [x] BR01-EX1: Merge the requested Pages port including inherited joint image and Remote test changes only. No independent Remote or joint changes. Revert the integration merge to roll back.
   - [x] BR01-EX2: Align only the Pages dependency tree in the root lock so Remote can validate the workspace. Revert the lock update with the Pages dependency change on rollback.
+  - [x] BR01-EX3: The conductor requested a separate fix for stale Send after cancellation. Allow only the Remote session draw order and its composer regression tests. Revert this commit to roll back.
 
 ## Feedback Loop
+- [x] Verify that one frame enables Send after cancellation and blocks it on a new workstation question in chat-composer.test.ts.
 - [x] Use published Svelte components only. Pages is private. No publication.
 
 ## AI Flaky tests
