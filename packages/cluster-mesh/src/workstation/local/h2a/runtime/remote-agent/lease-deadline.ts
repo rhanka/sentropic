@@ -44,6 +44,7 @@ import {
   type QualifiedClockCheck,
   type QualifiedClockSample
 } from "./qualified-clock.js";
+import type { QualifiedClockAnchor } from "./qualified-clock-anchor.js";
 
 /** How often the continuity of the clocks is checked. */
 export const CLOCK_CONTINUITY_TICK_MS = 1_000 as const;
@@ -113,9 +114,8 @@ export interface LeaseDeadlineClockOptions {
   readonly initialAuthority?: TrunkReadyAuthority;
   /**
    * BRIEF r4 §7: the qualified sample the server deadlines were matched to.
-   * Both the UTC upper bound and the projected boot bound are derived from it
-   * ONCE, at the handshake, so a later sample can never move either bound
-   * later — that would be the extension §7 forbids.
+   * Each deadline gets its boot projection once, from the sample available
+   * when the deadline is first seen.
    */
   readonly qualifiedClock?: QualifiedClockSample;
 }
@@ -149,6 +149,8 @@ export interface LeaseDeadlineClock {
   deadlineExpired(deadlineUtcMs: number): boolean;
   /** The most specific refusal for an expired authority, for reporting. */
   checkDeadline(deadlineUtcMs: number): QualifiedClockCheck;
+  /** Refresh the matched anchor and server calibration published for this link. */
+  updatePublishedAuthority(anchor: QualifiedClockAnchor, serverNowMs: number, serverBootMs: number): void;
   /** Apply an authority renewal, or refuse and latch for good (BRIEF §10). */
   renewAuthority(authority: TrunkReadyAuthority, nowMs?: number): AuthorityRenewalResult;
   /** Can the workstation vouch for the clock readings right now? */
@@ -193,6 +195,8 @@ function readSafely(source: ClockSource): number | null {
 export function createLeaseDeadlineClock(options: LeaseDeadlineClockOptions): LeaseDeadlineClock {
   let lastValidEstimate = options.readyServerTimeMs;
   let lastBoot = options.bootWhenAuthWasSentMs;
+  let serverOffset = options.readyServerTimeMs - options.bootWhenAuthWasSentMs;
+  let qualifiedClock = options.qualifiedClock;
   let baseline: { wall: number; mono: number; boot: number } | null = null;
   let invalidReason: string | null = null;
   let jumps = 0;
@@ -205,7 +209,7 @@ export function createLeaseDeadlineClock(options: LeaseDeadlineClockOptions): Le
   // leaves the identity unset and every renewal refuses on identity.
   let initial: TrunkReadyAuthority = (options.initialAuthority ?? ({} as TrunkReadyAuthority));
   // BRIEF §7: the boot projection of each absolute deadline is derived ONCE,
-  // from the anchor sample (`qualifiedClock`). Recomputing it from a later
+  // from the current anchor sample. Recomputing it from a later
   // sample would re-derive a later bound out of the same stale UTC stamp,
   // which is exactly the extension this must refuse. `null` in the map means
   // the anchor could not project that deadline, and the UTC comparison is the
@@ -214,7 +218,7 @@ export function createLeaseDeadlineClock(options: LeaseDeadlineClockOptions): Le
   function bootDeadlineFor(deadlineUtcMs: number): number | null {
     const cached = bootDeadlines.get(deadlineUtcMs);
     if (cached !== undefined) return cached;
-    const anchor = options.qualifiedClock;
+    const anchor = qualifiedClock;
     const projected =
       anchor === undefined ? null : localBootDeadline(anchor, deadlineUtcMs);
     bootDeadlines.set(deadlineUtcMs, projected);
@@ -252,7 +256,7 @@ export function createLeaseDeadlineClock(options: LeaseDeadlineClockOptions): Le
       return lastValidEstimate;
     }
     lastBoot = boot;
-    const estimate = options.readyServerTimeMs + (boot - options.bootWhenAuthWasSentMs);
+    const estimate = boot + serverOffset;
     if (estimate > lastValidEstimate) lastValidEstimate = estimate;
     return lastValidEstimate;
   }
@@ -269,7 +273,7 @@ export function createLeaseDeadlineClock(options: LeaseDeadlineClockOptions): Le
    * refuses. This is called in the same synchronous turn as the PTY dispatch.
    */
   function checkDeadline(deadlineUtcMs: number): QualifiedClockCheck {
-    const anchor = options.qualifiedClock;
+    const anchor = qualifiedClock;
     if (anchor === undefined) return { state: "refused", reason: "clock-unqualified" };
     // The bound was projected from the anchor; the reading judged is the one
     // held NOW. A source that cannot be read is uncertainty, which refuses.
@@ -307,6 +311,13 @@ export function createLeaseDeadlineClock(options: LeaseDeadlineClockOptions): Le
       return null;
     },
     checkDeadline,
+    updatePublishedAuthority(anchor, serverNowMs, serverBootMs): void {
+      qualifiedClock = anchor.sample;
+      // A fresh calibration may tighten the estimate, even across a renewal
+      // between two reads. It cannot buy time on a deadline already in use.
+      serverOffset = Math.max(serverOffset, serverNowMs - serverBootMs);
+      lastBoot = Math.max(lastBoot, serverBootMs);
+    },
     /**
      * With a qualified anchor, both bounds are judged on the sample. Without
      * one, the estimate the clock already holds is the only bound it can
@@ -315,7 +326,7 @@ export function createLeaseDeadlineClock(options: LeaseDeadlineClockOptions): Le
      * as spent.
      */
     deadlineExpired(deadlineUtcMs: number): boolean {
-      if (options.qualifiedClock === undefined) return this.expired(deadlineUtcMs);
+      if (qualifiedClock === undefined) return this.expired(deadlineUtcMs);
       const check = checkDeadline(deadlineUtcMs);
       return check.state !== "valid";
     },

@@ -591,17 +591,19 @@ function runPresenceCritical(root, directory, sessionId, instance, fn, holdsMuta
       if (!holdsMutationLock) return NEED_DUAL_RETRY;
       if (owner.expectedInstance !== 'identity_disabled' && owner.expectedInstance !== resolvedInstance) throw new Error('presence_ownership_mismatch');
       authority.registry.updateIdentity(authority.token, sessionId, resolvedInstance);
+      // This turn changed attachment ownership, so it is not a pure renewal.
+      return fn(false);
     } else if (owner.presenceSessionId !== sessionId || (resolvedInstance && owner.expectedInstance !== resolvedInstance)) {
       throw new Error('presence_ownership_mismatch');
     }
   }
-  return fn();
+  return fn(true);
 }
 
 /** Presence ownership is per target, not merely per process or store root. */
 export function withPresenceMutation(root, sessionId, instance, fn, options = {}) {
   const directory = writerDirectory(root);
-  if (!fs.existsSync(directory)) return fn();
+  if (!fs.existsSync(directory)) return fn(false);
   const dual = presenceNeedsDualLock(root, options);
   const lockOpts = dual
     ? { timeoutMs: options.timeoutMs, nonBlocking: options.nonBlocking, bothLocks: true }
@@ -618,7 +620,7 @@ export function withPresenceMutation(root, sessionId, instance, fn, options = {}
 export async function withPresenceMutationAsync(root, sessionId, instance, fn, options = {}) {
   const directory = writerDirectory(root);
   if (!fs.existsSync(directory)) {
-    const value = fn();
+    const value = fn(false);
     if (value?.then) throw new Error('async_store_critical_section');
     return value;
   }
