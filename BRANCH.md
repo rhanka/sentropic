@@ -38,6 +38,8 @@
 ## Feedback Loop
 - [x] `share-revocation.ts` joins the SPEC S1 file list for one reason only: the `agent-outdated` reason must propagate through `ShareRevocationResult`; impact: one union member; rollback: drop the reason and the service race branch. (S1B: the race branch now stops every share instead of refusing.)
 - [x] `BR1410-EX1`: `.github/workflows/ci.yml` (one page size, 100 to 30) and its guard in `scripts/ci/ci-expected-results.test.mjs`; reason: GitHub answers 502 on the larger page of a re-run and blocked the server image on 28/12; impact: more, smaller reads; rollback: revert the commit.
+- [x] `BR1410-EX2`: `.github/workflows/no-coauthor-trailer.yml` (commit id of the shared check); reason: the h2a history was rewritten, the old id no longer starts the check; the file is byte-identical at both ids; rollback: revert the commit.
+- [x] `BR1410-EX3`: `packages/pages/package.json`, its lock and `tests/comments-dependencies.test.ts`; reason: comment lists answered 503 on preproduction, and cluster-mesh 0.55.9 reads them with a fixed number of statements; impact: no comments migration differs from 0.45.0; rollback: revert the commit.
 
 ## AI Flaky tests
 - [x] No model call in this branch.
