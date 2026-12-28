@@ -1,7 +1,8 @@
-# Feature: Enroll and call Claude directly in llm-mesh
+# Feature: Enroll and call Claude and Mistral Vibe directly with llm-mesh
 
 ## Objective
-- [ ] Enroll a personal Claude account with browser consent and call Anthropic Messages directly through the SDK and CLI probe.
+- [x] Use llm-mesh alone for browser enrollment, encrypted account selection and direct HTTP calls to Anthropic Messages and Mistral Chat Completions. Share the Node SDK and optional probe across providers. No provider CLI is required.
+- [ ] Confirm provider entitlements with live grants. Claude requires a dedicated OAuth application authorized for renewable inference.
 
 ## Scope / Guardrails
 - [x] Use the existing owner-bound authorization, encrypted keyring, acquisition and refresh. No client impersonation, credential extraction, automatic retry, paid API fallback or shared seats.
@@ -27,7 +28,8 @@
 - [x] No dedicated provider grant supplied. Use a real temporary encrypted keyring and fake provider responses for automated qualification.
 - [x] BR77-Q1 (owner, 2026-12-28). Use llm-mesh alone for browser PKCE, token renewal and Messages. Require an authorized application client ID and user:inference. No external binary at any stage.
 - [x] BR77-Q2 (conductor, 2026-12-28). Publish on the compatible 0.38.x line required by llm-gateway, cluster-mesh and the release invariants. Latest 0.38.21 verified through Make.
-- [x] BR77-Q3 (owner, 2026-12-28). Extend the SDK and optional mesh probe to Mistral Vibe using its browser PKCE provider and direct runtime. Remove all external authentication tools and related fixtures.
+- [x] BR77-Q3 (owner, 2026-12-28). Extend the SDK and optional mesh probe to Mistral Vibe using its browser PKCE provider and direct runtime. Keep the historical Claude Code bridge separate.
+- [x] BR77-Q4 (implementation, 2026-12-28). The default local Docker runner denied process termination with `kill EACCES`. Both full suites passed using the existing CI container init process. No test filters, timeout increases or CI changes.
 
 ## AI Flaky tests
 - [x] No flaky allowance. Never increase timeouts.
@@ -59,16 +61,19 @@
   - [x] Share the enrollment, owner-filtered list and minimal probe receipt between the two transports.
   - [x] Exercise enrollment, restart, list, probe, refresh and wrong owner/provider in `tests/node/enroll-cli-claude-code.test.ts`.
   - [x] Exercise Vibe browser login, encrypted restart and HTTP in `tests/node/enroll-cli-mistral-vibe.test.ts`.
-- [ ] **Lot 4 — UAT on pushed revision**
+- [ ] **Lot 4 — Live UAT on pushed revision**
   - [ ] Verify Vibe browser login and direct HTTP after restart with a dedicated grant.
   - [ ] Approve a dedicated authorized account in the browser. Verify that list reports its public id only and that the keyring is encrypted.
   - [ ] Probe that id and issue one streamed SDK request. Verify usage or a sanitized refusal, and no API fallback.
-  - [ ] Check wrong owner, revoked access and cancellation. Confirm Muse, Cloud Code and Vibe regression tests.
+  - [ ] Check wrong owner, revoked access and cancellation.
 - [x] **Lot 5 — Documentation and publication**
   - [x] Bump the package to 0.38.22 with release notes and refresh the two workspace locks via Make.
   - [x] Update the README and Claude seat spec.
   - [x] Keep `tests/decision-public-surface.test.ts` pinned to the new exact package version.
-- [ ] **Lot 6 — Final validation**
-  - [ ] Run `make typecheck-llm-mesh lint-llm-mesh build-llm-mesh test-llm-mesh`. Include `tests/node/mesh-release-invariants.test.ts` and existing account and transport suites.
-  - [ ] Check scope, clean test resources and verify no running branch services.
-  - [ ] Conductor creates the PR, monitors CI and removes BRANCH.md after UAT and CI pass.
+- [ ] **Lot 6 — Automated validation and release**
+  - [x] Pass `make typecheck-llm-mesh lint-llm-mesh build-llm-mesh check-llm-model-equivalences`.
+  - [x] Pass `make cluster-mesh-workspace CM_ACTION=mesh-check CI_PACKAGE_CANDIDATES=` with the CI runner on code revision `1caac62b84` (2,297 tests in 141 files).
+  - [x] Pass `make test-llm-mesh 'ARTIFACTS_RUN=$(CM_RUN)'` (2,297 tests in 141 files), including release invariants, account enrollment and transport coverage for Claude, Vibe, Muse and Cloud Code.
+  - [x] Check scope, clean test resources and verify no running branch services.
+  - [x] Open draft PR #1402.
+  - [ ] Conductor monitors CI and removes BRANCH.md after UAT and CI pass.
