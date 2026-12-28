@@ -8,7 +8,7 @@ export function labelOf(node){
   // innerText on a table or article can flatten megabytes on a pointer event.
   const explicit=node.getAttribute('alt') || node.getAttribute('aria-label') ||
     (node.localName==='iframe' && node.title)
-  const walker=node.ownerDocument?.createTreeWalker(node,5)
+  const walker=node.ownerDocument.createTreeWalker(node,5)
   let text=''
   if(walker) for(let i=0;i<48 && text.length<320;i++){
     const child=walker.nextNode()
@@ -130,101 +130,6 @@ export function roleOf(node,children,root){
   if(!own && !children.length) return
   if(!own && root.children.length===1 && node.parentElement===root) return
   return 'group'
-}
-
-export function snapshot(root){
-  // Bound visible content before measuring boxes. The deadline also covers
-  // checking skipped siblings, even if none of them consume the element cap.
-  const skipped=new WeakSet()
-  const positions=new WeakMap()
-  const deadline=performance.now()+24
-  let nodes=0, elements=0, chars=0, scanned=0, windowed=false
-  function check(){
-    if(performance.now()>deadline) throw new RangeError('Snapshot budget')
-  }
-  function count(node,depth){
-    check()
-    if(node.nodeType===1){
-      if(node.hidden || ['script','style','template','noscript'].includes(node.localName)){
-        skipped.add(node)
-        return
-      }
-      const style=node.ownerDocument?.defaultView?.getComputedStyle(node)
-      if(style && (style.display==='none' || style.visibility!=='visible' || style.contentVisibility==='hidden')){
-        skipped.add(node)
-        return
-      }
-    }
-    if(depth>64 || ++nodes>4000) throw new RangeError('Document budget')
-    if(node.nodeType===1 && ++elements>1000) throw new RangeError('Element budget')
-    chars+=node.nodeType===3 ? node.length : (node.id?.length||0)
-    if(chars>500000) throw new RangeError('Text budget')
-    if(node.shadowRoot) count(node.shadowRoot,depth+1)
-    // A long list can exceed the descriptor budget by many screens. Keep
-    // absolute sibling positions but measure only the rows near the viewport.
-    const height=node.ownerDocument?.defaultView?.innerHeight
-    const longList=node.childElementCount>1000 && height && node.scrollHeight>height*3 && !node.closest('table')
-    if(longList) windowed=true
-    // Count siblings once per snapshot. Even hidden siblings affect nth-of-type.
-    let counts
-    for(let child=node.firstChild;child;child=child.nextSibling){
-      if(child.nodeType===1){
-        counts??=new Map()
-        const index=(counts.get(child.localName)||0)+1
-        counts.set(child.localName,index)
-        positions.set(child,index)
-        if(longList){
-          check()
-          if(++scanned>12000) throw new RangeError('List budget')
-          const rect=child.getBoundingClientRect()
-          if(rect.height && (rect.bottom < -height || rect.top > height*2)){
-            skipped.add(child)
-            continue
-          }
-        }
-      }
-      count(child,depth+1)
-    }
-  }
-  try{
-    count(root,0)
-    const view=measure(root,check,skipped,positions)
-    if(windowed){
-      // A viewport cannot establish global text uniqueness. Mark these
-      // paths as root-relative and require an exact structural match.
-      for(const item of view.items) item.path=':scope > '+item.path
-      view.windowed=true
-    }
-    return view
-  }catch{
-    // A partial view can make a duplicate look unique.
-    return {root,items:[],byNode:new Map(),origin:{left:0,top:0},limited:true}
-  }
-}
-
-function measure(root,check,skipped,positions){
-  const origin=root.getBoundingClientRect()
-  const items=[], byNode=new Map(), tables=new Map()
-  function visit(node){
-    check()
-    if(skipped.has(node)) return
-    const children=node.localName==='slot'?node.assignedElements({flatten:true}):(node.shadowRoot||node).children
-    const role=roleOf(node,children,root)
-    const box=boxOf(node,origin)
-    if(role && box.width && box.height){
-      const item={node,role,box,text:labelOf(node),path:pathOf(root,node,positions),id:node.id}
-      if(role==='table' && node.rows) tables.set(node,tableGrid(node,check))
-      const table=node.closest('table')
-      const cell=tables.get(table)?.get(node)
-      if(cell) item.table={...cell,path:pathOf(root,table,positions)}
-      items.push(item)
-      byNode.set(node,item)
-    }
-    if(role!=='img' && role!=='button') for(const child of children) visit(child)
-  }
-  for(const child of (root.shadowRoot||root).children) visit(child)
-  check()
-  return {root,items,byNode,origin}
 }
 
 // A caret can snap to a nearby line even in empty padding. Check the

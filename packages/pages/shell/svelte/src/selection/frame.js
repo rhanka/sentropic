@@ -110,7 +110,7 @@ window.addEventListener('message', function bind(event) {
     handlers = Object.create(null)
     controller.signal.addEventListener('abort',()=>{handlers=undefined},{once:true})
     capture(data, message=>send({...message,serial:data.serial}),controller.signal,
-      (type,fn)=>{handlers[type]=fn})
+      (type,fn)=>{handlers[type]=fn},()=>index)
   }
   const mutations = new MutationObserver(records => {
     if (root !== document.documentElement || body !== document.body) {

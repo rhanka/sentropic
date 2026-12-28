@@ -1,6 +1,6 @@
 import { captureBlockAnchor, encodeAnchor } from '@sentropic/design-system-review-core'
 import { draw } from './draw.js'
-import { descriptor, snapshot, levels, bounds, tableEdge } from './blocks.js'
+import { descriptor, levels, bounds, tableEdge } from './blocks.js'
 import { localView, areaView } from './local.js'
 import { corners, saveShape } from './shapes.js'
 import { preview } from './preview.js'
@@ -55,7 +55,7 @@ function hoverRef(item) {
   return ref
 }
 
-export function capture(options, send, signal, listen) {
+export function capture(options, send, signal, listen, indexed) {
   const {kind, version, theme, locale} = options
   const drawing = kind === 'rect' || kind === 'lasso'
   const context = () => ({version,theme,width:innerWidth,height:innerHeight,zoom:devicePixelRatio * (visualViewport?.scale || 1)})
@@ -191,16 +191,20 @@ export function capture(options, send, signal, listen) {
     if (event.key === 'Enter' && readText()) return stop(event)
     if (!['ArrowUp','ArrowDown','Enter'].includes(event.key)) return
     stop(event)
-    const view = snapshot(document.body)
-    if (!view.items.length) return send({type:view.limited?'limited':'invalid'})
+    const view = indexed()
     const step = event.key === 'ArrowUp' ? -1 : 1
-    if (event.altKey && hover) { depth -= step; outline(view,hover); return }
-    if (event.key === 'Enter') return pickBlock(view, hover || view.items[0].node)
+    if (event.altKey && hover?.isConnected) { depth -= step; outline(localView(hover),hover); return }
+    if (event.key === 'Enter') {
+      const node = hover?.isConnected ? hover : view?.items[0]?.node ?? document.body.firstElementChild
+      if (node) pickBlock(localView(node),node)
+      return
+    }
+    if (!view?.items.length) return
     keyboard = (keyboard + step + view.items.length) % view.items.length
     const item = view.items[keyboard]
     target = edge = undefined
     item.node.scrollIntoView({block:'nearest'})
-    outline(snapshot(document.body),item.node)
+    outline(localView(item.node),item.node)
   })
   listen('click', event => {
     stop(event)

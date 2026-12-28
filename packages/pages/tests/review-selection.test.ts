@@ -4,7 +4,6 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { parseSelection } from '../shell/svelte/src/selection/port.ts';
 import { collectCandidates } from '../shell/svelte/src/selection/match.ts';
-import { snapshot } from '../shell/svelte/src/selection/blocks.js';
 import { geometrySource, locate } from '../shell/svelte/src/selection/geometry.ts';
 import type { CommentLayerFrameSource, FrameSourceGeometry } from '@sentropic/design-system-svelte';
 import type { SelectionPort } from '../shell/svelte/src/selection/port.ts';
@@ -196,46 +195,21 @@ test('opening a drawing beyond the watch budget reveals it without increasing th
   }
 });
 
-test('snapshot paths count hidden siblings without walking backwards for each paragraph', () => {
+test('idle survey paths count hidden siblings without walking backwards for each paragraph', async () => {
+  const {walk} = await import(new URL('../shell/svelte/src/selection/survey.js',import.meta.url).href);
   const root = {getBoundingClientRect:()=>box};
+  const ownerDocument = {createTreeWalker:()=>({nextNode:()=>null}),defaultView:{getComputedStyle:()=>({visibility:'visible'})}};
   const children = ['p','div','p','p'].map((localName,index)=>({
-    nodeType:1, localName, parentElement:root, parentNode:root, hidden:index<2,
+    nodeType:1, localName, parentElement:root, parentNode:root, hidden:index<2,ownerDocument,
     children:[], getBoundingClientRect:()=>box, getAttribute:()=>null, closest:()=>null, innerText:'Paragraph',
     get previousElementSibling(): never { throw new Error('Repeated sibling scan'); },
   }));
   children.forEach((child,i)=>Object.assign(child,{nextSibling:children[i+1]}));
   Object.assign(root,{children,firstChild:children[0]});
-  const view = snapshot(root as unknown as Element);
-  assert.deepEqual(view.items.map(item=>(item as {path:string}).path),['p:nth-of-type(2)','p:nth-of-type(3)']);
-});
-
-test('large or deep documents yield no partial snapshot and perform no layout', () => {
-  let layouts = 0;
-  const measure = () => { layouts++; return box; };
-  const child = () => ({ nodeType:1, getBoundingClientRect:measure });
-  for (const [edge, count] of [['firstChild', 66], ['nextSibling', 1001]] as const) {
-    const root = child();
-    let node = { ...child() };
-    Object.assign(root, { firstChild:node });
-    for (let i = 0; i < count; i++) {
-      const next = child();
-      Object.assign(node, { [edge]:next });
-      node = next;
-    }
-    const view = snapshot(root as unknown as Element);
-    assert.equal(view.limited, true);
-    assert.deepEqual(view.items, []);
-    assert.equal(layouts, 0);
-  }
-});
-
-test('hidden nodes and script or style text do not exhaust a visible snapshot', () => {
-  const text = {nodeType:3,length:600000};
-  for (const extra of [{hidden:true},{localName:'script'},{localName:'style'}]) {
-    const child = {nodeType:1,firstChild:text,...extra};
-    const root = {nodeType:1,firstChild:child,children:[child],getBoundingClientRect:()=>box};
-    assert.equal(snapshot(root as unknown as Element).limited,undefined);
-  }
+  const items: {path:string}[] = [];
+  const view = {root,origin:box,positions:new WeakMap(),items,byNode:new Map()};
+  assert.equal([...walk(view)].length,4);
+  assert.deepEqual(items.map(item=>item.path),['p:nth-of-type(2)','p:nth-of-type(3)']);
 });
 
 test('word measurement is bounded across the stroke even if the clock stalls', t => {
