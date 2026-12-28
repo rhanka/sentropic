@@ -15,6 +15,7 @@
 - [x] Restore selection under author styles, open shadow trees and embedded surfaces. Keep the existing resource budgets.
 - [x] Rerun desktop and phone cases with the final selection digest.
 - [x] Exercise forged events and stale ports in the browser and tests/review-selection.test.ts.
+- [x] Compare author CSS, fetch and worker policy violations with a working no-meta control in tests/any-page-messages.test.ts.
 - [x] Verify long-page projection and reopening from the list using tests/any-page.test.ts.
 - [ ] Verify the selection pin, type checks, regression suites, captures and server handoff.
 
