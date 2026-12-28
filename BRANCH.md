@@ -22,7 +22,6 @@
   - [x] `.cursor/rules/**`
 - [x] **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
   - [x] `BR-COMMENTS-EX1`: `packages/remote/deploy/k8s/db/**`, `deploy/k8s/base/70-pgbackup-cronjob.yaml`, `deploy/k8s/README.md`; reason: owner request 28/12, nightly backups move to 04:00 and 03:45 Toronto time; impact: schedule and its text only, names stay in UTC and retention counts files; rollback: revert the commit.
-  - [x] `BR-COMMENTS-EX2`: `apps/instance/examples/preproduction.json`, `apps/instance/products.test.ts`; reason: owner request 28/12, open the file upload page on preproduction; impact: preproduction only, production unchanged; rollback: remove the option.
 
 ## Feedback Loop
 - [x] A tap on Publish could keep the text without a send or a warning.
