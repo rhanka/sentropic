@@ -4,7 +4,7 @@ import {corners} from './shapes.js'
 
 const capturePointer = method(Element,'setPointerCapture')
 
-export function draw(kind,listen,point,stop,send,signal,pickArea) {
+export function draw(kind,listen,point,stop,send,signal,pickArea,indexed) {
   const surface = document.createElement('canvas')
   surface.width = innerWidth
   surface.height = innerHeight
@@ -56,7 +56,7 @@ export function draw(kind,listen,point,stop,send,signal,pickArea) {
     surface.style.setProperty('pointer-events','none','important')
     try {
       // Word measurements also need the caret under the stroke.
-      const view = areaView(points)
+      const view = areaView(points,indexed())
       await pickArea(view,map(points,([x,y])=>[x-view.origin.left,y-view.origin.top]))
     } finally {
       surface.style.setProperty('pointer-events','auto','important')

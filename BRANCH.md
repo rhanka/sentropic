@@ -73,6 +73,7 @@
   - [x] Replay the six grouped columns across 127–129 siblings. Compare the parent table path even when a stable ID shortens the cell path. Verify 999–1,001 matching paths.
   - [x] Verify 293 original picks, including all 280 positions resolved by main. Pass 672 tests across 77 Pages files, Svelte check and 23 dense checks at each speed. The served selection tool is 12,080 bytes Brotli, up 355 bytes from 899a22c360.
   - [x] Skip invalid references before assigning survey indices and when measuring deferred items. Recover six lost pins among fourteen f94acc539f cases with unrelated neighbours in artifact-frame.test.ts.
+  - [x] Use the survey grid or complete the same span calculation on a committed pick. Match the original headers, post and reload 25 selections across row 33, cell 129, merged rows and columns, row headers and a tall header in any-page-dense.test.ts.
   - [ ] Pass an independent review of the joined branch.
 
 ## Follow-up

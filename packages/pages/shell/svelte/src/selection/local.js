@@ -4,8 +4,10 @@ import {createView,measure,visible} from './measure.js'
 
 // Input never waits for the background index. Keep this view local to the
 // gesture. In particular it cannot establish uniqueness for a saved pin.
-export function localView(start,x,y,frames=[]){
+export function localView(start,index,x,y,frames=[],hover=false){
   const view=createView(document.body)
+  if(index?.root===view.root) view.indexed=index.tables
+  view.hover=hover
   view.visit=visitBudget()
   const seen=new Set()
   function add(node){
@@ -55,8 +57,8 @@ export function localView(start,x,y,frames=[]){
   return view
 }
 
-export function areaView(points,range){
-  const view=localView(range?.startContainer)
+export function areaView(points,index,range){
+  const view=localView(range?.startContainer,index)
   if(range && range.startContainer===range.endContainer && view.items.length) return view
   if(range) view.add(range.endContainer)
   const xs=map(points,p=>p[0]), ys=map(points,p=>p[1])
