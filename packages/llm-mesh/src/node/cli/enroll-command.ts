@@ -6,6 +6,7 @@
 
 import { EncryptedFileKeyring } from '../keyring/encrypted-file-keyring.js';
 import { runCloudCodeEnroll } from './enroll-cloud-code.js';
+import { runClaudeConsole } from './enroll-claude-console.js';
 import {
   defaultWriters,
   EXIT_CODES,
@@ -53,11 +54,12 @@ export const runEnroll = async (
   if (args.provider === 'cloud-code') {
     return runCloudCodeEnroll(args, deps);
   }
+  if (args.provider === 'claude-console') return runClaudeConsole(args, deps);
   if (args.fromAgy || args.credentialStdin || args.oauthPaste || args.createAccount) {
     return fail(writers, EXIT_CODES.usage, '--from-agy, --credential-stdin, --oauth-paste, and --create-account are only supported with --provider cloud-code');
   }
   if (args.provider !== 'muse-code' && args.provider !== 'codex') {
-    return fail(writers, EXIT_CODES.usage, `unknown provider '${args.provider}'; expected 'muse-code', 'codex', or 'cloud-code'`);
+    return fail(writers, EXIT_CODES.usage, 'expected --provider muse-code, codex, cloud-code or claude-console');
   }
   if (!args.keyringDir) return fail(writers, EXIT_CODES.usage, 'missing --keyring-dir <dir>');
   if (!args.ownerScope) return fail(writers, EXIT_CODES.usage, 'missing --owner-scope <ref>');

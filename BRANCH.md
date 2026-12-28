@@ -44,7 +44,7 @@
 - [ ] **Lot 1 — Enrollment**
   - [x] Delegate browser login and renewable credential custody to ant with bounded execution and private output.
   - [x] Bind the selected workspace and owner to an isolated profile with encrypted persistence.
-  - [ ] Expose library enrollment and the CLI with a redacted receipt.
+  - [x] Expose library enrollment and the CLI with a redacted receipt.
   - [ ] Cover enrollment and refusals in `tests/node/enroll-cli-claude-code.test.ts`. Retain `tests/enrollment/claude-code.test.ts` and `tests/service/local-account-transport-service-claude.test.ts`.
 - [ ] **Lot 2 — Direct SDK**
   - [ ] Project validated Claude access and canonical requests onto the Messages API.
