@@ -4,12 +4,12 @@ import {
   type ClaudeOrder, type ClaudeRefusal, type ClaudeState, type ClaudeToken,
 } from '../../trunk/claude-change.js';
 import { detectCliQuestion } from '../terminal/cli-question.js';
-import { completeClaudeFrame, maxWarning, parsePanel, type Panel, type ModelPanel, type EffortPanel } from '../terminal/claude-picker.js';
+import { completeClaudeFrame, maxWarning, parsePanel, withoutEffortAnimation, type Panel, type ModelPanel, type EffortPanel } from '../terminal/claude-picker.js';
 import { detectHostModal, paneHasBlockingActivity } from '../terminal/modal-detectors.js';
 import { activeRows, plainRow, type ScreenFrame } from '../terminal/screen-shadow.js';
 import type { Root } from './adapters/contract.js';
 import { qualify } from './claude-profile.js';
-import { pickerContext, pickerRow, type Line, type PickerCommand, type PickerRow } from './claude-record.js';
+import { pickerAccounting, pickerContext, pickerLastPrompt, pickerRow, type Line, type PickerCommand, type PickerRow } from './claude-record.js';
 import { sameClaudeSource, type ClaudeSession, type ClaudeSessionOptions } from './claude-session.js';
 import { lastBoundary, withFile, type FileIdentity } from './transcript-file.js';
 
@@ -34,7 +34,7 @@ export interface ChangeWalk {
   port: GuardedClaudePort;
   now(): number;
   endsAt?: number;
-  valid(cleanup: boolean): Promise<GuardReason | null>;
+  valid(cleanup: boolean, ownedDialog: boolean): Promise<GuardReason | null>;
   proof: PickerProof;
   allowed: readonly ClaudeName[];
   revision?: Measurement;
@@ -59,6 +59,7 @@ export class PickerProof {
   #result?: PickerRow & { stdout: string };
   #caveat?: { parent: string; prompt: string };
   #snapshot?: string;
+  #lastPrompt = false;
   #invalid = false;
   constructor(readonly file: FileIdentity, readonly sid: string, readonly cwd: string) {}
 
@@ -75,7 +76,7 @@ export class PickerProof {
     this.#key = Infinity;
     this.#command = this.#result = undefined;
     this.#caveat = this.#snapshot = undefined;
-    this.#invalid = false;
+    this.#lastPrompt = this.#invalid = false;
   }
   mark(offset: number) {
     if (offset < this.#start) fail('stale');
@@ -86,6 +87,11 @@ export class PickerProof {
     if (line.start < this.#start || this.#invalid) return;
     const row = pickerRow(line, this.sid, this.cwd);
     if (!row) {
+      if (pickerAccounting(line, this.sid)) return;
+      if (this.#result && !this.#lastPrompt && pickerLastPrompt(line, this.sid, this.#result.uuid)) {
+        this.#lastPrompt = true;
+        return;
+      }
       const context = !this.#command && pickerContext(line, this.sid, this.cwd);
       if (context && 'snapshot' in context && context.snapshot && !this.#snapshot && !this.#caveat) {
         this.#snapshot = context.snapshot;
@@ -129,7 +135,7 @@ export async function runClaudeChange(walk: ChangeWalk): Promise<ChangeOutcome> 
   let limit = stop - 2_000;
   let cleanup = false;
   let owned: Panel | undefined;
-  let pending: { after: number; accepts: (panel: Panel) => boolean; modelDecision: boolean } | undefined;
+  let pending: { after: number; accepts: (panel: Panel) => boolean; modelDecision: boolean; dialog: boolean } | undefined;
   let geometry: Pick<ScreenFrame, 'cols' | 'rows'> | undefined;
   let pasted: string | undefined;
   let wrote = false;
@@ -148,17 +154,17 @@ export async function runClaudeChange(walk: ChangeWalk): Promise<ChangeOutcome> 
       })]);
     } finally { clearTimeout(timer); }
   };
-  const check = async () => {
-    const reason = await within(() => walk.valid(cleanup));
+  const check = async (ownedDialog = false) => {
+    const reason = await within(() => walk.valid(cleanup, ownedDialog));
     if (reason) fail(reason);
   };
   const wait = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
-  const stable = async (after: number, accepts: (panel: Panel) => boolean): Promise<Read> => {
+  const stable = async (after: number, accepts: (panel: Panel) => boolean, animatedFrame?: ScreenFrame): Promise<Read> => {
     const until = Math.min(limit, now() + 1000);
     let prior: Read | undefined;
     let unknownLayout = false;
     while (now() < until) {
-      await check();
+      await check(pending?.dialog ?? (!!owned && owned.kind !== 'composer'));
       const shot = await within(port.snapshot, until);
       unknownLayout = false;
       if (shot && shot.latestSeq > after && completeClaudeFrame(shot.frame, shot.latestSeq)) {
@@ -169,10 +175,16 @@ export async function runClaudeChange(walk: ChangeWalk): Promise<ChangeOutcome> 
           const block = composerActivity(shot.frame);
           if (block) return fail(block);
         }
+        const focus = panel?.kind === 'effort' ? panel.focus : -1;
+        const animated = focus === 3 || focus === 4;
+        if (animatedFrame && (!animated ||
+            !same(withoutEffortAnimation(shot.frame, focus), animatedFrame))) return fail('stale');
         unknownLayout = panel === null;
         if (panel && accepts(panel)) {
           const next = { seq: shot.latestSeq, panel, frame: shot.frame };
-          if (prior?.seq === next.seq && same(prior.frame, next.frame)) {
+          const animation = prior && prior.seq <= next.seq && animated && same(prior.panel, panel) &&
+            same(withoutEffortAnimation(prior.frame, focus), withoutEffortAnimation(next.frame, focus));
+          if (animation || prior?.seq === next.seq && same(prior.frame, next.frame)) {
             geometry ??= { cols, rows };
             return next;
           }
@@ -185,18 +197,26 @@ export async function runClaudeChange(walk: ChangeWalk): Promise<ChangeOutcome> 
   };
   const key = async (read: Read, data: ClaudeKey, accepts: (panel: Panel) => boolean,
     before?: () => Promise<void>, delay = 0) => {
-    await check();
-    if (before) await within(before);
-    await check();
-    unknown = true;
-    lastKeyAt = now();
-    const outcome = await within(() => port.writeIfSeq(read.seq, data));
-    if (outcome !== 'written' && outcome !== 'stale-screen' && outcome !== 'stale-epoch') return fail('stale');
-    unknown = false;
-    if (outcome === 'stale-epoch') return fail('control-lost');
-    if (outcome === 'stale-screen') return fail('stale');
+    const focus = read.panel.kind === 'effort' ? read.panel.focus : -1;
+    const animatedFrame = focus === 3 || focus === 4 ? withoutEffortAnimation(read.frame, focus) : undefined;
+    for (let attempt = 0; ; attempt++) {
+      const dialog = read.panel.kind !== 'composer';
+      await check(dialog);
+      if (before) await within(before);
+      await check(dialog);
+      unknown = true;
+      lastKeyAt = now();
+      const outcome = await within(() => port.writeIfSeq(read.seq, data));
+      if (outcome !== 'written' && outcome !== 'stale-screen' && outcome !== 'stale-epoch') return fail('stale');
+      unknown = false;
+      if (outcome === 'written') break;
+      if (outcome === 'stale-epoch') return fail('control-lost');
+      if (!animatedFrame || attempt === 2) return fail('stale');
+      read = await stable(read.seq, panel => same(panel, read.panel), animatedFrame);
+    }
     wrote = true;
-    pending = { after: read.seq, accepts, modelDecision: data === 's' && read.panel.kind === 'model' };
+    pending = { after: read.seq, accepts, modelDecision: data === 's' && read.panel.kind === 'model',
+      dialog: read.panel.kind !== 'composer' || data === '\r' };
     if (data === '/model' || data === '/effort') pasted = data;
     if (data === 's' || data === '\r' && read.panel.kind === 'confirm') saved = true;
     // Until a full redraw is proved, only the exact input already owned can be unwound.
@@ -426,13 +446,16 @@ export class ClaudeChange {
     return sent;
   }
 
-  async #check(cleanup = false, alive = () => true): Promise<Block | Off | null> {
+  async #check(cleanup = false, alive = () => true, ownedDialog = false): Promise<Block | Off | null> {
     const { source, root, env } = this.binding;
     const fresh = await this.binding.lookup();
     if (!alive()) return 'unsafe-screen';
     if (!fresh || !sameClaudeSource(fresh, source)) return 'layout';
-    if (fresh.waitingFor || fresh.status === 'waiting') return 'card';
-    if (!cleanup && fresh.status !== 'idle') return 'busy';
+    // Claude labels its own picker and reread confirmation as dialogs.
+    // Allow that metadata only while waiting for or acting on an owned panel.
+    const picker = ownedDialog && fresh.status === 'waiting' && fresh.waitingFor === 'dialog open';
+    if (!picker && (fresh.waitingFor || fresh.status === 'waiting')) return 'card';
+    if (!cleanup && !picker && fresh.status !== 'idle') return 'busy';
     const state = cleanup && !this.binding.current() ? null : await this.binding.check(cleanup);
     if (state) return state;
     if (!root) return 'layout';
@@ -543,10 +566,10 @@ export class ClaudeChange {
           },
           proof, endsAt, now: () => performance.now(), allowed: this.#evidence.allowed,
           target, revision: target ? prior?.measured : undefined,
-          valid: async cleanup => {
+          valid: async (cleanup, ownedDialog) => {
             const reason = valid(cleanup);
             if (reason) return reason;
-            const fresh = await this.#check(cleanup, alive);
+            const fresh = await this.#check(cleanup, alive, ownedDialog);
             if (fresh) return fresh;
             return valid(cleanup);
           },
