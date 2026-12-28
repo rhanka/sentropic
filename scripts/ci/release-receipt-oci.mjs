@@ -29,7 +29,7 @@ export async function main(argv, env = process.env, fetchImpl = fetch, pushArtif
         headSha: argValue('--qualification-head-sha') || null,
         tree: argValue('--qualification-tree') || null,
       },
-      publications: Object.fromEntries(['api', 'ui', 'e2e', 'remote'].flatMap((kind) => {
+      publications: Object.fromEntries(['api', 'ui', 'e2e'].flatMap((kind) => {
         const file = argValue(`--${kind}-published`);
         return file ? [[kind, JSON.parse(readFileSync(file, 'utf8'))]] : [];
       })),
@@ -67,7 +67,7 @@ export async function main(argv, env = process.env, fetchImpl = fetch, pushArtif
     console.log(`release-receipt-tag: published ${pushed.ref} (manifest ${pushed.manifestDigest})`);
     return { status: 'published', ref: pushed.ref, digest: pushed.manifestDigest };
   }
-  throw Error('Usage: release-receipt-oci.mjs build --sha <sha> --run-id <id> --attempt <n> --verdict <file> [--api-published F] [--ui-published F] [--e2e-published F] [--remote-published F] --api-tool-image REF --api-tool-digest D [--out F]\n       release-receipt-oci.mjs push --sha <sha> [--repo rhanka/sentropic-release-receipts] [--file release-receipt.json] [--workdir DIR]');
+  throw Error('Usage: release-receipt-oci.mjs build --sha <sha> --run-id <id> --attempt <n> --verdict <file> [--api-published F] [--ui-published F] [--e2e-published F] --api-tool-image REF --api-tool-digest D [--out F]\n       release-receipt-oci.mjs push --sha <sha> [--repo rhanka/sentropic-release-receipts] [--file release-receipt.json] [--workdir DIR]');
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

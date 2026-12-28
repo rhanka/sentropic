@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
@@ -13,7 +13,7 @@ const repository = process.env.REMOTE_REPOSITORY_ROOT;
 assert.ok(repository, 'REMOTE_REPOSITORY_ROOT must name the mounted repository checkout');
 
 type Step = { name?: string; run?: string; uses?: string; if?: string; 'continue-on-error'?: unknown };
-type Job = { steps?: Step[]; needs?: string[]; if?: string; env?: Record<string, string>; permissions?: Record<string, string>; 'continue-on-error'?: unknown };
+type Job = { steps?: Step[]; needs?: string[]; if?: string; permissions?: Record<string, string>; 'timeout-minutes'?: number; 'continue-on-error'?: unknown };
 const workflow = parse(readFileSync(join(repository, '.github/workflows/ci.yml'), 'utf8')) as {
   on?: { pull_request?: { branches?: string[] } }; jobs?: Record<string, Job>;
 };
@@ -23,10 +23,7 @@ test('the repository ci.yml parses and runs the Remote package gates', () => {
   assert.ok(workflow.jobs['validate-remote'], 'ci.yml must define the validate-remote job');
 });
 
-// The three topologies, the deployment contracts, the database witness and the
-// candidate gates all run on the checkout of the same job: one combined head,
-// and one image built once, then exercised by each candidate gate.
-test('the Remote job runs every gate, the candidate ones on a single build', () => {
+test('the Remote job requires all three installation topologies, deployment contracts and database checks', () => {
   const job = workflow.jobs!['validate-remote'];
   const prefix = 'make -f packages/remote/Makefile ';
   const makes = (job.steps ?? []).filter((step) => step.run?.includes('packages/remote/Makefile'));
@@ -38,8 +35,7 @@ test('the Remote job runs every gate, the candidate ones on a single build', () 
   const targets = makes.flatMap((step) => step.run!.slice(prefix.length).split(' ').filter((word) => !word.includes('=')));
   assert.deepEqual(targets, [
     'typecheck-remote', 'lint-remote', 'build-remote', 'test-remote', 'test-remote-workspace', 'test-remote-packed',
-    'test-remote-manifests', 'test-remote-pipeline', 'test-remote-db',
-    'build-remote-image', 'test-remote-image', 'test-remote-browser', 'test-remote-interop',
+    'test-remote-manifests', 'test-remote-pipeline', 'test-remote-db', 'test-remote-login',
   ]);
   assert.ok(workflow.jobs!['ci-gate'].needs?.includes('validate-remote'), 'the merge gate requires the Remote job');
 });
@@ -51,30 +47,31 @@ test('a pull request against main or the mesh branch runs the workflow', () => {
   for (const base of ['main', 'feat/remote-r1-mesh']) assert.ok(branches.includes(base), base);
 });
 
-test('Remote publication runs only on main pushes after single-image qualification', () => {
-  const publish = workflow.jobs!['publish-remote-image'];
-  assert.ok(publish, 'ci.yml must define the publish-remote-image job');
-  assert.deepEqual(publish.needs, ['changes', 'validate-remote']);
-  assert.equal(publish.permissions?.contents, 'read');
-  assert.equal(publish.permissions?.packages, 'write');
-  assert.match(publish.if ?? '', /github\.event_name == 'push'/);
-  assert.match(publish.if ?? '', /github\.ref == 'refs\/heads\/main'/);
-  assert.equal(publish.env?.REMOTE_IMAGE_NAME, 'sentropic-apps-remote');
-  assert.equal(publish['continue-on-error'], undefined);
-  for (const step of publish.steps ?? []) {
-    assert.equal(step.if, undefined);
-    assert.equal(step['continue-on-error'], undefined);
-    if (step.uses) assert.match(step.uses, /@[a-f0-9]{40}$/);
+test('Pages runs the joint code checks without the image-dependent Remote suite', () => {
+  const pages = workflow.jobs!['validate-pages'];
+  assert.equal(pages['timeout-minutes'], 20);
+  const commands = (pages.steps ?? []).flatMap((step) => step.run ? [step.run] : []);
+  assert.ok(commands.includes('make typecheck-pages lint-pages test-pages ENV=test-ci-pages'));
+  assert.ok(commands.includes('make -f packages/pages/Makefile test-pages-db ENV=test-ci-pages'));
+  const joint = commands.find((cmd) => cmd.includes('make -f apps/joint/Makefile typecheck-joint lint-joint test-joint '));
+  assert.ok(joint);
+  assert.ok(joint.includes("SCOPE='$(filter-out apps/joint/tests/remote-real.test.ts,$(wildcard apps/joint/tests/*.test.ts apps/joint/tests/*.spec.ts))'"));
+  assert.ok(joint.trimEnd().endsWith(' ENV=test-ci-joint'));
+});
+
+test('CI gates both products without building, transporting or publishing their images', () => {
+  const jobs = workflow.jobs!;
+  assert.equal(existsSync(join(repository, '.github/workflows/remote-candidate.yml')), false);
+  assert.doesNotMatch(JSON.stringify(jobs), /validate-joint|(?:remote|joint)-image|IMAGE_KIND=remote|ghcr-(?:remote|joint)-publication/);
+  for (const name of ['validate-pages', 'validate-remote']) {
+    const job = jobs[name];
+    assert.deepEqual(job.permissions, { contents: 'read' });
+    assert.equal(job['continue-on-error'], undefined);
+    for (const step of job.steps ?? []) {
+      assert.equal(step.if, undefined);
+      assert.equal(step['continue-on-error'], undefined);
+      if (step.uses) assert.match(step.uses, /@[a-f0-9]{40}$/);
+    }
+    for (const gate of ['ci-gate', 'ci-capacity-receipts']) assert.ok(jobs[gate].needs?.includes(name), gate);
   }
-  const commands = (publish.steps ?? []).flatMap((step) => step.run ? [step.run] : []);
-  const loadIndex = commands.findIndex((cmd) => cmd.includes('make ci-load-image IMAGE_KIND=remote '));
-  const interopIndex = commands.findIndex((cmd) =>
-    cmd.includes('make -f packages/remote/Makefile test-remote-interop ')
-    && cmd.includes('REMOTE_IMAGE=sentropic-remote:test-ci-remote'),
-  );
-  const publishIndex = commands.findIndex((cmd) => cmd.includes('node scripts/ci/publish-remote-image.mjs'));
-  assert.ok(loadIndex >= 0, 'publish job must load the tested Remote image artifact');
-  assert.ok(interopIndex > loadIndex, 'publish job must run interop on the loaded image');
-  assert.ok(publishIndex > interopIndex, 'publish job must run interop before publishing');
-  assert.ok(!commands.some((cmd) => /build-remote-image|docker build/.test(cmd)), 'publish job must never rebuild');
 });
