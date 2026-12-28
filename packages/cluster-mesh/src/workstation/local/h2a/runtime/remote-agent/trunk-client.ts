@@ -1,3 +1,4 @@
+import { isClaudeFrame } from "../../../../../trunk/claude-change.js";
 /**
  * LH-07 outbound trunk client.
  *
@@ -267,7 +268,7 @@ export interface TrunkTerminalConsumer {
   onCredit?(ch: number, available: CreditAvailability): void;
   onRecord?(ch: number, record: TrunkTerminalRecord): void;
   /** The site asks for the conversation of an open channel, or grants more credit. */
-  onConversationWatch?(ch: number, record: TrunkConversationRecord): void;
+  onConversationWatch?(ch: number, record: TrunkConversationRecord, changeAllowed?: boolean): void;
   /** Stop readers synchronously and report when their file operations finish. */
   stopConversations?(): Promise<void>;
   releaseAllLeases?(budgetMs: number): Promise<unknown>;
@@ -309,7 +310,7 @@ export interface TrunkContractProvider {
   readonly maxTermOutRawBytes?: number;
   readonly maxRecordBytes?: number;
   encodeFrame(record: TrunkRecord | Record<string, unknown>): Uint8Array;
-  decodeFrame(frame: Uint8Array | string): { readonly ok: true; readonly record: TrunkRecord; readonly encodedBodyBytes: number } | { readonly ok: false; readonly code: string };
+  decodeFrame(frame: Uint8Array | string): { readonly ok: true; readonly record: TrunkRecord; readonly encodedBodyBytes: number } | { readonly ok: false; readonly code: string; readonly discardedSequence?: number };
   canonicalAuthBytes(payload: TrunkAuthPayload): Uint8Array;
   canonicalInstanceBindBytes(payload: TrunkInstanceBindPayload): Uint8Array;
   canonicalStateRecordBytes(record: unknown): Uint8Array;
@@ -1655,6 +1656,11 @@ export class TrunkClient {
 
     const decoded = this.#opts.contract.decodeFrame(frame);
     if (!decoded.ok) {
+      if (conn.phase === "ready" && decoded.code === "invalid-claude-frame" &&
+          decoded.discardedSequence === conn.expectedInboundSeq) {
+        conn.expectedInboundSeq += 1;
+        return;
+      }
       this.#closeProtocolError(conn, decoded.code);
       return;
     }
@@ -1751,6 +1757,14 @@ export class TrunkClient {
     if (rec.t === "sx.permission" && conn.phase === "ready") {
       if (rec.ch >= 2 && conn.activeChannels.has(rec.ch) && !conn.catalogueInvalid && !conn.queryWait) {
         this.#opts.terminalConsumer?.onConversationWatch?.(rec.ch, rec);
+      }
+      return;
+    }
+
+    if (rec.t === "x-sx-claude") {
+      if (conn.phase === "ready" && !conn.queryWait && !conn.catalogueInvalid &&
+          conn.activeChannels.has(rec.ch) && isClaudeFrame(rec, "site-to-station")) {
+        this.#opts.terminalConsumer?.onConversationWatch?.(rec.ch, rec, !this.#pairing?.stepUpRequired);
       }
       return;
     }
