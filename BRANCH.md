@@ -1,7 +1,7 @@
 # Test: Pages under its production limits
 
 ## Objective
-- [ ] Prove that Pages starts and serves in the shared server image with the limits of the production release.
+- [x] Prove that Pages starts and serves in the shared server image with the limits of the production release.
 
 ## Scope / Guardrails
 - [x] Read the limits from the production configuration. Change no product code.
@@ -31,6 +31,6 @@
 - [x] No screen changes.
 
 ## Plan / Todo (lot-based)
-- [ ] **Lot 1 — Limits test**
+- [x] **Lot 1 — Limits test**
   - [x] Publish two 64 MiB archives while 16 readers download slowly and one visitor reads a page.
-  - [ ] Pass on the built image.
+  - [x] Pass on the built image: start 1.1 s, peak 405 of 576 MiB for Pages and 56 of 256 MiB for Remote, no restart.
