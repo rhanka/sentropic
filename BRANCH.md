@@ -9,7 +9,8 @@
 - [ ] Exercise the real reader at 1440 and 390 in tests/any-page.test.ts with all four gestures, validated writes and reload.
 - [ ] Check browser behavior with the reader scripts first, preserving the author's CSP. Record baseline and final results.
 - [x] Verify missing-agent UI, stored page target and retained threads in tests/artifact-frame.test.ts.
-- [ ] Prove validated root creation and replacement of the original block in tests/any-page-fallback.test.ts.
+- [x] Prove validated root creation and replacement of the original block in tests/any-page-fallback.test.ts.
+- [ ] Restore selection under author styles, open shadow trees and embedded surfaces. Keep the existing resource budgets.
 - [ ] Exercise forged events and stale ports in the browser and tests/review-selection.test.ts.
 - [ ] Verify the selection pin, type checks, regression suites, captures and server handoff.
 
