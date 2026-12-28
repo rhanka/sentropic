@@ -226,9 +226,9 @@ export function descriptor({id,role,text,path,table}){
   return {id,role,text,path,table}
 }
 
-export function resolveItem(view,saved){
+export function matcher(saved){
   const structural=structuralPath(saved.path)
-  const matches=view.items.filter(item=>{
+  return item=>{
     if(saved.role!=='column' && item.role!==saved.role) return false
     if(item.path.startsWith(':scope > ') || saved.path.startsWith(':scope > ')){
       if(item.path!==structural || item.id!==saved.id) return false
@@ -254,7 +254,11 @@ export function resolveItem(view,saved){
     }
     if(!saved.text && saved.role==='img') return !item.text && item.path===saved.path
     return !!saved.text
-  })
+  }
+}
+
+export function resolveItem(view,saved){
+  const matches=view.items.filter(matcher(saved))
   if(matches.length!==1) return
   // The shell has the same snapshot without DOM nodes. Derive the column
   // extent from the captured table box just as levels() does in the frame.

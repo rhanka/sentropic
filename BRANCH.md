@@ -61,6 +61,7 @@
   - [x] Replay the 83 large composite labels, 24 cell and header gestures, and six path boundaries captured at f94acc539f. The first replay at 899a22c360 lost 87 markers.
   - [x] Exercise both tiers, body cells and columns around 32 rows and 128 cells, 254–257 cells for each drawing gesture, and every supported path length above 740.
   - [x] Share compaction between candidate collection and final matching. Recover all 28 old paths at lengths 741 through 768 while preserving structural checks.
+  - [x] Prioritize paths and semantic matches across every batch. Keep duplicate evidence after 256 cells and in 5,000-row tables. Check the late candidates in review-selection.test.ts.
   - [ ] Pass an independent review of the joined branch.
 
 ## Follow-up
