@@ -115,13 +115,17 @@ async function readMaskedPair(stream: ProcessReadStream, deadlineMs: number): Pr
   const wasRaw = Boolean(tty.isRaw);
   if (!tty.setRawMode) throw new AgyTokenReadError('cannot disable terminal echo');
   return new Promise((resolve, reject) => {
+    const pasteStart = '\x1b[200~';
+    const pasteEnd = '\x1b[201~';
     let value = '';
     const fail = () => finish(false);
-    const data = (chunk: Buffer) => {
-      for (const byte of chunk) {
-        if (byte === 10 || byte === 13) return finish(true);
+    const data = (chunk: Buffer | string) => {
+      for (const byte of typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : chunk) {
+        if (byte === 10 || byte === 13) {
+          if (!value.trimStart().startsWith(pasteStart) || value.trimEnd().endsWith(pasteEnd)) return finish(true);
+        }
         if (byte === 8 || byte === 127) { value = value.slice(0, -1); continue; }
-        if (byte < 33 || byte > 126 || value.length >= MAX_PASTE_BYTES) return fail();
+        if ((byte < 32 && ![9, 10, 13, 27].includes(byte)) || byte > 126 || value.length >= MAX_PASTE_BYTES) return fail();
         value += String.fromCharCode(byte);
       }
     };
@@ -132,7 +136,11 @@ async function readMaskedPair(stream: ProcessReadStream, deadlineMs: number): Pr
       tty.off('error', fail);
       tty.pause();
       try { tty.setRawMode(wasRaw); } catch { ok = false; }
-      if (ok) resolve(value);
+      // Accept only a single, complete bracketed paste. Reject any other escape sequences.
+      const line = value.trim();
+      const pair = line.startsWith(pasteStart) && line.endsWith(pasteEnd)
+        ? line.slice(pasteStart.length, -pasteEnd.length).trim() : line;
+      if (ok && !pair.includes('\x1b')) resolve(pair);
       else reject(new AgyTokenReadError('cancelled or invalid authorization code'));
     };
     tty.setRawMode(true);

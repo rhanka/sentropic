@@ -171,7 +171,7 @@ export const usageText = (): string =>
     'llm-mesh-enroll <enroll|list|probe> --provider <claude-code|mistral-vibe>',
     '  --owner-scope <ref> --keyring-dir <dir> --keyring-key-env <NAME>',
     '  probe requires --account <id> [--model <model>] [--effort low]',
-    '  Claude enrollment and probe require SENTROPIC_CLAUDE_OAUTH_CLIENT_ID for an authorized app.',
+    '  All Claude commands require SENTROPIC_CLAUDE_OAUTH_CLIENT_ID for an authorized app.',
     'llm-mesh-enroll list --keyring-dir <dir> [--keyring-key-env <NAME>]',
     'llm-mesh-enroll probe --provider muse-code --keyring-dir <dir>',
     '  --account <id> --model muse-wonder-1.0 --effort low --keyring-key-env <NAME>',
