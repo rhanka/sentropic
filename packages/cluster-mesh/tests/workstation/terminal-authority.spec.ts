@@ -204,11 +204,16 @@ it('rechecks channels before the link cuts itself when serving stops', async () 
   const box = createRemoteAgentSandbox();
   vi.stubGlobal('fetch', () => Promise.reject(new Error('offline')));
   try {
-    const { client, advance } = await rollingLink({
+    const { client, advance, renew } = await rollingLink({
       terminalConsumer: { onOpen() {}, closeWithdrawnChannels }
     }, 120_000, box);
     await tick();
     disableRemoteControlServing(box.root, epoch);
+    // The fixture endpoint is legacy /trunk, so no PairingRenewal retry exists
+    // (trunk-client only creates one for /trunk/v1); the site's next
+    // authority.renew is the running-link path that rechecks serving
+    // (#qualifyClock -> #renewalEnabled -> disabled cut).
+    renew(9800);
     advance(2_500);
     await tick();
     advance(2_500);
