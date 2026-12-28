@@ -19,3 +19,4 @@ export * from './link.js';
 // does not make the public surface ambiguous (TS2308).
 export { TRUNK_TERM_IN_MAX_RAW_BYTES } from './wire.js';
 export * from './terminal.js';
+export * from './claude-change.js';
