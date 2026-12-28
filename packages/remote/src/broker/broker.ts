@@ -1,7 +1,8 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { isSxRecord } from '#cluster-mesh/trunk';
+import { isClaudeFrame, isSxRecord } from '#cluster-mesh/trunk';
 import { isRemoteDecision } from '../chat/decisions.ts';
-import type { ChatCommand } from './protocol.ts';
+import type { ClaudeDoubt } from '#cluster-mesh/trunk';
+import type { ChatCommand, ClaudeCommand } from './protocol.ts';
 import type { BrokerAudit } from '../audit/broker.ts';
 import {
   challengeTtlMs,
@@ -303,13 +304,13 @@ export interface ChatMutation {
   readonly epoch: number;
   /** The broker sets the controller epoch and the end of the grant of an answer itself. */
   readonly payload: Omit<Extract<ChatCommand, { t: 'sx.input' }>, 'ch' | 'sid'>
-    | Omit<Extract<ChatCommand, { t: 'sx.permission' }>, 'ch' | 'sid' | 'epoch' | 'grantExpiresAtMs'>;
+    | Omit<Extract<ChatCommand, { t: 'sx.permission' }>, 'ch' | 'sid' | 'epoch' | 'grantExpiresAtMs'> | ClaudeCommand;
   readonly byteCount: number;
   /** The opaque handle of the card an answer is for. The audit keeps only its SHA-256. */
   readonly approvalId?: string;
   /** Re-read live source, consent, capability and request binding synchronously. */
   current(): boolean;
-  dispatch(ch: number, finish: ChatOutcome): () => void;
+  dispatch(ch: number, finish: ChatOutcome, release?: () => void): (reason?: ClaudeDoubt) => void;
 }
 
 interface Mapping {
@@ -389,6 +390,8 @@ interface Channel {
   resume?: Pick<Resume, 'epoch' | 'lastAckedInSeq'>;
   sync?: Sync;
   inputChain?: Promise<void>;
+  chatEffects?: number;
+  busyChange?: { lost?: (reason: ClaudeDoubt) => void };
 }
 
 function sameScope(left: BrowserSession | CatalogueAttachment, right: BrowserSession | CatalogueAttachment): boolean {
@@ -779,6 +782,11 @@ export class RemoteBroker {
     // A page told away reads no grant: a request asked on this link ends now. Its `asking` stays,
     // so that a grant that comes meanwhile goes back (`#granted`). Leases are kept.
     for (const channel of link.channels.values()) {
+      if (channel.mapping?.link === link) {
+        const watch = channel.mapping.chat?.watch;
+        channel.busyChange?.lost?.('lost-link');
+        watch?.loseClaude();
+      }
       const attempt = channel.attempt;
       if (attempt?.asked && channel.mapping?.link === link) this.#answered(channel, attempt, 'refused-held', 'link-quiet');
     }
@@ -1574,6 +1582,17 @@ export class RemoteBroker {
     if (this.#mutateDecision(channel.browser, channel, 1).ok) return channel.lease.epoch;
   }
 
+  chatClaudeControl(view: ChatView): 'busy' | 'queued' | 'not-controller' | null {
+    const channel = this.#browsers.get(view.connectionId)?.channels.get(view.ch);
+    if (!channel?.lease || !this.#chatLive(channel, view)) return 'not-controller';
+    if (channel.busyChange || channel.chatEffects || channel.sync || channel.attempt) return 'busy';
+    if (channel.lease.sentThrough !== channel.lease.outcomeThrough) return 'queued';
+    const now = this.#clock.now();
+    return this.chatControllerEpoch(view) === undefined ||
+      Math.min(channel.lease.leaseExpiresAtMs, channel.browser.controlGrant?.expiresAtMs ?? 0) - now < 15_000
+      ? 'not-controller' : null;
+  }
+
   /** Called once on bootstrap. Only the authenticated projection supplies a checkpoint. */
   watchChat(view: ChatView, sink: ChatSink, checkpoint?: ChatCheckpoint): boolean {
     const channel = this.#browsers.get(view.connectionId)?.channels.get(view.ch);
@@ -1584,7 +1603,17 @@ export class RemoteBroker {
     const watch = new ChatWatch(mapping.ch, channel.sid, sink,
       () => this.#chatLive(channel, view), frame => this.#sendTrunk(mapping.link, frame), checkpoint);
     mapping.chat.watch = watch;
-    return watch.start(this.#clock, this.#chatDiscoveryMs);
+    if (!watch.start(this.#clock, this.#chatDiscoveryMs)) return false;
+    return !watch.closed;
+  }
+
+  queryClaude(view: ChatView, invalidate = false): boolean {
+    const mapping = this.#browsers.get(view.connectionId)?.channels.get(view.ch)?.mapping;
+    if (mapping?.chat?.view !== view) return false;
+    const watch = mapping.chat.watch;
+    if (invalidate) watch?.invalidateClaude();
+    else if (!mapping.link.quiet) return watch?.query() ?? false;
+    return false;
   }
 
   #chatLive(channel: Channel, view: ChatView): boolean {
@@ -1837,6 +1866,15 @@ export class RemoteBroker {
   }
 
   #fromTrunk(link: Link, record: TrunkRecord, encodedBytes?: number): void {
+    if (record.t === 'x-sx-claude') {
+      if (link.quiet) return;
+      const mapping = link.channels.get(record.ch)?.mapping;
+      if (mapping?.link === link && mapping.ch === record.ch && mapping.opened &&
+          isClaudeFrame(record, 'station-to-site') && encodedBytes === recordLength(record)) {
+        mapping.chat?.watch?.claude(record);
+      }
+      return;
+    }
     if (record.t === 'x-sx-summary') {
       if (!link.watching || link.quiet || typeof record.sid !== 'string' ||
           (encodedBytes !== undefined && (!ordinal(encodedBytes, 1) || encodedBytes > CATALOGUE_RECORD_MAX_BYTES))) return;
@@ -1901,6 +1939,9 @@ export class RemoteBroker {
     }
     const mapping = channel.mapping;
     if (mapping?.link !== link || mapping.ch !== record.ch) return;
+    if (record.t === 'err' && record.code === 'change-busy' && mapping.opened) {
+      return this.#operationError(channel.browser, channel.ch, 'change-busy');
+    }
     // The workstation refuses one operation, not the terminal: its channel stays open.
     if (record.t === 'err' && mapping.opened && (record.code === 'not-controller' || record.code === 'lease-expired')) {
       const sync = channel.sync;
@@ -2221,7 +2262,7 @@ export class RemoteBroker {
     }
     const holder = this.#controller(channel);
     // One request at a time for a terminal, until the workstation has answered it (M5).
-    if ((holder && !this.#leftBehind(holder, channel)) || [...channel.node.channels].some((peer) =>
+    if ((holder && (holder.busyChange || !this.#leftBehind(holder, channel))) || [...channel.node.channels].some((peer) =>
       sameTerminal(peer, record) && (peer.attempt !== undefined || peer.mapping?.asking !== undefined))) {
       this.#refuseControl(channel, 'refused-held');
       return;
@@ -2715,6 +2756,7 @@ export class RemoteBroker {
     const frame = { ...record, generation, incarnation, ch: channel.ch };
     if ('syncEnded' in frame) delete frame.syncEnded;
     this.#sendChannel(channel, frame);
+    channel.mapping?.chat?.watch?.controlChanged();
     this.#pruneBrowser(channel.browser);
   }
 
@@ -2727,10 +2769,13 @@ export class RemoteBroker {
     const fence = this.#authorizationFence;
     const audit = this.#auditGate;
     const { epoch, payload } = command;
-    const operation = payload.t === 'sx.input' ? 'sx-input' : 'sx-permission';
+    const change = payload.t === 'x-sx-claude';
+    const operation = change ? 'sx-claude' : payload.t === 'sx.input' ? 'sx-input' : 'sx-permission';
     if (!audit || !this.#stepUpGate || !audit.isHealthy()) return 503;
     if (!ordinal(command.byteCount, 1) || command.byteCount > 8192) return 413;
     if (!browser || !channel || !mapping || !grant || !lease || lease.epoch !== epoch) return 403;
+    if (channel.busyChange || (change && (channel.chatEffects || channel.attempt || mapping.asking ||
+        lease.sentThrough !== lease.outcomeThrough))) return 409;
     // The first step never carries words (spec 7.6). Neither the handle nor anything else leaves.
     if (payload.t === 'sx.permission' && (!isRemoteDecision(payload.decision) || 'words' in payload ||
         payload.answers?.some(answer => answer.words !== undefined))) return 409;
@@ -2738,12 +2783,15 @@ export class RemoteBroker {
     // the workstation takes it only from a positive epoch before that time.
     const frame = payload.t === 'sx.permission'
       ? { ...payload, epoch, grantExpiresAtMs: Math.min(grant.expiresAtMs, lease.leaseExpiresAtMs), ch: mapping.ch, sid: view.sid }
-      : { ...payload, ch: mapping.ch, sid: view.sid };
-    if (!isSxRecord({ ...frame, v: 1, s: Number.MAX_SAFE_INTEGER })) return 409;
+      : payload.t === 'x-sx-claude'
+        ? { ...payload, epoch, grantExpiresAtMs: grant.expiresAtMs, ch: mapping.ch, sid: view.sid }
+        : { ...payload, ch: mapping.ch, sid: view.sid };
+    const checked = { ...frame, v: 1, s: Number.MAX_SAFE_INTEGER };
+    if (!(change ? isClaudeFrame(checked, 'site-to-station') : isSxRecord(checked))) return 409;
     // The whole record, escapes included, with the largest channel and hop sequence.
     const byteCount = payload.t === 'sx.permission'
       ? Math.max(command.byteCount, recordLength({ ...frame, ch: Number.MAX_SAFE_INTEGER, v: 1, s: Number.MAX_SAFE_INTEGER }))
-      : command.byteCount;
+      : change ? recordLength(checked) : command.byteCount;
     if (byteCount > 8192) return 413;
 
     const allowed = () =>
@@ -2751,13 +2799,29 @@ export class RemoteBroker {
       channel.mapping === mapping && channel.lease === lease && !channel.sync && !channel.parked &&
       lease.graceAt === undefined && lease.idleAt > this.#clock.now() && browser.controlGrant === grant &&
       this.#authorizationFence === fence && audit.isHealthy() &&
-      this.#mutateDecision(browser, channel, byteCount).ok && command.current();
+      this.#mutateDecision(browser, channel, byteCount).ok && command.current() &&
+      (!change || Math.min(grant.expiresAtMs, lease.leaseExpiresAtMs) - this.#clock.now() >= 15_000);
     // The workstation answers on the link of its node, and it can still send the receipt. A quiet
     // link keeps its leases (`#quiet`): nothing leaves on it, the refusal comes before any write.
-    const linked = () => payload.t !== 'sx.permission' ||
-      (!mapping.link.quiet && mapping.link.node.link === mapping.link && mapping.chat?.watch?.canDeliver() === true);
+    const linked = () => {
+      if (!change && payload.t !== 'sx.permission') return true;
+      if (mapping.link.quiet || mapping.link.node.link !== mapping.link) return false;
+      return change ? mapping.chat?.watch?.queried === true : mapping.chat?.watch?.canDeliver() === true;
+    };
     if (!allowed()) return 409;
     if (!linked()) return 503;
+
+    const reservation: Channel['busyChange'] = change ? {} : undefined;
+    if (reservation) {
+      channel.busyChange = reservation;
+      mapping.chat?.watch?.controlChanged();
+    }
+    const clearChange = () => {
+      if (reservation && channel.busyChange === reservation) {
+        channel.busyChange = undefined;
+        mapping.chat?.watch?.controlChanged();
+      }
+    };
 
     // Capture ownership before enqueueing. The audit wait and synchronous write
     // serialize with PTY input. Waiting for a provider receipt never holds the queue.
@@ -2780,7 +2844,8 @@ export class RemoteBroker {
       const finish: ChatOutcome = (outcome, reason) => {
         if (completed) return;
         completed = true;
-        audit.recordOutcome(`${operation}-outcome`, { ...meta, outcome, reason });
+        try { audit.recordOutcome(`${operation}-outcome`, { ...meta, outcome, reason }); }
+        finally { clearChange(); }
       };
       if (!await audit.commitIntent(`${operation}-intent`, meta)) {
         finish('refused', 'audit-unavailable');
@@ -2796,7 +2861,10 @@ export class RemoteBroker {
         return 503;
       }
       lease.idleAt = this.#clock.now() + idleMs;
-      const lost = command.dispatch(mapping.ch, finish);
+      const lost = command.dispatch(mapping.ch, finish, () => {
+        if (channel.lease === lease) this.#release(channel, 'released');
+      });
+      if (reservation) reservation.lost = lost;
       try {
         if (!this.#sendTrunk(mapping.link, frame)) lost();
       } catch {
@@ -2805,9 +2873,23 @@ export class RemoteBroker {
       this.#schedule();
       return 202;
     };
-    const pending = (channel.inputChain ?? Promise.resolve()).then(run);
+    if (reservation) {
+      try { return await run(); }
+      finally { if (!reservation.lost) clearChange(); }
+    }
+    const pending = this.#countChatEffect(channel, () => (channel.inputChain ?? Promise.resolve()).then(run));
     channel.inputChain = pending.then(() => undefined, () => undefined);
     return pending;
+  }
+
+  async #countChatEffect<T>(channel: Channel, run: () => Promise<T>): Promise<T> {
+    channel.chatEffects = (channel.chatEffects ?? 0) + 1;
+    channel.mapping?.chat?.watch?.controlChanged();
+    try { return await run(); }
+    finally {
+      channel.chatEffects--;
+      channel.mapping?.chat?.watch?.controlChanged();
+    }
   }
 
   #input(browser: Browser, channel: Channel | undefined, record: Input): void {
@@ -2847,6 +2929,11 @@ export class RemoteBroker {
         !ordinal(record.inSeq, 1)) return this.#dropBrowser(browser, 'protocol-error');
     if (record.inSeq <= lease.sentThrough) {
       refuse('already-acked');
+      return;
+    }
+    if (channel.busyChange) {
+      refuse('change-busy');
+      this.#release(channel, 'released');
       return;
     }
     const bytes = base64Bytes(record.dataB64, 4096);
@@ -2901,7 +2988,7 @@ export class RemoteBroker {
     lease.pendingBytes += bytes;
     const prev = channel.inputChain ?? Promise.resolve();
     const next = prev.then(() => this.#durableInput(browser, channel, mapping, lease, cleanOutbound, bytes));
-    channel.inputChain = next.catch(() => undefined);
+    channel.inputChain = this.#countChatEffect(channel, () => next).catch(() => undefined);
   }
 
   /**
@@ -3172,6 +3259,7 @@ export class RemoteBroker {
       sendErr('not-controller');
       return;
     }
+    if (channel.busyChange) return sendErr('change-busy');
     const mutate = this.#mutateDecision(browser, channel, 1);
     if (!mutate.ok) {
       sendErr(this.#mutateErrorCode(mutate));
@@ -3204,7 +3292,8 @@ export class RemoteBroker {
       this.#sendTrunk(mapping.link, outbound);
       return;
     }
-    void this.#durableResizeOrStop(browser, channel, mapping, 'term-resize-intent', 'term-resize-outcome', outbound);
+    void this.#countChatEffect(channel, () =>
+      this.#durableResizeOrStop(browser, channel, mapping, 'term-resize-intent', 'term-resize-outcome', outbound));
   }
 
   #stop(browser: Browser, channel: Channel | undefined, record: Stop): void {
@@ -3219,6 +3308,7 @@ export class RemoteBroker {
       sendErr('not-controller');
       return;
     }
+    if (channel.busyChange) return sendErr('change-busy');
     const mutate = this.#mutateDecision(browser, channel, 1);
     if (!mutate.ok) {
       sendErr(this.#mutateErrorCode(mutate));
@@ -3242,7 +3332,8 @@ export class RemoteBroker {
       this.#sendTrunk(mapping.link, outbound);
       return;
     }
-    void this.#durableResizeOrStop(browser, channel, mapping, 'term-stop-intent', 'term-stop-outcome', outbound);
+    void this.#countChatEffect(channel, () =>
+      this.#durableResizeOrStop(browser, channel, mapping, 'term-stop-intent', 'term-stop-outcome', outbound));
   }
 
   async #durableResizeOrStop(
@@ -3386,6 +3477,7 @@ export class RemoteBroker {
     if (record.result === 'uncertain') this.#audit.record('uncertain', 1, opId ? { opId } : undefined);
     if (this.#sendChannel(channel, { ...record, ch: channel.ch }) && lease && (!sync || sync.epoch === lease.epoch)) {
       lease.outcomeThrough = Math.max(lease.outcomeThrough, record.inSeq);
+      channel.mapping?.chat?.watch?.controlChanged();
     }
   }
 
@@ -3487,6 +3579,8 @@ export class RemoteBroker {
     const lease = channel.lease;
     if (!lease) return;
     channel.lease = undefined;
+    channel.busyChange?.lost?.(state === 'lost-link' ? 'lost-link' : 'control-lost');
+    channel.mapping?.chat?.watch?.controlChanged();
     // One dedicated timer per lease, independent of the 1 s sweep (§4.3.2).
     lease.cancelExpiry?.();
     lease.cancelExpiry = undefined;
@@ -3586,6 +3680,7 @@ export class RemoteBroker {
     if (asked !== undefined && channel.attempt === asked) this.#answered(channel, asked, 'refused-held', 'channel-closed', false);
     channel.attempt = undefined;
     if (!mapping) return;
+    channel.busyChange?.lost?.('lost-link');
     mapping.chat?.watch?.close(mapping.link.node.link === mapping.link ? 'closed' : 'parked');
     mapping.link.channels.delete(mapping.ch);
     if (close && later) return this.#closeLater(mapping.link, mapping.ch, channel.sid, mapping.opened);
@@ -3635,6 +3730,7 @@ export class RemoteBroker {
     socket?.close(reason);
     this.#audit.record(reason === 'protocol-error' ? reason : 'link-disconnected', 1, { connectionId: browser.id });
     for (const channel of browser.channels.values()) {
+      if (channel.busyChange) this.#release(channel, 'released');
       channel.browserReady = false;
       if (channel.lease) channel.mapping?.chat?.watch?.close('parked');
       if (channel.lease) this.#suspend(channel.lease);
