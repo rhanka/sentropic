@@ -379,19 +379,25 @@ class Request {
       await this.#sweep(this.#dir);
       return;
     }
-    if (this.users && this.#want) {
-      if (this.notices && current.size === GRANT_BYTES) await this.#want.write('?', GRANT_BYTES);
-      if (!this.notices && current.size > GRANT_BYTES) await this.dropNotices();
-      const now = new Date();
-      await this.#want.utimes(now, now);
+    if (this.users && this.#want && this.#lease) {
+      if (this.notices && current.want.size === GRANT_BYTES) {
+        await this.#want.write('?', GRANT_BYTES);
+        const stamp = new Date();
+        await this.#want.utimes(stamp, stamp);
+      }
+      if (!this.notices && current.want.size > GRANT_BYTES) await this.dropNotices();
+      const wantMtime = (await this.#want.stat()).mtimeMs;
+      if (expired(await this.#lease.stat())) return;
+      const now = new Date(Math.max(Date.now(), Math.ceil(wantMtime)));
+      await this.#lease.utimes(now, now);
       await this.#sweep(this.#dir);
     }
   }
 
   async read<T extends LiveText | LiveAsk>(suffix: '.live' | '.ask', parse: (bytes: Buffer, session: string) => T | null): Promise<T | null> {
     try {
-      const want = await this.current();
-      if (!want || expired(want) || (suffix === '.ask' && want.size === GRANT_BYTES)) return null;
+      const agreement = await this.current();
+      if (!agreement || (suffix === '.ask' && agreement.want.size === GRANT_BYTES)) return null;
       const path = this.path + suffix;
       const handle = await open(path, file | constants.O_RDONLY);
       try {
@@ -401,8 +407,8 @@ class Request {
         const entry = await lookup(path);
         if (!entry || !privateFile(entry) || !same(entry, info) || entry.mtimeMs !== info.mtimeMs) return null;
         const current = await this.current();
-        const value = data.length === info.size && current && same(current, want) && !expired(current) &&
-          (suffix !== '.ask' || current.size === GRANT_BYTES + 1)
+        const value = data.length === info.size && current && sameInode(current.want, agreement.want) &&
+          sameInode(current.lease, agreement.lease) && (suffix !== '.ask' || current.want.size === GRANT_BYTES + 1)
           ? parse(data, this.session) : null;
         if (value?.grant !== this.grant) return null;
         if (suffix === '.ask') this.#readings.set(value, info);
@@ -413,15 +419,17 @@ class Request {
 
   publish(ask: LiveAsk, id: string, body: string): Publication {
     const reading = this.#readings.get(ask);
-    if (!reading || !this.#want || !this.#dir || !this.notices || !answerId.test(id)) return 'stale-request';
+    if (!reading || !this.#want || !this.#lease || !this.#dir || !this.notices || !answerId.test(id)) return 'stale-request';
     // The hook can still be refreshing .ask after we collected .taken.
     // All readers share this guard, including after an unproved handoff.
     if (this.#published === id) return 'already-answered';
     try {
       const marker = Buffer.alloc(GRANT_BYTES + 1);
       const want = lstatSync(this.path + '.want');
+      const lease = lstatSync(this.path + '.lease');
       const latest = lstatSync(this.path + '.ask');
-      if (!privateFile(want) || expired(want) || !same(want, fstatSync(this.#want.fd)) || want.size !== marker.length ||
+      if (!privateLease(lease) || expired(lease) || !sameInode(lease, fstatSync(this.#lease.fd)) ||
+          !privateFile(want) || !sameInode(want, fstatSync(this.#want.fd)) || want.size !== marker.length ||
           readSync(this.#want.fd, marker, 0, marker.length, 0) !== marker.length || marker.toString() !== this.grant + '?' ||
           !privateFile(latest) || !same(reading, latest) || latest.ctimeMs !== reading.ctimeMs ||
           latest.size !== reading.size || !owned(fstatSync(this.#dir.fd), 0o700)) return 'stale-request';
@@ -434,14 +442,7 @@ class Request {
 
   async stop(): Promise<void> {
     if (!this.#dir) return;
-    if (this.#want) {
-      if (await removePrivate(this.path + '.want', await this.#want.stat())) {
-        await removePrivate(this.path + '.part');
-        await removePrivate(this.path + '.live');
-      }
-      await this.#want.close();
-      this.#want = undefined;
-    }
+    await this.#release(true);
     // A late rename can follow displacement even after renewal closed #want.
     if (this.#issued) await removeOrphanAsk(this.path);
     this.#issued = false;
