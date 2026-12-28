@@ -1,4 +1,5 @@
 import {boxOf,descriptor,parent,pathOf,resolveItem} from './blocks.js'
+import {localWords} from './text.js'
 
 export function corners(points,kind){
   if(kind!=='rect') return points
@@ -64,6 +65,11 @@ function touchesText(points,{node,box},check){
   const range=node.ownerDocument.createRange()
   if(!range.getClientRects) return false
   const origin=node.getBoundingClientRect()
+  const middle=(axis)=>{
+    const values=points.map(point=>point[axis])
+    return (Math.min(...values)+Math.max(...values))/2
+  }
+  const x=middle(0)+origin.left-box.left, y=middle(1)+origin.top-box.top
   function visit(element){
     check()
     const style=node.ownerDocument.defaultView.getComputedStyle(element)
@@ -72,7 +78,7 @@ function touchesText(points,{node,box},check){
       check()
       if(child.nodeType===1 && visit(child)) return true
       if(child.nodeType!==3) continue
-      for(const word of child.data.matchAll(/\S+/gu)){
+      for(const word of localWords(child,x,y)){
         check()
         range.setStart(child,word.index)
         range.setEnd(child,word.index+word[0].length)

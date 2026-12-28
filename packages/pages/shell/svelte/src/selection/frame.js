@@ -124,7 +124,8 @@ window.addEventListener('message', function bind(event) {
       return
     }
     // Animation-driven attribute updates must not schedule a walk per frame.
-    if (!watching || mutationTimer || !records.some(r=>body?.contains(r.target) || r.type==='attributes')) return
+    if (!watching || mutationTimer || !records.some(r=>body?.contains(r.target) ||
+        document.head?.contains(r.target) || (r.target===root && r.type==='attributes'))) return
     invalidate()
     mutationTimer = setTimeout(() => {
       mutationTimer = undefined

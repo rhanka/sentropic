@@ -1,5 +1,10 @@
 // ASCII fixtures sized in bytes. The target deliberately has no stable ID.
-export function dense(kind: 'text'|'table'|'deep', bytes: number) {
+export function dense(kind: 'text'|'table'|'deep'|'single', bytes: number) {
+  if (kind==='single') {
+    const head = '<!doctype html><body><p data-target>';
+    const tail = ' Morning reading.</p></body>';
+    return head+'Observations taken at noon. '.repeat(Math.ceil(bytes/28)).slice(0,bytes-head.length-tail.length)+tail;
+  }
   const table = kind === 'table';
   const count = table ? 5000 : bytes / 1000;
   const target = Math.floor(count * .87);

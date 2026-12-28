@@ -51,8 +51,12 @@ export function draw(kind,listen,point,stop,send,signal,pickArea) {
     stroke = null
     const points = corners(sampled,kind)
     surface.style.setProperty('pointer-events','none','important')
-    const view = areaView(points)
-    surface.style.setProperty('pointer-events','auto','important')
-    pickArea(view,points.map(([x,y])=>[x-view.origin.left,y-view.origin.top]))
+    try {
+      // Word measurements also need the caret under the stroke.
+      const view = areaView(points)
+      pickArea(view,points.map(([x,y])=>[x-view.origin.left,y-view.origin.top]))
+    } finally {
+      surface.style.setProperty('pointer-events','auto','important')
+    }
   })
 }

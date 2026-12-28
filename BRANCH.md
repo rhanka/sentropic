@@ -1,6 +1,7 @@
 # Feature: Comment on published HTML in Pages
 
 ## Pages reader
+- [x] Measure words near the caret in long text nodes and test the last line of a single large paragraph.
 - [x] Defer draft focus until after the first paint and render optional correction controls only when opened.
 - [x] Keep local draft geometry separate from saved pins and validate its bounds without restarting the survey for each gesture.
 - [x] Exercise dense text, 5000 rows and deep wrappers before any idle callback. Check late duplicate rejection and geometry after edits.

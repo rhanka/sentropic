@@ -37,14 +37,15 @@ export function gestures(page:Page, name:string, kind:Tool, touch:boolean) {
     assert.ok(box);
     if (media || kind === 'block') return box;
     // Use the glyphs, including on RTL lines, rather than the centre of a wide paragraph.
-    const word = await target.evaluate(element=>{
+    const word = await target.evaluate((element,last)=>{
       const range = document.createRange();
-      const text = element.firstChild!;
-      range.setStart(text,0);
-      range.setEnd(text,(text as Text).substringData(0,128).split(' ')[0].length);
+      const text = element.firstChild as Text;
+      const start = last ? text.length-'Morning reading.'.length : 0;
+      range.setStart(text,start);
+      range.setEnd(text,start+text.substringData(start,128).split(' ')[0].length);
       const r = range.getBoundingClientRect(), b = element.getBoundingClientRect();
       return {x:r.x-b.x,y:r.y-b.y,width:r.width,height:r.height};
-    });
+    },name.startsWith('dense-single'));
     return {...word,x:word.x+box.x,y:word.y+box.y};
   };
   const open = () => press(page.getByRole('button',{name:/^Commentaires, \d+/}));
@@ -54,7 +55,10 @@ export function gestures(page:Page, name:string, kind:Tool, touch:boolean) {
     await tools.locator('[aria-pressed=true]').waitFor();
     if (kind !== 'block') await press(tools.getByRole('button',{name:modes[kind],exact:true}));
     if (drawing) await frame.locator('html > canvas').waitFor({state:'attached'});
-    if (name === 'long' || dense) await target.evaluate((n,center)=>n.scrollIntoView({block:center?'center':'start'}),!dense || kind==='block');
+    if (name === 'long' || dense) {
+      const align = !dense || kind==='block' ? 'center' : name.startsWith('dense-single') ? 'end' : 'start';
+      await target.evaluate((n,block)=>n.scrollIntoView({block}),align);
+    }
     const {x,y,width,height} = await position();
     if (drawing) {
       const x1 = x+1, y1 = y+1, x2 = x+width-1, y2 = y+height-1;

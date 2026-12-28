@@ -12,6 +12,23 @@ export function selectedText(article){
   return {quote:range.toString()}
 }
 
+// A publication can consist of a single text node many screens long.
+// Start the word measurements at the stroke, not at byte zero of the page.
+export function* localWords(text,x,y){
+  let base=0
+  if(text.length>2048){
+    const doc=text.ownerDocument
+    const caret=doc.caretPositionFromPoint?.(x,y) ?? doc.caretRangeFromPoint?.(x,y)
+    if((caret?.offsetNode ?? caret?.startContainer)!==text) return
+    base=Math.max(0,(caret.offset ?? caret.startOffset)-48)
+  }
+  const sample=text.length>2048 ? text.substringData(base,96) : text.data
+  for(const word of sample.matchAll(/\S+/gu)){
+    word.index+=base
+    yield word
+  }
+}
+
 // A tap in Text mode starts a real browser selection, adjustable with touch handles.
 export function selectWord(node,event,locale){
   const document=node.ownerDocument
