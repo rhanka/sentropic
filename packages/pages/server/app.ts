@@ -1,5 +1,3 @@
-import { readFile } from 'node:fs/promises';
-import { join } from 'node:path';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { createKeyMutex } from '@sentropic/artifacts/server/ports';
 import pg from 'pg';
@@ -65,21 +63,7 @@ function buildService(options: PagesOptions, { assets, s3Fetch = fetch, log = co
   onClose: OnClose, shutdown: PagesLifecycle) {
   const { site, siteHost, mode, readerKey, sessionOptions, sessionRegistry, importApproval } = options;
   const admission = createBodyAdmission();
-  const shell = createShell(site, siteHost, 'v0');
-  if (assets) {
-    const render = shell.render;
-    const files = new Map([
-      ['/shell.js', 'text/javascript; charset=utf-8'], ['/shell.css', 'text/css; charset=utf-8'],
-      ['/favicon.ico', 'image/x-icon'], ['/SENT-logo-squared.svg', 'image/svg+xml'],
-    ]);
-    shell.render = async (path, id) => {
-      const type = files.get(path);
-      if (!type) return render(path, id);
-      return new Response(await readFile(join(assets, path)), {
-        headers: { 'Content-Type': type, 'X-Content-Type-Options': 'nosniff' },
-      });
-    };
-  }
+  const shell = createShell(site, siteHost, 'v0', assets);
   const scope = site === 'https://pages.sent-tech.ca' ? 'pages-prod' : 'pages-preprod';
 
   function adapters() {
