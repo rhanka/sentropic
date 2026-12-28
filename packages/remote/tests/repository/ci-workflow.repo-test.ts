@@ -111,7 +111,7 @@ test('publication, receipts and final verdict require both shared matrices and p
       + ".result == 'skipped' && needs.changes.outputs.tested_tree == 'true'))"));
   }
   const steps = publisher.steps!;
-  const guard = steps.findIndex(step => step.with?.script?.includes('sourceProblems('));
+  const guard = steps.findIndex(step => step.with?.script?.includes('publicationProblems('));
   assert.ok(guard >= 0 && guard < steps.findIndex(step => step.run?.includes('ci-publish-api-image')));
   assert.equal(steps[guard].if, undefined);
   assert.equal(steps[guard]['continue-on-error'], undefined);
