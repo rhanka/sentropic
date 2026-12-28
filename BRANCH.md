@@ -37,6 +37,7 @@
   - `packages/remote/src/server/remote.ts` (BR02-EX4)
   - `packages/remote/build.mjs`
   - `packages/remote/tests/**`
+  - `packages/remote/tests/stop-order-ui.test.ts` (BR02-EX7, session list reopening only)
   - `packages/remote/src/ui/shell/**`
   - `packages/remote/src/ui/chat/**`
   - `packages/remote/tests/chat-*.test.ts`
@@ -47,10 +48,11 @@
   - `packages/site-header/src/**` (BR02-EX5, shared header integration)
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`, `docker-compose*.yml`, `.cursor/rules/**`, `plan/NN-BRANCH_*.md`
-  - `packages/remote/src/ui/session-controls/**`, `packages/remote/tests/stop-order-ui.test.ts`
+  - `packages/remote/src/ui/session-controls/**`
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
   - `api/drizzle/*.sql`, `.github/workflows/**`
 - **Exception process**:
+  - [x] BR02-EX7. The owner requested the approved list gesture after a stop lifted elsewhere. Keep the stop protocol and assertions intact. Revert the test change with this exception to roll back.
   - [x] BR02-EX6. Two added exports require a minor chat-ui release. Align both locks, archive checks and version tests. Qualify the tarball returned by the guarded pack. Revert these metadata and CI changes together.
   - [x] BR02-EX5. Merge Pages #1388 at 345b20ec97 and retain Remote's approved Svelte shell. Preserve both header behaviours and lock trees. Check the full delta against ac501503f8 and the Remote delta against the Pages parent. Revert the merge as a unit to roll back.
   - [x] BR02-EX4. Integrate the approved answer head fcb4f3fb20 with its unchanged broker, dependencies and tests. Check C2 against that parent. Preserve the Svelte host and guard late answers. Roll back the merge as a unit.
@@ -88,6 +90,7 @@
 - [ ] Check real signed-in phone and full CI at integration.
 
 ## Plan / Todo (lot-based)
+- [x] Reopen from the session list after a stop lifted elsewhere and check that only the person can reopen it.
 - [x] Check conversation header, draft and send position across reconnects at 412, 768 and 1440 px.
 - [x] Cover capacity refusal, reopening, takeover, guide, stop replay and passkey recovery through the conversation.
 - [x] Restore visible, named invisible signs and a scroll hint on overflowing permission details without moving the decision buttons.
