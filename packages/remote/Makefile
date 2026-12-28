@@ -82,7 +82,7 @@ remote-auth-candidate: check-remote-env remote-page-candidate
 	@$(MAKE) --no-print-directory -C "$(REMOTE_REPO_DIR)" -f Makefile build-auth-hono ENV=$(ENV)
 
 build-remote typecheck-remote lint-remote test-remote test-remote-manifests test-remote-db test-remote-copy test-remote-pipeline \
-	test-remote-image test-remote-login test-remote-browser test-remote-interop render-remote-preprod: remote-auth-candidate
+	test-remote-image test-remote-login test-remote-browser test-remote-interop render-remote-preprod render-remote-release: remote-auth-candidate
 
 .PHONY: check-remote-env
 check-remote-env:
@@ -165,7 +165,7 @@ REMOTE_JOB_RUN_DIR := $(REMOTE_REPO_DIR)/tmp/remote-job-run
 REMOTE_RENDER_DIR := $(REMOTE_REPO_DIR)/tmp/remote-manifests
 REMOTE_MANIFEST_TESTS := tests/activation-render.test.ts tests/copy-manifests.test.ts tests/credential-projection.test.ts tests/image-contract.test.ts tests/overlay-contract.test.ts tests/manifests.test.ts tests/role-names.test.ts
 # Exact pass total, as for the database legs. Update with any test change.
-REMOTE_MANIFEST_EXPECTED_PASS := 122
+REMOTE_MANIFEST_EXPECTED_PASS := 124
 REMOTE_PIPELINE_TESTS := tests/pipeline.test.ts tests/workflow-contract.test.ts
 # Both functions in one pod (deploy/k8s/joint).
 REMOTE_MANIFEST_TESTS += tests/joint-manifests.test.ts
@@ -399,21 +399,34 @@ test-remote-interop: check-env
 		INTEROP_STRICT="$(INTEROP_STRICT)" sh "$(REMOTE_PACKAGE_DIR)/scripts/candidate-gate.sh" interop
 
 # A fresh directory for each issue. No Secret values or cluster access.
-# TIER=joint-preprod releases Pages in the same pod (deploy/k8s/joint/README.md).
-.PHONY: render-remote-preprod
-render-remote-preprod: check-env
+# The preprod entry point defaults to preprod and also accepts joint-preprod.
+.PHONY: render-remote-preprod render-remote-release
+render-remote-preprod render-remote-release: check-env
 	@set -eu; umask 077; \
+	tier=$${TIER:-}; \
+	if [ "$@" = render-remote-preprod ]; then \
+		tier=$${tier:-preprod}; \
+		case "$$tier" in preprod|joint-preprod) ;; *) echo 'Expected preprod or joint-preprod' >&2; exit 1;; esac; \
+	fi; \
+	case "$$tier" in \
+		preprod|joint-preprod) label=Preprod; bound=100;; \
+		prod|joint-prod) label=Production; bound=$${REMOTE_UTC_ERROR_BOUND_MS:?Clock bound required for production};; \
+		*) echo 'TIER must be preprod, prod, joint-preprod or joint-prod' >&2; exit 1;; \
+	esac; \
+	case "$$bound" in *[!0-9]*) echo 'REMOTE_UTC_ERROR_BOUND_MS must be a whole number from 1 to 250' >&2; exit 1;; esac; \
 	: "$${REMOTE_OWNER_USER_ID:?IdP subject required}" "$${REMOTE_PINNED_NODE_ID:?workstation required}" "$${REMOTE_DIGEST:?registry digest required}"; \
 	mkdir -p "$(REMOTE_REPO_DIR)/tmp"; \
-	dir=$$(mktemp -d "$(REMOTE_REPO_DIR)/tmp/remote-preprod.XXXXXXXX"); \
-	trap 'rm -f "$$dir/render.yaml"' EXIT; \
+	dir=$$(mktemp -d "$(REMOTE_REPO_DIR)/tmp/remote-$${tier#joint-}.XXXXXXXX"); \
+	trap 'rm -rf "$$dir"' EXIT; \
 	printf '%s\n' "REMOTE_OWNER_USER_ID=$$REMOTE_OWNER_USER_ID" "REMOTE_AUTH_ALLOWED_USER_IDS=$$REMOTE_OWNER_USER_ID" \
-		"REMOTE_PINNED_NODE_ID=$$REMOTE_PINNED_NODE_ID" 'REMOTE_UTC_ERROR_BOUND_MS=100' \
+		"REMOTE_PINNED_NODE_ID=$$REMOTE_PINNED_NODE_ID" "REMOTE_UTC_ERROR_BOUND_MS=$$bound" \
 		"REMOTE_V1_EXPIRES_AT=$${REMOTE_V1_EXPIRES_AT:-$$(date -u -d '+7 days' +%FT%TZ)}" > "$$dir/activation.env"; \
-	KUSTOMIZE="$(KUSTOMIZE)" sh "$(REMOTE_PACKAGE_DIR)/scripts/render-activation.sh" "$(or $(TIER),preprod)" "$$dir/activation.env" "$$dir/render.yaml"; \
-	$(REMOTE_GATE_RUN) -e REMOTE_DIGEST --mount "type=bind,source=$$dir,target=/release" $(REMOTE_NODE_IMAGE) \
-		sh -ec 'pkg=/pkg; $(REMOTE_STANDALONE); node --disable-warning=ExperimentalWarning scripts/preprod-release.ts'; \
-	echo "Preprod bundle: $$dir (migration.yaml before rollout.yaml)"
+	KUSTOMIZE="$(KUSTOMIZE)" sh "$(REMOTE_PACKAGE_DIR)/scripts/render-activation.sh" "$$tier" "$$dir/activation.env" "$$dir/render.yaml" 2>/dev/null \
+		|| { echo 'Activation render refused. Check the tier and activation inputs.' >&2; exit 1; }; \
+	$(REMOTE_GATE_RUN) -e REMOTE_DIGEST -e "TIER=$$tier" --mount "type=bind,source=$$dir,target=/release" $(REMOTE_NODE_IMAGE) \
+		sh -ec 'pkg=/pkg; $(REMOTE_STANDALONE); node --disable-warning=ExperimentalWarning scripts/release.ts "$$TIER"'; \
+	rm -f "$$dir/render.yaml"; trap - EXIT; \
+	echo "$$label bundle: $$dir (migration.yaml before rollout.yaml)"
 
 .PHONY: export-remote-profile
 export-remote-profile:
