@@ -1,4 +1,5 @@
 import { elementRef, fields, validAnchor, encodePin, type ElementRef, type ReviewAnchor } from '../../../../core/src/review/anchor.ts';
+import { collectCandidates } from './match.ts';
 
 export type Tool = ReviewAnchor['kind'];
 export interface Box { left: number; top: number; width: number; height: number }
@@ -6,7 +7,8 @@ export type Item = ElementRef & { box: Box };
 import { decodeAnchor, isSafeSelector, isValidStableId } from '@sentropic/design-system-review-core';
 export type Pick = { anchor: ReviewAnchor; box: Box; keys: string[]; choices: ElementRef[] };
 type Result = { type: 'pick' } & Pick | { type: 'hover'; box: Box; item: ElementRef } |
-  { type: 'invalid' | 'cancel' | 'limited' } | { type: 'view'; items: Item[]; limited: boolean } | { type: 'ready' };
+  { type: 'invalid' | 'cancel' | 'limited' | 'pending' } | { type: 'view'; items: Item[]; limited: boolean } | { type: 'ready' };
+type Batch = {type:'index'; revision:number; offset:number; refs:ElementRef[]; done:boolean};
 
 function box(value: unknown): value is Box {
   if (!fields(value, ['left','top','width','height'])) return false;
@@ -15,11 +17,17 @@ function box(value: unknown): value is Box {
 }
 
 export function parseSelection(input: unknown, version: string, serial: number | null, tool: Tool,
-  width: number, height: number, watch: number | null = null): Result | undefined {
+  width: number, height: number, watch: number | null = null): Result | Batch | undefined {
   if (typeof input !== 'string' || input.length > 510000) return;
   let data: unknown;
   try { data = JSON.parse(input); } catch { return; }
   if (fields(data, ['type']) && data.type === 'ready') return { type: 'ready' };
+  if (watch !== null && fields(data,['type','serial']) && data.type === 'pending' && data.serial === watch)
+    return {type:'pending'};
+  if (watch !== null && fields(data,['type','serial','revision','offset','refs','done']) &&
+      data.type === 'index' && data.serial === watch && Number.isSafeInteger(data.revision) &&
+      Number.isSafeInteger(data.offset) && typeof data.done === 'boolean' && Array.isArray(data.refs) &&
+      data.refs.length <= 96 && data.refs.every(ref => elementRef(ref))) return data as Batch;
   if (watch !== null && fields(data, ['type','items','serial'], ['limited']) && data.type === 'view' && data.serial === watch) {
     if (data.limited === true && Array.isArray(data.items) && !data.items.length) return { type:'view', items:[], limited:true };
     if (data.limited === undefined && Array.isArray(data.items) && data.items.length <= 1000 &&
@@ -54,6 +62,8 @@ export function selectionPort(frame: HTMLIFrameElement, targetOrigin: string, ve
   let ready = false, closed = false, counter = 0;
   let serial: number | null = null, watch: number | null = null;
   let tool: Tool = 'block';
+  let revision = 0, saved: ElementRef[] = [];
+  let collect: ReturnType<typeof collectCandidates> | undefined;
   let probe: { serial: number; finish: (alive: boolean) => void } | undefined;
   port1.onmessage = event => {
     if (!event.isTrusted || closed || event.ports.length || frame.contentWindow !== target || !frame.isConnected) return;
@@ -63,6 +73,20 @@ export function selectionPort(frame: HTMLIFrameElement, targetOrigin: string, ve
     }
     const result = parseSelection(event.data, version, serial, tool, frame.clientWidth, frame.clientHeight, watch);
     if (!result || (result.type === 'ready') === ready) return;
+    if (result.type === 'pending') collect = undefined;
+    if (result.type === 'index') {
+      if (result.offset === 0 && result.revision > revision) {
+        revision = result.revision;
+        collect = collectCandidates(saved);
+      }
+      if (revision !== result.revision || !collect) return;
+      const indices = collect(result.offset,result.refs,result.done);
+      if (indices) {
+        collect = undefined;
+        port1.postMessage({type:'track',serial:watch,revision,indices});
+      }
+      return;
+    }
     if (result.type === 'ready') ready = true;
     if (result.type === 'pick' || result.type === 'cancel') stop();
     receive(result);
@@ -97,11 +121,13 @@ export function selectionPort(frame: HTMLIFrameElement, targetOrigin: string, ve
       port1.postMessage({ type: 'arm', kind, serial, locale, version, theme: document.documentElement.dataset.colorMode ?? 'light' });
     },
     stop,
-    watch(enabled: boolean) {
+    watch(enabled: boolean, refs: ElementRef[] = []) {
+      saved = refs;
+      collect = undefined;
       watch = enabled ? ++counter : null;
       port1.postMessage({type:'watch',enabled,serial:watch});
     },
-    reveal(index: number) { port1.postMessage({type:'reveal',index}); },
+    reveal(index: number) { port1.postMessage({type:'reveal',index,serial:watch,revision}); },
     close() {
       probe?.finish(false);
       closed = true;

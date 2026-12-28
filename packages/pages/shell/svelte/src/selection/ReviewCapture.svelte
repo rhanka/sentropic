@@ -2,7 +2,7 @@
   import { tick, setContext, type Snippet } from 'svelte';
   import { encodeAnchor, groupCommentsIntoThreads, type CollaborationActor } from '@sentropic/design-system-review-core';
   import type { CommentLayerFrameSource } from '@sentropic/design-system-svelte';
-  import type { ReviewAnchor } from '../../../../core/src/review/anchor.ts';
+  import type { ElementRef, ReviewAnchor } from '../../../../core/src/review/anchor.ts';
   import type { ReaderRow, ReaderPost } from '../reader-comments.ts';
   import { locale, translate } from '../locale.ts';
   import { selectionPort, type Box, type Item, type Pick, type SelectionPort, type Tool } from './port.ts';
@@ -29,6 +29,7 @@
   let editor = $state<ReturnType<typeof Draft>>();
   let hover = $state.raw<Item>();
   let items = $state.raw<Item[]>([]);
+  let pending = $state(true);
   let invalid = $state(false);
   let limited = $state(false);
   const anchors = $derived.by(() => {
@@ -76,7 +77,7 @@
   });
   setContext("pages-review", (key?: string) => {
     const anchor = key ? anchors.get(key) : undefined;
-    return anchor ? {anchor, limited, missing: !!port && !limited && !locate(items,anchor)} : undefined;
+    return anchor ? {anchor, limited, missing: !!port && !pending && !limited && !locate(items,anchor)} : undefined;
   });
   $effect(() => {
     const base = source, node = frame;
@@ -89,7 +90,12 @@
         port = connection;
         enhanced = geometry.source;
         onReady();
+      } else if (message.type === 'pending') {
+        pending = true;
+        items = [];
+        geometry.update(items,true);
       } else if (message.type === 'view') {
+        pending = false;
         items = message.items;
         limited = message.limited;
         if (limited) hover = undefined;
@@ -120,10 +126,15 @@
       connection.close();
       port = enhanced = tool = pick = hover = undefined;
       items = [];
+      pending = true;
       limited = false;
     };
   });
-  $effect(() => { port?.watch(!!tool || anchors.size > 0); });
+  $effect(() => {
+    const refs: ElementRef[] = [...anchors.values()].flatMap(anchor=>anchor.elements);
+    if (pick) refs.push(...pick.anchor.elements,...pick.choices);
+    port?.watch(!!tool || anchors.size > 0,refs);
+  });
   $effect(() => {
     if (!canWrite || !panelOpen || !port) {
       if (tool) port?.stop();

@@ -1,6 +1,7 @@
 # Feature: Comment on published HTML in Pages
 
 ## Pages reader
+- [x] Collect all potential matches across validated batches and defer list reveals until the survey completes.
 - [x] Use pointer and range hits for all four modes, including the blocks painted in the existing preview.
 - [x] Bound descriptor text, compact deep paths and measure table cells without materializing large grids.
 - [x] BR02-EX11. Merge the requested server at cd5a7b1dcf. Check the Pages delta against that parent. Keep server files identical to it and revert the merge as a unit if needed.

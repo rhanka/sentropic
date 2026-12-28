@@ -3,6 +3,7 @@ import { hoverLabel } from '../shell/svelte/src/selection/labels.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { parseSelection } from '../shell/svelte/src/selection/port.ts';
+import { collectCandidates } from '../shell/svelte/src/selection/match.ts';
 import { snapshot } from '../shell/svelte/src/selection/blocks.js';
 import { geometrySource, locate } from '../shell/svelte/src/selection/geometry.ts';
 import type { CommentLayerFrameSource, FrameSourceGeometry } from '@sentropic/design-system-svelte';
@@ -125,6 +126,29 @@ test('a viewport belongs to the current watch and requires bounded elements', ()
   for (const bad of [null,{ ...item, html:'x' },{ ...item, box:{ ...box, top:Infinity } }]) {
     assert.equal(view(1,[bad],1),undefined);
   }
+});
+
+test('a late duplicate prevents a pin and a truncated survey cannot release candidates', () => {
+  const ref = {id:'',role:'paragraph',text:'Same',path:'p:nth-of-type(1)'};
+  const late = {...ref,path:'p:nth-of-type(501)'};
+  const unrelated = {...ref,text:'Other',path:'p:nth-of-type(2)'};
+  const collect = collectCandidates([ref]);
+  assert.equal(collect(0,[ref],false),undefined);
+  for (let offset=1;offset<501;offset+=50)
+    assert.equal(collect(offset,Array(50).fill(unrelated),false),undefined);
+  assert.deepEqual(collect(501,[late],true),[0,501]);
+  const saved: ReviewAnchor = {...anchor,kind:'block',elements:[{...ref,points,share:1}]};
+  assert.equal(locate([{...ref,box},{...late,box}],saved),undefined);
+  const broken = collectCandidates([ref]);
+  broken(0,[ref],false);
+  assert.equal(broken(2,[],true),undefined);
+  const batch = (refs:unknown[],serial=4) => parseSelection(JSON.stringify({
+    type:'index',revision:1,offset:0,done:true,serial,refs,
+  }),'v1',null,'block',390,700,4);
+  assert.equal(batch([ref])?.type,'index');
+  assert.equal(batch([ref],3),undefined);
+  assert.equal(batch([{...ref,body:'bad'}]),undefined);
+  assert.equal(batch(Array(97).fill(ref)),undefined);
 });
 
 test('projection follows a labeled column and refuses ambiguous or removed cells', () => {
