@@ -7,7 +7,11 @@
     "noEmit": true,
     "skipLibCheck": true,
     "allowImportingTsExtensions": true,
+    "typeRoots": ["../../packages/pages/node_modules/@types"],
+    "types": ["node"],
     "paths": {
+      "#chat-server": ["../../packages/chat-server/src/index.ts"],
+      "#cluster-mesh/trunk": ["../../packages/cluster-mesh/src/trunk/index.ts"],
       "@sentropic/contracts": ["../../packages/contracts/src/index.ts"],
       "@sentropic/events": ["../../packages/events/src/index.ts"]
     }

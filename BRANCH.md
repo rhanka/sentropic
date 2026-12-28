@@ -28,7 +28,7 @@
 
 ## Feedback Loop
 - [x] BR-INST-EX1 — Allow `Makefile` and `.github/workflows/ci.yml` to hash host inputs and run the instance checks in existing jobs. Impact: API tag and validation time, no added publication. Rollback: revert both changes together.
-- [ ] Retire the Remote and joint workflow jobs in the separate CI change.
+- [x] BR-INST-EX2 — Run the Remote and Pages checks as members of the existing CI jobs and remove their own jobs and images. Impact: shorter pull request checks, one published server image. Rollback: revert the CI commits together.
 
 ## AI Flaky tests
 - [x] Use local fake modules and real sockets.
