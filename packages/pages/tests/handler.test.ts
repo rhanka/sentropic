@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { createPagesLifecycle, parsePagesConfig } from '../server/handler.ts';
+import { EventEmitter } from 'node:events';
+import type { IncomingMessage } from 'node:http';
+import { createBodyAdmission } from '../server/body-admission.ts';
+import { createPagesDrain, createPagesLifecycle, parsePagesConfig } from '../server/handler.ts';
 const env = { PUBLIC_URL: 'https://preprod.pages.sent-tech.ca', PAGES_RAW_BASE: 'preprod.pages.sent-tech.ca',
   OIDC_ISSUER: 'https://issuer.example.test' };
 test('explicit config accepts a valid tier environment', () => {
@@ -8,10 +11,10 @@ test('explicit config accepts a valid tier environment', () => {
     rawBase: env.PAGES_RAW_BASE, oidcIssuer: env.OIDC_ISSUER });
 });
 test('explicit config refuses unknown tier, raw mismatch and OIDC drift', () => {
-  assert.throws(() => parsePagesConfig({ ...env, PUBLIC_URL: 'https://other.example.test' }), /Invalid Pages tier origins/);
-  assert.throws(() => parsePagesConfig({ ...env, PAGES_RAW_BASE: 'other.example.test' }), /Invalid Pages tier origins/);
-  assert.throws(() => parsePagesConfig({ ...env, OIDC_CLIENT_ID: 'other' }), /Invalid Pages OIDC configuration/);
-  assert.throws(() => parsePagesConfig({ ...env, SESSION_TTL_HOURS: '24' }), /Invalid Pages OIDC configuration/);
+  assert.throws(() => parsePagesConfig({ ...env, PUBLIC_URL: 'https://other.example.test' }), /PUBLIC_URL/);
+  assert.throws(() => parsePagesConfig({ ...env, PAGES_RAW_BASE: 'other.example.test' }), /PAGES_RAW_BASE/);
+  assert.throws(() => parsePagesConfig({ ...env, OIDC_CLIENT_ID: 'other' }), /OIDC_CLIENT_ID/);
+  assert.throws(() => parsePagesConfig({ ...env, SESSION_TTL_HOURS: '24' }), /SESSION_TTL_HOURS/);
 });
 test('lifecycle close runs each adapter step exactly once', async () => {
   const calls: string[] = [];
@@ -60,4 +63,26 @@ test('lifecycle several failures reject with an AggregateError', async () => {
   await assert.rejects(lifecycle.close(), (error: unknown) =>
     error instanceof AggregateError && error.errors.length === 2 &&
     error.errors[0] === first && error.errors[1] === second);
+});
+
+test('stop cancels queued uploads immediately while close waits for the holder', async () => {
+  const admission = createBodyAdmission();
+  const request = () => ({ socket: new EventEmitter() }) as unknown as IncomingMessage;
+  const holder = request(), queued = request();
+  assert.ok(admission.claim(holder));
+  const waiting = admission.wait(queued, 'owner', 1);
+  let closed = false;
+  const drain = createPagesDrain(admission.stop, createPagesLifecycle([() => { closed = true; }]));
+  let finish!: () => void;
+  drain.track(new Promise<void>(resolve => { finish = resolve; }));
+  drain.stop();
+  assert.equal(drain.closing(), true);
+  assert.equal(queued.socket.listenerCount('close'), 0);
+  assert.equal(await waiting, false);
+  const closing = drain.close();
+  assert.equal(closed, false);
+  admission.release(holder);
+  finish();
+  await closing;
+  assert.equal(closed, true);
 });
