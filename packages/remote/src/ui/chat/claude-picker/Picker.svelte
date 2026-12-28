@@ -31,9 +31,9 @@
   // Only move focus when a refresh actually removed the control the person was using.
   $effect.pre(() => {
     screen;
-    if (!group?.contains(document.activeElement)) return;
+    if (!group?.contains(group.ownerDocument.activeElement)) return;
     void tick().then(() => {
-      if (group?.isConnected && document.activeElement === document.body) {
+      if (group?.isConnected && group.ownerDocument.activeElement === group.ownerDocument.body) {
         (group.querySelector<HTMLElement>('button:not(:disabled)') ?? group).focus({ preventScroll: true });
       }
     });
@@ -70,7 +70,8 @@
   </div>
   {#if screen.inspect}
     <div class="inspect">
-      <Button variant="secondary" size="sm" disabled={screen.locked} onclick={() => screen.choose({ inspect: true })}>
+      <Button variant="secondary" size="sm" aria-disabled={screen.locked || undefined}
+        onclick={() => { if (!screen.locked) screen.choose({ inspect: true }); }}>
         {messages[screen.recover ? 'claude.check' : 'claude.load'][locale]}
       </Button>
       <span>{messages['claude.inspect'][locale]}</span>
@@ -101,6 +102,7 @@
   .inspect :global(.st-button) {
     min-height: 44px; flex: none; font-size: .6875rem; padding-inline: .5rem; border-radius: 0;
   }
+  .inspect :global([aria-disabled]) { cursor: default; color: var(--st-semantic-text-secondary); }
   @media (max-width: 340px) {
     .inspect { flex-wrap: wrap; }
   }
