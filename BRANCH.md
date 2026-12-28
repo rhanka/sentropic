@@ -56,6 +56,7 @@
 - [ ] Check real signed-in phone and full CI at integration.
 
 ## Plan / Todo (lot-based)
+- [x] Retire raw cursor-follow and terminal progress checks after removal of the grid viewport.
 - [x] Remove obsolete xterm dimensions, keyboard viewport and wheel tests for the wide grid.
 - [x] Retire xterm phone cell, pan and redraw assertions for the removed grid. Keep conversation reading and replay coverage.
 - [x] Distinguish held and retained control, check older workstation stop refusal and exercise two tabs competing for a single share.
