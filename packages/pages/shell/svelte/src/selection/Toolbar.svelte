@@ -17,7 +17,10 @@
     ['rect', SquareDashed, $translate('Rectangle','Rectangle')],
   ] as const);
   const mobile = new MediaQuery('(max-width:47.999rem)');
-  const hint = $derived(limited ? limitedLabel($translate) :
+  const hint = $derived(!tool ? $translate(
+    'La sélection est indisponible. Les nouveaux commentaires portent sur la page entière.',
+    'Selection is unavailable. New comments apply to the whole page.') :
+    limited ? limitedLabel($translate) :
     invalid ? $translate('Sélectionnez une zone plus précise.','Select a smaller area.') :
     drafting ? $translate('Mode commentaire','Comment mode') :
     tool === 'block' && mobile.current ? $translate('Touchez un bloc à commenter.','Tap a block to comment on.') :
@@ -30,5 +33,5 @@
   {#each tools as [kind, Icon, label]}
     <button disabled={drafting || !tool} aria-pressed={tool === kind} onclick={() => change(kind)}><Icon size={15}/>{label}</button>
   {/each}
-  {#if tool}<span role="status">{hint}</span>{/if}
+  <span role="status" class:review-announcement={!tool}>{hint}</span>
 </div>

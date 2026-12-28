@@ -170,6 +170,16 @@ for (const width of [1440,390]) {
       assert.equal(await page.locator('.review-tools button:disabled').count(),4);
     };
     await open();
+    const banner = page.locator('.reader-agent-missing');
+    const dismiss = banner.getByRole('button',{name:touch ? 'Close' : 'Fermer',exact:true});
+    if (touch) await dismiss.tap();
+    else await dismiss.click();
+    await banner.waitFor({state:'detached'});
+    const status = page.locator('.review-tools').getByRole('status');
+    assert.equal(await status.count(),1);
+    assert.equal(await status.textContent(),touch
+      ? 'Selection is unavailable. New comments apply to the whole page.'
+      : 'La sélection est indisponible. Les nouveaux commentaires portent sur la page entière.');
     const panel = page.locator('.st-review-panel');
     const input = panel.getByRole('textbox');
     await input.fill('General observation');
