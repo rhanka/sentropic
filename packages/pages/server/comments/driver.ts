@@ -1,6 +1,6 @@
 // CP1a: host InjectedPgDriver over pg. Serializable transactions with a
 // deadline, session release, and an uncertain commit kept as such.
-import { createRequire } from 'node:module';
+import postgres from 'pg';
 import type { InjectedPgDriver, PgSession, SqlResult, SqlStatement } from '@sentropic/cluster-mesh/storage/postgres';
 
 export interface CommentsPgClient {
@@ -61,7 +61,7 @@ export const createCommentsPgDriver = (connectionString: string | undefined = pr
   withAdvisoryLock<T>(key: string, run: () => Promise<T>): Promise<T>;
 } => {
   if (!connectionString) throw new Error('DATABASE_URL is required');
-  const pg = createRequire(import.meta.url)('pg') as { Pool: new (options: unknown) => CommentsPgPool & {
+  const pg = postgres as unknown as { Pool: new (options: unknown) => CommentsPgPool & {
     on(event: 'error', listener: () => void): void;
     on(event: 'connect', listener: (client: { on(event: 'error', listener: () => void): void }) => void): void;
   } };
