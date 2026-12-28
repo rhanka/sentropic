@@ -51,46 +51,50 @@ test('should keep the place of who reads above, and lead back to the last line',
   await screenshots(page, 'conversation-sent');
 });
 
-test('should say why a session does not open, who took control and what a cut does, each with its way out', async (t) => {
+test('should retry a refused opening, reclaim control and keep the guide readable after a cut', async (t) => {
   const { live, page } = await liveBrowser(t);
   await page.route('**/api/v1/enrollment/site-connection', (route) => route.fulfill({ json: {
     endpoint: 'wss://remote.example/trunk/v1', meshId: 'mesh-1', tenantId: 'tenant-1', enrolmentRef: 'enrolment-1',
   } }));
+  const refusals: string[] = [];
+  page.on('websocket', link => link.on('framereceived', ({ payload }) => {
+    const frame = JSON.parse(String(payload));
+    if (frame.t === 'err') refusals.push(frame.code);
+  }));
   await page.reload();
-  const desk = await workstation(t, live, ['shell-1'], 'state.active', { workspaceId: 'ws-live', name });
+  const desk = await workstation(t, live, ['shell-1'], 'state.active', { workspaceId: 'ws-live', name }, menuReview());
   const bar = page.locator('[slot=header-actions]');
-  const says = (key: MessageKey) => bar.getByText(fr(key)).waitFor({ timeout: 5_000 });
-  const offer = (key: MessageKey) => bar.getByRole('button', { name: fr(key), exact: true });
-  const screen = page.locator('#terminal-output');
+  const row = page.getByRole('button', { name, exact: true });
+  const chat = page.locator('#conversation');
   desk.refuse('capacity');
-  await page.locator('button[data-session-id]:not([aria-disabled])').and(page.getByRole('button', { name, exact: true })).click();
-  await says('refused.capacity');
-  assert.equal(await screen.isVisible(), false, 'nothing dark when nothing opened');
-  await screenshots(page, 'terminal-refused');
+  await row.click();
+  await page.getByRole('status').and(page.getByText(fr('terminal.resuming'), { exact: true })).waitFor();
+  assert.deepEqual(refusals, ['capacity']);
+  assert.equal(desk.all('term.in').length, 0);
   desk.refuse();
-  await offer('terminal.retry').click();
-  await says('control.released');
-  assert.equal(await screen.isVisible(), false, 'nor before something is written');
-  desk.output('report ready');
-  await screen.getByText('report ready').waitFor();
-
-  await offer('control.take').click();
-  await says('control.granted');
-  desk.takeBack();
-  await says('control.taken-back');
-  assert.equal(await offer('control.takeAgain').isEnabled(), true);
-  await screenshots(page, 'terminal-taken-back');
+  // This fixture has no generation heartbeat. Reopening the page starts a new observation.
+  await page.reload();
+  await row.click();
+  const answer = chat.getByText('All three checks passed.');
+  await answer.waitFor();
+  assert.deepEqual(desk.all('term.open').map(frame => frame.mode), ['observe', 'observe']);
+  for (const message of ['First', 'After takeover']) {
+    await chat.getByRole('textbox').fill(message);
+    await chat.getByRole('button', { name: fr('chat.send') }).click();
+    await chat.getByText(fr('chat.applied')).waitFor();
+    if (message === 'First') desk.takeBack();
+  }
+  assert.equal(desk.all('term.ctl').filter(frame => frame.action === 'acquire').length, 2);
+  assert.equal(desk.typed(), 'First\rAfter takeover\r');
 
   await page.clock.install();
   desk.drop();
-  await says('workstation.gone');
-  assert.equal(await screen.getByText('report ready').isVisible(), true, 'a cut takes nothing off the screen');
-  await screenshots(page, 'terminal-cut');
+  await chat.getByText(fr('chat.feed.offline')).waitFor();
+  assert.ok(await answer.isVisible());
   await page.clock.fastForward(GONE_MS);
-  await says('workstation.late');
-  assert.equal(await screen.getByText('report ready').isVisible(), true);
-  await screenshots(page, 'terminal-late');
+  assert.ok(await answer.isVisible());
   await bar.getByText(fr('empty.guide')).click();
+  assert.ok(await bar.getByText(fr('empty.lines')).isVisible());
   assert.match(await bar.locator('pre').first().innerText(), /'enrolment-1'\s+h2a remote down\s+h2a remote up --confirm up$/);
   await screenshots(page, 'terminal-commands');
   await page.setViewportSize({ width: 360, height: 780 });
@@ -102,11 +106,10 @@ test('should say why a session does not open, who took control and what a cut do
 
 test('should send a stop again to the next server before anything opens there, when the first one dies on it', async (t) => {
   const { live, page, dropConnections } = await liveBrowser(t, { controlStateStore: running() });
-  const desk = await workstation(t, live, ['shell-1'], 'state.active', { workspaceId: 'ws-live', name });
+  const desk = await workstation(t, live, ['shell-1'], 'state.active', { workspaceId: 'ws-live', name }, menuReview());
   await page.locator('button[data-session-id]:not([aria-disabled])').and(page.getByRole('button', { name, exact: true })).click();
   await desk.opening();
-  desk.output('before the stop');
-  await page.locator('#terminal-output').getByText('before the stop').waitFor();
+  await page.getByRole('log').getByText('All three checks passed.').waitFor();
 
   // All that leaves the page from here on, on its two ways, in order.
   const sent: string[] = [];
@@ -144,19 +147,16 @@ test('should send a stop again to the next server before anything opens there, w
   assert.deepEqual(await page.evaluate(() => Object.keys(localStorage)), [], 'the page forgets it');
 });
 
-test('should end the terminal with the general stop, and open its session again once the workstation shares it anew', async (t) => {
+test('should end writing with the general stop, and open its session again once the workstation shares it anew', async (t) => {
   const { live, page, confirmPasskey } = await liveBrowser(t, { controlStateStore: running() });
-  const share = (sids: readonly string[], shareRevision: string) => workstation(t, live, sids, 'state.active', { workspaceId: 'ws-live', name, shareRevision });
-  const bar = page.locator('[slot=header-actions]');
-  const says = (key: MessageKey) => bar.getByText(fr(key)).waitFor({ timeout: 5_000 });
+  const share = (sids: readonly string[], shareRevision: string) => workstation(t, live, sids, 'state.active', { workspaceId: 'ws-live', name, shareRevision }, menuReview());
   const press = (key: MessageKey) => page.getByRole('button', { name: fr(key), exact: true }).click();
   const session = page.locator('button[data-session-id]:not([aria-disabled])').and(page.getByRole('button', { name, exact: true }));
-  const screen = page.locator('#terminal-output');
+  const screen = page.getByRole('log').getByText('All three checks passed.');
   const desk = await share(['shell-1'], '1');
   await session.click();
   await desk.opening();
-  desk.output('before the stop');
-  await screen.getByText('before the stop').waitFor();
+  await screen.waitFor();
 
   // The site cuts its pages at once, and again as it answers: the passkey goes with the link that lasts.
   const lasts = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/v1/kill')
@@ -164,28 +164,26 @@ test('should end the terminal with the general stop, and open its session again 
   await press('account.menu');
   await press('stop.allName');
   await press('stop.confirm');
-  await says('terminal.closedByStop');
   await lasts;
   await page.locator('.remote-latch-banner').getByText(/^Tu as tout arrêté à \d\d:\d\d$/).waitFor({ timeout: 5_000 });
-  assert.equal(await screen.isVisible(), false);
+  assert.equal(await page.locator('#conversation textarea:enabled, #conversation .compose button:enabled').count(), 0);
   await screenshots(page, 'terminal-stopped');
   const popup = page.waitForEvent('popup', { timeout: 5_000 });
   await press('recover.reactivate');
   await confirmPasskey(await popup);
   await page.getByText(fr('recover.done'), { exact: true }).waitFor({ timeout: 5_000 });
-  await says('terminal.closedByStop');
-  assert.equal(await bar.getByRole('button', { name: fr('terminal.reopen'), exact: true }).count(), 0, 'its workstation is not back');
+  await page.getByText(fr('chat.feed.closed'), { exact: true }).waitFor();
+  assert.equal(desk.all('term.open').length, 1, 'no reopening before the workstation returns');
   await screenshots(page, 'terminal-stop-lifted');
 
   // The person starts it again there. Its shares are gone, then this one comes back as a new one.
   const back = await share([], '2');
-  await page.locator('aside[slot=side-pane]').getByText(fr('sessions.none')).waitFor({ timeout: 5_000 });
+  await session.waitFor({ state: 'hidden' });
   back.list(['shell-1']);
   await session.click();
-  await back.opening();
-  back.output('shared again');
-  await screen.getByText('shared again').waitFor();
-  await says('control.released');
+  assert.equal((await back.opening()).mode, 'observe');
+  await screen.waitFor();
+  assert.equal(back.all('term.ctl').length, 0);
 });
 
 test('should keep the buttons, and what is under them, in their place through a cut, its return and the conversation that follows', async (t) => {

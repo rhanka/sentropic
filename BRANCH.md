@@ -56,6 +56,7 @@
 - [ ] Check real signed-in phone and full CI at integration.
 
 ## Plan / Todo (lot-based)
+- [x] Cover capacity refusal, reopening, takeover, guide, stop replay and passkey recovery through the conversation.
 - [x] Restore visible, named invisible signs and a scroll hint on overflowing permission details without moving the decision buttons.
 - [x] Verify observation, withheld drafts, deliberate stop and fresh input during replay without exposing any grid content.
 - [x] Check wheel reading, return to latest and follow-up typing in the conversation. Retire the grid-only repair button flow.
