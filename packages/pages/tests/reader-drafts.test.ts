@@ -29,7 +29,7 @@ test('a block draft key stays with the place across a republication', () => {
 });
 
 test('a text draft key follows the quoted passage, not its box', () => {
-  const text = (quote: string): DraftAnchor => ({
+  const text = (quote: string): ReviewAnchor => ({
     ...block('#a'),
     kind: 'text',
     quote,

@@ -545,6 +545,7 @@ test('a reply draft stays in its field across a republication', async t => {
     await page.clock.fastForward(500);
   }
   assert.equal(await reply.inputValue(),'Written before republication');
+  await page.locator('.reply textarea:focus').waitFor();
   assert.ok(await reply.evaluate((el: HTMLTextAreaElement)=>el===document.activeElement),
     'the reply field kept the focus');
   await page.getByRole('button',{name:'Répondre',exact:true}).click();
@@ -575,6 +576,7 @@ test('a block draft reopens on its block after a republication', async t => {
     await page.clock.fastForward(500);
   }
   assert.equal(await box.inputValue(),'Block draft before republication');
+  await page.locator('.review-draft textarea:focus').waitFor();
   assert.ok(await box.evaluate((el: HTMLTextAreaElement)=>el===document.activeElement),
     'the block draft kept the focus');
   await page.getByRole('button',{name:'Publier',exact:true}).click();
@@ -605,7 +607,7 @@ test('a block draft whose block is gone is offered on the whole page', async t =
     await page.clock.fastForward(500);
   }
   await orphan.waitFor();
-  assert.match(await orphan.textContent() ?? '',/n’a pas été retrouvé/);
+  assert.match(await orphan.textContent() ?? '',/Votre brouillon est conservé/);
   assert.match(await orphan.textContent() ?? '',/Draft for a vanished block/);
   await page.getByRole('button',{name:'Porter sur la page entière'}).click();
   const entry = page.locator('.st-review-panel').getByRole('textbox',{name:'Page entière'});
@@ -821,9 +823,12 @@ test('a send answered across a republication asks the new release for a listing'
     if (await page.evaluate(() => typeof (window as unknown as {releasePost:unknown}).releasePost === 'function')) break;
     await page.waitForTimeout(25);
   }
+  const gateAnswer = page.waitForResponse(response =>
+    new URL(response.url()).pathname === '/reader-gate' && response.status() === 200);
   store.replace('<h1>Field notes</h1><p>Morning observations</p>');
   const before = await page.evaluate(() => (window as unknown as {lists:number}).lists);
   await page.clock.fastForward(40_000);
+  await gateAnswer;
   assert.equal(await page.locator('main[data-reader-state="reading-1"]').count(),1,
     'the new version waits for the send in flight');
   await page.evaluate(() => (window as unknown as {releasePost: (()=>void)|null}).releasePost?.());
@@ -919,6 +924,7 @@ test('a replaced MutationObserver does not stop block picks', async t => {
   await page.locator('.review-draft').waitFor();
   await postBlockNote(page,'Observer note');
   assert.equal(store.writes.length,3);
+});
 
 test('a style rewrite on a routed frame keeps text taps routed', async t => {
   const browser = await chromium.launch(await browserOptions(t));
@@ -938,10 +944,13 @@ test('a style rewrite on a routed frame keeps text taps routed', async t => {
   await frame.evaluate(()=>new Promise((resolve)=>setTimeout(resolve,50)));
   const box = await frame.locator('iframe').boundingBox();
   assert.ok(box);
-  const shell = await page.locator('iframe.published-page').boundingBox();
-  assert.ok(shell);
-  await page.mouse.click(shell.x+box.x+box.width/2,shell.y+box.y+box.height/2);
+  await page.mouse.click(box.x+box.width/2,box.y+box.height/2);
   await tools.getByText('Sélectionnez une zone plus précise.').waitFor();
+  await frame.evaluate(()=>{
+    const clone = document.querySelector('iframe')!.cloneNode() as HTMLIFrameElement;
+    document.body.appendChild(clone);
+  });
+  await frame.evaluate(()=>new Promise((resolve)=>setTimeout(resolve,50)));
   await page.locator('.st-review-panel header').getByRole('button',{name:'Fermer',exact:true}).click();
   for (let i=0;i<40;i++) {
     if (await frame.evaluate(()=>document.querySelector('iframe')?.style.pointerEvents ?? 'x') === '') break;
@@ -949,10 +958,11 @@ test('a style rewrite on a routed frame keeps text taps routed', async t => {
   }
   assert.equal(await frame.evaluate(()=>document.querySelector('iframe')?.style.pointerEvents),'',
     'closing the tool restored the frame pointer-events');
-  const boxAfter = await frame.locator('iframe').boundingBox();
-  const shellAfter = await page.locator('iframe.published-page').boundingBox();
-  assert.ok(boxAfter && shellAfter);
-  await page.mouse.click(shellAfter.x+boxAfter.x+boxAfter.width/2,shellAfter.y+boxAfter.y+boxAfter.height/2);
+  assert.equal(await frame.evaluate(()=>document.querySelectorAll('iframe')[1]?.style.pointerEvents),'',
+    'closing the tool restored a frame cloned while it was active');
+  const boxAfter = await frame.locator('iframe').first().boundingBox();
+  assert.ok(boxAfter);
+  await page.mouse.click(boxAfter.x+boxAfter.width/2,boxAfter.y+boxAfter.height/2);
   for (let i=0;i<40;i++) {
     if (await frame.evaluate(()=>document.querySelector('iframe')?.contentDocument?.body.dataset.clicked) === '1') break;
     await page.waitForTimeout(25);
@@ -968,7 +978,7 @@ test('a frame in an open shadow root is routed when the tool arms', async t => {
   page.setDefaultTimeout(1800);
   const html = '<p>Morning observations</p><div id="host"></div>' +
     '<script>document.getElementById("host").attachShadow({mode:"open"}).innerHTML=' +
-    '"<iframe title=\'Nested\' width=\'240\' height=\'95\' srcdoc=\'<p>Shadow nested</p><script>addEventListener(String.fromCharCode(99,108,105,99,107),()=>{document.body.dataset.clicked=String.fromCharCode(49)})</script>\'></iframe>";</script>';
+    '"<iframe title=\'Nested\' width=\'240\' height=\'95\' srcdoc=\'<p>Shadow nested</p><script>addEventListener(String.fromCharCode(99,108,105,99,107),()=>{document.body.dataset.clicked=String.fromCharCode(49)})<\/script>\'></iframe>";</script>';
   await serveReader(page,'fragment',{html});
   const frame = page.frame({url:raw+'/index.html'})!;
   await page.getByRole('button',{name:/^Commentaires, 0/}).waitFor();
@@ -1023,16 +1033,14 @@ test('an invisible frame added later does not block a text tap behind it', async
   await frame.evaluate(()=>{
     const hidden = document.createElement('iframe');
     hidden.title = 'Hidden';
-    hidden.style.cssText = 'position:absolute;left:0;top:0;width:300px;height:80px;opacity:0';
+    hidden.style.cssText = 'position:absolute;left:0;top:0;width:300px;height:200px;opacity:0';
     hidden.srcdoc = '<p>Hidden nested</p><script>addEventListener(\'click\',()=>{document.body.dataset.clicked=\'1\'})</script>';
     document.body.appendChild(hidden);
   });
   await frame.evaluate(()=>new Promise((resolve)=>setTimeout(resolve,50)));
   const paragraph = await frame.locator('p').first().boundingBox();
   assert.ok(paragraph);
-  const shell = await page.locator('iframe.published-page').boundingBox();
-  assert.ok(shell);
-  await page.mouse.click(shell.x+paragraph.x+30,shell.y+paragraph.y+10);
+  await page.mouse.click(paragraph.x+30,paragraph.y+10);
   await page.locator('.review-draft').waitFor();
   assert.equal(await tools.getByText('Sélectionnez une zone plus précise.').count(),0);
   await page.locator('.review-draft').getByRole('button',{name:'Fermer',exact:true}).click();
@@ -1077,6 +1085,7 @@ test('a whole-page draft stays in its field across a republication', async t => 
     await page.clock.fastForward(500);
   }
   assert.equal(await entry.inputValue(),'Unsent whole page');
+  await panel.locator('textarea:focus').waitFor();
   assert.ok(await entry.evaluate(el=>el===document.activeElement),'the whole-page field kept the focus');
   await panel.getByRole('button',{name:'Publier',exact:true}).click();
   await panel.locator('.summary').filter({hasText:'Unsent whole page'}).waitFor();
@@ -1120,7 +1129,7 @@ test('Annuler, Escape and a closed text draft keep their text reachable', async 
   await draft.waitFor({state:'detached'});
   const orphan = page.locator('.review-orphan');
   await orphan.waitFor();
-  assert.match(await orphan.textContent() ?? '',/n’a pas été retrouvé/);
+  assert.match(await orphan.textContent() ?? '',/Votre brouillon est conservé/);
   assert.match(await orphan.textContent() ?? '',/Text draft kept/);
   await page.getByRole('button',{name:'Porter sur la page entière'}).click();
   const entry = page.locator('.st-review-panel').getByRole('textbox',{name:'Page entière'});
@@ -1150,6 +1159,7 @@ test('a block draft on a page of 100 blocks reopens after a republication', asyn
     await page.clock.fastForward(500);
   }
   assert.equal(await box.inputValue(),'Last block draft');
+  await page.locator('.review-marks rect').waitFor();
   assert.equal(await page.locator('.review-orphan').count(),0,
     'a block still on screen is not declared gone');
   await page.locator('.review-draft').getByRole('button',{name:'Publier',exact:true}).click();
@@ -1157,6 +1167,84 @@ test('a block draft on a page of 100 blocks reopens after a republication', asyn
   assert.equal(store.writes.length,3);
   const {anchor} = store.annotations[0].visualAnchors[0];
   assert.equal(decodeAnchor(anchor.surfaceKey)?.v, store.ctx.releaseId);
+});
+
+test('a block draft with blocks added above keeps its fallback key on the same block', async t => {
+  const browser = await chromium.launch(await browserOptions(t));
+  t.after(()=>browser.close());
+  const page = await browser.newPage({viewport:{width:1440,height:900}});
+  page.setDefaultTimeout(1800);
+  await page.clock.install();
+  const store = await serveReader(page,'fragment',{html:
+    '<h1>Field notes</h1><p>Morning observations</p><p>Later notes</p>'});
+  await page.getByRole('button',{name:/^Commentaires, 0/}).waitFor();
+  await page.getByRole('button',{name:/^Commentaires/}).click();
+  await page.locator('.review-tools [aria-pressed=true]').waitFor();
+  await page.frameLocator('.published-page').getByText('Morning observations',{exact:true}).click();
+  const box = page.locator('.review-draft textarea');
+  await box.click();
+  await box.fill('Draft below the insertion');
+  store.replace('<h1>Field notes</h1><p>Inserted above</p><p>Morning observations</p><p>Later notes</p>');
+  await page.clock.fastForward(40_000);
+  await page.locator('main[data-reader-state="reading-2"]').waitFor();
+  for (let i=0;i<30;i++) {
+    if (await box.inputValue().catch(()=>'') === 'Draft below the insertion') break;
+    await page.clock.fastForward(500);
+  }
+  assert.equal(await box.inputValue(),'Draft below the insertion');
+  await page.locator('.review-marks rect').waitFor();
+  await page.locator('.review-draft').getByRole('button',{name:'Publier',exact:true}).click();
+  await page.locator('.summary').filter({hasText:'Draft below the insertion'}).waitFor();
+  assert.equal(store.writes.length,3);
+  const {anchor} = store.annotations[0].visualAnchors[0];
+  assert.deepEqual(decodeAnchor(anchor.surfaceKey),
+    {t:'element',v:store.ctx.releaseId,sel:'p:nth-of-type(2)'},
+    'the fallback key names the same block in the new version, not the inserted one');
+});
+
+test('two drawings closed with text are both offered in the panel', async t => {
+  const browser = await chromium.launch(await browserOptions(t));
+  t.after(()=>browser.close());
+  const page = await browser.newPage({viewport:{width:1440,height:900}});
+  page.setDefaultTimeout(1800);
+  const store = await serveReader(page,'fragment');
+  await page.getByRole('button',{name:/^Commentaires, 0/}).waitFor();
+  await page.getByRole('button',{name:/^Commentaires/}).click();
+  const tools = page.locator('.review-tools');
+  await tools.locator('[aria-pressed=true]').waitFor();
+  const draft = page.locator('.review-draft');
+  const draw = async (near: string) => {
+    const box = await page.frameLocator('.published-page').getByText(near,{exact:true}).boundingBox();
+    assert.ok(box);
+    await page.mouse.move(box.x+1,box.y+1);
+    await page.mouse.down();
+    await page.mouse.move(box.x+box.width-1,box.y+box.height-1,{steps:3});
+    await page.mouse.up();
+    await draft.waitFor();
+  };
+  const closeWithText = async (text: string) => {
+    await draft.getByRole('textbox').fill(text);
+    await draft.getByRole('button',{name:'Fermer',exact:true}).click();
+    await draft.waitFor({state:'detached'});
+  };
+  await tools.getByRole('button',{name:'Rectangle',exact:true}).click();
+  await draw('Morning observations');
+  await closeWithText('First drawing text');
+  await tools.locator('[aria-pressed=true]').waitFor();
+  await tools.getByRole('button',{name:'Rectangle',exact:true}).click();
+  await draw('Field notes');
+  await closeWithText('Second drawing text');
+  const orphans = page.locator('.review-orphan');
+  await orphans.nth(1).waitFor();
+  assert.equal(await orphans.count(),2,'both closed drawings are offered at once');
+  assert.match(await orphans.nth(0).textContent() ?? '',/First drawing text/);
+  assert.match(await orphans.nth(1).textContent() ?? '',/Second drawing text/);
+  await orphans.nth(0).getByRole('button',{name:'Porter sur la page entière'}).click();
+  const entry = page.locator('.st-review-panel').getByRole('textbox',{name:'Page entière'});
+  assert.equal(await entry.inputValue(),'First drawing text');
+  assert.equal(await orphans.count(),1,'moving the first offer leaves the second one offered');
+  assert.match(await orphans.nth(0).textContent() ?? '',/Second drawing text/);
+  assert.equal(store.writes.length,0);
 });
 
 test('another signed-in person drops every kept text', async t => {
@@ -1227,9 +1315,9 @@ test('when only the comments are refused for the new version, the old threads ar
   await page.clock.fastForward(40_000);
   await page.locator('main[data-reader-state="reading-2"]').waitFor();
   await page.getByText('Les commentaires n’ont pas pu être chargés.').waitFor();
-  assert.equal(await page.locator('.summary').count(),0,
+  assert.equal(await page.locator('.st-review-panel').count(),0,
     'the previous threads do not stay readable under the refusal');
-  await page.getByText('Aucun fil ouvert.').waitFor();
+  assert.equal(await page.getByText('First kept',{exact:true}).count(),0);
   assert.equal(store.writes.length,3);
 });
 
@@ -1275,22 +1363,29 @@ test('a frame the page moves keeps its own pointer-events after the tool closes'
     const nested = document.querySelector('iframe')!;
     nested.remove();
     document.body.appendChild(nested);
-    nested.style.setProperty('pointer-events','all','important');
   });
+  await frame.evaluate(()=>new Promise((resolve)=>setTimeout(resolve,50)));
+  await frame.evaluate(()=>document.querySelector('iframe')!.style.setProperty('pointer-events','all','important'));
   await frame.evaluate(()=>new Promise((resolve)=>setTimeout(resolve,50)));
   assert.equal(await frame.evaluate(()=>document.querySelector('iframe')!.style.pointerEvents),'none',
     'taps stay routed after the page moved the frame');
-  await page.locator('.st-review-panel header').getByRole('button',{name:'Fermer',exact:true}).click();
-  for (let i=0;i<40;i++) {
-    if (await frame.evaluate(()=>document.querySelector('iframe')!.style.pointerEvents) === 'all') break;
-    await page.waitForTimeout(25);
+  // Past the correction cap the page's later choices stop being corrected
+  // but must still be the ones restored when the tool closes.
+  for (let i=0;i<22;i++) {
+    await frame.evaluate(()=>document.querySelector('iframe')!.style.setProperty('pointer-events','all','important'));
+    await frame.evaluate(()=>new Promise((resolve)=>setTimeout(resolve,20)));
   }
+  await frame.evaluate(()=>document.querySelector('iframe')!.style.setProperty('pointer-events','all'));
+  await frame.evaluate(()=>new Promise((resolve)=>setTimeout(resolve,50)));
+  await page.locator('.st-review-panel header').getByRole('button',{name:'Fermer',exact:true}).click();
+  for (let i=0;i<16;i++) await page.waitForTimeout(25);
   assert.equal(await frame.evaluate(()=>document.querySelector('iframe')!.style.pointerEvents),'all',
     'closing restored the value the page last chose, not our correction');
+  assert.equal(await frame.evaluate(()=>document.querySelector('iframe')!.style.getPropertyPriority('pointer-events')),'',
+    'closing restored the last priority the page chose past the correction cap, not the capped snapshot');
   const box = await frame.locator('iframe').boundingBox();
-  const shell = await page.locator('iframe.published-page').boundingBox();
-  assert.ok(box && shell);
-  await page.mouse.click(shell.x+box.x+box.width/2,shell.y+box.y+box.height/2);
+  assert.ok(box);
+  await page.mouse.click(box.x+box.width/2,box.y+box.height/2);
   for (let i=0;i<40;i++) {
     if (await frame.evaluate(()=>document.querySelector('iframe')?.contentDocument?.body.dataset.clicked) === '1') break;
     await page.waitForTimeout(25);
