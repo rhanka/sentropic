@@ -1,4 +1,5 @@
 import {boxOf} from './blocks.js'
+import {localWords} from './text.js'
 
 // Paint the local reading surface, with native line breaks, into a bounded PNG.
 // No screen capture, cloned page, external image fetch or network fallback.
@@ -49,7 +50,7 @@ export function preview(view,points,asCanvas=false){
       ctx.font=style.fontWeight+' '+style.fontSize+' '+style.fontFamily
       ctx.textBaseline='middle'
       ctx.fillStyle=style.color
-      for(const word of child.data.matchAll(/\S+/gu)){
+      for(const word of localWords(child,left+width/2+view.origin.left,top+height/2+view.origin.top)){
         if(performance.now()>deadline) throw new RangeError('Preview budget')
         range.setStart(child,word.index)
         range.setEnd(child,word.index+word[0].length)

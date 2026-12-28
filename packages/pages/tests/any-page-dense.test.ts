@@ -20,7 +20,9 @@ async function holdSurvey(page: Page) {
   },raw);
 }
 
-for (const [kind,bytes,width] of [['text',900000,1440],['deep',5000000,390],['table',900000,390]] as const) {
+for (const [kind,bytes,width] of [
+  ['text',900000,1440], ['deep',5000000,390], ['table',900000,390], ['single',900000,1440],
+] as const) {
   test('input before idle and safe reload on dense '+kind, async t => {
     const browser = await chromium.launch(await browserOptions(t));
     t.after(()=>browser.close());
