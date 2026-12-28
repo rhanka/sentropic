@@ -24,8 +24,8 @@ import { TRUNK_TEST_ATTACHMENT, createTrunkTestLink, terminalCapFor } from './li
 const SRC = join(dirname(fileURLToPath(import.meta.url)), '../../src');
 const TRUNK = join(SRC, 'trunk');
 
-/** The two modules a consumer of the trunk surface may import. */
-const ENTRY_POINTS = ['trunk/index.ts', 'trunk/link.ts'] as const;
+/** The reviewed modules a consumer of the trunk surface may import. */
+const ENTRY_POINTS = ['trunk/index.ts', 'trunk/link.ts', 'trunk/claude-change.ts'] as const;
 
 /**
  * §8: the complete operational dependency closure of those entry points,
@@ -50,6 +50,7 @@ const OPERATIONAL_CLOSURE = [
   'sessions/workspace-binding.ts',
   'speech/config.ts',
   'trunk/catalogue.ts',
+  'trunk/claude-change.ts',
   'trunk/credit.ts',
   'trunk/handshake.ts',
   'trunk/index.ts',
@@ -66,7 +67,7 @@ const OPERATIONAL_CLOSURE = [
 ] as const;
 
 const TRUNK_MODULES = [
-  'catalogue.ts', 'credit.ts', 'handshake.ts', 'index.ts', 'labels.ts', 'lifecycle.ts',
+  'catalogue.ts', 'claude-change.ts', 'credit.ts', 'handshake.ts', 'index.ts', 'labels.ts', 'lifecycle.ts',
   'link.ts', 'records.ts', 'seq.ts', 'state-sync.ts', 'sx-vectors.ts', 'sx.ts', 'terminal.ts', 'wire.ts',
 ] as const;
 
@@ -74,7 +75,7 @@ const TRUNK_MODULES = [
  * §8: the production consumers of the trunk surface, one `file -> module#name`
  * line per imported name, pinned exactly. A new consumer fails here
  * until it is reviewed into this table, and a reviewed entry may import the
- * two entry points only: the standalone bounded-algorithm factories stay
+ * declared entry points only: the standalone bounded-algorithm factories stay
  * reachable from trunk-internal and test code, never from a second
  * operational surface in production.
  */
@@ -88,12 +89,31 @@ const PINNED_CONSUMERS: readonly string[] = [
   'workstation/conversation/adapters/contract.ts -> trunk/index.ts#SxPermission',
   'workstation/conversation/answers.ts -> trunk/index.ts#SxDelivery',
   'workstation/conversation/answers.ts -> trunk/index.ts#SxPermission',
+  // Phone replies reuse the standard SX validation and canonical byte limit.
+  'workstation/conversation/answers.ts -> trunk/index.ts#TRUNK_DAY1_RECORD_MAX_BYTES',
+  'workstation/conversation/answers.ts -> trunk/index.ts#isSxRecord',
+  'workstation/conversation/answers.ts -> trunk/index.ts#trunkRecordJcsBytes',
   // Type only: the workstation projects display fields from the public approval contract.
   'workstation/conversation/approval.ts -> trunk/index.ts#SxApproval',
+  // The change coordinator builds station replies and consumes orders using the shared wire contract.
+  'workstation/conversation/claude-change.ts -> trunk/claude-change.ts#ClaudeDoubt',
+  'workstation/conversation/claude-change.ts -> trunk/claude-change.ts#ClaudeFinal',
+  'workstation/conversation/claude-change.ts -> trunk/claude-change.ts#ClaudeName',
+  'workstation/conversation/claude-change.ts -> trunk/claude-change.ts#ClaudeOrder',
+  'workstation/conversation/claude-change.ts -> trunk/claude-change.ts#ClaudeRefusal',
+  'workstation/conversation/claude-change.ts -> trunk/claude-change.ts#ClaudeState',
+  'workstation/conversation/claude-change.ts -> trunk/claude-change.ts#ClaudeToken',
+  'workstation/conversation/claude-change.ts -> trunk/claude-change.ts#claudeLabels',
+  'workstation/conversation/claude-change.ts -> trunk/claude-change.ts#claudeOff',
+  // Profile parsing uses the contract’s supported model names.
+  'workstation/conversation/claude-profile.ts -> trunk/claude-change.ts#ClaudeName',
+  'workstation/conversation/claude-profile.ts -> trunk/claude-change.ts#claudeNames',
   'workstation/conversation/claude-turns.ts -> trunk/index.ts#SxData',
   'workstation/conversation/history.ts -> trunk/index.ts#TRUNK_DAY1_RECORD_MAX_BYTES',
   'workstation/conversation/history.ts -> trunk/index.ts#trunkRecordJcsBytes',
   'workstation/conversation/history.ts -> trunk/index.ts#validateTrunkEnvelope',
+  // Conversation ingress validates Claude frames before dispatch.
+  'workstation/conversation/index.ts -> trunk/index.ts#isClaudeFrame',
   'workstation/conversation/index.ts -> trunk/index.ts#isSxRecord',
   'workstation/conversation/index.ts -> trunk/index.ts#isSxWatch',
   'workstation/conversation/journal.ts -> trunk/index.ts#SxPermission',
@@ -104,9 +124,13 @@ const PINNED_CONSUMERS: readonly string[] = [
   'workstation/conversation/journal.ts -> trunk/index.ts#acceptsSxWatch',
   'workstation/conversation/journal.ts -> trunk/index.ts#isSxRecord',
   'workstation/conversation/journal.ts -> trunk/index.ts#trunkRecordJcsBytes',
+  // The session stream routes typed Claude queries and orders to the station coordinator.
+  'workstation/conversation/stream.ts -> trunk/index.ts#ClaudeInbound',
   'workstation/conversation/stream.ts -> trunk/index.ts#SxPermission',
   'workstation/conversation/stream.ts -> trunk/index.ts#SxWatch',
   'workstation/conversation/wait-notices.ts -> trunk/index.ts#SxPermission',
+  // Screen output validates outgoing station frames before publishing.
+  'workstation/conversation/wire-screen.ts -> trunk/claude-change.ts#isClaudeFrame',
   'workstation/conversation/wire-screen.ts -> trunk/index.ts#SxEvent',
   'workstation/conversation/wire-screen.ts -> trunk/index.ts#isSxRecord',
   'workstation/conversation/wire-screen.ts -> trunk/index.ts#sanitizeTrunkLabel',
@@ -121,6 +145,20 @@ const PINNED_CONSUMERS: readonly string[] = [
   'workstation/link/node-adapter.ts -> trunk/index.ts#TrunkOutboundResult',
   'workstation/link/node-adapter.ts -> trunk/index.ts#TrunkTransport',
   'workstation/link/node-adapter.ts -> trunk/index.ts#createTrunkLinkOwner',
+  // Type only: the terminal input adapter uses the shared order, outcome and refusal types.
+  'workstation/local/h2a/runtime/remote-agent/terminal-input.ts -> trunk/claude-change.ts#ClaudeFinal',
+  'workstation/local/h2a/runtime/remote-agent/terminal-input.ts -> trunk/claude-change.ts#ClaudeOrder',
+  'workstation/local/h2a/runtime/remote-agent/terminal-input.ts -> trunk/claude-change.ts#ClaudeRefusal',
+  // The trunk client recognizes validated Claude frames for relay.
+  'workstation/local/h2a/runtime/remote-agent/trunk-client.ts -> trunk/claude-change.ts#isClaudeFrame',
+  // The relay contract uses the shared frame validator and byte bound.
+  'workstation/local/h2a/runtime/remote-agent/trunk-contract.ts -> trunk/claude-change.ts#CLAUDE_FRAME_BYTES',
+  'workstation/local/h2a/runtime/remote-agent/trunk-contract.ts -> trunk/claude-change.ts#isClaudeFrame',
+  // The picker maps terminal rows to the contract’s model names and effort tokens.
+  'workstation/terminal/claude-picker.ts -> trunk/claude-change.ts#ClaudeName',
+  'workstation/terminal/claude-picker.ts -> trunk/claude-change.ts#ClaudeToken',
+  'workstation/terminal/claude-picker.ts -> trunk/claude-change.ts#claudeLabels',
+  'workstation/terminal/claude-picker.ts -> trunk/claude-change.ts#claudeNames',
 ];
 
 /**
@@ -132,6 +170,7 @@ const PINNED_CONSUMERS: readonly string[] = [
  */
 const INVENTORY: Record<string, string> = {
   'catalogue.ts': 'TRUNK_CAT_MAX_ROWS TRUNK_CAT_ROWS_PER_PART TRUNK_SNAPSHOT_MAX_JCS_BYTES TrunkAttachmentScope TrunkCatalogueBuildInput TrunkCatalogueChangePlan TrunkCatalogueDeltaBuild TrunkCatalogueDeltaInput TrunkCatalogueProjection TrunkCatalogueSlice TrunkCatalogueSnapshotBuild TrunkCatalogueSourceRow TrunkCatalogueStaging TrunkCatalogueStagingOptions TrunkCatalogueStagingResult TrunkCatalogueTruncationAudit TrunkSnapshotBudget buildTrunkCatalogueDeltas buildTrunkCatalogueSnapshot buildTrunkCatalogueTooLargeErr createTrunkCatalogueReducer createTrunkCatalogueStaging projectTrunkCatalogue trunkAttachmentKey trunkCatalogueChangePlan',
+  'claude-change.ts': 'CLAUDE_FRAME_BYTES ClaudeAction ClaudeChoice ClaudeCurrent ClaudeDoubt ClaudeFinal ClaudeFrame ClaudeInbound ClaudeLevel ClaudeModel ClaudeName ClaudeOrder ClaudeOutbound ClaudeQuery ClaudeRefusal ClaudeState ClaudeToken claudeLabels claudeNames claudeOff isClaudeAction isClaudeFrame',
   'credit.ts': 'TrunkCreditLane TrunkCreditLaneOptions TrunkCreditLanePull TrunkCreditLaneRefusal createTrunkCreditLane',
   'handshake.ts': 'TRUNK_CHALLENGE_TTL_MS TRUNK_PROTOCOL_VERSION TRUNK_UPGRADE_MIN_MESSAGE_BYTES TrunkAuthCore TrunkInstanceBindContext TrunkLinkVerifier TrunkLinkVerifierOptions TrunkReadyInput TrunkUpgradeLimits TrunkVerifyAuthResult buildTrunkReady checkTrunkUpgradeLimits createTrunkLinkVerifier negotiateTrunkProtocolVersion rawEd25519PublicKey signTrunkAuth trunkEd25519Fingerprint verifyTrunkAuthSignature verifyTrunkInstanceBind',
   'labels.ts': 'TRUNK_LABEL_MAX_JCS_BYTES TRUNK_LABEL_MAX_UTF8_BYTES TRUNK_LABEL_TRUNCATION_PREFIX_BYTES sanitizeTrunkLabel trunkLabelJcsBytes trunkLabelUtf8Bytes',

@@ -162,7 +162,7 @@ export function createNativeEffectGate(options: NativeEffectGateOptions): Runner
       };
     }
 
-    const chat = request.operation === "sx.input" || request.operation === "sx.permission";
+    const chat = request.operation === "sx.input" || request.operation === "sx.permission" || request.operation === "sx.claude";
     if (chat) {
       if (typeof request.epoch !== "string" || !/^[1-9]\d*$/.test(request.epoch) ||
           !Number.isSafeInteger(Number(request.epoch))) return { allowed: false, reason: "runner-authority-denied" };

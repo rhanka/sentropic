@@ -53,6 +53,21 @@ function liveDeadlineClock() {
   return { effects, publish, fence, at(ms: number) { elapsed = ms; } };
 }
 
+it('caps a long lease at the published boot bound and renewed server calibration', () => {
+  const { effects, publish, at } = liveDeadlineClock();
+  const bootDeadline = publish(5800);
+  const clock = effects.deadlineClock!;
+  const lease = epoch + 60_000;
+  at(5700);
+  expect(clock.remainingMs(lease)).toBe(bootDeadline - 105_700);
+  at(5710);
+  publish(5900, 100, () => expect(effects.deadlineClock).toBeUndefined());
+  expect(effects.deadlineClock).toBe(clock);
+  expect(clock.remainingMs(lease)).toBe(90);
+  at(5800);
+  expect(clock.remainingMs(lease)).toBe(0);
+});
+
 it('projects unseen deadlines from a renewed sample without extending a cached projection', () => {
   const { effects, publish, at } = liveDeadlineClock();
   publish(5800);
@@ -130,6 +145,40 @@ it('admits control after fencing an invalid clock and republishing the same iden
   const answer = vi.fn();
   expect(await input.withChatLease(2, answerRequest, answer)).toBe(true);
   expect(answer).toHaveBeenCalledOnce();
+});
+
+it('uses the effective authority end for the server-time budget', () => {
+  const clock = createLeaseDeadlineClock({
+    wallNow: () => epoch, monoNow: () => 10_200, bootNow: () => 10_200,
+    readyServerTimeMs: epoch + 150, bootWhenAuthWasSentMs: 10_000, monoWhenAuthWasSentMs: 10_000,
+    qualifiedClock: { bootTimeMs: 10_150, utcMs: epoch + 140, utcErrorBoundMs: 20 },
+    authorityDeadlines: { stateExpiresAtMs: epoch + 400, authorityExpiresAtMs: epoch + 500 },
+  });
+  expect(clock.remainingMs(epoch + 60_000)).toBe(50);
+});
+
+it.each([
+  { boot: 10_000, error: 10, mono: NaN },
+  { boot: 9_999, error: 10, mono: 10_000 },
+  { boot: 10_000, error: 251, mono: 10_000 },
+])('returns no budget on an uncertain clock (%j)', ({ boot, error, mono }) => {
+  const clock = createLeaseDeadlineClock({
+    wallNow: () => epoch, monoNow: () => mono, bootNow: () => boot,
+    readyServerTimeMs: epoch, bootWhenAuthWasSentMs: 9_000, monoWhenAuthWasSentMs: 9_000,
+    qualifiedClock: { bootTimeMs: 10_000, utcMs: epoch, utcErrorBoundMs: error },
+  });
+  expect(clock.remainingMs(epoch + 5000)).toBe(0);
+});
+
+it('returns zero for a malformed or elapsed deadline', () => {
+  const clock = createLeaseDeadlineClock({
+    wallNow: () => epoch, monoNow: () => 10_100, bootNow: () => 10_100,
+    readyServerTimeMs: epoch, bootWhenAuthWasSentMs: 10_000, monoWhenAuthWasSentMs: 10_000,
+    qualifiedClock: { bootTimeMs: 10_000, utcMs: epoch, utcErrorBoundMs: 10 },
+    authorityDeadlines: { stateExpiresAtMs: epoch + 200, authorityExpiresAtMs: epoch + 200 },
+  });
+  expect(clock.remainingMs(epoch + 300.5)).toBe(0);
+  expect(clock.remainingMs(epoch + 99)).toBe(0);
 });
 
 it('rejects a delayed summary and permission check from the previous catalogue watch', async () => {

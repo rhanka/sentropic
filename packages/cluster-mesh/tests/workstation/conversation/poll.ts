@@ -1,3 +1,4 @@
+import { isClaudeFrame } from "../../../src/trunk/claude-change.js";
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, expect, vi } from 'vitest';
@@ -36,6 +37,11 @@ export async function opened(limit = 8, first: string | null = user('u', 'go'), 
     send(record) {
       if (record.t === 'x-sx-page') {
         pages.push(record);
+        return Buffer.byteLength(JSON.stringify(record));
+      }
+      if (record.t === 'x-sx-claude') {
+        expect(isClaudeFrame({ ...record, v: 1, s: 1 }, 'station-to-site')).toBe(true);
+        sent.push(record);
         return Buffer.byteLength(JSON.stringify(record));
       }
       expect(isSxRecord({ ...record, ch: 2, s: sent.length + 1 })).toBe(true);

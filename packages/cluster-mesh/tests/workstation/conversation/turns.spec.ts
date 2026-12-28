@@ -204,3 +204,11 @@ describe('Claude records to conversation events', () => {
     expect(events.at(-1)!.data).toMatchObject({ truncated: true });
   });
 });
+
+it('leaves native bare picker commands out of the conversation', () => {
+  const turns = new ClaudeTurns(SESSION);
+  const native = { rowSource: 'local', entrypoint: 'cli', version: '2.1.358', promptId: 'fixture' };
+  const read = (text: string) => turns.read({ text, bytes: text.length, start: 0, oversized: false });
+  expect(read(user('picker', '<command-name>/effort</command-name>\n            <command-message>effort</command-message>\n            <command-args></command-args>', native))).toEqual([]);
+  expect(kinds(read(user('ordinary', 'ordinary prompt')))).toEqual(['user_message']);
+});
