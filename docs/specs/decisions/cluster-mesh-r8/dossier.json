@@ -6,14 +6,14 @@
   "status": "accepted-reference-owner-r10",
   "architectureHash": "aaf7cebfbd5ffed33493d3ffe084175374b8c502a66b41475d3d759ee3a3fab9",
   "summary": "Décider d’une cible unique où h2a et l’application Sentropic s’appuient sur cluster-mesh pour exécuter les capacités d’un espace de travail, sans transformer le cœur en monolithe ni dupliquer les protocoles, les données ou les secrets des fournisseurs.",
-  "truthBanner": "La cible reste une architecture, pas l’état déjà livré. D1 est tranchée sur B par l’owner en r10 : cluster-mesh compose, optimise et applique la politique sans devenir le runtime obligatoire d’une bibliothèque. Graphify reste la baseline mémoire imposée. D6-A signifie que MCP Platform/Auth sont intégrés et offerts comme capacité par cluster-mesh, tout en restant standalone et désactivables ; toute invocation MCP composée par cluster-mesh arrive d’abord sur sa couche HTTP.",
+  "truthBanner": "La cible reste une architecture, pas l’état déjà livré. D1 est tranchée sur B par l’owner en r10 : cluster-mesh compose, optimise et applique la politique sans devenir le runtime obligatoire d’une bibliothèque. Engram reste la baseline mémoire imposée. D6-A signifie que MCP Platform/Auth sont intégrés et offerts comme capacité par cluster-mesh, tout en restant standalone et désactivables ; toute invocation MCP composée par cluster-mesh arrive d’abord sur sa couche HTTP.",
   "convergence": {
     "status": "r10-owner-remarks-answered",
     "reviewers": ["cluster-mesh-shared-core-r7-fable.md", "cluster-mesh-shared-core-r7-sol.md"]
   },
   "facts": [
     "h2a CLI et l’API Sentropic deviennent des racines de composition du même cœur cluster-mesh.",
-    "Les providers Track, Focus, terminal, OAuth, MCP, LLM Mesh, agents, Flow et Graphify gardent leurs domaines, données, secrets et cycles de vie.",
+    "Les providers Track, Focus, terminal, OAuth, MCP, LLM Mesh, agents, Flow et Engram gardent leurs domaines, données, secrets et cycles de vie.",
     "Le cœur vérifie le contexte, autorise, corrèle, déduplique, route et audite chaque invocation transverse.",
     "LOCAL_ONLY appartient au journal PC ; APP_MANAGED appartient au ledger app même lorsque l’exécuteur reste sur le PC.",
     "Les enrollments MCP et LLM sont partagés par descriptor et binding ; les credentials restent chez un custodian unique par epoch.",
@@ -74,17 +74,17 @@
       "title": "Quelle cible de capitalisation pour chaque bibliothèque ?",
       "context": "La généricité maximale ne signifie pas créer aveuglément un package par nom : elle extrait maintenant les frontières stables et déjà multi-consommateurs, fige d’abord les contrats encore normativement ouverts, et laisse app-local uniquement la composition et les adapters d’infrastructure.",
       "question": "Valider la cible A de capitalisation maximale raisonnée, bibliothèque par bibliothèque ?",
-      "source": "Owner feedback r7 · D3 ; h2a packages/*/package.json ; h2a remote-protocol/src/schemas/events.ts:165-184 ; h2a track/src/ingest/contract.ts:1-4 ; h2a docs/specs/2026-08-15-SPEC_STUDY_memory-core-graphify-max.md:18-44 ; graphify spec/SPEC_EVOL_AGENT_MEMORY_SUBSTRATE.md:11-32.",
+      "source": "Owner feedback r7 · D3 ; h2a packages/*/package.json ; h2a remote-protocol/src/schemas/events.ts:165-184 ; h2a track/src/ingest/contract.ts:1-4 ; h2a docs/specs/2026-08-15-SPEC_STUDY_memory-core-engram-max.md:18-44 ; engram spec/SPEC_EVOL_AGENT_MEMORY_SUBSTRATE.md:11-32.",
       "ownerChoice": "A",
       "recommended": "A",
       "recommendation": "Retenir A comme programme de capitalisation maximale à date, avec une sous-décision explicite par bibliothèque. Les packages de domaine déjà neutres sont capitalisés maintenant ; identité, message sécurisé, persistence et event passent contrat-d’abord pour ne pas figer D10 ni confondre des autorités ; seuls les adapters de composition et de stores concrets restent app-local.",
       "ownerRemarks": [
         { "round": "r7", "text": "bloquant: je veux la cible des librairies au meilleur des possibilités a date. il n'y a eu aucune réflexion. Meme si tu était sur C: tu définirais une logique. il faut une logique de capitalisation et généricité maximale. Dans CETTE page je veux un schéma qui reprend la comparaison avant apres et la proposition par librairie, quitte a proposer autant de décision que de librairies." },
-        { "round": "r9", "text": "attention pour graphify: il y a déjà un contrat h2a/graphify. cluster-mesh doit le reprendre et splitter h2a en h2a/sentropic très précisément (graphify memory en cours de build)." }
+        { "round": "r9", "text": "attention pour engram: il y a déjà un contrat h2a/engram. cluster-mesh doit le reprendre et splitter h2a en h2a/sentropic très précisément (engram memory en cours de build)." }
       ],
       "response": [
-        { "round": "r8", "text": "La fiche remplace le choix temporel abstrait par une vraie logique de capitalisation et des sous-décisions par bibliothèque. Extraire maintenant les DTO/contracts neutres capability, workspace et identity-reference ; contractualiser d’abord secure-agent-message, event, persistence et graphify-memory ; garder mcp-platform/auth, llm-mesh, Focus et Track comme providers déjà séparés intégrés par composition, et h2a-runtime host-local. Le schéma AVANT/APRÈS et le tableau donnent chaque cible avec locators." },
-        { "round": "r9", "text": "Le contrat h2a↔Graphify existant est repris sans changement. Au niveau du contrat mémoire, h2a est séparé précisément entre h2a/ générique et sentropic/ spécifique ; les autres cibles par bibliothèque restent inchangées. L’activation graphify-memory reste gatée tant que son build en cours n’est pas publié et validé." }
+        { "round": "r8", "text": "La fiche remplace le choix temporel abstrait par une vraie logique de capitalisation et des sous-décisions par bibliothèque. Extraire maintenant les DTO/contracts neutres capability, workspace et identity-reference ; contractualiser d’abord secure-agent-message, event, persistence et engram-memory ; garder mcp-platform/auth, llm-mesh, Focus et Track comme providers déjà séparés intégrés par composition, et h2a-runtime host-local. Le schéma AVANT/APRÈS et le tableau donnent chaque cible avec locators." },
+        { "round": "r9", "text": "Le contrat h2a↔Engram existant est repris sans changement. Au niveau du contrat mémoire, h2a est séparé précisément entre h2a/ générique et sentropic/ spécifique ; les autres cibles par bibliothèque restent inchangées. L’activation engram-memory reste gatée tant que son build en cours n’est pas publié et validé." }
       ],
       "diagram": { "scene": "D3", "title": "AVANT/APRÈS et cible par bibliothèque" },
       "sections": [
@@ -100,7 +100,7 @@
             ["event-contract", "CONTRAT D’ABORD · D3d", "Extraire seulement métadonnées event/corrélation/receipt ; Track WorkEvent et RemoteEvent gardent leurs payloads d’autorité distincts (h2a/packages/remote-protocol/src/types.ts:174-188 ; track/src/ingest/contract.ts:1-4)."],
             ["mcp-platform + mcp-auth", "RESTER PROVIDER · INTÉGRATION PAR COMPOSITION D6-A · D3e", "Packages de domaine intégrés et offerts comme capacité par cluster-mesh, mais toujours utilisables en standalone et désactivables, sans copier leur sémantique dans le contrat neutre (cluster-mesh-shared-core-r7-fable.md:24-43,59-69)."],
             ["llm-mesh", "RESTER PROVIDER · D3e", "Autorité sémantique de comptes/routing/policies ; h2a et app composent la même façade, pas un deuxième package de compte (h2a/docs/specs/2026-08-20-SPEC_STUDY_llm-mesh-enrollment-registry.md:95-118)."],
-            ["graphify-memory", "CONTRAT D’ABORD · PROVIDER SÉPARÉ · D3d", "Réutiliser les ports committed-design après gates ; aucun moteur mémoire cluster-mesh (graphify/spec/SPEC_EVOL_AGENT_MEMORY_SUBSTRATE.md:11-20,1148-1163,1181)."],
+            ["engram-memory", "CONTRAT D’ABORD · PROVIDER SÉPARÉ · D3d", "Réutiliser les ports committed-design après gates ; aucun moteur mémoire cluster-mesh (engram/spec/SPEC_EVOL_AGENT_MEMORY_SUBSTRATE.md:11-20,1148-1163,1181)."],
             ["focus", "RESTER PROVIDER DÉJÀ EXTRAIT · D3e", "Runtime document read-only déterministe ; expose modèle et bindings, pas de dépendance app UI (h2a/packages/focus/package.json:2-4,14-26,41-43)."],
             ["track", "RESTER PROVIDER DÉJÀ EXTRAIT · D3e", "System of record provider-owned ; conserver event codec et append-only chez Track, exposer read/ingest (h2a/packages/track/README.md:3-5,21,68)."],
             ["h2a-runtime", "RESTER HOST-LOCAL · D3e", "Sessions, tunnel, terminal et infrastructure lourde appartiennent au host et ne deviennent pas une lib neutre du mesh (h2a/packages/h2a-runtime/package.json:2-13,49-52)."]
@@ -118,16 +118,16 @@
       "title": "Quelle topologie de persistance locale ?",
       "context": "Les données à persister n’ont ni la même autorité ni le même mode de reprise : Track est append-only, les transactions/outbox demandent une base transactionnelle, et les clés/secrets doivent rester hors de la persistance générique.",
       "question": "Quelle topologie de persistance locale retenir ?",
-      "source": "Owner feedback r7 · D4 ; h2a Track package.json:2-4 ; h2a remote-protocol/src/schemas/events.ts:165-184 ; h2a docs/specs/2026-08-15-SPEC_STUDY_memory-core-graphify-max.md:18-44,80-134 ; graphify spec/SPEC_EVOL_AGENT_MEMORY_SUBSTRATE.md:1148-1181.",
+      "source": "Owner feedback r7 · D4 ; h2a Track package.json:2-4 ; h2a remote-protocol/src/schemas/events.ts:165-184 ; h2a docs/specs/2026-08-15-SPEC_STUDY_memory-core-engram-max.md:18-44,80-134 ; engram spec/SPEC_EVOL_AGENT_MEMORY_SUBSTRATE.md:1148-1181.",
       "ownerChoice": "C",
       "recommended": "C",
       "recommendation": "Maintenir C. La persistance suit l’autorité du domaine plutôt qu’un dogme de stockage. Le cœur choisit et coordonne des adapters, mais ne devient ni le codec Track, ni le store mémoire, ni le coffre de secrets.",
       "ownerRemarks": [
-        { "round": "r7", "text": "Nécessairement on est sur C. Mais je veux une décomposition par donnée sur ce qui est prime en local vs fichier: track (étant run = SQL + dump fichier pour chaque branche au merge?), memoire (idem?), contenu session (cli claude ou codex ou agy local, mais agent natif = local+SQLite et PgSQL miroir pour app en remote control), inbox + meta données session (live etc) = SQLite first? Il faut une présentation domaine de donnée par domaine de données. Pour graphify memoire on se repose sur l'orientation h2a+graphify deja existant pas de niaisage." },
+        { "round": "r7", "text": "Nécessairement on est sur C. Mais je veux une décomposition par donnée sur ce qui est prime en local vs fichier: track (étant run = SQL + dump fichier pour chaque branche au merge?), memoire (idem?), contenu session (cli claude ou codex ou agy local, mais agent natif = local+SQLite et PgSQL miroir pour app en remote control), inbox + meta données session (live etc) = SQLite first? Il faut une présentation domaine de donnée par domaine de données. Pour engram memoire on se repose sur l'orientation h2a+engram deja existant pas de niaisage." },
         { "round": "r9", "text": "LOCAL_ONLY: host local SEUL writer, aucune promesse de miroir app = non-miroir app dès remote control. à concevoir rapidement." }
       ],
       "response": [
-        { "round": "r8", "text": "C est décomposé domaine par domaine sur la fiche. Cible r8 — pas état actuel : Track passerait à SQL/SQLite comme prime opérationnel du run et produirait un dump append-only par branche au merge ; aujourd’hui Track reste fichier append-only .track/events.jsonl. La mémoire reprend strictement le design h2a+Graphify, SQLite canonique local et projections/fichiers reconstruisibles ; les sessions CLI Claude/Codex/agy restent provider-locales ; en APP_MANAGED natif, SQLite PC conserve inbox/spool/payloads et le ledger PgSQL app porte la copie canonique remote-control ; inbox et métadonnées live sont SQLite-first, avec projection PgSQL seulement pour APP_MANAGED." },
+        { "round": "r8", "text": "C est décomposé domaine par domaine sur la fiche. Cible r8 — pas état actuel : Track passerait à SQL/SQLite comme prime opérationnel du run et produirait un dump append-only par branche au merge ; aujourd’hui Track reste fichier append-only .track/events.jsonl. La mémoire reprend strictement le design h2a+Engram, SQLite canonique local et projections/fichiers reconstruisibles ; les sessions CLI Claude/Codex/agy restent provider-locales ; en APP_MANAGED natif, SQLite PC conserve inbox/spool/payloads et le ledger PgSQL app porte la copie canonique remote-control ; inbox et métadonnées live sont SQLite-first, avec projection PgSQL seulement pour APP_MANAGED." },
         { "round": "r9", "text": "LOCAL_ONLY signifie que le host local est l’unique writer et qu’aucun miroir app n’existe. Le miroir/ledger PgSQL app existe uniquement en remote-control APP_MANAGED. Le passage LOCAL_ONLY→APP_MANAGED est une adoption explicite et fenced ; sa conception est prioritaire et doit intervenir dans un lot précoce." }
       ],
       "diagram": null,
@@ -137,7 +137,7 @@
           "columns": ["Domaine", "Prime local / writer", "Fichier, miroir ou managed", "Règle d’autorité"],
           "rows": [
             ["Track — CIBLE r8", "SQL/SQLite du run actif", "Dump append-only par branche au merge", "Cible, pas actuel : Track actuel écrit .track/events.jsonl append-only (h2a/packages/track/README.md:3-5,21 ; track/src/events/store.ts:33-40). Track garde codec/provenance ; le dump de merge n’est pas un second writer."],
-            ["Mémoire", "SQLite canonique Graphify fenced", "Projections/fichiers reconstruisibles ; PgSQL seulement après gate de parité", "Reprise intégrale du design h2a↔Graphify, sans re-conception cluster-mesh (h2a/docs/specs/2026-08-15-SPEC_STUDY_memory-core-graphify-max.md:18-44,80-134 ; graphify/spec/SPEC_EVOL_AGENT_MEMORY_SUBSTRATE.md:1148-1181)."],
+            ["Mémoire", "SQLite canonique Engram fenced", "Projections/fichiers reconstruisibles ; PgSQL seulement après gate de parité", "Reprise intégrale du design h2a↔Engram, sans re-conception cluster-mesh (h2a/docs/specs/2026-08-15-SPEC_STUDY_memory-core-engram-max.md:18-44,80-134 ; engram/spec/SPEC_EVOL_AGENT_MEMORY_SUBSTRATE.md:1148-1181)."],
             ["Session CLI Claude/Codex/agy", "Journal/contenu provider-local du CLI", "Export ou projection explicite seulement", "LOCAL_ONLY : host local seul writer ; aucune promesse de miroir app."],
             ["Agent natif APP_MANAGED", "SQLite PC : inbox, dedup, spool, payloads d’exécution", "PgSQL app : ledger/copie canonique remote-control et replay UI", "cluster-mesh absorbe transcript, journal et payloads pour ce mode C+A ; commit app avant ACK/affichage (r7-sol.md:280-376)."],
             ["Inbox + métadonnées live", "SQLite-first : commands, receipts, cursors, presence/session metadata", "Projection PgSQL lorsque la session est APP_MANAGED", "At-least-once, idempotency et epoch fencing ; la projection n’autorise pas un second writer (h2a/packages/remote-protocol/src/schemas/events.ts:165-184)."]
@@ -226,22 +226,22 @@
     {
       "key": "D8",
       "title": "Comment intégrer la mémoire durable existante ?",
-      "context": "L’owner a déjà tranché le vecteur mémoire : capitaliser au maximum sur Graphify, sans moteur bespoke h2a. h2a fournit configuration et faits d’activité ; Graphify possède capture, lifecycle, ranking, projections et revalidation.",
-      "question": "Confirmer le socle h2a ↔ Graphify comme baseline de binding cluster-mesh, ou demander un dossier explicite de supersession ?",
-      "source": "Dossier r7 · D8 ; décision mémoire h2a lignes 691-700 et SPEC_STUDY Graphify lignes 18-44, 80-134.",
+      "context": "L’owner a déjà tranché le vecteur mémoire : capitaliser au maximum sur Engram, sans moteur bespoke h2a. h2a fournit configuration et faits d’activité ; Engram possède capture, lifecycle, ranking, projections et revalidation.",
+      "question": "Confirmer le socle h2a ↔ Engram comme baseline de binding cluster-mesh, ou demander un dossier explicite de supersession ?",
+      "source": "Dossier r7 · D8 ; décision mémoire h2a lignes 691-700 et SPEC_STUDY Engram lignes 18-44, 80-134.",
       "ownerChoice": null,
       "recommended": null,
-      "recommendation": "Ne pas redécider l’architecture mémoire ici. Adopter le design existant comme baseline de binding cluster-mesh et reporter seulement l’activation jusqu’aux gates Graphify. Toute divergence demanderait un dossier de supersession h2a/Graphify explicite.",
+      "recommendation": "Ne pas redécider l’architecture mémoire ici. Adopter le design existant comme baseline de binding cluster-mesh et reporter seulement l’activation jusqu’aux gates Engram. Toute divergence demanderait un dossier de supersession h2a/Engram explicite.",
       "ownerRemarks": [
-        { "round": "r6", "text": "y a deja un conception entre h2a et graphify. cluster-mesh doit capitaliser dessus. tu as l'air de l'avoir totalement ignorée. il faut itérer proprement" },
+        { "round": "r6", "text": "y a deja un conception entre h2a et engram. cluster-mesh doit capitaliser dessus. tu as l'air de l'avoir totalement ignorée. il faut itérer proprement" },
         { "round": "r7", "text": "ok donc pas une décision si je comprends" }
       ],
       "response": [
-        { "round": "r7", "text": "Les anciennes options snapshot/log/rebuild sont supprimées. La fiche prend le design h2a↔Graphify existant comme point de départ imposé : h2a/Track produit l’ActivityEvidenceSource, cluster-mesh wrappe et lie l’invocation, Graphify possède les épisodes, le ranking, les projections et la revalidation. L’activation reste bloquée sur les exit gates Graphify ; aucun store mémoire de substitution n’est proposé." },
-        { "round": "r8", "text": "Confirmé : D8 n’est pas une décision. C’est la baseline imposée h2a↔Graphify ; seule sa readiness reste gatée." },
+        { "round": "r7", "text": "Les anciennes options snapshot/log/rebuild sont supprimées. La fiche prend le design h2a↔Engram existant comme point de départ imposé : h2a/Track produit l’ActivityEvidenceSource, cluster-mesh wrappe et lie l’invocation, Engram possède les épisodes, le ranking, les projections et la revalidation. L’activation reste bloquée sur les exit gates Engram ; aucun store mémoire de substitution n’est proposé." },
+        { "round": "r8", "text": "Confirmé : D8 n’est pas une décision. C’est la baseline imposée h2a↔Engram ; seule sa readiness reste gatée." },
         { "round": "r9", "text": "confirmed, no new remark" }
       ],
-      "diagram": { "scene": "D8", "title": "Socle h2a ↔ Graphify capitalisé" },
+      "diagram": { "scene": "D8", "title": "Socle h2a ↔ Engram capitalisé" },
       "options": []
     },
     {
@@ -266,7 +266,7 @@
       "diagram": { "scene": "D9", "title": "Contrat de rendu et preuve anti-overlap" },
       "options": [
         { "key": "A", "title": "Mermaid seul", "consequence": "Bon artefact textuel/export, mais interaction, nœuds DS et stabilité cross-state restent à prouver." },
-        { "key": "B", "title": "Étendre le renderer Graphify", "consequence": "Capitalise un renderer interne, mais couple potentiellement l’architecture aux préoccupations de graphes mémoire." },
+        { "key": "B", "title": "Étendre le renderer Engram", "consequence": "Capitalise un renderer interne, mais couple potentiellement l’architecture aux préoccupations de graphes mémoire." },
         { "key": "C", "title": "Modèle renderer-neutral avec adapter interactif provisoire", "consequence": "Préserve les sémantiques et ancres ; la technologie reste remplaçable derrière un port Focus/DS." }
       ]
     },

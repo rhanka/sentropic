@@ -87,7 +87,7 @@
       "decisionStatus": "acted",
       "statusLabel": "Acted · split corrigé",
       "recommended": "A",
-      "recommendation": "Sentropic/cluster-mesh possède runtime intégré, transport, admission/lifecycle, PTY et enforcement neutre ; h2a possède la sémantique de collaboration, l’autorisation de ses tools, l’adapter consommateur et le pont stdio mince ; Graphify possède la mémoire.",
+      "recommendation": "Sentropic/cluster-mesh possède runtime intégré, transport, admission/lifecycle, PTY et enforcement neutre ; h2a possède la sémantique de collaboration, l’autorisation de ses tools, l’adapter consommateur et le pont stdio mince ; Engram possède la mémoire.",
       "ownerRemarks": [
         { "round": "r10", "text": "Capitaliser au maximum, sans sortir le runtime de cluster-mesh ni faire de tmux la voie V1." }
       ],
@@ -97,7 +97,7 @@
       "diagram": { "scene": "D3", "title": "Capitalisation et responsabilités" },
       "options": [
         { "key": "A", "title": "Contrats neutres et responsabilités explicites", "consequence": "Capitalisation maximale avec ownership stable." },
-        { "key": "B", "title": "Tout dans cluster-mesh", "consequence": "Capture h2a, Graphify et les providers." },
+        { "key": "B", "title": "Tout dans cluster-mesh", "consequence": "Capture h2a, Engram et les providers." },
         { "key": "C", "title": "Tout dans les hosts", "consequence": "Duplique les contrats et les gardes." }
       ],
       "sections": [
@@ -114,7 +114,7 @@
             ["llm-mesh", "Contrats d’enrôlement/routing ; router non vérifié", "Router /llm-mesh/* cible"],
             ["focus", "Rendu dossier read-only ; API cible partielle", "Router /focus/* cible"],
             ["track", "Source locale non vérifiée dans ce checkout", "Router /track/* cible, contrat à fermer"],
-            ["Graphify", "Baseline décrite, implémentation hors sources inspectées", "Router /memory/* ; sémantique mémoire owner Graphify"],
+            ["Engram", "Baseline décrite, implémentation hors sources inspectées", "Router /memory/* ; sémantique mémoire owner Engram"],
             ["h2a", "mcp-serve/session et missing-registration observés", "Sémantique collaboration + adapter + pont stdio mince"],
             ["session/runtime", "Présences fragmentées", "Router /session/* et PTY intégrés cluster-mesh"],
             ["oauth-verify", "Vérification OAuth présente", "Router /oauth/* et autorité injectée"],
@@ -137,9 +137,9 @@
           "title": "Split D3 corrigé",
           "columns": ["Propriétaire", "Possède", "Ne possède pas"],
           "rows": [
-            ["Sentropic / cluster-mesh", "Runtime intégré, transport, admission/lifecycle, PTY, enforcement et contrats neutres", "Sémantique h2a ou mémoire Graphify"],
+            ["Sentropic / cluster-mesh", "Runtime intégré, transport, admission/lifecycle, PTY, enforcement et contrats neutres", "Sémantique h2a ou mémoire Engram"],
             ["h2a", "Collaboration, authz tools, adapter consommateur, pont stdio MCP mince", "Daemon de contrôle externe ou stockage mémoire"],
-            ["Graphify", "Store, ranking, mémoire, projections", "Transport, PTY ou admission session"]
+            ["Engram", "Store, ranking, mémoire, projections", "Transport, PTY ou admission session"]
           ]
         }
       ]
@@ -174,7 +174,7 @@
           "rows": [
             ["Sessions / présence", "Runtime cluster-mesh intégré", "Génération + LOST + reprise"],
             ["Collaboration h2a", "h2a", "Un auteur inbox/outbox"],
-            ["Mémoire", "Graphify", "Baseline locale puis PgSQL après gate"],
+            ["Mémoire", "Engram", "Baseline locale puis PgSQL après gate"],
             ["MCP / enrôlement", "mcp-platform + coffre provider", "Références opaques ; aucun jeton dans le plugin"],
             ["LLM comptes", "llm-mesh / keyring", "Références opaques et conformité fournisseur"]
           ]
@@ -255,22 +255,22 @@
     },
     {
       "key": "D8",
-      "title": "Baseline Graphify : graphifier la mémoire",
-      "context": "La mémoire h2a reste une responsabilité Graphify, distincte du runtime et du transport.",
+      "title": "Baseline Engram : graphifier la mémoire",
+      "context": "La mémoire h2a reste une responsabilité Engram, distincte du runtime et du transport.",
       "question": "Quelle baseline de mémoire la réalisation doit-elle respecter ?",
       "source": "Décision acted D8 · baseline imposée.",
       "ownerChoice": null,
       "decisionStatus": "acted-baseline",
       "statusLabel": "Baseline acted",
       "recommended": null,
-      "recommendation": "Graphify possède store, ranking, revalidation et projections ; cluster-mesh compose /memory/* et h2a réutilise son contrat sans capturer la mémoire.",
+      "recommendation": "Engram possède store, ranking, revalidation et projections ; cluster-mesh compose /memory/* et h2a réutilise son contrat sans capturer la mémoire.",
       "ownerRemarks": [
-        { "round": "r10", "text": "Graphify est la baseline mémoire." }
+        { "round": "r10", "text": "Engram est la baseline mémoire." }
       ],
       "response": [
         { "round": "r11", "text": "Le dossier conserve cette baseline sans proposer un nouveau choix A/B/C." }
       ],
-      "diagram": { "scene": "D8", "title": "Contrat h2a ↔ Graphify" },
+      "diagram": { "scene": "D8", "title": "Contrat h2a ↔ Engram" },
       "options": []
     },
     {
@@ -413,7 +413,7 @@
             ["/focus/*", "focus + @sentropic/track", "/api/v1/focus/owner-signatures", "CURRENT : route API et FocusLiveSession partiels. TARGET : router de bibliothèque", "Standalone + désactivable ; ports Track injectés"],
             ["/llm-mesh/*", "llm-mesh + model-catalog + provider-connections + llm-account-transports + llm-runtime", "/api/v1/models/* + /settings/provider-connections* + /me/ai-settings", "CURRENT : contrats/routing llm-mesh et services API d’enrôlement/runtime. TARGET : router d’enrôlement et de pool", "Standalone + désactivable ; secrets hors plugin"],
             ["/track/*", "@sentropic/track, dépendance externe de focus", "Aucun mount api/ direct", "CURRENT : consommation par Focus ; source package hors packages/*. TARGET : router à fermer", "Standalone + désactivable ; adapter neutre"],
-            ["/memory/*", "Graphify", "Aucun mount api/ direct", "CURRENT : implémentation non présente dans les sources inspectées. TARGET : adapter mémoire", "Standalone + désactivable ; source-gap visible"],
+            ["/memory/*", "Engram", "Aucun mount api/ direct", "CURRENT : implémentation non présente dans les sources inspectées. TARGET : adapter mémoire", "Standalone + désactivable ; source-gap visible"],
             ["/session/*", "runtime cluster-mesh + adapter h2a/PTY", "/api/v1/auth/device/* pour l’attachement ; aucun drive/wake HTTP central", "CURRENT : createClusterMeshAppAdapter process-local. TARGET : propriétaire unique lifecycle, drive/wake PTY, fallback tmux et pool K", "Module HTTP standalone ; runtime injecté ; désactivable"],
             ["/oauth/*", "auth-hono + oauth-verify + auth-client + mcp-auth", "/api/v1/auth/oauth/* + /auth/s2s/* + /.well-known/*", "CURRENT : createOAuthRouter/createWellKnownRouter et routes produit. TARGET : montage partagé", "Standalone + désactivable ; autorités injectées"],
             ["/auth/*", "auth-hono + auth-client + ports identité produit", "/api/v1/auth/{register,login,session,credentials,magic-link,email,federation,health} + GET/PATCH /me + POST /me/deactivate + DELETE /me", "CURRENT : handlers réutilisables et seams produit ; /me orchestre ses dépendances par ports. TARGET : router identité consolidé hors oauth/device", "Standalone + désactivable ; aucun claim sur /me/ai-settings"],
@@ -562,7 +562,7 @@
           "rows": [
             ["Runtime / transport / lifecycle / PTY", "Sentropic / cluster-mesh intégré", "A1–A4"],
             ["Collaboration / tool authz / bridge stdio", "h2a", "A1, A2, A5"],
-            ["Mémoire / ranking / projections", "Graphify", "D8 et gates de persistance"]
+            ["Mémoire / ranking / projections", "Engram", "D8 et gates de persistance"]
           ]
         }
       ]
@@ -577,7 +577,7 @@
       "decisionStatus": "proposed-how",
       "statusLabel": "v2 · HOW à choisir · DESIGN-ONLY",
       "recommended": "A",
-      "recommendation": "PROPOSITION A · un module autonome Context Projection, composé une seule fois par cluster-mesh et injecté via des ports neutres dans la boucle. Le nom de package packages/context-projection reste proposé. Le module possède codecs et composition ; Graphify conserve ses responsabilités D8, et la sécurité possède l’admission et l’autorisation. Cette préférence est un jugement d’architecture, sans gain comparatif mesuré.",
+      "recommendation": "PROPOSITION A · un module autonome Context Projection, composé une seule fois par cluster-mesh et injecté via des ports neutres dans la boucle. Le nom de package packages/context-projection reste proposé. Le module possède codecs et composition ; Engram conserve ses responsabilités D8, et la sécurité possède l’admission et l’autorisation. Cette préférence est un jugement d’architecture, sans gain comparatif mesuré.",
       "ownerRemarks": [],
       "response": [],
       "diagram": null,
@@ -615,7 +615,7 @@
       "title": "Admission du contexte : stockage et revalidation",
       "context": "DÉCIDÉ · Context Projection consomme uniquement du contenu admis. DESIGN · l’admission de sécurité est extérieure au runtime agent contraint et aux codecs. packages/llm-gateway/src/redaction.ts:1 protège les logs/traces d’authentification ; ce fichier ne démontre pas une chaîne complète d’admission de contenu, ni son absence ailleurs. La couverture globale reste source-gap à inventorier.",
       "question": "Comment persister et relire les segments admis sans créer une seconde autorité de contenu ?",
-      "source": "Directive owner r14 ; h2a/Astra G2/G6, build §5.2 autorisant la réutilisation du journal ; Fable 5.1, V2-02 et vérification de redaction.ts:1. D8 conserve l’ownership Graphify ; D4/D17 conservent les obligations de persistance et de rollback.",
+      "source": "Directive owner r14 ; h2a/Astra G2/G6, build §5.2 autorisant la réutilisation du journal ; Fable 5.1, V2-02 et vérification de redaction.ts:1. D8 conserve l’ownership Engram ; D4/D17 conservent les obligations de persistance et de rollback.",
       "ownerChoice": null,
       "decisionStatus": "proposed-how",
       "statusLabel": "v2 · HOW à choisir · DESIGN-ONLY",
@@ -625,8 +625,8 @@
       "response": [],
       "diagram": null,
       "options": [
-        { "key": "A", "title": "Journal existant derrière le port d’admission", "consequence": "Adapter un journal qualifié aux segments admis et à leurs références ; la sécurité garde un seul verdict et Graphify son ownership de mémoire.", "strengths": "Peut réutiliser rétention, audit et sauvegarde sans imposer un nouveau store.", "openPoints": "Coût : démontrer l’isolation et les règles de relecture du store existant. Si elles manquent, un autre adapter peut remplacer le stockage sans changer le contrat d’admission." },
-        { "key": "B", "title": "Store de contenu admis dédié", "consequence": "Fournir un adapter dédié à des révisions admises derrière le même port de sécurité ; Graphify ne reçoit que les références autorisées et garde ses fonctions D8.", "strengths": "Cycle de rétention et effacement explicitement séparés de la mémoire de travail.", "openPoints": "Coût : exploitation et migration supplémentaires ; risque de duplication de stockage à évaluer. Aucun double auteur ni deuxième migration v2 hors budget D23 ; retour au journal par adapter et backfill vérifié." }
+        { "key": "A", "title": "Journal existant derrière le port d’admission", "consequence": "Adapter un journal qualifié aux segments admis et à leurs références ; la sécurité garde un seul verdict et Engram son ownership de mémoire.", "strengths": "Peut réutiliser rétention, audit et sauvegarde sans imposer un nouveau store.", "openPoints": "Coût : démontrer l’isolation et les règles de relecture du store existant. Si elles manquent, un autre adapter peut remplacer le stockage sans changer le contrat d’admission." },
+        { "key": "B", "title": "Store de contenu admis dédié", "consequence": "Fournir un adapter dédié à des révisions admises derrière le même port de sécurité ; Engram ne reçoit que les références autorisées et garde ses fonctions D8.", "strengths": "Cycle de rétention et effacement explicitement séparés de la mémoire de travail.", "openPoints": "Coût : exploitation et migration supplémentaires ; risque de duplication de stockage à évaluer. Aucun double auteur ni deuxième migration v2 hors budget D23 ; retour au journal par adapter et backfill vérifié." }
       ],
       "sections": [
         {
