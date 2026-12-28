@@ -7,6 +7,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { WebSocket } from 'ws';
 import { canonicalBytes, encodeRecord, FrameDecoder } from '../../../src/server/jcs-wire.ts';
 import type { ChatEvent } from '../../../src/ui/chat/reader.ts';
+import type { State as ClaudeState } from '../../../src/ui/chat/claude-picker/contract.ts';
 import { storyteller } from '../ui/story.ts';
 import type { LiveRuntime } from './runtime.ts';
 
@@ -135,6 +136,9 @@ export async function workstation(t: TestContext, live: LiveRuntime, sids: reado
     summary(sid: string, model?: string) {
       send({ t: 'x-sx-summary', ch: 0, sid, shareRevision: workspace.shareRevision,
         name: workspace.name, state: 'idle', lastLine: '', ...(model && { model }) });
+    },
+    claude(query: Wire, value: ClaudeState) {
+      send({ t: 'x-sx-claude', ch: query.ch, sid: query.sid, kind: 'state', value });
     },
     onResume(hint: typeof resumeHint) { resumeHint = hint; },
     recheck() { send({ t: 'cat.delta', ch: 1, catSeq: ++catSeq, nodeId, upserts: [], removes: [] }); },

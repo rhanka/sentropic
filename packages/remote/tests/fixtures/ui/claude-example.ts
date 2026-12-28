@@ -85,9 +85,10 @@ export function example(root: HTMLElement, scene: string, french: boolean) {
   const off: Off[] = ['route', 'tool', 'version', 'no-guard', 'layout', 'denied'];
   if (off.includes(scene as Off)) source.read({ ...empty, availability: 'unavailable', reason: scene as Off });
   else if (scene === 'busy') source.read({ ...empty, availability: 'busy', reason: 'busy' });
-  else if (scene === 'loading') source.bootstrap(null);
+  else if (scene === 'silent') source.bootstrap(null);
   else if (scene === 'inspect') source.read({ ...empty, availability: 'inspect', reason: null }, false);
   else source.read(state, false);
+  if (scene === 'stale') source.offline();
 
   // Drive the actual visible gestures for the examples of intermediate states.
   if (['models', 'effort', 'warning', 'pending', 'refused', 'applied', 'uncertain'].includes(scene)) {

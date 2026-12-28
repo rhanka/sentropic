@@ -31,6 +31,7 @@ export function fakeClaude(view: string) {
     bootstrap(state: State | null, claudeReceipts: Receipt[] = []) {
       listener?.bootstrap({ claude: state && reading(state), claudeReceipts });
     },
+    offline() { listener?.offline?.(); },
     read(state: State, control = true) { listener?.reading(reading(state, control)); },
     result(data: Final) { listener?.result({ streamId: 'view:claude-result', sequence: ++resultSequence, data }); },
   } satisfies ClaudeFeed & Record<string, unknown>;

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 import { claudePicker, type Screen } from '../src/ui/chat/claude-picker/index.ts';
-import type { Action } from '../src/ui/chat/claude-picker/contract.ts';
+import type { Action, State } from '../src/ui/chat/claude-picker/contract.ts';
 import { empty, fable, fakeClaude, high, ready, sonnet } from './fixtures/ui/claude.ts';
 
 function setup(t: TestContext, response?: (orderId: string) => Promise<Response>) {
@@ -41,17 +41,42 @@ function setup(t: TestContext, response?: (orderId: string) => Promise<Response>
 const next = 'DDDDDDDDDDDDDDDDDDDDDA';
 const flush = () => new Promise<void>(resolve => setImmediate(resolve));
 
-test('silence leaves no control, explicit discovery waits two seconds and a valid reading restores it', t => {
+test('should show no picker through silence or a null bootstrap and show the first unavailable reading', t => {
   const f = setup(t);
   t.mock.timers.tick(3000);
   assert.equal(f.screen(), undefined);
   f.source.bootstrap(null);
-  assert.equal(f.screen().status, 'loading');
   t.mock.timers.tick(2000);
+  assert.equal(f.screen(), undefined);
+  f.source.read({ ...empty, availability: 'unavailable', reason: 'no-guard' });
   assert.equal(f.screen().status, 'unavailable');
+  assert.equal(f.screen().reason, 'no-guard');
   f.source.read(ready());
   assert.equal(f.screen().selection?.current.model.name, sonnet.name);
   assert.equal(f.control(), 0);
+});
+
+test('should keep last settings locked through silence and a new transport reference without a reading', t => {
+  const f = setup(t);
+  f.source.read(ready());
+  const active = f.screen();
+  f.source.bootstrap(null);
+  for (const view of ['view', '', 'other', 'view']) {
+    f.state.view = view;
+    f.refresh();
+    assert.equal(f.screen().status, 'stale');
+    assert.equal(f.screen().locked, true);
+    assert.equal(f.screen().selection, undefined);
+    assert.deepEqual(f.screen().retained?.current, ready().current);
+    active.choose({ level: high.token });
+    f.screen().choose({ inspect: true });
+    f.screen().choose({ level: high.token });
+  }
+  assert.equal(f.control(), 0);
+  assert.deepEqual(f.posts, []);
+  f.source.read(ready(next));
+  assert.equal(f.screen().selection?.revision, next);
+  assert.equal(f.screen().locked, false);
 });
 
 test('an observer cancels without control and consent never survives expiry during acquisition', t => {
@@ -79,6 +104,7 @@ test('only the chosen model goes out, the last measurement stays until proof, a 
     f.source.read(ready());
     f.screen().choose({ model: fable.id });
     f.screen().warning!.decide(allowReread);
+    assert.equal(f.screen().subject, 'model');
     assert.equal(f.changing(), true);
     assert.equal(f.screen().selection!.current.model.name, sonnet.name);
     assert.deepEqual(f.posts.map(p => p.action), [{ revision, model: fable.id, allowReread }]);
@@ -88,6 +114,7 @@ test('only the chosen model goes out, the last measurement stays until proof, a 
     f.source.read(proof);
     await flush();
     assert.equal(f.screen().status, 'applied');
+    assert.equal(f.screen().subject, 'model');
     assert.equal(f.changing(), false);
     assert.equal(f.screen().selection!.current.level, null);
     assert.equal(f.screen().selection!.current.model.name, fable.name);
@@ -107,6 +134,7 @@ test('only a different level of the current model is allowed and a busy refusal 
   assert.equal(f.changing(), false);
   f.source.result({ orderId, disposition: 'uncertain', reason: 'lost-link' });
   assert.equal(f.screen().status, 'refused');
+  assert.equal(f.screen().subject, 'effort');
   assert.equal(f.posts.length, 1);
 });
 
@@ -119,7 +147,9 @@ test('a lost response hides all choices until an explicit inspection has both pr
   f.screen().choose({ level: high.token });
   await flush();
   assert.equal(f.screen().status, 'uncertain');
+  assert.equal(f.screen().recoverySubject, 'effort');
   f.source.read(ready(next));
+  assert.equal(f.screen().recoverySubject, 'effort');
   assert.equal(f.screen().selection, undefined);
   f.screen().choose({ model: fable.id });
   assert.equal(f.control(), 1);
@@ -131,9 +161,12 @@ test('a lost response hides all choices until an explicit inspection has both pr
   const { current, revision } = proof;
   f.source.result({ orderId: lost.orderId, disposition: 'applied', current, revision });
   assert.equal(f.screen().status, 'pending');
+  assert.equal(f.screen().subject, 'inspect');
+  assert.equal(f.screen().recoverySubject, 'effort');
   f.source.bootstrap(proof, [{ orderId: check.orderId, disposition: 'inspected', current, revision }]);
   assert.deepEqual(f.screen().selection?.current, current);
   assert.equal(f.screen().recover, false);
+  assert.equal(f.screen().recoverySubject, undefined);
   assert.equal(f.changing(), false);
   assert.equal(f.posts.length, 2);
 });
@@ -180,14 +213,17 @@ test('a busy input, unfinished conversation or changed capability at grant canno
   assert.equal(f.screen().status, 'refused');
 });
 
-test('the replacement view starts silent and never inherits a pending inspection', t => {
+test('a replacement transport reference keeps uncertainty without inheriting a pending inspection', t => {
   const f = setup(t);
   f.source.read({ ...empty, availability: 'inspect', reason: null });
   f.screen().choose({ inspect: true });
   f.state.view = 'other';
   f.refresh();
   f.source.read(ready());
-  assert.equal(f.screen(), undefined);
+  assert.equal(f.screen().recover, true);
+  assert.equal(f.screen().status, 'uncertain');
+  assert.equal(f.screen().recoverySubject, 'inspect');
+  assert.equal(f.screen().locked, true);
   assert.equal(f.changing(), false);
   assert.deepEqual(f.posts.map(p => p.action), [{ inspect: true }]);
 });
@@ -199,7 +235,7 @@ test('a rejected stale revision stays discarded across a control update', async 
   await flush();
   f.source.read(ready(), false);
   assert.equal(f.screen().reason, 'stale');
-  assert.deepEqual(f.screen().retained, ready().current);
+  assert.deepEqual(f.screen().retained?.current, ready().current);
   assert.equal(f.screen().selection, undefined);
   assert.equal(f.screen().inspect, true);
   f.source.read(ready(next));
@@ -219,9 +255,24 @@ test('after a refusal the next block explains what currently prevents the change
   assert.equal(f.screen().reason, 'card');
   assert.equal(f.screen().locked, true);
   f.source.bootstrap(null);
-  assert.equal(f.screen().status, 'loading');
-  t.mock.timers.tick(2000);
-  assert.equal(f.screen().status, 'unavailable');
+  assert.equal(f.screen().status, 'stale');
+  assert.equal(f.screen().reason, 'card');
+});
+
+test('should keep a refusal when the next poll repeats the reading', t => {
+  const f = setup(t);
+  f.source.read(ready());
+  f.screen().choose({ level: high.token });
+  const card: State = { ...empty, availability: 'busy', reason: 'card' };
+  f.source.read(card);
+  f.source.result({ orderId: f.posts[0].orderId, disposition: 'refused', reason: 'deadline' });
+  assert.equal(f.screen().status, 'refused');
+  f.source.read(card);
+  assert.equal(f.screen().status, 'refused');
+  assert.equal(f.screen().reason, 'deadline');
+  f.source.read(ready(next));
+  assert.equal(f.screen().status, 'ready');
+  assert.equal(f.screen().reason, undefined);
 });
 
 test('a cut ends an order and reconnecting the same view cannot clear uncertainty or retry', t => {
@@ -265,6 +316,28 @@ test('a control update cannot prolong the lifetime of observations', t => {
   f.source.read(ready());
   t.mock.timers.tick(2000);
   assert.equal(f.screen().selection, undefined);
-  assert.equal(f.screen().inspect, true);
+  assert.equal(f.screen().inspect, false);
+  assert.equal(f.screen().locked, true);
+  assert.equal(f.screen().status, 'stale');
+  assert.deepEqual(f.screen().retained?.current, ready().current);
+  f.screen().choose({ inspect: true });
+  f.screen().choose({ level: high.token });
   assert.equal(f.control(), 0);
+});
+
+test('should keep a pending change visible through null and unavailable readings', t => {
+  const f = setup(t);
+  f.source.read(ready());
+  f.screen().choose({ level: high.token });
+  f.source.bootstrap(null);
+  assert.equal(f.screen().status, 'pending');
+  assert.equal(f.screen().locked, true);
+  assert.deepEqual(f.screen().retained?.current, ready().current);
+  f.source.read({ ...empty, availability: 'unavailable', reason: 'version' });
+  assert.equal(f.screen().status, 'pending');
+  f.source.result({ orderId: f.posts[0].orderId, disposition: 'uncertain', reason: 'lost-link' });
+  assert.equal(f.screen().recover, true);
+  f.source.bootstrap(null);
+  assert.equal(f.screen().recover, true);
+  assert.equal(f.screen().locked, true);
 });

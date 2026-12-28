@@ -130,3 +130,18 @@ test('Claude readings and receipts use a separate sequence and preserve the chat
   assert.equal(answer.events.length, 1);
   assert.equal(answer.cursor, 'delta');
 });
+
+test('should replay the current Claude reading after a stream cut and accept an explicit stale state', async t => {
+  const heard: unknown[] = [];
+  const data = { availability: 'inspect', reason: null, revision: null, expiresAtMs: null,
+    current: { model: null, level: null }, choices: [], change: { ready: true, reason: null } };
+  const current = { streamId: 'view:claude', sequence: 1, data };
+  const stale = { ...current, sequence: 2, data: { ...data, change: { ready: false, reason: 'stale' } } };
+  const first = frame('initial', 'session_claude', current);
+  const { calls } = await reading(t, [bootstrap, () => stream(ready + first),
+    () => stream(ready + first + frame('initial', 'session_claude', stale))], 'closed', {
+    claude: { bootstrap() {}, reading: value => heard.push(value), result() {} },
+  });
+  assert.deepEqual(heard, [current, current, stale]);
+  assert.deepEqual(calls.map(({ path }) => path), ['bootstrap', 'stream', 'stream', 'stream']);
+});

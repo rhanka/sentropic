@@ -547,6 +547,8 @@ test('Claude rejects expired or wrong-model levels and leaves open card handles 
   }
   clock.advance(200);
   assert.equal(feed.claudeBootstrap().claude?.data.availability, 'inspect');
+  assert.deepEqual(feed.claudeBootstrap().claude?.data.change, { ready: false, reason: 'stale' });
+  assert.equal((await post(inspection, {}, path)).status, 409);
   assert.equal((await post({ revision, level: 'high' }, {
     'Idempotency-Key': '7:00000000-0000-4000-8000-000000000005',
   }, path)).status, 409);
