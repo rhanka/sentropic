@@ -337,3 +337,53 @@ test('two clients sharing retry drafts replay a lost reply and create across a v
   assert.notEqual(JSON.parse(writes.at(-3)!).content.annotationId,lostBlock.content.annotationId,
     'a different block text gets fresh ids');
 });
+
+test('a send that never answers times out and its retry reuses the same ids', async t=>{
+  const storage = Object.getOwnPropertyDescriptor(globalThis,'localStorage');
+  Object.defineProperty(globalThis,'localStorage',{configurable:true,value:{getItem:()=>null}});
+  t.after(()=>{
+    if(storage) Object.defineProperty(globalThis,'localStorage',storage);
+    else Reflect.deleteProperty(globalThis,'localStorage');
+  });
+  const {openReaderComments} = await import('../shell/svelte/src/reader-comments.ts');
+  const scope = {tenantId:'tenant',workspaceId:'workspace'};
+  const bodyCodec = {format:'text',codecId:'text',specDigest:'digest',extensions:[] as readonly string[]};
+  const ctx = {scope,releaseId:'edition',principal:'reader',resource:{scope,kind:'page',id:'page',namespace:'pages'},
+    attribution:{},bodyCodec,canComment:true,lifecycle:true} as CommentsContext;
+  // A short timeout keeps the test fast; the reader default stays 20 s.
+  const client = openReaderComments('page','edition',ctx,new Map(),25);
+  const originalFetch = globalThis.fetch;
+  t.after(()=>{globalThis.fetch=originalFetch;});
+  const writes: string[] = [];
+  let hang = true;
+  globalThis.fetch = async (url,init)=>{
+    assert.equal(init?.method,'POST');
+    assert.ok(init?.signal,'every send carries the timeout signal');
+    const body = String(init.body);
+    writes.push(body);
+    if (hang) return new Promise((_resolve,reject)=>{
+      const signal = init!.signal!;
+      if (signal.aborted) reject(signal.reason);
+      else signal.addEventListener('abort',()=>reject(signal.reason),{once:true});
+    });
+    const target = String(url);
+    const {content} = JSON.parse(body);
+    if (target.endsWith('/annotations')) return Response.json({hash:'annotation'});
+    if (target.endsWith('/threads')) return Response.json({hash:'structure'});
+    return Response.json({...content,scope,kind:'comment-revision',hash:'revision',
+      link:{sequence:1,previousHash:null},
+      provenance:{registration:{registeredAt:1000,principal:'reader'}}});
+  };
+  const draft = {sectionKey:'root',body:'Never answered',target:{kind:'artifact' as const,id:'page'},
+    reviewAnchor:{kind:'block' as const,context:{version:'edition',theme:'light' as const,width:390,height:844,zoom:1},
+      container:{path:'#target',points:[]},elements:[]}};
+  let failure: unknown;
+  try { await client.create(draft); } catch (cause) { failure = cause; }
+  assert.ok(failure !== undefined,'the hanging send ended instead of waiting forever');
+  const name = (failure as {name?: unknown})?.name;
+  assert.ok(name === 'TimeoutError' || name === 'AbortError',`expected a timeout, got ${String(name)}`);
+  hang = false;
+  assert.equal((await client.create(draft))?.body,'Never answered');
+  assert.equal(writes.length,4,'one timed-out attempt, then the three posts of the retry');
+  assert.equal(writes[1],writes[0],'the retry replays the timed-out attempt exactly');
+});
