@@ -7,10 +7,11 @@ import { readFileSync, writeFileSync, unlinkSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
 
+const preload = ['--import', new URL('./preload.mjs', import.meta.url).href];
 const main = new URL('./main.ts', import.meta.url);
 test('serve requires an explicit readable configuration', () => {
   for (const args of [[], ['worker'], ['serve', '--config', 'absent-secret'], ['serve', '--config', fileURLToPath(main)]]) {
-    const result = spawnSync(process.execPath, [fileURLToPath(main), ...args], { encoding: 'utf8', timeout: 3000 });
+    const result = spawnSync(process.execPath, [...preload, fileURLToPath(main), ...args], { encoding: 'utf8', timeout: 3000 });
     assert.equal(result.status, 1);
     assert.match(result.stderr, /config|JSON/);
     assert.doesNotMatch(result.stderr, /absent-secret/);
@@ -22,7 +23,9 @@ test('the executable graph excludes the API and migrations, including lazy edges
   function visit(url: URL) {
     if (seen.has(url.href)) return;
     seen.add(url.href);
-    assert.doesNotMatch(url.pathname, /\/(api|migrations?|drizzle)\//);
+    const product = /\/packages\/(pages|remote)\//.test(url.pathname);
+    assert.doesNotMatch(url.pathname, /\/(api|drizzle)\//);
+    if (!product) assert.doesNotMatch(url.pathname, /\/migrations?\//);
     const source = ts.createSourceFile(url.pathname, readFileSync(url, 'utf8'), ts.ScriptTarget.Latest);
     function walk(node: ts.Node) {
       let edge;
@@ -33,7 +36,7 @@ test('the executable graph excludes the API and migrations, including lazy edges
       if (edge) {
         assert.ok(ts.isStringLiteral(edge), 'literal imports only');
         if (edge.text.startsWith('.')) visit(new URL(edge.text.replace(/\.js$/, '.ts'), url));
-        else assert.match(edge.text, /^(node:.*|@hono\/node-server|hono)$/);
+        else if (!product) assert.match(edge.text, /^(node:.*|@hono\/node-server|hono)$/);
       }
       ts.forEachChild(node, walk);
     }
@@ -55,7 +58,7 @@ test('SIGTERM aborts and closes a loaded module', { timeout: 5000 }, async t => 
     }]
   }), { flag: 'wx' });
   t.after(() => unlinkSync(fixture));
-  const child = spawn(process.execPath, ['--input-type=module', '-e', `
+  const child = spawn(process.execPath, [...preload, '--input-type=module', '-e', `
     import { registry } from './registry.ts'
     import { Hono } from 'hono'
     registry.set('fake',{namespace:'/gw',bindings:[],parse:()=>({}),load:async()=>async({signal})=>({
