@@ -33,9 +33,8 @@ export const messages = {
   'link.reconnect': { en: 'Reconnect', fr: 'Reconnecter' },
 
   // Stop everything
-  'stop.remote': { en: 'Stop Remote', fr: 'Couper Remote' },
-  'stop.all': { en: 'Stop all', fr: 'Tout arrêter' },
-  'stop.allName': { en: 'Stop all remote control', fr: 'Tout arrêter : contrôle à distance' },
+  'stop.remote': { en: 'Disconnect Remote', fr: 'Couper Remote' },
+  'stop.allName': { en: 'Disconnect Remote', fr: 'Couper Remote' },
   'stop.confirm': { en: 'Confirm stop all', fr: 'Confirmer l’arrêt' },
   'stop.cancel': { en: 'Cancel', fr: 'Annuler' },
   // The stop is one of the site alone: nothing is said of the workstation.
@@ -110,7 +109,7 @@ export const messages = {
   // Control of a terminal, named after the states of the broker
   'control.take': { en: 'Take control', fr: 'Activer la saisie' },
   'control.takeAgain': { en: 'Take control again', fr: 'Réactiver la saisie' },
-  'control.checked': { en: 'I checked, resume', fr: 'J’ai vérifié, reprendre' },
+  'control.checked': { en: 'I checked on my workstation, resume', fr: "J'ai vérifié sur mon poste, reprendre" },
   'control.release': { en: 'Release control', fr: 'Rendre le contrôle' },
   'control.requesting': { en: 'Requesting control…', fr: 'Demande de contrôle…' },
   'control.releasing': { en: 'Releasing control…', fr: 'Libération du contrôle…' },
@@ -132,6 +131,13 @@ export const messages = {
   'control.refused-recent-human': { en: 'Someone recently used this terminal locally. Try again in a moment.', fr: 'Quelqu’un vient d’utiliser ce terminal sur place. Réessaie dans un moment.' },
 
   // Session list and panes
+  'pane.search': { en: 'Search', fr: 'Rechercher' },
+  'pane.noMatch': { en: 'No matching sessions.', fr: 'Aucune session ne correspond.' },
+  'pane.more': { en: 'Portfolio options', fr: 'Options des portefeuilles' },
+  'pane.expandAll': { en: 'Expand all', fr: 'Tout développer' },
+  'pane.collapseAll': { en: 'Collapse all', fr: 'Tout replier' },
+  'pane.inactive': { en: 'Inactive', fr: 'Inactifs' },
+  'pane.navigation': { en: 'Portfolios and conversations', fr: 'Portefeuilles et conversations' },
   'pane.title': { en: 'Portfolios', fr: 'Portefeuilles' },
   'pane.shared': { en: 'Shared sessions', fr: 'Sessions partagées' },
   'pane.expand': { en: 'Expand', fr: 'Développer' },
@@ -140,12 +146,10 @@ export const messages = {
   'pane.resize': { en: 'Resize activity area', fr: 'Redimensionner la zone d’activité' },
   'pane.decisions': { en: 'Decisions', fr: 'Décisions' },
   'pane.tracking': { en: 'Tracking', fr: 'Suivi' },
-  'pane.activityTabs': { en: 'Decisions and tracking', fr: 'Décisions et suivi' },
   'pane.decisionsUnavailable': { en: 'Decisions unavailable', fr: 'Décisions indisponibles' },
   'pane.trackingUnavailable': { en: 'Tracking unavailable', fr: 'Suivi indisponible' },
   'sessions.title': { en: 'Sessions', fr: 'Sessions' },
   'sessions.close': { en: 'Close', fr: 'Fermer' },
-  'sessions.back': { en: 'Back to the sessions', fr: 'Revenir aux sessions' },
   // An empty list says why, and what to do next.
   'sessions.loading': { en: 'Loading your sessions…', fr: 'Chargement de tes sessions…' },
   'sessions.none': {
@@ -161,7 +165,7 @@ export const messages = {
   },
   'sessions.unnamed': { en: 'Unnamed session', fr: 'Session sans nom' },
   // The name of last resort, « Claude, 14:51 ».
-  'sessions.startedAt': { en: '{agent}, {time}', fr: '{agent}, {time}' },
+  'sessions.startedAt': { en: 'Session started at {time}', fr: 'Session démarrée à {time}' },
   // Those with a red sign: they wait for an answer, are blocked or go no further.
   'sessions.needsYou': { en: 'Needs you', fr: 'Ont besoin de toi' },
   'sessions.others': { en: 'Other sessions', fr: 'Autres sessions' },
@@ -226,12 +230,6 @@ export const messages = {
   'work.out-of-tokens': { en: 'out of tokens', fr: 'jetons épuisés' },
   'work.away': { en: 'workstation away', fr: 'poste absent' },
   'pane.conversation': { en: 'Conversation', fr: 'Conversation' },
-  'pane.terminal': { en: 'Terminal', fr: 'Terminal' },
-  'pane.hideTerminal': { en: 'Hide terminal', fr: 'Masquer le terminal' },
-  'pane.terminalOnly': { en: 'Terminal only', fr: 'Terminal uniquement' },
-  // The person stayed in the terminal when the conversation came.
-  'pane.chatReady': { en: 'Conversation ready', fr: 'Conversation prête' },
-  'pane.pending': { en: '{count} pending', fr: '{count} en attente' },
 
   // A workstation that is gone. The page waits for it, and never says that it will come back: after a while it says what to do there.
   'workstation.gone': { en: 'Your workstation is not connected any more. Waiting for its return.', fr: 'Ton poste n’est plus relié. On attend son retour.' },
@@ -245,7 +243,10 @@ export const messages = {
   'empty.none': { en: 'No workstation connected.', fr: 'Aucun poste connecté.' },
   'empty.guide': { en: 'Commands to run on the workstation', fr: 'Commandes à lancer sur le poste' },
   // The program of the workstation starts empty: it is started first, then each session is shared again, then it opens here.
-  'empty.lines': { en: 'In a terminal there, in this order. Line 1 is needed only once in each terminal.', fr: 'Dans un terminal, dans cet ordre. La ligne 1 ne sert qu’une fois par terminal.' },
+  'empty.lines': {
+    en: 'Run these commands in order on your workstation. Run line 1 only once per window.',
+    fr: 'Sur ton poste, exécute ces commandes dans l’ordre. La ligne 1 ne sert qu’une fois par fenêtre.',
+  },
   'empty.redo': { en: 'If the workstation is not back after one minute, do lines 2 and 3 again.', fr: 'Si le poste n’est pas revenu au bout d’une minute, refais les lignes 2 et 3.' },
   'empty.shareAgain': {
     en: 'Once the workstation is back, share each session again, with its native name instead of SESSION_NAME. Then open it here.',
@@ -255,7 +256,7 @@ export const messages = {
   'empty.copied': { en: 'Commands copied', fr: 'Commandes copiées' },
   'empty.copyFailed': { en: 'Select the commands and copy them manually.', fr: 'Sélectionne les commandes et copie-les manuellement.' },
   'empty.select': { en: 'Select a session', fr: 'Sélectionner une session' },
-  'empty.open': { en: 'Use the chat button beside a shared session to open its conversation.', fr: 'Utilise la bulle à côté d’une session partagée pour ouvrir sa conversation.' },
+  'empty.open': { en: 'Select a shared session to open its conversation.', fr: 'Sélectionne une session partagée pour ouvrir sa conversation.' },
   'empty.waiting': { en: 'No sessions available', fr: 'Aucune session disponible' },
   'empty.share': { en: 'On the workstation, run this command for each session, with its native name instead of SESSION_NAME.', fr: 'Sur le poste, lance cette commande pour chaque session, avec son nom natif à la place de SESSION_NAME.' },
 
@@ -304,7 +305,7 @@ export const messages = {
     en: 'The conversation is not up to date: the program may be asking something. Your text was not sent. It is still in the field.',
     fr: 'La conversation n’est pas à jour : le programme pose peut-être une question. Ton texte n’est pas parti. Il est resté dans le champ.',
   },
-  'terminal.send.uncertain': { en: 'Your text is not confirmed. Check the terminal before you send it again.', fr: 'Ton texte n’est pas confirmé. Vérifie le terminal avant de le renvoyer.' },
+  'terminal.send.uncertain': { en: 'Your text is not confirmed. Check your workstation before you send it again.', fr: 'Ton texte n’est pas confirmé. Vérifie ton poste avant de le renvoyer.' },
   'terminal.send.blocked': { en: 'This text carries terminal keys. Remove them to send it.', fr: 'Ce texte contient des touches de terminal. Retire-les pour l’envoyer.' },
   'terminal.tooLong': { en: 'This text is too long. Shorten it, or send it in parts.', fr: 'Ce texte est trop long. Raccourcis-le, ou envoie-le en plusieurs fois.' },
   'terminal.stop': { en: 'Stop session', fr: 'Arrêter la session' },
@@ -319,7 +320,7 @@ export const messages = {
   'terminal.pasteCancel': { en: 'Cancel paste', fr: 'Annuler le collage' },
   'terminal.pasteExplain': { en: 'Send {bytes} bytes from the clipboard to this terminal? Line breaks may run commands.', fr: 'Envoyer {bytes} octets du presse-papiers à ce terminal ? Les retours à la ligne peuvent lancer des commandes.' },
   'terminal.pasteBlocked': { en: 'Paste blocked. Use up to 4 KiB of text without terminal control characters.', fr: 'Collage bloqué. Utilise 4 Kio de texte au plus, sans caractères de contrôle.' },
-  'terminal.inputFull': { en: 'Input buffer full. Wait for the terminal to catch up.', fr: 'Saisie saturée. Attends que le terminal rattrape son retard.' },
+  'terminal.inputFull': { en: 'Input buffer full. Wait for the workstation to catch up.', fr: 'Saisie saturée. Attends que le poste rattrape son retard.' },
   'terminal.inputRefused': { en: 'Input refused. Take control again to continue.', fr: 'Saisie refusée. Reprends le contrôle pour continuer.' },
   'terminal.inputMissed': {
     en: 'Some of your input did not arrive: the terminal is catching up. Check the line before you go on.',
@@ -399,12 +400,12 @@ export const messages = {
   'chat.stop': { en: 'Stop the answer', fr: 'Arrêter la réponse' },
   'chat.takeStop': { en: 'Take control and stop', fr: 'Prendre la main et arrêter' },
   'chat.stopping': { en: 'Stopping…', fr: 'Arrêt demandé…' },
-  'chat.unstopped': { en: 'The stop is not confirmed. Check the terminal.', fr: 'L’arrêt n’est pas confirmé. Vérifie le terminal.' },
+  'chat.unstopped': { en: 'The stop is not confirmed. Check your workstation.', fr: 'L’arrêt n’est pas confirmé. Vérifie ton poste.' },
   // Nothing of it reached the program: there is nothing to check.
   'chat.stopUnsent': { en: 'The stop was not sent: control did not come. Try again.', fr: 'L’arrêt n’est pas parti\u00a0: le contrôle n’est pas venu. Réessaie.' },
   'chat.stopLate': {
-    en: 'The stop was not sent: the terminal is catching up. Try again, or press Ctrl-C in the terminal.',
-    fr: 'L’arrêt n’est pas parti\u00a0: le terminal rattrape son retard. Réessaie, ou appuie sur Ctrl-C dans le terminal.',
+    en: 'The stop was not sent. Try again or check your workstation.',
+    fr: 'L’arrêt n’est pas parti. Réessaie ou vérifie ton poste.',
   },
   'chat.stopBehind': { en: 'The stop was not sent: your text was still leaving. Try again.', fr: 'L’arrêt n’est pas parti\u00a0: ton texte partait encore. Réessaie.' },
   'chat.new': { en: 'New messages', fr: 'Nouveaux messages' },
@@ -435,39 +436,36 @@ export const messages = {
   'chat.ask.question': { en: '{agent} is asking you a question', fr: '{agent} te pose une question' },
   'chat.ask.plan': { en: '{agent} suggests a plan', fr: '{agent} te propose un plan' },
   'chat.ask.answer': { en: '{agent} is waiting for your answer', fr: '{agent} attend ta réponse' },
-  'chat.ask.unknown': { en: 'The detail is in the terminal.', fr: 'Le détail est dans le terminal.' },
+  'chat.ask.unknown': { en: 'The details are on your workstation.', fr: 'Le détail est sur ton poste.' },
   // Under a text that ends with « … »: the workstation sends no more of it.
-  'chat.ask.cut': { en: 'The rest is in the terminal.', fr: 'La suite est dans le terminal.' },
-  'chat.ask.terminal': { en: 'Answer in the terminal', fr: 'Répondre dans le terminal' },
+  'chat.ask.cut': { en: 'The rest is on your workstation.', fr: 'La suite est sur ton poste.' },
+  'chat.ask.terminal': { en: 'Answer on your workstation.', fr: 'Réponds sur ton poste.' },
   // Answered here, with one tap
   'chat.unseen': { en: 'unseen character {code}', fr: 'caractère invisible {code}' },
   'chat.answer.once': { en: 'Yes, this time', fr: 'Oui, cette fois' },
   'chat.answer.no': { en: 'No', fr: 'Non' },
   'chat.answer.none': { en: 'Do not answer', fr: 'Ne pas répondre' },
-  'chat.answer.more': { en: 'More below', fr: 'Suite plus bas' },
-  'chat.answer.others': { en: 'Open other choices on the workstation', fr: 'Voir les autres choix du poste' },
+  'chat.answer.more': { en: 'Scroll to read more', fr: 'Fais défiler pour lire la suite' },
   'chat.answer.sent': { en: 'Sent…', fr: 'Envoyé…' },
-  'chat.answer.applied': { en: 'Answer handed to {agent}.', fr: 'Réponse remise à {agent}.' },
-  'chat.answer.refused': { en: 'This answer was not taken. Answer in the terminal.', fr: 'Cette réponse n’a pas été prise. Réponds au terminal.' },
-  'chat.answer.uncertain': { en: 'Sent, without confirmation. Look at the terminal.', fr: 'Envoyée, sans confirmation. Regarde le terminal.' },
+  'chat.answer.applied': { en: 'Answer delivered to your workstation.', fr: 'Réponse transmise au poste.' },
+  'chat.answer.refused': { en: 'This request may already have an answer. Check on your workstation.', fr: 'Cette demande a peut-être déjà une réponse. Vérifie sur ton poste.' },
+  'chat.answer.uncertain': { en: 'Result unknown. Check this session on your workstation.', fr: 'Résultat inconnu. Vérifie cette session sur ton poste.' },
   'chat.answer.unsent': { en: 'Nothing was sent.', fr: 'Rien n’est parti.' },
+  'chat.answer.retry': { en: 'Not sent. Try again in a moment.', fr: 'Pas envoyé. Réessaie dans un instant.' },
   'chat.feed.offline': { en: 'Reconnecting chat…', fr: 'Reconnexion du chat…' },
   'chat.feed.connecting': { en: 'Connecting…', fr: 'Connexion…' },
   // The site does not tell a session without a message from one whose chat is not shared.
-  'chat.feed.unavailable': {
-    en: 'No conversation here yet. It opens as soon as a message comes, if its chat is shared on the workstation.',
-    fr: 'Pas encore de conversation ici. Elle s’ouvre dès qu’un message arrive, si le chat est partagé sur le poste.',
-  },
+  'chat.feed.unavailable': { en: 'This session has no conversation available here.', fr: 'Cette session ne propose pas de conversation ici.' },
   'chat.feed.closed': { en: 'Conversation closed.', fr: 'Conversation fermée.' },
   'chat.feed.live': { en: 'No messages yet', fr: 'Aucun message pour le moment' },
   'chat.feed.waiting': { en: 'Waiting for your answer', fr: 'En attente de ta réponse' },
   'chat.reacquire': { en: 'The agent changed. Try again.', fr: 'L’agent a changé. Réessaie.' },
-  'chat.unavailable': { en: 'Chat unavailable. Use the terminal.', fr: 'Chat indisponible. Utilise le terminal.' },
+  'chat.unavailable': { en: 'Conversation unavailable.', fr: 'Conversation indisponible.' },
   'chat.cut': { en: 'The link is cut. Your text stays here.', fr: 'Liaison coupée. Ton texte reste ici.' },
   'chat.approval': { en: 'A permission is pending.', fr: 'Une autorisation est en attente.' },
-  'chat.waiting': { en: 'This session waits for your answer: give it in the terminal.', fr: 'Cette session attend ta réponse : donne-la dans le terminal.' },
+  'chat.waiting': { en: 'This session is waiting for your answer on your workstation.', fr: 'Cette session attend ta réponse sur ton poste.' },
   'chat.busy': { en: 'Waiting for the agent to accept input.', fr: 'En attente que l’agent accepte ta saisie.' },
-  'chat.late': { en: 'Wait for the terminal to catch up.', fr: 'Attends que le terminal rattrape son retard.' },
+  'chat.late': { en: 'Wait for the workstation to catch up.', fr: 'Attends que le poste rattrape son retard.' },
   'chat.pending': { en: 'Waiting for workstation confirmation…', fr: 'En attente de confirmation du poste…' },
   'chat.sending': { en: 'Sending…', fr: 'Envoi…' },
   'chat.oversize': { en: 'Message too large for the connection. Shorten it and retry.', fr: 'Message trop long pour la connexion. Raccourcis-le puis réessaie.' },
@@ -478,7 +476,7 @@ export const messages = {
 
   // Enrolment of a workstation
   'enrol.title': { en: 'Enroll this workstation', fr: 'Inscrire ce poste' },
-  'enrol.code': { en: '10-character code from h2a', fr: 'Code à 10 caractères affiché par h2a' },
+  'enrol.code': { en: '10-character code on your workstation', fr: 'Code à 10 caractères affiché sur ton poste' },
   'enrol.check': { en: 'Review request', fr: 'Examiner la demande' },
   'enrol.workstation': { en: 'Workstation', fr: 'Poste' },
   'enrol.site': { en: 'Site', fr: 'Site' },
@@ -486,8 +484,8 @@ export const messages = {
   'enrol.usages': { en: 'Permissions', fr: 'Autorisations' },
   'enrol.home': { en: 'Back to Remote', fr: 'Retour à Remote' },
   'enrol.review': {
-    en: 'Compare the fingerprint with your terminal. Approve Remote for this workstation only. It can view and control sessions you choose to share.',
-    fr: 'Compare l’empreinte avec celle du terminal. Autorise Remote pour ce poste uniquement. Il pourra voir et contrôler les sessions que tu choisis de partager.',
+    en: 'Compare the fingerprint with the one on your workstation. Approve Remote for this workstation only. It can view and control sessions you choose to share.',
+    fr: 'Compare l’empreinte avec celle affichée sur ton poste. Autorise Remote pour ce poste uniquement. Il pourra voir et contrôler les sessions que tu choisis de partager.',
   },
   'enrol.usage.sessions.observe': { en: 'view', fr: 'voir' },
   'enrol.usage.sessions.operate': { en: 'control', fr: 'contrôler' },
@@ -495,7 +493,7 @@ export const messages = {
   'enrol.approve': { en: 'Approve with passkey', fr: 'Approuver avec ta passkey' },
   'enrol.deny': { en: 'Deny with passkey', fr: 'Refuser avec ta passkey' },
   'enrol.waiting': { en: 'Complete authentication in the new tab.', fr: 'Termine l’authentification dans le nouvel onglet.' },
-  'enrol.invalid': { en: 'Check the code in your terminal and try again.', fr: 'Vérifie le code dans le terminal et réessaie.' },
+  'enrol.invalid': { en: 'Check the code on your workstation and try again.', fr: 'Vérifie le code sur ton poste et réessaie.' },
   'enrol.failed': { en: 'Request failed. Try again.', fr: 'Échec de la demande. Réessaie.' },
   'enrol.expired': { en: 'Request expired or unavailable. Start enrollment again.', fr: 'Demande expirée ou indisponible. Relance l’inscription.' },
   'enrol.approved': { en: 'Workstation enrolled.', fr: 'Poste inscrit.' },

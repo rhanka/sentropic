@@ -1,0 +1,168 @@
+<script lang="ts">
+  import { flushSync, onMount } from 'svelte';
+  import { ChatThread } from '@sentropic/design-system-svelte';
+  import ChatTimeline from '@sentropic/chat-ui/components/ChatTimeline.svelte';
+  import type { ChatTimelineItem } from '@sentropic/chat-ui/components/ChatTimeline.svelte';
+  import type { ChatMessage, ThreadProperties } from '../ds/contract.ts';
+  import { messages } from '../i18n/messages.ts';
+  import type { Commands } from './commands.ts';
+  import type { ConversationProps } from './contract.ts';
+  import { controlState, type ControlState } from './controls.ts';
+  import { scrollSurface } from './scroll.ts';
+  import { sessionChat } from './session.ts';
+  import { attach } from './surface.ts';
+  import Composer from './Composer.svelte';
+  import Turn from './Turn.svelte';
+
+  let props: ConversationProps = $props();
+  let column: HTMLDivElement;
+  let status: HTMLDivElement;
+  let height = $state(0);
+  let composer = $state.raw<Composer>();
+  let surface = $state.raw<ReturnType<typeof scrollSurface>>();
+  let session: ReturnType<typeof sessionChat> | undefined;
+  let actions = $state.raw<Commands>();
+  let refresh = $state.raw<() => void>();
+  let controls = $state.raw<ControlState>();
+  let info = $state.raw<ReturnType<NonNullable<ConversationProps['metadata']>>>();
+  let thread = $state.raw<ThreadProperties>();
+  let jump = $state(false);
+  let unsure = $state(false);
+  let unavailable = $state(false);
+  let news = $state(false);
+  let jumpButton = $state.raw<HTMLButtonElement>();
+
+  function item(message: ChatMessage): ChatTimelineItem {
+    const key = message.id;
+    if (message.role === 'user') return { kind: 'message', key, message };
+    const content = message.blocks.map(block => block.type === 'text' ? block.text : '').join('');
+    return {
+      kind: 'assistant-segment', key, message, streamId: key,
+      isLastAssistantSegment: true, isTerminal: message.status !== 'processing',
+      segment: { id: key, kind: 'assistant', events: [], content, steerCountBefore: 0 },
+    };
+  }
+
+  onMount(() => {
+    const log = column.querySelector<HTMLElement>('[role="log"]')!;
+    const current = surface = scrollSurface(log, next => thread = next, (visible, changed) => {
+      if (!visible && jumpButton && document.activeElement === jumpButton) log.focus({ preventScroll: true });
+      jump = visible;
+      news = changed;
+    });
+    const mount = attach(status, props.terminal, {
+      thread: surface.thread,
+      composer(parent, commands) {
+        actions = commands;
+        return {
+          focus: () => composer?.focus(),
+          render(closed, hasStatus, live) {
+            const metadata = props.metadata?.();
+            const state = props.terminal.snapshot();
+            info = live && !state.refused ? metadata : { ...metadata, model: undefined };
+            unsure = state.unsure && state.canAcquire;
+            unavailable = state.refused || commands.blocked() === 'unavailable';
+            refresh = () => { controls = controlState(parent.ownerDocument, commands, closed, hasStatus); };
+            if (closed) flushSync(refresh);
+            else refresh();
+          },
+        };
+      },
+    });
+    session = sessionChat(status, { ...props, terminal: mount.terminal, agent: () => '' });
+    props.ready(session);
+    return () => {
+      current.dispose();
+      mount.detach();
+      session?.dispose();
+      session = undefined;
+    };
+  });
+  $effect(() => { props.locale; session?.changed(); });
+</script>
+
+{#snippet renderTurn(entry: ChatTimelineItem)}
+  {#if surface}<Turn turn={entry.message} locale={props.locale} {surface}
+    reuse={controls?.readOnly ? undefined : text => composer?.reuse(text)}/>{/if}
+{/snippet}
+
+<div class="column" bind:this={column} bind:clientHeight={height}>
+  <div class="status" bind:this={status}></div>
+  <div class="timeline">
+    <ChatThread autoScroll={false} label={messages['pane.conversation'][props.locale]} tabindex={0}>
+      {#if thread?.hasOlder}
+        <button type="button" class="older" disabled={thread.loadingOlder} onclick={() => surface?.older(true)}>
+          {thread.loadingOlder ? thread.labels.loadingOlder : thread.labels.older}
+        </button>
+      {/if}
+      {#if info?.title}<h1 title={info.title}>{info.title}</h1>{/if}
+      <ChatTimeline items={thread?.messages.map(item) ?? []} renderUserMessage={renderTurn}
+        renderAssistantSegment={renderTurn} renderRuntimeSegment={renderTurn}/>
+    </ChatThread>
+    {#if jump && thread}
+      <button type="button" class="latest" bind:this={jumpButton}
+        onclick={() => surface?.thread.scrollToLatest({ focus: true })}>{news ? thread.labels.newActivity : thread.labels.latest}</button>
+    {/if}
+  </div>
+  {#if unsure}
+    <button type="button" onclick={() => { if (props.terminal.snapshot().unsure) props.terminal.acquire(); }}>
+      {messages['control.checked'][props.locale]}
+    </button>
+  {/if}
+  {#if controls && actions && refresh && (!unavailable || controls.draft)}
+    <Composer bind:this={composer} state={controls} commands={actions} {refresh} {height} {info} locale={props.locale}/>
+  {/if}
+</div>
+
+<style>
+  .column {
+    --st-component-chatThread-maxHeight: none;
+    --st-component-chatThread-minHeight: 0;
+    --st-component-chatThread-padding: .75rem;
+    --st-component-chatThread-gap: .75rem;
+    --st-component-chatMessage-maxWidth: 85%;
+    --st-component-chatMessage-padding: .5rem .75rem;
+    --st-component-chatMessage-radius: .25rem;
+    --st-component-field-maxWidth: none;
+    margin: 0 auto; width: min(100%, 840px); min-height: 0; flex: auto;
+    display: grid; grid-template-columns: minmax(0,1fr); grid-template-rows: auto minmax(0,1fr) auto auto;
+  }
+  .status :global(p) { margin: .5rem; text-align: center; font-size: .8125rem; }
+  .status :global(p:empty) { display: none; }
+  .column:has(> .status > :global(p[data-empty]:not(:empty))) {
+    grid-template-rows: minmax(0, 1fr) 0 auto auto;
+  }
+  .status :global(p[data-empty]:not(:empty)) {
+    display: grid; height: 100%; place-content: center; margin: 0;
+  }
+  @media (any-pointer: coarse) {
+    .timeline :global(.compact:has(.chat-message-action-button)) { gap: 18px; }
+    .timeline :global(.chat-message-action-button) { position: relative; }
+    .timeline :global(.chat-message-action-button)::after {
+      content: ''; position: absolute; inset: -10px -9px; min-width: 44px; min-height: 44px;
+    }
+  }
+  .timeline { position: relative; min-height: 0; }
+  .timeline :global(.st-chatThread) { height: 100%; box-sizing: border-box; overflow-anchor: none; scroll-behavior: auto; }
+  .timeline :global(.st-chatThread__list) { flex: none; }
+  .timeline :global(.st-chatMessage__body), .timeline :global(.st-chatMessage__bubble) { width: 100%; box-sizing: border-box; }
+  .timeline :global(.st-chatMessage__bubble) { font-size: .75rem; line-height: 1rem; overflow-wrap: anywhere; }
+  .timeline :global(.st-chatMessage__text) { white-space: pre-wrap; }
+  .timeline :global(.st-chatMessage--user .st-chatMessage__bubble) { border: 0; }
+  .timeline :global(.st-collapsible) {
+    --st-component-collapsible-sm-fontSize: .6875rem;
+    --st-component-collapsible-sm-paddingBlock: 2px;
+    --st-component-collapsible-sm-paddingInline: 0;
+    --st-component-accordion-text: var(--st-semantic-text-secondary);
+    width: 85%; font-size: .6875rem; overflow-wrap: anywhere;
+  }
+  h1 { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .96875rem; line-height: 1.5rem; margin: 0; }
+  /* Keep the heading for navigation when the header already shows the session name. */
+  :global(#main-panel:has(> [slot=header-actions]:not([hidden]) .remote-name)) .timeline h1 {
+    position: absolute; width: 1px; height: 1px; clip-path: inset(50%);
+  }
+  button { border: 1px solid var(--st-semantic-border-subtle); padding: .5rem; color: inherit;
+    background: var(--st-semantic-surface-default); font-size: .75rem; cursor: pointer; }
+  .latest { position: absolute; right: 1rem; bottom: .5rem; }
+  .older { align-self: center; }
+</style>

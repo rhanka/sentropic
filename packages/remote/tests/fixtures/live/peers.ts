@@ -132,6 +132,10 @@ export async function workstation(t: TestContext, live: LiveRuntime, sids: reado
     closed,
     acknowledge: (killId: unknown) => send({ t: 'bye', ch: 0, reason: 'killed', killId }),
     list,
+    summary(sid: string, model?: string) {
+      send({ t: 'x-sx-summary', ch: 0, sid, shareRevision: workspace.shareRevision,
+        name: workspace.name, state: 'idle', lastLine: '', ...(model && { model }) });
+    },
     onResume(hint: typeof resumeHint) { resumeHint = hint; },
     recheck() { send({ t: 'cat.delta', ch: 1, catSeq: ++catSeq, nodeId, upserts: [], removes: [] }); },
     says,

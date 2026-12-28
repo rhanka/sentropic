@@ -10,12 +10,12 @@ import { browserFixture, button } from './fixtures/ui/browser.ts';
 import { same } from './fixtures/ui/same.ts';
 import { saveMenuTest, tape, menuReview } from './fixtures/ui/tape.ts';
 
-function mounted(t: TestContext, older = () => {}, answer = () => {}) {
+function mounted(t: TestContext, older = () => {}) {
   const { root, window } = browserFixture();
   t.after(() => window.happyDOM.close());
   defineElements(root.ownerDocument.defaultView!);
   root.ownerDocument.documentElement.lang = 'en';
-  const view = threadView(root, older, answer);
+  const view = threadView(root, older);
   const element = root.querySelector('st-chat-thread') as any;
   const render = (messages: readonly Message[], more: Partial<Reading> = {}) => view.render({ messages, agent: 'Claude', working: false, older: 'none', requests: [], ...more });
   return { root, view, element, render, line: (name: string) => button(root, name) };
@@ -121,16 +121,15 @@ test('the end of a turn is said when it needs a word, and a silent turn is nothi
 const requestsIn = (messages: readonly Message[]) =>
   messages.flatMap(({ blocks }) => blocks).filter((block): block is Permission => block.type === 'permission');
 
-test('a request says what the agent waits for, and leads to the terminal', (t) => {
-  let answers = 0;
-  const { root, element, render, line } = mounted(t, undefined, () => { answers++; });
+test('a request says what the agent waits for, and refers to the workstation', (t) => {
+  const { root, element, render } = mounted(t);
   const said = (toolName: string, detail: string, target: string, agent = 'Claude') => {
     const messages = turnsOf(saveMenuTest({ toolName, detail, target }));
     render(messages, { working: true, requests: requestsIn(messages), agent });
     return [...root.querySelector('.st-chatPermission')!.children].map(({ textContent }) => textContent);
   };
   const long = 'make chart && '.repeat(214) + 'end…';
-  const [terminal, away, rest] = ['Answer in the terminal', 'The detail is in the terminal.', 'The rest is in the terminal.'];
+  const [terminal, away, rest] = ['Answer on your workstation.', 'The details are on your workstation.', 'The rest is on your workstation.'];
   assert.deepEqual(said('Bash', 'Draw the charts', long), ['Claude is waiting for your permission', 'Draw the charts', long, rest, terminal]);
   assert.deepEqual(said('AskUserQuestion', 'Which week?', 'This one\nThe last one'), ['Claude is asking you a question', 'Which week?', 'This one\nThe last one', terminal]);
   assert.deepEqual(said('ExitPlanMode', 'ExitPlanMode', '1. Draw'), ['Claude suggests a plan', '1. Draw', terminal], 'the name of a tool says nothing more');
@@ -141,8 +140,7 @@ test('a request says what the agent waits for, and leads to the terminal', (t) =
   assert.deepEqual(said('Bash', 'input needed', 'ls', ''), ['The agent is waiting for your permission', 'input needed', 'ls', terminal]);
   const { choices, controlled, cancelValue, disabled } = element.props.messages[1].blocks.at(-1);
   assert.deepEqual([choices, controlled, cancelValue, disabled], [[], true, null, true], 'it is not answered here');
-  line(terminal).click();
-  assert.equal(answers, 1);
+  assert.equal(root.querySelector('.st-chatPermission button'), null);
 });
 
 /** What a workstation sends of a text: up to 3,000 bytes, as they are written in its record. */
@@ -161,7 +159,7 @@ test('a request that the workstation cut says where its rest is', (t) => {
     render(messages, { working: true, requests: requestsIn(messages) });
     return [...root.querySelector('.st-chatPermission')!.children].map(({ textContent }) => textContent).slice(-2);
   };
-  const [rest, terminal] = ['The rest is in the terminal.', 'Answer in the terminal'];
+  const [rest, terminal] = ['The rest is on your workstation.', 'Answer on your workstation.'];
   for (const line of ['1. Draw one chart for each day.\n', '1. Dessine l’été, puis « l’hiver ».\n', '図表を描く\n', '\t"a\\b"\n', '👋 ']) {
     const cut = sentOf(line.repeat(600));
     assert.ok(cut.endsWith('…'), line);
@@ -224,14 +222,14 @@ test('the line of a call shows what an eye cannot see too, and so does what it a
   }
 });
 
-test('a request that lacks its tool, its reason or its content leads to the terminal, where the detail is', (t) => {
+test('a request that lacks its tool, its reason or its content refers to the workstation, where the detail is', (t) => {
   const { root, render } = mounted(t);
   const whole = { toolName: 'Bash', detail: 'Remove the old charts', target: 'rm -r charts' };
   for (const lack of Object.keys(whole)) for (const nothing of [undefined, null, '', 7]) {
     const messages = turnsOf(saveMenuTest({ ...whole, [lack]: nothing }));
     render(messages, { working: true, requests: requestsIn(messages) });
     assert.deepEqual([...root.querySelector('.st-chatPermission')!.children].map(({ textContent }) => textContent),
-      ['Claude is waiting for your permission', 'The detail is in the terminal.', 'Answer in the terminal'], `${lack}: ${nothing}`);
+      ['Claude is waiting for your permission', 'The details are on your workstation.', 'Answer on your workstation.'], `${lack}: ${nothing}`);
   }
 });
 

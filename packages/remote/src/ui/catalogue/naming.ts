@@ -21,7 +21,24 @@ export interface SessionSummary {
   readonly served?: unknown;
   readonly jobs?: unknown;
 }
-export type SessionRow = CatalogueRow & { readonly summary?: SessionSummary };
+export type SessionRow = CatalogueRow & {
+  readonly summary?: SessionSummary;
+  // Optional display metadata. Never infer membership from a label.
+  readonly portfolioId?: string;
+  readonly portfolioName?: string;
+  readonly parentSid?: string;
+  readonly role?: string;
+};
+
+/** An explicit role or session name can precede a distinct conversation title. */
+export function captionOf(row: SessionRow, title: string) {
+  const role = readable(row.role);
+  const subject = readable(row.summary?.name, row.sid);
+  const name = role || readable(row.name, row.sid);
+  if (name && subject && !same(name, subject) && (role || name === title)) return { name, subject };
+  if (role && !same(role, title)) return { name: role, subject: title };
+  return { name: title, subject: '' };
+}
 
 const LONGEST = 80;
 const UNSEEN = /[\p{Cc}\u200e\u200f\u2028-\u202e\u2066-\u2069]+/gu;
@@ -100,7 +117,7 @@ export const startOf = (doc: Document, row: SessionRow, now?: Date) => hourOf(do
 
 /**
  * The one name of a session: the one a person gave, else the title of its conversation, else its
- * workspace, else its tool and its start. A name that only repeats the workspace or the tool is
+ * workspace, else the time it started. A name that only repeats the workspace or the tool is
  * not one, and no identifier is ever shown (R1).
  */
 export function titleOf(doc: Document, row: SessionRow, now?: Date): { readonly title: string; readonly given: boolean } {
@@ -110,5 +127,5 @@ export function titleOf(doc: Document, row: SessionRow, now?: Date): { readonly 
   if (name && !same(name, workspace) && !same(name, agent)) return { title: name, given: true };
   const start = startOf(doc, row, now);
   return { given: false, title: readable(row.summary?.name, row.sid) || workspace ||
-    (agent && start ? t(doc, 'sessions.startedAt', { agent, time: start }) : t(doc, 'sessions.unnamed')) };
+    (start ? t(doc, 'sessions.startedAt', { time: start }) : t(doc, 'sessions.unnamed')) };
 }

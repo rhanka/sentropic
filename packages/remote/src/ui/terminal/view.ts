@@ -27,6 +27,7 @@ export interface TerminalState {
   readonly ended: boolean;
   /** The site said no, and why. */
   readonly refused: boolean;
+  readonly controlNotice?: 'control.refused-held' | 'control.refused-kept';
   readonly view?: string;
   readonly epoch?: number;
   readonly writable: boolean;
@@ -589,6 +590,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     return Object.freeze({
       mapped: live, ended: ended || disposed || revoked, refused: refused !== undefined, view: live && !revoked ? viewRef : undefined,
       epoch: live ? epoch : undefined, writable: canType(), status: status.textContent ?? '',
+      controlNotice: live ? (['control.refused-held', 'control.refused-kept'] as const).find(key => shows(status, key)) : undefined,
       canAcquire: live && !take.disabled, canRelease: live && !release.disabled, take: takeName(), unsure: uncertain, catchingUp: catchingUp(), send: sendState(),
       lines: opened, resting: RESTING.some((message) => shows(status, message)),
     });

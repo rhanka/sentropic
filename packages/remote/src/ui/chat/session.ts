@@ -1,6 +1,6 @@
 import { setText } from '../i18n/text.ts';
 import type { Questions, openTerminal } from '../terminal/view.ts';
-import { answers } from './answers.ts';
+import { sessionAnswers } from './answers.ts';
 import { commands } from './commands.ts';
 import { controls } from './controls.ts';
 import type { Draft } from './drafts.ts';
@@ -22,19 +22,18 @@ interface Options {
   agent(): string;
   /** The list says that this session waits for the person. */
   waiting(): boolean;
-  /** The person goes to the terminal, to answer what the agent asks. */
-  answer(): void;
   /** Whether a conversation can be read here, and how many requests wait in it. */
   panes(available: boolean, requests: number): void;
 }
 
 /** The turn that goes on: its end has not been told, also while nothing comes. */
 const current = (last?: Message) => last?.end === undefined ? last : undefined;
-const requestsOf = (message?: Message) =>
-  (message?.blocks ?? []).filter((block): block is Permission => block.type === 'permission' && !block.outcome && block.expiresAt > Date.now());
+const waitingIn = (message?: Message) =>
+  (message?.blocks ?? []).filter((block): block is Permission => block.type === 'permission' && !block.outcome);
+const requestsOf = (message?: Message) => waitingIn(message).filter(block => block.expiresAt > Date.now());
 
 /** The conversation of the open session, and the field to answer. A cut takes nothing off the screen. */
-export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft, agent, waiting, answer, panes }: Options) {
+export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft, agent, waiting, panes }: Options) {
   const doc = parent.ownerDocument;
   const win = doc.defaultView!;
   const banner = Object.assign(doc.createElement('p'), { slot: 'status' });
@@ -45,18 +44,19 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
   let available = false;
   let silent = false;
   let frame = 0;
+  let disposed = false;
   let discovery: ReturnType<typeof setTimeout> | undefined;
   let expiry: ReturnType<typeof setTimeout> | undefined;
 
   // Many events of one moment make one drawing.
-  const changed = () => { frame ||= win.requestAnimationFrame(draw); };
+  const changed = () => { if (!disposed) frame ||= win.requestAnimationFrame(draw); };
   const feed = conversationFeed({ sid, fetcher, changed, receipt: heard });
   /** The requests that wait. Of what was asked before a cut, nobody knows whether it still does. */
   const asking = (messages: readonly Message[]) => stateNow(!messages.length) === 'live' && !feed.reading ? requestsOf(current(messages.at(-1))) : [];
-  const given = answers(sid, fetcher, terminal, () => ({
+  const given = sessionAnswers(sid, fetcher, terminal, () => ({
     requests: parent.closest('[hidden], [inert]') ? [] : asking(feed.messages).filter(feed.takes), revision: feed.capabilities?.revision,
   }), draw);
-  const log = threadView(parent, (byHand) => void feed.askOlder(byHand), answer, given.choose);
+  const log = threadView(parent, (byHand) => void feed.askOlder(byHand), given.choose);
   const actions = commands(sid, fetcher, terminal, draft, () => {
     const turn = current(feed.messages.at(-1));
     // Nobody answers what the screen does not show yet.
@@ -93,14 +93,17 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
   /** What the page says above the turns: nothing while they come. */
   function say(state: FeedState, empty: boolean) {
     banner.toggleAttribute('data-empty', empty);
-    // A refusal has its own sentence at the top of the page, and nothing is on its way any more.
-    if ((state === 'live' && !empty) || terminal.snapshot().refused) banner.textContent = '';
-    else if (state === 'live' && waiting()) setText(banner, 'chat.feed.waiting');
+    if (terminal.snapshot().refused) setText(banner, 'chat.feed.unavailable');
+    else if (state === 'live' && given.detachedUnknown(feed.messages.flatMap(message =>
+      message.blocks.filter((block): block is Permission => block.type === 'permission')))) setText(banner, 'chat.answer.uncertain');
+    else if (state === 'live' && !empty) banner.textContent = '';
+    else if (state === 'live' && waiting()) setText(banner, 'chat.waiting');
     else if (state === 'live' && feed.reading) setText(banner, 'chat.feed.connecting');
     else setText(banner, `chat.feed.${state === 'connecting' && !empty ? 'offline' : state}`);
   }
 
   function draw() {
+    if (disposed) return;
     win.cancelAnimationFrame(frame);
     frame = 0;
     const { messages, older } = feed;
@@ -110,16 +113,20 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
     const answerable = requests.filter(feed.takes);
     given.keep(answerable);
     if (state !== 'live') actions.freeze();
-    // A cut is not an answer: what is on screen stays there.
+    // Keep the transcript through a cut. Only a live feed can confirm a pending request.
     if (state !== 'connecting' && state !== 'offline') available = state === 'live';
     say(state, !messages.length);
-    log.keep(undefined, () => log.render({ messages, agent: agent(), working: turn !== undefined, older, requests, answerable, given: given.of }));
+    const now = Date.now();
+    const pending = waitingIn(turn);
+    const shown = pending.filter(block => requests.includes(block) || given.of(block)?.refused);
+    log.keep(undefined, () => log.render({ messages, agent: agent(), working: turn !== undefined, older,
+      requests: shown, answerable, given: given.of }));
     // The composer reads the catalogue's pending count through waiting().
     panes(available, requests.length);
-    panel.render(state === 'closed', !messages.length && banner.textContent !== '');
+    panel.render(state === 'closed', !messages.length && banner.textContent !== '', state === 'live');
     clearTimeout(expiry);
     const next = Math.min(...requests.map(({ expiresAt }) => expiresAt));
-    if (Number.isFinite(next)) expiry = setTimeout(draw, Math.min(next - Date.now() + 1, 2 ** 31 - 1));
+    if (Number.isFinite(next)) expiry = setTimeout(draw, Math.min(next - now, 2 ** 31 - 1));
   }
 
   const unsubscribe = terminal.subscribe((snapshot) => {
@@ -153,6 +160,7 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
     /** The list says something else of this session. */
     changed,
     dispose() {
+      disposed = true;
       unsubscribe();
       feed.dispose();
       win.cancelAnimationFrame(frame);
