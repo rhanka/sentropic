@@ -5,13 +5,11 @@ import type {
   CanonicalPageRequest,
   CanonicalReadPage,
   CanonicalChainRecord,
-  LifecycleEventRecord,
-  LifecycleObjectKind,
 } from '@sentropic/comments';
 import type { PgInstalledContext } from '../storage/postgres/installed-contracts.js';
 import type { CommentsServiceOptions } from './lifecycle-contracts.js';
 import { assertCommentsAuthority, authorizeComments } from './authority.js';
-import { chainIdentity, decodeRecord, invalid, sameScope } from './storage-schema.js';
+import { chainIdentity, decodeRecord, invalid, sameScope, validateRecordIdentity } from './storage-schema.js';
 import { readCommentsAuthorityTargets } from './authority-projection.js';
 import { commentsRecordResources } from './export-readers.js';
 import { readCommentsPgRecord } from './postgres-records.js';
@@ -20,7 +18,8 @@ import { canonicalRecordKey } from './storage-schema.js';
 import type { CommandCapability, ResourceRef } from '@sentropic/comments';
 import { assertCommentsReadAudience } from './read-audience.js';
 import { commentsPgQuery, COMMENTS_QUERY_PAGE_MAX_ENCODED_BYTES } from './postgres-queries.js';
-import { retainedHead } from './lifecycle-io.js';
+import { listedHeads, listedTargets, type ListedHeader } from './listing-heads.js';
+import { listedStates } from './listing-state.js';
 import { listThreadOrder } from './thread-order.js';
 export interface CommentsReadRequest {
   readonly scope: CanonicalStoreScope;
@@ -73,7 +72,6 @@ export interface CommentsListingPage {
   readonly states: readonly CommentsListedState[];
   readonly nextCursor: string | null;
 }
-type ListedHeader = { readonly chainId: string; readonly selection: CanonicalReadSelection; readonly availability: string };
 const listingBounds = (page: CanonicalPageRequest | undefined) => {
   const limit = page?.limit ?? 50;
   const cursor = page?.cursor ?? null;
@@ -81,49 +79,38 @@ const listingBounds = (page: CanonicalPageRequest | undefined) => {
     return invalid('invalid comments listing page bounds');
   return { limit, cursor };
 };
-const listedState = async (context: PgInstalledContext, record: CanonicalChainRecord): Promise<CommentsListedState> => {
-  const objectKind: LifecycleObjectKind | null = record.kind === 'annotation-revision' ? 'annotation' : record.kind === 'thread-structure-revision' ? 'thread' : record.kind === 'comment-revision' ? 'comment' : null;
-  if (!objectKind) return { archived: false };
-  const objectId = record.kind === 'annotation-revision' ? record.annotationId : record.kind === 'thread-structure-revision' ? record.threadId : (record as { commentId: string }).commentId;
-  const selection = { kind: 'lifecycle-events' as const, objectKind, objectId };
-  let event = await retainedHead<LifecycleEventRecord>(context, selection);
-  while (event?.action === 'archive' && event.archiveKind === 'personal' && event.link.previousHash)
-    event = (await readCommentsPgRecord(context, selection, event.link.previousHash)) as LifecycleEventRecord | null;
-  return { archived: event?.action === 'archive' && event.archiveKind === 'shared' };
-};
 const readListedChains = async (
   options: CommentsServiceOptions,
   context: PgInstalledContext,
   headers: readonly ListedHeader[],
 ): Promise<Pick<CommentsListingPage, 'records' | 'states'>> => {
-  const records: CanonicalChainRecord[] = [];
-  const states: CommentsListedState[] = [];
-  for (const header of headers) {
-    if (header.availability !== 'available') continue;
-    const metadata = await context.headMetadata(header.chainId);
-    if (!metadata) continue;
-    const targets = await readCommentsAuthorityTargets(context, header.selection, metadata.head);
+  const candidates = headers.filter((header) => header.availability === 'available');
+  const authority = await listedTargets(context, candidates);
+  const authorized: ListedHeader[] = [];
+  for (const header of candidates) {
+    const targets = authority.get(header.chainId) ?? [];
     try {
       await assertCommentsAuthority(options, context.grant, 'read', targets);
+      authorized.push(header);
     } catch (error) {
       if (!(error instanceof CanonicalCommandError) || error.code !== 'denied') throw error;
-      continue;
     }
-    let record: CanonicalChainRecord | null;
+  }
+  const records: CanonicalChainRecord[] = [];
+  for (const [i, record] of (await listedHeads(context, authorized)).entries()) {
+    const header = authorized[i]!;
+    validateRecordIdentity(context.grant.scope, header.selection, record);
     try {
-      const head = await context.head(header.chainId);
-      record = head ? decodeRecord(head.bytes, head.hash) : null;
-      if (record) assertCommentsReadAudience(context.grant.principalId, record);
+      assertCommentsReadAudience(context.grant.principalId, record);
     } catch (error) {
       if (!(error instanceof CanonicalCommandError) || error.code !== 'denied') throw error;
       continue;
     }
-    if (!record) continue;
+    const targets = authority.get(header.chainId)!;
     context.revalidate(() => assertCommentsAuthority(options, context.grant, 'read', targets));
     records.push(record);
-    states.push(await listedState(context, record));
   }
-  return { records, states };
+  return { records, states: await listedStates(context, records) };
 };
 export const executeCommentsListByResource = async (
   options: CommentsServiceOptions,
@@ -167,11 +154,7 @@ export const executeCommentsListThreadComments = async (
   await authorizeComments(options, context, 'read', await readCommentsAuthorityTargets(context, selection, metadata.head));
   const { limit, cursor } = listingBounds(request.page);
   const order = await listThreadOrder(context, request.threadId, limit, cursor);
-  const listed = await readListedChains(
-    options,
-    context,
-    order.entries.map((e) => ({ chainId: e.chainId, selection: e.selection, availability: e.availability })),
-  );
+  const listed = await readListedChains(options, context, order.entries);
   const byComment = new Map(order.entries.map((e) => [e.commentId, e]));
   const states = listed.states.map((state, i) => {
     const rec = listed.records[i] as { kind?: string; commentId?: string };
