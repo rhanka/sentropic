@@ -131,7 +131,9 @@ test('opening comments before the first frame load keeps the panel open without 
   const { page, composer, commentWrites } = await openReviewPage(t);
   let release!: () => void;
   const resume = new Promise<void>(resolve => { release = resolve; });
-  await page.route('**/_reader/agent.js', async route => {
+  // Activation now requests the listing independently of the frame. Hold
+  // both responses to exercise a click while the count is still unknown.
+  await page.route(/\/(?:_reader\/agent\.js|threads\/by-resource)(?:\?|$)/, async route => {
     await resume;
     await route.fallback();
   });

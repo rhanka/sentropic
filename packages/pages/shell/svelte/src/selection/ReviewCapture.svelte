@@ -189,9 +189,10 @@
   {/if}
 {/snippet}
 <!-- Reserve the pin gutter before measuring the very first selection too. -->
-<div class="reader-review" class:marked={threads.length > 0 || !!tool} class:choosing={!!pick}>
+<div class="reader-review" class:marked={threads.length > 0 || !!tool} class:choosing={!!pick}
+  class:writable={canWrite} data-anchor-survey={anchors.size ? pending ? 'pending' : 'settled' : undefined}>
   {#if pageOnly && panelOpen}
-    <Toolbar tool={undefined} {change} invalid={false} limited={false} drafting={false}/>
+    <Toolbar tool={undefined} loading={source?.getPhase() === 'idle'} {change} invalid={false} limited={false} drafting={false}/>
   {:else if tool}
     <Toolbar {tool} {change} {invalid} {limited} drafting={!!pick}/>
     <span class="review-announcement" role="status">{hover ? hoverLabel(hover,$translate) : ''}</span>

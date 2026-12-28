@@ -66,6 +66,38 @@ test('the real retry can bind after five seconds without showing a failure', asy
   assert.equal(store.writes.length,0);
 });
 
+test('a phone reader can post to the whole page before frame load or the failure notice', async t => {
+  const browser = await chromium.launch(await browserOptions(t));
+  t.after(()=>browser.close());
+  const page = await browser.newPage({viewport:{width:390,height:844},hasTouch:true,isMobile:true});
+  page.setDefaultTimeout(1800);
+  const request = page.waitForRequest(raw+'/_reader/selection.js');
+  let release!: () => void;
+  const resume = new Promise<void>(resolve=>release=resolve);
+  const store = await serveReader(page,'fragment',{stallFirst:'selection',resume});
+  await request;
+  const button = page.getByRole('button',{name:'Commentaires, 0 fil ouvert'});
+  await button.waitFor();
+  const frame = page.frame({url:raw+'/index.html'})!;
+  const width = await frame.evaluate(()=>innerWidth);
+  await button.tap();
+  const panel = page.locator('.st-review-panel');
+  await page.locator('.review-tools').getByRole('status').filter({hasText:'La sélection se charge.'}).waitFor();
+  await panel.getByRole('textbox',{name:'Page entière'}).fill('Before load');
+  await panel.getByRole('button',{name:'Publier',exact:true}).tap();
+  await panel.getByText('Before load',{exact:true}).waitFor();
+  assert.equal(await frame.evaluate(()=>document.readyState),'loading');
+  assert.equal(await page.locator('.reader-agent-missing').count(),0);
+  assert.equal(store.writes.length,3);
+  const {anchor} = store.annotations[0].visualAnchors[0];
+  assert.equal(anchor.kind,'ui');
+  assert.deepEqual(decodeAnchor(anchor.surfaceKey),{t:'element',v:store.ctx.releaseId,sel:':scope'});
+  release();
+  await page.locator('.review-tools [aria-pressed=true]').waitFor();
+  assert.equal(await panel.getByText('Before load',{exact:true}).count(),1);
+  assert.equal(await frame.evaluate(()=>innerWidth),width,'the first pin must not reflow the page');
+});
+
 test('a late bind keeps the focused whole-page draft beside the four tools', async t => {
   const browser = await chromium.launch(await browserOptions(t));
   t.after(()=>browser.close());
