@@ -1169,17 +1169,98 @@ function composeRemote<T extends BrokerHost>(
     reconciler.start(() => brokerGeneration.barrierComplete() ? brokerIdentity() : undefined);
   }
 
+  function stop() {
+    if (stopped) return;
+    stopped = true;
+    clearTimeout(retryClaim);
+    clearInterval(pruneTimer);
+    clearInterval(sweepTimer);
+    host.stopAccepting();
+    if (activated) server.invalidateAuthorizations('drain');
+  }
+
+  function close() {
+    stop();
+    return closing ??= shutdown();
+  }
+
+  async function shutdown() {
+    let reported = false;
+    const report = (outcome: 'applied' | 'refused' | 'uncertain', reason?: string) => {
+      if (reported) return;
+      reported = true;
+      // Keep the reason available even when the audit database itself is down.
+      if (reason) log(`Remote clean-stop ${outcome} (${reason})`);
+      return audit.record('clean-stop', 1, { outcome, reason });
+    };
+    let deadline: ReturnType<typeof setTimeout>;
+    // Preserve normal shutdown order. If a closer stalls, the deadline starts
+    // all remaining releases, without invoking any closer twice.
+    const remaining = [reconciler, enrollment, workspaceAuthority, auditSink, jtiStore, controlState, brokerGeneration];
+    async function release() {
+      reconciler.stop();
+      let failed = false;
+      while (remaining.length) {
+        try { await remaining.shift()?.close?.(); } catch { failed = true; }
+      }
+      if (failed) throw Error('Remote resource shutdown failed');
+    }
+    async function drain() {
+      try {
+        if (!activated) {
+          await host.close();
+          return;
+        }
+        const controls = host.finishControls();
+        if (controls) await controls;
+        await server.drain();
+        trunk.close();
+        const flushed = await controlState.flushPending().catch(() => false);
+        await host.close();
+        brokerGeneration.stop();
+        // Never mark a pending or ambiguous restrictive write as clean.
+        if (superseded) await report('refused', 'superseded');
+        else if (brokerGeneration.state().brokerGeneration === null) await report('refused', 'generation-unclaimed');
+        else if (controlState.pendingRestrictive()) await report('refused', 'pending-restriction');
+        else if (!flushed) await report('uncertain', 'flush-unconfirmed');
+        else if (!reported) {
+          const marked = await brokerGeneration.markCleanStop().catch(() => false);
+          if (marked) await report('applied');
+          else await report('uncertain', 'marker-unconfirmed');
+        }
+      } catch (error) {
+        brokerGeneration.stop();
+        await host.close().catch(() => undefined);
+        await report('uncertain', 'drain-failed');
+        throw error;
+      } finally {
+        await release();
+      }
+    }
+    const timeout = new Promise<never>((_, reject) => {
+      deadline = setTimeout(() => {
+        void report('uncertain', 'drain-timeout');
+        brokerGeneration.stop();
+        void host.close().catch(() => undefined);
+        reconciler.stop();
+        void Promise.allSettled(remaining.splice(0).map(async resource => resource?.close?.()));
+        reject(Error('Remote drain timed out'));
+      }, shutdownTimeoutMs - 1_000);
+    });
+    try { await Promise.race([drain(), timeout]); }
+    finally { clearTimeout(deadline!); }
+  }
+
   return {
-    config,
-    host,
-    trunk,
-    audit,
-    controlState,
-    async start() {
-      // The joint worker reports listening as soon as start resolves. Never
-      // put an enrollment, lease or journal round trip on that path.
-      const boundHealthPort = await host.listenHealth(config.healthPort);
-      const boundPublicPort = await host.listenPublic(config.publicPort);
+    config, host, trunk, audit, controlState, stop, close,
+    state(): 'serving' | 'locked' | 'unavailable' {
+      // The live login and proof adapters both expose synchronous availability.
+      if (!activated || !accepting() || authReady() !== true) return 'unavailable';
+      return controlReady() ? 'serving' : 'locked';
+    },
+    activate() {
+      if (activated || stopped) return;
+      activated = true;
       void claimGeneration();
       void server.probeAudit();
       if (jtiStore.pruneExpired) {
@@ -1200,7 +1281,6 @@ function composeRemote<T extends BrokerHost>(
         if (!server.isAuditHealthy()) void server.probeAudit();
       }, 1_000);
       sweepTimer.unref();
-      return { publicPort: boundPublicPort, healthPort: boundHealthPort };
     },
     stop() {
       stopped ??= (async () => {
