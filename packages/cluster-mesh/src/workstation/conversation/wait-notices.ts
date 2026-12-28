@@ -9,7 +9,7 @@ import { screenedEvent } from './wire-screen.js';
 const MONTH = 30 * 24 * 60 * 60 * 1000;
 // The local clocks must agree on the wait start within one second. A
 // publication must fall between that session transition and this reading.
-const START_SKEW_MS = 1_000;
+export const START_SKEW_MS = 1_000;
 const FRESH_MS = 3_000;
 // Even on an active watch the first write can miss. Allow one refresh
 // and one poll for the first card. Valid evidence still leaves immediately.
