@@ -83,7 +83,7 @@ export WEBAUTHN_ORIGIN ?= http://localhost:$(UI_PORT)
 export WEBAUTHN_RP_ID ?= localhost
 export CORS_ALLOWED_ORIGINS ?= http://localhost:$(UI_PORT),http://127.0.0.1:$(UI_PORT),http://ui:5173,https://sentropic.sent-tech.ca,https://auth.sent-tech.ca,https://design-system.sent-tech.ca
 
-export API_VERSION    ?= $(shell echo "package.json package-lock.json packages/artifacts packages/auth-client packages/auth-hono packages/auth-ui packages/chat-core packages/chat-server packages/cluster-mesh packages/comments packages/connector-host packages/contracts packages/events packages/flow packages/llm-gateway packages/llm-mesh packages/mcp-auth packages/mcp-connector-google packages/mcp-platform packages/oauth-verify packages/skills packages/ubo-contracts api apps/auth-idp apps/artifact-content apps/llm-gateway apps/sandbox-node e2e/package.json e2e/package-lock.json e2e/tests/fixtures ui/package.json scripts/ci/locked-tools.mjs scripts/ci/tool-locks.json .security/audit-gate.mjs .security/audit-allowlist.json .dockerignore" | tr ' ' '\n' | xargs -I '{}' find {} -type f ! -path '*/node_modules/*' ! -path '*/dist/*' ! -path '*/build/*' ! -name 'data.db' | LC_ALL=C sort | xargs cat | sha1sum - | sed 's/\(......\).*/\1/')
+export API_VERSION    ?= $(shell echo "package.json package-lock.json packages/artifacts packages/auth-client packages/auth-hono packages/auth-ui packages/chat-core packages/chat-server packages/cluster-mesh packages/comments packages/connector-host packages/contracts packages/events packages/flow packages/llm-gateway packages/llm-mesh packages/mcp-auth packages/mcp-connector-google packages/mcp-platform packages/oauth-verify packages/skills packages/ubo-contracts packages/pages packages/remote packages/site-header api apps/auth-idp apps/artifact-content apps/instance apps/llm-gateway apps/sandbox-node e2e/package.json e2e/package-lock.json e2e/tests/fixtures ui/package.json scripts/ci/locked-tools.mjs scripts/ci/tool-locks.json .security/audit-gate.mjs .security/audit-allowlist.json .dockerignore" | tr ' ' '\n' | xargs -I '{}' find {} -type f ! -path '*/node_modules/*' ! -path '*/dist/*' ! -path '*/build/*' ! -name 'data.db' | LC_ALL=C sort | xargs cat | sha1sum - | sed 's/\(......\).*/\1/')
 export UI_VERSION     ?= $(shell bash scripts/ci/ui-image-version.sh "$(IMAGE_PLATFORM)" "$(VITE_EXTENSION_PROFILE_BUILD)" "$(VITE_EXTENSION_API_BASE_URL_BUILD)" "$(VITE_EXTENSION_APP_BASE_URL_BUILD)" "$(VITE_EXTENSION_WS_BASE_URL_BUILD)" "$(LLM_MESH_NODE_IMAGE)")
 export E2E_VERSION    ?= $(shell echo "e2e/tests e2e/helpers e2e/global.setup.ts e2e/package.json e2e/package-lock.json e2e/npm-toolchain e2e/Dockerfile e2e/playwright.config.ts" | tr ' ' '\n' | xargs -I '{}' find {} -type f | LC_ALL=C sort | xargs cat | sha1sum - | sed 's/\(......\).*/\1/')
 # BR92-EX1: GNU Make 4.4 expands every exported variable for each $(shell) call and each
@@ -1323,6 +1323,20 @@ test-ci-expected-results: ## Run ci-expected-results fixture tests in Docker (BR
 .PHONY: test-ci-dag
 include scripts/ci/ci-static.mk
 
+.PHONY: test-instance test-instance-render test-instance-image
+test-instance test-instance-render: ci-test-env $(if $(CI),,build-api-tool-image)
+	@docker run --rm --pull=never --user node -w /workspace \
+		-v "$(CURDIR)/apps/instance:/source:ro" --tmpfs /workspace/apps/instance:mode=1777 \
+		-v "$(CURDIR)/packages/pages:/workspace/packages/pages:ro" \
+		-v "$(CURDIR)/packages/remote:/workspace/packages/remote:ro" \
+		$(API_TOOL_IMAGE) sh -ec 'cp -R /source/* apps/instance/; node --import ./apps/instance/preload.mjs --test $(if $(filter test-instance,$@),apps/instance/*.test.ts) apps/instance/deploy/*.test.mjs'
+
+test-instance-image: ci-test-env
+	@image="$(REGISTRY)/$(API_IMAGE_NAME):$(API_VERSION)"; \
+		test "$$(docker image inspect --format '{{json .Config.Cmd}}' "$$image")" = '["node","dist/index.js"]' && \
+		docker run --rm -i --pull=never --network none --user 1000:1000 --read-only \
+			"$$image" node --input-type=module < scripts/instance/check-image.mjs
+
 test-ci-dag: ## Qualify artifact dispatch, complete verdict and rollback (BR79-EX2)
 	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -v "$(CURDIR):/workspace:ro" -w /workspace $(MANIFEST_GUARD_IMAGE) sh -ec '$(CI_EXPECTED_TOOLS); node --test scripts/ci/ci-dag.test.mjs'
 
@@ -1351,7 +1365,7 @@ consumer-contracts-verify: ## Verify the live workflow selects every required co
 	@git ls-tree -r --name-only $(VERIFY_BASE) | grep -E '^(api|ui|apps/auth-idp|apps/llm-gateway)/package\.json$$|^package-lock\.json$$|^(api|ui)/Dockerfile$$|^packages/[^/]+/package\.json$$' > tmp/consumer-verify/wanted.txt
 	@test -s tmp/consumer-verify/wanted.txt
 	@git archive $(VERIFY_BASE) `cat tmp/consumer-verify/wanted.txt` | tar -x -C tmp/consumer-verify/base
-	@git diff --name-only $(VERIFY_BASE) $(VERIFY_HEAD) | node -e 'let s="";process.stdin.on("data",(c)=>s+=c).on("end",()=>console.log(JSON.stringify(s.split("\n").map((l)=>l.trim()).filter(Boolean))))' > tmp/consumer-verify/files.json
+	@git diff --name-only --no-renames $(VERIFY_BASE) $(VERIFY_HEAD) | node -e 'let s="";process.stdin.on("data",(c)=>s+=c).on("end",()=>console.log(JSON.stringify(s.split("\n").map((l)=>l.trim()).filter(Boolean))))' > tmp/consumer-verify/files.json
 	@node -e 'const fs=require("node:fs");const base="tmp/consumer-verify/base";const read=(f)=>{try{return JSON.parse(fs.readFileSync(f,"utf8"))}catch{return null}};const boundaries=read("scripts/ci/consumer-boundaries.json");const entries=[];for(const c of boundaries.components){const dir=c.kind==="app"?({"api":"api","ui":"ui","auth-idp":"apps/auth-idp","llm-gateway":"apps/llm-gateway"}[c.slug]):`packages/$${c.slug}`;if(!dir)continue;entries.push({slug:c.slug,scope:c.kind,published:read(`$${base}/$${dir}/package.json`),candidate:read(`$${dir}/package.json`)});}console.log(JSON.stringify(entries));' > tmp/consumer-verify/packages.json
 	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -e npm_config_cache=/tmp/npm-cache -e VERIFY_CHANGES_JSON -e VERIFY_EVENT='$(or $(VERIFY_EVENT),pull_request)' -e VERIFY_REF='$(VERIFY_REF)' -e VERIFY_EXPECT_OMISSION='$(or $(VERIFY_EXPECT_OMISSION),false)' -e VERIFY_CANDIDATES_JSON -v "$(CURDIR):/workspace:ro" -v "$(CURDIR)/tmp/consumer-verify:/verify" -w /workspace $(MANIFEST_GUARD_IMAGE) \
 		sh -lc 'set -eu; tool_dir="$$(mktemp -d)"; node /workspace/scripts/ci/locked-tools.mjs --prefix "$$tool_dir" --no-save --no-audit --no-fund semver@7.7.2 yaml@2.8.1 >/dev/null; export MANIFEST_GUARD_TOOL_DIR="$$tool_dir" CI_EXPECTED_TOOL_DIR="$$tool_dir"; node scripts/ci/installed-tuple.mjs --tuple --root /workspace --app api --candidates "$${VERIFY_CANDIDATES_JSON:-[]}" > /verify/head-api.json; node scripts/ci/installed-tuple.mjs --tuple --root /workspace --app ui --candidates "$${VERIFY_CANDIDATES_JSON:-[]}" > /verify/head-ui.json; node scripts/ci/installed-tuple.mjs --tuple --root /verify/base --app api --candidates "$${VERIFY_CANDIDATES_JSON:-[]}" > /verify/base-api.json; node scripts/ci/installed-tuple.mjs --tuple --root /verify/base --app ui --candidates "$${VERIFY_CANDIDATES_JSON:-[]}" > /verify/base-ui.json; node -e '\''const fs=require("node:fs");const j=(f)=>JSON.parse(fs.readFileSync(f,"utf8"));console.log(JSON.stringify({before:{api:j("/verify/base-api.json"),ui:j("/verify/base-ui.json")},after:{api:j("/verify/head-api.json"),ui:j("/verify/head-ui.json")}}))'\'' > /verify/tuples.json; node scripts/ci/consumer-contracts.mjs --verify --files-file /verify/files.json --packages-file /verify/packages.json --tuples-file /verify/tuples.json'
@@ -1429,7 +1443,8 @@ ci-package-verify:
 .PHONY: ci-package-qualification
 ci-package-qualification: ci-package-verify
 	@case "$(PACKAGE_LANE)" in \
-	  source) $(MAKE) -f Makefile -f packages/cluster-mesh/tests/storage/postgres.mk cluster-mesh-storage-deps-audit cluster-mesh-comments-deps-audit lint-cluster-mesh typecheck-cluster-mesh test-cluster-mesh ENV=$(ENV) ;; \
+	  source) $(MAKE) -f Makefile -f packages/cluster-mesh/tests/storage/postgres.mk cluster-mesh-storage-deps-audit cluster-mesh-comments-deps-audit lint-cluster-mesh typecheck-cluster-mesh ENV=$(ENV) ;; \
+	  unit-1|unit-2) $(MAKE) cluster-mesh-workspace CM_ACTION=$(PACKAGE_LANE) ENV=$(ENV) ;; \
 	  postgres) $(MAKE) -f Makefile -f packages/cluster-mesh/tests/storage/postgres.mk cluster-mesh-pg-test ENV=$(ENV) && \
 	    $(MAKE) -f Makefile -f packages/cluster-mesh/tests/storage/postgres.mk cluster-mesh-pg-test SCOPE=tests/feedbacks-conformance.spec.ts ENV=$(ENV) ;; \
 	  comments) $(MAKE) -f Makefile -f packages/cluster-mesh/tests/storage/postgres.mk cluster-mesh-comments-test ENV=$(ENV) ;; \
@@ -1454,7 +1469,7 @@ cluster-mesh-workspace:
 		-e CI_PACKAGE_CANDIDATES="$(if $(CI_PACKAGE_CANDIDATES),/source/$(CI_PACKAGE_CANDIDATES))" \
 		-e CANDIDATE_NODE_IMAGE="$(LLM_MESH_NODE_IMAGE)" $(MANIFEST_GUARD_ENV) \
 		-v "$(CURDIR):/source" $(CM_RUN_IMAGE) \
-		sh /source/packages/cluster-mesh/tests/storage/cold-workspace.sh
+		sh /source/$(if $(filter unit-1 unit-2,$(CM_ACTION)),scripts/ci/cluster-unit.sh,packages/cluster-mesh/tests/storage/cold-workspace.sh)
 
 # BR-E2-EX1: qualification only; all containers belong to the disposable Compose project.
 E2_LOCK ?= /home/antoinefa/.cache-tmp/sentropic-docker.lock

@@ -92,6 +92,7 @@ export const IGNORED_PATTERNS = [
 export const AREA_PATTERNS = [
   ['apps/auth-idp', /^apps\/auth-idp\//],
   ['apps/artifact-content', /^apps\/artifact-content\//],
+  ['apps/instance', /^apps\/instance\//],
   ['apps/sandbox-node', /^apps\/sandbox-node\//],
   ['apps', /^apps\//],
   ['e2e', /^e2e\//],

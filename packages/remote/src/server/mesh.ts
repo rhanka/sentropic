@@ -41,12 +41,20 @@ function requestFrom(req: IncomingMessage, origin: string, signal: AbortSignal):
 // Builds the native handler for the remote root. The cancellation signal is
 // the request's own, so a handler that reads `c.req.raw.signal` observes the
 // client going away, and a request body is streamed, never buffered.
-export function createRemoteNodeHandler(root: RemoteRoot, options: { readonly origin?: string } = {}): RemoteRequestHandler {
+export function createRemoteNodeHandler(root: RemoteRoot, options: { readonly origin?: string; readonly drain?: AbortSignal } = {}): RemoteRequestHandler {
   const origin = options.origin ?? 'http://remote.invalid';
   return async (req, res) => {
     const cancellation = linkRequestCancellation(req, res);
+    const signal = options.drain ? AbortSignal.any([cancellation.signal, options.drain]) : cancellation.signal;
+    const interrupt = () => {
+      if (res.writableEnded || res.destroyed) return;
+      if (res.headersSent) res.destroy();
+      else res.writeHead(503, { 'cache-control': 'no-store', connection: 'close' }).end();
+    };
+    options.drain?.addEventListener('abort', interrupt, { once: true });
     try {
-      const response = await root.fetch(requestFrom(req, origin, cancellation.signal));
+      if (options.drain?.aborted) return interrupt();
+      const response = await root.fetch(requestFrom(req, origin, signal));
       await sendResponse(req, res, response);
     } catch {
       // A failure before the response is committed is a bare 500; once the
@@ -56,6 +64,7 @@ export function createRemoteNodeHandler(root: RemoteRoot, options: { readonly or
         res.end();
       }
     } finally {
+      options.drain?.removeEventListener('abort', interrupt);
       cancellation.dispose();
     }
   };
@@ -63,16 +72,12 @@ export function createRemoteNodeHandler(root: RemoteRoot, options: { readonly or
 
 // Sentinel understood by @hono/node-server: the native handler already owns
 // the outgoing response, so the adapter must not write a second one.
-export const RESPONSE_ALREADY_SENT: Response = new Response(null, {
-  headers: { 'x-hono-already-sent': 'true' },
-});
-
 // Hono answers HEAD by wrapping the routed response in `new Response(null, sent)`.
 // The lightweight Response of the Node listener then loses the marker, writes a
 // second head and destroys the connection, unless the wrapped response is
 // already materialized: reading `body` does that.
 function responseAlreadySent(): Response {
-  const sent = new Response(null, RESPONSE_ALREADY_SENT);
+  const sent = new Response(null, { headers: { 'x-hono-already-sent': 'true' } });
   void sent.body;
   return sent;
 }
@@ -226,9 +231,9 @@ export async function admitInvocation(
   let verified: VerifiedInvocationContext;
   try {
     verified = await authority.context.verify(invocation);
-  } catch (error) {
+  } catch {
     if (cancellation?.aborted) throw admissionCancelled();
-    const reason = error instanceof Error ? error.message : 'invocation refused';
+    const reason = 'account authority refused the invocation';
     await Promise.resolve(authority.unverifiedRefusals?.record(unverifiedRefusalOf(invocation, reason))).catch(() => undefined);
     throw new AuthorityRefusalError(403, 'authority_refused', reason);
   }
@@ -442,6 +447,9 @@ export function createRemoteMeshRouterFromHandler(
   handler: RemoteRequestHandler,
   claims: readonly string[],
   authority: RemoteSharedAuthority,
+  drain?: AbortSignal,
+  active?: () => boolean,
+  beginRequest?: (request: IncomingMessage) => (() => void) | undefined,
 ): Hono {
   const app = new Hono<{ Bindings: HttpBindings }>();
   // The plugin mounts this router under the namespace mount (`/apps` by
@@ -453,6 +461,7 @@ export function createRemoteMeshRouterFromHandler(
   // the rewritten target is verified at the claim segment boundary with no
   // `indexOf` fallback.
   const dispatchFor = (claim: string, claimPrefix: string): Handler<{ Bindings: HttpBindings }> => async (context) => {
+    if (drain?.aborted || active?.() === false) return new Response(null, { status: 503, headers: { 'cache-control': 'no-store' } });
     const incoming = context.env.incoming;
     const outgoing = context.env.outgoing;
     if (!incoming || !outgoing) {
@@ -503,11 +512,14 @@ export function createRemoteMeshRouterFromHandler(
     // The cancellation is linked first: a client can leave while its admission
     // is pending, and the handler must then never run.
     const cancellation = linkRequestCancellation(incoming, outgoing);
+    const endRequest = beginRequest?.(incoming);
     try {
-      if (await admit(authority, incoming, outgoing, cancellation.signal)) {
+      const signal = drain ? AbortSignal.any([drain, cancellation.signal]) : cancellation.signal;
+      if (await admit(authority, incoming, outgoing, signal)) {
         await handler(incoming, outgoing);
       }
     } finally {
+      endRequest?.();
       cancellation.dispose();
     }
     return responseAlreadySent();

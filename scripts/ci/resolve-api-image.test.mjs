@@ -73,14 +73,16 @@ test('should qualify and publish the existing canonical API config without rebui
   assert.equal(result.digest, digest(JSON.stringify(manifest(canonicalId))));
   assert(!calls().some(call => call[0] === 'make'));
   assert.deepEqual(calls().filter(call => call[1] === 'pull'), [['docker', 'pull', '--platform', 'linux/amd64', 'ghcr.io/rhanka/sentropic-api:abcdef']]);
-  assert.deepEqual(calls().filter(call => call[1] === 'push'), [['docker', 'push', 'ghcr.io/rhanka/sentropic-api:main']]);
+  assert.deepEqual(calls().filter(call => call[1] === 'push'), [
+    ['docker', 'push', 'ghcr.io/rhanka/sentropic-api:commit-source'], ['docker', 'push', 'ghcr.io/rhanka/sentropic-api:main'],
+  ]);
 }));
 
 test('should build a missing API tag once and publish exactly its qualified config', async () => fixture(async ({ env, qualify, calls, publicFetch }) => {
   resolveApiImage('test-ghcr-api-fix', env); qualify();
   assert.equal((await publish('api', env, publicFetch)).imageId, rebuiltId);
   assert.deepEqual(calls().filter(call => call[0] === 'make'), [['make', 'ci-build-api-target', 'IMAGE_KIND=api', 'ENV=test-ghcr-api-fix']]);
-  assert.equal(calls().filter(call => call[1] === 'push').length, 2);
+  assert.equal(calls().filter(call => call[1] === 'push').length, 3);
 }, { remote: null }));
 
 for (const initial of [{ containerd: true }, { classic: true }]) {

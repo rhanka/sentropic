@@ -110,6 +110,7 @@ test('classifies global, image, root-manifest and ignored paths', () => {
 test('classifies area tags for known non-workspace paths', () => {
   assert.equal(classifyArea('apps/auth-idp/web/x.ts'), 'apps/auth-idp');
   assert.equal(classifyArea('apps/artifact-content/src/host.ts'), 'apps/artifact-content');
+  assert.equal(classifyArea('apps/instance/main.ts'), 'apps/instance');
   assert.equal(classifyArea('apps/sandbox-node/x.ts'), 'apps/sandbox-node');
   assert.equal(classifyArea('apps/other/x.ts'), 'apps');
   assert.equal(classifyArea('e2e/tests/x.spec.ts'), 'e2e');

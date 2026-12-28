@@ -51,8 +51,11 @@ export function verifyDispatch({ kind, slugs = [], boundaries = null, workflow =
   }
   // Matrix jobs expand to `name (member)` rows; a bare identity matches the
   // job and every member, like the DAG conformance check.
-  const membersOf = (identity) => expected.filter((row) => row.job === identity
-    || row.job.startsWith(`${identity} (`));
+  const membersOf = (identity) => expected.filter((row) => {
+    // A module-only run cannot satisfy an API integration obligation.
+    if (identity === 'test-api-unit-integration' && /\((remote|pages)-/.test(row.job)) return false;
+    return row.job === identity || row.job.startsWith(`${identity} (`);
+  });
   const text = workflowText ?? '';
   // Full integration omits nothing, so it requires everything the change
   // selects — but every affected component must still own a validation or a
@@ -174,11 +177,14 @@ export function contractTestsFor(slug, boundaries) {
   return boundaries.boundaries.filter((row) => row.package === slug).flatMap((row) => row.contracts ?? []);
 }
 
+const validationsFor = (component) => component?.validation
+  ? [component.validation, ...(component.additionalValidations ?? [])] : [];
+
 const boundaryValidations = (slugs, boundaries) => {
   const jobs = new Set();
   for (const slug of slugs) {
     const component = boundaries.components.find((row) => row.slug === slug);
-    if (component?.validation) jobs.add(component.validation);
+    for (const job of validationsFor(component)) jobs.add(job);
   }
   return [...jobs].map((identity) => ({ kind: 'job', identity }));
 };
@@ -192,8 +198,7 @@ const isOwnedPrivate = (slug, boundaries) => {
 const fullSelection = (boundaries, reason) => {
   const seen = new Set();
   const required = [
-    ...boundaries.components.filter((row) => row.validation !== null)
-      .map((row) => ({ kind: 'job', identity: row.validation })),
+    ...boundaries.components.flatMap(validationsFor).map((identity) => ({ kind: 'job', identity })),
     ...INTEGRATION_LANES.map((identity) => ({ kind: 'job', identity })),
   ].filter((item) => {
     const key = `${item.kind}:${item.identity}`;
@@ -295,7 +300,7 @@ if (process.argv[1] && import.meta.url.endsWith('/consumer-contracts.mjs') && pr
     return at >= 0 ? process.argv[at + 1] : undefined;
   };
   try {
-    const { classifyCompatibility, isPackageSupportFile } = await import('./compatibility-classifier.mjs');
+    const { classifyCompatibility, classifyFileArea, isPackageSupportFile } = await import('./compatibility-classifier.mjs');
     const boundaries = loadBoundaries(read('--boundaries') ?? 'scripts/ci/consumer-boundaries.json');
     const loadJson = (inline, file) => JSON.parse(
       inline !== undefined ? inline : file !== undefined ? fs.readFileSync(file, 'utf8') : '[]');
@@ -305,9 +310,12 @@ if (process.argv[1] && import.meta.url.endsWith('/consumer-contracts.mjs') && pr
     const tuplesRaw = read('--tuples') ?? (read('--tuples-file') === undefined
       ? undefined : fs.readFileSync(read('--tuples-file'), 'utf8'));
     const { kind, reasons } = classifyCompatibility({ files, packages, boundaries });
+    const privateSlugs = new Set(boundaries.components.filter((row) => row.private === true).map((row) => row.slug));
     const slugs = packages
       .filter((entry) => files.some((file) => file === `packages/${entry.slug}/package.json`
         || file.startsWith(`packages/${entry.slug}/src/`)
+        || (privateSlugs.has(entry.slug) && file.startsWith(`packages/${entry.slug}/`)
+          && !['unrelated', 'package-doc'].includes(classifyFileArea(file)))
         || isPackageSupportFile(file, entry.slug)
         || file === `${entry.slug}/package.json` || file === `apps/${entry.slug}/package.json`)
         || JSON.stringify(entry.published ?? null) !== JSON.stringify(entry.candidate ?? null))

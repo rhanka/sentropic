@@ -7,13 +7,12 @@ import { Socket } from 'node:net';
 import { test } from 'node:test';
 import { readerLinkScript } from '../server/reader-links.ts';
 import { createRawRouter } from '../server/router.ts';
-import { streamOf } from './fixtures/counting-store.ts';
 import { site } from './fixtures/v0/server-http.ts';
 
 const page = 'e3ac5ba5-8ee3-47a0-8f82-16ca40c85bbc';
 const path = '/_reader/agent.js';
 const links = readerLinkScript(site);
-const tag = links + '<script defer src="/_reader/agent.js"></script>';
+const tag = links + '<script defer src="/_reader/agent.js"></script><script defer src="/_reader/selection.js"></script>';
 const digest = '6e6aecdcbb531c6fb2d65740f07a8e9b7877015ace60f681e8e4db6df7d0cdc5';
 const html = '<!doctype html>\r\n<head><script>const text = "</head>";</script></head><p>Bonjour</p>';
 const image = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0, 0xff]);
@@ -32,7 +31,7 @@ function raw(commentsEnabled: boolean) {
       async raw(_id, input, grant) {
         const file = files.get(input.path.slice(1));
         return grant === 'test-grant' && file ? {
-          status: 200, stream: streamOf(file.bytes), permitted: async () => true, failed: false,
+          status: 200, stream: (async function* () { yield file.bytes; })(), permitted: async () => true, failed: false,
           headers: { 'Content-Type': file.contentType },
         } : undefined;
       },
@@ -62,6 +61,7 @@ test('preserves non-HTML bytes; without comments a page gets the script for its 
   const get = raw(false);
   assert.equal(await (await get('/index.html')).text(), html.replace('</script></head>', `</script>${links}</head>`));
   assert.equal((await get(path, 'script')).status, 404);
+  assert.equal((await get('/_reader/selection.js', 'script')).status, 404);
 });
 
 test('serves the pinned agent bytes on the raw script route', async () => {
@@ -71,15 +71,32 @@ test('serves the pinned agent bytes on the raw script route', async () => {
   assert.equal(response.headers.get('content-type'), 'text/javascript; charset=utf-8');
   assert.equal(createHash('sha256').update(Buffer.from(await response.arrayBuffer())).digest('hex'), digest);
   assert.equal((await get(path, 'document')).status, 403);
+  assert.equal((await get('/_reader/selection.js', 'document')).status, 403);
+  const extension = await get('/_reader/selection.js', 'script');
+  assert.equal(extension.headers.get('x-content-type-options'), 'nosniff');
+  assert.equal(extension.headers.get('cross-origin-resource-policy'), 'same-origin');
+  assert.match(extension.headers.get('content-security-policy')!, /default-src 'none'/);
+  const selection = fs.readFileSync(new URL('../dist/selection.js', import.meta.url));
+  assert.equal(await extension.text(), `((pagesParentOrigin)=>{${selection}\n})(${JSON.stringify(site)});`);
 });
 
-test('rejects a changed agent at startup', (t) => {
-  t.mock.method(fs, 'readFileSync', () => Buffer.from('changed agent'));
-  syncBuiltinESMExports();
-  try {
-    assert.throws(() => raw(true), /reader agent.*digest/i);
-  } finally {
-    t.mock.restoreAll();
+for (const [name, file, mismatch] of [
+  ['selection', new URL('../dist/selection.js', import.meta.url), /selection digest mismatch/],
+  ['agent', new URL(import.meta.resolve('@sentropic/design-system-review-core/agent')), /reader agent digest mismatch/],
+] as const) {
+  test(`rejects a single changed byte in the ${name} at startup`, (t) => {
+    const read = fs.readFileSync;
+    t.mock.method(fs, 'readFileSync', (path: URL) => {
+      const bytes = read(path);
+      if (path.href === file.href) bytes[0] ^= 1;
+      return bytes;
+    });
     syncBuiltinESMExports();
-  }
-});
+    try {
+      assert.throws(() => raw(true), mismatch);
+    } finally {
+      t.mock.restoreAll();
+      syncBuiltinESMExports();
+    }
+  });
+}

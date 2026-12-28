@@ -8,13 +8,13 @@ const packageFiles = [
   '0009_upload_pages.sql', '0014_db_blob_placement.sql',
 ];
 
-export async function applyPagesArtifactsMigrations(pool: Pool) {
-  const ledger = readFileSync(new URL('0001_ledger.sql', import.meta.url), 'utf8');
+export async function applyPagesArtifactsMigrations(pool: Pool, assets?: string) {
+  const ledger = readFileSync(assets ? assets + '/0001_ledger.sql' : new URL('0001_ledger.sql', import.meta.url), 'utf8');
   const filename = '0004_artifacts_policy.sql';
-  const hostSql = readFileSync(new URL(filename, import.meta.url), 'utf8');
+  const hostSql = readFileSync(assets ? assets + '/' + filename : new URL(filename, import.meta.url), 'utf8');
   const entries = packageFiles.map((name) => ({
     filename: name,
-    sql: readFileSync(new URL(import.meta.resolve(`@sentropic/artifacts/migrations/${name}`)), 'utf8'),
+    sql: readFileSync(assets ? assets + '/artifacts/' + name : new URL(import.meta.resolve(`@sentropic/artifacts/migrations/${name}`)), 'utf8'),
   }));
   const client = await pool.connect();
   try {

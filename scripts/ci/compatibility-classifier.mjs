@@ -25,7 +25,7 @@ const isPlainObject = (v) => v !== null && typeof v === 'object' && !Array.isArr
 const DOC = /^(?:README|CHANGELOG)(?:\.(?:md|txt|rst))?$/i;
 
 // Only the Remote package owns `deploy/k8s/` manifests here: its validation
-// (validate-remote) renders them and runs the migration Job on PostgreSQL. No
+// (Remote source suites) renders them and runs the migration Job on PostgreSQL. No
 // other package has that proof, so its manifests stay unknown.
 const SUPPORT_REST = (rest, slug) => rest === 'Makefile'
   || rest === 'equivalence.json'
@@ -47,9 +47,9 @@ const knownLibrarySlugs = (boundaries) => new Set(
 
 const isOwnedPrivateLibrary = (slug, published, candidate, boundaries) => {
   if (published?.private !== true || candidate?.private !== true) return false;
-  const component = boundaries?.components?.find((row) => row.slug === slug);
-  if (!component || component.private !== true || !component.validation) return false;
-  return !(boundaries.boundaries ?? []).some((row) => row.package === slug);
+  const component = boundaries?.components?.find((row) => row.kind === 'library' && row.slug === slug);
+  return component?.private === true && Boolean(component.validation)
+    && Array.isArray(boundaries.boundaries) && !boundaries.boundaries.some((row) => row.package === slug);
 };
 
 export function isPackageSupportFile(file, slug = null) {
@@ -178,7 +178,22 @@ export function classifyCompatibility({ files = [], packages = [], semver = load
   }
   const resolvedBoundaries = boundaries ?? defaultBoundaries();
   const known = knownLibrarySlugs(resolvedBoundaries);
-  const areas = files.map((file) => classifyFileArea(file, known));
+  const privateSlugs = new Set((resolvedBoundaries.components ?? [])
+    .filter((row) => row.kind === 'library' && row.private === true).map((row) => row.slug));
+  const areas = files.map((file) => {
+    const match = typeof file === 'string' ? file.match(/^packages\/([^/]+)\/(.+)$/) : null;
+    if (!match) return classifyFileArea(file, known);
+    const [, slug, rest] = match;
+    if (!known.has(slug) || !packages.some((entry) => entry.slug === slug)) return 'unknown';
+    if (!privateSlugs.has(slug)) return classifyFileArea(file, known);
+    if (!packages.some(({ slug: name, scope = 'library', published, candidate }) =>
+      name === slug && scope === 'library' && isOwnedPrivateLibrary(slug, published, candidate, resolvedBoundaries))) {
+      return 'unknown';
+    }
+    const area = classifyFileArea(file, known);
+    if (area !== 'unknown') return area;
+    return /^(?:deploy|k8s)(?:\/|$)/.test(rest) ? 'unknown' : 'package-private';
+  });
   const strange = files.filter((file, index) => areas[index] === 'unknown');
   if (strange.length > 0) {
     return { kind: 'unknown', reasons: strange.map((file) => `unrecognized change area: ${file}`) };

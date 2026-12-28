@@ -12,6 +12,7 @@ import {
   classifyPackageChange,
   isPackageSupportFile,
 } from './compatibility-classifier.mjs';
+import { loadBoundaries, selectConsumers } from './consumer-contracts.mjs';
 
 const lib = (slug, version, deps = {}) => ({ name: `@sentropic/${slug}`, version, dependencies: deps });
 const app = (name, version, deps = {}) => ({ name, version, dependencies: deps });
@@ -227,6 +228,82 @@ test('should keep the most conservative kind when a change spans areas', () => {
   assert.equal(broke.kind, 'runtime-security');
 });
 
+test('should classify the exact PR #1388 file list and its Pages subset as private changes', () => {
+  const files = ['BRANCH.md', ...[
+    ['packages/pages/', `core/src/review/anchor.ts package-lock.json package.json server/comments/assemble.ts
+      server/comments/comments.ts server/comments/read.ts server/comments/validate-d12.ts
+      server/router.ts server/v1/comments-tool.ts shell/svelte/build.mjs shell/svelte/comment-labels.mjs
+      shell/svelte/host.ts`],
+    ['packages/pages/shell/svelte/src/', `App.svelte Reader.svelte comment-labels.ts main.ts reader-comments.ts style.css`],
+    ['packages/pages/shell/svelte/src/selection/', `Byline.svelte Draft.svelte Overlay.svelte Panel.svelte ReviewCapture.svelte ThreadDetail.svelte
+      Thumbnail.svelte Toolbar.svelte blocks.d.ts blocks.js capture.js draw.js focus.ts frame.js
+      geometry.ts labels.ts locations.d.ts locations.js port.ts preview.js review.css shapes.d.ts
+      shapes.js text.js`],
+    ['packages/pages/tests/', `artifact-comments-list.test.ts artifact-frame.test.ts comment-labels.test.ts
+      comments-config.test.ts comments-d12-annotation.test.ts comments-edit-delete.test.ts
+      comments-export.test.ts comments-lifecycle.test.ts comments-listings.test.ts
+      comments-mcp-write.test.ts comments-parallel-reads.test.ts comments-ui.test.ts
+      database-connection-loss.test.ts fixtures/counting-store.ts fixtures/reader-downloads.ts
+      fixtures/static-page/hosts.ts head-prefix.test.ts page-list.test.ts reader-agent.test.ts
+      reader-open.test.ts reader-renewal.test.ts review-selection.test.ts`],
+    ['packages/site-header/src/', `BarControl.svelte PhoneDrawer.svelte SharedHeader.svelte SharedHeader.svelte.d.ts bar.css
+      fonts/Inter-LICENSE.txt fonts/inter-latin-wght-normal.woff2`],
+  ].flatMap(([dir, names]) => names.split(/\s+/).map((name) => dir + name))];
+  assert.equal(files.length, 72);
+  const packages = ['pages', 'site-header'].map((slug) => {
+    const manifest = { ...lib(slug, '0.0.0'), private: true };
+    return { slug, published: manifest, candidate: manifest };
+  });
+  assert.equal(classifyCompatibility({ files, packages }).kind, 'internal-fix');
+  const pagesFiles = files.filter((file) => file.startsWith('packages/pages/'));
+  assert.equal(classifyCompatibility({ files: pagesFiles, packages }).kind, 'internal-fix');
+  const mixed = classifyCompatibility({ files: [...pagesFiles, 'api/src/index.ts'], packages });
+  assert.equal(mixed.kind, 'runtime-security');
+  const boundaries = loadBoundaries(new URL('./consumer-boundaries.json', import.meta.url));
+  assert.equal(selectConsumers({ kind: mixed.kind, slugs: ['pages'], boundaries }).selection, 'full');
+  const publicFiles = pagesFiles.map((file) => file.replace('/pages/', '/comments/'));
+  const manifest = lib('comments', '1.0.0');
+  const published = classifyCompatibility({ files: publicFiles,
+    packages: [{ slug: 'comments', published: manifest, candidate: { ...manifest, version: '1.0.1' } }],
+  });
+  assert.equal(published.kind, 'unknown');
+  assert.equal(selectConsumers({ kind: published.kind, slugs: ['comments'], boundaries }).selection, 'full');
+});
+
+test('should require all private ownership evidence even when only a layout file changed', () => {
+  const files = ['packages/pages/shell/svelte/host.ts'];
+  const privateManifest = { ...lib('pages', '0.0.0'), private: true };
+  const entry = { slug: 'pages', published: privateManifest, candidate: privateManifest };
+  const component = { slug: 'pages', kind: 'library', private: true, validation: 'api-static (pages)' };
+  const boundaries = { components: [component], boundaries: [] };
+  assert.equal(classifyCompatibility({ files, packages: [entry], boundaries }).kind, 'internal-fix');
+  assert.equal(classifyPackageChange({ ...entry, files: ['packages/pages/src/index.ts'],
+    boundaries: { ...boundaries, components: [{ ...component, kind: 'app' }] } }).kind, 'unknown');
+  for (const changes of [
+    { packages: [] },
+    { packages: [{ ...entry, published: null }] },
+    { packages: [{ ...entry, published: lib('pages', '0.0.0') }] },
+    { packages: [{ ...entry, candidate: lib('pages', '0.0.1') }] },
+    { boundaries: { ...boundaries, components: [{ ...component, private: false }] } },
+    { boundaries: { ...boundaries, components: [{ ...component, validation: null }] } },
+    { boundaries: { ...boundaries, boundaries: [{ package: 'pages', consumers: ['api'] }] } },
+  ]) {
+    assert.equal(classifyCompatibility({ files, packages: [entry], boundaries, ...changes }).kind, 'unknown');
+  }
+});
+
+test('should require inventory evidence for a package even alongside an owned private change', () => {
+  const manifest = { ...lib('pages', '0.1.0'), private: true };
+  const packages = [{ slug: 'pages', published: manifest, candidate: manifest }];
+  const owned = 'packages/pages/server/router.ts';
+  assert.equal(classifyCompatibility({ files: [owned], packages }).kind, 'internal-fix');
+  for (const file of ['packages/comments/src/a.ts', 'packages/new-pkg/package.json']) {
+    const verdict = classifyCompatibility({ files: [owned, file], packages });
+    assert.equal(verdict.kind, 'unknown', file);
+    assert.deepEqual(verdict.reasons, [`unrecognized change area: ${file}`]);
+  }
+});
+
 test('should expose every documented change kind', () => {
   assert.deepEqual([...CHANGE_KINDS].sort(), ['additive', 'breaking', 'explicit-adoption',
     'deployment-only', 'documentation-only', 'internal-fix', 'root-lock-toolchain', 'runtime-security', 'shared-asset', 'ui-only', 'unknown'].sort());
@@ -251,8 +328,10 @@ test('should recognize non-src support files only for known packages', () => {
 });
 
 test('should give the Remote manifests, and only those, to the Remote validation', () => {
-  const priv = { ...lib('remote', '0.1.0'), private: true };
-  const packages = [{ slug: 'remote', scope: 'library', published: priv, candidate: priv }];
+  const packages = ['remote', 'pages'].map((slug) => {
+    const manifest = { ...lib(slug, '0.1.0'), private: true };
+    return { slug, scope: 'library', published: manifest, candidate: manifest };
+  });
   for (const rest of ['base/migration-job.yaml', 'db/base/pgbackup-cronjob.yaml', 'db/base/bootstrap-roles.sql']) {
     const file = `packages/remote/deploy/k8s/${rest}`;
     assert.equal(classifyFileArea(file), 'package-support', file);
@@ -266,7 +345,7 @@ test('should give the Remote manifests, and only those, to the Remote validation
     }
   }
   for (const file of ['packages/remote/deploy/other.yaml', 'packages/remote/deploy/k8s', 'packages/remote/deploy/k8s-extra/a.yaml',
-    'packages/remote/k8s/a.yaml']) {
+    'packages/remote/k8s/a.yaml', 'packages/pages/deploy/v1/k8s/deployment.yaml']) {
     assert.equal(classifyFileArea(file), 'unknown', file);
     assert.equal(classifyCompatibility({ files: [file], packages }).kind, 'unknown', file);
   }

@@ -1,3 +1,4 @@
+import { sourceMatrices } from './source-matrices.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -65,7 +66,7 @@ test('should dispatch source suites without waiting for the production image', (
     assert.equal(jobs[name].env.API_TEST_SUT, '0');
     assert.ok(!jobs[name].steps.some(s => s.with?.name === 'api-image'));
   }
-  const matrix = jobs['test-api-unit-integration'].strategy.matrix.include;
+  const matrix = sourceMatrices({ global: 'true' })['test-api-unit-integration'];
   assert.deepEqual(matrix.filter(row => row.suite === 'unit').map(row => row.unit_shard), [1, 2, 3, 4]);
   assert.ok(!matrix.some(row => ['smoke', 'limit'].includes(row.suite)));
 });
