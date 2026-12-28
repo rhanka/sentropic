@@ -13,11 +13,13 @@ function cellPosition(table,cell,view){
   let grid=view.tables.get(table)
   if(!grid){
     grid=new Map()
-    if(table.rows.length<=32){
+    // A short header can still have multiple tiers over thousands of rows.
+    for(const part of [table,table.tHead]){
+      if(!part || part.rows.length>32) continue
       let cells=0
-      for(const row of table.rows) cells+=row.cells.length
+      for(const row of part.rows) cells+=row.cells.length
       if(cells<=128){
-        try { grid=tableGrid(table) } catch { /* Very large spans. */ }
+        try { grid=tableGrid(part); break } catch { /* Very large spans. */ }
       }
     }
     view.tables.set(table,grid)
@@ -28,7 +30,8 @@ function cellPosition(table,cell,view){
   const column=cell.cellIndex
   const header=(table.tHead?.rows[0] ?? table.rows[0])?.cells[column]
   const columnHeader=header?.localName==='th' ? header : undefined
-  const rowHeader=row.cells[0]
+  const isHead=cell.closest('thead') || (row.rowIndex===0 && cell.localName==='th' && cell.scope!=='row')
+  const rowHeader=!isHead && row.cells[0]
   return {row:row.rowIndex,column,rowSpan:cell.rowSpan || 1,columnSpan:cell.colSpan,
     columnHeader:columnHeader ? labelOf(columnHeader) : '',columnKey:columnHeader?.id || '',
     rowHeader:rowHeader ? labelOf(rowHeader) : '',rowKey:row.id}

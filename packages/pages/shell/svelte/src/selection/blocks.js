@@ -23,19 +23,27 @@ export function* ancestors(view,node,next=parent){
   }
 }
 
+const rendered=globalThis.HTMLElement && Function.call.bind(Object.getOwnPropertyDescriptor(HTMLElement.prototype,'innerText').get)
 export function labelOf(node){
-  // innerText on a table or article can flatten megabytes on a pointer event.
+  // Use the original rendered label (including breaks, hidden runs and text
+  // transforms) only after bounding the work, even on a single huge text node.
   const explicit=node.getAttribute('alt') || node.getAttribute('aria-label') ||
     (node.localName==='iframe' && node.title)
   const walker=walkerOf(node.ownerDocument,node,5)
-  let text=''
-  if(walker) for(let i=0;i<48 && text.length<320;i++){
+  let text='', remaining=8192
+  if(walker) for(let i=0;i<2048;i++){
     const child=nextNode(walker)
-    if(!child) break
-    if(child.nodeType===3 && !['style','script'].includes(child.parentElement.localName))
-      text+=child.substringData(0,320-text.length)
+    if(!child){
+      if(rendered && node instanceof HTMLElement) text=rendered(node)
+      break
+    }
+    if(child.nodeType===3){
+      if(text.length<320 && !['style','script'].includes(child.parentElement.localName))
+        text+=child.substringData(0,320-text.length)
+      if((remaining-=child.length)<0) break
+    }
   }
-  return (text.trim() || explicit || '').slice(0,320).replace(/\s+/g,' ').trim()
+  return (text || explicit || '').replace(/\s+/g,' ').trim().slice(0,320)
 }
 
 export function boxOf(node,origin){
@@ -213,8 +221,9 @@ export function resolveItem(view,saved){
   const matches=view.items.filter(item=>{
     if(saved.role!=='column' && item.role!==saved.role) return false
     if(item.path.startsWith(':scope > ') || saved.path.startsWith(':scope > ')){
-      if(item.path!==saved.path || item.id!==saved.id) return false
-      if(saved.role==='column') return !!item.table && item.table.column===saved.table?.column
+      if((item.path!==saved.path && item.path!==':scope > '+saved.path) || item.id!==saved.id) return false
+      if(saved.role==='column') return !!item.table && item.table.column===saved.table?.column &&
+        item.table.columnHeader===saved.table.columnHeader
       return item.text===saved.text && item.table?.rowHeader===saved.table?.rowHeader &&
         item.table?.columnHeader===saved.table?.columnHeader
     }
