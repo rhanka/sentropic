@@ -46,7 +46,8 @@ const refuse = (reason: ExecutionSessionTransitionRefusalReason): RefusedTransit
 
 /** Runtime-validates a transition request before any database access; null means the request is admissible. */
 export function validateExecutionSessionTransition(input: ExecutionSessionTransitionInput): RefusedTransition | null {
-  if (!input || typeof input !== 'object' || !isExecutionSessionStatus(input.fromStatus)) return refuse('illegal_transition');
+  if (!input || typeof input !== 'object'
+    || !isExecutionSessionStatus(input.fromStatus) || !isExecutionSessionStatus(input.toStatus)) return refuse('illegal_transition');
   if (input.fromStatus === 'closed') return refuse('terminal_closed');
   if (!isAllowedExecutionSessionTransition(input.fromStatus, input.toStatus)) return refuse('illegal_transition');
   if (input.expectedGenerationId === undefined || input.expectedExecutionGeneration === undefined) return refuse('missing_generation_fence');
