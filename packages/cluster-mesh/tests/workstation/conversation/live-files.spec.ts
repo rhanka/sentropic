@@ -1,12 +1,15 @@
 import {
-  chmodSync, existsSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, symlinkSync,
+  chmodSync, closeSync, constants, existsSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, symlinkSync,
   unlinkSync, utimesSync, writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { LiveTextFiles } from '../../../src/workstation/conversation/live-files.js';
-import { answer, fakeClaude, fixtureGrant, fixtureSource, liveProof, sample, SESSION, temporaryFolder, turnEnd, user } from './fixtures.js';
+import { agreementWritten, answer, fakeClaude, fixtureGrant, fixtureSource, liveProof, sample, SESSION, temporaryFolder, turnEnd, user } from './fixtures.js';
 import { Reader, start, until, wait } from './reader.js';
+import { host, piece } from './plugin-host.js';
+import type { FileHandle } from 'node:fs/promises';
+import type { Dir, Dirent, Stats } from 'node:fs';
 
 const fault = vi.hoisted(() => ({ remove: (_path: string) => {}, move: (_to: string) => {} }));
 vi.mock('node:fs', async load => {
@@ -15,6 +18,47 @@ vi.mock('node:fs', async load => {
     unlinkSync(path: string) { fault.remove(path); fs.unlinkSync(path); },
     linkSync(from: string, to: string) { fault.move(to); fs.linkSync(from, to); },
     renameSync(from: string, to: string) { fault.move(to); fs.renameSync(from, to); },
+  };
+});
+
+const leaseIO = vi.hoisted(() => ({
+  open: async (_path: string, _handle: FileHandle) => {},
+  stat: async (_path: string, _entry: Stats) => {},
+  unlink: async (_path: string) => {},
+  unlinked: async (_path: string) => {},
+  scan: (_dir: Dir) => {},
+  time: (): number | undefined => undefined,
+}));
+vi.mock('node:fs/promises', async load => {
+  const fs = await load<typeof import('node:fs/promises')>();
+  return { ...fs,
+    async open(...args: Parameters<typeof fs.open>) {
+      const [path, flags] = args;
+      const handle = await fs.open(...args);
+      if (typeof path !== 'string') return handle;
+      const time = leaseIO.time();
+      if (time !== undefined && typeof flags === 'number' && (flags & constants.O_EXCL) && path.endsWith('.want')) {
+        await handle.utimes(new Date(time), new Date(time));
+      }
+      await leaseIO.open(path, handle);
+      return handle;
+    },
+    async lstat(path: Parameters<typeof fs.lstat>[0], options?: Parameters<typeof fs.lstat>[1]) {
+      if (options || typeof path !== 'string') return fs.lstat(path, options);
+      const entry = await fs.lstat(path);
+      await leaseIO.stat(path, entry);
+      return entry;
+    },
+    async unlink(path: Parameters<typeof fs.unlink>[0]) {
+      if (typeof path === 'string') await leaseIO.unlink(path);
+      await fs.unlink(path);
+      if (typeof path === 'string') await leaseIO.unlinked(path);
+    },
+    async opendir(...args: Parameters<typeof fs.opendir>) {
+      const dir = await fs.opendir(...args);
+      leaseIO.scan(dir);
+      return dir;
+    },
   };
 });
 
