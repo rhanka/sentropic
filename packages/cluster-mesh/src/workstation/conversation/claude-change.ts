@@ -488,3 +488,112 @@ export class ClaudeChange {
     await this.#send(state, force);
   }
 
+  async run(order: ClaudeOrder, stepUpAllowed: boolean) {
+    const { port, source, current } = this.binding;
+    if (!current()) return;
+    const refuse = (reason: ClaudeRefusal): ClaudeFinal => ({ orderId: order.orderId, disposition: 'refused', reason });
+    if (!stepUpAllowed) {
+      await this.binding.send({ kind: 'result', receipt: refuse('revoked') });
+      return;
+    }
+    const endsAt = performance.now() + 10_000;
+    const token = Symbol();
+    const alive = () => this.#active === token;
+    let receipt: ClaudeFinal | null;
+    try {
+      receipt = await port.begin(order, this.binding.id, current, async (guarded, valid) => {
+        if (this.#active) return refuse('busy');
+        if (order.capRevision !== this.binding.revision) return refuse('stale');
+        this.#active = token;
+        const initial = await this.#measure(alive);
+        if (!alive()) return refuse('stale');
+        if (initial.availability !== 'ready' && initial.availability !== 'inspect') return refuse(initial.reason ?? 'stale');
+        const prior = this.#reading;
+        const start = this.#publication;
+        if (!start || !source.transcript || !this.#evidence) return refuse('layout');
+        const { action } = order;
+        let target: Target | undefined;
+        if (!('inspect' in action)) {
+          if (!prior || prior.state.revision !== action.revision) return refuse('stale');
+          if ('model' in action) {
+            const choice = prior.state.choices.find(row => row.id === action.model);
+            if (!choice) return refuse('denied');
+            if (choice.name === prior.measured.model) return refuse('unchanged');
+            target = { model: choice.name, reread: action.allowReread === true };
+          } else {
+            const choice = prior.state.choices.find(row => row.id === prior.state.current.model?.id);
+            if (!choice?.levels.some(level => level.token === action.level)) return refuse('denied');
+            if (action.level === prior.measured.level) return refuse('unchanged');
+            target = { level: action.level };
+          }
+        }
+        const proof = new PickerProof(source.transcript, source.sessionId, source.cwd);
+        this.proof = proof;
+        let wrote = false;
+        const outcome = await runClaudeChange({
+          port: {
+            snapshot: guarded.snapshot,
+            writeIfSeq: (seq, data) => {
+              if (!alive()) return Promise.resolve('stale-epoch');
+              if (!wrote && seq !== start.latestSeq) return Promise.resolve('stale-screen');
+              if (!wrote) this.binding.invalidateSiblings();
+              wrote = true;
+              return guarded.writeIfSeq(seq, data);
+            },
+          },
+          proof, endsAt, now: () => performance.now(), allowed: this.#evidence.allowed,
+          target, revision: target ? prior?.measured : undefined,
+          valid: async cleanup => {
+            const reason = valid(cleanup);
+            if (reason) return reason;
+            const fresh = await this.#check(cleanup, alive);
+            if (fresh) return fresh;
+            return valid(cleanup);
+          },
+        });
+        if (!alive()) return refuse('stale');
+        if (!('reading' in outcome)) {
+          if (wrote) this.invalidate();
+          return { orderId: order.orderId, ...outcome };
+        }
+        const shot = await port.observe().catch(() => null);
+        if (!alive()) return refuse('stale');
+        const now = port.now();
+        if (!current() || proof.invalid || !shot || shot === 'no-guard' || now === null || shot.latestSeq < outcome.seq || screenBlock(shot) ||
+            shot.lastHumanActivityAt !== start.lastHumanActivityAt || valid(false)) {
+          this.invalidate();
+          return { orderId: order.orderId, disposition: 'uncertain', reason: 'unproved' };
+        }
+        const reading = outcome.reading;
+        const choices = reading.names.filter((name): name is ClaudeName => !!name && this.#evidence!.allowed.includes(name))
+          .map(name => ({
+            id: opaque(), name, provider: { key: 'anthropic' as const, name: 'Anthropic' as const },
+            levels: effortModels.includes(name) ? (name === reading.model && reading.levels.length ? reading.levels :
+              Object.keys(claudeLabels) as ClaudeToken[]).map(token => ({
+              token, label: claudeLabels[token],
+            })) : [],
+          }));
+        const selected = choices.find(row => row.name === reading.model);
+        const model = { id: selected?.id ?? opaque(), name: reading.model,
+          provider: { key: 'anthropic' as const, name: 'Anthropic' as const } };
+        const level = reading.level && { token: reading.level, label: claudeLabels[reading.level] };
+        const state: ClaudeState = {
+          availability: 'ready', reason: null, revision: opaque(), expiresAtMs: Math.floor(now) + 30_000,
+          current: { model, level }, choices,
+        };
+        this.#reading = { state, measured: reading, seq: shot.latestSeq, human: shot.lastHumanActivityAt };
+        return { orderId: order.orderId, disposition: outcome.disposition, revision: state.revision!, current: state.current };
+      });
+    } finally {
+      if (alive()) {
+        this.proof = undefined;
+        this.#active = undefined;
+      }
+    }
+    if (!receipt || !current()) return;
+    if ('revision' in receipt) {
+      if (receipt.revision === this.#reading?.state.revision && !await this.#send(this.#reading.state, true)) return;
+    } else if (!this.#active && !port.busy()) await this.query();
+    if (current()) await this.binding.send({ kind: 'result', receipt });
+  }
+}
