@@ -4,6 +4,8 @@
 - [x] BR02-EX9. Owner requests selection on arbitrary HTML from 8d00afb786. Limit new changes to the Pages shell, selection digest, tests and this checklist. Revert those changes together to roll back. Keep the inherited integration record below.
 - [x] Work in pages-any with isolated test-pages-any and e2e-pages-any, synthetic data and shared locks. No live previews or server edits.
 - [x] Add synthetic fixtures for independent exports, dynamic documents, hostile CSS and input, long and embedded content.
+- [x] Route synthetic reader requests locally and retain D1-validated revisions in memory across reloads.
+- [ ] Drive touch and mouse input at real target coordinates and check the reloaded outline.
 - [ ] Exercise the real reader at 1440 and 390 in tests/any-page.test.ts with all four gestures, validated writes and reload.
 - [ ] Check browser behavior with the reader scripts first, preserving the author's CSP. Record baseline and final results.
 - [ ] Verify missing-agent UI, stored page target and retained threads in tests/artifact-frame.test.ts.
