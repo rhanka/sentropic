@@ -1,4 +1,5 @@
 import {survey} from './survey.js'
+import {createView,measure} from './measure.js'
 import {brief, capture} from './capture.js'
 import {elementRef} from '../../../../core/src/review/anchor.ts'
 
@@ -145,7 +146,12 @@ window.addEventListener('message', function bind(event) {
       invalidate()
       scan()
     } else if (data.type === 'track' && index && data.serial === serial && data.revision === revision) {
-      tracked = data.indices.map(i=>index.items[i])
+      const view = createView(document.body)
+      tracked = data.indices.map(i=>{
+        const item = index.items[i]
+        return item.box ? item : measure(view,item.node)
+      })
+      if (tracked.some(item=>!item)) tracked = []
       queue()
     } else if (data.type === 'reveal' && data.serial === serial && data.revision === revision) {
       const node = nodes[data.index]

@@ -19,7 +19,7 @@ export function* walk(view){
     if(!level.slot) view.positions.set(node,index)
     let item
     if(visible(node)){
-      item=measure(view,node)
+      item=measure(view,node,true)
       if(item?.role!=='img' && item?.role!=='button' && (node.firstElementChild || node.shadowRoot || node.localName==='slot')) enter(node)
     }
     yield item
@@ -33,11 +33,11 @@ export function survey(root,batch,complete){
   const steps=walk(view)
   let idle, count=0
   const schedule=()=>{
-    idle=window.requestIdleCallback ? requestIdleCallback(run,{timeout:32}) : setTimeout(run,0)
+    idle=window.requestIdleCallback ? requestIdleCallback(run,{timeout:8}) : setTimeout(run,0)
   }
   function run(deadline){
-    const until=performance.now()+5
-    const items=[]
+    const until=performance.now()+6
+    let items=[]
     try {
       do {
         const step=steps.next()
@@ -47,14 +47,18 @@ export function survey(root,batch,complete){
         }
         if(++count>200000) throw new RangeError('Document budget')
         if(step.value) items.push(step.value)
-      } while(count%256 && items.length<96 && performance.now()<until &&
+        if(items.length===96){
+          batch(items)
+          items=[]
+        }
+      } while(count%1024 && performance.now()<until &&
         (!deadline || deadline.didTimeout || deadline.timeRemaining()>1))
+      if(items.length) batch(items)
     } catch {
       // No prefix is evidence of a unique match, even on a malformed tree.
       complete(undefined,[])
       return
     }
-    if(items.length) batch(items)
     schedule()
   }
   schedule()

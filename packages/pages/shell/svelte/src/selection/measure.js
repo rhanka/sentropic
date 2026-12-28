@@ -38,12 +38,21 @@ export function createView(root){
     positions:new WeakMap(),tables:new WeakMap()}
 }
 
-export function measure(view,node,children=(node.shadowRoot||node).children){
+export function measure(view,node,indexing=false){
+  const children=(node.shadowRoot||node).children
   const role=roleOf(node,children,view.root)
   if(!role) return
+  const path=pathOf(view.root,node,view.positions)
+  // A structural reference cannot match a different path. Defer layout,
+  // table metadata and text for these entries until the parent requests them.
+  if(indexing && path.startsWith(':scope > ')){
+    const candidate={node,role,path,id:'',text:''}
+    view.items.push(candidate)
+    return candidate
+  }
   const box=boxOf(node,view.origin)
   if(!box.width || !box.height) return
-  const item={node,role,box,id:node.id,text:labelOf(node),path:pathOf(view.root,node,view.positions)}
+  const item={node,role,box,id:node.id,text:labelOf(node),path}
   if(node.localName==='td' || node.localName==='th'){
     const table=node.closest('table')
     if(table && node.cellIndex>=0 && node.parentElement.rowIndex>=0){
