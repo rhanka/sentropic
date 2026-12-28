@@ -10,7 +10,7 @@ export type ReaderPost = CommentLayerCreatePayload & { reviewAnchor?: ReviewAnch
 // three-post sequence (annotation, thread, comment), reply pins the listing
 // heads, and close/reopen drive the thread lifecycle endpoint.
 import { get } from 'svelte/store';
-import { resolveAuthorshipFromFallback, type Comment, type CommentState, type ReviewComment } from '@sentropic/design-system-review-core';
+import { decodeAnchor, resolveAuthorshipFromFallback, type Comment, type CommentState, type ReviewComment } from '@sentropic/design-system-review-core';
 import type { CommentLayerCreatePayload } from '@sentropic/design-system-svelte';
 import { fetchThreads, type AssembledThread, type ListingPage, type ListingReader } from '../../../server/comments/assemble.ts';
 import { translate } from './locale.ts';
@@ -85,7 +85,7 @@ export async function retryCommentRead<T>(read: () => Promise<T>, awaited: () =>
 }
 
 export function openReaderComments(pageId: string, releaseId: string, context: CommentsContext,
-  keptDrafts: Map<string, object> = new Map()): ReaderComments {
+  keptDrafts: Map<string, object> = new Map(), timeoutMs = 20_000): ReaderComments {
   const mount = `/api/comments/${encodeURIComponent(pageId)}`;
   const releaseHeaders = { 'x-pages-release': releaseId };
   const resource = context.resource;
@@ -106,6 +106,9 @@ export function openReaderComments(pageId: string, releaseId: string, context: C
   async function request(path: string, body?: object): Promise<Response> {
     const send = () => fetch(mount + path, {
       credentials: 'same-origin',
+      // A silent connection drop must end the send (keeping its retry ids)
+      // instead of locking the dialog until a reload loses the text.
+      signal: AbortSignal.timeout(timeoutMs),
       method: body === undefined ? 'GET' : 'POST',
       headers: { ...releaseHeaders, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
       body: body === undefined ? undefined : JSON.stringify(body),
@@ -302,6 +305,21 @@ export function openReaderComments(pageId: string, releaseId: string, context: C
     }
   }
 
+  // Retry identity for a new comment must survive a republication: the
+  // version inside the section key and the anchor context is stripped, while
+  // the place, the selection and the body stay in the key, so the same text
+  // on the same place replays its ids and a different text never does.
+  function stableCreateDraft(payload: ReaderPost): string {
+    let sectionKey: unknown = payload.sectionKey;
+    try {
+      const decoded = decodeAnchor(payload.sectionKey);
+      if (decoded?.t === 'element') sectionKey = ['element', decoded.sel, decoded.aid ?? null];
+    } catch { /* Keep the raw key for a form the codec does not read. */ }
+    const anchor = payload.reviewAnchor
+      ? { ...payload.reviewAnchor, context: { version: '' } } : undefined;
+    return JSON.stringify(['create', sectionKey, payload.body, anchor]);
+  }
+
   // Use only a committed, matching revision. Old servers without the full
   // receipt fall back to the ordinary list, never a second creation.
   async function commit(thread: AssembledThread, content: {commentId:string;body:{text:string}}) {
@@ -446,7 +464,7 @@ export function openReaderComments(pageId: string, releaseId: string, context: C
   return {
     context, list: (awaited = () => true) => retryCommentRead(list, awaited), edit, remove, setClosed,
     create: (payload) => {
-      const draft = JSON.stringify(['create', payload.sectionKey, payload.body, payload.reviewAnchor]);
+      const draft = stableCreateDraft(payload);
       return once(draft, () => create(payload, draft));
     },
     reply: (threadId, body) => {
