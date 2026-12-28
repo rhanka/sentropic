@@ -17,6 +17,7 @@
   - [x] `api/package-lock.json`
   - [x] `packages/cluster-mesh/tests/packaging/fixtures/selected/package.json`
   - [x] `packages/cluster-mesh/tests/packaging/fixtures/selected/package-lock.json`
+  - [x] `packages/cluster-mesh/tests/fixtures/train.ts`
 - [x] **Forbidden Paths (must not change in this branch)**:
   - [x] `docker-compose*.yml`
   - [x] `.cursor/rules/**`
@@ -33,6 +34,7 @@
 - [x] BR77-Q3 (owner, 2026-12-28). Extend the SDK and optional mesh probe to Mistral Vibe using its browser PKCE provider and direct runtime. Keep the historical Claude Code bridge separate.
 - [x] BR77-Q4 (implementation, 2026-12-28). The default local Docker runner denied process termination with `kill EACCES`. Both full suites passed using the existing CI container init process. No test filters, timeout increases or CI changes.
 - [x] BR77-EX1 (conductor approved, 2026-12-28). CI job 161788739945 rejected the selected consumer's frozen 0.38.21 pin against the 0.38.22 sibling. Update only that fixture's exact manifest and lock entry. Runtime dependencies and integrity checks stay unchanged. Revert both pins with a rollback to 0.38.21. Verify the sibling SHA-512 and run `test-lazy-package` with the same-commit receipts.
+- [x] BR77-EX2 (conductor approved, 2026-12-28). CI job 161799159864 failed `tests/integrations/llm-surface.spec.ts:81` because the loader reported 0.38.22 against the independent 0.38.21 fixture. Align only `TRAIN_LLM_MESH_VERSION`. Preserve historical fixtures, version ranges and runtime behavior. Restore 0.38.21 on rollback. Verify with `make test-cluster-mesh SCOPE=tests/integrations/llm-surface.spec.ts`.
 
 ## AI Flaky tests
 - [x] No flaky allowance. Never increase timeouts.
@@ -80,4 +82,5 @@
   - [x] Check scope, clean test resources and verify no running branch services.
   - [x] Open draft PR #1402.
   - [x] Match the selected consumer fixture to the llm-mesh 0.38.22 archive verified against CI (BR77-EX1).
+  - [x] Verify CI lazy on `83bcae5872` and align the independent typed loader fixture to 0.38.22 (BR77-EX2).
   - [ ] Conductor monitors CI and removes BRANCH.md after UAT and CI pass.
