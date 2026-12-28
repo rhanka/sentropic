@@ -1,6 +1,6 @@
 <script lang="ts">
-  import { getContext, tick } from 'svelte';
-  import { CommentComposer, IconButton, Tabs, type ThreadPanelProps } from '@sentropic/design-system-svelte';
+  import { getContext, tick, untrack } from 'svelte';
+  import { Button, CommentComposer, IconButton, Tabs, type ThreadPanelProps } from '@sentropic/design-system-svelte';
   import type { ReviewThread } from '@sentropic/design-system-review-core';
   import { MessageSquare, X } from '@lucide/svelte';
   import { translate } from '../locale.ts';
@@ -18,11 +18,56 @@
     hover: (id?: string) => void;
     reveal: (id: string) => void;
     label: (id: string) => string | undefined;
+    pageDraftKey: string;
+    threadDraftKey: (id: string) => string;
+    getDraftBody: (key: string) => string;
+    setDraft: (key: string, text: string) => void;
+    clearDraft: (key: string) => void;
+    orphanedDraft?: { key: string; text: string; label: string };
+    moveOrphanToPage: () => boolean;
+    noteSending: (busy: boolean) => void;
+    focusKey?: string;
+    clearFocus: () => void;
   }>('pages-panel');
   let closed = $state(false);
-  let pageDraft = $state<string>();
+  let pageDraft = $state<string | undefined>(untrack(() => {
+    const stored = review.getDraftBody(review.pageDraftKey);
+    return stored ? stored : undefined;
+  }));
+  let pageSerial = $state(0);
+  let replySending = $state(false);
+  $effect(() => { review.noteSending(replySending); });
+  function moveOrphan() {
+    if (review.moveOrphanToPage()) {
+      pageDraft = review.getDraftBody(review.pageDraftKey);
+      pageSerial++;
+    }
+  }
   $effect(() => {
     if (!review.canWrite || (!props.open && !pageDraft)) pageDraft = undefined;
+  });
+  $effect(() => {
+    if (pageDraft !== undefined || !review.canWrite) return;
+    const stored = review.getDraftBody(review.pageDraftKey);
+    if (stored) pageDraft = stored;
+  });
+  $effect(() => {
+    const key = review.focusKey;
+    if (!key || !props.open) return;
+    let tries = 0;
+    let frame = 0;
+    const attempt = () => {
+      const selector = key === review.pageDraftKey ? '.review-entry textarea' : '.reply textarea';
+      const area = panel?.querySelector<HTMLTextAreaElement>(selector);
+      if (area) {
+        review.clearFocus();
+        area.focus({ preventScroll: true });
+        return;
+      }
+      if (++tries < 40) frame = requestAnimationFrame(attempt);
+    };
+    frame = requestAnimationFrame(attempt);
+    return () => cancelAnimationFrame(frame);
   });
   let panel = $state<HTMLElement>();
   const pageTarget = (row: ReviewThread) => row.anchor?.t === 'element' && row.anchor.sel === ':scope' &&
@@ -53,7 +98,7 @@
     if (row) review.reveal(row.threadId);
   }
   function escape(event: KeyboardEvent) {
-    if (!panel?.contains(event.target as Node) || event.key !== 'Escape' || event.defaultPrevented) return;
+    if (replySending || !panel?.contains(event.target as Node) || event.key !== 'Escape' || event.defaultPrevented) return;
     event.preventDefault();
     if (active) select();
     else props.onClose?.();
@@ -74,12 +119,13 @@
   <aside bind:this={panel} class="st-review-panel" aria-label={props.labels?.panelTitle} tabindex="-1">
     <header>
       <h2>{active ? $translate('Fil nº ','Thread ')+review.number(active.threadId) : props.labels?.panelTitle}</h2>
-      <IconButton size="sm" aria-label={props.labels?.panelClose ?? $translate('Fermer','Close')} onclick={props.onClose}><X size={17}/></IconButton>
+      <IconButton size="sm" disabled={replySending} aria-label={props.labels?.panelClose ?? $translate('Fermer','Close')} onclick={props.onClose}><X size={17}/></IconButton>
     </header>
     {#if active}
       {#key active.threadId}
         <ReviewThreadView thread={active} {props} number={review.number(active.threadId)}
-          orphan={missing.has(active.threadId)} place={place(active)} back={() => select()} reveal={() => review.reveal(active.threadId)}/>
+          orphan={missing.has(active.threadId)} place={place(active)} back={() => select()} reveal={() => review.reveal(active.threadId)}
+          onSending={(busy) => { replySending = busy; }}/>
       {/key}
     {:else}
       <div class="tabs">
@@ -109,11 +155,26 @@
           <p>{closed ? $translate('Aucun fil résolu.','No resolved threads.') : $translate('Aucun fil ouvert.','No open threads.')}</p>
         {/each}
       </div>
+      {#if review.orphanedDraft}
+        {@const orphanDraft = review.orphanedDraft}
+        <div class="review-orphan" role="status">
+          <p>{$translate('Le bloc de votre brouillon n’existe plus dans cette version. Votre texte est conservé : « ' + orphanDraft.label + ' ».',
+            'The block for your draft no longer exists in this version. Your text is kept: “' + orphanDraft.label + '”.')}</p>
+          <p class="orphan-text">{orphanDraft.text}</p>
+          {#if review.getDraftBody(review.pageDraftKey)}
+            <p>{$translate('Le brouillon de la page entière est conservé tel quel.','The whole-page draft is kept as it is.')}</p>
+          {:else}
+            <Button size="sm" variant="secondary" onclick={moveOrphan}>{$translate('Porter sur la page entière','Move to the whole page')}</Button>
+          {/if}
+        </div>
+      {/if}
       {#if review.canWrite && (review.pageOnly || pageDraft !== undefined) && !closed}
-        <div class="review-entry">
-          <CommentComposer author={props.currentUser} layout="reply" labels={props.labels} autofocus={false}
-            initialBody={pageDraft} clearOnSubmit onDraftChange={body => pageDraft = body}
-            trapFocus={false} label={pageLabel} submitLabel={$translate('Publier','Post')} onSubmit={review.submitPage}/>
+        <div class="review-entry" data-draft-key={review.pageDraftKey}>
+          {#key pageSerial}
+            <CommentComposer author={props.currentUser} layout="reply" labels={props.labels} autofocus={false}
+              initialBody={pageDraft} clearOnSubmit onDraftChange={body => { pageDraft = body; review.setDraft(review.pageDraftKey, body); }}
+              trapFocus={false} label={pageLabel} submitLabel={$translate('Publier','Post')} onSubmit={review.submitPage}/>
+          {/key}
           <span>{pageLabel}</span>
         </div>
       {/if}
@@ -140,6 +201,9 @@
   .quote {max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--muted); font-size:11px}
   .excerpt {display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:3; line-clamp:3; overflow:hidden; overflow-wrap:anywhere}
   .answers {display:flex; align-items:center; gap:7px; font-size:11px; font-weight:600; color:var(--ink)}
+  .review-orphan {border-top:1px solid var(--line); padding:10px 14px; display:grid; gap:8px}
+  .review-orphan p {padding:0}
+  .orphan-text {white-space:pre-wrap; overflow-wrap:anywhere}
   p {padding:12px}
   @media(max-width:47.999rem){aside {border:0; border-top:1px solid var(--line); padding-bottom:env(safe-area-inset-bottom)}}
 </style>
