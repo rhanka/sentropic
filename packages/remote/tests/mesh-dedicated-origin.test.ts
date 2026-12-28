@@ -1,17 +1,20 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { generateKeyPairSync } from 'node:crypto';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { connect } from 'node:net';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { WebSocket } from 'ws';
+import pg from 'pg';
+import { createClusterMeshUpgradeBridge } from '#cluster-mesh/upgrade-bridge';
+import { WebSocket, WebSocketServer } from 'ws';
 import { Hono } from 'hono';
 import { getRequestListener } from '@hono/node-server';
 import { createClusterMeshPlugin, createClusterMeshRuntime } from '@sentropic/cluster-mesh';
 import { AuditPgSink, auditReadinessProbeSql } from '../src/audit/pg-sink.ts';
 import type { BrokerReceipt } from '../src/audit/broker.ts';
-import { buildContentSecurityPolicy, createMondayRemoteRuntime, readMondayServerConfig } from '../src/main.ts';
+import { buildContentSecurityPolicy, createMondayRemoteRuntime, createRemoteModule, createRemoteService, parseRemoteOptions, type MondayRuntimeDeps } from '../src/main.ts';
 import type { BrokerGeneration, BrokerGenerationState } from '../src/server/broker-generation.ts';
 import { InMemoryControlStateStore } from '../src/server/control-state-store.ts';
 import * as feature from '../src/server/feature.ts';
@@ -53,7 +56,7 @@ function claimedGeneration(clock: Clock): BrokerGeneration {
   };
 }
 
-async function dedicatedRuntime(t: { after: (fn: () => unknown) => void }): Promise<{ publicPort: number; root: Hono; admissions: () => { accepted: number; refused: number } }> {
+function fixture(t: { after: (fn: () => unknown) => void }) {
   const clock = new Clock();
   clock.advance(nowMs);
   const scratch = join(process.cwd(), '.tmp');
@@ -76,7 +79,7 @@ async function dedicatedRuntime(t: { after: (fn: () => unknown) => void }): Prom
     ? { siteSessionId: 'site-1', expiresAt: clock.now() + 3_600_000, meshId: 'remote-preprod', tenantId: 'sentropic', userId: 'owner-sub' }
     : null;
   let root: Hono | undefined;
-  const config = readMondayServerConfig({
+  const config = parseRemoteOptions({
     ...preprodConfig,
     REMOTE_AUDIT_BACKEND: 'postgres',
     REMOTE_TENANT_ID: 'sentropic',
@@ -89,7 +92,8 @@ async function dedicatedRuntime(t: { after: (fn: () => unknown) => void }): Prom
     REMOTE_UTC_ERROR_BOUND_MS: '100',
     REMOTE_UI_DIST_DIR: uiDir,
   }, { readCredential, now: () => clock.now() });
-  const runtime = createMondayRemoteRuntime(config, {
+  const deps: MondayRuntimeDeps = {
+    useLiveAuth: false,
     readCredential,
     clock,
     host: '127.0.0.1',
@@ -111,7 +115,15 @@ async function dedicatedRuntime(t: { after: (fn: () => unknown) => void }): Prom
     controlStateStore: new InMemoryControlStateStore({ now: () => clock.now() }),
     brokerGeneration: claimedGeneration(clock),
     qualifiedClock: { sample: () => ({ bootTimeMs: 1_000, utcMs: clock.now(), utcErrorBoundMs: 10 }) },
-  });
+  };
+  return { config, deps, clock, get root() { return root; } };
+}
+
+async function dedicatedRuntime(t: { after: (fn: () => unknown) => void }) {
+  const setup = fixture(t);
+  const { config, deps, clock } = setup;
+  const runtime = createMondayRemoteRuntime(config, deps);
+  const { root } = setup;
   const ports = await runtime.start();
   t.after(async () => {
     const stopping = runtime.stop();
@@ -122,7 +134,7 @@ async function dedicatedRuntime(t: { after: (fn: () => unknown) => void }): Prom
   return { publicPort: ports.publicPort, root, admissions: () => runtime.host.admissions() };
 }
 
-const meshRuntime = () => createClusterMeshRuntime({
+const meshRuntime = (receipts: string[] = []) => createClusterMeshRuntime({
   generationId,
   config: { capacity: { poolSize: 1 } },
   context: {
@@ -138,7 +150,7 @@ const meshRuntime = () => createClusterMeshRuntime({
     }),
   },
   registration: { authorize: async () => { throw new Error('not exercised'); } },
-  receipts: { append: async () => undefined },
+  receipts: { append: async receipt => { receipts.push(receipt.generationId); } },
 });
 
 async function listenRoot(t: { after: (fn: () => unknown) => void }, root: Hono): Promise<number> {
@@ -311,4 +323,280 @@ test('a HEAD probe of the root leaves the connection usable, as its own root doe
     await closed;
     assert.equal(received.match(/^HTTP\/1\.1 302 /gmu)?.length, 2, `${name}: ${received}`);
   }
+});
+
+
+const liveCredential = (path: string) => path.endsWith('_KEY') ? Buffer.alloc(32, 7).toString('base64')
+  : path.endsWith('_SECRET') ? 'test-secret' : 'postgres://test@127.0.0.1:1/test';
+
+test('only qualification standalone accepts test dependencies', t => {
+  const { config, deps } = fixture(t);
+  for (const profile of ['production', 'enterprise'] as const) {
+    const options = { ...config, base: { ...config.base, profile } };
+    assert.throws(() => createMondayRemoteRuntime(options, deps), /qualification/);
+    assert.throws(() => createMondayRemoteRuntime(options, { useLiveAuth: true, clock: deps.clock }), /qualification/);
+  }
+  const runtime = meshRuntime();
+  assert.throws(() => createRemoteService(config, { ...deps, runtime }), /unsupported/i);
+  assert.throws(() => createRemoteModule(config, { runtime: undefined! }), /requires/);
+});
+
+test('late credential and profile checks precede pools, failed mounting rolls back all resources', async t => {
+  const { config } = fixture(t);
+  const pools = t.mock.method(pg.Pool.prototype, 'on');
+  const ended = t.mock.method(pg.Pool.prototype, 'end');
+  const sockets = t.mock.method(WebSocketServer.prototype, 'close');
+  assert.throws(() => createRemoteService(config, {
+    runtime: meshRuntime(), readCredential: path => path.endsWith('NONCE_KEY') ? 'invalid' : liveCredential(path),
+  }), /REMOTE_REFRESH_NONCE_KEY_REF/);
+  const clientProfilePath = join(config.uiDistDir, 'bad.json');
+  writeFileSync(clientProfilePath, 'sensitive invalid profile');
+  assert.throws(() => createRemoteService({ ...config, clientProfilePath }, { runtime: meshRuntime(), readCredential: liveCredential }),
+    /^Error: Invalid Remote profile input$/);
+  assert.equal(pools.mock.callCount(), 0);
+  const failure = { ...config, get uiDistDir(): string { throw Error('mount failed'); } };
+  assert.throws(() => createRemoteService(failure, { runtime: meshRuntime(), readCredential: liveCredential }), /mount failed/);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(ended.mock.callCount(), 7);
+  assert.equal(sockets.mock.callCount(), 2);
+});
+
+test('host binds scoped authority first and drains both upgrade routes and HTTP before admission', async t => {
+  const { config } = fixture(t);
+  const receipts: string[] = [];
+  const runtime = meshRuntime(receipts);
+  const queries = t.mock.method(pg.Pool.prototype, 'query', async () => { throw Error('offline'); });
+  const service = createRemoteModule({ ...config, v1ExpiresAtMs: Date.now() + 60_000 },
+    { runtime, readCredential: liveCredential, log() {} });
+  t.after(() => service.close());
+  assert.equal(service.state(), 'unavailable');
+  const scoped = { context: service.authority.context, receipts: runtime.receiptPort, generationId };
+  const namespaces = [{ ...service.module, createRouter: () => service.module.createRouter(scoped),
+    createUpgrade: () => service.module.createUpgrade!(scoped) }];
+  const mounts = { '/apps': '/' };
+  const view = createClusterMeshPlugin({ runtime, namespaces, mounts });
+  const bridge = createClusterMeshUpgradeBridge({ namespaces, mounts, ...scoped });
+  const server = createServer(getRequestListener(view.fetch, { overrideGlobalObjects: false }));
+  server.on('upgrade', bridge.handle);
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const port = (server.address() as { port: number }).port;
+  assert.equal((await observe(port, probes[0])).status, 503);
+  assert.deepEqual(receipts, []);
+  const abandoned = createRemoteModule(config, { runtime, readCredential: liveCredential });
+  await abandoned.close();
+  abandoned.activate();
+  assert.equal(queries.mock.callCount(), 0);
+  service.activate();
+  const started = queries.mock.callCount();
+  service.activate();
+  assert.equal(queries.mock.callCount(), started);
+  assert.equal(service.state(), 'locked');
+  await observe(port, probes[0]);
+  assert.deepEqual(receipts, [generationId]);
+  assert.ok(queries.mock.callCount() > 0);
+  const trunk = new WebSocket('ws://127.0.0.1:' + port + '/trunk/v1');
+  let handshakes = 0;
+  trunk.on('upgrade', () => { handshakes++; });
+  await new Promise<void>((resolve, reject) => {
+    trunk.once('error', reject);
+    trunk.once('open', resolve);
+  });
+  trunk.terminate();
+  assert.equal(handshakes, 1);
+  assert.equal(service.stop(), undefined);
+  assert.equal(service.state(), 'unavailable');
+  assert.equal((await observe(port, probes[0])).status, 503);
+  for (const route of ['/ws/v1', '/trunk/v1']) {
+    const peer = new WebSocket('ws://127.0.0.1:' + port + route);
+    await new Promise<void>((resolve, reject) => {
+      peer.once('error', reject);
+      peer.once('unexpected-response', (_, response) => {
+        response.resume();
+        assert.equal(response.statusCode, 503);
+        resolve();
+      });
+    });
+  }
+  assert.deepEqual(receipts, [generationId, generationId]);
+  assert.equal(service.close(), service.close());
+  await service.close();
+  assert.ok(server.listening);
+});
+
+test('credential failures cannot disclose reader diagnostics', t => {
+  const { config } = fixture(t);
+  assert.throws(() => createRemoteModule(config, {
+    runtime: meshRuntime(),
+    readCredential() { throw new Error('sensitive-test-value'); },
+  }), /^Error: Remote credential unavailable: \/run\/remote\/credentials\/REMOTE_AUDIT_DB_URL$/u);
+});
+
+test('import is inert and the standalone entry reports configuration failure without values', () => {
+  const env = { NODE_OPTIONS: process.env.NODE_OPTIONS, REMOTE_OWNER_USER_ID: 'sensitive value' };
+  const imported = spawnSync(process.execPath, ['--input-type=module', '-e', `
+    import assert from 'node:assert/strict';
+    import { Server } from 'node:net';
+    Server.prototype.listen = () => assert.fail('unexpected listener');
+    const fs = (await import('node:fs')).default;
+    const read = fs.readFileSync;
+    fs.readFileSync = (path, ...args) => {
+      assert.doesNotMatch(String(path), /step-up-schema[.]sql/);
+      return read(path, ...args);
+    };
+    (await import('node:module')).syncBuiltinESMExports();
+    const signals = () => ['SIGINT', 'SIGTERM'].map(name => process.listenerCount(name));
+    const before = signals();
+    await import('./src/main.ts');
+    assert.deepEqual(signals(), before);
+  `], { env, encoding: 'utf8' });
+  assert.equal(imported.status, 0, imported.stderr);
+  const cli = spawnSync(process.execPath, ['src/main.ts'], { env, encoding: 'utf8' });
+  assert.equal(cli.status, 1);
+  assert.match(cli.stderr, /Invalid Remote Monday configuration: REMOTE_OWNER_USER_ID/u);
+  assert.doesNotMatch(cli.stderr, /sensitive value/u);
+});
+
+
+test('failed standalone public bind releases health without claiming a generation', async t => {
+  const { config, deps } = fixture(t);
+  const occupied = createServer();
+  await new Promise<void>(resolve => occupied.listen(0, '127.0.0.1', resolve));
+  t.after(() => occupied.close());
+  const port = (occupied.address() as { port: number }).port;
+  const claims = t.mock.method(deps.brokerGeneration!, 'claim');
+  const runtime = createMondayRemoteRuntime({ ...config, publicPort: port }, deps);
+  const health = t.mock.method(runtime.host, 'listenHealth');
+  await assert.rejects(runtime.start(), { code: 'EADDRINUSE' });
+  assert.equal(claims.mock.callCount(), 0);
+  const released = await health.mock.calls[0].result;
+  const check = createServer();
+  t.after(() => check.close());
+  await new Promise<void>((resolve, reject) => {
+    check.once('error', reject);
+    check.listen(released, '127.0.0.1', resolve);
+  });
+});
+
+test('a slow login sees cancellation and cannot pin the generation or block a sibling', { timeout: 4000 }, async t => {
+  const { config, deps } = fixture(t);
+  const other = await dedicatedRuntime(t);
+  const entered = Promise.withResolvers<AbortSignal>();
+  const held = Promise.withResolvers<null>();
+  const runtime = createMondayRemoteRuntime(config, {
+    ...deps, siteLoginBackend: { ...deps.siteLoginBackend!,
+      authorizeRequest(request) { entered.resolve(request.signal); return held.promise; },
+    },
+  });
+  t.after(async () => { held.resolve(null); await runtime.stop(); });
+  const { publicPort } = await runtime.start();
+  const request = observe(publicPort, probes[2]);
+  const signal = await entered.promise;
+  const closing = runtime.stop();
+  assert.ok(signal.aborted);
+  assert.equal((await request).status, 503);
+  for (const path of ['/api/v1/kill', '/auth/logout']) {
+    const probe = probes.find(p => p.path === path && p.status === 200)!;
+    assert.equal((await observe(other.publicPort, probe)).status, 200);
+  }
+  await closing;
+  assert.equal(runtime.controlState.snapshot().killed, false);
+});
+
+for (const path of ['/api/v1/kill', '/auth/logout']) {
+  test('drain finishes an admitted POST ' + path + ' before the clean marker', { timeout: 4000 }, async t => {
+    const { config, deps } = fixture(t);
+    const entered = Promise.withResolvers<AbortSignal>();
+    const release = Promise.withResolvers<void>();
+    const marker = t.mock.method(deps.brokerGeneration!, 'markCleanStop');
+    const runtime = createMondayRemoteRuntime(config, {
+      ...deps, siteLoginBackend: { ...deps.siteLoginBackend!,
+        async authorizeRequest(request) {
+          entered.resolve(request.signal);
+          await release.promise;
+          return deps.siteLoginBackend!.authorizeRequest!(request);
+        },
+      },
+    });
+    t.after(async () => { release.resolve(); await runtime.stop(); });
+    const { publicPort } = await runtime.start();
+    const response = observe(publicPort, probes.find(p => p.path === path && p.status === 200)!);
+    const signal = await entered.promise;
+    const closing = runtime.stop();
+    assert.equal(signal.aborted, false);
+    assert.equal(marker.mock.callCount(), 0);
+    release.resolve();
+    assert.equal((await response).status, 200);
+    await closing;
+    assert.equal(marker.mock.callCount(), 1);
+    assert.equal(runtime.controlState.snapshot().killed, path.endsWith('kill'));
+  });
+}
+
+test('state follows serving readiness while an owner stop locks only control', async t => {
+  const { config, deps, clock } = fixture(t);
+  const runtime = createMondayRemoteRuntime(config, deps);
+  t.after(() => runtime.stop());
+  assert.equal(runtime.state(), 'unavailable');
+  const { publicPort, healthPort } = await runtime.start();
+  const status = async (path: string) => (await fetch('http://127.0.0.1:' + healthPort + path)).status;
+  assert.equal(await status('/readyz'), 200);
+  assert.equal(runtime.state(), 'serving');
+  const probe = probes.find(p => p.path === '/api/v1/kill' && p.status === 200)!;
+  assert.equal((await observe(publicPort, probe)).status, 200);
+  assert.equal(await status('/readyz'), 200);
+  assert.equal(await status('/readyz/control'), 503);
+  assert.equal(runtime.state(), 'locked');
+  const state = runtime.controlState;
+  assert.ok((await state.permit('reactivate', state.snapshot().stateGeneration, 'key')).ok);
+  assert.equal(runtime.state(), 'serving');
+  clock.advance(config.v1ExpiresAtMs - clock.now());
+  assert.equal(await status('/readyz'), 503);
+  assert.equal(runtime.state(), 'unavailable');
+});
+
+test('a blocked flush cannot hold the generation past the shutdown budget', async t => {
+  const { config, deps } = fixture(t);
+  const release = t.mock.method(deps.brokerGeneration!, 'close');
+  const marker = t.mock.method(deps.brokerGeneration!, 'markCleanStop');
+  const blocked = Promise.withResolvers<void>();
+  t.mock.method(deps.controlStateStore!, 'flushPending', () => {
+    blocked.resolve();
+    return new Promise(() => {});
+  });
+  const runtime = createMondayRemoteRuntime(config, deps);
+  await runtime.start();
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const closing = runtime.stop();
+  await blocked.promise;
+  t.mock.timers.tick(14_000);
+  await assert.rejects(closing, /timed out/);
+  assert.equal(release.mock.callCount(), 1);
+  assert.equal(marker.mock.callCount(), 0);
+});
+
+test('standalone waits for a running private probe before releasing the generation', async t => {
+  const { config, deps } = fixture(t);
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<boolean>();
+  const order: string[] = [];
+  t.mock.method(deps.controlStateStore!, 'isReady', async () => {
+    entered.resolve();
+    const result = await release.promise;
+    order.push('probe');
+    return result;
+  });
+  t.mock.method(deps.brokerGeneration!, 'stop', () => { order.push('stop'); });
+  t.mock.method(deps.brokerGeneration!, 'markCleanStop', async () => { order.push('marker'); return true; });
+  const runtime = createMondayRemoteRuntime(config, deps);
+  t.after(async () => { release.resolve(false); await runtime.stop(); });
+  const { healthPort } = await runtime.start();
+  const request = fetch('http://127.0.0.1:' + healthPort + '/healthz/control').catch(() => undefined);
+  await entered.promise;
+  const closing = runtime.stop();
+  await request;
+  assert.deepEqual(order, []);
+  release.resolve(false);
+  await closing;
+  assert.deepEqual(order, ['probe', 'stop', 'marker']);
 });

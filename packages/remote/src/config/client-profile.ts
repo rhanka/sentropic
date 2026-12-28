@@ -52,7 +52,12 @@ export function verifyClientProfileBytes(
   if (!bytes || Buffer.byteLength(bytes, 'utf8') > maxProfileBytes) {
     throw new Error('Invalid Remote profile size');
   }
-  const parsed: unknown = JSON.parse(bytes);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(bytes);
+  } catch {
+    throw new Error('Invalid Remote profile input');
+  }
   if (!object(parsed) || parsed.version !== 1 || parsed.profile !== expected.profile ||
       parsed.meshId !== expected.meshId || parsed.tenantId !== expected.tenantId ||
       parsed.publicOrigin !== expected.publicOrigin || parsed.issuer !== expected.oidcIssuer ||
