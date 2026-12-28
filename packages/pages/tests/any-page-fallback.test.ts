@@ -583,6 +583,7 @@ test('a block draft reopens on its block after a republication', async t => {
   await page.locator('.summary').filter({hasText:'Block draft before republication'}).waitFor();
   assert.equal(store.writes.length,3);
   const {anchor} = store.annotations[0].visualAnchors[0];
+  assert.equal(anchor.kind,'ui');
   assert.equal(decodeAnchor(anchor.surfaceKey)?.v, store.ctx.releaseId);
 });
 
@@ -616,6 +617,7 @@ test('a block draft whose block is gone is offered on the whole page', async t =
   await page.locator('.summary').filter({hasText:'Draft for a vanished block'}).waitFor();
   assert.equal(store.writes.length,3);
   const {anchor} = store.annotations[0].visualAnchors[0];
+  assert.equal(anchor.kind,'ui');
   assert.deepEqual(decodeAnchor(anchor.surfaceKey),{t:'element',v:store.ctx.releaseId,sel:':scope'});
 });
 
@@ -1108,6 +1110,7 @@ test('a whole-page draft stays in its field across a republication', async t => 
   await panel.locator('.summary').filter({hasText:'Unsent whole page'}).waitFor();
   assert.equal(store.writes.length,3);
   const {anchor} = store.annotations[0].visualAnchors[0];
+  assert.equal(anchor.kind,'ui');
   assert.deepEqual(decodeAnchor(anchor.surfaceKey),{t:'element',v:store.ctx.releaseId,sel:':scope'});
 });
 
@@ -1228,6 +1231,7 @@ test('a block draft on a page of 100 blocks reopens after a republication', asyn
   await page.locator('.summary').filter({hasText:'Last block draft'}).waitFor();
   assert.equal(store.writes.length,3);
   const {anchor} = store.annotations[0].visualAnchors[0];
+  assert.equal(anchor.kind,'ui');
   assert.equal(decodeAnchor(anchor.surfaceKey)?.v, store.ctx.releaseId);
 });
 
@@ -1259,6 +1263,7 @@ test('a block draft with blocks added above keeps its fallback key on the same b
   await page.locator('.summary').filter({hasText:'Draft below the insertion'}).waitFor();
   assert.equal(store.writes.length,3);
   const {anchor} = store.annotations[0].visualAnchors[0];
+  assert.equal(anchor.kind,'ui');
   assert.deepEqual(decodeAnchor(anchor.surfaceKey),
     {t:'element',v:store.ctx.releaseId,sel:'p:nth-of-type(2)'},
     'the fallback key names the same block in the new version, not the inserted one');
