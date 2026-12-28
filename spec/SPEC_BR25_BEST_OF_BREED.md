@@ -12,12 +12,12 @@ Adopt the Sentropic conductor model as the source of truth and selectively borro
 
 | Dimension | Keep from Sentropic | Borrow from external | Net recommendation |
 | --- | --- | --- | --- |
-| Intention capture | `spec_vol`/`spec_evol` split, branch-bound intent | Spec Kit task layering after `vol_validated`, Graphify evidence linking | Adopt review-state ladder: study → vol_draft → vol_validated → evol → decision_record |
+| Intention capture | `spec_vol`/`spec_evol` split, branch-bound intent | Spec Kit task layering after `vol_validated`, Engram evidence linking | Adopt review-state ladder: study → vol_draft → vol_validated → evol → decision_record |
 | Loop control | Lot-based execution, conductor reports | Superpowers brainstorm/plan/TDD/verify rituals, GSD short loops | Codify capture/plan/act/observe/decide/verify/publish loop with explicit stop conditions |
 | Branch discipline | Worktrees, allowed/forbidden paths, port slots, make-only | None (Sentropic leads) | Publish as portable template; this is the differentiator |
 | Verification | Staged gates (typecheck/lint/build/unit/E2E/CI/UAT) | Verification-before-completion skill | Add risk-to-check mapping; require check category in handoff |
 | Mechanical enforcement | Written rules, manual reviews | Superpowers hooks, Spec Kit CI checks | Adopt Layer A advisory hooks first (see Lot 4 candidates) |
-| Memory and context | `BRANCH.md`, `PLAN.md`, specs, incident reports | Graphify clusters, Claude project memory | Layer memory: rules > branch > spec > skill > incident graph; agent-local is never source of truth |
+| Memory and context | `BRANCH.md`, `PLAN.md`, specs, incident reports | Engram clusters, Claude project memory | Layer memory: rules > branch > spec > skill > incident graph; agent-local is never source of truth |
 | Publication | None today | Codex skills, Claude commands, Spec Kit templates, npm packaging | Ship templates first, then skills/commands, then optional CLI; never publish ports/secrets |
 | Interoperability | Make-only as common interface | MCP servers, agent-neutral markdown | Keep portable markdown templates; expose CLI via make targets that any agent can invoke |
 
@@ -33,7 +33,7 @@ Adopt the Sentropic conductor model as the source of truth and selectively borro
 ## What external references do better
 
 - Packaging operating methods as reusable skills/commands (Superpowers, Codex, Claude).
-- Visual evidence and audit trails (Graphify).
+- Visual evidence and audit trails (Engram).
 - Spec-first templates with task decomposition (Spec Kit).
 - Lightweight entry points for common loops (GSD, Superpowers).
 - CLI/plugin surfaces that enforce instead of remind (Spec Kit, Codex hooks).
@@ -82,7 +82,7 @@ The recommended minimum, applicable inside and outside Sentropic, is:
 ## Open questions for review
 
 - Should the review-state ladder be enforced via a `make spec-state-check` target, or remain documentation-only?
-- Should Graphify reports become the default incident-audit publication, or remain optional?
+- Should Engram reports become the default incident-audit publication, or remain optional?
 - Should the public CLI surface be Codex-skill-first, MCP-first, or a make-wrapped script?
 
 ## Cross-references

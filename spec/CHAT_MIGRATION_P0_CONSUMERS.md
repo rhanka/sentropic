@@ -10,12 +10,12 @@ Exhaustive tracked matches outside the package/spec/plan at the pinned baseline.
 | --- | --- |
 | `.github/workflows/ci.yml` | H: Sentropic build/release owner; M3 source-link deletion |
 | `.gitignore` | H: documentation/build owner; update active links or mark history |
-| `.graphify/GRAPH_REPORT.md` | H: documentation/build owner; update active links or mark history |
-| `.graphify/cache/ca5fde6c0b9aab70dfa7ba2142d7be760e9c5b701c4da66db484edb5f98c2997.json` | H: documentation/build owner; update active links or mark history |
-| `.graphify/cache/ee0e5fc7ec71f833110c1256693f2832e18f2955667007e8fa59be35e83e24e9.json` | H: documentation/build owner; update active links or mark history |
-| `.graphify/graph.html` | H: documentation/build owner; update active links or mark history |
-| `.graphify/graph.json` | H: documentation/build owner; update active links or mark history |
-| `.graphify/manifest.json` | H: documentation/build owner; update active links or mark history |
+| `.engram/GRAPH_REPORT.md` | H: documentation/build owner; update active links or mark history |
+| `.engram/cache/ca5fde6c0b9aab70dfa7ba2142d7be760e9c5b701c4da66db484edb5f98c2997.json` | H: documentation/build owner; update active links or mark history |
+| `.engram/cache/ee0e5fc7ec71f833110c1256693f2832e18f2955667007e8fa59be35e83e24e9.json` | H: documentation/build owner; update active links or mark history |
+| `.engram/graph.html` | H: documentation/build owner; update active links or mark history |
+| `.engram/graph.json` | H: documentation/build owner; update active links or mark history |
+| `.engram/manifest.json` | H: documentation/build owner; update active links or mark history |
 | `.tmp/live-stt/l0/scope-release.md` | H: historical lane/release evidence; retain as history |
 | `.track/events.jsonl` | H: conductor's immutable append-only evidence; never rewrite historic package names |
 | `Makefile` | H: Sentropic build/release owner; M3 source-link deletion |

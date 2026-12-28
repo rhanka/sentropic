@@ -55,7 +55,7 @@ Corrected after round-2 falsification against `origin/main`.
   `@sentropic/events`, `@sentropic/build-cli` (app manifests + embedded
   templates behind `stp app` — the actual app-foundry generator),
   `cowork-bridge`/`cowork-desktop` (device pairing + local-tool protocol), and
-  `@sentropic/cli` federation (`remote`, `track`, `h2a`; graphify is federated
+  `@sentropic/cli` federation (`remote`, `track`, `h2a`; engram is federated
   as `stp knowledge`).
 - Workspace model: `workspaces.type` is one of `neutral | ai-priorities |
   opportunity | code` — enforced by zod at creation, and the update route
@@ -114,10 +114,10 @@ Corrected after round-2 falsification against `origin/main`.
   is unwired as a common spine in `api/` (though `comments` wraps its events
   in `EventEnvelope` and chat-core exposes an `EventSink`). No audit table
   exists (only chat tracing).
-- Graphify: NOT a package in this repo. External `graphifyy@0.7.10` with a
-  planned fusion (`plan/34-BRANCH_feat-graphify-fusion.md`, Lot 0 npm
+- Engram: NOT a package in this repo. External `@sentropic/engram@0.7.10` with a
+  planned fusion (`plan/34-BRANCH_feat-engram-fusion.md`, Lot 0 npm
   transfer-vs-republish fork unresolved); federated via `stp knowledge`.
-  `SPEC_VOL_GRAPHIFY.md` records a non-goal "no chat-core/flow runtime usage";
+  `SPEC_VOL_ENGRAM.md` records a non-goal "no chat-core/flow runtime usage";
   section 3.6 of this tracker EXPLICITLY SUPERSEDES that non-goal for
   workspace knowledge indexing run as flow jobs.
 
@@ -175,7 +175,7 @@ An `app` entry remains distinct from a workspace. Blueprint contents:
 - identity: `appSlug` (`diag`, `immo`, `sentropic-backoffice`);
 - surfaces: public hostnames, route mounts, UI shells, auth mode;
 - capabilities: required skills/tools/agents/workflows/canvas templates;
-- packages: `chat-ui`, `chat-server`, `comments`, auth, graphify, etc.;
+- packages: `chat-ui`, `chat-server`, `comments`, auth, engram, etc.;
 - workspace bindings: allowed workspace types and default workspace template;
 - deployment hints: generated app, monorepo app, external app, hosted app;
 - policy defaults: quota class, anonymous allowance, marketplace visibility.
@@ -383,23 +383,23 @@ Rules, hardened round 2:
 - Sentropic can route and observe remote frontends, but a remote must not gain
   access to other developers' private remotes by sharing the workspace.
 
-### 3.6 Graphify as Workspace Knowledge Index
+### 3.6 Engram as Workspace Knowledge Index
 
-Graphify should support workspace knowledge indexing without becoming a
+Engram should support workspace knowledge indexing without becoming a
 mandatory runtime dependency of chat or flow.
 
-Supersession note: `SPEC_VOL_GRAPHIFY.md` records the non-goal "no
+Supersession note: `SPEC_VOL_ENGRAM.md` records the non-goal "no
 chat-core/flow runtime usage". This tracker supersedes that non-goal for ONE
-pattern only: workspace indexing jobs invoked through flow. Graphify still
-never becomes an import of chat/flow runtimes. The graphify fusion itself
+pattern only: workspace indexing jobs invoked through flow. Engram still
+never becomes an import of chat/flow runtimes. The engram fusion itself
 (`plan/34`, Lot 0 npm transfer-vs-republish) is an unresolved recorded fork and
 gates ARCH-06.
 
 Recommended boundary:
 
-- `@sentropic/graphify` remains standalone and CLI-consumable (today: external
-  `graphifyy`, federated as `stp knowledge`).
-- A workspace indexing job invokes graphify over repo/docs/artifacts and stores
+- `@sentropic/engram` remains standalone and CLI-consumable (today: external
+  `@sentropic/engram`, federated as `stp knowledge`).
+- A workspace indexing job invokes engram over repo/docs/artifacts and stores
   graph outputs as workspace knowledge artifacts. Execution locus: indexing
   runs on remotes/runners that hold the repo checkout — the control plane has
   no checkout, consistent with section 3.2.
@@ -407,7 +407,7 @@ Recommended boundary:
 - Runtime contracts are `KnowledgeIndexPort` and `KnowledgeQueryService`, backed
   by `IndexSnapshot` records.
 - Chat and agents query the latest permitted snapshot through a
-  `knowledge_search` or graph tool, not by importing graphify internals.
+  `knowledge_search` or graph tool, not by importing engram internals.
 - Graph outputs are versioned by source revision, document revision, and
   workspace id.
 - Snapshot permission semantics are an explicit ARCH-06 frame question:
@@ -420,8 +420,8 @@ Recommended boundary:
 ```mermaid
 flowchart LR
     Repo["Repo/docs/artifacts"] --> IndexJob["Workspace indexing job (flow)"]
-    IndexJob --> Graphify["@sentropic/graphify CLI/API on runner"]
-    Graphify --> GraphArtifact["IndexSnapshot artifact (S3)"]
+    IndexJob --> Engram["@sentropic/engram CLI/API on runner"]
+    Engram --> GraphArtifact["IndexSnapshot artifact (S3)"]
     GraphArtifact --> SearchTool["knowledge_search tool"]
     SearchTool --> Chat["Chat / agents"]
     GraphArtifact --> Track["Track / decision dossier"]
@@ -566,7 +566,7 @@ on greenfield apps — the classic abandoned-migration outcome.
    mediated through a run/task record.
 5. Remote UAT routing is a security boundary. Workspace membership must not
    imply access to every developer's personal remotes.
-6. Graphify can become a heavy runtime dependency if imported directly by chat.
+6. Engram can become a heavy runtime dependency if imported directly by chat.
    Keep it as an indexing producer and query via artifacts/tools.
 7. Track and decision dossiers can become a second workflow runtime. They should
    observe and summarize flow/h2a/app lifecycle events, not duplicate execution.
@@ -580,7 +580,7 @@ on greenfield apps — the classic abandoned-migration outcome.
     expensive workflows are available.
 11. Published app routing must not reuse UAT routing mechanics. Client apps such
     as Immo must target deployments, not personal development remotes.
-12. Graphify can leak secrets or stale context if indexing ignores source
+12. Engram can leak secrets or stale context if indexing ignores source
     revision, data classification, tenant policy, and output audit.
 
 Added by round-2 review:
@@ -625,8 +625,8 @@ Added by round-2 review:
   remotes, deployments, h2a peers, packages, or self-hosted providers.
 - UAT routes target registered `UatEndpoint` resources with TTL and auth policy.
   Published apps target `AppDeployment` resources and never personal remotes.
-- Graphify produces pinned `IndexSnapshot` artifacts. Chat and agents consume a
-  knowledge query service, not graphify internals.
+- Engram produces pinned `IndexSnapshot` artifacts. Chat and agents consume a
+  knowledge query service, not engram internals.
 - Chat starts durable background work through flow/task runs. h2a is integrated
   as an adapter and signed event source, not as unchecked inbox access.
 - Track is a projection over events, runs, remotes, h2a messages, graph
@@ -638,7 +638,7 @@ Added by round-2 review:
 - Baseline corrected: package list completed (`auth-client`, `contracts`,
   `events`, `build-cli`, cowork pair); catalog characterized as in-memory
   discovery, not control plane; route-factory and chat-wire reality stated;
-  canvas stub state stated; graphify external status stated; no audit table.
+  canvas stub state stated; engram external status stated; no audit table.
 - App templates move from "sixth catalog kind" to DB control-plane resources
   with a catalog projection (D2).
 - Tenant reconciliation named as a study (ARCH-11) with IdP ownership seam (D1).
@@ -649,7 +649,7 @@ Added by round-2 review:
 - UAT data plane split from control plane; previews on a distinct registrable
   domain (D5).
 - DevRemote registration reuses device pairing/cowork-bridge/S2S.
-- `SPEC_VOL_GRAPHIFY.md` non-goal explicitly superseded; fusion fork gates
+- `SPEC_VOL_ENGRAM.md` non-goal explicitly superseded; fusion fork gates
   ARCH-06; S3 storage and runner-side execution named.
 - h2a bridge: RFC 8693 delegation, `IdempotencyKey` mandate, transport
   decision, MANDATE/BINDING anchoring.
@@ -719,7 +719,7 @@ the round-3 audit and answered by the owner on 2026-06-07.
 | ARCH-03 | Diag public app proof | SPEC_EVOL_DIAG_APP | Mermaid tool via execution seam; documents+S3 persistence (D9); comments `contextType` extension; chat-ui modular-core composition; open host-tool extension point (OpenERP consumer finding); claim UX; retention |
 | ARCH-04 | Immo e2e app proof | SPEC_EVOL_IMMO_APP | IdP Phase B membership gate; org-B residence (D8); app-foundry generation via build-cli; UAT-to-published lifecycle; B2B2B disclosure boundaries |
 | ARCH-05 | Code workspace + remote UAT routing | SPEC_EVOL_CODE_WORKSPACE_REMOTE | Repo binding; remote registration on device-pairing/cowork-bridge/S2S; confirm cowork backend split owner/branch; route-grant + edge proxy protocol; preview domain; personal-remote isolation |
-| ARCH-06 | Graphify workspace knowledge | SPEC_EVOL_WORKSPACE_KNOWLEDGE | Gated on graphify-fusion Lot 0; snapshot permission semantics; incremental rebuilds; query API; ignore/secret policy; artifact retention |
+| ARCH-06 | Engram workspace knowledge | SPEC_EVOL_WORKSPACE_KNOWLEDGE | Gated on engram-fusion Lot 0; snapshot permission semantics; incremental rebuilds; query API; ignore/secret policy; artifact retention |
 | ARCH-07 | Chat-launched background work | SPEC_EVOL_BACKGROUND_AGENT_RUNS | Run schema vs existing `execution_runs`; progress channel reuse (stream events); `TenantContext` filling before ARCH-11 lands; budget hook to ARCH-13 |
 | ARCH-08 | h2a chat integration | SPEC_EVOL_H2A_CHAT | Bus transport in k8s; server peer identity + key custody; RFC 8693 delegation; MANDATE/BINDING anchoring; failure/resume semantics |
 | ARCH-09 | Track and decision dossiers | SPEC_EVOL_TRACK_DECISION_DOSSIER | Depends on ARCH-14 spine; track residence (cross-repo `stp track` vs in-product); dossier schema; human decision model |
@@ -734,7 +734,7 @@ the round-3 audit and answered by the owner on 2026-06-07.
 | ARCH-18 | Master data architecture (five axes: control-plane data, universal business objects, knowledge/ontologies, agentic data, physical planes) | SPEC_EVOL_DATA_ARCHITECTURE | DECIDED DD1-DD11 (2026-06-07, two double-review rounds); assigns outbox→ARCH-14, knowledge pipeline→ARCH-06, retention/GDPR/erasure→ARCH-15; hardening prerequisite branch (queue reaper, stream retention+index, task_io_contracts drop) lands before outbox/UBO storage |
 | ARCH-19 | Universal Business Objects & object type registry | per SPEC_EVOL_DATA_ARCHITECTURE §6 lots | Envelope v0 ratified (DD10, binding-defined scope map); typed references (DD7); schema evolution (DD8); validation ladders (DD2a/b); OpenERP mapping gates the standard-set freeze only (DD3); storage lots gated on ARCH-11 semantics + ARCH-14 events; separate unpublished package (DD6) |
 | ARCH-21a | Resource Plane — integrative (filesystem-presented) | SPEC_EVOL_RESOURCE_FS | DECIDED RF1-RF11 (2026-06-08, review + 2 mini-studies). Verb floor `ls/read/edit/grep` (grep≡query, delegating) + model-selected SKILL.md `accessMethods` → typed tool (RF2); `invoke` distinct from write (RF3); canonical ResourceRef+etag (RF1); async via existing chat resume (RF4); authz-projected namespace, separate discover/read/invoke, deny-as-missing (RF5); injection boundary on read+list (RF6); MCP tools mount (RF7); `resource_terminal` virtual shell, human/V8-authoring not a default LLM tool (RF10); ToolInteractionTrace + chips/terminal + custom-renderer slot (RF11). Amends ARCH-01/06/07/14/19/02. OWNERSHIP (2026-06-11): ARCH-21 PROJECTS the capability catalog — it does NOT own the catalog sources; the MCP `resources/list`+`read` mapping (BR-42i) and the `CatalogSource→ResourceProvider` adapter (BR-42j) are CATALOG-lineage deliverables (BR-19b/BR-42b continuation, WP-CATALOG), which ARCH-21 consumes |
-| ARCH-21b | Resource Plane — net-new, gated | SPEC_EVOL_RESOURCE_FS §4 | `/workspace` data + `query` (ARCH-19 resolver); `/knowledge`+freshness (ARCH-14 outbox+ARCH-06+graphify fusion, per-partition watermarks RF8); generic `watch` (ARCH-14); `/apps` (ARCH-01); `local_bash`/`remote_bash` real shells incl. tmux-attached k8s sessions (ARCH-05/ARCH-17); `remote-fs` provider + path→ref mapping; canvas edit-back (ARCH-16) |
+| ARCH-21b | Resource Plane — net-new, gated | SPEC_EVOL_RESOURCE_FS §4 | `/workspace` data + `query` (ARCH-19 resolver); `/knowledge`+freshness (ARCH-14 outbox+ARCH-06+engram fusion, per-partition watermarks RF8); generic `watch` (ARCH-14); `/apps` (ARCH-01); `local_bash`/`remote_bash` real shells incl. tmux-attached k8s sessions (ARCH-05/ARCH-17); `remote-fs` provider + path→ref mapping; canvas edit-back (ARCH-16) |
 
 ## 8. Suggested Branch Grouping
 
@@ -764,7 +764,7 @@ flowchart TD
     R --> D
     C --> E["ARCH-04 Immo proof"]
     K --> E
-    G2["ARCH-07 background runs"] --> F["ARCH-06 graphify knowledge (gated: fusion Lot 0)"]
+    G2["ARCH-07 background runs"] --> F["ARCH-06 engram knowledge (gated: fusion Lot 0)"]
     G2 --> H["ARCH-08 h2a chat"]
     N --> I["ARCH-09 track/dossiers"]
     G2 --> I
@@ -785,7 +785,7 @@ Dispatch order, corrected rounds 2-3:
 - Wave 2 study: ARCH-02 (**no longer gated on BR-39n** — struck 2026-07-25, see PLAN.md; only
   BR-63 keeps that dependency), ARCH-05 (coordinate
   with the planned cowork backend split), ARCH-15 (gates Diag's GDPR posture),
-  ARCH-17, ARCH-06 (gated on graphify-fusion Lot 0, consumes the ARCH-07 run
+  ARCH-17, ARCH-06 (gated on engram-fusion Lot 0, consumes the ARCH-07 run
   model), ARCH-08 (after ARCH-07).
 - Wave 3 app proofs: ARCH-03 Diag and ARCH-04 Immo after app/auth/remote
   decisions are stable enough; ARCH-16 runs independently and does not gate
@@ -801,12 +801,12 @@ Dispatch order, corrected rounds 2-3:
   as baseline and proposed `app` as the next catalog kind (superseded by round
   2: control-plane resource + catalog projection).
 - 2026-06-07: Round 1 — integrated peer challenges from Maxwell and Feynman
-  into the control-plane, app-context, public guest, remote UAT, graphify, h2a,
+  into the control-plane, app-context, public guest, remote UAT, engram, h2a,
   and track guardrails.
 - 2026-06-07: Round 2 — double adversarial review (Codex 5.5 xhigh: NO-GO
   as-was; Opus 4.8: GO-WITH-CHANGES). Seven falsifications fixed against
   `origin/main` (route-factory reality, tenant triple meaning, guest FK
-  constraints, catalog substrate, canvas stub state, graphify supersession,
+  constraints, catalog substrate, canvas stub state, engram supersession,
   package-list omissions). App-as-catalog-kind reworded to control-plane
   resource + projection. Studies ARCH-11..17 added. Wave 0 owner-decision gate
   added. Diag/IdP double-booking resolved by dual-phase plan.

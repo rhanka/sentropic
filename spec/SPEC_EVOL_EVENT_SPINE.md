@@ -52,7 +52,7 @@ Co-write the envelope to `event_outbox` in the SAME txn as the mutation via an `
 - **Audit store (resolve the prune contradiction)**: `event_outbox` PRUNES dispatched rows → it is NOT the audit log. The audit store is a **separate dispatcher-fed append-only `control.event_audit` projection** (retention/GDPR erasure owned by ARCH-15, data:396). Q1's outbox is the dispatch queue; the audit projection is the durable history. (Or, if no audit need is confirmed, drop the audit claim — but arch:200 names it, so define it.)
 
 ### Q6 — Projection consumers → the outbox/audit is the seam (built in ARCH-09/06)
-track (@sentropic/track), dossiers (ARCH-09), knowledge/graphify entity_resolutions (ARCH-06) become outbox/audit consumers via EventBus wake-up + outbox replay, scoped by the binding-defined scope map (deny-by-default). Seam only; consumers designed in ARCH-09/06.
+track (@sentropic/track), dossiers (ARCH-09), knowledge/engram entity_resolutions (ARCH-06) become outbox/audit consumers via EventBus wake-up + outbox replay, scoped by the binding-defined scope map (deny-by-default). Seam only; consumers designed in ARCH-09/06.
 
 ## 3. Forks resolved + gates
 - **F1** generic outbox ✔ · **F2** keep-wire-format-first, but channel-taxonomy-aware (8 outbox + ephemeral lane), `publish(channel,payload)` ✔ · **F3** execution_events parallel+parity+fold (flow-runtime txn prerequisite) ✔.
