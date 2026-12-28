@@ -813,9 +813,9 @@ test('private product validations are dispatched and must all pass', async () =>
   const { lanesForFiles } = await import('./ci-affected-set-lanes.mjs');
   const boundaries = loadBoundaries(path.join(root, 'scripts/ci/consumer-boundaries.json'));
   for (const [slug, validators] of [
-    ['pages', ['validate-pages', 'validate-joint']],
-    ['remote', ['validate-remote', 'validate-joint']],
-    ['site-header', ['validate-pages', 'validate-remote', 'validate-joint']],
+    ['pages', ['validate-pages']],
+    ['remote', ['validate-remote', 'validate-pages']],
+    ['site-header', ['validate-pages', 'validate-remote']],
   ]) {
     const files = [slug === 'pages' ? 'packages/pages/server/router.ts' : `packages/${slug}/package.json`];
     const changes = await lanesForFiles(root, files);
@@ -845,6 +845,15 @@ test('private product validations are dispatched and must all pass', async () =>
   }
 });
 
+test('joint code changes select the Pages job and require its result', async () => {
+  const { lanesForFiles } = await import('./ci-affected-set-lanes.mjs');
+  const changes = await lanesForFiles(root, ['apps/joint/src/main.ts']);
+  const expected = workflowExpected(ci, { changes, event: 'pull_request' })
+    .filter(({ job }) => job === 'validate-pages');
+  assert.equal(expected[0].selected, true);
+  assert.equal(evaluateExpected({ expected, executed: [{ job: 'validate-pages', conclusion: 'failure' }] }).ok, false);
+});
+
 test('a private product README beside API code does not demand the product validations', async () => {
   const { lanesForFiles } = await import('./ci-affected-set-lanes.mjs');
   const files = ['api/src/index.ts', 'packages/pages/README.md'];
@@ -856,7 +865,7 @@ test('a private product README beside API code does not demand the product valid
     '--changes', JSON.stringify(changes), '--event', 'pull_request'], { cwd: root, encoding: 'utf8' });
   const verdict = JSON.parse(result.stdout);
   assert.equal(verdict.kind, 'runtime-security');
-  assert.deepEqual(verdict.problems.filter((problem) => /validate-(?:pages|joint)/.test(problem)), []);
+  assert.deepEqual(verdict.problems.filter((problem) => /validate-pages/.test(problem)), []);
 });
 
 test('consumer contracts (BR-83): candidate contract lanes are wired into CI', () => {
