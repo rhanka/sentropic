@@ -12,7 +12,8 @@ export interface CommandRequest {
   epoch: number;
   revision: number;
   key: string;
-  approval?: { messageId: string; approvalId: string };
+  /** Set on the answers route: the opaque handle of the card, as the body names it. */
+  approval?: { approvalId: string };
   body: Record<string, unknown>;
   signal: AbortSignal;
 }
@@ -52,16 +53,23 @@ function numberHeader(headers: Headers, name: string) {
   return /^[1-9]\d*$/.test(text) && Number.isSafeInteger(Number(text)) ? Number(text) : 0;
 }
 
-async function handle(options: Options, request: Request, sid?: string, approval?: CommandRequest['approval']): Promise<Reply> {
+/** `messages` and `answers` name their session; the older approvals address names none. */
+type Route = { readonly sid: string; readonly answers?: true } | { readonly sid?: undefined; readonly older: true };
+
+async function handle(options: Options, request: Request, route: Route): Promise<Reply> {
   const { headers, signal } = request;
+  const { sid } = route;
   const site = headers.get('sec-fetch-site');
   if (headers.get('origin') !== options.origin || (site !== null && site !== 'same-origin')) return refuse(403, 'origin');
   const session = await options.verifyOwnerSession(request);
   if (!session) return refuse(401, 'signed-out');
   const ref = headers.get('X-Remote-View');
-  if (!ref || (!approval && !sid)) return refuse(403, 'view');
+  if (!ref || (!('older' in route) && !sid)) return refuse(403, 'view');
   const view = options.resolveChatView(session, ref, sid);
   if (!view) return refuse(403, 'view');
+  // A page from before the answers route still posts here with a fixed menu. Nothing leaves:
+  // the page says to answer in the terminal (spec 7.6, the answer contract).
+  if ('older' in route) return refuse(400, 'invalid-request');
   const epoch = numberHeader(headers, 'X-Remote-Epoch');
   const revision = numberHeader(headers, 'X-Remote-Revision');
   const key = headers.get('Idempotency-Key') ?? '';
@@ -73,6 +81,8 @@ async function handle(options: Options, request: Request, sid?: string, approval
   if (signal.aborted || options.resolveChatView(session, ref, sid) !== view) return refuse(409, 'stale-view');
   const feed = options.views.get(view);
   if (!feed) return refuse(503, 'feed-unavailable');
+  const { approvalId } = body as CommandRequest['body'];
+  const approval = 'answers' in route ? { approvalId: typeof approvalId === 'string' ? approvalId : '' } : undefined;
   return options.submit({ session, view, feed, epoch, revision, key, approval, body: body as CommandRequest['body'], signal });
 }
 
@@ -83,7 +93,10 @@ export function mountChatCommands(app: Hono, options: Options) {
     return Response.json(receipt ?? { reason }, { status, headers });
   };
   app.post('/api/v1/chat/sessions/:sessionId/messages', c =>
-    respond(handle(options, c.req.raw, c.req.param('sessionId'))));
+    respond(handle(options, c.req.raw, { sid: c.req.param('sessionId') })));
+  // One answer of the phone to one card: allow once or deny, or one option of one question.
+  app.post('/api/v1/chat/sessions/:sessionId/answers', c =>
+    respond(handle(options, c.req.raw, { sid: c.req.param('sessionId'), answers: true })));
   app.post('/api/v1/chat/messages/:messageId/approvals/:approvalId', c =>
-    respond(handle(options, c.req.raw, undefined, c.req.param())));
+    respond(handle(options, c.req.raw, { older: true })));
 }

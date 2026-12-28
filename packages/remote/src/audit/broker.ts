@@ -55,6 +55,12 @@ export interface BrokerReceiptMeta {
   readonly origin?: 'user' | 'terminal-reply';
   readonly byteCount?: number;
   readonly connectionId?: string;
+  /**
+   * SHA-256 (lower-case hex) of the opaque handle of the card a phone answered. Only on
+   * `sx-permission-*` rows: it ties both lines to the page's handle and never names the
+   * request, its digest or the choice.
+   */
+  readonly approvalSha256?: string;
   readonly jti?: string;
   /**
    * S6 wording (r3): a responsive prior link proves two authenticated
@@ -124,7 +130,8 @@ const bootIdPattern = /^[A-Za-z0-9._:-]{1,64}$/u;
  */
 const decimalDigitsPattern = /^\d+$/u;
 
-const chatReasons = new Set(['revoked', 'audit-unavailable', 'native-refusal', 'lost-link', 'timeout', 'native-uncertain']);
+const chatReasons = new Set(['revoked', 'audit-unavailable', 'link-unavailable', 'native-refusal', 'lost-link', 'timeout',
+  'native-uncertain']);
 
 /**
  * Normalizes a generation to its canonical decimal string.
@@ -172,10 +179,14 @@ export function sanitizeReceipt(
     if (typeof meta.epoch === 'number' && Number.isSafeInteger(meta.epoch)) clean.epoch = meta.epoch;
     if (!chat && typeof meta.inSeq === 'number' && Number.isSafeInteger(meta.inSeq)) clean.inSeq = meta.inSeq;
     if (!chat && (meta.origin === 'user' || meta.origin === 'terminal-reply')) clean.origin = meta.origin;
-    if (typeof meta.byteCount === 'number' && Number.isSafeInteger(meta.byteCount) && meta.byteCount >= 0) {
+    // The size of an answer would tell its decision or its option (spec 7.6): an answer row has none.
+    if (!event.startsWith('sx-permission-') && typeof meta.byteCount === 'number' &&
+        Number.isSafeInteger(meta.byteCount) && meta.byteCount >= 0) {
       clean.byteCount = meta.byteCount;
     }
     if (typeof meta.connectionId === 'string') clean.connectionId = meta.connectionId;
+    if (event.startsWith('sx-permission-') && typeof meta.approvalSha256 === 'string' &&
+        /^[0-9a-f]{64}$/u.test(meta.approvalSha256)) clean.approvalSha256 = meta.approvalSha256;
     if (!chat && typeof meta.jti === 'string') clean.jti = meta.jti;
     if (!chat && typeof meta.priorLinkResponsive === 'boolean') {
       clean.priorLinkResponsive = meta.priorLinkResponsive;

@@ -1,7 +1,7 @@
 import type { ChatView } from '../broker/broker.ts';
 import type { BrowserSession } from '../broker/protocol.ts';
 import { CursorSeal } from './cursor.ts';
-import { ChatFeed } from './feed.ts';
+import { ChatFeed, type Match } from './feed.ts';
 import { VolatileJournal, type Checkpoint, type ProjectionStore } from './journal.ts';
 
 // channelId survives the broker's parked terminal resume, but a fresh open
@@ -18,6 +18,10 @@ interface Active {
   parkedUntil?: number;
   receivedThrough?: number;
   resume?: (cursor: string) => Checkpoint | undefined;
+  /** The answers left without proof when this view was parked. */
+  late?: Match[];
+  /** An open request may need a fresh offer when the view comes back. */
+  answerable?: boolean;
 }
 
 type StoreFactory = (key: CursorSeal, scope: string, resume?: Checkpoint) => ProjectionStore;
@@ -47,9 +51,20 @@ export class ChatViews {
     }
     let resume: Checkpoint | undefined;
     let replayThrough = 0;
+    let late: Match[] = [];
+    let retold = false;
     for (const prior of this.#active.values()) {
       if (id !== prior.binding) continue;
-      if (cursor && prior.parkedUntil && prior.parkedUntil > now) resume = prior.resume?.(cursor);
+      if (cursor && prior.parkedUntil && prior.parkedUntil > now) {
+        // The same phone on the same channel: the receipts of its answers still settle them. A card
+        // that may still be offered is told again, from the start, even if its offer was suppressed.
+        const checkpoint = prior.resume?.(cursor);
+        if (checkpoint) {
+          late = prior.late ?? [];
+          if (prior.answerable) retold = true;
+          else resume = checkpoint;
+        }
+      }
       if (resume) replayThrough = prior.receivedThrough ?? 0;
       this.remove(prior.view);
     }
@@ -58,7 +73,9 @@ export class ChatViews {
     const store = this.#store(this.#key, JSON.stringify([id, view.chatViewRef]), resume);
     const feed = new ChatFeed(view.sid, store, replayThrough);
     this.#active.set(view.chatViewRef, { view, binding: id, feed, receivedThrough: replayThrough });
-    if (cursor && !resume) feed.unavailable('gap');
+    if (cursor && !resume && !retold) feed.unavailable('gap');
+    // A valid cursor can also require a full reread. Match only on the original producer.
+    for (const match of late) feed.unproven.add(match);
     return { feed, fresh: true, continued: !!resume };
   }
 
@@ -68,7 +85,9 @@ export class ChatViews {
     current.parkedUntil = now + 30_000;
     current.receivedThrough = Math.max(current.receivedThrough ?? 0, current.feed.store.head.cliSeq);
     current.resume = current.feed.store.checkpoints(now);
+    current.answerable = current.feed.answerable(now);
     current.feed.close();
+    current.late = current.feed.late();
   }
 
   remove(view: ChatView) {

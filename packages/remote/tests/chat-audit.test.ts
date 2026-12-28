@@ -29,7 +29,8 @@ for (const kind of ['sx-input', 'sx-permission'] as const) {
     assert.deepEqual(new Set(rows.map(r => r.phase)), new Set(['intent', 'outcome']));
     for (const row of rows) {
       assert.equal(row.opId, opId);
-      assert.equal(row.byteCount, 42);
+      // The size of an answer would tell its decision or its option: only a message keeps it.
+      assert.equal(row.byteCount, kind === 'sx-input' ? 42 : undefined);
       assert.equal(row.brokerGeneration, '2');
       assert.equal(row.reason, row.phase === 'intent' ? undefined : 'timeout');
       assert.equal(row.inSeq, undefined);

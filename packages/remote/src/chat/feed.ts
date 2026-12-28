@@ -1,29 +1,74 @@
 import { randomBytes } from 'node:crypto';
 import type { Entry, ProjectionStore } from './journal.ts';
 import type { ChatEvent, Fields, SourceEvent } from './projection.ts';
+import type { OfferChange, Peer, Told } from './reservations.ts';
 
 export interface Pending {
   entry: Entry;
+  /** The opaque handle of this view: 24 random bytes of its own, never the native ID. */
   approvalId?: string;
   requestId?: string;
-  epoch?: number;
+  /** The handle this view showed, held back while another view's answer may leave. Never rendered. */
+  held?: string;
+  /** A refusal locked this handle on the page. The current claim still fences it. */
+  used?: boolean;
+  /** Last expiry announced by the workstation, even when the phone's deadline is earlier. */
+  until: number;
+  /** The display deadline of the first card of this display ID: a refresh cannot extend it. */
+  deadline: number;
 }
 
-export class ChatFeed {
+export type Match = (metadata: Fields, producer: string) => Fields | undefined;
+const qualified = 'installed-qualified';
+/** The deadlines of the cards of this feed, kept after a sweep so that a refresh cannot extend one. */
+const DEADLINES = 512;
+
+export class ChatFeed implements Peer {
   readonly store: ProjectionStore;
   readonly sid: string;
   #replayThrough: number;
   readonly #pending = new Map<string, Pending>();
+  /** By turn and display ID, oldest first. */
+  readonly #deadlines = new Map<string, { readonly deadline: number; readonly turn: string }>();
+  #late: Match[] = [];
   #capabilities?: Entry;
+  #peerRevision?: { producer: string; revision: number };
   #fencedEpoch?: number;
   #closed = false;
   #reason = 'connecting';
   #reader?: { wake(): void; close(): void };
   readonly #drains = new Map<number, () => void>();
   controllerEpoch?: () => number | undefined;
-  onDelivery?: (metadata: Fields) => Fields | undefined;
+  /** The write in flight: it holds the next one until its receipt, its timeout or a lost link. */
+  onDelivery?: Match;
   onDisconnect?: () => void;
+  /**
+   * Answers settled without proof. They hold no other write; only the receipt of their own
+   * request can still settle them, while this feed lives or the view that resumes it.
+   */
+  readonly unproven = new Set<Match>();
+  /** Whether a view holds a claim, optionally only one that has reached dispatch. */
+  claimed?: (told: Told, now: number, dispatchedOnly?: boolean) => boolean;
+  /** The request ended on the workstation: resolved, or with its turn. */
+  retired?: (messageId: string, displayId?: string, requestIds?: readonly string[]) => void;
+  /** Tell the other views of this session instance a newer card or capability revision. */
+  told?: (change: OfferChange) => void;
   notice?: ChatEvent;
+  #offerRevision = 0;
+
+  get offerRevision() { return this.#offerRevision; }
+
+  // Coalesce changes without queuing handles. A slow or returning reader gets the current set.
+  #offersChanged() {
+    this.#offerRevision++;
+    queueMicrotask(() => this.#reader?.wake());
+  }
+
+  offers(now: number): ChatEvent {
+    const approvalIds = this.pending(now).flatMap(item => item.approvalId ? [item.approvalId] : []);
+    return { eventType: 'status', streamId: 'view:offers', sequence: 1,
+      data: { state: 'approval_offers', approvalIds } };
+  }
 
   notify(receipt: Fields) {
     this.notice = { eventType: 'status', streamId: 'view:' + randomBytes(12).toString('hex'),
@@ -35,6 +80,8 @@ export class ChatFeed {
     this.#replayThrough = replayThrough;
     this.sid = sid;
     this.store = store;
+    // Read the map itself: the journal asks while it trims, and `pending` trims through it.
+    store.waiting = now => [...this.#pending.values()].filter(item => item.requestId && item.deadline > now).map(item => item.entry);
   }
 
   get closed() { return this.#closed; }
@@ -64,15 +111,15 @@ export class ChatFeed {
     };
   }
 
+  // A handle does not depend on control: a card can be read before control is taken. Only the
+  // current controller can answer, and the answer route checks that at each step.
   pending(now: number): Pending[] {
     const rows = this.store.entries(now);
-    const epoch = this.controllerEpoch?.();
     for (const [id, pending] of this.#pending) {
-      if (this.controllerEpoch && (epoch === undefined || epoch !== pending.epoch || this.needsFreshControl(epoch))) {
-        delete pending.approvalId;
-        delete pending.requestId;
+      if (!rows.includes(pending.entry) || pending.deadline <= now) {
+        if (pending.approvalId) this.#offersChanged();
+        this.#pending.delete(id);
       }
-      if (!rows.includes(pending.entry) || Number(pending.entry.event.data.expiresAt) <= now) this.#pending.delete(id);
     }
     return [...this.#pending.values()];
   }
@@ -103,16 +150,85 @@ export class ChatFeed {
     }
   }
 
+  withdraw(item: Pending) {
+    if (item.approvalId) this.#offersChanged();
+    delete item.requestId;
+    delete item.approvalId;
+    delete item.held;
+    delete item.used;
+  }
+
   invalidate() {
-    for (const pending of this.#pending.values()) {
-      delete pending.requestId;
-      delete pending.approvalId;
+    for (const pending of this.#pending.values()) this.withdraw(pending);
+  }
+
+  #canOffer() {
+    const caps = this.capabilities;
+    const peer = this.#peerRevision;
+    return this.reason === 'live' && caps?.completePermissionContext === qualified &&
+      caps.permissionResponse === qualified && typeof caps.revision === 'number' &&
+      (!peer || peer.producer !== this.store.head.producer || caps.revision >= peer.revision);
+  }
+
+  /**
+   * Another view of this session instance saw the request claimed, replaced, ended or a newer
+   * capability revision. Its own closure may come later or never: withdraw the handle now. A
+   * claim only suppresses the handle, so that a rollback before dispatch can offer it again.
+   */
+  hear(change: OfferChange) {
+    if (this.closed) return;
+    if (change.kind === 'revision') {
+      if (this.store.head.producer && this.store.head.producer !== change.producer) return;
+      if (this.#peerRevision?.producer !== change.producer || change.revision > this.#peerRevision.revision) {
+        this.#peerRevision = change;
+      }
+      const revision = this.capabilities?.revision;
+      if (typeof revision === 'number' && revision < change.revision) this.invalidate();
+      return;
+    }
+    for (const item of this.#pending.values()) {
+      const { streamId, sequence, data } = item.entry.event;
+      if (change.kind === 'claimed') {
+        if (item.requestId !== change.requestId || !item.approvalId) continue;
+        item.held = item.approvalId;
+        delete item.approvalId;
+        this.#offersChanged();
+      } else if (streamId === change.messageId && (change.kind === 'retired'
+        ? change.displayId === undefined || String(data.displayId) === change.displayId
+        : String(data.displayId) === change.displayId && sequence < change.sequence)) this.withdraw(item);
+    }
+  }
+
+  noteUse(approvalId: string, now: number) {
+    const item = this.pending(now).find(item => item.approvalId === approvalId || item.held === approvalId);
+    if (item) item.used = true;
+  }
+
+  #claimOf(item: Pending, now: number, dispatchedOnly?: boolean) {
+    const { streamId, data } = item.entry.event;
+    return this.claimed?.({ messageId: streamId, displayId: String(data.displayId),
+      requestId: item.requestId, expiresAt: item.until }, now, dispatchedOnly);
+  }
+
+  /** Reoffer requests after rollback, reusing handles the site never saw used. */
+  restore(now: number) {
+    if (this.closed || !this.#canOffer()) return;
+    for (const item of this.pending(now)) {
+      const { requestId, approvalId, used, held } = item;
+      if (!requestId || (approvalId && !used) || this.#claimOf(item, now)) continue;
+      item.approvalId = held && !used ? held : randomBytes(24).toString('base64url');
+      delete item.held;
+      delete item.used;
+      this.#offersChanged();
     }
   }
 
   unavailable(reason: string) {
     if (reason === 'gap') this.#fencedEpoch = this.controllerEpoch?.();
     this.onDisconnect?.();
+    // Disconnect converts an in-flight answer to unknown and installs its late matcher.
+    if (reason === 'closed') this.#late = [...this.unproven];
+    this.unproven.clear();
     this.notice = undefined;
     this.drain(Infinity);
     this.#reason = reason;
@@ -124,9 +240,22 @@ export class ChatFeed {
   }
 
   close() {
+    if (this.#closed) return;
     this.#closed = true;
     this.unavailable('closed');
     this.#reader = undefined;
+  }
+
+  /** The answers this feed left without proof when it was cut, once, for the view that resumes it. */
+  late(): Match[] {
+    const late = this.#late;
+    this.#late = [];
+    return late;
+  }
+
+  /** Whether a request may still need an offer, including while another view suppresses it. */
+  answerable(now: number): boolean {
+    return this.pending(now).some(item => item.requestId !== undefined && !this.#claimOf(item, now, true));
   }
 
   receive(source: SourceEvent, now: number) {
@@ -154,6 +283,7 @@ export class ChatFeed {
       if (this.#capabilities && revision !== this.capabilities?.revision) {
         this.#fencedEpoch = this.controllerEpoch?.();
       }
+      if (typeof revision === 'number') this.told?.({ kind: 'revision', producer: source.producer, revision });
       if (revision !== this.capabilities?.revision || event.data.structuredDeltas !== 'installed-qualified' ||
           event.data.permissionResponse !== 'installed-qualified' ||
           event.data.completePermissionContext !== 'installed-qualified') this.invalidate();
@@ -161,21 +291,69 @@ export class ChatFeed {
       this.#reason = event.data.structuredDeltas === 'installed-qualified' ? 'live' : 'unavailable';
     }
     if (state === 'delivery' || (state === 'user_message' && metadata.inputId)) {
-      const match = this.onDelivery?.(state === 'delivery' ? metadata :
-        { disposition: 'applied', inputId: metadata.inputId });
+      let match = this.onDelivery?.(state === 'delivery' ? metadata :
+        { disposition: 'applied', inputId: metadata.inputId }, source.producer);
+      if (!match && state === 'delivery') {
+        for (const late of this.unproven) {
+          if (!(match = late(metadata, source.producer))) continue;
+          if (metadata.disposition !== 'uncertain') this.unproven.delete(late);
+          break;
+        }
+      }
       if (match) {
         this.notice = undefined;
         Object.assign(event.data, match);
       }
     }
-    // The running CLI fixes the choices of each request. The structured v1
-    // profile carries no ordered CLI choice list, so a phone reply could only
-    // shrink or guess it. Track the request read-only and issue no handle; the
-    // owner answers on the workstation (permissions design §1, "all and only").
-    if (state === 'approval_required') this.#pending.set(String(displayId), { entry: row });
-    if (state === 'approval_resolved') this.#pending.delete(String(displayId));
+    if (state === 'approval_required') {
+      // The workstation sends a request ID only for an exact request whose choices it relays
+      // (spec 7.6). The handle of this view needs both bits of a live, qualified snapshot.
+      // Also after a sweep: the first deadline of a display ID stays until its request ends.
+      const id = String(displayId);
+      const place = event.streamId + ' ' + id;
+      const expiresAt = Number(event.data.expiresAt);
+      const kept = this.#deadlines.get(place)?.deadline ?? Infinity;
+      const previous = this.#pending.get(place);
+      const deadline = Math.min(kept, previous?.deadline ?? Infinity, expiresAt);
+      this.#deadlines.delete(place);
+      this.#deadlines.set(place, { deadline, turn: event.streamId });
+      if (this.#deadlines.size > DEADLINES) this.#deadlines.delete(this.#deadlines.keys().next().value!);
+      // Even a replay of this event must show the deadline the site actually enforces.
+      event.data.expiresAt = deadline;
+      const item: Pending = { entry: row, deadline, until: expiresAt };
+      const requestId = typeof metadata.requestId === 'string' ? metadata.requestId : undefined;
+      // A request already answered from a view of this session gets no handle again, and its
+      // answer stays held while it is told open: a page that comes back after a cut, or another
+      // phone, is never offered to answer it twice.
+      const claimed = this.claimed?.({ messageId: event.streamId, displayId: id, requestId, expiresAt }, now);
+      if (requestId !== undefined && this.#canOffer()) {
+        item.requestId = requestId;
+        if (!claimed) item.approvalId = randomBytes(24).toString('base64url');
+      }
+      if (previous) this.withdraw(previous);
+      this.#pending.set(place, item);
+      this.told?.({ kind: 'card', messageId: event.streamId, displayId: id, sequence: event.sequence });
+    }
+    if (state === 'approval_resolved') {
+      const place = event.streamId + ' ' + String(displayId);
+      const resolved = this.#pending.get(place);
+      const ended = resolved?.requestId ? [resolved.requestId] : [];
+      if (resolved) {
+        this.withdraw(resolved);
+        this.#pending.delete(place);
+      }
+      this.#deadlines.delete(place);
+      this.retired?.(event.streamId, String(displayId), ended);
+    }
     if (event.eventType === 'done') {
-      for (const [id, item] of this.#pending) if (item.entry.event.streamId === event.streamId) this.#pending.delete(id);
+      const ended: string[] = [];
+      for (const [id, item] of this.#pending) if (item.entry.event.streamId === event.streamId) {
+        if (item.requestId) ended.push(item.requestId);
+        this.withdraw(item);
+        this.#pending.delete(id);
+      }
+      for (const [id, { turn }] of this.#deadlines) if (turn === event.streamId) this.#deadlines.delete(id);
+      this.retired?.(event.streamId, undefined, ended);
     }
     this.pending(now);
     this.#reader?.wake();

@@ -11,12 +11,22 @@
     "directory": "packages/remote"
   },
   "config": {
-    "chatUiCandidate": "1.4.1",
-    "chatUiSha256": "972bc2a42ecc8e1a056a90c708733574ad4f9384c6782e005d83a9a9d59405c6",
+    "chatUiCandidate": "1.5.0",
+    "chatUiSha256": "069e15a9e0f19208f8d65f965e9b98a20ed9d2ea9ca478ec4194cea72f2a9858",
+    "siteDsSha256": "b975db9c6b7faa2d465c287274712f4f3151fbfe51b0d2fd370a4200408920de",
     "chatServerCandidate": "0.5.1",
     "clusterMeshCandidate": "0.55.6"
   },
   "imports": {
+    "#remote-composition": {
+      "types": "./src/ui/shell/Shell.svelte.d.ts",
+      "browser": "./src/ui/shell/Shell.svelte"
+    },
+    "#remote-shell": {
+      "types": "./src/ui/shell/mount.ts",
+      "browser": "./src/ui/shell/mount.ts",
+      "default": "./dist/shell-test.js"
+    },
     "#chat-server": {
       "types": "./.cm/chat-server.ts",
       "cluster-mesh-sources": "./.cm/chat-server.ts",
@@ -42,6 +52,7 @@
     "build": "tsc --noEmit && node build.mjs",
     "typecheck": "tsc --noEmit",
     "lint": "tsc --noEmit",
+    "pretest": "node build.mjs --test-shell",
     "test": "node --disable-warning=ExperimentalWarning --test --test-concurrency=2 -- 'tests/**/*.test.ts'"
   },
   "dependencies": {
@@ -66,7 +77,7 @@
     "@sentropic/design-system-elements": "0.24.1",
     "@sentropic/design-system-react": "0.38.0",
     "@sentropic/pane-design-system-svelte": "npm:@sentropic/design-system-svelte@0.75.1",
-    "@sentropic/design-system-themes": "0.23.0",
+    "@sentropic/design-system-themes": "0.23.3",
     "@types/node": "22.19.17",
     "@types/pg": "8.23.1",
     "@types/ws": "8.18.2",

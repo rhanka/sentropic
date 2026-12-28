@@ -22,6 +22,22 @@
   let open = $state(false);
   let expanded = $state(true);
 
+  let menu: ReturnType<typeof BarControl>;
+  let account: HTMLDivElement;
+  export function close(restore = true) {
+    if (!open) return false;
+    open = false;
+    if (restore) menu.restoreAccount(false);
+    return true;
+  }
+  export function restoreAccount(reopen: boolean) {
+    menu.restoreAccount(false);
+    if (reopen) {
+      expanded = open = true;
+      void tick().then(() => tick()).then(() => account?.querySelector<HTMLButtonElement>('.action')?.focus());
+    }
+  }
+
   async function run(action: () => void) {
     open = false;
     // Allow Drawer to restore focus before the next dialog captures its opener.
@@ -31,7 +47,7 @@
   }
 </script>
 
-<BarControl service={{ label: 'Menu', icon: Menu, size: 20, expanded: open,
+<BarControl bind:this={menu} service={{ label: 'Menu', icon: Menu, size: 20, expanded: open,
   popup: 'dialog', onclick: () => { open = true; } }} />
 <Drawer bind:open title={menuTitle} {closeLabel} aria-describedby={accountName ? accountId : undefined}>
   <div class="drawer">
@@ -65,7 +81,7 @@
     {/each}
   </div>
   {#snippet footer()}
-    <div class="account">
+    <div class="account" bind:this={account}>
       {#if accountName}
         <button type="button" aria-label={accountLabel} aria-expanded={expanded} onclick={() => { expanded = !expanded; }}>
           <span class="initials" aria-hidden="true">{initials}</span>
@@ -78,7 +94,7 @@
       {/if}
       {#if !accountName || expanded}
         {#each accountItems as item}
-          <button type="button" class="action" disabled={item.disabled} onclick={() => run(item.onclick)}>
+          <button type="button" class="action" aria-busy={item.busy} disabled={item.disabled} onclick={() => run(item.onclick)}>
             {#if typeof item.icon === 'function'}<span aria-hidden="true"><item.icon size={16} /></span>{/if}
             {item.label}
           </button>

@@ -11,7 +11,7 @@ export function enrollmentPage(root: HTMLElement, ceremonyRef: string, send: typ
   const { signal } = controller;
   const el = <K extends keyof HTMLElementTagNameMap>(tag: K, className: string) =>
     Object.assign(doc.createElement(tag), { className });
-  const panel = el('main', 'st-empty-state');
+  const panel = el('main', 'st-empty-state remote-enrollment');
   const card = el('section', 'st-empty-state__content st-card');
   const title = el('h1', 'st-empty-state__title');
   const prompt = el('form', 'st-field');
