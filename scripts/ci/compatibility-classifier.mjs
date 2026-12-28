@@ -25,7 +25,7 @@ const isPlainObject = (v) => v !== null && typeof v === 'object' && !Array.isArr
 const DOC = /^(?:README|CHANGELOG)(?:\.(?:md|txt|rst))?$/i;
 
 // Only the Remote package owns `deploy/k8s/` manifests here: its validation
-// (validate-remote) renders them and runs the migration Job on PostgreSQL. No
+// (Remote source suites) renders them and runs the migration Job on PostgreSQL. No
 // other package has that proof, so its manifests stay unknown.
 const SUPPORT_REST = (rest, slug) => rest === 'Makefile'
   || rest === 'equivalence.json'
