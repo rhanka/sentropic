@@ -211,7 +211,7 @@ describe('memory-binding-v2 declarations and qualification', () => {
         canonicalManifest: string; canonicalManifestSha256: string; manifest: Record<string, unknown> };
     };
     expect(file.metamodelContract.contractVersion).toBe('memory-binding-v2');
-    expect(file.metamodelContract.domain).toBe('graphify-memory/l3a-module-descriptor/v1');
+    expect(file.metamodelContract.domain).toBe('engram-memory/l3a-module-descriptor/v1');
     expect(file.metamodelContract.manifest).toEqual(memoryMetamodelContractManifest());
     expect(file.metamodelContract.canonicalManifest).toBe(canonicalizeMemoryJcs(memoryMetamodelContractManifest()));
     expect(createHash('sha256').update(file.metamodelContract.canonicalManifest).digest('hex'))
