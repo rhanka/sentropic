@@ -385,3 +385,106 @@ function composerActivity(frame: ScreenFrame): Extract<Block, 'busy' | 'queued'>
   return paneHasBlockingActivity(chrome) ? 'busy' : null;
 }
 
+function screenBlock(shot: ClaudeObservation): Block | Off | null {
+  if (!completeClaudeFrame(shot.frame, shot.latestSeq)) return 'no-guard';
+  if (shot.frame.cols < 80) return 'layout';
+  const panel = parsePanel(shot.frame);
+  if (panel?.kind === 'composer') return composerActivity(shot.frame) ?? (panel.text ? 'draft' : null);
+  const rows = activeRows(shot.frame);
+  const last = rows.map(row => plainRow(row) !== '').lastIndexOf(true);
+  const screen = rows.slice(Math.max(0, last - 15), last + 1).map(plainRow).join('\n');
+  if (queuedMessages.test(screen)) return 'queued';
+  if (detectCliQuestion(screen, 'claude') || detectHostModal(screen, 'claude')) return 'card';
+  if (paneHasBlockingActivity(screen)) return 'busy';
+  const { x, y } = shot.frame.cursor;
+  const editor = plainRow(rows[y] ?? '');
+  if ((/^❯[  ].+/.test(editor) || editor === '❯' && x > 2) &&
+      [y - 1, y + 1].every(index => /^─+$/.test(plainRow(rows[index] ?? '')))) return 'draft';
+  return 'layout';
+}
+
+/** Watch-local state. The lease keeps order IDs, while the watch owns readings and proof. */
+export class ClaudeChange {
+  #last?: string;
+  #reading?: Reading;
+  #sample?: { seq: number; human: number | null; first: number };
+  #evidence?: Exclude<Awaited<ReturnType<typeof qualify>>, string>;
+  #active?: symbol;
+  #publication?: ClaudeObservation;
+  proof?: PickerProof;
+  constructor(readonly binding: ChangeBinding) {}
+
+  get active() { return this.#active !== undefined; }
+  invalidate() { this.#reading = this.#sample = this.#publication = undefined; }
+
+  async #send(state: ClaudeState, force = false) {
+    if (!this.binding.current()) return false;
+    const key = JSON.stringify(state);
+    if (!force && key === this.#last) return true;
+    const sent = await this.binding.send({ kind: 'state', value: state });
+    if (sent) this.#last = key;
+    return sent;
+  }
+
+  async #check(cleanup = false, alive = () => true): Promise<Block | Off | null> {
+    const { source, root, env } = this.binding;
+    const fresh = await this.binding.lookup();
+    if (!alive()) return 'unsafe-screen';
+    if (!fresh || !sameClaudeSource(fresh, source)) return 'layout';
+    if (fresh.waitingFor || fresh.status === 'waiting') return 'card';
+    if (!cleanup && fresh.status !== 'idle') return 'busy';
+    const state = cleanup && !this.binding.current() ? null : await this.binding.check(cleanup);
+    if (state) return state;
+    if (!root) return 'layout';
+    const evidence = await qualify(root.pid, root.start, source, { env }, this.#evidence);
+    if (!alive()) return 'unsafe-screen';
+    if (typeof evidence === 'string') {
+      if (!this.#active) this.#evidence = undefined;
+      return evidence === 'stale' ? 'layout' : evidence;
+    }
+    this.#evidence = evidence;
+    return evidence.allowed.length ? null : 'denied';
+  }
+
+  async #measure(alive = () => true): Promise<ClaudeState> {
+    const { port } = this.binding;
+    const shot = await port.observe().catch(() => null);
+    if (!alive() || !shot) return vacant('busy', 'unsafe-screen');
+    if (shot === 'no-guard') return vacant('unavailable', 'no-guard');
+    const now = port.now();
+    if (now === null) return vacant('unavailable', 'no-guard');
+    const human = shot.lastHumanActivityAt;
+    if (human !== null && (!Number.isSafeInteger(human) || shot.wallNow - human < 15_000)) return vacant('busy', 'recent-human');
+    const seq = shot.latestSeq;
+    if (this.#sample?.seq !== seq || this.#sample.human !== human) this.#sample = { seq, human, first: now };
+    if (this.#reading && (this.#reading.seq !== seq || this.#reading.human !== human ||
+        now >= this.#reading.state.expiresAtMs!)) this.#reading = undefined;
+    const block = screenBlock(shot);
+    if (block === 'no-guard') return vacant('busy', 'unsafe-screen');
+    if (block) return vacant(block === 'layout' ? 'unavailable' : 'busy', block);
+    if (!this.#reading && now - this.#sample.first < 500) return vacant('busy', 'unsafe-screen');
+    const eligibility = await this.#check(false, alive);
+    if (eligibility) return vacant(claudeOff.some(reason => reason === eligibility) ?
+      'unavailable' : 'busy', eligibility);
+    const current = await port.observe().catch(() => null);
+    if (!alive()) return vacant('busy', 'unsafe-screen');
+    if (current === 'no-guard') {
+      this.invalidate();
+      return vacant('unavailable', 'no-guard');
+    }
+    if (!current || current.latestSeq !== seq || current.lastHumanActivityAt !== human || screenBlock(current)) {
+      this.invalidate();
+      return vacant('busy', 'unsafe-screen');
+    }
+    this.#publication = current;
+    return this.#reading?.state ?? vacant('inspect');
+  }
+
+  async query(force = false) {
+    if (!this.binding.current() || this.#active) return;
+    const state = await this.#measure(() => !this.#active && this.binding.current());
+    if (this.#active || !this.binding.current()) return;
+    if (state.availability !== 'ready') this.#reading = undefined;
+    await this.#send(state, force);
+  }
+
