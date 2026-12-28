@@ -1,0 +1,10 @@
+<!doctype html><head><title>Interactive board</title>
+<script>
+  for (const name of ['pointerdown','pointermove','pointerup','click','touchstart','touchend','keydown']) {
+    window.addEventListener(name, event => {
+      event.preventDefault()
+      event.stopImmediatePropagation()
+    }, { capture: true, passive: false })
+  }
+</script></head>
+<h1>Interactive board</h1><p>Morning observations</p>
