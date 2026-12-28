@@ -114,5 +114,5 @@ export function controls(parent: HTMLElement, commands: Commands, agent: () => s
       stopLabel: t(doc, said), placeholder: input.placeholder, inputAriaLabel: input.placeholder, error: hint.textContent || undefined });
   }
 
-  return { render, focus() { input.focus(); } };
+  return { render, picker: undefined, focus() { input.focus(); } };
 }

@@ -1,4 +1,5 @@
 import type { Draft } from './drafts.ts';
+import type { ClaudeFeed } from './claude-picker/contract.ts';
 import type { Locale } from '../i18n/text.ts';
 import type { Questions, openTerminal } from '../terminal/view.ts';
 
@@ -29,6 +30,7 @@ export interface ConversationHandle {
  * Keep the draft and terminal by reference. Locale changes do not replace the component.
  */
 export interface ConversationProps {
+  readonly claude?: ClaudeFeed;
   readonly terminal: ReturnType<typeof openTerminal>;
   readonly sid: string;
   readonly fetcher: typeof fetch;

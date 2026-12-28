@@ -1,11 +1,13 @@
 import type { ConversationProps } from './contract.ts';
 import type { Commands } from './commands.ts';
+import type { Screen } from './claude-picker/index.ts';
 import type { ThreadSurface } from './thread.ts';
 
 type Terminal = ConversationProps['terminal'];
 interface Surface {
   thread: ThreadSurface;
   composer(parent: HTMLElement, commands: Commands): {
+    picker(screen?: Screen): void;
     focus(): void;
     render(closed: boolean, hasStatus: boolean, live: boolean): void;
   };

@@ -1,10 +1,12 @@
 import { setText } from '../i18n/text.ts';
 import type { Questions, openTerminal } from '../terminal/view.ts';
 import { sessionAnswers } from './answers.ts';
+import type { ClaudeFeed } from './claude-picker/contract.ts';
+import { claudePicker } from './claude-picker/index.ts';
 import { commands } from './commands.ts';
 import { controls } from './controls.ts';
 import type { Draft } from './drafts.ts';
-import { conversationFeed } from './feed.ts';
+import { conversationFeed, type ConversationFeed } from './feed.ts';
 import type { Message, Permission } from './model.ts';
 import type { FeedState, Fields } from './reader.ts';
 import { threadView } from './thread.ts';
@@ -13,6 +15,7 @@ import { threadView } from './thread.ts';
 const DISCOVERY_MS = 5000;
 
 interface Options {
+  readonly claude?: ClaudeFeed;
   readonly terminal: ReturnType<typeof openTerminal>;
   readonly sid: string;
   readonly fetcher: typeof fetch;
@@ -33,7 +36,7 @@ const waitingIn = (message?: Message) =>
 const requestsOf = (message?: Message) => waitingIn(message).filter(block => block.expiresAt > Date.now());
 
 /** The conversation of the open session, and the field to answer. A cut takes nothing off the screen. */
-export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft, agent, waiting, panes }: Options) {
+export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft, agent, waiting, panes, claude }: Options) {
   const doc = parent.ownerDocument;
   const win = doc.defaultView!;
   const banner = Object.assign(doc.createElement('p'), { slot: 'status' });
@@ -50,7 +53,7 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
 
   // Many events of one moment make one drawing.
   const changed = () => { if (!disposed) frame ||= win.requestAnimationFrame(draw); };
-  const feed = conversationFeed({ sid, fetcher, changed, receipt: heard });
+  const feed: ConversationFeed & { claude?: ClaudeFeed } = conversationFeed({ sid, fetcher, changed, receipt: heard });
   /** The requests that wait. Of what was asked before a cut, nobody knows whether it still does. */
   const asking = (messages: readonly Message[]) => stateNow(!messages.length) === 'live' && !feed.reading ? requestsOf(current(messages.at(-1))) : [];
   const given = sessionAnswers(sid, fetcher, terminal, () => ({
@@ -64,6 +67,24 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
     return { state, capabilities: feed.capabilities, requests: requestsOf(turn).length, waiting: waiting(), turn };
   }, draw, () => log.latest());
   const panel = controls(parent, actions, agent);
+  // A picker reading only updates the composer. It never advances or redraws the conversation.
+  const source = claude ?? feed.claude;
+  const picker = source && panel.picker ? claudePicker({
+    source, sid, fetcher, terminal, render: panel.picker,
+    context() {
+      const state = terminal.snapshot();
+      return {
+        capRevision: feed.capabilities?.revision,
+        blocked: disposed || doc.hidden || !!parent.closest('[hidden]') || state.refused ||
+          (!state.writable && !state.canAcquire) || feed.state !== 'live' || feed.reading || feed.coming ||
+          waiting() || !!current(feed.last) || actions.stopping || actions.outcome === 'pending',
+      };
+    },
+  }) : undefined;
+  if (picker) {
+    win.addEventListener('pageshow', picker.refresh);
+    doc.addEventListener('visibilitychange', picker.refresh);
+  }
 
   /** What waits for the person when this message is the last one: its requests, or without them the word of the list. */
   function asked(last?: Message): readonly string[] {
@@ -124,6 +145,7 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
     // The composer reads the catalogue's pending count through waiting().
     panes(available, requests.length);
     panel.render(state === 'closed', !messages.length && banner.textContent !== '', state === 'live');
+    picker?.refresh();
     clearTimeout(expiry);
     const next = Math.min(...requests.map(({ expiresAt }) => expiresAt));
     if (Number.isFinite(next)) expiry = setTimeout(draw, Math.min(next - now, 2 ** 31 - 1));
@@ -162,6 +184,11 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
     dispose() {
       disposed = true;
       unsubscribe();
+      if (picker) {
+        win.removeEventListener('pageshow', picker.refresh);
+        doc.removeEventListener('visibilitychange', picker.refresh);
+        picker.dispose();
+      }
       feed.dispose();
       win.cancelAnimationFrame(frame);
       clearTimeout(discovery);

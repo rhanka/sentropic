@@ -6,6 +6,7 @@
   import type { ChatMessage, ThreadProperties } from '../ds/contract.ts';
   import { messages } from '../i18n/messages.ts';
   import type { Commands } from './commands.ts';
+  import type { Screen } from './claude-picker/index.ts';
   import type { ConversationProps } from './contract.ts';
   import { controlState, type ControlState } from './controls.ts';
   import { scrollSurface } from './scroll.ts';
@@ -24,6 +25,7 @@
   let actions = $state.raw<Commands>();
   let refresh = $state.raw<() => void>();
   let controls = $state.raw<ControlState>();
+  let picker = $state.raw<Screen>();
   let info = $state.raw<ReturnType<NonNullable<ConversationProps['metadata']>>>();
   let thread = $state.raw<ThreadProperties>();
   let jump = $state(false);
@@ -56,6 +58,7 @@
         actions = commands;
         return {
           focus: () => composer?.focus(),
+          picker(next) { picker = next; },
           render(closed, hasStatus, live) {
             const metadata = props.metadata?.();
             const state = props.terminal.snapshot();
@@ -110,7 +113,7 @@
     </button>
   {/if}
   {#if controls && actions && refresh && (!unavailable || controls.draft)}
-    <Composer bind:this={composer} state={controls} commands={actions} {refresh} {height} {info} locale={props.locale}/>
+    <Composer bind:this={composer} state={controls} commands={actions} {refresh} {height} {info} {picker} locale={props.locale}/>
   {/if}
 </div>
 
