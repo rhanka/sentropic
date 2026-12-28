@@ -41,11 +41,11 @@
 - [x] **Lot 0 — Baseline**
   - [x] Read rules, README, TODO, PLAN, enrollment and egress specs. Verify branch, isolated ports and registry versions via harness and Make.
   - [x] Check Muse, Cloud Code and Vibe. Vibe uses Mistral enrollment and direct MistralRuntimeClient.
-- [ ] **Lot 1 — Enrollment**
+- [x] **Lot 1 — Enrollment**
   - [x] Delegate browser login and renewable credential custody to ant with bounded execution and private output.
   - [x] Bind the selected workspace and owner to an isolated profile with encrypted persistence.
   - [x] Expose library enrollment and the CLI with a redacted receipt.
-  - [ ] Cover enrollment and refusals in `tests/node/enroll-cli-claude-code.test.ts`. Retain `tests/enrollment/claude-code.test.ts` and `tests/service/local-account-transport-service-claude.test.ts`.
+  - [x] Cover enrollment and refusals in `tests/node/enroll-cli-claude-code.test.ts`. Retain `tests/enrollment/claude-code.test.ts` and `tests/service/local-account-transport-service-claude.test.ts`.
 - [ ] **Lot 2 — Direct SDK**
   - [ ] Project validated Claude access and canonical requests onto the Messages API.
   - [ ] Support generation and streaming, tools, cancellation, usage and safe errors without a subprocess.

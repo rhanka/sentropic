@@ -91,8 +91,8 @@ export const runList = async (
     if (isTombstoneBlocking(accountId, removedRaw, account.ownerScopeRef, record.removalBarrierRef)) continue;
     const ownerScopeRef = durableOwner(ownerRaw, accountId) ?? cleanString(account.ownerScopeRef);
     const metadata = isPlainObject(account.metadata) ? account.metadata : {};
-    if (consoleOnly) {
-      if (providerId === 'claude-console' && durableOwner(ownerRaw, accountId) === args.ownerScope
+    if (consoleOnly || providerId === 'claude-console') {
+      if (consoleOnly && providerId === 'claude-console' && durableOwner(ownerRaw, accountId) === args.ownerScope
         && account.ownerScopeRef === args.ownerScope && (!args.workspaceId || args.workspaceId === metadata.workspaceId)) {
         writers.out(JSON.stringify({ accountId }));
       }

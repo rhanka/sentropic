@@ -134,10 +134,13 @@ export const parseArgs = (argv: string[]): ParsedArgs => {
     const allowed = new Set(['provider', 'keyring-dir', 'keyring-key-env', 'owner-scope', 'workspace-id']);
     if (command !== 'list') allowed.add('accept-workspace-billing');
     if (command === 'probe') { allowed.add('account'); allowed.add('model'); allowed.add('effort'); }
-    for (const arg of rest) {
-      if (arg.startsWith('--') && !allowed.delete(arg.slice(2).split('=')[0])) {
+    for (let i = 0; i < rest.length; i++) {
+      const arg = rest[i];
+      const name = arg.slice(2).split('=')[0];
+      if (!arg.startsWith('--') || !allowed.delete(name)) {
         throw new Error('invalid or repeated Claude Console option');
       }
+      if (!BOOLEAN_FLAGS.has(name) && !arg.includes('=')) i++;
     }
   }
   const defaultModel = provider === 'cloud-code' ? 'gemini-4-hydrogen' : 'muse-wonder-1.0';
