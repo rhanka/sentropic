@@ -2131,6 +2131,7 @@ export async function handleRemoteOffAsync(
       ...(session !== undefined ? { session } : {})
     });
     if (!result.ok && result.reason !== "deny-unconfirmed") return { error: result.message };
+    if (result.ok && result.stoppedAll) return { ...result };
     const sid = result.ok ? result.sessionId ?? session : session;
     if (sid === undefined || sid.length === 0) return { ...result };
     const reached = await reachDetachedRunnerOff({ ...address, sid });

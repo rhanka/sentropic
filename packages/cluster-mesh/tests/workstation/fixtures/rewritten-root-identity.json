@@ -1,0 +1,166 @@
+{
+  "rule": {
+    "command": [
+      "git",
+      "-c",
+      "trailer.separators=:",
+      "log",
+      "--encoding=UTF-8",
+      "--no-show-signature",
+      "--no-color",
+      "--max-parents=0",
+      "--format=%H %(trailers:key=Rewritten-From,valueonly,separator=%x2C)",
+      "HEAD"
+    ],
+    "format": "%H %(trailers:key=Rewritten-From,valueonly,separator=%x2C)",
+    "identity": "ws: + sha256hex(effectiveRootCommitIds sorted, deduped, joined with \",\" + \"\\n\" + worktreeName)",
+    "replacement": "exactly one Rewritten-From value of 40 or 64 lowercase hex digits replaces the commit own id; anything else, an extra empty value included, keeps the own id; replace first, then dedupe, sort, join"
+  },
+  "scenarios": {
+    "no-line": {
+      "rawLogOutput": "3c6b8973f8b77e01f9575663875a7329aa17fc26 \n",
+      "effectiveRoots": [
+        "3c6b8973f8b77e01f9575663875a7329aa17fc26"
+      ],
+      "worktreeName": "",
+      "expectedWorkspaceId": "ws:8547026f3b10faa514e1ebc57a4a30ddf0eaaafd1265f7e5026bb1e1b695189e"
+    },
+    "one-rewritten-root": {
+      "rawLogOutput": "7c6731fc3b1be0d673e535fe1d22ffb0bb5edc6c 3c6b8973f8b77e01f9575663875a7329aa17fc26\n",
+      "effectiveRoots": [
+        "3c6b8973f8b77e01f9575663875a7329aa17fc26"
+      ],
+      "worktreeName": "",
+      "expectedWorkspaceId": "ws:8547026f3b10faa514e1ebc57a4a30ddf0eaaafd1265f7e5026bb1e1b695189e",
+      "rewrittenFrom": "3c6b8973f8b77e01f9575663875a7329aa17fc26",
+      "ownRootCommit": "7c6731fc3b1be0d673e535fe1d22ffb0bb5edc6c"
+    },
+    "two-roots-one-rewritten": {
+      "rawLogOutput": "bac7b82546e53c40d461028fabd6eac74dcf08ec \n03be0a507957f2e34e7d6d71069a0e218ebe247d bb824d7b8dd334279e35d0f34c7599b607ebf276\n",
+      "effectiveRoots": [
+        "bac7b82546e53c40d461028fabd6eac74dcf08ec",
+        "bb824d7b8dd334279e35d0f34c7599b607ebf276"
+      ],
+      "worktreeName": "",
+      "expectedWorkspaceId": "ws:717115cf0202c32e92b7761143bd483de9a0edc087607a2630f15e7499611661",
+      "rewrittenFrom": "bb824d7b8dd334279e35d0f34c7599b607ebf276"
+    },
+    "body-not-trailer": {
+      "rawLogOutput": "709118487852b42afb4b9c118b42f836e2822970 \n",
+      "effectiveRoots": [
+        "709118487852b42afb4b9c118b42f836e2822970"
+      ],
+      "worktreeName": "",
+      "expectedWorkspaceId": "ws:c35e5754369d15d48cc760cc7bb0786fe7830fbbf9a4fd24174275da4097c61a",
+      "bodyLineValue": "3c6b8973f8b77e01f9575663875a7329aa17fc26"
+    },
+    "two-trailer-lines": {
+      "rawLogOutput": "aaedead08bf61fdf62106d202fde954bd95b4c2a 3c6b8973f8b77e01f9575663875a7329aa17fc26,2222222222222222222222222222222222222222\n",
+      "effectiveRoots": [
+        "aaedead08bf61fdf62106d202fde954bd95b4c2a"
+      ],
+      "worktreeName": "",
+      "expectedWorkspaceId": "ws:11e001b4b0cda7a320e5347a426dd9416aa4e6371cf23430ae925f3075cf55d9",
+      "trailerValues": [
+        "3c6b8973f8b77e01f9575663875a7329aa17fc26",
+        "2222222222222222222222222222222222222222"
+      ]
+    },
+    "wrong-form": {
+      "rawLogOutput": "a23ded091954cf17087b152a669412b4c48a7043 not-a-commit-id\n",
+      "effectiveRoots": [
+        "a23ded091954cf17087b152a669412b4c48a7043"
+      ],
+      "worktreeName": "",
+      "expectedWorkspaceId": "ws:56b1f179f39e69d4aa8e1dbe740752b5b240751a3b3025834d94c6a9af223edc"
+    },
+    "uppercase": {
+      "rawLogOutput": "45533a4564758aa9f38293f4e3a0df703b642461 3C6B8973F8B77E01F9575663875A7329AA17FC26\n",
+      "effectiveRoots": [
+        "45533a4564758aa9f38293f4e3a0df703b642461"
+      ],
+      "worktreeName": "",
+      "expectedWorkspaceId": "ws:4852f38e1f6513716f1aeae0b5fa9e712914a61a5377048e73915493a7546b06",
+      "uppercaseValue": "3C6B8973F8B77E01F9575663875A7329AA17FC26"
+    },
+    "shallow-boundary": {
+      "rawLogOutput": "9cedd78fb72d109329327ec8e55177c478d7063c 7384cfc8cb5b495a6ccd9bd4f836a5f0c412d06d\n",
+      "effectiveRoots": [
+        "7384cfc8cb5b495a6ccd9bd4f836a5f0c412d06d"
+      ],
+      "worktreeName": "",
+      "expectedWorkspaceId": "ws:44e14821094d750c4c1b0e20693b2edf6fb4d4509045c89d4b1a51feb38458cd",
+      "rewrittenFrom": "7384cfc8cb5b495a6ccd9bd4f836a5f0c412d06d",
+      "boundaryCommit": "9cedd78fb72d109329327ec8e55177c478d7063c"
+    },
+    "linked-worktree": {
+      "rawLogOutput": "7c6731fc3b1be0d673e535fe1d22ffb0bb5edc6c 3c6b8973f8b77e01f9575663875a7329aa17fc26\n",
+      "effectiveRoots": [
+        "3c6b8973f8b77e01f9575663875a7329aa17fc26"
+      ],
+      "worktreeName": "linked-wt",
+      "expectedWorkspaceId": "ws:b70c2dcaf6db3065c826c22dee747d7c80a4792a962e9f126c2d7e5a4a92911f",
+      "rewrittenFrom": "3c6b8973f8b77e01f9575663875a7329aa17fc26"
+    },
+    "sha256-root-no-trailer": {
+      "rawLogOutput": "022cdea3b584e43a236611d586495dbe68f875680c0d6891f60c70b0550fd542 \n",
+      "effectiveRoots": [
+        "022cdea3b584e43a236611d586495dbe68f875680c0d6891f60c70b0550fd542"
+      ],
+      "worktreeName": "",
+      "expectedWorkspaceId": "ws:d597284024d8f5e7d8566541c7974867c5d7722c91f68c9fa8fb7ea29a4a2673"
+    },
+    "sha256-root-rewritten": {
+      "rawLogOutput": "a9b31a418c0fe7153f470d5211e363a18e222031bf9dd0eb6e817a9aeed265a1 022cdea3b584e43a236611d586495dbe68f875680c0d6891f60c70b0550fd542\n",
+      "effectiveRoots": [
+        "022cdea3b584e43a236611d586495dbe68f875680c0d6891f60c70b0550fd542"
+      ],
+      "worktreeName": "",
+      "expectedWorkspaceId": "ws:d597284024d8f5e7d8566541c7974867c5d7722c91f68c9fa8fb7ea29a4a2673",
+      "rewrittenFrom": "022cdea3b584e43a236611d586495dbe68f875680c0d6891f60c70b0550fd542",
+      "ownRootCommit": "a9b31a418c0fe7153f470d5211e363a18e222031bf9dd0eb6e817a9aeed265a1"
+    },
+    "trailer-separators-config": {
+      "rawLogOutput": "7c6731fc3b1be0d673e535fe1d22ffb0bb5edc6c 3c6b8973f8b77e01f9575663875a7329aa17fc26\n",
+      "effectiveRoots": [
+        "3c6b8973f8b77e01f9575663875a7329aa17fc26"
+      ],
+      "worktreeName": "",
+      "expectedWorkspaceId": "ws:8547026f3b10faa514e1ebc57a4a30ddf0eaaafd1265f7e5026bb1e1b695189e",
+      "rewrittenFrom": "3c6b8973f8b77e01f9575663875a7329aa17fc26",
+      "ownRootCommit": "7c6731fc3b1be0d673e535fe1d22ffb0bb5edc6c"
+    },
+    "show-signature-config": {
+      "rawLogOutput": "7c6731fc3b1be0d673e535fe1d22ffb0bb5edc6c 3c6b8973f8b77e01f9575663875a7329aa17fc26\n",
+      "effectiveRoots": [
+        "3c6b8973f8b77e01f9575663875a7329aa17fc26"
+      ],
+      "worktreeName": "",
+      "expectedWorkspaceId": "ws:8547026f3b10faa514e1ebc57a4a30ddf0eaaafd1265f7e5026bb1e1b695189e",
+      "rewrittenFrom": "3c6b8973f8b77e01f9575663875a7329aa17fc26",
+      "rawWithoutNoShowSignature": "7c6731fc3b1be0d673e535fe1d22ffb0bb5edc6c 3c6b8973f8b77e01f9575663875a7329aa17fc26\n"
+    },
+    "one-valid-one-empty": {
+      "rawLogOutput": "9e6a01207905aefb002ab708c2d0c8b8d1f46886 3c6b8973f8b77e01f9575663875a7329aa17fc26,\n",
+      "effectiveRoots": [
+        "9e6a01207905aefb002ab708c2d0c8b8d1f46886"
+      ],
+      "worktreeName": "",
+      "expectedWorkspaceId": "ws:f74058a6ecfd9715012c3af80859aa6c0bd02e61b3c6b80e3a158e685645bbc5",
+      "trailerValues": [
+        "3c6b8973f8b77e01f9575663875a7329aa17fc26",
+        ""
+      ]
+    },
+    "utf16-log-output-config": {
+      "rawLogOutput": "7c6731fc3b1be0d673e535fe1d22ffb0bb5edc6c 3c6b8973f8b77e01f9575663875a7329aa17fc26\n",
+      "effectiveRoots": [
+        "3c6b8973f8b77e01f9575663875a7329aa17fc26"
+      ],
+      "worktreeName": "",
+      "expectedWorkspaceId": "ws:8547026f3b10faa514e1ebc57a4a30ddf0eaaafd1265f7e5026bb1e1b695189e",
+      "rewrittenFrom": "3c6b8973f8b77e01f9575663875a7329aa17fc26",
+      "ownRootCommit": "7c6731fc3b1be0d673e535fe1d22ffb0bb5edc6c"
+    }
+  }
+}

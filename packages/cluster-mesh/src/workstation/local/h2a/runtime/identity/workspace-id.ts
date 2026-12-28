@@ -14,9 +14,17 @@
  * DERIVATION (pinned with track):
  *   workspaceId = "ws:" + sha256hex( rootCommitSHA + "\n" + worktreeRelPath )
  *
- *   rootCommitSHA : all root commits from `git rev-list --max-parents=0 HEAD`,
+ *   rootCommitSHA : all root commits from the pinned `git log` rule in
+ *                   enrolment-client/durable-workspace-id.ts (`--max-parents=0`
+ *                   with the `Rewritten-From:` trailer field), parsed by the
+ *                   shared `parseRootCommits`: exactly one trailer value of 40
+ *                   or 64 lowercase hex digits stands in for the rewritten root's own
+ *                   id (or for a shallow clone's boundary commit), then deduped,
  *                   sorted ascending, joined with ",". Invariant across
- *                   clones / paths / machines.
+ *                   clones / paths / machines, and across history rewrites.
+ *                   The cache stamp needs no trailer term: the trailer lives in
+ *                   the commit message, so any rewrite changes the HEAD sha the
+ *                   stamp already covers.
  *
  *   worktreeRelPath: "" for the main worktree; the worktree NAME (basename of
  *                   the .git/worktrees/<name> dir) for a linked worktree.
@@ -29,6 +37,7 @@ import { readFileSync, realpathSync, statSync } from "node:fs";
 import { hostname } from "node:os";
 import { basename, dirname, join, resolve as resolvePath } from "node:path";
 import { deriveWorkspaceId } from "../../identity.js";
+import { parseRootCommits, ROOT_COMMITS_LOG_ARGS } from "../../../../enrolment-client/durable-workspace-id.js";
 export { resolveLocalRepoBinding, type LocalRepoBinding } from "../onboarding-core.js";
 
 function readMachineId(): string {
@@ -184,7 +193,7 @@ function durableCacheSet(key: string, resolvedCwd: string, id: string, before: s
   while (durableWorkspaceCache.size > DURABLE_WORKSPACE_CACHE_MAX) durableWorkspaceCache.delete(durableWorkspaceCache.keys().next().value as string);
 }
 
-function rootCommitSha(raw: string): string | undefined { const lines = raw.trim().split(/\r?\n/).filter(Boolean).sort(); return lines.length > 0 ? lines.join(",") : undefined; }
+function rootCommitSha(raw: string): string | undefined { const parsed = parseRootCommits(raw); return parsed || undefined; }
 
 function worktreeRelPath(resolvedCwd: string, gitDir: string, gitCommonDir: string): string {
   const resolveOne = (raw: string): string => { const value = raw.trim(); try { return realpathSync(value.startsWith("/") || /^[A-Za-z]:[\\/]/.test(value) ? value : `${resolvedCwd}/${value}`); } catch { return value; } };
@@ -224,16 +233,13 @@ export function durableWorkspaceId(cwd: string): string | undefined {
   try {
     const raw = execFileSync(
       "git",
-      ["-C", resolvedCwd, "rev-list", "--max-parents=0", "HEAD"],
+      ["-C", resolvedCwd, ...ROOT_COMMITS_LOG_ARGS],
       spawnOpts
-    )
-      .toString("utf8")
-      .trim();
-    if (!raw) return undefined;
-    // Sort ascending so multiple root commits (shallow octopus merges) are
-    // deterministic regardless of the output order.
-    const lines = raw.split(/\r?\n/).filter(Boolean).sort();
-    rootCommitSHA = lines.join(",");
+    ).toString("utf8");
+    // Replace rewritten roots first, then dedupe/sort/join (see parseRootCommits),
+    // so multiple roots stay deterministic regardless of the output order.
+    rootCommitSHA = parseRootCommits(raw);
+    if (!rootCommitSHA) return undefined;
   } catch {
     return undefined;
   }
@@ -331,7 +337,7 @@ export async function durableWorkspaceIdAsync(cwd: string, options?: { timeoutMs
   const deadline = Date.now() + timeoutMs, remaining = (): number => Math.max(1, deadline - Date.now());
   const task = (async (): Promise<string | undefined> => {
     try {
-      const root = rootCommitSha(await execGitAsync(resolvedCwd, ["-C", resolvedCwd, "rev-list", "--max-parents=0", "HEAD"], remaining()));
+      const root = rootCommitSha(await execGitAsync(resolvedCwd, ["-C", resolvedCwd, ...ROOT_COMMITS_LOG_ARGS], remaining()));
       if (!root) return undefined;
       const dirs = (await execGitAsync(resolvedCwd, ["-C", resolvedCwd, "rev-parse", "--git-dir", "--git-common-dir"], remaining())).trim().split(/\r?\n/);
       const id = computeDurableWorkspaceId(root, worktreeRelPath(resolvedCwd, dirs[0] ?? "", dirs[1] ?? dirs[0] ?? ""));

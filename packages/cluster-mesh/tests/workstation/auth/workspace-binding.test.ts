@@ -13,7 +13,7 @@ import { join } from "node:path";
 import { inspect } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { computeDurableWorkspaceId } from "../../../src/workstation/enrolment-client/durable-workspace-id.js";
+import { computeDurableWorkspaceId, ROOT_COMMITS_LOG_ARGS } from "../../../src/workstation/enrolment-client/durable-workspace-id.js";
 import {
   assertSentropicWorkspaceId,
   bindingFilePath,
@@ -126,20 +126,21 @@ describe("workspace binding store", () => {
 });
 
 describe("local workspace identity", () => {
-  const gitFor = (gitDir: string, commonDir: string, roots = "abc\n"): GitRunner => (args) => {
+  const ROOT = "a".repeat(40);
+  const gitFor = (gitDir: string, commonDir: string, roots = `${ROOT}\n`): GitRunner => (args) => {
     const key = args.join(" ");
-    if (key === "rev-list --max-parents=0 HEAD") return { status: 0, stdout: roots };
+    if (key === ROOT_COMMITS_LOG_ARGS.join(" ")) return { status: 0, stdout: roots };
     if (key === "rev-parse --git-dir") return { status: 0, stdout: `${gitDir}\n` };
     if (key === "rev-parse --git-common-dir") return { status: 0, stdout: `${commonDir}\n` };
     return { status: 1, stdout: "" };
   };
 
   it("derives the same durable ws: id as track and h2a for a primary and a linked worktree", () => {
-    expect(resolveLocalWorkspaceId("/repo", gitFor(".git", ".git"))).toBe(computeDurableWorkspaceId("abc", ""));
-    expect(resolveLocalWorkspaceId("/repo", gitFor(".git", ".git"))).toMatch(/^ws:edeaaff3/);
+    expect(resolveLocalWorkspaceId("/repo", gitFor(".git", ".git"))).toBe(computeDurableWorkspaceId(ROOT, ""));
+    expect(resolveLocalWorkspaceId("/repo", gitFor(".git", ".git"))).toMatch(/^ws:5a84b797/);
     expect(
       resolveLocalWorkspaceId("/wt", gitFor("/repo/.git/worktrees/my-feature", "/repo/.git")),
-    ).toBe(computeDurableWorkspaceId("abc", "my-feature"));
+    ).toBe(computeDurableWorkspaceId(ROOT, "my-feature"));
   });
 
   it("returns undefined outside a git repository", () => {

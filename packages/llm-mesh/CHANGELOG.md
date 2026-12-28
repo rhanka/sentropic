@@ -8,6 +8,8 @@
   and `ClaudeDirectRuntimeClient` to the core SDK. Messages generation,
   streaming and tool use go directly to Anthropic. The CLI probe returns
   a usage receipt and omits model output.
+- The publication started on 28 December 2026 was interrupted; this version
+  is published together with cluster-mesh 0.55.10.
 
 ## 0.38.21
 
