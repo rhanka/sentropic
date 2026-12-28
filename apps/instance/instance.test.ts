@@ -21,7 +21,7 @@ let loads = 0, closes = 0;
 const generations = new Set();
 const cancelled = Promise.withResolvers<void>();
 const fake: Entry = {
-  bindings: ['key'], namespace: '/chat',
+  bindings: ['key'], namespace: '/chat', contract: 7,
   parse(options) { if (Object.keys(options).length) throw Error('secret'); return options; },
   async load() {
     loads++;
@@ -81,6 +81,11 @@ test('shared listener, raw target, streaming, upgrade, private health and drain'
   assert.equal(await wire('two.test', '/ws', 'Upgrade: websocket\r\n'), 'accepted hello');
   assert.match(await wire('bad.test', '/ws', 'Upgrade: websocket\r\n'), /^HTTP\/1.1 4/);
   assert.match(await wire('one.test', '/functions'), /^HTTP\/1.1 404/);
+  const contract = '/assets/instance-contract.json';
+  const response = await wire('one.test', contract);
+  assert.match(response, /^HTTP\/1.1 200/);
+  assert.deepEqual(JSON.parse(response.split('\r\n\r\n')[1]), { id: 'one', contract: 7 });
+  assert.match(await wire('01234567-1234-1234-1234-123456789abc.one.test', contract), /^HTTP\/1.1 404/);
   const body = 'stream'.repeat(50000);
   assert.equal(await (await fetch('http://127.0.0.1:' + (port + 2) + '/echo', { method: 'POST', body })).text(), body);
   const pending: Socket = connect(port, "127.0.0.1", () => pending.write("GET /wait HTTP/1.1\r\nHost: one.test\r\n\r\n"));
@@ -155,7 +160,7 @@ test('one failed factory retries independently, including upgrade admission', as
   assert.equal((await probe('/livez')).status, 200);
   assert.equal((await probe('/readyz')).status, 503);
   assert.deepEqual((await (await probe('/functions')).json()).functions, [
-    { id: 'one', state: 'serving', ready: true }, { id: 'two', state: 'unavailable', ready: false }
+    { id: 'one', state: 'serving', ready: true, contract: 7 }, { id: 'two', state: 'unavailable', ready: false, contract: 7 }
   ]);
   assert.deepEqual(lines, ['instance: two start failed']);
   await sleep(1100);
@@ -287,7 +292,8 @@ test('health and logs share one state sample per second, including locked and pr
   const app = await serve(config);
   t.after(() => app.close());
   assert.equal((await probe('/readyz')).status, 200);
-  assert.deepEqual((await (await probe('/functions')).json()).functions[1], { id: 'two', state: 'locked', ready: true });
+  assert.deepEqual((await (await probe('/functions')).json()).functions[1],
+    { id: 'two', state: 'locked', ready: true, contract: 7 });
   assert.match(await wire('two.test'), /two\/x/);
   t.mock.timers.tick(999);
   assert.equal(polls, 1);

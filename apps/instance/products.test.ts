@@ -14,7 +14,7 @@ test('both tier examples enforce their resource ceilings and closed product cont
     const { host, modules: [local, worker] } = parseConfig(raw);
     assert.deepEqual(host.requests, { cpuMilli: 100, memoryMi: 256 });
     assert.deepEqual(worker.requests, { cpuMilli: 200, memoryMi: 384 });
-    assert.equal(worker.relay?.socketPath, '/run/instance/slots/reader/http.sock');
+    assert.equal(worker.relay?.socketPath, '/run/instance/slots/site/http.sock');
     assert.equal(local.relay, undefined);
     type Budget = { cpuMilli: number; memoryMi: number };
     type Data = { host: { requests: Budget }; modules: {
@@ -27,6 +27,9 @@ test('both tier examples enforce their resource ceilings and closed product cont
       config => config.modules[1].limits.bufferKiB = 65,
       config => config.modules[1].options.DATABASE_URL = 'sensitive',
       config => config.modules[0].options.REMOTE_DB_URL_REF = 'sensitive',
+      config => config.modules[0].options.REMOTE_AUTH_ALLOWED_USER_IDS = 'sensitive',
+      config => config.modules[0].bindings.identity = 'sensitive',
+      config => config.modules[1].options.ADMIN_EMAILS = 'sensitive',
       config => config.modules[0].bindings.database = '../sensitive',
       config => Object.assign(config.modules[0], { mode: 'worker', limits: config.modules[1].limits }),
       config => Object.assign(config.modules[1], { mode: 'local', limits: config.modules[0].limits }),
