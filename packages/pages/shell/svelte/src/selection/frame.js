@@ -11,8 +11,10 @@ function route(event) {
   if (event.type === 'touchstart' || event.type === 'touchend') event.stopImmediatePropagation()
   handlers[event.type]?.(event)
 }
-for (const type of ['click','keydown','pointerdown','pointermove','pointerup','pointercancel','touchstart','touchend']) {
-  window.addEventListener(type,route,{capture:true,passive:type.startsWith('touch')})
+function inputs() {
+  for (const type of ['click','keydown','pointerdown','pointermove','pointerup','pointercancel','touchstart','touchend']) {
+    attach(window,type,route,{capture:true,passive:type.startsWith('touch')})
+  }
 }
 // Use the browser's original accessors and port methods. An author script
 // running later in the same document can replace prototype properties.
@@ -24,6 +26,7 @@ const post = Function.call.bind(MessagePort.prototype.postMessage)
 const start = Function.call.bind(MessagePort.prototype.start)
 const close = Function.call.bind(MessagePort.prototype.close)
 const stringify = JSON.stringify
+inputs()
 
 // The parent transfers a private, document-scoped port only after the pinned
 // agent binds. The document never receives comments, old page text or images.
@@ -63,35 +66,56 @@ window.addEventListener('message', function bind(event) {
     if (!scheduled && watching) scheduled = requestAnimationFrame(refresh)
   }
   const resize = new ResizeObserver(queue)
-  // Animation-driven attribute updates must not schedule a walk per frame.
-  let mutationTimer
+  let mutationTimer, root, body, armed
+  function observe() {
+    root = document.documentElement
+    body = document.body
+    resize.disconnect()
+    if (root) resize.observe(root)
+    if (body) resize.observe(body)
+    // document.open() clears window listeners but keeps this document,
+    // the mutation observer and the already authenticated port.
+    inputs()
+    attach(window,'resize',queue)
+    attach(window,'scroll',queue,true)
+  }
+  function arm(data) {
+    controller?.abort()
+    armed = data
+    if (!data) return
+    controller = new AbortController()
+    handlers = Object.create(null)
+    controller.signal.addEventListener('abort',()=>{handlers=undefined},{once:true})
+    capture(data, message=>send({...message,serial:data.serial}),controller.signal,
+      (type,fn)=>{handlers[type]=fn})
+  }
   const mutations = new MutationObserver(() => {
+    if (root !== document.documentElement || body !== document.body) {
+      observe()
+      if (body && armed) arm(armed)
+      if (body) queue()
+      return
+    }
+    // Animation-driven attribute updates must not schedule a walk per frame.
     if (watching && !mutationTimer) mutationTimer = setTimeout(() => {
       mutationTimer = undefined
       queue()
     },150)
   })
-  resize.observe(document.documentElement)
-  mutations.observe(document.documentElement,{subtree:true,childList:true,characterData:true,attributes:true})
-  window.addEventListener('resize',queue)
-  window.addEventListener('scroll',queue,true)
+  observe()
+  mutations.observe(document,{subtree:true,childList:true,characterData:true,attributes:true})
   attach(port,'message',event => {
     if (!event.isTrusted || portsOf(event).length) return
     const data = dataOf(event)
-    if (data.type === 'watch') {
+    if (data.type === 'probe') {
+      send({type:'alive',serial:data.serial})
+    } else if (data.type === 'watch') {
       serial = data.serial
       watching = data.enabled
       queue()
     } else if (data.type === 'reveal') nodes[data.index]?.scrollIntoView({block:'center'})
     else if (data.type === 'stop' || data.type === 'arm') {
-      controller?.abort()
-      if (data.type === 'arm') {
-        controller = new AbortController()
-        handlers = Object.create(null)
-        controller.signal.addEventListener('abort',()=>{handlers=undefined},{once:true})
-        capture(data, message=>send({...message,serial:data.serial}),controller.signal,
-          (type,fn)=>{handlers[type]=fn})
-      }
+      arm(data.type === 'arm' ? data : undefined)
     } else if (data.type === 'close') {
       controller?.abort()
       resize.disconnect()

@@ -668,7 +668,14 @@
     }
     const initialDocument = frameLoads === 0;
     frameLoads += 1;
-    if (!initialDocument) pendingNavigation = null;
+    if (!initialDocument) {
+      pendingNavigation = null;
+      // A same-document rewrite also fires load. Preserve its private
+      // channels only if this exact mount still answers on the old port.
+      const load = frameLoads;
+      const retained = await capture?.retained(frame);
+      if (retained || loadedFrame !== frame || frameLoads !== load || !frame.isConnected || disposed) return;
+    }
     // openRelease already reset the first document. Keep a header click made
     // while it loaded, but discard the old review on navigation or remount.
     if (!initialDocument || stopReview) resetReview();
