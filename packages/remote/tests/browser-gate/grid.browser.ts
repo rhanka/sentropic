@@ -1,18 +1,15 @@
-// The terminal of a workstation on another screen: the page draws the same rows as the program wrote them,
-// whatever its own size, and a finger or a wheel brings any part of them into sight.
+// The workstation still sends its grid while Remote shows only the conversation.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
-import type { BrowserContextOptions, Locator, Page } from 'playwright';
 import { windowRecords } from '../../src/broker/flow.ts';
 import type { ChatEvent } from '../../src/ui/chat/reader.ts';
 import { messages } from '../../src/ui/i18n/messages.ts';
 import type { MessageKey } from '../../src/ui/i18n/messages.ts';
 import type { Grid } from '../../src/ui/terminal/size.ts';
-import { SILENT_MS } from '../../src/ui/terminal/opening.ts';
-import { PHONE, liveBrowser, swipe } from '../fixtures/live/chromium.ts';
+import { PHONE, liveBrowser } from '../fixtures/live/chromium.ts';
 import { workstation } from '../fixtures/live/peers.ts';
-import { menuReview, tape } from '../fixtures/ui/tape.ts';
+import { tape } from '../fixtures/ui/tape.ts';
 
 const fr = (key: MessageKey) => messages[key].fr;
 const GRID: Grid = { cols: 150, rows: 45 };
@@ -24,118 +21,33 @@ const whole = ({ cols, rows }: Grid) => Array.from({ length: rows }, (_, at) => 
 /** What a program writes to draw them again after a change of size: each one at its place. */
 const redraw = (size: Grid) => '\x1b[2J' + whole(size).map((text, at) => `\x1b[${at + 1};1H${text}`).join('');
 
-/** Whether the window shows the whole of it, without a scroll. */
-async function inWindow(part: Locator) {
-  const [box, window] = [await part.boundingBox(), part.page().viewportSize()!];
-  return box !== null && box.x >= 0 && box.y >= 0 && box.x + box.width <= window.width && box.y + box.height <= window.height;
-}
 /** A phone whose browser keeps a part of the screen for its own bar. */
 const SHORT = { ...PHONE, viewport: { width: 412, height: 740 } };
 /** Nine records of the past, then the screen of now. */
 const PAST = [...Array.from({ length: 9 }, (_, at) => lines(at * 40 + 1, at * 40 + 40).join('\r\n') + '\r\n'), redraw(GRID)];
 
-/** The open terminal of a session: what a program draws there, and what the page shows of it. `size`: the one of a session when it opens. */
-async function terminal(t: TestContext, screen?: BrowserContextOptions, conversation?: readonly ChatEvent[], size = (_sid: string) => GRID) {
-  const { live, page, context, dropConnections } = await liveBrowser(t, {}, 'fr-CA', 'light', screen);
-  const desk = await workstation(t, live, ['shell-1', 'shell-2'], 'state.active', undefined, conversation, size);
-  let sid = '';
+/** Deliver the grid in stages so a request can arrive during replay. */
+async function terminal(t: TestContext, conversation: readonly ChatEvent[]) {
+  const { live, page } = await liveBrowser(t, {}, 'fr-CA', 'light', SHORT);
+  const desk = await workstation(t, live, ['shell-1', 'shell-2'], 'state.active', undefined, conversation, () => GRID);
   /** Another session, by its name in the list. */
-  async function open(next: string) {
-    sid = next;
+  async function open(sid: string) {
     await page.locator('button[data-session-id]:not([aria-disabled])').and(page.getByRole('button', { name: 'Work in ' + sid, exact: true })).click();
     await desk.opening();
   }
   await open('shell-1');
-  const frame = page.locator('#terminal-output');
-  const rows = () => frame.locator('.xterm-rows > div').evaluateAll((all) => all.map((row) => (row.textContent ?? '').trimEnd()));
-  /** The next drawing of the page. */
-  const drawn = () => page.evaluate(() => new Promise((done) => { requestAnimationFrame(() => requestAnimationFrame(done)); }));
-  const bar = page.locator('[slot=header-actions]');
   /** The page has read this record, and gives its place back. It draws it at its next image. */
   const taken = ({ ch, count }: ReturnType<typeof desk.output>) =>
     desk.next('credit', (credit) => credit.ch === ch && Number(credit.sendLimitSeq) >= count + windowRecords);
-  async function shown(record: ReturnType<typeof desk.output>) {
-    await taken(record);
-    await drawn();
-  }
-  const write = (text: string) => shown(desk.output(text));
-  return {
-    page, desk, open, frame, rows, drawn, write,
-    /** What the page has read, and not drawn yet. */
-    read: (text: string) => taken(desk.output(text)),
-    /** The letters that take more or less than their own cell: all those after them on the row are out of place too. */
-    astray: () => frame.evaluate((node, cols) => {
-      const found = new Set<string>();
-      for (const row of node.querySelectorAll('.xterm-rows > div')) {
-        const cell = row.getBoundingClientRect().width / cols;
-        const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
-        for (let part = walker.nextNode() as Text | null; part; part = walker.nextNode() as Text | null) {
-          for (let at = 0; at < part.length; at++) {
-            const range = document.createRange();
-            range.setStart(part, at);
-            range.setEnd(part, at + 1);
-            if (Math.abs(range.getBoundingClientRect().width / cell - 1) > 0.2) found.add(part.data[at]);
-          }
-        }
-      }
-      return [...found].join('');
-    }, size(sid).cols),
-    /** The way back to the last line. */
-    end: page.locator('.remote-screen-end'),
-    /** The workstation has lost a part of what the program wrote: the terminal starts over with this. */
-    startOver: (text: string) => shown(desk.lose(40, text)),
-    /** The workstation sends again what the program wrote before the page came, up to this record. */
-    replay: (through: number, ends?: boolean) => shown(desk.replay(through, ends)),
-    /** The phone is without a network for a moment. The page asks for its terminal again by itself. */
-    async cut() {
-      await context.setOffline(true);
-      dropConnections();
-      await bar.getByText(fr('terminal.resuming')).waitFor({ timeout: 5_000 });
-      await context.setOffline(false);
-      await desk.opening();
-    },
-    /** `typing`: the terminal takes keys at once. */
-    async takeControl(typing = true) {
-      await page.getByRole('button', { name: fr('control.take'), exact: true }).click();
-      await page.getByRole('button', { name: fr('control.release'), exact: true }).waitFor({ timeout: 5_000 });
-      if (typing) await bar.getByText(fr('control.granted')).waitFor({ timeout: 5_000 });
-    },
-    /** One finger pulls the terminal by this much, from the first third of its frame. */
-    async pull(by: { readonly x?: number; readonly y?: number }) {
-      const { x, y, width, height } = (await frame.boundingBox())!;
-      await swipe(page, { x: x + width / 2, y: y + height / 3 }, by);
-    },
-    /** Once the buttons have their last colour. */
-    shot: (file: string) => page.screenshot({ path: `/shots/${file}.png`, animations: 'disabled' }),
-    /** These lines, one under the other. */
-    async tell(from: number, to: number) {
-      for (let at = from; at <= to; at += 60) await write(lines(at, Math.min(at + 59, to)).map((text) => text + '\r\n').join(''));
-    },
-    /** The rows that the frame shows whole on the screen, and whether it shows each letter of `words`. */
-    seen: (words = '') => frame.evaluate((node, { text, cols }) => {
-      const [{ top, bottom, left, right }, panel] = [node, node.closest('#terminal-panel')!].map((box) => box.getBoundingClientRect());
-      const edge = { top: Math.max(top, panel.top), bottom: Math.min(bottom, panel.bottom, innerHeight), left, right };
-      const shown = [...node.querySelectorAll('.xterm-rows > div')].filter((row) => {
-        const { top, bottom } = row.getBoundingClientRect();
-        return top >= edge.top - 1 && bottom <= edge.bottom + 1;
-      });
-      const whole = shown.some((row) => {
-        const at = row.textContent!.indexOf(text);
-        const { left, width } = row.getBoundingClientRect();
-        const letter = width / cols;
-        return at >= 0 && left + at * letter >= edge.left - 1 && left + (at + text.length) * letter <= edge.right + 1;
-      });
-      return { rows: shown.map((row) => (row.textContent ?? '').trimEnd()), whole };
-    }, { text: words, cols: size(sid).cols }),
-  };
+  return { page, desk, open, replay: (through: number) => taken(desk.replay(through)) };
 }
 
-test('should take a stop and a message of the conversation while its terminal brings the past again, and no message over a question of Claude', async (t) => {
+test('should block a draft on a new request and allow a stop and fresh message during grid replay', async (t) => {
   const day = tape('day');
   day.user('Check the menu focus.');
   day.words('The menu now restores focus to its trigger.');
   day.done();
-  const { page, desk, open, replay, shot } = await terminal(t, SHORT, day.events);
+  const { page, desk, open, replay } = await terminal(t, day.events);
   desk.keep('shell-2', PAST);
   // The conversation can be there already: beside it a phone does not offer to close the terminal.
   await page.getByRole('button', { name: fr('pane.navigation'), exact: true }).tap();
@@ -143,7 +55,7 @@ test('should take a stop and a message of the conversation while its terminal br
   await replay(5);
   const conversation = page.locator('#conversation');
   const button = (name: MessageKey) => conversation.getByRole('button', { name: fr(name), exact: true });
-  const field = conversation.getByRole('textbox', { name: fr('chat.messageTo').replace('{agent}', 'Claude'), exact: true });
+  const field = conversation.getByRole('textbox');
   let got = '';
   /** The program gets this, and nothing else came before it. */
   const gets = async (words: string) => {
@@ -167,11 +79,9 @@ test('should take a stop and a message of the conversation while its terminal br
   desk.goOn(save.events);
   await conversation.getByText('Create the menu focus test?').waitFor({ timeout: 5_000 });
   desk.grant();
-  const release = page.getByRole('button', { name: fr('control.release'), exact: true, includeHidden: true });
-  await release.and(page.locator(':not([hidden])')).waitFor({ state: 'attached', timeout: 5_000 });
   await conversation.getByText(fr('chat.approval'), { exact: true }).waitFor({ timeout: 5_000 });
   assert.equal(await field.inputValue(), 'Yes', 'the pending question keeps the draft in the field');
-  await shot('phone-chat-opening-question');
+  await page.screenshot({ path: '/shots/phone-chat-opening-question.png' });
   await gets('');
   // On a slow machine too: a past that stays silent for long would end by itself.
   await replay(6);
@@ -186,5 +96,11 @@ test('should take a stop and a message of the conversation while its terminal br
   await field.fill('Now the month');
   await button('chat.send').tap({ timeout: 5_000 });
   await gets('Now the month\r');
-  assert.equal(await page.locator('[slot=header-actions]').getByText(fr('terminal.opening')).isVisible(), true, 'the past is still on its way');
+  assert.equal(desk.all('term.ctl').filter(frame => frame.action === 'acquire').length, 1);
+  await field.fill('Local draft');
+  await replay(PAST.length);
+  assert.equal(await field.inputValue(), 'Local draft');
+  assert.ok(await field.evaluate(node => node === document.activeElement));
+  assert.equal(await page.locator('#terminal-panel, .xterm').count(), 0);
+  assert.doesNotMatch(await page.locator('body').innerText(), /end-0001|Row 1 of 150 columns/);
 });
