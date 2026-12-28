@@ -1,3 +1,6 @@
+import { encodePin, type ReviewAnchor } from '../../../core/src/review/anchor.ts';
+export type ReaderRow = ReviewComment & { reviewAnchor?: ReviewAnchor };
+export type ReaderPost = CommentLayerCreatePayload & { reviewAnchor?: ReviewAnchor };
 // Reader-side comments client for a published page (CP3b/CP4).
 // `list()` is the production caller of the server assembler: it performs the
 // admitted LST1/LST2 GETs (with the x-pages-release header the mount expects)
@@ -49,8 +52,8 @@ type CommentMeta = { principal: string; registeredAt: number; editedAt: number |
 
 export interface ReaderComments {
   readonly context: CommentsContext;
-  list(awaited?: () => boolean): Promise<ReviewComment[]>;
-  create(payload: CommentLayerCreatePayload): Promise<void>;
+  list(awaited?: () => boolean): Promise<ReaderRow[]>;
+  create(payload: ReaderPost): Promise<void>;
   reply(threadId: string, body: string): Promise<void>;
   /** New text for one's own comment. The server refuses anybody but the author. */
   edit(commentId: string, body: string): Promise<void>;
@@ -168,7 +171,7 @@ export function openReaderComments(pageId: string, releaseId: string, context: C
   // Two listings can run at once, and the older one end last: what writes pin comes from the last one asked for.
   let lastList = 0;
 
-  async function list(): Promise<ReviewComment[]> {
+  async function list(): Promise<ReaderRow[]> {
     const turn = ++lastList;
     const commentMeta = new Map<string, CommentMeta>();
     // The production listing reader: LST1 by-resource, then LST2 by-thread,
@@ -223,7 +226,7 @@ export function openReaderComments(pageId: string, releaseId: string, context: C
     }
     const labels = labelCache;
     const unknownLabel = get(translate)('Membre', 'Former participant');
-    const rows: ReviewComment[] = [];
+    const rows: ReaderRow[] = [];
     for (const thread of assembled) {
       const state: CommentState = closedThreads.get(thread.threadId) === true ? 'closed' : 'open';
       for (const row of thread.rows) {
@@ -250,6 +253,7 @@ export function openReaderComments(pageId: string, releaseId: string, context: C
         };
         rows.push({
           ...wire,
+          ...(thread.reviewAnchor ? { reviewAnchor: thread.reviewAnchor } : {}),
           authorship: resolveAuthorshipFromFallback(wire, {
             resolveHumanActor: (principal) => ({
               actorId: principal,
@@ -289,11 +293,11 @@ export function openReaderComments(pageId: string, releaseId: string, context: C
     drafts.delete(draft);
   }
 
-  async function create(payload: CommentLayerCreatePayload, draft: string): Promise<void> {
+  async function create(payload: ReaderPost, draft: string): Promise<void> {
     checkBodySize(payload.body);
     const { annotationId, threadId, commentId, width, height } = kept(draft, () => ({
       annotationId: crypto.randomUUID(), threadId: crypto.randomUUID(), commentId: crypto.randomUUID(),
-      width: Math.max(1, Math.floor(window.innerWidth)), height: Math.max(1, Math.floor(window.innerHeight)),
+      width: Math.max(1, payload.reviewAnchor?.context.width ?? Math.floor(window.innerWidth)), height: Math.max(1, payload.reviewAnchor?.context.height ?? Math.floor(window.innerHeight)),
     }));
     const annotation = {
       annotationId,
@@ -303,7 +307,7 @@ export function openReaderComments(pageId: string, releaseId: string, context: C
         anchor: { kind: 'ui', resource, source, surfaceKey: payload.sectionKey, renderVersion: context.releaseId },
         frame: { width, height, digest: await frameDigest(width, height) },
         shape: { kind: 'box', x: 0, y: 0, width, height },
-        shapeId: 'pick',
+        shapeId: payload.reviewAnchor ? encodePin(payload.reviewAnchor) : 'pick',
       }],
       body: { text: 'pin', codec: context.bodyCodec },
       provenance: { attribution: context.attribution },
@@ -391,7 +395,7 @@ export function openReaderComments(pageId: string, releaseId: string, context: C
   return {
     context, list: (awaited = () => true) => retryCommentRead(list, awaited), edit, remove, setClosed,
     create: (payload) => {
-      const draft = JSON.stringify(['create', payload.sectionKey, payload.body]);
+      const draft = JSON.stringify(['create', payload.sectionKey, payload.body, payload.reviewAnchor]);
       return once(draft, () => create(payload, draft));
     },
     reply: (threadId, body) => {

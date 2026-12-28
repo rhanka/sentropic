@@ -313,10 +313,12 @@ export async function startPagesFixture(t: TestContext) {
         await page.getByRole('button', { name: accountName }).waitFor();
         return;
       }
-      await page.getByRole('button', { name: 'Mon compte (connecté)', exact: true }).click();
-      const menu = page.getByRole('dialog', { name: 'Menu', exact: true });
+      await page.getByRole('button', { name: 'Menu', exact: true }).click();
+      const menu = page.getByRole('dialog', { name: 'Menu du site', exact: true });
       await menu.getByRole('button', { name: 'Se déconnecter', exact: true }).waitFor();
-      assert.equal(await menu.getAttribute('aria-description'), accountName);
+      const description = await menu.evaluate(dialog =>
+        document.getElementById(dialog.getAttribute('aria-describedby') ?? '')?.textContent);
+      assert.equal(description, users[actor].displayName);
       await menu.getByRole('button', { name: 'Fermer', exact: true }).click();
     },
     status(origin: string, path: string) {

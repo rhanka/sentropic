@@ -1,3 +1,4 @@
+import { sourceMatrices, sourceOutputs, sourceProblems } from './source-matrices.mjs';
 // Tested-tree shortcut (BR92-EX3): a main push skips test members only with
 // identified same-tree PR evidence; every other case keeps the complete run.
 import assert from 'node:assert/strict';
@@ -247,10 +248,22 @@ test('should skip only test members of the real workflow and keep build, publica
   for (const name of ['test-e2e', 'test-api-unit-integration', 'test-api-sut', 'test-api-ai', 'e2e-vscode', 'test-ui',
     'smoke-idp-screens', 'test-smoke-restore', 'typecheck-lint-ui', 'typecheck-lint-api', 'api-static',
     'security-container', 'security-sast-sca', 'security-iac', 'validate-llm-mesh', 'validate-cluster-mesh',
-    'validate-chat-core', 'validate-pages', 'validate-remote', 'artifacts-qualification', 'consumer-contracts', 'memory-l5-qualification']) {
+    'validate-chat-core', 'artifacts-qualification', 'consumer-contracts', 'memory-l5-qualification']) {
     assert.ok(!selected.has(name), `${name} is satisfied by the PR run`);
   }
   const satisfied = result.expected.filter(row => row.satisfiedBy === 800).map(row => row.job);
+  const modules = satisfied.filter(name => /\((remote|pages)[-)]/.test(name));
+  assert.equal(modules.length, 9);
+  const outputs = { ...changes, tested_tree: 'true' };
+  for (const [id, include] of Object.entries(sourceMatrices(outputs))) {
+    outputs[sourceOutputs[id]] = JSON.stringify({ include });
+  }
+  assert.deepEqual(sourceProblems(outputs, result, []), []);
+  for (const name of modules) {
+    const incomplete = structuredClone(result);
+    incomplete.qualification.satisfied = incomplete.qualification.satisfied.filter(row => row.job !== name);
+    assert.ok(sourceProblems(outputs, incomplete, []).length);
+  }
   assert.deepEqual(satisfied, result.qualification.satisfied.map(row => row.job));
   assert.ok(satisfied.includes('test-e2e (1)') && satisfied.some(job => job.startsWith('test-api-unit-integration (')));
   // Removing one PR member (or one PR job) keeps the complete real run.

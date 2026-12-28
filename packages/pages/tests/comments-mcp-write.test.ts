@@ -6,7 +6,7 @@ import { startReaderStack } from './fixtures/v0/reader-stack.ts';
 import { publishAndRead, readPublishedPage, site, testHtml } from './fixtures/v0/server-http.ts';
 
 const databaseUrl = process.env.DATABASE_URL;
-const html = testHtml.replace('<!doctype html>', '<!doctype html><script defer src="/_reader/agent.js"></script>');
+const html = testHtml.replace('<!doctype html>', '<!doctype html><script defer src="/_reader/agent.js"></script><script defer src="/_reader/selection.js"></script>');
 
 test('an agent signed in as the page owner reads all comments, answers, closes and reopens threads',
   { skip: !databaseUrl && 'Run test-pages-db', timeout: 240_000 }, async (t) => {

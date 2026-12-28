@@ -207,6 +207,17 @@ test('quiesces a baseline writer before its first replacement and drains SIGTERM
     assert.equal(replacement.signalCode, null);
     await delay(25, undefined, { signal: t.signal });
   }
+  const health = await current('/healthz');
+  assert.equal(health.status, 200);
+  assert.equal(health.body, '{"status":"ok"}');
+  assert.equal(health.headers['cache-control'], 'no-store');
+  assert.equal(health.headers['referrer-policy'], 'no-referrer');
+  const unknown = await current('/healthz', { host: rawBase + ':443' });
+  assert.equal(unknown.status, 404);
+  assert.equal(unknown.body, '{"code":"not_found"}');
+  const raw = await current('/_reader/bridge', { host: artifactId + '.' + rawBase });
+  assert.equal(raw.status, 200);
+  assert.ok(String(raw.headers['content-security-policy']).endsWith('frame-ancestors ' + site));
   const secondIndex = armIndexPause();
   const second = publish(current, 'Second', artifactId);
   await Promise.race([secondIndex.reached, second.then(() => assert.fail('replacement did not reach its index write'))]);

@@ -30,8 +30,10 @@ import type { BrokerGeneration, BrokerGenerationPool } from './server/broker-gen
 import { mountControlRoutes, stepUpDonePath } from './server/control-routes.ts';
 import { PgControlStateStore } from './server/control-state-store.ts';
 import type { ControlStateStore, DurableControlRow } from './server/control-state-store.ts';
-import { createRemoteMeshHost, healthPort as defaultHealthPort, publicPort as defaultPublicPort } from './server/mesh-host.ts';
-import type { RemoteMeshHost } from './server/mesh-host.ts';
+import {
+  createRemoteBinding, createRemoteMeshHost, dedicatedAuthority, healthPort as defaultHealthPort, publicPort as defaultPublicPort,
+  type RemoteMeshHost, type RemoteMeshHostOptions, type RemoteMeshRuntime,
+} from './server/mesh-host.ts';
 import { createLinuxQualifiedClock } from './server/qualified-clock.ts';
 import type { QualifiedClockPort } from './server/qualified-clock.ts';
 import { mountChatRoutes } from './server/chat-routes.ts';
@@ -149,8 +151,17 @@ function parsePort(env: Environment, key: string, fallback: number): number {
   return port;
 }
 
+const readProjectedFile = (file: string) => readFileSync(file, 'utf8');
+
 function readSecretFile(path: string, reader: (file: string) => string): string {
-  return reader(path).trim();
+  // Keep standalone filesystem diagnostics for the fixed projection paths.
+  if (reader === readProjectedFile) return reader(path).trim();
+  try {
+    return reader(path).trim();
+  } catch {
+    // Paths are canonical projection names, never the reference or contents.
+    throw new Error('Remote credential unavailable: ' + path);
+  }
 }
 
 /** MAJOR-3: the whole kill (persistence + `bye` wait) answers within 2 s. */
@@ -261,11 +272,14 @@ export function decodeSessionKeyFile(contents: string, key: string): Uint8Array 
   return bytes;
 }
 
-export function readMondayServerConfig(
+export { parseRemoteOptions as readMondayServerConfig };
+export type RemoteOptions = MondayServerConfig;
+
+export function parseRemoteOptions(
   env: Environment,
   options: ReadMondayConfigOptions = {},
 ): MondayServerConfig {
-  const readCredential = options.readCredential ?? ((file: string) => readFileSync(file, 'utf8'));
+  const readCredential = options.readCredential ?? readProjectedFile;
   const now = options.now ?? Date.now;
 
   // Strip only the composition-root keys the merged base parser does not know; the
@@ -442,73 +456,82 @@ export interface MondayRemoteRuntime {
   readonly trunk: TrunkAdapter;
   readonly audit: BrokerAudit;
   readonly controlState: ControlStateStore;
+  state(): 'serving' | 'locked' | 'unavailable';
   start(): Promise<{ readonly publicPort: number; readonly healthPort: number }>;
   stop(): Promise<void>;
 }
 
-function createAuditSink(
+function databaseUrl(path: string, read: (file: string) => string) {
+  const value = readSecretFile(path, read);
+  const url = URL.parse(value);
+  if (!url || !['postgres:', 'postgresql:'].includes(url.protocol)) {
+    throw new Error('Invalid Remote database credential');
+  }
+  return value;
+}
+
+function prepareAuditSink(
   config: RemoteConfig,
   readCredential: (file: string) => string,
   clock: BrokerClock,
   log: (message: string) => void,
-): AuditSinkPort<BrokerReceipt> & { close?(): Promise<void> } {
+): () => AuditSinkPort<BrokerReceipt> & { close?(): Promise<void> } {
   if (config.audit.backend === 'postgres') {
-    const connectionString = readSecretFile(config.audit.credentialPath, readCredential);
-    return new AuditPgSink<BrokerReceipt>({ connectionString, now: () => clock.now(), log });
+    const connectionString = databaseUrl(config.audit.credentialPath, readCredential);
+    return () => new AuditPgSink<BrokerReceipt>({ connectionString, now: () => clock.now(), log });
   }
   const url = readSecretFile(config.audit.endpointPath, readCredential);
   const credential = readSecretFile(config.audit.credentialPath, readCredential);
-  return new AuditHttpSink<BrokerReceipt>({ url, credential });
+  return () => new AuditHttpSink<BrokerReceipt>({ url, credential });
 }
 
-export function createMondayRemoteRuntime(
-  config: MondayServerConfig,
-  deps: MondayRuntimeDeps = {},
-): MondayRemoteRuntime {
+export interface RemoteDependencies extends Pick<MondayRuntimeDeps, 'readCredential' | 'log' | 'onSuperseded'> {
+  readonly runtime: RemoteMeshRuntime;
+}
+
+type BrokerHost = Pick<RemoteMeshHost, 'browserPort' | 'stopAccepting' | 'finishControls' | 'closeBrowsers' | 'close'>;
+type Disposable = { close?(): Promise<void> };
+
+function prepareRemote<T extends BrokerHost>(
+  config: RemoteOptions,
+  deps: MondayRuntimeDeps,
+  bind: (options: RemoteMeshHostOptions) => T,
+) {
+  const owned: Disposable[] = [];
+  try {
+    return composeRemote(config, deps, bind, resource => { owned.push(resource); return resource; });
+  } catch (error) {
+    // Construction is synchronous. Start every release before returning the original error.
+    for (const resource of owned.reverse()) {
+      try { void resource.close?.().catch(() => undefined); } catch { /* continue rollback */ }
+    }
+    throw error;
+  }
+}
+
+function composeRemote<T extends BrokerHost>(
+  config: RemoteOptions,
+  deps: MondayRuntimeDeps,
+  bind: (options: RemoteMeshHostOptions) => T,
+  own: <R extends Disposable>(resource: R) => R,
+) {
   const clock = deps.clock ?? systemClock;
-  const readCredential = deps.readCredential ?? ((file: string) => readFileSync(file, 'utf8'));
-  const log = deps.log ?? ((message: string) => { process.stderr.write(message + '\n'); });
+  const readCredential = deps.readCredential ?? readProjectedFile;
+  function log(message: string) {
+    try {
+      if (deps.log) deps.log(message);
+      else process.stderr.write(message + '\n');
+    } catch { /* Diagnostics cannot interrupt fencing or drain. */ }
+  }
 
-  const auditSink = deps.auditSink ?? createAuditSink(config.base, readCredential, clock, log);
-  const audit = new BrokerAudit({
-    requireWriteProbe: true,
-    log: ({ event, reason, orderId }) => {
-      if (isBrokerLeaseLoss(event)) log(`Remote ${event} (${reason})`);
-      // Keep the warning visible even if the audit database is down during a stop.
-      if (event === 'revoke-request-ignored') log(`Remote ${event} (order ${orderId})`);
-    },
-    metric: () => {},
-    audit: auditSink,
-    // MAJOR-4: audit saturation fences write control at once — grants,
-    // ceremonies, tickets and queued forwards die, leases release, and the
-    // trunk closes — instead of mutating while outcomes are shed.
-    onSaturated: () => {
-      if (auditSink instanceof AuditPgSink) auditSink.invalidateReadiness();
-      server.invalidateAuthorizations('audit-saturated');
-      server.releaseAllLeases();
-      trunk.closeTrunk('unconfirmed');
-      server.refreshConnState();
-    },
-  });
-
+  const openAudit = deps.auditSink ? undefined : prepareAuditSink(config.base, readCredential, clock, log);
   const dbConnectionString = !deps.stepUpJtiStore || !deps.controlStateStore
-    ? readSecretFile(credentialFile('REMOTE_DB_URL_REF'), readCredential)
+    ? databaseUrl(credentialFile('REMOTE_DB_URL_REF'), readCredential)
     : undefined;
 
-  const jtiStore = deps.stepUpJtiStore ?? new PgStepUpJtiStore({
-    connectionString: dbConnectionString,
-    now: () => clock.now(),
-    log,
-  });
-  const controlState = deps.controlStateStore ?? new PgControlStateStore({
-    onStopCommit: opId => audit.record('site-kill-all', 1, { opId, phase: 'outcome', outcome: 'applied', ...brokerIdentity() }),
-    connectionString: dbConnectionString,
-    now: () => clock.now(),
-    log,
-  });
   // BLOCKER-5: production replaces the three placeholders at this composition
   // root with the pinned `@sentropic/auth-hono` backends. The JTI store
-  // above doubles as the library's `stepUpJtiStore`, so both sides share one
+  // below doubles as the library's `stepUpJtiStore`, so both sides share one
   // single-use consumption row.
   let liveAuth: LiveAuth | undefined;
   if (deps.useLiveAuth === true) {
@@ -555,6 +578,45 @@ export function createMondayRemoteRuntime(
       now: () => clock.now(),
     }));
   }
+  const refreshNonceKey = dbConnectionString && liveAuth
+    ? decodeSessionKeyFile(readSecretFile(credentialFile('REMOTE_REFRESH_NONCE_KEY_REF'), readCredential),
+        'REMOTE_REFRESH_NONCE_KEY_REF') : undefined;
+  const clientProfile: VerifiedClientProfile | undefined = config.clientProfilePath
+    ? verifyClientProfileBytes(readFileSync(config.clientProfilePath, 'utf8'), config.base) : undefined;
+
+  const auditSink = deps.auditSink ?? own(openAudit!());
+  const audit = new BrokerAudit({
+    requireWriteProbe: true,
+    log: ({ event, reason, orderId }) => {
+      if (isBrokerLeaseLoss(event)) log(`Remote ${event} (${reason})`);
+      // Keep the warning visible even if the audit database is down during a stop.
+      if (event === 'revoke-request-ignored') log(`Remote ${event} (order ${orderId})`);
+    },
+    metric: () => {},
+    audit: auditSink,
+    // MAJOR-4: audit saturation fences write control at once — grants,
+    // ceremonies, tickets and queued forwards die, leases release, and the
+    // trunk closes — instead of mutating while outcomes are shed.
+    onSaturated: () => {
+      if (auditSink instanceof AuditPgSink) auditSink.invalidateReadiness();
+      server.invalidateAuthorizations('audit-saturated');
+      server.releaseAllLeases();
+      trunk.closeTrunk('unconfirmed');
+      server.refreshConnState();
+    },
+  });
+
+  const jtiStore = deps.stepUpJtiStore ?? own(new PgStepUpJtiStore({
+    connectionString: dbConnectionString,
+    now: () => clock.now(),
+    log,
+  }));
+  const controlState = deps.controlStateStore ?? own(new PgControlStateStore({
+    onStopCommit: opId => audit.record('site-kill-all', 1, { opId, phase: 'outcome', outcome: 'applied', ...brokerIdentity() }),
+    connectionString: dbConnectionString,
+    now: () => clock.now(),
+    log,
+  }));
   const stepUpGate = deps.stepUpGate ?? createStepUpGate({
     proofSource: deps.stepUpProofSource ?? liveAuth?.proofSource ?? createUnavailableStepUpProofSource(),
     jtiStore,
@@ -598,6 +660,8 @@ export function createMondayRemoteRuntime(
 
   // §4.3.9 broker-generation fencing. The hooks close sockets and fence the
   // broker the moment the generation can no longer be confirmed.
+  let activated = false;
+  let stopped = false;
   let pending = true;
   let superseded = false;
   let generationLost = false;
@@ -662,7 +726,7 @@ export function createMondayRemoteRuntime(
       server.refreshConnState();
     }
   }
-  const brokerGeneration = deps.brokerGeneration ?? createBrokerGeneration({
+  const brokerGeneration = deps.brokerGeneration ?? own(createBrokerGeneration({
     connectionString: dbConnectionString,
     pool: deps.brokerGenerationPool,
     clock,
@@ -753,21 +817,22 @@ export function createMondayRemoteRuntime(
         server.refreshConnState();
       },
     },
-  });
+  }));
   controlState.observeChanges?.(discover);
   function brokerIdentity() {
     const { brokerGeneration: generation, bootId } = brokerGeneration.state();
     return generation !== null && bootId !== null ? { brokerGeneration: generation, bootId } : undefined;
   }
-  const reconciler = deps.reconciler ?? createAuditReconciler({
+  const reconciler = deps.reconciler ?? own(createAuditReconciler({
     connectionString: dbConnectionString,
     log,
-  });
+  }));
   /** `false` while the generation is unconfirmed or this broker was superseded. */
-  const generationConfirmed = () => !pending && !superseded && !clockFenced &&
+  const generationConfirmed = () => !stopped && !pending && !superseded && !clockFenced &&
     brokerGeneration.isConfirmed() && brokerGeneration.authorityValid();
 
   const app = new Hono();
+  app.onError(() => new Response(null, { status: 500 }));
   app.use('*', async (context, next) => {
     const { method, path } = context.req;
     // The shell and its read-only session probe use the existing sealed
@@ -782,15 +847,14 @@ export function createMondayRemoteRuntime(
   let server!: ReturnType<typeof createRemoteServer>;
 
   const enrollment = dbConnectionString && liveAuth
-    ? createEnrollmentStore(config, dbConnectionString, auditSink, () => clock.now(), log,
-      decodeSessionKeyFile(readSecretFile(credentialFile('REMOTE_REFRESH_NONCE_KEY_REF'), readCredential),
-        'REMOTE_REFRESH_NONCE_KEY_REF'),
+    ? own(createEnrollmentStore(config, dbConnectionString, auditSink, () => clock.now(), log,
+      refreshNonceKey,
       () => generationConfirmed() && brokerGeneration.barrierComplete() && server.isAuditHealthy() &&
         !controlState.pendingRestrictive(),
       // Committed and pending local bans refuse even when the control row is gone.
-      fingerprint => controlState.isKeyRevoked(fingerprint)) : undefined;
+      fingerprint => controlState.isKeyRevoked(fingerprint))) : undefined;
   const workspaceAuthority = dbConnectionString && !deps.verifyWorkspace
-    ? createWorkspaceAuthority({ connectionString: dbConnectionString, log }) : undefined;
+    ? own(createWorkspaceAuthority({ connectionString: dbConnectionString, log })) : undefined;
   const trunk = createTrunkAdapter({
     meshId: config.base.meshId,
     endpoint: config.base.endpoint,
@@ -830,6 +894,8 @@ export function createMondayRemoteRuntime(
       server.refreshConnState();
     },
   });
+
+  own({ close: async () => { trunk.close(); } });
 
   const siteLogin = createSiteLoginAdapter({
     backend: deps.siteLoginBackend ?? liveAuth?.backend,
@@ -879,19 +945,25 @@ export function createMondayRemoteRuntime(
     },
   });
 
+  const accepting = () => activated && !stopped && server.isAccepting() && !superseded;
+  const controlReady = () => generationConfirmed() && brokerGeneration.barrierComplete() &&
+    controlState.isOperational() && !controlState.pendingRestrictive() &&
+    !controlState.isKeyRevoked(trunk.keyFingerprint) && server.isAuditHealthy();
+  const authReady = () => {
+    if (clock.now() >= config.v1ExpiresAtMs) return false;
+    const login = siteLogin.isAvailable();
+    const proof = stepUpGate.isAvailable?.() ?? true;
+    if (typeof login === 'boolean' && typeof proof === 'boolean') return login && proof;
+    // state() is synchronous. Reject asynchronous qualification adapters consistently.
+    void Promise.allSettled([login, proof]);
+    return false;
+  };
   const health = createRemoteHealth(config.base, {
     authority: {
       bindingCompatible: (binding) =>
         binding.meshId === config.base.meshId && binding.endpoint === config.base.endpoint,
       // Review #9: fail closed (503) when timebox expired or placeholder auth/step-up backends are active.
-      isReady: async () => {
-        if (clock.now() >= config.v1ExpiresAtMs) return false;
-        const [loginOk, stepUpOk] = await Promise.all([
-          Promise.resolve(siteLogin.isAvailable()),
-          Promise.resolve(stepUpGate.isAvailable?.() ?? true),
-        ]);
-        return loginOk === true && stepUpOk === true;
-      },
+      isReady: authReady,
     },
     database: {
       // Review #8: verify real table presence via to_regclass(), not SELECT 1.
@@ -921,11 +993,8 @@ export function createMondayRemoteRuntime(
       },
     },
     broker: {
-      isAccepting: () => server.isAccepting(),
-      isSuperseded: () => superseded,
-      isControlReady: () => generationConfirmed() && brokerGeneration.barrierComplete() &&
-        controlState.isOperational() && !controlState.pendingRestrictive() &&
-        !controlState.isKeyRevoked(trunk.keyFingerprint) && server.isAuditHealthy(),
+      isAccepting: accepting,
+      isControlReady: controlReady,
     },
   }, async (): Promise<ControlPlaneStatus> => {
     // §3.5 D6 r4: /healthz/control reports pg, audit, clockQualified,
@@ -968,8 +1037,9 @@ export function createMondayRemoteRuntime(
     };
   });
 
-  const host = createRemoteMeshHost({
+  const host = own(bind({
     app,
+    active: () => activated && !stopped,
     pending: () => pending,
     audit,
     origin: config.base.publicOrigin,
@@ -980,10 +1050,8 @@ export function createMondayRemoteRuntime(
     health: (request) => health.probe(request),
     host: deps.host,
     log,
-  });
+  }));
 
-  const clientProfile: VerifiedClientProfile | undefined = config.clientProfilePath
-    ? verifyClientProfileBytes(readFileSync(config.clientProfilePath, 'utf8'), config.base) : undefined;
   if (enrollment && liveAuth) {
     mountEnrollment(app, enrollment, config.base.publicOrigin, siteLogin, liveAuth, stepUpGate, clientProfile, config.base.profile);
   }
@@ -1084,7 +1152,7 @@ export function createMondayRemoteRuntime(
 
   let pruneTimer: ReturnType<typeof setInterval> | undefined;
   let sweepTimer: ReturnType<typeof setInterval> | undefined;
-  let stopped: Promise<void> | undefined;
+  let closing: Promise<void> | undefined;
   let retryClaim: ReturnType<typeof setTimeout> | undefined;
 
   async function claimGeneration(delay = 250): Promise<void> {
@@ -1105,17 +1173,118 @@ export function createMondayRemoteRuntime(
     reconciler.start(() => brokerGeneration.barrierComplete() ? brokerIdentity() : undefined);
   }
 
+  function stop() {
+    if (stopped) return;
+    stopped = true;
+    clearTimeout(retryClaim);
+    clearInterval(pruneTimer);
+    clearInterval(sweepTimer);
+    host.stopAccepting();
+    if (activated) server.invalidateAuthorizations('drain');
+  }
+
+  function close() {
+    stop();
+    return closing ??= shutdown();
+  }
+
+  async function shutdown() {
+    let reported: Promise<void> | undefined;
+    const report = (outcome: 'applied' | 'refused' | 'uncertain', reason?: string) => {
+      if (reported) return reported;
+      // Keep the reason available even when the audit database itself is down.
+      if (reason) log(`Remote clean-stop ${outcome} (${reason})`);
+      reported = audit.record('clean-stop', 1, { outcome, reason });
+      return reported;
+    };
+    let deadline: ReturnType<typeof setTimeout>;
+    // Preserve normal shutdown order. If a closer stalls, the deadline starts
+    // all remaining releases, without invoking any closer twice.
+    const remaining = [reconciler, enrollment, workspaceAuthority, auditSink, jtiStore, controlState, brokerGeneration];
+    async function release() {
+      reconciler.stop();
+      let failed = false;
+      while (remaining.length) {
+        try { await remaining.shift()?.close?.(); } catch { failed = true; }
+      }
+      if (failed) throw Error('Remote resource shutdown failed');
+    }
+    async function drain() {
+      try {
+        if (!activated) {
+          trunk.close();
+          await host.close();
+          return;
+        }
+        const controls = host.finishControls();
+        if (controls) await controls;
+        await server.drain();
+        trunk.close();
+        const flushed = await controlState.flushPending().catch(() => false);
+        await host.close();
+        brokerGeneration.stop();
+        // Never mark a pending or ambiguous restrictive write as clean.
+        if (superseded) await report('refused', 'superseded');
+        else if (brokerGeneration.state().brokerGeneration === null) await report('refused', 'generation-unclaimed');
+        else if (controlState.pendingRestrictive()) await report('refused', 'pending-restriction');
+        else if (!flushed) await report('uncertain', 'flush-unconfirmed');
+        else if (!reported) {
+          const marked = await brokerGeneration.markCleanStop().catch(() => false);
+          if (marked) await report('applied');
+          else await report('uncertain', 'marker-unconfirmed');
+        }
+      } catch (error) {
+        brokerGeneration.stop();
+        await host.close().catch(() => undefined);
+        await report('uncertain', 'drain-failed');
+        throw error;
+      } finally {
+        await release();
+      }
+    }
+    const timeout = new Promise<boolean>(resolve => {
+      deadline = setTimeout(() => resolve(true), shutdownTimeoutMs - 1_000);
+    });
+    try {
+      if (!await Promise.race([drain().then(() => false), timeout])) return;
+    } finally {
+      clearTimeout(deadline!);
+    }
+
+    // Take ownership before the stalled drain can resume. Reserve part of
+    // the final second for flushing the receipt and part for pool shutdown.
+    const pendingReleases = remaining.splice(0);
+    const receipt = report('uncertain', 'drain-timeout');
+    brokerGeneration.stop();
+    reconciler.stop();
+    async function bounded(work: Promise<unknown>) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([work, new Promise(resolve => { timer = setTimeout(resolve, 400); })]);
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+    const writes = bounded(receipt.catch(() => undefined));
+    const releases = Promise.allSettled([host.close(), ...pendingReleases.map(async resource => {
+      if (resource === auditSink) await writes;
+      await resource?.close?.();
+    })]);
+    await writes;
+    await bounded(releases);
+    throw Error('Remote drain timed out');
+  }
+
   return {
-    config,
-    host,
-    trunk,
-    audit,
-    controlState,
-    async start() {
-      // The joint worker reports listening as soon as start resolves. Never
-      // put an enrollment, lease or journal round trip on that path.
-      const boundHealthPort = await host.listenHealth(config.healthPort);
-      const boundPublicPort = await host.listenPublic(config.publicPort);
+    config, host, trunk, audit, controlState, stop, close,
+    state(): 'serving' | 'locked' | 'unavailable' {
+      // The live login and proof adapters both expose synchronous availability.
+      if (!accepting() || authReady() !== true) return 'unavailable';
+      return controlReady() ? 'serving' : 'locked';
+    },
+    activate() {
+      if (activated || stopped) return;
+      activated = true;
       void claimGeneration();
       void server.probeAudit();
       if (jtiStore.pruneExpired) {
@@ -1136,74 +1305,70 @@ export function createMondayRemoteRuntime(
         if (!server.isAuditHealthy()) void server.probeAudit();
       }, 1_000);
       sweepTimer.unref();
-      return { publicPort: boundPublicPort, healthPort: boundHealthPort };
-    },
-    stop() {
-      stopped ??= (async () => {
-        if (retryClaim) clearTimeout(retryClaim);
-        if (pruneTimer) {
-          clearInterval(pruneTimer);
-          pruneTimer = undefined;
-        }
-        if (sweepTimer) {
-          clearInterval(sweepTimer);
-          sweepTimer = undefined;
-        }
-        // §3.5 D6 drain order: synchronous local fence → stop accepting →
-        // invalidate grants and ceremonies → cancel queued forwards and release
-        // leases → close browser/trunk sockets → persist admitted restrictive
-        // transitions → close the HTTP listener → conditional clean-stop marker.
-        let reported = false;
-        const report = (outcome: 'applied' | 'refused' | 'uncertain', reason?: string) => {
-          if (reported) return;
-          reported = true;
-          // Keep the reason available even when the audit database itself is down.
-          if (reason) log(`Remote clean-stop ${outcome} (${reason})`);
-          return audit.record('clean-stop', 1, { outcome, reason });
-        };
-        // Leave the writer one second before the CLI's forced exit.
-        const deadline = setTimeout(() => { void report('uncertain', 'drain-timeout'); }, shutdownTimeoutMs - 1_000);
-        deadline.unref();
-        try {
-          host.stopAccepting();
-          server.invalidateAuthorizations('drain');
-          await server.drain();
-          trunk.close();
-          const flushed = await controlState.flushPending().catch(() => false);
-          await host.close();
-          brokerGeneration.stop();
-          // Never mark a pending or ambiguous restrictive write as clean.
-          if (superseded) await report('refused', 'superseded');
-          else if (brokerGeneration.state().brokerGeneration === null) await report('refused', 'generation-unclaimed');
-          else if (controlState.pendingRestrictive()) await report('refused', 'pending-restriction');
-          else if (!flushed) await report('uncertain', 'flush-unconfirmed');
-          else if (!reported) {
-            const marked = await brokerGeneration.markCleanStop().catch(() => false);
-            if (marked) await report('applied');
-            else await report('uncertain', 'marker-unconfirmed');
-          }
-        } catch (error) {
-          await report('uncertain', 'drain-failed');
-          throw error;
-        } finally {
-          clearTimeout(deadline);
-        }
-        reconciler.stop();
-        await reconciler.close().catch(() => undefined);
-        await enrollment?.close();
-        await workspaceAuthority?.close();
-        await auditSink.close?.();
-        await jtiStore.close?.();
-        await controlState.close?.();
-        await brokerGeneration.close();
-      })();
-      return stopped;
     },
   };
 }
 
+const sharedKeys = ['readCredential', 'log', 'onSuperseded'];
+const serviceKeys = new Set(['runtime', ...sharedKeys]);
+const standaloneKeys = new Set(['useLiveAuth', ...sharedKeys]);
+
+export function createRemoteService(options: RemoteOptions, dependencies: RemoteDependencies) {
+  if (!dependencies?.runtime) throw new Error('Remote module requires a Cluster Mesh runtime');
+  if (Object.keys(dependencies).some(key => !serviceKeys.has(key))) throw Error('Unsupported Remote dependency');
+  const { runtime, readCredential, log, onSuperseded } = dependencies;
+  const broker = prepareRemote(options, { readCredential, log, onSuperseded, useLiveAuth: true },
+    input => createRemoteBinding(input, runtime));
+  const { ports } = dedicatedAuthority({
+    origin: options.base.publicOrigin, meshId: options.base.meshId, tenantId: options.tenantId,
+  });
+  return {
+    module: broker.host.module, probe: broker.host.probe,
+    authority: { context: ports.context, receiptPort: ports.receipts },
+    state: broker.state, activate: broker.activate, stop: broker.stop, close: broker.close,
+  };
+}
+
+export const createRemoteModule = createRemoteService;
+
+export function createMondayRemoteRuntime(
+  config: MondayServerConfig,
+  deps: MondayRuntimeDeps = {},
+): MondayRemoteRuntime {
+  if (config.base.profile !== 'qualification') {
+    if (deps.useLiveAuth === false || Object.keys(deps).some(key => !standaloneKeys.has(key))) {
+      throw Error('Remote test dependencies require the qualification profile');
+    }
+    deps = { readCredential: deps.readCredential, log: deps.log, onSuperseded: deps.onSuperseded, useLiveAuth: true };
+  }
+  const { activate, state, host, trunk, audit, controlState, close } = prepareRemote(config, deps, createRemoteMeshHost);
+  return {
+    config, host, trunk, audit, controlState, state, stop: close,
+    async start() {
+      try {
+        const healthPort = await host.listenHealth(config.healthPort);
+        const publicPort = await host.listenPublic(config.publicPort);
+        activate();
+        return { publicPort, healthPort };
+      } catch (error) {
+        await close().catch(() => undefined);
+        throw error;
+      }
+    },
+  };
+}
+
+export async function stopStandalone(runtime: Pick<MondayRemoteRuntime, 'stop'>, superseded: () => boolean) {
+  try {
+    await runtime.stop();
+    return superseded() ? 1 : 0;
+  } catch {
+    return 1;
+  }
+}
+
 async function runCli(): Promise<void> {
-  const config = readMondayServerConfig(process.env);
+  const config = parseRemoteOptions(process.env);
   let superseded = false;
   let shutdownStarted = false;
   const runtime = createMondayRemoteRuntime(config, {
@@ -1220,9 +1385,9 @@ async function runCli(): Promise<void> {
     shutdownStarted = true;
     const hardStop = setTimeout(() => { process.exit(1); }, shutdownTimeoutMs);
     hardStop.unref();
-    void runtime.stop().finally(() => {
+    void stopStandalone(runtime, () => superseded).then(code => {
       clearTimeout(hardStop);
-      process.exit(superseded ? 1 : 0);
+      process.exit(code);
     });
   };
   process.once('SIGTERM', shutdown);

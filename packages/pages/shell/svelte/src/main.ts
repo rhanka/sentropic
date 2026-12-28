@@ -2,8 +2,11 @@ import { mount } from 'svelte';
 import App from './App.svelte';
 
 const scheme = window.matchMedia('(prefers-color-scheme: dark)');
-const applyTheme = () => { document.documentElement.dataset.colorMode = scheme.matches ? 'dark' : 'light'; };
+const applyTheme = () => {
+  const mode = localStorage.getItem('colorMode');
+  document.documentElement.dataset.colorMode = mode === 'light' || mode === 'dark' ? mode : scheme.matches ? 'dark' : 'light';
+};
 applyTheme();
-scheme.addEventListener('change', applyTheme);
+if (new URLSearchParams(location.search).get('view') === 'page') scheme.addEventListener('change', applyTheme);
 
 mount(App, { target: document.body });

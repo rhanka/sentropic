@@ -1,13 +1,15 @@
+import { createHash } from 'node:crypto';
 import { copyFile, readFile } from 'node:fs/promises';
 import { relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 import { compile } from 'svelte/compiler';
-import { requireTranslated, translateComments } from './comment-labels.mjs';
+import { selectionDigest } from '../../core/src/review/selection-pin.ts';
+import { requireTranslated } from './comment-labels.mjs';
 
 const app = fileURLToPath(new URL('../../', import.meta.url));
 const styles = new Map();
-const translated = new Set();
+requireTranslated();
 
 const { metafile } = await build({
   absWorkingDir: app,
@@ -17,16 +19,58 @@ const { metafile } = await build({
   format: 'esm',
   target: 'es2022',
   preserveSymlinks: true,
+  // esbuild resolves aliases from absWorkingDir. Use Pages' version for the
+  // shared header too, even when the workspace hoists an older design system.
+  alias: { '@sentropic/design-system-svelte': '@sentropic/design-system-svelte' },
   metafile: true,
   plugins: [{
     name: 'svelte',
     setup(builder) {
+      // CommentLayer 0.75.1 has no panel slot. Keep its watch stream and
+      // lifecycle callbacks, substituting only the Pages panel.
+      builder.onResolve({ filter: /^\.\/ThreadPanel\.svelte$/ }, ({ importer }) => {
+        if (importer.endsWith('/@sentropic/design-system-svelte/dist/CommentLayer.svelte')) {
+          return { path: fileURLToPath(new URL('./src/selection/Panel.svelte', import.meta.url)) };
+        }
+      });
       builder.onLoad({ filter: /\.svelte$/ }, async ({ path }) => {
         let source = await readFile(path, 'utf8');
+        if (path.endsWith('/@sentropic/design-system-svelte/dist/CommentLayer.svelte')) {
+          // Keep the published pin, reveal and collision handling. One thread
+          // gets one slot, even when two readers selected the same element.
+          const adaptations = [
+            ['<script>import { tick, untrack }', `<script>import { getContext } from "svelte";
+const pages = getContext("pages-panel");
+import { tick, untrack }`],
+            ['const key = thread.sectionKey ?? thread.threadId;', 'const key = thread.threadId;'],
+            ['sectionKey: key,', 'sectionKey: first.thread.sectionKey,'],
+            ['layoutPinBox(first.box, totalComments, isCluster, frameSize, framePinSlot)', 'pages.pin(first.box, first.thread.threadId, frameSize)'],
+            // Stack back up from the bottom instead of shifting onto the page.
+            // The numbered discs are 32px tall, with a 4px active ring.
+            ['else spreadPins(rects, frameSize);', 'else stackPins(rects, frameSize, 36, null);'],
+            ['height={framePinSlot}', 'height={Math.max(32, framePinSlot)}'],
+            ['const isCluster = items.length > 1;\n\t\tconst excerpt = anchorFormatter ? anchorFormatter(first.thread.anchor) : anchorExcerpt(first.thread.anchor, copy);',
+              'const isCluster = items.length > 1;\n\t\tconst excerpt = pages.label(first.thread.threadId) ?? (anchorFormatter ? anchorFormatter(first.thread.anchor) : anchorExcerpt(first.thread.anchor, copy));'],
+            ['onclick={(event) => handleFrameClusterActivate(pin, event)}',
+              'onclick={(event) => { pages.rememberPin(event.currentTarget); handleFrameClusterActivate(pin, event); }}'],
+            ['{@const opened = threadsFloat', `{#if pages.highlight(pin.id)}
+              <rect class="review-legacy-outline" x={pin.box.left} y={pin.box.top}
+                width={pin.box.width} height={pin.box.height} aria-hidden="true"/>
+            {/if}
+            {@const opened = threadsFloat`],
+            ['index={pin.primaryIndex}', `index={pin.primaryIndex}
+                onmouseenter={() => pages.hover(pin.id)} onmouseleave={() => pages.hover()}
+                onfocus={() => pages.hover(pin.id)} onblur={() => pages.hover()}`],
+          ];
+          for (const [before, after] of adaptations) {
+            if (!source.includes(before)) throw new Error('Recheck the Pages frame pins after updating the design system.');
+            source = source.replace(before, after);
+          }
+        }
         if (path.endsWith('/@sentropic/design-system-svelte/dist/Combobox.svelte')) {
           // The pinned component only supports local substring filtering and plain labels.
           const adaptations = [
-            ['    options,', '    filterOptions = true,\n    optionContent,\n    options,'],
+            [' options, value =', ' filterOptions = true, optionContent, options, value ='],
             ['if (!q) return options;', 'if (!filterOptions || !q) return options;'],
             ['onmousedown={(e) => {\n              e.preventDefault();\n              selectOption(option);\n            }}',
               'onmousedown={(event) => event.preventDefault()} onclick={() => selectOption(option)}'],
@@ -37,10 +81,9 @@ const { metafile } = await build({
             source = source.replace(before, after);
           }
         }
-        source = translateComments(path, source, translated);
         if (path.endsWith('/@sentropic/design-system-svelte/dist/Modal.svelte')) {
           // Let controls such as the Combobox dismiss their popup first on Escape.
-          const keydown = 'if (!open) return;\n    if (event.key === "Escape")';
+          const keydown = 'if (!open) return;\n\tif (event.key === "Escape")';
           if (!source.includes(keydown)) throw new Error('Recheck nested popups after updating the design system.');
           source = source.replace(keydown, keydown.replace('!open', '!open || event.defaultPrevented'));
         }
@@ -51,7 +94,13 @@ const { metafile } = await build({
     },
   }],
 });
-requireTranslated(translated);
+if (!metafile.outputs['dist/shell.js'].inputs['shell/svelte/src/selection/Panel.svelte']?.bytesInOutput) {
+  throw new Error('Recheck the Pages panel binding after updating the design system.');
+}
+for (const asset of ['inter-latin-wght-normal.woff2', 'Inter-LICENSE.txt']) {
+  await copyFile(new URL('../../../site-header/src/fonts/' + asset, import.meta.url),
+    new URL('../../dist/' + asset, import.meta.url));
+}
 for (const asset of ['SENT-logo-squared.svg', 'favicon.ico']) {
   await copyFile(new URL('./assets/' + asset, import.meta.url), new URL('../../dist/' + asset, import.meta.url));
 }
@@ -63,11 +112,12 @@ const componentImports = Object.keys(metafile.outputs['dist/shell.js'].inputs)
 await build({
   absWorkingDir: app,
   stdin: {
-    contents: [...componentImports, '@import "../site-header/src/phone-menu.css";', '@import "./shell/svelte/src/style.css";'].join('\n'),
+    contents: [...componentImports, '@import "../site-header/src/bar.css";', '@import "./shell/svelte/src/style.css";'].join('\n'),
     loader: 'css',
     resolveDir: app,
   },
   outfile: 'dist/shell.css',
+  external: ['/inter-latin-wght-normal.woff2'],
   bundle: true,
   plugins: [{
     name: 'svelte-css',
@@ -83,3 +133,22 @@ await build({
     },
   }],
 });
+
+// Served only on the raw host alongside the unchanged pinned review agent.
+await build({
+  absWorkingDir: app,
+  entryPoints: ['shell/svelte/src/selection/frame.js'],
+  outfile: 'dist/selection.js',
+  // The images omit tsconfig.json. Pin strict mode here and omit esbuild's
+  // path comments so the digest depends on neither config discovery nor layout.
+  tsconfigRaw: { compilerOptions: { alwaysStrict: true } },
+  minifyWhitespace: true,
+  bundle: true,
+  format: 'iife',
+  target: 'es2022',
+});
+const selection = await readFile(new URL('../../dist/selection.js', import.meta.url));
+const digest = createHash('sha256').update(selection).digest('hex');
+if (digest !== selectionDigest) {
+  throw new Error(`Pages selection digest mismatch: built ${digest}, expected ${selectionDigest}`);
+}

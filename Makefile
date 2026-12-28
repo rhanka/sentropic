@@ -83,7 +83,7 @@ export WEBAUTHN_ORIGIN ?= http://localhost:$(UI_PORT)
 export WEBAUTHN_RP_ID ?= localhost
 export CORS_ALLOWED_ORIGINS ?= http://localhost:$(UI_PORT),http://127.0.0.1:$(UI_PORT),http://ui:5173,https://sentropic.sent-tech.ca,https://auth.sent-tech.ca,https://design-system.sent-tech.ca
 
-export API_VERSION    ?= $(shell echo "package.json package-lock.json packages/artifacts packages/auth-client packages/auth-hono packages/auth-ui packages/chat-core packages/chat-server packages/cluster-mesh packages/comments packages/connector-host packages/contracts packages/events packages/flow packages/llm-gateway packages/llm-mesh packages/mcp-auth packages/mcp-connector-google packages/mcp-platform packages/oauth-verify packages/skills packages/ubo-contracts api apps/auth-idp apps/artifact-content apps/llm-gateway apps/sandbox-node e2e/package.json e2e/package-lock.json e2e/tests/fixtures ui/package.json scripts/ci/locked-tools.mjs scripts/ci/tool-locks.json .security/audit-gate.mjs .security/audit-allowlist.json .dockerignore" | tr ' ' '\n' | xargs -I '{}' find {} -type f ! -path '*/node_modules/*' ! -path '*/dist/*' ! -path '*/build/*' ! -name 'data.db' | LC_ALL=C sort | xargs cat | sha1sum - | sed 's/\(......\).*/\1/')
+export API_VERSION    ?= $(shell echo "package.json package-lock.json packages/artifacts packages/auth-client packages/auth-hono packages/auth-ui packages/chat-core packages/chat-server packages/cluster-mesh packages/comments packages/connector-host packages/contracts packages/events packages/flow packages/llm-gateway packages/llm-mesh packages/mcp-auth packages/mcp-connector-google packages/mcp-platform packages/oauth-verify packages/skills packages/ubo-contracts packages/pages packages/remote packages/site-header api apps/auth-idp apps/artifact-content apps/instance apps/llm-gateway apps/sandbox-node e2e/package.json e2e/package-lock.json e2e/tests/fixtures ui/package.json scripts/ci/locked-tools.mjs scripts/ci/tool-locks.json .security/audit-gate.mjs .security/audit-allowlist.json .dockerignore" | tr ' ' '\n' | xargs -I '{}' find {} -type f ! -path '*/node_modules/*' ! -path '*/dist/*' ! -path '*/build/*' ! -name 'data.db' | LC_ALL=C sort | xargs cat | sha1sum - | sed 's/\(......\).*/\1/')
 export UI_VERSION     ?= $(shell bash scripts/ci/ui-image-version.sh "$(IMAGE_PLATFORM)" "$(VITE_EXTENSION_PROFILE_BUILD)" "$(VITE_EXTENSION_API_BASE_URL_BUILD)" "$(VITE_EXTENSION_APP_BASE_URL_BUILD)" "$(VITE_EXTENSION_WS_BASE_URL_BUILD)" "$(LLM_MESH_NODE_IMAGE)")
 export E2E_VERSION    ?= $(shell echo "e2e/tests e2e/helpers e2e/global.setup.ts e2e/package.json e2e/package-lock.json e2e/npm-toolchain e2e/Dockerfile e2e/playwright.config.ts" | tr ' ' '\n' | xargs -I '{}' find {} -type f | LC_ALL=C sort | xargs cat | sha1sum - | sed 's/\(......\).*/\1/')
 # BR92-EX1: GNU Make 4.4 expands every exported variable for each $(shell) call and each
@@ -1323,6 +1323,20 @@ test-ci-expected-results: ## Run ci-expected-results fixture tests in Docker (BR
 .PHONY: test-ci-dag
 include scripts/ci/ci-static.mk
 
+.PHONY: test-instance test-instance-render test-instance-image
+test-instance test-instance-render: ci-test-env $(if $(CI),,build-api-tool-image)
+	@docker run --rm --pull=never --user node -w /workspace \
+		-v "$(CURDIR)/apps/instance:/source:ro" --tmpfs /workspace/apps/instance:mode=1777 \
+		-v "$(CURDIR)/packages/pages:/workspace/packages/pages:ro" \
+		-v "$(CURDIR)/packages/remote:/workspace/packages/remote:ro" \
+		$(API_TOOL_IMAGE) sh -ec 'cp -R /source/* apps/instance/; node --import ./apps/instance/preload.mjs --test $(if $(filter test-instance,$@),apps/instance/*.test.ts) apps/instance/deploy/*.test.mjs'
+
+test-instance-image: ci-test-env
+	@image="$(REGISTRY)/$(API_IMAGE_NAME):$(API_VERSION)"; \
+		test "$$(docker image inspect --format '{{json .Config.Cmd}}' "$$image")" = '["node","dist/index.js"]' && \
+		docker run --rm -i --pull=never --network none --user 1000:1000 --read-only \
+			"$$image" node --input-type=module < scripts/instance/check-image.mjs
+
 test-ci-dag: ## Qualify artifact dispatch, complete verdict and rollback (BR79-EX2)
 	@docker run --rm -u "$$(id -u):$$(id -g)" -e HOME=/tmp -v "$(CURDIR):/workspace:ro" -w /workspace $(MANIFEST_GUARD_IMAGE) sh -ec '$(CI_EXPECTED_TOOLS); node --test scripts/ci/ci-dag.test.mjs'
 
@@ -1429,7 +1443,8 @@ ci-package-verify:
 .PHONY: ci-package-qualification
 ci-package-qualification: ci-package-verify
 	@case "$(PACKAGE_LANE)" in \
-	  source) $(MAKE) -f Makefile -f packages/cluster-mesh/tests/storage/postgres.mk cluster-mesh-storage-deps-audit cluster-mesh-comments-deps-audit lint-cluster-mesh typecheck-cluster-mesh test-cluster-mesh ENV=$(ENV) ;; \
+	  source) $(MAKE) -f Makefile -f packages/cluster-mesh/tests/storage/postgres.mk cluster-mesh-storage-deps-audit cluster-mesh-comments-deps-audit lint-cluster-mesh typecheck-cluster-mesh ENV=$(ENV) ;; \
+	  unit-1|unit-2) $(MAKE) cluster-mesh-workspace CM_ACTION=$(PACKAGE_LANE) ENV=$(ENV) ;; \
 	  postgres) $(MAKE) -f Makefile -f packages/cluster-mesh/tests/storage/postgres.mk cluster-mesh-pg-test ENV=$(ENV) && \
 	    $(MAKE) -f Makefile -f packages/cluster-mesh/tests/storage/postgres.mk cluster-mesh-pg-test SCOPE=tests/feedbacks-conformance.spec.ts ENV=$(ENV) ;; \
 	  comments) $(MAKE) -f Makefile -f packages/cluster-mesh/tests/storage/postgres.mk cluster-mesh-comments-test ENV=$(ENV) ;; \
@@ -1454,7 +1469,7 @@ cluster-mesh-workspace:
 		-e CI_PACKAGE_CANDIDATES="$(if $(CI_PACKAGE_CANDIDATES),/source/$(CI_PACKAGE_CANDIDATES))" \
 		-e CANDIDATE_NODE_IMAGE="$(LLM_MESH_NODE_IMAGE)" $(MANIFEST_GUARD_ENV) \
 		-v "$(CURDIR):/source" $(CM_RUN_IMAGE) \
-		sh /source/packages/cluster-mesh/tests/storage/cold-workspace.sh
+		sh /source/$(if $(filter unit-1 unit-2,$(CM_ACTION)),scripts/ci/cluster-unit.sh,packages/cluster-mesh/tests/storage/cold-workspace.sh)
 
 # BR-E2-EX1: qualification only; all containers belong to the disposable Compose project.
 E2_LOCK ?= /home/antoinefa/.cache-tmp/sentropic-docker.lock

@@ -212,7 +212,7 @@ test('W-LST-1 listings through the mount confine to the URL page', { skip: !proc
   assert.ok(address && typeof address !== 'string');
   const call = client(address.port);
   const owner = await signIn(call, (url) => idp.authorize(url, { claims: { sub: 'owner', name: 'Page Owner', email: 'owner@example.test' } }));
-  const commentedHtml = testHtml.replace('<!doctype html>', '<!doctype html><script defer src="/_reader/agent.js"></script>');
+  const commentedHtml = testHtml.replace('<!doctype html>', '<!doctype html><script defer src="/_reader/agent.js"></script><script defer src="/_reader/selection.js"></script>');
   const { artifactId, releaseId, post } = await publishAndRead(call, owner, testHtml, commentedHtml);
   const siblingPage = await publishAndRead(call, owner, testHtml, commentedHtml);
   const mount = `/api/comments/${artifactId}`;
@@ -389,7 +389,7 @@ test('G1 threadReleaseId equals the releaseId returned by the artifacts publish 
   assert.ok(address && typeof address !== 'string');
   const call = client(address.port);
   const owner = await signIn(call, (u) => idp.authorize(u, { claims: { sub: 'owner', name: 'Page Owner', email: 'owner@example.test' } }));
-  const commentedHtml = testHtml.replace('<!doctype html>', '<!doctype html><script defer src="/_reader/agent.js"></script>');
+  const commentedHtml = testHtml.replace('<!doctype html>', '<!doctype html><script defer src="/_reader/agent.js"></script><script defer src="/_reader/selection.js"></script>');
   const first = await publishAndRead(call, owner, testHtml, commentedHtml);
   const { artifactId, post } = first;
 
@@ -591,7 +591,7 @@ test('return flow: owner, non-owner, edited, stale and archived comments through
   const sign = (sub: string) => signIn(call, (u) => idp.authorize(u, { claims: { sub, name: sub, email: `${sub}@example.test` } }));
   const owner = await sign('owner');
   const guest = await sign('guest');
-  const commentedHtml = testHtml.replace('<!doctype html>', '<!doctype html><script defer src="/_reader/agent.js"></script>');
+  const commentedHtml = testHtml.replace('<!doctype html>', '<!doctype html><script defer src="/_reader/agent.js"></script><script defer src="/_reader/selection.js"></script>');
   const first = await publishAndRead(call, owner, testHtml, commentedHtml);
   const { artifactId, post } = first;
 

@@ -13,6 +13,60 @@ import { saveMenuTest, tape, menuReview } from './fixtures/ui/tape.ts';
 
 const says = (key: keyof typeof messages) => messages[key].en;
 const nameOf = (node: Element) => node.getAttribute('aria-label');
+
+/** Hold the browser frame until all the events have reached the session. No timer or second paint can repair Send. */
+async function oneFrame(t: TestContext, field: HTMLTextAreaElement, deliver: () => Promise<void>) {
+  const win = field.ownerDocument.defaultView!;
+  const frames: FrameRequestCallback[] = [];
+  const schedule = t.mock.method(win, 'requestAnimationFrame', (callback: FrameRequestCallback) => frames.push(callback));
+  // Every session draw cancels its frame on entry, including a synchronous redraw.
+  const cancel = t.mock.method(win, 'cancelAnimationFrame', () => {});
+  await deliver();
+  assert.equal(frames.length, 1, 'the events share a frame');
+  frames[0](0);
+  await Promise.resolve();
+  assert.equal(cancel.mock.callCount(), 1, 'only one draw');
+  assert.equal(frames.length, 1, 'publishing the request count does not schedule another draw');
+  schedule.mock.restore();
+  cancel.mock.restore();
+}
+
+test('should enable Send with the draft when cancellation and turn end share one frame', async (t) => {
+  const turn = tape('save');
+  turn.user('Save the menu focus test.');
+  turn.emit('status', saveMenuTest().at(-1)!.data);
+  const { main, field, site, write, grant, applied, hint } = await conversation(t, { story: menuReview() });
+  write('Yes');
+  assert.equal(main().disabled, false);
+  await oneFrame(t, field, () => site.tell(turn.events));
+  assert.deepEqual([nameOf(main()), hint()], [says('chat.stop'), says('chat.approval')]);
+  main().click();
+  grant();
+  await applied(1);
+  await applied(2);
+  write('Now the month');
+  assert.equal(nameOf(main()), says('chat.stopping'));
+
+  const told = turn.events.length;
+  turn.emit('status', { state: 'approval_resolved', displayId: 'save', outcome: 'cancelled' });
+  turn.done('cancelled');
+  await oneFrame(t, field, () => site.tell(turn.events.slice(told)));
+  assert.deepEqual([nameOf(main()), field.value, main().disabled, hint()], [says('chat.send'), 'Now the month', false, '']);
+});
+
+test('should disable Send in the first frame of a new workstation question', async (t) => {
+  const { main, field, list, write, typed, site } = await conversation(t, { story: menuReview() });
+  write('Keep this draft');
+  assert.equal(main().disabled, false);
+  await oneFrame(t, field, async () => {
+    await site.tell(menuReview('next'));
+    list(3, 'waiting');
+  });
+  assert.deepEqual([nameOf(main()), field.value, main().disabled], [says('chat.send'), 'Keep this draft', true]);
+  main().click();
+  assert.deepEqual(typed(), []);
+});
+
 /** A turn that goes on. */
 const working = () => { const turn = tape('go'); turn.user('Check the menu focus.'); turn.words('I am reading the file.'); return turn; };
 

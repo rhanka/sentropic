@@ -85,10 +85,11 @@ class FakeProofSource implements StepUpProofSource {
 }
 
 test('should declare remote.step_up_jti schema and atomic INSERT ON CONFLICT DO NOTHING RETURNING', () => {
-  assert.match(stepUpJtiSchemaSql, /create table if not exists remote\.step_up_jti/i);
-  assert.match(stepUpJtiSchemaSql, /jti uuid primary key/i);
-  assert.match(stepUpJtiSchemaSql, /consumed_at timestamptz/i);
-  assert.match(stepUpJtiSchemaSql, /expires_at timestamptz/i);
+  const schema = stepUpJtiSchemaSql();
+  assert.match(schema, /create table if not exists remote\.step_up_jti/i);
+  assert.match(schema, /jti uuid primary key/i);
+  assert.match(schema, /consumed_at timestamptz/i);
+  assert.match(schema, /expires_at timestamptz/i);
   assert.match(stepUpJtiConsumeSql, /insert into remote\.step_up_jti/i);
   assert.match(stepUpJtiConsumeSql, /on conflict \(jti\) do nothing\s+returning jti/i);
 });
@@ -357,7 +358,7 @@ test('should bind the routine grant strictly to connectionId and isolate concurr
     v: 1, s: 1, t: 'cat.snapshot.part', ch: 1, catSeq: 1, nodeId: 'ws-1', snapId: 's1', part: 0,
     rows: [{
       sid: 'sess-1', name: 'main', workspaceLabel: 'repo', cliHost: 'claude',
-      workStatus: 'idle', terminalHost: 'h2a', updatedAt: '2026-12-05T19:00:00.000Z', operable: true, generation: 1, incarnation: 'inc-1',
+      workStatus: 'idle', terminalHost: 'h2a', operable: true, generation: 'gen-1', incarnation: 'inc-1',
     }],
   }, 260);
   trunk.receive({
@@ -371,7 +372,7 @@ test('should bind the routine grant strictly to connectionId and isolate concurr
   });
   const trunkChA = trunkFrames.findLast((f) => f.t === 'term.open')!.ch;
   trunk.receive({
-    t: 'term.opened', ch: trunkChA, sid: 'sess-1', generation: 1, incarnation: 'inc-1',
+    t: 'term.opened', ch: trunkChA, sid: 'sess-1', generation: 'gen-1', incarnation: 'inc-1',
     status: 'running', latestSeq: 0, gap: false, modePrefix: '',
     controllerEpoch: 0, holderKind: 'none', size: { cols: 80, rows: 24 },
   });
@@ -382,7 +383,7 @@ test('should bind the routine grant strictly to connectionId and isolate concurr
   });
   const trunkChB = trunkFrames.findLast((f) => f.t === 'term.open')!.ch;
   trunk.receive({
-    t: 'term.opened', ch: trunkChB, sid: 'sess-1', generation: 1, incarnation: 'inc-1',
+    t: 'term.opened', ch: trunkChB, sid: 'sess-1', generation: 'gen-1', incarnation: 'inc-1',
     status: 'running', latestSeq: 0, gap: false, modePrefix: '',
     controllerEpoch: 0, holderKind: 'none', size: { cols: 80, rows: 24 },
   });
@@ -392,7 +393,7 @@ test('should bind the routine grant strictly to connectionId and isolate concurr
   // 1. First acquire on A: the grant is issued from the verified session and
   // the acquire is forwarded at once — no challenge, no proof consulted.
   browserA.receive({
-    t: 'term.ctl', ch: 2, sid: 'sess-1', generation: 1, incarnation: 'inc-1', action: 'acquire',
+    t: 'term.ctl', ch: 2, sid: 'sess-1', generation: 'gen-1', incarnation: 'inc-1', action: 'acquire',
   });
   await flushAsync();
   const forwardedCtl = trunkFrames.findLast((f) => f.t === 'term.ctl' && f.action === 'acquire');
@@ -403,42 +404,42 @@ test('should bind the routine grant strictly to connectionId and isolate concurr
   assert.equal(framesA.some((f) => f.t === 'term.ctl.state'), false, 'no refusal precedes the forward');
   assert.equal(proofSource.reads, 0, 'no step-up proof is consulted for routine control');
   trunk.receive({
-    t: 'term.ctl.state', ch: trunkChA, sid: 'sess-1', generation: 1, incarnation: 'inc-1',
+    t: 'term.ctl.state', ch: trunkChA, sid: 'sess-1', generation: 'gen-1', incarnation: 'inc-1',
     state: 'granted', epoch: 1,
   });
 
   // 2. Release on A and re-acquire on SAME connection A: the grant stands.
   browserA.receive({
-    t: 'term.ctl', ch: 2, sid: 'sess-1', generation: 1, incarnation: 'inc-1', action: 'release', epoch: 1,
+    t: 'term.ctl', ch: 2, sid: 'sess-1', generation: 'gen-1', incarnation: 'inc-1', action: 'release', epoch: 1,
   });
   browserA.receive({
-    t: 'term.ctl', ch: 2, sid: 'sess-1', generation: 1, incarnation: 'inc-1', action: 'acquire',
+    t: 'term.ctl', ch: 2, sid: 'sess-1', generation: 'gen-1', incarnation: 'inc-1', action: 'acquire',
   });
   await flushAsync();
   assert.equal(trunkFrames.filter((f) => f.t === 'term.ctl' && f.action === 'acquire').length, 2);
   trunk.receive({
-    t: 'term.ctl.state', ch: trunkChA, sid: 'sess-1', generation: 1, incarnation: 'inc-1',
+    t: 'term.ctl.state', ch: trunkChA, sid: 'sess-1', generation: 'gen-1', incarnation: 'inc-1',
     state: 'granted', epoch: 2,
   });
   browserA.receive({
-    t: 'term.ctl', ch: 2, sid: 'sess-1', generation: 1, incarnation: 'inc-1', action: 'release', epoch: 2,
+    t: 'term.ctl', ch: 2, sid: 'sess-1', generation: 'gen-1', incarnation: 'inc-1', action: 'release', epoch: 2,
   });
 
   // 3. Connection B with the same site session gets its OWN connection grant
   // at its explicit acquire; A's frames and lease never leak into B.
   assert.equal(framesB.filter((f) => f.t === 'conn.state').at(-1)?.controlGrant, false);
   browserB.receive({
-    t: 'term.ctl', ch: 2, sid: 'sess-1', generation: 1, incarnation: 'inc-1', action: 'acquire',
+    t: 'term.ctl', ch: 2, sid: 'sess-1', generation: 'gen-1', incarnation: 'inc-1', action: 'acquire',
   });
   await flushAsync();
   assert.equal(trunkFrames.filter((f) => f.t === 'term.ctl' && f.action === 'acquire').length, 3);
   trunk.receive({
-    t: 'term.ctl.state', ch: trunkChB, sid: 'sess-1', generation: 1, incarnation: 'inc-1',
+    t: 'term.ctl.state', ch: trunkChB, sid: 'sess-1', generation: 'gen-1', incarnation: 'inc-1',
     state: 'granted', epoch: 3,
   });
   browserA.disconnect();
   browserB.receive({
-    t: 'term.in', ch: 2, sid: 'sess-1', generation: 1, incarnation: 'inc-1',
+    t: 'term.in', ch: 2, sid: 'sess-1', generation: 'gen-1', incarnation: 'inc-1',
     epoch: 3, inSeq: 1, ackThrough: 0, origin: 'user', dataB64: 'YQ==',
   });
   await flushAsync();
