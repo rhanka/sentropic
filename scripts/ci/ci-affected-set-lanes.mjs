@@ -53,6 +53,8 @@ export const LANE_WORKSPACES = {
 // - skills -> api: the API loads skill packages at runtime (old api filter).
 // - site-header -> pages + remote: both build the shared header, and Remote
 //   imports its sources directly without a package dependency.
+// - pages, remote, site-header -> api: the shared server image bundles both
+//   modules and their screens, so their sources feed API_VERSION.
 // - cluster-mesh -> llm_gateway: BR83-EX1, the gateway host process suite
 //   qualifies cluster-mesh changes (apps/llm-gateway consumes it).
 // - apps/llm-gateway -> api + llm_gateway: the gateway host image inputs
@@ -64,7 +66,9 @@ export const LANE_WORKSPACES = {
 export const LANE_EDGES = {
   'packages/auth-ui': ['api'],
   'packages/skills': ['api'],
-  'packages/site-header': ['pages', 'remote'],
+  'packages/pages': ['api'],
+  'packages/remote': ['api'],
+  'packages/site-header': ['pages', 'remote', 'api'],
   'packages/cluster-mesh': ['llm_gateway'],
   'apps/llm-gateway': ['api', 'llm_gateway'],
 };
