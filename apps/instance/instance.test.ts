@@ -537,6 +537,105 @@ for (const mode of ['keep-alive', 'Upgrade', 'tuple headers', 'retry', 'double',
   });
 }
 
+test('a half-closed refusal schedules only one cleanup deadline', async t => {
+  await nativeHost(t, ({ outgoing }) => outgoing.writeHead(403).end());
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  // Node's mock clock needs an explicit delay for the adapter's setTimeout(fn).
+  const schedule = globalThis.setTimeout;
+  const scheduled = t.mock.method(globalThis, 'setTimeout',
+    (callback: () => void, ms = 1) => schedule(callback, ms));
+  const cleared = t.mock.method(globalThis, 'clearTimeout');
+  const upload = await unfinished(t, '/');
+  // The adapter can schedule its cleanup two timer turns after response close.
+  t.mock.timers.tick(1);
+  t.mock.timers.tick(1);
+  const ended = once(upload.socket, 'end');
+  upload.socket.end();
+  await ended;
+  await wire('one.test');
+  const deadlines = scheduled.mock.calls.filter(c => c.arguments[1] === 500);
+  assert.equal(deadlines.length, 1);
+  assert.ok(cleared.mock.calls.some(c => c.arguments[0] === deadlines[0].result));
+});
+
+test('unknown hosts and invalid requests cannot take any of the 96 drains from real refusals', async t => {
+  const { calls } = await uploadHost(t);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const premature: number[] = [];
+  onResponseFinish(t, (socket, status) => { if (socket.destroyed) premature.push(status); });
+  const strangers = [];
+  for (let i = 0; i < 96; i++) {
+    const upload = await unfinished(t, '/', 'Content-Length: 1000', 'x', 'unknown.test');
+    assert.match(upload.reply, /^HTTP\/1.1 421/);
+    strangers.push(upload.socket);
+  }
+  await wire('one.test');
+  assert.equal(strangers.filter(socket => !socket.readableEnded).length, 8);
+  const invalid = [];
+  for (let i = 0; i < 96; i++) {
+    const upload = i % 2 ? await unfinished(t, probePath) : await unfinished(t, '/', 'Content-Length: 2\r\nConnection: Host');
+    assert.ok(upload.reply.startsWith(i % 2 ? 'HTTP/1.1 404' : 'HTTP/1.1 400'));
+    invalid.push(upload.socket);
+  }
+  await wire('one.test');
+  assert.ok(strangers.every(socket => socket.readableEnded));
+  assert.ok(invalid.every(socket => !socket.readableEnded));
+  const uploads = [];
+  for (let i = 0; i < 97; i++) {
+    const upload = await unfinished(t, '/upload');
+    assert.match(upload.reply, /^HTTP\/1.1 403/);
+    uploads.push(upload.socket);
+  }
+  const overflow = uploads.pop()!;
+  await wire('one.test');
+  assert.ok(overflow.readableEnded);
+  t.mock.timers.tick(499);
+  assert.equal(calls.length, 97);
+  assert.equal(uploads.filter(socket => !socket.readableEnded).length, 96);
+  assert.ok(invalid.every(socket => socket.readableEnded));
+  const ends = uploads.map(socket => once(socket, 'end'));
+  t.mock.timers.tick(1);
+  await Promise.all(ends);
+  assert.deepEqual(premature, [], 'overflow destroyed before Node could finish the response');
+});
+
+test('expired 421 uploads release capacity before their socket close events', async t => {
+  const app = await serve(parse(file));
+  t.after(app.close);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const open = () => unfinished(t, '/', 'Content-Length: 2', 'x', 'unknown.test');
+  const previous = await Promise.all(Array.from({ length: 8 }, open));
+  // Expire all eight in the same event loop turn as the next request.
+  const starts = channel('http.server.request.start');
+  const expire = () => {
+    starts.unsubscribe(expire);
+    t.mock.timers.tick(500);
+  };
+  starts.subscribe(expire);
+  t.after(() => { starts.unsubscribe(expire); });
+  const next = await open();
+  assert.match(next.reply, /^HTTP\/1.1 421/);
+  await wire('one.test');
+  assert.ok(previous.every(upload => upload.socket.readableEnded));
+  assert.equal(next.socket.readableEnded, false);
+  const ended = once(next.socket, 'end');
+  next.socket.write('y');
+  await ended;
+});
+
+test('a refusal during shutdown leaves the close to Node', async t => {
+  const app = await nativeHost(t, ({ outgoing }) => {
+    void app.close();
+    outgoing.writeHead(403).end();
+  });
+  const premature: number[] = [];
+  onResponseFinish(t, (socket, status) => { if (socket.destroyed) premature.push(status); });
+  const upload = await unfinished(t, '/');
+  assert.match(upload.reply, /^HTTP\/1.1 403/);
+  await once(upload.socket, 'end');
+  assert.deepEqual(premature, []);
+});
+
 test('a started but unavailable module receives emergency stop and upgrades', async t => {
   const factory = await fake.load();
   const app = await serve(pair({ ...fake, load: async () => async input => ({
