@@ -60,6 +60,7 @@
   - [x] Record BR02-EXn with rationale, impact and rollback before expanding scope.
 
 ## Feedback Loop
+- [x] Keep the return link's keyboard focus square after enrolment expires. Use the primary text colour for selected model and effort options on dark surfaces.
 - [x] Inset the failed sign-out message and make room for the recovery instructions below the empty list on phones.
 - [x] Centre the resuming and offline messages without a frame. Inset reconnect, recovery and session errors and check the actual restart sequence in unlock.browser.ts.
 - [x] Bound the stop panel, keep both actions together and restore account focus on cancellation. Exercise Escape, touch targets and zero stop requests on cancellation.
