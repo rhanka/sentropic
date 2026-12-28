@@ -1443,7 +1443,8 @@ ci-package-verify:
 .PHONY: ci-package-qualification
 ci-package-qualification: ci-package-verify
 	@case "$(PACKAGE_LANE)" in \
-	  source) $(MAKE) -f Makefile -f packages/cluster-mesh/tests/storage/postgres.mk cluster-mesh-storage-deps-audit cluster-mesh-comments-deps-audit lint-cluster-mesh typecheck-cluster-mesh test-cluster-mesh ENV=$(ENV) ;; \
+	  source) $(MAKE) -f Makefile -f packages/cluster-mesh/tests/storage/postgres.mk cluster-mesh-storage-deps-audit cluster-mesh-comments-deps-audit lint-cluster-mesh typecheck-cluster-mesh ENV=$(ENV) ;; \
+	  unit-1|unit-2) $(MAKE) cluster-mesh-workspace CM_ACTION=$(PACKAGE_LANE) ENV=$(ENV) ;; \
 	  postgres) $(MAKE) -f Makefile -f packages/cluster-mesh/tests/storage/postgres.mk cluster-mesh-pg-test ENV=$(ENV) && \
 	    $(MAKE) -f Makefile -f packages/cluster-mesh/tests/storage/postgres.mk cluster-mesh-pg-test SCOPE=tests/feedbacks-conformance.spec.ts ENV=$(ENV) ;; \
 	  comments) $(MAKE) -f Makefile -f packages/cluster-mesh/tests/storage/postgres.mk cluster-mesh-comments-test ENV=$(ENV) ;; \
@@ -1468,7 +1469,7 @@ cluster-mesh-workspace:
 		-e CI_PACKAGE_CANDIDATES="$(if $(CI_PACKAGE_CANDIDATES),/source/$(CI_PACKAGE_CANDIDATES))" \
 		-e CANDIDATE_NODE_IMAGE="$(LLM_MESH_NODE_IMAGE)" $(MANIFEST_GUARD_ENV) \
 		-v "$(CURDIR):/source" $(CM_RUN_IMAGE) \
-		sh /source/packages/cluster-mesh/tests/storage/cold-workspace.sh
+		sh /source/$(if $(filter unit-1 unit-2,$(CM_ACTION)),scripts/ci/cluster-unit.sh,packages/cluster-mesh/tests/storage/cold-workspace.sh)
 
 # BR-E2-EX1: qualification only; all containers belong to the disposable Compose project.
 E2_LOCK ?= /home/antoinefa/.cache-tmp/sentropic-docker.lock

@@ -274,7 +274,7 @@ test('should require all private ownership evidence even when only a layout file
   const files = ['packages/pages/shell/svelte/host.ts'];
   const privateManifest = { ...lib('pages', '0.0.0'), private: true };
   const entry = { slug: 'pages', published: privateManifest, candidate: privateManifest };
-  const component = { slug: 'pages', kind: 'library', private: true, validation: 'validate-pages' };
+  const component = { slug: 'pages', kind: 'library', private: true, validation: 'api-static (pages)' };
   const boundaries = { components: [component], boundaries: [] };
   assert.equal(classifyCompatibility({ files, packages: [entry], boundaries }).kind, 'internal-fix');
   assert.equal(classifyPackageChange({ ...entry, files: ['packages/pages/src/index.ts'],

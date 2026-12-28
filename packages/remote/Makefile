@@ -161,7 +161,7 @@ lock-remote: check-remote-env
 KUSTOMIZE ?= kubectl kustomize
 
 REMOTE_PG_IMAGE := postgres:17-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
-REMOTE_JOB_RUN_DIR := $(REMOTE_REPO_DIR)/tmp/remote-job-run
+REMOTE_JOB_RUN_DIR := $(REMOTE_REPO_DIR)/tmp/remote-job-run-$(ENV)
 REMOTE_RENDER_DIR := $(REMOTE_REPO_DIR)/tmp/remote-manifests
 REMOTE_MANIFEST_TESTS := tests/activation-render.test.ts tests/copy-manifests.test.ts tests/credential-projection.test.ts tests/image-contract.test.ts tests/overlay-contract.test.ts tests/manifests.test.ts tests/role-names.test.ts
 # Exact pass total, as for the database legs. Update with any test change.
@@ -172,12 +172,25 @@ REMOTE_MANIFEST_TESTS += tests/joint-manifests.test.ts
 # Suites that read the repository outside this package. Their name does not match
 # the package test glob, so the three installation topologies never select them.
 REMOTE_REPOSITORY_TESTS := tests/repository/ci-workflow.repo-test.ts
-REMOTE_DB_TESTS := tests/audit-pg.test.ts tests/step-up-pg.test.ts tests/control-state-schema-pg.test.ts tests/migration-job-pg.test.ts tests/migration-job-heartbeat-pg.test.ts tests/migration-job-linkquery-pg.test.ts
+# The migration file includes real crash and lease waits. Keep it apart
+# from the heartbeat fault campaign, and keep copy on its old/new pair.
+REMOTE_DB_migration := tests/audit-pg.test.ts tests/step-up-pg.test.ts tests/control-state-schema-pg.test.ts tests/migration-job-pg.test.ts
+REMOTE_DB_heartbeat := tests/migration-job-heartbeat-pg.test.ts tests/migration-job-linkquery-pg.test.ts
+REMOTE_DB_TESTS := $(REMOTE_DB_migration) $(REMOTE_DB_heartbeat)
 # Node applies the timeout to the whole file. The six server crash cases
 # include a real 60 s database lock on top of the real lease waits.
 # Exact TAP pass total of the DB leg, pinned so a silently skipped suite
 # cannot read green. Update together with any test change.
 REMOTE_DB_EXPECTED_PASS := 144
+ifeq ($(REMOTE_DB_SHARD),migration)
+REMOTE_DB_TESTS := $(REMOTE_DB_migration)
+REMOTE_DB_EXPECTED_PASS := 97
+else ifeq ($(REMOTE_DB_SHARD),heartbeat)
+REMOTE_DB_TESTS := $(REMOTE_DB_heartbeat)
+REMOTE_DB_EXPECTED_PASS := 47
+else ifneq ($(REMOTE_DB_SHARD),)
+$(error Unknown REMOTE_DB_SHARD, expected migration or heartbeat)
+endif
 # Published workstation runners use the DB gate's locked dependencies. Verify
 # the release archives before unpacking either one into container scratch.
 REMOTE_WORKSTATIONS = for version in 0.48.3 0.48.5 0.51.0; do \
@@ -248,7 +261,7 @@ test-remote-manifests: render-remote-manifests
 # removal of a witness database.
 REMOTE_JOB_EXEC = docker exec --env MIGRATION_URL_FILE=/jobrun/REMOTE_DB_MIGRATION_URL --env AUDIT_WRITER_URL_FILE=/jobrun/REMOTE_AUDIT_DB_URL --env APP_URL_FILE=/jobrun/REMOTE_DB_URL
 REMOTE_DB_SUPERUSER_URL := postgres://postgres:postgres@127.0.0.1:5432/postgres
-test-remote-db: check-env test-remote-copy
+test-remote-db: check-env $(if $(filter heartbeat,$(REMOTE_DB_SHARD)),,test-remote-copy)
 	@set -e; c="sentropic-remote-$(ENV)-pg"; \
 	docker rm -f "$$c" >/dev/null 2>&1 || true; \
 	mkdir -p "$(REMOTE_JOB_RUN_DIR)/renders" "$(REMOTE_JOB_RUN_DIR)/sql"; \
