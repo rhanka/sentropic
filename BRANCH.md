@@ -7,7 +7,8 @@
 - [x] Replace manual script insertion with the real v1 raw router and its counted storage fixture. Record the earlier author listener on intercept for Sentropic.
 - [ ] Verify synchronous delivery and rerun the corpus against the merged server.
 - [ ] Pick dense content locally and resolve saved pins only from complete evidence.
-- [ ] Observe document replacements and suppress failure throughout the retry.
+- [x] Reproduce a false failure at five seconds. Defer to the actual handshake and bind deadlines, with separate reload and selection waits.
+- [ ] Reconnect after body and document replacements.
 - [x] BR02-EX9. Owner requests selection on arbitrary HTML from 8d00afb786. Limit new changes to the Pages shell, selection digest, tests and this checklist. Revert those changes together to roll back. Keep the inherited integration record below.
 - [x] Work in pages-any with isolated test-pages-any and e2e-pages-any, synthetic data and shared locks. No live previews or server edits.
 - [x] Add synthetic fixtures for independent exports, dynamic documents, hostile CSS and input, long and embedded content.

@@ -18,7 +18,8 @@ for (const width of [1440,390]) {
     const open = async () => {
       const button = page.getByRole('button',{name:touch ? /^Comments, \d+/ : /^Commentaires, \d+/});
       await button.waitFor();
-      await page.clock.fastForward(5000);
+      await page.clock.fastForward(3000);
+      await page.clock.fastForward(3000);
       if (touch) await button.tap();
       else await button.click();
       await page.getByText(touch ? 'Selection is unavailable on this page.' : 'La sélection est indisponible sur cette page.').waitFor();
