@@ -1,5 +1,5 @@
 import {survey} from './survey.js'
-import {attach,clearTimeout,consume,detach,method,rectOf,setTimeout} from './dom.js'
+import {attach,clearTimeout,consume,detach,map,method,rectOf,setTimeout,stringify} from './dom.js'
 import {createView,measure} from './measure.js'
 import {brief, capture} from './capture.js'
 import {elementRef} from '../../../../core/src/review/anchor.ts'
@@ -27,7 +27,6 @@ const abort = method(AbortController,'abort')
 const post = Function.call.bind(MessagePort.prototype.postMessage)
 const start = Function.call.bind(MessagePort.prototype.start)
 const close = Function.call.bind(MessagePort.prototype.close)
-const stringify = JSON.stringify
 const {MutationObserver,ResizeObserver,requestAnimationFrame,cancelAnimationFrame} = window
 const watchSize = method(ResizeObserver,'observe'), stopSize = method(ResizeObserver,'disconnect')
 const watchChanges = method(MutationObserver,'observe'), stopChanges = method(MutationObserver,'disconnect')
@@ -55,7 +54,7 @@ attach(window,'message', function bind(event) {
     if (!watching || !document.body) return
     let offset = 0
     const batch = (items,done=false) => {
-      const refs = items.map(brief)
+      const refs = map(items,brief)
       if (!refs.every(ref=>elementRef(ref))) throw new RangeError('Invalid descriptor')
       send({type:'index',serial,revision,offset,refs,done})
       offset += refs.length

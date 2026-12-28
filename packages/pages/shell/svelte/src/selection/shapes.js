@@ -1,6 +1,6 @@
 import {ancestors,boxOf,descriptor,parent,pathOf,resolveItem} from './blocks.js'
 import {localWords} from './text.js'
-import {createRange,now,rangeRects,rectOf,styleOf} from './dom.js'
+import {createRange,map,now,rangeRects,rectOf,styleOf} from './dom.js'
 
 export function corners(points,kind){
   if(kind!=='rect') return points
@@ -13,7 +13,7 @@ function clip(points,axis,edge,sign){
   let previous=points.at(-1)
   for(const point of points){
     const a=(previous[axis]-edge)*sign, b=(point[axis]-edge)*sign
-    if((a<0)!==(b<0)) result.push(point.map((v,i)=>v+(previous[i]-v)*b/(b-a)))
+    if((a<0)!==(b<0)) result.push(map(point,(v,i)=>v+(previous[i]-v)*b/(b-a)))
     if(b>=0) result.push(point)
     previous=point
   }
@@ -34,11 +34,11 @@ export function coverage(points,{left,top,width,height}){
 }
 
 function relative(points,box){
-  return points.map(([x,y])=>[(x-box.left)/box.width,(y-box.top)/box.height])
+  return map(points,([x,y])=>[(x-box.left)/box.width,(y-box.top)/box.height])
 }
 
 function commonBox(view,items){
-  const branches=items.map(({node})=>[...ancestors(view,node),view.root])
+  const branches=map(items,({node})=>[...ancestors(view,node),view.root])
   const node=branches[0].find(n=>branches.every(path=>path.includes(n)) && rectOf(n).width && rectOf(n).height)
   return {path:pathOf(view.root,node,view.positions,view.visit),box:boxOf(node,view.origin)}
 }
@@ -62,7 +62,7 @@ function touchesText(points,{node,box},check){
   const range=createRange(node.ownerDocument)
   const origin=rectOf(node)
   const middle=(axis)=>{
-    const values=points.map(point=>point[axis])
+    const values=map(points,point=>point[axis])
     return (Math.min(...values)+Math.max(...values))/2
   }
   const x=middle(0)+origin.left-box.left, y=middle(1)+origin.top-box.top
@@ -100,12 +100,12 @@ export function saveShape(view,kind,points,context,image){
   function check(){
     if(--remaining<0 || now()>deadline) throw new RangeError('Drawing budget')
   }
-  const hits=candidates(view).map(item=>({item,share:coverage(points,item.box)}))
+  const hits=map(candidates(view),item=>({item,share:coverage(points,item.box)}))
     .filter(({item,share})=>hitsElement(points,item,share,check))
   if(!hits.length) return
-  const {path,box}=commonBox(view,hits.map(hit=>hit.item))
+  const {path,box}=commonBox(view,map(hits,hit=>hit.item))
   return {kind,context,image,container:{path,points:relative(points,box)},
-    elements:hits.map(({item,share})=>encode(item,points,share))}
+    elements:map(hits,({item,share})=>encode(item,points,share))}
 }
 
 // Manual corrections change the interpretation, while retaining the original
