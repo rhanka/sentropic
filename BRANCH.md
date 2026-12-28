@@ -25,6 +25,9 @@
   - [x] `packages/cluster-mesh/tests/workstation/central-disk-waits.spec.ts`, `packages/cluster-mesh/tests/workstation/fixtures/central-disk-waits.mjs`
   - [x] `packages/cluster-mesh/src/workstation/local/h2a/runtime/local-files/store.ts`
   - [x] `packages/cluster-mesh/src/workstation/local/h2a/runtime/mcp/stdio.ts`
+  - [x] `packages/cluster-mesh/src/workstation/local/h2a/runtime/mcp/focus.ts`, `packages/cluster-mesh/src/workstation/local/h2a/runtime/mcp/focus-jobs.ts`
+  - [x] `packages/cluster-mesh/src/workstation/local/h2a/inject-ports.ts`
+  - [x] `packages/cluster-mesh/tests/workstation/local-h2a-focus-worker-preload.spec.ts`
   - [x] `packages/cluster-mesh/src/workstation/local/h2a/runtime/mcp/sessions.ts`
   - [x] `packages/cluster-mesh/src/workstation/local/h2a/runtime/mcp/handlers.ts`
   - [x] `packages/cluster-mesh/tests/workstation/conductor-view.spec.ts`

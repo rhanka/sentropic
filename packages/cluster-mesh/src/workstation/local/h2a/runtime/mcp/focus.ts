@@ -607,12 +607,6 @@ export async function validateFocusSubmitBuildRequest(
   if (mode !== undefined && mode !== "decision" && mode !== "report") {
     throw new FocusGuardError("invalid_arguments", `${toolName}: 'mode' must be 'decision' or 'report'`);
   }
-  if (mode === "report" && (renderer ?? "svelte") !== "vue") {
-    throw new FocusGuardError(
-      "invalid_arguments",
-      `${toolName}: 'mode' = 'report' requires 'renderer' = 'vue'`
-    );
-  }
   const target = args.target as unknown;
   if (target !== undefined && target !== "document" && target !== "artifact") {
     throw new FocusGuardError("invalid_arguments", `${toolName}: 'target' must be 'document' or 'artifact'`);
@@ -933,19 +927,21 @@ export async function handleH2aFocusCheck(
   // PORT-EDGE: inject (P8)
   // PORT-EDGE: inject (P8b)
   const { checkFocusArtifact } = await import(pathToFileURL(join(getFocusKitDir(), "validator.mjs")).href) as FocusArtifactCheckPort;
-  const result = checkFocusArtifact(
-    document,
-    previousManifest !== undefined ? { previousManifest } : undefined
-  );
+  const result = checkFocusArtifact(document, {
+    imageBaseDir: dirname(request.input),
+    ...(previousManifest !== undefined ? { previousManifest } : {})
+  });
+  const diagnostics = result.warnings?.length ? { warnings: result.warnings } : {};
   if (!result.ok) {
     const error = `invalid DecisionDossierDocument: ${result.issues
-      .map((i: any) => `${i.path} ${i.code}: ${i.message}`)
+      .map((i) => `${i.path} ${i.code}: ${i.message}`)
       .join("; ")}`;
     return withFocusDiagnostics(
       {
         ok: false,
         error,
-        refusals: result.issues.map((i: any) => ({
+        ...diagnostics,
+        refusals: result.issues.map((i) => ({
           path: i.path,
           code: i.code,
           message: i.message
@@ -959,6 +955,7 @@ export async function handleH2aFocusCheck(
   return withFocusDiagnostics(
     {
       ok: true,
+      ...diagnostics,
       documentType: result.documentType,
       schemaId: result.schemaId,
       bindingName: result.bindingName,
