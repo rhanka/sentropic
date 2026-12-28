@@ -29,16 +29,41 @@ export function* localWords(text,x,y){
   }
 }
 
-// A tap in Text mode starts a real browser selection, adjustable with touch handles.
-export function selectWord(node,event,locale){
+function caretAt(node,x,y){
   const document=node.ownerDocument
-  const {clientX:x,clientY:y}=event
   const shadowRoots=[]
   for(let root=node.getRootNode();root.host;root=root.host.getRootNode()) shadowRoots.push(root)
   const caret=document.caretPositionFromPoint?.(x,y,{shadowRoots})??document.caretRangeFromPoint?.(x,y)
   const text=caret?.offsetNode??caret?.startContainer
-  if(!text || text.nodeType!==3 || !node.contains(text)) return
-  const offset=caret.offset??caret.startOffset
+  if(text?.nodeType===3) return [text,caret.offset??caret.startOffset]
+}
+
+// On very tall pages Chromium may traverse the document to place a collapsed
+// selection on mouse down. Only create a native selection on an actual drag.
+export function dragSelection(listen){
+  let start
+  listen('pointerdown',event=>{
+    start=undefined
+    if(event.pointerType!=='mouse' || event.button!==0 || event.shiftKey ||
+        document.documentElement.scrollHeight<100000) return
+    event.preventDefault()
+    start=caretAt(event.composedPath()[0],event.clientX,event.clientY)
+    if(!getSelection().isCollapsed) getSelection().removeAllRanges()
+  })
+  listen('pointercancel',()=>{start=undefined})
+  listen('pointerup',()=>{start=undefined})
+  return event=>{
+    if(!start || !(event.buttons&1)) return
+    const end=caretAt(event.composedPath()[0],event.clientX,event.clientY)
+    if(end && start[0].isConnected) getSelection().setBaseAndExtent(...start,...end)
+  }
+}
+
+// A tap in Text mode starts a real browser selection, adjustable with touch handles.
+export function selectWord(node,event,locale){
+  const document=node.ownerDocument
+  const [text,offset]=caretAt(node,event.clientX,event.clientY) ?? []
+  if(!text || !node.contains(text)) return
   const base=Math.max(0,offset-1024)
   const words=new Intl.Segmenter(locale,{granularity:'word'}).segment(text.substringData(base,2048))
   const word=words.containing(offset-base)
@@ -47,9 +72,11 @@ export function selectWord(node,event,locale){
   const range=document.createRange()
   range.setStart(text,base+hit.index)
   range.setEnd(text,base+hit.index+hit.segment.length)
-  const selection=document.getSelection()
-  selection.removeAllRanges()
-  selection.addRange(range)
+  if(event.pointerType!=='mouse'){
+    const selection=document.getSelection()
+    selection.removeAllRanges()
+    selection.addRange(range)
+  }
   return range
 }
 

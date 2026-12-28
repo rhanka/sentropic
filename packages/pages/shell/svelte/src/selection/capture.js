@@ -4,7 +4,7 @@ import { descriptor, levels, bounds, tableEdge } from './blocks.js'
 import { localView, areaView } from './local.js'
 import { corners, saveShape } from './shapes.js'
 import { preview } from './preview.js'
-import { selectedText, selectWord } from './text.js'
+import { dragSelection, selectedText, selectWord } from './text.js'
 import { elementRef, validAnchor, encodePin } from '../../../../core/src/review/anchor.ts'
 
 export function brief(item) {
@@ -236,8 +236,10 @@ export function capture(options, send, signal, listen, indexed) {
     }
   })
   if (!drawing) {
+    const drag = dragSelection(listen)
     listen('pointermove', event => {
-      if (!event.buttons && event.pointerType === "mouse") pointer(event,false)
+      if (event.buttons) return drag(event)
+      if (event.pointerType === "mouse") pointer(event,false)
     })
     return
   }

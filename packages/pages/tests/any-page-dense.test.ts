@@ -50,6 +50,32 @@ for (const [kind,bytes,width] of [
   });
 }
 
+test('a mouse drag still quotes multiple words before the first idle callback', async t=>{
+  const browser = await chromium.launch(await browserOptions(t));
+  t.after(()=>browser.close());
+  const page = await browser.newPage({viewport:{width:1440,height:844}});
+  page.setDefaultTimeout(1800);
+  await holdSurvey(page);
+  const store = await serveReader(page,'dense-text',{html:dense('text',900000)});
+  await gestures(page,'dense-text','text',false).open();
+  await page.getByRole('button',{name:'Texte',exact:true}).click();
+  const target = page.frameLocator('iframe.published-page').locator('[data-target]');
+  await target.evaluate(p=>p.scrollIntoView({block:'center'}));
+  const box = (await target.boundingBox())!;
+  const width = await target.evaluate(p=>{
+    const range = document.createRange();
+    range.setStart(p.firstChild!,0);
+    range.setEnd(p.firstChild!,'Morning observations'.length);
+    return range.getBoundingClientRect().width;
+  });
+  await page.mouse.move(box.x+1,box.y+10);
+  await page.mouse.down();
+  await page.mouse.move(box.x+width-1,box.y+10,{steps:4});
+  await page.mouse.up();
+  await page.locator('.review-draft .quote').getByText('Morning observations').waitFor();
+  assert.equal(store.writes.length,0);
+});
+
 test('a duplicate beyond the first slice leaves the thread in the list without a pin', async t=>{
   const browser = await chromium.launch(await browserOptions(t));
   t.after(()=>browser.close());

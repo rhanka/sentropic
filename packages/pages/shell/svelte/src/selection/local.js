@@ -54,6 +54,7 @@ export function localView(start,x,y,frames=[]){
 
 export function areaView(points,range){
   const view=localView(range?.startContainer)
+  if(range && range.startContainer===range.endContainer && view.items.length) return view
   if(range) view.add(range.endContainer)
   const xs=points.map(p=>p[0]), ys=points.map(p=>p[1])
   const left=Math.min(...xs), top=Math.min(...ys)
