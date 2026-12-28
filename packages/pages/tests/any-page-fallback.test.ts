@@ -1614,3 +1614,47 @@ test('a frame navigation drops retained pins instead of keeping them for the old
   assert.ok(rebuilt,'pins are rebuilt on the new document');
   assert.equal(store.writes.length,6);
 });
+
+test('a pin follows its block when the page moves it without a scroll', async t => {
+  const browser = await chromium.launch(await browserOptions(t));
+  t.after(()=>browser.close());
+  const page = await browser.newPage({viewport:{width:1440,height:900}});
+  page.setDefaultTimeout(1800);
+  await serveReader(page,'fragment',{html:
+    '<h1>Field notes</h1><p>Morning observations</p><p>Later notes</p>'});
+  await page.getByRole('button',{name:/^Commentaires, 0/}).waitFor();
+  await page.getByRole('button',{name:/^Commentaires/}).click();
+  await page.locator('.review-tools [aria-pressed=true]').waitFor();
+  await page.frameLocator('.published-page').getByText('Later notes',{exact:true}).click();
+  await postBlockNote(page,'Moving pin note');
+  const pin = page.locator('button.st-review-pin[data-pin-index="1"]');
+  await pin.waitFor();
+  await page.locator('.reader-review[data-anchor-survey="settled"]').waitFor();
+  const published = page.frame({url:raw+'/index.html'})!;
+  // A style change moves the block without any scroll or resize. The
+  // 150 ms survey debounce cannot answer inside the polling window, so
+  // only the immediate held refresh can move the pin in time; the same
+  // refresh drops a block that disappears instead of moving.
+  const polling = page.evaluate(() => new Promise<boolean>((resolve) => {
+    const el = document.querySelector('button.st-review-pin[data-pin-index="1"]')!;
+    const start = performance.now();
+    const top0 = el.getBoundingClientRect().top;
+    (window as unknown as {__pinPolling?: boolean}).__pinPolling = true;
+    const check = () => {
+      if (el.getBoundingClientRect().top > top0 + 100) return resolve(true);
+      if (performance.now() - start > 130) return resolve(false);
+      requestAnimationFrame(check);
+    };
+    requestAnimationFrame(check);
+  }));
+  for (let i=0;i<40;i++) {
+    if (await page.evaluate(() => (window as unknown as {__pinPolling?: boolean}).__pinPolling).catch(()=>false)) break;
+    await page.waitForTimeout(5);
+  }
+  await published.evaluate(() => {
+    document.querySelectorAll('p')[1]!.style.transform = 'translateY(120px)';
+  });
+  assert.ok(await polling, 'the pin followed the moved block before the next survey');
+  await page.waitForTimeout(500);
+  assert.equal(await pin.count(),1,'the pin is still there after the survey settles');
+});
