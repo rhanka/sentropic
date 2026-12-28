@@ -159,7 +159,16 @@ function writePresenceUnfenced(
     ...(session.mirroredAt === undefined
       ? (() => {
           const bootId = readKernelBootId();
-          return bootId === undefined ? {} : { bootId };
+          // B8: stamp the process start time beside bootId when absent, so a
+          // live legacy row heals at its next heartbeat. A present value is
+          // never overwritten; mirrored rows keep the origin's stamp.
+          const startTime = session.pid !== undefined && session.startTime === undefined
+            ? readProcFrame(session.pid, true)?.startTime
+            : undefined;
+          return {
+            ...(bootId === undefined ? {} : { bootId }),
+            ...(startTime === undefined ? {} : { startTime }),
+          };
         })()
       : {}),
     ...(session.launchContext === undefined
