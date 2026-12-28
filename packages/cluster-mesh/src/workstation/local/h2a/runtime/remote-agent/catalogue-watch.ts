@@ -38,7 +38,7 @@ import { readRemoteControlServingState } from "./serving-state.js";
 import { readShareAllowlist, UNCHECKED_SHARES, withShareGateDecision, type StoredShareOptInEntry } from "./share-allowlist.js";
 import { sameOwner, verifyAutomaticShares } from "./resume-shares.js";
 import { isConversationAllowed } from "./conversation-consent.js";
-import { ClaudeMetadataUnreadable, type ClaudeSession } from "../../../../conversation/claude-session.js";
+import type { ClaudeSession } from "../../../../conversation/claude-session.js";
 import type { Binding, Cli } from "../../../../conversation/adapters/contract.js";
 import { projectCapture } from "./capture-identity.js";
 import { readLauncherCaptureEvidence } from "./capture-launcher.js";
@@ -1277,15 +1277,10 @@ export function createCatalogueProjector(
     const current = () => captureOwnerMatches(sid, owner) && captureTool(sid) === tool &&
       currentSession(sid, generation, incarnation, shareRevision);
     if (!current()) return false;
-    try {
-      return await isConversationAllowed({
-        root, sid, shareRevision, configDir, env, aliases: sidAliases.get(sid) ?? [],
-        hostGeneration: generation, incarnation, tool, owner, findClaude: options.findConversation, source
-      }) && current();
-    } catch (error) {
-      if (error instanceof ClaudeMetadataUnreadable && !current()) return false;
-      throw error;
-    }
+    return await isConversationAllowed({
+      root, sid, shareRevision, configDir, env, aliases: sidAliases.get(sid) ?? [],
+      hostGeneration: generation, incarnation, tool, owner, findClaude: options.findConversation, source
+    }) && current();
   }
 
   function conversationHandoff(sid: string, shareRevision: string, generation: string, incarnation: string,

@@ -4,8 +4,7 @@ import { lstat, readFile, readdir, readlink, stat } from 'node:fs/promises';
 import { dirname, isAbsolute, join } from 'node:path';
 import { claudeNames, type ClaudeName } from '../../trunk/claude-change.js';
 import { fields } from './claude-record.js';
-import { ClaudeMetadataUnreadable, findClaudeSession, readClaudeMetadata, sameClaudeSource,
-  type ClaudeSession, type ClaudeSessionOptions } from './claude-session.js';
+import { findClaudeSession, sameClaudeSource, type ClaudeSession, type ClaudeSessionOptions } from './claude-session.js';
 
 const testedExecutable = 'b4867406bbf4053e627d466a46dde08b509962e4f0cd240deefc08ed440617d5';
 const directOrigin = 'https://api.anthropic.com';
@@ -169,7 +168,7 @@ export async function qualify(pid: number, rootStart: string, source: ClaudeSess
       const entry = name + '.json';
       if (entries.has(entry)) {
         if (++liveSessions > 256) return 'layout';
-        const record = await readClaudeMetadata(join(sessions, entry));
+        const record = await settings(join(sessions, entry));
         if (record?.sessionId === source.sessionId && record?.procStart === other.start) return 'layout';
       }
       if (other.tty !== claude.tty) continue;
@@ -200,9 +199,6 @@ export async function qualify(pid: number, rootStart: string, source: ClaudeSess
         await readlink(join(claude.path, 'cwd')) !== source.cwd) return 'stale';
     executableIdentities.set(evidence, identity);
     return evidence;
-  } catch (error) {
-    if (error instanceof ClaudeMetadataUnreadable) throw error;
-    return 'layout';
-  }
+  } catch { return 'layout'; }
 }
 const executableIdentities = new WeakMap<NonNullable<Evidence>, string>();

@@ -32,7 +32,6 @@ import type { Cli } from "../../../../conversation/adapters/contract.js";
 import { captureProof } from "./conversation-consent.js";
 import { listPresenceWithDiagnostics } from "../local-files/presence.js";
 import { claudeProof, sameOwner, type FindClaude } from "./resume-shares.js";
-import { ClaudeMetadataUnreadable } from "../../../../conversation/claude-session.js";
 import { drainHandoffs, WITHDRAWAL_PENDING } from "../../../../conversation/handoff.js";
 import { clearQualifiedClockAnchor } from "./qualified-clock-anchor.js";
 import { invalidateRunnerAuthority, readBootMs } from "./runner-authority-store.js";
@@ -438,10 +437,6 @@ export type RemoteShareEnforcement = "committed" | "committed-cleanup-unconfirme
  * The exact current native identity of one `sid`, or the refusal of the
  * day. A restarted host, an exited PTY and an ambiguous owner all answer null.
  */
-const unavailableClaudeStatus = {
-  ok: false, reason: "claude-status-unavailable", message: "Claude session status is temporarily unreadable. Try again."
-} as const;
-
 export async function resolveNativeShareIdentity(
   session: string | undefined,
   readNativeInventory: RemoteNativeInventoryReader,
@@ -486,13 +481,8 @@ export async function resolveNativeShareIdentity(
     return { ok: false, reason: "invalid-session", message: "Internal terminal cannot be shared." };
   }
   const tool = nativeShareTool(owner, options.root);
-  let proof;
-  try {
-    if (tool === null || tool === "claude") proof = await claudeProof(owner, options.env ?? process.env, options.findConversation);
-  } catch (error) {
-    if (error instanceof ClaudeMetadataUnreadable) return unavailableClaudeStatus;
-    throw error;
-  }
+  const proof = tool === null || tool === "claude"
+    ? await claudeProof(owner, options.env ?? process.env, options.findConversation) : undefined;
   if (proof) {
     const latest = await readNativeInventory({ env: options.env }).catch(() => null);
     const owners = latest?.complete && latest.sessions.filter(row => nativeCatalogueSid(row.id) === sid);
@@ -644,18 +634,9 @@ async function remoteOn(
     const next = matches && matches.length === 1 ? matches[0] : undefined;
     if (!next || !sameOwner(owner, next) ||
         (nativeShareTool(next, options.root) ?? tool) !== tool ||
-        (tool !== "claude" && await captureProof(tool, sid, next, shareRevision) !== capture)) {
+        (tool !== "claude" && await captureProof(tool, sid, next, shareRevision) !== capture) ||
+        (identity.proof && await claudeProof(next, env, options.findConversation) !== identity.proof)) {
       return { ok: false, verb: "on", reason: "invalid-session", message: "The selected conversation changed during confirmation." };
-    }
-    if (identity.proof) {
-      try {
-        if (await claudeProof(next, env, options.findConversation) !== identity.proof) {
-          return { ok: false, verb: "on", reason: "invalid-session", message: "The selected conversation changed during confirmation." };
-        }
-      } catch (error) {
-        if (error instanceof ClaudeMetadataUnreadable) return { ...unavailableClaudeStatus, verb: "on" };
-        throw error;
-      }
     }
   }
   const opted = setShareOptIn({
