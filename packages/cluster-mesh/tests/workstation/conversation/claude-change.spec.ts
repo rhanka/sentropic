@@ -271,3 +271,152 @@ it.each(['150x45', '180x49', '197x63'] as const)(
         ['claude', '--resume', '--remote-control'], join(home, 'managed')) ?? 'route');
     onTestFinished(() => { qualify.mockRestore(); });
 
+    const list = screen('model-list');
+    const focus = '\x1b[0;38;5;153m❯ \x1b[0;38;5;248m';
+    const marked = '\x1b[0;38;5;114m';
+    const focused = '\x1b[0;38;5;153m';
+    const opusRow = list.cursor.y;
+    const familyLabels = size === '180x49';
+    const label = (family: string, full: string) => familyLabels ? family : full;
+    const opusLabel = label('Opus', 'Opus 5.6');
+    const fableLabel = label('Fable', 'Fable 5.2');
+    const sonnetLabel = label('Sonnet', 'Sonnet 5.6');
+    const opus = '    ' + list.normal[opusRow]!.slice(list.normal[opusRow]!.indexOf('2.'));
+    const focusRow = (y: number, number: string, name: string, style: string, mark = '') => {
+      const row = list.normal[y]!;
+      return '  ' + focus + row.slice(row.indexOf(number)).replace(name, style + name + mark + '\x1b[0m');
+    };
+    const focusedList = (y: number, row: string) => ({
+      ...list, cursor: { x: 2, y }, normal: list.normal.map((line, i) => i === opusRow ? opus : i === y ? row : line),
+    });
+    const sonnetList = focusedList(opusRow + 2, focusRow(opusRow + 2, '4.', sonnetLabel, marked, ' ✔'));
+    sonnetList.normal[opusRow] = opus.replace(marked + opusLabel + ' ✔', '\x1b[0m' + opusLabel);
+    const modelPasted = screen('model-pasted');
+    const sonnetPasted = { ...modelPasted, normal: modelPasted.normal.map(row => row.replace('currently Opus', 'currently Sonnet')) };
+    const slider = screen('effort-slider');
+    const withStop = (name: 'effort-xhigh' | 'effort-max-different-keys', titleRow: number) => {
+      const ruler = slider.normal.find(row => row.includes('Ultracode'))!;
+      const indent = /^ */.exec(ruler)![0].length;
+      const block = captured(name).alternate!.slice(titleRow).map(row =>
+        row.replace(/^ {44}(?=[F\x1b])/, ' '.repeat(indent))
+          .replace(/^ {20}(?=May use)/, ' '.repeat(Math.max(0, (slider.cols - 110) >> 1))));
+      const normal = [...slider.normal];
+      const start = slider.normal.findIndex(row => row.includes('Effort'));
+      normal.splice(start, block.length, ...block);
+      return { ...slider, normal, cursor: { x: 0, y: start + block.length } };
+    };
+    const max = withStop('effort-max-different-keys', 36);
+    const xhigh = withStop('effort-xhigh', 37);
+    const composer = screen('effort-cancelled');
+    const openEffort: Step[] = [['/effort', screen('effort-pasted')], ['\r', max]];
+    const keepOpus: Step = ['\x1b', screen('model-kept'), [0, rows[1]!.replace('Sonnet 5.6', 'Opus 5.6')]];
+    const readSonnet: Step[] = [['/model', sonnetPasted], ['\r', sonnetList],
+      ['\x1b', screen('model-kept'), [0, 1]], ...openEffort];
+    const steps: Step[] = [
+      ['/model', modelPasted], ['\r', list], keepOpus, ...openEffort, ['\x1b', composer, [2, 3]],
+      ['/model', modelPasted], ['\r', list], ['\x1b[B', focusedList(opusRow + 1, focusRow(opusRow + 1, '3.', fableLabel, focused))],
+      ['\x1b[B', focusedList(opusRow + 2, focusRow(opusRow + 2, '4.', sonnetLabel, focused))],
+      ['s', screen('model-kept'), [10, rows[11]!.replace('Fable 5.2', 'Sonnet 5.6')]],
+      ...readSonnet, ['\x1b[D', xhigh], ['s', composer, [4, rows[5]!.replace(highStdout, xhighStdout)]],
+      ...readSonnet.slice(0, -1), ['\r', xhigh], ['\x1b[C', max],
+      ['s', composer, [4, rows[5]!.replace(highStdout, maxStdout)]],
+    ];
+    const finished = steps.length;
+    steps.push(...readSonnet, ['\x1b[D', xhigh], ['\x1b', composer]);
+    const interruptAt = steps.length - 1;
+    const empty = screen('empty');
+    let frame: ReturnType<typeof subscription> = { ...empty, normal: empty.normal.map((row, i) => i < empty.cursor.y - 1
+      ? (i === empty.cursor.y - 2 ? 'The docs say “esc to interrupt” in a running session.' : `Earlier reply ${i}`) + '\x1b[K'
+      : row) };
+    let seq = 1;
+    let now = 0;
+    const keys: string[] = [];
+    const send = vi.fn<ConstructorParameters<typeof ClaudeChange>[0]['send']>(async message => {
+      expect(isClaudeFrame({ v: 1, t: order.t, s: 3, ch: 2, sid: order.sid, ...message }, 'station-to-site')).toBe(true);
+      return true;
+    });
+    const snapshot = async () => ({ latestSeq: seq, frame: { ...frame, seq } });
+    const cached = new Map<string, NonNullable<Awaited<ReturnType<ConstructorParameters<typeof ClaudeChange>[0]['port']['begin']>>>>();
+    let refreshAfterProof = false;
+    const station = new ClaudeChange({
+      id, source, revision: 1, env: { XDG_CONFIG_HOME: home },
+      root: { pid: 41, start: '1', sid, identity: 'fixture', uid: process.getuid!() },
+      current: () => true, check: async () => null, lookup: async () => ({ ...source, status: keys.length >= interruptAt ? 'busy' : 'idle' }),
+      invalidateSiblings: vi.fn(), send,
+      port: {
+        observe: async () => {
+          if (refreshAfterProof && keys.length === finished && station.proof) {
+            refreshAfterProof = false;
+            seq++;
+          }
+          return { ...await snapshot(), lastHumanActivityAt: null, wallNow: now };
+        },
+        now: () => now, busy: () => false,
+        begin: async (request, _binding, _current, run) => {
+          const previous = cached.get(request.orderId);
+          if (previous) return previous;
+          const port: GuardedClaudePort = {
+            snapshot,
+            writeIfSeq: async (expected, key) => {
+              expect(expected).toBe(seq);
+              const [wanted, screen, evidence] = steps[keys.length]!;
+              expect(key).toBe(wanted);
+              keys.push(key);
+              frame = typeof screen === 'string' ? captured(screen) : screen;
+              seq++;
+              if (evidence) {
+                appendFileSync(path, evidence.map(item => typeof item === 'number' ? rows[item]! : item).join('\n') + '\n');
+                const poll = await follower.poll();
+                if (poll.state !== 'ok') throw new Error('Cannot read fixture transcript');
+                for (const line of poll.lines) station.proof!.line(line);
+              }
+              return 'written';
+            },
+          };
+          const receipt = await run(port, () => null);
+          cached.set(request.orderId, receipt);
+          return receipt;
+        },
+      },
+    });
+    await station.query();
+    now = 500;
+    await station.query();
+    expect(send.mock.lastCall?.[0]).toMatchObject({ kind: 'state', value: { availability: 'inspect' } });
+    const run = async (index: number, action: ClaudeOrder['action'], name: string, level: string | null) => {
+      const orderId = '7:00000000-0000-4000-8000-00000000000' + index;
+      await station.run({ ...order, kind: 'order', orderId, action }, true);
+      const receipt = send.mock.lastCall?.[0];
+      expect(receipt, JSON.stringify({ keys, receipt })).toMatchObject({
+        kind: 'result', receipt: { orderId, disposition: index === 1 ? 'inspected' : 'applied' },
+      });
+      const state = send.mock.calls.at(-2)?.[0];
+      expect(state).toMatchObject({ kind: 'state', value: { availability: 'ready',
+        current: { model: { name }, level: level === null ? null : { token: level } } } });
+      if (state?.kind !== 'state') throw new Error('Missing ready state');
+      expect(send.mock.lastCall?.[0]).toMatchObject({ kind: 'result', receipt: {
+        orderId, disposition: index === 1 ? 'inspected' : 'applied', revision: state.value.revision, current: state.value.current,
+      } });
+      return state.value;
+    };
+    const initial = await run(1, { inspect: true }, 'Opus 5.6', 'max');
+    const sonnetChoice = initial.choices.find(choice => choice.name === 'Sonnet 5.6')!;
+    expect(initial.choices.find(choice => choice.name === 'Opus 5.6')?.levels).toContainEqual({ token: 'max', label: 'Max' });
+    const changed = await run(2, { revision: initial.revision!, model: sonnetChoice.id }, 'Sonnet 5.6', null);
+    const lowered = await run(3, { revision: changed.revision!, level: 'xhigh' }, 'Sonnet 5.6', 'xhigh');
+    refreshAfterProof = true;
+    const restored = await run(4, { revision: lowered.revision!, level: 'max' }, 'Sonnet 5.6', 'max');
+    await station.run({ ...order, orderId: '7:00000000-0000-4000-8000-000000000005',
+      action: { revision: restored.revision!, level: 'xhigh' } }, true);
+    expect(send.mock.lastCall?.[0]).toMatchObject({ kind: 'result', receipt: { disposition: 'refused', reason: 'busy' } });
+    const replayId = '7:00000000-0000-4000-8000-000000000001';
+    send.mockClear();
+    await station.run({ ...order, orderId: replayId }, true);
+    expect(send.mock.calls).toEqual([[{ kind: 'result', receipt: cached.get(replayId) }]]);
+    expect(restored.choices.find(choice => choice.name === 'Sonnet 5.6')?.levels)
+      .toContainEqual({ token: 'max', label: 'Max' });
+    expect(keys.slice(finished)).not.toContain('s');
+    expect(keys).toEqual(steps.map(([key]) => key));
+    expect(readFileSync(defaults, 'utf8')).toBe(saved);
+  });
+
