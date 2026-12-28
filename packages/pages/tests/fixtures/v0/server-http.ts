@@ -21,10 +21,11 @@ type Options = {
   method?: string;
   headers?: OutgoingHttpHeaders;
   body?: string | Uint8Array | Iterable<Uint8Array>;
+  timeoutMs?: number;
 };
 
 export function client(port: number) {
-  return (path: string, { host = new URL(site).host, method = 'GET', headers, body }: Options = {}) =>
+  return (path: string, { host = new URL(site).host, method = 'GET', headers, body, timeoutMs = 5000 }: Options = {}) =>
     new Promise<{ status: number; headers: IncomingHttpHeaders; body: string }>((resolve, reject) => {
       const req = request({ hostname: '127.0.0.1', port, path, method, agent: false, headers: { Host: host, ...headers } }, (res) => {
         res.setEncoding('utf8');
@@ -33,7 +34,7 @@ export function client(port: number) {
         res.on('error', reject);
         res.on('end', () => resolve({ status: res.statusCode!, headers: res.headers, body: data }));
       });
-      req.setTimeout(5000, () => req.destroy(new Error(`Pages HTTP fixture timed out: ${method} ${path.split('?', 1)[0]}`)));
+      req.setTimeout(timeoutMs, () => req.destroy(new Error(`Pages HTTP fixture timed out: ${method} ${path.split('?', 1)[0]}`)));
       req.on('error', reject);
       if (typeof body === 'string' || body instanceof Uint8Array) req.end(body);
       else if (body) {
