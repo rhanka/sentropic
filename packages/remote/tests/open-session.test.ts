@@ -7,7 +7,11 @@ import { tape, menuReview } from './fixtures/ui/tape.ts';
 const timeout = 10_000;
 const written = ({ f }: Awaited<ReturnType<typeof joined>>) => {
   const conversation = f.root.querySelector<HTMLElement>('#conversation')!;
-  return { conversation, turns: [...conversation.querySelectorAll('article')], text: conversation.textContent! };
+  // A single reply can contain several text bubbles and tool calls. Keep every part for identity checks.
+  const parts = [...conversation.querySelectorAll<HTMLElement>('[data-message][data-part]')];
+  const turns = new Set(parts.map(part => part.dataset.message));
+  assert.equal(new Set(parts.map(part => part.dataset.part)).size, parts.length, 'each part appears once');
+  return { conversation, parts, turns, text: conversation.textContent! };
 };
 
 test('a person opens a session on its conversation, and a cut of its workstation takes nothing away', { timeout }, async (t) => {
@@ -17,13 +21,13 @@ test('a person opens a session on its conversation, and a cut of its workstation
   const before = written(j);
   assert.equal(before.conversation.hidden, false, 'the conversation comes first');
   assert.match(before.text, /Fix the keyboard focus.*The menu loses focus on Escape\..*menu\.ts.*All three checks passed\./s);
-  assert.equal(before.turns.length, 2, 'a question and its answer');
+  assert.equal(before.turns.size, 2, 'a question and its answer');
 
   j.drop();
   await j.settle();
   const cut = written(j);
   assert.equal(cut.conversation.hidden, false);
-  sameAll(cut.turns, before.turns, 'the same turns, in the same place');
+  sameAll(cut.parts, before.parts, 'the same turns, in the same place');
   assert.match(cut.text, /All three checks passed\./);
   assert.match(cut.text, /Reconnecting/, 'and the page says that it waits');
 
@@ -39,10 +43,10 @@ test('a person opens a session on its conversation, and a cut of its workstation
   back.catalogue();
   await j.settle();
   const after = written(j);
-  sameAll(after.turns.slice(0, 2), before.turns, 'still the same turns');
+  sameAll(after.parts.slice(0, before.parts.length), before.parts, 'still the same turns');
   assert.match(after.text, /All three checks passed\..*What about Shift-Tab\?.*Shift-Tab still moves to the previous control\./s);
   assert.doesNotMatch(after.text, /Reconnecting/);
-  assert.equal(after.turns.length, 4, 'nothing is told twice');
+  assert.equal(after.turns.size, 4, 'nothing is told twice');
 });
 
 test('a page that loses its own connection keeps the conversation, and goes on from it', { timeout }, async (t) => {
@@ -50,16 +54,16 @@ test('a page that loses its own connection keeps the conversation, and goes on f
   const j = await joined(t, events);
   await j.settle();
   const before = written(j);
-  assert.equal(before.turns.length, 2);
+  assert.equal(before.turns.size, 2);
   j.pages[0].cut();
   await j.settle();
-  sameAll(written(j).turns, before.turns);
+  sameAll(written(j).parts, before.parts);
   j.retries.pop()!();
   await j.pages[1].open();
   j.node.opened(undefined, 7);
   await j.settle();
   const after = written(j);
-  sameAll(after.turns, before.turns);
+  sameAll(after.parts, before.parts);
   assert.doesNotMatch(after.text, /Reconnecting/);
 });
 

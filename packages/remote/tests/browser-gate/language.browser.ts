@@ -6,8 +6,97 @@ import { messages } from '../../src/ui/i18n/messages.ts';
 import { foreignTexts } from '../fixtures/ui/language.ts';
 import { liveBrowser, locked, screenshots } from '../fixtures/live/chromium.ts';
 import { workstation } from '../fixtures/live/peers.ts';
+import { menuReview } from '../fixtures/ui/tape.ts';
+import { words } from '../../src/ui/chat/words.ts';
 
-// Both themes: the page follows the browser, and its terminal reads its colours when it opens.
+test('should centre enrolment and keep the whole fingerprint readable on a phone', async t => {
+  const { page, origin } = await liveBrowser(t);
+  const fingerprint = 'ABCD-EFGH-IJKL-MNOP-QRST-UVWX-YZ23-4567';
+  await page.route('**/api/v1/enrollment/view', route => route.fulfill({ json: {
+    deviceName: 'Office', publicOrigin: origin, fingerprint, usages: ['sessions.observe', 'sessions.operate'],
+  } }));
+  await page.goto(origin + '/enrolment/approve?ceremonyRef=fixture123');
+  const code = page.getByRole('textbox', { name: messages['enrol.code'].fr });
+  const card = page.getByRole('main').locator('section').first();
+  await code.waitFor();
+  await page.evaluate(() => document.fonts.ready);
+  for (const width of [1280, 390]) {
+    await page.setViewportSize({ width, height: 820 });
+    const box = (await card.boundingBox())!;
+    const header = (await page.locator('header').boundingBox())!;
+    assert.ok(Math.abs(box.x + box.width / 2 - width / 2) <= 1);
+    assert.ok(Math.abs(box.y + box.height / 2 - (820 + header.height) / 2) <= 1);
+    assert.ok(box.x >= 12 && box.width >= 280 && box.width <= 544);
+    assert.equal(await card.evaluate(el => getComputedStyle(el.parentElement!).borderLeftWidth), '0px');
+  }
+  await code.fill('ABCD234567');
+  await code.press('Enter');
+  const key = page.getByText(fingerprint, { exact: true });
+  await key.waitFor();
+  assert.ok(await key.evaluate(el => document.activeElement === el && el.scrollWidth <= el.clientWidth));
+  assert.ok(await card.evaluate(el => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().right < innerWidth));
+
+  await page.route('**/api/v1/enrollment/view', route => route.fulfill({ status: 410 }));
+  await page.reload();
+  await code.fill('ABCD234567');
+  await code.press('Enter');
+  await page.getByText(messages['enrol.expired'].fr, { exact: true }).waitFor();
+  const home = page.getByRole('link', { name: messages['enrol.home'].fr });
+  assert.ok(await home.evaluate(el => document.activeElement === el && getComputedStyle(el).borderRadius === '0px'));
+});
+
+test('should keep stop actions together and cancel safely from the keyboard or touch', async t => {
+  const { page } = await liveBrowser(t, {}, 'fr-CA', 'light', { hasTouch: true });
+  const sent: string[] = [];
+  page.on('request', request => {
+    if (new URL(request.url()).pathname === '/api/v1/kill') sent.push(request.method());
+  });
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  const cancel = button(messages['stop.cancel'].fr);
+  const confirm = button(messages['stop.confirm'].fr);
+  for (const width of [1280, 390]) {
+    await page.setViewportSize({ width, height: 820 });
+    const trigger = button(width === 390 ? 'Menu' : messages['account.menu'].fr);
+    await trigger.click();
+    await button(messages['stop.allName'].fr).click();
+    await cancel.waitFor();
+    assert.ok(await cancel.evaluate(el => document.activeElement === el));
+    const group = page.getByRole('group', { name: messages['stop.confirm'].fr });
+    const panel = (await group.boundingBox())!;
+    assert.ok(panel.width <= 544 && panel.x >= 12 && panel.x + panel.width <= width - 12);
+    const left = (await confirm.boundingBox())!;
+    const right = (await cancel.boundingBox())!;
+    assert.ok(left.y === right.y && left.x + left.width < right.x);
+    for (const box of [left, right]) {
+      assert.ok(box.width < 200 && box.height >= (width === 390 ? 44 : 36));
+    }
+    if (width === 390) await cancel.tap();
+    else {
+      await page.keyboard.press('Shift+Tab');
+      assert.ok(await confirm.evaluate(el => document.activeElement === el));
+      await page.keyboard.press('Escape');
+    }
+    assert.ok(await confirm.isHidden());
+    assert.ok(await trigger.evaluate(el => document.activeElement === el));
+  }
+  assert.deepEqual(sent, []);
+});
+
+test('should leave space around a failed sign-out below the site header', async t => {
+  const { page } = await liveBrowser(t);
+  await page.route('**/auth/logout', route => route.fulfill({ status: 503 }));
+  await page.getByRole('button', { name: messages['account.menu'].fr, exact: true }).click();
+  await page.getByRole('button', { name: messages['account.signOut'].fr, exact: true }).click();
+  const error = page.getByRole('alert').filter({ hasText: messages['account.signOutFailed'].fr });
+  await error.waitFor();
+  for (const width of [1280, 390]) {
+    await page.setViewportSize({ width, height: 820 });
+    const box = (await error.boundingBox())!;
+    assert.ok(box.x >= 12 && box.x + box.width <= width - 12);
+  }
+});
+
+// Both themes, including the conversation and the recovery controls.
 for (const [locale, lang, theme] of [
   ['fr-CA', 'fr', 'light'], ['en-US', 'en', 'light'], ['fr-CA', 'fr', 'dark'], ['en-US', 'en', 'dark'],
 ] as const) {
@@ -34,11 +123,12 @@ for (const [locale, lang, theme] of [
     await page.getByRole('button', { name: messages['stop.confirm'][lang], exact: true }).waitFor();
     await check('stop');
     await page.getByRole('button', { name: messages['stop.cancel'][lang], exact: true }).click();
-    await workstation(t, live, ['shell-1'], 'state.active', { workspaceId: 'ws-live', name: 'Menu review' });
-    await page.getByRole('button', { name: messages['pane.open'][lang] + ' Menu review', exact: true }).click();
-    await page.getByRole('button', { name: messages['control.take'][lang], exact: true }).waitFor();
-    assert.equal(await page.locator('#terminal-panel').isVisible(), true);
-    await page.locator('#terminal-heading').getByText('Menu review', { exact: true }).waitFor();
+    await workstation(t, live, ['shell-1'], 'state.active', { workspaceId: 'ws-live', name: 'Menu review' }, menuReview());
+    await page.locator('button[data-session-id]:not([aria-disabled])').and(page.getByRole('button', { name: 'Menu review', exact: true })).click();
+    await page.getByRole('log').getByText('All three checks passed.').waitFor();
+    await page.getByRole('textbox', { name: words(lang).write }).waitFor();
+    await page.getByRole('button', { name: messages['chat.send'][lang], exact: true }).waitFor();
+    await page.locator('.remote-name').getByText('Menu review', { exact: true }).waitFor();
     await check('session');
     // The stop that was just sent, then what the next connection says of it.
     await page.getByRole('button', { name: messages['account.menu'][lang], exact: true }).click();
@@ -52,7 +142,7 @@ for (const [locale, lang, theme] of [
     assert.equal('workstationAcked' in receipt, false);
     const card = page.locator('.remote-latch-banner');
     await card.getByText(messages['stop.doneAt'][lang].split('{')[0]).waitFor();
-    await page.locator('[slot=header-actions]').getByText(messages['terminal.closedByStop'][lang]).waitFor();
+    assert.equal(await page.locator('#conversation textarea:enabled, #conversation .compose button:enabled').count(), 0);
     await check('stopped');
   });
 

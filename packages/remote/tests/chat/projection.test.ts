@@ -49,8 +49,12 @@ test('only a tool result completes a tool and neither approvals nor receipts dis
     toolName: 'run', toolCallId: 'call', scope: 'command', expiresAt: 1, target: 'test', detail: 'safe' };
   const required = project(event('status', { status: 'approval_required', metadata }))!;
   assert.equal(required.data.target, 'test');
+  // The handle of a view comes from its feed, never from the projection.
   assert.equal(required.data.approvalId, undefined);
-  assert.equal(required.data.reason, 'choices-unavailable');
+  // Only an exact, eligible request carries a request ID (spec 7.6); any other stays on the workstation.
+  assert.equal(required.data.reason, undefined);
+  const { requestId: _, ...local } = metadata;
+  assert.equal(project(event('status', { status: 'approval_required', metadata: local }))!.data.reason, 'choices-unavailable');
   assert.ok(!JSON.stringify(required).includes('native'));
   for (const outcome of ['allow', 'deny']) {
     const resolved = project(event('status', { status: 'approval_resolved', metadata: { ...metadata, outcome } }))!;

@@ -1,10 +1,11 @@
 // Q5 release-receipt OCI tag: shared fixtures for the CLI tests (workspace
 // with a verdict + the three *-image.published.json receipts, and the GHCR
 // fetch stub holding the tag state like the registry would).
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { sha256Of } from './release-receipt-oci-shape.mjs';
+import { RECEIPT_FILE, RECEIPT_FILE_DIGEST_LABEL, sha256Of } from './release-receipt-oci-shape.mjs';
 
 export const sha = 'a'.repeat(40);
 export const digest = (c) => `sha256:${c.repeat(64)}`;
@@ -41,6 +42,22 @@ export const buildArgs = (dir, out) => ['build', '--sha', sha, '--run-id', '4242
   '--api-tool-image', `ghcr.io/rhanka/sentropic-ci-toolbox:tool-${'0'.repeat(64)}`,
   '--api-tool-digest', digest('9'), '--out', out];
 
+export function recordedTag(bytes, { recordedDigest = sha256Of(bytes), member = RECEIPT_FILE } = {}) {
+  const dir = mkdtempSync(path.join(tmpdir(), 'q5-layer-'));
+  try {
+    writeFileSync(path.join(dir, member), bytes);
+    const blob = execFileSync('tar', ['-czf', '-', member], { cwd: dir });
+    const layer = { mediaType: 'application/vnd.oci.image.layer.v1.tar+gzip', digest: sha256Of(blob), size: blob.length };
+    return {
+      manifest: { schemaVersion: 2, layers: [layer] },
+      labels: { [RECEIPT_FILE_DIGEST_LABEL]: recordedDigest },
+      blobs: { [layer.digest]: blob },
+    };
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
+}
+
 // A fetch stub that holds the tag state like GHCR would: absent, then the
 // pushed manifest + config (receipt digest in the config labels). The token
 // request must be authenticated (Basic) — the publisher job passes GHCR_TOKEN.
@@ -54,7 +71,10 @@ export function ghcrStub(assert, state) {
     }
     const configBytes = Buffer.from(JSON.stringify({ config: { Labels: state.labels ?? {} } }));
     if (url.includes('/blobs/')) {
-      return { ok: true, status: 200, arrayBuffer: async () => configBytes };
+      assert.equal(options.headers?.Authorization, 'Bearer t');
+      const digest = url.split('/').at(-1);
+      const blob = digest === sha256Of(configBytes) ? configBytes : state.blobs?.[digest];
+      return blob ? { ok: true, status: 200, arrayBuffer: async () => blob } : { ok: false, status: 404 };
     }
     if (state.manifest === null) return { ok: false, status: 404, headers: { get: () => null }, arrayBuffer: async () => Buffer.alloc(0) };
     const manifest = { ...state.manifest,

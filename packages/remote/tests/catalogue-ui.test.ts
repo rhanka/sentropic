@@ -75,7 +75,8 @@ test('session navigation retains focus and marks only the selected workstation a
   socket.emit(snapshotPart(3, 'studio', 'b', [other]));
   socket.emit(snapshotEnd(4, 'studio', 'b'));
   const updated = () => button(fixture.root, other.name);
-  assert.equal(sessionText(updated()), 'Nightly runCodex', 'a sign has no word next to it');
+  assert.equal(sessionText(updated()), 'Nightly run', 'a sign has no word next to it');
+  assert.equal(updated().dataset.tool, '1', 'the tool has its local mark only');
   assert.equal(signOf(updated()), 'session open');
   assert.doesNotMatch(fixture.root.innerHTML, /desk|studio/, 'the identifier of a workstation is not its name');
   updated().focus();
@@ -83,14 +84,14 @@ test('session navigation retains focus and marks only the selected workstation a
   same(fixture.root.ownerDocument.activeElement, updated());
   assert.equal(signOf(updated()), 'idle');
   updated().click();
-  assert.equal(fixture.surfaces.length, 1, 'the selected row opens its terminal');
+  assert.equal(fixture.surfaces.length, 1, 'the selected row opens one channel');
   socket.emit(opened);
   assert.equal(updated().getAttribute('aria-current'), 'true');
   assert.equal(fixture.root.querySelectorAll('[aria-current]').length, 1);
-  assert.ok(fixture.root.querySelector('main#main-panel #terminal-panel section.st-panelSection'));
-  same(fixture.root.ownerDocument.activeElement, button(fixture.root, 'Back to the sessions'));
-  button(fixture.root, 'Close terminal').click();
-  same(fixture.root.ownerDocument.activeElement, updated());
+  assert.ok(fixture.root.querySelector('main#main-panel #conversation:not([hidden])'));
+  assert.equal(fixture.root.querySelector('#terminal-panel'), null);
+  updated().click();
+  assert.equal(fixture.surfaces.length, 1);
   same(fixture.root.querySelector('[aria-current]'), updated());
 });
 
@@ -194,14 +195,14 @@ test('a session that ends keeps its row and its last words, says so, and does no
   socket.ready();
   socket.emit(snapshotPart(1, 'desk', 'a', [{ ...work, summary: { ...summary, activity: 'working' } } as typeof work]));
   socket.emit(snapshotEnd(2, 'desk', 'a'));
-  assert.equal(sessionText(row()), 'Build reviewCodexOpus 5.6context left: 62%messages waiting:\u00a02Tests pass');
+  assert.equal(sessionText(row()), 'Build reviewOpus 5.6context left: 62%messages waiting:\u00a02Tests pass');
   assert.match(legend()!, /^Gateway, messages .* not live\.$/);
   openConversation(f.root, 'Build review').click();
   socket.emit(opened);
   change(3, { operable: false, workStatus: 'done', summary: { ...summary, activity: 'finished', state: 'unknown' } });
   assert.match(f.root.querySelector('aside [role="status"]')!.textContent!, /“Build review” ended/);
   assert.equal(f.surfaces[0].disposed, true);
-  assert.deepEqual([signOf(row()), sessionText(row()), legend()], ['finished', 'Build reviewCodexOpus 5.6Tests pass', undefined], 'nothing more is left of it');
+  assert.deepEqual([signOf(row()), sessionText(row()), legend()], ['finished', 'Build reviewOpus 5.6Tests pass', undefined], 'nothing more is left of it');
   assert.equal(row().getAttribute('aria-disabled'), 'true');
   row().click();
   assert.throws(() => openConversation(f.root, 'Build review'));
@@ -213,7 +214,7 @@ test('a session that ends keeps its row and its last words, says so, and does no
   assert.equal(f.surfaces.length, 2);
 });
 
-test('the terminal is headed by the name of the list, never by an identifier', async t => {
+test('the conversation is headed by the name of the list, never by an identifier', async t => {
   const f = browserFixture();
   const app = mountRemote(f.root, f);
   t.after(async () => { app.dispose(); await f.window.happyDOM.close(); });
@@ -225,7 +226,7 @@ test('the terminal is headed by the name of the list, never by an identifier', a
   socket.emit(snapshotEnd(2, 'desk', 'a'));
   openConversation(f.root, 'Weekly report').click();
   socket.emit({ ...opened, sid });
-  const heading = f.root.querySelector<HTMLElement>('#terminal-heading')!;
+  const heading = f.root.querySelector<HTMLElement>('.remote-name')!;
   assert.deepEqual([heading.textContent, heading.title], ['Weekly report', 'Weekly report']);
   assert.doesNotMatch(f.root.innerHTML, new RegExp(sid.slice(0, 8)), 'the identifier is nowhere on the page');
   // A person names the session while it is open.
@@ -312,4 +313,80 @@ test('an empty list always says why, and what to do next', async t => {
   next.emit({ ...snapshotEnd(1, 'desk', 'e'), ...nothing });
   assert.ok(said().endsWith('The sessions from before the interruption are no longer shared. ' + restart));
   assert.doesNotMatch(said(), /Build review/);
+});
+
+test('published parents nest only within one workstation and workspace, regardless of arrival order', async t => {
+  const f = browserFixture();
+  const app = mountRemote(f.root, f);
+  t.after(async () => { app.dispose(); await f.window.happyDOM.close(); });
+  const [socket] = f.sockets;
+  socket.ready();
+  const base = { ...work, workspaceId: 'repo', workspaceName: 'Project', portfolioId: 'p', portfolioName: 'Library' };
+  const rows = [
+    { ...base, sid: 'child', name: 'Read', role: 'reviewer', parentSid: work.sid },
+    { ...base, role: 'conductor' },
+    { ...base, sid: 'other', name: 'Elsewhere', workspaceId: 'other', parentSid: work.sid },
+    { ...base, sid: 'loop', name: 'Self', parentSid: 'loop' },
+  ];
+  socket.emit(snapshotPart(1, 'desk', 'a', rows));
+  socket.emit({ ...snapshotEnd(2, 'desk', 'a'), totalRows: rows.length });
+  const parent = button(f.root, 'conductor · Build review').closest('[data-row]')!;
+  assert.ok(parent.contains(button(f.root, 'reviewer · Read')));
+  assert.ok(!parent.contains(button(f.root, 'Elsewhere')));
+  assert.ok(button(f.root, 'Self'));
+  assert.ok(button(f.root, 'Library'));
+  assert.doesNotMatch(f.root.textContent!, /Shared sessions/);
+  button(f.root, 'reviewer · Read').click();
+  assert.equal(f.root.querySelector('.remote-name')?.getAttribute('title'), 'reviewer · Read');
+});
+
+test('Decisions opens only shared waiting sessions and folds on the last resolution', async t => {
+  const f = browserFixture();
+  const app = mountRemote(f.root, f);
+  t.after(async () => { app.dispose(); await f.window.happyDOM.close(); });
+  const [socket] = f.sockets;
+  socket.ready();
+  const waiting = { ...work, workStatus: 'waiting' };
+  const other = { ...waiting, name: 'Unavailable', sid: 'other', operable: false };
+  socket.emit(snapshotPart(1, 'desk', 'a', [waiting, other]));
+  socket.emit({ ...snapshotEnd(2, 'desk', 'a'), totalRows: 2 });
+  const decisions = () => [...f.root.querySelectorAll<HTMLButtonElement>('.remote-request')];
+  assert.equal(decisions().length, 1);
+  assert.match(decisions()[0].textContent!, /Build review/);
+  f.root.querySelector<HTMLButtonElement>('button.search')!.click();
+  await f.window.happyDOM.waitUntilComplete();
+  const search = f.root.querySelector<HTMLInputElement>('input[type=search]')!;
+  search.value = 'no such session';
+  search.dispatchEvent(new f.window.Event('input', { bubbles: true }));
+  assert.equal(f.root.querySelector('[data-session-id]'), null);
+  assert.equal(decisions().length, 1);
+  decisions()[0].click();
+  assert.equal(socket.sent.filter(frame => frame.t === 'term.open' && frame.sid === work.sid).length, 1);
+  socket.emit({ t: 'cat.delta', ch: 1, catSeq: 3, nodeId: 'desk', upserts: [work], removes: [] });
+  assert.equal(decisions().length, 0);
+  assert.equal(f.root.querySelector('[role=separator]'), null);
+  assert.doesNotMatch(f.root.textContent!, /Decisions unavailable|Tracking unavailable/);
+});
+
+test('opens the only answerable session in observe mode and restores an exact selection only within the tenant', async t => {
+  const f = browserFixture();
+  const app = mountRemote(f.root, f);
+  t.after(async () => { app.dispose(); await f.window.happyDOM.close(); });
+  const other = { ...work, sid: 'second', name: 'Second' };
+  function list(waiting: boolean) {
+    const socket = f.sockets.at(-1)!;
+    socket.ready();
+    socket.emit(snapshotPart(1, 'desk', 'a', [waiting ? { ...work, workStatus: 'waiting' } : work, other]));
+    assert.equal(socket.sent.some(frame => frame.t === 'term.open'), false);
+    socket.emit({ ...snapshotEnd(2, 'desk', 'a'), totalRows: 2 });
+    return socket.sent.filter(frame => frame.t === 'term.open').map(frame => [frame.sid, frame.mode]);
+  }
+  assert.deepEqual(list(true), [[work.sid, 'observe']]);
+  assert.ok(!f.sockets[0].sent.some(frame => frame.t === 'term.ctl'));
+  openConversation(f.root, 'Second').click();
+  app.reconnect();
+  assert.deepEqual(list(false), [[other.sid, 'observe']]);
+  app.switchTenant();
+  assert.deepEqual(list(false), []);
+  assert.ok(f.root.querySelector('.remote-select:not([hidden])'));
 });

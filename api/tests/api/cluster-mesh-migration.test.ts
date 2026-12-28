@@ -1,8 +1,10 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { randomUUID } from 'node:crypto';
 import { readFileSync, readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { sql } from 'drizzle-orm';
-import { db } from '../../src/db/client';
+import { drizzle } from 'drizzle-orm/node-postgres';
+import { Pool } from 'pg';
 import {
   clusterMeshCapacityLeases,
   clusterMeshCommands,
@@ -12,10 +14,43 @@ import {
   clusterMeshReceipts,
   clusterMeshRegistrations,
 } from '../../src/db/control-schema';
-import { PostgresClusterMeshCutoverStore } from '../../src/services/cluster-mesh/postgres-cutover-store';
+import type { PostgresClusterMeshCutoverStore } from '../../src/services/cluster-mesh/postgres-cutover-store';
 
-const store = new PostgresClusterMeshCutoverStore();
+const admin = new Pool({ connectionString: process.env.DATABASE_URL });
+const databaseName = `mesh_migration_${randomUUID().replaceAll('-', '')}`;
 const defaultMigrationDirectory = fileURLToPath(new URL('../../drizzle/control', import.meta.url));
+let database: Pool | undefined;
+let db: ReturnType<typeof drizzle>;
+let store: PostgresClusterMeshCutoverStore;
+
+beforeAll(async () => {
+  // The live API's health probe can recreate cutover rows in its database.
+  const url = new URL(process.env.DATABASE_URL!);
+  url.pathname = `/${databaseName}`;
+  await admin.query(`CREATE DATABASE "${databaseName}"`);
+  database = new Pool({ connectionString: url.toString() });
+  db = drizzle(database);
+
+  const outboxMigration = readFileSync(
+    `${defaultMigrationDirectory}/0000_control_schema_and_event_outbox.sql`, 'utf8',
+  );
+  await db.execute(sql.raw(outboxMigration));
+  await db.execute(sql.raw(readClusterMeshMigration().source));
+
+  vi.doMock('../../src/db/client', () => ({ db }));
+  const { PostgresClusterMeshCutoverStore } = await import('../../src/services/cluster-mesh/postgres-cutover-store');
+  store = new PostgresClusterMeshCutoverStore();
+});
+
+afterAll(async () => {
+  vi.doUnmock('../../src/db/client');
+  try {
+    await database?.end();
+    await admin.query(`DROP DATABASE IF EXISTS "${databaseName}" WITH (FORCE)`);
+  } finally {
+    await admin.end();
+  }
+});
 
 function readClusterMeshMigration(directory = defaultMigrationDirectory) {
   const files = readdirSync(directory).filter((file) => /^\d+_cluster_mesh/.test(file));
@@ -68,7 +103,6 @@ async function cleanup() {
 }
 
 beforeEach(cleanup);
-afterEach(cleanup);
 
 describe('cluster mesh control migration', () => {
   it('should create exactly the seven shared control tables', async () => {

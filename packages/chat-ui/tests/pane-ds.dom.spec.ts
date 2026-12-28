@@ -4,7 +4,7 @@ import { AgentRow, Drawer, ScopePanel, Tabs, mostSevereDecision } from '@sentrop
 
 afterEach(cleanup);
 
-describe('pane DS pair 0.56.0', () => {
+describe('pane design system contract', () => {
   it('renders AgentRow with two-button semantics and bubbled decision', () => {
     expect(mostSevereDecision(['awaiting', null, 'blocking'])).toBe('blocking');
     expect(mostSevereDecision([null, undefined])).toBeNull();
@@ -20,7 +20,7 @@ describe('pane DS pair 0.56.0', () => {
     expect(screen.getByLabelText('Pinned Agent B')).not.toBeNull();
     expect(row?.textContent).toContain('Agent B');
     expect(row?.textContent).toContain('builder');
-    expect(row?.textContent).toContain('Bloquante');
+    expect(screen.getByRole('img', { name: 'Partielle' }).getAttribute('data-sign')).toBe('blocking');
   });
 
   it('renders ScopePanel controlled tab with answer and dossier intents', () => {

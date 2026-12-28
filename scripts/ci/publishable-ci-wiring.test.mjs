@@ -465,14 +465,16 @@ test('lint wiring follows baseline evidence, independently per package, before t
   }
 });
 
-test('chat pair qualifies the core archive emitted by its guarded pack step', () => {
+test('chat pair qualifies both archives emitted by their guarded pack steps', () => {
   const steps = jobs['validate-chat-ui'].steps;
-  const pack = steps.find((step) => step.run?.startsWith('make pack-chat-core '));
   const qualify = steps.find((step) => step.run?.startsWith('make qualify-chat-pair '));
-  assert.ok(pack?.id, 'core pack output must have a step identity');
-  assert.match(pack.run, /PACK_OUTPUT_FILE="\$GITHUB_OUTPUT"/);
-  assert.ok(qualify?.run.includes('CORE_ARCHIVE="${{ steps.' + pack.id + '.outputs.tarball }}"'));
-  assert.ok(steps.indexOf(pack) < steps.indexOf(qualify));
+  for (const kind of ['ui', 'core']) {
+    const pack = steps.find((step) => step.run?.startsWith('make pack-chat-' + kind + ' '));
+    assert.ok(pack?.id, kind + ' pack output must have a step identity');
+    assert.match(pack.run, /PACK_OUTPUT_FILE="\$GITHUB_OUTPUT"/);
+    assert.ok(qualify?.run.includes(kind.toUpperCase() + '_ARCHIVE="${{ steps.' + pack.id + '.outputs.tarball }}"'));
+    assert.ok(steps.indexOf(pack) < steps.indexOf(qualify));
+  }
   assert.equal(qualify.if, undefined);
   assert.equal(qualify['continue-on-error'], undefined);
 });

@@ -1,5 +1,18 @@
 {
   "components": {
+    "PortfolioPane.svelte": {
+      "class": "primitive",
+      "dogfoodedBy": [
+        "packages/chat-ui/src/pane/PaneHost.svelte"
+      ]
+    },
+    "ChatComposerActions.svelte": {
+      "class": "primitive",
+      "dogfoodedBy": [
+        "packages/chat-ui/src/components/ChatPanelShell.svelte",
+        "packages/remote/src/ui/chat/Composer.svelte"
+      ]
+    },
     "ChatDock.svelte": {
       "class": "primitive",
       "dogfoodedBy": [

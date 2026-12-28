@@ -95,7 +95,7 @@ test('a real broker watch feeds bootstrap and the stream, then revocation purges
   assert.equal((await get('bootstrap')).status, 403);
 });
 
-test('a controlled qualified request issues no approval alias, before or after releasing control', async t => {
+test('a qualified request issues an opaque handle of its view, that control does not change and a refresh replaces', async t => {
   const s = scenario(t);
   const { node, browser, ch } = await controlled(s);
   const owner = { ...attachment, siteSessionId: 'session', expiresAt: 60_000 };
@@ -113,13 +113,19 @@ test('a controlled qualified request issues no approval alias, before or after r
   const payload = { turnId: 'turn', sequence: 1, data: { status: 'approval_required', metadata } };
   send({ s: 1, cliSeq: 2, payload });
   const [{ entry, approvalId }] = feed.pending(0);
-  assert.equal(approvalId, undefined);
-  assert.equal(feed.render(entry, 0, true).data.reason, 'choices-unavailable');
+  assert.match(String(approvalId), /^[A-Za-z0-9_-]{32}$/);
+  assert.equal(feed.render(entry, 0, true).data.approvalId, approvalId);
+  assert.equal(feed.render(entry, 0, true).data.reason, undefined);
+  assert.equal(feed.render(entry, 0, false).data.approvalId, undefined, 'a page without server tool approval gets no handle');
+  assert.ok(!JSON.stringify(feed.render(entry, 0, true)).includes('"request"'), 'the native ID never leaves');
+  // Only the answer route checks control, at each step: the handle stays readable without it.
   s.service.releaseAllLeases();
-  assert.equal(feed.render(entry, 0, true).data.approvalId, undefined);
-  assert.equal(feed.pending(0)[0].requestId, undefined);
+  assert.equal(feed.render(entry, 0, true).data.approvalId, approvalId);
+  assert.equal(feed.pending(0)[0].requestId, 'request');
   send({ s: 2, cliSeq: 3, payload: { ...payload, sequence: 2 } });
-  assert.equal(feed.pending(0)[0].approvalId, undefined);
+  const [refreshed] = feed.pending(0);
+  assert.match(String(refreshed.approvalId), /^[A-Za-z0-9_-]{32}$/);
+  assert.notEqual(refreshed.approvalId, approvalId, 'a refreshed card has a new handle');
   assert.equal(feed.closed, false);
 });
 

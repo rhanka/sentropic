@@ -10,6 +10,8 @@ import { WebSocket } from 'ws';
 import type { RawData } from 'ws';
 import { canonicalBytes, encodeRecord, FrameDecoder, LinkSequence, TRUNK_RECORD_MAX_BYTES } from '../../src/server/jcs-wire.ts';
 import type { RecordEvent, Tier } from './tier.ts';
+import { storyteller } from '../fixtures/ui/story.ts';
+import { tape } from '../fixtures/ui/tape.ts';
 
 type WireRecord = Record<string, unknown>;
 
@@ -32,6 +34,7 @@ export interface WorkstationOptions {
   /** What is shared now. Only the id of a workspace leaves the workstation: its name is the one of the authority. */
   readonly sessions: () => readonly { readonly sid: string; readonly name: string; readonly workspaceId: string }[];
   readonly refusesAcquire: () => boolean;
+  readonly conversations?: boolean;
   /** What each opened terminal runs; an interactive bash when absent. */
   readonly shell?: readonly [string, ...string[]];
 }
@@ -93,6 +96,39 @@ export function dialWorkstation(options: WorkstationOptions): Promise<() => void
       });
     };
 
+    // Keep a separate turn log per share, including across observation-only reopens.
+    // Bash still receives the real input. Only its stdout becomes conversation text.
+    function conversation(sid: string) {
+      const initial = tape('start');
+      initial.user('Open the shared session.');
+      initial.words('Ready to receive messages.');
+      initial.done();
+      // Two tabs may read the same share with independent credit windows.
+      const readers = new Map<number, ReturnType<typeof storyteller>>();
+      let serial = 0;
+      return {
+        read(watch: Parameters<ReturnType<typeof storyteller>['read']>[0]) {
+          if (!readers.has(watch.ch)) readers.set(watch.ch, storyteller(initial.events, frame => send({ ...frame })));
+          readers.get(watch.ch)!.read(watch);
+        },
+        close(ch: number) { readers.delete(ch); },
+        append(bytes: Buffer) {
+          const turn = tape('output-' + ++serial);
+          const text = bytes.toString().replace(/\x1b\[[0-9;]*m/g, '');
+          turn.emit('content_delta', { delta: text });
+          turn.done();
+          initial.events.push(...turn.events);
+          for (const reader of readers.values()) reader.tell();
+          record('shell-output', { sid, text });
+        },
+      };
+    }
+    const stories = new Map<string, ReturnType<typeof conversation>>();
+    function storyOf(sid: string) {
+      if (!stories.has(sid)) stories.set(sid, conversation(sid));
+      return stories.get(sid)!;
+    }
+
     const openTerminal = (frame: WireRecord) => {
       const [program, ...args] = options.shell ?? ['/bin/bash', '--norc', '--noediting', '-i'];
       const shell = spawn(program, args, { stdio: 'pipe' });
@@ -110,6 +146,10 @@ export function dialWorkstation(options: WorkstationOptions): Promise<() => void
           firstSeq: channel.outSeq, lastSeq: channel.outSeq, seg: 0, segLast: true, dataB64: data.toString('base64'),
         });
       };
+      if (options.conversations) {
+        record('term-open', { sid: channel.sid, mode: frame.mode });
+        shell.stdout.on('data', bytes => storyOf(channel.sid).append(bytes));
+      }
       shell.stdout.on('data', output);
       shell.stderr.on('data', output);
       shell.on('error', (error) => { record('shell-error', { message: String(error) }); });
@@ -137,6 +177,7 @@ export function dialWorkstation(options: WorkstationOptions): Promise<() => void
         });
       } else if (frame.t === 'term.close') {
         record('term-close', { sid });
+        stories.get(sid)?.close(ch);
         channel.shell.stdin.end();
         channels.delete(ch);
       }
@@ -166,6 +207,13 @@ export function dialWorkstation(options: WorkstationOptions): Promise<() => void
         }
         case 'watch.start': case 'cat.refresh': publishCatalogue(); return;
         case 'ping': send({ t: 'pong', ch: 0, at: frame.at, ...(typeof frame.probeId === 'string' ? { probeId: frame.probeId } : {}) }); return;
+        case 'x-sx-watch': {
+          if (options.conversations) {
+            const story = storyOf(String(frame.sid));
+            story.read(frame as unknown as Parameters<typeof story.read>[0]);
+          }
+          return;
+        }
         case 'term.open': openTerminal(frame); return;
         case 'err': case 'revoked': case 'bye': record('trunk-' + frame.t, { code: frame.code, reason: frame.reason }); return;
         default: {

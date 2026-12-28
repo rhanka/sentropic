@@ -51,6 +51,8 @@ export const LANE_WORKSPACES = {
 // - auth-ui -> api: BR83-EX1, the shared AuthProviderGlyph is served by the
 //   API/IdP screens as well as the UI.
 // - skills -> api: the API loads skill packages at runtime (old api filter).
+// - chat-ui -> remote + api: Remote consumes the locally packed archive
+//   outside its standalone lock, both in qualification and in the server image.
 // - site-header -> pages + remote: both build the shared header, and Remote
 //   imports its sources directly without a package dependency.
 // - pages, remote, site-header -> api: the shared server image bundles both
@@ -66,6 +68,7 @@ export const LANE_WORKSPACES = {
 export const LANE_EDGES = {
   'packages/auth-ui': ['api'],
   'packages/skills': ['api'],
+  'packages/chat-ui': ['remote', 'api'],
   'packages/pages': ['api'],
   'packages/remote': ['api'],
   'packages/site-header': ['pages', 'remote', 'api'],

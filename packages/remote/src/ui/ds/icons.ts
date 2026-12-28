@@ -1,7 +1,6 @@
 import type { Shape, Tone } from './contract.ts';
 
-// The icons of the page: the Lucide paths (ISC) that the design system draws, one path each. `circle`, `pause`, `play` and
-// `point` are drawn here in the same line: signs of a session that the design system does not have.
+// Lucide paths (ISC), one path per decorative icon.
 const PATHS = {
   back: 'M15 18l-6-6 6-6',
   check: 'M20 6 9 17l-5-5',
@@ -43,6 +42,8 @@ export function icon(doc: Document, name: IconName): SVGElement {
   return svg;
 }
 
+const marks = { dot: '●', close: '✕', play: '▶', more: '•••', pause: 'Ⅱ', loop: '↻', circle: '○', point: '•' } satisfies Record<Shape, string>;
+
 /** The sign of a state, in the list and above the open session. A screen reader says its `name`, unless a word next to it does. */
 export function sign(doc: Document, tone: Tone, shape: Shape, name?: string): HTMLElement {
   const node = doc.createElement('span');
@@ -51,6 +52,6 @@ export function sign(doc: Document, tone: Tone, shape: Shape, name?: string): HT
     node.setAttribute('role', 'img');
     node.setAttribute('aria-label', name);
   } else node.setAttribute('aria-hidden', 'true');
-  node.append(shape === 'dot' ? Object.assign(doc.createElement('span'), { className: `st-statusDot__dot st-statusDot__dot--${tone}` }) : icon(doc, shape));
+  node.dataset.glyph = marks[shape];
   return node;
 }

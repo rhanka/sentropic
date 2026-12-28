@@ -1,0 +1,64 @@
+import type { ChatQuestionAnswer, ChatQuestionField } from '@sentropic/pane-design-system-svelte';
+import type { ChatChoice, ChatText } from '../ds/contract.ts';
+
+// Multiple groups, multi-select and free text await Sentropic's reviewed decoder.
+// RequestCard currently supplies one single-choice group with no free text.
+export type Question = {
+  header: ChatText;
+  question: ChatText;
+  options: readonly ChatChoice[];
+  multiSelect: boolean;
+  freeText: boolean;
+};
+
+export type Selection = { options: number[]; words?: string };
+type Limits = { selections: number; characters: number };
+
+export function readable(value?: ChatText) {
+  const literal = (s: string) => s.replaceAll('⟦', '⟦⟦');
+  if (!value || typeof value === 'string') return literal(value ?? '');
+  return value.map(piece => piece.name ? '⟦' + piece.name + '⟧' : literal(piece.text)).join('');
+}
+
+export function questionFields(groups: readonly Question[], limits: Limits, alternative: string): ChatQuestionField[] {
+  return groups.flatMap(({ header, question, options, multiSelect, freeText }, index) => {
+    // With a text alternative a checkbox can be unchecked again, unlike a radio.
+    const checkboxes = multiSelect || freeText;
+    const fields: ChatQuestionField[] = [{
+      fieldId: 'choice-' + index, type: checkboxes ? 'multiple-choice' : 'single-choice',
+      header: readable(header), prompt: readable(question), required: !freeText,
+      ...(checkboxes ? { maxSelected: multiSelect ? limits.selections : 1 } : {}),
+      options: options.map((option, at) => ({
+        optionId: String(at), label: readable(option.label), description: readable(option.description),
+      })),
+    }];
+    if (freeText) fields.push({
+      fieldId: 'words-' + index, type: 'text', prompt: alternative, maxLength: limits.characters, multiline: true,
+    });
+    return fields;
+  });
+}
+
+// Only a complete ordered answer can leave the form. The DS leaves optional
+// entries out of the list, so pair each by its field id, never by response order.
+export function selections(groups: readonly Question[], entries: readonly ChatQuestionAnswer[], limits: Limits) {
+  if (!groups.length || groups.length > 4 || entries.length !== groups.length) return;
+  const result: Selection[] = [];
+  for (const [index, group] of groups.entries()) {
+    const entry = entries.find(answer => answer.fieldId === 'choice-' + index || answer.fieldId === 'words-' + index);
+    if (!entry) return;
+    if (entry.type === 'text') {
+      if (!group.freeText || entry.fieldId !== 'words-' + index || !entry.text.trim() ||
+          Array.from(entry.text).length > limits.characters) return;
+      result.push({ options: [], words: entry.text });
+    } else {
+      const ids = new Set(entry.optionIds);
+      if (entry.fieldId !== 'choice-' + index || ids.size !== entry.optionIds.length || !ids.size ||
+          ids.size > (group.multiSelect ? limits.selections : 1)) return;
+      const options = group.options.flatMap((_, at) => ids.has(String(at)) ? [at] : []);
+      if (options.length !== ids.size) return;
+      result.push({ options });
+    }
+  }
+  return result;
+}
