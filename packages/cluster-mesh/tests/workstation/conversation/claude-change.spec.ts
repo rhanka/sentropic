@@ -546,3 +546,125 @@ it('binds the native file-history marker and harness caveat to the command befor
   expect(test(false)).toBe(false);
 });
 
+it('admits direct subscription sign-in with user and project defaults and optional policy', async ({ onTestFinished }) => {
+  const home = mkdtempSync('/tmp/claude-route-');
+  onTestFinished(() => rmSync(home, { recursive: true, force: true }));
+  const project = join(home, 'project');
+  const session = { pid: 42, cwd: project, procStart: '1', sessionId: sid, status: 'idle', transcript: null };
+  const env = new Map([['HOME', home]]);
+  const auth = join(home, '.claude.json');
+  const user = join(home, '.claude', 'settings.json');
+  mkdirSync(join(home, '.claude'));
+  mkdirSync(join(project, '.claude'), { recursive: true });
+  writeFileSync(auth, JSON.stringify({ oauthAccount: { accountUuid: 'synthetic-a' }, cache: 'x'.repeat(563 * 1024) }));
+  writeFileSync(user, JSON.stringify({ model: 'opus', effortLevel: 'medium' }));
+  writeFileSync(join(project, '.claude', 'settings.json'), JSON.stringify({ model: 'sonnet', effortLevel: 'high' }));
+  const check = () => profile.resolveDirect(session, env, ['claude', '--resume', '--remote-control'], join(home, 'managed'));
+  const first = await check();
+  expect(first?.allowed).toEqual(['Opus 5.6', 'Fable 5.2', 'Sonnet 5.6', 'Haiku 5.5']);
+  writeFileSync(auth, JSON.stringify({ oauthAccount: { accountUuid: 'synthetic-b' } }));
+  expect((await check())?.stamp).not.toBe(first?.stamp);
+  writeFileSync(user, JSON.stringify({ availableModels: ['claude-opus-5-6', 'claude-unlisted-variant'] }));
+  expect((await check())?.allowed).toEqual(['Opus 5.6']);
+  for (const key of ['ANTHROPIC_BASE_URL', 'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX',
+    'CLAUDE_CODE_USE_FOUNDRY', 'HTTPS_PROXY', 'CLAUDE_CODE_OAUTH_TOKEN']) {
+    env.set(key, 'redirect');
+    expect(await check()).toBeNull();
+    env.delete(key);
+  }
+  writeFileSync(user, JSON.stringify({ apiKeyHelper: 'synthetic-helper' }));
+  expect(await check()).toBeNull();
+});
+
+it('uses the revised Claude refusal vocabulary on the wire', () => {
+  const state = (reason: string) => ({ v: 1, t: order.t, s: 3, ch: 2, sid: order.sid, kind: 'state',
+    value: { availability: 'unavailable', reason, revision: null, expiresAtMs: null, current: { model: null, level: null }, choices: [] } });
+  for (const reason of ['tool', 'version', 'route', 'layout', 'no-guard', 'denied']) {
+    expect(isClaudeFrame(state(reason), 'station-to-site')).toBe(true);
+  }
+  expect(isClaudeFrame(state('unsupported'), 'station-to-site')).toBe(false);
+});
+
+it('distinguishes drafts, queued messages, foreground activity and unreadable layouts', async () => {
+  const empty = subscription('empty');
+  const typed = { ...empty, normal: empty.normal.map(row => row.replace('\x1b[0;2m', '')) };
+  const send = vi.fn(async () => true);
+  let frame = typed;
+  const station = new ClaudeChange({
+    id, revision: 1, source: { pid: 42, cwd, procStart: '1', sessionId: sid, status: 'idle', transcript: null },
+    root: null, env: {}, current: () => true, check: async () => null, lookup: async () => null,
+    invalidateSiblings: vi.fn(), send,
+    port: {
+      now: () => 1, busy: () => false, begin: vi.fn(),
+      observe: async () => ({ frame, latestSeq: frame.seq, lastHumanActivityAt: null, wallNow: 1 }),
+    },
+  });
+  await station.query();
+  const withStatus = (status: string) => ({ ...empty, normal: empty.normal.map((row, index) =>
+    index === empty.cursor.y - 2 ? status + '\x1b[K' : row) });
+  frame = withStatus('  Press ↑ to edit queued messages');
+  await station.query();
+  frame = withStatus('✻ Working (esc to interrupt)');
+  await station.query();
+  frame = { ...empty, normal: empty.normal.map((row, index) => index === empty.cursor.y ? '\x1b[K' : row) };
+  await station.query();
+  expect(send.mock.calls).toMatchObject([
+    [{ kind: 'state', value: { availability: 'busy', reason: 'draft' } }],
+    [{ kind: 'state', value: { availability: 'busy', reason: 'queued' } }],
+    [{ kind: 'state', value: { availability: 'busy', reason: 'busy' } }],
+    [{ kind: 'state', value: { availability: 'unavailable', reason: 'layout' } }],
+  ]);
+});
+
+it('admits a waiting launcher and three non-reading workers but blocks a reading child or sibling', async () => {
+  const home = temporaryFolder();
+  const proc = join(home, 'proc');
+  mkdirSync(join(home, 'sessions'));
+  const source = { pid: 42, cwd: home, sessionId: sid, procStart: '100', status: 'idle',
+    transcript: { path: join(home, 'projects', 'work', 'transcript.jsonl'), dev: 1, ino: 1, birthtimeNs: '1' } };
+  const lookup = vi.spyOn(claudeSession, 'findClaudeSession').mockResolvedValue(source);
+  onTestFinished(() => lookup.mockRestore());
+  for (let i = 0; i < 300; i++) writeFileSync(join(home, 'sessions', (1000 + i) + '.json'), '{}');
+  const add = (pid: number, name: string, parent: number, exe = true) => {
+    const path = join(proc, String(pid));
+    mkdirSync(join(path, 'fd'), { recursive: true });
+    mkdirSync(join(path, 'fdinfo'));
+    const stat = Array<string>(20).fill('0');
+    stat[0] = 'S';
+    stat[1] = String(parent);
+    stat[2] = '42';
+    stat[4] = '1';
+    stat[5] = '42';
+    stat[19] = '100';
+    writeFileSync(join(path, 'stat'), pid + ' (' + name + ') ' + stat.join(' '));
+    writeFileSync(join(path, 'wchan'), 'do_wait');
+    if (exe) writeFileSync(join(path, 'exe'), 'fixture ' + pid);
+    return path;
+  };
+  const fd = (path: string, n: number, flags: string) => {
+    symlinkSync('/dev/tty', join(path, 'fd', String(n)));
+    writeFileSync(join(path, 'fdinfo', String(n)), 'flags:\t' + flags + '\n');
+  };
+  const parent = add(41, 'bash', 1);
+  fd(parent, 0, '0100000');
+  add(42, 'claude', 41);
+  const node = add(43, 'node', 42);
+  add(44, 'node', 42);
+  add(45, 'bash', 42);
+  add(46, 'vanishing', 1, false);
+  const check = () => profile.qualify(41, '100', source, { env: {}, proc });
+  // Reaching the executable fingerprint proves the fixture passed the layout checks.
+  expect.soft(await check()).toBe('version');
+  fd(node, 1, '0100001');
+  expect.soft(await check()).toBe('version');
+  fd(node, 2, '0100002');
+  expect(await check()).toBe('layout');
+  rmSync(join(node, 'fd', '2'));
+  const sibling = add(47, 'bash', 41);
+  fd(sibling, 0, '0100000');
+  expect(await check()).toBe('layout');
+  rmSync(join(sibling, 'fd', '0'));
+  writeFileSync(join(parent, 'wchan'), 'pipe_read');
+  expect(await check()).toBe('layout');
+});
+
