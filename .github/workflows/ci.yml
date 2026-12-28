@@ -1744,6 +1744,8 @@ jobs:
         run: make -f packages/remote/Makefile test-remote-manifests test-remote-pipeline ENV=test-ci-remote
       - name: Witness the migration Job and the stores on PostgreSQL (zero skip)
         run: make -f packages/remote/Makefile test-remote-db ENV=test-ci-remote
+      - name: Drive the Remote screens from source with a real browser
+        run: make -f packages/remote/Makefile test-remote-login ENV=test-ci-remote
 
   # Build API Docker image (independent from API tests)
   build-api-image:

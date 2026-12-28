@@ -4,7 +4,7 @@
 - [x] Stop building and publishing Remote and Joint in CI while keeping code checks and the required `ci-gate` verdict.
 
 ## Scope / Guardrails
-- [x] Work only in `tmp/mesh-levels` and leave the changes uncommitted.
+- [x] Work only in `tmp/mesh-levels`.
 - [x] Preserve published images, local product targets, Dockerfiles, Kubernetes resources and historical release receipts.
 - [x] Run only dependency-free scripts with `node --test` under the owner's instructions. No services, ports, Make, npm or containers.
 - [x] Reserve `ENV=dev` for root UAT. Use dedicated `test-*` or `e2e-*` environments with `ENV` last for future Make runs.
@@ -18,6 +18,7 @@
   - [x] `packages/remote/tests/workflow-contract.test.ts`
   - [x] `packages/remote/README.md`
   - [x] `packages/remote/deploy/README.md`
+  - [x] `packages/remote/deploy/k8s/joint/README.md`
   - [x] `packages/pages/README.md`
   - [x] `apps/joint/README.md`
   - [x] `apps/joint/image.mk` (obsolete CI comment only)

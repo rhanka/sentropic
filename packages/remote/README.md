@@ -120,8 +120,8 @@ committed package lock:
 | `test-remote-browser` | that image driven by a real Chromium: sign-in, the workspace label from `cm_identity`, control, refusal, cancellation, two tabs at once, challenge expiry, control outliving its passkey proof |
 | `test-remote-interop` | that image holding a trunk with the published h2a workstation client: handshake, renewal, kill, hard expiry, drain |
 
-CI runs the package checks and the deployment checks through `test-remote-db`.
-The last four targets are local only. CI no longer builds or publishes the
+CI runs the package checks, the deployment checks through `test-remote-db` and
+the source browser suites (`test-remote-login`). The last four targets are local only. CI no longer builds or publishes the
 Remote or Joint image. No new fix for Pages or Remote can be published until
 the generic cluster-mesh image exists.
 

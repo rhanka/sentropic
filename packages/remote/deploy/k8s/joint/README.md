@@ -37,6 +37,9 @@ the way back to the old home: the old Deployment, its routes and `pages_return` 
 conductor accepted this on 22 December, since the content of preprod can be rebuilt. After it, the
 only way back is the one below: one function per pod, on the same database.
 
+CI no longer builds or publishes a joint image: until the generic cluster-mesh image exists, use a
+digest that is already published.
+
 ```bash
 cd "$SENTROPIC"                      # the merged commit that contains deploy/k8s/joint
 IMAGE_JOINT=sha256:...               # the joint image built from that same commit, not the one of line 2
