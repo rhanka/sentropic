@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { createServer as createHttpsServer, type ServerOptions } from 'node:https';
 import type { TestContext } from 'node:test';
 import { exportJWK, generateKeyPair, SignJWT, type JWTPayload } from 'jose';
 
@@ -15,7 +16,7 @@ const KEY_ID = 'fixture-idp';
 type TokenOptions = { claims?: Partial<JWTPayload>; wrongSignature?: boolean };
 type Grant = { challenge: string; nonce: string; options?: TokenOptions };
 
-export async function startFakeIdp(t: TestContext, siteOrigin: string, port = 0, claimsSupported?: string[]) {
+export async function startFakeIdp(t: TestContext, siteOrigin: string, port = 0, claimsSupported?: string[], tls?: ServerOptions) {
   const { publicKey, privateKey } = await generateKeyPair('EdDSA', { crv: 'Ed25519' });
   const jwk = { ...await exportJWK(publicKey), alg: 'EdDSA', kid: KEY_ID, use: 'sig' };
   const callbackUri = `${siteOrigin}/auth/oauth/callback`;
@@ -88,9 +89,10 @@ export async function startFakeIdp(t: TestContext, siteOrigin: string, port = 0,
     }
   }
 
-  const server = createServer((req, res) => {
+  const listener = (req: IncomingMessage, res: ServerResponse) => {
     void serve(req, res).catch(() => res.writeHead(500).end());
-  });
+  };
+  const server = tls ? createHttpsServer(tls, listener) : createServer(listener);
   server.listen(port, '127.0.0.1');
   await once(server, 'listening');
   t.after(() => new Promise<void>((resolve, reject) => {
@@ -99,7 +101,7 @@ export async function startFakeIdp(t: TestContext, siteOrigin: string, port = 0,
   }));
   const address = server.address();
   assert.ok(address && typeof address !== 'string');
-  issuer = `http://127.0.0.1:${address.port}`;
+  issuer = `${tls ? 'https' : 'http'}://127.0.0.1:${address.port}`;
 
   return {
     issuer,

@@ -1791,6 +1791,8 @@ jobs:
         run: make test-ci-api-image-canonical ENV=test-ci-api
       - name: Verify the production artifact content entrypoint
         run: make test-artifact-content-image ENV=test-ci-api
+      - name: Start and load Pages under its production limits
+        run: make test-instance-pages-limits ENV=test-ci-images
 
   # Pure qualification of the toolbox inputs: it does not feed the image, so it
   # runs beside the consumers; ci-gate requires it.
