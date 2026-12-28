@@ -11,6 +11,8 @@
 // session token to the browser step (e2e/playwright image) — no WebAuthn, no
 // maildev, fully deterministic.
 
+import { db } from '../../api/src/db/client';
+import { oauthClients } from '../../api/src/db/schema';
 import { createCmUser } from '../../api/src/services/identity/cm-users';
 import { createSession } from '../../api/src/services/session-manager';
 
@@ -28,6 +30,20 @@ const main = async (): Promise<void> => {
   const created = await createCmUser({ email: TEST_EMAIL, displayName: 'IdP Screen Smoke',
     role: 'editor', emailVerified: true, accountStatus: 'active' });
   const seededUserId = created.id;
+
+  // Separate clients give each callback a first consent for the fresh user.
+  await db.insert(oauthClients).values(['localhost', '127.0.0.1'].map((host) => {
+    const clientId = `idp-screen-smoke-${host}`;
+    return {
+      id: clientId,
+      clientId,
+      name: `IdP Screen Smoke (${host})`,
+      redirectUris: [`http://${host}:33418/callback`],
+      allowedScopes: ['openid', 'profile', 'email'],
+      tokenEndpointAuthMethod: 'none',
+      requireTenant: false,
+    };
+  })).onConflictDoNothing({ target: oauthClients.clientId });
 
   const session = await createSession(seededUserId, 'editor', { name: 'idp-screen-smoke' });
   // Machine-readable lines for the Playwright step to capture.
