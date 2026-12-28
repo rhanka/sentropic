@@ -46,8 +46,7 @@ function fixture(t) {
 
 for (const tier of ['preprod', 'prod']) test(tier + ' renders the two roles and the reviewed SQL Job', t => {
   const { out, render } = fixture(t);
-  const args = tier === 'prod' ? ['--rehearsal'] : [];
-  const result = render(values, tier, args);
+  const result = render(tier === 'prod' ? { ...values, REMOTE_UTC_ERROR_BOUND_MS: '200' } : values, tier);
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stderr, '');
   assert.deepEqual(readdirSync(out).sort(), ['migration.yaml', 'rollout.yaml']);
@@ -69,7 +68,8 @@ for (const tier of ['preprod', 'prod']) test(tier + ' renders the two roles and 
   assert.deepEqual(config.modules.map(s => [s.id, s.mode, s.port]), [['control', 'local', 8080], ['site', 'worker', 8081]]);
   assert.equal(config.host.health, 9090);
   const [local, site] = config.modules;
-  for (const [key, value] of Object.entries(values)) assert.equal(local.options[key], value);
+  const bound = tier === 'prod' ? '200' : '100';
+  for (const [key, value] of Object.entries({ ...values, REMOTE_UTC_ERROR_BOUND_MS: bound })) assert.equal(local.options[key], value);
   const domain = (tier === 'prod' ? '' : 'preprod.') + 'remote.sent-tech.ca';
   assert.equal(local.options.REMOTE_PUBLIC_ORIGIN, 'https://' + domain);
   assert.equal(site.options.PUBLIC_URL, 'https://' + domain.replace('remote.', 'pages.'));
@@ -134,7 +134,7 @@ for (const tier of ['preprod', 'prod']) test(tier + ' renders the two roles and 
   assert.match(sql.metadata.name, /^remote-sql-[a-z0-9]+$/);
   assert.deepEqual(Object.keys(sql.data), ['step-up-schema.sql', 'audit-schema.sql', 'enrollment.sql', 'identity-tenancy.sql']);
   for (const [name, text] of Object.entries(sql.data)) assert.equal(text, source('sql/' + name));
-  assert.equal(render(values, tier, args).stderr.trim(), 'out');
+  assert.equal(render(values, tier).stderr.trim(), 'out');
   assert.equal(readFileSync(join(out, 'rollout.yaml'), 'utf8'), rollout);
 });
 
@@ -183,12 +183,12 @@ test('rejects bad input before writing and reports just the field', t => {
     ['REMOTE_V1_EXPIRES_AT', { ...values, REMOTE_V1_EXPIRES_AT: '2020-01-01T00:00:00Z' }],
     ['REMOTE_V1_EXPIRES_AT', { ...values, REMOTE_V1_EXPIRES_AT: new Date(Date.now() + 15 * 86400000).toISOString() }],
     ['REMOTE_UTC_ERROR_BOUND_MS', { ...values, REMOTE_UTC_ERROR_BOUND_MS: '101' }],
-    ['REMOTE_UTC_ERROR_BOUND_MS', { ...values, REMOTE_UTC_ERROR_BOUND_MS: '251' }, 'prod', ['--rehearsal']],
+    ['REMOTE_UTC_ERROR_BOUND_MS', { ...values, REMOTE_UTC_ERROR_BOUND_MS: '251' }, 'prod'],
+    ['REMOTE_PINNED_NODE_ID', { ...values, REMOTE_PINNED_NODE_ID: 'staged-node' }, 'prod'],
     ['REMOTE_OWNER_USER_ID', { ...values, REMOTE_OWNER_USER_ID: undefined }],
     ['DATABASE_URL', { ...values, DATABASE_URL: 'private' }],
     ['values', '{'],
     ['values', '{"REMOTE_OWNER_USER_ID":"private",' + JSON.stringify(values).slice(1)],
-    ['tier', values, 'prod'],
     ['tier', values, 'unknown'],
     ['command', values, 'preprod', ['--command', 'dist/index.js']],
     ['digest', values, 'preprod', [], 'sha256:' + '0'.repeat(64)],
@@ -199,4 +199,11 @@ test('rejects bad input before writing and reports just the field', t => {
     assert.equal(result.stderr, field + '\n');
     assert.deepEqual(readdirSync(out), []);
   }
+});
+
+test('accepts example values only in a rehearsal', t => {
+  const { render } = fixture(t);
+  const staged = { ...values, REMOTE_PINNED_NODE_ID: 'staged-node' };
+  assert.equal(render(staged, 'prod').status, 1);
+  assert.equal(render(staged, 'prod', ['--rehearsal']).status, 0);
 });

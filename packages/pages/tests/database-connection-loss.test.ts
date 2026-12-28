@@ -136,7 +136,7 @@ test('session pool: a sign-out that loses its connection gets an error and the n
 test('comments pool: a listing that loses its connection gets an error and the next one works', live, async (t) => {
   const { db, call, session, cut } = await fixture(t, 'pages_loss_comments');
   const { artifactId } = await publishAndRead(call, session, testHtml,
-    testHtml.replace('<!doctype html>', '<!doctype html><script defer src="/_reader/agent.js"></script><script defer src="/_reader/selection.js"></script>'));
+    testHtml.replace('<!doctype html>', '<!doctype html><script src="/_reader/agent.js"></script><script src="/_reader/selection.js"></script>'));
   const list = () => call(`/api/comments/${artifactId}/threads/by-resource?namespace=artifacts&kind=artifact&id=${artifactId}`,
     { headers: { Cookie: session } });
   assert.equal((await list()).status, 200);
