@@ -143,3 +143,62 @@ async function canReadTerminal(path: string, tty: number, waitingLauncher: boole
   return false;
 }
 
+type Evidence = Awaited<ReturnType<typeof resolveDirect>>;
+export async function qualify(pid: number, rootStart: string, source: ClaudeSession, options: ClaudeSessionOptions,
+  prior?: NonNullable<Evidence>): Promise<NonNullable<Evidence> | 'version' | 'layout' | 'route' | 'stale'> {
+  const proc = options.proc ?? '/proc';
+  try {
+    if (!source.transcript?.birthtimeNs || !process.getuid) return 'stale';
+    const current = await findClaudeSession(pid, options, source);
+    if (!current || !sameClaudeSource(source, current)) return 'stale';
+    const [root, claude] = await Promise.all([processState(proc, pid), processState(proc, source.pid)]);
+    if (root.start !== rootStart || claude.start !== source.procStart ||
+        root.tty === 0 || root.tty !== claude.tty || claude.group <= 0 ||
+        root.foreground !== claude.group || claude.foreground !== claude.group) return 'layout';
+    const exe = join(claude.path, 'exe');
+    const info = await stat(exe, { bigint: true });
+    const config = dirname(dirname(source.transcript.path));
+    const sessions = join(dirname(config), 'sessions');
+    const entries = new Set(await readdir(sessions));
+    let liveSessions = 0;
+    for (const name of await readdir(proc)) {
+      if (!/^\d+$/.test(name) || Number(name) === source.pid) continue;
+      const other = await processState(proc, Number(name)).catch(error => { if (!missing(error)) throw error; return null; });
+      if (!other) continue;
+      const entry = name + '.json';
+      if (entries.has(entry)) {
+        if (++liveSessions > 256) return 'layout';
+        const record = await settings(join(sessions, entry));
+        if (record?.sessionId === source.sessionId && record?.procStart === other.start) return 'layout';
+      }
+      if (other.tty !== claude.tty) continue;
+      const waitingLauncher = other.group === claude.group && Number(name) === claude.parent && other.name === 'bash' && other.state === 'S' &&
+        (await readFile(join(other.path, 'wchan'), 'utf8').catch(error => {
+          if (missing(error)) return '';
+          throw error;
+        })).trim() === 'do_wait';
+      if (other.group === claude.group && await canReadTerminal(other.path, claude.tty, waitingLauncher)) return 'layout';
+      const otherExe = await stat(join(other.path, 'exe'), { bigint: true }).catch(error => {
+        if (missing(error)) return null;
+        throw error;
+      });
+      if (otherExe?.dev === info.dev && otherExe.ino === info.ino) return 'layout';
+    }
+    const identity = [info.dev, info.ino, info.size, info.mtimeNs, info.ctimeNs].join(':');
+    if (!prior || executableIdentities.get(prior) !== identity) {
+      const hash = createHash('sha256');
+      for await (const chunk of createReadStream(exe)) hash.update(chunk);
+      if (hash.digest('hex') !== testedExecutable) return 'version';
+    }
+    const evidence = await readDirectProcess(source, claude.path).catch(() => null);
+    if (!evidence || prior && evidence.stamp !== prior.stamp) return 'route';
+    const after = await stat(exe, { bigint: true });
+    if ([after.dev, after.ino, after.size, after.mtimeNs, after.ctimeNs].join(':') !== identity ||
+        (await processState(proc, source.pid)).start !== claude.start || (await processState(proc, pid)).start !== root.start ||
+        (await stat(claude.path)).uid !== process.getuid() ||
+        await readlink(join(claude.path, 'cwd')) !== source.cwd) return 'stale';
+    executableIdentities.set(evidence, identity);
+    return evidence;
+  } catch { return 'layout'; }
+}
+const executableIdentities = new WeakMap<NonNullable<Evidence>, string>();
