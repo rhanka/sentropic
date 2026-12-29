@@ -1,6 +1,8 @@
 // Memory upgrade trial (DESIGN.md section 4.5, tests 1, 2, 3, 4, 6):
-// does workstation memory written by cluster-mesh 0.55.10 + engram 0.36.0
-// survive cluster-mesh 0.55.11 + engram 0.38.0? Invented data only, in a
+// does workstation memory written by an old pair (cluster-mesh 0.55.10 or
+// 0.47.0, selected by TRIAL_OLD_MESH_VERSION, + engram 0.36.0) survive
+// cluster-mesh 0.55.11 + engram 0.38.0, and can the old pair reopen the
+// post-upgrade copy? Invented data only, in a
 // temporary home under the working directory. Plain Node, no dependency
 // besides the installed pairs and the sibling memory-check.mjs tool.
 // The report carries counts and digests only: never a text, token or key.
@@ -32,7 +34,7 @@ const TOOL = join(dirnameOf(fileURLToPath(import.meta.url)), 'memory-check.mjs')
 const REPORT_DIR = process.env.TRIAL_REPORT_DIR ?? join(process.cwd(), 'memory-upgrade-report');
 const REPORT_FILE = join(REPORT_DIR, 'report.txt');
 const EXPECTED = {
-  old: { mesh: '0.55.10', engram: '0.36.0' },
+  old: { mesh: process.env.TRIAL_OLD_MESH_VERSION ?? '0.55.10', engram: '0.36.0' },
   new: { mesh: '0.55.11', engram: '0.38.0' },
   mis: { mesh: '0.55.11', engram: '0.36.0' },
 };
@@ -789,7 +791,7 @@ async function main() {
   process.umask(0o077);
   mkdirSync(REPORT_DIR, { recursive: true });
   writeFileSync(REPORT_FILE, '');
-  report(`memory-upgrade trial node=${process.version} platform=${process.platform}/${process.arch}`);
+  report(`memory-upgrade trial node=${process.version} platform=${process.platform}/${process.arch} old-mesh=${EXPECTED.old.mesh}`);
   ctx.root = realpathSync(mkdtempSync(join(process.cwd(), '.mt-')));
   ctx.tmpTool = join(ctx.root, 'tmp');
   mkdirSync(ctx.tmpTool, { mode: 0o700 });

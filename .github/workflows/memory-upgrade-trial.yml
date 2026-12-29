@@ -1,6 +1,9 @@
 # Throwaway trial (never merged): does the workstation memory survive
-# cluster-mesh 0.55.10 + @sentropic/engram 0.36.0 ->
-# cluster-mesh 0.55.11 (candidate artifact) + @sentropic/engram 0.38.0?
+# an old pair -> cluster-mesh 0.55.11 (candidate artifact, not on npm:
+# registry latest is 0.55.10) + @sentropic/engram 0.38.0?
+# Matrix legs (old pair): 0.55.10 + engram 0.36.0 on Node 24.15.0 (the
+# green pair of run 52421506344) and 0.47.0 + engram 0.36.0 on Node
+# 24.18.0 (the pair reported in service on the workstation).
 # Invented data only. See trial/BUILD.md once placed by hand.
 name: Memory upgrade trial
 
@@ -14,25 +17,46 @@ permissions:
 
 env:
   CANDIDATE_RUN_ID: '52414711016'
-  MESH_OLD_VERSION: '0.55.10'
   MESH_NEW_VERSION: '0.55.11'
   ENGRAM_OLD_VERSION: '0.36.0'
   ENGRAM_NEW_VERSION: '0.38.0'
+  # Registry integrities (registry.npmjs.org, checked 2026-12-29) for the
+  # npm-pinned packages; the install step below fails on any mismatch.
+  ENGRAM_OLD_INTEGRITY: 'sha512-5+Q+5m1yOjFE19HxP8EMpaZ/s4LcEXmqj0BmZajkDROdEoukPdnucqyVqxQnPYzQFHSmCjHF6MQSu12j7cY6ig=='
+  ENGRAM_NEW_INTEGRITY: 'sha512-09iOg6spq3ji02JnqmaFnMgHc9A2rZeQ4uMr88vdZy9oPqC27LmjuiFdPz6ysrW1V9JH3KouomCsDVjPxZ3KVQ=='
 
 jobs:
   memory-upgrade-trial:
+    name: memory-upgrade-trial (${{ matrix.label }})
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    fail-fast: false
+    strategy:
+      matrix:
+        include:
+          - label: old-05510
+            mesh_old: '0.55.10'
+            mesh_old_integrity: 'sha512-fMKSGFOzHtLe6cbY8psYypoX8HLy8o6m6yBFsiAD0ElI04w8SO/OZI79UzZEo8d/VnYkJVP/DtrX2HpuSpxQ6A=='
+            node_version: '24.15.0'
+          - label: old-00470
+            mesh_old: '0.47.0'
+            mesh_old_integrity: 'sha512-VxzDrgfgC7XBnu5Zif83myy4CILqa0mxdzu59yrDML/cGgFIDZis6xYcdBXIK39gR3Mpo8UI0ACgOt/8OCBM/Q=='
+            node_version: '24.18.0'
+    env:
+      MESH_OLD_VERSION: ${{ matrix.mesh_old }}
+      MESH_OLD_INTEGRITY: ${{ matrix.mesh_old_integrity }}
+      TRIAL_LABEL: ${{ matrix.label }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
-          # cluster-mesh 0.55.10 and 0.55.11 both declare engines
-          # ">=24.15.0 <25.0.0 || >=25.9.0": their SQLite opens require
-          # bundled SQLite >= 3.51.3 (storage/sqlite/engine.ts), which
-          # Node 22.22.1 (SQLite 3.46.1) does not carry. Run 1 on
-          # 22.22.1 died at every memory start with `open-refused`.
-          node-version: '24.15.0'
+          # Both old versions and 0.55.11 declare engines
+          # ">=24.15.0 <25.0.0 || >=25.9.0" and refuse SQLite opens below
+          # bundled SQLite 3.51.3 (storage/sqlite/engine.ts SQLITE_MIN_ENGINE,
+          # identical in 0.47.0, 0.55.10 and the candidate). The 0.55.10 leg
+          # keeps 24.15.0 (run 52421506344); the 0.47.0 leg uses the
+          # workstation Node 24.18.0.
+          node-version: ${{ matrix.node_version }}
       - name: Print runner preflight (node, pty tool, machine id, filesystem)
         shell: bash
         run: |
@@ -86,19 +110,34 @@ jobs:
           # upgrade (new cluster-mesh beside the old engram) that test 6 needs.
           npm install --prefix .trial-pairs/mis --legacy-peer-deps --ignore-scripts --no-audit --no-fund \
             "$candidate" "@sentropic/engram@$ENGRAM_OLD_VERSION"
-      - name: Print resolved versions and integrities
+      - name: Print resolved versions and integrities, verify pins
         shell: bash
         run: |
           set -eu
+          echo "leg $TRIAL_LABEL old cluster-mesh $MESH_OLD_VERSION"
+          echo "old peer range for @sentropic/engram (npm registry): $(npm view "@sentropic/cluster-mesh@$MESH_OLD_VERSION" "peerDependencies.@sentropic/engram" 2>/dev/null || echo unknown)"
           node -e '
             const fs = require("node:fs");
+            const expected = {
+              old: { "@sentropic/cluster-mesh": [process.env.MESH_OLD_VERSION, process.env.MESH_OLD_INTEGRITY], "@sentropic/engram": [process.env.ENGRAM_OLD_VERSION, process.env.ENGRAM_OLD_INTEGRITY] },
+              new: { "@sentropic/engram": [process.env.ENGRAM_NEW_VERSION, process.env.ENGRAM_NEW_INTEGRITY] },
+              mis: { "@sentropic/engram": [process.env.ENGRAM_OLD_VERSION, process.env.ENGRAM_OLD_INTEGRITY] },
+            };
+            let bad = 0;
             for (const pair of ["old", "new", "mis"]) {
               const lock = JSON.parse(fs.readFileSync(`.trial-pairs/${pair}/package-lock.json`, "utf8"));
               for (const name of ["@sentropic/cluster-mesh", "@sentropic/engram"]) {
                 const entry = lock.packages[`node_modules/${name}`] || {};
                 console.log(`${pair} ${name}@${entry.version || "missing"} integrity=${entry.integrity || "none"}`);
+                const want = expected[pair][name];
+                if (want && (entry.version !== want[0] || entry.integrity !== want[1])) {
+                  console.log(`PIN MISMATCH ${pair} ${name}: want ${want[0]} ${want[1]}`);
+                  bad += 1;
+                }
               }
             }
+            if (bad) process.exit(1);
+            console.log("integrity pins OK for npm-installed packages (candidate tarball: printed sha256 below)");
           '
           sha256sum tmp/ci-package-candidates/cluster-mesh/sentropic-cluster-mesh-*.tgz
       - name: Run the upgrade trial on invented data
@@ -108,6 +147,7 @@ jobs:
           TRIAL_NEW_DIR: ${{ github.workspace }}/.trial-pairs/new
           TRIAL_MIS_DIR: ${{ github.workspace }}/.trial-pairs/mis
           TRIAL_REPORT_DIR: ${{ github.workspace }}/memory-upgrade-report
+          TRIAL_OLD_MESH_VERSION: ${{ matrix.mesh_old }}
         run: |
           set -eu
           mkdir -p memory-upgrade-report
@@ -118,7 +158,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: memory-upgrade-report
+          name: memory-upgrade-report-${{ matrix.label }}
           path: memory-upgrade-report/
           retention-days: 30
           if-no-files-found: warn
