@@ -81,10 +81,9 @@ const POLICY_KEY = 'authRateLimitPolicy';
 const isOAuthPath = (path: string): boolean => /(?:^|\/)oauth(?:\/|$)/.test(path);
 
 /**
- * One shared bucket for every caller: a per-address key would either be shared anyway
- * or trust caller-controlled forwarding headers. The key is therefore fixed
- * here and no request header can mint a fresh bucket. Refusals keep the OAuth
- * error form (`error` as a string) on `/oauth/*` paths.
+ * One shared bucket for every caller: the key is fixed here and no request
+ * header can mint a fresh bucket. Refusals keep the OAuth error form (`error`
+ * as a string) on `/oauth/*` paths.
  */
 export const createSharedAuthRateLimiter = (options: {
   limit: number; windowMs: number; name: string; now?: () => number;
@@ -223,7 +222,9 @@ export const applyAuthRateLimiters = (app: Hono): void => {
   });
 
   app.use('/api/v1/auth/login/*', signInStarts);
-  app.use('/api/v1/auth/federation/*', signInStarts);
+  // Listing the providers starts no sign-in and writes nothing: general cap only.
+  app.use('/api/v1/auth/federation/*', (c, next) => c.req.method === 'GET'
+    && c.req.path === '/api/v1/auth/federation/providers' ? next() : signInStarts(c, next));
   app.use('/api/v1/auth/device/code', signInStarts);
   app.use('/api/v1/auth/email/verify-request', mailRequests);
   app.use('/api/v1/auth/magic-link/request', mailRequests);

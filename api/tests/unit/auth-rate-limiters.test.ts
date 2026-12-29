@@ -78,6 +78,12 @@ describe('auth rate limiter bindings', () => {
     applyAuthRateLimiters(app);
     app.all('*', (c) => c.json({ ok: true }));
 
+    // Both sign-in pages list the providers; the login page also asks for the passkey by itself.
+    const pageLoads = [
+      ['GET', '/api/v1/auth/federation/providers'],
+      ['POST', '/api/v1/auth/login/options'],
+      ['GET', '/api/v1/auth/federation/providers'],
+    ] as const;
     const invitedPaths = [
       '/api/v1/auth/email/verify-request',
       '/api/v1/auth/email/verify-code',
@@ -91,6 +97,9 @@ describe('auth rate limiter bindings', () => {
       '/api/v1/auth/credentials',
     ];
     for (let person = 0; person < 40; person += 1) {
+      for (const [method, path] of pageLoads) {
+        expect((await app.request(path, { method })).status).toBe(200);
+      }
       for (const path of invitedPaths) {
         expect((await app.request(path, { method: 'POST' })).status).toBe(200);
       }
@@ -126,6 +135,21 @@ describe('auth rate limit reporting', () => {
     app.all('*', (c) => c.json({ ok: true }));
 
     expect((await app.request(path, { method: 'POST' })).headers.get('ratelimit-policy')).toBe(policy);
+  });
+
+  it('counts the list of providers in the general cap only', async () => {
+    const app = new Hono();
+    applyAuthRateLimiters(app);
+    app.all('*', (c) => c.json({ ok: true }));
+
+    for (let call = 0; call < 121; call += 1) {
+      const listed = await app.request('/api/v1/auth/federation/providers');
+      expect(listed.status).toBe(200);
+      expect(listed.headers.get('ratelimit-policy')).toBe('600;w=60');
+    }
+    const start = await app.request('/api/v1/auth/federation/google/start');
+    expect(start.status).toBe(200);
+    expect(start.headers.get('ratelimit-policy')).toBe('120;w=60');
   });
 
   it('logs one refusal window once, whatever the moment of each refusal', () => {
