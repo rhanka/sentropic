@@ -209,6 +209,7 @@ export const messages = {
   'sessions.requests': { en: '{count} requests', fr: '{count} demandes' },
   'sessions.sharingOff': { en: 'Not shared', fr: 'Non partagée' },
   'sessions.unreadable': { en: 'Not readable', fr: 'Non lisible' },
+  'sessions.unconfirmed': { en: 'Reading not confirmed', fr: 'Lecture non confirmée' },
   'sessions.unreadableOne': {
     en: '1 conversation cannot be read here: open it on your workstation.',
     fr: '1 conversation ne se lit pas ici : ouvre-la sur ton poste.',

@@ -42,6 +42,9 @@ export function catalogueView(list: HTMLElement, open: (nodeId: string, row: Cat
   // change with the share: an old tap never reaches another process behind the same identifier.
   const ids = new Map<string, Map<string, string>>();
   const read = new Map<string, string>();
+  // The rows whose conversation was read here.
+  const known = new Set<string>();
+  const drop = (id: string) => { read.delete(id); known.delete(id); };
   let entries: Entry[] = [];
   let groups: ChatSessionGroup[] = [];
   let active: { readonly nodeId: string; readonly sid: string; row: SessionRow; named: SessionRow; requests: number; read: boolean } | undefined;
@@ -73,8 +76,9 @@ export function catalogueView(list: HTMLElement, open: (nodeId: string, row: Cat
       const current = isActive(nodeId, row.sid) ? active : undefined;
       const line = lineOf(row.summary?.lastLine);
       if (current || !read.has(id)) read.set(id, line);
+      if (current?.read) known.add(id);
       return {
-        id, nodeId, row, away: slice.offline, station: slice.station, named: current?.named, pending: current?.requests, read: current?.read,
+        id, nodeId, row, away: slice.offline, station: slice.station, named: current?.named, pending: current?.requests, read: current?.read, known: known.has(id),
         unread: line !== '' && line !== read.get(id),
       };
     }));
@@ -99,7 +103,7 @@ export function catalogueView(list: HTMLElement, open: (nodeId: string, row: Cat
   }
 
   function forget(nodeId: string) {
-    for (const id of ids.get(nodeId)?.values() ?? []) read.delete(id);
+    for (const id of ids.get(nodeId)?.values() ?? []) drop(id);
     ids.delete(nodeId);
     published.delete(nodeId);
   }
@@ -120,7 +124,7 @@ export function catalogueView(list: HTMLElement, open: (nodeId: string, row: Cat
     const before = ids.get(nodeId);
     const now = new Map([...slice.rows.values()].map((row) => [share(row), before?.get(share(row)) ?? 'row-' + ++nextId]));
     const kept = new Set(now.values());
-    for (const id of before?.values() ?? []) if (!kept.has(id)) read.delete(id);
+    for (const id of before?.values() ?? []) if (!kept.has(id)) drop(id);
     ids.set(nodeId, now);
     published.set(nodeId, slice);
     if (active?.nodeId === nodeId) active.row = slice.rows.get(active.sid) ?? active.row;
@@ -251,6 +255,7 @@ export function catalogueView(list: HTMLElement, open: (nodeId: string, row: Cat
         active = undefined;
         ids.clear();
         read.clear();
+        known.clear();
         published.clear();
         lost = false;
       }

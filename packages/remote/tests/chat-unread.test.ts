@@ -4,7 +4,7 @@ import type { TestContext } from 'node:test';
 import type { SessionRow } from '../src/ui/catalogue/naming.ts';
 import { UNREADABLE_MS } from '../src/ui/chat/session.ts';
 import { messages } from '../src/ui/i18n/messages.ts';
-import { address, work } from './fixtures/ui/browser.ts';
+import { address, openConversation, work } from './fixtures/ui/browser.ts';
 import { conversation } from './fixtures/ui/conversation.ts';
 import { capabilities } from './fixtures/ui/site.ts';
 
@@ -65,16 +65,27 @@ test('a conversation that cannot be read says its state and what to do, and offe
   assert.deepEqual([...f.root.querySelectorAll<HTMLButtonElement>('#conversation button')].filter((node) => !node.disabled), []);
 });
 
-test('a session of Claude that is not recognised yet is marked in the list until its conversation is on screen', async (t) => {
+test('a session that is not recognised yet is marked in the list until its conversation was read here', async (t) => {
   const row = { cliHost: 'claude', canSend: true, summary: { activity: 'idle' } } as const;
   const mark = ({ root }: Awaited<ReturnType<typeof session>>) => root.querySelector('.remote-mark')?.textContent;
   await t.test('not readable yet', async (t) => {
     const f = await session(t, row);
-    assert.deepEqual([mark(f), f.root.textContent!.includes('Pas encore lisible ici.')], ['Non lisible', true]);
+    assert.deepEqual([mark(f), f.root.textContent!.includes('Pas encore lisible ici.')], ['Lecture non confirmée', true]);
+    assert.doesNotMatch(f.root.textContent!, /ne se lit pas ici/, 'and it is not counted');
+  });
+  await t.test('a tool that is never read here', async (t) => {
+    assert.equal(mark(await session(t, { ...row, cliHost: 'gemini' })), undefined);
   });
   await t.test('its conversation comes', async (t) => {
     const f = await conversation(t, { says: capabilities, locale: 'fr', row });
     assert.equal(mark(f), undefined);
+    f.socket.emit({ t: 'cat.delta', ch: 1, catSeq: 3, nodeId: 'desk', removes: [], upserts: [{ ...work, sid: 'session-2', name: 'Weekly report' }] });
+    openConversation(f.root, 'Weekly report').click();
+    await f.wait();
+    assert.equal(mark(f), undefined, 'also once another one is open');
+    f.socket.emit({ t: 'cat.delta', ch: 1, catSeq: 4, nodeId: 'desk', removes: [], upserts: [{ ...work, ...row, canRead: false } as unknown as typeof work] });
+    await f.wait();
+    assert.equal(mark(f), 'Non lisible', 'the word of the workstation holds');
   });
   await t.test('a workstation that says nothing of its sessions', async (t) => {
     const f = await conversation(t, { says: capabilities, locale: 'fr', row: { cliHost: 'claude', canAnswer: undefined } });
