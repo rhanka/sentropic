@@ -151,9 +151,11 @@ test('a cut after a refusal says that the page connects again, and nothing of th
   const f = await refused(t);
   await f.wait(10_000);
   assert.deepEqual(f.gone(), [true, true]);
+  const again = () => f.root.textContent!.includes(says('chat.feed.offline'));
+  assert.equal(again(), false);
   await f.site.cut();
   await f.wait();
-  assert.deepEqual(f.gone(), [false, false]);
+  assert.deepEqual([...f.gone(), again()], [false, false, true]);
 });
 
 test('turns on screen stay, with their field, whatever the list says and also when a new reading brings nothing', async (t) => {
