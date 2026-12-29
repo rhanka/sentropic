@@ -5,6 +5,8 @@
 - Add the private-files proxy modules: the sixty-second signed GET signer confined to its storage
   scope, the proxy yes answer checked against contract `private-files/1`, and the generic nginx
   configuration with its contract vectors. The running server behaviour is unchanged in this part.
+- `describe(request)` gives the checks, headers, key, size and range of `handle` for one file without
+  opening it; a ticket is never redeemed and a HEAD refusal carries no body.
 
 ## 0.2.37
 

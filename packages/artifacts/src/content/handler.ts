@@ -778,11 +778,17 @@ export function createContentHandler(deps: ContentHandlerDeps) {
     },
     /** Describe one file with the checks and headers of `handle`, opening nothing. */
     async describe(request: ContentRequest): Promise<ContentDescription> {
+      let described: ContentDescription;
       try {
-        return await describeRequest(request);
+        described = await describeRequest(request);
       } catch {
-        return fail(500);
+        described = fail(500);
       }
+      if (request.method === 'HEAD') {
+        const { bytes: _bytes, body: _body, ...head } = described;
+        return head;
+      }
+      return described;
     },
   };
 }

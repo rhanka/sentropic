@@ -148,4 +148,54 @@ describe('content describe', () => {
     expect(described.size).toBe(bytes.length);
     expect(described.headers).toEqual((await handler.handle(request)).headers);
   });
+
+  it('a HEAD refusal carries no body', async () => {
+    const { handler, req } = setup();
+    const missing = await handler.describe({ ...req('/missing.js'), method: 'HEAD' });
+    expect(missing.status).toBe(404);
+    expect(missing.body).toBeUndefined();
+    expect(missing.bytes).toBeUndefined();
+    expect(missing.headers).toEqual((await handler.handle({ ...req('/missing.js'), method: 'HEAD' })).headers);
+    const anonymous = await handler.describe({ ...req('/app.js'), method: 'HEAD', cookie: undefined });
+    expect(anonymous.status).toBe(401);
+    expect(anonymous.body).toBeUndefined();
+    expect(anonymous.bytes).toBeUndefined();
+  });
+
+  it('describes the legacy reader path (no sidecar) without opening anything', async () => {
+    const bytes = files[0][2];
+    const legacyManifest = JSON.stringify({ files: [
+      { path: 'index.html', digest: `sha256:${'a'.repeat(64)}`, size: bytes.length, mimeType: 'text/html' }] });
+    const openBlobBody = vi.fn(async () => ({ byteLength: bytes.length,
+      stream: (async function* () { yield bytes; })(), cancel: async () => undefined }));
+    const openVersionStream = vi.fn(() => { throw Error('Pages has no pinned release'); });
+    const signer = createHmacGrantSigner({ secret: SECRET });
+    const handler = createContentHandler({
+      acls: { getArtifactAcl: async () => ({ ownerId: 'reader', storageScopeId: 'scope', grants: [] }) } as unknown as AclStore,
+      lifecycle: { stateOf: async () => 'active', canRead: () => true } as unknown as LifecycleService,
+      publication: {
+        getCurrent: async () => ({ releaseId: RELEASE, manifest: legacyManifest, createdAt: '2020-01-01T00:00:00.000Z' }),
+        getRelease: async () => undefined,
+      },
+      blobs: { getBlob: vi.fn(async () => { throw Error('must not open'); }), openBlobBody } as unknown as ContentHandlerDeps['blobs'],
+      versions: { openVersionStream } as unknown as ContentHandlerDeps['versions'],
+      references: { read: async () => undefined, readCutover: async () => ({ cutoverAt: '9999-12-31T23:59:59.999Z' }) },
+      allowLegacyReads: true,
+      grants: signer,
+      tickets: { issue: vi.fn(async () => { throw Error('unused'); }), redeem: vi.fn(async () => { throw Error('unused'); }) } as unknown as ContentHandlerDeps['tickets'],
+      baseDomain: BASE,
+      isApprovedAccount: () => true,
+    });
+    const request = { method: 'GET', host: HOST, path: '/index.html',
+      cookie: grantCookie(signer.issue({ subjectId: 'reader', artifactId: ARTIFACT, releaseId: RELEASE }), 55) };
+    const described = await handler.describe(request);
+    expect(openBlobBody).not.toHaveBeenCalled();
+    expect(openVersionStream).not.toHaveBeenCalled();
+    expect(described.status).toBe(200);
+    expect(described.key).toBe(`artifacts/scope/blobs/sha256/${'a'.repeat(64)}`);
+    expect(described.digest).toBe('a'.repeat(64));
+    expect(described.size).toBe(bytes.length);
+    expect(described.headers).toEqual((await handler.handle(request)).headers);
+    expect(openBlobBody).toHaveBeenCalledTimes(1);
+  });
 });
