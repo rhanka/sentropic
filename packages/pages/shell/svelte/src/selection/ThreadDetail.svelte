@@ -9,12 +9,15 @@
   import { cycle } from './focus.ts';
   import Byline from './Byline.svelte';
   import Thumbnail from './Thumbnail.svelte';
+  import Origin from './Origin.svelte';
+  import { commentOriginContext, type CommentOriginView } from '../comment-labels.ts';
 
   let { thread, props, number, place, orphan, back, reveal }: {
     thread: ReviewThread; props: ThreadPanelProps; number: number; place: string;
     orphan: boolean; back: () => void; reveal: () => void;
   } = $props();
   const lookup = getContext<(key?: string) => { anchor: ReviewAnchor; missing: boolean; limited: boolean } | undefined>('pages-review');
+  const commentOrigin = getContext<CommentOriginView | undefined>(commentOriginContext);
   const saved = $derived(lookup(thread.threadId));
   const labels = $derived(resolveReviewLabels(props.labels));
   const closed = $derived(thread.state === 'closed');
@@ -113,10 +116,11 @@
   </div>
   {#each thread.comments as message (message.id)}
     {@const mine = message.author.id === props.currentUser.actorId}
+    {@const originRow = commentOrigin?.(message.id)}
     {@const own = !closed && canEditOrDeleteComment(message,props.currentUser)}
     <div class="message" data-comment-id={message.id}>
       <div class="meta">
-        <Byline {message} {mine}/>
+        <Byline {message} {mine} hideEdited={!!originRow?.approval}/>
         {#if !editing && !deleting && (own || props.canModerate)}
           <div class="controls">
             {#if own && props.onEditComment}
@@ -130,6 +134,7 @@
           </div>
         {/if}
       </div>
+      <Origin row={originRow} actorId={props.currentUser.actorId}/>
       {#if editing === message.id}
         <div class="review-entry" role="dialog" tabindex="-1" aria-label={labels.editComment}
           onkeydown={event => {

@@ -1,6 +1,12 @@
 import { encodePin, type ReviewAnchor } from '../../../core/src/review/anchor.ts';
 import type { CommentRevisionRecord } from '@sentropic/comments';
-export type ReaderRow = ReviewComment & { reviewAnchor?: ReviewAnchor };
+import { approvalOf, originOf, type CommentApproval, type CommentOrigin } from '../../../core/src/review/origin.ts';
+export type ReaderRow = ReviewComment & {
+  reviewAnchor?: ReviewAnchor;
+  revision?: string;
+  origin?: CommentOrigin;
+  approval?: CommentApproval | null;
+};
 export type ReaderPost = CommentLayerCreatePayload & { reviewAnchor?: ReviewAnchor };
 // Reader-side comments client for a published page (CP3b/CP4).
 // `list()` is the production caller of the server assembler: it performs the
@@ -49,7 +55,10 @@ const refusedByDatabase = async (response: Response) => {
 
 const CREATION = { kind: 'creation', aggregateVersion: 0 } as const;
 // `hash` is the comment's current revision: an edit pins it, so a text changed elsewhere is never overwritten unseen.
-type CommentMeta = { principal: string; registeredAt: number; editedAt: number | null; hash: string };
+type CommentMeta = {
+  principal: string; registeredAt: number; editedAt: number | null; hash: string;
+  attribution: unknown; headRegisteredAt: number;
+};
 
 export interface ReaderComments {
   readonly context: CommentsContext;
@@ -197,7 +206,8 @@ export function openReaderComments(pageId: string, releaseId: string, context: C
         // state names the author and the date of the first text.
         const state = page.states?.[index];
         commentMeta.set(record.commentId, { principal: state?.author ?? principal, registeredAt: state?.createdAt ?? registeredAt,
-          editedAt: state?.editedAt ?? null, hash: record.hash });
+          editedAt: state?.editedAt ?? null, hash: record.hash,
+          attribution: record.provenance?.attribution, headRegisteredAt: registeredAt });
       }
       return page;
     };
@@ -239,9 +249,11 @@ export function openReaderComments(pageId: string, releaseId: string, context: C
         if (!meta) continue;
         let createdAt: string;
         let updatedAt: string | undefined;
+        let headAt: string;
         try {
           createdAt = new Date(meta.registeredAt).toISOString();
           if (meta.editedAt !== null) updatedAt = new Date(meta.editedAt).toISOString();
+          headAt = new Date(meta.headRegisteredAt).toISOString();
         } catch {
           continue;
         }
@@ -258,6 +270,9 @@ export function openReaderComments(pageId: string, releaseId: string, context: C
         };
         rows.push({
           ...wire,
+          revision: meta.hash,
+          origin: originOf(meta.attribution),
+          approval: approvalOf(meta.attribution, meta.principal, headAt),
           ...(thread.reviewAnchor ? { reviewAnchor: thread.reviewAnchor } : {}),
           authorship: resolveAuthorshipFromFallback(wire, {
             resolveHumanActor: (principal) => ({
@@ -317,7 +332,8 @@ export function openReaderComments(pageId: string, releaseId: string, context: C
         registration?.principal !== context.principal || !Number.isFinite(registration.registeredAt)) return;
     const row = {commentId:saved.commentId,threadId:saved.threadId,parentCommentId:saved.parentCommentId,
       sectionKey:thread.sectionKey,text:saved.body.text,annotationHash:thread.annotationHash,structureHash:thread.structureHash};
-    const meta = {principal:registration.principal,registeredAt:registration.registeredAt,editedAt:null,hash:saved.hash};
+    const meta = {principal:registration.principal,registeredAt:registration.registeredAt,editedAt:null,hash:saved.hash,
+      attribution:saved.provenance.attribution,headRegisteredAt:registration.registeredAt};
     const [result] = rowsFor([{...thread,rows:[row]}],new Map([[row.commentId,meta]]));
     if (!result) return;
     // An older listing must not discard the new reply and edit pins.

@@ -12,6 +12,7 @@
   import Overlay from './Overlay.svelte';
   import Draft from './Draft.svelte';
   import { submitTouch } from './submit-touch.ts';
+  import { commentOriginContext, type CommentOriginView } from '../comment-labels.ts';
 
   let { frame, origin, source, comments, author, canWrite, pageOnly, onReady, pageId, post, children, panelOpen, activeId = $bindable(), closePanel, rememberPin, startLegacyCapture }: {
     onReady: () => void;
@@ -42,6 +43,8 @@
     return map;
   });
   const threads = $derived(groupCommentsIntoThreads(comments));
+  const commentsById = $derived(new Map(comments.map(row => [row.id, row])));
+  setContext<CommentOriginView>(commentOriginContext, id => commentsById.get(id));
   const attached = $derived(threads.filter(row => row.anchor?.t === 'element' && row.sectionKey));
   function wholePage(handle: number) {
     const row = attached[handle];

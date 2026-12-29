@@ -5,9 +5,12 @@
   import { MessageSquare, X } from '@lucide/svelte';
   import { translate } from '../locale.ts';
   import Byline from './Byline.svelte';
+  import Origin from './Origin.svelte';
+  import { commentOriginContext, type CommentOriginView } from '../comment-labels.ts';
   import ReviewThreadView from './ThreadDetail.svelte';
 
   let props: ThreadPanelProps = $props();
+  const commentOrigin = getContext<CommentOriginView | undefined>(commentOriginContext);
   const review = getContext<{
     pageLabel: string;
     registerPage: (open: () => void) => () => void;
@@ -90,12 +93,14 @@
         {#each rows.filter(row => (row.state === 'closed') === closed) as row (row.threadId)}
           {@const first = row.comments[0]}
           {@const replies = row.comments.length - 1}
+          {@const originRow = commentOrigin?.(first.id)}
           <button class="summary" onclick={() => select(row)}
             onmouseenter={() => review.hover(row.threadId)} onmouseleave={() => review.hover()}
             onfocus={() => review.hover(row.threadId)} onblur={() => review.hover()}>
             <span class="number">{review.number(row.threadId)}</span>
             <div class="details">
-              <Byline message={first} mine={first.author.id === props.currentUser.actorId}/>
+              <Byline message={first} mine={first.author.id === props.currentUser.actorId} hideEdited={!!originRow?.approval}/>
+              <Origin row={originRow} actorId={props.currentUser.actorId} brief/>
               {#if missing.has(row.threadId)}<span>{$translate('Repère à revoir','Anchor needs review')}</span>{/if}
               <div class="quote">{place(row)}</div>
               <div class="excerpt">{first.body}</div>
