@@ -136,3 +136,63 @@ test('conversations that cannot be read are counted while everything is folded, 
   first.click();
   assert.equal(f.socket.sent.filter(({ t }) => t === 'term.open').length, 1);
 });
+
+test('the open session stays in sight when portfolios arrive, and once a search that found it is cleared', async (t) => {
+  const plain = ['a', 'b'].map((sid) => ({ ...work, sid, name: 'Session ' + sid }));
+  const f = page(t, plain);
+  button(f.root, 'Session a').click();
+  for (const [index, { sid }] of plain.entries()) f.change(at(sid, index, 1));
+  f.change(at('c', 2, 1));
+  assert.ok(f.sessions().includes('Session a'));
+  assert.equal(f.sessions().includes('Session c'), false);
+  await f.search('session c');
+  button(f.root, 'Session c').click();
+  await f.search('');
+  assert.ok(f.sessions().includes('Session c'));
+});
+
+test('without a portfolio the list keeps the order and the heading of today', (t) => {
+  const f = page(t, [{ ...work, sid: 'a', name: 'Un', workspaceLabel: 'zeste' }, { ...work, sid: 'b', name: 'Deux', workspaceLabel: 'ananas' }]);
+  assert.deepEqual([f.portfolios(), f.repositories()], [[says('pane.shared')], ['zeste', 'ananas']]);
+});
+
+test('a folded portfolio, repository or conductor says that a session in it waits', async (t) => {
+  const f = page(t, [at('a', 0, 1, { role: 'conductor' }), at('d', 0, 1, { parentSid: 'a', role: 'reviewer' }),
+    at('b', 0, 1, { parentSid: 'd', summary: { activity: 'waiting_human' } }), at('c', 1, 2, { workStatus: 'blocked' })]);
+  await f.unfold();
+  const signs = () => [...f.root.querySelectorAll('.groupLine .st-paneSign, [data-below]')].map((node) => node.getAttribute('data-sign') ?? node.getAttribute('data-below'));
+  assert.deepEqual(signs(), []);
+  const fold = (name: string) => f.root.querySelector<HTMLButtonElement>(`button[aria-label="${says('pane.collapse')} ${name}"]`)!.click();
+  fold('Session a');
+  assert.deepEqual(signs(), ['awaiting']);
+  assert.ok(button(f.root, 'conductor · Session a · Décision requise'));
+  fold('depot-1');
+  fold('Portefeuille 1');
+  assert.deepEqual(signs(), ['awaiting', 'blocking']);
+});
+
+test('the search finds a portfolio, a repository, a role and a tool, without case or accents, in seventy sessions', async (t) => {
+  const all = [...fleet.desk, ...fleet.away];
+  const f = page(t, all);
+  f.line('Atelier Boréal').click();
+  const folds = f.sessions().length;
+  /** Every session that fits is there, and any other one is above or below it. */
+  async function finds(text: string, portfolios: number, fits: (row: SessionRow) => boolean) {
+    await f.search(text);
+    const wanted = all.filter(fits);
+    const known = new Set(wanted.flatMap(({ sid, parentSid }) => [sid, parentSid]));
+    const near = all.filter(({ sid, parentSid }) => known.has(sid) || known.has(parentSid));
+    const shown = f.sessions();
+    assert.ok(wanted.length > 0 && shown.length >= wanted.length && shown.length <= near.length, `${text}: ${shown.length} of ${wanted.length}`);
+    for (const { name } of wanted) assert.ok(shown.some((title) => title.startsWith(name!.slice(0, 60))), name);
+    if (portfolios) assert.equal(f.portfolios().length, portfolios);
+  }
+  await finds('atelier boreal', 1, ({ portfolioName }) => portfolioName === 'Atelier Boréal');
+  await finds('phare codex', 1, ({ portfolioName, cliHost }) => cliHost === 'codex' && portfolioName === 'Mystères du phare');
+  await finds('VIBE', 0, ({ cliHost }) => cliHost === 'vibe');
+  await finds('conductor', 0, ({ role }) => role === 'conductor');
+  await f.search('introuvable');
+  assert.equal(f.sessions().length, 0);
+  await f.search('');
+  assert.equal(f.sessions().length, folds, 'the folds of before are back');
+});
