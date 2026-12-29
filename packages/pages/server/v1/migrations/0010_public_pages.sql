@@ -6,6 +6,8 @@ CREATE TABLE pages_app.public_pages (
   changed_at timestamptz NOT NULL DEFAULT clock_timestamp()
 );
 
+-- The rows already there passed the former, shorter list: NOT VALID checks new rows only, and the
+-- table is not read while it is locked.
 ALTER TABLE pages_app.access_audit DROP CONSTRAINT access_audit_action_check;
 ALTER TABLE pages_app.access_audit ADD CONSTRAINT access_audit_action_check CHECK (action IN
-  ('invite', 'redeem', 'revoke', 'viewer', 'commenter', 'withdraw', 'public', 'neutral', 'private', 'block', 'unblock'));
+  ('invite', 'redeem', 'revoke', 'viewer', 'commenter', 'withdraw', 'public', 'neutral', 'private', 'block', 'unblock')) NOT VALID;

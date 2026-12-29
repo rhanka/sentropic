@@ -21,6 +21,16 @@ test('the host image carries the migration, and a failed one drops its connectio
   assert.deepEqual(released, [false, true]);
 });
 
+test('the migration keeps every action allowed before, and reads no row while it locks the table', () => {
+  const sql = (name: string) => readFileSync(new URL('../server/v1/migrations/' + name, import.meta.url), 'utf8');
+  const actions = (text: string) => [.../CHECK \(action IN\s*\(([^)]*)\)/.exec(text)![1].matchAll(/'(\w+)'/g)].map(([, action]) => action);
+  const [before, after] = [actions(sql('0006_sharing_reader.sql')), actions(sql(filename))];
+  assert.equal(before.length, 6);
+  assert.deepEqual(before.filter((action) => !after.includes(action)), []);
+  assert.match(sql(filename), /ADD CONSTRAINT access_audit_action_check CHECK [^;]* NOT VALID;/);
+  assert.doesNotMatch(sql(filename), /VALIDATE/);
+});
+
 test('the migration keeps the rows of an existing database, and a second start changes nothing', live, async (t) => {
   const name = 'pages_public_migration';
   const admin = new pg.Pool({ connectionString: process.env.DATABASE_URL });
@@ -37,10 +47,10 @@ test('the migration keeps the rows of an existing database, and a second start c
   // Two instances start together, then one starts again.
   await Promise.all([applyPublicPagesMigration(db), applyPublicPagesMigration(db)]);
   await applyPublicPagesMigration(db);
-  for (const action of ['withdraw', 'public', 'neutral', 'private', 'block', 'unblock']) await audit(action);
+  for (const action of ['invite', 'redeem', 'revoke', 'viewer', 'commenter', 'withdraw', 'public', 'neutral', 'private', 'block', 'unblock']) await audit(action);
   await assert.rejects(audit('other'), { code: '23514' });
   const count = async (from: string) => (await db.query(`SELECT count(*)::integer AS n FROM ${from}`)).rows[0].n;
   assert.equal(await count(`pages_app.schema_migrations WHERE package='pages_app' AND filename='${filename}'`), 1);
-  assert.equal(await count('pages_app.access_audit'), 7);
+  assert.equal(await count('pages_app.access_audit'), 12);
   assert.equal(await count('pages_app.public_pages'), 0);
 });
