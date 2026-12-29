@@ -1,69 +1,54 @@
-# Fix: comments on every published page
+# Fix: publish fields for any MCP client
 
 ## Objective
-- [ ] Let an authorized reader always start a comment on the whole page, keep a draft until it is sent, and find every saved comment again.
-
-## Scope / Guardrails
-- [x] Change the Pages reader only. No server API, database, access rule, screen, translation or package.
-- [x] An exact place inside a foreign or closed frame cannot be guaranteed. The reader offers the whole page there.
+- [ ] `artifacts_publish`, `artifacts_publish_bundle` and `artifacts_publish_bundle_v2` stay readable by Codex and Vibe: no top-level `oneOf`/`anyOf`, fields visible, combination rule in the field descriptions.
+- [ ] Every input refusal names the field and the rule, without echoing a value, in the HTTP and MCP answers.
+- [ ] `@sentropic/artifacts` moves to 0.2.38.
 
 ## Branch Scope Boundaries (MANDATORY)
-- [x] **Allowed Paths (implementation scope)**:
-  - [x] `packages/pages/core/src/review/selection-pin.ts`
-  - [x] `packages/pages/core/src/ports/pages.ts` (Lot 2: gate principal)
-  - [x] `packages/pages/server/router.ts` (Lot 2: legacy gate principal)
-  - [x] `packages/pages/server/v1/reader.ts` (Lot 2: gate principal)
-  - [x] `packages/pages/shell/svelte/src/**`
-  - [x] `packages/pages/tests/**`
-  - [x] `BRANCH.md`
-- [x] **Forbidden Paths (must not change in this branch)**:
-  - [x] `Makefile`
-  - [x] `docker-compose*.yml`
-  - [x] `.cursor/rules/**`
-- [x] **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
-  - [x] `BR-COMMENTS-EX1`: `packages/remote/deploy/k8s/db/**`, `deploy/k8s/base/70-pgbackup-cronjob.yaml`, `deploy/k8s/README.md`; reason: owner request 28/12, nightly backups move to 04:00 and 03:45 Toronto time; impact: schedule and its text only, names stay in UTC and retention counts files; rollback: revert the commit.
-
-## Feedback Loop
-- [x] A tap on Publish could keep the text without a send or a warning.
-- [x] The whole-page pin was missing when the page starts with a JSON script.
-- [x] Partial selections came back off centre, and very long pages lost their places.
-
-## AI Flaky tests
-- [x] No model call in this branch.
-
-## Orchestration Mode (AI-selected)
-- [x] **Mono-branch + cherry-pick**
-
-## UAT Management (in orchestration context)
-- [ ] Design system session replays its 34 cases at both widths before the merge.
-- [ ] Repeat the comment trial on preproduction with the built image.
+- [ ] **Allowed Paths (implementation scope)**:
+  - [ ] `packages/artifacts/src/mcp-core.ts`
+  - [ ] `packages/artifacts/src/profile/schemas.ts`
+  - [ ] `packages/artifacts/src/profile/validation.ts`
+  - [ ] `packages/artifacts/src/server/failures.ts`
+  - [ ] `packages/artifacts/src/server/outcome-projection.ts`
+  - [ ] `packages/artifacts/src/http.ts`
+  - [ ] `packages/artifacts/package.json`
+  - [ ] `packages/artifacts/CHANGELOG.md`
+  - [ ] `packages/artifacts/tests/publish-fields-cli.test.ts`
+  - [ ] `packages/artifacts/tests/snapshots/tools-list-catalogue.json` (regenerated, see Lot 3)
+  - [ ] `packages/pages/server/v1/comments-tool.ts`
+  - [ ] `packages/pages/tests/artifact-comments-list.test.ts`
+  - [ ] `packages/pages/docs/mcp.md`
+  - [ ] `BRANCH.md`
+- [ ] **Forbidden Paths (must not change in this branch)**:
+  - [ ] `Makefile`
+  - [ ] `docker-compose*.yml`
+  - [ ] `.cursor/rules/**`
+  - [ ] `plan/NN-BRANCH_*.md` (except this branch file)
+  - [ ] Every other tool definition (Claude hosts re-ask for "always allow" when a definition changes)
+  - [ ] Lock files (listed in REPORT.md with their Make recipe instead)
+- [ ] **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
+  - [ ] `api/src/services/mcp/cluster-registry.ts` (APP-P1 digest refresh at adoption, see Lot 3)
 
 ## Plan / Todo (lot-based)
-- [ ] **Lot 1 — Reader correction**
-  - [x] Keep the release pin and its size in the reader, and centre partial selections.
-  - [x] Keep the choice and the draft across a remount, and signal every refused pick.
-  - [x] Send once on a complete touch, and use the server's receipt without a new listing.
-  - [x] B1: a comment posted after a failed listing stays visible from its receipt row.
-  - [x] B2: the touch-send recovery covers the reply composer, not only new-thread drafts.
-  - [x] B3: a frame inserted after the tool is armed gets pointer routing until the tool stops; selection bundle pin updated.
-  - [x] O2: a first comment by an unlabelled reader is shown at once under the name « Vous ».
-  - [x] O1: receipt checks pin sequence, previous hash, hash type and body codec, with a listing/commit race test.
-  - [x] O8: a whole-page comment keeps its pin after a republish (release version equality dropped).
-  - [x] Review round 2: after a failed listing, a new comment asks for a listing again; an uncertain write and a mid-send release change relist too.
-  - [x] Review round 2: the back button is disabled while a reply is being sent.
-  - [x] Review round 2: the capture observer uses the browser's original MutationObserver; selection digest updated.
-  - [x] Review round 2: tests/reader-write.test.ts (source regex) replaced by browser cases in tests/any-page-fallback.test.ts.
-  - [ ] Independent review by another model family.
-  - [ ] Merge with every GitHub check green.
-- [ ] **Lot 2 — Drafts review fixes (findings 1–4, 6–8)**
-  - [x] Keep the draft store, parked draft, orphan draft and focus key in `Reader.svelte`; stash the pick at release change.
-  - [x] Count sends in the Reader (`writing`); defer a release change and pin taps while a send is in flight.
-  - [x] Return `principal` from the reader gate (v1 and legacy); drop every kept text when the signer changes.
-  - [x] Closing a block dialog no longer reopens it; a closed text or drawing is offered in the panel (neutral sentence, FR/EN).
-  - [x] Watch the parked block anchor too, so a block past the 96-block survey limit is not declared gone.
-  - [x] Route frames in shadow roots at arming; a moved frame keeps the pointer-events value recorded before our correction.
-  - [x] Keep reply retry ids across a version in the Reader; clear kept comments when only the comments access is refused.
-  - [x] Single-attempt focus restore on the keyed field; the panel never steals focus from another field or dialog.
-  - [x] Tests: `reader-drafts.test.ts` typed on `ReviewAnchor`; browser cases for closing with text, pin tap during a send, another signer, 100 blocks, whole-page draft, moved frame, click-through restored, comments-only refusal, focus guard.
-  - [ ] Refresh the selection digest pin from a `make build-pages` run (must come from a build; not done in this round).
-  - [ ] Lot gate: typecheck, lint and the scoped browser tests on `ENV=test-*` (not run in this round).
+- [ ] **Lot 0 — Baseline and constraints**
+  - [ ] Branch `fix/artifacts-publish-fields` in `tmp/phone-questions`, clean at `origin/main` `f3ae04db82`.
+  - [ ] Read proof: `validation.ts` refuses neither/both/neither-assets; both entry points validate before dispatch.
+- [ ] **Lot 1 — Definitions and version**
+  - [ ] Remove the top-level `oneOf`/`anyOf` from the three publish definitions and profile schemas; state the rule on `files`, `edits` and `assets`.
+  - [ ] Bump `@sentropic/artifacts` to 0.2.38 in `package.json` and `ARTIFACTS_PROVIDER_VERSION`, with the changelog.
+- [ ] **Lot 2 — Named input refusals**
+  - [ ] `profile.validate` names the field and the rule for every tool; no value is echoed.
+  - [ ] The failure projection keeps only `details.field` and `details.reason`; the MCP message names both.
+  - [ ] Pages comment tools name the field; `comments_unavailable` says it can be retried (the code knows no fixed delay).
+- [ ] **Lot 3 — Tests, docs and final validation**
+  - [ ] `make test-artifacts SCOPE=tests/publish-fields-cli.test.ts ENV=test-publish-fields`
+  - [ ] Regenerate `tests/snapshots/tools-list-catalogue.json` (delete it, run the snapshot test twice, same commit).
+  - [ ] `make test-artifacts SCOPE=tests/tools-list-snapshot.test.ts ENV=test-publish-fields`
+  - [ ] `make test-artifacts SCOPE=tests/mcp-core-version.test.ts ENV=test-publish-fields`
+  - [ ] `make lint-artifacts ENV=test-publish-fields`
+  - [ ] `make test-pages SCOPE=tests/artifact-comments-list.test.ts ENV=test-publish-fields`
+  - [ ] `make lock-root ENV=test-publish-fields` and `make lock-api ENV=test-publish-fields` (lock files themselves stay out of the patches).
+  - [ ] Refresh the APP-P1 manifest digest in `api/src/services/mcp/cluster-registry.ts` and its tests at adoption (digest = `computeManifestDigest` over the manifest, which includes the provider version and the tool definitions).
+  - [ ] Pages pin `@sentropic/artifacts` 0.2.34 and Instance: no pin to change in this branch (adoption after publish, as for 0.2.35-0.2.37).
