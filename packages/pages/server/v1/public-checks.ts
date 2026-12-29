@@ -51,14 +51,16 @@ const answered = <T>(work: Promise<T>) => work.catch((cause: unknown) => {
   throw new NoAnswer('No answer', { cause });
 });
 
+const lastDecision = `SELECT verdict FROM pages_app.public_checks WHERE artifact_id=$1 AND decided_by IS NOT NULL ORDER BY checked_at DESC LIMIT 1`;
 /** Shows the present version of a page if it was accepted. Any other one, even a later answer, stays hidden. */
 export const showAccepted = (tx: FinalizeTxClient, artifactId: string) => tx.query(`UPDATE pages_app.public_pages v
   SET release_id=c.release_id FROM artifacts.artifact_current c JOIN pages_app.public_checks k ON k.release_id=c.release_id AND k.verdict='ok'
   WHERE v.artifact_id=$1 AND c.artifact_id=$1 AND v.release_id IS DISTINCT FROM c.release_id
-    AND 'bad' IS DISTINCT FROM (SELECT verdict FROM pages_app.public_checks WHERE artifact_id=$1 AND decided_by IS NOT NULL
-      ORDER BY checked_at DESC LIMIT 1)`, [artifactId]);
+    AND 'bad' IS DISTINCT FROM (${lastDecision})`, [artifactId]);
 
 export const administratorReason: Reason = { code: 'administrator' };
+export const closedByAdministrator = async (tx: FinalizeTxClient, artifactId: string) =>
+  (await tx.query<{ verdict: Verdict }>(lastDecision, [artifactId])).rows[0]?.verdict === 'bad';
 /**
  * The decision of a person on a version, inside the change of the page. It holds whatever the rules say later. After a refusal
  * the other versions of the page stay closed too, else the same files would come back at once: until a person accepts one.
@@ -112,9 +114,7 @@ export function createPublicChecks({ pool, storageScopeId, content, protection =
       const tx = finalizeClient(client);
       // One change of the page at a time, a publication included.
       await createPostgresManagementUnit(tx).lock(artifactId);
-      const { rows: [last] } = await tx.query<{ verdict: Verdict }>(`SELECT verdict FROM pages_app.public_checks
-        WHERE artifact_id=$1 AND decided_by IS NOT NULL ORDER BY checked_at DESC LIMIT 1`, [artifactId]);
-      const closed = last?.verdict === 'bad';
+      const closed = await closedByAdministrator(tx, artifactId);
       const verdict = closed && found.verdict === 'ok' ? 'refused' : found.verdict;
       const reasons = closed ? [administratorReason, ...found.reasons] : found.reasons;
       const { rows: [before] } = accounts && verdict === 'bad'
@@ -126,14 +126,17 @@ export function createPublicChecks({ pool, storageScopeId, content, protection =
       return verdict === 'bad' && rowCount && before && before.verdict !== 'bad';
     });
     if (struck && accounts) await strike(ownerId, releaseId, found.reasons);
-    const checked = await known(releaseId);
-    // A human acceptance can commit between the verdict and the strike.
-    if (struck && checked?.verdict === 'ok') await accounts?.cancel(ownerId, releaseId, 'pages');
-    return checked;
+    return known(releaseId);
   }
 
-  const strike = (ownerId: string, releaseId: string, reasons: Reason[]) =>
-    accounts?.strike(ownerId, { ref: releaseId, reasons: reasons.map((reason) => ({ ...reason, releaseId })) });
+  async function strike(ownerId: string, releaseId: string, reasons: Reason[]) {
+    if (!accounts) return;
+    await accounts.strike(ownerId, { ref: releaseId, reasons: reasons.map((reason) => ({ ...reason, releaseId })) });
+    // A human acceptance can commit between the verdict and the strike.
+    const { rows: [accepted] } = await pool.query<{ decided_by: string }>(
+      "SELECT decided_by FROM pages_app.public_checks WHERE release_id=$1 AND verdict='ok' AND decided_by IS NOT NULL", [releaseId]);
+    if (accepted) await accounts.cancel(ownerId, releaseId, accepted.decided_by);
+  }
 
   async function run(version: Version) {
     const { artifactId, releaseId, ownerId } = version;

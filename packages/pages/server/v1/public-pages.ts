@@ -5,7 +5,7 @@ import type { SiteActor } from '../ports.ts';
 import { RequestError } from '../router.ts';
 import { createDownloadPlaces } from '../stream.ts';
 import type { PagesArtifactsReaderHost } from './artifacts.ts';
-import { type AccountState, administratorReason, createPublicChecks, decide, type NextSuspension, type PublicChecksOptions, type Refusal,
+import { type AccountState, administratorReason, closedByAdministrator, createPublicChecks, decide, type NextSuspension, type PublicChecksOptions, type Refusal,
   showAccepted, type Version } from './public-checks.ts';
 import { type Reason, rulesRevision, type Verdict } from './public-rules.ts';
 import { auditAccess, finalizeClient, principalOf, transaction } from './sharing.ts';
@@ -115,6 +115,7 @@ export function createPublicPages({ pool, storageScopeId, content, protection, p
     const present = { artifactId: id, releaseId: page.currentReleaseId!, ownerId: page.acl.ownerId };
     if (wanted === 'private' || row) return { principal, visibility, present };
     if (via === 'site' && !actor.emailVerified) throw new RequestError(403, 'email_not_verified');
+    if (via === 'site' && await closedByAdministrator(tx, id)) throw new CheckRefused([administratorReason]);
     const { rowCount: published } = await tx.query(
       `SELECT 1 FROM artifacts.releases WHERE artifact_id=$1 AND id=$2 AND state='ready'`, [id, page.currentReleaseId]);
     if (!published) throw new RequestError(409, 'not_published');
@@ -187,16 +188,22 @@ export function createPublicPages({ pool, storageScopeId, content, protection, p
 
   /** An administrator accepts or refuses a version, on their own account too. */
   async function setAccepted(artifactId: string, releaseId: string, actor: SiteActor, accepted: boolean) {
-    const { principal, ownerId } = await transaction(pool, async (client) => {
+    const { principal, ownerId, changed } = await transaction(pool, async (client) => {
       const tx = finalizeClient(client);
       const { principal, present, visibility } = await admit(tx, artifactId, actor, 'private', 'site', true);
       if (!actor.admin || !actor.emailVerified || releaseId !== present.releaseId || (!accepted && visibility === 'private')) throw missing();
+      const { rows: [check] } = await tx.query<{ verdict: Verdict | null; decided_by: string | null }>(
+        'SELECT verdict, decided_by FROM pages_app.public_checks WHERE release_id=$1', [releaseId]);
+      const refused = check?.verdict === 'refused' || check?.verdict === 'bad';
+      const ownerId = present.ownerId;
+      if (check?.decided_by && check.verdict === (accepted ? 'ok' : 'bad')) return { principal, ownerId, changed: false };
+      if (refused !== accepted) throw missing();
       await decide(tx, { artifactId, releaseId }, principal, accepted);
       await auditAccess(tx, artifactId, principal, accepted ? 'accept' : 'refuse');
-      return { principal, ownerId: present.ownerId };
+      return { principal, ownerId, changed: true };
     });
     if (accepted) await accounts?.cancel(ownerId, releaseId, principal);
-    else await checks.strike(ownerId, releaseId, [administratorReason]);
+    else if (changed) await checks.strike(ownerId, releaseId, [administratorReason]);
   }
 
   async function liftSuspension(artifactId: string, actor: SiteActor) {

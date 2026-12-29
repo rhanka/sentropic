@@ -217,8 +217,10 @@ test('after the refusal of an administrator the same files stay closed, until an
   const other = await publish(good('Other'));
   await assert.rejects(pages.setAccepted(id, other.first, admin, false), { code: 'page_not_found' }, 'a version of another page');
   await assert.rejects(pages.setAccepted(other.id, other.first, admin, false), { code: 'page_not_found' }, 'a private page');
+  await assert.rejects(pages.setAccepted(other.id, other.first, admin, true), { code: 'page_not_found' }, 'an unchecked version has no false alarm');
   await assert.rejects(pages.setAccepted(id, first, admin, false), { code: 'page_not_found' }, 'the version changed after confirmation');
   assert.equal(await shown(id), second);
+  await pages.setAccepted(id, second, admin, false);
   await pages.setAccepted(id, second, admin, false);
   assert.equal(await shown(id), undefined);
   // The same files again, then the page closed and opened again.
