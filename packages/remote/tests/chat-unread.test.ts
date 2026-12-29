@@ -103,8 +103,8 @@ test('without the word of the workstation there is no field, and a readable conv
       t.mock.timers.reset();
     }
   });
-  await t.test('Claude, whose conversation comes, when the list says that it cannot be read', async (t) => {
-    const f = await conversation(t, { says: capabilities, locale: 'fr', row: { cliHost: 'claude', canSend: false, canRead: false, workStatus: 'unknown', summary: { activity: 'idle' } } });
+  for (const cliHost of ['claude', undefined]) await t.test(`Claude, whose conversation comes, when the list says that it cannot be read, tool ${cliHost}`, async (t) => {
+    const f = await conversation(t, { says: capabilities, locale: 'fr', row: { cliHost, canSend: false, canRead: false, workStatus: 'unknown', summary: { activity: 'idle' } } });
     f.write('Bonjour');
     assert.deepEqual([f.field.readOnly, f.main().disabled, f.hint()], [false, false, '']);
     await f.site.cut();
