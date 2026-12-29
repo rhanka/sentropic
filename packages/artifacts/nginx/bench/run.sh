@@ -21,6 +21,7 @@ cleanup() {
   docker rm -f "$PFX-nginx" "$PFX-app" "$PFX-store" "$PFX-minio" >/dev/null 2>&1 || true
   docker network rm "$NET" >/dev/null 2>&1 || true
   docker run --rm -v "$STATE:/state" "$NODE" rm -rf /state/browsers /state/node_modules /state/package.json /state/package-lock.json >/dev/null 2>&1 || true
+  docker run --rm -v "$STATE:/state" "$NODE" chmod -R a+rwX /state >/dev/null 2>&1 || true
   rm -rf "$STATE"; exit "$s"
 }
 trap cleanup EXIT
@@ -74,7 +75,12 @@ run_test() { # $1 PHASE $2 file
 echo '== certificates (minted by certs.mjs; no pinned image ships openssl)'
 docker run --rm --user 1000 -v "$NGX:/pkg:ro" -v "$STATE:/state" "$NODE" node /pkg/bench/certs.mjs /state/certs
 start_minio
-ready=; for _ in $(seq 1 60); do curl -sk https://127.0.0.1:19000/minio/health/live >/dev/null 2>&1 && { ready=1; break; }; sleep 1; done
+ready=
+for _ in $(seq 1 60); do
+  if docker run --rm --network "$NET" -v "$STATE:/state" -e NODE_EXTRA_CA_CERTS=/state/certs/ca.crt "$NODE" \
+    node -e "fetch('https://minio:9000/minio/health/live').then((r)=>process.exit(r.status===200?0:1)).catch(()=>process.exit(1))" >/dev/null 2>&1; then ready=1; break; fi
+  sleep 1
+done
 [ -n "$ready" ] || { echo 'MinIO never became ready'; exit 1; }
 echo '== T1 load: nginx -t as user 1000 on a read-only root'
 ngx_args "$HERE/installation.conf"
