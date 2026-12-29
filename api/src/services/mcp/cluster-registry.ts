@@ -8,7 +8,7 @@ import { MCP_SCOPES } from '@sentropic/mcp-auth';
 // W0-close.d #702, published-tuple-2026-10-26.json profile.compiledDigest.
 const APP_P1_PROFILE_DIGEST = '9d21623107192b42e683d4712c69093ed19f1498e406d199c4fe3153394cba11';
 // APP-P1 includes the artifacts provider version (0.2.38) in its digest. The publish definition has no top-level combinator since 0.2.38.
-export const APP_P1_MANIFEST_DIGEST = '9123794a1a0e9ca551cb09be6e69403e9a438fb529ac737778ab4f2ad56d4b89';
+export const APP_P1_MANIFEST_DIGEST = 'd89377682deaff8cb3e17602672329fe08bd99d3ef038fe176822513fd20fd52';
 
 /**
  * Engram memory provider identity compiled into the same plan as the artifacts provider

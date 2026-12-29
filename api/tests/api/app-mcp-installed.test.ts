@@ -25,7 +25,7 @@ describe('physical app registry installation', () => {
           createInvocation: () => { throw new Error('Compilation must not bind'); } },
         selection: ['sentropic.artifacts'], configurations: { 'sentropic.artifacts': {} }, bindings: {},
         compatibility: { 'sentropic.artifacts': {
-          manifestDigest: '3e0fe61279b5491b4af22a29b2fe1baac5d786ea29995b3c40fbd8134f9539c8' } },
+          manifestDigest: 'd89377682deaff8cb3e17602672329fe08bd99d3ef038fe176822513fd20fd52' } },
       });
       assert.equal(result.ok, true, JSON.stringify(result));
       assert.deepEqual([...result.registry.tools.keys()],
@@ -51,7 +51,7 @@ describe('physical app registry installation', () => {
             createInvocation: () => { throw new Error('No binding'); } },
           selection: ['sentropic.artifacts'], configurations: { 'sentropic.artifacts': {} }, bindings: {},
           compatibility: { 'sentropic.artifacts': {
-            manifestDigest: '3e0fe61279b5491b4af22a29b2fe1baac5d786ea29995b3c40fbd8134f9539c8' } },
+            manifestDigest: 'd89377682deaff8cb3e17602672329fe08bd99d3ef038fe176822513fd20fd52' } },
         });
         if (!result.ok) throw new Error(JSON.stringify(result.diagnostics));
         if (result.registry.tools.size !== 4) throw new Error('APP-P1 tool count');
