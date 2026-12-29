@@ -40,7 +40,7 @@ export interface FollowDisplay {
 }
 
 interface Entry { key: string; instance: string; askedAt: number; principal: string; stored: number;
-  waiting: number; latest: number; hasRead: boolean; seenWrites: number; lastGoodAt: number;
+  waiting: number; latest: number; hasRead: boolean; seenWrites: number; lastGoodAt: number; lastRightCheck: number;
   answeredAt: number | null; reading: Promise<void> | null; denied: boolean;
   receivedAt: number | null; receivedFor: number }
 
@@ -106,7 +106,7 @@ export function createFollowService(deps: FollowServiceDeps) {
       entry = { key: input.key, instance: input.instance, askedAt: now, principal: row.principal, stored: 0,
         waiting: entry?.waiting ?? 0, latest: entry?.latest ?? 0, hasRead: entry?.hasRead ?? false,
         seenWrites: entry?.seenWrites ?? deps.pageWrites.count(input.artifactId),
-        lastGoodAt: entry?.lastGoodAt ?? 0, answeredAt: entry?.answeredAt ?? null,
+        lastGoodAt: entry?.lastGoodAt ?? 0, lastRightCheck: 0, answeredAt: entry?.answeredAt ?? null,
         reading: null, denied: false, receivedAt: null, receivedFor: 0 };
       entries.set(input.artifactId, entry);
     }
@@ -125,7 +125,19 @@ export function createFollowService(deps: FollowServiceDeps) {
         entry.receivedAt = now;
       }
     }
-    if (stopped) return { ok: true, body: { state: 'stopped', waiting: 0, latest: 0, stored: entry.stored } };
+    if (stopped) {
+      // Stopped reads no comment, but a lost right must still end the follow:
+      // check it at most every ten minutes, as a fresh reading would.
+      if (now - entry.lastRightCheck >= READ_AGAIN_MS) {
+        const open = await deps.openAsPrincipal(entry.principal, input.artifactId);
+        entry.lastRightCheck = now;
+        if (!open) {
+          entries.delete(input.artifactId);
+          return { ok: false, code: 'follow_unknown' };
+        }
+      }
+      return { ok: true, body: { state: 'stopped', waiting: 0, latest: 0, stored: entry.stored } };
+    }
     return { ok: true, body: { state: 'on', waiting: entry.hasRead ? entry.waiting : 0,
       latest: entry.hasRead ? entry.latest : 0, stored: entry.stored } };
   }
