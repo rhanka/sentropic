@@ -18,6 +18,7 @@
   - [x] `packages/pages/server/comments/read-retry.ts`
   - [x] `packages/pages/server/comments/read-share.ts`
   - [x] `packages/pages/server/comments/read-gate.ts`
+  - [x] `packages/pages/server/comments/read.ts`
   - [x] `packages/pages/server/comments/comments.ts`
   - [x] `packages/pages/server/v1/comments-authority.ts`
   - [x] `packages/pages/server/comments-authority-v0.ts`
@@ -50,21 +51,21 @@
 - [x] **Mono-branch**: no new screen here; the reader page shows the state after the next merge.
 
 ## Plan / Todo (lot-based)
-- [ ] **P0 — Stopped-read cause**
-  - [ ] `read-retry.ts`: share the failure slot with `withinReadTime`; a stopped read logs its noted SQLSTATE.
-  - [ ] `tests/comments-read-retry.test.ts`: timeout log carries `57014`, not null.
-- [ ] **P1a — Share core**
-  - [ ] `read-share.ts`: one generation per key, started generations never joined, fresh body per waiter, entry deleted on settle.
-  - [ ] `tests/comments-read-share.test.ts`: fake deferred store, no real waiting.
-- [ ] **P1b — Share wiring**
-  - [ ] `shareId` from the two browser authorities only; key adds scope, resource triple, raw query; listing tails only.
-  - [ ] `tests/comments-parallel-reads.test.ts`: separation cases and write-then-read.
-- [ ] **P2 — Gate core**
-  - [ ] `read-gate.ts`: at most three inside, FIFO, slot held until the work settles.
-  - [ ] `tests/comments-read-gate.test.ts`: cap, order, abort while queued and while running.
-- [ ] **P3 — Gate and idle retry**
-  - [ ] `read-retry.ts`, `comments.ts`: acquire per attempt; retry only when the gate is idle; writes bypass.
-  - [ ] Extend the gate and retry tests; parallel-reads cases.
+- [x] **P0 — Stopped-read cause**
+  - [x] `read-retry.ts`: share the failure slot with `withinReadTime`; a stopped read logs its noted SQLSTATE.
+  - [x] `tests/comments-read-retry.test.ts`: timeout log carries `57014`, not null.
+- [x] **P1a — Share core**
+  - [x] `read-share.ts`: one generation per key, started generations never joined, fresh body per waiter, entry deleted on settle.
+  - [x] `tests/comments-read-share.test.ts`: fake deferred store, no real waiting.
+- [x] **P1b — Share wiring**
+  - [x] `shareId` from the two browser authorities only; key adds scope, resource triple, raw query; listing tails only.
+  - [x] `tests/comments-parallel-reads.test.ts`: separation cases and write-then-read.
+- [x] **P2 — Gate core**
+  - [x] `read-gate.ts`: at most three inside, FIFO, slot held until the work settles.
+  - [x] `tests/comments-read-gate.test.ts`: cap, order, abort while queued and while running.
+- [x] **P3 — Gate and idle retry**
+  - [x] `read-retry.ts`, `comments.ts`: acquire per attempt; retry only when the gate is idle; writes bypass.
+  - [x] Extend the gate and retry tests; parallel-reads cases.
 - [ ] **Lot N — Final validation**
   - [ ] Independent review of the branch.
   - [ ] CI green, database suite included (`make test-pages`, `test-pages-db`).
