@@ -6,15 +6,14 @@ import type { Adapter, Binding, Cli, Probe, Root } from './contract.js';
 export { cliHost } from './contract.js';
 export { readRoot } from '../claude-session.js';
 
-/** A lease of the launcher comes first. Without one, the reader of the live process is the proof. */
+/** A lease of the launcher comes first. Without one, the reader of the live process is the proof, or says what is missing. */
 function leasedOrLive(leased: Adapter, live: Adapter): Adapter {
   return {
     cli: leased.cli,
     async probe(root, prior, signal) {
       const first = await leased.probe(root, prior, signal);
       if (first.state !== 'unsupported' && !(prior && first.state === 'changed')) return first;
-      const second = await live.probe(root, prior, signal);
-      return second.state === 'absent' ? first : second;
+      return live.probe(root, prior, signal);
     },
     async open(binding, signal) {
       try { return await leased.open(binding, signal); }
@@ -90,6 +89,6 @@ export async function probeRoot(adapter: Adapter, root: Root, prior: Binding | n
   // Native ports may reuse their own metadata objects on a later probe.
   // Claude's adapter already owns its binding and uses it as a WeakMap key.
   return isClaudeAdapter(adapter) ? result : {
-    state: 'bound', binding: Object.freeze({ ...binding, root: Object.freeze({ ...binding.root }) }),
+    ...result, binding: Object.freeze({ ...binding, root: Object.freeze({ ...binding.root }) }),
   };
 }

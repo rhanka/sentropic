@@ -140,8 +140,8 @@ describe('why a conversation is not readable', () => {
 
   it.each([
     ['codex', 'unsupported', 'other version'], ['codex', 'absent', 'no open file'], ['vibe', 'ambiguous', 'several conversations'],
-    ['codex', 'refused', 'cannot be verified'], ['codex', 'changed', 'busy'], ['muse', 'unsupported', 'other version or no open file'],
-    ['agy', 'unsupported', 'other version or no open file'], ['opencode', 'unsupported', 'no proof from its launcher'],
+    ['codex', 'refused', 'cannot be verified'], ['codex', 'changed', 'busy'], ['muse', 'unsupported', 'other version'],
+    ['muse', 'absent', 'no open file'], ['agy', 'unsupported', 'other version'], ['agy', 'absent', 'no open file'], ['opencode', 'unsupported', 'no proof from its launcher'],
   ] as const)('says it for %s when the finder answers %s', async (tool, state, missing) => {
     expect(await find({ tools: [tool], state }, tool)).toEqual({ missing });
   });

@@ -76,8 +76,6 @@ const MISSING: Readonly<Record<Exclude<Probe["state"], "bound">, string>> = {
 };
 
 function missing(tool: CaptureTool, state: Exclude<Probe["state"], "bound">): string {
-  // For these tools the registry gives one answer to both cases.
-  if (state === "unsupported" && (tool === "muse" || tool === "agy")) return "other version or no open file";
   if (state === "unsupported" && (tool === "gemini" || tool === "opencode")) return "no proof from its launcher";
   return MISSING[state];
 }

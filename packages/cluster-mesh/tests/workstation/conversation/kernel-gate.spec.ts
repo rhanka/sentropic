@@ -10,7 +10,7 @@ import { rolloutSource, type Projector } from '../../../src/workstation/conversa
 import type { Adapter, Binding, Source } from '../../../src/workstation/conversation/adapters/contract.js';
 import type { processAt } from '../../../src/workstation/conversation/adapters/vibe/proc-tree.js';
 import { discover } from '../../../src/workstation/conversation/adapters/vibe/process.js';
-import { createRegistry, readRoot } from '../../../src/workstation/conversation/adapters/registry.js';
+import { createRegistry, probeRoot, readRoot } from '../../../src/workstation/conversation/adapters/registry.js';
 import { HISTORY_CONSENT } from '../../../src/workstation/conversation/consent.js';
 import { ConversationStream } from '../../../src/workstation/conversation/stream.js';
 import { identifyFile } from '../../../src/workstation/conversation/transcript-file.js';
@@ -199,10 +199,12 @@ it('finds Muse in its live process without a launcher, and keeps a terminal when
   expect(await muse.probe(root, null, signal)).toEqual({ state: 'bound', binding });
   expect(await muse.probe(root, binding, signal)).toEqual({ state: 'bound', binding });
   expect(await muse.open(binding, signal)).toBe(source);
+  probe.mockResolvedValue({ state: 'bound', binding, alone: true });
+  expect(await probeRoot(muse, root, null, signal, async () => root)).toEqual({ state: 'bound', binding, alone: true });
   probe.mockResolvedValue({ state: 'ambiguous' });
   expect(await muse.probe(root, null, signal)).toEqual({ state: 'ambiguous' });
   probe.mockResolvedValue({ state: 'absent' });
-  expect(await muse.probe(root, null, signal)).toEqual({ state: 'unsupported' });
+  expect(await muse.probe(root, null, signal)).toEqual({ state: 'absent' });
   expect(await (await createRegistry()('agy'))!.probe(root, null, signal)).toEqual({ state: 'unsupported' });
 });
 
