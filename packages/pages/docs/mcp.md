@@ -150,7 +150,9 @@ To open a private page, the owner clicks once in a browser:
 1. The first call answers `confirmation_required`. Nothing has changed yet.
    `managementUrl`, also in `message`, is the link to give to the owner.
 2. The owner opens the link, signs in to Pages if needed, reads what the change
-   means and clicks « Open to everyone ». The link does not expire.
+   means and clicks « Open to everyone ». The link does not expire. The page is in
+   French or in English, by the language of the browser, and then shows the state
+   read from the database.
 3. The same call again answers `unchanged` with `publicUrl`, the address to share.
 
 | `status` | Meaning |
@@ -268,7 +270,8 @@ cases, commit the same `uploadId` again with another path.
 the site session cookie. The first `tools/call` answers with
 `confirmation_required` and a `managementUrl` (valid 10 minutes); opening
 that URL shows a Confirm-deletion page, and confirming there (POST) approves
-the deletion. A repeat MCP `tools/call` with the same arguments plus the
+the deletion. The page then says that the deletion is confirmed and that the
+agent has to finish it. A repeat MCP `tools/call` with the same arguments plus the
 returned `confirmationRef` then deletes. The approve route explicitly rejects
 Bearer credentials and resolves the actor from the site session, so there is
 no MCP-only delete today.

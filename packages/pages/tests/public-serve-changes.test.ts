@@ -93,12 +93,13 @@ test('visitors take their own places: 48 answers, 10 files of a page from S3, an
 test('/p/<id> sends everyone but the owner and the named people to the neutral page', async () => {
   const address = `https://${artifactId}.pages.example.test/`;
   let visibility: 'neutral' | 'public' | undefined;
+  let asked = 0;
   const open = async (query = '', signedIn = false, named = false) => {
     const route = createSiteRouter({ shell: createShell(site, new URL(site).host, 'v0'), ready: async () => {},
       auth: { session: async () => signedIn ? viewer : null }, comments: { enabled: false }, v1: {
         readOnly: true, artifacts: { profile: compileArtifactsProfile(RADAR_ARTIFACTS_PROFILE) },
         reader: { gate: async () => named ? { artifactId, releaseId, channel: 'stable' } : undefined },
-        publicPages: { publicPage: async () => visibility && { artifactId, releaseId, ownerId: 'owner', visibility }, publicUrl: () => address },
+        publicPages: { publicPage: async () => { asked += 1; return visibility && { artifactId, releaseId, ownerId: 'owner', visibility }; }, publicUrl: () => address },
       } } as unknown as Parameters<typeof createSiteRouter>[0]);
     const req = new IncomingMessage(new Socket());
     req.method = 'GET';
@@ -111,6 +112,9 @@ test('/p/<id> sends everyone but the owner and the named people to the neutral p
   }
   visibility = 'neutral';
   assert.deepEqual([await open(), await open('', true), await open('', true, true)], [[302, address], [302, address], [200, null]]);
+  asked = 0;
+  await open('', true, true);
+  assert.equal(asked, 0, 'a named reader costs no more queries');
   const version = `?releaseId=${releaseId}`;
   assert.match(String((await open(version))[1]), /^\/auth\/login\?/, 'an older version asks for an account');
   assert.deepEqual(await open(version, true), [404, null]);

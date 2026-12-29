@@ -42,11 +42,12 @@
 - [ ] **Lot 1 — Build**
   - [x] Migration, decision, option.
   - [x] Page of the click, and the page that confirms a deletion.
-  - [ ] The neutral page for a visitor without an account.
+  - [x] The neutral page for a visitor without an account.
   - [x] `artifacts_set_visibility`, and `visibility` in the three read tools.
   - [x] An administrator closes a page, blocks or unblocks an account.
+  - [x] The page of the click and the deletion page in French and English, with the result after the click.
 - [ ] **Lot 2 — Final validation**
-  - [ ] `make -f packages/pages/Makefile test-pages-db SCOPE="tests/public-pages.test.ts" ENV=test-pages-public`
+  - [ ] `make -f packages/pages/Makefile test-pages-db SCOPE="tests/public-pages-visitor.test.ts tests/public-pages.test.ts" ENV=test-pages-public`
   - [ ] `make -f packages/pages/Makefile test-pages-db ENV=test-pages-public`
   - [ ] `make typecheck-pages lint-pages ENV=test-pages-public`
   - [ ] Merge after `feat/pages-mcp-invite`.
