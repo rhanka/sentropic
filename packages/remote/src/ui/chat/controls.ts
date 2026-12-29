@@ -15,7 +15,7 @@ const SHARED: Readonly<Record<string, MessageKey>> = {
 const ROWS = 5;
 
 /** These keep a field closed for a while. It says so itself. */
-const CLOSED = ['approval', 'waiting', 'unstated', 'unsendable', 'busy'];
+const CLOSED = ['approval', 'waiting', 'unstated', 'unsendable', 'busy', 'blocked', 'stuck', 'stalled'];
 
 /** Keep the visible button and the command's delivery status in sync, including after a reconnect. */
 export function controlState(doc: Document, commands: Commands, closed: boolean, hasStatus: boolean) {
@@ -30,7 +30,7 @@ export function controlState(doc: Document, commands: Commands, closed: boolean,
   // Without a thread, what was cut is the session itself.
   const reason = commands.says && hasStatus && held === 'cut' ? 'connecting' : held;
   // An empty thread says « no messages yet », and not why a text cannot leave.
-  const own = ['unsendable', 'unstated', 'busy', commands.misread?.key].includes(reason) || (commands.says && reason === 'connecting');
+  const own = ['unsendable', 'unstated', 'busy', 'blocked', 'stuck', 'stalled', commands.misread?.key].includes(reason) || (commands.says && reason === 'connecting');
   const reasonText = hasStatus && !own ? '' : label(reason);
   // A receipt for an earlier message must not suggest a pending approval succeeded.
   const hint = commands.why ? label('kept') + ' ' + label('why.' + commands.why) : (outcome === 'applied' && reason === 'approval') ||
@@ -39,7 +39,7 @@ export function controlState(doc: Document, commands: Commands, closed: boolean,
   const actionKey: MessageKey = stopping ? 'chat.stopping' : running ? 'chat.stop' :
     reach === 'asking' ? 'chat.sending' : 'chat.send';
   // Nothing can leave, and nothing is written yet: a draft would wait for nothing. While the agent works, it waits for the end.
-  const idle = commands.says && !draft && ['waiting', 'unstated', 'unsendable'].includes(reason);
+  const idle = commands.says && !draft && ['waiting', 'unstated', 'unsendable', 'blocked', 'stuck'].includes(reason);
   const readOnly = closed || outcome === 'uncertain' || commands.doubt || commands.shut || idle;
   /** What stands in the empty field in place of its invitation. It is not said again under it. */
   const why = readOnly && !draft && CLOSED.includes(reason) ? label(reason) : '';

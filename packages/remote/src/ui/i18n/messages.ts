@@ -217,7 +217,7 @@ export const messages = {
     en: '{count} conversations cannot be read here: open them on your workstation.',
     fr: '{count} conversations ne se lisent pas ici : ouvre-les sur ton poste.',
   },
-  'sessions.sharedOnly': { en: 'Only shared sessions appear here.', fr: 'Seules les sessions partagées apparaissent ici.' },
+  'sessions.sharedOnly': { en: 'Only shared sessions can be opened here.', fr: 'Seules les sessions partagées peuvent être ouvertes ici.' },
   'sessions.asksOne': { en: 'a session is waiting for your answer', fr: 'une session attend ta réponse' },
   'sessions.asksMany': { en: '{count} sessions are waiting for your answer', fr: '{count} sessions attendent ta réponse' },
   'sessions.heldOne': { en: 'a session is stuck', fr: 'une session n’avance plus' },
@@ -486,6 +486,9 @@ export const messages = {
   'chat.unread.applied': { en: 'Sent to the session.', fr: 'Envoyé à la session.' },
   'chat.unstated': { en: 'The state of this session is unknown. Write on your workstation.', fr: 'L’état de cette session est inconnu. Écris sur ton poste.' },
   'chat.unsendable': { en: 'This session does not take messages from here. Write on your workstation.', fr: 'Cette session ne prend pas de message d’ici. Écris sur ton poste.' },
+  'chat.blocked': { en: 'This session is blocked. Check on your workstation.', fr: 'Cette session est bloquée. Regarde sur ton poste.' },
+  'chat.stuck': { en: 'This session is stuck. Check on your workstation.', fr: 'Cette session n’avance plus. Regarde sur ton poste.' },
+  'chat.stalled': { en: 'This session shows no recent progress. Check on your workstation.', fr: 'Cette session est sans progrès récent. Regarde sur ton poste.' },
   // Codex, Vibe and Muse take one plain line.
   'chat.oneLine': { en: 'Put your text on one line: the session would send each line separately.', fr: 'Mets ton texte sur une seule ligne : la session enverrait chaque ligne à part.' },
   'chat.noTab': { en: 'Remove the tab: the session would take it as a key.', fr: 'Enlève la tabulation : la session la prendrait pour une touche.' },
