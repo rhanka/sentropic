@@ -1451,7 +1451,8 @@ ci-package-qualification: ci-package-verify
 	  source) $(MAKE) -f Makefile -f packages/cluster-mesh/tests/storage/postgres.mk cluster-mesh-storage-deps-audit cluster-mesh-comments-deps-audit lint-cluster-mesh typecheck-cluster-mesh ENV=$(ENV) ;; \
 	  unit-1|unit-2) $(MAKE) cluster-mesh-workspace CM_ACTION=$(PACKAGE_LANE) ENV=$(ENV) ;; \
 	  postgres) $(MAKE) -f Makefile -f packages/cluster-mesh/tests/storage/postgres.mk cluster-mesh-pg-test ENV=$(ENV) && \
-	    $(MAKE) -f Makefile -f packages/cluster-mesh/tests/storage/postgres.mk cluster-mesh-pg-test SCOPE=tests/feedbacks-conformance.spec.ts ENV=$(ENV) ;; \
+	    $(MAKE) -f Makefile -f packages/cluster-mesh/tests/storage/postgres.mk cluster-mesh-pg-test SCOPE=tests/feedbacks-conformance.spec.ts ENV=$(ENV) && \
+	    $(MAKE) -f Makefile -f packages/cluster-mesh/tests/storage/postgres.mk cluster-mesh-pg-test SCOPE=tests/domains- ENV=$(ENV) ;; \
 	  comments) $(MAKE) -f Makefile -f packages/cluster-mesh/tests/storage/postgres.mk cluster-mesh-comments-test ENV=$(ENV) ;; \
 	  crash) $(MAKE) -f Makefile -f packages/cluster-mesh/tests/storage/postgres.mk cluster-mesh-pg-crash-test ENV=$(ENV) ;; \
 	  stateful) $(MAKE) cluster-mesh-workspace CM_ACTION=stateful-consumer ENV=$(ENV) ;; \
