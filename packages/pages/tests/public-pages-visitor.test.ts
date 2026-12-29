@@ -80,11 +80,11 @@ test('an agent asks, the owner clicks, a visitor without a cookie reads the page
 
   const { pathname, search } = new URL(managementUrl);
   const headers = { ...sameOrigin(site), Cookie: owner, 'Accept-Language': 'en' };
-  assert.match((await call(pathname + search, { headers })).body, /<h1>Open this page to everyone\?<\/h1>/);
+  assert.match((await call(pathname + search, { headers })).body, /<\/svg>Make public\?<\/h1>/);
   await sameAsToday(artifactId, 'after the question');
   const click = await call(pathname + search, { method: 'POST', headers });
   assert.deepEqual([click.status, click.headers.location], [303, pathname + search]);
-  assert.match((await call(pathname + search, { headers })).body, /<h1>Your page is open to everyone<\/h1>/);
+  assert.match((await call(pathname + search, { headers })).body, /<\/svg>Public page<\/h1>/);
   const opened = await set('neutral');
   assert.deepEqual([opened.status, opened.publicUrl], ['unchanged', `https://${artifactId}.${rawBase}/`]);
   assert.equal((await onSite(`/p/${artifactId}`)).headers.location, opened.publicUrl);
@@ -126,6 +126,6 @@ test('an agent asks, the owner clicks, a visitor without a cookie reads the page
   await sameAsToday(closedRelease, 'its version');
 
   assert.equal((await set('private')).status, 'changed');
-  assert.match((await call(`${pathname}?to=private`, { headers })).body, /<h1>Your page is private<\/h1>/);
+  assert.match((await call(`${pathname}?to=private`, { headers })).body, /<\/svg>Private page<\/h1>/);
   await sameAsToday(artifactId, 'private again');
 });
