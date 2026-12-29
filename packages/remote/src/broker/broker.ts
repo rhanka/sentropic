@@ -2882,6 +2882,7 @@ export class RemoteBroker {
       ackThrough: record.ackThrough,
       origin: record.origin,
       dataB64: record.dataB64,
+      ...(record.chat === true ? { chat: true as const } : {}),
     };
 
     if (!this.#auditGate) {
