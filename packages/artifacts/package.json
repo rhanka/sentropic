@@ -263,7 +263,8 @@
     "examples/radar-commit-setup.ts",
     "README.md",
     "CHANGELOG.md",
-    "LICENSE"
+    "LICENSE",
+    "nginx"
   ],
   "publishConfig": {
     "provenance": true,

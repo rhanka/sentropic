@@ -1618,6 +1618,7 @@ jobs:
           - lane: unit
           - lane: integration
           - lane: activation
+          - lane: private-files
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Docker
@@ -1656,6 +1657,9 @@ jobs:
       - name: Remove activation qualification stack
         if: always() && matrix.lane == 'activation'
         run: make down-volumes ENV=test-ci-artifacts-activation
+      - name: Test private files bench
+        if: matrix.lane == 'private-files'
+        run: make -f packages/artifacts/nginx/bench.mk test-private-files ENV=test-ci-private-files
       - name: Typecheck, build, lint, pack and probe Artifacts
         if: matrix.lane == 'static-package'
         env:
