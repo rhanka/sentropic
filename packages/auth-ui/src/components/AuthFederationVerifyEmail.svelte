@@ -3,6 +3,7 @@
   import {
     createAuthUiError,
     createDefaultAuthUiLabels,
+    formatRateLimitedRetry,
     normalizeAuthEmail,
     type AuthUiError,
     type AuthUiLabels,
@@ -33,7 +34,11 @@
   let success = $state('');
 
   function fail(err: AuthUiError, fallback: string): void {
-    error = err.message || fallback;
+    error = err.code === 'rate_limited'
+      ? formatRateLimitedRetry(
+          resolvedLabels.registerErrorRateLimited, err.retryAfterSeconds,
+          resolvedLabels.registerErrorRateLimitedNoWait)
+      : err.message || fallback;
     onError?.(err);
   }
 
@@ -49,7 +54,12 @@
     error = '';
     const result = await transport.requestEmailCode({ email: normalized });
     loading = false;
-    if (!result.ok) return fail(result.error, resolvedLabels.registerErrorSendCode);
+    if (!result.ok) {
+      fail(result.error, resolvedLabels.registerErrorSendCode);
+      // A code from an earlier request may still work: open the code step.
+      if (result.error.code === 'rate_limited') step = 'code';
+      return;
+    }
     success = resolvedLabels.registerSuccessCodeSent;
     step = 'code';
   }
