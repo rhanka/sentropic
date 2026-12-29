@@ -2,10 +2,12 @@ import '../modules/topology-guard.js';
 
 export type {
   ActionLimits,
+  NextSuspension,
   Reason,
   Refusal,
   SecurityAccount,
   SecuritySettings,
+  SecurityState,
   SecurityStore,
   StoredStrike,
   Strike,

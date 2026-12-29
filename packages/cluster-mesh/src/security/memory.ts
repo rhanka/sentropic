@@ -16,7 +16,7 @@ export interface MemorySecurityStoreOptions {
 /** In-memory store, with the same rules as the PostgreSQL one. */
 export const createMemorySecurityStore = ({ now = () => new Date() }: MemorySecurityStoreOptions = {}): SecurityStore => {
   const counts = new Map<string, { minuteStart: number; minuteUsed: number; dayStart: number; dayUsed: number }>();
-  const strikes = new Map<string, readonly StoredStrike[]>();
+  const strikes = new Map<string, StoredStrike[]>();
   let nextId = 0n;
   const iso = (time: number): string => new Date(time).toISOString();
   const keyOf = ({ app, account }: SecurityAccount): string => JSON.stringify([app, account]);
@@ -42,15 +42,20 @@ export const createMemorySecurityStore = ({ now = () => new Date() }: MemorySecu
       const strike: StoredStrike = {
         id: String(++nextId), at: now().toISOString(), ref, reasons: structuredClone(reasons), liftedAt: null, cancelledAt: null,
       };
-      strikes.set(keyOf(of), [...(strikes.get(keyOf(of)) ?? []), strike]);
+      const key = keyOf(of);
+      const history = strikes.get(key) ?? [];
+      const previous = history.at(-1);
+      history.push(strike);
+      if (previous && compareStrikes(previous, strike) > 0) history.sort(compareStrikes);
+      strikes.set(key, history);
     },
     strikes: async (of) => ({
-      now: now().toISOString(), strikes: structuredClone([...(strikes.get(keyOf(of)) ?? [])].sort(compareStrikes)),
+      now: now().toISOString(), strikes: structuredClone(strikes.get(keyOf(of)) ?? []),
     }),
     async readSuspension(of, settings) {
       const nowAt = now().toISOString();
       const history = strikes.get(keyOf(of)) ?? [];
-      const last = lastSuspensionStep([...history].sort(compareStrikes), settings, nowAt);
+      const last = lastSuspensionStep(history, settings, nowAt);
       if (!last) return { now: nowAt, last: undefined };
       const through = history.reduce((latest, strike) =>
         strike.cancelledAt === null && BigInt(strike.id) > BigInt(latest) ? strike.id : latest, last.strike.id);
@@ -59,7 +64,7 @@ export const createMemorySecurityStore = ({ now = () => new Date() }: MemorySecu
     async cancel(of, ref, _by, settings) {
       const nowAt = now().toISOString();
       const key = keyOf(of);
-      const history = [...(strikes.get(key) ?? [])].sort(compareStrikes);
+      const history = strikes.get(key) ?? [];
       if (!history.some((strike) => strike.ref === ref && strike.cancelledAt === null)) return;
       const before = activeSuspension(lastSuspensionStep(history, settings, nowAt), nowAt);
       const cancelled = history.map((strike) =>

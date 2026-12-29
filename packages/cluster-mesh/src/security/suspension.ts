@@ -42,6 +42,7 @@ export const lastSuspensionStep = <T extends Strike>(
     const minutes = settings.stepsMinutes[step - 1];
     const end = minutes === undefined ? Infinity : at + minutes * MINUTE;
     last = { step, strike, end: strike.liftedAt === null ? end : Math.min(end, Date.parse(strike.liftedAt)) };
+    if (last.end === Infinity) break;
   }
   return last && Date.parse(now) < last.end + memory ? last : undefined;
 };

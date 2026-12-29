@@ -34,14 +34,15 @@ export const createPostgresSecurityStore = ({ executor, schema }: SecurityPostgr
 
   // The conflict row is locked before deciding. RETURNING sees that decision even when the row was
   // inserted by a concurrent call after this statement's snapshot, or when neither count changes.
-  const newMinute = "EXCLUDED.minute_start >= c.minute_start + interval '1 minute'";
-  const newDay = "EXCLUDED.day_start >= c.day_start + interval '24 hours'";
+  const newMinute = "(c.minute_used = 0 OR EXCLUDED.minute_start >= c.minute_start + interval '1 minute')";
+  const newDay = "(c.day_used = 0 OR EXCLUDED.day_start >= c.day_start + interval '24 hours')";
   const admitted = `EXCLUDED.admitted AND (c.minute_used < (SELECT per_minute FROM request) OR ${newMinute})` +
     ` AND (c.day_used < (SELECT per_day FROM request) OR ${newDay})`;
   const countText = `
     WITH request AS MATERIALIZED (
       SELECT $1::text AS app, $2::text AS account, $3::text AS action,
-             $4::integer AS per_minute, $5::integer AS per_day, clock_timestamp() AS now
+             $4::integer AS per_minute, $5::integer AS per_day,
+             date_trunc('milliseconds', clock_timestamp()) AS now
     ), attempt AS (
       INSERT INTO ${counts} AS c (app, account, action, minute_start, minute_used, day_start, day_used, admitted)
       SELECT app, account, action, now, allowed::integer, now, allowed::integer, allowed

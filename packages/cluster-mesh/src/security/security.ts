@@ -1,4 +1,4 @@
-import type { ActionLimits, Reason, Refusal, SecuritySettings, SecurityStore, UsedUp } from './contract.js';
+import type { ActionLimits, Reason, Refusal, SecuritySettings, SecurityState, SecurityStore, UsedUp } from './contract.js';
 import { activeSuspension } from './suspension.js';
 
 const MINUTE = 60_000;
@@ -17,6 +17,8 @@ export interface Security {
   admit(action: string, account: string): Promise<Refusal | undefined>;
   /** The suspension in force, or undefined. Counts nothing. */
   status(account: string): Promise<Refusal | undefined>;
+  /** The suspension in force and what the next counting strike would trigger. Counts nothing. */
+  state(account: string): Promise<SecurityState>;
   /** Writes one bad result and answers the suspension in force. Only for an action of the account itself, or a decision of an administrator. */
   strike(account: string, bad: { readonly ref: string; readonly reasons: readonly Reason[] }): Promise<Refusal | undefined>;
   /** A false alarm: the strikes given for `ref` count no more. An open account stays open. */
@@ -56,14 +58,19 @@ export const createSecurity = ({ app, settings, store }: SecurityOptions): Secur
   required(app, 'app');
   const of = (account: string) => ({ app, account: required(account, 'account') });
   const look = (account: string) => store.readSuspension(of(account), settings.suspension);
-  const status = async (account: string): Promise<Refusal | undefined> => {
+  const state = async (account: string): Promise<SecurityState> => {
     const { now, last } = await look(account);
+    const minutes = settings.suspension.stepsMinutes[last?.step ?? 0];
+    const next = minutes === undefined ? { administrator: true as const } : { minutes };
     const suspension = activeSuspension(last, now);
-    if (!suspension) return undefined;
+    if (!suspension) return { suspension: undefined, next };
     const reasons = [...suspension.strike.reasons];
-    if (suspension.until === null) return { code: 'administrator_required', reasons, retryAt: null, retryAfterSeconds: null };
-    return { code: 'suspended', reasons, ...wait(Date.parse(suspension.until), now) };
+    const refusal: Refusal = suspension.until === null
+      ? { code: 'administrator_required', reasons, retryAt: null, retryAfterSeconds: null }
+      : { code: 'suspended', reasons, ...wait(Date.parse(suspension.until), now) };
+    return { suspension: refusal, next };
   };
+  const status = async (account: string): Promise<Refusal | undefined> => (await state(account)).suspension;
 
   return Object.freeze<Security>({
     async admit(action, account) {
@@ -73,6 +80,7 @@ export const createSecurity = ({ app, settings, store }: SecurityOptions): Secur
       return used ? rateLimited(action, limits, used) : undefined;
     },
     status,
+    state,
     async strike(account, bad) {
       await store.addStrike(of(account), { ref: required(bad.ref, 'ref'), reasons: bad.reasons });
       return status(account);

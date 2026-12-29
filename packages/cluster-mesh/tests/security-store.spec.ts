@@ -48,12 +48,13 @@ onPostgres('security store on two connections', (open) => {
     expect((await twin.strikes(alice)).strikes).toMatchObject([{ ref: 'v1', reasons: [{ code: 'collects', line: 42 }], liftedAt: null }]);
   });
 
-  it('keeps who lifted and who cancelled first', async () => {
-    const { store, twin } = open();
+  it('keeps the first lift time', async () => {
+    const { store, twin, wait } = open();
     await store.addStrike(alice, { ref: 'v1', reasons: [] });
     const { strikes: [first] } = await store.strikes(alice);
     const range = { from: first!, through: first!.id };
     await store.lift(alice, range, 'first');
+    await wait(MINUTE);
     const { strikes } = await store.strikes(alice);
     await twin.lift(alice, range, 'second');
     expect((await store.strikes(alice)).strikes).toEqual(strikes);

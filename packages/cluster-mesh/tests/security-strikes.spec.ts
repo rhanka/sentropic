@@ -76,6 +76,20 @@ onEachStore('security strikes', (open) => {
     expect((await security.strike('alice', bad('v1')))!.retryAfterSeconds).toBeLessThanOrEqual(301);
   });
 
+  it('reports the next suspension before, during, and after the remembered steps', async () => {
+    const world = open();
+    const security = securityOn(world, { suspension: { stepsMinutes: [1, 2] } });
+    expect(await security.state('alice')).toEqual({ suspension: undefined, next: { minutes: 1 } });
+    await security.strike('alice', bad('v1'));
+    expect(await security.state('alice')).toMatchObject({ suspension: { code: 'suspended' }, next: { minutes: 2 } });
+    await security.lift('alice', 'admin');
+    expect(await security.state('alice')).toEqual({ suspension: undefined, next: { minutes: 2 } });
+    await security.strike('alice', bad('v2'));
+    expect((await security.state('alice')).next).toEqual({ administrator: true });
+    await world.wait(2 * MINUTE + 24 * HOUR);
+    expect(await security.state('alice')).toEqual({ suspension: undefined, next: { minutes: 1 } });
+  });
+
   it('stays open when the strike of a lifted suspension is cancelled, even with another strike during it', async () => {
     const world = open();
     const security = securityOn(world);

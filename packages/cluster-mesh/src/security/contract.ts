@@ -13,6 +13,14 @@ export type Refusal = {
   limit?: { action: string; uses: number; per: 'minute' | 'day' };
 };
 
+/** What the next counting strike would trigger. */
+export type NextSuspension = { readonly minutes: number } | { readonly administrator: true };
+
+export interface SecurityState {
+  readonly suspension: Refusal | undefined;
+  readonly next: NextSuspension;
+}
+
 export interface ActionLimits {
   readonly perMinute: number;
   readonly perDay: number;
