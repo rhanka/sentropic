@@ -75,7 +75,7 @@ export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = fa
   }));
 
   // Pages-local tools. The list is read-only, so it stays available during the read-only cutover; the others do not.
-  const commentTools = new Map<string, { name: string }>([commentsListTool, ...(follow ? [commentsFollowTool] : []),
+  const commentTools = new Map<string, { name: string }>([commentsListTool, commentsFollowTool,
     ...commentsWriteTools].map((tool) => [tool.name, tool]));
   const commentScope = (name: string) => name === COMMENTS_LIST_TOOL_NAME ? readScope : writeScope;
 
