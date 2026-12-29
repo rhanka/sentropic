@@ -1,9 +1,11 @@
 <script lang="ts">
   import ReviewCapture from './selection/ReviewCapture.svelte';
-  import { onMount, tick, untrack } from 'svelte';
+  import { onMount, setContext, tick, untrack } from 'svelte';
   import { get } from 'svelte/store';
   import { Alert, Button, REVIEW_LABELS_FR, CommentComposer, CommentLayer, Notification, type CommentLayerComposerContext, type CommentLayerCreatePayload, type CommentLayerFrameSource, type ReviewMode } from '@sentropic/design-system-svelte';
-  import { readerAnchorLabel } from './comment-labels.ts';
+  import { readerAnchorLabel } from './reader-anchor-label.ts';
+  import { approveCommentContext, hiddenCharactersMessage, type ApproveComment } from './comment-labels.ts';
+  import { sameCommentText } from '../../../core/src/review/origin.ts';
   import type { Account, ReaderGate } from '../../../core/src/ports/pages.ts';
   import { artifactId, grantPageConsent, loginUrl, pageError, pages, requestCode, requestStatus, siteLogin } from './api.ts';
   import { locale, translate } from './locale.ts';
@@ -64,6 +66,7 @@
   // sends in flight (a reply, a block, the whole page), so a field created
   // during a send cannot resurrect a text the answer has just emptied.
   const drafts = createDraftStore();
+  let keptDraftVersion = $state(0);
   let parked = $state.raw<ParkedDraft>();
   let orphans = $state<OrphanDraft[]>([]);
   let focusKey = $state<string>();
@@ -579,7 +582,7 @@
     try { await retryComments(); } finally { if (generation === reviewGeneration) commentsRetrying = false; }
   }
 
-  async function reloadComments() {
+  async function reloadComments(afterApproval = false) {
     const client = commentsClient;
     if (!client || disposed) return;
     const generation = reviewGeneration;
@@ -590,6 +593,15 @@
     try {
       const rows = await client.list(awaited);
       if (awaited()) {
+        const known = new Map(comments.map(row => [row.id, row]));
+        if (afterApproval || rows.some(row => {
+          if (row.origin !== 'ai' && row.origin !== 'ai_approved') return false;
+          const before = known.get(row.id);
+          return before?.revision !== row.revision || before?.origin !== row.origin;
+        })) {
+          drafts.markKept();
+          keptDraftVersion++;
+        }
         comments = rows;
         commentsListed = true;
         commentsFailed = false;
@@ -626,6 +638,7 @@
     const t = get(translate);
     if (kind === 'edit' || kind === 'delete') {
       const { status, code } = cause instanceof CommentsRequestError ? cause : { status: 0, code: '' };
+      if (code === 'hidden_characters') return hiddenCharactersMessage[get(locale)];
       if (code === 'thread_closed') return t('Ce fil est fermé. Rouvrez-le d’abord.', 'This thread is closed. Reopen it first.');
       if (code === 'not_author') return t('Ce commentaire n’est pas le vôtre.', 'This comment is not yours.');
       if (status === 401) return t('Reconnectez-vous, puis réessayez.', 'Sign in again, then retry.');
@@ -752,6 +765,43 @@
   function reopenThread(threadId: string) {
     const client = commentsClient;
     return writeComment(() => client ? client.setClosed(threadId, false) : missingClient(), 'reopen');
+  }
+
+  setContext<() => ApproveComment | undefined>(approveCommentContext, () => canLifecycle ? approveComment : undefined);
+
+  async function approveComment(id: string, revision: string, body: string): Promise<'approved' | 'changed'> {
+    const client = commentsClient;
+    if (!client || !canLifecycle) throw new CommentsRequestError(403);
+    writing += 1;
+    try {
+      let saved: ReaderRow | undefined;
+      try {
+        saved = await client.approve(id, revision, body);
+      } catch (cause) {
+        const conflict = cause instanceof CommentsRequestError && cause.status === 409 && cause.code === 'conflict';
+        if (client === commentsClient) {
+          await reloadComments(conflict);
+          if (conflict && client === commentsClient && !commentsFailed) return 'changed';
+        }
+        throw cause;
+      }
+      const confirmed = saved?.approval?.sameText && sameCommentText(saved.body, body);
+      if (saved && confirmed && client === commentsClient && !disposed) {
+        lastListing++;
+        commentsAnswered();
+        comments = comments.map(row => row.id === id ? saved : row);
+        drafts.markKept();
+        keptDraftVersion++;
+      }
+      await reloadComments(!confirmed);
+      const current = comments.find(row => row.id === id);
+      if (confirmed || (client === commentsClient && !commentsFailed && current?.approval?.sameText && sameCommentText(current.body, body))) {
+        return 'approved';
+      }
+      throw new CommentsRequestError(503);
+    } finally {
+      writing -= 1;
+    }
   }
 
   function dismissAgentBanner() {
@@ -1064,7 +1114,7 @@
         {@const pageId = gate.artifactId ?? artifactId ?? ''}
         {@const version = gate.releaseId}
         <ReviewCapture bind:this={capture} frame={publishedFrame} origin={targetOrigin} source={layerSource}
-          {drafts} retries={retryDrafts} bind:parked bind:orphans bind:focusKey {writing}
+          {drafts} {keptDraftVersion} retries={retryDrafts} bind:parked bind:orphans bind:focusKey {writing}
           {comments} author={currentUser} canWrite={canWrite && reviewMode === 'review'} {pageId} post={createComment} {panelOpen} bind:activeId
           {closePanel} {rememberPin} {startLegacyCapture} {pageOnly} onReady={() => { selectionFailed = false; agentPresence.noteHandshake(); }}>
           {#snippet children(source,overlay)}

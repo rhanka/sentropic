@@ -83,7 +83,9 @@ for (const [lang, theme] of [['en', 'light'], ['fr', 'dark']] as const) {
     assert.ok(await bottom() > edge);
     const cue = () => tree.evaluate(el => getComputedStyle(el, '::after').opacity);
     assert.equal(await cue(), '1');
-    await swipe(page, { x: 165, y: edge - 32 }, { y: -320 });
+    // The browser keeps the first pixels of a touch for itself: one gesture can rest just before the end of the list.
+    const left = () => tree.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop);
+    for (let gesture = 0; gesture < 3 && await left() >= 1; gesture++) await swipe(page, { x: 165, y: edge - 32 }, { y: -320 });
     assert.ok(await tree.evaluate(el => el.scrollTop > 0));
     t.diagnostic(`Last row bottom ${await bottom()}px, panel top ${edge}px`);
     assert.ok(await bottom() <= edge);
