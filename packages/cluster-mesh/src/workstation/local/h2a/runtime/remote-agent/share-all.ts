@@ -44,6 +44,9 @@ export async function readCompleteInventory(read: RemoteNativeInventoryReader, e
   }
 }
 
+type Refusal = { readonly ok: false; readonly reason: string; readonly message: string };
+const refused = (reason: string, message: string): Refusal => ({ ok: false, reason, message });
+
 /** Evidence of the one conversation a terminal shows, and the tool that wrote it. */
 export interface ConversationProof {
   readonly tool: Cli;
@@ -184,27 +187,28 @@ export async function listSessions(input: SearchOptions & {
     bySid.set(sid, [...bySid.get(sid) ?? [], row]);
   }
   const leftOut: string[] = [];
-  const kept: Candidate[] = [];
+  const candidates: Candidate[] = [];
   for (const [sid, rows] of bySid) {
     const owner = rows.find(row => row.status === "running");
     if (!owner) continue;
+    const entry = input.shares.entries.find(share => share.sid === sid);
     const presences = [...presencesOf(owner.id, input.presences)].sort((a, b) => b.heartbeatAt < a.heartbeatAt ? -1 : 1);
     const name = printableName(presences[0]?.name) ?? printableName(owner.id) ?? sid;
     const folder = printableName(presences[0]?.workspace?.label);
     const aliases = [...presences.map(item => presenceCatalogueSid(item.sessionId)),
-      ...input.shares.entries.find(entry => entry.sid === sid)?.priorSids ?? []];
+      ...entry?.priorSids ?? []];
     const reason = isSidExcluded(input.exclusions, sid, aliases) ? "excluded"
       : input.shares.withdrawnSids?.includes(sid) ? "stopped one by one"
         : rows.length > 1 ? "same identifier on several terminals"
           : !owner.generation || !owner.incarnation ? "no verified terminal" : undefined;
     if (reason) leftOut.push(`${name} (${reason})`);
-    else kept.push({ owner, sid, tool: sessionTool(owner, input.presences), name, label: folder ? `${name} (${folder})` : name,
+    else candidates.push({ owner, sid, tool: sessionTool(owner, input.presences), name, label: folder ? `${name} (${folder})` : name,
       aliases, reservation: reserveShareRevision() });
   }
   const toShare: ListedSession[] = [];
   const alreadyShared: ListedSession[] = [];
-  for (let offset = 0; offset < kept.length; offset += 8) {
-    for (const { item, already } of await Promise.all(kept.slice(offset, offset + 8).map(session => listed(session, input)))) {
+  for (let offset = 0; offset < candidates.length; offset += 8) {
+    for (const { item, already } of await Promise.all(candidates.slice(offset, offset + 8).map(session => listed(session, input)))) {
       (already ? alreadyShared : toShare).push(item);
     }
   }
@@ -219,7 +223,6 @@ export interface ShareAllOptions {
   readonly findConversation?: FindClaude;
   readonly readNativeInventory?: RemoteNativeInventoryReader;
 }
-type Refusal = { readonly ok: false; readonly reason: string; readonly message: string };
 export type ShareAllResult = { readonly ok: true; readonly message: string } | Refusal;
 
 const INCOMPLETE = "The list of sessions could not be read completely. Nothing was shared. The workstation may be busy: run the command again.";
@@ -227,7 +230,6 @@ const STOPPED = "Remote was stopped, blocked or restarted while you were reading
 const CHANGED = "The share list changed while you were reading. Nothing was shared. Run the command again.";
 
 type Sleep = (ms: number) => Promise<void>;
-const refused = (reason: string, message: string): Refusal => ({ ok: false, reason, message });
 const lines = (...parts: readonly (string | false)[]): string => parts.filter(Boolean).join("\n");
 const omitted = (names: readonly string[]) => names.length > 0 && `Left out: ${names.join(", ")}`;
 const readInventory = (options: ShareAllOptions, sleep?: Sleep) =>
