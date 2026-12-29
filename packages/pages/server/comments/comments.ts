@@ -461,7 +461,7 @@ export function openPagesComments<Actor>(
       if (first?.kind !== 'comment-revision') return null;
       const state = await module.services.read({ scope,
         selection: { kind: 'lifecycle-events', objectKind: 'thread', objectId: first.threadId } });
-      return { author: first.provenance.registration.principal, threadId: first.threadId,
+      return { author: first.provenance.registration.principal, threadId: first.threadId, attribution: first.provenance.attribution,
         closed: !!state && 'action' in state && state.action === 'archive' };
     }));
     // Genesis attribution and the words of the revision named by expectedHash,
@@ -472,6 +472,7 @@ export function openPagesComments<Actor>(
         let cursor: string | null = null;
         let first: unknown = null;
         let expectedText: string | null = null;
+        let expectedAttribution: unknown = null;
         const seen = new Set<string>();
         for (;;) {
           const chainPage = await module.services.read({ scope, selection, page: { limit: 100, cursor } });
@@ -479,14 +480,14 @@ export function openPagesComments<Actor>(
           for (const record of chainPage.records) {
             if (record.kind !== 'comment-revision') continue;
             first ??= record.provenance.attribution;
-            if (record.hash === expectedHash) expectedText = record.body.text;
+            if (record.hash === expectedHash) { expectedText = record.body.text; expectedAttribution = record.provenance.attribution; }
           }
           const next = (chainPage as { nextCursor?: unknown }).nextCursor;
           if (expectedText !== null || typeof next !== 'string' || !next || seen.has(next)) break;
           seen.add(next);
           cursor = next;
         }
-        return { first, expectedText };
+        return { first, expectedText, expectedAttribution };
       }));
     return { withGrant, head, pinReader, storedComment, approvalBasis };
   }
@@ -619,12 +620,16 @@ export function openPagesComments<Actor>(
             // stays unchanged), then rewrite only the attribution. A forged
             // approved attribution still fails validation above with 400.
             await validateD1Creation('comment', envelope.content, page, undefined, pinReader);
-            const basis = await approvalBasis(commentId, envelope.expected.revisionHash);
-            if (!basis) return Response.json({ code: 'denied' }, { status: 403 });
-            if (originOf(basis.first) === 'ai' && basis.expectedText !== null) {
+            if (originOf(stored.attribution) === 'ai') {
+              const basis = await approvalBasis(commentId, envelope.expected.revisionHash);
+              if (!basis) return Response.json({ code: 'denied' }, { status: 403 });
+              if (basis.expectedText === null) return Response.json({ code: 'conflict' }, { status: 409 });
               const text = envelope.content.body.text as string;
               if (hasHiddenChars(text)) return invalid();
-              envelope.content.provenance.attribution = text === basis.expectedText
+              const sameText = text === basis.expectedText &&
+                (originOf(basis.expectedAttribution) === 'ai' ||
+                  isDeepStrictEqual(basis.expectedAttribution, AI_APPROVED_SAME_TEXT_ATTRIBUTION));
+              envelope.content.provenance.attribution = sameText
                 ? AI_APPROVED_SAME_TEXT_ATTRIBUTION : AI_APPROVED_NEW_TEXT_ATTRIBUTION;
               bytes = Buffer.from(JSON.stringify(envelope), 'utf8');
               dropLength = true;

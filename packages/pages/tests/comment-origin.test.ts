@@ -1,15 +1,16 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { AUTHENTICATED_HUMAN_ATTRIBUTION } from '@sentropic/comments';
-import { AGENT_ATTRIBUTION } from '../server/comments/comments.ts';
 import { AI_APPROVED_NEW_TEXT_ATTRIBUTION, AI_APPROVED_SAME_TEXT_ATTRIBUTION, AI_ATTRIBUTION,
   PAGE_ATTRIBUTION, approvalOf, originOf } from '../core/src/review/origin.ts';
 
 const at = '2026-12-29T10:00:00.000Z';
 
-test('the core constants are the stored server constants', () => {
+test('the core constants spell the stored values', () => {
   assert.deepEqual(PAGE_ATTRIBUTION, AUTHENTICATED_HUMAN_ATTRIBUTION);
-  assert.deepEqual(AI_ATTRIBUTION, AGENT_ATTRIBUTION);
+  assert.deepEqual(AI_ATTRIBUTION, { variant: 'ai', assertionClass: 'self-declared', evidence: 'mcp-access-token' });
+  assert.deepEqual(AI_APPROVED_SAME_TEXT_ATTRIBUTION, { variant: 'ai', assertionClass: 'human-approved', evidence: 'site-session-same-text' });
+  assert.deepEqual(AI_APPROVED_NEW_TEXT_ATTRIBUTION, { variant: 'ai', assertionClass: 'human-approved', evidence: 'site-session-new-text' });
 });
 
 test('each stored attribution gives its origin and approval', () => {
