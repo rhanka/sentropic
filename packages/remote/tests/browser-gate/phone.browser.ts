@@ -958,6 +958,7 @@ test('should keep one line per session while exposing all details on a phone and
     })();
     return seen;
   });
+  t.after(() => frames.evaluate((seen) => { seen.over = true; }).catch(() => {}));
   for (const width of [360, 768]) {
     await page.setViewportSize({ width, height: 900 });
     if (width === 768) await column.getByRole('dialog').waitFor({ state: 'detached' });
