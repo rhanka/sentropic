@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { formatRateLimitedRetry } from '../src/errors.js';
+import { createFrenchAuthUiLabels } from '../src/labels.js';
 import { createDefaultFetchTransport } from '../src/transport-fetch.js';
 import { assertAuthUiTransport } from '../src/index.js';
 
@@ -99,6 +101,37 @@ describe('default fetch transport', () => {
     fetchMock.mockResolvedValue(makeResponse({ error: { code: 'credential_not_found' } }, { status: 401 }));
     const codeOnly = await transport.verifyEmailCode({ email: 'u@example.com', code: '000000' });
     expect(codeOnly.ok ? null : codeOnly.error.message).toBe('credential_not_found');
+  });
+
+  it('maps a 429 to a typed rate_limited error carrying the wait', async () => {
+    fetchMock.mockResolvedValue(new Response(JSON.stringify({
+      error: { code: 'rate_limited', message: 'Too many registration attempts. Try again later.', retryAfterSeconds: 1800 },
+    }), { status: 429, headers: { 'Content-Type': 'application/json', 'Retry-After': '1800' } }));
+    const transport = createDefaultFetchTransport({ baseUrl: '/api/v1/auth', fetch: fetchMock });
+
+    const result = await transport.verifyPasskeyRegistration({
+      email: 'u@example.com', verificationToken: 'token', userId: 'user-1',
+      credential: {} as never, deviceName: 'Laptop',
+    } as never);
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error.code).toBe('rate_limited');
+      expect(result.error.retryAfterSeconds).toBe(1800);
+      expect(result.error.retryable).toBe(true);
+    }
+
+    fetchMock.mockResolvedValue(makeResponse(
+      { error: { code: 'rate_limited', retryAfterSeconds: 3661 } }, { status: 429 },
+    ));
+    const fromBody = await transport.createPasskeyRegistrationOptions({ email: 'u@example.com' });
+    expect(fromBody.ok ? null : fromBody.error.retryAfterSeconds).toBe(3661);
+  });
+
+  it('formats the localized retry wait in whole minutes', () => {
+    const label = createFrenchAuthUiLabels().registerErrorRateLimited;
+    expect(formatRateLimitedRetry(label, 1800)).toBe("Trop d'essais. Réessayez dans environ 30 minutes.");
+    expect(formatRateLimitedRetry(label, 61)).toContain('2 minutes');
+    expect(formatRateLimitedRetry(label, undefined)).toContain('1 minutes');
   });
 
   it('triggers onUnauthorized when an authenticated request gets 401', async () => {
