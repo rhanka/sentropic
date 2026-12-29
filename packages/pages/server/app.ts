@@ -13,16 +13,16 @@ import type { PageMetadata, SiteActor } from './ports.ts';
 import { isReaderScript } from './reader-agent-payload.ts';
 import { createReaderGrant } from './reader-grant.ts';
 import { createBodyAdmission } from './body-admission.ts';
-import { consentKey, createRawRouter, createSiteRouter, drainBody, errorFor, permissionsPolicy, publishBodyLimit, rawCsp, RequestError } from './router.ts';
+import { consentKey, createRawRouter, createSiteRouter, drainBody, errorFor, permissionsPolicy, publishBodyLimit, rawCsp, RequestError, whileConnected } from './router.ts';
 import { createPagesArtifacts, policyRevision } from './v1/artifacts.ts';
 import { createArtifactCommentsAuthority } from './v1/comments-authority.ts';
 import { constructPages, createPagesDrain, type OnClose, type PagesLifecycle } from './handler.ts';
 import type { PagesOptions } from './options.ts';
 import { createPagesMcpAuth } from './v1/mcp-auth.ts';
 import { createPagesModeration } from './v1/moderation.ts';
-import { createPagesReader, revokeReaderSession } from './v1/reader.ts';
+import { createPagesReader, revokeReaderSession, type SignGet } from './v1/reader.ts';
 import { createPagesSharing } from './v1/sharing.ts';
-import { DownloadError, pipeBody, StreamedResponse } from './stream.ts';
+import { createDownloadPlaces, DownloadError, pipeBody, StreamedResponse } from './stream.ts';
 
 export { parsePagesOptions, type PagesOptions } from './options.ts';
 
@@ -160,13 +160,17 @@ function buildService(options: PagesOptions, { assets, s3Fetch = fetch, log = co
     }
   }
   const { siteRoute, rawRoute, artifacts, probe } = adapters();
+  // The host relay admits 64 requests at the present door; nothing limits the door of nginx, and the database pool
+  // has 8 connections. So 64 requests at once, 32 for one page; the others wait up to 10 s.
+  const takeTurn = createDownloadPlaces({ max: 64, perAccount: 32 });
   const requireImport = async () => artifacts?.ready().catch(() => { throw new RequestError(503, 'storage_unavailable'); });
 
-  async function handle(req: IncomingMessage, res: ServerResponse, stopped: boolean) {
+  /** `signGet` is given at the door of nginx only, which serves the content hosts alone: the site is unknown there. */
+  async function handle(req: IncomingMessage, res: ServerResponse, stopped: boolean, signGet?: SignGet) {
     const arrived = performance.now();
     const host = req.headersDistinct.host?.length === 1 ? req.headers.host : undefined;
     const rawId = host && shell.artifactId(host);
-    const isSite = host === siteHost;
+    const isSite = !signGet && host === siteHost;
     const target = req.url ?? '';
     const path = target.split('?', 1)[0];
     const readerScript = isReaderScript(req.method, path);
@@ -190,12 +194,17 @@ function buildService(options: PagesOptions, { assets, s3Fetch = fetch, log = co
 
     let result: Response;
     let failure: unknown;
+    let turn: Awaited<ReturnType<typeof takeTurn>>;
     try {
       if ((!rawId && !isSite) || !target.startsWith('/') || target.startsWith('//') || /[\\#\u0000-\u0020\u007f]/u.test(target)) {
         result = Response.json({ code: 'not_found' }, { status: 404 });
       } else if (rawId) {
+        if (signGet) {
+          turn = await whileConnected({ req }, (signal) => takeTurn(rawId, signal));
+          if (!turn) throw new RequestError(503, 'too_many_requests', { retryAfter: 5 });
+        }
         if (!readerScript) await requireImport();
-        result = await rawRoute({ req, target, path, origin: shell.rawOrigin(rawId) }, rawId);
+        result = await rawRoute({ req, target, path, origin: shell.rawOrigin(rawId), signGet }, rawId);
       } else {
         const logout = path === '/auth/logout' && req.method === 'POST';
         const answer = async (signal?: AbortSignal) => {
@@ -209,6 +218,8 @@ function buildService(options: PagesOptions, { assets, s3Fetch = fetch, log = co
     } catch (error) {
       failure = error;
       result = errorFor(error);
+    } finally {
+      turn?.release();
     }
     // Every publish refusal (origin, session, directory, quota, storage) is decided
     // before the body is read. A 413 is about the body itself and still cuts it.
@@ -217,19 +228,21 @@ function buildService(options: PagesOptions, { assets, s3Fetch = fetch, log = co
     if (publishLimit !== undefined && result.status !== 413) await drainBody(req, publishLimit);
     // Only log a fixed origin label and status. URLs, headers and upstream error strings may contain credentials.
     if (result.status >= 500) log(failureLine(failure, `Pages ${rawId ? 'raw' : 'site'} request failed (${result.status})`));
+    // nginx copies this header of a yes to the visitor before it follows the address, and cannot remove it.
+    if (result.headers.has('X-Accel-Redirect')) res.removeHeader('Cache-Control');
     await send(req, res, result);
   }
 
   const { track, stop, closing, close } = createPagesDrain(admission.stop, shutdown);
 
-  function handler(req: IncomingMessage, res: ServerResponse) {
+  const door = (signGet?: SignGet) => (req: IncomingMessage, res: ServerResponse) => {
     const stopped = closing();
-    const work = handle(req, res, stopped).catch((error) => {
+    const work = handle(req, res, stopped, signGet).catch((error) => {
       log(failureLine(error, 'Pages response failed'));
       res.destroy();
     });
     return stopped ? work : track(work);
-  }
+  };
 
   async function ready() {
     if (closing()) return false;
@@ -241,7 +254,7 @@ function buildService(options: PagesOptions, { assets, s3Fetch = fetch, log = co
     }
   }
 
-  return { handler, ready, stop, stopAdmission: admission.stop, close };
+  return { handler: door(), files: artifacts && door(artifacts.signGet), ready, stop, stopAdmission: admission.stop, close };
 }
 
 export type PagesService = ReturnType<typeof createPagesService>;
