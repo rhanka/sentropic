@@ -20,8 +20,12 @@ export function releaseBudget(profile: EffectiveArtifactProfile): { filesMax: nu
   };
 }
 
-function requireInput(condition: unknown): asserts condition {
-  if (!condition) throw new ArtifactProfileInputError();
+/** Input refusal naming the field and the rule only; values are never echoed. */
+function failInput(field: string, reason: string): never {
+  throw new ArtifactProfileInputError(false, false, { field, reason });
+}
+function requireField(condition: unknown, field: string, reason: string): asserts condition {
+  if (!condition) failInput(field, reason);
 }
 
 /** The generated schema vocabulary, evaluated without a platform dependency. */
@@ -68,6 +72,55 @@ export function matchesSchema(value: unknown, schema: ArtifactSchema): boolean {
   return true;
 }
 
+const shownField = (key: string): string => /^[^\s]{1,64}$/.test(key) ? key : 'arguments';
+
+/** The rule a value broke, in fixed words drawn from the schema; the value itself is never included. */
+function ruleReason(value: unknown, schema: ArtifactSchema): string {
+  const types = Array.isArray(schema.type) ? schema.type : typeof schema.type === 'string' ? [schema.type] : [];
+  const typeOk = types.length === 0 || types.some((entry) =>
+    entry === 'string' ? typeof value === 'string' : entry === 'number' ? typeof value === 'number' && Number.isFinite(value)
+    : entry === 'integer' ? typeof value === 'number' && Number.isSafeInteger(value) : entry === 'boolean' ? typeof value === 'boolean'
+    : entry === 'null' ? value === null : entry === 'array' ? Array.isArray(value) : entry === 'object' ? isRecord(value) : true);
+  if (!typeOk) return `must be of type ${types.join(' or ')}`;
+  if (Array.isArray(schema.enum) && !schema.enum.includes(value)) return 'must be one of the allowed values';
+  if (typeof value === 'number' && typeof schema.minimum === 'number' && value < schema.minimum) return 'is below the minimum';
+  if (typeof value === 'number' && typeof schema.maximum === 'number' && value > schema.maximum) return 'is above the maximum';
+  if (typeof value === 'string' && typeof schema.minLength === 'number' && value.length < schema.minLength) return 'is too short';
+  if (typeof value === 'string' && typeof schema.maxLength === 'number' && value.length > schema.maxLength) return 'is too long';
+  if (typeof value === 'string' && typeof schema.pattern === 'string' && !new RegExp(schema.pattern).test(value)) return 'has an invalid format';
+  if (Array.isArray(value)) {
+    if (typeof schema.minItems === 'number' && value.length < schema.minItems) return 'has too few items';
+    if (typeof schema.maxItems === 'number' && value.length > schema.maxItems) return 'has too many items';
+    if (schema.items && value.some((entry) => !matchesSchema(entry, schema.items as ArtifactSchema))) {
+      return Array.isArray((schema.items as ArtifactSchema).oneOf)
+        ? 'each item must match exactly one allowed form' : 'each item must match the required shape';
+    }
+  }
+  if (isRecord(value) && Array.isArray(schema.required) && schema.required.some((key) => !Object.hasOwn(value, key))) return 'must contain the required properties';
+  if (isRecord(value) && schema.additionalProperties === false && Object.keys(value).some((key) => !Object.hasOwn(schema.properties ?? {}, key))) return 'must not contain unallowed properties';
+  if (Array.isArray(schema.oneOf)) return 'must match exactly one allowed form';
+  if (Array.isArray(schema.anyOf)) return 'must match at least one allowed form';
+  return 'does not match the required shape';
+}
+
+/** The first violated top-level rule of a schema mismatch: a field name and a reason, never a value. */
+function schemaViolation(args: Record<string, unknown>, schema: ArtifactSchema): { field: string; reason: string } {
+  const required = Array.isArray(schema.required) ? schema.required : [];
+  const missing = required.find((key) => !Object.hasOwn(args, key));
+  if (missing !== undefined) return { field: shownField(missing), reason: 'is required' };
+  const properties = (schema.properties ?? {}) as Record<string, ArtifactSchema>;
+  if (schema.additionalProperties === false) {
+    const unknownKey = Object.keys(args).find((key) => !Object.hasOwn(properties, key));
+    if (unknownKey !== undefined) return { field: shownField(unknownKey), reason: 'is not an allowed property' };
+  }
+  for (const [key, propertySchema] of Object.entries(properties)) {
+    if (Object.hasOwn(args, key) && !matchesSchema(args[key], propertySchema)) return { field: key, reason: ruleReason(args[key], propertySchema) };
+  }
+  if (Array.isArray(schema.oneOf)) return { field: 'arguments', reason: 'must match exactly one allowed combination' };
+  if (Array.isArray(schema.anyOf)) return { field: 'arguments', reason: 'must match at least one allowed combination' };
+  return { field: 'arguments', reason: 'does not match the required shape' };
+}
+
 /** Whether a strict profile still waits for the caller's compare-and-swap value. */
 function lacksPrecondition(profile: EffectiveArtifactProfile, name: string, args: Record<string, unknown>): boolean {
   return profile.requireExpectedCurrentReleaseId === true &&
@@ -88,12 +141,19 @@ export function normalizeArguments(profile: EffectiveArtifactProfile, name: stri
   options?: { deferPrecondition: true }): Readonly<Record<string, JsonValue>> {
   const operation = name.slice('artifacts_'.length);
   const isBundle = operation === 'publish_bundle' || operation === 'publish_bundle_v2';
-  const args = copyJson(input, operation === 'publish' || isBundle ? 'arguments' : undefined);
+  let args: JsonValue;
+  try {
+    args = copyJson(input, operation === 'publish' || isBundle ? 'arguments' : undefined);
+  } catch { failInput('arguments', 'must be valid JSON arguments'); }
   if (isRecord(args) && lacksPrecondition(profile, name, args)) {
     if (!options?.deferPrecondition) requirePrecondition(profile, name, args);
     schema = { ...schema, required: (schema.required as string[]).filter(key => key !== 'expectedCurrentReleaseId') };
   }
-  requireInput(isRecord(args) && matchesSchema(args, schema));
+  if (!isRecord(args)) failInput('arguments', 'must be an object');
+  if (!matchesSchema(args, schema)) {
+    const violation = schemaViolation(args, schema);
+    failInput(violation.field, violation.reason);
+  }
   const { defaults, limits } = operationProfile(profile, operation);
   const normalized = { ...copyJson(defaults) as Record<string, JsonValue>, ...args } as Record<string, JsonValue>;
   if (['ensure', 'publish', 'commit_upload', 'publish_bundle', 'publish_bundle_v2',
@@ -101,28 +161,27 @@ export function normalizeArguments(profile: EffectiveArtifactProfile, name: stri
     'live_write', 'live_reset', 'live_control', 'live_invite', 'live_accept_invitation',
     'live_revoke_invitation'].includes(operation)) {
     const key = args.idempotencyKey;
-    requireInput(typeof key === 'string' && key.trim().length > 0 && key.length <= limits.idempotencyKeyMaxUnits);
-    requireInput(envelopeKey === undefined || envelopeKey === key);
-  } else requireInput(envelopeKey === undefined);
-  if (Object.hasOwn(args, 'artifactId')) requireInput(isArtifactId(args.artifactId));
-  if (operation === 'git_commit') requireInput(typeof args.message === 'string' &&
-    args.message.trim().length > 0 && args.message.length <= limits.gitMessageMaxUnits);
+    requireField(typeof key === 'string' && key.trim().length > 0 && key.length <= limits.idempotencyKeyMaxUnits, 'idempotencyKey', 'must be a non-blank string within the profile length limit');
+    requireField(envelopeKey === undefined || envelopeKey === key, 'idempotencyKey', 'must equal the envelope idempotency key');
+  } else requireField(envelopeKey === undefined, 'idempotencyKey', 'is not allowed for this tool');
+  if (Object.hasOwn(args, 'artifactId')) requireField(isArtifactId(args.artifactId), 'artifactId', 'must be an artifact id');
+  if (operation === 'git_commit') requireField(typeof args.message === 'string' && args.message.trim().length > 0 && args.message.length <= limits.gitMessageMaxUnits, 'message', 'must be a non-blank string within the profile length limit');
   if (operation === 'get_source' && args.paths !== undefined) {
     const paths = args.paths as string[];
-    requireInput(new Set(paths).size === paths.length && paths.every((path) =>
-      Buffer.byteLength(path, 'utf8') <= profile.rules.pathMaxBytes));
+    requireField(new Set(paths).size === paths.length && paths.every((path) => Buffer.byteLength(path, 'utf8') <= profile.rules.pathMaxBytes), 'paths', 'must be unique paths within the profile path limit');
   }
-  if (Object.hasOwn(args, 'releaseId')) requireInput(isArtifactId(args.releaseId));
-  if (Object.hasOwn(args, 'expectedCurrentReleaseId')) requireInput(args.expectedCurrentReleaseId === null || isArtifactId(args.expectedCurrentReleaseId));
+  if (Object.hasOwn(args, 'releaseId')) requireField(isArtifactId(args.releaseId), 'releaseId', 'must be an artifact id');
+  if (Object.hasOwn(args, 'expectedCurrentReleaseId')) requireField(args.expectedCurrentReleaseId === null || isArtifactId(args.expectedCurrentReleaseId), 'expectedCurrentReleaseId', 'must be an artifact id or null');
   if (operation === 'publish' || isBundle) {
     const hasFiles = Object.hasOwn(args, 'files');
     if (operation === 'publish') {
       const hasEdits = Object.hasOwn(args, 'edits');
       // Exactly one content source: a full file set, or small edits on the current release.
-      requireInput(hasFiles !== hasEdits);
-    } else {
+      if (!hasFiles && !hasEdits) failInput('files', 'send exactly one of files or edits');
+      if (hasFiles && hasEdits) failInput('edits', 'send exactly one of files or edits');
+    } else if (!hasFiles && !Object.hasOwn(args, 'assets')) {
       // A bundle needs at least one content source: inline files and/or assets.
-      requireInput(hasFiles || Object.hasOwn(args, 'assets'));
+      failInput('files', 'send at least one of files or assets');
     }
     if (hasFiles) {
       const paths = new Set<string>();
@@ -131,19 +190,19 @@ export function normalizeArguments(profile: EffectiveArtifactProfile, name: stri
       const inlineTotalBytesMax = operation === 'publish' ? limits.maxDecodedTotalBytes : releaseBudget(profile).inlineTotalBytesMax;
       normalized.files = (args.files as Record<string, JsonValue>[]).map((file) => {
         const path = file.path as string;
-        requireInput(!paths.has(path) && Buffer.byteLength(path, 'utf8') <= profile.rules.pathMaxBytes);
+        requireField(!paths.has(path) && Buffer.byteLength(path, 'utf8') <= profile.rules.pathMaxBytes, 'files', 'file paths must be unique and within the profile path limit');
         paths.add(path);
         // The schema accepted `bytes`, so the copy above already packed them.
         const size = contentSize(file);
         total += size;
-        requireInput(size <= inlineFileBytesMax && total <= inlineTotalBytesMax);
+        requireField(size <= inlineFileBytesMax && total <= inlineTotalBytesMax, 'files', 'files exceed the profile size limits');
         return { path, mimeType: file.mimeType,
           bytes: Object.hasOwn(file, 'text') ? utf8Bytes(file.text as string) as unknown as JsonValue : file.bytes };
       });
       if (isBundle && Object.hasOwn(args, 'assets')) {
         // Duplicate path refused across the files/assets union.
         for (const asset of args.assets as Record<string, JsonValue>[]) {
-          requireInput(!paths.has(asset.path as string));
+          requireField(!paths.has(asset.path as string), 'assets', 'asset paths must be unique across files and assets');
         }
       }
     }
@@ -152,60 +211,55 @@ export function normalizeArguments(profile: EffectiveArtifactProfile, name: stri
       if (hasFiles) for (const file of args.files as Record<string, JsonValue>[]) paths.add(file.path as string);
       normalized.assets = (args.assets as Record<string, JsonValue>[]).map((asset) => {
         const path = asset.path as string;
-        requireInput(!paths.has(path) && Buffer.byteLength(path, 'utf8') <= profile.rules.pathMaxBytes);
+        requireField(!paths.has(path) && Buffer.byteLength(path, 'utf8') <= profile.rules.pathMaxBytes, 'assets', 'asset paths must be unique and within the profile path limit');
         paths.add(path);
         if (Object.hasOwn(asset, 'uploadId')) {
-          requireInput(isArtifactId(asset.uploadId as string));
+          requireField(isArtifactId(asset.uploadId as string), 'assets', 'uploadId must be an artifact id');
           return { path, uploadId: asset.uploadId };
         }
         // LOT 2 v2 asset forms: copy from another artifact, or carry from a
         // release of this artifact. The MIME type is taken from the source
         // manifest at resolution time, never from the caller.
         if (Object.hasOwn(asset, 'sourceArtifactId')) {
-          requireInput(isArtifactId(asset.sourceArtifactId as string));
+          requireField(isArtifactId(asset.sourceArtifactId as string), 'assets', 'sourceArtifactId must be an artifact id');
           if (Object.hasOwn(asset, 'sourcePath')) {
-            requireInput(typeof asset.sourcePath === 'string' &&
-              Buffer.byteLength(asset.sourcePath, 'utf8') <= profile.rules.pathMaxBytes);
+            requireField(typeof asset.sourcePath === 'string' && Buffer.byteLength(asset.sourcePath, 'utf8') <= profile.rules.pathMaxBytes, 'assets', 'sourcePath must be within the profile path limit');
           }
           if (Object.hasOwn(asset, 'sourceReleaseId')) {
-            requireInput(isArtifactId(asset.sourceReleaseId as string));
+            requireField(isArtifactId(asset.sourceReleaseId as string), 'assets', 'sourceReleaseId must be an artifact id');
           }
           return { path, sourceArtifactId: asset.sourceArtifactId,
             ...(Object.hasOwn(asset, 'sourcePath') ? { sourcePath: asset.sourcePath } : {}),
             ...(Object.hasOwn(asset, 'sourceReleaseId') ? { sourceReleaseId: asset.sourceReleaseId } : {}) };
         }
         if (Object.hasOwn(asset, 'carryFromReleaseId')) {
-          requireInput(isArtifactId(asset.carryFromReleaseId as string));
+          requireField(isArtifactId(asset.carryFromReleaseId as string), 'assets', 'carryFromReleaseId must be an artifact id');
           if (Object.hasOwn(asset, 'sourcePath')) {
-            requireInput(typeof asset.sourcePath === 'string' &&
-              Buffer.byteLength(asset.sourcePath, 'utf8') <= profile.rules.pathMaxBytes);
+            requireField(typeof asset.sourcePath === 'string' && Buffer.byteLength(asset.sourcePath, 'utf8') <= profile.rules.pathMaxBytes, 'assets', 'sourcePath must be within the profile path limit');
           }
           return { path, carryFromReleaseId: asset.carryFromReleaseId,
             ...(Object.hasOwn(asset, 'sourcePath') ? { sourcePath: asset.sourcePath } : {}) };
         }
         const digest = asset.digest as string;
-        requireInput(/^sha256:[0-9a-f]{64}$/.test(digest) && Number.isSafeInteger(asset.size) && (asset.size as number) >= 1 &&
-          profile.rules.mimeTypes.includes(asset.mimeType as string));
+        requireField(/^sha256:[0-9a-f]{64}$/.test(digest) && Number.isSafeInteger(asset.size) && (asset.size as number) >= 1 && profile.rules.mimeTypes.includes(asset.mimeType as string), 'assets', 'must carry a sha256 digest, a positive size and an allowed MIME type');
         return { path, digest, size: asset.size, mimeType: asset.mimeType };
       });
     }
   }
   if (operation === 'create_upload') {
     // MIME must be inside the profile allowlist (itself within the server ceiling).
-    requireInput(profile.rules.mimeTypes.includes(args.mimeType as string));
+    requireField(profile.rules.mimeTypes.includes(args.mimeType as string), 'mimeType', 'must be allowed by the active profile');
     if (Object.hasOwn(args, 'maxSize')) {
-      requireInput(Number.isSafeInteger(args.maxSize) && (args.maxSize as number) >= 1 &&
-        (args.maxSize as number) <= releaseBudget(profile).fileBytesMax);
+      requireField(Number.isSafeInteger(args.maxSize) && (args.maxSize as number) >= 1 && (args.maxSize as number) <= releaseBudget(profile).fileBytesMax, 'maxSize', 'must be a positive integer within the profile file limit');
     }
   }
   if (operation === 'commit_upload') {
     const path = args.path as string;
-    requireInput(Buffer.byteLength(path, 'utf8') <= profile.rules.pathMaxBytes);
-    requireInput(profile.rules.mimeTypes.includes(args.mimeType as string));
-    requireInput(/^sha256:[0-9a-f]{64}$/.test(args.digest as string));
-    requireInput(Number.isSafeInteger(args.size) && (args.size as number) >= 1 &&
-      (args.size as number) <= releaseBudget(profile).fileBytesMax);
-    requireInput(isArtifactId(args.uploadId as string));
+    requireField(Buffer.byteLength(path, 'utf8') <= profile.rules.pathMaxBytes, 'path', 'must be within the profile path limit');
+    requireField(profile.rules.mimeTypes.includes(args.mimeType as string), 'mimeType', 'must be allowed by the active profile');
+    requireField(/^sha256:[0-9a-f]{64}$/.test(args.digest as string), 'digest', 'must be a sha256:<hex> digest');
+    requireField(Number.isSafeInteger(args.size) && (args.size as number) >= 1 && (args.size as number) <= releaseBudget(profile).fileBytesMax, 'size', 'must be a positive integer within the profile file limit');
+    requireField(isArtifactId(args.uploadId as string), 'uploadId', 'must be an artifact id');
   }
   return freezeDeep(normalized);
 }
