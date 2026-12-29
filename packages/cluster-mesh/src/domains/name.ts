@@ -35,7 +35,7 @@ export const newDomainLabel = (): string =>
 export const isDomainLabel = (value: string): boolean => LABEL.test(value);
 
 export interface DomainLine {
-  /** `instead`: for a bare domain of three parts or more, where the provider refuses the CNAME. */
+  /** `instead`: for a bare domain of three parts or more, where the provider refuses the CNAME. Never for `www.`. */
   readonly use: 'required' | 'instead';
   readonly name: string;
   readonly type: 'CNAME' | 'A' | 'TXT';
@@ -62,5 +62,7 @@ export const domainLines = (input: DomainLinesInput): readonly DomainLine[] => {
     { use, name, type: 'A', value: input.address },
     { use, name: `${input.proofPrefix}.${name}`, type: 'TXT', value: label },
   ];
-  return bare ? lines : [{ use: 'required', name, type: 'CNAME', value: `${label}.${input.entryHost}` }, ...lines];
+  if (bare) return lines;
+  const alias: DomainLine = { use: 'required', name, type: 'CNAME', value: `${label}.${input.entryHost}` };
+  return name.startsWith('www.') ? [alias] : [alias, ...lines];
 };

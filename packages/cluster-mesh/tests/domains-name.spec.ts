@@ -36,8 +36,9 @@ describe('domain names', () => {
       { use, name, type: 'A', value: '192.0.2.1' }, { use, name: `_proof.${name}`, type: 'TXT', value: 'd-x' },
     ];
     expect(domainLines({ ...input, name: 'example.test' })).toEqual(other('required', 'example.test'));
-    expect(domainLines({ ...input, name: 'www.example.test' })).toEqual([
-      { use: 'required', name: 'www.example.test', type: 'CNAME', value: 'd-x.pages.test' }, ...other('instead', 'www.example.test'),
-    ]);
+    const alias = (name: string) => ({ use: 'required', name, type: 'CNAME', value: 'd-x.pages.test' });
+    expect(domainLines({ ...input, name: 'docs.example.test' })).toEqual([alias('docs.example.test'), ...other('instead', 'docs.example.test')]);
+    expect(domainLines({ ...input, name: 'www.example.test' })).toEqual([alias('www.example.test')]);
+    expect(domainLines({ ...input, name: 'www.test' })).toEqual(other('required', 'www.test'));
   });
 });
