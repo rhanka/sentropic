@@ -4,6 +4,7 @@ import type { FinalizeTxClient } from '@sentropic/artifacts/server/commit-contra
 import { pageIdPattern } from '../../shell/svelte/host.ts';
 import type { SiteActor } from '../ports.ts';
 import { RequestError } from '../router.ts';
+import { createDownloadPlaces } from '../stream.ts';
 import { applyPublicPagesMigration } from './migrations/public-pages.ts';
 import { auditAccess, finalizeClient, principalOf, transaction, type PagesSharingOptions } from './sharing.ts';
 
@@ -40,9 +41,15 @@ export function createPublicPages({ pool, storageScopeId, site, base, readOnly, 
   };
   void migrated().catch(() => log('Pages public pages migration failed'));
 
+  // Visitors ask in turn, with 3 of the 8 connections of the pool. A turn that does not come in 2 s, the wait
+  // of the pool itself, is an error of the database: not public.
+  const takeTurn = createDownloadPlaces({ max: 3, perAccount: 3, waitMs: 2000 });
+
   /** What everyone may open now. Asked again at each request; undefined: not public. */
   async function publicPage(artifactId: string): Promise<PublicPage | undefined> {
     if (!pageIdPattern.test(artifactId)) return;
+    const turn = await takeTurn(artifactId);
+    if (!turn) return;
     try {
       const { rows } = await pool.query<PublicPage>(`SELECT v.artifact_id AS "artifactId", r.id AS "releaseId",
           a.owner_id AS "ownerId", v.visibility
@@ -56,6 +63,8 @@ export function createPublicPages({ pool, storageScopeId, site, base, readOnly, 
       return rows[0];
     } catch {
       return;
+    } finally {
+      turn.release();
     }
   }
 

@@ -40,6 +40,26 @@ test('without its table or its database, no page is public and a change fails, t
   assert.equal(pages.publicUrl(id, 'public'), `${site}/p/${id}`);
 });
 
+test('visitors ask the database in turn, and every request reads the present state', async () => {
+  let [asked, active, peak, open] = [0, 0, 0, true];
+  const query = async (_sql: string, [artifactId]: string[]) => {
+    const last = (asked += 1) % 10 === 0;
+    peak = Math.max(peak, active += 1);
+    await new Promise(setImmediate);
+    active -= 1;
+    if (last) throw new Error('database lost');
+    return { rows: open ? [{ artifactId }] : [] };
+  };
+  const pages = createPublicPages({ ...settings, readOnly: true, pool: { query } as never, log: assert.fail });
+  const ids = Array.from({ length: 40 }, () => randomUUID());
+  const found = await Promise.all(ids.map((id) => pages.publicPage(id)));
+  assert.deepEqual([asked, peak, found.filter(Boolean).length], [40, 3, 36]);
+  assert.ok(found.every((page, i) => !page || page.artifactId === ids[i]));
+  open = false;
+  assert.equal(await pages.publicPage(ids[0]), undefined);
+  assert.equal(asked, 41, 'nothing is kept between two requests');
+});
+
 async function fixture(t: TestContext, database: string) {
   const { call, sign, db, idp } = await startReaderStack(t, database);
   const cookie = await sign('owner');
