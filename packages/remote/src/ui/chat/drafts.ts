@@ -1,4 +1,6 @@
 import type { CatalogueRow } from '../../catalogue/read-model.ts';
+import { readable } from '../catalogue/naming.ts';
+import type { SessionRow } from '../catalogue/naming.ts';
 import { openable } from '../catalogue/rows.ts';
 
 /** A text that left, or that waits for control: until its end is known the field holds it alone, and nobody changes it. */
@@ -15,8 +17,8 @@ export interface Sent {
 /** What a person wrote in a field and has not sent, or what left it without an answer. */
 export interface Draft { text: string; sent?: Sent; /** The person took back a text that may have arrived: it is said until a text arrives. */ unsure?: boolean }
 export interface Drafts { readonly conversation: Draft; readonly terminal: Draft }
-/** The session of these texts: its last row, and the one that named it when it was opened, as in the list. */
-interface Kept extends Drafts { readonly nodeId: string; row: CatalogueRow; readonly named: CatalogueRow }
+/** The session of these texts: its last row, and the last one that gave it a title. */
+interface Kept extends Drafts { readonly nodeId: string; row: SessionRow; named: SessionRow }
 
 /**
  * `lose` receives a text whose session closed: it is for no other one, and it stays with the person.
@@ -26,12 +28,16 @@ interface Kept extends Drafts { readonly nodeId: string; row: CatalogueRow; read
 export function draftBook(lose: (text: string, from: Kept) => void = () => {}) {
   const kept = new Map<string, Kept>();
   const runOf = ({ generation, incarnation, shareRevision }: CatalogueRow) => JSON.stringify([generation, incarnation, shareRevision]);
+  const follow = (one: Kept, row: SessionRow) => {
+    one.row = row;
+    if (readable(row.name, row.sid) || readable(row.summary?.name, row.sid)) one.named = row;
+  };
   const key = (nodeId: string, sid: string) => JSON.stringify([nodeId, sid]);
   return {
     of(nodeId: string, row: CatalogueRow): Drafts {
       const found = kept.get(key(nodeId, row.sid));
       // The same session can come back with another run or another share: this text was not for it.
-      if (found && runOf(found.row) === runOf(row)) return found;
+      if (found && runOf(found.row) === runOf(row)) { follow(found, row); return found; }
       if (found?.conversation.text) lose(found.conversation.text, found);
       const fresh = { nodeId, row, named: row, conversation: { text: '' }, terminal: { text: '' } };
       kept.set(key(nodeId, row.sid), fresh);
@@ -51,7 +57,7 @@ export function draftBook(lose: (text: string, from: Kept) => void = () => {}) {
     prune(nodeId: string, find: (sid: string) => CatalogueRow | undefined, whole: boolean) {
       for (const one of [...kept.values()].filter((entry) => entry.nodeId === nodeId)) {
         const row = find(one.row.sid);
-        if (row && openable(row) && runOf(row) === runOf(one.row)) one.row = row;
+        if (row && openable(row) && runOf(row) === runOf(one.row)) follow(one, row);
         else if (row || whole) this.forget(nodeId, one.row.sid);
       }
     },

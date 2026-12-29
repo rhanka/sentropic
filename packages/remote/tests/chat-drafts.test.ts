@@ -209,9 +209,10 @@ test('a session that is not open and leaves the list for good gives its text bac
     openConversation(f.root, 'Menu review').click();
     f.write('for the menu');
     f.open(other);
-    change(4, [{ ...work, name: undefined }]);
-    change(5, [], [work.sid]);
-    assert.deepEqual(said(f.root), ['Text written for “Menu review”']);
+    change(4, [{ ...titled, summary: { name: 'Menu audit' } } as typeof work]);
+    change(5, [{ ...work, name: undefined }]);
+    change(6, [], [work.sid]);
+    assert.deepEqual(said(f.root), ['Text written for “Menu audit”'], 'the last title that it had');
   });
 });
 
