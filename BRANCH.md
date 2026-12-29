@@ -18,12 +18,17 @@
   - [x] `packages/pages/shell/svelte/src/App.svelte`
   - [x] `packages/pages/shell/svelte/src/FoldingHeader.svelte`
   - [x] `packages/pages/shell/svelte/src/Reader.svelte`
+  - [x] `packages/pages/shell/svelte/src/main.ts`
+  - [x] `packages/pages/shell/svelte/src/locale.ts`
   - [x] `packages/pages/shell/svelte/src/reader-header.ts`
   - [x] `packages/pages/shell/svelte/src/reader-navigation.ts`
   - [x] `packages/pages/shell/svelte/src/style.css`
   - [x] `packages/pages/tests/reader-header.test.ts`
   - [x] `packages/pages/tests/artifact-frame.test.ts`
   - [x] `packages/pages/tests/head-prefix.test.ts`
+  - [x] `packages/pages/tests/reader-agent.test.ts`
+  - [x] `packages/pages/tests/fixtures/counting-store.ts`
+  - [x] `packages/pages/tests/fixtures/v0/server-http.ts`
   - [x] `packages/site-header/src/BarControl.svelte`
   - [x] `packages/site-header/src/SharedHeader.svelte.d.ts`
   - [x] `packages/remote/tests/header-ui.test.ts`
@@ -52,5 +57,6 @@
 ## Plan / Todo (lot-based)
 - [x] Serve an account and artifact preference key and insert the page shortcut and touch script.
 - [x] Bind page requests and host state messages to the published frame.
+- [x] Add optional pressed state and tooltip to shared bar controls and keep the shell readable without storage.
 - [ ] Add the Pages pin, focus handling, temporary display and feedback.
 - [ ] Extend reader-header, head-prefix, artifact-frame and Remote header-ui coverage.

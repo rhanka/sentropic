@@ -1,7 +1,7 @@
 <script lang="ts">
   import { ChevronDown } from '@lucide/svelte';
   import { tick } from 'svelte';
-  import { Menu, MenuPopover } from '@sentropic/design-system-svelte';
+  import { Menu, MenuPopover, Tooltip } from '@sentropic/design-system-svelte';
   import type { HeaderService } from './SharedHeader.svelte.js';
 
   let { service, mutedSun, accountName, accountEmail }: {
@@ -69,18 +69,20 @@
   if (!service.panelId && open && event.key === 'Escape') close();
 }} />
 
-<span class="bar-control">
+{#snippet button()}
   <button type="button" bind:this={trigger} class="site-control"
     class:wide={!!service.count || !!service.text} class:language={!!service.text}
-    title={service.label} aria-label={service.accessibleName ?? service.label}
+    title={service.tooltip ? undefined : service.label} aria-label={service.accessibleName ?? service.label}
+    aria-pressed={service.pressed} aria-keyshortcuts={service.keyShortcuts}
+    data-header-pin={service.pin ? '' : undefined}
     aria-controls={service.panelId}
     aria-describedby={service.indicator ? indicatorId : undefined}
     aria-haspopup={service.items && !service.panelId ? 'menu' : service.popup}
     aria-expanded={service.items ? open : service.expanded}
     onkeydown={navigate}
-    onclick={() => {
+    onclick={(event) => {
       if (service.items) open = !open;
-      else service.onclick?.();
+      else service.onclick?.(event);
     }}>
     {#if service.initials}
       <span class="initials" aria-hidden="true">{service.initials}</span>
@@ -96,6 +98,14 @@
       <ChevronDown size={12} strokeWidth={2.35} aria-hidden="true" />
     {/if}
   </button>
+{/snippet}
+
+<span class="bar-control">
+  {#if service.tooltip}
+    <Tooltip content={service.tooltip} placement="bottom" clamp>{@render button()}</Tooltip>
+  {:else}
+    {@render button()}
+  {/if}
   {#if service.panelId && service.items}
     <div bind:this={panel} id={service.panelId} class="actions" hidden={!open}>
       {#if accountName}
