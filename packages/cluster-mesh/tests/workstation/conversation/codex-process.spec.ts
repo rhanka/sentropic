@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-import { appendFile, mkdir, mkdtemp, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { appendFile, chmod, mkdir, mkdtemp, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -93,6 +93,16 @@ describe('Codex foreground process evidence', () => {
     expect(await discover(root, signal, proc)).toMatchObject({
       state: 'found', owner: { pid: 102, start: '1030', nativeId, file: { path } },
     });
+  });
+
+  it('accepts a file that only the own group of the user can write, and never one open to all', async () => {
+    const path = await rollout(102, 6, nativeId);
+    await chmod(path, 0o664);
+    const { uid, gid } = await stat(path);
+    const reads = async () => (await discover(root, signal, proc)).state;
+    expect(await reads()).toBe(gid === uid ? 'found' : 'refused');
+    await chmod(path, 0o666);
+    expect(await reads()).toBe('refused');
   });
 
   it('selects the main conversation among its sub-agents, whatever the order of opening', async () => {

@@ -116,6 +116,10 @@ async function runsTestedVersion({ pid, executable }: Pick<Owner, 'pid' | 'execu
   }
 }
 
+/** With umask 0002 Codex creates 664 files: the user's own group (same number as the user) is not another account. */
+const writableByOthers = ({ mode, gid }: { mode: number; gid: number }, uid: number) =>
+  (mode & (gid === uid ? 0o002 : 0o022)) !== 0;
+
 /** Codex takes the writer lock of a conversation before it creates the file. */
 async function findRollouts(pid: number, uid: number, signal: AbortSignal, proc: string) {
   const dir = join(proc, String(pid));
@@ -142,7 +146,7 @@ async function findRollouts(pid: number, uid: number, signal: AbortSignal, proc:
       const named = await lstat(path);
       if (!file || descriptor.dev !== file.dev || descriptor.ino !== file.ino ||
           named.dev !== file.dev || named.ino !== file.ino || named.uid !== uid ||
-          (named.mode & 0o022) !== 0 || await readlink(fd) !== path) {
+          writableByOthers(named, uid) || await readlink(fd) !== path) {
         throw new Error('rollout descriptor changed');
       }
       files.set(path, { file, nativeId });
