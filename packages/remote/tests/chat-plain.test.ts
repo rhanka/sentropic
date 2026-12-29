@@ -6,6 +6,7 @@ import { messages } from '../src/ui/i18n/messages.ts';
 import { address, button, work } from './fixtures/ui/browser.ts';
 import { LONGEST_MS, OWED_MS, QUIET_MS } from '../src/ui/chat/feed.ts';
 import { conversation, readOnly } from './fixtures/ui/conversation.ts';
+import { capabilities } from './fixtures/ui/site.ts';
 import { tape } from './fixtures/ui/tape.ts';
 
 const says = (key: keyof typeof messages) => messages[key].fr;
@@ -256,6 +257,19 @@ test('a text in doubt comes back to the field: it can change, the doubt stays sa
   await f.applied(3);
   await f.applied(4);
   assert.deepEqual([f.typed().slice(2), f.field.value, f.hint()], [['Bonjour encore', '\r'], '', says('chat.applied')]);
+});
+
+test('a message without an answer in time comes back to the field too, next to the check of the workstation', async (t) => {
+  const f = await session(t, { cliHost: 'claude' }, { says: capabilities });
+  await f.send('Bonjour');
+  assert.equal(f.site.asked('messages').length, 1);
+  await f.wait(30_000);
+  const buttons = () => [...f.root.querySelectorAll('.doubt button')].map((node) => node.textContent!.trim());
+  assert.deepEqual([buttons(), f.field.readOnly, f.hint()], [[says('control.checked'), says('chat.takeBack')], true, says('chat.uncertain')]);
+  button(f.root, says('chat.takeBack')).click();
+  await f.wait();
+  assert.deepEqual([buttons(), f.field.value, f.field.readOnly, f.main().disabled, f.hint()], [[], 'Bonjour', false, false, says('terminal.send.uncertain')]);
+  assert.equal(f.site.asked('messages').length, 1, 'nothing leaves by itself');
 });
 
 test('a text that the conversation shows meanwhile does not leave twice', async (t) => {

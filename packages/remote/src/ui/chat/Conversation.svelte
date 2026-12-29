@@ -128,12 +128,13 @@
       {@render reclaim()}
       <button type="button" onclick={() => actions?.clear()}>{messages['chat.clear'][props.locale]}</button>
     </div>
-  {:else if unsure}
-    <button type="button" onclick={() => { if (props.terminal.snapshot().unsure) props.terminal.acquire(); }}>
-      {messages['control.checked'][props.locale]}
-    </button>
   {:else}
-    <div class="doubt">{@render reclaim()}</div>
+    <div class="doubt">
+      {#if unsure}<button type="button" onclick={() => { if (props.terminal.snapshot().unsure) props.terminal.acquire(); }}>
+        {messages['control.checked'][props.locale]}
+      </button>{/if}
+      {@render reclaim()}
+    </div>
   {/if}
   <p class="copied" role="status">{controls?.back === 'copy' ? copied : ''}</p>
   {#if controls && actions && refresh && (!unavailable || controls.draft)}
