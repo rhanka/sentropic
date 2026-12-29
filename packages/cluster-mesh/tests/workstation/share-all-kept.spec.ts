@@ -45,6 +45,48 @@ function setup() {
   return { box, file, state, rows, open, on, keep, shared };
 }
 
+it('leaves out the sessions of a kept folder, below it, through a link and under a launcher', async () => {
+  const { box, state, rows, open, on, keep, shared } = setup();
+  await open('top', 'orchard');
+  await open('deep', 'orchard/deep');
+  await open('launcher', 'work', '../orchard/deep');
+  await open('near', 'orchard-2');
+  await open('work', 'work');
+  rows.push({ id: 'lost' });
+  keep(`\n${join(box.base, 'link')}/\n`);
+  const left = 'Left out: top (kept on this workstation), deep (kept on this workstation), launcher (kept on this workstation), ' +
+    'lost (its folder cannot be read)';
+  expect(await on({ confirm: undefined })).toMatchObject({ ok: true, message: expect.stringContaining(left) });
+  expect(await on()).toMatchObject({ ok: true, message: `Shared 2 sessions.\n${left}` });
+  expect(state.shown[0]).toContain(left);
+  expect(shared()).toEqual([sid('near'), sid('work')].sort());
+  expect(await on({ all: undefined, session: sid('deep') })).toMatchObject({ ok: true });
+  expect(shared()).toContain(sid('deep'));
+  expect(await on()).toMatchObject({ message: expect.stringContaining('deep (kept on this workstation, but already shared)') });
+});
+
+it.each<[string, (s: ReturnType<typeof setup>) => void, RegExp]>([
+  ['readable by others', s => { s.keep(join(s.box.base, 'work')); chmodSync(s.file, 0o644); }, /private file \(mode 0600\)/],
+  ['a link', s => { symlinkSync('/dev/null', s.file); }, /cannot be read/],
+  ['a folder', s => { mkdirSync(s.file, { mode: 0o700 }); }, /private file/],
+  ['not text', s => { s.keep(Uint8Array.of(0x2f, 0xff)); }, /cannot be read/],
+  ['a short path', s => { s.keep(`${s.box.base}\nwork\n`); }, /on line 2/],
+  ['a missing folder', s => { s.keep(join(s.box.base, 'orchid')); }, /on line 1/],
+  ['a path of a file', s => { s.keep(s.file); }, /on line 1/],
+])('shares nothing when the list of kept folders is %s', async (_label, damage, why) => {
+  const all = setup();
+  await all.open('work', 'work');
+  damage(all);
+  const refusal = { ok: false, all: true, reason: 'kept-folders-unavailable',
+    message: expect.stringMatching(new RegExp(`^Nothing was shared\\. The list of folders kept.*${why.source}`)) };
+  for (const confirm of ['on', undefined]) expect(await all.on({ confirm })).toMatchObject(refusal);
+  expect(all.state.shown).toEqual([]);
+  rmSync(all.file, { recursive: true, force: true });
+  all.state.during = () => damage(all);
+  expect(await all.on()).toMatchObject(refusal);
+  expect(all.shared()).toEqual([]);
+});
+
 it('leaves out a folder kept during the question', async () => {
   const { box, state, open, on, keep, shared } = setup();
   await open('top', 'orchard');
