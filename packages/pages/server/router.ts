@@ -5,6 +5,7 @@ import { readerAgentPath, readerAgentTag, readerSelectionPath } from './reader-a
 import { prepareReaderScript } from './reader-script-response.ts';
 import type { IncomingMessage } from 'node:http';
 import { maskEmailHint, type KeyMutex } from '@sentropic/artifacts/server/ports';
+import { proxyAnswerHeaders } from '@sentropic/artifacts/content/proxy-answer';
 import { projectArtifactHttpOutcome } from '@sentropic/artifacts/http';
 import { validateFileBytes } from '@sentropic/artifacts/server/mime';
 import { defaultTreeAdapter } from 'parse5';
@@ -30,7 +31,7 @@ import { createPagesArtifactRoutes, pagesMcpPath, type PagesArtifactHost, type R
 import { readerLinkScript } from './reader-links.ts';
 import { readerHeaderScript } from './reader-header-script.ts';
 import { principalOf } from './v1/sharing.ts';
-import type { createPagesReader, ReaderGrantResult } from './v1/reader.ts';
+import type { createPagesReader, FileAddress, ReaderGrantResult, SignGet } from './v1/reader.ts';
 import type { createPagesSharing } from './v1/sharing.ts';
 import type { openPagesArtifacts } from './v1/artifacts.ts';
 import type { createPagesModeration } from './v1/moderation.ts';
@@ -155,7 +156,9 @@ type Route = { req: IncomingMessage; origin: string; target: string; path: strin
   /** Aborts when the answer is no longer awaited. */
   signal?: AbortSignal;
   /** When the request arrived (performance.now()). */
-  arrived?: number };
+  arrived?: number;
+  /** Only at the door of nginx: a published file gets a signed address there, and never its bytes. */
+  signGet?: SignGet };
 
 const sameOrigin = ({ req, origin }: Route) =>
   req.headers.origin === origin && req.headers['sec-fetch-site'] === 'same-origin';
@@ -163,7 +166,7 @@ const sameOrigin = ({ req, origin }: Route) =>
 const mutation = (method: string | undefined) => method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS';
 
 /** Runs `answer` with a signal that aborts when the client leaves before the answer. */
-async function whileConnected<T>({ req: { socket } }: Route, answer: (signal: AbortSignal) => Promise<T>) {
+export async function whileConnected<T>({ req: { socket } }: Pick<Route, 'req'>, answer: (signal: AbortSignal) => Promise<T>) {
   const gone = new AbortController();
   const leave = () => gone.abort();
   if (socket.destroyed) leave();
@@ -354,7 +357,7 @@ export function readerAgentInsertion(bytes: Buffer, scripts = readerAgentTag, le
 type LegacyRaw = { reader: ReleaseReaderPort; verifier: ReaderGrantVerifier; access: PageAccessPort;
   currentReleaseId(id: string): Promise<string | null>; readOnly: boolean };
 type RawOptions = {
-  artifactReader: Pick<ReturnType<typeof createPagesReader>, 'redeem' | 'raw' | 'grantAge'>;
+  artifactReader: Pick<ReturnType<typeof createPagesReader>, 'redeem' | 'raw' | 'address' | 'grantAge'>;
 } | LegacyRaw;
 
 export function createRawRouter(site: string, options: RawOptions & { assets?: string; commentsEnabled: boolean; log?: (message: string) => void;
@@ -428,6 +431,35 @@ export function createRawRouter(site: string, options: RawOptions & { assets?: s
     return Response.json({ nonce }, { headers: { 'Set-Cookie': rawCookie(nonceCookie, nonce) } });
   }
 
+  /** The headers of a published file. A page has the policy of this host, and no stored length once the scripts are in it. */
+  function fileHeaders(result: { status: number; headers: Record<string, string> }) {
+    const headers = new Headers(result.headers);
+    const page = headers.get('Content-Type')?.split(';', 1)[0] === 'text/html';
+    if (page) {
+      headers.delete('X-Frame-Options');
+      headers.set('Content-Security-Policy', rawCsp(site));
+      if (result.status === 200) headers.delete('Content-Length');
+    }
+    return { headers, page };
+  }
+
+  /** The answer to nginx for one file (contract private-files/1): a yes without a body, or a complete no. */
+  function fileAddress(result: FileAddress | undefined, method: string) {
+    if (!result) return notFound();
+    const { headers } = fileHeaders(result);
+    if (method === 'HEAD') return new Response(null, { status: result.status, headers });
+    if (result.empty) return new Response(scripts, { status: result.status, headers });
+    // The scripts are never left out: this door uses 422 for nothing else.
+    if (result.noPlace) return errorResponse(422, 'no_place_for_scripts');
+    if (!result.file) return Response.json(result.body, { status: result.status, headers });
+    const { object, account, range, mark } = result.file;
+    // Header values are bytes: the text of the page goes as latin1.
+    const find = mark?.find.toString('latin1');
+    return new Response(null, { headers: proxyAnswerHeaders({ headers: Object.fromEntries(headers), object, account, range,
+      csp: headers.get('Content-Security-Policy') ?? rawCsp(site), find,
+      replace: find && (mark?.after ? scripts + find : find + scripts) }) });
+  }
+
   async function releaseFile(route: Route, id: string, segments: string[]) {
     const method = route.req.method;
     if (method !== 'GET' && method !== 'HEAD') return notFound();
@@ -436,22 +468,16 @@ export function createRawRouter(site: string, options: RawOptions & { assets?: s
       const token = readCookie(route.req, grantCookie);
       // A client who leaves before the answer starts gives up its place, and closes S3, at once.
       return whileConnected(route, async (signal) => {
+        const request = { method, host: new URL(route.origin).host, path: route.path,
+          cookie: `${grantCookie}=${token}`, range: route.req.headers.range, accept: route.req.headers.accept };
+        if (route.signGet) return fileAddress(await artifactReader.address(id, request, token, route.signGet, signal), method);
         let stream: Body | undefined;
         try {
-          const result = await artifactReader.raw(id, { method, host: new URL(route.origin).host, path: route.path,
-            cookie: `${grantCookie}=${token}`, range: route.req.headers.range, accept: route.req.headers.accept }, token, signal);
+          const result = await artifactReader.raw(id, request, token, signal);
           if (!result) return notFound();
           stream = result.stream;
-          const headers = new Headers(result.headers);
-          if (headers.get('Content-Type')?.split(';', 1)[0] === 'text/html') {
-            headers.delete('X-Frame-Options');
-            headers.set('Content-Security-Policy', rawCsp(site));
-            if (result.status === 200) {
-              // The stored length no longer holds: the answer is chunked.
-              headers.delete('Content-Length');
-              if (stream) stream = insertedBody(stream, start => readerAgentInsertion(start, scripts));
-            }
-          }
+          const { headers, page } = fileHeaders(result);
+          if (page && result.status === 200 && stream) stream = insertedBody(stream, start => readerAgentInsertion(start, scripts));
           if (stream) {
             const primed = await primedBody(stream, signal, options.sourceMs);
             if (!primed) return notFound();

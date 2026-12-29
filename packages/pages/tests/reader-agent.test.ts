@@ -32,6 +32,7 @@ function raw(commentsEnabled: boolean) {
     artifactReader: {
       grantAge: 55,
       redeem: async () => undefined,
+      address: async () => undefined,
       async raw(_id, input, grant) {
         const file = files.get(input.path.slice(1));
         return grant === 'test-grant' && file ? {
