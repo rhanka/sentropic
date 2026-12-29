@@ -106,7 +106,8 @@ function buildService(options: PagesOptions, { assets, s3Fetch = fetch, log = co
       { assets, authority, readOnly, artifactAuthority: true, pageWrites });
       onClose(() => comments.close().catch(() => log('Pages comments database shutdown failed')));
       const followService = createFollowService({ rows: createFollowRows(registryPool!, scope), pageWrites,
-        readWaiting: (principal, pageId, signal) => comments.listArtifactCommentsAsPrincipal(principal, pageId, signal) });
+        readWaiting: (principal, pageId, signal) => comments.listArtifactCommentsAsPrincipal(principal, pageId, signal),
+        openAsPrincipal: (principal, pageId) => authority.openAsPrincipal(principal, pageId) });
       return {
         artifacts, probe: artifacts.ready,
         siteRoute: createSiteRouter({

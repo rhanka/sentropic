@@ -8,8 +8,9 @@ import type { SiteActor } from '../ports.ts';
 import { largeBodyBytes, maxEditedOtherBytes, maxEditedTextBytes } from '../body-admission.ts';
 import type { createPagesArtifactApplication } from './artifact-application.ts';
 import { deleteConfirmationPath } from './delete-confirmation.ts';
-import { COMMENTS_LIST_TOOL_NAME, commentsListTool, commentsWriteTools, runCommentsList, runCommentsWrite,
-  type ArtifactComments, type CommentsWriteToolName } from './comments-tool.ts';
+import { COMMENTS_FOLLOW_TOOL_NAME, COMMENTS_LIST_TOOL_NAME, commentsFollowTool, commentsListTool, commentsWriteTools,
+  runCommentsFollow, runCommentsList, runCommentsWrite,
+  type ArtifactComments, type CommentsFollowPort, type CommentsWriteToolName } from './comments-tool.ts';
 import { verifyPagesMcpActor } from './mcp-auth.ts';
 
 const uuid = '[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}';
@@ -61,7 +62,7 @@ function storageNeed(name: unknown, input: unknown): StorageNeed | undefined {
 }
 
 export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = false, browserUpload = false,
-  mcpAuth: McpAuth | null = null, comments: ArtifactComments | null = null) {
+  mcpAuth: McpAuth | null = null, comments: ArtifactComments | null = null, follow: CommentsFollowPort | null = null) {
   const uploadPageEnabled = (name: ArtifactsToolName) => browserUpload || name !== 'artifacts_create_upload_page';
   const allowedDuringCutover = (name: ArtifactsToolName) =>
     scopeFor(name) === readScope && name !== 'artifacts_lookup_people';
@@ -74,7 +75,8 @@ export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = fa
   }));
 
   // Pages-local tools. The list is read-only, so it stays available during the read-only cutover; the others do not.
-  const commentTools = new Map<string, { name: string }>([commentsListTool, ...commentsWriteTools].map((tool) => [tool.name, tool]));
+  const commentTools = new Map<string, { name: string }>([commentsListTool, ...(follow ? [commentsFollowTool] : []),
+    ...commentsWriteTools].map((tool) => [tool.name, tool]));
   const commentScope = (name: string) => name === COMMENTS_LIST_TOOL_NAME ? readScope : writeScope;
 
   // The place for large bodies also covers bytes read from the storage. A call whose files are known to
@@ -166,8 +168,9 @@ export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = fa
             return error(403, 'insufficient_scope');
           }
           if (readOnly && scope === writeScope) return error(503, 'pages_read_only');
-          const deps = { get: (artifactId: string) => host.invoke('artifacts_get', { artifactId }, actor), comments, signal: request.signal };
+          const deps = { get: (artifactId: string) => host.invoke('artifacts_get', { artifactId }, actor), comments, follow, signal: request.signal };
           const outcome = await (args.name === COMMENTS_LIST_TOOL_NAME ? runCommentsList(args.arguments ?? {}, actor, deps)
+            : args.name === COMMENTS_FOLLOW_TOOL_NAME ? runCommentsFollow(args.arguments ?? {}, actor, deps)
             : runCommentsWrite(args.name as CommentsWriteToolName, args.arguments ?? {}, actor, deps));
           return reply({ isError: !outcome.ok, structuredContent: outcome.body,
             content: [{ type: 'text', text: JSON.stringify(outcome.body) }] });

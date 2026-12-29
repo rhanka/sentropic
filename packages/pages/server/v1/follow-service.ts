@@ -3,6 +3,8 @@ import type { ArtifactCommentsRead } from '../comments/comments.ts';
 import type { PageWrites } from '../comments/page-writes.ts';
 import type { FollowRows } from './follow-rows.ts';
 import { checkFollowQuestion } from './follow-question.ts';
+import type { SiteActor } from '../ports.ts';
+import { principalOf } from './sharing.ts';
 
 // The follow in memory, per page: who asked last, its `stored`, the last
 // reading's numbers and the write counter noted before that reading. One
@@ -18,6 +20,8 @@ export interface FollowServiceDeps {
   clock?: { now(): number };
   /** How long a question waits for a reading before answering with the last values. */
   readWaitMs?: number;
+  /** The page of this account exists and belongs to it; null otherwise. */
+  openAsPrincipal: (principal: string, artifactId: string) => Promise<object | null>;
 }
 
 export interface FollowState { state: 'on' | 'stopped'; waiting: number; latest: number; stored: number }
@@ -107,7 +111,18 @@ export function createFollowService(deps: FollowServiceDeps) {
       receivedAt: entry.receivedAt, answeredAt: entry.answeredAt };
   }
 
-  return { answer, stateForDisplay,
+  // The follow tool: only the page owner accepts a key, checked through the
+  // authority (the stored account of the page), never by a write right alone.
+  async function accept(input: { artifactId: string; key: string; actor: SiteActor }) {
+    const principal = principalOf(input.actor);
+    if (!await deps.openAsPrincipal(principal, input.artifactId)) return { ok: false, code: 'not_found' } as const;
+    const accepted = await deps.rows.accept({ artifactId: input.artifactId, key: input.key, principal });
+    if (!accepted.ok) return accepted;
+    return { ok: true, until: accepted.until.toISOString(),
+      stopped: await deps.rows.isStopped(input.artifactId) };
+  }
+
+  return { answer, accept, stateForDisplay,
     setStopped: (artifactId: string, principal: string, stopped: boolean) =>
       deps.rows.setStopped(artifactId, principal, stopped) };
 }

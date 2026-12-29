@@ -8,6 +8,7 @@ import { hasHiddenChars, writtenByAgent } from '../comments/export.ts';
 import { approvalOf, originOf } from '../../core/src/review/origin.ts';
 import { CommentsReadError } from '../comments/read-budget.ts';
 import { waitingComments } from '../comments/comment-follow.ts';
+import { isFollowKey } from './follow-question.ts';
 
 // Pages-local MCP tools (the names are reserved for a later version of the shared
 // @sentropic/artifacts package; these are a local extension until then): an agent signed in as the page owner
@@ -103,6 +104,34 @@ export const commentsWriteTools = [
 ] as const;
 export type CommentsWriteToolName = typeof commentsWriteTools[number]['name'];
 
+// Its own constant, not a write-tools entry: the write runner would treat an
+// unknown name as `reopen`. The owner is checked through the authority by the
+// follow service before any row is written; a writer who is not the owner
+// gets the same not_found as an unknown page.
+export const COMMENTS_FOLLOW_TOOL_NAME = 'artifacts_comments_follow';
+export const commentsFollowTool = {
+  name: COMMENTS_FOLLOW_TOOL_NAME,
+  description: 'Accept a session key for the follow questions of this page: the public key printed by ' +
+    'cluster-mesh pages follow. The key is accepted for seven days and replaces any other key of the page; ' +
+    'ten pages at most per account (follow_limit). A sending already stopped by the owner stays stopped. ' +
+    'Start the listening with: cluster-mesh pages follow --site <origin> --page <artifactId> --as <instance>. ' +
+    'Only on a page you own; no MCP tool stops or resumes the sending.',
+  inputSchema: {
+    type: 'object', additionalProperties: false, required: ['artifactId', 'key'],
+    properties: { artifactId: { type: 'string', pattern: uuid },
+      key: { type: 'string', pattern: '^[A-Za-z0-9_-]{43}$', description: 'Public key of the session, base64url without padding.' } },
+  },
+  outputSchema: { type: 'object',
+    properties: { artifactId: { type: 'string' }, until: { type: 'string' }, stopped: { type: 'boolean' } },
+    required: ['artifactId', 'until', 'stopped'] },
+  annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
+} as const;
+
+export interface CommentsFollowPort {
+  accept(input: { artifactId: string; key: string; actor: SiteActor }): Promise<
+    { ok: true; until: string; stopped: boolean } | { ok: false; code: 'not_found' | 'follow_limit' }>;
+}
+
 type Cursor = { t: number; c: string };
 const encode = (cursor: Cursor) => Buffer.from(JSON.stringify([1, cursor.t, cursor.c])).toString('base64url');
 function decode(value: string): Cursor | null {
@@ -118,6 +147,7 @@ export type ArtifactComments = Pick<PagesComments<SiteActor>, 'enabled' | 'listA
 export interface CommentsToolDeps<Comments = ArtifactComments> {
   get(artifactId: string): Promise<Awaited<ReturnType<ArtifactApp['execute']>>>;
   comments: Comments | null;
+  follow?: CommentsFollowPort | null;
   /** Aborts when the client leaves before the answer. */
   signal?: AbortSignal;
 }
@@ -164,6 +194,18 @@ export async function runCommentsWrite(name: CommentsWriteToolName, rawArgs: unk
   } catch {
     return { ok: false, body: { code: 'comments_unavailable' } };
   }
+}
+
+export async function runCommentsFollow(rawArgs: unknown, actor: SiteActor,
+  deps: CommentsToolDeps): Promise<CommentsToolOutcome> {
+  const args = argumentsOf(rawArgs, ['artifactId', 'key']);
+  if (!args) return invalid();
+  const { artifactId, key } = args;
+  if (!isUuid(artifactId) || !isFollowKey(key)) return invalid();
+  if (!deps.comments?.enabled || !deps.follow) return { ok: false, body: { code: 'comments_unavailable' } };
+  const result = await deps.follow.accept({ artifactId, key, actor });
+  if (!result.ok) return result.code === 'not_found' ? notFound() : { ok: false, body: { code: result.code } };
+  return { ok: true, body: { artifactId, until: result.until, stopped: result.stopped } };
 }
 
 export async function runCommentsList(rawArgs: unknown, actor: SiteActor,

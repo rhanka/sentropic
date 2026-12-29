@@ -62,7 +62,7 @@ being it. To get it, follow `nextCursor` to the end, then sort by
 
 ## Comments of a page
 
-An agent signed in as the page owner works on the comments with four tools.
+An agent signed in as the page owner works on the comments with five tools.
 They act with the rights of the signed-in account; anyone else, and an unknown
 page, get the same `not_found`.
 
@@ -72,6 +72,7 @@ page, get the same `not_found`.
 | `artifacts_comments_reply` | `pages:artifacts:write` | Answers a thread (`threadId`, `body` up to 8192 bytes, `idempotencyKey`). |
 | `artifacts_comments_close` | `pages:artifacts:write` | Closes a thread. Its comments stay readable. |
 | `artifacts_comments_reopen` | `pages:artifacts:write` | Reopens a closed thread. |
+| `artifacts_comments_follow` | `pages:artifacts:write` | Accepts a session key for the follow questions of the page (`key`, `artifactId`). Owner only. |
 
 - The page shows an answer under the name of the account. The store records
   that an agent wrote it: `via` is `pages-mcp` in the list, and the
@@ -87,6 +88,10 @@ page, get the same `not_found`.
 - An AI reply edited on the page keeps `via: pages-mcp`, so it no longer counts as a decision answer; to answer a decision, the owner writes a new reply on the page.
 - A retry is safe: the same `idempotencyKey` never posts twice, and closing a
   closed thread answers `changed: false`.
+- `artifacts_comments_follow` accepts the public key printed by `cluster-mesh pages follow`
+  for seven days; the last call replaces any other key of the page, and an account follows
+  ten pages at most (`follow_limit`). The answer gives `until` and whether the sending is
+  currently `stopped`. No tool stops or resumes the sending: only the page does that.
 - Errors: `thread_closed` (reopen first), `conflict` (the thread changed
   meanwhile, or the key was already used for other words or for an answer
   deleted since), `hidden_characters` (the reply body has invisible or

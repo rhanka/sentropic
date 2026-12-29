@@ -24,7 +24,8 @@ function setup(readWaiting: (principal: string, page: string) => Promise<Artifac
     isStopped: async () => flags.stopped === true,
     setStopped: async (_page, _principal, stopped) => { flags.stopped = stopped; },
   };
-  const service = createFollowService({ rows, pageWrites: writes, readWaiting, clock: { now: () => now }, ...opts });
+  const service = createFollowService({ rows, pageWrites: writes, readWaiting, clock: { now: () => now },
+    openAsPrincipal: async () => ({}), ...opts });
   return { service, writes, ask: (stored = 0, key = keyA) => service.answer({ artifactId: pageId, instance: 'claude:demo:0123456789ab', key, stored }) };
 }
 

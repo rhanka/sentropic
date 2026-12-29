@@ -65,7 +65,7 @@
   - [ ] `follow-service.ts`: one shared reading per page, last values kept, `stored` rules.
 - [x] **Lot 7 — The address (S3d)**
   - [ ] `GET /api/follow/<artifactId>` before sign-in and same-origin checks.
-- [ ] **Lot 8 — The tool (S4)**
+- [x] **Lot 8 — The tool (S4)**
   - [ ] `artifacts_comments_follow`: write scope, page owner only.
 - [ ] **Lot 9 — Stop and state (S5)**
   - [ ] `POST /api/comments/<artifactId>/follow`; `follow` field of `/context` for the owner.
