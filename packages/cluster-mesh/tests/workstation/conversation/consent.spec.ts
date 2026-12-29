@@ -2,7 +2,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as localTty from '../../../src/workstation/consent/tty-posix.js';
-import { askConversationConsent, CONVERSATION_TERMS_TEXT, HISTORY_CONSENT } from '../../../src/workstation/conversation/consent.js';
+import { askConversationConsent, askShareListConsent, CONVERSATION_TERMS_TEXT, HISTORY_CONSENT, shareListStatement } from '../../../src/workstation/conversation/consent.js';
 import { isConversationAllowed } from '../../../src/workstation/local/h2a/runtime/remote-agent/conversation-consent.js';
 import { disableRemoteControlServing } from '../../../src/workstation/local/h2a/runtime/remote-agent/serving-state.js';
 import { nativeCatalogueSid } from '../../../src/workstation/local/h2a/runtime/remote-agent/catalogue.js';
@@ -183,3 +183,68 @@ it.each(['codex', 'gemini', 'agy', 'vibe', 'muse', 'opencode'] as const)(
     expect(readShareOptIn({ ...where, sid: share.sid })?.shareRevision).toBe(revision);
   }
 );
+
+describe('one question for a list of sessions', () => {
+  const rows = [
+    { kind: 'conversation' as const, tool: 'claude', label: 'stp-apps (sentropic)', detail: 'pid 41234, since 2026-12-26 08:12, n-01' },
+    { kind: 'terminal' as const, tool: 'codex', label: 'review-b (h2a)', detail: 'pid 52110, since 2026-12-27 21:40, n-89' }];
+  const prompt = { rows, alreadyShared: 4, leftOut: ['essai (stopped one by one)', 'compta (excluded)'] };
+  const code = (shown: string) => /exactly: (\w+)/.exec(shown)![1]!;
+
+  it('shows the exact text, with the terms of a single agreement', async () => {
+    let shown = '';
+    let limit = 0;
+    const calls: string[] = [];
+    const answer = await askShareListConsent(prompt, () => ({
+      flushTypeAhead: () => { calls.push('flush'); }, write: text => { calls.push('write'); shown = text; },
+      readLine: async timeout => { limit = timeout; return code(shown); }, close: () => { calls.push('close'); } }));
+    expect(answer).toBe('accepted');
+    expect(calls).toEqual(['flush', 'write', 'close']);
+    expect(limit).toBe(300_000);
+    expect(shown).toBe(`
+[remote-control] Session: 2 sessions of this workstation
+Share these 2 sessions with the site: 1 marked conversation, 1 marked terminal.
+They come from every folder. Sessions opened later are not shared.
+For every session listed, the person in control can watch the terminal, secrets included, and type in it.
+For each session marked conversation, also:
+${CONVERSATION_TERMS_TEXT}
+
+  1. conversation  claude  stp-apps (sentropic)
+     pid 41234, since 2026-12-26 08:12, n-01
+  2. terminal  codex  review-b (h2a)
+     pid 52110, since 2026-12-27 21:40, n-89
+
+Already shared, unchanged: 4
+Left out: essai (stopped one by one), compta (excluded)
+To leave one out: press Enter, run "h2a remote off <n-...>", then run this command again.
+To stop them all later: h2a remote off --all
+This question closes in 5 minutes.
+  Source: human-rc-line
+  Press Enter (or anything else) to DENY.
+  To APPROVE, type the displayed code exactly: ${code(shown)}
+> `);
+  });
+
+  it('omits what does not apply and stays two lines per session', () => {
+    const text = shareListStatement({ rows: Array.from({ length: 74 }, () => rows[1]!), alreadyShared: 0, leftOut: [] });
+    expect(text).toContain('Share these 74 sessions with the site: 74 marked terminal.\n');
+    expect(text).not.toMatch(/marked conversation|Already shared|Left out/);
+    expect(text).not.toContain(CONVERSATION_TERMS_TEXT);
+    expect(text).toContain('\n 74. terminal  codex  review-b (h2a)\n');
+    expect(text.split('\n')).toHaveLength(3 + 1 + 148 + 1 + 3);
+    expect(shareListStatement({ rows: [rows[0]!], alreadyShared: 0, leftOut: [] })).toMatch(/^Share this session with the site: 1 marked conversation\./);
+  });
+
+  it('accepts the new code only', async () => {
+    const codes: string[] = [];
+    const reply = (answer: (shown: string) => string | null) => {
+      let shown = '';
+      return askShareListConsent(prompt, () => ({ flushTypeAhead() {}, write(text) { shown = text; codes.push(code(text)); },
+        readLine: async () => answer(shown) }));
+    };
+    for (const wrong of ['', 'y', 'yes', 'AAAAAAA']) expect(await reply(() => wrong)).toBe('refused');
+    expect(await reply(() => null)).toBe('refused');
+    expect(await reply(() => codes[0] === codes.at(-1) ? '' : codes[0]!)).toBe('refused');
+    expect(await askShareListConsent(prompt, () => { throw new Error('no tty'); })).toBe('no-terminal');
+  });
+});
