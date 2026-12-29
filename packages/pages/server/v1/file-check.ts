@@ -97,16 +97,18 @@ export function createFileCheck(deps: FileCheckDeps) {
       place = await takePlace(input.account, signal);
       if (!place) return { ok: false, reason: signal.aborted ? 'left' : 'busy' };
       if (signal.aborted) return { ok: false, reason: 'left' };
+      // Armed before the open too: a store that never answers there must not hold the place.
+      cut = () => { if (!opened || finished) return; finished = true; void opened.cancel().catch(() => undefined); };
+      timer = setTimeout(() => { silent = true; cut(); }, silenceMs);
+      signal.addEventListener('abort', cut);
       try {
         opened = await deps.open(input.key);
       } catch {
         return { ok: false, reason: signal.aborted ? 'left' : 'storage' };
       }
       if (signal.aborted) return { ok: false, reason: 'left' };
+      if (silent) return { ok: false, reason: 'storage' };
       const body = pacedBody(opened, input.digest);
-      cut = () => { finished = true; void opened!.cancel().catch(() => undefined); };
-      timer = setTimeout(() => { silent = true; cut(); }, silenceMs);
-      signal.addEventListener('abort', cut);
       let total = 0;
       const prefix: Buffer[] = [];
       let prefixBytes = 0;
