@@ -268,10 +268,12 @@ export function createPublicPages({ pool, storageScopeId, content, protection, p
 
   publications?.({
     async after(artifactId) {
-      const { rows: [version] } = await pool.query<Version>(`SELECT a.id AS "artifactId", c.release_id AS "releaseId", a.owner_id AS "ownerId"
-        FROM pages_app.public_pages v JOIN artifacts.artifacts a ON a.id=v.artifact_id JOIN artifacts.artifact_current c ON c.artifact_id=a.id
-        WHERE a.id=$1 AND a.storage_scope_id=$2`, [artifactId, storageScopeId]);
-      if (version) await follow(version);
+      await checks.waitFor((async () => {
+        const { rows: [version] } = await pool.query<Version>(`SELECT a.id AS "artifactId", c.release_id AS "releaseId", a.owner_id AS "ownerId"
+          FROM pages_app.public_pages v JOIN artifacts.artifacts a ON a.id=v.artifact_id JOIN artifacts.artifact_current c ON c.artifact_id=a.id
+          WHERE a.id=$1 AND a.storage_scope_id=$2`, [artifactId, storageScopeId]);
+        if (version) await follow(version);
+      })(), () => log('Pages check after a publication failed'));
     },
     /** What a stop, a new rule or a silent storage left behind, the oldest first. */
     async everyMinute() {

@@ -175,19 +175,32 @@ export function createPublicChecks({ pool, storageScopeId, content, protection =
     return work;
   }
 
+  /** Bounds the caller's wait; the work retains its place and runs to completion. */
+  async function waitFor<T>(work: Promise<T>, lateFailure?: () => void): Promise<T | undefined> {
+    let timer: NodeJS.Timeout | undefined;
+    let elapsed = false;
+    try {
+      return await Promise.race([work.catch((cause: unknown) => {
+        if (elapsed) lateFailure?.();
+        throw cause;
+      }), new Promise<undefined>((resolve) => {
+        timer = setTimeout(() => { elapsed = true; resolve(undefined); }, maxSeconds * 1000);
+      })]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   return {
     protection,
     strike,
+    waitFor,
     /** The verdict of a version. Undefined after `maxSeconds`, or when it is not its turn: the work goes on. */
     async check(version: Version): Promise<Checked | undefined> {
-      let timer: NodeJS.Timeout | undefined;
       try {
-        return await known(version.releaseId) ?? await Promise.race([start(version),
-          new Promise<undefined>((resolve) => { timer = setTimeout(resolve, maxSeconds * 1000); })]);
+        return await waitFor((async () => await known(version.releaseId) ?? await start(version))());
       } catch (cause) {
         throw cause instanceof RequestError ? cause : new RequestError(503, 'provider_unavailable');
-      } finally {
-        clearTimeout(timer);
       }
     },
     /** The present version of a page, if it was accepted. */

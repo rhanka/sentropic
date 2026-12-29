@@ -21,11 +21,12 @@ async function fixture(t: TestContext, database: string) {
   const cookie = await sign('owner');
   const token = await idp.accessToken({ sub: 'owner', aud: site + pagesMcpPath, scope: 'pages:artifacts:read pages:artifacts:write', client_id: 'pages-mcp' });
   const content = contentOf(db, storage.endpoint);
-  const start = (own = content, maxSeconds = defaultProtection.check.maxSeconds) => {
+  const start = (own = content, maxSeconds?: number, accounts?: NonNullable<PublicPagesOptions['protection']>['accounts']) => {
     let hooks: PublicationHooks | undefined;
     const pages = createPublicPages({ pool: db, storageScopeId: 'pages-preprod', site, base: rawBase, content: own,
       publications: (wanted) => { hooks = wanted; }, log: () => {},
-      protection: { ...defaultProtection, check: { ...defaultProtection.check, maxSeconds } } } satisfies PublicPagesOptions);
+      ...((maxSeconds !== undefined || accounts) && { protection: { ...defaultProtection, accounts,
+        check: { ...defaultProtection.check, maxSeconds: maxSeconds ?? defaultProtection.check.maxSeconds } } }) } satisfies PublicPagesOptions);
     return { ...pages, hooks: hooks! };
   };
   const owner: SiteActor = { iss: idp.issuer, sub: 'owner', name: 'owner', email: 'owner@example.test', emailVerified: true, exp: 4_000_000_000, admin: false };
@@ -178,6 +179,28 @@ test('a version published during the check of the click does not open without it
   assert.equal(await pages.publicPage(id), undefined);
   await pages.hooks.everyMinute();
   assert.equal(await pages.publicPage(id), undefined);
+});
+
+test('a publication stops waiting even when the check has yet to read the present version', live, async (t) => {
+  const { db, content, start, owner, publish, next } = await fixture(t, 'pages_public_publish_wait');
+  const { id, first } = await publish(good('First'));
+  await start().setVisibility(id, owner, 'neutral', 'site');
+  await next(id, good('Second'));
+  const pages = start(content, 0.02);
+  const connection = await db.connect();
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    await connection.query('BEGIN');
+    await connection.query('LOCK TABLE artifacts.artifact_current IN ACCESS EXCLUSIVE MODE');
+    const expired = new Promise<boolean>((resolve) => { timer = setTimeout(() => resolve(false), 500); });
+    assert.equal(await Promise.race([pages.hooks.after(id).then(() => true), expired]), true);
+    assert.equal((await pages.publicPage(id))?.releaseId, first);
+  } finally {
+    clearTimeout(timer);
+    await connection.query('ROLLBACK');
+    connection.release();
+    await pages.hooks.stop();
+  }
 });
 
 test('after the refusal of an administrator the same files stay closed, until an administrator accepts', live, async (t) => {
