@@ -61,6 +61,21 @@
 //                                (passkey/2FA enforced at authorize) or empty (no policy, default).
 //   OAUTH_CLIENT_ALLOWED_USER_IDS optional comma-separated user ids (subject allowlist,
 //                                e.g. the owner sub); empty (default) = no restriction.
+//   OAUTH_CLIENT_MODE            'disable' switches THIS client off in place (no migration, no
+//                                row delete): redirect URIs, scopes, resource indicators and grant
+//                                types are emptied, the subject allowlist is set to the reserved
+//                                `__oauth_client_disabled__` sentinel (matches no user), outstanding
+//                                authorization codes are deleted, every refresh-token family of the
+//                                client is revoked (reason 'client_disabled', tombstoning its
+//                                still-valid access tokens) and any remaining access-token metadata
+//                                of the client is tombstoned in `revoked_tokens`. Only
+//                                OAUTH_CLIENT_ID is required. Re-running the normal registration
+//                                (without this mode, same env file as first registration) restores
+//                                the fields; revoked refresh families stay revoked. Stateless
+//                                access tokens already issued keep verifying at resource servers
+//                                until their `exp` (at most OAUTH_ACCESS_TOKEN_TTL_SEC, default
+//                                3600s) because resource servers check signature/audience/expiry,
+//                                not this row. Any other non-empty value is refused.
 //   OAUTH_CLIENT_TENANT_ID       optional tenant binding written to `oauth_clients.tenant_id`
 //                                (a `tenants.id`). Empty (default) = keep the column default on insert and
 //                                PRESERVE the stored value on rotation, like the other policy fields. A
@@ -78,12 +93,13 @@ import { createHash } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 
 import { REMOTE_CLIENT_ID } from './remote-client-id';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 
 import { db, pool } from '../db/client';
+import { createOAuthRefreshAdapter } from '../services/auth/oauth-refresh-adapter';
 import { bindCmAppDatabase, describeCmTransactionFailure, runCmIdentityWrite } from '../services/identity/cm-transaction';
 import { auditRemote, noRevocations, policies, remoteHash } from './remote-audit';
-import { oauthClients } from '../db/schema';
+import { authorizationCodes, oauthClients, oauthRefreshTokens } from '../db/schema';
 import { H2A_CLI_CLIENT_ID, SENTROPIC_MCP_CLIENT_ID } from '../services/mcp/client-policy';
 
 const hashSecret = (secret: string): string => createHash('sha256').update(secret).digest('hex');
@@ -101,6 +117,9 @@ const requireEnv = (source: NodeJS.ProcessEnv, name: string): string => {
   }
   return value.trim();
 };
+
+/** Reserved subject written by the disable mode; no real user id ever equals it. */
+export const OAUTH_CLIENT_DISABLED_SUBJECT = '__oauth_client_disabled__';
 
 export const PASSKEY_FRESH_ACR = 'urn:sentropic:loa:passkey-fresh';
 export const BEARER_ACR = 'urn:sentropic:loa:bearer';
@@ -496,10 +515,14 @@ export const resolvePolicyUpdate = (
 ): OAuthClientStoredPolicy => {
   if (!existing) return incoming;
   const tenantId = incoming.tenantId ?? existing.tenantId;
+  // A stored allowlist of exactly the disable sentinel is the switch-off marker, not an
+  // operator allowlist: a normal re-registration must restore the empty (unrestricted) list.
+  const storedAllowedUserIds = existing.allowedUserIds.length === 1
+    && existing.allowedUserIds[0] === OAUTH_CLIENT_DISABLED_SUBJECT ? [] : existing.allowedUserIds;
   return {
     ...(incoming.grantTypes || existing.grantTypes
       ? { grantTypes: incoming.grantTypes ?? existing.grantTypes } : {}),
-    allowedUserIds: incoming.allowedUserIds.length > 0 ? incoming.allowedUserIds : existing.allowedUserIds,
+    allowedUserIds: incoming.allowedUserIds.length > 0 ? incoming.allowedUserIds : storedAllowedUserIds,
     requiredAcr: incoming.requiredAcr ?? existing.requiredAcr,
     ...(tenantId ? { tenantId } : {}),
   };
@@ -589,7 +612,62 @@ async function upsertClient(database: typeof db, values: OAuthClientRegistration
   return { row, policy, tenantWrite, magicLinkSignIn, values };
 }
 
+/**
+ * Switch-off mode (`OAUTH_CLIENT_MODE=disable`): ONE client off, in place, no migration.
+ * Empties every allowlist the authorize/token/refresh handlers consult (redirect URIs refuse
+ * any authorize before scope/resource checks; empty scopes refuse every scope; empty resource
+ * indicators refuse every resource; empty grant types make the client refresh-ineligible),
+ * pins the subject allowlist to the reserved sentinel (refuses authorize, login-resume and
+ * consent decisions for every real subject, including sealed continuations issued before the
+ * switch-off), deletes outstanding authorization codes, revokes every refresh family of the
+ * client through the refresh adapter (tombstoning its still-valid access tokens), and
+ * tombstones any remaining access-token metadata of the client. Idempotent: re-running it on
+ * an already-disabled client revokes nothing new. Other clients are untouched (every write is
+ * keyed on this `client_id`).
+ */
+export async function disableOAuthClient(source: NodeJS.ProcessEnv = process.env) {
+  const clientId = (source.OAUTH_CLIENT_ID ?? '').trim();
+  if (!clientId) throw new Error('Missing required env OAUTH_CLIENT_ID');
+  const now = new Date();
+  let revokedFamilies = 0;
+  await db.transaction(async (tx) => {
+    const [stored] = await tx.select({ clientId: oauthClients.clientId })
+      .from(oauthClients).where(eq(oauthClients.clientId, clientId)).limit(1);
+    if (!stored) throw new Error(`Unknown OAuth client '${clientId}'`);
+    await tx.update(oauthClients).set({
+      allowedScopes: [], allowedUserIds: [OAUTH_CLIENT_DISABLED_SUBJECT], grantTypes: [],
+      redirectUris: [], resourceIndicators: [], updatedAt: now,
+    }).where(eq(oauthClients.clientId, clientId));
+    await tx.delete(authorizationCodes).where(eq(authorizationCodes.clientId, clientId));
+    const families = await tx.select({ familyId: oauthRefreshTokens.familyId })
+      .from(oauthRefreshTokens).where(eq(oauthRefreshTokens.clientId, clientId))
+      .groupBy(oauthRefreshTokens.familyId);
+    const refresh = createOAuthRefreshAdapter({ database: tx as unknown as typeof db });
+    for (const { familyId } of families) {
+      await refresh.revokeFamily(familyId, 'client_disabled', now);
+      revokedFamilies += 1;
+    }
+    // Access tokens minted by the plain authorization_code flow carry no refresh family;
+    // tombstone every still-valid token row of this client (userInfo/introspection then
+    // answer inactive at once; stateless resource servers still honour `exp`).
+    await tx.execute(sql`INSERT INTO public.revoked_tokens (jti, client_id, user_id, tenant_id, expires_at, revoked_at)
+      SELECT jti, client_id, user_id, tenant_id, expires_at, ${now.toISOString()}::timestamptz AT TIME ZONE 'UTC'
+      FROM public.oauth_tokens WHERE client_id = ${clientId} AND expires_at > ${now.toISOString()}::timestamptz
+      ON CONFLICT (jti) DO NOTHING`);
+  });
+  return { clientId, revokedFamilies };
+}
+
+const resolveClientMode = (source: NodeJS.ProcessEnv): string => {
+  const mode = (source.OAUTH_CLIENT_MODE ?? '').trim();
+  if (mode !== '' && mode !== 'disable') {
+    throw new Error(`Unsupported OAUTH_CLIENT_MODE '${mode}'. Use 'disable' or leave empty.`);
+  }
+  return mode;
+};
+
 export async function registerOAuthClient(source: NodeJS.ProcessEnv = process.env) {
+  if (resolveClientMode(source) === 'disable') return disableOAuthClient(source);
   const values = buildOAuthClientRegistration(source);
   if (values.clientId !== REMOTE_CLIENT_ID) return upsertClient(db, values, source);
   return runCmIdentityWrite(async tx => {
@@ -603,6 +681,11 @@ export async function registerOAuthClient(source: NodeJS.ProcessEnv = process.en
 }
 
 const main = async (): Promise<void> => {
+  if (resolveClientMode(process.env) === 'disable') {
+    const disabled = await disableOAuthClient();
+    console.log(`Disabled OAuth client: ${disabled.clientId} (${disabled.revokedFamilies} refresh families revoked)`);
+    return;
+  }
   const { row, policy, tenantWrite, magicLinkSignIn, values } = await registerOAuthClient();
   console.log(`Registered OAuth client: ${row?.clientId ?? values.clientId} (${row?.name ?? values.name})`);
   console.log(`  redirect URIs: ${(row?.redirectUris ?? values.redirectUris).join(', ')}`);
