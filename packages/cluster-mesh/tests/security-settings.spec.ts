@@ -19,14 +19,16 @@ describe('security settings', () => {
   it('gives the defaults when nothing is set', () => {
     const defaults = {
       limits: { publish: { perMinute: 10, perDay: 200 }, open: { perMinute: 5, perDay: 20 } },
+      suspension: { stepsMinutes: [5, 15, 60, 240, 1440], rememberHours: 24 },
     };
     expect(resolveSecuritySettings(undefined, actions)).toEqual(defaults);
-    expect(resolveSecuritySettings({ limits: { open: {} } }, actions)).toEqual(defaults);
+    expect(resolveSecuritySettings({ limits: { open: {} }, suspension: {} }, actions)).toEqual(defaults);
   });
 
   it('changes only what is set', () => {
-    const settings = resolveSecuritySettings({ limits: { publish: { perDay: 5000 } } }, actions);
+    const settings = resolveSecuritySettings({ limits: { publish: { perDay: 5000 } }, suspension: { stepsMinutes: [1, 10080] } }, actions);
     expect(settings.limits).toEqual({ publish: { perMinute: 10, perDay: 5000 }, open: { perMinute: 5, perDay: 20 } });
+    expect(settings.suspension).toEqual({ stepsMinutes: [1, 10080], rememberHours: 24 });
   });
 
   it.each([
@@ -41,6 +43,14 @@ describe('security settings', () => {
     [{ limits: { publish: { perMinute: '10' } } }, 'limits.publish.perMinute'],
     [{ limits: { open: { perDay: 5001 } } }, 'limits.open.perDay'],
     [{ limits: { open: { perDay: 1.5 } } }, 'limits.open.perDay'],
+    [{ suspension: { administrator: false } }, 'suspension.administrator'],
+    [{ suspension: { rememberHours: 23 } }, 'suspension.rememberHours'],
+    [{ suspension: { rememberHours: null } }, 'suspension.rememberHours'],
+    [{ suspension: { stepsMinutes: [] } }, 'suspension.stepsMinutes'],
+    [{ suspension: { stepsMinutes: Array.from({ length: 11 }, (_, index) => index + 1) } }, 'suspension.stepsMinutes'],
+    [{ suspension: { stepsMinutes: [5, 10081] } }, 'suspension.stepsMinutes[1]'],
+    [{ suspension: { stepsMinutes: [5, null] } }, 'suspension.stepsMinutes[1]'],
+    [{ suspension: { stepsMinutes: [5, 15, 15] } }, 'suspension.stepsMinutes[2]'],
   ])('names the wrong setting in %j', (input, field) => {
     expect(fieldOf(input)).toBe(field);
   });

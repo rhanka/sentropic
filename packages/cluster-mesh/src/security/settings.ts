@@ -20,6 +20,11 @@ export class SecuritySettingsError extends Error {
   }
 }
 
+const DEFAULT_STEPS = [5, 15, 60, 240, 1440];
+const MAX_STEPS = 10;
+const STEP: NumberRule = { default: 5, min: 1, max: 10_080 };
+const REMEMBER: NumberRule = { default: 24, min: 24, max: 720 };
+
 const inside = (field: string, name: string): string => (field ? `${field}.${name}` : name);
 
 /** The object at this path, empty when absent. A name that nobody reads is refused. */
@@ -40,10 +45,22 @@ const whole = (value: unknown, field: string, rule: NumberRule): number => {
   return number;
 };
 
+const steps = (value: unknown, field: string): readonly number[] => {
+  const list = value === undefined ? DEFAULT_STEPS : value;
+  if (!Array.isArray(list) || list.length < 1 || list.length > MAX_STEPS) {
+    throw new SecuritySettingsError(field, `must be a list of 1 to ${MAX_STEPS} numbers`);
+  }
+  const minutes = Array.from(list, (step: unknown, index) => whole(step ?? null, `${field}[${index}]`, STEP));
+  const falls = minutes.findIndex((step, index) => index > 0 && step <= minutes[index - 1]!);
+  if (falls > 0) throw new SecuritySettingsError(`${field}[${falls}]`, 'must be greater than the step before');
+  return Object.freeze(minutes);
+};
+
 /** Reads the settings of the operator over the defaults. A wrong one throws an error that names it. */
 export const resolveSecuritySettings = (input: unknown, actions: ActionRules): SecuritySettings => {
-  const root = block(input, '', ['limits']);
+  const root = block(input, '', ['limits', 'suspension']);
   const limits = block(root.limits, 'limits', Object.keys(actions));
+  const suspension = block(root.suspension, 'suspension', ['stepsMinutes', 'rememberHours']);
   return Object.freeze({
     limits: Object.freeze(Object.fromEntries(Object.entries(actions).map(([action, rules]) => {
       const field = `limits.${action}`;
@@ -53,5 +70,9 @@ export const resolveSecuritySettings = (input: unknown, actions: ActionRules): S
         perDay: whole(given.perDay, `${field}.perDay`, rules.perDay),
       })];
     }))),
+    suspension: Object.freeze({
+      stepsMinutes: steps(suspension.stepsMinutes, 'suspension.stepsMinutes'),
+      rememberHours: whole(suspension.rememberHours, 'suspension.rememberHours', REMEMBER),
+    }),
   });
 };

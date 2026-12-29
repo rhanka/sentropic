@@ -16,6 +16,14 @@ export interface ActionLimits {
   readonly perDay: number;
 }
 
+export interface SuspensionSettings {
+  /** How long each step closes. After the last one, only an administrator reopens. */
+  readonly stepsMinutes: readonly number[];
+  /** The step is forgotten this long after the end of the last suspension. */
+  readonly rememberHours: number;
+}
+
 export interface SecuritySettings {
   readonly limits: Readonly<Record<string, ActionLimits>>;
+  readonly suspension: SuspensionSettings;
 }
