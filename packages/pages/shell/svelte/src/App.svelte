@@ -7,6 +7,7 @@
   import { languagePreference, locale, setLocale, translate } from './locale.ts';
   import Reader from './Reader.svelte';
   import Refused from './Refused.svelte';
+  import Notice from './Notice.svelte';
   import Sharing from './Sharing.svelte';
   import Upload from './Upload.svelte';
   import ArtifactPublication from './ArtifactPublication.svelte';
@@ -16,6 +17,7 @@
   import type { PeekRequest } from '../../../core/src/header-contract.ts';
 
   const reader = document.body.dataset.mode === 'artifact';
+  const notice = document.body.dataset.mode === 'notice';
   let refused = $state(document.body.dataset.mode === 'refused');
   const readingPage = $derived(reader && !refused);
   const standalone = reader && new URLSearchParams(location.search).get('view') === 'page';
@@ -31,7 +33,7 @@
   const pinned = $derived(headerRequired || (!detachedForVisit && storedPinned));
   const headerHidden = $derived(standalone || (!pinned && !shown));
   const canFold = $derived(!!gate && !gate.consentRequired && !headerRequired);
-  const accountReady = reader && !artifactId ? Promise.resolve(null) : siteLogin.siteAccount();
+  const accountReady = notice || (reader && !artifactId) ? Promise.resolve(null) : siteLogin.siteAccount();
   let refusedAccountReady = $state(accountReady);
   let refusedSessionEnded = $state(false);
   let account = $state<SiteAccount | null>(null);
@@ -221,7 +223,7 @@
     <SharedHeader product="Pages" logoSrc="/SENT-logo-squared.svg" title={page?.title}
       accountName={account?.displayName || account?.email} accountEmail={account?.email}
       locale={$locale} languagePreference={$languagePreference} onLocaleChange={setLocale}
-      onSignIn={() => location.assign(loginUrl())} onSignOut={signOut} {services} />
+      onSignIn={() => location.assign(notice ? '/auth/login' : loginUrl())} onSignOut={signOut} {services} />
   {/snippet}
   {#if readingPage && !standalone}
     <FoldingHeader bind:this={folding} {pinned} {shown} {shortcut} canDetach={canFold} {tipSeen}
@@ -243,7 +245,9 @@
     </div>
   {/if}
 
-  {#if refused}
+  {#if notice}
+    <Notice kind={document.body.dataset.notice} />
+  {:else if refused}
     <Refused accountReady={refusedAccountReady} sessionEnded={refusedSessionEnded} focusTitle={reader} />
   {:else if reader}
     <Reader bind:this={readerView} bind:gate bind:panelOpen={commentsOpen} bind:openThreadCount={openCommentCount}

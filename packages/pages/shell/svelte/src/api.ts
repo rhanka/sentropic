@@ -65,8 +65,14 @@ export function loginUrl() {
 }
 
 export async function logout() {
-  const { url } = await json<{ url: string }>('/auth/logout', {});
-  location.assign(url);
+  const { url } = await json<{ url: unknown }>('/auth/logout', {});
+  if (typeof url !== 'string' || !url.trim()) throw new Error('Missing sign-out destination');
+  // The same-origin endpoint supplies the configured provider's end-session URL.
+  const target = new URL(url, location.origin);
+  if (target.protocol !== 'https:' && !(target.protocol === 'http:' && target.origin === location.origin)) {
+    throw new Error('Invalid sign-out destination');
+  }
+  location.assign(target.href);
 }
 
 // Machine-readable refusal codes shared by the reader routes, mapped to
