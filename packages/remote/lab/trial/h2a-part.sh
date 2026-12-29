@@ -146,7 +146,7 @@ ready() { # the link, the clock and the reads
 }
 identity() { # the key and the end of the approval, as a digest: never the values
   local folder=$BOX/home/.config/sentropic/h2a
-  grep -ohE '"(nodeId|fingerprint|defaultKeyId|hardExpiresAt)": *"[^"]*"' "$folder"/enrolment-record*.json "$folder"/remote/keyring/node.json | sort > "$BOX/identity.now"
+  grep -ohE '"(nodeId|fingerprint|defaultKeyId|hardExpiresAt)": *"[^"]*"' $(ls "$folder"/enrolment-record*.json 2> /dev/null || ls "$folder"/remote/renewals/*.json) "$folder"/remote/keyring/node.json | sort > "$BOX/identity.now"
   [ -s "$BOX/identity.now" ] || { why 'no key and no approval were found'; return 1; }; sha256sum < "$BOX/identity.now" | cut -c1-16
 }
 same_identity() { local now; now=$(identity) || { echo "$now"; return 1; }; [ "$now" = "$(cat "$BOX/identity.before")" ] && echo same || why 'the key or its end changed'; }
@@ -251,6 +251,7 @@ switch() { # the evening of 29/12: the installed h2a is rc.28, the running agent
     READER=rc28 step 'S7. the list, nothing is shared' list_only
     step 'S8. rc.30 serves' desk 60 'h2a remote up --confirm up' || exit 1
     step 'S9. link and clock' ready
+    [ "${NO_RECORD:-0}" = 1 ] && step 'S9b. still no enrolment-record file' gone_record
     step 'S11. everything is shared, one code' share_all
     clock 'from the stop to everything shared'
     step 'S12. the phone sees the list and the conversations' walk after
@@ -281,9 +282,15 @@ if [ "${ONLY_DESK:-0}" = 1 ]; then # without the site, h2a refuses to share: the
 fi
 step 'C, D. the key of the box is approved' approval || exit 1
 step '1. the four names' names || exit 1
-identity > "$BOX/identity.before"
+no_record() { # the workstation of the owner has no enrolment-record file: only the key, the four names and the renewal
+  rm -f "$BOX"/home/.config/sentropic/h2a/enrolment-record*.json; gone_record && echo 'removed before the first start'
+}
+renewal_there() { for _ in $(seq 20); do ls "$BOX"/home/.config/sentropic/h2a/remote/renewals/*.json > /dev/null 2>&1 && { echo 'written by rc.22'; return 0; }; sleep 1; done; why 'no renewal file after 20 s'; }
+gone_record() { ! ls "$BOX"/home/.config/sentropic/h2a/enrolment-record*.json > /dev/null 2>&1 || why 'an enrolment-record file is there'; }
+if [ "${NO_RECORD:-0}" = 1 ]; then step '1b. no enrolment-record file, as on the workstation' no_record || exit 1; else identity > "$BOX/identity.before"; fi
 step '2. rc.22 serves' desk 60 'h2a remote up --confirm up' || exit 1
 step '2. link and clock' ready
+[ "${NO_RECORD:-0}" = 1 ] && { step '2b. the renewal file is there' renewal_there || exit 1; identity > "$BOX/identity.before"; }
 step '2. rc.22 shares one session, one code' share_one
 step '3. the phone opens the former share' walk before
 if [ "${SWITCH:-0}" = 1 ]; then switch; exit 0; fi
