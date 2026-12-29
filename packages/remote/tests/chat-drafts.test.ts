@@ -46,8 +46,8 @@ test('a text that was not sent waits in its session, whatever the person opens m
 });
 
 /** A text on its way to a session of one plain line, without an answer yet. */
-async function leaving(t: TestContext) {
-  const codex = { ...work, cliHost: 'codex', canRead: false, canSend: true, workStatus: 'unknown', summary: { activity: 'idle' } } as typeof work;
+async function leaving(t: TestContext, identity: object = {}) {
+  const codex = { ...work, cliHost: 'codex', canRead: false, canSend: true, workStatus: 'unknown', summary: { activity: 'idle' }, ...identity } as typeof work;
   const f = await page(t);
   const socket = f.sockets[0];
   const ch = () => socket.sent.filter((record) => record.t === 'term.open').at(-1)!.ch;
@@ -55,11 +55,11 @@ async function leaving(t: TestContext) {
   const field = () => f.fields()[0];
   socket.emit({ t: 'cat.delta', ch: 1, catSeq: 3, nodeId: 'desk', upserts: [codex], removes: [] });
   f.open();
-  const arrives = async () => { socket.emit({ ...opened, ch: ch(), chatViewRef: 'v'.repeat(32) }); await drawn(); };
+  const arrives = async (other = {}) => { socket.emit({ ...opened, ...identity, ...other, ch: ch(), chatViewRef: 'v'.repeat(32) }); await drawn(); };
   await arrives();
   f.write('Bonjour');
   field().closest('.compose')!.querySelector<HTMLButtonElement>('button:not([disabled])')!.click();
-  socket.emit({ ...address, ch: ch(), t: 'term.ctl.state', state: 'granted', epoch: 7 } as never);
+  socket.emit({ ...address, ...identity, ch: ch(), t: 'term.ctl.state', state: 'granted', epoch: 7 } as never);
   await drawn();
   const typed = () => socket.sent.filter((record) => record.t === 'term.in').length;
   assert.deepEqual([typed(), field().readOnly], [1, true]);
@@ -90,6 +90,24 @@ test('another run or another share of the session has a free field, without the 
       f.open();
       await f.drawn();
       assert.deepEqual([f.says(), f.typed()], [['', false, 0], 1]);
+    });
+  }
+});
+
+test('a terminal that opens on another run than the one of the list takes no text of the former one', async (t) => {
+  const identity = { generation: '3', incarnation: 'one', shareRevision: 'first' };
+  for (const change of [{}, { generation: '4' }, { incarnation: 'two' }, { shareRevision: 'second' }]) {
+    await t.test(JSON.stringify(change), async (t) => {
+      const f = await leaving(t, identity);
+      f.open(other);
+      f.open();
+      await f.arrives(change);
+      const same = !Object.keys(change).length;
+      assert.deepEqual([f.says(), f.typed()], [same ? ['Bonjour', true, 2] : ['', false, 0], 1]);
+      if (same) return;
+      f.write('Autre chose');
+      await f.arrives(change);
+      assert.deepEqual(f.says(), ['Autre chose', false, 0], 'a text written for this run stays');
     });
   }
 });

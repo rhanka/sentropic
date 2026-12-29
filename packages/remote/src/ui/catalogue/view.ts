@@ -200,7 +200,7 @@ export function catalogueView(list: HTMLElement, open: (nodeId: string, row: Cat
       const model = published.get(nodeId)?.offline === false ? measured(row).model : undefined;
       const title = nameOf(doc, active);
       return { ...captionOf(row, title), title, model, agent: agentOf(row), place: placeOf(row),
-        can: { read: row.canRead, send: row.canSend, claude: /^claude\b/i.test(agentOf(row)),
+        can: { read: row.canRead, send: row.canSend, claude: agentOf(row) ? /^claude\b/i.test(agentOf(row)) : undefined,
           // These tools ask on the workstation, until it says that an answer from here reaches them.
           answer: ONE_LINE.test(agentOf(row)) ? row.canAnswer === true : row.canAnswer,
           plain: (row.canRead ?? row.canSend) !== undefined && ONE_LINE.test(agentOf(row)) },

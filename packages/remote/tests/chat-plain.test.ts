@@ -179,13 +179,13 @@ test('Claude, read here, keeps a field to write the next text in', async (t) => 
 });
 
 test('a return does not leave in a session that has begun something else, whatever it says that it takes', async (t) => {
-  for (const activity of ['working', 'stuck', 'waiting_human']) {
-    await t.test(activity, async (t) => {
-      const f = await session(t, { cliHost: 'vibe', canRead: false });
+  for (const canRead of [false, true]) for (const activity of ['working', 'stuck', 'stalled', 'waiting_human']) {
+    await t.test(`${activity}, ${canRead ? 'readable' : 'unread'}`, async (t) => {
+      const f = await session(t, { cliHost: 'vibe', canRead });
       await f.send('Bonjour');
       await f.activity(3, activity);
       await f.applied(1);
-      assert.deepEqual([f.typed(), f.field.value, f.hint()], [['Bonjour'], 'Bonjour', says('chat.unread.unconfirmed')]);
+      assert.deepEqual([f.typed(), f.field.value, f.hint()], [['Bonjour'], 'Bonjour', says(canRead ? 'chat.unconfirmed' : 'chat.unread.unconfirmed')]);
     });
   }
 });

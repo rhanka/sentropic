@@ -4,6 +4,7 @@ import type { TestContext } from 'node:test';
 import type { BrowserRecord, ControlState } from '../src/broker/protocol.ts';
 import type { ConnStateHint } from '../src/ui/catalogue/conn-state.ts';
 import { commands } from '../src/ui/chat/commands.ts';
+import type { Draft } from '../src/ui/chat/drafts.ts';
 import { messages } from '../src/ui/i18n/messages.ts';
 import type { MessageKey } from '../src/ui/i18n/messages.ts';
 import { t as text } from '../src/ui/i18n/text.ts';
@@ -230,6 +231,32 @@ test('a second try leaves with the control that it asked for, and not when the t
     if (shown) chat.said('Hello');
     control({ state: 'granted', epoch: 2 });
     assert.deepEqual([texts().slice(2), draft.text, chat.outcome], shown ? [[], '', ''] : [['Hello'], 'Hello', 'pending']);
+  }
+});
+
+test('a text whose way changes before control comes stays a draft, and no timer of it is left', (t) => {
+  for (const late of [false, true]) {
+    t.mock.timers.reset();
+    const { view, control, texts } = watched(t);
+    const posted: string[] = [];
+    const draft: Draft = { text: 'Hello' };
+    const literal = { literalInput: 'installed-qualified', readyForInput: true, revision: 4 };
+    const read = { state: 'live', capabilities: literal, requests: 0, waiting: false, turn: undefined } as const;
+    const unread = { ...read, state: 'unavailable', capabilities: undefined, sends: true } as const;
+    let now: typeof read | typeof unread = late ? unread : read;
+    const chat = commands(address.sid, (path) => { posted.push(String(path)); return new Promise(() => {}); }, view, draft, () => now, () => {}, () => {});
+    t.after(() => chat.dispose());
+    view.receive({ ...opened, chatViewRef: 'v'.repeat(32), v: 1, s: 3 });
+    chat.send('Hello');
+    now = late ? read : unread;
+    control({ state: 'granted', epoch: 1 });
+    assert.deepEqual([texts(), posted, draft.text, draft.sent, chat.outcome], [[], [], 'Hello', undefined, 'kept']);
+    t.mock.timers.tick(20_000);
+    chat.send('Hello');
+    t.mock.timers.tick(20_000);
+    assert.equal(late ? chat.outcome : draft.sent?.doubt, late ? 'pending' : undefined, 'the second tap has its own time');
+    t.mock.timers.tick(10_000);
+    assert.equal(late ? chat.outcome : draft.sent?.doubt, late ? 'uncertain' : true);
   }
 });
 
