@@ -63,9 +63,9 @@
   - [x] Read `rules/MASTER.md`, the contract and design sections 1 to 8.
   - [x] Confirm worktree `tmp/conductor-perf` on `feat/cluster-mesh-pages-follow` at 0.55.11.
   - [x] Confirm scope, allowed paths and exceptions above.
-- [ ] **Lot 1 — W1 the message**
-  - [ ] `exact` input and exported preparation in `send.ts`; new `notice.ts`.
-  - [ ] `pages-follow-notice.spec.ts`: display name, alias and `~` refused; same notice twice one file; dry run writes nothing; text word for word.
+- [x] **Lot 1 — W1 the message**
+  - [x] `exact` input and exported preparation in `send.ts`; new `notice.ts`.
+  - [x] `pages-follow-notice.spec.ts`: display name, alias and `~` refused; same notice twice one file; dry run writes nothing; text word for word.
 - [ ] **Lot 2 — W2 the question, the loop, the real ending**
   - [ ] `question.ts`: signature, request, sorting of the answers (W2a).
   - [ ] `follow.ts`: clock, wait, question and write from outside; `stored` rules and every ending (W2b).
