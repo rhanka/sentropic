@@ -269,7 +269,7 @@ export function createPagesReader(options: PagesReaderOptions, site: string, sec
   }
 
   // Visitors without an account never use the places above. 48 answers at once hold 12 MiB of small files at most.
-  const takeVisitorPlace = createDownloadPlaces({ max: 20, perAccount: 10 });
+  const takeVisitorPlace = createDownloadPlaces({ max: 20, perAccount: 5 });
   // One page takes 36 of them at most: some are always left for the other pages.
   const takeAnswer = createDownloadPlaces({ max: 48, perAccount: 36, queue: 0 });
   const holdVisitorBytes = createByteBudget(48 * SMALL_FILE_BYTES);
@@ -280,8 +280,8 @@ export function createPagesReader(options: PagesReaderOptions, site: string, sec
   }
 
   /**
-   * Opens one file of the page that `publicPage` returned, under the page's own host name. The grant is made
-   * here for the owner and never leaves. Empty when the page has closed or changed its version meanwhile.
+   * Opens one file of the version that `publicPage` returned, by the address of this version: it may not be the
+   * present one. The grant is made here for the owner and never leaves. Empty when the page has closed or changed its version meanwhile.
    */
   async function rawPublic({ artifactId, releaseId, ownerId, visibility }: PublicPage,
     request: Omit<ContentRequest, 'host' | 'cookie' | 'actorId' | 'ticket'>, signal?: AbortSignal) {
@@ -293,12 +293,12 @@ export function createPagesReader(options: PagesReaderOptions, site: string, sec
     let stream: Body | undefined;
     try {
       const grant = grants.issue({ subjectId: ownerId, artifactId, releaseId });
-      // Visitors only get the present version, under the setting it was opened with: a long download ends with either.
+      // Visitors only get the accepted version, under the setting it was opened with: a long download ends with either.
       const permitted = async () => {
         const page = await publicPage(artifactId);
         return page?.releaseId === releaseId && page.visibility === visibility;
       };
-      const result = await deliver({ ...request, host: new URL(originFor(artifactId)).host, cookie: `${GRANT_COOKIE_NAME}=${grant}` }, {
+      const result = await deliver({ ...request, host: new URL(originFor(releaseId)).host, cookie: `${GRANT_COOKIE_NAME}=${grant}` }, {
         account: artifactId, takePlace: takeVisitorPlace, holdBytes: holdVisitorBytes,
         permitted, entitled: permitted }, signal);
       stream = result?.stream && releasingBody(result.stream, answer.release);

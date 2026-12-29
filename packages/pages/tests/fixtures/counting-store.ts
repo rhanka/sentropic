@@ -151,7 +151,7 @@ export function rawFixture(files: StoredFile[], { commentsEnabled = true, source
       acls: { getArtifactAcl: async () => acl },
       publication: {
         getCurrent: async (id: string) => id === artifactId ? current : undefined,
-        getRelease: async (id: string) => id === releaseId ? release : undefined,
+        getRelease: async (id: string) => [release, current].find((known) => known.releaseId === id),
       },
       lifecycle: {
         stateOf: async () => state.artifact, getReleaseState: async () => state.release,
