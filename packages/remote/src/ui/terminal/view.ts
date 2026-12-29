@@ -97,6 +97,8 @@ interface Options {
 
 const encoder = new TextEncoder();
 const maxInput = 4096;
+/** The workstation looked at the session before it typed: nothing was written, and control holds for what the person does next. */
+const LOOKED: readonly unknown[] = ['question-open', 'session-busy', 'state-unknown', 'text-not-plain', 'text-left'];
 /** In a text, they act on the program instead of being written in it. Its return comes apart. */
 const ACTING = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/u;
 /** The keys that answer a question: a choice or its letter, the way to it, and its end. */
@@ -733,7 +735,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   }
 
   /** One record of input: its number, or nothing when it did not leave. */
-  function record(bytes: Uint8Array, origin: 'user' | 'terminal-reply'): number | undefined {
+  function record(bytes: Uint8Array, origin: 'user' | 'terminal-reply', chat = false): number | undefined {
     const target = address();
     if (!target || !mapped || !inControl() || epoch === undefined || !bytes.length || bytes.length > maxInput) return undefined;
     // Never keep the bytes of submitted input for a retry. These counters only bound in-flight input.
@@ -743,7 +745,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     }
     if (origin === 'terminal-reply' && pending.size) return undefined;
     const next = inSeq + 1;
-    if (!send({ ...target, t: 'term.in', epoch, inSeq: next, ackThrough, origin, dataB64: encode(bytes) }) || disposed) return undefined;
+    if (!send({ ...target, t: 'term.in', epoch, inSeq: next, ackThrough, origin, dataB64: encode(bytes), ...(chat && { chat }) }) || disposed) return undefined;
     inSeq = next;
     const last = opened && ordinal(opened.latestSeq) ? opened.latestSeq : 0;
     pending.set(next, {
@@ -766,7 +768,9 @@ export function openTerminal(parent: HTMLElement, options: Options) {
 
   // What the steps on their way need: `keysOpen`, or `canType` for the conversation and for a stop.
   let way = keysOpen;
-  const submission = createSubmission((bytes) => asked() || !way() ? undefined : record(bytes, 'user'), refresh);
+  // The workstation checks the text of a conversation, and its return. A site that does not know this field drops it.
+  let chat = false;
+  const submission = createSubmission((bytes) => asked() || !way() ? undefined : record(bytes, 'user', chat), refresh);
   // Nothing gets between a text and its return.
   function sendInput(bytes: Uint8Array, origin: 'user' | 'terminal-reply'): boolean {
     const open = origin === 'user' && isInterrupt(bytes) ? canInterrupt : keysOpen;
@@ -797,7 +801,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   // A finger that scrolls is taken away from the page.
   for (const sign of ['wheel', 'pointercancel']) view.addEventListener(sign, elsewhere, { capture: true, passive: true });
   /** Sends a text and its return, as long as it is `open`. `done` says once what became of it. False: it did not even start. */
-  function submit(text: string, done: (outcome: Outcome) => void, open = keysOpen): boolean {
+  function submit(text: string, done: (outcome: Outcome, reason?: string) => void, open = keysOpen, said = false): boolean {
     if (!text || !open() || submission.active) return false;
     // Several lines are one paste for a program that can tell it, and nothing in them submits before the return.
     const parts = records(/[\t\n]/.test(text) && surface.pasteMode ? `\x1b[200~${text}\x1b[201~` : text, maxInput);
@@ -808,11 +812,12 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     delivery.textContent = '';
     known = questions()?.shown;
     way = open;
-    submission.start([parts, [RETURN]], (outcome) => {
+    chat = said;
+    submission.start([parts, [RETURN]], (outcome, reason) => {
       // What is left of it in the program would join the next text.
       if (outcome === 'uncertain') uncertain = true;
       if (outcome !== 'sent') setText(delivery, `terminal.send.${outcome}`);
-      done(outcome);
+      done(outcome, reason);
     });
     refresh();
     return true;
@@ -823,6 +828,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     // A question that comes meanwhile stops with the answer.
     known = undefined;
     way = canType;
+    chat = false;
     submission.start(STOP, done);
     refresh();
     return true;
@@ -1244,7 +1250,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
       promptBar.reveal();
     },
     /** A text of the conversation, which shows by itself what Claude asks: it does not wait for the lines of this terminal. */
-    submit: (text: string, done: (outcome: Outcome) => void) => submit(text, done, canType),
+    submit: (text: string, done: (outcome: Outcome, reason?: string) => void) => submit(text, done, canType, true),
     interrupt,
     /** Another way in may have reached the terminal: the person looks at it before anything else leaves. */
     doubt() {
@@ -1389,12 +1395,11 @@ export function openTerminal(parent: HTMLElement, options: Options) {
             const early = frame.reason === 'channel-not-ready';
             const said = early ? left.missed : 'terminal.inputRefused';
             if (said && !uncertain) setText(delivery, said);
-            // A question opened before the text arrived: nothing was typed, and control holds for what the person does next.
-            if (!early && frame.reason !== 'question-open') releaseControl();
+            if (!early && !LOOKED.includes(frame.reason)) releaseControl();
             // The terminal opened again since, or what it waited for is here: what this one says is over.
             else if (early && left.lines === opened && (afterSeq ?? 0) < left.needs) behind = Math.max(behind, left.needs);
           }
-          submission.answered(frame.inSeq, frame.result);
+          submission.answered(frame.inSeq, frame.result, frame.reason);
           refresh();
           return;
         }
