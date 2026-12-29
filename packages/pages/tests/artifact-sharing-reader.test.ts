@@ -179,7 +179,7 @@ async function fixture(t: TestContext, claimsSupported?: string[]) {
   const stream = (headers: Record<string, string>, path?: string) =>
     streamPublish(port, headers, Array<Buffer>(8).fill(Buffer.alloc(64 * 1024, 0x61)), { path });
 
-  return { pool, host: artifacts.readerHost, call, start, login, legacyLogin, viaSharedPage, stream, post, owner, viewer, admin, setAccess, publishB, reads,
+  return { pool, idp, host: artifacts.readerHost, call, start, login, legacyLogin, viaSharedPage, stream, post, owner, viewer, admin, setAccess, publishB, reads,
     async userRef(actor: SiteActor) {
       const principal = await artifacts.directory.describePrincipal(storageScopeId, principalOf(actor));
       assert.ok(principal);
@@ -453,4 +453,21 @@ test('invitee whose address differs by a dot keeps a 404 and the invitation stay
     assert.equal((await f.call('/p/' + id, { headers: { Cookie: session } })).status, 404);
     assert.equal((await f.pool.query('SELECT count(*) AS n FROM pages_app.invitations WHERE email=$1', [readerEmail])).rows[0].n, '1');
     assert.deepEqual((await f.pool.query('SELECT role FROM pages_app.access_roles WHERE principal_id=$1', [principalOf(dotted)])).rows, []);
+  });
+
+test('late callback through the HTTP server returns to the shared page with only the return cookie',
+  { skip: !databaseUrl && 'Run test-pages-db' }, async (t) => {
+    const f = await fixture(t, mainClaims);
+    const anon = await f.call('/p/' + id);
+    assert.equal(anon.status, 302);
+    assert.equal(anon.headers.location, '/auth/login?return_to=%2Fp%2F' + id);
+    const begun = await f.call(anon.headers.location!);
+    assert.equal(begun.status, 302);
+    const callback = await f.idp.authorize(new URL(begun.headers.location!));
+    const late = await f.call(callback.pathname + callback.search, {
+      headers: { Cookie: cookie(begun.headers, '__Host-pages_return'), 'Sec-Fetch-Dest': 'document' },
+    });
+    assert.equal(late.status, 302);
+    assert.equal(late.headers.location, '/p/' + id);
+    assert.equal(f.idp.tokenRequests, 0);
   });
