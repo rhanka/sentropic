@@ -1,7 +1,13 @@
-// Store double for what MinIO cannot do: redirect/error codes with a
-// leaking Location, cut and wrong-size transfers, slow drip, bait headers.
-// Signatures are not verified here; the MinIO phase verifies them.
+// Two bench personalities over one TLS endpoint named minio:
+// - MODE=term (default phase): TLS terminator in front of plain MinIO.
+//   This MinIO build does not pick up filesystem certs (proved on GitHub:
+//   ERR_SSL_WRONG_VERSION_NUMBER), so a bench terminator presents the cert;
+//   nginx TLS verification and MinIO signature verification are unchanged.
+// - MODE=double: the store double for what MinIO cannot do: redirect/error
+//   codes with a leaking Location, cut and wrong-size transfers, slow drip,
+//   bait headers. Signatures are not verified here; MinIO phase verifies.
 import https from 'node:https';
+import http from 'node:http';
 import fs from 'node:fs';
 import { FILE_TXT } from './pages-lib.mjs';
 
@@ -15,7 +21,23 @@ function record(req) {
   catch { /* bench only */ }
 }
 
-const server = https.createServer({ cert: fs.readFileSync(CERT), key: fs.readFileSync(KEY) }, (req, res) => {
+function terminator(req, res) {
+  record(req);
+  const target = new URL(process.env.TARGET || 'http://minioplain:9000');
+  const up = http.request({
+    host: target.hostname, port: target.port, method: req.method, path: req.url,
+    headers: { ...req.headers, host: 'minio' },
+  }, (ur) => {
+    const h = { ...ur.headers };
+    delete h.connection; delete h['keep-alive']; delete h['transfer-encoding'];
+    res.writeHead(ur.statusCode, h);
+    ur.pipe(res);
+  });
+  up.on('error', (e) => { if (!res.headersSent) res.writeHead(502); res.end(String(e)); });
+  req.pipe(up);
+}
+
+function double(req, res) {
   record(req);
   const path = new URL(req.url, 'https://store').pathname;
   const m = path.match(/^\/benchbucket\/double\/(.+)$/);
@@ -63,6 +85,8 @@ const server = https.createServer({ cert: fs.readFileSync(CERT), key: fs.readFil
     'Content-Security-Policy': 'default-src *',
   });
   return res.end(FILE);
-});
+}
 
-server.listen(9000, '0.0.0.0', () => console.log('store double listening on 9000, cert', CERT));
+const handler = process.env.MODE === 'double' ? double : terminator;
+const server = https.createServer({ cert: fs.readFileSync(CERT), key: fs.readFileSync(KEY) }, handler);
+server.listen(9000, '0.0.0.0', () => console.log('store listening on 9000, mode', process.env.MODE || 'term', 'cert', CERT));

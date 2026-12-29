@@ -16,16 +16,16 @@ MINIO='cgr.dev/chainguard/minio:latest@sha256:bd014394a80898e68c149f2311fdf8d5a2
 cleanup() {
   local s=$?
   if [ "$s" -ne 0 ]; then
-    for c in nginx app store minio; do echo "--- logs $c"; docker logs --tail 60 "$PFX-$c" 2>&1 | tail -60 || true; done
+    for c in nginx app store term minio; do echo "--- logs $c"; docker logs --tail 60 "$PFX-$c" 2>&1 | tail -60 || true; done
   fi
-  docker rm -f "$PFX-nginx" "$PFX-app" "$PFX-store" "$PFX-minio" >/dev/null 2>&1 || true
+  docker rm -f "$PFX-nginx" "$PFX-app" "$PFX-store" "$PFX-term" "$PFX-minio" >/dev/null 2>&1 || true
   docker network rm "$NET" >/dev/null 2>&1 || true
   docker run --rm -v "$STATE:/state" "$NODE" rm -rf /state/browsers /state/node_modules /state/package.json /state/package-lock.json >/dev/null 2>&1 || true
   docker run --rm -v "$STATE:/state" "$NODE" chmod -R a+rwX /state >/dev/null 2>&1 || true
   rm -rf "$STATE"; exit "$s"
 }
 trap cleanup EXIT
-docker rm -f "$PFX-nginx" "$PFX-app" "$PFX-store" "$PFX-minio" >/dev/null 2>&1 || true
+docker rm -f "$PFX-nginx" "$PFX-app" "$PFX-store" "$PFX-term" "$PFX-minio" >/dev/null 2>&1 || true
 docker network rm "$NET" >/dev/null 2>&1 || true
 docker network create "$NET" >/dev/null
 ngx_args() {
@@ -45,15 +45,21 @@ start_app() {
 }
 start_store() { # $1 cert $2 key
   docker run -d --name "$PFX-store" --network "$NET" --network-alias minio --user 1000 \
-    -e CERT="/certs/$1" -e KEY="/certs/$2" -v "$STATE/certs:/certs:ro" -v "$STATE:/state" \
+    -e MODE=double -e CERT="/certs/$1" -e KEY="/certs/$2" \
+    -v "$STATE/certs:/certs:ro" -v "$STATE:/state" -v "$NGX:/pkg:ro" \
+    "$NODE" node /pkg/bench/store.mjs >/dev/null
+}
+start_term() {
+  docker run -d --name "$PFX-term" --network "$NET" --network-alias minio --user 1000 \
+    -e MODE=term -e TARGET=http://minioplain:9000 -e CERT=/certs/minio.crt -e KEY=/certs/minio.key \
+    -v "$STATE/certs:/certs:ro" -v "$STATE:/state" -v "$NGX:/pkg:ro" \
     "$NODE" node /pkg/bench/store.mjs >/dev/null
 }
 start_minio() {
-  docker run -d --name "$PFX-minio" --network "$NET" --network-alias minio --user 1000 \
-    -e HOME=/home/nonroot \
-    -e MINIO_ROOT_USER=minioadmin -e MINIO_ROOT_PASSWORD=minioadmin -e MINIO_SERVER_URL=https://minio:9000 \
-    -v "$STATE/certs:/home/nonroot/.minio/certs:ro" -v "$STATE/certs:/root/.minio/certs:ro" -v "$STATE/minio-data:/data" \
-    -p 127.0.0.1:19000:9000 "$MINIO" server /data --address :9000 --console-address :9001 >/dev/null
+  docker run -d --name "$PFX-minio" --network "$NET" --network-alias minioplain --user 1000 \
+    -e MINIO_ROOT_USER=minioadmin -e MINIO_ROOT_PASSWORD=minioadmin -e MINIO_SERVER_URL=http://minioplain:9000 \
+    -v "$STATE/minio-data:/data" \
+    "$MINIO" server /data --address :9000 --console-address :9001 >/dev/null
 }
 wait_nginx() {
   for _ in $(seq 1 30); do curl -fs http://127.0.0.1:19092/livez >/dev/null 2>&1 && return 0; sleep 1; done
@@ -64,7 +70,7 @@ wait_app() {
   echo 'app never seeded'; return 1
 }
 restart_store() { # $1 cert $2 key
-  docker rm -f "$PFX-store" "$PFX-nginx" >/dev/null 2>&1 || true
+  docker rm -f "$PFX-store" "$PFX-term" "$PFX-nginx" >/dev/null 2>&1 || true
   start_store "$1" "$2"; start_nginx; wait_nginx
 }
 run_test() { # $1 PHASE $2 file
@@ -75,7 +81,7 @@ run_test() { # $1 PHASE $2 file
 }
 echo '== certificates (minted by certs.mjs; no pinned image ships openssl)'
 docker run --rm --user 1000 -v "$NGX:/pkg:ro" -v "$STATE:/state" "$NODE" node /pkg/bench/certs.mjs /state/certs
-start_minio
+start_minio; start_term
 ready=
 for i in $(seq 1 60); do
   out=$(docker run --rm --network "$NET" -v "$STATE:/state" -e NODE_EXTRA_CA_CERTS=/state/certs/ca.crt "$NODE" \
