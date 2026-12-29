@@ -55,7 +55,7 @@
   - [ ] `waitingComments`: owner page comments, unanswered, unclosed, under 7 days; `waiting` filter of the list tool.
 - [x] **Lot 2 — The question (S2a)**
   - [ ] `follow-question.ts`: pure form, time and signature checks in contract order.
-- [ ] **Lot 3 — Who follows (S2b)**
+- [x] **Lot 3 — Who follows (S2b)**
   - [ ] `follow-rows.ts`: accept (7 days, 10 pages), find, stop, in `reader_sessions` rows.
 - [ ] **Lot 4 — The owner without a sign-in (S3a)**
   - [ ] `openAsPrincipal` and `listArtifactCommentsAsPrincipal`, read-only.
