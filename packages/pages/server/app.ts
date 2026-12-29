@@ -92,8 +92,8 @@ function buildService(options: PagesOptions, { assets, s3Fetch = fetch, log = co
       const sharing = createPagesSharing(host);
       const readOnly = mode === 'readonly';
       // Not given `log`: the instance drops the lines of Pages, and the operator must see this one.
-      const publicPages = options.publicBase === undefined ? undefined : createPublicPages({ pool: host.pool,
-        storageScopeId: host.storageScopeId, site, base: options.publicBase });
+      const publicPages = options.publicBase === undefined ? undefined : createPublicPages({ ...host, site,
+        base: options.publicBase });
       const auth = createOidcSession({
         ...sessionOptions, revokeSession, sessions: reader.sessions, sessionAudience: readOnly ? 'v1-readonly' : 'v1',
         recordSignIn: readOnly ? undefined : async (session) => {
