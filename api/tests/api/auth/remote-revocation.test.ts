@@ -207,9 +207,9 @@ describe('RC1 product to issuer revocation', () => {
     // is a real session.
     await revokeSession(tokens.sessionId);
     await drainManyCmRevocations();
-    // Exhaust the anonymous peer's shared auth bucket without touching the S2S budget.
+    // Exhaust the anonymous peer's shared auth cap (600/min) without touching the S2S budget.
     let probe: Response | undefined;
-    for (let index = 0; index < 41; index++) {
+    for (let index = 0; index < 601; index++) {
       probe = await fetch(`${revocationServiceOrigin}/api/v1/auth/rate-limit-probe`, { method: 'POST' });
     }
     expect(probe!.status).toBe(429);

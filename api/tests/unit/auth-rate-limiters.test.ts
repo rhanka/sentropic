@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+
 import { Hono } from 'hono';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -89,6 +91,18 @@ describe('auth rate limiter bindings', () => {
       expect((await app.request('/api/v1/auth/register/options', { method: 'POST' })).status).toBe(200);
       expect((await app.request('/api/v1/auth/register/verify', { method: 'POST' })).status).toBe(200);
     }
+  });
+});
+
+describe('auth rate limiter wiring', () => {
+  const read = (relative: string) => readFileSync(new URL(relative, import.meta.url), 'utf8');
+
+  it('applies the shared limiters in the standalone IdP app', () => {
+    expect(read('../../../apps/auth-idp/idp-app.ts')).toContain('applyAuthRateLimiters(app)');
+  });
+
+  it('applies the same shared limiters in the product app', () => {
+    expect(read('../../../api/src/app.ts')).toContain('applyAuthRateLimiters(app)');
   });
 });
 
