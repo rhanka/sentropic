@@ -60,7 +60,8 @@ export const permissionsPolicy = 'publickey-credentials-get=(), publickey-creden
 export const rawCsp = (site: string, popups = '') => `sandbox allow-scripts allow-same-origin${popups}; default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; font-src 'self'; media-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors ${site}`;
 
 /** A neutral page has no parent page to open its links in a new tab. */
-export const neutralCsp = (site: string) => rawCsp(site, ' allow-popups allow-popups-to-escape-sandbox');
+export const neutralCsp = (site: string, separate = false) => rawCsp(separate ? "'none'" : site,
+  ' allow-popups allow-popups-to-escape-sandbox');
 
 const bridge = `const parentOrigin = document.querySelector('meta[name="pages-parent-origin"]').content;
 let nonce;
@@ -364,6 +365,7 @@ type RawOptions = {
 } | LegacyRaw;
 
 export function createRawRouter(site: string, options: RawOptions & { assets?: string; commentsEnabled: boolean; log?: (message: string) => void;
+  separateBase?: string;
   /** Shortens the wait for the first byte of S3 in tests. */ sourceMs?: number }) {
   const artifactReader = 'artifactReader' in options ? options.artifactReader : undefined;
   const legacy = 'reader' in options ? options : undefined;
@@ -438,8 +440,10 @@ export function createRawRouter(site: string, options: RawOptions & { assets?: s
    * The answer for an opened file, or nothing when the right to read it has gone. `neutral`: the published
    * bytes alone, for a visitor without an account.
    */
-  async function fileAnswer(method: string, result: Awaited<ReturnType<PagesReader['raw']>>, signal: AbortSignal, neutral = false) {
+  async function fileAnswer(method: string, result: Awaited<ReturnType<PagesReader['raw']>>, signal: AbortSignal,
+    view: 'reader' | 'neutral' | 'separate' = 'reader') {
     if (!result) return;
+    const neutral = view !== 'reader';
     let { stream } = result;
     try {
       const headers = new Headers(result.headers);
@@ -447,7 +451,7 @@ export function createRawRouter(site: string, options: RawOptions & { assets?: s
       if (neutral) headers.set('X-Robots-Tag', 'noindex');
       if (headers.get('Content-Type')?.split(';', 1)[0] === 'text/html') {
         headers.delete('X-Frame-Options');
-        headers.set('Content-Security-Policy', neutral ? neutralCsp(site) : rawCsp(site));
+        headers.set('Content-Security-Policy', neutral ? neutralCsp(site, view === 'separate') : rawCsp(site));
         if (!neutral && result.status === 200) {
           // The stored length no longer holds: the answer is chunked.
           headers.delete('Content-Length');
@@ -474,7 +478,8 @@ export function createRawRouter(site: string, options: RawOptions & { assets?: s
   }
 
   /** A file of a neutral page, or nothing when the page is not one. No cookie is read or set. */
-  function neutralFile(route: Route, method: string, id: string, { publicPage, rawPublic }: NonNullable<PagesReader['visitors']>) {
+  function neutralFile(route: Route, method: string, id: string, { publicPage, rawPublic }: NonNullable<PagesReader['visitors']>,
+    separate = false) {
     return whileConnected(route, async (signal) => {
       // A new version can arrive between the decision and the reading: decide again, once.
       for (const last of [false, true]) {
@@ -482,7 +487,7 @@ export function createRawRouter(site: string, options: RawOptions & { assets?: s
         if (page?.visibility !== 'neutral') return;
         const result = await rawPublic(page, { method, path: route.path,
           range: route.req.headers.range, accept: route.req.headers.accept }, signal);
-        const answer = await fileAnswer(method, result, signal, true);
+        const answer = await fileAnswer(method, result, signal, separate ? 'separate' : 'neutral');
         if (answer || last || signal.aborted) return answer ?? notFound();
       }
     });
@@ -495,8 +500,12 @@ export function createRawRouter(site: string, options: RawOptions & { assets?: s
       const { visitors } = artifactReader;
       const grantOf = () => readCookie(route.req, grantCookie);
       if (visitors && (document(route) || !visitors.holdsGrant(grantOf()))) {
-        const answer = await neutralFile(route, method, id, visitors);
-        if (answer) return answer;
+        if (!options.separateBase) {
+          const answer = await neutralFile(route, method, id, visitors);
+          if (answer) return answer;
+        } else if ((await visitors.publicPage(id))?.visibility === 'neutral') {
+          return new Response(null, { status: 302, headers: { Location: `https://${id}.${options.separateBase}${route.target}` } });
+        }
       }
       if (document(route)) return new Response(null, { status: 302, headers: { Location: `${site}/p/${id}` } });
       const token = grantOf();
@@ -545,6 +554,12 @@ export function createRawRouter(site: string, options: RawOptions & { assets?: s
     }
     const segments = rawSegments(route.path);
     if (rawControls.has(segments[0])) return notFound();
+    if (options.separateBase && route.origin === `https://${id}.${options.separateBase}`) {
+      const { method } = route.req;
+      const visitors = artifactReader?.visitors;
+      return visitors && (method === 'GET' || method === 'HEAD') && segments[0] !== '_reader'
+        ? await neutralFile(route, method, id, visitors, true) ?? notFound() : notFound();
+    }
     if (segments[0] === '_reader' && document(route)) return forbidden();
     switch (`${route.req.method} ${route.path}`) {
       case 'GET /_reader/bridge': return new Response(
