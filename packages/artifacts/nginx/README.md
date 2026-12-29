@@ -11,7 +11,7 @@ A yes is a 200 to a GET, with an empty body and these headers:
 | `X-Object-Contract` | `1` |
 | `X-Object` | signed path and query, never a host; signed for the host of `installation.conf` |
 | `X-Object-Account` | 64 lower-case hexadecimal characters |
-| `X-Object-Type`, `X-Object-Cache` | required; the visitor receives them as `Content-Type` and `Cache-Control` |
+| `X-Object-Type`, `X-Object-Cache` | required; the visitor receives them as `Content-Type` and `Cache-Control`. The cache rule is `no-store`, `private` or `private, max-age=N`, never public |
 | `X-Object-Disposition` | optional; the visitor receives it as `Content-Disposition` |
 | `X-Object-Range` | optional, `bytes=a-b`, part of the signature; forbidden for `text/html` |
 | `X-Object-Find`, `X-Object-Replace` | required for `text/html`, forbidden otherwise: the first occurrence of Find becomes Replace |

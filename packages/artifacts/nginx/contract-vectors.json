@@ -55,6 +55,8 @@
     {"id":"bad-no-type","drop":["X-Object-Type"],"expect":"refused"},
     {"id":"bad-type-noslash","set":{"X-Object-Type":"textplain"},"expect":"refused"},
     {"id":"bad-no-cache","drop":["X-Object-Cache"],"expect":"refused"},
+    {"id":"bad-cache-public","set":{"X-Object-Cache":"public, max-age=3600"},"expect":"refused"},
+    {"id":"bad-cache-mixed","set":{"X-Object-Cache":"private, max-age=60, public"},"expect":"refused"},
     {"id":"bad-no-csp","drop":["Content-Security-Policy"],"expect":"refused"},
     {"id":"bad-public-type","set":{"Content-Type":"text/plain; charset=utf-8"},"expect":"refused"},
     {"id":"bad-public-cache","set":{"Cache-Control":"public, max-age=60"},"expect":"refused"},

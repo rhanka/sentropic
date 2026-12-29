@@ -73,7 +73,7 @@ describe('contract vectors and weakened forms', () => {
     return { status: v.status ?? 200, method: v.method ?? 'GET', headers };
   };
   it('checks every vector: file yeses pass, refused and unchanged answers throw', () => {
-    expect(contract.vectors).toHaveLength(50);
+    expect(contract.vectors).toHaveLength(52);
     for (const vector of contract.vectors) {
       if (vector.expect === 'file') assertProxyYes(answerOf(vector));
       else expect(() => assertProxyYes(answerOf(vector)), vector.id).toThrow();
