@@ -32,13 +32,13 @@ export const formPage = (say: Say, heading: string, body: string, status = 200) 
   <main><h1>${heading}</h1>${body}</main></html>`, { status, headers });
 
 export const signedInAs = (say: Say, actor: SiteActor) =>
-  say(`Tu es connecté avec ${plainLine(actor.email || actor.name)}.`, `You are signed in as ${plainLine(actor.email || actor.name)}.`);
+  say(`Compte utilisé : ${plainLine(actor.email || actor.name)}.`, `Account in use: ${plainLine(actor.email || actor.name)}.`);
 
-export const readOnlyPage = (say: Say) => formPage(say, say('Les changements sont arrêtés pour le moment.', 'Changes are paused for now.'),
-  `<p>${say("Rien n'a changé. Réessaie plus tard.", 'Nothing has changed. Try again later.')}</p>`, 503);
+export const readOnlyPage = (say: Say) => formPage(say, say('Les changements sont arrêtés pour le moment', 'Changes are paused for now'),
+  `<p>${say("Rien n'a changé. Réessayez plus tard.", 'Nothing has changed. Try again later.')}</p>`, 503);
 
 /** After a failure nobody knows whether the change was saved. The link reads the state again and sends no form. */
 export const failurePage = (say: Say, changing: boolean, here: string) => formPage(say, changing
-  ? say("Le changement n'a pas pu être confirmé.", 'The change could not be confirmed.')
-  : say("L'état actuel n'a pas pu être lu.", 'The current state could not be read.'),
-`<p><a href="${here}">${say('Recharge cette page pour voir son état actuel.', 'Reload this page to see its current state.')}</a></p>`, 503);
+  ? say("Le changement n'a pas pu être confirmé", 'The change could not be confirmed')
+  : say("L'état actuel n'a pas pu être lu", 'The current state could not be read'),
+`<p><a href="${here}">${say("Rechargez pour voir l'état actuel.", 'Reload to see the current state.')}</a></p>`, 503);

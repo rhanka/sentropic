@@ -88,8 +88,9 @@ test('a click opens the page to everyone, another one closes it', { timeout: 60_
   assert.deepEqual([state.visibility, page.url()], ['neutral', site + path('neutral')]);
   assert.equal(await page.getByRole('link').getAttribute('href'), `https://${id}.${rawBase}/`);
   await page.getByRole('button', { name: 'Close the page' }).click();
-  await page.getByRole('heading', { name: 'Your page is closed' }).waitFor();
+  await page.getByRole('heading', { name: 'Your page is private' }).waitFor();
   assert.deepEqual([state.visibility, page.url()], ['private', site + path('private')]);
+  assert.equal(await page.getByRole('link', { name: 'View my page' }).getAttribute('href'), `/p/${id}`);
 });
 
 test('an administrator closes the page, then blocks and unblocks the account of its owner', { timeout: 60_000 }, async (t) => {
@@ -98,7 +99,7 @@ test('an administrator closes the page, then blocks and unblocks the account of 
   const page = await browse('admin');
   await page.goto(site + path('private'));
   await page.getByRole('button', { name: 'Close the page' }).click();
-  await page.getByRole('heading', { name: 'This page is closed' }).waitFor();
+  await page.getByRole('heading', { name: 'This page is private' }).waitFor();
   assert.equal(state.visibility, 'private');
   assert.equal(await page.getByRole('link', { name: 'Open to everyone' }).count(), 0);
   await page.getByRole('link', { name: 'Block the account of its owner' }).click();
@@ -126,7 +127,7 @@ test('the deletion page tells what to do when the link, the session or the datab
   const [owner, other] = [await sign('owner'), await sign('other')];
   const open = (Cookie?: string, method = 'GET', dest = 'document') => call(deleteConfirmationPath + ref, { method,
     headers: { ...sameOrigin(site), 'Sec-Fetch-Dest': dest, 'Accept-Language': 'fr', ...(Cookie && { Cookie }) } });
-  for (const [answer, status, text] of [[await open(), 401, 'Se connecter'], [await open(other), 404, 'Tu es connecté avec other@example.test'],
+  for (const [answer, status, text] of [[await open(), 401, 'Se connecter'], [await open(other), 404, 'Compte utilisé : other@example.test.'],
     [await open(other, 'POST'), 404, "n'est plus valable"], [await open(owner), 200, 'Supprimer cette page ?']] as const) {
     assert.equal(answer.status, status, text);
     assert.ok(answer.body.includes(text), answer.body);
@@ -167,7 +168,7 @@ test('after a click the page shows the state that was read, and a failure never 
   const lost = await click('private');
   assert.equal(lost.status, 503);
   assert.match(lost.body, /could not be confirmed/);
-  assert.ok(lost.body.includes(`<a href="${path('private')}">Reload this page`));
+  assert.ok(lost.body.includes(`<a href="${path('private')}">Reload to see the current state.</a>`));
   assert.doesNotMatch(lost.body, /nothing|not be saved/i);
   state.refusal = 'lost';
   assert.match((await call(path('neutral'), { headers })).body, /current state could not be read/);
@@ -190,15 +191,22 @@ test('only the signed-in owner, from the site itself, makes the change', async (
   }
   const theirs = await call(path('neutral'), { headers: { Cookie: other, 'Accept-Language': 'en' } });
   assert.equal(theirs.status, 404);
-  assert.match(theirs.body, /belongs to another account\.<\/h1><p>You are signed in as other@example\.test/);
+  assert.match(theirs.body, /belongs to another account<\/h1><p>Account in use: other@example\.test\.<\/p>/);
   assert.equal((await post({ ...sameOrigin(site), Cookie: other })).status, 404);
   assert.equal(state.visibility, 'private');
   const seen = await call(path('neutral'), { headers: { Cookie: owner } });
   assert.match(String(seen.headers['content-security-policy']), /^default-src 'none'; form-action 'self'; frame-ancestors 'none'/);
   for (const to of ['public', 'other', 'block', 'unblock', '', 'neutral&to=private']) assert.equal((await call(path(to), { headers: { Cookie: owner } })).status, 400, to);
-  for (const [refusal, status] of [['email_not_verified', 403], ['not_published', 409], ['limit_exceeded', 409], ['lost', 503]] as const) {
+  for (const [refusal, status, title, text] of [
+    ['email_not_verified', 403, "L'adresse e-mail de votre compte n'est pas vérifiée", 'Vérifiez-la, puis réessayez.'],
+    ['not_published', 409, "Cette page n'a encore aucune version publiée", "Publiez-la d'abord, puis réessayez."],
+    ['limit_exceeded', 409, "Vous avez déjà 10 pages ouvertes à tous, c'est le maximum", 'Refermez-en une, puis réessayez.'],
+    ['own_account', 409, "C'est votre propre compte", 'Un autre administrateur doit le faire.'],
+    ['lost', 503, "Le changement n'a pas pu être confirmé", "Rechargez pour voir l'état actuel."]] as const) {
     state.refusal = refusal;
-    assert.equal((await post({ ...sameOrigin(site), Cookie: owner })).status, status, refusal);
+    const { status: found, body } = await post({ ...sameOrigin(site), Cookie: owner });
+    assert.equal(found, status, refusal);
+    for (const part of [`<title>${title}</title>`, `<h1>${title}</h1>`, text]) assert.ok(body.includes(part), body);
   }
 });
 

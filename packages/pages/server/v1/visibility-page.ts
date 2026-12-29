@@ -12,16 +12,16 @@ const paragraphs = (...texts: string[]) => texts.map((text) => `<p>${text}</p>`)
 /** A title, then what to do. */
 function refusal(say: Say, code: string, actor: SiteActor): [heading: string, text: string] {
   switch (code) {
-    case 'email_not_verified': return [say("L'adresse e-mail de ton compte n'est pas vérifiée.", 'The email address of your account is not verified.'),
-      say('Vérifie-la, puis réessaie.', 'Verify it, then try again.')];
-    case 'not_published': return [say("Cette page n'a encore aucune version publiée.", 'This page has no published version yet.'),
-      say("Publie-la d'abord, puis reviens ici.", 'Publish it first, then come back here.')];
-    case 'limit_exceeded': return [say(`Tu as déjà ${maxOpenPages} pages ouvertes à tous, c'est le maximum.`,
-      `You already have ${maxOpenPages} pages open to everyone, which is the maximum.`),
-    say('Referme-en une, puis réessaie.', 'Close one, then try again.')];
-    case 'own_account': return [say("C'est ton propre compte.", 'This is your own account.'),
+    case 'email_not_verified': return [say("L'adresse e-mail de votre compte n'est pas vérifiée", 'The email address of your account is not verified'),
+      say('Vérifiez-la, puis réessayez.', 'Verify it, then try again.')];
+    case 'not_published': return [say("Cette page n'a encore aucune version publiée", 'This page has no published version yet'),
+      say("Publiez-la d'abord, puis réessayez.", 'Publish it first, then try again.')];
+    case 'limit_exceeded': return [say(`Vous avez déjà ${maxOpenPages} pages ouvertes à tous, c'est le maximum`,
+      `You already have ${maxOpenPages} pages open to everyone, which is the maximum`),
+    say('Refermez-en une, puis réessayez.', 'Close one, then try again.')];
+    case 'own_account': return [say("C'est votre propre compte", 'This is your own account'),
       say('Un autre administrateur doit le faire.', 'Another administrator must do this.')];
-    default: return [say("Cette page n'existe pas, ou appartient à un autre compte.", 'This page does not exist, or belongs to another account.'),
+    default: return [say("Cette page n'existe pas, ou appartient à un autre compte", 'This page does not exist, or belongs to another account'),
       signedInAs(say, actor)];
   }
 }
@@ -46,30 +46,30 @@ async function statePage(say: Say, pages: PublicPages, artifactId: string, actor
     ? `<p><a href="?to=block">${say('Bloquer le compte de son propriétaire', 'Block the account of its owner')}</a></p>` : '';
   if (visibility !== 'private') {
     const address = pages.publicUrl(artifactId, visibility);
-    return formPage(say, isOwner ? say('Ta page est ouverte à tout le monde', 'Your page is open to everyone')
+    return formPage(say, isOwner ? say('Votre page est ouverte à tout le monde', 'Your page is open to everyone')
       : say('Cette page est ouverte à tout le monde', 'This page is open to everyone'),
     paragraphs(name, `<a href="${address}">${address}</a>`) + button('private', say('Refermer la page', 'Close the page')) +
-    paragraphs(isOwner ? say("Seules les personnes que tu as nommées pourront alors l'ouvrir.", 'Only the people you named will then be able to open it.')
+    paragraphs(isOwner ? say("Seules les personnes que vous avez nommées pourront alors l'ouvrir.", 'Only the people you named will then be able to open it.')
       : say("Seules les personnes nommées par son propriétaire pourront alors l'ouvrir.", 'Only the people named by its owner will then be able to open it.')) +
     // An assistant gives the link with `neutral`.
-    (to === 'neutral' ? paragraphs(say("Tu peux retourner à ton assistant et lui dire que c'est fait.", 'You can go back to your assistant and say it is done.')) : '') + block);
+    (to === 'neutral' ? paragraphs(say("Vous pouvez retourner à votre assistant et lui dire que c'est fait.", 'You can go back to your assistant and say it is done.')) : '') + block);
   }
   if (to === 'private') {
     const kept = say('Les copies déjà faites et les onglets déjà ouverts restent.', 'Copies already made and tabs already open remain.');
     return isOwner
-      ? formPage(say, say('Ta page est refermée', 'Your page is closed'), paragraphs(name,
-        `${say("Seules les personnes que tu as nommées peuvent l'ouvrir.", 'Only the people you named can open it.')} ${kept}`,
-        `<a href="?to=neutral">${open}</a>`))
-      : formPage(say, say('Cette page est refermée', 'This page is closed'), paragraphs(name,
+      ? formPage(say, say('Votre page est privée', 'Your page is private'), paragraphs(name,
+        `${say("Seules les personnes que vous avez nommées peuvent l'ouvrir.", 'Only the people you named can open it.')} ${kept}`,
+        `<a href="?to=neutral">${open}</a>`, `<a href="/p/${artifactId}">${say('Voir ma page', 'View my page')}</a>`))
+      : formPage(say, say('Cette page est privée', 'This page is private'), paragraphs(name,
         `${say("Seules les personnes nommées par son propriétaire peuvent l'ouvrir.", 'Only the people named by its owner can open it.')} ${kept}`) + block);
   }
   return formPage(say, say('Ouvrir cette page à tout le monde ?', 'Open this page to everyone?'), paragraphs(name,
     `${say('Future adresse publique :', 'Future public address:')} ${pages.publicUrl(artifactId, to)}`,
-    say("Aujourd'hui, seules les personnes que tu as nommées peuvent l'ouvrir.", 'Today, only the people you named can open it.'),
+    say("Aujourd'hui, seules les personnes que vous avez nommées peuvent l'ouvrir.", 'Today, only the people you named can open it.'),
     say('Toute personne sur Internet pourra la lire et la copier, sans compte.', 'Anyone on the Internet will be able to read and copy it, without an account.'),
     say('Chaque nouvelle version sera publique dès sa publication.', 'Each new version will be public as soon as it is published.'),
     say('Les commentaires, les noms et les anciennes versions restent invisibles pour les visiteurs.', 'Comments, names and older versions stay hidden from visitors.'),
-    say('Tu pourras la refermer à tout moment. Les copies déjà faites resteront.', 'You can close it at any time. Copies already made will remain.')) +
+    say('Vous pourrez la refermer à tout moment. Les copies déjà faites resteront.', 'You can close it at any time. Copies already made will remain.')) +
     button(to, open) + paragraphs(`<a href="/p/${artifactId}">${say('Ne rien changer', 'Change nothing')}</a>`));
 }
 
@@ -81,7 +81,7 @@ export async function visibilityPage(pages: PublicPages, artifactId: string, { m
   const account = actor?.admin === true && (to === 'block' || to === 'unblock');
   const known = (account || to === 'private' || to === 'neutral') && search.size === 1;
   if (!known || (method !== 'GET' && method !== 'POST')) {
-    return formPage(say, say('Ce lien est incomplet ou incorrect.', 'This link is incomplete or incorrect.'),
+    return formPage(say, say('Ce lien est incomplet ou incorrect', 'This link is incomplete or incorrect'),
       paragraphs(say("Rien n'a changé.", 'Nothing has changed.')), known ? 405 : 400);
   }
   const here = `/p/${artifactId}/visibility?to=${to}`;
