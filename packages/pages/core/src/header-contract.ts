@@ -5,7 +5,7 @@ export type PeekRequest = { ns: typeof HEADER_NS; type: 'page.peek-request'; via
 export type PageHello = { ns: typeof HEADER_NS; type: 'page.hello' };
 export type HostState = { ns: typeof HEADER_NS; type: 'host.state'; pinned: boolean };
 
-// Keep this self-contained: the raw-document script embeds this function.
+// Shared by the shell and the raw-document browser build.
 export function matchesToggleShortcut(event: KeyboardEvent, shortcut: typeof TOGGLE_SHORTCUT): boolean {
   return event.code === shortcut.code && event.altKey === shortcut.altKey &&
     event.isTrusted && !event.defaultPrevented && !event.ctrlKey && !event.metaKey &&

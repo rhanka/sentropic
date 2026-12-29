@@ -14,6 +14,7 @@
   - [x] `packages/pages/core/src/header-contract.ts`
   - [x] `packages/pages/server/reader-header-script.ts`
   - [x] `packages/pages/server/router.ts`
+  - [x] `packages/pages/shell/svelte/build.mjs`
   - [x] `packages/pages/shell/svelte/host.ts`
   - [x] `packages/pages/shell/svelte/src/App.svelte`
   - [x] `packages/pages/shell/svelte/src/FoldingHeader.svelte`
@@ -21,18 +22,23 @@
   - [x] `packages/pages/shell/svelte/src/main.ts`
   - [x] `packages/pages/shell/svelte/src/locale.ts`
   - [x] `packages/pages/shell/svelte/src/reader-header.ts`
+  - [x] `packages/pages/shell/svelte/src/reader-header-frame.ts`
   - [x] `packages/pages/shell/svelte/src/reader-location.ts`
   - [x] `packages/pages/shell/svelte/src/reader-navigation.ts`
   - [x] `packages/pages/shell/svelte/src/style.css`
   - [x] `packages/pages/tests/reader-header.test.ts`
+  - [x] `packages/pages/tests/static-page.test.ts`
   - [x] `packages/pages/tests/artifact-frame.test.ts`
   - [x] `packages/pages/tests/head-prefix.test.ts`
   - [x] `packages/pages/tests/reader-agent.test.ts`
   - [x] `packages/pages/tests/fixtures/counting-store.ts`
   - [x] `packages/pages/tests/fixtures/v0/server-http.ts`
   - [x] `packages/site-header/src/BarControl.svelte`
+  - [x] `packages/site-header/src/SharedHeader.svelte`
   - [x] `packages/site-header/src/SharedHeader.svelte.d.ts`
   - [x] `packages/remote/tests/header-ui.test.ts`
+  - [x] `scripts/instance/pages-limits.test.mjs`
+  - [x] `scripts/instance/check-image.mjs`
 - [x] **Forbidden Paths (must not change in this branch)**:
   - [x] `Makefile`
   - [x] `docker-compose*.yml`
@@ -45,6 +51,7 @@
 ## Feedback Loop
 - [x] Local browser qualification uses Chromium. Windows Firefox and macOS Firefox and Safari require those platforms.
 - [x] PR 1418 review follow-up: protect peeks from repeated leave requests, handle taps on skip-link targets, and keep reveal available during gate and consent requests.
+- [x] PR 1418 CI follow-up: fit the full owner toolbar at phone widths and use the same compiled frame script in the instance worker and HTTP fixtures.
 
 ## AI Flaky tests
 - [x] No model calls.

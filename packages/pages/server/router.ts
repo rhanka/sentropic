@@ -386,7 +386,7 @@ export function createRawRouter(site: string, options: RawOptions & { assets?: s
       'Cross-Origin-Resource-Policy': 'same-origin',
     });
   const readerScripts = readerLinkScript(site) + (agent ? readerAgentTag : '');
-  const headerScript = readerHeaderScript(site);
+  const headerScript = readerHeaderScript(site, options.assets);
   const scripts = readerScripts + headerScript;
   const document = (route: Route) => route.req.headersDistinct['sec-fetch-dest']?.includes('document');
   // A service worker would outlive the reader grant and could replay cached bytes after
