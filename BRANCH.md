@@ -57,7 +57,7 @@
   - [ ] `follow-question.ts`: pure form, time and signature checks in contract order.
 - [x] **Lot 3 — Who follows (S2b)**
   - [ ] `follow-rows.ts`: accept (7 days, 10 pages), find, stop, in `reader_sessions` rows.
-- [ ] **Lot 4 — The owner without a sign-in (S3a)**
+- [x] **Lot 4 — The owner without a sign-in (S3a)**
   - [ ] `openAsPrincipal` and `listArtifactCommentsAsPrincipal`, read-only.
 - [ ] **Lot 5 — The counter (S3b)**
   - [ ] `page-writes.ts`; one count per settled non-read grant.

@@ -99,3 +99,33 @@ test('a refusal or a failure stays what it is for the whole read, and leaves not
     assert.equal(await page.oneRead(check), true);
   });
 });
+
+test('the stored owner reads without a sign-in, another account gets nothing, and never writes', async () => {
+  const { authority } = rights();
+  const owner = principalOf(person('owner'));
+  const page = (await authority.openAsPrincipal(owner, pageId))!;
+  assert.ok(page);
+  await page.withContext(async () => {
+    assert.equal(await authority.capabilities.check(owner, 'read', [page.resource]), true);
+    assert.equal(await authority.resolver.resolve(owner, page.resource), 'exact');
+    for (const capability of ['comment', 'revise', 'shared-archive', 'tombstone'] as const) {
+      assert.equal(await authority.capabilities.check(owner, capability, [page.resource]), false, capability);
+    }
+  });
+  assert.equal(await authority.openAsPrincipal(principalOf(person('guest')), pageId), null);
+  assert.equal(await authority.openAsPrincipal(owner, 'c0000000-0000-4000-8000-000000000099'), null);
+});
+
+test('approval withdrawn between two checks refuses the stored owner at once', async () => {
+  const { authority, allowed } = rights();
+  const owner = principalOf(person('owner'));
+  const page = (await authority.openAsPrincipal(owner, pageId))!;
+  await page.withContext(async () => {
+    assert.equal(await authority.capabilities.check(owner, 'read', [page.resource]), true);
+    allowed.delete(owner);
+    assert.equal(await authority.capabilities.check(owner, 'read', [page.resource]), false,
+      'the check before the next record sees the withdrawal');
+    assert.equal(await authority.resolver.resolve(owner, page.resource), 'unavailable');
+  });
+  assert.equal(await authority.openAsPrincipal(owner, pageId), null);
+});

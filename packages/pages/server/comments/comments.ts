@@ -102,6 +102,8 @@ type CommentsAuthority<Actor> = {
   describe?(pageId: string, releaseIds: ReadonlySet<string>): Promise<{ title: string; currentVersion: string; versions: Map<string, string> } | null>;
   /** Page context for an actor whose write permission the caller verified; no session or consent. Reads only, unless `write`. */
   openTrusted?(actor: Actor, pageId: string, write?: boolean): Promise<CommentsPage | null>;
+  /** Page context of a stored account with no sign-in at all (the follow reading). Reads only. */
+  openAsPrincipal?(principal: string, pageId: string): Promise<CommentsPage | null>;
 };
 
 /** One visible comment as the publisher read path reports it. */
@@ -158,6 +160,8 @@ export interface PagesComments<Actor> {
    * Throws a CommentsReadError when all places are taken, the time is over or `signal` aborts.
    */
   readonly listArtifactComments: (actor: Actor, pageId: string, signal?: AbortSignal) => Promise<ArtifactCommentsRead | null>;
+  /** Same reading for an explicit account (the follow), with no sign-in. null = no access. */
+  readonly listArtifactCommentsAsPrincipal: (principal: string, pageId: string, signal?: AbortSignal) => Promise<ArtifactCommentsRead | null>;
   /** Answer, close or reopen a thread as the owner of the page. null = no access. */
   readonly writeArtifactThread: (actor: Actor, pageId: string, command: ArtifactThreadCommand) => Promise<ArtifactThreadResult | null>;
   readonly close: () => Promise<void>;
@@ -202,6 +206,7 @@ export function openPagesComments<Actor>(
   if (!pagesCommentsConfigured(env)) {
     return { enabled: false, opened: null, route: async () => commentsMissing(), close: async () => {},
       listArtifactComments: async () => { throw new Error('comments_unavailable'); },
+      listArtifactCommentsAsPrincipal: async () => { throw new Error('comments_unavailable'); },
       writeArtifactThread: async () => { throw new Error('comments_unavailable'); } };
   }
   const { capabilities, resolver, decisions, authorship } = ports;
@@ -239,7 +244,7 @@ export function openPagesComments<Actor>(
     });
   }
   void open().catch(() => undefined);
-  return { enabled: true, get opened() { return open(); }, close, listArtifactComments, writeArtifactThread, route: async (request, actor) => {
+  return { enabled: true, get opened() { return open(); }, close, listArtifactComments, listArtifactCommentsAsPrincipal, writeArtifactThread, route: async (request, actor) => {
     if (actor === null) return Response.json({ code: 'unauthorized' }, { status: 401 });
     const [, pageId, tail = '/'] = mountPath.exec(request.path) ?? [];
     if (!pageId) return commentsMissing();
@@ -268,6 +273,13 @@ export function openPagesComments<Actor>(
       const read = await readComments(page, authority, signal);
       return { ...read, names: await authorNames(page.pageId, authority, read.rows, signal) };
     }));
+  }
+
+  // The follow reading: the stored owner account, no sign-in to rebuild, no author names.
+  async function listArtifactCommentsAsPrincipal(principal: string, pageId: string, client?: AbortSignal): Promise<ArtifactCommentsRead | null> {
+    const page = await authority?.openAsPrincipal?.(principal, pageId);
+    if (!page || !authority) return null;
+    return page.withContext(() => readAll(page.principal, client, (signal) => readComments(page, authority, signal)));
   }
 
   async function writeArtifactThread(actor: Actor, pageId: string, command: ArtifactThreadCommand): Promise<ArtifactThreadResult | null> {
