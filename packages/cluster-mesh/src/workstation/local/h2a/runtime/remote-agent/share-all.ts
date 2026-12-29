@@ -3,10 +3,15 @@
  * question and one write. The list is read once, shown once, and only what was
  * shown can be written.
  */
-import type { Cli } from "../../../../conversation/adapters/contract.js";
+import { cliHost, type Cli } from "../../../../conversation/adapters/contract.js";
+import { isSidExcluded, type StoredExclusionsFile } from "../../../../link/exclusions.js";
 import type { RemoteEnvironment } from "../../../remote-setting.js";
-import { sanitizeDisplayScalar } from "./catalogue.js";
+import { pickFreshSessions, type H2ASession } from "../../session.js";
+import { isInternalCompanionNativeId, sanitizeDisplayScalar } from "./catalogue.js";
 import type { RemoteNativeInventory, RemoteNativeInventoryReader, RemoteNativeSessionSnapshot } from "./catalogue-watch.js";
+import { claudeProof, type FindClaude } from "./resume-shares.js";
+import { reserveShareRevision, type StoredShareAllowlistFile, type StoredShareOptInEntry } from "./share-allowlist.js";
+import { nativeCatalogueSid, presenceCatalogueSid } from "./wire-ids.js";
 
 export const INVENTORY_EXTRA_READS = 5;
 export const INVENTORY_RETRY_DELAY_MS = 500;
@@ -62,4 +67,99 @@ function localMinute(at: number | undefined): string {
 
 export function sessionDetail(owner: RemoteNativeSessionSnapshot, sid: string): string {
   return `pid ${owner.pid ?? "unknown"}, since ${localMinute(owner.startedAt)}, ${sid}`;
+}
+
+export interface ListedSession {
+  readonly owner: RemoteNativeSessionSnapshot;
+  readonly sid: string;
+  readonly tool: Cli | null;
+  readonly name: string;
+  readonly label: string;
+  /** Fixed before the question, so evidence can be bound to the share it will become. */
+  readonly reservation: ReturnType<typeof reserveShareRevision>;
+  /** Other identifiers an exclusion can name this session by. */
+  readonly aliases: readonly string[];
+  readonly proof?: ConversationProof;
+  readonly kind: "conversation" | "terminal";
+}
+export interface SessionList {
+  readonly toShare: readonly ListedSession[];
+  readonly alreadyShared: readonly ListedSession[];
+  readonly leftOut: readonly string[];
+}
+
+function presencesOf(id: string, presences: readonly H2ASession[]): readonly H2ASession[] {
+  return presences.filter(item => item.mirroredAt === undefined && item.launchContext?.nativePty?.session === id);
+}
+
+/** The session's own answer, or the one fresh presence that names it. Two answers are no answer. */
+export function sessionTool(owner: RemoteNativeSessionSnapshot, presences: readonly H2ASession[]): Cli | null {
+  if (owner.cliHost !== undefined) return cliHost(owner.cliHost);
+  const fresh = pickFreshSessions(presencesOf(owner.id, presences));
+  return fresh.length === 1 ? cliHost(fresh[0]!.host) : null;
+}
+
+/** Only Claude's proof is searched. An unknown tool is Claude only once proven. */
+export async function conversationProof({ owner, tool }: Pick<ListedSession, "owner" | "sid" | "tool" | "reservation">,
+  env: RemoteEnvironment, find?: FindClaude): Promise<ConversationProof | undefined> {
+  if (tool !== null && tool !== "claude") return undefined;
+  const value = await claudeProof(owner, env, find);
+  return value ? { tool: "claude", value } : undefined;
+}
+
+/** Same terminal, same scope, agreed since the agent started. A shared conversation is never reduced. */
+function isAlreadyShared(entry: StoredShareOptInEntry | undefined, item: ListedSession, agentStartedAt: string): boolean {
+  if (!entry || entry.hostGeneration !== item.owner.generation || entry.incarnation !== item.owner.incarnation) return false;
+  if (item.kind === "terminal" && entry.historyRevision) return true;
+  if (entry.priorSids || !(Date.parse(entry.optedInAt) >= Date.parse(agentStartedAt))) return false;
+  return item.kind === "terminal" ||
+    (entry.historyRevision !== undefined && (entry.captureConsent?.proof ?? entry.claudeProof) === item.proof?.value);
+}
+
+export async function listSessions(input: {
+  readonly inventory: RemoteNativeInventory;
+  readonly presences: readonly H2ASession[];
+  readonly shares: StoredShareAllowlistFile;
+  readonly exclusions: StoredExclusionsFile;
+  readonly agentStartedAt: string;
+  readonly liveChat: boolean;
+  readonly env: RemoteEnvironment;
+  readonly find?: FindClaude;
+}): Promise<SessionList> {
+  const bySid = new Map<string, RemoteNativeSessionSnapshot[]>();
+  for (const row of input.inventory.sessions) {
+    if (isInternalCompanionNativeId(row.id)) continue;
+    const sid = nativeCatalogueSid(row.id);
+    bySid.set(sid, [...bySid.get(sid) ?? [], row]);
+  }
+  const leftOut: string[] = [];
+  const kept: Omit<ListedSession, "proof" | "kind">[] = [];
+  for (const [sid, rows] of bySid) {
+    const owner = rows.find(row => row.status === "running");
+    if (!owner) continue;
+    const presences = [...presencesOf(owner.id, input.presences)].sort((a, b) => b.heartbeatAt < a.heartbeatAt ? -1 : 1);
+    const name = printableName(presences[0]?.name) ?? printableName(owner.id) ?? sid;
+    const folder = printableName(presences[0]?.workspace?.label);
+    const aliases = [...presences.map(item => presenceCatalogueSid(item.sessionId)),
+      ...input.shares.entries.find(entry => entry.sid === sid)?.priorSids ?? []];
+    const reason = isSidExcluded(input.exclusions, sid, aliases) ? "excluded"
+      : input.shares.withdrawnSids?.includes(sid) ? "stopped one by one"
+        : rows.length > 1 ? "same identifier on several terminals"
+          : !owner.generation || !owner.incarnation ? "no verified terminal" : undefined;
+    if (reason) leftOut.push(`${name} (${reason})`);
+    else kept.push({ owner, sid, tool: sessionTool(owner, input.presences), name, label: folder ? `${name} (${folder})` : name,
+      aliases, reservation: reserveShareRevision() });
+  }
+  const toShare: ListedSession[] = [];
+  const alreadyShared: ListedSession[] = [];
+  for (let offset = 0; offset < kept.length; offset += 8) {
+    for (const item of await Promise.all(kept.slice(offset, offset + 8).map(async (session): Promise<ListedSession> => {
+      const proof = await conversationProof(session, input.env, input.find);
+      return { ...session, tool: proof?.tool ?? session.tool, proof, kind: listedKind(proof, input.liveChat) };
+    }))) {
+      const entry = input.shares.entries.find(({ sid }) => sid === item.sid);
+      (isAlreadyShared(entry, item, input.agentStartedAt) ? alreadyShared : toShare).push(item);
+    }
+  }
+  return { toShare, alreadyShared, leftOut };
 }
