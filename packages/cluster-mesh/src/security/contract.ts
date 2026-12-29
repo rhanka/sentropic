@@ -27,3 +27,15 @@ export interface SecuritySettings {
   readonly limits: Readonly<Record<string, ActionLimits>>;
   readonly suspension: SuspensionSettings;
 }
+
+/** One bad result of an account. Dates are UTC ISO 8601 texts. */
+export interface Strike {
+  readonly at: string;
+  /** What was bad, in the words of the application, such as the id of a version. */
+  readonly ref: string;
+  readonly reasons: readonly Reason[];
+  /** An administrator reopened the account during this suspension. The step stays. */
+  readonly liftedAt: string | null;
+  /** A false alarm: the strike counts no more, as if it had never been. */
+  readonly cancelledAt: string | null;
+}
