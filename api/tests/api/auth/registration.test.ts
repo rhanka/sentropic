@@ -52,7 +52,7 @@ describe('Registration API Routes', () => {
       expect(data.error.code).toBe('email_verification_required');
     });
 
-    it('should reuse existing verified user identified by email', async () => {
+    it('should refuse options for an existing verified user without proof', async () => {
       const email = uniqueEmail('existing');
       await createTestUser({
         email,
@@ -68,9 +68,9 @@ describe('Registration API Routes', () => {
         }),
       });
 
-      expect(res.status).toBe(200);
+      expect(res.status).toBe(403);
       const data = await res.json();
-      expect(uuidRegex.test(data.userId)).toBe(true);
+      expect(data.error.code).toBe('email_verification_required');
     });
 
     it('should reject registration for existing unverified user', async () => {
@@ -94,7 +94,7 @@ describe('Registration API Routes', () => {
       expect(data.error.code).toBe('email_verification_required');
     });
 
-    it('should reuse the exact existing CM account id for a verified email', async () => {
+    it('should refuse options without proof for an existing CM account', async () => {
       const legacyId = randomUUID();
       const localPart = `legacy-${randomUUID().slice(0, 8)}`;
       // Null source emails refuse import; this fixture has an explicit existing email.
@@ -116,9 +116,9 @@ describe('Registration API Routes', () => {
         }),
       });
 
-      expect(res.status).toBe(200);
+      expect(res.status).toBe(403);
       const data = await res.json();
-      expect(data.userId).toBe(legacyId);
+      expect(data.error.code).toBe('email_verification_required');
     });
 
     it('should create admin_app user when ADMIN_EMAIL matches and no admin exists', async () => {

@@ -104,7 +104,7 @@ export const createRegisterIpRateLimiter = (options: {
   const windowMs = options.windowMs ?? 60 * 60 * 1000;
   const counter = createFixedWindowCounter(windowMs, options.now);
   const keyGenerator = options.keyGenerator ?? ((c: Context) => resolveClientIp(c));
-  return (c, next) => {
+  return async (c, next) => {
     if (options.disabled?.()) return next();
     const hit = counter(keyGenerator(c), limit);
     if (!hit.allowed) {
@@ -123,13 +123,14 @@ export type VerifiedRegisterKind = 'options' | 'verify';
  * Per-verified-address budget for passkey registration, consumed only AFTER the handler
  * has established a valid proof (email-verification ticket or invite token bound to that
  * address) — never keyed on the unverified email in the request body. Ten calls of each
- * kind per hour absorbs hesitations and retries; the 11th is refused.
+ * kind per 10 minutes absorbs hesitations and retries; the 11th is refused, and the wait
+ * ends well inside the 15-minute life of the email proof.
  */
 export const createVerifiedRegisterLimiter = (options: {
   limitPerKind?: number; windowMs?: number; disabled?: () => boolean; now?: () => number;
 } = {}) => {
   const limit = options.limitPerKind ?? 10;
-  const windowMs = options.windowMs ?? 60 * 60 * 1000;
+  const windowMs = options.windowMs ?? 10 * 60 * 1000;
   const counter = createFixedWindowCounter(windowMs, options.now);
   return {
     consume(kind: VerifiedRegisterKind, verifiedEmail: string): RateLimitHit {
