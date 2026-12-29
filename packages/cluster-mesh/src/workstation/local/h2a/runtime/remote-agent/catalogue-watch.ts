@@ -46,6 +46,9 @@ import { cliHost, sameBinding } from "../../../../conversation/adapters/registry
 import { provenHere } from "../../../../conversation/adapters/qualified.js";
 import { readLoops } from "../../../../conversation/pane-loops.js";
 import { preparePane, sweepPane } from "../../../../conversation/pane-file.js";
+import { PLACEMENT_MAX_ROWS, placeSessions, type SessionFacts } from "../../../../portfolio/placement.js";
+import { SessionFactsReader } from "../../../../portfolio/session-facts.js";
+import { readPortfolioRecord } from "../../../../portfolio/store.js";
 import { FinishedRows } from "./finished-rows.js";
 import { JobQueue } from "../../../../conversation/pane-jobs.js";
 import { SummaryPublisher, type SummaryBindings, type SummarySink, type SummaryTarget } from "../../../../conversation/summary.js";
@@ -64,6 +67,13 @@ function grantedCaptureTool(grant: StoredShareOptInEntry | undefined, generation
   if (grant.claudeProof && grant.liveChatRevision === grant.shareRevision && grant.historyRevision === grant.shareRevision) {
     return "claude";
   }
+}
+
+/** What the last readings said of one shared session. It arranges a display and allows nothing. */
+interface RowMemory {
+  readonly identity: string;
+  nativeId?: string;
+  facts?: SessionFacts;
 }
 
 export interface RemoteNativeSessionSnapshot {
@@ -309,6 +319,51 @@ export function createCatalogueProjector(
   const returned = new Set(kept?.ok ? kept.file.entries.map(entry => entry.shareRevision) : []);
   const finished = new FinishedRows();
   const bindings: SummaryBindings = new Map();
+  const memories = new Map<string, RowMemory>();
+  const sessionFacts = new SessionFactsReader(root, env ?? process.env);
+
+  function memoryOf({ sessionId: sid, generation, incarnation, shareRevision }: CatalogueSessionRow): RowMemory {
+    const identity = JSON.stringify([sid, generation, incarnation, shareRevision]);
+    const current = memories.get(sid);
+    if (current?.identity === identity) return current;
+    const next: RowMemory = { identity };
+    memories.delete(sid);
+    memories.set(sid, next);
+    if (memories.size > 2 * CATALOGUE_MAX_ROWS) memories.delete(memories.keys().next().value!);
+    return next;
+  }
+
+  /** The owner's yes and the limit of the list decide for every new field. Without them the rows stay as they are. */
+  function portfolioOf(rows: readonly CatalogueSessionRow[]) {
+    if (rows.length > PLACEMENT_MAX_ROWS) return null;
+    const record = readPortfolioRecord({ configDir, env });
+    return record?.namesAllowedAt ? record : null;
+  }
+
+  /** The facts come from memory: a slow reading only delays the place of a row. */
+  function readFacts(rows: readonly CatalogueSessionRow[], record: ReturnType<typeof portfolioOf>,
+    natives: ReadonlyMap<string, readonly RemoteNativeSessionSnapshot[]>,
+    toolOf: (row: CatalogueSessionRow) => string | undefined): void {
+    if (!record) return;
+    const live = rows.map(row => {
+      const memory = memoryOf(row);
+      const nativeId = finished.matches(row) ? undefined : privateIndex.get(row.sessionId)?.nativeId;
+      if (nativeId) memory.nativeId = nativeId;
+      const pid = nativeId ? natives.get(nativeId)?.[0]?.pid : undefined;
+      return { memory, pid, session: { sid: row.sessionId, nativeId: memory.nativeId, pid, tool: toolOf(row) } };
+    });
+    const facts = sessionFacts.collect(record, live.map(item => item.session));
+    for (const [index, { memory, pid }] of live.entries()) {
+      // A finished session keeps its last facts, and so its place.
+      if (pid) memory.facts = facts[index];
+    }
+  }
+
+  function placeRows(rows: CatalogueSessionRow[], record: ReturnType<typeof portfolioOf>): CatalogueSessionRow[] {
+    if (!record) return rows;
+    const placed = placeSessions(record, rows.map(row => memoryOf(row).facts ?? { sid: row.sessionId }));
+    return rows.map(row => ({ ...row, ...placed.get(row.sessionId) }));
+  }
   void preparePane(env ?? process.env);
   let nextSweep = 0;
   let summaries: SummaryPublisher | undefined;
@@ -900,7 +955,9 @@ export function createCatalogueProjector(
         ...(wire.workspaceId !== undefined ? { workspaceId: wire.workspaceId } : {})
       }];
     });
-    const projection = finished.bound(visibleRows);
+    const record = portfolioOf(visibleRows);
+    if (isNativePoll) readFacts(visibleRows, record, nativesById, toolForRow);
+    const projection = finished.bound(placeRows(visibleRows, record));
     if (options.automatic && shareRes.ok) {
       const visible = new Set(projection.rows.filter(row => row.operable && row.shareRevision).map(row => row.sessionId));
       const count = shareRes.file.entries.filter(entry => !visible.has(entry.sid)).length;
@@ -913,6 +970,7 @@ export function createCatalogueProjector(
         noNative = absent;
       }
     }
+    // Without the fields: they are placed again at each reading, and go with the owner's yes.
     finished.observe(visibleRows, sidAliases);
     publishOrSchedule(projection, now, cycleId, renewed);
     if (summaries && isNativePoll) {
