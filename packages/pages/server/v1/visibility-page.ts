@@ -109,6 +109,8 @@ async function accountPage(say: Say, pages: PublicPages, artifactId: string, act
 const cannotOpen = (say: Say) => say('Cette version ne peut pas être ouverte à tout le monde', 'This version cannot be opened to everyone');
 const refresh = (say: Say, to: Visibility) => paragraphs(`<a href="?to=${to}">${say('Actualiser', 'Refresh')}</a>`);
 const previous = (say: Say) => say('Les visiteurs voient encore la version précédente.', 'Visitors can still see the previous version.');
+const closeButton = (say: Say) => button('private', say('Refermer la page', 'Close the page'));
+const addressLink = (address: string) => paragraphs(`<a href="${address}">${address}</a>`);
 const duration = (say: Say, seconds: number) => {
   if (seconds < 60) return `${seconds} s`;
   if (seconds < 3600) return `${Math.ceil(seconds / 60)} min`;
@@ -192,15 +194,15 @@ async function statePage(say: Say, pages: PublicPages, artifactId: string, actor
   const name = quotedTitle(say, title, artifactId);
   const open = say('Ouvrir à tout le monde', 'Open to everyone');
   const block = (review ? decisions(say, review, visibility !== 'private') : '') + (actor.admin && !isOwner
-    ? `<p><a href="?to=block">${say('Bloquer le compte de son propriétaire', 'Block the account of its owner')}</a></p>` : '');
+    ? paragraphs(say('Compte du propriétaire', 'Owner’s account'), `<a href="?to=block">${say('Bloquer le compte', 'Block the account')}</a>`) : '');
   if (blocked) {
     return formPage(say, say('Le propriétaire de cette page est bloqué', 'The owner of this page is blocked'),
       paragraphs(name, say('Ses pages ouvertes à tous sont fermées.', 'Their public pages are closed.'),
         `<a href="?to=unblock">${say('Débloquer le compte', 'Unblock the account')}</a>`));
   }
-  const close = button('private', say('Refermer la page', 'Close the page'));
+  const close = closeButton(say);
   const publicAddress = state?.publicReleaseId ? pages.publicUrl(artifactId, state.visibility) : undefined;
-  const publicLink = publicAddress ? paragraphs(`<a href="${publicAddress}">${publicAddress}</a>`) : '';
+  const publicLink = publicAddress ? addressLink(publicAddress) : '';
   const currentStatus = paragraphs(publicAddress
     ? state?.publicState === 'open' ? say('État actuel : Publique', 'Current status: Public')
       : say('État actuel : Publique (version précédente)', 'Current status: Public (previous version)')
@@ -242,7 +244,9 @@ async function statePage(say: Say, pages: PublicPages, artifactId: string, actor
         `${say("Seules les personnes que vous avez nommées peuvent l'ouvrir.", 'Only the people you named can open it.')} ${kept}`,
         `<a href="?to=neutral">${open}</a>`, `<a href="/p/${artifactId}">${say('Voir ma page', 'View my page')}</a>`) + block)
       : formPage(say, say('Cette page est privée', 'This page is private'), paragraphs(name,
-        `${say("Seules les personnes nommées par son propriétaire peuvent l'ouvrir.", 'Only the people named by its owner can open it.')} ${kept}`) + block);
+        say("Seules les personnes nommées par son propriétaire peuvent l'ouvrir.", 'Only the people named by its owner can open it.'),
+        say("Son propriétaire peut l'ouvrir de nouveau. Pour l'empêcher, bloquez son compte.",
+          'Its owner can reopen it. To prevent that, block their account.'), kept) + block);
   }
   return formPage(say, say('Ouvrir cette page à tout le monde ?', 'Open this page to everyone?'), paragraphs(name,
     `${say('Future adresse publique :', 'Future public address:')} ${pages.publicUrl(artifactId, to)}`,
@@ -323,12 +327,20 @@ export async function visibilityPage(pages: PublicPages, artifactId: string, { m
         'The check is not responding. Visitors can still see the previous version. Try again later.')
         : say("La vérification ne répond pas. Rien n'a changé : votre page n'est pas ouverte. Réessayez plus tard.",
           'The check is not responding. Nothing has changed: your page is not open. Try again later.');
-      return formPage(say, say('Vérification indisponible', 'Check unavailable'),
-        paragraphs(text) + button('neutral', say('Réessayer', 'Try again')), cause.status);
+      const visible = page?.state?.publicReleaseId
+        ? addressLink(pages.publicUrl(artifactId, page.state.visibility)) + closeButton(say) : '';
+      return formPage(say, say('Vérification indisponible', 'Check unavailable'), paragraphs(text) +
+        button('neutral', say('Réessayer', 'Try again')) + visible, cause.status);
     }
     if (cause.code === 'provider_unavailable') return failurePage(say, method === 'POST', here);
-    if (cause instanceof CheckRefused) return formPage(say, cannotOpen(say), explained(say, cause.reasons, pages.settings.contact, cause.next) +
-      paragraphs(`<a href="/p/${artifactId}">${say('Voir ma page', 'View my page')}</a>`), cause.status);
+    if (cause instanceof CheckRefused) {
+      const page = await pages.look(artifactId, actor, 'private').catch(() => undefined);
+      const visible = page?.state?.publicReleaseId
+        ? paragraphs(previous(say)) + addressLink(pages.publicUrl(artifactId, page.state.visibility)) + closeButton(say) : '';
+      return formPage(say, cannotOpen(say), paragraphs(quotedTitle(say, page?.title ?? null, artifactId)) +
+        explained(say, cause.reasons, pages.settings.contact, cause.next) + visible + refresh(say, 'private') +
+        paragraphs(`<a href="/p/${artifactId}">${say('Voir ma page', 'View my page')}</a>`), cause.status);
+    }
     const [heading, text] = refusal(say, cause.code, actor, pages.settings.maxOpenPages);
     const link = cause.code === 'page_not_found'
       ? `<a href="/auth/login?${new URLSearchParams({ return_to: here, prompt: 'select_account' }).toString().replace('&', '&amp;')}">${say('Changer de compte', 'Switch accounts')}</a>`

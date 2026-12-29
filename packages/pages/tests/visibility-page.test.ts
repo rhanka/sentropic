@@ -30,16 +30,17 @@ async function fixture(t: TestContext, { readOnly = false, option = true, title 
   const idp = await startFakeIdp(t, site);
   const state = { visibility: 'private' as Visibility, approved: 0, refusal: '', blocked: false, seen: {} as Partial<PublicState>,
     verdict: null as Verdict | null, afterChange: () => {}, account: undefined as AccountState | undefined, causedSuspension: false };
-  const allow = (sub: string) => {
+  const allow = (sub: string, readingState = false) => {
     if (state.refusal === 'lost') throw new Error('database lost');
     if (sub !== 'owner') throw new RequestError(404, 'page_not_found');
+    if (readingState && (state.refusal === 'check_refused' || state.refusal === 'provider_unavailable')) return;
     if (state.refusal === 'check_refused') throw new CheckRefused([{ code: 'password_field', path: '<a>.html', line: 42 }, { code: 'too_large', maxMiB: 4 }]);
     if (state.refusal === 'provider_unavailable') throw new RequestError(503, state.refusal);
     if (state.refusal) throw new RequestError(state.refusal === 'email_not_verified' ? 403 : 409, state.refusal);
   };
   const publicPages: Pick<PublicPages, 'look' | 'setVisibility' | 'publicUrl' | 'settings' | 'lookAtOwner' | 'setBlocked' | 'setAccepted' | 'liftSuspension'> = {
-    async look(_id, { sub, admin }) {
-      if (!admin) allow(sub);
+    async look(_id, { sub, admin }, wanted) {
+      if (!admin) allow(sub, wanted === 'private');
       return { title, visibility: state.visibility, isOwner: !admin, blocked: state.blocked, state: state.visibility === 'private' ? undefined
         : { visibility: state.visibility, publicState: 'open', publicReleaseId: id, reasons: [], ...state.seen },
         currentCheck: state.verdict ? { verdict: state.verdict, reasons: [] } : undefined,
@@ -125,7 +126,7 @@ test('an administrator closes the page, then blocks and unblocks the account of 
   await page.getByRole('heading', { name: 'This page is private' }).waitFor();
   assert.equal(state.visibility, 'private');
   assert.equal(await page.getByRole('link', { name: 'Open to everyone' }).count(), 0);
-  await page.getByRole('link', { name: 'Block the account of its owner' }).click();
+  await page.getByRole('link', { name: 'Block the account' }).click();
   await page.getByText('"A <b>title</b>"', { exact: true }).waitFor();
   await page.getByText('A blocked account can no longer publish or open private pages. Its pages open to everyone close at once.').waitFor();
   for (const [name, blocked, heading] of [['Block the account', true, 'The owner of this page is blocked'],
@@ -199,6 +200,13 @@ test('an open page tells when its present version waits or is refused, and what 
   assert.ok(refused.includes(link) && older.test(refused), refused);
   state.seen = { publicState: 'refused', reasons: [{ code: 'administrator' }] };
   assert.match(await show(), /Un administrateur l'a refusée\.<\/p><p>Seul un administrateur peut rouvrir : écrivez à pages@example\.test avec le lien de la page\./);
+  for (const code of ['check_refused', 'provider_unavailable']) {
+    state.refusal = code;
+    const { body } = await call(path('neutral'), { method: 'POST', headers: { ...sameOrigin(site), Cookie: owner } });
+    assert.match(body, /Les visiteurs voient encore la version précédente\./);
+    assert.ok(body.includes(link));
+    assert.match(body, /<button>Refermer la page<\/button>/);
+  }
 });
 
 test('a click confirms a deletion', { timeout: 60_000 }, async (t) => {
