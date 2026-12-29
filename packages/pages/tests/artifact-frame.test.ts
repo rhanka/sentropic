@@ -12,6 +12,7 @@ import { createPagesServer } from '../server/app.ts';
 import { encodePin, readPin, type Point } from '../core/src/review/anchor.ts';
 import { chromium, type Browser, type Page } from 'playwright-core';
 import { readerLinkScript } from '../server/reader-links.ts';
+import { readerHeaderScript } from '../server/reader-header-script.ts';
 import { readerAgentTag } from '../server/reader-agent-payload.ts';
 import { rawCsp, readerAgentInsertion } from '../server/router.ts';
 import { createShell } from '../shell/svelte/host.ts';
@@ -395,6 +396,15 @@ async function openCommentsProbe(t: TestContext, options: {
   delayThreadsByResourceMs?: number;
   published?: Buffer;
   publishedType?: string;
+  header?: {
+    key?: string;
+    colorScheme?: 'light' | 'dark';
+    standalone?: boolean;
+    readOnly?: boolean;
+    consentRequired?: boolean;
+    gateError?: boolean;
+    setup?: (page: Page) => Promise<unknown>;
+  };
   failAgent?: 'abort' | '404';
   // Fail the comments context call, so no client is ever opened.
   contextFails?: boolean;
@@ -421,7 +431,9 @@ async function openCommentsProbe(t: TestContext, options: {
     // Each probe supersedes the last fixture in the same test.
     for (const context of browser.contexts()) await context.close();
   }
-  const page = await browser.newPage({ locale: 'fr-CA', viewport: options.viewport, hasTouch: options.hasTouch });
+  const page = await browser.newPage({ locale: 'fr-CA', viewport: options.viewport, hasTouch: options.hasTouch,
+    colorScheme: options.header?.colorScheme });
+  if (options.header) page.on('pageerror', error => t.diagnostic(error.message));
   if (options.viewport) await page.setViewportSize(options.viewport);
   page.setDefaultTimeout(8000);
   const shell = createShell(site, rawBase, 'v0');
@@ -492,12 +504,14 @@ async function openCommentsProbe(t: TestContext, options: {
     }
     if (pathname.endsWith('/labels')) return route.fulfill({ json: { camille: 'Camille' } });
     if (pathname === '/auth/me') return route.fulfill({ json: { displayName: 'Camille', approved: true,
+      ...(options.header?.readOnly ? { readOnly: true } : {}),
       ...(options.artifacts ? { artifacts: true } : {}) } });
     if (pathname === '/api/artifacts_list_versions') {
       return route.fulfill({ json: { output: { currentReleaseId: id, versions: [], nextCursor: null } } });
     }
     if (pathname === '/reader-gate') {
-      return route.fulfill({ json: { releaseId: id, targetOrigin: raw, consentRequired: false, commentsEnabled,
+      if (options.header?.gateError) return route.fulfill({ status: 404, json: { code: 'page_not_found' } });
+      return route.fulfill({ json: { releaseId: id, targetOrigin: raw, consentRequired: options.header?.consentRequired ?? false, commentsEnabled,
         ...(options.pageTitle ? { page: { title: options.pageTitle, author: 'Camille', createdAt: '2026-01-01', canDelete: false } } : {}),
         // The server pairs owner with canShare (owner present exactly when
         // the manager may share); the share dialog requires it, so the probe
@@ -546,14 +560,89 @@ async function openCommentsProbe(t: TestContext, options: {
       (options.failAgent ? '' : '<script defer src="/_reader/agent.js"></script>'),
       headers: { 'Content-Security-Policy': rawCsp(site) } });
     }
-    const response = await shell.render(pathname, id);
+    const response = await shell.render(pathname, id, options.header?.key);
     return response ? route.fulfill({ body: Buffer.from(await response.arrayBuffer()), headers: Object.fromEntries(response.headers) }) : route.abort();
   });
-  await page.goto(`${site}/p/${id}`);
+  await options.header?.setup?.(page);
+  await page.goto(`${site}/p/${id}${options.header?.standalone ? '?view=page' : ''}`,
+    options.header ? { waitUntil: 'domcontentloaded' } : undefined);
   return { page, listings: () => listings };
 }
 
 const loadFailure = 'Les commentaires n’ont pas pu être chargés.';
+
+
+const headerKey = `0123456789abcdef.${id}`;
+const headerChoice = 'pages.header.v1.' + headerKey;
+const preview = Buffer.from(`<!doctype html><html><head><meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  ${readerHeaderScript(site)}${readerAgentTag}
+  <style>
+    :root { color-scheme: light dark; font: 16px/1.6 system-ui, sans-serif; }
+    body { margin: 0; min-height: 170vh; background: light-dark(#f7f6f1,#181b20); color: light-dark(#233239,#e4ebed); }
+    article { max-width: 55rem; margin: 0 auto; padding: clamp(24px,6vw,84px) 24px; padding-top: clamp(72px,10vw,140px); }
+    h1 { font: 500 clamp(2.3rem,5vw,4.5rem)/1.08 Georgia,serif; margin: .2em 0 .35em; }
+    section { margin-top: 2.5rem; border-top: 1px solid light-dark(#b5c9c1,#505c59); }
+    input { font: inherit; max-width: 100%; }
+    #blocked { position: absolute; right: 12px; top: 10px; }
+  </style>
+  </head><body><article>
+  <small>Field notes · 12 April</small>
+  <h1 data-anchor-id="heading">Paths along the shore</h1>
+  <p>The shoreline trail follows the inlet through cedar stands and open rock. These notes record the path conditions and places to stop along the way.</p>
+  <section><h2>From the trailhead</h2>
+  <p>The first stretch is sheltered. Follow the white markers past the creek until the trees open onto the water.</p>
+  <label>Search the notes <input></label></section></article>
+  <script>
+    window.headerMessages = [];
+    window.topClicks = 0;
+    addEventListener('click', (event) => { if (event.clientY < 85) window.topClicks += 1; });
+    addEventListener('message', (event) => {
+      if (event.data?.type === 'host.state') {
+        window.headerMessages.push(event.data);
+        document.documentElement.dataset.hostPinned = String(event.data.pinned);
+      }
+    });
+    window.hello = () => parent.postMessage({ ns: 'sentropic.host.v2', type: 'page.hello' }, '${site}');
+    window.hello();
+  </script></body></html>`);
+
+function headerLocators(page: Page) {
+  const frame = page.locator('iframe.published-page');
+  const pin = page.locator('button[data-header-pin]');
+  const storage = () => page.evaluate(key => localStorage.getItem(key), headerChoice);
+  const peek = page.getByRole('button', { name: /Accéder à l.en-tête/ });
+  return { frame, pin, storage, peek, content: frame.contentFrame() };
+}
+
+
+test('header pin uses the stored choice on the first paint, before the gate returns', async t => {
+  for (const choice of [null, 'pinned', 'detached'] as const) {
+    let answer!: () => void;
+    const pending = new Promise<void>(resolve => { answer = resolve; });
+    t.after(answer);
+    const { page } = await openCommentsProbe(t, { anchor: 'aid', lifecycle: 'open', commentsEnabled: false, published: preview,
+      header: { key: headerKey, setup: async p => {
+        await p.addInitScript(({ key, choice }) => {
+          if (window !== top) return;
+          if (choice) localStorage.setItem(key, choice);
+          const sample = () => {
+            const bar = document.querySelector('.site-bar');
+            if (!bar) return requestAnimationFrame(sample);
+            document.documentElement.dataset.headerFirstPaint = getComputedStyle(bar).visibility;
+          };
+          requestAnimationFrame(sample);
+        }, { key: headerChoice, choice });
+        await p.route('**/reader-gate?*', async route => { await pending; await route.fallback(); });
+      } } });
+    const first = page.locator('html[data-header-first-paint]');
+    await first.waitFor();
+    assert.equal(await first.getAttribute('data-header-first-paint'), choice === 'detached' ? 'hidden' : 'visible');
+    assert.equal(await page.locator('iframe.published-page').count(), 0);
+    answer();
+    await page.frameLocator('iframe.published-page').getByRole('heading', { level: 1 }).waitFor();
+  }
+});
 
 test('a failed reading of the comments is made again once by itself, and nobody sees an error', { timeout: 60_000 }, async (t) => {
   const { page, listings } = await openCommentsProbe(t, { anchor: 'aid', lifecycle: 'open', failedListings: 1 });
