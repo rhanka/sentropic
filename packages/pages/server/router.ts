@@ -1101,8 +1101,12 @@ export function createSiteRouter(options: SiteOptions) {
       }
       case 'GET /admin/pages':
         return actor?.admin ? Response.json(await moderation.list(actor)) : forbidden();
-      case 'GET /api/pages':
-        return actor ? Response.json(await moderation.listOwned(actor)) : unauthorized();
+      case 'GET /api/pages': {
+        if (!actor) return unauthorized();
+        const owned = await moderation.listOwned(actor);
+        const states = await v1.publicPages?.listStates(owned.map(({ id }) => id));
+        return Response.json(states ? owned.map((page) => ({ ...page, state: states.get(page.id) ?? 'private' })) : owned);
+      }
       case 'POST /admin/pages/delete': {
         if (readOnly) return readOnlyResponse();
         if (!actor?.admin) return forbidden();

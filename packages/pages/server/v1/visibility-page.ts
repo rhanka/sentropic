@@ -3,7 +3,7 @@ import type { SiteActor } from '../ports.ts';
 import { RequestError } from '../router.ts';
 import { failurePage, formPage, plainLine, quotedTitle, readOnlyPage, type Say, sayFor, signedInAs } from './form-page.ts';
 import { defaultProtection } from './public-checks.ts';
-import { CheckRefused, type PublicPages, type Visibility } from './public-pages.ts';
+import { CheckRefused, type PublicPages, type Visibility, windowState } from './public-pages.ts';
 import type { Reason, ReasonCode } from './public-rules.ts';
 
 export const visibilityPath = /^\/p\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/visibility$/;
@@ -22,7 +22,7 @@ async function visibilityJson(pages: PublicPages, artifactId: string, actor: Sit
   const refused = currentCheck?.verdict === 'refused' || currentCheck?.verdict === 'bad';
   const publicReleaseId = state?.publicReleaseId ?? null;
   return Response.json({
-    state: refused || state?.publicState === 'refused' ? 'refused' : state?.publicState === 'waiting' ? 'checking' : publicReleaseId ? 'open' : 'private',
+    state: blocked ? 'private' : windowState(state?.publicState ?? (refused ? 'refused' : 'private')),
     visibility: blocked ? 'private' : visibility, publicReleaseId, isOwner, blocked,
     publicUrl: pages.publicUrl(artifactId, visibility === 'private' || blocked ? 'neutral' : visibility),
     reasons: state?.reasons ?? (refused ? currentCheck?.reasons : undefined) ?? [],
@@ -198,7 +198,7 @@ export async function visibilityPage(pages: PublicPages, artifactId: string, { m
   const here = `/p/${artifactId}/visibility?to=${decision ? 'private' : to}`;
   const go = (location: string) => new Response(null, { status: 303, headers: { Location: location } });
   if (!actor) return go(`/auth/login?${new URLSearchParams({ return_to: here })}`);
-  if (readOnly && method === 'POST') return json ? visibilityError(503, 'pages_read_only') : readOnlyPage(say);
+  if (readOnly && (!json || method === 'POST')) return json ? visibilityError(503, 'pages_read_only') : readOnlyPage(say);
   try {
     if (method === 'POST') {
       if (to === 'accept' || to === 'refuse') await pages.setAccepted(artifactId, version, actor, to === 'accept');

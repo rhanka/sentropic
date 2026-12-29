@@ -17,6 +17,8 @@ export type PublicPage = { artifactId: string; releaseId: string; ownerId: strin
 export type PublicState = { visibility: OpenVisibility; publicState: 'open' | 'waiting' | 'refused';
   /** The version that visitors see now. */ publicReleaseId: string | null;
   /** Why the present version is refused. */ reasons: readonly Reason[] };
+export type WindowState = 'private' | 'checking' | 'open' | 'refused' | 'suspended';
+export const windowState = (check: PublicState['publicState'] | 'private'): WindowState => check === 'waiting' ? 'checking' : check;
 export type VisibilityChange = { status: 'changed' | 'unchanged' | 'confirmation_required'; visibility: Visibility };
 
 /** The present version was checked and stays closed. Nothing has changed. */
@@ -191,22 +193,36 @@ export function createPublicPages({ pool, storageScopeId, content, protection, p
     });
   }
 
-  /** The state of each page that its owner opened, and that no block or deletion closes. */
-  async function openAmong(ids: readonly string[]): Promise<Map<string, PublicState>> {
-    const { rows } = await pool.query<{ artifact_id: string; visibility: OpenVisibility; present: string | null; shown: string | null; verdict: Verdict | null; reasons: Reason[] | null }>(
-      `SELECT v.artifact_id, v.visibility, c.release_id AS present, r.id AS shown, k.verdict, k.reasons FROM pages_app.public_pages v
-      JOIN artifacts.artifacts a ON a.id=v.artifact_id
+  async function readStates(ids: readonly string[]) {
+    if (!ids.length) return [];
+    const { rows } = await pool.query<{ artifact_id: string; visibility: OpenVisibility | null; present: string | null; shown: string | null; verdict: Verdict | null; reasons: Reason[] | null }>(
+      `SELECT a.id AS artifact_id, v.visibility, c.release_id AS present, r.id AS shown, k.verdict, k.reasons FROM artifacts.artifacts a
       JOIN pages_app.artifact_principals p ON p.storage_scope_id=a.storage_scope_id AND p.actor_id=a.owner_id AND p.approved
+      LEFT JOIN pages_app.public_pages v ON v.artifact_id=a.id
       LEFT JOIN artifacts.artifact_current c ON c.artifact_id=a.id
       LEFT JOIN pages_app.public_checks k ON k.release_id=c.release_id
       LEFT JOIN pages_app.public_checks s ON s.release_id=v.release_id AND s.verdict='ok'
       LEFT JOIN artifacts.releases r ON r.id=s.release_id AND r.artifact_id=a.id AND r.state='ready'
-      WHERE a.storage_scope_id=$2 AND a.lifecycle_state='active' AND a.terminal_deleted_at IS NULL AND v.artifact_id = ANY($1::uuid[])`, [ids, storageScopeId]);
-    return new Map(rows.map(({ artifact_id, visibility, present, shown, verdict, reasons }) => {
+      WHERE a.storage_scope_id=$2 AND a.lifecycle_state='active' AND a.terminal_deleted_at IS NULL AND a.id = ANY($1::uuid[])`, [ids, storageScopeId]);
+    return rows;
+  }
+
+  /** The state of each page that its owner opened, and that no block or deletion closes. */
+  async function openAmong(ids: readonly string[]): Promise<Map<string, PublicState>> {
+    const result = new Map<string, PublicState>();
+    for (const { artifact_id, visibility, present, shown, verdict, reasons } of await readStates(ids)) {
+      if (!visibility) continue;
       const refused = verdict === 'refused' || verdict === 'bad';
-      return [artifact_id, { visibility, publicState: refused ? 'refused' : shown && shown === present ? 'open' : 'waiting',
-        publicReleaseId: shown, reasons: refused ? reasons ?? [] : [] }];
-    }));
+      result.set(artifact_id, { visibility, publicState: refused ? 'refused' : shown && shown === present ? 'open' : 'waiting',
+        publicReleaseId: shown, reasons: refused ? reasons ?? [] : [] });
+    }
+    return result;
+  }
+
+  /** The site lists private pages too, including the result of a failed first opening. */
+  async function listStates(ids: readonly string[]): Promise<Map<string, WindowState>> {
+    return new Map((await readStates(ids)).map(({ artifact_id, visibility, present, shown, verdict }) => [artifact_id,
+      verdict === 'refused' || verdict === 'bad' ? 'refused' : !visibility ? 'private' : shown && shown === present ? 'open' : 'checking']));
   }
 
   /** Checks a version of a page already open, and shows it when it is accepted. */
@@ -238,7 +254,7 @@ export function createPublicPages({ pool, storageScopeId, content, protection, p
   });
 
   return {
-    publicPage, setVisibility, look, openAmong, setBlocked, setAccepted,
+    publicPage, setVisibility, look, openAmong, listStates, setBlocked, setAccepted,
     /** What the owner may be told: the number of open pages, and where to write. */
     settings: { maxOpenPages: checks.protection.maxOpenPages, contact: checks.protection.contact },
     /** For an administrator: the title of the page, and whether the account of its owner is blocked. */

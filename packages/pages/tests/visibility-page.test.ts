@@ -343,8 +343,7 @@ test('the page refuses during a read-only period, and does not exist without the
   for (const [options, status] of [[{ readOnly: true }, 503], [{ option: false }, 404]] as const) {
     const { call, sign } = await fixture(t, options);
     const headers = { ...sameOrigin(site), Cookie: await sign('owner') };
-    assert.equal((await call(path('neutral'), { headers })).status, options.readOnly ? 200 : status);
-    assert.equal((await call(path('neutral'), { method: 'POST', headers })).status, status);
+    for (const method of ['GET', 'POST']) assert.equal((await call(path('neutral'), { method, headers })).status, status);
   }
 });
 
@@ -365,4 +364,22 @@ test('the sharing window reads the future address and receives the resulting sta
   assert.deepEqual(JSON.parse((await read()).body).reasons, state.seen.reasons);
   const noSession = await call(path('private'), { headers: { Accept: 'application/json' } });
   assert.deepEqual([noSession.status, JSON.parse(noSession.body)], [401, { error: { code: 'unauthorized' } }]);
+  const wrongMethod = await call(path('private'), { method: 'PUT', headers });
+  assert.deepEqual([wrongMethod.status, JSON.parse(wrongMethod.body)], [405, { error: { code: 'method_not_allowed' } }]);
+  const wrongOrigin = await call(path('private'), { method: 'POST', headers: { ...headers, Origin: 'https://example.test' } });
+  assert.deepEqual([wrongOrigin.status, JSON.parse(wrongOrigin.body)], [403, { error: { code: 'origin_forbidden' } }]);
+  for (const [refusal, status] of [['lost', 503], ['not_published', 409], ['email_not_verified', 403], ['limit_exceeded', 409]] as const) {
+    state.refusal = refusal;
+    const answer = await call(path('neutral'), { method: 'POST', headers });
+    assert.deepEqual([answer.status, JSON.parse(answer.body)], [status, { error: { code: refusal === 'lost' ? 'provider_unavailable' : refusal } }]);
+  }
+});
+
+test('the JSON window can still read visibility during a read-only period', async (t) => {
+  const { call, sign, state } = await fixture(t, { readOnly: true });
+  state.visibility = 'neutral';
+  const headers = { ...sameOrigin(site), Cookie: await sign('owner'), Accept: 'application/json' };
+  assert.equal(JSON.parse((await call(path('private'), { headers })).body).state, 'open');
+  const answer = await call(path('private'), { method: 'POST', headers });
+  assert.deepEqual([answer.status, JSON.parse(answer.body)], [503, { error: { code: 'pages_read_only' } }]);
 });
