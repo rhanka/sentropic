@@ -114,14 +114,21 @@ test('shared listener, raw target, streaming, upgrade, private health and drain'
 });
 
 test('{domain} is tried last, for one module, and never takes a name of the platform', async t => {
-  const open = { ...second, hosts: ['{domain}', 'pages.example.test', '{uuid}.pages.example.test'] };
+  const open = { ...second, hosts: ['{domain}', 'pages.example.test', '{uuid}.pages.example.test'],
+    refusedDomains: ['Example.test.', 'one.test'] };
   const third = { ...second, id: 'three', hosts: ['control.example.test'], port: port + 2 };
   for (const other of [third, { ...third, port }, { ...third, port, mount: '/b' }])
     assert.throws(() => parse({ ...file, modules: [{ ...open, mount: other.mount === '/b' ? '/a' : '/' },
-      { ...other, hosts: ['{domain}'] }] }), /hosts/);
+      { ...other, hosts: ['{domain}'], refusedDomains: ['example.test'] }] }), /hosts/);
   for (const name of ['{domain}.example.test', 'www.{domain}', '{domain}{uuid}', '{Domain}'])
     assert.throws(() => parse({ ...file, modules: [{ ...second, hosts: [name] }] }), /hosts/);
-  assert.throws(() => parse({ ...file, modules: [{ ...second, hosts: ['{domain}', '{domain}'] }] }), /hosts/);
+  assert.throws(() => parse({ ...file, modules: [{ ...open, hosts: ['{domain}', '{domain}'] }] }), /hosts/);
+  // The list goes with {domain}, is made of names, and covers each host of the instance.
+  for (const modules of [[{ ...open, refusedDomains: undefined }], [{ ...second, refusedDomains: ['example.test'] }],
+    ...[[], 'example.test', ['test'], ['https://example.test'], [7], ['pages.example.test', 'one.test']]
+      .map(refusedDomains => [{ ...open, refusedDomains }, slot, third])])
+    assert.throws(() => parse({ ...file, modules }), /invalid (modules fields|modules\.|refusedDomains)/);
+  assert.deepEqual(parse({ ...file, modules: [open, slot, third] }).modules[0].refusedDomains, ['example.test', 'one.test']);
   // {domain} comes first in the file: the order of the file must not matter.
   const app = await serve(parse({ ...file, modules: [open, slot, third] }));
   t.after(() => app.close());
@@ -131,7 +138,7 @@ test('{domain} is tried last, for one module, and never takes a name of the plat
   for (const name of ['one.test', id + '.one.test']) assert.match(await wire(name), /one\/x\?a/, name);
   const long = ('a'.repeat(63) + '.').repeat(4);
   for (const name of ['control.example.test', 'example.test', 'new.example.test', 'x.pages.example.test', 'www.one.test',
-    'localhost', '127.0.0.1', '[::1]', 'other.test.', 'Other.test', '-a.test', 'a..test', 'a_b.test', '*.other.test',
+    'localhost', '127.0.0.1', '[::1]', 'other.test.', 'Other.test', 'other.0a', '-a.test', 'a..test', 'a_b.test', '*.other.test',
     '{domain}', '{uuid}.other.test', 'a'.repeat(64) + '.test', long + 'test', ''])
     assert.match(await wire(name), /^HTTP\/1.1 4/, name);
   assert.match(await wire('www.other.test', '/x', '', 'GET', port + 2), /^HTTP\/1.1 421/);

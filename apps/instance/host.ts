@@ -346,12 +346,13 @@ export async function serve(config: Config, {
     await listen(status.server, config.host.health, 'health');
     for (const port of new Set(config.modules.map(s => s.port))) {
       const groups = [...config.claims].filter(([, group]) => group[0].port === port);
+      const open = groups.find(([pattern]) => pattern === anyDomain)?.[1];
       function select(req: IncomingMessage) {
         if (signal.aborted) return 503;
         const name = authority(req, port);
         if (!name || name.includes('{')) return 421;
         const group = groups.find(([pattern]) => matches(pattern, name))?.[1] ??
-          (isOwnDomain(name, config.claims.keys()) ? groups.find(([pattern]) => pattern === anyDomain)?.[1] : undefined);
+          (open && isOwnDomain(name, open[0].refusedDomains) ? open : undefined);
         if (!group) return 421;
         const path = req.url!.split('?', 1)[0];
         const slot = group.find(s => s.mount === '/' || path === s.mount || path.startsWith(s.mount + '/'));
