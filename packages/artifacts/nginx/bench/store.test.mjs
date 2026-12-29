@@ -45,7 +45,7 @@ test('T5 every store code from 300 to 599 is refused, for a file and for a page'
   for (let code = 300; code < 600; code++) {
     for (const path of [`/file/double/${code}`, `/file/double/${code}.html`]) {
       const got = await ask(path);
-      if (code === 499) { const leak = got.lines.filter((l) => l.includes('LEAK')); if (leak.length) wrong.push(`${path}: 499 ${leak.join(' | ')}`); t.diagnostic(`${path}: ${got.status}, ${leak.length} leaked header lines, body leak recorded`); continue; }
+      if (code === 499) { const leak = got.lines.filter((l) => l.includes('LEAK')); if (leak.length || got.status !== 499) wrong.push(`${path}: 499 got status ${got.status} ${leak.join(' | ')}`); t.diagnostic(`${path}: ${got.status}, ${leak.length} leaked header lines, body leak recorded`); continue; }
       // nginx keeps 408 and 444 for itself: it closes the visitor's connection without a byte.
       if ([408, 444].includes(code)) { if (got.status || got.body || !got.error) wrong.push(`${path}: ${got.status}`); continue; }
       const extra = code === 401 ? ['www-authenticate: LEAK'] : [];
