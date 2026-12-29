@@ -215,6 +215,33 @@ test('what is cleared here goes from the field alone', async (t) => {
   assert.deepEqual([f.field.value, f.hint()], ['Autre chose', says('chat.unread.kept') + ' ' + says('chat.why.text-left')]);
 });
 
+test('a late answer to a text that was cleared here does not touch the next one, and brings nothing back', async (t) => {
+  for (const [result, reason] of [['applied'], ['uncertain'], ['refused', 'not-controller']] as const) {
+    await t.test(result, async (t) => {
+      const f = await session(t);
+      await f.send('Bonjour');
+      await f.wait(30_000);
+      button(f.root, says('chat.clear')).click();
+      await f.send('Autre chose');
+      await f.answer(1, result, reason);
+      assert.deepEqual([f.field.value, f.root.querySelectorAll('.doubt button').length, f.hint()], ['Autre chose', 0, says('chat.pending')]);
+      await f.applied(2);
+      await f.applied(3);
+      assert.deepEqual([f.typed(), f.field.value, f.hint()], [['Bonjour', 'Autre chose', '\r'], '', says('chat.applied')]);
+      assert.equal(f.socket.sent.some((record) => record.t === 'term.ctl' && record.action === 'release'), false);
+    });
+  }
+  await t.test('before the next one', async (t) => {
+    const f = await session(t);
+    await f.send('Bonjour');
+    await f.wait(30_000);
+    button(f.root, says('chat.clear')).click();
+    await f.answer(1, 'uncertain');
+    assert.deepEqual([f.field.value, f.field.readOnly, f.root.querySelectorAll('.doubt button').length, f.hint()], ['', false, 0, says('chat.cleared')]);
+    assert.equal(f.root.textContent!.includes(says('control.checked')), false);
+  });
+});
+
 test('a text that the conversation shows meanwhile does not leave twice', async (t) => {
   const f = await doubted(t);
   await f.site.tell(told('Bonjour', true));

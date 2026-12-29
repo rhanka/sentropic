@@ -263,7 +263,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   let inSeq = 0;
   let ackThrough = 0;
   // `missed` says that it did not arrive. `lines` is the opening that it left in, and `needs` what a refusal says is still to come there, as in `behind`.
-  const pending = new Map<number, { readonly size: number; readonly missed?: MessageKey; readonly lines: typeof opened; readonly needs: number }>();
+  const pending = new Map<number, { readonly size: number; readonly missed?: MessageKey; readonly lines: typeof opened; readonly needs: number; settled?: boolean }>();
   let pendingBytes = 0;
   let credit = receiveWindow(ch, send);
   let cancelOpenTimeout: (() => void) | undefined;
@@ -889,6 +889,8 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   /** The person has looked at the terminal, and control is still there: typing opens again. Nothing is sent again. */
   function trust() {
     uncertain = false;
+    // The person has settled what has no answer yet: a late one says nothing of what leaves from now on.
+    for (const left of pending.values()) left.settled = true;
     delivery.textContent = '';
     setText(status, standing());
     refresh();
@@ -1394,6 +1396,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
           pending.delete(frame.inSeq);
           pendingBytes -= left.size;
           if (frame.inSeq === ackThrough + 1) ackThrough = frame.inSeq;
+          if (left.settled) { refresh(); return; }
           if (frame.result === 'uncertain') markUncertain();
           if (frame.result === 'refused') {
             // During a repair the workstation takes no key, and an older one no Ctrl-C either: this one alone is lost. Control
