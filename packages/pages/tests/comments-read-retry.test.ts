@@ -141,3 +141,16 @@ test('a read stopped while waiting logs what it waited for; its noted cause stil
     { event: 'comments_read_failed', attempts: null, errorClass: 'ReadTimeout', sqlState: null, condition: null },
     { event: 'comments_read_failed', attempts: null, errorClass: 'Error', sqlState: null, condition: 'timeout' }]);
 });
+
+test('under load a contention failure is made again, a timeout is not', async (t) => {
+  t.mock.method(console, 'error', () => undefined);
+  const noWait = async () => undefined, busy = () => false;
+  for (const error of [failure('40001'), failure('40P01'), Object.assign(new Error('contended'), { condition: 'contention' })]) {
+    const read = readOf(error);
+    assert.equal((await retryRead(read.read, undefined, undefined, busy, noWait)).status, 200, error.message);
+    assert.equal(read.runs(), 2, 'made again under load: contention needs another transaction there');
+  }
+  const timedOut = readOf(failure('57014'), failure('57014'));
+  assert.equal((await retryRead(timedOut.read, undefined, undefined, busy, noWait)).status, 503);
+  assert.equal(timedOut.runs(), 1, 'a timeout under load still adds no read');
+});

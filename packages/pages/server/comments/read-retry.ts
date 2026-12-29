@@ -64,7 +64,8 @@ export async function withinReadTime(arrived: number, answer: (signal: AbortSign
 /**
  * Makes a read again after a short random wait when it failed for a passing reason, until `signal` aborts.
  * When `canRetry` is given, a failure is made again only while it returns true (the read gate is idle):
- * under load a timeout is answered at once instead of adding another read. Logs a last failure's cause.
+ * under load a timeout is answered at once instead of adding another read. A contention failure is made
+ * again under load too: it needs another transaction at the same moment. Logs a last failure's cause.
  */
 export async function retryRead(read: () => Promise<Response>, signal?: AbortSignal, arrived = performance.now(),
   canRetry?: () => boolean, sleep: (ms: number) => Promise<void> = (ms) => new Promise((resolve) => setTimeout(resolve, ms))): Promise<Response> {
@@ -79,8 +80,9 @@ export async function retryRead(read: () => Promise<Response>, signal?: AbortSig
     if (response.status !== 503) return response;
     const cause = causeOf(failure.error);
     const passes = cause.sqlState ? passing.has(cause.sqlState) : passingConditions.has(cause.condition ?? '');
+    const conflict = cause.condition === 'contention' || cause.sqlState === '40001' || cause.sqlState === '40P01';
     if (attempt === ATTEMPTS || !passes || stopped() || performance.now() - arrived > LAST_START_MS ||
-      (canRetry !== undefined && !canRetry())) {
+      (!conflict && canRetry !== undefined && !canRetry())) {
       if (!stopped()) console.error(JSON.stringify({ event: 'comments_read_failed', attempts: attempt, ...cause, condition: cause.condition ?? failure.waits ?? null }));
       return response;
     }
