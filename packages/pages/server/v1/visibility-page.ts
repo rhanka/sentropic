@@ -191,6 +191,9 @@ export async function visibilityPage(pages: PublicPages, artifactId: string, { m
     if (cause instanceof CheckRefused) return formPage(say, cannotOpen(say), explained(say, cause.reasons, pages.settings.contact) +
       paragraphs(`<a href="/p/${artifactId}">${say('Voir ma page', 'View my page')}</a>`), cause.status);
     const [heading, text] = refusal(say, cause.code, actor, pages.settings.maxOpenPages);
-    return formPage(say, heading, paragraphs(text), cause.status);
+    const link = cause.code === 'page_not_found'
+      ? `<a href="/auth/login?${new URLSearchParams({ return_to: here, prompt: 'select_account' }).toString().replace('&', '&amp;')}">${say('Changer de compte', 'Switch accounts')}</a>`
+      : cause.code === 'limit_exceeded' ? `<a href="/">${say('Voir mes pages', 'See my pages')}</a>` : '';
+    return formPage(say, heading, paragraphs(text) + (link ? paragraphs(link) : ''), cause.status);
   }
 }

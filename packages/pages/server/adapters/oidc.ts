@@ -297,7 +297,8 @@ export function createOidcSession(options: OidcOptions): OidcSessionPort & {
         code_challenge: createHash('sha256').update(pending.code_verifier).digest('base64url'),
         code_challenge_method: 'S256',
       })) url.searchParams.set(name, value);
-      url.searchParams.delete('prompt');
+      if (new URL(request.url).searchParams.get('prompt') === 'select_account') url.searchParams.set('prompt', 'select_account');
+      else url.searchParams.delete('prompt');
       headers.append('Set-Cookie', cookie(PREAUTH_COOKIE, seal(PREAUTH_COOKIE, pending), PREAUTH_SECONDS));
       return redirect(headers, url.href);
     }),

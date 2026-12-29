@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -243,6 +244,24 @@ test('the page speaks the language of the browser and writes the title on one li
     assert.ok(body.includes(french ? '<html lang="fr">' : '<html lang="en">'));
     assert.ok(body.includes(french ? 'Ouvrir cette page à tout le monde ?' : 'Open this page to everyone?'));
   }
+});
+
+test('the plain page authorizes only its own stylesheet and fixes the logo size', async (t) => {
+  const { call, sign } = await fixture(t);
+  const { body, headers } = await call(path('neutral'), { headers: { Cookie: await sign('owner') } });
+  const css = /<style>([\s\S]*?)<\/style>/.exec(body)?.[1];
+  assert.ok(css);
+  assert.match(body, /<svg width="32" height="32" viewBox="0 0 229\.5 229\.5" aria-hidden="true">/);
+  assert.equal(createHash('sha256').update(css).digest('base64'), '2KIaGXQQJhtRswVr9BXvfXxu7WVz22TfmxvIrxD2DYQ=');
+  assert.ok(String(headers['content-security-policy']).includes("style-src 'sha256-2KIaGXQQJhtRswVr9BXvfXxu7WVz22TfmxvIrxD2DYQ='"));
+});
+
+test('a page outside the account offers the account selection prompt', async (t) => {
+  const { call, sign } = await fixture(t);
+  const { body } = await call(path('private'), { headers: { Cookie: await sign('other') } });
+  assert.match(body, /&amp;prompt=select_account">Changer de compte<\/a>/);
+  const answer = await call('/auth/login?prompt=select_account');
+  assert.equal(new URL(String(answer.headers.location)).searchParams.get('prompt'), 'select_account');
 });
 
 test('after a click the page shows the state that was read, and a failure never tells that nothing changed', async (t) => {
