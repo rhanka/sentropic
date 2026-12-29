@@ -13,19 +13,29 @@ const base64 = (text: string) => Buffer.from(text).toString('base64');
 
 async function typing(tool: Cli | null | undefined = 'codex') {
   const write = vi.fn(async () => {});
-  const state = vi.fn(async (): Promise<TypingState> => ({}));
+  const state = vi.fn(async (): Promise<TypingState> => ({ last: 'before' }));
   const typingGuard = createTypingGuard({ agreed: () => tool, state });
   const link = controls({ write }, { typingGuard } as object);
   link.acquire();
   await settle();
   let inSeq = 0;
+  let epoch = 1;
+  async function again() {
+    link.input.onChannelClose(2, 'peer-close');
+    await settle();
+    link.attach(2);
+    link.acquire();
+    await settle();
+    epoch++;
+    inSeq = 0;
+  }
   async function type(text: string) {
-    link.send({ ...identity, ch: 2, v: 1, s: 1, t: 'term.in', epoch: 1, inSeq: ++inSeq, ackThrough: 0, origin: 'user', dataB64: base64(text) });
+    link.send({ ...identity, ch: 2, v: 1, s: 1, t: 'term.in', epoch, inSeq: ++inSeq, ackThrough: 0, origin: 'user', dataB64: base64(text) });
     await settle();
     const { result, reason } = link.frames.at(-1)!;
     return reason ?? result;
   }
-  return { ...link, write, state, type, typed: () => write.mock.calls.map(call => (call as unknown[])[1]) };
+  return { ...link, write, state, type, again, typed: () => write.mock.calls.map(call => (call as unknown[])[1]) };
 }
 
 it('checks before the text and again before its Return: a question opened between them gets nothing', async () => {
@@ -101,4 +111,45 @@ it.each(['codex', undefined] as const)('is asked in the real wiring, from the ag
   bridge.onRecord!(2, { ...key, inSeq: 2 });
   await vi.advanceTimersByTimeAsync(0);
   expect(port.write.mock.calls.map(call => call[1])).toEqual(tool ? ['a'] : ['hello', 'a']);
+});
+
+it('types a text once when its Return was refused, and does not join another text to it', async () => {
+  const { state, type, typed } = await typing();
+  expect(await type('hello')).toBe('applied');
+  state.mockResolvedValueOnce({ refused: 'session-busy' });
+  expect(await type('\r')).toBe('session-busy');
+  expect(await type('other words')).toBe('text-left');
+  expect(await type('hello')).toBe('applied');
+  expect(await type('\r')).toBe('applied');
+  expect(typed()).toEqual(['hello', '\r']);
+  expect(await type('hello')).toBe('applied');
+  expect(typed()).toEqual(['hello', '\r', 'hello']);
+});
+
+it('remembers the text when the link is cut before the Return, or before the host answers', async () => {
+  const { write, type, typed, again } = await typing();
+  expect(await type('hello')).toBe('applied');
+  await again();
+  expect(await type('other words')).toBe('text-left');
+  expect(await type('hello')).toBe('applied');
+  expect(await type('\r')).toBe('applied');
+  expect(typed()).toEqual(['hello', '\r']);
+  write.mockRejectedValueOnce(new Error('no answer'));
+  await type('next');
+  await again();
+  expect(await type('next')).toBe('applied');
+  expect(typed()).toEqual(['hello', '\r', 'next']);
+});
+
+it.each(['a key', 'a new user message', 'a refusal by the host'])('forgets the text after %s', async event => {
+  const { write, state, type, typed, again } = await typing();
+  if (event === 'a refusal by the host') {
+    write.mockRejectedValueOnce(Object.assign(new Error('stale'), { name: 'NativeTerminalRemoteError', code: 'stale-epoch' }));
+  }
+  await type('hello');
+  if (event === 'a refusal by the host') await again();
+  if (event === 'a key') expect(await type('\x7f')).toBe('applied');
+  if (event === 'a new user message') state.mockResolvedValue({ last: 'after' });
+  expect(await type('other words')).toBe('applied');
+  expect(typed().at(-1)).toBe('other words');
 });

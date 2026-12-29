@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { Adapter, Binding, Cli, Root } from "../../../../conversation/adapters/contract.js";
 import { createRegistry, readRoot } from "../../../../conversation/adapters/registry.js";
 import { captureShareIdentity } from "./launch-share.js";
@@ -55,7 +56,11 @@ export interface TypingTarget {
   readonly shareRevision?: string;
 }
 
-export type TypingState = { readonly refused: TypingRefusal } | { readonly refused?: undefined };
+export type TypingState = { readonly refused: TypingRefusal } | {
+  readonly refused?: undefined;
+  /** The last user message of the conversation, empty before the first one. Absent: not known. */
+  readonly last?: string;
+};
 
 export interface TypingStatePorts {
   /** This is the conversation of the owner's agreement, in a version that the readers were tested with. */
@@ -97,9 +102,13 @@ export function createTypingState({ installed, adapterFor = createRegistry(), in
     if (!binding) return UNKNOWN;
     const source = await adapter.open(binding, signal);
     try {
+      const { items } = await source.snapshot();
+      // The state is read last: it is the one that gets old.
       const { state } = await source.summary();
       if (!await prove(target, root, adapter, binding, signal)) return UNKNOWN;
-      if (state === "idle") return {};
+      // A reader that lost its file gives one gap and nothing else.
+      if (items.some(item => item.kind === "gap")) return UNKNOWN;
+      if (state === "idle") return { last: items.filter(item => item.kind === "user").at(-1)?.key ?? "" };
       return state === "waiting" ? { refused: "question-open" } : state === "busy" ? { refused: "session-busy" } : UNKNOWN;
     } finally {
       void source.close().catch(() => undefined);
@@ -120,6 +129,8 @@ export function createTypingState({ installed, adapterFor = createRegistry(), in
 
 export type TypingVerdict = { readonly refused: TypingRefusal } | {
   readonly refused?: undefined;
+  /** This text already waits in the input line: answer as if it was typed, and type nothing. */
+  readonly waits?: boolean;
   /** What became of the bytes: about to leave, applied by the host, or refused by it. */
   note(step: "writing" | "applied" | "refused"): void;
 };
@@ -134,8 +145,12 @@ export interface TypingGuardPorts {
 
 /** Asked before a person's bytes leave for a terminal: before a text, and again before its Return. */
 export function createTypingGuard({ agreed, state }: TypingGuardPorts): TypingGuard {
-  /** Terminals with a text whose Return was not applied. */
-  const typed = new Set<string>();
+  /**
+   * Per terminal, the text whose Return was not applied. Nobody erases it: a
+   * key would go to the question that is open. So the same text is not typed
+   * twice, and another one is not joined to it.
+   */
+  const left = new Map<string, { readonly text: string; readonly last?: string }>();
   /** Terminals where the next record can be the end of a refused long text. */
   const cut = new Set<string>();
 
@@ -148,15 +163,24 @@ export function createTypingGuard({ agreed, state }: TypingGuardPorts): TypingGu
     const rest = cut.delete(id) && !/^(?![\t\n])\p{Cc}/u.test(text);
     if (mayBeCut(text)) cut.add(id);
     if (rest) return { refused: "text-not-plain" };
-    if (kind === "key" || (kind === "return" && !typed.has(id))) {
-      return { note(step) { if (step === "applied") typed.delete(id); } };
+    if (kind === "key" || (kind === "return" && !left.has(id))) {
+      return { note(step) { if (step === "applied") left.delete(id); } };
     }
     if (kind === "text" && !plainLine(text)) return { refused: text === PAGE_STOP ? "state-unknown" : "text-not-plain" };
     const now = tool ? await state(target, tool) : UNKNOWN;
     if (now.refused) return { refused: now.refused };
+    if (kind === "return") return { note(step) { if (step === "applied") left.delete(id); } };
+    const { last } = now;
+    const digest = createHash("sha256").update(text).digest("hex");
+    const prior = left.get(id);
+    // A new user message took the text with it.
+    if (prior && last !== undefined && prior.last === last) {
+      return prior.text === digest ? { waits: true, note() {} } : { refused: "text-left" };
+    }
     return { note(step) {
-      if (kind === "text" && step === "writing") typed.add(id);
-      if (kind === "return" && step === "applied") typed.delete(id);
+      // Kept before the bytes leave: without an answer from the host, they can be in the line.
+      if (step === "writing") left.set(id, { text: digest, last });
+      if (step === "refused") left.delete(id);
     } };
   };
 }

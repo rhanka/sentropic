@@ -1,5 +1,5 @@
 import { expect, it, onTestFinished, vi } from 'vitest';
-import type { Adapter, Binding, Cli, Probe, Root, Source } from '../../src/workstation/conversation/adapters/contract.js';
+import type { Adapter, Binding, Cli, Item, Page, Probe, Root, Source } from '../../src/workstation/conversation/adapters/contract.js';
 import { captureShareIdentity } from '../../src/workstation/local/h2a/runtime/remote-agent/launch-share.js';
 import { createTypingState, TYPING_CHECK_MS } from '../../src/workstation/local/h2a/runtime/remote-agent/typing-guard.js';
 
@@ -9,19 +9,22 @@ const bound = (nativeId = 'one'): Probe => ({ state: 'bound', alone: true, bindi
   cwd: '/work', nativeId, sourceKey: 'key', version: '1' } });
 
 const unknown = { refused: 'state-unknown' };
+const page = (...keys: string[]): Page => ({ cursor: '', partial: false, items: keys.flatMap<Item>(key => [
+  { kind: 'user', key, turn: key, text: 'same words' }, { kind: 'text', key: key + '-answer', turn: key, text: 'yes' }]) });
 function setup(state: Awaited<ReturnType<Source['summary']>>['state'] = 'idle') {
   const summary = vi.fn<Source['summary']>(async () => ({ state }));
+  const snapshot = vi.fn<Source['snapshot']>(async () => page('first', 'second'));
   const close = vi.fn(async () => {});
   const probe = vi.fn<Adapter['probe']>(async () => bound());
-  const open = vi.fn(async () => ({ summary, close }) as Partial<Source> as Source);
+  const open = vi.fn(async () => ({ summary, snapshot, close }) as Partial<Source> as Source);
   const inspect = vi.fn(async (): Promise<Root | null> => root);
   const installed = vi.fn(async (_target: unknown, binding: Binding) => binding.nativeId === 'one');
   const check = createTypingState({ installed, inspect, adapterFor: async tool => ({ cli: tool, probe, open }) });
-  return { summary, close, probe, open, inspect, installed, check: (tool: Cli = 'codex', address = target) => check(address, tool) };
+  return { summary, snapshot, close, probe, open, inspect, installed, check: (tool: Cli = 'codex', address = target) => check(address, tool) };
 }
 it('lets a text through when the only conversation loaded is the agreed one, and its turn is over', async () => {
   const { check, probe, installed, inspect, close } = setup();
-  expect(await check()).toEqual({});
+  expect(await check()).toEqual({ last: 'second' });
   expect(inspect).toHaveBeenCalledWith('sid', root.identity, 42);
   expect(probe.mock.calls.map(([, prior]) => prior?.nativeId)).toEqual([undefined, 'one']);
   expect([installed.mock.calls.length, close.mock.calls.length]).toEqual([2, 1]);
@@ -29,6 +32,14 @@ it('lets a text through when the only conversation loaded is the agreed one, and
 
 it.each([['busy', 'session-busy'], ['waiting', 'question-open'], ['unknown', 'state-unknown']] as const)(
   'refuses while the conversation is %s', async (state, refused) => { expect(await setup(state).check()).toEqual({ refused }); });
+
+it('says when there is no message yet, and refuses a reader that lost its file', async () => {
+  const { check, snapshot } = setup();
+  snapshot.mockResolvedValueOnce(page());
+  expect(await check()).toEqual({ last: '' });
+  snapshot.mockResolvedValueOnce({ items: [{ kind: 'gap', key: 'gap', turn: 'gap' }], cursor: '', partial: true });
+  expect(await check()).toEqual(unknown);
+});
 
 it.each([false, undefined])('refuses when the reader does not say that one conversation is loaded (%s)', async alone => {
   const { check, probe, open } = setup();

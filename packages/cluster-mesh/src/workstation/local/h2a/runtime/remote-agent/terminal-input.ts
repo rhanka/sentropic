@@ -1395,7 +1395,7 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
     lease.writeInFlight = true;
     typing?.note("writing");
     try {
-      await lease.port.write(lease.lease, decodedText);
+      if (!typing?.waits) await lease.port.write(lease.lease, decodedText);
       lease.writeInFlight = false;
       typing?.note("applied");
       if (leasesBySid.get(chState.sid) !== lease) return;
