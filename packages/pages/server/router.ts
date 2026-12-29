@@ -35,6 +35,7 @@ import type { createPagesSharing } from './v1/sharing.ts';
 import type { openPagesArtifacts } from './v1/artifacts.ts';
 import type { createPagesModeration } from './v1/moderation.ts';
 import type { PublicPages } from './v1/public-pages.ts';
+import { publicNotFound } from './v1/public-root.ts';
 import { visibilityPage, visibilityPath } from './v1/visibility-page.ts';
 
 const rawControls = new Set(['auth', '_session', 'api', 'upload', 'comments', 'admin']);
@@ -553,13 +554,16 @@ export function createRawRouter(site: string, options: RawOptions & { assets?: s
       return refused;
     }
     const segments = rawSegments(route.path);
-    if (rawControls.has(segments[0])) return notFound();
     if (options.separateBase && route.origin === `https://${id}.${options.separateBase}`) {
       const { method } = route.req;
       const visitors = artifactReader?.visitors;
-      return visitors && (method === 'GET' || method === 'HEAD') && segments[0] !== '_reader'
-        ? await neutralFile(route, method, id, visitors, true) ?? notFound() : notFound();
+      if (!visitors || (method !== 'GET' && method !== 'HEAD') || rawControls.has(segments[0]) || segments[0] === '_reader') {
+        return publicNotFound(route.req);
+      }
+      const answer = await neutralFile(route, method, id, visitors, true);
+      return answer && answer.status !== 404 ? answer : publicNotFound(route.req);
     }
+    if (rawControls.has(segments[0])) return notFound();
     if (segments[0] === '_reader' && document(route)) return forbidden();
     switch (`${route.req.method} ${route.path}`) {
       case 'GET /_reader/bridge': return new Response(

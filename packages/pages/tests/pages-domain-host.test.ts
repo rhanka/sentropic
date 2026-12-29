@@ -36,8 +36,23 @@ test('the Pages service routes the old host and the site to the canonical page h
     assert.deepEqual([response.status, response.headers.location], [302, `https://${host}/`]);
   }
   open = false;
+  const closed = await call('/', { host });
+  const unknown = await call('/', { host: `${randomUUID()}.${publicBase}` });
+  assert.deepEqual([closed.status, closed.body, closed.headers['content-type']],
+    [404, unknown.body, 'text/html; charset=utf-8']);
+  assert.equal(unknown.status, 404);
   for (const name of [host, `other.${publicBase}`, `${artifactId}.${publicBase}.example.test`]) {
     const response = await call('/', { host: name, headers: document });
     assert.deepEqual([response.status, response.headers.location, response.headers['set-cookie']], [404, undefined, undefined]);
   }
+
+  const root = await call('/', { host: publicBase });
+  assert.equal(root.status, 200);
+  assert.match(root.body, /Sentropic héberge ces pages\. Leurs propriétaires les écrivent\./);
+  assert.ok(root.body.includes(`mailto:reports%2Bpages@example.test?subject=${encodeURIComponent('[Signalement Pages] <page id>')}`));
+  assert.doesNotMatch(root.body, /<script|<form/);
+  assert.equal(root.headers['set-cookie'], undefined);
+  assert.deepEqual([(await call('/', { host: publicBase, method: 'HEAD' })).body,
+    (await call('/', { host: publicBase, method: 'POST' })).status,
+    (await call('/auth/login', { host: publicBase })).status], ['', 404, 404]);
 });

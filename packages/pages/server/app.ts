@@ -21,6 +21,7 @@ import type { PagesOptions } from './options.ts';
 import { createPagesMcpAuth } from './v1/mcp-auth.ts';
 import { createPagesModeration } from './v1/moderation.ts';
 import { createPublicPages } from './v1/public-pages.ts';
+import { publicRoot } from './v1/public-root.ts';
 import { createPagesReader, revokeReaderSession } from './v1/reader.ts';
 import { createPagesSharing } from './v1/sharing.ts';
 import { DownloadError, pipeBody, StreamedResponse } from './stream.ts';
@@ -63,7 +64,7 @@ export function createPagesService(options: PagesOptions, dependencies: PagesDep
 
 function buildService(options: PagesOptions, { assets, s3Fetch = fetch, log = console.error }: PagesDependencies,
   onClose: OnClose, shutdown: PagesLifecycle) {
-  const { site, siteHost, separateBase, mode, readerKey, sessionOptions, sessionRegistry, importApproval } = options;
+  const { site, siteHost, separateBase, reportContact, mode, readerKey, sessionOptions, sessionRegistry, importApproval } = options;
   const admission = createBodyAdmission();
   const shell = createShell(site, siteHost, 'v0', assets);
   const scope = site === 'https://pages.sent-tech.ca' ? 'pages-prod' : 'pages-preprod';
@@ -165,6 +166,7 @@ function buildService(options: PagesOptions, { assets, s3Fetch = fetch, log = co
     const separateId = separateBase && shell.artifactId(host, separateBase);
     const rawId = separateId || shell.artifactId(host);
     const isSite = host === siteHost;
+    const isPublicRoot = separateBase !== undefined && host === separateBase;
     const target = req.url ?? '';
     const path = target.split('?', 1)[0];
     const readerScript = isReaderScript(req.method, path);
@@ -182,7 +184,7 @@ function buildService(options: PagesOptions, { assets, s3Fetch = fetch, log = co
 
     if (stopped) {
       res.setHeader('Connection', 'close');
-      return send(req, res, rawId || isSite
+      return send(req, res, rawId || isSite || isPublicRoot
         ? Response.json({ code: 'storage_unavailable' }, { status: 503 })
         : Response.json({ code: 'not_found' }, { status: 404 }));
     }
@@ -190,8 +192,10 @@ function buildService(options: PagesOptions, { assets, s3Fetch = fetch, log = co
     let result: Response;
     let failure: unknown;
     try {
-      if ((!rawId && !isSite) || !target.startsWith('/') || target.startsWith('//') || /[\\#\u0000-\u0020\u007f]/u.test(target)) {
+      if ((!rawId && !isSite && !isPublicRoot) || !target.startsWith('/') || target.startsWith('//') || /[\\#\u0000-\u0020\u007f]/u.test(target)) {
         result = Response.json({ code: 'not_found' }, { status: 404 });
+      } else if (isPublicRoot && reportContact) {
+        result = publicRoot(req, path, reportContact);
       } else if (rawId) {
         if (!readerScript && (!separateId || req.method === 'GET' || req.method === 'HEAD')) await requireImport();
         const origin = separateId ? `https://${host}` : shell.rawOrigin(rawId);
