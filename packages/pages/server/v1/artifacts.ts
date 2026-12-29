@@ -537,8 +537,8 @@ function buildArtifacts(options: ArtifactOptions, log: (line: string) => void,
   }
 
   async function listSurveyEntries(): Promise<SurveyEntry[]> {
-    const { rows } = await pool.query<{ page_id: string; digest: string | null; size: number | null; current: boolean | null }>({
-      text: `
+    // pg reads query_timeout but its types leave it out of a literal: hence the constant, as for approvalQuery.
+    const listing = { text: `
       SELECT a.id AS page_id, f->>'digest' AS digest, (f->>'size')::integer AS size, c.release_id = r.id AS current
       FROM artifacts.releases r
       JOIN artifacts.artifacts a ON a.id = r.artifact_id AND a.storage_scope_id = $1
@@ -547,8 +547,8 @@ function buildArtifacts(options: ArtifactOptions, log: (line: string) => void,
       WHERE r.state = 'ready' AND a.terminal_deleted_at IS NULL
         AND a.lifecycle_state NOT IN ('deleted', 'purged') AND lower(f->>'mimeType') LIKE 'text/html%'
       ORDER BY (c.release_id = r.id) IS TRUE DESC, a.id, r.created_at, f->>'path'`,
-      values: [storageScopeId], query_timeout: 5000,
-    });
+      values: [storageScopeId], query_timeout: 5000 };
+    const { rows } = await pool.query<{ page_id: string; digest: string | null; size: number | null; current: boolean | null }>(listing);
     const entries: SurveyEntry[] = [];
     for (const row of rows) {
       const raw = typeof row.digest === 'string' ? row.digest : '';

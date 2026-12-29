@@ -89,7 +89,7 @@ test('stop: a blocked run reports no totals and reads no further file; an aborte
   gate.resolve();
   await running;
   assert.equal(calls, 1);
-  assert.deepEqual(events, []);
+  assert.equal(events.length, 0);
 
   const aborted = new AbortController();
   aborted.abort();
