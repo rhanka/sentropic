@@ -55,7 +55,7 @@ jobs:
           command -v tmux || { sudo apt-get update -q && sudo apt-get install -y -q tmux; }
           make -f packages/remote/lab/trial/Makefile trial-up RUN="$SITE_RUN" ENV=test-remote-trial
       - name: The workstation side of the rehearsal
-        run: FAKE_CLAUDE=1 SWITCH=1 RC30=0.98.13-rc.30 bash packages/remote/lab/trial/h2a-part.sh
+        run: FAKE_CLAUDE=1 RC30=0.98.13-rc.30 bash packages/remote/lab/trial/h2a-part.sh
       - name: What the site says
         if: always()
         run: make -f packages/remote/lab/trial/Makefile trial-logs ENV=test-remote-trial || true
