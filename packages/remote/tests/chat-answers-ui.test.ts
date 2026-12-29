@@ -6,7 +6,7 @@ import type { TestContext } from 'node:test';
 import { QUIET_MS } from '../src/ui/chat/feed.ts';
 import type { ChatEvent } from '../src/ui/chat/reader.ts';
 import { localizeTexts } from '../src/ui/i18n/text.ts';
-import { address, button, opened } from './fixtures/ui/browser.ts';
+import { address, button, opened, work } from './fixtures/ui/browser.ts';
 import { conversation } from './fixtures/ui/conversation.ts';
 
 // The messages that the workstation, the site and this page agree on. No lane changes them alone.
@@ -376,6 +376,32 @@ for (const [why, happens] of Object.entries(delays)) test(`an answer given while
   assert.deepEqual(now, [NOTHING + ' Attends que le poste rattrape son retard.', [YES, 'Refuser']]);
 });
 
+test('a session that takes no answer from here shows its request without a button, and says once where to answer', async (t) => {
+  const f = await reading(t, cards.bash);
+  assert.deepEqual(f.buttons(), [YES, 'Refuser']);
+  f.socket.emit({ t: 'cat.delta', ch: 1, catSeq: 3, nodeId: 'desk', removes: [], upserts: [{ ...work, canAnswer: false }] });
+  await f.wait();
+  assert.deepEqual(f.buttons(), []);
+  assert.equal(f.root.querySelector('#conversation')!.textContent!.split('Réponds dans la session, sur ton poste.').length, 2);
+  assert.equal(f.field.readOnly, true);
+  assert.equal(f.root.querySelector<HTMLButtonElement>('.chat-composer-stop-button')!.disabled, false);
+});
+
+for (const [cliHost, row, buttons] of [
+  ['claude', {}, 2], ['claude', { canAnswer: false }, 2], ['claude', { canRead: false }, 2], ['claude', { canRead: false, canAnswer: false, canSend: false }, 2],
+  ...['codex', 'vibe', 'muse'].flatMap((tool) => [[tool, {}, 0], [tool, { canRead: true }, 0], [tool, { canAnswer: true }, 2]] as const),
+] as const) {
+  test(`${cliHost} ${JSON.stringify(row)}: ${buttons} buttons to answer from here`, async (t) => {
+    const f = await reading(t, cards.bash);
+    f.socket.emit({ t: 'cat.delta', ch: 1, catSeq: 3, nodeId: 'desk', removes: [], upserts: [{ ...work, cliHost, ...row }] });
+    await f.wait();
+    assert.equal(f.buttons().length, buttons);
+    const stop = [...f.root.querySelectorAll<HTMLButtonElement>('.chat-composer-stop-button')];
+    if (cliHost === 'claude') assert.deepEqual(stop.map(({ disabled }) => disabled), [false], 'its stop stays');
+    if (cliHost !== 'claude' && 'canRead' in row) assert.equal(stop.length, 0);
+  });
+}
+
 test('a card has its buttons only while the workstation says that it takes an answer, and with a whole handle', async (t) => {
   const { completePermissionContext, permissionResponse, ...unsaid } = able;
   const drawn = (f: Awaited<ReturnType<typeof reading>>) => f.root.querySelector('.st-chatPermission')!.outerHTML.replaceAll(/st-chatPermission-c\d+/g, 'id');
@@ -383,7 +409,7 @@ test('a card has its buttons only while the workstation says that it takes an an
   await t.test('no handle: the card that is answered in the terminal', async (t) => {
     const f = await reading(t, but(cards.bash, { approvalId: undefined }));
     assert.deepEqual(f.buttons(), []);
-    assert.match(f.root.textContent!, /Réponds sur ton poste\./);
+    assert.match(f.root.textContent!, /Réponds dans la session, sur ton poste\./);
     assert.doesNotMatch(f.root.textContent!, /Voir les autres choix|Afficher le poste/);
     bare = drawn(f);
   });

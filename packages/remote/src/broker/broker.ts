@@ -2064,6 +2064,8 @@ export class RemoteBroker {
     };
     if (!this.#sendChannel(channel, {
       t: 'term.opened', ch: channel.ch, sid: channel.sid, generation, incarnation: record.incarnation,
+      // The revision that this site has checked: the page tells a renewed share of the same run from the one that its list still shows.
+      ...(channel.identity.shareRevision !== undefined && { shareRevision: channel.identity.shareRevision }),
       status, latestSeq, gap, modePrefix, controllerEpoch, holderKind, size: { ...channel.size },
       chatViewRef: mapping.chat.view.chatViewRef,
     })) return;
@@ -2882,6 +2884,7 @@ export class RemoteBroker {
       ackThrough: record.ackThrough,
       origin: record.origin,
       dataB64: record.dataB64,
+      ...(record.chat === true ? { chat: true as const } : {}),
     };
 
     if (!this.#auditGate) {

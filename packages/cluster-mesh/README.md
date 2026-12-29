@@ -3,6 +3,20 @@
 Injectable Cluster Mesh control-plane contracts and a functional single-instance
 runtime.
 
+## Following a page's comments
+
+`cluster-mesh pages follow --site <origin> --page <artifactId> --as <instance> [--once] [--root <folder>]`
+asks Pages every 15 seconds whether a comment of the page owner waits on the
+page. Questions are signed with the session's h2a key; no new secret is
+created. When a comment waits, the command stores one fixed notice in the
+session's h2a inbox; with `--once` it also prints the notice and ends after
+the receipt. Before the first question it checks the store, the instance,
+its key and a dry-run send, and refuses to start when delivery could not
+work. If the key is not accepted yet it prints the public key and the
+`artifacts_comments_follow` call to make. The command always ends by
+itself: after `--once` and its receipt, after 110 minutes at most, or at
+once on SIGTERM, SIGINT or SIGHUP.
+
 ## Sharing a Claude conversation with Remote
 
 The workstation asks for consent before sharing existing and future exchanges
@@ -19,7 +33,7 @@ line break in a URL password or GitHub token.
 
 **Unrecognized secrets can reach the site unchanged.** Check free sentences,
 unfamiliar formats, encoded values and values continued on the next line or
-in another message. The terminal view shows the raw terminal, including secrets.
+in another message. The site can also receive the raw text of the session, including secrets.
 
 The short status line includes the reason for an unexpected stop. For example,
 `link=stopped:enrolment-hard-expired` indicates that the agreement expired. An ordinary
@@ -79,8 +93,8 @@ conversation keeps the existing grant. When capture is unavailable, the session 
 | CLI | Required native session |
 | --- | --- |
 | Claude Code | Already running in the native terminal with a verified Claude session. |
-| Codex | Contract only in 0.55.2. The Linux reader needs a unique foreground Codex process holding its rollout open for append. h2a must supply installed evidence for structured chat. |
-| Vibe | Contract only in 0.55.2. The Linux reader needs the supported private app-server lease and unified store. h2a must supply installed evidence for structured chat. |
+| Codex | Already running on Linux, in a tested version: one foreground Codex process that holds one rollout open for append. |
+| Vibe | Already running on Linux, in a tested version, with its private app-server lease and unified store. |
 | Gemini | Start with the packaged extension through a trusted launcher, or use a launcher that already witnesses the same running selection. |
 | Antigravity | Start with the packaged hooks and an attested TUI selection. A shared-server hook alone cannot prove ownership. |
 | Muse | Start with the packaged observers and a launcher-owned hook spool. Capture covers the spool's lifetime. |
@@ -99,12 +113,94 @@ The packaged observers require installed evidence for structured chat, and fixtu
 stays contract-only. 0.55.2 writes version 5 of the share list when a non-Claude conversation
 is approved. Update the service and its readers together.
 
-Codex and Vibe can pass the local selection check while the serving gate still reports
-`capture-unqualified`. Cluster Mesh does not produce their installed evidence. h2a needs an
-evidence provider that resolves the current local grant for the exact native target. The
-current `evidence(target)` callback receives no share revision. The host integration and
-release qualification for these readers are pending. Vibe pages can also exceed the
-wire limit when a single tool result is large.
+Codex and Vibe need no installed evidence: the live process proves the conversation, and the
+digest in the agreement is checked again for each page. A version that was not tested stays closed.
+The page sends Codex, Vibe and Muse one plain line at a time, once their turn is over. Several
+lines, commands, questions and permissions stay at the workstation.
+Vibe pages can exceed the wire limit when a single tool result is large.
+
+## Sharing every session at once
+
+With Remote running, use a local terminal on the workstation:
+
+```sh
+h2a remote on --all                              # preview, changes nothing
+h2a remote on --all --confirm on --live-chat
+h2a remote off --all
+```
+
+Without `--confirm on`, the command only prints a preview, under any agent or none.
+For each tool it gives the number of conversations that are readable and not
+readable, the reason for each one that is not, then the sessions left out.
+
+With it, the command lists every running session of every folder and asks for one
+code. Nothing is shared without that code. A session marked `conversation` also
+shares its messages, under the same terms as a single `on`. The proof is searched
+for every tool in its live process, and checked again after the code. When the tool
+of a session is unknown, exactly one search must succeed. A session marked
+`no conversation` is shared without its messages, with the reason beside its name.
+Without `--live-chat`, this is the case for all of them.
+
+For tools other than Claude, permission requests are handled at the workstation.
+
+* Excluded sessions, and sessions stopped one by one with `off <session>`, are
+  left out and named. Run `h2a remote on <session> --confirm on` to bring a
+  stopped session back.
+* A session that closes or changes while you read the list is skipped and named.
+  If the share list changes, or Remote stops, nothing is shared.
+* To keep the sessions of some folders on the workstation, write the full path of
+  each folder, one per line, in `remote-control/kept-folders`, beside
+  `share-allowlist.json`. The file must be yours alone (mode 0600). Folders below
+  count too, links are followed, and every process of the session is looked at.
+  These sessions are left out and named. If the file cannot be read, or a line is not
+  an existing folder, `on --all` shares nothing and says why. `on <session>` can still
+  share one of them. The file does not end a share that already exists.
+* Sessions opened later are not shared. Run the command again to list only those.
+* When a busy workstation cannot give its whole list of sessions, the command
+  reads it again for a few seconds, then stops without sharing anything.
+
+`off --all` asks nothing. It ends every share and keeps the sessions stopped one
+by one as they are. If the running agent does not confirm within 10 seconds,
+Remote is blocked until `h2a remote down`, then `h2a remote up --confirm up`.
+Under an agent too old to read the current share list, both forms of `off` stop
+every share.
+
+After an automatic start, shares return as described below. The phone can read
+them but cannot answer until `on --all` is run again. Starting Remote by hand
+always begins with no share.
+
+Hosts call `runRemoteControlVerbAsync("on" | "off", { ...options, all: true })`
+without `session`, then print `message` as it is. Without `confirm: "on"`, `on` answers
+the preview with `ok: true`. It refuses only when the list cannot be read. The MCP tools have no `all`.
+
+## Arranging sessions by portfolio
+
+```sh
+cluster-mesh portfolio list [--json]
+cluster-mesh portfolio import --list <file> --layout <file> [--write]
+cluster-mesh portfolio names on|off
+```
+
+A private file, `remote-control/portfolios.json` beside `share-allowlist.json`, holds your
+portfolios, their repositories and the roles. Only this command writes it. `cluster-mesh
+portfolio` alone prints every word: create, rename, order, move, role and the others.
+
+* `import` fills the record from a list of portfolios and the output of `h2a layout ls --json`.
+  Without `--write` it only shows the result. `--write` fills an empty record: it is refused
+  on a record that holds something else than the list, so your later changes are never lost.
+  `import` is also refused while names are shown. `export <file>` writes the changes of the
+  record back to the list.
+* `check --layout <file>` ends with code 1 when h2a shows other names, folders or another order.
+* `names on` shows what will leave the workstation and asks for a typed code at a terminal.
+  From then on, shared sessions carry their portfolio, repository and role, later changes
+  included. `names off` needs no code and applies at the next reading of the list.
+* Folders, conversation identifiers and commands are never sent. A session that is not
+  shared sends nothing. The names arrange your pages and give no right.
+* Above 200 shared sessions, the list has no room for these fields and leaves without them.
+
+Hosts can call `runPortfolioCommand(argv, { env, out, err })` from
+`@sentropic/cluster-mesh/workstation/portfolio`. It resolves to the exit code: 0 done,
+1 refused or different, 2 not understood.
 
 ## Starting Remote at login
 

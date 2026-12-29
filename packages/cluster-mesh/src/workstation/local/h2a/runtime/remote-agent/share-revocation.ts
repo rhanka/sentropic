@@ -23,7 +23,7 @@ import { dirname, join } from "node:path";
 import { ensureDurableDirectory, replaceDurably } from "../identity/durable.js";
 import {
   clearShareOptIn,
-  emptyShareAllowlistForOlderAgent,
+  emptyShareAllowlist,
   revokeAllShareOptIns,
   type ShareAllowlistOptions,
   type ShareRevokeAllResult
@@ -38,6 +38,8 @@ import {
  * still applies when no ack arrives inside this budget (see serving-state).
  */
 export const SHARE_REVOCATION_ACK_TIMEOUT_MS = 2_000 as const;
+/** Stopping every session can close every terminal of a loaded workstation before the one answer, whatever the agent's age. */
+export const SHARE_REVOCATION_ALL_ACK_TIMEOUT_MS = 10_000 as const;
 /** How often the signal file is polled while waiting for the acknowledgement. */
 export const SHARE_REVOCATION_POLL_INTERVAL_MS = 10 as const;
 /** How often a running agent looks for a revocation signal. */
@@ -348,7 +350,7 @@ export function revokeAllSessionShares(options: RevokeSessionShareOptions): Shar
   return result;
 }
 
-export type ShareOlderAgentStopResult =
+export type ShareStopAllResult =
   | {
       readonly ok: true;
       readonly revoked: number;
@@ -363,13 +365,18 @@ export type ShareOlderAgentStopResult =
       readonly message: string;
     };
 
-export async function stopAllSharesForOlderAgent(
-  options: RevokeSessionShareOptions
-): Promise<ShareOlderAgentStopResult> {
+export function stopAllSharesForOlderAgent(options: RevokeSessionShareOptions): Promise<ShareStopAllResult> {
+  return stopAllShares(options, "older");
+}
+
+/** Empty the list, signal the agent, then wait for its answer to this signal. */
+export async function stopAllShares(
+  options: RevokeSessionShareOptions, reader: "current" | "older" = "current"
+): Promise<ShareStopAllResult> {
   const sleep = options.sleep ?? defaultSleep;
   const scope = options.scope ?? "default";
   const signalPath = resolveShareRevocationSignalPath({ root: options.root });
-  const emptied = emptyShareAllowlistForOlderAgent(options);
+  const emptied = emptyShareAllowlist(options, reader);
   if (!emptied.ok && emptied.reason !== "deny-unconfirmed") return emptied;
   const stepFailed = !emptied.ok;
   const seq = Date.now();
@@ -382,7 +389,7 @@ export async function stopAllSharesForOlderAgent(
   }
   const ackPath = resolveShareRevocationAckPath({ root: options.root, scope });
   const startedAt = Date.now();
-  const deadline = startedAt + (options.ackTimeoutMs ?? SHARE_REVOCATION_ACK_TIMEOUT_MS);
+  const deadline = startedAt + (options.ackTimeoutMs ?? SHARE_REVOCATION_ALL_ACK_TIMEOUT_MS);
   const pollMs = options.pollMs ?? SHARE_REVOCATION_POLL_INTERVAL_MS;
   for (;;) {
     const ack = readJsonFile<ShareRevocationAck>(ackPath);

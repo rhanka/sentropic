@@ -90,7 +90,7 @@ test('only what no sign says is in words on the row', () => {
   assert.equal(note({ workStatus: 'déploiement' }), 'déploiement', 'another word is shown as sent');
   assert.equal(note({ workStatus: 'blocked' }, { away: true }), 'poste absent');
   assert.equal(note({ operable: false }), 'Indisponible');
-  assert.equal(note({ operable: false, excluded: true }), 'Partage désactivé');
+  assert.equal(note({ operable: false, excluded: true }), 'Non partagée');
   assert.equal(note({ operable: false, workStatus: 'done', summary: { activity: 'finished' } }), undefined, 'the cross says it');
 });
 
@@ -136,7 +136,13 @@ test('a row says what waits around a session, none included, and which model ans
 });
 
 test('the list says once what its figures are, and only of those that a row shows', () => {
-  const legend = (...entries: Entry[]) => legendOf(doc, entries);
+  const shared = t(doc, 'sessions.sharedOnly');
+  /** What stands before the last line, which is there as soon as one session is. */
+  const legend = (...entries: Entry[]) => {
+    const lines = legendOf(doc, entries).split('\n');
+    assert.equal(lines.pop(), entries.length ? shared : '');
+    return lines.join('\n');
+  };
   const [sampled, overlap, seats] = (['sessions.sampled', 'sessions.overlap', 'sessions.seats'] as const).map((key) => t(doc, key));
   const quiet = entry('a', { summary: { activity: 'idle', model: 'claude-opus-5-6', contextUsed: 38 } });
   assert.deepEqual([legend(), legend(quiet)], ['', '']);

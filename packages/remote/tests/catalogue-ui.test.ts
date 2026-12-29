@@ -144,7 +144,7 @@ test('excluded and replaced rows have no usable selection handle', async t => {
   assert.doesNotMatch(f.root.innerHTML, new RegExp(work.sid), 'no identifier of the workstation is on the page');
   socket.emit({ t: 'cat.delta', ch: 1, catSeq: 3, nodeId: 'desk', upserts: [{ ...work, excluded: true }], removes: [] });
   prior.click();
-  assert.match(list.textContent!, /Sharing off/);
+  assert.match(list.textContent!, /Not shared/);
   socket.emit({ t: 'cat.delta', ch: 1, catSeq: 4, nodeId: 'desk', upserts: [{ ...work, workStatus: 'paused' }], removes: [] });
   const restored = openConversation(f.root, 'Build review');
   assert.equal(idOf(), id, 'the same share of the same process');
@@ -173,7 +173,7 @@ test('the list marks what was said since a session was open, and holds its place
   update({ ...other, summary: { lastLine: 'Which version?', state: 'waiting' } });
   assert.match(row('Release notes'), /Which version\?.*New activity$/);
   assert.equal(signOf(button(list, 'Release notes')), 'waiting for your answer');
-  const order = () => [...list.querySelectorAll('[data-session-id]')].map((item: any) => item.getAttribute('aria-label'));
+  const order = () => [...list.querySelectorAll('[data-session-id]')].map((item: any) => item.getAttribute('aria-label').split(' · ')[0]);
   assert.deepEqual(order(), ['Build review', 'Release notes']);
   list.dispatchEvent(new f.window.Event('pointerleave'));
   assert.deepEqual(order(), ['Release notes', 'Build review']);
@@ -196,13 +196,13 @@ test('a session that ends keeps its row and its last words, says so, and does no
   socket.emit(snapshotPart(1, 'desk', 'a', [{ ...work, summary: { ...summary, activity: 'working' } } as typeof work]));
   socket.emit(snapshotEnd(2, 'desk', 'a'));
   assert.equal(sessionText(row()), 'Build reviewOpus 5.6context left: 62%messages waiting:\u00a02Tests pass');
-  assert.match(legend()!, /^Gateway, messages .* not live\.$/);
+  assert.match(legend()!, /^Gateway, messages .* not live\.\nOnly shared sessions can be opened here\.$/);
   openConversation(f.root, 'Build review').click();
   socket.emit(opened);
   change(3, { operable: false, workStatus: 'done', summary: { ...summary, activity: 'finished', state: 'unknown' } });
   assert.match(f.root.querySelector('aside [role="status"]')!.textContent!, /“Build review” ended/);
   assert.equal(f.surfaces[0].disposed, true);
-  assert.deepEqual([signOf(row()), sessionText(row()), legend()], ['finished', 'Build reviewOpus 5.6Tests pass', undefined], 'nothing more is left of it');
+  assert.deepEqual([signOf(row()), sessionText(row()), legend()], ['finished', 'Build reviewOpus 5.6Tests pass', 'Only shared sessions can be opened here.'], 'nothing more is left of it');
   assert.equal(row().getAttribute('aria-disabled'), 'true');
   row().click();
   assert.throws(() => openConversation(f.root, 'Build review'));
@@ -337,7 +337,7 @@ test('published parents nest only within one workstation and workspace, regardle
   assert.ok(button(f.root, 'Library'));
   assert.doesNotMatch(f.root.textContent!, /Shared sessions/);
   button(f.root, 'reviewer · Read').click();
-  assert.equal(f.root.querySelector('.remote-name')?.getAttribute('title'), 'reviewer · Read');
+  assert.equal(f.root.querySelector('.remote-name')?.getAttribute('title'), 'reviewer · Read\nLibrary › Project');
 });
 
 test('Decisions opens only shared waiting sessions and folds on the last resolution', async t => {

@@ -1,3 +1,4 @@
+import type { BrowserFrame } from '../../broker/protocol.ts';
 import type { ModelSettings } from '../chat/contract.ts';
 import type { CatalogueRow } from '../../catalogue/read-model.ts';
 import type { ConnStateHint } from './conn-state.ts';
@@ -103,6 +104,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   const work = Object.assign(doc.createElement('span'), { className: 'remote-work' });
   const about = Object.assign(doc.createElement('div'), { className: 'remote-name' });
   about.append(caption, subject, work);
+  let named = '';
   mainPanel.prepend(empty.panel, bar);
   Object.assign(workspace, {
     layout: 'embedded', controlled: true, mainId: mainPanel.id, compactBreakpoint: 768, className: 'st-appShell__body',
@@ -211,11 +213,12 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     }
     caption.textContent = session?.name ?? '';
     subject.textContent = session?.subject ? ' · ' + session.subject : '';
-    about.title = caption.textContent + subject.textContent;
+    named = caption.textContent + subject.textContent;
+    about.title = [named, session?.place].filter(Boolean).join('\n');
     markTool(about, session?.agent);
     active?.renamed();
     Object.assign(workspace, { activePane: 'conversation', sidePaneOpen: !list.hidden,
-      pendingCount: pending, locale: localeOf(doc), title: about.title });
+      pendingCount: pending, locale: localeOf(doc), title: named });
     active?.visibilityChanged();
   };
   function showPane(target: Shortcut) {
@@ -309,6 +312,10 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
       },
       agent: () => catalogue.current()?.agent ?? '',
       waiting: () => catalogue.current()?.state === 'waiting',
+      can() {
+        const session = catalogue.current();
+        return { ...session?.can, place: session?.place, state: session?.state, label: session && statusLabels(doc)[session.state] };
+      },
       panes(supported, count) {
         available = supported;
         pending = count;
@@ -320,6 +327,17 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     chat.read();
     active.start();
   }
+
+  /** Another run or another share took the place of the open session: what was written here is not for it. */
+  function replaced(row: NonNullable<typeof activeRow>) {
+    left = { nodeId: row.nodeId, sid: row.sid, name: named };
+    drafts.forget(row.nodeId, row.sid);
+    closeTerminal();
+  }
+  /** The site can open it before the list shows it. What one of the two does not say is not compared. */
+  const opensAnother = (row: CatalogueRow, frame: Extract<BrowserFrame, { t: 'term.opened' }>) =>
+    (['generation', 'incarnation', 'shareRevision'] as const).some((name) =>
+      row[name] !== undefined && frame[name] !== undefined && String(row[name]) !== String(frame[name]));
 
   function closeTerminal() {
     const row = activeRow;
@@ -498,7 +516,8 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
             return;
           }
           if (frame.ch !== 1) {
-            active?.receive(frame);
+            if (frame.t === 'term.opened' && activeRow?.ch === frame.ch && activeRow.sid === frame.sid && opensAnother(activeRow.row, frame)) replaced(activeRow);
+            else active?.receive(frame);
           } else if (frame.t === 'cat.snapshot.part' || frame.t === 'cat.snapshot.end' || frame.t === 'cat.delta') {
             if (!catalogue.receive(frame)) return disconnect();
             if (frame.t !== 'cat.snapshot.part') {
@@ -511,9 +530,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
                 if (!currentRow || !openable(currentRow) ||
                     currentRow.generation !== row.generation || currentRow.incarnation !== row.incarnation ||
                     currentRow.shareRevision !== row.shareRevision) {
-                  left = { nodeId: frame.nodeId, sid: activeRow.sid, name: about.title };
-                  drafts.forget(frame.nodeId, activeRow.sid);
-                  closeTerminal();
+                  replaced(activeRow);
                 } else active?.back();
                 chat?.changed();
               }

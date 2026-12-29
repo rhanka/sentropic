@@ -1,7 +1,18 @@
 import type { CatalogueRow } from '../../catalogue/read-model.ts';
 
-/** What a person wrote in a field and has not sent. */
-export interface Draft { text: string }
+/** A text that left, or that waits for control: until its end is known the field holds it alone, and nobody changes it. */
+export interface Sent {
+  /** It may have arrived. Without this, it is on its way. */
+  doubt?: boolean;
+  /** Why the workstation refused the last retry. */
+  why?: string;
+  /** The reading of the conversation in which it left: only a live message of the same one shows that it arrived. */
+  place?: object;
+  /** Such a message came before the answer of the site. */
+  shown?: boolean;
+}
+/** What a person wrote in a field and has not sent, or what left it without an answer. */
+export interface Draft { text: string; sent?: Sent }
 export interface Drafts { readonly conversation: Draft; readonly terminal: Draft }
 
 /**
@@ -24,7 +35,10 @@ export function draftBook() {
     /** Also takes the texts out of the fields that show them. */
     forget(nodeId: string, sid: string) {
       const found = kept.get(key(nodeId, sid));
-      if (found) found.conversation.text = found.terminal.text = '';
+      if (found) {
+        found.conversation.text = found.terminal.text = '';
+        found.conversation.sent = undefined;
+      }
       kept.delete(key(nodeId, sid));
     },
     clear() { kept.clear(); },

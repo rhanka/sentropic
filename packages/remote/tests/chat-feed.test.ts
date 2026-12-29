@@ -39,7 +39,8 @@ async function opened(t: TestContext, ...ids: string[]) {
   const site = conversationSite();
   let changes = 0;
   const receipts: unknown[] = [];
-  const feed = conversationFeed({ sid: 's', fetcher: site.fetch, changed: () => { changes++; }, receipt: (data) => { receipts.push(data); } });
+  const said: string[] = [];
+  const feed = conversationFeed({ sid: 's', fetcher: site.fetch, changed: () => { changes++; }, receipt: (data) => { receipts.push(data); }, said: (text) => { said.push(text); } });
   t.after(() => feed.dispose());
   const wait = async (ms: number) => { t.mock.timers.tick(ms); await flow(); };
   /** The answers on screen, « ? » where something is missing before one. */
@@ -51,7 +52,7 @@ async function opened(t: TestContext, ...ids: string[]) {
     await site.tell(turns(...ids));
     await wait(QUIET_MS);
   }
-  return { site, feed, wait, shown, receipts, changes: () => changes };
+  return { site, feed, wait, shown, receipts, said, changes: () => changes };
 }
 
 test('the first reading shows at once and whole, before the source stops talking', async (t) => {
@@ -64,6 +65,22 @@ test('the first reading shows at once and whole, before the source stops talking
   assert.deepEqual([feed.state, shown(), feed.older], ['live', 'a b', 'unknown'], 'nobody said whether something came before');
   await site.tell(turn('c'));
   assert.equal(shown(), 'a b c', 'then each event as it comes');
+});
+
+test('only a new question that comes live is told as such: no first reading, no older page and no turn told again', async (t) => {
+  const { site, feed, wait, shown, said } = await opened(t, 'b');
+  site.next.pages = [{ events: pageOf(turn('a')), before: null, partial: false }];
+  await feed.askOlder();
+  assert.deepEqual([shown(), said], ['a b', []]);
+  const { place } = feed;
+  await site.tell(turn('c'));
+  assert.deepEqual([said, feed.place === place], [['Ask c'], true]);
+  feed.open('v2');
+  await flow();
+  await site.say(capabilities);
+  await site.tell(turns('c', 'd'));
+  await wait(QUIET_MS);
+  assert.deepEqual([shown(), said, feed.place === place], ['a b c d', ['Ask c'], false]);
 });
 
 test('a source that never stops talking shows after 1 s', async (t) => {

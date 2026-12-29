@@ -1,5 +1,6 @@
 import { remoteMounts } from '../ports/remote.ts';
 import type { TrunkUpgradePort } from '../ports/remote.ts';
+import { placementOf, type Placement } from './placement.ts';
 
 const MAX_ROWS = 512;
 const MAX_PARTS = 32;
@@ -16,7 +17,7 @@ export interface CatalogueAttachment {
 }
 
 // The adapter presents rows already joined by the agent and validated by the trunk codec.
-export interface CatalogueRow {
+export interface CatalogueRow extends Placement {
   readonly sid: string;
   readonly operable: boolean;
   readonly workStatus: string;
@@ -148,6 +149,7 @@ function copyRow(row: CatalogueRow): CatalogueRow {
     generation: row.generation,
     incarnation: row.incarnation,
     shareRevision: row.shareRevision,
+    ...placementOf(row),
   });
 }
 

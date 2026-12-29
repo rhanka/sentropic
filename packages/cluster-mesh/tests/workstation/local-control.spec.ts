@@ -36,6 +36,8 @@ const fakeService = (memory = 'serving', degraded = false) => ({
 }) satisfies LocalService;
 const call = (operation: string, message?: unknown) =>
   ({ schemaVersion: 'sentropic.local-call/v1', operation, message }) as const;
+const FOLLOW_PAGE = '0f9b6c1e-2d3a-4b5c-8d6e-7f8091a2b3c4';
+const FOLLOW_INSTANCE = 'claude:pages-demo:0123456789ab';
 
 describe('control operations', () => {
   it('routes the four operations and refuses anything else', async () => {
@@ -69,6 +71,7 @@ describe('cluster-mesh command', () => {
   const run = (...argv: string[]) => runLocalCli(argv, {
     env, uid, stop: () => controller.signal, out: (line) => { lines.push(line); }, err: (line) => { lines.push(line); },
     memory: async (args) => { lines.push(`memory:${args.join(' ')}`); return 7; },
+    pagesFollow: async (args) => { lines.push(`pages-follow:${args.join(' ')}`); return 7; },
   });
   const listen = async (service: LocalService) => {
     server = await listenLocal({ socketPath: join(root, 'run/sentropic/mesh/control.sock'), uid, handle: controlHandler(service) });
@@ -77,6 +80,27 @@ describe('cluster-mesh command', () => {
   it('hands the memory commands over unchanged', async () => {
     expect(await run('memory', 'hook', '--cli', 'claude')).toBe(7);
     expect(lines).toEqual(['memory:hook --cli claude']);
+  });
+
+  it('hands the follow command over unchanged', async () => {
+    expect(await run('pages', 'follow', '--site', 'https://pages.sent-tech.ca', '--page', FOLLOW_PAGE, '--as', FOLLOW_INSTANCE, '--once')).toBe(7);
+    expect(lines).toEqual([`pages-follow:--site https://pages.sent-tech.ca --page ${FOLLOW_PAGE} --as ${FOLLOW_INSTANCE} --once`]);
+  });
+
+  it('refuses a wrong follow address, page or instance with the usage and code 2', async () => {
+    const real = (...argv: string[]) => runLocalCli(argv, {
+      env, uid, stop: () => controller.signal,
+      out: (line) => { lines.push(line); }, err: (line) => { lines.push(line); }
+    });
+    const good = ['pages', 'follow', '--site', 'https://pages.sent-tech.ca', '--page', FOLLOW_PAGE, '--as', FOLLOW_INSTANCE];
+    const badOrigin = [...good]; badOrigin[3] = 'http://pages.sent-tech.ca';
+    const pathOrigin = [...good]; pathOrigin[3] = 'https://pages.sent-tech.ca/page';
+    const shortInstance = [...good]; shortInstance[7] = 'claude:demo';
+    for (const argv of [badOrigin, pathOrigin, shortInstance, [...good.slice(0, 5)], ['pages', 'other']]) {
+      lines = [];
+      expect(await real(...argv)).toBe(2);
+      expect(lines[0]).toMatch(/^Usage: cluster-mesh/);
+    }
   });
 
   it('refuses unknown commands and modules with the usage', async () => {

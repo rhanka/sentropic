@@ -129,7 +129,7 @@ test('a request says what the agent waits for, and refers to the workstation', (
     return [...root.querySelector('.st-chatPermission')!.children].map(({ textContent }) => textContent);
   };
   const long = 'make chart && '.repeat(214) + 'end…';
-  const [terminal, away, rest] = ['Answer on your workstation.', 'The details are on your workstation.', 'The rest is on your workstation.'];
+  const [terminal, away, rest] = ['Answer in the session, on your workstation.', 'The details are on your workstation.', 'The rest is on your workstation.'];
   assert.deepEqual(said('Bash', 'Draw the charts', long), ['Claude is waiting for your permission', 'Draw the charts', long, rest, terminal]);
   assert.deepEqual(said('AskUserQuestion', 'Which week?', 'This one\nThe last one'), ['Claude is asking you a question', 'Which week?', 'This one\nThe last one', terminal]);
   assert.deepEqual(said('ExitPlanMode', 'ExitPlanMode', '1. Draw'), ['Claude suggests a plan', '1. Draw', terminal], 'the name of a tool says nothing more');
@@ -159,7 +159,7 @@ test('a request that the workstation cut says where its rest is', (t) => {
     render(messages, { working: true, requests: requestsIn(messages) });
     return [...root.querySelector('.st-chatPermission')!.children].map(({ textContent }) => textContent).slice(-2);
   };
-  const [rest, terminal] = ['The rest is on your workstation.', 'Answer on your workstation.'];
+  const [rest, terminal] = ['The rest is on your workstation.', 'Answer in the session, on your workstation.'];
   for (const line of ['1. Draw one chart for each day.\n', '1. Dessine l’été, puis « l’hiver ».\n', '図表を描く\n', '\t"a\\b"\n', '👋 ']) {
     const cut = sentOf(line.repeat(600));
     assert.ok(cut.endsWith('…'), line);
@@ -229,7 +229,7 @@ test('a request that lacks its tool, its reason or its content refers to the wor
     const messages = turnsOf(saveMenuTest({ ...whole, [lack]: nothing }));
     render(messages, { working: true, requests: requestsIn(messages) });
     assert.deepEqual([...root.querySelector('.st-chatPermission')!.children].map(({ textContent }) => textContent),
-      ['Claude is waiting for your permission', 'The details are on your workstation.', 'Answer on your workstation.'], `${lack}: ${nothing}`);
+      ['Claude is waiting for your permission', 'The details are on your workstation.', 'Answer in the session, on your workstation.'], `${lack}: ${nothing}`);
   }
 });
 
