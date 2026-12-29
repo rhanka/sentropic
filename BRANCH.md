@@ -34,6 +34,8 @@
   - [x] `api/src/utils/numeric-code.ts`
   - [x] `api/tests/api/auth/cm-code-answers.test.ts`
   - [x] `api/tests/api/auth/cm-mail-quota.test.ts`
+  - [x] `api/tests/api/auth/idp-magic-link-continuation.test.ts`
+  - [x] `deploy/k8s/base/37-oauth-register-service-client-job.yaml`
   - [x] `api/tests/api/auth/cm-registration-flow.test.ts`
   - [x] `api/tests/api/auth/oauth-client-switch-off.test.ts`
   - [x] `api/tests/api/auth/oauth-pending-admin-approval-token.test.ts`
@@ -106,6 +108,7 @@
 ## Feedback Loop
 - [ ] `attention`: read, then write the `pages-mcp` and agy rows on each tier before the new image.
 - [ ] `attention`: merge the branch `docs/pages-mcp-agents` only after the rows and the image.
+- [ ] `attention`: roll out the Pages image of this branch with the Auth image, so that both keep the page for two hours.
 
 ## AI Flaky tests
 - [x] No model call in this branch.
@@ -146,8 +149,8 @@
   - [x] Specification aligned with the consent screen and the renewal rules.
 - [ ] **Lot N — Final validation**
   - [ ] `make typecheck-api ENV=test-ci-api` and `make lint-api ENV=test-ci-api`
-  - [ ] `make test-api-unit SCOPE=tests/unit/auth-rate-limiters.test.ts ENV=test-ci-api`
-  - [ ] `make test-api-endpoints SCOPE="tests/api/auth/cm-mail-quota.test.ts tests/api/auth/oauth-client-switch-off.test.ts" ENV=test-ci-api`
+  - [ ] `make test-api-unit SCOPE="tests/unit/auth-rate-limiters.test.ts tests/unit/oauth-state-secret.test.ts" ENV=test-ci-api`
+  - [ ] `make test-api-endpoints SCOPE="tests/api/auth/cm-mail-quota.test.ts tests/api/auth/oauth-client-switch-off.test.ts tests/api/auth/idp-magic-link-continuation.test.ts" ENV=test-ci-api`
   - [ ] `make test-auth-hono ENV=test-ci-api` and `make test-auth-ui ENV=test-ci-api`
   - [x] Bumped `packages/auth-hono` to 0.19.9 and `packages/auth-ui` to 0.9.7.
   - [ ] Final gate step 1: create or update the PR with this file as its body.
