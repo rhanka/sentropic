@@ -37,8 +37,21 @@ import type { PagesModerationOptions } from './moderation.ts';
 import { MissingBlobError, type PagesReaderOptions } from './reader.ts';
 import { createPagesManagementUnit, finalizeClient, pendingInvitations, principalOf, transaction } from './sharing.ts';
 
+export type PublicationHooks = {
+  /** Before each publication of an account. */
+  before?(actorId: string): Promise<void>;
+  /** After a page has another present version. Its failure never fails the publication. */
+  after(artifactId: string): Promise<void>;
+  /** One run at a time, while Pages accepts publications. */
+  everyMinute(): Promise<void>;
+  /** Ends the work in progress. */
+  stop(): Promise<void>;
+};
+
 export type PagesArtifactsReaderHost = PagesReaderOptions & PagesModerationOptions & {
   recordSignIn(session: SiteSession): Promise<void>;
+  /** Tells the publications and the minutes to the pages open to everyone. */
+  publications(hooks: PublicationHooks): void;
 };
 
 const baseProfile = compileArtifactsProfile({
@@ -74,6 +87,8 @@ const baseProfile = compileArtifactsProfile({
 
 export const policyRevision = baseProfile.profile.profileRevisionId!;
 const commitOperations = new Set(['ensure', 'publish', 'revert', 'set_access', 'delete', 'commit_upload', 'publish_bundle', 'publish_bundle_v2']);
+/** The operations that change the present version of a page. */
+const publications = new Set(['publish', 'publish_bundle', 'publish_bundle_v2', 'revert']);
 const refusal = { allowed: false, reason: 'denied',
   publicCode: 'access_denied', status: 403, retriable: false } as const;
 
@@ -188,6 +203,8 @@ function buildArtifacts(options: ArtifactOptions, log: (line: string) => void, o
   const scopes = { scopes: [storageScopeId] };
   const sweeper = createUploadSweeper({ sessions, staging, refs, pages: uploadPages });
   let sweep: Promise<unknown> | undefined;
+  let hooks: PublicationHooks | undefined;
+  let minute: Promise<unknown> | undefined;
   // pg applies this read deadline to the approval query alone. Pool.query
   // releases the client with the timeout error, which removes the connection.
   const approvalQuery = { text: approvedImportQuery, values: approvalParams, query_timeout: 5000 };
@@ -370,6 +387,7 @@ function buildArtifacts(options: ArtifactOptions, log: (line: string) => void, o
   const readerHost: PagesArtifactsReaderHost = {
     pool, storageScopeId, directory, coordinator, profileDigest: profile.profileDigest,
     content: { acls: store, lifecycle, publication, blobs: rawReader }, recordSignIn,
+    publications(wanted) { hooks = wanted; },
     async approved(principalId, tx) {
       const { rows } = await (tx ?? db).query<{ approved: boolean }>(`SELECT approved FROM pages_app.artifact_principals
         WHERE storage_scope_id = $1 AND actor_id = $2 ${tx ? 'FOR SHARE' : ''}`, [storageScopeId, principalId]);
@@ -419,8 +437,14 @@ function buildArtifacts(options: ArtifactOptions, log: (line: string) => void, o
         const lookup = operation === 'lookup_people';
         if (!await countAttempt(actorId, lookup ? 'lookup' : 'upload', lookup ? lookups : uploadAttempts)) return failure('limit_exceeded');
       }
-      return await invocation.run({ approved, actorId, admin: actor.admin, artifactId: body.artifactId, createdBinding: false }, () =>
+      const publishes = publications.has(operation);
+      if (publishes) await hooks?.before?.(actorId);
+      const outcome = await invocation.run({ approved, actorId, admin: actor.admin, artifactId: body.artifactId, createdBinding: false }, () =>
         execute({ invocationId, actorId, storageScopeId, authorizeCommit: commitAuthorizer(actor) }));
+      if (publishes && outcome.ok && body.artifactId) {
+        await hooks?.after(body.artifactId).catch(() => log('Pages check after a publication failed'));
+      }
+      return outcome;
     } catch {
       return failure('provider_unavailable');
     }
@@ -511,6 +535,8 @@ function buildArtifacts(options: ArtifactOptions, log: (line: string) => void, o
   let timer = mode === 'on' ? setInterval(() => {
     sweep ??= ready().then(() => sweeper.sweep(undefined, scopes)).catch(() => log('Pages Artifacts upload sweep failed'))
       .finally(() => { sweep = undefined; });
+    if (hooks) minute ??= ready().then(() => hooks?.everyMinute()).catch(() => log('Pages checks of the minute failed'))
+      .finally(() => { minute = undefined; });
   }, 60_000) : undefined;
   function stopSweep() {
     if (timer) clearInterval(timer);
@@ -531,7 +557,8 @@ function buildArtifacts(options: ArtifactOptions, log: (line: string) => void, o
     async close() {
       stopSweep();
       try {
-        if (sweep) await sweep;
+        await hooks?.stop();
+        await Promise.all([sweep, minute]);
       } finally {
         await shutdown.close();
       }
