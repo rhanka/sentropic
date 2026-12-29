@@ -520,10 +520,11 @@ export function openPagesComments<Actor>(
     const { scope, resource, principal, canComment, releaseId } = page;
     const isOwner = principal === scope.workspaceId.replace(/^personal:/, '');
     if (req.method === 'GET' && tail === '/context') return query ? invalid() :
-      // The follow state comes from memory and the stop row, never from a reading.
+      // The follow state comes from memory and the stop row, never from a reading;
+      // a stop row that cannot be read leaves the line out instead of failing here.
       Response.json({ scope, resource, principal, canComment: canComment && !readOnly,
         ...(artifactAuthority && { canModerate: page.canModerate === true && !readOnly }),
-        ...(artifactAuthority && { follow: isOwner && follow ? await follow.stateForDisplay(page.pageId) : null }),
+        ...(artifactAuthority && { follow: isOwner && follow ? await follow.stateForDisplay(page.pageId).catch(() => null) : null }),
         releaseId, bodyCodec: BODY_CODEC, attribution: ATTRIBUTION, lifecycle: artifactAuthority });
     if (artifactAuthority && req.method === 'POST' && tail === '/follow') {
       if (query) return invalid();
