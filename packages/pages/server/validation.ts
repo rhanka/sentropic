@@ -1,6 +1,8 @@
 import { normalizeEmail } from '../core/src/email.ts';
 
-export const separatePagesBase = (siteHost: string) => siteHost.replace('pages.', 'pages-');
+const separatePagesBase = (siteHost: string) => siteHost.replace('pages.', 'pages-');
+const mailbox = /^[a-z0-9!#$%&'*+\-/=?^_`{|}~]+(?:\.[a-z0-9!#$%&'*+\-/=?^_`{|}~]+)*$/u;
+const labels = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 
 export function parsePagesPublicSettings(siteHost: string, env: Record<string, string | undefined>) {
   const publicBase = env.PAGES_PUBLIC_BASE;
@@ -10,9 +12,11 @@ export function parsePagesPublicSettings(siteHost: string, env: Record<string, s
   const separateBase = publicBase === siteHost ? undefined : publicBase;
   const contact = env.PAGES_REPORT_CONTACT;
   const reportContact = contact === undefined ? undefined : normalizeEmail(contact);
-  if ((separateBase !== undefined || contact !== undefined) &&
-    (!reportContact || !/^[a-z0-9!#$%&'*+\-/=?^_`{|}~]+(?:\.[a-z0-9!#$%&'*+\-/=?^_`{|}~]+)*@/u.test(reportContact))) {
-    throw new Error('PAGES_REPORT_CONTACT');
+  if (separateBase !== undefined || contact !== undefined) {
+    const [local, domain] = reportContact?.split('@') ?? [];
+    if (!local || local.length > 64 || !mailbox.test(local) || !domain?.split('.').every(label => labels.test(label))) {
+      throw new Error('PAGES_REPORT_CONTACT');
+    }
   }
   return { publicBase, separateBase, reportContact };
 }

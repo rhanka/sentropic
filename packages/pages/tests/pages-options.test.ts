@@ -80,7 +80,7 @@ test('a separate public domain requires a reporting address and must match the t
   const separate = { ...artifacts, PAGES_PUBLIC_BASE: 'preprod.pages-sent-tech.ca' };
   const contact = 'reports+pages@example.test';
   assert.throws(() => parsePagesOptions(separate), redacted('PAGES_REPORT_CONTACT'));
-  for (const value of ['private-value', 'a..b@example.test', 'a@example.test, b@example.test', 'a\r\nb@example.test']) {
+  for (const value of ['private-value', 'a..b@example.test', 'a@-example.test', 'a@example.test, b@example.test', 'a\r\nb@example.test']) {
     invalid(separate, 'PAGES_REPORT_CONTACT', value);
   }
   invalid(separate, 'PAGES_PUBLIC_BASE', 'pages-sent-tech.ca');
