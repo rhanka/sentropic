@@ -316,6 +316,20 @@ describe('OAuth outcome audit', () => {
     expect(JSON.stringify(events[0])).not.toContain('ghost-client-9');
   });
 
+  it('logs a known client id that is an https address, and still hides an unknown or malformed one', async () => {
+    const clientId = 'https://antigravity.google/oauth/client-metadata.json';
+    const { ports } = await createOauthPorts({ clients: [createOauthClient({ clientId })] });
+    const { events, sink } = collect();
+    const { router } = createOauthRouterForTest({ oauthAudit: sink, ports });
+
+    for (const claimed of [clientId, 'https://ghost.test/client.json', `${clientId}?x=1`]) {
+      await router.request(authorizePath({ client_id: claimed }), { method: 'GET' });
+    }
+
+    expect(events.map((event) => event.client_id)).toEqual([clientId, 'invalid', 'invalid']);
+    expect(JSON.stringify(events)).not.toContain('ghost.test');
+  });
+
   it('collapses unknown, oversized and control-char scopes to a count', async () => {
     const { ports } = await createOauthPorts();
     const { events, sink } = collect();

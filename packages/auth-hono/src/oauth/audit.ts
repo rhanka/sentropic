@@ -95,11 +95,12 @@ export const createOAuthAuditCapture = (): {
 };
 
 /**
- * Strict public client-id shape: bounded, printable, URL-safe. Anything a
+ * Strict public client-id shape: bounded, printable, URL-safe. `/` is allowed
+ * because a client id may be the https address of its metadata. Anything a
  * client store would never issue (secrets, tokens, control characters,
  * multi-KB blobs) fails and logs as `invalid` instead of verbatim.
  */
-const CLIENT_ID_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/;
+const CLIENT_ID_PATTERN = /^[A-Za-z0-9._:/-]{1,128}$/;
 
 /** Fixed marker logged in place of any unusable claimed client id. */
 const INVALID_CLIENT_ID = 'invalid';
