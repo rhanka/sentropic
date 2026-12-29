@@ -180,6 +180,24 @@ export const emailCodeAnswerLimiter: EmailCodeAnswerLimiter = createEmailCodeAns
   disabled: () => Boolean(env.DISABLE_RATE_LIMIT),
 });
 
+export const MAIL_REQUEST_LIMIT_PER_DAY = 20;
+
+/**
+ * The address without its `+tag`: all its forms reach one mailbox. Only a key for
+ * the mail request count below; accounts and proofs keep the full address.
+ */
+export const mailboxCountKey = (email: string): string => {
+  const normalized = email.trim().toLowerCase();
+  const at = normalized.lastIndexOf('@');
+  const plus = normalized.indexOf('+');
+  return plus > 0 && plus < at ? normalized.slice(0, plus) + normalized.slice(at) : normalized;
+};
+
+/** Mail requests (codes and links together) per mailbox per day, on the hashed count key. */
+export const mailRequestLimiter: EmailCodeAnswerLimiter = createEmailCodeAnswerLimiter({
+  limit: MAIL_REQUEST_LIMIT_PER_DAY, disabled: () => Boolean(env.DISABLE_RATE_LIMIT),
+});
+
 /**
  * Register the shared auth caps on an app that mounts a router from `createAuthRouter`
  * under `/api/v1/auth`. Caps are sized for the pod and shared by every caller (no

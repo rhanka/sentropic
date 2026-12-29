@@ -3,10 +3,19 @@ import { Hono } from 'hono';
 import { refuseCmRateLimited, runCmAuthHttp } from './cm-http';
 import { enforceCmMailQuota } from '../../../services/identity/cm-mail-quota';
 import {
-  createRefusalLogger, emailCodeAnswerLimiter, type EmailCodeAnswerLimiter,
+  createRefusalLogger, emailCodeAnswerLimiter, mailboxCountKey, mailRequestLimiter,
+  type EmailCodeAnswerLimiter,
 } from '../../../middleware/auth-rate-limiters';
 
 const logAnswerRefusal = createRefusalLogger('cm_email_code_answers', 'CM email code answer refusal');
+const logRequestRefusal = createRefusalLogger('cm_mail_requests', 'CM mail request refusal');
+
+const bodyEmail = (body: ArrayBuffer | undefined): string | undefined => {
+  try {
+    const { email } = JSON.parse(new TextDecoder().decode(body)) as { email?: unknown };
+    return typeof email === 'string' && email.trim() ? email : undefined;
+  } catch { return undefined; }
+};
 
 /**
  * Count one code answer (right or wrong) before the transaction opens: a wrong
@@ -17,14 +26,21 @@ export const admitEmailCodeAnswer = (
   body: ArrayBuffer | undefined,
   limiter: EmailCodeAnswerLimiter = emailCodeAnswerLimiter,
 ): void => {
-  let email: unknown;
-  try {
-    email = (JSON.parse(new TextDecoder().decode(body)) as { email?: unknown }).email;
-  } catch { return; }
-  if (typeof email !== 'string' || !email.trim()) return;
+  const email = bodyEmail(body);
+  if (email === undefined) return;
   const hit = limiter.consume(email);
   if (hit.allowed) return;
   logAnswerRefusal(hit);
+  refuseCmRateLimited(hit.retryAfterSeconds);
+};
+
+/** Count one mail request (code or link) for the mailbox behind every `+tag` form. */
+export const admitMailRequest = (body: ArrayBuffer | undefined): void => {
+  const email = bodyEmail(body);
+  if (email === undefined) return;
+  const hit = mailRequestLimiter.consume(mailboxCountKey(email));
+  if (hit.allowed) return;
+  logRequestRefusal(hit);
   refuseCmRateLimited(hit.retryAfterSeconds);
 };
 
@@ -37,7 +53,7 @@ export const cmEmailHandlers: AuthHonoRouteHandlers = {
         return binding.emailVerification.requestEmailCode(input);
       },
       verifyEmailCode: input => binding.emailVerification.verifyEmailCode(input),
-    } }).requestEmailCode!)),
+    } }).requestEmailCode!), undefined, { admit: admitMailRequest }),
   verifyEmailCode: c => runCmAuthHttp(c, 'email_code', binding =>
     new Hono().all('*', createAuthEmailRouteHandlers({ service: binding.emailVerification }).verifyEmailCode!),
   undefined, { admit: body => admitEmailCodeAnswer(body) }),

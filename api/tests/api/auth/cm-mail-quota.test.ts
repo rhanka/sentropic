@@ -131,6 +131,35 @@ describe('CM mail quota at the routes', () => {
     expect(sent).toEqual([]);
   });
 
+  it('counts every +tag form of one mailbox together across codes and links', async () => {
+    const sent: string[] = [];
+    setup([], sent);
+    const app = new Hono()
+      .post('/code', cmEmailHandlers.requestEmailCode!)
+      .post('/link', cmMagicLinkHandlers.requestMagicLink!);
+    const ask = (path: string, email: string) => app.request(path, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email }),
+    });
+    for (let index = 0; index < 20; index += 1) {
+      expect((await ask(index % 2 ? '/link' : '/code', `tagged+${index}@example.com`)).status).toBe(200);
+    }
+    // The service keeps the address as typed; only the count drops the tag.
+    const { emailVerification } = harness.binding as unknown as {
+      emailVerification: { requestEmailCode: ReturnType<typeof vi.fn> } };
+    expect(emailVerification.requestEmailCode).toHaveBeenLastCalledWith({ email: 'tagged+18@example.com' });
+
+    for (const [path, email] of [['/code', 'Tagged+new@Example.com'], ['/link', 'tagged@example.com']] as const) {
+      const refused = await ask(path, email);
+      expect(refused.status).toBe(429);
+      const { error } = await refused.json();
+      expect(error.code).toBe('rate_limited');
+      expect(error.retryAfterSeconds).toBeGreaterThan(86_000);
+      expect(refused.headers.get('retry-after')).toBe(String(error.retryAfterSeconds));
+    }
+    expect(sent).toHaveLength(20);
+    expect((await ask('/code', 'tagged.other+1@example.com')).status).toBe(200);
+  });
+
   it('lets another mailbox through when one mailbox is full', async () => {
     const sent: string[] = [];
     setup(recentFull().map(row => ({ ...row, email: 'other@example.com' })), sent);

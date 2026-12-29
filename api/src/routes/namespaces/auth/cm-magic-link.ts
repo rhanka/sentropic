@@ -10,6 +10,7 @@ import {
 import { sha256Hex } from '../../../services/identity/cm-proofs';
 import { enforceCmMailQuota } from '../../../services/identity/cm-mail-quota';
 import { createSentropicOAuthStateCodec } from '../../auth/oauth';
+import { admitMailRequest } from './cm-email';
 import { refuseCmRateLimited, runCmAuthHttp } from './cm-http';
 
 const requestMagicLinkInputSchema = z.object({
@@ -76,7 +77,7 @@ export const createCmMagicLinkHandlers = (
         });
       }
       return response;
-    })),
+    }), undefined, { admit: admitMailRequest }),
 
   verifyMagicLink: c => runCmAuthHttp(c, 'magic_link', (binding, tx) => new Hono().all('*', async staged => {
     let issued: AuthHonoSessionTokens | undefined;
