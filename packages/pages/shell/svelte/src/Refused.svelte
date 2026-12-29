@@ -43,9 +43,9 @@
       {$translate('Page introuvable ou non partagée avec vous', 'Page not found, or not shared with you')}
     </h1>
     {#if loading}
-      <p class="address-placeholder" aria-hidden="true"></p>
+      <p class="address" aria-hidden="true"></p>
     {:else if address}
-      <p>{$translate(`Vous êtes connecté avec ${address}.`, `You are signed in as ${address}.`)}</p>
+      <p class="address">{$translate(`Vous êtes connecté avec ${address}.`, `You are signed in as ${address}.`)}</p>
     {/if}
     <div>
       <p>{$translate("Une page partagée avec une autre adresse s'ouvre seulement avec cette adresse.",
@@ -74,8 +74,9 @@
 </main>
 
 <style>
-  h1 { font-size: 1.25rem; }
-  .address-placeholder { min-height: 1.5em; }
+  h1 { font-size: 1.25rem; text-wrap: balance; }
+  .address { min-height: 1.5em; }
+  @media (max-width: 767px) { .address { min-height: 3em; } }
   .failure {
     display: flex;
     align-items: center;
