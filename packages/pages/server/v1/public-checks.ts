@@ -147,6 +147,12 @@ export function createPublicChecks({ pool, storageScopeId, content, protection =
         clearTimeout(timer);
       }
     },
+    /** The present version of a page, if it was accepted. */
+    show: (artifactId: string) => transaction(pool, async (client) => {
+      const tx = finalizeClient(client);
+      await createPostgresManagementUnit(tx).lock(artifactId);
+      await showAccepted(tx, artifactId);
+    }),
     async stop() {
       stopping.abort();
       await Promise.allSettled(running.values());

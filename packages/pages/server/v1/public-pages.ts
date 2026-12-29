@@ -4,8 +4,9 @@ import { pageIdPattern } from '../../shell/svelte/host.ts';
 import type { SiteActor } from '../ports.ts';
 import { RequestError } from '../router.ts';
 import { createDownloadPlaces } from '../stream.ts';
-import { createPublicChecks, defaultProtection, type PublicChecksOptions, showAccepted } from './public-checks.ts';
-import type { Reason } from './public-rules.ts';
+import type { PagesArtifactsReaderHost } from './artifacts.ts';
+import { createPublicChecks, defaultProtection, type PublicChecksOptions, showAccepted, type Version } from './public-checks.ts';
+import { type Reason, rulesRevision } from './public-rules.ts';
 import { auditAccess, finalizeClient, principalOf, transaction } from './sharing.ts';
 
 /** `private`: the named people. `public`: everyone, with the Sentropic header. `neutral`: everyone, the page alone. */
@@ -30,7 +31,7 @@ const missing = () => new RequestError(404, 'page_not_found');
 const mayChange = (ownerId: string, principal: string, actor: SiteActor, wanted: Visibility) =>
   ownerId === principal || (wanted === 'private' && actor.admin && actor.emailVerified);
 
-export type PublicPagesOptions = PublicChecksOptions & {
+export type PublicPagesOptions = PublicChecksOptions & Partial<Pick<PagesArtifactsReaderHost, 'publications'>> & {
   site: string;
   /** The host name under which public pages live. */
   base: string;
@@ -45,7 +46,7 @@ const openPages = `FROM pages_app.public_pages v
   WHERE a.storage_scope_id=$2 AND a.lifecycle_state='active' AND a.terminal_deleted_at IS NULL`;
 
 /** The only place that decides whether everyone can open a page. */
-export function createPublicPages({ pool, storageScopeId, content, protection, site, base, log = console.error }: PublicPagesOptions) {
+export function createPublicPages({ pool, storageScopeId, content, protection, publications, site, base, log = console.error }: PublicPagesOptions) {
   const checks = createPublicChecks({ pool, storageScopeId, content, protection, log });
   // A step of the release creates the table (migrations/deploy.ts). Without it every page stays private, every
   // change fails, and this line tells the operator why.
@@ -172,6 +173,34 @@ export function createPublicPages({ pool, storageScopeId, content, protection, s
       `SELECT v.artifact_id, v.visibility ${openPages} AND v.artifact_id = ANY($1::uuid[])`, [ids, storageScopeId]);
     return new Map(rows.map((row) => [row.artifact_id, row.visibility]));
   }
+
+  /** Checks a version of a page already open, and shows it when it is accepted. */
+  async function follow(version: Version) {
+    if ((await checks.check(version))?.verdict === 'ok') await checks.show(version.artifactId);
+  }
+
+  publications?.({
+    async after(artifactId) {
+      const { rows: [version] } = await pool.query<Version>(`SELECT a.id AS "artifactId", c.release_id AS "releaseId", a.owner_id AS "ownerId"
+        FROM pages_app.public_pages v JOIN artifacts.artifacts a ON a.id=v.artifact_id JOIN artifacts.artifact_current c ON c.artifact_id=a.id
+        WHERE a.id=$1 AND a.storage_scope_id=$2`, [artifactId, storageScopeId]);
+      if (version) await follow(version);
+    },
+    /** What a stop, a new rule or a silent storage left behind, the oldest first. */
+    async everyMinute() {
+      const { rows } = await pool.query<Version>(`SELECT DISTINCT a.id AS "artifactId", x.release_id AS "releaseId", a.owner_id AS "ownerId", k.checked_at
+        FROM pages_app.public_pages v JOIN artifacts.artifacts a ON a.id=v.artifact_id JOIN artifacts.artifact_current c ON c.artifact_id=a.id
+        JOIN pages_app.artifact_principals p ON p.storage_scope_id=a.storage_scope_id AND p.actor_id=a.owner_id AND p.approved
+        CROSS JOIN LATERAL (VALUES (c.release_id), (v.release_id)) AS x (release_id)
+        LEFT JOIN pages_app.public_checks k ON k.release_id=x.release_id
+        WHERE a.storage_scope_id=$1 AND a.lifecycle_state='active' AND a.terminal_deleted_at IS NULL AND x.release_id IS NOT NULL
+          AND (k.verdict IS NULL OR (k.decided_by IS NULL AND k.rules < $2)
+            OR (k.verdict='ok' AND x.release_id=c.release_id AND v.release_id IS DISTINCT FROM c.release_id))
+        ORDER BY k.checked_at NULLS FIRST LIMIT 20`, [storageScopeId, rulesRevision]);
+      for (const version of rows) await follow(version).catch(() => log('Pages check of an open page failed'));
+    },
+    stop: checks.stop,
+  });
 
   return {
     publicPage, setVisibility, look, openAmong, setBlocked,
