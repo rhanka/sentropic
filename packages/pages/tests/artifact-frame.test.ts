@@ -757,6 +757,23 @@ test('header pin closes touch peeks on Escape, page scroll or timeout and waits 
   assert.equal(await storage(), 'detached');
 });
 
+test('header pin times out while the phone comments panel stays open', async t => {
+  const { page } = await openCommentsProbe(t, { anchor: 'aid', lifecycle: 'open', hasTouch: true,
+    viewport: { width: 390, height: 844 }, published: preview, header: { key: headerKey, setup: async page => {
+      await saveDetachedHeader(page);
+      await page.clock.install();
+    } } });
+  const { content, pin } = headerLocators(page);
+  await content.getByRole('heading', { level: 1 }).waitFor();
+  await page.touchscreen.tap(200, 20);
+  await page.getByRole('button', { name: /Commentaires/ }).tap();
+  const panel = page.locator('.st-review-panel');
+  await panel.waitFor();
+  await page.clock.fastForward(5100);
+  await pin.waitFor({ state: 'hidden' });
+  assert.equal(await panel.isVisible(), true);
+});
+
 
 test('header pin distinguishes shell shortcuts, page shortcuts and authored fields', async t => {
   const { page } = await openCommentsProbe(t, { anchor: 'aid', lifecycle: 'open', commentsEnabled: false, published: preview,

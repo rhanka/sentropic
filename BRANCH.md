@@ -63,3 +63,4 @@
 - [x] Add the Pages pin, focus handling, temporary display and feedback.
 - [x] Extend reader-header, head-prefix, artifact-frame and Remote header-ui coverage.
 - [x] Let standalone pages keep their native Alt+H behavior.
+- [x] Verify that the phone comment panel stays open when a temporary header closes.
