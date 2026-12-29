@@ -41,6 +41,58 @@ const error = (status: number, code: string) => Response.json({ code }, { status
 const pathIsStaged = (cause: unknown) => cause instanceof Error && 'code' in cause && cause.code === '23505' &&
   'constraint' in cause && cause.constraint === 'staged_files_artifact_id_path_key';
 const scopeFor = (name: ArtifactsToolName) => ARTIFACTS_TOOL_DEFINITIONS[name].mutability === 'read-only' ? readScope : writeScope;
+const escapeHtml = (value: string) => value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+/** First supported language of `Accept-Language`; French is the default, as in the shell (`shell/svelte/src/locale.ts`). */
+function confirmationLocale(header: string | null): 'fr' | 'en' {
+  for (const part of (header ?? '').split(',')) {
+    const primary = part.split(';')[0].trim().toLowerCase().split('-')[0];
+    if (primary === 'fr' || primary === 'en') return primary;
+  }
+  return 'fr';
+}
+
+/** The deletion a person judges before confirming: what is lost, until when, and the way back. Plain, no script. */
+function renderDeleteConfirmation(language: 'fr' | 'en', params: { title: string; releaseId: string | null; expiresAt: Date }): string {
+  const fr = language === 'fr';
+  const title = escapeHtml(params.title);
+  const validUntil = new Intl.DateTimeFormat(fr ? 'fr-FR' : 'en-GB',
+    { dateStyle: 'long', timeStyle: 'short', timeZone: 'UTC' }).format(params.expiresAt);
+  const version = params.releaseId === null ? (fr ? 'aucune (page jamais publiée)' : 'none (never published)')
+    : `<code>${escapeHtml(params.releaseId.slice(0, 8))}</code>`;
+  const lost = fr ? ['Le lien stable de la page et les liens vers chaque version cesseront de fonctionner.',
+      'Toutes les versions de la page seront supprimées.',
+      'Cette suppression est définitive : il n’y aura pas de retour en arrière.']
+    : ['The stable link of the page and the links to each version will stop working.',
+      'All versions of the page will be deleted.', 'This deletion is permanent: there is no way back.'];
+  return `<!doctype html>
+<html lang="${language}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>${fr ? 'Confirmer la suppression de la page' : 'Confirm page deletion'}</title>
+<style>body{font-family:system-ui,sans-serif;max-width:40rem;margin:2rem auto;padding:0 1rem;line-height:1.55;background:Canvas;color:CanvasText}button{font:inherit;padding:.6rem 1rem;cursor:pointer}code{font-size:.9em}</style>
+</head>
+<body>
+<main>
+<h1>${fr ? 'Supprimer cette page ?' : 'Delete this page?'}</h1>
+<p>${fr ? `Vous demandez la suppression de « ${title} ». Lisez ce qui va disparaître, puis confirmez ou revenez en arrière.`
+  : `You asked to delete "${title}". Read what will be lost, then confirm or go back.`}</p>
+<h2>${fr ? 'Ce qui sera perdu' : 'What will be lost'}</h2>
+<ul>
+${lost.map((item) => `<li>${item}</li>`).join('\n')}
+</ul>
+<p>${fr ? `Cette demande est valable jusqu’au <time datetime="${params.expiresAt.toISOString()}">${validUntil} (UTC)</time>.`
+  : `This request is valid until <time datetime="${params.expiresAt.toISOString()}">${validUntil} (UTC)</time>.`}</p>
+<p>${fr ? `Version actuelle de la page : ${version}` : `Current version of the page: ${version}`}</p>
+<p>${fr ? 'Vous confirmez avec le compte connecté à ce site. Personne d’autre ne peut confirmer à votre place.'
+  : 'You confirm with the account signed in to this site. No one else can confirm in your place.'}</p>
+<form method="post"><button type="submit">${fr ? 'Supprimer définitivement la page' : 'Permanently delete the page'}</button></form>
+<p><a href="/">${fr ? 'Retour à la liste de vos pages' : 'Back to your pages'}</a></p>
+</main>
+</body>
+</html>`;
+}
 
 /** What a call asks of the stored files. Only this stays in the heap while the call waits: its JSON is parsed again after. */
 type StorageNeed = { edits: boolean; uploadId?: string; artifactId?: string; releaseId?: string };
@@ -340,12 +392,18 @@ export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = fa
       if (method !== 'GET') return error(405, 'method_not_allowed');
       const challenge = await host.confirmation.read(ref, actorId);
       if (!challenge) return error(404, 'not_found');
-      return new Response(`<!doctype html><html lang="en"><meta charset="utf-8"><title>Confirm page deletion</title>
-        <main><h1>Delete this page?</h1><p>Page <code>${challenge.artifactId}</code></p>
-        <p>This permanently removes access to the page and all its versions.</p>
-        <form method="post"><button>Confirm deletion</button></form></main></html>`, {
-        headers: { 'Content-Type': 'text/html; charset=utf-8',
-          'Content-Security-Policy': "default-src 'none'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'" },
+      const fetched = await host.invoke('artifacts_get', { artifactId: challenge.artifactId }, actor).catch(() => undefined);
+      const fetchedBody = fetched?.ok ? fetched.result.body as { title?: unknown; metadata?: { title?: unknown } } : undefined;
+      const fetchedTitle = typeof fetchedBody?.title === 'string' && fetchedBody.title ? fetchedBody.title
+        : typeof fetchedBody?.metadata?.title === 'string' ? fetchedBody.metadata.title : undefined;
+      const expiresAt = challenge.expiresAt instanceof Date ? challenge.expiresAt : new Date(challenge.expiresAt);
+      return new Response(renderDeleteConfirmation(confirmationLocale(request.headers.get('accept-language')), {
+        title: fetchedTitle ?? challenge.artifactId.slice(0, 8),
+        releaseId: challenge.expectedCurrentReleaseId, expiresAt,
+      }), {
+        headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store',
+          'Referrer-Policy': 'no-referrer',
+          'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'" },
       });
     }
     if (method !== (name === 'artifacts_get' ? 'GET' : 'POST')) return error(405, 'method_not_allowed');
