@@ -32,6 +32,9 @@ export async function withAuthWordsFixture(
       if (location.search.includes('unsupported=1')) {
         Object.defineProperty(window, 'PublicKeyCredential', { value: undefined });
       }
+      if (location.search.includes('cancelled=1')) {
+        navigator.credentials.get = async () => { throw new DOMException('Prompt closed', 'NotAllowedError'); };
+      }
     });
     const cdp = await page.context().newCDPSession(page);
     await cdp.send('WebAuthn.enable');
@@ -49,6 +52,7 @@ export async function withAuthWordsFixture(
     const holdCeremony = () => new Promise<void>((resolve) => { releaseCeremony = resolve; });
     let ceremony = holdCeremony();
     const challenge = Buffer.alloc(32, 7).toString('base64url');
+    const expired = { error: 'invalid_request', error_description: 'OAuth continuation is invalid or expired.' };
     await page.route('**/*', async (route) => {
       const url = new URL(route.request().url());
       if (url.origin !== origin.origin) return route.abort();
@@ -58,12 +62,15 @@ export async function withAuthWordsFixture(
       switch (endpoint) {
         case 'oauth/login-policy':
           policyChecks++;
+          if (url.searchParams.get('continue') === 'unknown-client') {
+            return send({ error: 'invalid_request', error_description: 'Unknown OAuth client.' }, 400);
+          }
           return phase === 'expired' || url.searchParams.get('continue') === 'expired'
-            ? send({ error: 'invalid_request' }, 400) : send({ magicLinkSignIn: false });
+            ? send(expired, 400) : send({ magicLinkSignIn: false });
         case 'oauth/authorize':
           authorizeRequests++;
           assert.equal(route.request().headers()['x-idp-web-resume'], '1');
-          if (phase === 'late') return send({ error: 'invalid_request' }, 400);
+          if (phase === 'late') return send(expired, 400);
           return route.fulfill({
             status: 200,
             headers: { Location: phase === 'unsafe' ? 'javascript:void(0)' : '/auth/oauth/consent?state=fixture' },

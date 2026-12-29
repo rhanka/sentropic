@@ -251,11 +251,17 @@ const main = async (): Promise<void> => {
     }
     console.log('SCREEN-SMOKE: /auth/login <-> /auth/register preserves OAuth continue OK');
 
-    const { checkExpiredScreen } = await import('./smoke/auth-words-screens');
     const french = (await page.locator('html').getAttribute('lang')) === 'fr';
+    const expired = french
+      ? 'Ce lien de connexion a expiré. Rouvrez la page que vous vouliez voir.'
+      : 'This sign-in link has expired. Open the page you wanted to see again.';
     for (const route of ['login', 'register']) {
       await page.goto(`/auth/${route}?continue=expired-smoke-fixture`);
-      await checkExpiredScreen(page, french);
+      const notice = page.getByRole('status').filter({ hasText: expired });
+      await notice.waitFor({ state: 'visible', timeout: 5000 });
+      if (await page.locator('form, st-login-screen').count() || await notice.locator('a, button').count()) {
+        fail(`expired continuation on ${route} left a form or an unverified return control`);
+      }
     }
     console.log('SCREEN-SMOKE: expired continuation replaces both auth forms');
 
@@ -310,7 +316,19 @@ const main = async (): Promise<void> => {
 
     const resumeUrl = new URL('/api/v1/auth/oauth/authorize', IDP_BASE_URL);
     resumeUrl.searchParams.set('continue', continuation);
-    await page.goto(resumeUrl.toString(), { waitUntil: 'networkidle' });
+    const resumed = await page.request.get(resumeUrl.toString(), {
+      headers: { 'X-IdP-Web-Resume': '1' },
+      maxRedirects: 0,
+    });
+    const location = resumed.headers()['location'];
+    if (resumed.status() !== 200 || resumed.headers()['cache-control'] !== 'no-store' || !location) {
+      fail(`authorize did not expose a non-cacheable web destination (HTTP ${resumed.status()})`);
+    }
+    const consentUrl = new URL(location, IDP_BASE_URL);
+    if (consentUrl.origin !== new URL(IDP_BASE_URL).origin || consentUrl.pathname !== '/auth/oauth/consent') {
+      fail('authorize did not return the IdP consent URL');
+    }
+    await page.goto(consentUrl.toString(), { waitUntil: 'networkidle' });
 
     const afterResume = new URL(page.url());
     if (!afterResume.pathname.startsWith('/auth/oauth/consent')) {
@@ -396,6 +414,6 @@ const main = async (): Promise<void> => {
 };
 
 const run = process.env.SCREEN_SMOKE_WORDS === '1'
-  ? import('./smoke/auth-words-screens').then(({ runAuthWordsSmoke }) => runAuthWordsSmoke(IDP_BASE_URL))
+  ? import('./smoke/auth-words-screens.ts').then(({ runAuthWordsSmoke }) => runAuthWordsSmoke(IDP_BASE_URL))
   : main();
 run.catch((err) => fail(err instanceof Error ? (err.stack ?? err.message) : String(err)));
