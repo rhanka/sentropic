@@ -169,7 +169,7 @@ test('the delete confirmation page is French by default, English on request, and
   assert.ok(frenchHtml?.includes('>Voir la page</a>'), frenchHtml);
   assert.ok(frenchHtml?.includes(artifactId.slice(0, 8)), frenchHtml);
   assert.ok(frenchHtml?.includes(releaseId.slice(0, 8)), frenchHtml);
-  assert.match(frenchHtml ?? '', /<a href="\/">Ne pas supprimer<\/a>/);
+  assert.match(frenchHtml ?? '', /<a class="button" href="\/">Ne pas supprimer<\/a>/);
   assert.doesNotMatch(frenchHtml ?? '', /<script/);
   assert.equal((frenchHtml ?? '').match(/<style>/g)?.length, 1);
   assert.match(frenchHtml ?? '', /overflow-wrap:anywhere/);
@@ -188,7 +188,7 @@ test('the delete confirmation page is French by default, English on request, and
   assert.match(englishHtml ?? '', /<button class="button danger" type="submit">Allow the deletion<\/button>/);
   assert.match(englishHtml ?? '', /will end by itself in \d+ minutes?/);
   assert.doesNotMatch(englishHtml ?? '', /UTC/);
-  assert.match(englishHtml ?? '', /<a href="\/">Do not delete<\/a>/);
+  assert.match(englishHtml ?? '', /<a class="button" href="\/">Do not delete<\/a>/);
   const hostile = fixture({ async invoke() {
     return { ok: true, replayed: false, invocationId: randomUUID(), commitState: 'not_committed',
       result: { status: 200, body: { title: '<b>x</b>', permissions: { write: true } } } } as never;

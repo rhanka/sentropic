@@ -109,7 +109,7 @@ function confirmationPage(language: 'fr' | 'en', status: number, state: Confirma
 <p class="soft">${fr ? `La demande se terminera d’elle-même dans ${minutes} ${minuteWord}. Version de la page : ${version}.` : `The request will end by itself in ${minutes} ${minuteWord}. Page version: ${version}.`}</p>
 <div class="actions">
 <form method="post"><button class="button danger" type="submit">${fr ? 'Autoriser la suppression' : 'Allow the deletion'}</button></form>
-<a href="/">${fr ? 'Ne pas supprimer' : 'Do not delete'}</a>
+<a class="button" href="/">${fr ? 'Ne pas supprimer' : 'Do not delete'}</a>
 </div>`;
   } else if (state === 'allowed') {
     body = `<p><strong>${fr ? `« ${title} » n’est pas encore supprimée.` : `“${title}” is not deleted yet.`}</strong> ${fr ? 'Retournez dans votre conversation et écrivez « J’ai confirmé » à l’IA : elle terminera la suppression.' : 'Go back to your conversation and write “I confirmed” to the AI. It will finish the deletion.'}</p>
