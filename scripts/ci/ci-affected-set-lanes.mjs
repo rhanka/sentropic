@@ -221,7 +221,11 @@ export function computeLanes(report, { boundaries = null } = {}) {
   // input selects api and ui (the retired filters sent every Dockerfile to
   // global; api+ui is what every image job gates on).
   const image = Boolean(report.image);
+  // Every root lock change is classified root-lock-toolchain and requires the
+  // full integration lanes (consumer-contracts.mjs), which all gate on api. The
+  // lock diff may map to a workspace outside the api closure: select api anyway.
   const api = global || image || forced.has('api') || workspaces.has('api')
+    || files.includes('package-lock.json')
     || [...areas].some((area) => API_AREAS.has(area))
     // ui/package.json feeds API_VERSION and api/package.json feeds
     // UI_VERSION (Makefile hash inputs): manifest-only changes select both.

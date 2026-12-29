@@ -68,7 +68,6 @@ const IMMUTABLE_ARTIFACT_ROUTES = [
 ] as const;
 const IMMUTABLE_ARTIFACT_FENCE = [['ALL', '/resources/artifacts/*']] as const;
 const IMMUTABLE_ADMIN_AUTH_ROUTES = [
-  ['POST', '/admin/reset'],
   ['GET', '/admin/stats'],
   ['GET', '/admin/users'],
   ['POST', '/admin/users/:id/approve'],
@@ -78,7 +77,6 @@ const IMMUTABLE_ADMIN_AUTH_ROUTES = [
   ['GET', '/admin/tenant-resolution-metrics'],
 ] as const;
 const IMMUTABLE_ADMIN_APP_PATHS = [
-  '/admin/reset',
   '/admin/stats',
   '/admin/users',
   '/admin/users/:id/approve',

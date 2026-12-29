@@ -1,7 +1,7 @@
 /** C9 — build a yes from today's headers: private names, drops, CSP input, refusals. */
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { assertProxyYes, proxyAnswerHeaders, type ProxyYesAnswer, type ProxyYesInput } from '../src/content/proxy-answer.js';
+import { assertProxyYes, PROXY_YES_MAX_BYTES, proxyAnswerHeaders, ProxyYesTooLargeError, type ProxyYesAnswer, type ProxyYesInput } from '../src/content/proxy-answer.js';
 
 const OBJECT = `/benchbucket/artifacts/scope-a/blobs/sha256/${'a'.repeat(64)}?X-Amz-Signature=00`;
 const HEADERS = { 'Content-Type': 'text/plain; charset=utf-8', 'Content-Length': '20', 'Accept-Ranges': 'bytes', 'Cache-Control': 'private, max-age=60',
@@ -37,6 +37,7 @@ describe('proxyAnswerHeaders', () => {
       base({ object: 'https://s3.example.test/benchbucket/x?y=1' }),
       base({ headers: { ...HEADERS, 'Content-Type': 'text/html; charset=utf-8' } }),
       base({ find: '<head>', replace: '<head>x' }), base({ range: 'bytes=5-2' }),
+      base({ range: 'bytes=9007199254740993-9007199254740992' }),
       base({ headers: HTML, find: 'x'.repeat(65), replace: 'y' }),
       base({ headers: HTML, find: ' <head>', replace: 'y' }),
       base({ headers: HTML, find: '<he\u0001ad>', replace: 'y' }),
@@ -49,6 +50,17 @@ describe('proxyAnswerHeaders', () => {
       base({ headers: { ...HEADERS, 'Content-Security-Policy': 'plain-source' }, csp: 'other' }),
     ];
     for (const input of bad) expect(() => proxyAnswerHeaders(input)).toThrow(/proxy yes refused/);
+  });
+  it('bounds the header lines below the buffer of nginx, with an error of its own', () => {
+    const conf = readFileSync(new URL('../nginx/private-files.conf', import.meta.url), 'utf8');
+    expect(PROXY_YES_MAX_BYTES).toBeLessThanOrEqual((Number(/proxy_buffer_size (\d+)k;/.exec(conf)?.[1]) - 1) * 1024);
+    const page = (replace: string) => base({ headers: HTML, find: '<head>', replace });
+    const size = Object.entries(proxyAnswerHeaders(page('x'))).reduce((sum, [name, value]) => sum + name.length + value.length + 4, 0);
+    const room = PROXY_YES_MAX_BYTES - size + 1;
+    expect(proxyAnswerHeaders(page('x'.repeat(room)))['X-Object-Replace']).toHaveLength(room);
+    for (const input of [page('x'.repeat(room + 1)), base({ csp: 'x'.repeat(PROXY_YES_MAX_BYTES) })]) {
+      expect(() => proxyAnswerHeaders(input)).toThrow(ProxyYesTooLargeError);
+    }
   });
   it('renames a download name, carries a range, and emits no public name', () => {
     const out = proxyAnswerHeaders(base({ range: 'bytes=0-4',
@@ -73,7 +85,7 @@ describe('contract vectors and weakened forms', () => {
     return { status: v.status ?? 200, method: v.method ?? 'GET', headers };
   };
   it('checks every vector: file yeses pass, refused and unchanged answers throw', () => {
-    expect(contract.vectors).toHaveLength(50);
+    expect(contract.vectors).toHaveLength(52);
     for (const vector of contract.vectors) {
       if (vector.expect === 'file') assertProxyYes(answerOf(vector));
       else expect(() => assertProxyYes(answerOf(vector)), vector.id).toThrow();

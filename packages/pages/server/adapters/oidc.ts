@@ -53,12 +53,14 @@ export class DuplicateCookieError extends Error {
   }
 }
 
+/** Null when a cookie of Pages is given twice. The cookies of other sites of the domain do not matter here. */
 function readCookies(request: Request) {
   const cookies = new Map<string, string>();
   for (const pair of (request.headers.get('cookie') ?? '').split(';')) {
     const equals = pair.indexOf('=');
     if (equals < 0) continue;
     const name = pair.slice(0, equals).trim();
+    if (name !== PREAUTH_COOKIE && name !== SESSION_COOKIE) continue;
     if (cookies.has(name)) return null;
     cookies.set(name, pair.slice(equals + 1).trim());
   }

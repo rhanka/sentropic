@@ -18,7 +18,12 @@
 // Run (inside the e2e/playwright image, reaching the live IdP):
 //   IDP_BASE_URL=http://auth-idp:8787 USER_ID=... SESSION_TOKEN=... \
 //     npx tsx apps/auth-idp/screen-smoke.ts
+//
+// For the words and expiry checks, set SCREEN_SMOKE_WORDS=1 and point IDP_BASE_URL
+// at a localhost server serving the built web app. This mode uses fixture API
+// responses, a virtual passkey and an optional SCREEN_SMOKE_CAPTURE_DIR.
 
+import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 
@@ -39,10 +44,10 @@ const CODE_VERIFIER = 'idp-screen-smoke-code-verifier-with-enough-entropy-012345
 const NONCE = 'idp-screen-smoke-nonce';
 const STATE = 'idp-screen-smoke-state';
 
-const fail = (msg: string): never => {
+function fail(msg: string): never {
   console.error(`SCREEN-SMOKE FAIL: ${msg}`);
   process.exit(1);
-};
+}
 
 const codeChallenge = createHash('sha256').update(CODE_VERIFIER).digest('base64url');
 
@@ -133,6 +138,112 @@ const checkLoopbackConsent = async (page: Page): Promise<void> => {
   } finally {
     callback.close();
   }
+};
+
+// CI mounts this file alone. Exercise the built login page with a synthetic
+// authenticator and API responses in a fresh context, without the seeded session.
+const checkOAuthTransport = async (page: Page): Promise<void> => {
+  const unavailable = 'Connexion impossible pour le moment. Réessayez dans quelques minutes.';
+  const expired = 'Ce lien de connexion a expiré. Rouvrez la page que vous vouliez voir.';
+  const loginButton = page.getByRole('button', { name: "Se connecter avec ma clé d'accès", exact: true });
+  const timeout = { timeout: 5000 };
+  const consent = '/auth/oauth/consent?state=fixture';
+  const callback = 'https://example.com/callback';
+  const loopback = 'http://127.0.0.1:5399/callback';
+  const active = { json: { magicLinkSignIn: false } };
+  const refusal = (error_description: string) => ({ status: 400, json: { error: 'invalid_request', error_description } });
+  const expiry = refusal('OAuth continuation is invalid or expired.');
+  const unknown = refusal('Unknown OAuth client.');
+  const destination = (Location: string) => ({ status: 200, headers: { Location } });
+  const refusalCallbacks = ['access_denied', 'invalid_scope'].map((error) =>
+    `${callback}?${new URLSearchParams({ error, iss: IDP_BASE_URL, state: 'original+state' })}`);
+  const allowed = [...refusalCallbacks, consent, '/auth/login?continue=fixture', callback, loopback];
+  const allowedUrls = allowed.map((url) => new URL(url, IDP_BASE_URL).href);
+
+  await page.addInitScript(() => {
+    const bytes = new Uint8Array([1]).buffer;
+    const response: AuthenticatorAssertionResponse = {
+      authenticatorData: bytes, clientDataJSON: bytes, signature: bytes, userHandle: null,
+    };
+    navigator.credentials.get = async (): Promise<PublicKeyCredential> => ({
+      id: 'AQ', rawId: bytes, type: 'public-key',
+      response, authenticatorAttachment: 'platform',
+      getClientExtensionResults() { return {}; },
+      toJSON() { return {}; },
+    });
+  });
+
+  type Reply = ReturnType<typeof refusal> | ReturnType<typeof destination> |
+    typeof active | { status: number };
+  let initialPolicy: Reply = active;
+  let freshPolicy: Reply = active;
+  let authorize: Reply = { status: 500 };
+  let calls = { policy: 0, authorize: 0 };
+  let caseNumber = 0;
+  await page.route('**/*', async (route) => {
+    const url = new URL(route.request().url());
+    if (route.request().isNavigationRequest() && allowedUrls.includes(url.href)) {
+      return route.fulfill({ contentType: 'text/html', body: 'OAuth destination reached' });
+    }
+    if (url.origin !== IDP_BASE_URL) return route.abort();
+    switch (url.pathname) {
+      case '/api/v1/auth/oauth/login-policy':
+        calls.policy++;
+        return route.fulfill(calls.policy === 1 ? initialPolicy : freshPolicy);
+      case '/api/v1/auth/oauth/authorize':
+        calls.authorize++;
+        return route.fulfill(authorize);
+      case '/api/v1/auth/login/options':
+        return route.fulfill({ json: { options: { challenge: 'AQ', rpId: url.hostname } } });
+      case '/api/v1/auth/login/verify':
+        return route.fulfill({ json: { accessToken: 'fixture', user: { id: 'fixture', email: 'auth-smoke@example.com' } } });
+      case '/api/v1/auth/federation/providers':
+        return route.fulfill({ json: { providers: [] } });
+      default:
+        return url.pathname.startsWith('/api/') ? route.abort() : route.continue();
+    }
+  });
+
+  const login = async (initial: Reply, fresh: Reply = active, resume: Reply = { status: 500 }) => {
+    initialPolicy = initial;
+    freshPolicy = fresh;
+    authorize = resume;
+    calls = { policy: 0, authorize: 0 };
+    await page.goto(`/auth/login?continue=transport-${++caseNumber}`);
+  };
+  await login({ json: { magicLinkSignIn: true } });
+  await page.getByRole('heading', { name: 'Connexion par e-mail', exact: true }).waitFor(timeout);
+  assert.deepEqual(calls, { policy: 1, authorize: 0 });
+  await login({ status: 503 });
+  await page.getByText(unavailable, { exact: true }).waitFor(timeout);
+  assert.deepEqual(calls, { policy: 1, authorize: 0 });
+
+  for (const [freshPolicy, authorizeReply, notice, count] of [
+    [unknown, undefined, unavailable, 0],
+    [expiry, undefined, expired, 0],
+    [active, expiry, expired, 1],
+    [active, unknown, unavailable, 1],
+    ...['javascript:void(0)', 'http://example.com/callback', 'https://user@example.com/callback']
+      .map((url) => [active, destination(url), unavailable, 1] as const),
+  ] as const) {
+    await login(active, freshPolicy, authorizeReply);
+    await page.getByText(notice, { exact: true }).waitFor(timeout);
+    assert.deepEqual(calls, { policy: 2, authorize: count });
+    assert.equal(new URL(page.url()).pathname, '/auth/login');
+  }
+
+  for (const [index, url] of allowed.entries()) {
+    await login(active, active, destination(url));
+    await page.waitForURL(allowedUrls[index], timeout);
+    assert.deepEqual(calls, { policy: 2, authorize: 1 });
+  }
+
+  for (const url of ['//example.com', '/\t/example.com', '/\\example.com', 'https://example.com', consent]) {
+    await page.goto(`/auth/login?${new URLSearchParams({ returnUrl: url })}`);
+    await loginButton.click(timeout);
+    await page.waitForURL(new URL(url === consent ? consent : '/auth/signed-in', IDP_BASE_URL).href, timeout);
+  }
+  console.log('SCREEN-SMOKE: 20 OAuth policy, resume and return URL cases passed');
 };
 
 const main = async (): Promise<void> => {
@@ -228,7 +339,7 @@ const main = async (): Promise<void> => {
 
     // 1b. Register link forwards `continue` (and `login_hint` when present), and
     //     register's login link forwards it back.
-    const registerLink = page.getByRole('link', { name: /s'inscrire|sign up/i });
+    const registerLink = page.getByRole('link', { name: /première visite \? créer mon compte|first visit\? create my account/i });
     const registerHref = await registerLink.getAttribute('href');
     if (!registerHref || !registerHref.includes('continue=')) {
       fail(`login screen register link dropped continue param: ${registerHref}`);
@@ -246,6 +357,20 @@ const main = async (): Promise<void> => {
       fail(`register->login link lost OAuth continuation: ${page.url()}`);
     }
     console.log('SCREEN-SMOKE: /auth/login <-> /auth/register preserves OAuth continue OK');
+
+    const french = (await page.locator('html').getAttribute('lang')) === 'fr';
+    const expired = french
+      ? 'Ce lien de connexion a expiré. Rouvrez la page que vous vouliez voir.'
+      : 'This sign-in link has expired. Open the page you wanted to see again.';
+    for (const route of ['login', 'register']) {
+      await page.goto(`/auth/${route}?continue=expired-smoke-fixture`);
+      const notice = page.getByRole('status').filter({ hasText: expired });
+      await notice.waitFor({ state: 'visible', timeout: 5000 });
+      if (await page.locator('form, st-login-screen').count() || await notice.locator('a, button').count()) {
+        fail(`expired continuation on ${route} left a form or an unverified return control`);
+      }
+    }
+    console.log('SCREEN-SMOKE: expired continuation replaces both auth forms');
 
     // 1c. Magic-link verify page requires one click before calling /magic-link/verify
     //     so mail scanners do not consume the single-use token on page load.
@@ -282,9 +407,9 @@ const main = async (): Promise<void> => {
     //    redirect_uri (an origin we don't host); intercept that request to
     //    capture the authorization code WITHOUT depending on the RP being up.
     const redirectBase = REDIRECT_URI.split('?')[0]!;
-    let codeUrl: string | null = null;
+    const captured: { codeUrl?: string } = {};
     await context.route(`${redirectBase}*`, async (route) => {
-      codeUrl = route.request().url();
+      captured.codeUrl = route.request().url();
       await route.fulfill({ status: 200, contentType: 'text/html', body: 'captured' });
     });
     // BR-39r: the native-form consent navigates the RP via a real top-level 302 (not the old
@@ -293,12 +418,24 @@ const main = async (): Promise<void> => {
     // connection). Capture it here so the smoke proves the server-302 carried the code.
     context.on('request', (req) => {
       const url = req.url();
-      if (!codeUrl && url.startsWith(redirectBase)) codeUrl = url;
+      if (!captured.codeUrl && url.startsWith(redirectBase)) captured.codeUrl = url;
     });
 
     const resumeUrl = new URL('/api/v1/auth/oauth/authorize', IDP_BASE_URL);
     resumeUrl.searchParams.set('continue', continuation);
-    await page.goto(resumeUrl.toString(), { waitUntil: 'networkidle' });
+    const resumed = await page.request.get(resumeUrl.toString(), {
+      headers: { 'X-IdP-Web-Resume': '1' },
+      maxRedirects: 0,
+    });
+    const location = resumed.headers()['location'];
+    if (resumed.status() !== 200 || resumed.headers()['cache-control'] !== 'no-store' || !location) {
+      fail(`authorize did not expose a non-cacheable web destination (HTTP ${resumed.status()})`);
+    }
+    const consentUrl = new URL(location, IDP_BASE_URL);
+    if (consentUrl.origin !== new URL(IDP_BASE_URL).origin || consentUrl.pathname !== '/auth/oauth/consent') {
+      fail('authorize did not return the IdP consent URL');
+    }
+    await page.goto(consentUrl.toString(), { waitUntil: 'networkidle' });
 
     const afterResume = new URL(page.url());
     if (!afterResume.pathname.startsWith('/auth/oauth/consent')) {
@@ -316,9 +453,10 @@ const main = async (): Promise<void> => {
     //    which our route interceptor captures.
     await approveButton.click();
     await page.waitForFunction(() => true, { timeout: 1000 }).catch(() => undefined);
-    for (let i = 0; i < 80 && !codeUrl; i += 1) {
+    for (let i = 0; i < 80 && !captured.codeUrl; i += 1) {
       await page.waitForTimeout(100);
     }
+    const codeUrl = captured.codeUrl;
     if (!codeUrl) fail('Approve did not navigate to the redirect_uri with a code within timeout');
     const code = new URL(codeUrl).searchParams.get('code');
     const returnedState = new URL(codeUrl).searchParams.get('state');
@@ -373,6 +511,13 @@ const main = async (): Promise<void> => {
 
     await checkLoopbackConsent(page);
 
+    const transportContext = await browser.newContext({ baseURL: IDP_BASE_URL, locale: 'fr-FR' });
+    try {
+      await checkOAuthTransport(await transportContext.newPage());
+    } finally {
+      await transportContext.close();
+    }
+
     console.log(
       'SCREEN-SMOKE PASS: design-system authorization and both HTTP loopback callbacks completed',
     );
@@ -382,4 +527,7 @@ const main = async (): Promise<void> => {
   process.exit(0);
 };
 
-main().catch((err) => fail(err instanceof Error ? (err.stack ?? err.message) : String(err)));
+const run = process.env.SCREEN_SMOKE_WORDS === '1'
+  ? import('./smoke/auth-words-screens.ts').then(({ runAuthWordsSmoke }) => runAuthWordsSmoke(IDP_BASE_URL))
+  : main();
+run.catch((err) => fail(err instanceof Error ? (err.stack ?? err.message) : String(err)));

@@ -97,8 +97,8 @@ export type DownloadLimits = { max?: number; perAccount?: number; queue?: number
 export type DownloadPlace = { release(): void; waited: boolean };
 
 /**
- * One place for each S3 body open in this process. The reader client has 50 connections and there are
- * 40 places, so a request waits here and never in the pool of the client. An account takes 10 places
+ * One place for each S3 body open in this process. The reader client has 70 connections for these
+ * 40 places and the 20 of visitors, so a request waits here and never in the pool of the client. An account takes 10 places
  * at most: a place goes to the first request, in the order of arrival, whose account may take it.
  * A full page asks for 120 files: 1,000 requests can wait. The answer is empty when the queue is full,
  * after `waitMs`, or as soon as `signal` tells that the client has left.

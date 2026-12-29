@@ -27,6 +27,7 @@ import { Hono } from 'hono';
 import { secureHeaders } from 'hono/secure-headers';
 import { createClusterMeshPlugin } from '@sentropic/cluster-mesh';
 
+import { oauthWebResume } from './oauth-web-resume';
 import { env } from '../../api/src/config/env';
 import { applyAuthRateLimiters } from '../../api/src/middleware/auth-rate-limiters';
 import { isOriginAllowed, parseAllowedOrigins } from '../../api/src/utils/cors';
@@ -210,6 +211,7 @@ export const createIdpApp = (
   // Same limiters as the product API (shared module, not a copy) — this public
   // host had none at all before.
   applyAuthRateLimiters(app);
+  app.use('/api/v1/auth/oauth/authorize', oauthWebResume);
   app.route('/api/v1/auth/session/remote-revocations', createRemoteRevocationRouter());
   app.route('/api/v1/auth/session/remote-action-evidence', createRemoteEvidenceRouter({
     role: 'auth-idp', ...(options.remoteEvidence ?? createRemoteIdpEvidencePorts()),

@@ -28,7 +28,7 @@ test('T5 with its own certificate the same store is accepted', async () => {
 
 test('T2 the store receives the signed address and nothing of the visitor', async () => {
   const headers = { Cookie: 'LEAK', Authorization: 'LEAK', Range: 'bytes=1-1', 'X-Forwarded-For': 'LEAK', 'X-Any': 'LEAK', 'Content-Length': 4 };
-  for (const [query, sent] of [['?admin=LEAK', ['Host', 'minio']], ['?range=bytes=0-4&admin=LEAK', ['Host', 'minio', 'Range', 'bytes=0-4']]]) {
+  for (const [query, sent] of [['?admin=LEAK', ['Host', 'minio:9000']], ['?range=bytes=0-4&admin=LEAK', ['Host', 'minio:9000', 'Range', 'bytes=0-4']]]) {
     assert.ok([200, 206].includes((await ask(`/file/double/ok${query}`, { headers, body: 'LEAK' })).status));
     assert.deepEqual(JSON.parse(rows('seen.jsonl').at(-1)), { method: 'GET', url: rows('signed.log').at(-1), headers: sent });
   }
@@ -38,6 +38,11 @@ test('T4 none of the headers a store may add reaches the visitor', async () => {
   await through('/file/double/ok', text);
   await through('/file/double/ok?range=bytes=0-4', text);
   await through('/file/double/ok.html', html);
+});
+
+test('T4 header lines of 15 KiB, the limit of the contract, are read; above the buffer the answer is refused', async () => {
+  assert.equal((await through('/file/double/ok.html?size=15360', html)).status, 200);
+  same(await ask('/file/double/ok.html?size=17000'), REFUSAL);
 });
 
 test('T5 every store code from 300 to 599 is refused, for a file and for a page', async (t) => {

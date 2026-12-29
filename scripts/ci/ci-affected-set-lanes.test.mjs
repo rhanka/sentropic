@@ -64,6 +64,16 @@ test('auth-ui change selects the api lane through the documented glyph edge', ()
   assert.equal(lanes.ui, 'true');
 });
 
+test('a root lock change selects the api lane even outside the api closure', () => {
+  const change = { workspaces: ['packages/local-scheduler'],
+    files: ['packages/local-scheduler/package.json', 'package-lock.json'], consumers: {} };
+  assert.deepEqual(trueKeys(computeLanes(report(change))), ['api', 'local_scheduler']);
+  // The same package without the root lock, and a nested lock, stay narrow.
+  for (const file of ['packages/local-scheduler/README.md', 'packages/local-scheduler/package-lock.json']) {
+    assert.deepEqual(trueKeys(computeLanes(report({ ...change, files: [file] }))), ['local_scheduler'], file);
+  }
+});
+
 test('chat-ui alone selects the shared image and Remote even without a workspace consumer', () => {
   const lanes = computeLanes(report({ workspaces: ['packages/chat-ui'] }));
   assert.deepEqual(trueKeys(lanes), ['api', 'chat_ui', 'remote']);

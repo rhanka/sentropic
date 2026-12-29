@@ -15,7 +15,9 @@ const BAIT = `Accept-Ranges Access-Control-Allow-Credentials Access-Control-Allo
   WWW-Authenticate X-Accel-Charset X-Accel-Expires X-Accel-Redirect X-Amz-Checksum-Crc32 X-Amz-Checksum-Crc32c
   X-Amz-Checksum-Crc64nvme X-Amz-Checksum-Sha1 X-Amz-Checksum-Sha256 X-Amz-Checksum-Type X-Amz-Delete-Marker X-Amz-Expiration X-Amz-Id-2
   X-Amz-Missing-Meta X-Amz-Mp-Parts-Count X-Amz-Object-Lock-Legal-Hold X-Amz-Object-Lock-Mode X-Amz-Object-Lock-Retain-Until-Date
-  X-Amz-Replication-Status X-Amz-Request-Id X-Amz-Restore X-Amz-Server-Side-Encryption X-Amz-Storage-Class X-Amz-Tagging-Count
+  X-Amz-Replication-Status X-Amz-Request-Charged X-Amz-Request-Id X-Amz-Restore X-Amz-Server-Side-Encryption
+  X-Amz-Server-Side-Encryption-Aws-Kms-Key-Id X-Amz-Server-Side-Encryption-Bucket-Key-Enabled
+  X-Amz-Server-Side-Encryption-Customer-Algorithm X-Amz-Server-Side-Encryption-Customer-Key-Md5 X-Amz-Storage-Class X-Amz-Tagging-Count
   X-Amz-Version-Id X-Amz-Website-Redirect-Location X-Content-Type-Options X-Frame-Options X-Iplb-Instance X-Iplb-Request-Id
   X-Openstack-Request-Id X-Ratelimit-Limit X-Ratelimit-Remaining X-Trans-Id X-XSS-Protection`.split(/\s+/);
 const bait = { ...Object.fromEntries(BAIT.map((name) => [name, 'LEAK'])), 'X-Accel-Limit-Rate': '1', 'X-Accel-Buffering': 'no' };

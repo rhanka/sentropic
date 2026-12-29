@@ -1,0 +1,258 @@
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { test, type TestContext } from 'node:test';
+import { createOidcSession } from '../server/adapters/oidc.ts';
+import { createZipReader } from '../server/adapters/zip.ts';
+import { userKeyFor } from '../server/adapters/s3.ts';
+import { send } from '../server/app.ts';
+import { createSiteRouter, errorFor, RequestError } from '../server/router.ts';
+import { deleteConfirmationPath } from '../server/v1/delete-confirmation.ts';
+import type { PublicPages, Visibility } from '../server/v1/public-pages.ts';
+import { createShell } from '../shell/svelte/host.ts';
+import { compileArtifactsProfile, RADAR_ARTIFACTS_PROFILE } from '@sentropic/artifacts/mcp-core';
+import { openPagesBrowser } from './fixtures/v0/browser.ts';
+import { startFakeIdp } from './fixtures/v0/oidc.ts';
+import { client, rawBase, sameOrigin, signIn, site } from './fixtures/v0/server-http.ts';
+
+type SiteOptions = Parameters<typeof createSiteRouter>[0];
+const id = 'a0000000-0000-4000-8000-000000000001';
+const ref = 'b0000000-0000-4000-8000-000000000002';
+const path = (to: string) => `/p/${id}/visibility?to=${to}`;
+
+/** The real router and the real session over HTTP, with the headers of app.ts. One page and one deletion stand for the database. */
+async function fixture(t: TestContext, { readOnly = false, option = true, title = 'A <b>title</b>' } = {}) {
+  const idp = await startFakeIdp(t, site);
+  const state = { visibility: 'private' as Visibility, approved: 0, refusal: '', blocked: false, afterChange: () => {} };
+  const allow = (sub: string) => {
+    if (state.refusal === 'lost') throw new Error('database lost');
+    if (sub !== 'owner') throw new RequestError(404, 'page_not_found');
+    if (state.refusal) throw new RequestError(state.refusal === 'email_not_verified' ? 403 : 409, state.refusal);
+  };
+  const publicPages: Pick<PublicPages, 'look' | 'setVisibility' | 'publicUrl' | 'lookAtOwner' | 'setBlocked'> = {
+    async look(_id, { sub, admin }) {
+      if (!admin) allow(sub);
+      return { title, visibility: state.visibility, isOwner: !admin, blocked: state.blocked };
+    },
+    lookAtOwner: async () => ({ title, blocked: state.blocked }),
+    async setBlocked(_id, _actor, wanted) { state.blocked = wanted; },
+    async setVisibility(artifactId, { sub, admin }, wanted, via) {
+      if (!admin) allow(sub);
+      assert.deepEqual([artifactId, via], [id, 'site']);
+      state.visibility = wanted;
+      state.afterChange();
+      return { status: 'changed', visibility: wanted };
+    },
+    publicUrl: (artifactId) => `https://${artifactId}.${rawBase}/`,
+  };
+  const auth = createOidcSession({ siteOrigin: site, issuer: idp.issuer, sessionEncryptionKey: Buffer.alloc(32, 1),
+    adminEmails: 'admin@example.test' });
+  const mine = (found: string, actorId: string) => found === ref && actorId === userKeyFor(idp.issuer, 'owner');
+  const route = createSiteRouter({ shell: createShell(site, rawBase, 'v0'), auth, zip: createZipReader(), ready: async () => undefined,
+    comments: { enabled: false }, v1: { readOnly, browserUpload: false, ...(option && { publicPages }), artifacts: {
+      profile: compileArtifactsProfile(RADAR_ARTIFACTS_PROFILE), actor: auth.artifactsActor,
+      confirmation: { read: async (found: string, actorId: string) => {
+          if (state.refusal === 'lost') throw new Error('database lost');
+          return mine(found, actorId) ? { artifactId: id, title, approved: state.approved > 0 } : undefined;
+        },
+        approve: async (found: string, actorId: string) => mine(found, actorId) && (state.approved += 1) > 0 } } } } as unknown as SiteOptions);
+  const server = createServer(async (req, res) => {
+    const target = req.url!;
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    await send(req, res, await route({ req, target, path: target.split('?', 1)[0], origin: site }).catch(errorFor));
+  }).listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => { server.close(); server.closeAllConnections(); });
+  const { port } = server.address() as AddressInfo;
+  const call = client(port);
+  const sign = (sub: string, returnTo?: string) => signIn(call, (url) => idp.authorize(url, { claims: { sub, email: `${sub}@example.test` } }), returnTo);
+  const browse = async (sub: string, language = 'en-US,en;q=0.9') => {
+    const page = await openPagesBrowser(t, port, await sign(sub));
+    await page.setExtraHTTPHeaders({ 'Accept-Language': language });
+    return page;
+  };
+  return { state, call, sign, idp, browse };
+}
+
+test('a click opens the page to everyone, another one closes it', { timeout: 60_000 }, async (t) => {
+  const { state, browse } = await fixture(t);
+  const page = await browse('owner');
+  await page.goto(site + path('neutral'));
+  const text = await page.locator('main').innerText();
+  for (const part of ['"A <b>title</b>"\n', `Future public address: https://${id}.${rawBase}/`, 'read and copy it, without an account',
+    'as soon as it is published', 'stay hidden from visitors', 'Copies already made will remain']) assert.ok(text.includes(part), text);
+  assert.equal(state.visibility, 'private', 'looking changes nothing');
+  await page.getByRole('button', { name: 'Open to everyone' }).click();
+  await page.getByRole('heading', { name: 'Your page is open to everyone' }).waitFor();
+  assert.deepEqual([state.visibility, page.url()], ['neutral', site + path('neutral')]);
+  assert.equal(await page.getByRole('link').getAttribute('href'), `https://${id}.${rawBase}/`);
+  await page.getByRole('button', { name: 'Close the page' }).click();
+  await page.getByRole('heading', { name: 'Your page is private' }).waitFor();
+  assert.deepEqual([state.visibility, page.url()], ['private', site + path('private')]);
+  assert.equal(await page.getByRole('link', { name: 'View my page' }).getAttribute('href'), `/p/${id}`);
+});
+
+test('an administrator closes the page, then blocks and unblocks the account of its owner', { timeout: 60_000 }, async (t) => {
+  const { state, browse } = await fixture(t);
+  state.visibility = 'neutral';
+  const page = await browse('admin');
+  await page.goto(site + path('private'));
+  await page.getByRole('button', { name: 'Close the page' }).click();
+  await page.getByRole('heading', { name: 'This page is private' }).waitFor();
+  assert.equal(state.visibility, 'private');
+  assert.equal(await page.getByRole('link', { name: 'Open to everyone' }).count(), 0);
+  await page.getByRole('link', { name: 'Block the account of its owner' }).click();
+  await page.getByText('"A <b>title</b>"', { exact: true }).waitFor();
+  await page.getByText('A blocked account can no longer publish or open private pages. Its pages open to everyone close at once.').waitFor();
+  for (const [name, blocked, heading] of [['Block the account', true, 'The owner of this page is blocked'],
+    ['Unblock the account', false, 'Block the owner of this page?']] as const) {
+    await page.getByRole('button', { name, exact: true }).click();
+    await page.getByRole('heading', { name: heading }).waitFor();
+    assert.equal(state.blocked, blocked);
+  }
+});
+
+test('a page closed by a block is not shown as open, and an administrator can still close it for good', async (t) => {
+  const { state, call, sign } = await fixture(t);
+  Object.assign(state, { visibility: 'neutral', blocked: true });
+  const headers = { ...sameOrigin(site), Cookie: await sign('admin'), 'Accept-Language': 'en' };
+  const { body } = await call(path('private'), { headers });
+  assert.match(body, /<h1>The owner of this page is blocked<\/h1>/);
+  assert.doesNotMatch(body, /open to everyone|https:/);
+  assert.match(body, /<button>Close the page<\/button>/);
+  assert.equal((await call(path('private'), { method: 'POST', headers })).status, 303);
+  assert.match((await call(path('private'), { headers })).body, /<h1>This page is private<\/h1>/);
+});
+
+test('a click confirms a deletion', { timeout: 60_000 }, async (t) => {
+  const { state, browse } = await fixture(t);
+  const page = await browse('owner');
+  await page.goto(site + deleteConfirmationPath + ref);
+  await page.getByRole('button', { name: 'Delete permanently' }).click();
+  await page.getByRole('heading', { name: 'Your approval is saved' }).waitFor();
+  await page.reload();
+  assert.match(await page.locator('main').innerText(), /not deleted yet\. Go back to your assistant/);
+  assert.equal(state.approved, 1, 'the result can be read again without a second click');
+});
+
+test('the deletion page shows the title as plain text on one line, then the id', async (t) => {
+  for (const [title, name] of [[' Two\n lines\u202e <b>"x"</b> ', '<p>« Two lines &#60;b&#62;&#34;x&#34;&#60;/b&#62; »</p>'], [' ', '']]) {
+    const { state, call, sign } = await fixture(t, { title });
+    const Cookie = await sign('owner');
+    for (const heading of ['Supprimer cette page ?', 'Votre accord est enregistré']) {
+      const { body } = await call(deleteConfirmationPath + ref, { headers: { Cookie } });
+      assert.ok(body.includes(`<h1>${heading}</h1>${name}<p><small>${id}</small></p>`), body);
+      state.approved = 1;
+    }
+  }
+});
+
+test('the deletion page tells what to do when the link, the session or the database is missing', async (t) => {
+  const { state, call, sign } = await fixture(t);
+  const [owner, other] = [await sign('owner'), await sign('other')];
+  const open = (Cookie?: string, method = 'GET', dest = 'document') => call(deleteConfirmationPath + ref, { method,
+    headers: { ...sameOrigin(site), 'Sec-Fetch-Dest': dest, 'Accept-Language': 'fr', ...(Cookie && { Cookie }) } });
+  for (const [answer, status, text] of [[await open(), 401, 'Se connecter'], [await open(other), 404, 'Compte utilisé : other@example.test.'],
+    [await open(other, 'POST'), 404, "n'est plus valable"], [await open(owner), 200, 'Supprimer cette page ?']] as const) {
+    assert.equal(answer.status, status, text);
+    assert.ok(answer.body.includes(text), answer.body);
+  }
+  const fromSite = await open(owner, 'POST', 'empty');
+  assert.deepEqual([fromSite.status, fromSite.body], [204, ''], 'the site reads the status');
+  state.refusal = 'lost';
+  const lost = await open(owner);
+  assert.equal(lost.status, 503);
+  assert.match(lost.body, /L'état actuel n'a pas pu être lu/);
+});
+
+test('the page speaks the language of the browser and writes the title on one line', async (t) => {
+  const { call, sign } = await fixture(t, { title: ' Two\n lines\u202e <b>"x"</b> ' });
+  const Cookie = await sign('owner');
+  for (const [language, french] of [['fr-CA,en;q=0.8', true], ['de, en-GB;q=0.7, fr;q=0.5', false], ['de', true], [undefined, true]] as const) {
+    const { body } = await call(path('neutral'), { headers: { Cookie, ...(language && { 'Accept-Language': language }) } });
+    const title = 'Two lines &#60;b&#62;&#34;x&#34;&#60;/b&#62;';
+    assert.ok(body.includes(french ? `<p>« ${title} »</p>` : `<p>"${title}"</p>`), body);
+    assert.ok(body.includes(french ? '<html lang="fr">' : '<html lang="en">'));
+    assert.ok(body.includes(french ? 'Ouvrir cette page à tout le monde ?' : 'Open this page to everyone?'));
+  }
+});
+
+test('after a click the page shows the state that was read, and a failure never tells that nothing changed', async (t) => {
+  const { state, call, sign } = await fixture(t);
+  const headers = { ...sameOrigin(site), Cookie: await sign('owner'), 'Accept-Language': 'en' };
+  const click = async (to: string) => {
+    const answer = await call(path(to), { method: 'POST', headers });
+    return answer.status === 303 ? call(String(answer.headers.location), { headers }) : answer;
+  };
+  state.afterChange = () => { state.visibility = 'private'; };
+  assert.match((await click('neutral')).body, /<h1>Open this page to everyone\?/, 'closed again before the page was read');
+  state.afterChange = () => { state.visibility = 'neutral'; };
+  assert.match((await click('private')).body, /<h1>Your page is open to everyone/);
+  // The change is made, then its answer is lost.
+  state.afterChange = () => { throw new Error('database lost'); };
+  const lost = await click('private');
+  assert.equal(lost.status, 503);
+  assert.match(lost.body, /could not be confirmed/);
+  assert.ok(lost.body.includes(`<a href="${path('private')}">Reload to see the current state.</a>`));
+  assert.doesNotMatch(lost.body, /nothing|not be saved/i);
+  state.refusal = 'lost';
+  assert.match((await call(path('neutral'), { headers })).body, /current state could not be read/);
+});
+
+test('both pages of a click accept a change only from the site itself', async (t) => {
+  const { state, call, sign } = await fixture(t);
+  const Cookie = await sign('owner');
+  for (const target of [path('neutral'), deleteConfirmationPath + ref]) {
+    for (const from of [{ Origin: 'https://example.test', 'Sec-Fetch-Site': 'cross-site' }, { Origin: 'null', 'Sec-Fetch-Site': 'same-origin' },
+      { Origin: site, 'Sec-Fetch-Site': 'same-site' }, { 'Sec-Fetch-Site': 'same-origin' }, {}]) {
+      const { status, body } = await call(target, { method: 'POST', headers: { Cookie, 'Sec-Fetch-Dest': 'document', ...from } as Record<string, string> });
+      assert.deepEqual([status, JSON.parse(body).code], [403, 'origin_forbidden'], `${target} ${JSON.stringify(from)}`);
+    }
+  }
+  assert.deepEqual([state.visibility, state.approved], ['private', 0]);
+});
+
+test('only the signed-in owner, from the site itself, makes the change', async (t) => {
+  const { state, call, sign, idp } = await fixture(t);
+  const [owner, other] = [await sign('owner'), await sign('other')];
+  const post = (headers: Record<string, string>, to = 'neutral') => call(path(to), { method: 'POST', headers });
+  const signIn = `/auth/login?${new URLSearchParams({ return_to: path('neutral') })}`;
+  for (const answer of [await call(path('neutral')), await post(sameOrigin(site))]) {
+    assert.deepEqual([answer.status, answer.headers.location], [303, signIn]);
+  }
+  await sign('owner', path('neutral'));
+  const token = { Authorization: `Bearer ${await idp.accessToken({ sub: 'owner', aud: site, scope: 'pages:artifacts:write', client_id: 'pages-mcp' })}` };
+  assert.equal((await post({ ...sameOrigin(site), ...token })).status, 303, 'a token is not a session');
+  assert.equal((await post(token)).status, 403);
+  for (const origin of ['null', 'https://example.test', `https://${id}.${rawBase}`]) {
+    assert.equal((await post({ Cookie: owner, Origin: origin, 'Sec-Fetch-Site': 'same-site' })).status, 403, origin);
+  }
+  const theirs = await call(path('neutral'), { headers: { Cookie: other, 'Accept-Language': 'en' } });
+  assert.equal(theirs.status, 404);
+  assert.match(theirs.body, /This page is not available with this account<\/h1><p>Account in use: other@example\.test\.<\/p>/);
+  assert.equal((await post({ ...sameOrigin(site), Cookie: other })).status, 404);
+  assert.equal(state.visibility, 'private');
+  const seen = await call(path('neutral'), { headers: { Cookie: owner } });
+  assert.match(String(seen.headers['content-security-policy']), /^default-src 'none'; form-action 'self'; frame-ancestors 'none'/);
+  for (const to of ['public', 'other', 'block', 'unblock', '', 'neutral&to=private']) assert.equal((await call(path(to), { headers: { Cookie: owner } })).status, 400, to);
+  for (const [refusal, status, title, text] of [
+    ['email_not_verified', 403, "L'adresse e-mail de votre compte n'est pas vérifiée", 'Vérifiez-la, puis réessayez.'],
+    ['not_published', 409, "Cette page n'a encore aucune version publiée", "Publiez-la d'abord, puis réessayez."],
+    ['limit_exceeded', 409, "Vous avez déjà 10 pages ouvertes à tous, c'est le maximum", 'Refermez-en une, puis réessayez.'],
+    ['own_account', 409, "C'est votre propre compte", 'Un autre administrateur doit le faire.'],
+    ['lost', 503, "Le changement n'a pas pu être confirmé", "Rechargez pour voir l'état actuel."]] as const) {
+    state.refusal = refusal;
+    const { status: found, body } = await post({ ...sameOrigin(site), Cookie: owner });
+    assert.equal(found, status, refusal);
+    for (const part of [`<title>${title}</title>`, `<h1>${title}</h1>`, text]) assert.ok(body.includes(part), body);
+  }
+});
+
+test('the page refuses during a read-only period, and does not exist without the option', async (t) => {
+  for (const [options, status] of [[{ readOnly: true }, 503], [{ option: false }, 404]] as const) {
+    const { call, sign } = await fixture(t, options);
+    const headers = { ...sameOrigin(site), Cookie: await sign('owner') };
+    for (const method of ['GET', 'POST']) assert.equal((await call(path('neutral'), { method, headers })).status, status);
+  }
+});

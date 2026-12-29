@@ -6,7 +6,7 @@ import { answerOf, CONTRACT, SOCKET } from './lib.mjs';
 import { AGENT, FILES, PAGES, SCRIPTS, findText, padPage } from './pages.mjs';
 import { presignGet, signedHeaders } from './sigv4.mjs';
 
-const STORE = { host: 'minio', accessKey: 'minioadmin', secret: 'minioadmin' };
+const STORE = { host: 'minio:9000', accessKey: 'minioadmin', secret: 'minioadmin' };
 let ready = process.env.SEED !== '1';
 
 function sign(path, range) {
@@ -32,7 +32,10 @@ function fileAnswer(method, key, query) {
   if (range) headers['X-Object-Range'] = range;
   if (query.has('account')) headers['X-Object-Account'] = query.get('account');
   if (query.has('download')) headers['X-Object-Disposition'] = 'attachment; filename="a b.txt"';
-  return { status: 200, headers: { ...headers, 'X-Object': sign(`/benchbucket/${key}`, range) }, body: '' };
+  headers['X-Object'] = sign(`/benchbucket/${key}`, range);
+  const size = Object.entries(headers).reduce((sum, [name, value]) => sum + name.length + value.length + 4, 0);
+  if (query.has('size')) headers['X-Object-Replace'] += 'x'.repeat(query.get('size') - size); // header lines of exactly this many bytes
+  return { status: 200, headers, body: '' };
 }
 
 /** A vector as written; the address is signed again unless the vector gives its own. The ending of the visitor's path is ignored. */

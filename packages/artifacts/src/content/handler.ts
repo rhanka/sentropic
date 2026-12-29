@@ -20,7 +20,7 @@ import type { LifecycleService } from '../server/lifecycle.js';
 import { combineSharingPolicy, resolveSharingPolicy, type SharingPolicyPort } from '../server/ports.js';
 import type { PublicationBlobStore, PublicationService } from '../server/publication.js';
 import { CONTENT_GRANT_TTL_SECONDS, type GrantSigner, type TicketService } from './grants.js';
-import { contentHeaders, grantCookie, parseGrantCookie, type ContentMode } from './headers.js';
+import { contentHeaders, grantCookie, isPageType, parseGrantCookie, type ContentMode } from './headers.js';
 import { isServiceWorkerPath, parseContentHost, resolveContentPath } from './routing.js';
 import {
   parseCanonicalInstant, parsePinCutoverMarker, parseVersionedReferenceDocument, pinnedRefFor, referenceFromDocument,
@@ -59,14 +59,25 @@ export interface ContentResponse {
   stream?: AsyncIterable<Uint8Array> & { cancel?(): Promise<void> };
 }
 
-/** One file described without opening it: the answer `handle` would give, plus its key, size and range. */
+/**
+ * One file described without opening it: the answer `handle` would give, plus its key, size and range.
+ * An HTML page is described as the proxy sends it: whole whatever the range, without `Accept-Ranges`,
+ * and without `Content-Length`, since the inserted scripts change it (`size` is the stored length).
+ */
 export interface ContentDescription extends ContentResponse {
   key?: string;
   size?: number;
   mimeType?: string;
   digest?: string;
+  /** The pinned version `handle` reads; sign it with the key. Absent on a file without a verified version. */
+  versionId?: string;
   /** Signed range form `bytes=a-b`, present only on a 206 description. */
   range?: string;
+  /**
+   * This request cannot be described: ask `handle`, whose answer may differ. The status is then a
+   * closed default, never a decision. Absent, a refusal is the one `handle` would give.
+   */
+  useHandle?: true;
 }
 
 export interface ContentHandlerDeps {
@@ -149,6 +160,10 @@ function jsonResponse(status: number, body: unknown, extra: Record<string, strin
 
 function fail(status: number): ContentResponse {
   return jsonResponse(status, errorBody(status));
+}
+
+function askHandle(status: number): ContentDescription {
+  return { ...fail(status), useHandle: true };
 }
 
 /** Create the content handler over injected host ports (no server). */
@@ -586,9 +601,9 @@ export function createContentHandler(deps: ContentHandlerDeps) {
 
   /**
    * The resolution of `serveFile` without opening anything: same ACL, manifest, verified
-   * reference and range checks, so the headers are those `handle` would send. A legacy
-   * manifest without a size cannot be described this way and refuses as missing; `handle`
-   * still serves it by reading.
+   * reference and range checks, so the headers are those `handle` would send (a page: see
+   * `ContentDescription`). A manifest entry without a usable size or digest cannot be
+   * described: `useHandle` says so.
    */
   async function describeFile(
     artifactId: string,
@@ -621,13 +636,20 @@ export function createContentHandler(deps: ContentHandlerDeps) {
         deps.metrics.emit({ name: 'content_range_requests', labels: { result } });
       }
     };
-    const describeSize = (size: number): ContentDescription => {
-      const plan = rangePlan({ size, rangeHeader, emitRange,
-        headersFor: (length) => contentHeaders({ mimeType, size: length,
-          assetCacheSeconds: deps.assetCacheSeconds, mode, scriptHashes }) });
-      if (plan.status === 416) return { ...plan.response, key, size, mimeType, digest: hex };
+    if (!/^[0-9a-f]{64}$/.test(hex)) return askHandle(404);
+    const describeSize = (size: number, versionId?: string): ContentDescription => {
+      const file = { key, size, mimeType, digest: hex, ...(versionId === undefined ? {} : { versionId }) };
+      const headersFor = (length: number): Record<string, string> => contentHeaders({ mimeType, size: length,
+        assetCacheSeconds: deps.assetCacheSeconds, mode, scriptHashes });
+      if (isPageType(mimeType)) {
+        emitRange('ignored');
+        const { 'content-length': _length, ...headers } = headersFor(size);
+        return { status: 200, headers, ...file };
+      }
+      const plan = rangePlan({ size, rangeHeader, emitRange, headersFor });
+      if (plan.status === 416) return { ...plan.response, ...file };
       if (plan.range) emitRange('206');
-      return { status: plan.status, headers: plan.headers, key, size, mimeType, digest: hex,
+      return { status: plan.status, headers: plan.headers, ...file,
         ...(plan.range ? { range: `bytes=${plan.range.start}-${plan.range.endInclusive}` } : {}) };
     };
     if (deps.versions !== undefined) {
@@ -653,12 +675,13 @@ export function createContentHandler(deps: ContentHandlerDeps) {
       }
       if (ref === undefined) return fail(404);
       if (typeof file.size === 'number' && file.size !== ref.byteLength) return fail(404);
-      return describeSize(ref.byteLength);
+      return describeSize(ref.byteLength, ref.versionId);
     }
-    return typeof file.size === 'number' ? describeSize(file.size) : fail(404);
+    return typeof file.size === 'number' && Number.isSafeInteger(file.size) && file.size >= 0
+      ? describeSize(file.size) : askHandle(404);
   }
 
-  /** The checks of `handle` for one file, without opening it. A ticket is never redeemed here. */
+  /** The checks of `handle` for one file, without opening it. A ticket is never redeemed here: `useHandle`. */
   async function describeRequest(request: ContentRequest): Promise<ContentDescription> {
     if (request.method !== 'GET' && request.method !== 'HEAD') return fail(404);
     if (isServiceWorkerRequest(request)) return fail(404);
@@ -679,7 +702,7 @@ export function createContentHandler(deps: ContentHandlerDeps) {
     } else {
       return fail(404);
     }
-    if (request.ticket !== undefined) return fail(401);
+    if (request.ticket !== undefined) return askHandle(401);
     const token = parseGrantCookie(request.cookie);
     if (token === undefined) return fail(401);
     let claims;

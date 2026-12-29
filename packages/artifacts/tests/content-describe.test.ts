@@ -6,6 +6,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { createContentHandler, type ContentHandlerDeps } from '../src/content/handler.js';
 import { createHmacGrantSigner } from '../src/content/grants.js';
 import { grantCookie } from '../src/content/headers.js';
+import { proxyAnswerHeaders } from '../src/content/proxy-answer.js';
 import type { AclStore } from '../src/server/access.js';
 import type { LifecycleService } from '../src/server/lifecycle.js';
 
@@ -26,7 +27,13 @@ const manifest = JSON.stringify({ files: files.map(([path, hex, bytes, mimeType]
   path, digest: `sha256:${hex.repeat(64)}`, size: bytes.length, mimeType })) });
 const bytesFor = (key: string) => files.find(([, hex]) => key.endsWith(hex.repeat(64)))?.[2];
 
-function setup() {
+/** What the proxy sends for a page: whole, so no range offer, and no stored length once the scripts are in it. */
+function asPage(headers: Record<string, string>) {
+  const { 'content-length': _length, 'accept-ranges': _ranges, ...rest } = headers;
+  return rest;
+}
+
+function setup(served = manifest) {
   const signer = createHmacGrantSigner({ secret: SECRET });
   const reads = { getBlob: 0, getBlobRange: 0, openBlobBody: 0 };
   const redeem = vi.fn(async () => { throw Error('unused'); });
@@ -34,8 +41,8 @@ function setup() {
     acls: { getArtifactAcl: async () => ({ ownerId: 'reader', storageScopeId: 'scope', grants: [] }) } as unknown as AclStore,
     lifecycle: { stateOf: async () => 'active', canRead: () => true } as unknown as LifecycleService,
     publication: {
-      getCurrent: async (id: string) => id === ARTIFACT ? { releaseId: RELEASE, manifest } : undefined,
-      getRelease: async (id: string) => id === RELEASE ? { releaseId: RELEASE, artifactId: ARTIFACT, manifest } : undefined,
+      getCurrent: async (id: string) => id === ARTIFACT ? { releaseId: RELEASE, manifest: served } : undefined,
+      getRelease: async (id: string) => id === RELEASE ? { releaseId: RELEASE, artifactId: ARTIFACT, manifest: served } : undefined,
     },
     blobs: {
       getBlob: vi.fn(async (key: string) => { reads.getBlob += 1; return bytesFor(key); }),
@@ -65,9 +72,23 @@ describe('content describe', () => {
       expect(described.mimeType).toBe(mimeType);
       expect(described.range).toBeUndefined();
       const handled = await handler.handle(req('/' + path));
-      expect(described.headers).toEqual(handled.headers);
+      expect(described.headers).toEqual(mimeType === 'text/html' ? asPage(handled.headers) : handled.headers);
       expect(handled.bytes).toEqual(bytes);
     });
+
+  it('describes a page whole whatever the range, for GET and HEAD, as the proxy sends it', async () => {
+    const { handler, req } = setup();
+    for (const method of ['GET', 'HEAD']) for (const range of ['bytes=0-3', 'bytes=999999-999999', 'bytes=-5']) {
+      const described = await handler.describe({ ...req('/index.html', { range }), method });
+      expect(described.status).toBe(200);
+      expect(described.range).toBeUndefined();
+      expect(described.size).toBe(files[0][2].length);
+      for (const name of ['accept-ranges', 'content-range', 'content-length']) expect(described.headers[name]).toBeUndefined();
+      const yes = proxyAnswerHeaders({ headers: described.headers, range: described.range, account: 'a'.repeat(64),
+        object: '/bucket/page?X-Amz-Signature=00', csp: 'sandbox', find: '<head>', replace: '<head><script></script>' });
+      expect(yes['X-Object-Range']).toBeUndefined();
+    }
+  });
 
   it('gives the signed range form on a range, and the 416 headers of handle', async () => {
     const { handler, req, reads } = setup();
@@ -104,17 +125,32 @@ describe('content describe', () => {
     const missing = await handler.describe(req('/missing.js'));
     expect(missing.status).toBe(404);
     expect(missing.key).toBeUndefined();
+    expect(missing.useHandle).toBeUndefined();
     expect(missing.headers).toEqual((await handler.handle(req('/missing.js'))).headers);
-    expect((await handler.describe({ ...req('/app.js'), cookie: undefined })).status).toBe(401);
+    const anonymous = await handler.describe({ ...req('/app.js'), cookie: undefined });
+    expect([anonymous.status, anonymous.useHandle]).toEqual([401, undefined]);
     expect(reads).toEqual({ getBlob: 0, getBlobRange: 0, openBlobBody: 0 });
   });
 
   it('never redeems a ticket', async () => {
     const { handler, req, reads, redeem } = setup();
     const described = await handler.describe({ ...req('/app.js'), cookie: undefined, ticket: 'one-use', actorId: 'reader' });
-    expect(described.status).toBe(401);
+    expect([described.status, described.useHandle]).toEqual([401, true]);
     expect(redeem).not.toHaveBeenCalled();
     expect(reads.getBlob).toBe(0);
+  });
+
+  it('sends the caller to handle for a manifest entry it cannot describe, which handle still answers', async () => {
+    const [path, hex, bytes, mimeType] = files[1];
+    for (const patch of [{ size: undefined }, { size: -1 }, { size: 1.5 }, { digest: 'sha256:' + hex.repeat(63) }]) {
+      const { handler, req, reads } = setup(JSON.stringify({ files: [{ path, digest: `sha256:${hex.repeat(64)}`, size: bytes.length, mimeType, ...patch }] }));
+      for (const method of ['GET', 'HEAD']) {
+        const described = await handler.describe({ ...req('/app.js'), method });
+        expect([described.status, described.useHandle, described.key]).toEqual([404, true, undefined]);
+      }
+      expect(reads.getBlob).toBe(0);
+      if ('size' in patch && patch.size === undefined) expect((await handler.handle(req('/app.js'))).bytes).toEqual(bytes);
+    }
   });
 
   it('describes a pinned file without opening its version stream or stat', async () => {
@@ -143,10 +179,11 @@ describe('content describe', () => {
     const described = await handler.describe(request);
     expect(openVersionStream).not.toHaveBeenCalled();
     expect(statVersion).not.toHaveBeenCalled();
+    expect(described.versionId).toBe('v1');
     expect(described.status).toBe(200);
     expect(described.key).toBe(`artifacts/scope/blobs/sha256/${'a'.repeat(64)}`);
     expect(described.size).toBe(bytes.length);
-    expect(described.headers).toEqual((await handler.handle(request)).headers);
+    expect(described.headers).toEqual(asPage((await handler.handle(request)).headers));
   });
 
   it('a HEAD refusal carries no body', async () => {
@@ -192,10 +229,11 @@ describe('content describe', () => {
     expect(openBlobBody).not.toHaveBeenCalled();
     expect(openVersionStream).not.toHaveBeenCalled();
     expect(described.status).toBe(200);
+    expect(described.versionId).toBeUndefined();
     expect(described.key).toBe(`artifacts/scope/blobs/sha256/${'a'.repeat(64)}`);
     expect(described.digest).toBe('a'.repeat(64));
     expect(described.size).toBe(bytes.length);
-    expect(described.headers).toEqual((await handler.handle(request)).headers);
+    expect(described.headers).toEqual(asPage((await handler.handle(request)).headers));
     expect(openBlobBody).toHaveBeenCalledTimes(1);
   });
 });

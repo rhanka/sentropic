@@ -13,7 +13,7 @@ import { readerLinkScript } from '../../server/reader-links.ts';
 import { readerHeaderScript } from '../../server/reader-header-script.ts';
 import { readerAgentTag } from '../../server/reader-agent-payload.ts';
 import { createRawRouter, errorFor } from '../../server/router.ts';
-import { createPagesReader } from '../../server/v1/reader.ts';
+import { createPagesReader, type PagesReaderOptions } from '../../server/v1/reader.ts';
 import { principalOf } from '../../server/v1/sharing.ts';
 
 export const KiB = 1024;
@@ -126,18 +126,19 @@ export function countingS3(files: StoredFile[]) {
 }
 
 /** The real raw router and v1 reader over a counted S3, with fake rights a test can withdraw. */
-export function rawFixture(files: StoredFile[], { commentsEnabled = true, sourceMs, blobs, downloads }:
+export function rawFixture(files: StoredFile[], { commentsEnabled = true, sourceMs, blobs, downloads, publicPage }:
   { commentsEnabled?: boolean; sourceMs?: number; blobs?: ReturnType<typeof createS3BlobStore>;
-    downloads?: { max?: number; perAccount?: number; queue?: number; waitMs?: number; heldBytes?: number } } = {}) {
+    downloads?: { max?: number; perAccount?: number; queue?: number; waitMs?: number; heldBytes?: number };
+    publicPage?: PagesReaderOptions['publicPage'] } = {}) {
   const s3 = countingS3(files);
   const principal = principalOf(viewer);
   const consented = new Set([principal, principalOf(other)]);
   const queries: string[] = [];
   const reports: FilesReport[] = [];
   let wholeReads = 0;
-  const manifest = JSON.stringify({ files: files.map(({ path, mimeType, bytes }) =>
+  const manifestOf = (listed: StoredFile[]) => JSON.stringify({ files: listed.map(({ path, mimeType, bytes }) =>
     ({ path, mimeType, digest: sha256(bytes), size: bytes.length })) });
-  const release = { artifactId, releaseId, manifest, createdAt: '2026-12-01T00:00:00.000Z' };
+  const release = { artifactId, releaseId, manifest: manifestOf(files), createdAt: '2026-12-01T00:00:00.000Z' };
   let current = release;
   const acl: ArtifactAcl = { ownerId: 'owner', storageScopeId: scope, isPublic: false, withdrawn: false,
     accessMode: 'restricted', grants: [viewer, other].map((actor) => ({ principalId: principalOf(actor), grant: 'read' })) };
@@ -154,7 +155,8 @@ export function rawFixture(files: StoredFile[], { commentsEnabled = true, source
       revoked_at: null, revoked_by: null }], rowCount: 1 };
   } };
   const reader = createPagesReader({
-    report: (event: FilesReport) => { reports.push(event); }, downloads, pool, storageScopeId: scope, approved: async () => true, policyRevision: async () => 'test-policy', profileDigest: 'test-profile',
+    report: (event: FilesReport) => { reports.push(event); }, downloads, publicPage, pool, storageScopeId: scope,
+    approved: async () => true, policyRevision: async () => 'test-policy', profileDigest: 'test-profile',
     content: {
       acls: { getArtifactAcl: async () => acl },
       publication: {
@@ -174,21 +176,24 @@ export function rawFixture(files: StoredFile[], { commentsEnabled = true, source
   const cookieOf = (actor: SiteActor) =>
     `__Host-artifacts_grant=${createHmacGrantSigner({ secret }).issue({ subjectId: principalOf(actor), artifactId, releaseId })}`;
   const cookie = cookieOf(viewer);
-  const route = (req: IncomingMessage, path: string, door = false) =>
-    router({ req, target: path, path, origin, ...(door && { signGet }) }, artifactId).catch(errorFor);
+  const route = (req: IncomingMessage, path: string, id = artifactId, signer?: typeof signGet) =>
+    router({ req, target: path, path, origin: origin.replace(artifactId, id), signGet: signer }, id).catch(errorFor);
   return {
     ...s3, reader, route, cookie, queries, reports, wholeReads: () => wholeReads, withdraw: () => consented.delete(principal),
     restore: () => consented.add(principal),
     unshare: () => { acl.grants = []; }, takeDown: () => { state.artifact = 'withdrawn'; },
-    republish: (id = 'd0000000-0000-4000-8000-000000000002') => { current = { ...release, releaseId: id }; },
-    /** `door`: through the door of nginx, which signs. */
+    republish: (id = 'd0000000-0000-4000-8000-000000000002', listed = files) => {
+      current = { ...release, releaseId: id, manifest: manifestOf(listed) };
+    },
+    current: () => current.releaseId,
+    /** `door`: through the files socket, which can sign. */
     get(path: string, { method = 'GET', range, socket = new Socket(), as, door }:
       { method?: string; range?: string; socket?: Socket; as?: SiteActor; door?: boolean } = {}) {
       const req = new IncomingMessage(socket);
       req.method = method;
       req.headers = { cookie: as ? cookieOf(as) : cookie, ...(range && { range }) };
       req.headersDistinct = { 'sec-fetch-dest': ['iframe'] };
-      return route(req, path, door);
+      return route(req, path, artifactId, door ? signGet : undefined);
     },
   };
 }

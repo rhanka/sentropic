@@ -11,10 +11,10 @@ const KEY = `artifacts/scope-a/blobs/sha256/${'a'.repeat(64)}`;
 // The path and query shape of the first nginx map, copied from nginx.conf.
 const CONTRACT_OBJECT = /^\/[A-Za-z0-9._/-]+\?[A-Za-z0-9._~%&=+-]+$/;
 
-function signer(storeHost = 's3.example.test') {
+function signer(storeHost = 's3.example.test', endpoint = 'https://s3.example.test') {
   const client = new S3Client({
     region: 'us-east-1',
-    endpoint: 'https://s3.example.test',
+    endpoint,
     forcePathStyle: true,
     credentials: { accessKeyId: 'AKTEST', secretAccessKey: 'test-secret' },
   });
@@ -37,6 +37,14 @@ describe('signGet', () => {
     expect(new URLSearchParams(object.split('?')[1]).get('X-Amz-SignedHeaders')).toContain('range');
   });
 
+  it('signs the pinned version, still inside the nginx pattern, and refuses one that pins nothing', async () => {
+    const object = await signer().signGet({ key: KEY, versionId: "3/L4kqtJl+a'(b)", range: 'bytes=2-5' });
+    expect(object).toMatch(CONTRACT_OBJECT);
+    expect(new URLSearchParams(object.split('?')[1]).get('versionId')).toBe("3/L4kqtJl+a'(b)");
+    expect(await signer().signGet({ key: KEY })).not.toContain('versionId');
+    for (const versionId of ['', 'null', 'a b']) await expect(signer().signGet({ key: KEY, versionId })).rejects.toThrow();
+  });
+
   it('refuses keys outside the contract alphabet', async () => {
     const bad = [
       ` ${KEY}`, `${KEY} `, KEY.replace('scope-a', 'scope a'), `/${KEY}`, KEY.replace('artifacts/', 'other/'),
@@ -55,6 +63,11 @@ describe('signGet', () => {
 
   it('refuses when the signed URL host is not the store host', async () => {
     await expect(signer('other.example.test').signGet({ key: KEY })).rejects.toThrow();
+  });
+
+  it('keeps the port of the store in the host it compares, as nginx sends it', async () => {
+    await expect(signer('minio:9000', 'https://minio:9000').signGet({ key: KEY })).resolves.toMatch(CONTRACT_OBJECT);
+    await expect(signer('minio', 'https://minio:9000').signGet({ key: KEY })).rejects.toThrow();
   });
 
   it('refused signing leaks no address or credential in the error', async () => {
