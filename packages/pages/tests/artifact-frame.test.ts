@@ -543,8 +543,11 @@ async function openCommentsProbe(t: TestContext, options: {
             else post.call(this,data);
           };
           const idle = requestIdleCallback;
+          let released = false;
           window.requestIdleCallback = (...args) => {
-            window.measurePage = () => idle(...args);
+            // A survey yields between slices: once released, every slice must run.
+            if (released) return idle(...args);
+            window.measurePage = () => { released = true; idle(...args); };
             return 0;
           };
           ${script.body}
