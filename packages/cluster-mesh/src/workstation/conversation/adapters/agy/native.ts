@@ -12,7 +12,7 @@ import { fileKey, identifyFile } from '../../transcript-file.js';
 import { recordAdapter } from '../gemini/record-adapter.js';
 import { digest } from '../gemini/record-input.js';
 import type { RecordOwner } from '../gemini/record-owner.js';
-import { foreground, gone, held, procText, shared } from '../muse/proc.js';
+import { foreground, gone, held, holders, procText, shared } from '../muse/proc.js';
 import { projectAgy } from './records.js';
 
 const VERSION = '1.6.4';
@@ -91,7 +91,7 @@ export async function discover(root: Root, signal: AbortSignal, ports: typeof de
     const { nativeId } = conversation;
     const version = ports.programs[await programDigest(join(proc, String(pid), 'exe'), signal)];
     if (version !== VERSION) return { state: 'unsupported' };
-    if (await shared(proc, [pid], root.uid, conversation, isAgy, signal) ||
+    if (shared(await holders(proc, root.uid, isAgy, signal), [pid], conversation) ||
         !await isMain(folder, nativeId, cwd)) return { state: 'refused' };
     if (JSON.stringify(await inspect(folder)) !== JSON.stringify(first)) return { state: 'changed' };
     const path = transcript(folder, nativeId);

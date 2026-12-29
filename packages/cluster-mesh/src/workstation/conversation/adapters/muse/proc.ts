@@ -14,6 +14,8 @@ const MAX_TEXT = 128 * 1024;
 
 export type Proc = { pid: number; parent: number; start: string; group: string; tty: string; foreground: string };
 export type Held = { file: FileIdentity; nativeId: string };
+/** What a process has open, and its command in small letters. */
+export type Holder = { pid: number; paths: string[]; argv: string[] };
 
 export const gone = (error: unknown) => ['ENOENT', 'ESRCH'].includes((error as NodeJS.ErrnoException).code ?? '');
 
@@ -129,14 +131,13 @@ export async function held(proc: string, pid: number, uid: number, idOf: (path: 
   return [...files.values()];
 }
 
-/** Another process of the same tool holds this file, or was started for this conversation. */
-export async function shared(proc: string, own: readonly number[], uid: number, conversation: Held,
-  matches: (name: string) => boolean, signal: AbortSignal): Promise<boolean> {
+/** Every process of this tool and user. It reads the whole process table: ask for it once per probe. */
+export async function holders(proc: string, uid: number, matches: (name: string) => boolean, signal: AbortSignal): Promise<Holder[]> {
   const pids = (await readdir(proc)).filter(name => /^\d+$/.test(name)).map(Number);
   if (pids.length > MAX_SCAN) throw new Error('process limit');
+  const found: Holder[] = [];
   for (const pid of pids) {
     signal.throwIfAborted();
-    if (own.includes(pid)) continue;
     const dir = join(proc, String(pid));
     if ((await unlessGone(stat(dir)))?.uid !== uid) continue;
     const executable = await readlink(join(dir, 'exe')).catch(error => {
@@ -146,8 +147,13 @@ export async function shared(proc: string, own: readonly number[], uid: number, 
     if (!matches(basename(executable.replace(/ \(deleted\)$/, '')))) continue;
     const open = await unlessGone(links(proc, pid, signal)) ?? [];
     const argv = await unlessGone(argvOf(proc, pid, signal)) ?? [];
-    if (open.some(({ path }) => path === conversation.file.path) ||
-        argv.some(arg => arg.toLowerCase().includes(conversation.nativeId))) return true;
+    found.push({ pid, paths: open.map(({ path }) => path), argv: argv.map(arg => arg.toLowerCase()) });
   }
-  return false;
+  return found;
+}
+
+/** Another process of the same tool holds this file, or was started for this conversation. */
+export function shared(all: readonly Holder[], own: readonly number[], { file, nativeId }: Held): boolean {
+  return all.some(({ pid, paths, argv }) => !own.includes(pid) &&
+    (paths.includes(file.path) || argv.some(arg => arg.includes(nativeId))));
 }

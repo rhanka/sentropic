@@ -25,6 +25,7 @@ let writer: string;
 let failure: Discovery | undefined;
 let duringRead: (() => Promise<void>) | undefined;
 let signal: AbortController;
+let searches: number;
 
 beforeEach(async () => {
   dir = await realpath(await mkdtemp(join(tmpdir(), 'muse-native-test-')));
@@ -34,11 +35,13 @@ beforeEach(async () => {
   failure = undefined;
   duringRead = undefined;
   signal = new AbortController();
+  searches = 0;
 });
 afterEach(async () => { await rm(dir, { recursive: true, force: true }); });
 
 const adapter = createMuseNativeAdapter({
-  discover: async () => {
+  discover: async (_root, _signal, others) => {
+    if (others !== null) searches++;
     if (failure) return failure;
     const file = await identifyFile(path);
     if (!file) return { state: 'absent' };
@@ -79,6 +82,16 @@ describe('Muse native capture', () => {
   it('says that its one conversation is alone', async () => {
     await writeFile(path, meta());
     expect(await adapter.probe(root, null, signal.signal)).toMatchObject({ state: 'bound', binding: { nativeId }, alone: true });
+  });
+
+  it('looks for a second holder once for a probe and once for a read', async () => {
+    await writeFile(path, meta() + run('started', { prompt: 'Question' }));
+    const source = await open();
+    // One for the probe, one for the probe of open().
+    expect(searches).toBe(2);
+    await source.summary();
+    expect(searches).toBe(3);
+    await source.close();
   });
 
   it('refuses a sub-agent, another version and an unproven owner', async () => {

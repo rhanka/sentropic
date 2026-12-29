@@ -5,13 +5,13 @@ import { homedir } from 'node:os';
 import { join, relative } from 'node:path';
 import type { Probe, Root } from '../contract.js';
 import type { FileIdentity } from '../../transcript-file.js';
-import { argvOf, children, foreground, gone, held, procText, shared } from './proc.js';
+import { argvOf, children, foreground, gone, held, holders, procText, shared, type Holder } from './proc.js';
 
 const UUID = '[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}';
 const LOG = new RegExp(`^\\d{4}/\\d{2}/\\d{2}/(${UUID})/session\\.jsonl$`);
 // The installed program carries its version in its name.
 const PROGRAM = /^muse-bin-(\d[\w.-]*)$/;
-const isMuse = (name: string) => PROGRAM.test(name);
+export const isMuse = (name: string) => PROGRAM.test(name);
 
 export type Owner = {
   pid: number; start: string; boot: string; cwd: string; executable: string; version: string;
@@ -19,6 +19,9 @@ export type Owner = {
   writer: string; nativeId: string; file: FileIdentity;
 };
 export type Discovery = { state: 'found'; owner: Owner } | Exclude<Probe, { state: 'bound' }>;
+
+/** The Muse processes among which a second holder is looked for. */
+export type Others = (signal: AbortSignal) => Promise<readonly Holder[]>;
 
 export const sessionsFolder = () =>
   join(process.env.XDG_DATA_HOME?.trim() || join(homedir(), '.local', 'share'), 'muse', 'sessions');
@@ -65,8 +68,12 @@ async function inspect(root: Root, signal: AbortSignal, proc: string, folder: st
   return { state: 'found', owner, own } as const;
 }
 
-/** The one conversation log that the Muse of this terminal holds open for writing. */
-export async function discover(root: Root, signal: AbortSignal, proc = '/proc', sessions = sessionsFolder()): Promise<Discovery> {
+/**
+ * The one conversation log that the Muse of this terminal holds open for writing. The process, its files and
+ * its start are read each time. `others`: null when this probe has already looked for a second holder.
+ */
+export async function discover(root: Root, signal: AbortSignal, others?: Others | null, proc = '/proc',
+  sessions = sessionsFolder()): Promise<Discovery> {
   if (process.platform !== 'linux') return { state: 'unsupported' };
   if (!Number.isSafeInteger(root.pid) || root.pid <= 1 || root.uid !== process.getuid?.()) return { state: 'refused' };
   try {
@@ -74,7 +81,8 @@ export async function discover(root: Root, signal: AbortSignal, proc = '/proc', 
     if (!folder) return { state: 'absent' };
     const first = await inspect(root, signal, proc, folder);
     if (first.state !== 'found') return first;
-    if (await shared(proc, first.own, root.uid, first.owner, isMuse, signal)) return { state: 'refused' };
+    const all = others === null ? [] : await (others ? others(signal) : holders(proc, root.uid, isMuse, signal));
+    if (shared(all, first.own, first.owner)) return { state: 'refused' };
     const second = await inspect(root, signal, proc, folder);
     return JSON.stringify(first) === JSON.stringify(second) ? { state: 'found', owner: first.owner } : { state: 'changed' };
   } catch (error) {

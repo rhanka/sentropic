@@ -4,8 +4,9 @@ import { chmod, link, mkdir, mkdtemp, realpath, rename, rm, symlink, writeFile }
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { children, foreground, held, shared } from '../../../src/workstation/conversation/adapters/muse/proc.js';
-import { discover } from '../../../src/workstation/conversation/adapters/muse/process.js';
+import { children, foreground, held, holders, shared } from '../../../src/workstation/conversation/adapters/muse/proc.js';
+import { discover, type Others } from '../../../src/workstation/conversation/adapters/muse/process.js';
+import { sharedReading } from '../../../src/workstation/conversation/adapters/shared-reading.js';
 
 const nativeId = '11111111-2222-3333-4444-555555555555';
 const otherId = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
@@ -93,7 +94,7 @@ describe('Held conversation files', () => {
   it('sees another process that holds the file or was started for the conversation', async () => {
     const path = await log(104, 6, nativeId);
     const [conversation] = await held(proc, 104, root.uid, idOf, signal);
-    const isShared = () => shared(proc, [102, 104], root.uid, conversation, isMuse, signal);
+    const isShared = async () => shared(await holders(proc, root.uid, isMuse, signal), [102, 104], conversation!);
     expect(await isShared()).toBe(false);
     await symlink(path, join(proc, '103/fd/9'));
     expect(await isShared()).toBe(true);
@@ -104,7 +105,7 @@ describe('Held conversation files', () => {
 });
 
 describe('Muse conversation of a terminal', () => {
-  const find = (request = root) => discover(request, signal, proc, join(dir, 'sessions'));
+  const find = (request = root, others?: Others | null) => discover(request, signal, others, proc, join(dir, 'sessions'));
 
   it('selects the log of the private server, not the one of a background Muse', async () => {
     const path = await log(104, 6, nativeId);
@@ -123,6 +124,26 @@ describe('Muse conversation of a terminal', () => {
     await add(105, 102, muse, { argv: [muse, 'serve'] });
     await starts(102, 102, '105');
     expect(await find()).toEqual({ state: 'ambiguous' });
+  });
+
+  it('reads its own process each time, and the others only as it was asked', async () => {
+    const path = await log(104, 6, nativeId);
+    let readings = 0;
+    let time = 0;
+    const table = sharedReading(end => { readings++; return holders(proc, root.uid, isMuse, end); }, () => time);
+    expect(await find(root, table)).toMatchObject({ state: 'found' });
+    await symlink(path, join(proc, '103/fd/6'));
+    expect(await find(root, table)).toMatchObject({ state: 'found' });
+    expect(readings).toBe(1);
+    expect(await find(root, null)).toMatchObject({ state: 'found' });
+    expect(await find()).toEqual({ state: 'refused' });
+    time = 2000;
+    expect(await find(root, table)).toEqual({ state: 'refused' });
+    expect(readings).toBe(2);
+    await rm(join(proc, '104/fd/6'));
+    expect(await find(root, table)).toEqual({ state: 'absent' });
+    expect(await find({ ...root, start: '1' }, table)).toEqual({ state: 'changed' });
+    expect(readings).toBe(2);
   });
 
   it('never selects a background Muse or a file outside the folder', async () => {

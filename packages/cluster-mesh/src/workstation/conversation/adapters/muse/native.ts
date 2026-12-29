@@ -37,7 +37,7 @@ export function createMuseNativeAdapter(ports: Ports = defaults): Adapter {
   });
 
   async function verify(root: Root, owner: Owner, signal: AbortSignal) {
-    const current = await ports.discover(root, signal);
+    const current = await ports.discover(root, signal, null);
     signal.throwIfAborted();
     return current.state === 'found' && JSON.stringify(current.owner) === JSON.stringify(owner);
   }
