@@ -1,15 +1,4 @@
-import { registerHooks } from 'node:module';
-
-// Resolve the source tree's emitted .js specifiers to TypeScript where needed.
-registerHooks({
-  resolve(specifier, context, next) {
-    try { return next(specifier, context); }
-    catch (error) {
-      if (error.code !== 'ERR_MODULE_NOT_FOUND' || !specifier.endsWith('.js')) throw error;
-      return next(specifier.slice(0, -3) + '.ts', context);
-    }
-  }
-});
+import './pages-follow-sources.mjs';
 
 const [mode] = process.argv.slice(2);
 const { runFollow } = await import('../../../src/workstation/pages-follow/follow.ts');

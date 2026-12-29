@@ -1,16 +1,5 @@
-import { registerHooks } from 'node:module';
 import { generateKeyPairSync } from 'node:crypto';
-
-// Resolve the source tree's emitted .js specifiers to TypeScript where needed.
-registerHooks({
-  resolve(specifier, context, next) {
-    try { return next(specifier, context); }
-    catch (error) {
-      if (error.code !== 'ERR_MODULE_NOT_FOUND' || !specifier.endsWith('.js')) throw error;
-      return next(specifier.slice(0, -3) + '.ts', context);
-    }
-  }
-});
+import './pages-follow-sources.mjs';
 
 const [mode, origin, ...rest] = process.argv.slice(2);
 const ARTIFACT = '0f9b6c1e-2d3a-4b5c-8d6e-7f8091a2b3c4';

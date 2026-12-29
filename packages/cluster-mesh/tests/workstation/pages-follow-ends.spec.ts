@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
-import { childNodeArgs, startPagesFollowServer, type FollowTestServer } from './fixtures/pages-follow-tls.js';
+import { startPagesFollowServer, type FollowTestServer } from './fixtures/pages-follow-tls.js';
 
 // Each case runs the real loop in a child process: it must end by itself,
 // with no handle left open, or the parent has to kill it (and the test fails).
@@ -15,7 +15,7 @@ let scratch = '';
 async function childExit(mode: string, sendSignal?: NodeJS.Signals, server?: FollowTestServer) {
   scratch = mkdtempSync(join(tmpdir(), 'pages-follow-ends-'));
   const fixture = fileURLToPath(new URL('./fixtures/pages-follow-child.mjs', import.meta.url));
-  const child = spawn(process.execPath, [...childNodeArgs(), fixture, mode, ...(server ? [server.origin] : [])], {
+  const child = spawn(process.execPath, [fixture, mode, ...(server ? [server.origin] : [])], {
     env: { HOME: scratch, PATH: process.env.PATH, ...(server ? { NODE_EXTRA_CA_CERTS: server.certPath } : {}) },
     stdio: ['ignore', 'pipe', 'pipe']
   });

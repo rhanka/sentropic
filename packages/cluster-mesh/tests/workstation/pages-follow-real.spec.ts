@@ -10,7 +10,7 @@ import { identityKeyPaths } from '../../src/workstation/local/h2a/runtime/identi
 import { inboxDir } from '../../src/workstation/local/h2a/runtime/local-files/paths.js';
 import { createLocalStore } from '../../src/workstation/local/h2a/runtime/local-files/store.js';
 import { FOLLOW_END_MESSAGES } from '../../src/workstation/pages-follow/command.js';
-import { childNodeArgs, startPagesFollowServer, type FollowTestServer } from './fixtures/pages-follow-tls.js';
+import { startPagesFollowServer, type FollowTestServer } from './fixtures/pages-follow-tls.js';
 
 // The real question, without injection: a child process (so Node reads
 // NODE_EXTRA_CA_CERTS at startup) asks a local HTTPS server with an invented
@@ -23,7 +23,7 @@ let server: FollowTestServer | undefined;
 async function runChild(args: readonly string[]) {
   const fixture = fileURLToPath(new URL('./fixtures/pages-follow-real-child.mjs', import.meta.url));
   const startedAt = Date.now();
-  const child: ChildProcess = spawn(process.execPath, [...childNodeArgs(), fixture, ...args], {
+  const child: ChildProcess = spawn(process.execPath, [fixture, ...args], {
     env: { HOME: '/nonexistent', PATH: process.env.PATH, NODE_EXTRA_CA_CERTS: server!.certPath },
     stdio: ['ignore', 'pipe', 'pipe']
   });
