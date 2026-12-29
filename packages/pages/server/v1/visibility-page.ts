@@ -2,6 +2,7 @@ import { pageIdPattern } from '../../shell/svelte/host.ts';
 import type { SiteActor } from '../ports.ts';
 import { RequestError } from '../request-error.ts';
 import { failurePage, formPage, plainLine, quotedTitle, readOnlyPage, type Say, sayFor, signedInAs } from './form-page.ts';
+import { plainScreen, type PlainAction } from './plain-screens.ts';
 import { defaultProtection, type NextSuspension, type Refusal } from './public-checks.ts';
 import { AccountRefused, CheckRefused, type PublicPages, type Visibility, windowState } from './public-pages.ts';
 import type { Reason, ReasonCode } from './public-rules.ts';
@@ -90,20 +91,14 @@ function refusal(say: Say, code: string, actor: SiteActor, maxOpenPages: number)
   }
 }
 
+const decisionTarget = (to: Decision, releaseId: string) => `?${new URLSearchParams({ to, version: releaseId })}`;
+const cancel: PlainAction = { code: 'cancel', href: '?to=private' };
+
 /** For an administrator: blocks or unblocks the account that owns the page. */
-async function accountPage(say: Say, pages: PublicPages, artifactId: string, actor: SiteActor) {
+async function accountPage(language: string | undefined, pages: PublicPages, artifactId: string, actor: SiteActor) {
   const { title, blocked } = await pages.lookAtOwner(artifactId, actor);
-  const text = paragraphs(quotedTitle(say, title, artifactId), say(
-    'Un compte bloqué ne peut plus publier ni ouvrir de page privée. Ses pages ouvertes à tous se ferment aussitôt. Une nouvelle connexion ne le débloque pas.',
-    'A blocked account can no longer publish or open private pages. Its pages open to everyone close at once. Signing in again does not unblock it.'));
-  return blocked
-    ? formPage(say, say('Le propriétaire de cette page est bloqué', 'The owner of this page is blocked'),
-      paragraphs(quotedTitle(say, title, artifactId), say('Ses pages ouvertes à tous sont fermées.', 'Their public pages are closed.')) +
-      button('unblock', say('Débloquer le compte', 'Unblock the account')) +
-      paragraphs(say('Ce compte pourra de nouveau publier. Le propriétaire pourra rouvrir ses pages une par une.',
-        'This account will be able to publish again. The owner can reopen their pages one by one.')))
-    : formPage(say, say('Bloquer le propriétaire de cette page ?', 'Block the owner of this page?'), text +
-      button('block', say('Bloquer le compte', 'Block the account')) + paragraphs(`<a href="?to=private">${say('Annuler', 'Cancel')}</a>`));
+  return plainScreen(language, blocked ? 'blocked' : 'block', { title, fallbackTitle: artifactId,
+    actions: blocked ? [{ code: 'unblock', post: '?to=unblock' }] : [{ code: 'block', post: '?to=block' }, cancel] });
 }
 
 const cannotOpen = (say: Say) => say('Cette version ne peut pas être ouverte à tout le monde', 'This version cannot be opened to everyone');
@@ -159,34 +154,21 @@ function decisions(say: Say, review: Review, isOpen: boolean) {
     (closed ? link('accept') : isOpen ? link('refuse') : '');
 }
 
-async function decisionPage(say: Say, pages: PublicPages, artifactId: string, actor: SiteActor, to: Decision, version: string) {
-  const { title, visibility, blocked, review, account, causedSuspension } = await pages.look(artifactId, actor, 'private');
+async function decisionPage(language: string | undefined, pages: PublicPages, artifactId: string, actor: SiteActor, to: Decision, version: string) {
+  const { title, visibility, blocked, review, account } = await pages.look(artifactId, actor, 'private');
   if (blocked || !review?.verdict || review.releaseId !== version || refusedVersion(review) !== (to === 'accept') || (to === 'refuse' && visibility === 'private')) {
     throw new RequestError(404, 'page_not_found');
   }
-  const accepting = to === 'accept';
-  const heading = accepting ? say('Accepter cette version malgré les alertes ?', 'Accept this version despite the alerts?')
-    : say('Confirmer le refus par un administrateur ?', 'Confirm refusal by an administrator?');
-  const result = !accepting ? account ? say(`Cette version sera refusée et l'ouverture sera suspendue ${until((fr) => fr, account.next)}.`,
-    `This version will be refused and opening will be suspended ${until((_fr, en) => en, account.next)}.`)
-    : say('Cette version sera refusée.', 'This version will be refused.')
-    : visibility === 'private' ? say("Le propriétaire pourra l'ouvrir.", 'The owner will be able to open it.')
-    : say('Les visiteurs verront cette version aussitôt.', 'Visitors will see this version immediately.');
-  const consequence = accepting && causedSuspension
-    ? paragraphs(say('Ce refus ne compte plus.', 'This refusal no longer counts.'),
-      say("La suspension qu'elle a causée est levée.", 'The suspension it caused has been lifted.')) : '';
-  return formPage(say, heading, paragraphs(quotedTitle(say, title, artifactId), say(`Version ${version}`, `Version ${version}`),
-    ...review.reasons.map((reason) => reasonText(say, reason, plainLine)), result) + consequence +
-    `<form method="post" action="${decisionLink(to, version)}"><button>${decisionLabel(say, to)}</button></form>` +
-    paragraphs(`<a href="?to=private">${say('Annuler', 'Cancel')}</a>`));
+  const publicAcceptance = to === 'accept' && visibility !== 'private';
+  return plainScreen(language, to, { title, fallbackTitle: artifactId, reason: review.reasons[0], publicAcceptance,
+    address: publicAcceptance ? pages.publicUrl(artifactId, visibility) : undefined, refusalSuspends: to === 'refuse' && Boolean(account),
+    actions: [{ code: to, post: decisionTarget(to, version) }, cancel] });
 }
 
-async function liftPage(say: Say, pages: PublicPages, artifactId: string, actor: SiteActor) {
+async function liftPage(language: string | undefined, pages: PublicPages, artifactId: string, actor: SiteActor) {
   const { title, account } = await pages.look(artifactId, actor, 'private');
   if (!actor.emailVerified || account?.suspension?.code !== 'administrator_required') throw new RequestError(404, 'page_not_found');
-  return formPage(say, say('Remettre le compteur de refus graves à zéro et autoriser de nouveaux essais ?',
-    'Reset the serious refusal counter and allow new attempts?'), paragraphs(quotedTitle(say, title, artifactId)) +
-    button('lift', liftLabel(say)) + paragraphs(`<a href="?to=private">${say('Annuler', 'Cancel')}</a>`));
+  return plainScreen(language, 'lift', { title, fallbackTitle: artifactId, actions: [{ code: 'lift', post: '?to=lift' }, cancel] });
 }
 
 /** The page follows the state read from the database. `to` only matters while the page is private. */
@@ -295,9 +277,9 @@ export async function visibilityPage(pages: PublicPages, artifactId: string, { m
       return json ? await visibilityJson(pages, artifactId, actor) : go(here);
     }
     if (json) return await visibilityJson(pages, artifactId, actor);
-    if (to === 'accept' || to === 'refuse') return await decisionPage(say, pages, artifactId, actor, to, version);
-    if (to === 'lift') return await liftPage(say, pages, artifactId, actor);
-    return to === 'block' || to === 'unblock' ? await accountPage(say, pages, artifactId, actor)
+    if (to === 'accept' || to === 'refuse') return await decisionPage(language, pages, artifactId, actor, to, version);
+    if (to === 'lift') return await liftPage(language, pages, artifactId, actor);
+    return to === 'block' || to === 'unblock' ? await accountPage(language, pages, artifactId, actor)
       : await statePage(say, pages, artifactId, actor, to === 'neutral' ? to : 'private');
   } catch (cause) {
     if (json) {
