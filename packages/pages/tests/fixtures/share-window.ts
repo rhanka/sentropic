@@ -18,6 +18,8 @@ export async function openShareWindow(page: Page, locale: 'fr' | 'en' = 'fr') {
   ];
   let pending = false;
   let refused = false;
+  let failList = false;
+  let removalFailure: 'missing-access' | 'lost-answer' | 'missing-page' | 'retained';
   await page.addInitScript((language) => localStorage.setItem('locale', language), locale);
   await page.route('**/*', async (route) => {
     const { origin, pathname, searchParams } = new URL(route.request().url());
@@ -40,17 +42,26 @@ export async function openShareWindow(page: Page, locale: 'fr' | 'en' = 'fr') {
       lookups.push(searchParams.get('q') ?? '');
       return route.fulfill({ json: [{ userRef: 'directory-lea', displayName: 'Léa Morel', emailHint: 'lea@example.com' }] });
     }
-    if (pathname === '/api/artifacts_list_access') return route.fulfill({ json: rows });
+    if (pathname === '/api/artifacts_list_access') {
+      if (removalFailure === 'missing-page') return route.fulfill({ status: 404, json: { code: 'page_not_found' } });
+      return failList ? route.fulfill({ status: 503 }) : route.fulfill({ json: rows });
+    }
     if (pathname === '/api/artifacts_set_access') {
       const change = route.request().postDataJSON() as typeof changes[number];
       assert.equal(change.pageId, pageId);
       changes.push(change);
       if (refused) return route.fulfill({ status: 400, json: { code: 'person_not_shareable' } });
-      if ('revoke' in change) rows = rows.filter((row) => row.grantId !== change.revoke);
+      if ('revoke' in change) {
+        if (removalFailure === 'retained') return route.fulfill({ status: 503 });
+        rows = rows.filter((row) => row.grantId !== change.revoke);
+        if (removalFailure === 'lost-answer') return route.abort();
+        if (removalFailure) return route.fulfill({ status: 404, json: { code: 'page_not_found' } });
+      }
+      if ('grantId' in change) rows = rows.map((row) => row.grantId === change.grantId ? { ...row, role: change.role } : row);
       if ('email' in change) rows = [...rows.filter((row) => row.grantId !== 'new'), {
         grantId: 'new', displayName: change.email, emailHint: '', role: change.role ?? 'commenter', pending,
       }];
-      return route.fulfill({ status: 204 });
+      return 'email' in change || 'userRef' in change ? route.fulfill({ json: { changed: true } }) : route.fulfill({ status: 204 });
     }
     const response = await shell.render(pathname, pageId);
     return response ? route.fulfill({ body: Buffer.from(await response.arrayBuffer()),
@@ -63,5 +74,7 @@ export async function openShareWindow(page: Page, locale: 'fr' | 'en' = 'fr') {
   const dialog = page.getByRole('dialog', { name: locale === 'fr' ? `Partager « ${title} »` : `Share “${title}”` });
   await dialog.getByText(longAddress, { exact: true }).waitFor();
   return { dialog, lookups, changes, setPending: (value: boolean) => { pending = value; },
-    refuse: () => { refused = true; } };
+    refuse: () => { refused = true; },
+    failRefresh: (value: boolean) => { failList = value; },
+    failRemoval: (failure: typeof removalFailure) => { removalFailure = failure; } };
 }

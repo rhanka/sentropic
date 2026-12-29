@@ -4,7 +4,7 @@ import { chromium } from 'playwright-core';
 import { longAddress, openShareWindow } from './fixtures/share-window.ts';
 import { browserOptions } from './fixtures/static-page/browser.ts';
 
-test('a complete address can be shared directly and the list uses the server label', async (t) => {
+test('a complete address can be shared directly and identical labels render alike regardless of pending', async (t) => {
   const browser = await chromium.launch(await browserOptions(t));
   t.after(() => browser.close());
   const page = await browser.newPage();
@@ -27,7 +27,7 @@ test('a complete address can be shared directly and the list uses the server lab
     assert.deepEqual(lookups, []);
     await share.click();
     await status.filter({ hasText: `Accès donné à ${address}.` }).waitFor();
-    await field.and(page.locator('input:enabled')).waitFor();
+    await field.and(page.locator(':focus')).waitFor();
     const row = list.getByRole('listitem').filter({ hasText: address });
     const text = await row.innerText();
     rowText ??= text;
@@ -78,5 +78,6 @@ test('keeping access restores focus and removing access advances it', async (t) 
   await next.click();
   await dialog.getByRole('button', { name: 'Remove access', exact: true }).click();
   await dialog.getByRole('combobox', { name: 'Name or email' }).and(page.locator(':focus')).waitFor();
+  assert.doesNotMatch(await dialog.innerText(), /No results\./);
   assert.deepEqual(changes.map(({ pageId, ...change }) => change), [{ revoke: 'camille' }, { revoke: 'lea' }]);
 });
