@@ -15,6 +15,8 @@ export interface FollowServiceDeps {
   pageWrites: PageWrites;
   readWaiting: (principal: string, pageId: string, signal?: AbortSignal) => Promise<ArtifactCommentsRead | null>;
   clock?: { now(): number };
+  /** How long a question waits for a reading before answering with the last values. */
+  readWaitMs?: number;
 }
 
 export interface FollowState { state: 'on' | 'stopped'; waiting: number; latest: number; stored: number }
@@ -26,7 +28,8 @@ export interface FollowDisplay {
 
 interface Entry { key: string; instance: string; askedAt: number; principal: string; stored: number;
   waiting: number; latest: number; hasRead: boolean; seenWrites: number; lastGoodAt: number;
-  answeredAt: number | null; reading: Promise<void> | null; denied: boolean }
+  answeredAt: number | null; reading: Promise<void> | null; denied: boolean;
+  receivedAt: number | null; receivedFor: number }
 
 export function createFollowService(deps: FollowServiceDeps) {
   const clock = deps.clock ?? { now: () => Date.now() };
@@ -49,7 +52,15 @@ export function createFollowService(deps: FollowServiceDeps) {
         finally { entry.reading = null; }
       })();
     }
-    await entry.reading;
+    await within(entry.reading, deps.readWaitMs ?? 5_000);
+  }
+
+  // A question waits at most this long for its reading; the reading goes on.
+  async function within(reading: Promise<void>, ms: number): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([reading, new Promise<void>((resolve) => { timer = setTimeout(resolve, ms); })]);
+    } finally { if (timer) clearTimeout(timer); }
   }
 
   async function answer(input: { artifactId: string; instance: string; key: string; stored: number }): Promise<FollowAnswer> {
@@ -62,7 +73,7 @@ export function createFollowService(deps: FollowServiceDeps) {
         waiting: entry?.waiting ?? 0, latest: entry?.latest ?? 0, hasRead: entry?.hasRead ?? false,
         seenWrites: entry?.seenWrites ?? deps.pageWrites.count(input.artifactId),
         lastGoodAt: entry?.lastGoodAt ?? 0, answeredAt: entry?.answeredAt ?? null,
-        reading: entry?.reading ?? null, denied: false };
+        reading: entry?.reading ?? null, denied: false, receivedAt: null, receivedFor: 0 };
       entries.set(input.artifactId, entry);
     }
     entry.instance = input.instance; entry.askedAt = now; entry.principal = row.principal;
@@ -74,13 +85,30 @@ export function createFollowService(deps: FollowServiceDeps) {
         entries.delete(input.artifactId);
         return { ok: false, code: 'follow_unknown' };
       }
+      // The receipt: the stored value came back at the newest waiting change.
+      if (entry.latest > 0 && entry.stored >= entry.latest && entry.receivedFor !== entry.latest) {
+        entry.receivedFor = entry.latest;
+        entry.receivedAt = now;
+      }
     }
     if (stopped) return { ok: true, body: { state: 'stopped', waiting: 0, latest: 0, stored: entry.stored } };
     return { ok: true, body: { state: 'on', waiting: entry.hasRead ? entry.waiting : 0,
       latest: entry.hasRead ? entry.latest : 0, stored: entry.stored } };
   }
 
-  return { answer };
+  async function stateForDisplay(artifactId: string): Promise<FollowDisplay | null> {
+    const stopped = await deps.rows.isStopped(artifactId);
+    const entry = entries.get(artifactId);
+    if (!entry) return stopped ? { state: 'stopped', instance: null, askedAt: null, waiting: null,
+      receivedAt: null, answeredAt: null } : null;
+    return { state: stopped ? 'stopped' : 'on', instance: entry.instance, askedAt: entry.askedAt,
+      waiting: entry.hasRead && deps.pageWrites.count(artifactId) === entry.seenWrites ? entry.waiting : null,
+      receivedAt: entry.receivedAt, answeredAt: entry.answeredAt };
+  }
+
+  return { answer, stateForDisplay,
+    setStopped: (artifactId: string, principal: string, stopped: boolean) =>
+      deps.rows.setStopped(artifactId, principal, stopped) };
 }
 
 export type FollowService = ReturnType<typeof createFollowService>;

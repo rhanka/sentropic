@@ -16,7 +16,7 @@ const waitingRow = (body = 'question'): ArtifactCommentRow => ({ commentId: rand
 const tick = async () => { for (let i = 0; i < 5; i += 1) await new Promise((r) => setImmediate(r)); };
 
 function setup(readWaiting: (principal: string, page: string) => Promise<ArtifactCommentsRead | null>,
-  flags: { stopped?: boolean; keys?: Set<string> } = {}) {
+  flags: { stopped?: boolean; keys?: Set<string> } = {}, opts: { readWaitMs?: number } = {}) {
   const writes = createPageWrites();
   const rows: FollowRows = {
     accept: async () => { throw new Error('unused'); },
@@ -24,7 +24,7 @@ function setup(readWaiting: (principal: string, page: string) => Promise<Artifac
     isStopped: async () => flags.stopped === true,
     setStopped: async (_page, _principal, stopped) => { flags.stopped = stopped; },
   };
-  const service = createFollowService({ rows, pageWrites: writes, readWaiting, clock: { now: () => now } });
+  const service = createFollowService({ rows, pageWrites: writes, readWaiting, clock: { now: () => now }, ...opts });
   return { service, writes, ask: (stored = 0, key = keyA) => service.answer({ artifactId: pageId, instance: 'claude:demo:0123456789ab', key, stored }) };
 }
 
@@ -57,5 +57,84 @@ test('a write during a reading makes another reading', async () => {
   const second = await ask();
   assert.equal(calls, 2, 'the counter moved during the first reading, so the next question reads again');
   assert.equal(second.ok && second.body.waiting, 1);
+});
+
+test('busy and failed readings keep the last values; the first busy one gives 0 and 0', async () => {
+  now = 1_800_000_000_000;
+  const row = waitingRow();
+  let mode: 'busy' | 'ok' | 'fail' = 'busy';
+  const { ask, writes } = setup(async () => {
+    if (mode === 'busy') throw new Error('comments busy');
+    if (mode === 'fail') throw new Error('store down');
+    return { rows: [row], truncated: false };
+  });
+  assert.deepEqual(await ask(), { ok: true, body: { state: 'on', waiting: 0, latest: 0, stored: 0 } });
+  mode = 'ok';
+  assert.deepEqual(await ask(), { ok: true, body: { state: 'on', waiting: 1, latest: row.createdAt, stored: 0 } });
+  writes.note(pageId);
+  mode = 'fail';
+  assert.deepEqual(await ask(), { ok: true, body: { state: 'on', waiting: 1, latest: row.createdAt, stored: 0 } },
+    'a failed reading keeps the last values and does not keep the counter');
+});
+
+test('stored never falls and starts again for a new key; stopped reads nothing; unknown key refused', async () => {
+  now = 1_800_000_000_000;
+  const keyB = 'b'.repeat(43);
+  let calls = 0;
+  const flags = { stopped: false, keys: new Set([keyA, keyB]) };
+  const { ask } = setup(async () => { calls += 1; return { rows: [waitingRow()], truncated: false }; }, flags);
+  const raised = await ask(5000);
+  assert.deepEqual(raised.ok && raised.body.stored, 5000);
+  const kept = await ask(100);
+  assert.deepEqual(kept.ok && kept.body.stored, 5000, 'stored never falls');
+  const afterReset = await ask(0, keyB);
+  assert.deepEqual(afterReset.ok && afterReset.body.stored, 0, 'a new key starts stored at 0 again');
+  assert.deepEqual(await ask(0, 'z'.repeat(43)), { ok: false, code: 'follow_unknown' });
+  flags.stopped = true;
+  const before = calls;
+  assert.deepEqual(await ask(9000, keyB), { ok: true, body: { state: 'stopped', waiting: 0, latest: 0, stored: 9000 } });
+  assert.equal(calls, before, 'stopped reads no comment');
+});
+
+test('a slow reading does not hold the question: the last values go first', async () => {
+  now = 1_800_000_000_000;
+  const first = waitingRow('first');
+  const second = { ...waitingRow('second'), createdAt: now - 30_000 };
+  let calls = 0;
+  let release: ((read: ArtifactCommentsRead) => void) | undefined;
+  const { ask, writes } = setup(async () => {
+    calls += 1;
+    if (calls === 1) return { rows: [first], truncated: false };
+    return new Promise<ArtifactCommentsRead>((resolve) => { release = resolve; });
+  }, {}, { readWaitMs: 20 });
+  const initial = await ask();
+  writes.note(pageId);
+  assert.deepEqual(await ask(), initial, 'the question answers with the last values while the reading goes on');
+  release!({ rows: [second], truncated: false });
+  await tick();
+  assert.deepEqual(await ask(), { ok: true, body: { state: 'on', waiting: 1, latest: second.createdAt, stored: 0 } });
+  assert.equal(calls, 2);
+});
+
+test('the receipt shows in the display state; waiting is null after a write; the stop survives a restart', async () => {
+  now = 1_800_000_000_000;
+  const row = waitingRow();
+  const flags = { stopped: false };
+  const { ask, service, writes } = setup(async () => ({ rows: [row], truncated: false }), flags);
+  await ask(0);
+  assert.equal((await service.stateForDisplay(pageId))?.receivedAt, null);
+  now += 1000;
+  await ask(row.createdAt);
+  const shown = await service.stateForDisplay(pageId);
+  assert.deepEqual([shown?.state, shown?.instance, shown?.askedAt, shown?.waiting, shown?.receivedAt],
+    ['on', 'claude:demo:0123456789ab', now, 1, now]);
+  writes.note(pageId);
+  assert.equal((await service.stateForDisplay(pageId))?.waiting, null,
+    'written since the reading: the number is left out');
+  const restarted = setup(async () => ({ rows: [], truncated: false }), flags).service;
+  assert.equal(await restarted.stateForDisplay(pageId), null);
+  flags.stopped = true;
+  assert.deepEqual(await restarted.stateForDisplay(pageId),
+    { state: 'stopped', instance: null, askedAt: null, waiting: null, receivedAt: null, answeredAt: null });
 });
 

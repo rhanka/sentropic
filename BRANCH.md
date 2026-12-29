@@ -61,7 +61,7 @@
   - [ ] `openAsPrincipal` and `listArtifactCommentsAsPrincipal`, read-only.
 - [x] **Lot 5 — The counter (S3b)**
   - [ ] `page-writes.ts`; one count per settled non-read grant.
-- [ ] **Lot 6 — The memory (S3c)**
+- [x] **Lot 6 — The memory (S3c)**
   - [ ] `follow-service.ts`: one shared reading per page, last values kept, `stored` rules.
 - [ ] **Lot 7 — The address (S3d)**
   - [ ] `GET /api/follow/<artifactId>` before sign-in and same-origin checks.
