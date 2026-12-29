@@ -33,8 +33,8 @@ const EXPECTED_EXPORTS = [
 ] as const;
 
 describe('cluster-mesh workstation package surface', () => {
-  it('declares version 0.56.0 and preserves the node:sqlite engines floor', () => {
-    expect(manifest.version).toBe('0.56.0');
+  it('declares version 0.57.0 and preserves the node:sqlite engines floor', () => {
+    expect(manifest.version).toBe('0.57.0');
     expect(manifest.engines?.node).toBe('>=24.15.0 <25.0.0 || >=25.9.0');
   });
 
@@ -43,7 +43,7 @@ describe('cluster-mesh workstation package surface', () => {
     expect(manifest.files).toEqual(expect.arrayContaining(['LICENSE', 'NOTICE']));
   });
 
-  it.each(['accounts', 'domains', 'feedbacks'])('publishes the %s entry with its types', (entry) => {
+  it.each(['accounts', 'domains', 'feedbacks', 'security'])('publishes the %s entry with its types', (entry) => {
     expect(manifest.exports[`./${entry}`]).toEqual({
       types: `./dist/${entry}/index.d.ts`,
       import: `./dist/${entry}/index.js`,

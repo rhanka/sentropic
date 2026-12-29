@@ -1,11 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.57.0
 
 - New entry `./security`: limits and suspension for any action of any application, counted by account. `createSecurity` gives `admit` (counts one use, or refuses and says when to come back), `status`, `strike`, `cancel` and `lift`. The application decides what is bad and what a suspension stops.
 - Each bad result closes the account longer; after the last step, an administrator reopens it. The step is forgotten some time after the end of the last suspension, and a false alarm counts no more once cancelled.
 - `resolveSecuritySettings` reads the settings of the operator over the defaults of the application, and names a wrong one. Stores: memory and PostgreSQL (`assets/storage/postgres/security/001-security.sql`).
 - `matchSecretRule` is exported by `./security`, and reads a text of several MiB once for each rule.
+- The `comments` and `feedbacks` modules accept cluster-mesh 0.57.
 
 ## 0.56.0
 
