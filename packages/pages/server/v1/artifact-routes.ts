@@ -11,6 +11,7 @@ import type { createPagesArtifactApplication } from './artifact-application.ts';
 import { deleteConfirmationPath } from './delete-confirmation.ts';
 import { COMMENTS_LIST_TOOL_NAME, commentsListTool, commentsWriteTools, runCommentsList, runCommentsWrite,
   type ArtifactComments, type CommentsWriteToolName } from './comments-tool.ts';
+import { inviteTools, isInviteTool, runInviteTool, type PageInvitations } from './invite-tool.ts';
 import { verifyPagesMcpActor } from './mcp-auth.ts';
 
 const uuid = '[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}';
@@ -62,7 +63,8 @@ function storageNeed(name: unknown, input: unknown): StorageNeed | undefined {
 }
 
 export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = false, browserUpload = false,
-  mcpAuth: McpAuth | null = null, comments: ArtifactComments | null = null) {
+  mcpAuth: McpAuth | null = null, comments: ArtifactComments | null = null,
+  invitations: PageInvitations | null = null) {
   const uploadPageEnabled = (name: ArtifactsToolName) => browserUpload || name !== 'artifacts_create_upload_page';
   const allowedDuringCutover = (name: ArtifactsToolName) =>
     scopeFor(name) === readScope && name !== 'artifacts_lookup_people';
@@ -76,8 +78,8 @@ export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = fa
   }));
 
   // Pages-local tools. The list is read-only, so it stays available during the read-only cutover; the others do not.
-  const commentTools = new Map<string, { name: string }>([commentsListTool, ...commentsWriteTools].map((tool) => [tool.name, tool]));
-  const commentScope = (name: string) => name === COMMENTS_LIST_TOOL_NAME ? readScope : writeScope;
+  const localTools = new Map<string, { name: string }>([commentsListTool, ...commentsWriteTools, ...inviteTools].map((tool) => [tool.name, tool]));
+  const localScope = (name: string) => name === COMMENTS_LIST_TOOL_NAME ? readScope : writeScope;
 
   // The place for large bodies also covers bytes read from the storage. A call whose files are known to
   // be small does without it, so that it never waits: a small staged file, a revert to a small release or
@@ -153,13 +155,13 @@ export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = fa
         protocolVersions.includes(args.protocolVersion) ? args.protocolVersion : protocolVersions[0],
       capabilities: { tools: {} }, serverInfo: { name: 'pages', version: manifest.version } });
       case 'ping': return reply({});
-      case 'tools/list': return reply({ tools: [...tools.values(), ...commentTools.values()].filter(({ name }) => commentTools.has(name) ?
-        actor.scopes.includes(commentScope(name)) && (!readOnly || commentScope(name) === readScope) :
+      case 'tools/list': return reply({ tools: [...tools.values(), ...localTools.values()].filter(({ name }) => localTools.has(name) ?
+        actor.scopes.includes(localScope(name)) && (!readOnly || localScope(name) === readScope) :
         actor.scopes.includes(scopeFor(name as ArtifactsToolName)) && (!readOnly || allowedDuringCutover(name as ArtifactsToolName)) &&
         uploadPageEnabled(name as ArtifactsToolName)) });
       case 'tools/call': {
-        if (typeof args.name === 'string' && commentTools.has(args.name)) {
-          const scope = commentScope(args.name);
+        if (typeof args.name === 'string' && localTools.has(args.name)) {
+          const scope = localScope(args.name);
           if (!actor.scopes.includes(scope)) {
             if (mcpAuth) {
               return mcpAuth.challenge(new McpAuthError(403, 'insufficient_scope',
@@ -168,8 +170,11 @@ export function createPagesArtifactRoutes(host: PagesArtifactHost, readOnly = fa
             return error(403, 'insufficient_scope');
           }
           if (readOnly && scope === writeScope) return error(503, 'pages_read_only');
-          const deps = { get: (artifactId: string) => host.invoke('artifacts_get', { artifactId }, actor), comments, signal: request.signal };
-          const outcome = await (args.name === COMMENTS_LIST_TOOL_NAME ? runCommentsList(args.arguments ?? {}, actor, deps)
+          const get = (artifactId: string) => host.invoke('artifacts_get', { artifactId }, actor);
+          const deps = { get, comments, signal: request.signal };
+          const outcome = await (isInviteTool(args.name)
+            ? runInviteTool(args.name, args.arguments ?? {}, actor, { get, invitations, site: new URL(request.url).origin })
+            : args.name === COMMENTS_LIST_TOOL_NAME ? runCommentsList(args.arguments ?? {}, actor, deps)
             : runCommentsWrite(args.name as CommentsWriteToolName, args.arguments ?? {}, actor, deps));
           return reply({ isError: !outcome.ok, structuredContent: outcome.body,
             content: [{ type: 'text', text: JSON.stringify(outcome.body) }] });

@@ -53,7 +53,7 @@ const profile = compileArtifactsProfile({
 });
 
 // The read/write split the MCP route enforces via scopeFor(): 8 read-only (incl. the Pages-local comments tool),
-// tools, 14 write tools (3 of them Pages-local comments tools, see the review §3 table).
+// tools, 16 write tools (5 of them Pages-local: 3 for comments, see the review §3 table, and 2 for invitations).
 const READ_TOOLS = [
   'artifacts_list', 'artifacts_get', 'artifacts_get_source', 'artifacts_list_versions',
   'artifacts_lookup_people', 'artifacts_list_access', 'artifacts_list_assets', 'artifacts_comments_list',
@@ -63,6 +63,7 @@ const WRITE_TOOLS = [
   'artifacts_set_access', 'artifacts_delete', 'artifacts_revert', 'artifacts_publish_bundle',
   'artifacts_revoke_reader_consent', 'artifacts_create_upload_page', 'artifacts_publish_bundle_v2',
   'artifacts_comments_reply', 'artifacts_comments_close', 'artifacts_comments_reopen',
+  'artifacts_invite', 'artifacts_cancel_invitation',
 ];
 
 type FakeIdp = {
@@ -496,8 +497,8 @@ test('production tools/list composition and the publish/version/revert/access/de
       ok?: boolean; output?: Record<string, unknown>; error?: { code?: string; details?: Record<string, unknown> } } };
   };
 
-  // tools/list composition: read token sees the 7 read tools, write token
-  // sees the 13 write tools visible without browser upload, both see 21.
+  // tools/list composition: read token sees the 8 read tools, write token
+  // sees the 15 write tools visible without browser upload, both see 23.
   const readToken = await idp.accessToken('owner', READ);
   const writeToken = await idp.accessToken('owner', WRITE);
   const bothToken = await idp.accessToken('owner', `${READ} ${WRITE}`);
@@ -505,7 +506,7 @@ test('production tools/list composition and the publish/version/revert/access/de
   assert.deepEqual(await list(writeToken),
     [...WRITE_TOOLS].filter((name) => name !== 'artifacts_create_upload_page').sort());
   const both = await list(bothToken);
-  assert.equal(both.length, 21);
+  assert.equal(both.length, 23);
   assert.ok(!both.includes('artifacts_create_upload_page'));
   assert.ok(both.includes('artifacts_delete'));
 
