@@ -2,9 +2,12 @@ import { createHash } from 'node:crypto';
 import { IncomingMessage } from 'node:http';
 import { Socket } from 'node:net';
 import { Readable } from 'node:stream';
+import { S3Client } from '@aws-sdk/client-s3';
 import { createS3BlobStore } from '@sentropic/artifacts/adapters/s3';
+import { createS3DownloadSigner } from '@sentropic/artifacts/adapters/s3-downloads';
 import { createHmacGrantSigner } from '@sentropic/artifacts/content/grants';
 import { evaluateAccess, type AccessAction, type ArtifactAcl, type SharingPolicyContext } from '@sentropic/artifacts/server/access';
+import type { FilesReport } from '../../server/app.ts';
 import type { SiteActor } from '../../server/ports.ts';
 import { readerLinkScript } from '../../server/reader-links.ts';
 import { readerHeaderScript } from '../../server/reader-header-script.ts';
@@ -25,6 +28,11 @@ export const viewer: SiteActor = { iss: 'https://idp.example.test', sub: 'viewer
 export const other: SiteActor = { ...viewer, sub: 'other', email: 'other@example.test', name: 'other' };
 const scope = 'pages-preprod';
 const secret = Buffer.alloc(32, 7);
+
+/** The real signer: it computes an address without a request. */
+export const { signGet } = createS3DownloadSigner({ bucket: 'pages', storageScopeId: scope, storeHost: 's3.example.test',
+  client: new S3Client({ endpoint: 'https://s3.example.test', region: 'test', forcePathStyle: true,
+    credentials: { accessKeyId: 'reader', secretAccessKey: 'reader' } }) });
 
 /** What the server adds to a page with comments enabled. */
 export const tag = readerLinkScript(site) + readerAgentTag + readerHeaderScript(site);
@@ -125,6 +133,7 @@ export function rawFixture(files: StoredFile[], { commentsEnabled = true, source
   const principal = principalOf(viewer);
   const consented = new Set([principal, principalOf(other)]);
   const queries: string[] = [];
+  const reports: FilesReport[] = [];
   let wholeReads = 0;
   const manifest = JSON.stringify({ files: files.map(({ path, mimeType, bytes }) =>
     ({ path, mimeType, digest: sha256(bytes), size: bytes.length })) });
@@ -145,7 +154,7 @@ export function rawFixture(files: StoredFile[], { commentsEnabled = true, source
       revoked_at: null, revoked_by: null }], rowCount: 1 };
   } };
   const reader = createPagesReader({
-    downloads, pool, storageScopeId: scope, approved: async () => true, policyRevision: async () => 'test-policy', profileDigest: 'test-profile',
+    report: (event: FilesReport) => { reports.push(event); }, downloads, pool, storageScopeId: scope, approved: async () => true, policyRevision: async () => 'test-policy', profileDigest: 'test-profile',
     content: {
       acls: { getArtifactAcl: async () => acl },
       publication: {
@@ -165,20 +174,21 @@ export function rawFixture(files: StoredFile[], { commentsEnabled = true, source
   const cookieOf = (actor: SiteActor) =>
     `__Host-artifacts_grant=${createHmacGrantSigner({ secret }).issue({ subjectId: principalOf(actor), artifactId, releaseId })}`;
   const cookie = cookieOf(viewer);
-  const route = (req: IncomingMessage, path: string) =>
-    router({ req, target: path, path, origin }, artifactId).catch(errorFor);
+  const route = (req: IncomingMessage, path: string, door = false) =>
+    router({ req, target: path, path, origin, ...(door && { signGet }) }, artifactId).catch(errorFor);
   return {
-    ...s3, reader, route, cookie, queries, wholeReads: () => wholeReads, withdraw: () => consented.delete(principal),
+    ...s3, reader, route, cookie, queries, reports, wholeReads: () => wholeReads, withdraw: () => consented.delete(principal),
     restore: () => consented.add(principal),
     unshare: () => { acl.grants = []; }, takeDown: () => { state.artifact = 'withdrawn'; },
     republish: (id = 'd0000000-0000-4000-8000-000000000002') => { current = { ...release, releaseId: id }; },
-    get(path: string, { method = 'GET', range, socket = new Socket(), as }:
-      { method?: string; range?: string; socket?: Socket; as?: SiteActor } = {}) {
+    /** `door`: through the door of nginx, which signs. */
+    get(path: string, { method = 'GET', range, socket = new Socket(), as, door }:
+      { method?: string; range?: string; socket?: Socket; as?: SiteActor; door?: boolean } = {}) {
       const req = new IncomingMessage(socket);
       req.method = method;
       req.headers = { cookie: as ? cookieOf(as) : cookie, ...(range && { range }) };
       req.headersDistinct = { 'sec-fetch-dest': ['iframe'] };
-      return route(req, path);
+      return route(req, path, door);
     },
   };
 }
