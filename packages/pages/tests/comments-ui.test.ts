@@ -282,10 +282,11 @@ test('reader creates, displays, closes and reopens a thread on a published page 
     await frPage.getByRole('button', { name: /Commentaires/ }).click();
     await frPage.getByRole('button', { name: 'Bloc', pressed:true, exact:true }).waitFor();
     await frHeading.click();
-    await frPage.getByText('Vous', { exact: true }).waitFor({ timeout: 15_000 });
-    assert.equal(await frPage.getByPlaceholder(/Rédigez le commentaire/).count(), 1);
-    assert.equal(await frPage.getByRole('button', { name: 'Publier', exact: true }).count(), 1);
-    await frPage.getByRole('dialog').getByRole('button', {name:'Annuler',exact:true}).click();
+    const frComposer = frPage.getByRole('dialog', { name: 'Nouveau commentaire' });
+    await frComposer.getByPlaceholder(/Rédigez le commentaire/).waitFor({ timeout: 15_000 });
+    assert.equal(await frComposer.getByText('Vous', { exact: true }).count(), 1);
+    assert.equal(await frComposer.getByRole('button', { name: 'Publier', exact: true }).count(), 1);
+    await frComposer.getByRole('button', { name: 'Annuler', exact: true }).click();
     // Nothing English is left in the comments: list, thread, reply, close, badge and accessible names.
     const english = /\b(Comments?|Threads?|Resolved?|Reopen|Reply|Open|Mine|Edit|Delete|Cancel|Close|unread|Add|on behalf|submit)\b/;
     const review = frPage.locator('.reader-review');
@@ -320,6 +321,22 @@ test('reader creates, displays, closes and reopens a thread on a published page 
     assert.equal(await payloadsOf('comment-revision'), 2);
     assert.equal(await payloadsOf('annotation-revision'), 1);
     assert.equal(await payloadsOf('thread-structure-revision'), 1);
+    const token = await idp.accessToken({ sub: 'owner', aud: site + '/api/v1/mcp/apps/pages',
+      scope: 'pages:artifacts:read pages:artifacts:write', client_id: 'pages-mcp' });
+    const agent = await call('/api/v1/mcp/apps/pages', { method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: {
+        name: 'artifacts_comments_reply', arguments: { artifactId, threadId: commentThreadOf(commentPosts),
+          body: 'The heading can stay.', idempotencyKey: 'origin-label-reply' },
+      } }),
+    });
+    assert.equal(JSON.parse(agent.body).result.isError, false, agent.body);
+    await viewerPage.reload();
+    await viewerPin.click();
+    const human = viewerPage.locator('.message').filter({ hasText: 'Great heading' });
+    const ai = viewerPage.locator('.message').filter({ hasText: 'The heading can stay.' });
+    await ai.getByText('Written by an AI, not approved yet', { exact: true }).waitFor();
+    assert.equal(await human.locator('.origin').count(), 0);
     assert.equal(await payloadsOf('lifecycle-event'), 4);
 
     function commentThreadOf(posts: { path: string }[]): string {

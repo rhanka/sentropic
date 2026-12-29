@@ -10,7 +10,8 @@ function browserLocale(): Locale {
   return 'fr';
 }
 
-const saved = localStorage.getItem('locale');
+let saved: string | null = null;
+try { saved = localStorage.getItem('locale'); } catch { /* use the default */ }
 const preference = writable<Locale | undefined>(saved === 'browser' ? undefined : saved === 'en' ? 'en' : 'fr');
 export const languagePreference = { subscribe: preference.subscribe };
 export const locale = derived(languagePreference, (current) => current ?? browserLocale());
@@ -18,5 +19,5 @@ export const translate = derived(locale, (current) => (fr: string, en: string) =
 
 export function setLocale(next?: Locale) {
   preference.set(next);
-  localStorage.setItem('locale', next ?? 'browser');
+  try { localStorage.setItem('locale', next ?? 'browser'); } catch { /* this visit only */ }
 }

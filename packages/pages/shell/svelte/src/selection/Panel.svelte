@@ -5,9 +5,13 @@
   import { MessageSquare, X } from '@lucide/svelte';
   import { translate } from '../locale.ts';
   import Byline from './Byline.svelte';
+  import DraftKept from './DraftKept.svelte';
+  import Origin from './Origin.svelte';
+  import { commentOriginContext, type CommentOriginView } from '../comment-labels.ts';
   import ReviewThreadView from './ThreadDetail.svelte';
 
   let props: ThreadPanelProps = $props();
+  const commentOrigin = getContext<CommentOriginView | undefined>(commentOriginContext);
   const review = getContext<{
     pageLabel: string;
     registerPage: (open: () => void) => () => void;
@@ -21,6 +25,8 @@
     pageDraftKey: string;
     threadDraftKey: (id: string) => string;
     getDraftBody: (key: string) => string;
+    isDraftKept: (key: string) => boolean;
+    resumeDraft: (key: string) => void;
     setDraft: (key: string, text: string) => void;
     clearDraft: (key: string) => void;
     orphanedDrafts: { key: string; text: string; label: string }[];
@@ -67,6 +73,19 @@
   const missing = $derived(new Set(props.orphaned?.filter(row => !pageTarget(row)).map(row => row.threadId)));
   const rows = $derived([...props.threads, ...(props.orphaned ?? [])]);
   const active = $derived(rows.find(row => row.threadId === props.activeThreadId));
+  const hasKeptReply = (row: ReviewThread) =>
+    row.state !== 'closed' && review.isDraftKept(review.threadDraftKey(row.threadId));
+  const keptThread = $derived(active && hasKeptReply(active) ? active : rows.find(hasKeptReply));
+  const keptKey = $derived(keptThread ? review.threadDraftKey(keptThread.threadId) :
+    review.isDraftKept(review.pageDraftKey) ? review.pageDraftKey : undefined);
+  async function openKeptDraft(key: string) {
+    if (keptThread?.threadId !== active?.threadId) select(keptThread);
+    if (key === review.pageDraftKey) closed = false;
+    await tick();
+    const field = panel?.querySelector<HTMLTextAreaElement>(`[data-draft-key="${CSS.escape(key)}"] textarea`);
+    field?.focus();
+    if (field === document.activeElement) review.resumeDraft(key);
+  }
   const tabs = $derived([false,true].map(done => ({
     value:String(done), content:'',
     label:(done ? $translate('Résolus','Resolved') : $translate('Ouverts','Open')) +
@@ -116,6 +135,10 @@
       <h2>{active ? $translate('Fil nº ','Thread ')+review.number(active.threadId) : props.labels?.panelTitle}</h2>
       <IconButton size="sm" disabled={review.writing} aria-label={props.labels?.panelClose ?? $translate('Fermer','Close')} onclick={props.onClose}><X size={17}/></IconButton>
     </header>
+    {#if review.canWrite && keptKey}
+      {@const key = keptKey}
+      <DraftKept draftKey={key} open={() => openKeptDraft(key)} disabled={review.writing}/>
+    {/if}
     {#if active}
       {#key active.threadId}
         <ReviewThreadView thread={active} {props} number={review.number(active.threadId)}
@@ -130,12 +153,14 @@
         {#each rows.filter(row => (row.state === 'closed') === closed) as row (row.threadId)}
           {@const first = row.comments[0]}
           {@const replies = row.comments.length - 1}
+          {@const originRow = commentOrigin?.(first.id)}
           <button class="summary" onclick={() => select(row)}
             onmouseenter={() => review.hover(row.threadId)} onmouseleave={() => review.hover()}
             onfocus={() => review.hover(row.threadId)} onblur={() => review.hover()}>
             <span class="number">{review.number(row.threadId)}</span>
             <div class="details">
-              <Byline message={first} mine={first.author.id === props.currentUser.actorId}/>
+              <Byline message={first} mine={first.author.id === props.currentUser.actorId} hideEdited={!!originRow?.approval}/>
+              <Origin row={originRow} actorId={props.currentUser.actorId} brief/>
               {#if missing.has(row.threadId)}<span>{$translate('Repère à revoir','Anchor needs review')}</span>{/if}
               <div class="quote">{place(row)}</div>
               <div class="excerpt">{first.body}</div>
