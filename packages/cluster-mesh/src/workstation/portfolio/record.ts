@@ -66,6 +66,9 @@ export function isDisplayName(value: unknown): value is string {
     trunkLabelUtf8Bytes(value) <= TRUNK_LABEL_MAX_UTF8_BYTES && trunkLabelJcsBytes(value) <= TRUNK_LABEL_MAX_JCS_BYTES;
 }
 
+/** A name that a person or a list gives: never in the form of an identifier, which finds its owner first. */
+export const isGivenName = (value: unknown): value is string => isDisplayName(value) && !isUlid(value);
+
 function exact(value: unknown, required: readonly string[], optional: readonly string[] = []): value is Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   return required.every(key => Object.hasOwn(value, key)) &&

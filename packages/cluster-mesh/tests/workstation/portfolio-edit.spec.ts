@@ -14,6 +14,15 @@ it('creates, renames, orders and removes portfolios', () => {
   expect(names(removePortfolio(record, 'Maps'))).toEqual(['Base', 'Games', 'Notes']);
 });
 
+it('finds an identifier before a name, and refuses a name in that form', () => {
+  const [base, maps] = record.portfolios;
+  const twin = { ...record, portfolios: [{ ...base!, name: maps!.id }, ...record.portfolios.slice(1)] };
+  expect(checkPortfolioRecord(twin)).toEqual(twin);
+  expect(names(renamePortfolio(twin, maps!.id, 'Charts'))).toEqual([maps!.id, 'Charts', 'Games', 'Notes']);
+  expect(() => createPortfolio(record, maps!.id)).toThrow('form of an identifier');
+  expect(() => renamePortfolio(record, 'Maps', base!.id)).toThrow('form of an identifier');
+});
+
 it('refuses a bad name, a bad position, the first portfolio and one that is not empty', () => {
   const { id: portfolioId } = record.portfolios[1]!;
   const full = { ...record, workspaces: [{ id: '01ARZ3NDEKTSV4RRFFQ69G5FAV', portfolioId, label: 'atlas', order: 0, active: true, folder: '/w', seats: [] }] };

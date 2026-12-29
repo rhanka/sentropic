@@ -1,5 +1,5 @@
 /** Changes of portfolios: each function gives the next record, or refuses with a message. */
-import { isDisplayName, type Portfolio, type PortfolioRecord } from './record.js';
+import { isDisplayName, isUlid, type Portfolio, type PortfolioRecord } from './record.js';
 import { PortfolioError } from './store.js';
 import { createUlid } from './ulid.js';
 
@@ -19,11 +19,12 @@ export function placeAt<T extends { readonly order: number }>(others: readonly T
 /** One line of 1 to 64 bytes, for a portfolio or a repository. */
 export function checkName(name: string): string {
   if (!isDisplayName(name)) throw new PortfolioError('A name is one line of 1 to 64 bytes, without hidden signs.');
+  if (isUlid(name)) throw new PortfolioError('A name cannot have the form of an identifier.');
   return name;
 }
 
 export function findPortfolio(record: PortfolioRecord, ref: string): Portfolio {
-  const found = record.portfolios.find(item => item.id === ref || item.name === ref);
+  const found = record.portfolios.find(item => item.id === ref) ?? record.portfolios.find(item => item.name === ref);
   if (!found) throw new PortfolioError(`No portfolio has this name or identifier: ${ref}`);
   return found;
 }

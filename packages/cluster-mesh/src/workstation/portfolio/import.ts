@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { durableWorkspaceIdAsync } from '../local/h2a/runtime/identity/workspace-id.js';
-import { EMPTY_PORTFOLIO_RECORD, isDisplayName, isUlid, type Portfolio, type PortfolioRecord, type PortfolioWorkspace } from './record.js';
+import { EMPTY_PORTFOLIO_RECORD, isGivenName, isUlid, type Portfolio, type PortfolioRecord, type PortfolioWorkspace } from './record.js';
 import { displayTitle, folderOf, homeEntries, isLane, seatOf, type LayoutGroup, type SwarmList } from './swarm-list.js';
 import { createUlid } from './ulid.js';
 
@@ -36,7 +36,7 @@ export async function importPortfolios(list: SwarmList, layout: readonly LayoutG
 
   for (const [index, item] of list.portfolios.entries()) {
     const name = displayTitle(item.title);
-    if (!isDisplayName(name) || portfolios.some(known => known.name === name)) {
+    if (!isGivenName(name) || portfolios.some(known => known.name === name)) {
       notes.push(`Portfolio skipped, its title is not valid or is used twice: ${JSON.stringify(name)}`);
       continue;
     }
@@ -57,7 +57,7 @@ export async function importPortfolios(list: SwarmList, layout: readonly LayoutG
       const known = before.workspaces.find(old => old.folder === folder) ??
         before.workspaces.find(old => old.label === basename(folder) && !homes.has(old.folder));
       const label = known?.label ?? basename(folder);
-      if (!isDisplayName(label)) {
+      if (!isGivenName(label)) {
         notes.push(`Repository skipped, its name is not valid: ${entry.project}`);
         continue;
       }

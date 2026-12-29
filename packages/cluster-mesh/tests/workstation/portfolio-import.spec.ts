@@ -52,6 +52,15 @@ it('compares the content, not the revision or the place in the file', async () =
   expect(sameContent(record, { ...record, workspaces: record.workspaces.slice(1) })).toBe(false);
 });
 
+it('leaves out a title and a repository named like an identifier', async () => {
+  const { home } = setup();
+  const list: SwarmList = { portfolios: [{ id: 'P0', title: MAPS, workspaces: [] },
+    { id: 'P1', title: 'Games', workspaces: [{ project: 'chess', status: 'active' }, { project: MAPS, status: 'active' }] }] };
+  const { record, notes } = await importPortfolios(list, [], null, home);
+  expect([record.portfolios.map(item => item.name), record.workspaces.map(item => item.label)]).toEqual([['Games'], ['chess']]);
+  expect(notes.join('\n')).toMatch(/title is not valid[^]*its name is not valid/);
+});
+
 it('keeps the identifiers when it is repeated', async () => {
   const { home, list } = setup();
   const first = (await importPortfolios(list, [], null, home)).record;

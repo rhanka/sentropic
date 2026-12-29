@@ -9,7 +9,9 @@ import { createUlid } from './ulid.js';
 export interface FolderIdentity { readonly folder: string; readonly gitId?: string }
 
 export function findWorkspace(record: PortfolioRecord, ref: string): PortfolioWorkspace {
-  const found = record.workspaces.filter(item => item.id === ref || item.label === ref || item.folder === ref);
+  const known = record.workspaces.find(item => item.id === ref);
+  if (known) return known;
+  const found = record.workspaces.filter(item => item.label === ref || item.folder === ref);
   if (found.length === 1) return found[0]!;
   throw new PortfolioError(found.length === 0 ? `No repository has this name, folder or identifier: ${ref}`
     : `Several repositories have this name, use an identifier: ${found.map(item => `${item.id} (${item.folder})`).join(', ')}`);

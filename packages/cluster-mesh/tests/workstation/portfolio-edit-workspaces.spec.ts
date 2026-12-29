@@ -29,6 +29,14 @@ it('gives one role to a conversation, and takes it back', () => {
   expect(findWorkspace(setRole(given, 'atlas', 'none', 'talk-1'), 'atlas').seats).toEqual([]);
 });
 
+it('finds an identifier before a label, and refuses a label in that form', () => {
+  const [atlas, legend] = record.workspaces;
+  const twin = { ...record, workspaces: [{ ...atlas!, label: legend!.id }, ...record.workspaces.slice(1)] };
+  expect(findWorkspace(twin, legend!.id).folder).toBe('/work/legend');
+  expect(() => labelWorkspace(record, 'atlas', legend!.id)).toThrow('form of an identifier');
+  expect(() => addWorkspace(record, { folder: `/work/${legend!.id}` }, 'Maps')).toThrow('form of an identifier');
+});
+
 it('refuses what the record cannot hold', () => {
   const twins = labelWorkspace(record, 'legend', 'atlas');
   for (const [action, message] of [
