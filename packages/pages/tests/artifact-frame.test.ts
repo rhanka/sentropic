@@ -379,10 +379,12 @@ async function openCommentsProbe(t: TestContext, options: {
   canComment?: boolean;
   selection?: boolean;
   hasTouch?: boolean;
+  isMobile?: boolean;
   tall?: boolean;
   viewport?: { width: number; height: number };
   pageTitle?: string;
   canShare?: boolean;
+  canDelete?: boolean;
   // Serve an artifacts account, so the reader header opens the Versions
   // dialog (ArtifactPublication) instead of the publish-only dialog.
   artifacts?: boolean;
@@ -432,7 +434,7 @@ async function openCommentsProbe(t: TestContext, options: {
     // Each probe supersedes the last fixture in the same test.
     for (const context of browser.contexts()) await context.close();
   }
-  const page = await browser.newPage({ locale: 'fr-CA', viewport: options.viewport, hasTouch: options.hasTouch,
+  const page = await browser.newPage({ locale: 'fr-CA', viewport: options.viewport, hasTouch: options.hasTouch, isMobile: options.isMobile,
     colorScheme: options.header?.colorScheme });
   if (options.header) page.on('pageerror', error => t.diagnostic(error.message));
   if (options.viewport) await page.setViewportSize(options.viewport);
@@ -513,7 +515,8 @@ async function openCommentsProbe(t: TestContext, options: {
     if (pathname === '/reader-gate') {
       if (options.header?.gateError) return route.fulfill({ status: 404, json: { code: 'page_not_found' } });
       return route.fulfill({ json: { releaseId: id, targetOrigin: raw, consentRequired: options.header?.consentRequired ?? false, commentsEnabled,
-        ...(options.pageTitle ? { page: { title: options.pageTitle, author: 'Camille', createdAt: '2026-01-01', canDelete: false } } : {}),
+        ...(options.pageTitle ? { page: { title: options.pageTitle, author: 'Camille', createdAt: '2026-01-01',
+          canDelete: options.canDelete ?? false } } : {}),
         // The server pairs owner with canShare (owner present exactly when
         // the manager may share); the share dialog requires it, so the probe
         // mirrors that contract instead of sending canShare alone.
@@ -951,6 +954,75 @@ test('header pin stays out of standalone and yields to load errors and consent',
       await brand.waitFor();
       if (mode === 'storageBlocked') await pin.waitFor();
       else assert.equal(await pin.count(), 0);
+    }
+  }
+});
+
+test('the signed-in owner header fits phones and keeps all page actions available', { timeout: 120_000 }, async t => {
+  const labels = {
+    fr: {
+      pin: "Détacher l'en-tête", comments: 'Commentaires, 12 fils ouverts', menu: 'Menu du site', close: 'Fermer',
+      actions: ['Partager', 'Copier le lien', 'Ouvrir seule', 'Versions', 'Supprimer', 'Compte de Camille', 'Se déconnecter',
+        'Clair', 'Sombre', 'Automatique', 'Langue du navigateur', 'Français', 'English'],
+      exports: ['Télécharger les commentaires (Markdown)', 'Télécharger les commentaires (JSON)'],
+    },
+    en: {
+      pin: 'Unpin the header', comments: 'Comments, 12 open threads', menu: 'Site menu', close: 'Close',
+      actions: ['Share', 'Copy link', 'Open on its own', 'Versions', 'Delete', 'Account for Camille', 'Sign out',
+        'Light', 'Dark', 'Automatic', 'Browser language', 'Français', 'English'],
+      exports: ['Download the comments (Markdown)', 'Download the comments (JSON)'],
+    },
+  };
+  for (const locale of ['fr', 'en'] as const) {
+    const names = labels[locale];
+    for (const commentsEnabled of [true, false]) {
+      for (const colorScheme of ['light', 'dark'] as const) {
+        const { page } = await openCommentsProbe(t, { anchor: 'aid', lifecycle: 'open', pageTitle: 'Paths along the shore',
+          canShare: true, canDelete: true, artifacts: true, commentsEnabled, openThreads: 12, published: preview, hasTouch: true, isMobile: true,
+          viewport: { width: 390, height: 844 }, header: { key: headerKey, colorScheme,
+            setup: page => page.addInitScript(locale => localStorage.setItem('locale', locale), locale) } });
+        const bar = page.getByRole('banner');
+        const brand = bar.getByRole('link', { name: 'Sentropic Pages', exact: true });
+        const pin = bar.getByRole('button', { name: names.pin, exact: true });
+        const menu = bar.getByRole('button', { name: 'Menu', exact: true });
+        const comments = bar.getByRole('button', { name: names.comments, exact: true });
+        await headerLocators(page).content.getByRole('heading', { level: 1 }).waitFor();
+        if (commentsEnabled) await comments.waitFor();
+        await page.evaluate(() => document.fonts.ready.then(() => undefined));
+        for (const width of [390, 360, 320]) {
+          const configuration = `${locale} ${colorScheme} ${commentsEnabled ? 'comments' : 'no comments'} ${width}px`;
+          await page.setViewportSize({ width, height: 844 });
+          assert.equal(await bar.getByRole('button').count(), commentsEnabled ? 3 : 2, configuration);
+          const boxes = await Promise.all([brand, pin, ...(commentsEnabled ? [comments] : []), menu].map(control => control.boundingBox()));
+          for (const [index, box] of boxes.entries()) {
+            assert.ok(box && box.x >= 0 && box.x + box.width <= width, configuration);
+            if (index > 0) {
+              assert.equal(box.width, 36, configuration);
+              assert.equal(box.height, 36, configuration);
+              const previous = boxes[index - 1]!;
+              assert.ok(previous.x + previous.width <= box.x, configuration);
+            }
+          }
+          assert.equal(await page.locator('html').evaluate(html => html.scrollWidth), width, configuration);
+          assert.equal((await headerLocators(page).frame.boundingBox())?.width, width, configuration);
+          const dir = process.env.PAGES_FULL_HEADER_CAPTURE_DIR;
+          if (dir && width !== 360) await page.screenshot({
+            path: join(dir, `${width}-${locale}-${colorScheme}-${commentsEnabled ? 'comments' : 'no-comments'}.png`), animations: 'disabled',
+          });
+          await pin.focus();
+          const tip = await bar.getByRole('tooltip').boundingBox();
+          assert.ok(tip && tip.x >= 0 && tip.x + tip.width <= width, configuration);
+          assert.equal(await page.locator('html').evaluate(html => html.scrollWidth), width, configuration);
+          await menu.click();
+          const drawer = page.getByRole('dialog', { name: names.menu, exact: true });
+          for (const name of names.actions) await drawer.getByRole('button', { name, exact: true }).waitFor();
+          for (const name of names.exports) {
+            assert.equal(await drawer.getByRole('button', { name, exact: true }).count(), commentsEnabled ? 1 : 0, configuration);
+          }
+          await drawer.getByRole('button', { name: names.close, exact: true }).click();
+          await drawer.waitFor({ state: 'hidden' });
+        }
+      }
     }
   }
 });

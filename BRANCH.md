@@ -62,6 +62,7 @@
 ## UAT Management (in orchestration context)
 - [x] Verify the regular, detached and temporary header at desktop, tablet and phone widths.
 - [x] Inspect light and dark desktop and phone captures.
+- [x] Verify the full signed-in owner toolbar at 390, 360 and 320 px in French and English, with and without comments.
 
 ## Plan / Todo (lot-based)
 - [x] Serve an account and artifact preference key and insert the page shortcut and touch script.
