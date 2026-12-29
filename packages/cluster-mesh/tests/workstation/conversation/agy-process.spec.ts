@@ -7,7 +7,7 @@ import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { createAgyNativeAdapter, discover } from '../../../src/workstation/conversation/adapters/agy/native.js';
+import { createAgyNativeAdapter, discover, programs as shipped } from '../../../src/workstation/conversation/adapters/agy/native.js';
 
 const nativeId = '11111111-2222-3333-4444-555555555555';
 const otherId = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
@@ -83,6 +83,13 @@ describe('agy conversation of a terminal', () => {
     await hold(102, 7, otherId);
     expect((await source.snapshot()).items).toMatchObject([{ kind: 'gap' }]);
     await source.close();
+  });
+
+  it('ships without a tested program, so a live agy is unsupported', async () => {
+    await hold(102, 6, nativeId);
+    expect(await find()).toMatchObject({ state: 'bound' });
+    expect(shipped).toEqual({});
+    expect(await discover(root, signal, { ...ports(), programs: shipped })).toEqual({ state: 'unsupported' });
   });
 
   it('refuses two databases and a server shared with another agy', async () => {
