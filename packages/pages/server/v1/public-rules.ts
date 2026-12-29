@@ -11,7 +11,8 @@ export type ReasonCode = 'password_field' | 'card_field' | 'program_link' | 'lea
 export type Reason = { code: ReasonCode; path?: string; line?: number; maxMiB?: number };
 export type VersionFile = { path: string; mimeType: string; size: number; read(): Promise<Uint8Array> };
 
-type Finding = ReasonCode;
+/** `clipboard` and `command` are refused together, in the scripts of one file. */
+type Finding = ReasonCode | 'clipboard' | 'command';
 const maxReasons = 20;
 /** A text inside a text inside a text. Deeper, nobody can tell what the browser shows. */
 const maxDepth = 3;
@@ -27,7 +28,23 @@ const local = raw`\s{0,20}(?:(?<q>["'\x60])(?:[#?]|\.{1,2}/|/(?![/\\$"'\x60])|/\
 const card = raw`cc-?(?:number|num|exp|csc)|card[-_ ]?(?:number|num|exp)|credit[-_ ]?card|cvv2?|cvc2?|num[ée]ro de (?:la )?carte`;
 
 const masked = pattern(raw`(?<![\w-])(?:-webkit-text-security|text-security|webkitTextSecurity)${set}(?:${quote})?(?:disc|circle|square)`);
+/** The end of the name of a program to install. */
+const program = raw`\.(?:exe|msix?|appx|dmg|pkg|deb|rpm|apk|ipa|bat|cmd|ps1|vbs|scr|jar|hta|iso|appimage)`;
+const programFile = new RegExp(raw`${program}$`, 'i');
+const programAddress = new RegExp(raw`${program}(?=$|[?#&])|^data:application/(?:x-ms|x-dosexec|vnd\.microsoft\.portable|vnd\.android\.package|x-apple-disk|java-archive|hta)`, 'i');
+const shell = raw`\|\s{0,9}(?:sudo\s{1,9})?(?:ba|z)?sh(?![\w-])`;
+/** A command that hides what it does. */
+const encoded: Patterns<Finding> = [
+  [pattern(raw`(?<![\w-])(?:powershell|pwsh)(?:\.exe)?\s[^\n]{0,200}?[-/]e(?:nc|ncodedcommand|c)?\s{1,9}["']?[a-z0-9+/]{16}`), 'program_link'],
+  [pattern(raw`(?<![\w-])base64\s{1,9}(?:-d|--decode)(?![\w-])[^\n|]{0,120}${shell}`), 'program_link'],
+];
+
 const scriptPatterns: Patterns<Finding> = [
+  ...encoded,
+  [pattern(raw`(?<![\w.%-])[\w.%-]{1,200}${program}(?=["'\x60?#])`), 'program_link'],
+  [pattern(raw`(?<![\w$])(?:clipboard\s{0,9}\??\.\s{0,9}write(?:Text)?|clipboardData\s{0,9}\??\.\s{0,9}setData|execCommand\s{0,9}\(\s{0,9}["'\x60]copy)(?![\w$])`), 'clipboard'],
+  [pattern(raw`(?<![\w-])(?:mshta|powershell|pwsh|cmd|certutil|bitsadmin|rundll32|regsvr32|osascript)(?:\.exe)?\s{1,9}["']?(?:[-/]|https?:)`), 'command'],
+  [pattern(raw`(?<![\w-])(?:curl|wget)\s[^\n|]{0,200}${shell}`), 'command'],
   [pattern(raw`(?<![\w$[])type(?:(?:${quote})?\s{0,20}(?:[:=](?!=)\s{0,20}${quote}|=)|${quote}\s{0,20},\s{0,20}${quote})password(?![\w-])`), 'password_field'],
   [pattern(raw`(?<![\w-])(?:one-time-code|current-password|new-password)(?![\w-])`), 'password_field'],
   [masked, 'password_field'],
@@ -37,7 +54,8 @@ const scriptPatterns: Patterns<Finding> = [
   [pattern(raw`(?<![\w$.])(?:window\s{0,9}\.\s{0,9})?navigation\s{0,9}\.\s{0,9}navigate\s{0,9}\((?!${local})`), 'leaves_page'],
 ];
 const stylePatterns: Patterns<Finding> = [[masked, 'password_field']];
-const textPatterns: Patterns<Finding> = [];
+/** JSON and plain text: the last part of an address too. */
+const dataPatterns: Patterns<Finding> = [...encoded, [pattern(raw`/[^\s"'\x60<>/\\]{1,200}${program}(?=["'\x60?#\s<>])`), 'program_link']];
 
 const secretWords = /(?:^|\s)(?:one-time-code|current-password|new-password)(?:\s|$)/i;
 const cardWords = new RegExp(raw`(?<![a-z])(?:${card})(?![a-z])`, 'i');
@@ -59,14 +77,16 @@ function tagFindings(name: string, attributes: ReadonlyMap<string, string>, note
   if ((name === 'input' && !untyped.has(type)) || name === 'textarea' || name === 'select') {
     if (['name', 'id', 'placeholder', 'aria-label', 'autocomplete'].some((attribute) => cardWords.test(of(attribute)))) note('card_field');
   }
+  if (['href', 'xlink:href', 'src', 'data', 'action', 'formaction', 'download'].some((attribute) => programAddress.test(address(of(attribute))))) note('program_link');
   if (name === 'meta' && of('http-equiv').trim().toLowerCase() === 'refresh' &&
       anotherSite(of('content').replace(/^[\s\d.]*[;,\s]*(?:url\s*=\s*)?["']?/i, ''))) note('leaves_page');
 }
 
 async function checkText(path: string, mimeType: string, text: string, findings: Findings) {
   const note = findings.file(path);
-  const scans = { script: createTextScan(scriptPatterns, note), style: createTextScan(stylePatterns, note), text: createTextScan(textPatterns, note) };
   const markup = mimeType === 'text/html' || mimeType.endsWith('xml');
+  const scans = { script: createTextScan(scriptPatterns, note), style: createTextScan(stylePatterns, note),
+    text: createTextScan(markup ? encoded : dataPatterns, note) };
   if (!markup) {
     const kind = /(?:java|ecma)script$/.test(mimeType) ? 'script' : mimeType === 'text/css' ? 'style' : 'text';
     await readText(text, scans[kind]);
@@ -113,11 +133,20 @@ export async function checkVersion(files: readonly VersionFile[], { maxTextMiB }
   const add = (code: ReasonCode, path: string, more: Omit<Reason, 'code' | 'path'> = {}) => {
     reasons.set(`${code} ${path}`, { code, path, ...more });
   };
-  const findings: Findings = { file: (path) => (finding, line) => {
-    // The first of each kind in a file. Its line is only looked for when it is kept.
-    if (reasons.size >= maxReasons || reasons.has(`${finding} ${path}`)) return;
-    add(finding, path, { line: typeof line === 'number' ? line : line() });
+  const findings: Findings = { file: (path) => {
+    const copied: { clipboard?: number; command?: number } = {};
+    return function note(finding, line) {
+      const at = () => typeof line === 'number' ? line : line();
+      if (finding === 'clipboard' || finding === 'command') {
+        copied[finding] ??= at();
+        if (copied.clipboard && copied.command) note('program_link', copied.command);
+        return;
+      }
+      // The first of each kind in a file. Its line is only looked for when it is kept.
+      if (reasons.size < maxReasons && !reasons.has(`${finding} ${path}`)) add(finding, path, { line: at() });
+    };
   } };
+  for (const { path } of files) if (reasons.size < maxReasons && programFile.test(path)) add('program_link', path);
   const texts = files.filter(({ mimeType }) => TEXT_MIME_RE.test(mimeType));
   if (texts.reduce((sum, { size }) => sum + size, 0) > maxTextMiB * 1024 * 1024) {
     return { verdict: 'refused', reasons: [{ code: 'too_large', maxMiB: maxTextMiB }] };
