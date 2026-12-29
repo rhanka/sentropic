@@ -4,8 +4,9 @@ import {
   type SendLocalMessageResult
 } from "../local/h2a/runtime/send.js";
 import type { LocalStore } from "../local/h2a/runtime/local-files/store.js";
+import { PAGES_ARTIFACT_ID } from "./question.js";
 
-export const PAGES_ARTIFACT_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+export { PAGES_ARTIFACT_ID };
 
 /** One notice, one file: the identifier carries site host, page and newest change. */
 export function pagesNoticeId(siteHost: string, artifactId: string, latest: number): string {

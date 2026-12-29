@@ -1,6 +1,6 @@
 import { createPublicKey, sign } from "node:crypto";
 import { request as httpsRequest } from "node:https";
-import { PAGES_ARTIFACT_ID } from "./notice.js";
+export const PAGES_ARTIFACT_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 export const FOLLOW_QUESTION_TIMEOUT_MS = 10_000;
 export const FOLLOW_MAX_BODY_BYTES = 1024;
 export const FOLLOW_INSTANCE_ID = /^[a-z0-9._-]{1,32}:[a-z0-9._-]{1,128}:[0-9a-f]{12}$/;
@@ -38,6 +38,10 @@ export function signFollowText(text: string, privateKeyPem: string): string {
 function whole(value: unknown): value is number {
   return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= Number.MAX_SAFE_INTEGER;
 }
+/** `0`, or the only other form a time may take when it is sent back: 13 digits. */
+function timeOrZero(value: unknown): value is number {
+  return whole(value) && (value === 0 || TIME_FORM.test(String(value)));
+}
 function codeOf(body: string): string | undefined {
   try {
     const parsed: unknown = JSON.parse(body);
@@ -53,7 +57,7 @@ export function classifyFollowAnswer(status: number, body: string): FollowAnswer
     try { parsed = JSON.parse(body); } catch { return { kind: "passing" }; }
     if (typeof parsed !== "object" || parsed === null) return { kind: "passing" };
     const { state, waiting, latest, stored } = parsed as Record<string, unknown>;
-    if ((state !== "on" && state !== "stopped") || !whole(waiting) || !whole(latest) || !whole(stored)
+    if ((state !== "on" && state !== "stopped") || !whole(waiting) || !timeOrZero(latest) || !timeOrZero(stored)
       || (latest === 0) !== (waiting === 0) || (state === "stopped" && (waiting !== 0 || latest !== 0))) {
       return { kind: "passing" };
     }
@@ -75,8 +79,8 @@ function httpsFollowRequest(input: Parameters<FollowRequest>[0]): Promise<Follow
     const done = (value: FollowHttpResponse) => { if (!settled) { settled = true; cleanup(); resolve(value); } };
     const fail = (error: Error) => { if (!settled) { settled = true; cleanup(); reject(error); } };
     const onAbort = () => req.destroy(new Error("pages follow: stopped"));
-    const cleanup = () => input.signal?.removeEventListener("abort", onAbort);
-    const req = httpsRequest(input.url, { method: "GET", headers: input.headers, agent: false, timeout: input.timeoutMs }, (res) => {
+    const cleanup = () => { clearTimeout(timer); input.signal?.removeEventListener("abort", onAbort); };
+    const req = httpsRequest(input.url, { method: "GET", headers: input.headers }, (res) => {
       const chunks: Buffer[] = [];
       let bytes = 0;
       res.on("data", (chunk: Buffer) => {
@@ -87,7 +91,7 @@ function httpsFollowRequest(input: Parameters<FollowRequest>[0]): Promise<Follow
       res.on("end", () => done({ status: res.statusCode ?? 0, body: Buffer.concat(chunks).toString("utf8") }));
       res.on("error", fail);
     });
-    req.on("timeout", () => req.destroy(new Error("pages follow: question timed out")));
+    const timer = setTimeout(() => req.destroy(new Error("pages follow: question timed out")), input.timeoutMs);
     req.on("error", fail);
     if (input.signal?.aborted) onAbort();
     else input.signal?.addEventListener("abort", onAbort, { once: true });
@@ -125,6 +129,7 @@ export async function askFollow(input: {
         "x-pages-follow-time": time,
         "x-pages-follow-stored": String(input.stored),
         "x-pages-follow-signature": signature,
+        "user-agent": "sentropic-pages-follow",
         connection: "close"
       },
       timeoutMs: input.timeoutMs ?? FOLLOW_QUESTION_TIMEOUT_MS,
