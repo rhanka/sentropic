@@ -561,20 +561,43 @@ function unavailable(err: unknown): string {
     : `share-allowlist-unavailable: ${err instanceof Error ? err.message : String(err)}`;
 }
 
+/** What one agreement grants, on one exact terminal. */
+export interface ShareGrantRequest extends ShareTriple {
+  readonly liveChat?: boolean;
+  readonly historyConsent?: typeof HISTORY_CONSENT;
+  readonly captureConsent?: CaptureConsent;
+  readonly claudeProof?: string;
+}
+
+function shareEntry(input: ShareGrantRequest, shareRevision: string, optedInAt: string): StoredShareOptInEntry | null {
+  const capture = input.captureConsent;
+  if (capture !== undefined && (!isCaptureConsent(capture) || input.claudeProof || !input.liveChat ||
+      input.historyConsent !== HISTORY_CONSENT)) return null;
+  return {
+    sid: input.sid,
+    hostGeneration: input.hostGeneration,
+    incarnation: input.incarnation,
+    optedInAt,
+    ...(capture && { captureConsent: capture }),
+    ...(validProof(input.claudeProof) && { claudeProof: input.claudeProof }),
+    // Always fresh: re-opting an unchanged incarnation is a new share.
+    shareRevision,
+    ...(input.liveChat && input.historyConsent === HISTORY_CONSENT
+      ? { historyRevision: shareRevision, historyConsent: HISTORY_CONSENT } : {}),
+    ...(input.liveChat === true ? { liveChatRevision: shareRevision } : {})
+  };
+}
+
 /**
  * Record one opt-in under the shared remote-control lock. An excluded `sid` is
  * refused before any write. Re-opting the same `sid` replaces its previous
  * entry (only one incarnation of a `sid` is ever shared).
  */
 export function setShareOptIn(
-  input: ShareTriple & ShareAllowlistOptions & {
+  input: ShareGrantRequest & ShareAllowlistOptions & {
     readonly force?: boolean;
-    readonly liveChat?: boolean;
-    readonly historyConsent?: typeof HISTORY_CONSENT;
     readonly expectedStoreStamp?: string;
     readonly reservation?: ReturnType<typeof reserveShareRevision>;
-    readonly captureConsent?: CaptureConsent;
-    readonly claudeProof?: string;
   }
 ): ShareOptInResult {
   const env = input.env ?? process.env;
@@ -621,25 +644,10 @@ export function setShareOptIn(
         return { ok: false, reason: "invalid-session", message: "Share revision was not reserved." };
       }
       const shareRevision = input.reservation?.revision ?? mintShareRevision();
-      const capture = input.captureConsent;
-      if (current.file.entries.some(entry => entry.shareRevision === shareRevision) ||
-          (capture !== undefined && (!isCaptureConsent(capture) || input.claudeProof || !input.liveChat ||
-            input.historyConsent !== HISTORY_CONSENT))) {
+      const entry = shareEntry(input, shareRevision, pre.nowIso);
+      if (!entry || current.file.entries.some(item => item.shareRevision === shareRevision)) {
         return { ok: false, reason: "invalid-session", message: "Invalid conversation grant." };
       }
-      const entry: StoredShareOptInEntry = {
-        sid: pre.sid,
-        hostGeneration: input.hostGeneration,
-        incarnation: input.incarnation,
-        optedInAt: pre.nowIso,
-        ...(capture && { captureConsent: capture }),
-        ...(validProof(input.claudeProof) && { claudeProof: input.claudeProof }),
-        // Always fresh: re-opting an unchanged incarnation is a new share.
-        shareRevision,
-        ...(input.liveChat && input.historyConsent === HISTORY_CONSENT
-          ? { historyRevision: shareRevision, historyConsent: HISTORY_CONSENT } : {}),
-        ...(input.liveChat === true ? { liveChatRevision: shareRevision } : {})
-      };
       const next = shareFile(
         [...current.file.entries.filter((e) => e.sid !== pre.sid), entry].sort((a, b) =>
           a.sid < b.sid ? -1 : a.sid > b.sid ? 1 : 0
