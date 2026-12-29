@@ -98,11 +98,27 @@ export function createFileCheck(deps: FileCheckDeps) {
       if (!place) return { ok: false, reason: signal.aborted ? 'left' : 'busy' };
       if (signal.aborted) return { ok: false, reason: 'left' };
       // Armed before the open too: a store that never answers there must not hold the place.
-      cut = () => { if (!opened || finished) return; finished = true; void opened.cancel().catch(() => undefined); };
+      // `stopped` settles the race below when the timer cuts or the last waiter leaves.
+      let stop = (): void => undefined;
+      const stopped = new Promise<void>((resolveStopped) => { stop = resolveStopped; });
+      cut = () => {
+        stop();
+        if (!opened || finished) return;
+        finished = true;
+        void opened.cancel().catch(() => undefined);
+      };
       timer = setTimeout(() => { silent = true; cut(); }, silenceMs);
       signal.addEventListener('abort', cut);
       try {
-        opened = await deps.open(input.key);
+        const opening = deps.open(input.key);
+        const winner = await Promise.race([opening, stopped.then(() => 'cut' as const)]);
+        if (winner === 'cut') {
+          // Answer every waiter now; a body opened too late is closed, a late failure is swallowed.
+          void opening.then(async (late) => { try { await late.cancel(); } catch { /* already answered */ } },
+            () => undefined);
+          return { ok: false, reason: signal.aborted ? 'left' : 'storage' };
+        }
+        opened = winner;
       } catch {
         return { ok: false, reason: signal.aborted ? 'left' : 'storage' };
       }
