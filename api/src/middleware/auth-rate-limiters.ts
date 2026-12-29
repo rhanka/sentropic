@@ -4,6 +4,7 @@ import type { Context, Hono, MiddlewareHandler } from 'hono';
 import { rateLimiter } from 'hono-rate-limiter';
 
 import { env } from '../config/env';
+import { logger } from '../logger';
 import { resolveClientIp } from '../utils/client-ip';
 import { revocationPath } from '../services/auth/remote-revocation-transport';
 
@@ -85,6 +86,53 @@ export const createFixedWindowCounter = (windowMs: number, now: () => number = (
     }
     bucket.count += 1;
     return { allowed: true, retryAfterSeconds: 0 };
+  };
+};
+
+export const AUTH_ALL_LIMIT_PER_MIN = 600;
+export const AUTH_LOGIN_LIMIT_PER_MIN = 120;
+export const AUTH_MAIL_REQUEST_LIMIT_PER_10_MIN = 60;
+export const AUTH_CODE_ANSWER_SHARED_LIMIT_PER_10_MIN = 120;
+
+const isOAuthPath = (path: string): boolean => /(?:^|\/)oauth(?:\/|$)/.test(path);
+
+/**
+ * One shared bucket for every caller: a per-address key would either be shared anyway
+ * or trust caller-controlled forwarding headers. The key is therefore fixed
+ * here and no request header can mint a fresh bucket. Refusals keep the OAuth
+ * error form (`error` as a string) on `/oauth/*` paths.
+ */
+export const createSharedAuthRateLimiter = (options: {
+  limit: number; windowMs: number; name: string; now?: () => number;
+}): MiddlewareHandler => {
+  const windowSeconds = Math.max(1, Math.round(options.windowMs / 1000));
+  let bucket: FixedWindowBucket | undefined;
+  const warnedStarts = new Set<number>();
+  return async (c, next) => {
+    const at = options.now?.() ?? Date.now();
+    if (!bucket || at - bucket.start >= options.windowMs) bucket = { start: at, count: 0 };
+    c.header('ratelimit-policy', `${options.limit};w=${windowSeconds}`);
+    if (bucket.count >= options.limit) {
+      const retryAfterSeconds = Math.max(1, Math.ceil((bucket.start + options.windowMs - at) / 1000));
+      if (!warnedStarts.has(bucket.start)) {
+        warnedStarts.add(bucket.start);
+        for (const start of warnedStarts) {
+          if (at - start >= options.windowMs) warnedStarts.delete(start);
+        }
+        logger.warn({ limiter: options.name, retryAfterSeconds }, 'Auth shared rate limit refusal');
+      }
+      if (isOAuthPath(c.req.path)) {
+        return c.json(
+          { error: 'temporarily_unavailable', error_description: 'Too many requests. Try again later.' },
+          429, { 'Retry-After': String(retryAfterSeconds), 'Cache-Control': 'no-store', Pragma: 'no-cache' },
+        );
+      }
+      return c.json(registerRateLimitedBody(retryAfterSeconds), 429, {
+        'Retry-After': String(registerRateLimitedBody(retryAfterSeconds).error.retryAfterSeconds),
+      });
+    }
+    bucket.count += 1;
+    return next();
   };
 };
 

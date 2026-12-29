@@ -7,6 +7,7 @@ vi.mock('../../src/utils/client-ip', () => ({ resolveClientIp: () => 'test-clien
 import {
   applyAuthRateLimiters,
   createRegisterIpRateLimiter,
+  createSharedAuthRateLimiter,
   createVerifiedRegisterLimiter,
 } from '../../src/middleware/auth-rate-limiters';
 
@@ -56,6 +57,32 @@ describe('auth rate limiter bindings', () => {
       expect((await app.request('/api/v1/auth/register/options', { method: 'POST' })).status).toBe(200);
       expect((await app.request('/api/v1/auth/register/verify', { method: 'POST' })).status).toBe(200);
     }
+  });
+});
+
+describe('shared auth rate limiter', () => {
+  it('ignores a changing X-Forwarded-For: one shared bucket for everybody', async () => {
+    const app = new Hono();
+    app.use('/api/v1/auth/register/*', createSharedAuthRateLimiter({ limit: 3, windowMs: 60_000, name: 'test_shared' }));
+    app.all('*', (c) => c.json({ ok: true }));
+
+    const statuses: number[] = [];
+    let refused: Response | undefined;
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      const response = await app.request('/api/v1/auth/register/options', {
+        method: 'POST',
+        headers: { 'x-forwarded-for': `203.0.113.${attempt}` },
+      });
+      statuses.push(response.status);
+      refused = response.status === 429 ? response : refused;
+    }
+
+    expect(statuses).toEqual([200, 200, 200, 429]);
+    const body = await refused!.json();
+    expect(body.error.code).toBe('rate_limited');
+    expect(body.error.retryAfterSeconds).toBeGreaterThan(0);
+    expect(refused!.headers.get('retry-after')).toBe(String(body.error.retryAfterSeconds));
+    expect(JSON.stringify(body)).not.toContain('203.0.113');
   });
 });
 
