@@ -229,3 +229,58 @@ test('a fresh reading starts again after ten minutes', async () => {
   assert.equal(calls, 2, 'ten minutes after the last good reading, a new reading starts');
 });
 
+
+test('a reading that never ends is given up and the next question reads again', async () => {
+  now = 1_800_000_000_000;
+  const row = waitingRow();
+  let calls = 0;
+  let mode: 'hung' | 'ok' = 'hung';
+  const { ask } = setup(async () => {
+    calls += 1;
+    if (mode === 'hung') return new Promise<ArtifactCommentsRead>(() => undefined);
+    return { rows: [row], truncated: false };
+  }, {}, { readLimitMs: 50 });
+  assert.deepEqual(await ask(), { ok: true, body: { state: 'on', waiting: 0, latest: 0, stored: 0 } });
+  mode = 'ok';
+  assert.deepEqual(await ask(),
+    { ok: true, body: { state: 'on', waiting: 1, latest: row.createdAt, stored: 0 } },
+    'the page was freed, so this question reads again');
+  assert.equal(calls, 2);
+});
+
+test('invented keys: at most two reads at a time, then follow_busy', async () => {
+  now = 1_800_000_000_000;
+  let finds = 0;
+  const releases: Array<() => void> = [];
+  const { ask } = setup(async () => ({ rows: [], truncated: false }), {}, {
+    find: () => new Promise<null>((resolve) => { finds += 1; releases.push(() => resolve(null)); }),
+  });
+  const pending = [ask(0, 'x'.repeat(43)), ask(0, 'y'.repeat(43))];
+  await tick();
+  assert.equal(finds, 2);
+  assert.deepEqual(await ask(0, 'z'.repeat(43)), { ok: false, code: 'follow_busy' });
+  for (const releaseFind of releases) releaseFind();
+  assert.deepEqual(await Promise.all(pending), [
+    { ok: false, code: 'follow_unknown' }, { ok: false, code: 'follow_unknown' }]);
+  const third = ask(0, 'z'.repeat(43));
+  await tick();
+  assert.equal(finds, 3, 'a place is free again');
+  releases.at(-1)!();
+  assert.deepEqual(await third, { ok: false, code: 'follow_unknown' });
+});
+
+test('stopped: a right lost is seen at the ten-minute check, not before', async () => {
+  now = 1_800_000_000_000;
+  let calls = 0;
+  let open = true;
+  const flags = { stopped: true };
+  const { ask } = setup(async () => { calls += 1; return { rows: [], truncated: false }; }, flags,
+    { open: async () => open ? {} : null });
+  const stopped = { ok: true, body: { state: 'stopped', waiting: 0, latest: 0, stored: 0 } } as const;
+  assert.deepEqual(await ask(), stopped);
+  open = false;
+  assert.deepEqual(await ask(), stopped, 'checked less than ten minutes ago: still stopped');
+  now += 10 * 60_000;
+  assert.deepEqual(await ask(), { ok: false, code: 'follow_unknown' });
+  assert.equal(calls, 0, 'stopped reads no comment');
+});
