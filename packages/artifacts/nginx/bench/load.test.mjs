@@ -41,7 +41,7 @@ test('bench: the search text puts the scripts at the marked place in every page,
     assert.ok(served(yes, html).body === html.slice(0, place) + SCRIPTS + html.slice(place), key);
   }
   assert.equal(findText(ORDER['order-text-after.html']).after, true);
-  assert.equal(Object.keys(CORPUS).length, 72);
+  assert.equal(Object.keys(CORPUS).length, 74);
 });
 
 test('bench: a signed address names its range and changes with it', () => {

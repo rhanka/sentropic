@@ -23,7 +23,8 @@ Everything that is not a valid yes gives `503 {"code":"storage_unavailable"}`. H
 
 Files: `nginx.conf` and `private-files.conf` are generic and mounted unchanged. `installation.conf` holds what depends on
 the place (DNS, certificates, store host, socket, ports); `installation.example.conf` is the one of Pages. The three files
-form the whole `/etc/nginx`. `sndbuf=32k` in `listen` bounds the memory of slow visitors: keep it. The container keeps the start line and the stop signal of its image: no `command`, no `args`.
+form the whole `/etc/nginx`. `sndbuf=32k` in `listen` bounds the memory of slow visitors: keep it. The container keeps the start
+line and the stop signal of its image: no `command`, no `args`.
 `contract-vectors.json` holds valid and invalid answers for the tests of an application or of another engine.
 
 Bench, without any service of the repository (phases: load, files, store, absent, ceilings, limits, stop):

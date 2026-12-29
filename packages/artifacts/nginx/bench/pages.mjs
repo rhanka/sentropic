@@ -56,6 +56,7 @@ const ELSEWHERE = [
   '@@<p>hi</p>', '<HTML><HEAD>@@<TITLE>t</TITLE></HEAD><BODY>x', '<!-- </head> --><head>@@<title>t</title></head><p>x', '@@hello world', '@@',
   '<!doctype html>\r\n<head>@@<script>const text = "</head>";</script></head><p>Bonjour</p>', '<head data-x="<body>">@@<title>t</title></head><p>x',
   '<!DOCTYPE html PUBLIC "-//W3C//DTD >@@//EN"><head></head><p>x', '@@junk<head><title>t</title></head>', '<html lang="en">@@<p>x', '@@</head><p>x',
+  '\ufeff@@<p>hi</p>', '\ufeff<!doctype html><head>@@<title>t</title></head><p>x',
   '@@<body><p>x', '@@<body class="</head>"><p>x', "<head data-x=a'b>@@<title>t</title></head><p>x", '@@<!doctype html', `@@<!--${LONG}--><head></head><p>y`,
   `<!doctype html><html lang="fr"><head data-x="a">@@<title>t</title><script>/*${LONG}*/</script></head><p>y`, `<!doctype html>@@<title>t</title><!--${LONG}`,
 ];
@@ -74,7 +75,8 @@ export const REFUSED = { 'refused-both.html': page('<!-- <head><title> -->\n<hea
   'refused-utf16.html': { html: '\xff\xfe' + Buffer.from('<head><p>x', 'utf16le').toString('latin1'), place: 14 } };
 
 export const PAGES = { ...CORPUS, ...ORDER, ...REFUSED, 'page.html': page('<!doctype html><head>@@<title>t</title></head><body>x</body>') };
-export const FILES = { 'file.txt': 'hello-private-files\n', 'asset.js': '/* asset */'.padEnd(50_000, 'a'), 'data.bin': Buffer.from(Array.from({ length: 300_000 }, (_, i) => i % 251)).toString('latin1') };
+export const FILES = { 'file.txt': 'hello-private-files\n', 'asset.js': '/* asset */'.padEnd(50_000, 'a'),
+  'data.bin': Buffer.from(Array.from({ length: 300_000 }, (_, i) => i % 251)).toString('latin1') };
 /** A page of the store double whose search text starts n bytes further: the sweep that crosses every buffer edge of nginx. */
 export function padPage(key) {
   const n = /^double\/pad-(\d+)\.html$/.exec(key)?.[1];
