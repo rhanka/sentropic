@@ -188,6 +188,13 @@ function createFlowHost(calls: unknown[]): PagesArtifactHost & { store: Map<stri
         details: { confirmationRef, managementUrl, expiresAt: new Date(Date.now() + 600_000).toISOString() },
         invocationId, commitState: 'not_committed' as const, operation: 'delete', phase: 'commit' } };
   };
+  const invalidFailure = () => {
+    const invocationId = randomUUID();
+    return { ok: false as const, replayed: false, invocationId, commitState: 'not_committed' as const,
+      failure: { kind: 'operational', category: 'unauthorized_at_commit', httpStatus: 403,
+        publicCode: 'confirmation_invalid', retriable: false,
+        invocationId, commitState: 'not_committed' as const, operation: 'delete', phase: 'commit' } };
+  };
   return {
     store,
     profile, storageScopeId: 'pages-preprod', actor: async () => { throw new Error('stub actor is never used'); },
@@ -254,7 +261,7 @@ function createFlowHost(calls: unknown[]): PagesArtifactHost & { store: Map<stri
         }
         const challenge = pending.get(ref);
         if (!challenge || challenge.artifactId !== artifactId || challenge.idempotencyKey !== key ||
-            challenge.expectedCurrentReleaseId !== expected) return fresh();
+            challenge.expectedCurrentReleaseId !== expected) return invalidFailure() as never;
         pending.delete(ref);
         entry.deleted = true;
         return ok({ artifactId, terminal: true });
@@ -581,15 +588,13 @@ test('production tools/list composition and the publish/version/revert/access/de
   });
   assert.equal((repeated.structuredContent.error?.details as { confirmationRef?: unknown })?.confirmationRef,
     details.confirmationRef);
-  // A different key cannot spend this challenge: it gets a fresh confirmation_required.
+  // A different key cannot spend this challenge: the server refuses it, with no new link.
   const wrongKey = await call(bothToken, 'artifacts_delete', {
     artifactId, expectedCurrentReleaseId: releaseC, idempotencyKey: randomUUID(),
     confirmationRef: details.confirmationRef,
   });
   assert.equal(wrongKey.isError, true);
-  assert.equal(wrongKey.structuredContent.error?.code, 'confirmation_required');
-  assert.notEqual((wrongKey.structuredContent.error?.details as { confirmationRef?: unknown })?.confirmationRef,
-    details.confirmationRef);
+  assert.equal(wrongKey.structuredContent.error?.code, 'confirmation_invalid');
   const deleted = await call(bothToken, 'artifacts_delete', {
     artifactId, expectedCurrentReleaseId: releaseC, idempotencyKey: deleteKey,
     confirmationRef: details.confirmationRef,
