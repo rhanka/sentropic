@@ -63,7 +63,9 @@ test('T7 repeated head text and refusal/empty paths', only('minio'), async () =>
 });
 
 test('T7 browser: injected scripts run before the page own scripts', only('minio'), async () => {
-  const pw = await import(process.env.PW_ENTRY || '/state/node_modules/playwright/index.mjs');
+  let pw;
+  try { pw = await import(process.env.PW_ENTRY || '/state/node_modules/playwright/index.mjs'); }
+  catch { pw = await import('/state/node_modules/playwright-core/index.mjs'); }
   const browser = await pw.chromium.launch({ args: ['--no-sandbox'] });
   try {
     const order = async (path) => {

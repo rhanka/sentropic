@@ -10,7 +10,7 @@ const PHASE = process.env.PHASE || 'limits';
 const only = (want) => (PHASE === want ? {} : { skip: `phase=${PHASE}` });
 const sha = (s) => createHash('sha256').update(s).digest('hex');
 const agent = new http.Agent({ keepAlive: false, maxSockets: Infinity });
-const UNAVAILABLE = ['cache-control', 'connection', 'content-length', 'content-security-policy', 'content-type', 'cross-origin-resource-policy', 'date', 'permissions-policy', 'referrer-policy', 'retry-after', 'x-content-type-options'];
+const UNAVAILABLE = ['cache-control', 'connection', 'content-length', 'content-security-policy', 'content-type', 'cross-origin-resource-policy', 'date', 'permissions-policy', 'referrer-policy', 'retry-after', 'server', 'x-content-type-options'];
 
 // Fire n slow downloads; resolves when a 503 is seen, all n answered, or
 // timeout. Held requests are destroyed by the caller via the returned reqs.

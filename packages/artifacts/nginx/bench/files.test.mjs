@@ -27,9 +27,9 @@ function raw(method, path, { headers = {}, viaSocket = false } = {}) {
 }
 const names = (r) => Object.keys(r.headers).sort();
 const text = (r) => JSON.stringify(r.headers) + r.body.toString('utf8');
-const TXT200 = ['accept-ranges', 'cache-control', 'connection', 'content-length', 'content-security-policy', 'content-type', 'cross-origin-resource-policy', 'date', 'permissions-policy', 'referrer-policy', 'vary', 'x-content-type-options', 'x-frame-options'];
-const HTML200 = ['cache-control', 'connection', 'content-security-policy', 'content-type', 'cross-origin-resource-policy', 'date', 'permissions-policy', 'referrer-policy', 'transfer-encoding', 'vary', 'x-content-type-options', 'x-frame-options'];
-const UNAVAILABLE = ['cache-control', 'connection', 'content-length', 'content-security-policy', 'content-type', 'cross-origin-resource-policy', 'date', 'permissions-policy', 'referrer-policy', 'retry-after', 'x-content-type-options'];
+const TXT200 = ['accept-ranges', 'cache-control', 'connection', 'content-length', 'content-security-policy', 'content-type', 'cross-origin-resource-policy', 'date', 'permissions-policy', 'referrer-policy', 'server', 'vary', 'x-content-type-options', 'x-frame-options'];
+const HTML200 = ['cache-control', 'connection', 'content-security-policy', 'content-type', 'cross-origin-resource-policy', 'date', 'permissions-policy', 'referrer-policy', 'server', 'transfer-encoding', 'vary', 'x-content-type-options', 'x-frame-options'];
+const UNAVAILABLE = ['cache-control', 'connection', 'content-length', 'content-security-policy', 'content-type', 'cross-origin-resource-policy', 'date', 'permissions-policy', 'referrer-policy', 'retry-after', 'server', 'x-content-type-options'];
 
 test('T3 whole file, visitor query cannot extend the signed URL', only('minio'), async () => {
   const r = await raw('GET', '/file/benchbucket/file.txt?visitor=secretquery&admin=1');
@@ -41,6 +41,7 @@ test('T3 whole file, visitor query cannot extend the signed URL', only('minio'),
   assert.equal(r.headers['content-security-policy'], "default-src 'none'");
   assert.equal(r.headers['x-content-type-options'], 'nosniff');
   assert.equal(r.headers['referrer-policy'], 'no-referrer');
+  assert.equal(r.headers.server, 'nginx', 'server_tokens off: bare Server, no version');
 });
 
 test('T3 range: 206 with the signed range, changed by hand MinIO refuses', only('minio'), async () => {
@@ -71,7 +72,7 @@ test('T3 HEAD is the app record answer, no signed address', only('minio'), async
   const r = await raw('HEAD', '/file/benchbucket/file.txt');
   assert.equal(r.status, 200);
   assert.equal(r.body.length, 0);
-  assert.deepEqual(names(r), ['cache-control', 'connection', 'content-length', 'content-type', 'date', 'x-record']);
+  assert.deepEqual(names(r), ['cache-control', 'connection', 'content-length', 'content-type', 'date', 'server', 'x-record']);
   assert.equal(r.headers['content-length'], String(Buffer.byteLength(FILE_TXT)));
   assert.equal(r.headers['x-record'], 'head-record');
 });

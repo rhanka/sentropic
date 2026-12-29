@@ -107,10 +107,6 @@ start_app; start_nginx; wait_nginx; wait_app
 run_test minio start.test.mjs
 run_test minio files.test.mjs
 run_test minio contract.test.mjs
-echo '== T7 browser install (Playwright 1.60.0, pinned in e2e/package-lock.json) and pages test'
-docker run --rm --network "$NET" -v "$NGX:/pkg:ro" -v "$STATE:/state" -e PHASE=minio -e HOME=/tmp \
-  -e PLAYWRIGHT_BROWSERS_PATH=/state/browsers -e npm_config_cache=/tmp/npm-cache \
-  "$NODE" sh -c 'npm install --prefix /state --no-audit --no-fund playwright@1.60.0 && /state/node_modules/.bin/playwright install --with-deps chromium && node --test /pkg/bench/pages.test.mjs'
 echo '== T5 store double phase'
 docker rm -f "$PFX-minio" >/dev/null; restart_store minio.crt minio.key
 run_test double files.test.mjs
@@ -128,4 +124,12 @@ echo "T10 stop elapsed: $((T1-T0))s"
 [ $((T1-T0)) -le 35 ] || { echo 'T10 FAIL: transfer outlived the shutdown timeout'; exit 1; }
 docker logs "$PFX-nginx" > "$STATE/nginx.log" 2>&1 || true
 run_test logs limits-logs.test.mjs
+echo '== T7 browser last (Playwright 1.60.0, pinned in e2e/package-lock.json): a browser-only failure must not hide T1-T6, T8-T10 above'
+# The store is the double again here; pages tests skip unless the app/object
+# path still answers, so serve them through a fresh terminator+MinIO stack:
+docker rm -f "$PFX-store" "$PFX-nginx" >/dev/null 2>&1 || true
+start_minio; start_term; start_nginx; wait_nginx; wait_app
+docker run --rm --network "$NET" -v "$NGX:/pkg:ro" -v "$STATE:/state" -e PHASE=minio -e HOME=/tmp \
+  -e PLAYWRIGHT_BROWSERS_PATH=/state/browsers -e npm_config_cache=/tmp/npm-cache \
+  "$NODE" sh -c 'npm install --prefix /state --no-audit --no-fund playwright@1.60.0 && { /state/node_modules/.bin/playwright install --with-deps chromium || /state/node_modules/.bin/playwright install chromium; } && node --test /pkg/bench/pages.test.mjs'
 echo 'BENCH PASS'
