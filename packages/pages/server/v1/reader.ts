@@ -216,6 +216,55 @@ export function createPagesReader(options: PagesReaderOptions, site: string, sec
   const holdBytes = createByteBudget(options.downloads?.heldBytes);
   const iconCache = createIconCache();
 
+  /**
+   * The common end of every read of a file: a place, S3, then the rights again. `permitted` is asked before
+   * the answer has a status, `entitled` during a long download.
+   */
+  async function deliver(request: ContentRequest, { account, takePlace, holdBytes, permitted, entitled }: {
+    account: string; takePlace: ReturnType<typeof createDownloadPlaces>; holdBytes: ReturnType<typeof createByteBudget>;
+    permitted: () => Promise<boolean>; entitled: () => Promise<boolean>;
+  }, signal?: AbortSignal) {
+    const place = await takePlace(account, signal);
+    if (!place) {
+      if (signal?.aborted) return;
+      throw new RequestError(503, 'too_many_downloads', { retryAfter: 5 });
+    }
+    let body: Body | undefined;
+    let handedOver = false;
+    try {
+      if (place.waited && !await permitted()) return;
+      const result = await open(request);
+      body = result.stream && releasingBody(result.stream, place.release);
+      let failure: unknown;
+      let whole = false;
+      const length = Number(result.headers['content-length']);
+      if (body && length <= SMALL_FILE_BYTES) {
+        // Read whole and verified: S3 is closed and the place is free. The bytes count until they are sent.
+        const free = holdBytes(length);
+        try {
+          if (!free) throw new RequestError(503, 'too_many_downloads', { retryAfter: 5 });
+          body = releasingBody(wholeBody(await readBody(body, SMALL_FILE_BYTES, signal)), free);
+          whole = true;
+        } catch (error) {
+          free?.();
+          failure = error;
+        }
+        if (signal?.aborted) return;
+      }
+      // A file read whole has its first chunk ready: the check of the caller follows at once.
+      if (!whole && !await permitted()) return;
+      if (result.failed) throw new RequestError(503, 'storage_unavailable');
+      if (failure) throw failure;
+      handedOver = body !== undefined;
+      return { ...result, stream: body && permittedBody(body, entitled), permitted };
+    } finally {
+      if (!handedOver) {
+        await body?.cancel?.();
+        place.release();
+      }
+    }
+  }
+
   return {
     resolve, select, evaluateGate, issue, redeem, grantAge: CONTENT_GRANT_TTL_SECONDS,
     sessions: {
@@ -342,45 +391,7 @@ export function createPagesReader(options: PagesReaderOptions, site: string, sec
       const entitled = async () => await content.lifecycle.getReleaseState(releaseId) === 'ready' &&
         !!await readable(artifactId, subjectId) && (await evaluateGate(artifactId, subjectId)).allowed;
       if (!await permitted()) return;
-      const place = await takePlace(subjectId, signal);
-      if (!place) {
-        if (signal?.aborted) return;
-        throw new RequestError(503, 'too_many_downloads', { retryAfter: 5 });
-      }
-      let body: Body | undefined;
-      let handedOver = false;
-      try {
-        if (place.waited && !await permitted()) return;
-        const result = await open(request);
-        body = result.stream && releasingBody(result.stream, place.release);
-        let failure: unknown;
-        let whole = false;
-        const length = Number(result.headers['content-length']);
-        if (body && length <= SMALL_FILE_BYTES) {
-          // Read whole and verified: S3 is closed and the place is free. The bytes count until they are sent.
-          const free = holdBytes(length);
-          try {
-            if (!free) throw new RequestError(503, 'too_many_downloads', { retryAfter: 5 });
-            body = releasingBody(wholeBody(await readBody(body, SMALL_FILE_BYTES, signal)), free);
-            whole = true;
-          } catch (error) {
-            free?.();
-            failure = error;
-          }
-          if (signal?.aborted) return;
-        }
-        // A file read whole has its first chunk ready: the check of the caller follows at once.
-        if (!whole && !await permitted()) return;
-        if (result.failed) throw new RequestError(503, 'storage_unavailable');
-        if (failure) throw failure;
-        handedOver = body !== undefined;
-        return { ...result, stream: body && permittedBody(body, entitled), permitted };
-      } finally {
-        if (!handedOver) {
-          await body?.cancel?.();
-          place.release();
-        }
-      }
+      return deliver(request, { account: subjectId, takePlace, holdBytes, permitted, entitled }, signal);
     },
   };
 }
