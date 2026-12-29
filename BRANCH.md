@@ -63,7 +63,7 @@
   - [ ] `page-writes.ts`; one count per settled non-read grant.
 - [x] **Lot 6 — The memory (S3c)**
   - [ ] `follow-service.ts`: one shared reading per page, last values kept, `stored` rules.
-- [ ] **Lot 7 — The address (S3d)**
+- [x] **Lot 7 — The address (S3d)**
   - [ ] `GET /api/follow/<artifactId>` before sign-in and same-origin checks.
 - [ ] **Lot 8 — The tool (S4)**
   - [ ] `artifacts_comments_follow`: write scope, page owner only.

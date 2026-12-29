@@ -22,6 +22,8 @@ import type { PagesOptions } from './options.ts';
 import { createPagesMcpAuth } from './v1/mcp-auth.ts';
 import { createPagesModeration } from './v1/moderation.ts';
 import { createPagesReader, revokeReaderSession } from './v1/reader.ts';
+import { createFollowRows } from './v1/follow-rows.ts';
+import { createFollowAddress, createFollowService } from './v1/follow-service.ts';
 import { createPagesSharing } from './v1/sharing.ts';
 import { DownloadError, pipeBody, StreamedResponse } from './stream.ts';
 
@@ -103,6 +105,8 @@ function buildService(options: PagesOptions, { assets, s3Fetch = fetch, log = co
         authorship: authority.authorship, decisions: { resolve: async () => null } },
       { assets, authority, readOnly, artifactAuthority: true, pageWrites });
       onClose(() => comments.close().catch(() => log('Pages comments database shutdown failed')));
+      const followService = createFollowService({ rows: createFollowRows(registryPool!, scope), pageWrites,
+        readWaiting: (principal, pageId, signal) => comments.listArtifactCommentsAsPrincipal(principal, pageId, signal) });
       return {
         artifacts, probe: artifacts.ready,
         siteRoute: createSiteRouter({
@@ -110,7 +114,8 @@ function buildService(options: PagesOptions, { assets, s3Fetch = fetch, log = co
           v1: { artifacts: { ...artifacts, actor: auth.artifactsActor }, reader, sharing, browserUpload: artifacts.browserUpload,
             moderation: createPagesModeration(host), countUpload: artifacts.countUpload,
             publishUploadedFiles: artifacts.publishUploadedFiles, readOnly,
-            mcpAuth: createPagesMcpAuth({ siteOrigin: site, oidcIssuer: sessionOptions.issuer, env: options.mcp }).mcp },
+            mcpAuth: createPagesMcpAuth({ siteOrigin: site, oidcIssuer: sessionOptions.issuer, env: options.mcp }).mcp,
+            follow: createFollowAddress(followService), followService },
           ready: artifacts.ready,
         }),
         rawRoute: createRawRouter(site, { assets, artifactReader: reader, commentsEnabled: comments.enabled, log }),

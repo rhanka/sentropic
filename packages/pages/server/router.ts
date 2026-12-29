@@ -32,6 +32,7 @@ import type { createPagesReader, ReaderGrantResult } from './v1/reader.ts';
 import type { createPagesSharing } from './v1/sharing.ts';
 import type { openPagesArtifacts } from './v1/artifacts.ts';
 import type { createPagesModeration } from './v1/moderation.ts';
+import type { FollowAddressInput, FollowService } from './v1/follow-service.ts';
 
 const rawControls = new Set(['auth', '_session', 'api', 'upload', 'comments', 'admin']);
 // @sentropic/design-system-review-core 0.2.2, ./agent export (22,754 bytes).
@@ -554,6 +555,9 @@ type ArtifactSite = {
   publishUploadedFiles: NonNullable<ReturnType<typeof openPagesArtifacts>>['publishUploadedFiles'];
   readOnly: boolean;
   mcpAuth?: McpAuth | null;
+  /** The follow address handler and service; absent on the legacy mount. */
+  follow?: (input: FollowAddressInput) => Promise<Response>;
+  followService?: FollowService;
 };
 
 type SiteOptions = {
@@ -1071,6 +1075,16 @@ export function createSiteRouter(options: SiteOptions) {
       const result = await whileConnected(route, (signal) =>
         artifactsRoute(webRequest(route, method, signal), read, turnFor(route.req, size)));
       if (result) return result;
+    }
+    // The follow address: signed by the session key, before any sign-in or
+    // same-origin check. Comments off or read-only host: the address refuses.
+    const followMatch = /^\/api\/follow\/([^/]+)$/.exec(path);
+    if (followMatch) {
+      if (!v1?.follow || !comments.enabled || method !== 'GET') return notFound();
+      if (readOnly) return readOnlyResponse();
+      const distinct = (route.req as IncomingMessage & { headersDistinct?: Record<string, string[]> }).headersDistinct;
+      return v1.follow({ headersDistinct: (name) => distinct?.[name], origin: route.origin,
+        artifactId: followMatch[1], hasQuery: route.target.length > path.length, now: Date.now() });
     }
     if (isComments && !comments.enabled) return notFound();
     if (mutation(method) && !sameOrigin(route)) {

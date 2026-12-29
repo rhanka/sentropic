@@ -19,7 +19,8 @@ import { startStorage } from './storage-http.ts';
  * a fresh PostgreSQL database, storage and OIDC. Chromium reaches it through
  * openPagesBrowser, which maps the site and every artifact origin to it.
  */
-export async function startReaderStack(t: TestContext, database: string) {
+export async function startReaderStack(t: TestContext, database: string,
+  options: { commentsOff?: boolean; readOnly?: boolean } = {}) {
   const databaseUrl = process.env.DATABASE_URL;
   assert.ok(databaseUrl, 'Run test-pages-db');
   const { Pool } = createRequire(new URL('../../../server/comments/package.json', import.meta.url).href)('pg') as typeof pg;
@@ -51,7 +52,8 @@ export async function startReaderStack(t: TestContext, database: string) {
     PAGES_V1_S3_WRITER_ACCESS_KEY: 'writer', PAGES_V1_S3_WRITER_SECRET_KEY: 'writer-secret',
     PAGES_V1_S3_READER_ACCESS_KEY: 'reader', PAGES_V1_S3_READER_SECRET_KEY: 'reader-secret',
     SESSION_ENCRYPTION_KEY: '01'.repeat(32), READER_TICKET_HMAC_KEY: '02'.repeat(32),
-    ADMIN_EMAILS: 'admin@example.test', PAGES_ARTIFACTS: 'on', PAGES_COMMENTS: 'on',
+    ADMIN_EMAILS: 'admin@example.test', PAGES_ARTIFACTS: options.readOnly ? 'readonly' : 'on',
+    PAGES_COMMENTS: options.commentsOff ? 'off' : 'on',
     DATABASE_URL: dbUrl, ...importEnv, COMMENTS_CURSOR_KEY: '03'.repeat(32),
   };
   const server = createPagesServer({ env: { ...env } });

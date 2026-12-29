@@ -2,6 +2,7 @@ import { waitingSummary } from '../comments/comment-follow.ts';
 import type { ArtifactCommentsRead } from '../comments/comments.ts';
 import type { PageWrites } from '../comments/page-writes.ts';
 import type { FollowRows } from './follow-rows.ts';
+import { checkFollowQuestion } from './follow-question.ts';
 
 // The follow in memory, per page: who asked last, its `stored`, the last
 // reading's numbers and the write counter noted before that reading. One
@@ -112,3 +113,27 @@ export function createFollowService(deps: FollowServiceDeps) {
 }
 
 export type FollowService = ReturnType<typeof createFollowService>;
+
+export interface FollowAddressInput {
+  headersDistinct: (name: string) => readonly string[] | undefined;
+  origin: string;
+  artifactId: string;
+  hasQuery: boolean;
+  now: number;
+}
+
+/** The follow address itself: no cookie, no sign-in. The router refuses it
+ * outright when comments are off or the host is read-only. */
+export function createFollowAddress(service: FollowService) {
+  return async (input: FollowAddressInput): Promise<Response> => {
+    const json = (status: number, body: object) => Response.json(body,
+      { status, headers: { 'Cache-Control': 'no-store' } });
+    if (input.hasQuery) return json(400, { code: 'invalid_request' });
+    const checked = checkFollowQuestion({ headers: input.headersDistinct, origin: input.origin,
+      artifactId: input.artifactId, now: input.now });
+    if (!checked.ok) return json(checked.status, { code: checked.code });
+    const answer = await service.answer({ artifactId: input.artifactId, instance: checked.instance,
+      key: checked.key, stored: checked.stored });
+    return answer.ok ? json(200, answer.body) : json(404, { code: 'follow_unknown' });
+  };
+}
