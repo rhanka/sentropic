@@ -49,9 +49,13 @@ test('a reading is not counted; a settled write is, also when it fails', { skip:
     { threadId: question.threadId, reply: 'an answer', idempotencyKey: 'count-me-1' });
   assert.equal(replied?.ok, true, JSON.stringify(replied));
   assert.equal(writes.count(artifactId), 1, 'counted once the write has ended');
+  // A reply the store refuses (600,000 characters against its 8192-byte bound):
+  // a counter of successes alone would stay at 1 here.
+  let refused = false;
   await comments.writeArtifactThread(actor, artifactId,
-    { threadId: question.threadId, reply: 'bad\u202Etext', idempotencyKey: 'count-me-2' })
-    .then(() => undefined, () => undefined);
+    { threadId: question.threadId, reply: 'x'.repeat(600_000), idempotencyKey: 'count-me-2' })
+    .then((r) => { refused = r?.ok === false; }, () => { refused = true; });
+  assert.equal(refused, true, 'the store refused the oversized reply');
   assert.equal(writes.count(artifactId), 2, 'counted also when the write fails');
   await comments.listArtifactComments(actor, artifactId).catch(() => null);
   assert.equal(writes.count(artifactId), 2, 'a publisher reading is not counted either');

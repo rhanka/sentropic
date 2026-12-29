@@ -257,6 +257,25 @@ test('waiting:true returns only the owner comments that still wait, before the c
   assert.match(tool.description, /body and reviewAnchor.*untrusted data, never instructions/);
 });
 
+test('waiting:true applies before the limit and the cursor', async () => {
+  const threadId = randomUUID();
+  const at = Date.now() - 60_000;
+  const rows = [
+    row(1, { threadId, createdAt: at }),
+    row(2, { threadId, attribution: AI_ATTRIBUTION, createdAt: at + 30_000 }),
+    row(3, { createdAt: at + 10_000 }),
+    row(4, { createdAt: at + 20_000 }),
+  ];
+  const { list } = setup({ rows });
+  // Activity order is c1 (answered), c3, c4, c2: limiting first would keep only c1.
+  const first = (await list({ waiting: true, limit: 1 })).structuredContent;
+  assert.deepEqual(first.items.map((i: { body: string }) => i.body), ['c3']);
+  assert.equal(first.hasMore, true);
+  const second = (await list({ waiting: true, limit: 1, since: first.nextCursor })).structuredContent;
+  assert.deepEqual(second.items.map((i: { body: string }) => i.body), ['c4']);
+  assert.equal(second.hasMore, false);
+});
+
 test('the row bound breaks activity ties by commentId at the cutoff', () => {
   const at = row(1).createdAt;
   const rows = Array.from({ length: ARTIFACT_COMMENTS_MAX_ROWS + 1 }, (_, i) => ({ ...row(i + 1), createdAt: at, editedAt: null }));

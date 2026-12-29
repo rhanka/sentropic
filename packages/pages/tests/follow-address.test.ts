@@ -37,7 +37,8 @@ test('a signed question needs no cookie; an unknown page and a bad signature ref
   const unknown = await call(`/api/follow/${other}`, { headers: questionHeaders(other) });
   assert.deepEqual([unknown.status, JSON.parse(unknown.body)], [404, { code: 'follow_unknown' }]);
   const forged = questionHeaders(artifactId);
-  forged['x-pages-follow-signature'] = 'A' + forged['x-pages-follow-signature'].slice(1);
+  const signature = forged['x-pages-follow-signature'];
+  forged['x-pages-follow-signature'] = (signature[0] === 'A' ? 'B' : 'A') + signature.slice(1);
   const refused = await call(`/api/follow/${artifactId}`, { headers: forged });
   assert.deepEqual([refused.status, JSON.parse(refused.body)], [403, { code: 'bad_signature' }]);
   const queried = await call(`/api/follow/${artifactId}?x=1`, { headers: questionHeaders(artifactId) });
