@@ -66,6 +66,19 @@ locations convention. The IdP stores only the sha256 (`printf '%s'`, never `echo
 Re-run steps 1–5 with the previous secret value (kept in the 0600 recovery
 copy until the new secret is verified). The upsert restores the old hash.
 
+## Switch off one client
+
+1. Write a 0600 env file with only these two names: `OAUTH_CLIENT_ID=<client id>` and
+   `OAUTH_CLIENT_MODE=disable`.
+2. Run the same `make oauth-register-client-job` command as for a rotation. Set
+   `OAUTH_REGISTER_JOB_IMAGE` when the `api` image of the namespace is older than this mode.
+
+In one transaction, the client loses its redirect URIs, scopes, resources and grant types, its
+pending codes are deleted, and its refresh token families are revoked. The other clients are not
+touched. An access token already issued stays valid at resource servers until it expires, one hour
+at most by default. Registering the client again with its original env file restores it, but not its
+old refresh tokens.
+
 ## Account approval (governed Job path, `cm-account-approve-job`)
 
 Operator path to approve a `cm_identity` account or change its global role when
