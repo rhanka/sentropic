@@ -173,7 +173,8 @@ To open a private page, the owner clicks once in a browser:
   and `publicUrl` when the page is not private.
 - Refusals: `not_found` (unknown page, or page of somebody else), `not_published`
   (publish a version first), `limit_exceeded`, `invalid_request`, `access_denied`
-  (blocked account, or no sign-in to the site yet), `provider_unavailable`, and
+  (blocked account, or no sign-in to the site yet), `provider_unavailable` (the
+  service is not available now: nothing has changed, try again later), and
   403 `insufficient_scope` (token without `pages:artifacts:write`).
 
 ## Comments of a page

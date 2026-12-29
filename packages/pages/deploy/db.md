@@ -55,6 +55,23 @@ unknown in this repo. Never print or log credential values.
 
 Recovery procedure: unknown.
 
+## Migrations applied by a release
+
+A release applies the files listed in `server/v1/migrations/deploy.ts` before the server starts. The
+server applies none of them, because its role creates nothing. The files up to `0009` are older than this step.
+
+- The Job `pages-migration` runs after `remote-migration` and before the server is replaced. It has the
+  image, resources, account and network label of that Job, one attempt and five minutes.
+- `install.sql` runs as `pages_migration`, the owner of the tables, with the address in the Secret
+  `pages-db-migration`, key `PAGES_DB_MIGRATION_URL`. One transaction applies the files that the ledger
+  does not have, then gives `pages_runtime` its rights on their tables. A second run changes nothing.
+- `check.sql` runs with the login of the server (Secret `pages-db`, key `DATABASE_URL`). It makes the
+  changes that the server makes, and keeps none.
+- A failure stops the release, and the former server stays in place. Read the log of the Job, correct the
+  cause, then delete the Job and the ConfigMap `apps-release-restore`.
+- A file only adds, so that the former server also works on the new database. To add one, list it in
+  `deploy.ts`, grant its tables to `pages_runtime` and complete `check.sql`.
+
 ## Runtime grant contract (comments self-heal)
 
 The `DATABASE_URL` role is the role that heals. At every comments open it
