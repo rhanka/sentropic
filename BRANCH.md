@@ -1,30 +1,28 @@
-# Feature: Invite a person by address through the MCP of Pages
+# Feature: Public pages in Sentropic Pages
 
 ## Objective
-- [x] The page owner invites a complete address with `artifacts_invite`, cancels with `artifacts_cancel_invitation`, and sees the invitations in `artifacts_list_access`.
+- [ ] The owner of a page opens it to everyone, without a Sentropic header, or closes it, with `artifacts_set_visibility` and one click in a browser.
 
 ## Scope / Guardrails
-- [x] Scope limited to `packages/pages`: server, two shell files, tests, `docs/mcp.md`.
-- [x] No mail, no "allow" screen, no change in Auth, no migration, no npm publication, no new secret.
-- [x] The Share window shows the same things as before.
-- [x] Make-only workflow, no direct Docker commands, `ENV=test-mcp-invite` as the last argument.
-- [x] Development in the isolated worktree `tmp/mcp-access` on branch `feat/pages-mcp-invite`.
+- [x] Scope limited to `packages/pages`, the Pages entry of `apps/instance` and one line of `api/Dockerfile`.
+- [x] One migration: `packages/pages/server/v1/migrations/0010_public_pages.sql`.
+- [x] Without `PAGES_PUBLIC_BASE`, nothing changes and the tool is not listed.
+- [x] Make-only workflow, no direct Docker commands, `ENV=test-pages-public` as the last argument.
+- [x] Development in the isolated worktree `tmp/pages-public` on branch `feat/pages-public`.
 - [x] All new text in English.
 
 ## Branch Scope Boundaries (MANDATORY)
 - [x] **Allowed Paths (implementation scope)**:
   - [x] `BRANCH.md`
   - [x] `packages/pages/server/**`
-  - [x] `packages/pages/core/src/ports/pages.ts`
-  - [x] `packages/pages/shell/svelte/src/api.ts`
-  - [x] `packages/pages/shell/svelte/src/locale.ts`
   - [x] `packages/pages/tests/**`
   - [x] `packages/pages/docs/mcp.md`
+  - [x] `apps/instance/uses/pages.ts`
+  - [x] `api/Dockerfile`
 - [x] **Forbidden Paths (must not change in this branch)**:
   - [x] `Makefile`
   - [x] `docker-compose*.yml`
   - [x] `.cursor/rules/**`
-  - [x] `packages/pages/shell/svelte/src/Sharing.svelte`
 - [x] **Conditional Paths**: none, no exception.
 
 ## Feedback Loop
@@ -35,20 +33,21 @@
 
 ## Orchestration Mode (AI-selected)
 - [x] **Mono-branch + cherry-pick**
-- [x] Rationale: one change in one package.
+- [x] Rationale: two builders, one package, one final test cycle.
 
 ## UAT Management (in orchestration context)
-- [ ] After the preproduction release, one real invitation from an MCP client, then its cancellation.
+- [ ] After the preproduction release, open one page from an MCP client, read it without an account, then close it.
 
 ## Plan / Todo (lot-based)
-- [x] **Lot 1 — Build**
-  - [x] One function gives access by address, and a second call moves the role.
-  - [x] `registered`, hourly count of each address, no search by a part of an address.
-  - [x] The two tools, and `invitations` in `artifacts_list_access`.
-  - [x] Pages opens in the language of the browser.
+- [ ] **Lot 1 — Build**
+  - [ ] Migration, decision, option.
+  - [ ] Page of the click, and the page that confirms a deletion.
+  - [ ] The neutral page for a visitor without an account.
+  - [ ] `artifacts_set_visibility`, and `visibility` in the three read tools.
+  - [ ] An administrator closes a page, blocks or unblocks an account.
 - [ ] **Lot 2 — Final validation**
-  - [ ] `make -f packages/pages/Makefile test-pages-db SCOPE="tests/mcp-invite.test.ts" ENV=test-mcp-invite`
-  - [ ] `make -f packages/pages/Makefile test-pages-db ENV=test-mcp-invite`
-  - [ ] `make typecheck-pages lint-pages ENV=test-mcp-invite`
-  - [ ] Merge after `feat/pages-refused-server`.
+  - [ ] `make -f packages/pages/Makefile test-pages-db SCOPE="tests/public-pages.test.ts" ENV=test-pages-public`
+  - [ ] `make -f packages/pages/Makefile test-pages-db ENV=test-pages-public`
+  - [ ] `make typecheck-pages lint-pages ENV=test-pages-public`
+  - [ ] Merge after `feat/pages-mcp-invite`.
   - [ ] Pull request from this file, branch CI green, then removal of this file and merge.
