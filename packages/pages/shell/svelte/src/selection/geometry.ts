@@ -42,7 +42,7 @@ export function geometrySource(base: CommentLayerFrameSource, port: Pick<Selecti
     for (const handle of active) {
       const anchor = drawings.get(handle);
       if (anchor === 'page') {
-        // A whole-page comment belongs to the release. Never infer its
+        // A whole-page comment resolves on any release. Never infer its
         // bounds from author metadata or wait for a DOM survey.
         const width = frame.clientWidth, height = frame.clientHeight;
         rows.push(width && height

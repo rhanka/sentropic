@@ -14,6 +14,8 @@ export type ArtifactSession = {
 };
 export type ReaderGate = {
   artifactId?: string;
+  /** The signed-in reader this gate was issued for; absent on older servers. */
+  principal?: string;
   channel?: 'stable' | 'pinned';
   consentRequired: boolean;
   releaseId: string;

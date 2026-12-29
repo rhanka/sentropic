@@ -246,7 +246,7 @@ export function createPagesReader(options: PagesReaderOptions, site: string, sec
       const displayTitle = pageDisplayTitle(title, imported?.rows[0]?.display_title);
       const canManage = isYou || actor.admin;
       return {
-        artifactId, releaseId, channel, targetOrigin,
+        artifactId, principal, releaseId, channel, targetOrigin,
         consentRequired: !(await evaluateGate(artifactId, principal)).allowed,
         canShare: canManage,
         ...(canManage && { owner: { isYou, emailHint: owner?.email ? maskEmailHint(owner.email) : '' } }),
