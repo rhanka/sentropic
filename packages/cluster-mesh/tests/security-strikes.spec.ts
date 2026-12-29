@@ -1,0 +1,84 @@
+import { expect, it } from 'vitest';
+import { HOUR, MINUTE, onEachStore, securityOn } from './fixtures/security-stores.js';
+
+const bad = (ref: string) => ({ ref, reasons: [{ code: 'collects', path: 'index.html', line: 42 }] });
+
+onEachStore('security strikes', (open) => {
+  it('closes the account, says until when and why, and opens by itself', async () => {
+    const world = open();
+    const security = securityOn(world);
+    expect(await security.status('alice')).toBeUndefined();
+    const refusal = await security.strike('alice', bad('v1'));
+    expect(refusal).toMatchObject({ code: 'suspended', reasons: bad('v1').reasons });
+    expect(refusal!.retryAt).toMatch(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/);
+    expect(refusal!.retryAfterSeconds).toBeGreaterThan(290);
+    expect(refusal!.retryAfterSeconds).toBeLessThanOrEqual(301);
+    expect(await security.status('bob')).toBeUndefined();
+    expect(await securityOn(world, undefined, 'other').status('alice')).toBeUndefined();
+    expect(await security.admit('publish', 'alice')).toBeUndefined();
+    await world.wait(5 * MINUTE);
+    expect(await security.status('alice')).toBeUndefined();
+  });
+
+  it('keeps the reasons of the strike that closed, whatever comes during the suspension', async () => {
+    const world = open();
+    const security = securityOn(world);
+    await security.strike('alice', bad('v1'));
+    await world.wait(4 * MINUTE);
+    expect(await security.strike('alice', { ref: 'v2', reasons: [{ code: 'administrator' }] })).toMatchObject({ reasons: [{ code: 'collects' }] });
+    await world.wait(MINUTE);
+    expect(await security.status('alice')).toBeUndefined();
+    expect((await security.strike('alice', bad('v2')))!.retryAfterSeconds).toBeGreaterThan(14 * 60);
+  });
+
+  it('waits for an administrator after the last step, then opens at once and remembers the step', async () => {
+    const world = open();
+    const security = securityOn(world, { suspension: { stepsMinutes: [1] } });
+    await security.strike('alice', bad('v1'));
+    await world.wait(MINUTE);
+    const refusal = await security.strike('alice', bad('v2'));
+    expect(refusal).toEqual({ code: 'administrator_required', reasons: bad('v2').reasons, retryAt: null, retryAfterSeconds: null });
+    await world.wait(100 * HOUR);
+    expect(await security.status('alice')).toEqual(refusal);
+    await security.lift('alice', 'admin');
+    expect(await security.status('alice')).toBeUndefined();
+    await world.wait(23 * HOUR);
+    expect(await security.strike('alice', bad('v3'))).toMatchObject({ code: 'administrator_required' });
+    await security.lift('alice', 'admin');
+    await world.wait(25 * HOUR);
+    expect(await security.strike('alice', bad('v4'))).toMatchObject({ code: 'suspended' });
+  });
+
+  it('gives the step back when a false alarm is cancelled', async () => {
+    const world = open();
+    const security = securityOn(world);
+    await security.strike('alice', bad('v1'));
+    await security.cancel('alice', 'v2', 'admin');
+    await security.cancel('bob', 'v1', 'admin');
+    expect(await security.status('alice')).toMatchObject({ code: 'suspended' });
+    await security.cancel('alice', 'v1', 'admin');
+    expect(await security.status('alice')).toBeUndefined();
+    expect((await security.strike('alice', bad('v1')))!.retryAfterSeconds).toBeLessThanOrEqual(301);
+  });
+
+  it('stays open when the strike of a lifted suspension is cancelled, even with another strike during it', async () => {
+    const world = open();
+    const security = securityOn(world);
+    await security.strike('alice', bad('v1'));
+    await world.wait(MINUTE);
+    await security.strike('alice', bad('v2'));
+    await security.lift('alice', 'admin');
+    await security.cancel('alice', 'v1', 'admin');
+    expect(await security.status('alice')).toBeUndefined();
+  });
+
+  it('changes nothing when an open account is lifted, and asks who decides', async () => {
+    const world = open();
+    const security = securityOn(world);
+    await security.strike('alice', bad('v1'));
+    await world.wait(6 * MINUTE);
+    await security.lift('alice', 'admin');
+    expect((await world.store.strikes({ app: 'pages', account: 'alice' })).strikes).toMatchObject([{ ref: 'v1', liftedAt: null }]);
+    await expect(security.lift('alice', '')).rejects.toThrow('by is required');
+  });
+});

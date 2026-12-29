@@ -59,4 +59,12 @@ export interface UsedUp {
 export interface SecurityStore {
   /** Counts one use, or counts nothing and answers the present counts. Calls made together never pass a limit. */
   count(use: SecurityAccount & { readonly action: string }, limits: ActionLimits): Promise<UsedUp | null>;
+  /** Writes a strike at the present time. */
+  addStrike(of: SecurityAccount, bad: { readonly ref: string; readonly reasons: readonly Reason[] }): Promise<void>;
+  /** Every strike of the account, oldest first, with the present time. */
+  strikes(of: SecurityAccount): Promise<{ readonly now: string; readonly strikes: readonly Strike[] }>;
+  /** Cancels the strikes given for this `ref`. One already cancelled keeps its first name and time. */
+  cancel(of: SecurityAccount, ref: string, by: string): Promise<void>;
+  /** Marks as lifted the strikes from `since` on. One already lifted keeps its first name and time. */
+  lift(of: SecurityAccount, since: string, by: string): Promise<void>;
 }
