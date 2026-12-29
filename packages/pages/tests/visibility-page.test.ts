@@ -11,6 +11,7 @@ import { send } from '../server/app.ts';
 import { createSiteRouter, errorFor, RequestError } from '../server/router.ts';
 import { deleteConfirmationPath } from '../server/v1/delete-confirmation.ts';
 import { CheckRefused, type PublicPages, type PublicState, type Visibility } from '../server/v1/public-pages.ts';
+import type { AccountState } from '../server/v1/public-checks.ts';
 import type { Verdict } from '../server/v1/public-rules.ts';
 import { createShell } from '../shell/svelte/host.ts';
 import { compileArtifactsProfile, RADAR_ARTIFACTS_PROFILE } from '@sentropic/artifacts/mcp-core';
@@ -27,7 +28,8 @@ const path = (to: string) => `/p/${id}/visibility?to=${to}`;
 /** The real router and the real session over HTTP, with the headers of app.ts. One page and one deletion stand for the database. */
 async function fixture(t: TestContext, { readOnly = false, option = true, title = 'A <b>title</b>' } = {}) {
   const idp = await startFakeIdp(t, site);
-  const state = { visibility: 'private' as Visibility, approved: 0, refusal: '', blocked: false, seen: {} as Partial<PublicState>, verdict: null as Verdict | null, afterChange: () => {} };
+  const state = { visibility: 'private' as Visibility, approved: 0, refusal: '', blocked: false, seen: {} as Partial<PublicState>,
+    verdict: null as Verdict | null, afterChange: () => {}, account: undefined as AccountState | undefined, causedSuspension: false };
   const allow = (sub: string) => {
     if (state.refusal === 'lost') throw new Error('database lost');
     if (sub !== 'owner') throw new RequestError(404, 'page_not_found');
@@ -40,7 +42,8 @@ async function fixture(t: TestContext, { readOnly = false, option = true, title 
       if (!admin) allow(sub);
       return { title, visibility: state.visibility, isOwner: !admin, blocked: state.blocked, state: state.visibility === 'private' ? undefined
         : { visibility: state.visibility, publicState: 'open', publicReleaseId: id, reasons: [], ...state.seen },
-        currentCheck: undefined, account: undefined, causedSuspension: false,
+        currentCheck: state.verdict ? { verdict: state.verdict, reasons: [] } : undefined,
+        account: state.account, causedSuspension: state.causedSuspension,
         review: admin ? { releaseId: version, verdict: state.verdict, byPerson: false, reasons: state.verdict === 'refused' ? [{ code: 'password_field', path: 'index.html', line: 42 }] : [] } : undefined };
     },
     settings: { maxOpenPages: 10, contact: 'pages@example.test' },
@@ -354,7 +357,7 @@ test('the sharing window reads the future address and receives the resulting sta
   const response = await read();
   assert.equal(response.status, 200);
   assert.deepEqual(JSON.parse(response.body), { state: 'private', visibility: 'private', publicReleaseId: null, isOwner: true, blocked: false,
-    publicUrl: `https://${id}.${rawBase}/`, reasons: [] });
+    publicUrl: `https://${id}.${rawBase}/`, reasons: [], counts: false, causedSuspension: false, contact: 'pages@example.test' });
   state.seen = { publicState: 'waiting', publicReleaseId: null };
   const opened = await call(path('neutral'), { method: 'POST', headers });
   assert.equal(opened.status, 200);
@@ -373,6 +376,23 @@ test('the sharing window reads the future address and receives the resulting sta
     const answer = await call(path('neutral'), { method: 'POST', headers });
     assert.deepEqual([answer.status, JSON.parse(answer.body)], [status, { error: { code: refusal === 'lost' ? 'provider_unavailable' : refusal } }]);
   }
+});
+
+test('a suspension retains the visible release and reports the next step without internal version markers', async (t) => {
+  const { call, sign, state } = await fixture(t);
+  const owner = await sign('owner');
+  const admin = await sign('admin');
+  state.visibility = 'neutral';
+  state.verdict = 'bad';
+  state.causedSuspension = true;
+  state.account = { next: { minutes: 60 }, suspension: { code: 'suspended', retryAt: '2026-12-30T12:01:00Z',
+    retryAfterSeconds: 60, reasons: [{ code: 'collects', path: 'index.html', line: 3, releaseId: version }] } };
+  const get = async (Cookie: string) => JSON.parse((await call(path('private'), { headers: { Cookie, Accept: 'application/json' } })).body);
+  const result = await get(owner);
+  assert.deepEqual([result.state, result.publicReleaseId, result.counts, result.next, result.causedSuspension],
+    ['suspended', id, true, { minutes: 60 }, false]);
+  assert.deepEqual(result.reasons, [{ code: 'collects', path: 'index.html', line: 3 }]);
+  assert.equal((await get(admin)).causedSuspension, true);
 });
 
 test('the JSON window can still read visibility during a read-only period', async (t) => {

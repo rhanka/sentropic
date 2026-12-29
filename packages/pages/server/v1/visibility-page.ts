@@ -2,8 +2,8 @@ import { pageIdPattern } from '../../shell/svelte/host.ts';
 import type { SiteActor } from '../ports.ts';
 import { RequestError } from '../router.ts';
 import { failurePage, formPage, plainLine, quotedTitle, readOnlyPage, type Say, sayFor, signedInAs } from './form-page.ts';
-import { defaultProtection } from './public-checks.ts';
-import { CheckRefused, type PublicPages, type Visibility, windowState } from './public-pages.ts';
+import { defaultProtection, type NextSuspension, type Refusal } from './public-checks.ts';
+import { AccountRefused, CheckRefused, type PublicPages, type Visibility, windowState } from './public-pages.ts';
 import type { Reason, ReasonCode } from './public-rules.ts';
 
 export const visibilityPath = /^\/p\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/visibility$/;
@@ -14,18 +14,24 @@ export const wantsVisibilityJson = (accept: string | undefined) => accept?.split
   return type === 'application/json' && !parameters.some((value) => /^\s*q\s*=\s*0(?:\.0*)?\s*$/.test(value));
 }) === true;
 const jsonHeaders = { 'Cache-Control': 'no-store', Vary: 'Accept' };
-export const visibilityError = (status: number, code: string, details = {}) =>
-  Response.json({ error: { code, ...details } }, { status, headers: jsonHeaders });
+export const visibilityError = (status: number, code: string, details = {}, retryAfter?: number) =>
+  Response.json({ error: { code, ...details } }, { status,
+    headers: { ...jsonHeaders, ...(retryAfter !== undefined && { 'Retry-After': String(retryAfter) }) } });
 
 async function visibilityJson(pages: PublicPages, artifactId: string, actor: SiteActor) {
-  const { visibility, state, isOwner, blocked, currentCheck } = await pages.look(artifactId, actor, 'private');
+  const { visibility, state, isOwner, blocked, currentCheck, account, causedSuspension } = await pages.look(artifactId, actor, 'private');
   const refused = currentCheck?.verdict === 'refused' || currentCheck?.verdict === 'bad';
   const publicReleaseId = state?.publicReleaseId ?? null;
   return Response.json({
-    state: blocked ? 'private' : windowState(state?.publicState ?? (refused ? 'refused' : 'private')),
+    state: blocked ? 'private' : account?.suspension ? 'suspended' : windowState(state?.publicState ?? (refused ? 'refused' : 'private')),
     visibility: blocked ? 'private' : visibility, publicReleaseId, isOwner, blocked,
     publicUrl: pages.publicUrl(artifactId, visibility === 'private' || blocked ? 'neutral' : visibility),
-    reasons: state?.reasons ?? (refused ? currentCheck?.reasons : undefined) ?? [],
+    reasons: blocked ? [] : account?.suspension ? refusalReasons(account.suspension) : state?.reasons ?? (refused ? currentCheck?.reasons : undefined) ?? [],
+    counts: Boolean(account && currentCheck?.verdict === 'bad'),
+    causedSuspension: actor.admin && causedSuspension,
+    ...(account && { next: account.next }),
+    ...(account?.suspension && { suspension: refusalDetails(account.suspension) }),
+    ...(pages.settings.contact && { contact: pages.settings.contact }),
   }, { headers: jsonHeaders });
 }
 
@@ -34,13 +40,19 @@ const reasonWords: Record<ReasonCode, (say: Say, maxMiB?: number) => string> = {
   card_field: (say) => say('Elle demande un numéro de carte.', 'It asks for a card number.'),
   program_link: (say) => say('Elle propose un programme à installer ou une commande à coller.', 'It offers a program to install or a command to paste.'),
   leaves_page: (say) => say('Elle envoie le visiteur vers un autre site sans clic.', 'It sends the visitor to another site without a click.'),
-  hidden_code: (say) => say('Une partie de son code est cachée.', 'A part of its code is hidden.'),
+  hidden_code: (say) => say('Une partie de son code est cachée. Le code compressé par un outil habituel est accepté ; un code encodé pour ne pas être lu ne l’est pas.',
+    'Some of its code is hidden. Code compressed by a standard tool is accepted. Code encoded to keep it from being read is refused.'),
   secret: (say) => say('Elle contient une clé secrète.', 'It contains a secret key.'),
-  too_large: (say, n = defaultProtection.check.maxTextMiB) => say(`Elle est trop grande pour être vérifiée : ${n} Mo de texte au plus.`, `It is too large to be checked: ${n} MB of text at most.`),
-  collects: (say) => say("Elle demande un mot de passe ou une carte pour l'envoyer à un autre site.", 'It asks for a password or a card to send it to another site.'),
+  too_large: (say, n = defaultProtection.check.maxTextMiB) => say(`Elle est trop grande pour être vérifiée : ${n} Mo de texte au plus.`, `It is too large to check. The limit is ${n} MB of text.`),
+  collects: (say) => say("La page demande un mot de passe ou un numéro de carte et l'envoie vers un autre site.", 'The page asks for a password or card number and sends it to another site.'),
   administrator: (say) => say("Un administrateur l'a refusée.", 'An administrator refused it.'),
   not_checked: (say) => say("Elle n'a pas pu être vérifiée.", 'It could not be checked.'),
 };
+const refusalReasons = (refusal: Refusal): Reason[] => refusal.reasons.flatMap(({ code, path, line, maxMiB, detail }) =>
+  Object.hasOwn(reasonWords, code) ? [{ code: code as ReasonCode,
+    ...(typeof path === 'string' && { path }), ...(typeof line === 'number' && { line }),
+    ...(typeof maxMiB === 'number' && { maxMiB }), ...(detail === 'markup_limit' && { detail }) }] : []);
+const refusalDetails = ({ code, retryAt, retryAfterSeconds, limit }: Refusal) => ({ code, retryAt, retryAfterSeconds, ...(limit && { limit }) });
 /** One reason, then its file and its line. The path is written as it was published: HTML needs it escaped. */
 export const reasonText = (say: Say, { code, path, line, maxMiB, detail }: Reason, plain = (text: string) => text) =>
   (detail === 'markup_limit' ? say('Une partie du balisage est trop grande pour être vérifiée.', 'Part of the markup is too large to check.')
@@ -212,8 +224,14 @@ export async function visibilityPage(pages: PublicPages, artifactId: string, { m
     return to === 'block' || to === 'unblock' ? await accountPage(say, pages, artifactId, actor)
       : await statePage(say, pages, artifactId, actor, to === 'neutral' ? to : 'private');
   } catch (cause) {
-    if (json) return cause instanceof RequestError ? visibilityError(cause.status, cause.code,
-      cause instanceof CheckRefused ? { reasons: cause.reasons } : {}) : visibilityError(503, 'provider_unavailable');
+    if (json) {
+      if (cause instanceof AccountRefused) return visibilityError(cause.status, cause.code, {
+        ...refusalDetails(cause.refusal), reasons: refusalReasons(cause.refusal), ...(cause.next && { next: cause.next }),
+      }, cause.advice.retryAfter);
+      if (cause instanceof CheckRefused) return visibilityError(cause.status, cause.code,
+        { reasons: cause.reasons, counts: cause.counts, ...(cause.next && { next: cause.next }) });
+      return cause instanceof RequestError ? visibilityError(cause.status, cause.code) : visibilityError(503, 'provider_unavailable');
+    }
     if (!(cause instanceof RequestError)) return failurePage(say, method === 'POST', here);
     if (cause instanceof CheckRefused) return formPage(say, cannotOpen(say), explained(say, cause.reasons, pages.settings.contact) +
       paragraphs(`<a href="/p/${artifactId}">${say('Voir ma page', 'View my page')}</a>`), cause.status);
