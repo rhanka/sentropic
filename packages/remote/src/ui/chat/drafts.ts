@@ -12,7 +12,7 @@ export interface Sent {
   shown?: boolean;
 }
 /** What a person wrote in a field and has not sent, or what left it without an answer. */
-export interface Draft { text: string; sent?: Sent }
+export interface Draft { text: string; sent?: Sent; /** The person took back a text that may have arrived: it is said until a text arrives. */ unsure?: boolean }
 export interface Drafts { readonly conversation: Draft; readonly terminal: Draft }
 
 /**
@@ -37,7 +37,7 @@ export function draftBook() {
       const found = kept.get(key(nodeId, sid));
       if (found) {
         found.conversation.text = found.terminal.text = '';
-        found.conversation.sent = undefined;
+        found.conversation.sent = found.conversation.unsure = undefined;
       }
       kept.delete(key(nodeId, sid));
     },

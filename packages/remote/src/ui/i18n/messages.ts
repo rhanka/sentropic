@@ -510,6 +510,7 @@ export const messages = {
     fr: 'On ne sait pas si ton texte est arrivé. Regarde la conversation : « Réessayer » peut l’envoyer deux fois, « Effacer ici » libère le champ.',
   },
   'chat.retry': { en: 'Try again', fr: 'Réessayer' },
+  'chat.takeBack': { en: 'Take my text back', fr: 'Reprendre mon texte' },
   'chat.clear': { en: 'Clear here', fr: 'Effacer ici' },
   'chat.cleared': {
     en: 'Cleared here. If it was already written in the session, it stays there.',

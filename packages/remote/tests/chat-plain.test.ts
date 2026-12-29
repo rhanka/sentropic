@@ -242,6 +242,22 @@ test('a late answer to a text that was cleared here does not touch the next one,
   });
 });
 
+test('a text in doubt comes back to the field: it can change, the doubt stays said, and nothing leaves without a tap', async (t) => {
+  const f = await doubted(t);
+  button(f.root, says('chat.takeBack')).click();
+  await f.wait();
+  assert.deepEqual([f.field.value, f.field.readOnly, f.main().disabled, f.hint()], ['Bonjour', false, false, says('terminal.send.uncertain')]);
+  assert.equal(f.root.querySelectorAll('.doubt button').length, 0);
+  f.write('Bonjour encore');
+  assert.equal(f.hint(), says('terminal.send.uncertain'));
+  assert.equal(f.typed().length, 2);
+  f.main().click();
+  await f.wait();
+  await f.applied(3);
+  await f.applied(4);
+  assert.deepEqual([f.typed().slice(2), f.field.value, f.hint()], [['Bonjour encore', '\r'], '', says('chat.applied')]);
+});
+
 test('a text that the conversation shows meanwhile does not leave twice', async (t) => {
   const f = await doubted(t);
   await f.site.tell(told('Bonjour', true));

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { flushSync, onMount } from 'svelte';
+  import { flushSync, onMount, tick } from 'svelte';
   import { ChatThread } from '@sentropic/design-system-svelte';
   import ChatTimeline from '@sentropic/chat-ui/components/ChatTimeline.svelte';
   import type { ChatTimelineItem } from '@sentropic/chat-ui/components/ChatTimeline.svelte';
@@ -12,6 +12,7 @@
   import { sessionChat } from './session.ts';
   import { attach } from './surface.ts';
   import Composer from './Composer.svelte';
+  import { words } from './words.ts';
   import Turn from './Turn.svelte';
 
   let props: ConversationProps = $props();
@@ -33,6 +34,16 @@
   let unavailable = $state(false);
   let news = $state(false);
   let jumpButton = $state.raw<HTMLButtonElement>();
+
+  let copied = $state('');
+
+  async function takeBack() {
+    if (controls?.back === 'field') { actions?.takeBack(); await tick(); composer?.focus(); return; }
+    try {
+      await column.ownerDocument.defaultView!.navigator.clipboard.writeText(controls!.draft);
+      copied = words(props.locale).copied;
+    } catch { copied = words(props.locale).failed; }
+  }
 
   function item(message: ChatMessage): ChatTimelineItem {
     const key = message.id;
@@ -108,16 +119,23 @@
         onclick={() => surface?.thread.scrollToLatest({ focus: true })}>{news ? thread.labels.newActivity : thread.labels.latest}</button>
     {/if}
   </div>
+  {#snippet reclaim()}
+    {#if controls?.back}<button type="button" onclick={takeBack}>{messages['chat.takeBack'][props.locale]}</button>{/if}
+  {/snippet}
   {#if doubt}
     <div class="doubt">
       <button type="button" disabled={!retries} onclick={() => actions?.retry()}>{messages['chat.retry'][props.locale]}</button>
+      {@render reclaim()}
       <button type="button" onclick={() => actions?.clear()}>{messages['chat.clear'][props.locale]}</button>
     </div>
   {:else if unsure}
     <button type="button" onclick={() => { if (props.terminal.snapshot().unsure) props.terminal.acquire(); }}>
       {messages['control.checked'][props.locale]}
     </button>
+  {:else}
+    <div class="doubt">{@render reclaim()}</div>
   {/if}
+  <p class="copied" role="status">{controls?.back === 'copy' ? copied : ''}</p>
   {#if controls && actions && refresh && (!unavailable || controls.draft)}
     <Composer bind:this={composer} state={controls} commands={actions} {refresh} {height} {info} locale={props.locale}/>
   {/if}
@@ -134,13 +152,13 @@
     --st-component-chatMessage-radius: .25rem;
     --st-component-field-maxWidth: none;
     margin: 0 auto; width: min(100%, 840px); min-height: 0; flex: auto;
-    display: grid; grid-template-columns: minmax(0,1fr); grid-template-rows: auto minmax(0,1fr) auto auto;
+    display: grid; grid-template-columns: minmax(0,1fr); grid-template-rows: auto minmax(0,1fr) auto auto auto;
   }
   .status :global(p) { margin: .5rem; text-align: center; font-size: .8125rem; }
   .status :global(p[data-empty]) { white-space: pre-line; }
   .status :global(p:empty) { display: none; }
   .column:has(> .status > :global(p[data-empty]:not(:empty))) {
-    grid-template-rows: minmax(0, 1fr) 0 auto auto;
+    grid-template-rows: minmax(0, 1fr) 0 auto auto auto;
   }
   .status :global(p[data-empty]:not(:empty)) {
     display: grid; height: 100%; box-sizing: border-box; padding: 0 .75rem; place-content: center; margin: 0;
@@ -175,6 +193,8 @@
     background: var(--st-semantic-surface-default); font-size: .75rem; cursor: pointer; }
   .latest { position: absolute; right: 1rem; bottom: .5rem; }
   .older { align-self: center; }
-  .doubt { display: grid; grid-template-columns: 1fr 1fr; }
+  .doubt { display: flex; flex-wrap: wrap; }
+  .doubt button { flex: 1 0 auto; }
+  .copied { margin: 0; padding: 0 1rem; font-size: .6875rem; color: var(--st-semantic-text-secondary); }
   @media (any-pointer: coarse) { .doubt button { min-height: 44px; } }
 </style>

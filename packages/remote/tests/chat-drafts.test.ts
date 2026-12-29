@@ -74,9 +74,9 @@ test('a text in doubt waits in its session, whatever the person opens meanwhile,
   assert.deepEqual(f.says(), ['', false, 0], 'the other session has its own field');
   f.open();
   await f.drawn();
-  assert.deepEqual(f.says(), ['Bonjour', true, 2]);
+  assert.deepEqual(f.says(), ['Bonjour', true, 3]);
   await f.arrives();
-  assert.deepEqual([f.says(), f.typed()], [['Bonjour', true, 2], 1]);
+  assert.deepEqual([f.says(), f.typed()], [['Bonjour', true, 3], 1]);
   button(f.root, 'Clear here').click();
   await f.drawn();
   assert.deepEqual([f.says(), f.typed()], [['', false, 0], 1]);
@@ -108,11 +108,18 @@ test('a terminal that opens on another run than the one of the list closes, and 
       f.open();
       await f.arrives(change);
       if (Object.keys(change).length) assert.deepEqual(closed(f), [0, true, 3]);
-      else assert.deepEqual(f.says(), ['Bonjour', true, 2]);
+      else assert.deepEqual(f.says(), ['Bonjour', true, 3]);
       assert.equal(f.typed(), 1);
     });
   }
 });
+
+/** What the person copies. */
+function clipboard({ window }: { window: ReturnType<typeof browserFixture>['window'] }) {
+  const copied: string[] = [];
+  Object.defineProperty(window.navigator, 'clipboard', { value: { writeText: async (text: string) => { copied.push(text); } } });
+  return copied;
+}
 
 /** The openings of one run before and after its share is renewed, as the real broker tells them. The workstation gives no revision back. */
 async function renewal(t: TestContext) {
@@ -138,7 +145,7 @@ async function renewal(t: TestContext) {
   const f = await leaving(t, { generation: former.generation, incarnation: former.incarnation, shareRevision: former.shareRevision });
   f.open(other);
   f.open();
-  assert.deepEqual(f.says(), ['Bonjour', true, 2]);
+  assert.deepEqual(f.says(), ['Bonjour', true, 3]);
   await f.arrives({ ...renewed, sid: work.sid });
   let seq = 3;
   return { ...f, async publish(shareRevision: string) {
@@ -208,7 +215,7 @@ test('a text leaves the page with the share it was written for', async (t) => {
 });
 
 test('a session that ends leaves its text to copy, and another account finds nothing', async (t) => {
-  const { app, open, write, sockets, fields, list } = await page(t);
+  const { app, open, write, sockets, fields, list, root, window } = await page(t);
   open(other);
   write('for later');
   open();
@@ -217,6 +224,10 @@ test('a session that ends leaves its text to copy, and another account finds not
   sockets[0].emit({ t: 'term.exit', ch, sid: work.sid });
   await Promise.resolve();
   assert.deepEqual(fields().map(({ value, disabled, readOnly }) => [value, disabled, readOnly]), [['almost done', false, true]]);
+  const copied = clipboard({ window });
+  button(root, 'Take my text back').click();
+  await flow();
+  assert.deepEqual([copied, root.querySelector('.copied')!.textContent], [['almost done'], 'Copied']);
   app.switchTenant();
   sockets[1].ready();
   list();
