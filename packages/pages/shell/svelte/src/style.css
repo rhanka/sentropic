@@ -15,10 +15,32 @@ button, input, select, textarea, ::file-selector-button { font-family: inherit; 
 .st-overflowMenu { --st-component-menu-maxWidth: min(22rem, calc(100vw - 1rem)); }
 
 .app-surface {
+  --pages-control-height: 2.75rem;
   min-height: 100svh;
   font: 1rem/1.5 var(--st-font-sans);
   color: var(--st-semantic-text-primary);
   background: var(--st-semantic-surface-default);
+}
+
+@media (min-width: 768px) and (pointer: fine) {
+  .app-surface { --pages-control-height: 2.25rem; }
+}
+
+.app-surface .st-alert {
+  border: 1px solid var(--st-semantic-border-subtle);
+  --st-component-alert-accentWidth: 1px;
+  --st-component-alert-filetWidth: 0;
+  --st-component-alert-infoBorder: var(--st-semantic-border-subtle);
+  --st-component-alert-successBorder: var(--st-semantic-border-subtle);
+  --st-component-alert-warningBorder: var(--st-semantic-border-subtle);
+}
+
+.app-surface .st-alert--error {
+  border: 1px solid var(--st-component-alert-errorBorder, var(--st-semantic-feedback-error));
+}
+
+.app-surface .st-notification {
+  border: 1px solid var(--st-semantic-border-subtle);
 }
 
 h1, h2 { margin: 0; font-family: var(--st-font-display); line-height: 1.2; }
@@ -34,7 +56,7 @@ p { margin: 0; }
 }
 
 .workspace-header { justify-content: space-between; }
-.app-surface .st-button, .signin-link.st-link, .page-actions .st-link { min-height: 2.75rem; }
+.app-surface .st-button, .signin-link.st-link, .page-actions .st-link { min-height: var(--pages-control-height); }
 .page-actions .st-link { display: inline-flex; align-items: center; }
 
 .workspace, .legacy-upload {
@@ -72,7 +94,7 @@ p { margin: 0; }
 .native-control {
   display: block;
   width: 100%;
-  min-height: 2.75rem;
+  min-height: var(--pages-control-height);
   margin-top: var(--st-spacing-1);
   padding: var(--st-spacing-2);
   color: var(--st-semantic-text-primary);
@@ -194,7 +216,7 @@ main.reader .reader-error a {
 }
 .share-form .share-search { position: static; max-width: none; }
 .share-search .st-combobox__toggle { display: none; }
-.share-form :is(.st-combobox, .st-select) { min-height: 2.75rem; }
+.share-form :is(.st-combobox, .st-select) { min-height: var(--pages-control-height); }
 .share-search .st-combobox__control { padding-inline: var(--st-spacing-2); }
 .share-search .st-combobox__option { overflow-wrap: anywhere; }
 .share-detail { display: block; color: var(--st-semantic-text-secondary); font-size: .8125rem; }
@@ -245,6 +267,18 @@ main.reader .reader-error a {
   padding: clamp(1.5rem, 6vw, 2rem);
   line-height: 1.5;
 }
+
+.page-actions .refused-back.st-link {
+  padding-inline: var(--st-spacing-4);
+  border: 1px solid var(--st-semantic-border-subtle);
+  border-radius: var(--st-component-button-anatomy-shape-radius);
+  color: var(--st-semantic-text-primary);
+  font-size: .875rem;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.page-actions .refused-back.st-link:hover { background: var(--st-semantic-action-secondaryHover); }
 
 .signin-link.st-link {
   display: inline-flex;
