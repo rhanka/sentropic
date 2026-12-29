@@ -122,18 +122,21 @@ it('types a text once when its Return was refused, and does not join another tex
   expect(await type('hello')).toBe('applied');
   expect(await type('\r')).toBe('applied');
   expect(typed()).toEqual(['hello', '\r']);
+  for (const text of ['hello', 'other words']) expect(await type(text)).toBe('text-left');
+  state.mockResolvedValue({ last: 'after' });
   expect(await type('hello')).toBe('applied');
   expect(typed()).toEqual(['hello', '\r', 'hello']);
 });
 
 it('remembers the text when the link is cut before the Return, or before the host answers', async () => {
-  const { write, type, typed, again } = await typing();
+  const { write, state, type, typed, again } = await typing();
   expect(await type('hello')).toBe('applied');
   await again();
   expect(await type('other words')).toBe('text-left');
   expect(await type('hello')).toBe('applied');
   expect(await type('\r')).toBe('applied');
   expect(typed()).toEqual(['hello', '\r']);
+  state.mockResolvedValue({ last: 'after' });
   write.mockRejectedValueOnce(new Error('no answer'));
   await type('next');
   await again();
@@ -152,4 +155,50 @@ it.each(['a key', 'a new user message', 'a refusal by the host'])('forgets the t
   if (event === 'a new user message') state.mockResolvedValue({ last: 'after' });
   expect(await type('other words')).toBe('applied');
   expect(typed().at(-1)).toBe('other words');
+});
+
+it('takes a normal chain of messages, a late one, and the same words again once the first ones appeared', async () => {
+  const { state, type, typed } = await typing();
+  for (const [text, last] of [['one', 'm1'], ['two', 'm2'], ['two', 'm3']] as const) {
+    expect(await type(text)).toBe('applied');
+    expect(await type('\r')).toBe('applied');
+    expect(await type('three')).toBe('text-left');
+    state.mockResolvedValue({ last, turn: last });
+  }
+  expect(await type('three')).toBe('applied');
+  expect(typed()).toEqual(['one', '\r', 'two', '\r', 'two', '\r', 'three']);
+});
+
+it('stops after an applied Return without effect: one more Return for the same text, then nothing', async () => {
+  const { state, type, typed } = await typing('muse');
+  for (const text of ['hello', '\r', 'hello', '\r']) expect(await type(text)).toBe('applied');
+  for (const text of ['hello', 'other']) expect(await type(text)).toBe('text-left');
+  expect(typed()).toEqual(['hello', '\r', '\r']);
+  // A focus report comes from the terminal itself. A Return of the person is not checked, and proves nothing.
+  const checks = state.mock.calls.length;
+  for (const text of ['\x1b[I', '\x1b[<0;1;1M', '\r']) expect(await type(text)).toBe('applied');
+  expect(state).toHaveBeenCalledTimes(checks);
+  expect(await type('other')).toBe('text-left');
+  expect(await type('\x7f')).toBe('applied');
+  expect(await type('other')).toBe('applied');
+});
+
+it('follows the turn when the page no longer holds the user message', async () => {
+  const { state, type } = await typing();
+  state.mockResolvedValue({ last: '', turn: 't1' });
+  for (const text of ['one', '\r']) expect(await type(text)).toBe('applied');
+  expect(await type('two')).toBe('text-left');
+  state.mockResolvedValue({ last: '' });
+  expect(await type('two')).toBe('text-left');
+  state.mockResolvedValue({ last: '', turn: 't2' });
+  expect(await type('two')).toBe('applied');
+});
+
+it('refuses the Return when the text left the input line in the meantime', async () => {
+  const { state, type, typed } = await typing();
+  expect(await type('hello')).toBe('applied');
+  state.mockResolvedValue({ last: 'after' });
+  expect(await type('\r')).toBe('state-unknown');
+  expect(await type('next')).toBe('applied');
+  expect(typed()).toEqual(['hello', 'next']);
 });

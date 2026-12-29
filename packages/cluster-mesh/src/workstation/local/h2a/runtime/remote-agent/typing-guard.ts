@@ -22,6 +22,9 @@ export const PAGE_STOP = " \x1b";
  */
 const KEYS = /^(?:\x1b(?:\[(?:\d{1,2}(?:;\d{1,2})?)?[A-DFHIOPQRSZ~]|\[<\d+;\d+;\d+[Mm]|O[A-DFHPQRS]))+$/;
 
+/** Focus and mouse reports: a terminal sends them by itself, and they change nothing in the input line. */
+const REPORTS = /^(?:\x1b\[(?:[IO]|<\d+;\d+;\d+[Mm]))+$/;
+
 /**
  * The page cuts a long text in records of at most TERMINAL_INPUT_MAX_BYTES,
  * and a little before in the middle of a character. From this size on, a
@@ -63,6 +66,8 @@ export type TypingState = { readonly refused: TypingRefusal } | {
   readonly refused?: undefined;
   /** The last user message of the conversation, empty before the first one. Absent: not known. */
   readonly last?: string;
+  /** Its newest turn. A long turn pushes its own user message out of the page that is read. */
+  readonly turn?: string;
 };
 
 export interface TypingStatePorts {
@@ -124,7 +129,7 @@ export function createTypingState({ installed, adapterFor = createRegistry(), in
       if (!await prove(target, root, adapter, binding, signal)) return UNKNOWN;
       // A reader that lost its file gives one gap and nothing else.
       if (items.some(item => item.kind === "gap")) return UNKNOWN;
-      if (state === "idle") return { last: items.filter(item => item.kind === "user").at(-1)?.key ?? "" };
+      if (state === "idle") return { last: items.filter(item => item.kind === "user").at(-1)?.key ?? "", turn: items.at(-1)?.turn };
       return state === "waiting" ? { refused: "question-open" } : state === "busy" ? { refused: "session-busy" } : UNKNOWN;
     } finally {
       void source.close().catch(() => undefined);
@@ -161,14 +166,27 @@ export interface TypingGuardPorts {
   readonly state: (target: TypingTarget, tool: Cli) => Promise<TypingState>;
 }
 
+/** A text that was typed and did not appear in the conversation yet. */
+interface Left {
+  readonly text: string;
+  readonly last?: string;
+  readonly turn?: string;
+  readonly shareRevision?: string;
+  /** Its Return was not applied: the next one is checked. */
+  readonly awaits: boolean;
+  /** The same text came again, and was answered without typing. */
+  readonly again: boolean;
+}
+
 /** Asked before a person's bytes leave for a terminal: before a text, and again before its Return. */
 export function createTypingGuard({ agreed, state }: TypingGuardPorts): TypingGuard {
   /**
-   * Per terminal, the text whose Return was not applied. Nobody erases it: a
-   * key would go to the question that is open. So the same text is not typed
-   * twice, and another one is not joined to it.
+   * Per terminal, the last text typed. Nobody erases it: a key would go to the
+   * question that is open. So the same text is not typed twice, and another one
+   * is not joined to it. For the three tools an applied Return proves nothing:
+   * only the conversation does, because a side chat or a menu can take both.
    */
-  const left = new Map<string, { readonly text: string; readonly last?: string }>();
+  const left = new Map<string, Left>();
   /** Terminals where the next record can be the end of a refused long text. */
   const cut = new Set<string>();
 
@@ -178,30 +196,55 @@ export function createTypingGuard({ agreed, state }: TypingGuardPorts): TypingGu
     const id = JSON.stringify([target.sid, target.generation, target.incarnation]);
     const typed = typedKind(text);
     const kind = chat && typed === "key" ? "text" : typed;
+    /** The conversation took the text. For the three tools, a doubt means that it did not. */
+    const taken = (prior: Left, now: { readonly last?: string; readonly turn?: string }) => {
+      if (!lines) return now.last === undefined || now.last !== prior.last;
+      // A new agreement can name the same messages in another way.
+      if (prior.shareRevision !== target.shareRevision) return !prior.awaits;
+      return now.last ? now.last !== prior.last : now.turn !== undefined && now.turn !== prior.turn;
+    };
     // Its end can start with a tab or a line feed, never with another control sign.
     const rest = cut.delete(id) && !/^(?![\t\n])\p{Cc}/u.test(text);
     if (lines && mayBeCut(text)) cut.add(id);
     if (rest) return { refused: "text-not-plain" };
     // Without `chat`, only a text for one of the three tools and its Return are looked at.
-    if (!chat && (!lines || kind === "key" || (kind === "return" && !left.has(id)))) {
-      return { note(step) { if (step === "applied") left.delete(id); } };
+    if (!chat && (!lines || kind === "key" || (kind === "return" && !left.get(id)?.awaits))) {
+      const forgets = !lines || (kind === "key" && !REPORTS.test(text));
+      return { note(step) { if (step === "applied" && forgets) left.delete(id); } };
     }
     if (lines && kind === "text" && !plainLine(text)) return { refused: text === PAGE_STOP ? "state-unknown" : "text-not-plain" };
     const now = tool ? await state(target, tool) : UNKNOWN;
     if (now.refused) return { refused: now.refused };
-    if (kind === "return") return { note(step) { if (step === "applied") left.delete(id); } };
-    const { last } = now;
-    const digest = createHash("sha256").update(text).digest("hex");
     const prior = left.get(id);
-    // A new user message took the text with it.
-    if (prior && last !== undefined && prior.last === last) {
-      if (prior.text === digest) return { waits: true, note() {} };
+    const gone = prior !== undefined && taken(prior, now);
+    if (kind === "return") {
+      // The text already left the input line: this Return would act on something else.
+      if (lines && prior?.awaits && gone) {
+        left.delete(id);
+        return { refused: "state-unknown" };
+      }
+      return { note(step) {
+        if (step !== "applied") return;
+        if (!lines) left.delete(id);
+        else if (prior) left.set(id, { ...prior, awaits: false });
+      } };
+    }
+    const digest = createHash("sha256").update(text).digest("hex");
+    if (prior && !gone) {
+      if (prior.text === digest && !(lines && prior.again)) {
+        return { waits: true, note(step) {
+          if (lines && step === "writing") left.set(id, { ...prior, awaits: true, again: true });
+        } };
+      }
       if (lines) return { refused: "text-left" };
     }
+    const { last, turn } = now;
     return { note(step) {
       // Kept before the bytes leave: without an answer from the host, they can be in the line.
       // Only Claude gets a text in several records: its parts are typed each time.
-      if (step === "writing" && !mayBeCut(text)) left.set(id, { text: digest, last });
+      if (step === "writing" && !mayBeCut(text)) {
+        left.set(id, { text: digest, last, turn, shareRevision: target.shareRevision, awaits: true, again: false });
+      }
       else if (step !== "applied") left.delete(id);
     } };
   };

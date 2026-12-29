@@ -24,7 +24,7 @@ function setup(state: Awaited<ReturnType<Source['summary']>>['state'] = 'idle') 
 }
 it('lets a text through when the only conversation loaded is the agreed one, and its turn is over', async () => {
   const { check, probe, installed, inspect, close } = setup();
-  expect(await check()).toEqual({ last: 'second' });
+  expect(await check()).toEqual({ last: 'second', turn: 'second' });
   expect(inspect).toHaveBeenCalledWith('sid', root.identity, 42);
   expect(probe.mock.calls.map(([, prior]) => prior?.nativeId)).toEqual([undefined, 'one']);
   expect([installed.mock.calls.length, close.mock.calls.length]).toEqual([2, 1]);
@@ -37,6 +37,8 @@ it('says when there is no message yet, and refuses a reader that lost its file',
   const { check, snapshot } = setup();
   snapshot.mockResolvedValueOnce(page());
   expect(await check()).toEqual({ last: '' });
+  snapshot.mockResolvedValueOnce({ ...page(), items: [{ kind: 'end', key: 'end', turn: 'long', reason: 'stop' }] });
+  expect(await check()).toEqual({ last: '', turn: 'long' });
   snapshot.mockResolvedValueOnce({ items: [{ kind: 'gap', key: 'gap', turn: 'gap' }], cursor: '', partial: true });
   expect(await check()).toEqual(unknown);
 });
