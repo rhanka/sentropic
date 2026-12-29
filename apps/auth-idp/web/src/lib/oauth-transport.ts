@@ -77,7 +77,10 @@ export const resumeOAuthContinuation = async (continuation: string): Promise<OAu
       redirect: 'error',
     });
     // Authorize can still see the continuation expire between the two requests.
-    if (response.status === 400) return 'expired';
+    if (response.status === 400) {
+      const data = (await response.json()) as { error?: unknown };
+      return data?.error === 'invalid_request' ? 'expired' : 'unavailable';
+    }
     const location = response.headers.get('Location');
     if (!response.ok || !location) return 'unavailable';
     // Only the IdP's authorize response can provide a client redirect.

@@ -12,7 +12,6 @@ export const oauthWebResume: MiddlewareHandler = async (c, next) => {
     !c.res.headers.has('Location')
   ) return;
 
-  const headers = new Headers(c.res.headers);
-  headers.set('Cache-Control', 'no-store');
-  c.res = new Response(null, { status: 200, headers });
+  c.res = new Response(null, { status: 200, headers: c.res.headers });
+  c.header('Cache-Control', 'no-store');
 };

@@ -12,6 +12,7 @@ const createApp = () => {
   app.use(path, oauthWebResume);
   app.get(path, (c) => {
     if (c.req.query('continue') === 'expired') return c.json({ error: 'invalid_request' }, 400);
+    c.header('Cache-Control', 'private');
     c.header('Set-Cookie', 'fixture=1; HttpOnly');
     return c.redirect(callback, 302);
   });

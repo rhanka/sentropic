@@ -39,6 +39,11 @@ describe('IdP OAuth resume', () => {
     expect(request).toHaveBeenCalledTimes(2);
   });
 
+  it('keeps other authorization refusals separate from expiry', async () => {
+    request.mockResolvedValueOnce(policy()).mockResolvedValueOnce(Response.json({ error: 'invalid_grant' }, { status: 400 }));
+    await expect(resumeOAuthContinuation('fixture')).resolves.toBe('unavailable');
+  });
+
   it.each([
     ['/auth/oauth/consent?state=fixture', 'https://idp.example.com/auth/oauth/consent?state=fixture'],
     ['https://example.com/callback', 'https://example.com/callback'],
