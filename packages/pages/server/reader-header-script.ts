@@ -6,6 +6,7 @@ function pageHeader(origin: string, ns: typeof HEADER_NS, matches: typeof matche
 
   let leavePending = false;
   let scrollXAtRequest = 0, scrollYAtRequest = 0;
+  let lastScrollLeave = -Infinity;
   function post(via: PeekRequest['via']) {
     leavePending = via !== 'leave';
     scrollXAtRequest = scrollX;
@@ -28,8 +29,14 @@ function pageHeader(origin: string, ns: typeof HEADER_NS, matches: typeof matche
     addEventListener('keydown', keydown);
   }, true);
   addEventListener('pointerdown', event => { if (event.isTrusted) leave(); }, true);
-  addEventListener('scroll', () => {
-    if (Math.abs(scrollX - scrollXAtRequest) > 2 || Math.abs(scrollY - scrollYAtRequest) > 2) leave();
+  addEventListener('scroll', event => {
+    if (Math.hypot(scrollX - scrollXAtRequest, scrollY - scrollYAtRequest) <= 2) return;
+    // A peek opened by the shell gives the pin focus. A wheel over the frame
+    // can still scroll this window without moving that focus or posting a peek.
+    if (leavePending || (event.isTrusted && !document.hasFocus() && event.timeStamp - lastScrollLeave >= 100)) {
+      lastScrollLeave = event.timeStamp;
+      post('leave');
+    }
   });
 
   let touch: { id: number; x: number; y: number; time: number; target: EventTarget | null } | undefined;

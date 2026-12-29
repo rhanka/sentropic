@@ -59,4 +59,4 @@
 - [x] Bind page requests and host state messages to the published frame.
 - [x] Add optional pressed state and tooltip to shared bar controls and keep the shell readable without storage.
 - [x] Add the Pages pin, focus handling, temporary display and feedback.
-- [ ] Extend reader-header, head-prefix, artifact-frame and Remote header-ui coverage.
+- [x] Extend reader-header, head-prefix, artifact-frame and Remote header-ui coverage.

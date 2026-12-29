@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { readFile } from 'node:fs/promises';
 import { createServer, type Socket } from 'node:net';
+import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { encodeAnchor, FRAME_PROTOCOL } from '@sentropic/design-system-review-core';
 import { createAnnotationRevision, createCommentRevision, createThreadStructureRevision } from '@sentropic/comments';
@@ -749,6 +750,12 @@ test('header pin distinguishes shell shortcuts, page shortcuts and authored fiel
   await pin.waitFor();
   await frame.focus();
   await pin.waitFor({ state: 'hidden' });
+  await peek.focus();
+  await page.keyboard.press('Enter');
+  await pin.waitFor();
+  await page.mouse.move(250, 300);
+  await page.mouse.wheel(0, 120);
+  await pin.waitFor({ state: 'hidden' });
 });
 
 test('header pin preserves draft focus, selection, and storage under page requests', async t => {
@@ -848,6 +855,86 @@ test('header pin stays out of standalone and yields to load errors and consent',
       await brand.waitFor();
       if (mode === 'storageBlocked') await pin.waitFor();
       else assert.equal(await pin.count(), 0);
+    }
+  }
+});
+
+test('header pin geometry and temporary reveal at desktop, tablet and touch widths', { timeout: 120_000 }, async t => {
+  for (const [width, height, hasTouch] of [[1440, 900, false], [768, 1024, false], [390, 844, true]] as const) {
+    for (const colorScheme of ['light', 'dark'] as const) {
+      await t.test(`${width} ${colorScheme}`, async () => {
+        const { page } = await openCommentsProbe(t, { anchor: 'aid', lifecycle: 'open', selection: true,
+          pageTitle: 'Paths along the shore', published: preview, viewport: { width, height }, hasTouch,
+          header: { key: headerKey, colorScheme } });
+        const { frame, pin, content, storage } = headerLocators(page);
+        const comment = page.locator('.st-review-pin');
+        const heading = content.getByRole('heading', { level: 1 });
+        const shot = async (state: string) => {
+          const dir = process.env.PAGES_HEADER_CAPTURE_DIR;
+          if (dir && width !== 768) await page.screenshot({ path: join(dir, `${width}-${colorScheme}-${state}.png`), animations: 'disabled' });
+        };
+        await heading.waitFor();
+        await comment.waitFor();
+        assert.equal(await pin.getAttribute('aria-pressed'), 'true');
+        assert.equal(await pin.getAttribute('aria-keyshortcuts'), 'Alt+H');
+        const pinnedFrame = (await frame.boundingBox())!;
+        const pinnedPin = (await pin.boundingBox())!;
+        assert.equal(pinnedPin.height, 36);
+        assert.equal(pinnedPin.width, 36);
+        assert.ok(pinnedFrame.y > 0);
+        assert.equal(pinnedFrame.width, width >= 768 ? width - 38 : width);
+        const initialOffset = (await comment.boundingBox())!.y - (await heading.boundingBox())!.y;
+        await shot('pinned');
+        await pin[hasTouch ? 'tap' : 'dblclick']();
+        await pin.waitFor({ state: 'hidden' });
+        assert.equal(await storage(), 'detached');
+        assert.equal(await content.locator('html').evaluate(() => (window as Window & { topClicks?: number }).topClicks), 0);
+        const tip = page.getByRole('status').filter({ hasText: 'Pour revoir l’en-tête' });
+        await tip.waitFor();
+        await tip.getByRole('button').click();
+        const full = { x: 0, y: 0, width, height };
+        assert.deepEqual(await frame.boundingBox(), full);
+        await page.waitForFunction(({ offset }) => {
+          const commentPin = document.querySelector('.st-review-pin');
+          const docFrame = document.querySelector('.published-page');
+          return !!commentPin && !!docFrame && Math.abs(commentPin.getBoundingClientRect().top -
+            docFrame.getBoundingClientRect().top - offset) <= 2;
+        }, { offset: initialOffset + (await heading.boundingBox())!.y });
+        assert.deepEqual(await page.locator('.folding-header').evaluate(node => ({
+          height: node.getBoundingClientRect().height, inert: (node as HTMLElement).inert, visibility: getComputedStyle(node).visibility,
+        })), { height: 0, inert: true, visibility: 'hidden' });
+        await shot('detached');
+        // Wait out the same shield whose double click protection was checked above.
+        await page.locator('.header-shield').waitFor({ state: 'detached' });
+        if (hasTouch) {
+          await page.touchscreen.tap(width / 2, 20);
+        } else {
+          await page.mouse.move(width / 2, 1);
+        }
+        await pin.waitFor();
+        assert.equal(await pin.getAttribute('aria-pressed'), 'false');
+        assert.deepEqual(await frame.boundingBox(), full);
+        assert.equal(await content.locator('html').evaluate(() => scrollY), 0);
+        await shot('temporary');
+        if (hasTouch) await pin.focus();
+        else await pin.hover();
+        const tooltip = page.getByRole('tooltip');
+        assert.match(await tooltip.textContent() ?? '', /Alt\+H pour masquer/);
+        await page.waitForFunction(() => getComputedStyle(document.querySelector('[role=tooltip]')!).opacity === '1');
+        await shot('tooltip');
+        if (hasTouch) await page.touchscreen.tap(width / 2, 130);
+        else await page.mouse.move(width / 2, height - 30);
+        await pin.waitFor({ state: 'hidden' });
+        if (width === 390) {
+          await page.setViewportSize({ width: 320, height });
+          await page.touchscreen.tap(160, 20);
+          await pin.waitFor();
+          assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 320);
+          await pin.tap();
+          assert.equal(await pin.getAttribute('aria-pressed'), 'true');
+          assert.equal((await frame.boundingBox())!.width, 320);
+        }
+      });
     }
   }
 });
