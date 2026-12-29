@@ -97,9 +97,9 @@ test('the spoken name of a row ends with its state, which its description does n
   const f = page(t, [at('a', 0, 1, { role: 'reviewer', summary: { activity: 'waiting_human', model: 'claude-opus-5-6' } }), at('b', 0, 1, { operable: false, excluded: true })]);
   const heard = ['Session a', 'Session b'].map((name) => {
     const row = [...f.root.querySelectorAll('[data-session-id]')].find((node) => node.textContent!.includes(name))!;
-    return [row.getAttribute('aria-label'), (row.getAttribute('aria-describedby') ?? '').split(' ').some((id) => /-(state|mark)$/.test(id))];
+    return [row.getAttribute('aria-label'), (row.getAttribute('aria-describedby') ?? '').split(' ').some((id) => /-(state|mark)$/.test(id)), row.hasAttribute('aria-describedby') === row.hasAttribute('title')];
   });
-  assert.deepEqual(heard, [['reviewer · Session a · attend ta réponse', false], ['Session b · Non partagée', false]]);
+  assert.deepEqual(heard, [['reviewer · Session a · attend ta réponse', false, true], ['Session b · Non partagée', false, true]]);
 });
 
 test('nine portfolios begin folded, and what the person opens stays open', async (t) => {
@@ -133,7 +133,7 @@ test('a session that is not shared keeps its place, says so, and neither opens n
   const f = page(t, [at('a', 0, 1), at('b', 0, 1, { operable: false, excluded: true, workStatus: 'waiting', summary: { activity: 'waiting_human' } })]);
   assert.deepEqual(f.sessions(), ['Session a', 'Session b']);
   const row = button(f.root, 'Session b');
-  assert.deepEqual([row.title.split('\n')[1], row.querySelector('.remote-mark')!.textContent], ['Non partagée', 'Non partagée']);
+  assert.deepEqual([row.closest<HTMLElement>('[title]')!.title.split('\n')[1], row.querySelector('.remote-mark')!.textContent], ['Non partagée', 'Non partagée']);
   row.click();
   f.line('Portefeuille 0').click();
   assert.equal(f.root.querySelector('.groupLine .st-paneSign'), null);

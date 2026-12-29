@@ -55,7 +55,7 @@ test('a sign has a name and a shape: a dot in its colour, or a drawing', (t) => 
   const [waiting, working, other] = ['a', 'b', 'c'].map((id) => button(list, 'Session ' + id));
   const sign = (row: Element) => row.querySelector('.st-chatSessionList__sign[role="img"]')!;
   assert.deepEqual([waiting, working, other].map((row) => sign(row).getAttribute('aria-label')), ['waits for you', 'at work', 'rebooting']);
-  assert.deepEqual([waiting, working, other].map((row) => row.title), ['waits for you', 'at work', 'rebooting'], 'a mouse has its name too');
+  assert.deepEqual([waiting, working, other].map((row) => row.closest<HTMLElement>('[title]')!.title), ['waits for you', 'at work', 'rebooting'], 'a mouse has its name too');
   assert.equal(sign(waiting).getAttribute('data-glyph'), '●');
   assert.equal(sign(working).getAttribute('data-glyph'), '▶');
   assert.equal(sign(waiting).childElementCount, 0, 'one mark without a second ring');

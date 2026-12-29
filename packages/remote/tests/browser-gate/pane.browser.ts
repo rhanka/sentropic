@@ -456,7 +456,7 @@ test('should show today’s workstation catalogue without enriching the received
   const row = pane.getByRole('button', { name: new RegExp('^' + name + ' · ') });
   assert.equal(await row.locator('[data-sign], .st-chatSessionList__sign').count(), 1);
   assert.equal(await row.getByRole('img', { name: messages['work.idle'].fr, exact: true }).count(), 1);
-  assert.ok(await row.getAttribute('aria-describedby'));
+  assert.equal(await row.getAttribute('aria-label'), name + ' · ' + messages['work.idle'].fr);
   await page.evaluate(() => document.fonts.ready.then(() => undefined));
   await page.screenshot({ path: '/shots/today-workstation-fr-light.png', animations: 'disabled' });
 });

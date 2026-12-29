@@ -893,11 +893,14 @@ const sessions = {
   finished: { ...session('Corriger le total', 'finished'), operable: false, workStatus: 'done' },
 };
 
-/** What a screen reader says of a row after its name. */
+/** What a screen reader says of a row after its title: its state ends its name, then its description comes. */
 async function described(page: Page) {
   const { nodes } = await (await page.context().newCDPSession(page)).send('Accessibility.getFullAXTree');
-  return (sid: keyof typeof sessions) =>
-    String(nodes.find(({ role, name }) => role?.value === 'button' && name?.value === sessions[sid].name)!.description?.value).replaceAll('\u00a0', ' ');
+  return (sid: keyof typeof sessions) => {
+    const start = sessions[sid].name + ' · ';
+    const { name, description } = nodes.find(({ role, name }) => role?.value === 'button' && String(name?.value).startsWith(start))!;
+    return [String(name!.value).slice(start.length), description?.value].filter(Boolean).join(' ').replaceAll('\u00a0', ' ');
+  };
 }
 const heightOf = async (part: Locator) => { const { y, height } = (await part.boundingBox())!; return { height, end: y + height }; };
 
@@ -940,9 +943,20 @@ test('should keep one line per session while exposing all details on a phone and
   assert.equal(await row('idle').getAttribute('data-tool'), '0');
 
   const legend = page.locator('.st-chatSessionList__legend');
+  // The drawer becomes a column at 768 px, with new rows. The count of the rows in sight, at each frame.
+  const frames = await page.evaluateHandle(() => {
+    const seen: number[] = [];
+    (function see() {
+      seen.push([...document.querySelectorAll('button[data-session-id]')].filter((row) => row.getBoundingClientRect().height > 0).length);
+      requestAnimationFrame(see);
+    })();
+    return seen;
+  });
   for (const width of [360, 768]) {
     await page.setViewportSize({ width, height: 900 });
-    const drawn = await page.locator('button[data-session-id]').evaluateAll((items) => items.map((item) => {
+    if (width === 768) await column.getByRole('dialog').waitFor({ state: 'detached' });
+    // Found and measured in one step: a row that is replaced in between has no size.
+    const drawn = await page.evaluate(() => [...document.querySelectorAll('button[data-session-id]')].map((item) => {
       const edge = item.getBoundingClientRect();
       const parts = [...item.children].filter(node => node.checkVisibility() && getComputedStyle(node).position !== 'absolute').map(node => node.getBoundingClientRect());
       const sign = item.querySelector('.st-chatSessionList__sign')!.getBoundingClientRect();
@@ -952,6 +966,7 @@ test('should keep one line per session while exposing all details on a phone and
         splitLine: parts.some(box => Math.abs(box.top + box.height / 2 - (edge.top + edge.height / 2)) > 1),
       };
     }));
+    assert.equal(drawn.length, Object.keys(sessions).length);
     t.diagnostic(`${width} px: ${drawn.map(({ name, height }) => `${name.slice(0, 12)} ${Math.round(height)}`).join(', ')}`);
     for (const { name, height, sign, outside, splitLine } of drawn) {
       assert.deepEqual({ outside, splitLine, height, sign }, { outside: false, splitLine: false, height: 44, sign: drawn[0].sign }, name);
@@ -962,6 +977,7 @@ test('should keep one line per session while exposing all details on a phone and
     assert.equal(await inSight(legend), true, 'what these figures are is said under the last row');
     await page.screenshot({ path: `/shots/phone-status-${width}.png`, animations: 'disabled' });
   }
+  assert.deepEqual(await frames.evaluate((seen) => [...new Set(seen)]), [Object.keys(sessions).length], 'no frame without the list');
   assert.equal(await legend.innerText(), (['sessions.sampled', 'sessions.overlap', 'sessions.seats'] as const).map(fr).join(' ') + '\n' + fr('sessions.sharedOnly'));
 });
 

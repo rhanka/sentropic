@@ -228,14 +228,17 @@ export function sessionPane(host: HTMLElement, open: (key: string) => void,
             // The row cuts a long name: it is whole here, then what its sign says.
             const name = [row.role, row.title].filter(Boolean).join(' · ');
             const state = row.mark?.alone ? row.mark.text : props.statusLabels[row.status ?? ''] ?? row.status;
-            if (placed.has(row.stationId)) button.title = [name, state].filter(Boolean).join('\n');
-            else if (row.mark?.alone) button.title = row.mark.text;
             const said = [name, state].filter(Boolean).join(' · ');
             button.setAttribute('aria-label', said);
             // The state ends the name: the description does not say it again.
             const about = (button.getAttribute('aria-describedby') ?? '').split(' ').filter(id =>
               id && !id.endsWith('-state') && !(row.mark?.alone && id.endsWith('-mark')));
+            // Without a description, a browser reads the tooltip in its place: it then belongs to the line around the button.
+            const [seen, line] = about.length ? [button, button.parentElement] : [button.parentElement, button];
             if (about.length) button.setAttribute('aria-describedby', about.join(' ')); else button.removeAttribute('aria-describedby');
+            line?.removeAttribute('title');
+            const tip = (placed.has(row.stationId) ? [name, state] : [state]).filter(Boolean).join('\n');
+            if (tip) seen?.setAttribute('title', tip); else seen?.removeAttribute('title');
             markTool(button, row.agent);
             // A folded conductor keeps its own sign, and says in front of it what waits below.
             const below = collapsed().has(row.id) ? strongest(session.children.map(({ decision }) => decision)) : null;
