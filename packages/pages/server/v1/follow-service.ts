@@ -16,6 +16,7 @@ const READ_AGAIN_MS = 10 * 60_000;
 // no query timeout: past this limit the page is freed and the late reading is
 // discarded, so a silent connection loss cannot hold the old values forever.
 const READ_LIMIT_MS = 60_000;
+const MAX_FOREIGN_FINDS = 2;
 
 export interface FollowServiceDeps {
   rows: FollowRows;
@@ -31,7 +32,8 @@ export interface FollowServiceDeps {
 }
 
 export interface FollowState { state: 'on' | 'stopped'; waiting: number; latest: number; stored: number }
-export type FollowAnswer = { ok: true; body: FollowState } | { ok: false; code: 'follow_unknown' };
+export type FollowAnswer = { ok: true; body: FollowState } |
+  { ok: false; code: 'follow_unknown' | 'follow_busy' };
 export interface FollowDisplay {
   state: 'on' | 'stopped'; instance: string | null; askedAt: number | null;
   waiting: number | null; receivedAt: number | null; answeredAt: number | null;
@@ -45,6 +47,7 @@ interface Entry { key: string; instance: string; askedAt: number; principal: str
 export function createFollowService(deps: FollowServiceDeps) {
   const clock = deps.clock ?? { now: () => Date.now() };
   const entries = new Map<string, Entry>();
+  let foreignFinds = 0;
 
   async function refresh(entry: Entry, artifactId: string): Promise<void> {
     const fresh = entry.hasRead && deps.pageWrites.count(artifactId) === entry.seenWrites &&
@@ -85,7 +88,17 @@ export function createFollowService(deps: FollowServiceDeps) {
   }
 
   async function answer(input: { artifactId: string; instance: string; key: string; stored: number }): Promise<FollowAnswer> {
-    const row = await deps.rows.find(input.artifactId, input.key);
+    // A key that is not the page's current one costs one read by primary key
+    // and creates nothing: at most two at a time, so invented keys cannot
+    // flood the sign-in pool the readers share. Above, the question is
+    // turned away with 503, which the command takes for a passing failure.
+    const known = entries.get(input.artifactId);
+    const foreign = !known || known.key !== input.key;
+    if (foreign && foreignFinds >= MAX_FOREIGN_FINDS) return { ok: false, code: 'follow_busy' };
+    if (foreign) foreignFinds += 1;
+    let row: Awaited<ReturnType<FollowRows['find']>>;
+    try { row = await deps.rows.find(input.artifactId, input.key); }
+    finally { if (foreign) foreignFinds -= 1; }
     if (!row) return { ok: false, code: 'follow_unknown' };
     const now = clock.now();
     let entry = entries.get(input.artifactId);
@@ -167,6 +180,8 @@ export function createFollowAddress(service: FollowService) {
     if (!checked.ok) return json(checked.status, { code: checked.code });
     const answer = await service.answer({ artifactId: input.artifactId, instance: checked.instance,
       key: checked.key, stored: checked.stored });
-    return answer.ok ? json(200, answer.body) : json(404, { code: 'follow_unknown' });
+    if (answer.ok) return json(200, answer.body);
+    return answer.code === 'follow_busy' ? json(503, { code: 'follow_busy' })
+      : json(404, { code: 'follow_unknown' });
   };
 }
