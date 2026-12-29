@@ -128,10 +128,14 @@ describe('default fetch transport', () => {
   });
 
   it('formats the localized retry wait in whole minutes', () => {
-    const label = createFrenchAuthUiLabels().registerErrorRateLimited;
-    expect(formatRateLimitedRetry(label, 1800)).toBe("Trop d'essais. Réessayez dans environ 30 minutes.");
-    expect(formatRateLimitedRetry(label, 61)).toContain('2 minutes');
-    expect(formatRateLimitedRetry(label, undefined)).toContain('1 minutes');
+    const labels = createFrenchAuthUiLabels();
+    expect(formatRateLimitedRetry(labels.registerErrorRateLimited, 1800))
+      .toBe("Trop d'essais. Réessayez dans environ 30 minutes.");
+    expect(formatRateLimitedRetry(labels.registerErrorRateLimited, 61)).toContain('2 minutes');
+    expect(formatRateLimitedRetry(
+      labels.registerErrorRateLimited, undefined, labels.registerErrorRateLimitedNoWait))
+      .toBe("Trop d'essais. Réessayez plus tard.");
+    expect(labels.registerErrorCodeExpired).toBe('Votre code a expiré. Demandez-en un nouveau.');
   });
 
   it('triggers onUnauthorized when an authenticated request gets 401', async () => {

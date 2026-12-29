@@ -107,7 +107,9 @@
     // A 429 keeps the current step and its proof (verified code, email) untouched:
     // only the localized wait replaces the raw status.
     error = err.code === 'rate_limited'
-      ? formatRateLimitedRetry(resolvedLabels.registerErrorRateLimited, err.retryAfterSeconds)
+      ? formatRateLimitedRetry(
+          resolvedLabels.registerErrorRateLimited, err.retryAfterSeconds,
+          resolvedLabels.registerErrorRateLimitedNoWait)
       : err.message || fallback;
     onError?.(err);
   }
@@ -128,6 +130,12 @@
     loading = false;
     if (!result.ok) {
       reportError(result.error, resolvedLabels.registerErrorSendCode);
+      if (result.error.code === 'rate_limited') {
+        // A code from an earlier request may still be inside its 10-minute life:
+        // open the code step so the person can finish with it.
+        step = 'code';
+        await focusCodeInput(0);
+      }
       return;
     }
     success = resolvedLabels.registerSuccessCodeSent;
@@ -197,6 +205,19 @@
     step = 'webauthn';
   }
 
+  // An expired or consumed proof collapses into the generic
+  // `email_verification_required`: go back to the email step (silently for an
+  // invitation, with the expired-code label otherwise) so a fresh code finishes.
+  function backToEmailForExpiredProof(err: AuthUiError): boolean {
+    if (!isEmailVerificationRequired(err)) return false;
+    verificationToken = '';
+    codeDigits = ['', '', '', '', '', ''];
+    step = 'email';
+    success = '';
+    error = isInvitePreset ? '' : resolvedLabels.registerErrorCodeExpired;
+    return true;
+  }
+
   async function handleWebAuthnRegister(): Promise<void> {
     loading = true;
     error = '';
@@ -208,14 +229,7 @@
       deviceName,
     });
     if (!optionsResult.ok) {
-      // BR-39r L4: an invalid/expired/consumed invite collapses into the generic
-      // `email_verification_required` (C3). When we opened in invite mode, fall back silently to the
-      // cold email-first step (NO invalid-invite message) so the user can still register normally.
-      if (isInvitePreset && isEmailVerificationRequired(optionsResult.error)) {
-        verificationToken = '';
-        error = '';
-        success = '';
-        step = 'email';
+      if (backToEmailForExpiredProof(optionsResult.error)) {
         loading = false;
         return;
       }
@@ -245,6 +259,7 @@
     });
     loading = false;
     if (!verifyResult.ok) {
+      if (backToEmailForExpiredProof(verifyResult.error)) return;
       reportError(verifyResult.error, verifyResult.error.message);
       return;
     }

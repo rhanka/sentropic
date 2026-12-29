@@ -113,6 +113,8 @@ export interface AuthUiLabels {
   registerErrorInvalidEmail: string;
   registerErrorSendCode: string;
   registerErrorRateLimited: string;
+  registerErrorRateLimitedNoWait: string;
+  registerErrorCodeExpired: string;
   magicLinkTitle: string;
   magicLinkVerifying: string;
   magicLinkSuccess: string;
