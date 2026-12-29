@@ -86,15 +86,15 @@ test('one read for many: a caller who leaves does not stop the read another call
   const gate2 = deferred();
   const started2 = deferred();
   const cancels2: string[] = [];
-  const second = createFileCheck({
+  const bothCheck = createFileCheck({
     takePlace: createDownloadPlaces(),
     open: async (key) => { started2.resolve(); return openedBody(page, gate2.promise, () => cancels2.push(key)); },
   });
   const firstGone = new AbortController();
   const secondGone = new AbortController();
   const both = { key: 'k', digest: hex(page), size: page.length, account: 'a', html: true };
-  const pending1 = second.check({ ...both, signal: firstGone.signal });
-  const pending2 = second.check({ ...both, signal: secondGone.signal });
+  const pending1 = bothCheck.check({ ...both, signal: firstGone.signal });
+  const pending2 = bothCheck.check({ ...both, signal: secondGone.signal });
   await started2.promise;
   firstGone.abort();
   secondGone.abort();
