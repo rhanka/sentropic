@@ -14,14 +14,15 @@ function rights() {
   const allowed = new Set(['owner', 'guest'].map((sub) => principalOf(person(sub))));
   const asked: string[] = [];
   let failure: Error | undefined;
+  let release = releaseId;
   const reader = { sessions: { active: async () => true }, evaluateGate: async () => ({ allowed: true }),
     select: async (_: string, principal: string) => {
       asked.push(principal);
       if (failure) throw failure;
-      return allowed.has(principal) ? { artifactId: pageId, releaseId, acl: { ownerId: owner, grants: [] } } : undefined;
+      return allowed.has(principal) ? { artifactId: pageId, releaseId: release, acl: { ownerId: owner, grants: [] } } : undefined;
     } };
   const pool = { query: async () => ({ rows: [{}] }) };
-  return { asked, allowed, fail: (error?: Error) => { failure = error; }, authority: createArtifactCommentsAuthority({ pool, storageScopeId: 'pages-test', directory: {} } as never, reader as never) };
+  return { asked, allowed, fail: (error?: Error) => { failure = error; }, setRelease: (value: string) => { release = value; }, authority: createArtifactCommentsAuthority({ pool, storageScopeId: 'pages-test', directory: {} } as never, reader as never) };
 }
 
 test('one read decides the rights once; the next read of the same request asks again', async () => {
@@ -128,4 +129,23 @@ test('approval withdrawn between two checks refuses the stored owner at once', a
     assert.equal(await authority.resolver.resolve(owner, page.resource), 'unavailable');
   });
   assert.equal(await authority.openAsPrincipal(owner, pageId), null);
+});
+
+test('the share digest binds person, session, release and rights; only a browser opening has one', async () => {
+  const { authority, setRelease } = rights();
+  const as = (sub: string, over: Partial<SiteActor> = {}) => ({ ...person(sub), ...over });
+  const shareIdOf = async (actor: SiteActor) => (await authority.open(actor, pageId))!.shareId;
+  const guest = as('guest', { sessionId: 'shared-session' });
+  const base = await shareIdOf(guest);
+  assert.match(base!, /^[0-9a-f]{64}$/);
+  assert.equal(await shareIdOf(guest), base, 'same person, session, release and rights');
+  assert.notEqual(await shareIdOf(as('owner', { sessionId: 'shared-session' })), base, 'another person');
+  assert.notEqual(await shareIdOf(as('guest', { sessionId: 'other-session' })), base, 'another session');
+  setRelease('e0000000-0000-4000-8000-000000000001');
+  assert.notEqual(await shareIdOf(guest), base, 'another release');
+  setRelease(releaseId);
+  assert.notEqual(await shareIdOf(as('guest', { sessionId: 'shared-session', admin: true })), base, 'another right');
+  assert.equal((await authority.openTrusted(person('owner'), pageId))!.shareId, undefined, 'a trusted opening never shares');
+  assert.equal((await authority.openAsPrincipal(principalOf(person('owner')), pageId))!.shareId, undefined,
+    'the follow reading never shares');
 });

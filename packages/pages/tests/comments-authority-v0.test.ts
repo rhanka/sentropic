@@ -16,10 +16,10 @@ const owner = actor('owner', true), commenter = actor('commenter'), viewer = act
 const key = ({ iss, sub }: ReturnType<typeof actor>) => userKeyFor(iss, sub);
 
 // TEMPORARY (M2a): exercise the real read-only grant scan over in-memory S3.
-async function setup() {
+async function setup(releaseId = 'release-1') {
   const store = new FakeS3Store();
   const page = { id: pageId, ownerIss: owner.iss, ownerSub: owner.sub, ownerEmail: owner.email,
-    ownerName: owner.name, releaseId: 'release-1', title: 'Page', createdAt: '', files: [] };
+    ownerName: owner.name, releaseId, title: 'Page', createdAt: '', files: [] };
   const authority = createV0CommentsAuthority('pages-preprod', { getPage: async (id) => id === pageId ? page : null },
     createPageAccess(store, 'test', createKeyMutex()), async () => true);
   const access = `${pagePrefix('test', pageId)}/access/`;
@@ -95,4 +95,21 @@ test('CPa2 projects safe labels only for requested page members inside consented
     assert.deepEqual(await authority.labels(pageId, principals), { [key(owner)]: owner.name, [key(viewer)]: viewer.name });
     assert.deepEqual(await authority.labels('00000000-0000-4000-8000-000000000002', principals), {});
   });
+});
+
+// TEMPORARY (M2a): only a browser opening with a session gets a share digest, bound to its person, session, release and role.
+test('the share digest binds person, session, release and role; no session, no digest', async () => {
+  const { authority, put } = await setup();
+  const other = actor('other-commenter');
+  await put(`${pagePrefix('test', pageId)}/access/5.json`, { grant: 'read', principalId: key(other), role: 'commenter' });
+  const withSession = (who: ReturnType<typeof actor>, sessionId = 's1') => ({ ...who, sessionId });
+  const base = (await authority.open(withSession(commenter), pageId))!.shareId;
+  assert.match(base!, /^[0-9a-f]{64}$/);
+  assert.equal((await authority.open(withSession(commenter), pageId))!.shareId, base, 'same person, session, release and role');
+  assert.notEqual((await authority.open(withSession(other), pageId))!.shareId, base, 'another person, same role');
+  assert.notEqual((await authority.open(withSession(commenter, 's2'), pageId))!.shareId, base, 'another session');
+  const { authority: otherRelease } = await setup('release-2');
+  assert.notEqual((await otherRelease.open(withSession(commenter), pageId))!.shareId, base, 'another release');
+  assert.notEqual((await authority.open(withSession(actor('commenter', true)), pageId))!.shareId, base, 'another role');
+  assert.equal((await authority.open(commenter, pageId))!.shareId, undefined, 'no session: never shared');
 });
