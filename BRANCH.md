@@ -1,13 +1,13 @@
-# Feature: Private files through nginx (Pages server C1 to C10, then C11b to C14b)
+# Feature: Private files through nginx (Pages server C1 to C14b, then C16 to C18b)
 
 ## Objective
 - [ ] nginx sends the private files of Pages; the application only checks the right.
 - [ ] First server part only: C1 to C6b bench files, C7 CI lane, C8 signGet, C9 proxy-answer, C10 insertion-mark.
 - [x] Second server part on top of C1 to C10: C11b, C11c, C11a, C12a, C12b, C13a, C14a, C14b only. Not C15 or later; no yes is given yet. C13b added by Lot 8b.
-- [ ] Nothing built here is called by the running server yet: new modules only.
+- [ ] Third server part: C16, C17a, C17b, C18a, C18b. The second socket answers; without an nginx, visitors keep the present door unchanged.
 
 ## Scope / Guardrails
-- [x] Worktree `tmp/phone-questions` on branch `feat/pages-private-files`, clean on top of the comment follow branch (`feat/pages-comment-follow`).
+- [x] Worktree `tmp/nginx-files` on branch `feat/pages-nginx`, on top of `main`, without the comment follow work.
 - [x] No new dependency. The artifacts version bump to 0.2.38 lands in this part (server1 review B2) with its own lockfile entries only; C15 keeps the publication itself.
 - [x] The trial workflow `private-files-trial.yml` is not merged; C7 adds its lane to `ci.yml` instead.
 - [x] Proven bench files are copied exactly in C1 to C6b; any change is listed in the build report with its reason.
@@ -45,6 +45,13 @@
   - [x] `apps/instance/deploy/render.test.mjs`
   - [x] `packages/artifacts/src/content/handler.ts`
   - [x] `packages/artifacts/tests/content-describe.test.ts`
+  - [x] `api/tests/api/mcp-workspaces-list-dispatch.test.ts` (manifest digest only)
+  - [x] `packages/pages/server/reader-header-script.ts` (one line for the nginx headers)
+  - [x] `packages/pages/server/router.ts` (content route only)
+  - [x] `packages/pages/server/v1/reader.ts`
+  - [x] `packages/pages/tests/**` (files of C16 to C18b, and their fixture)
+  - [x] `packages/pages/Makefile` (`test-pages-nginx` only)
+  - [x] `packages/pages/package.json`, `packages/pages/package-lock.json` (pin of artifacts 0.2.38 only)
 - [x] **Forbidden Paths (must not change in this branch)**:
   - [x] `Makefile`
   - [x] `docker-compose*.yml`
@@ -53,7 +60,6 @@
   - [x] `tmp/mesh-levels/**`
   - [x] `tmp/capture/**`
   - [x] `tmp/conductor-perf/**`
-  - [x] `packages/pages/server/router.ts`
   - [x] `packages/pages/server/comments/**`
   - [x] `packages/pages/server/v1/artifact-routes.ts`
   - [x] `.github/workflows/private-files-trial.yml`
@@ -67,7 +73,7 @@
 - [x] `BRPF-EX1`: `.github/workflows/ci.yml`; reason: the `private-files` lane of `artifacts-qualification` must run the bench when artifacts files change; impact: one matrix lane and one gated step, no other job changes; rollback: remove the lane entry and its step.
 - [x] `BRPF-EX2`: `packages/artifacts/package.json`; reason: the packed file list must contain the nginx configuration so an installer receives it; impact: `files` entries for the configuration, README, vectors and example installation only (bench excluded), no dependency change; rollback: remove the entries.
 - [x] `BRPF-EX3`: `scripts/ci/ci-static.test.mjs`; reason: the static test counts the artifact lanes and must count the new `private-files` lane (six, eleven members with the static tools); impact: expectation only; rollback: restore the five-lane counts with the lane removal.
-- [x] `BRPF-EX4`: `packages/artifacts/CHANGELOG.md`, `packages/artifacts/src/mcp-core.ts`, `api/src/services/mcp/cluster-registry.ts`, `api/tests/api/app-mcp-installed.test.ts`, `api/tests/api/app-mcp-registry.test.ts`, `package-lock.json`, `api/package-lock.json`; reason: `enforce-package-bump` requires the 0.2.38 bump with its provider version, digest expectations and lock entries in the part that changes `packages/artifacts/src/**`; impact: version strings and the superseded-digest expectation only, the APP-P1 digest value stays stale until regenerated (see build report); rollback: revert the bump files together.
+- [x] `BRPF-EX4`: `packages/artifacts/CHANGELOG.md`, `packages/artifacts/src/mcp-core.ts`, `api/src/services/mcp/cluster-registry.ts`, `api/tests/api/app-mcp-installed.test.ts`, `api/tests/api/app-mcp-registry.test.ts`, `package-lock.json`, `api/package-lock.json`; reason: `enforce-package-bump` requires the 0.2.38 bump with its provider version, digest expectations and lock entries in the part that changes `packages/artifacts/src/**`; impact: version strings and the superseded-digest expectation only, the APP-P1 digest value is regenerated in Lot 10; rollback: revert the bump files together.
 - [x] `BRPF-EX5`: `scripts/ci/ci-affected-set-lanes.mjs`, `scripts/ci/ci-affected-set-lanes.test.mjs`; reason: the `private-files` lane must start only when `packages/artifacts/nginx/**` or the contract modules it proves change, plus on global changes; impact: one computed `private_files` output read by the bench step only; rollback: remove the output and the step condition.
 - [x] `BRPF-EX6`: `Makefile` (`test-instance` and `test-instance-render` only); reason: C13b `render.mjs` reads `packages/artifacts/nginx/nginx.conf` and `private-files.conf`, which those two targets did not mount; impact: one extra read-only mount `packages/artifacts/nginx:/workspace/packages/artifacts/nginx:ro` in those two targets only, no other target or compose file changes; rollback: remove that mount line (form B rendering then has no generic files in those targets).
 
