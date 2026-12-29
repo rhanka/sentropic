@@ -943,11 +943,17 @@ test('should keep one line per session while exposing all details on a phone and
   assert.equal(await row('idle').getAttribute('data-tool'), '0');
 
   const legend = page.locator('.st-chatSessionList__legend');
-  // The drawer becomes a column at 768 px, with new rows. The count of the rows in sight, at each frame.
+  // The drawer becomes a column at 768 px, with new rows. The rows that a person sees, at each frame of each layout.
   const frames = await page.evaluateHandle(() => {
-    const seen: number[] = [];
+    const seen = { drawer: new Set<string>(), column: new Set<string>(), over: false };
     (function see() {
-      seen.push([...document.querySelectorAll('button[data-session-id]')].filter((row) => row.getBoundingClientRect().height > 0).length);
+      if (seen.over) return;
+      const panes = [...document.querySelectorAll('.remote-pane')].filter((pane) => pane.checkVisibility({ opacityProperty: true, visibilityProperty: true }));
+      const rows = [...panes.at(-1)?.querySelectorAll('button[data-session-id]') ?? []].filter((row) => {
+        const { width, height, left, right } = row.getBoundingClientRect();
+        return width > 0 && height > 0 && left < innerWidth && right > 0 && row.checkVisibility({ opacityProperty: true, visibilityProperty: true });
+      });
+      seen[panes.at(-1)?.querySelector('dialog, [role="dialog"]') ? 'drawer' : 'column'].add(rows.map((row) => row.getAttribute('data-session-id')).sort().join(' '));
       requestAnimationFrame(see);
     })();
     return seen;
@@ -977,7 +983,10 @@ test('should keep one line per session while exposing all details on a phone and
     assert.equal(await inSight(legend), true, 'what these figures are is said under the last row');
     await page.screenshot({ path: `/shots/phone-status-${width}.png`, animations: 'disabled' });
   }
-  assert.deepEqual(await frames.evaluate((seen) => [...new Set(seen)]), [Object.keys(sessions).length], 'no frame without the list');
+  const seen = await frames.evaluate((seen) => { seen.over = true; return [[...seen.drawer], [...seen.column]]; });
+  const ids = await page.evaluate(() => [...document.querySelectorAll('.remote-pane button[data-session-id]')].map((row) => row.getAttribute('data-session-id')).sort().join(' '));
+  assert.equal(ids.split(' ').length, Object.keys(sessions).length);
+  assert.deepEqual(seen, [[ids], [ids]], 'each layout was seen, and no frame of it without the list');
   assert.equal(await legend.innerText(), (['sessions.sampled', 'sessions.overlap', 'sessions.seats'] as const).map(fr).join(' ') + '\n' + fr('sessions.sharedOnly'));
 });
 
