@@ -30,8 +30,8 @@ jobs:
     name: memory-upgrade-trial (${{ matrix.label }})
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    fail-fast: false
     strategy:
+      fail-fast: false
       matrix:
         include:
           - label: old-05510
