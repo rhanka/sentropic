@@ -63,6 +63,17 @@ describe('A4 real registration, approval and login', () => {
     expect(loggedIn.headers.get('set-cookie')).toContain('session=');
   });
 
+  it('registers after two hesitations on the options call', async () => {
+    const verificationToken = await generateTestVerificationToken(email);
+    const { input } = await prepare(email, verificationToken);
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const retry = await post('register/options', { email, verificationToken });
+      expect(retry.status).toBe(200);
+    }
+    const registered = await post('register/verify', input);
+    expect(registered.status).toBe(200);
+  });
+
   it('consumes an invitation once even when two valid registration ceremonies were prepared', async () => {
     const token = `sit_${randomUUID()}`;
     await createCmInvitation({ email, token, now: new Date(), expiresAt: new Date(Date.now() + 60_000) });
