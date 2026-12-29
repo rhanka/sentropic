@@ -1,18 +1,28 @@
-import type { Pool } from 'pg';
 import { createPostgresManagementUnit } from '@sentropic/artifacts/adapters/postgres-management';
 import type { FinalizeTxClient } from '@sentropic/artifacts/server/commit-contract';
 import { pageIdPattern } from '../../shell/svelte/host.ts';
 import type { SiteActor } from '../ports.ts';
 import { RequestError } from '../router.ts';
 import { createDownloadPlaces } from '../stream.ts';
-import { auditAccess, finalizeClient, principalOf, transaction, type PagesSharingOptions } from './sharing.ts';
+import { createPublicChecks, defaultProtection, type PublicChecksOptions, showAccepted } from './public-checks.ts';
+import type { Reason } from './public-rules.ts';
+import { auditAccess, finalizeClient, principalOf, transaction } from './sharing.ts';
 
 /** `private`: the named people. `public`: everyone, with the Sentropic header. `neutral`: everyone, the page alone. */
 export type Visibility = 'private' | 'public' | 'neutral';
 export type OpenVisibility = Exclude<Visibility, 'private'>;
 export type PublicPage = { artifactId: string; releaseId: string; ownerId: string; visibility: OpenVisibility };
 export type VisibilityChange = { status: 'changed' | 'unchanged' | 'confirmation_required'; visibility: Visibility };
-export const maxOpenPages = 10;
+export const { maxOpenPages } = defaultProtection;
+
+/** The present version was checked and stays closed. Nothing has changed. */
+export class CheckRefused extends RequestError {
+  readonly reasons: readonly Reason[];
+  constructor(reasons: readonly Reason[]) {
+    super(409, 'check_refused');
+    this.reasons = reasons;
+  }
+}
 
 const missing = () => new RequestError(404, 'page_not_found');
 
@@ -20,24 +30,23 @@ const missing = () => new RequestError(404, 'page_not_found');
 const mayChange = (ownerId: string, principal: string, actor: SiteActor, wanted: Visibility) =>
   ownerId === principal || (wanted === 'private' && actor.admin && actor.emailVerified);
 
-export type PublicPagesOptions = Pick<PagesSharingOptions, 'storageScopeId'> & {
-  pool: Pool;
+export type PublicPagesOptions = PublicChecksOptions & {
   site: string;
   /** The host name under which public pages live. */
   base: string;
-  log?(message: string): void;
 };
 
-/** The pages open now, for the storage scope $2: active, with a published version and an owner who is not blocked. */
+/** The pages open now, for the storage scope $2: active, with an accepted version and an owner who is not blocked. */
 const openPages = `FROM pages_app.public_pages v
   JOIN artifacts.artifacts a ON a.id=v.artifact_id
-  JOIN artifacts.artifact_current c ON c.artifact_id=a.id
-  JOIN artifacts.releases r ON r.id=c.release_id AND r.artifact_id=a.id AND r.state='ready'
+  JOIN pages_app.public_checks k ON k.release_id=v.release_id AND k.verdict='ok'
+  JOIN artifacts.releases r ON r.id=v.release_id AND r.artifact_id=a.id AND r.state='ready'
   JOIN pages_app.artifact_principals p ON p.storage_scope_id=a.storage_scope_id AND p.actor_id=a.owner_id AND p.approved
   WHERE a.storage_scope_id=$2 AND a.lifecycle_state='active' AND a.terminal_deleted_at IS NULL`;
 
 /** The only place that decides whether everyone can open a page. */
-export function createPublicPages({ pool, storageScopeId, site, base, log = console.error }: PublicPagesOptions) {
+export function createPublicPages({ pool, storageScopeId, content, protection, site, base, log = console.error }: PublicPagesOptions) {
+  const checks = createPublicChecks({ pool, storageScopeId, content, protection, log });
   // A step of the release creates the table (migrations/deploy.ts). Without it every page stays private, every
   // change fails, and this line tells the operator why.
   void pool.query('SELECT 1 FROM pages_app.public_pages LIMIT 0')
@@ -79,7 +88,8 @@ export function createPublicPages({ pool, storageScopeId, site, base, log = cons
     const { rows: [row] } = await tx.query<{ visibility: Visibility }>(
       'SELECT visibility FROM pages_app.public_pages WHERE artifact_id=$1', [id]);
     const visibility: Visibility = row ? row.visibility : 'private';
-    if (wanted === 'private' || row) return { principal, visibility };
+    const present = { artifactId: id, releaseId: page.currentReleaseId!, ownerId: page.acl.ownerId };
+    if (wanted === 'private' || row) return { principal, visibility, present };
     if (via === 'site' && !actor.emailVerified) throw new RequestError(403, 'email_not_verified');
     const { rowCount: published } = await tx.query(
       `SELECT 1 FROM artifacts.releases WHERE artifact_id=$1 AND id=$2 AND state='ready'`, [id, page.currentReleaseId]);
@@ -87,12 +97,20 @@ export function createPublicPages({ pool, storageScopeId, site, base, log = cons
     const { rows: [open] } = await tx.query<{ count: number }>(`SELECT count(*)::integer AS count FROM pages_app.public_pages v
       JOIN artifacts.artifacts a ON a.id=v.artifact_id WHERE a.storage_scope_id=$1 AND a.owner_id=$2
         AND a.lifecycle_state='active' AND a.terminal_deleted_at IS NULL`, [storageScopeId, principal]);
-    if (open.count >= maxOpenPages) throw new RequestError(409, 'limit_exceeded');
-    return { principal, visibility };
+    if (open.count >= checks.protection.maxOpenPages) throw new RequestError(409, 'limit_exceeded');
+    return { principal, visibility, present };
+  }
+
+  /** Before a page opens, and outside of the transaction that opens it: a check takes seconds. */
+  async function checkFirst(artifactId: string, actor: SiteActor, wanted: Visibility) {
+    const { visibility, present } = await transaction(pool, (client) => admit(finalizeClient(client), artifactId, actor, wanted, 'site', false));
+    const checked = visibility === 'private' ? await checks.check(present) : undefined;
+    if (checked && checked.verdict !== 'ok') throw new CheckRefused(checked.reasons);
   }
 
   /** `via`: a call through MCP cannot open a private page, its owner does it in a browser. */
   async function setVisibility(artifactId: string, actor: SiteActor, wanted: Visibility, via: 'mcp' | 'site'): Promise<VisibilityChange> {
+    if (wanted !== 'private' && via === 'site') await checkFirst(artifactId, actor, wanted);
     return transaction(pool, async (client) => {
       const tx = finalizeClient(client);
       const { principal, visibility } = await admit(tx, artifactId, actor, wanted, via, true);
@@ -102,6 +120,8 @@ export function createPublicPages({ pool, storageScopeId, site, base, log = cons
       else await tx.query(`INSERT INTO pages_app.public_pages (artifact_id, visibility, actor_id) VALUES ($1,$2,$3)
         ON CONFLICT (artifact_id) DO UPDATE SET visibility=excluded.visibility, actor_id=excluded.actor_id,
           changed_at=clock_timestamp()`, [artifactId, wanted, principal]);
+      // A version published since the check has no verdict: visitors wait for its own.
+      if (wanted !== 'private') await showAccepted(tx, artifactId);
       await auditAccess(tx, artifactId, principal, wanted);
       return { status: 'changed', visibility: wanted };
     });

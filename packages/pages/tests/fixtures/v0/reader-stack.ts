@@ -3,6 +3,9 @@ import { once } from 'node:events';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import type { TestContext } from 'node:test';
+import { S3Client } from '@aws-sdk/client-s3';
+import { createPostgresArtifactStore } from '@sentropic/artifacts/adapters/postgres';
+import { createS3BlobStore } from '@sentropic/artifacts/adapters/s3';
 import pg from 'pg';
 import type { Page } from 'playwright-core';
 import { createPagesServer } from '../../../server/app.ts';
@@ -10,6 +13,7 @@ import { createCommentsPgDriver } from '../../../server/comments/driver.ts';
 import { applyCommentsMigrations } from '../../../server/comments/migrate.ts';
 import { deployEntries } from '../../../server/v1/migrations/deploy.ts';
 import { buildInstallScript } from '../../../server/v1/migrations/runner.ts';
+import type { PublicPagesOptions } from '../../../server/v1/public-pages.ts';
 import { importEmptyPreprod } from './empty-import.ts';
 import { startFakeIdp } from './oidc.ts';
 import { client, signIn, site } from './server-http.ts';
@@ -38,6 +42,11 @@ export async function startReaderStack(t: TestContext, database: string, options
   await db.query(buildInstallScript('pages_app', deployEntries));
   return { db, ...await startPagesStack(t, dbUrl, { ...importEnv, ...options }) };
 }
+
+/** The published versions of a stack, read as the server reads them. */
+export const contentOf = (db: pg.Pool, endpoint: string) => ({ publication: createPostgresArtifactStore(db), blobs: createS3BlobStore({ bucket: 'pages',
+  client: new S3Client({ endpoint, region: 'test', forcePathStyle: true, credentials: { accessKeyId: 'reader', secretAccessKey: 'reader-secret' } }) }) }) as unknown as
+  PublicPagesOptions['content'];
 
 /** The migrations that the live databases got before a release applied any, and an empty import. */
 export async function installFormerMigrations(db: pg.Pool, databaseUrl: string) {
