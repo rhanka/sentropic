@@ -2,6 +2,7 @@ import type { SecurityStore, StoredStrike } from './contract.js';
 
 type Value = string | number;
 type Row = Readonly<Record<string, unknown>>;
+const stepArray = (minutes: readonly number[]): string => `{${minutes.join(',')}}`;
 
 /** The slice of the host PostgreSQL session the store needs. Each call commits by itself, in READ COMMITTED (the default of PostgreSQL). */
 export interface SecurityPgExecutor {
@@ -92,7 +93,7 @@ export const createPostgresSecurityStore = ({ executor, schema }: SecurityPostgr
         FROM request LEFT JOIN LATERAL "${schema}".security_last_strike(
           request.app, request.account, request.steps, request.remember, request.now
         ) AS state ON true LEFT JOIN ${strikes} AS s ON s.id = state.strike_id`,
-      [app, account, `{${stepsMinutes.join(',')}}`, rememberHours]);
+      [app, account, stepArray(stepsMinutes), rememberHours]);
       return {
         now: time(row!.now),
         last: row!.id == null ? undefined : {
@@ -101,11 +102,9 @@ export const createPostgresSecurityStore = ({ executor, schema }: SecurityPostgr
         },
       };
     },
-    async cancel({ app, account }, ref, by) {
-      await run(`WITH request AS (SELECT $1::text AS app, $2::text AS account, $3::text AS ref, $4::text AS operated_by)
-        UPDATE ${strikes} AS s SET cancelled_at = clock_timestamp(), cancelled_by = request.operated_by
-        FROM request WHERE s.app = request.app AND s.account = request.account
-          AND s.ref = request.ref AND s.cancelled_at IS NULL`, [app, account, ref, by]);
+    async cancel({ app, account }, ref, by, { stepsMinutes, rememberHours }) {
+      await run(`SELECT "${schema}".security_cancel($1, $2, $3, $4, $5::integer[], $6::integer)`,
+        [app, account, ref, by, stepArray(stepsMinutes), rememberHours]);
     },
     async lift({ app, account }, { from, through }, by) {
       await run(`WITH request AS MATERIALIZED (

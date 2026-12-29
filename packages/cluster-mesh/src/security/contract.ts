@@ -82,8 +82,8 @@ export interface SecurityStore {
   strikes(of: SecurityAccount): Promise<{ readonly now: string; readonly strikes: readonly StoredStrike[] }>;
   /** The latest step still in force or remembered, and the last strike identity visible in that read. */
   readSuspension(of: SecurityAccount, settings: SuspensionSettings): Promise<SuspensionSnapshot>;
-  /** Cancels the strikes given for this `ref`. One already cancelled keeps its first name and time. */
-  cancel(of: SecurityAccount, ref: string, by: string): Promise<void>;
+  /** Cancels the strikes for this ref and lifts any suspension that would close an open account. */
+  cancel(of: SecurityAccount, ref: string, by: string, settings: SuspensionSettings): Promise<void>;
   /** Lifts from the strike that closed the account, through the last identity seen in the snapshot. */
   lift(of: SecurityAccount, range: StrikeRange, by: string): Promise<void>;
 }

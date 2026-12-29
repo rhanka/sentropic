@@ -87,6 +87,25 @@ onEachStore('security strikes', (open) => {
     expect(await security.status('alice')).toBeUndefined();
   });
 
+  it.each(['expired', 'lifted'])('stays open when cancelling would promote a trace after a suspension %s', async (ending) => {
+    const world = open();
+    const security = securityOn(world);
+    await security.strike('alice', bad('v1'));
+    await world.wait(4 * MINUTE);
+    await security.strike('alice', bad('v2'));
+    await world.wait(2 * MINUTE);
+    if (ending === 'lifted') {
+      await security.strike('alice', bad('v3'));
+      await world.wait(MINUTE);
+      await security.lift('alice', 'admin');
+    }
+    expect(await security.status('alice')).toBeUndefined();
+    await security.cancel('alice', 'v1', 'admin');
+    expect(await security.status('alice')).toBeUndefined();
+    const { strikes } = await world.store.strikes({ app: 'pages', account: 'alice' });
+    expect(strikes.find(({ ref }) => ref === 'v2')?.liftedAt).toEqual(expect.any(String));
+  });
+
   it('changes nothing when an open account is lifted, and asks who decides', async () => {
     const world = open();
     const security = securityOn(world);

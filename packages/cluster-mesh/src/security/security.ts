@@ -19,7 +19,7 @@ export interface Security {
   status(account: string): Promise<Refusal | undefined>;
   /** Writes one bad result and answers the suspension in force. Only for an action of the account itself, or a decision of an administrator. */
   strike(account: string, bad: { readonly ref: string; readonly reasons: readonly Reason[] }): Promise<Refusal | undefined>;
-  /** A false alarm: the strikes given for `ref` count no more, and the suspension is computed again without them. */
+  /** A false alarm: the strikes given for `ref` count no more. An open account stays open. */
   cancel(account: string, ref: string, by: string): Promise<void>;
   /** Opens the account at once. The step stays remembered. Changes nothing when the account is open. */
   lift(account: string, by: string): Promise<void>;
@@ -77,7 +77,7 @@ export const createSecurity = ({ app, settings, store }: SecurityOptions): Secur
       await store.addStrike(of(account), { ref: required(bad.ref, 'ref'), reasons: bad.reasons });
       return status(account);
     },
-    cancel: async (account, ref, by) => store.cancel(of(account), required(ref, 'ref'), required(by, 'by')),
+    cancel: async (account, ref, by) => store.cancel(of(account), required(ref, 'ref'), required(by, 'by'), settings.suspension),
     async lift(account, by) {
       required(by, 'by');
       const { now, last } = await look(account);

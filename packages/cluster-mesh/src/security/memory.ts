@@ -1,10 +1,13 @@
 import type { SecurityAccount, SecurityStore, StoredStrike } from './contract.js';
-import { lastSuspensionStep } from './suspension.js';
+import { activeSuspension, lastSuspensionStep } from './suspension.js';
 
 const MINUTE = 60_000;
 const DAY = 24 * 60 * MINUTE;
-const compareStrikes = (left: StoredStrike, right: StoredStrike): number =>
-  Date.parse(left.at) - Date.parse(right.at) || (BigInt(left.id) < BigInt(right.id) ? -1 : Number(left.id !== right.id));
+const compareStrikes = (left: StoredStrike, right: StoredStrike): number => {
+  const timeOrder = Date.parse(left.at) - Date.parse(right.at);
+  if (timeOrder !== 0 || left.id === right.id) return timeOrder;
+  return BigInt(left.id) < BigInt(right.id) ? -1 : 1;
+};
 
 export interface MemorySecurityStoreOptions {
   readonly now?: () => Date;
@@ -48,10 +51,26 @@ export const createMemorySecurityStore = ({ now = () => new Date() }: MemorySecu
       const nowAt = now().toISOString();
       const history = strikes.get(keyOf(of)) ?? [];
       const last = lastSuspensionStep([...history].sort(compareStrikes), settings, nowAt);
-      return { now: nowAt, last: last && { ...last, strike: structuredClone(last.strike), through: history.at(-1)!.id } };
+      if (!last) return { now: nowAt, last: undefined };
+      const through = history.reduce((latest, strike) =>
+        strike.cancelledAt === null && BigInt(strike.id) > BigInt(latest) ? strike.id : latest, last.strike.id);
+      return { now: nowAt, last: { ...last, strike: structuredClone(last.strike), through } };
     },
-    async cancel(of, ref) {
-      change(of, (strike, time) => (strike.ref === ref && strike.cancelledAt === null ? { ...strike, cancelledAt: time } : strike));
+    async cancel(of, ref, _by, settings) {
+      const nowAt = now().toISOString();
+      const key = keyOf(of);
+      const history = [...(strikes.get(key) ?? [])].sort(compareStrikes);
+      if (!history.some((strike) => strike.ref === ref && strike.cancelledAt === null)) return;
+      const before = activeSuspension(lastSuspensionStep(history, settings, nowAt), nowAt);
+      const cancelled = history.map((strike) =>
+        strike.ref === ref && strike.cancelledAt === null ? { ...strike, cancelledAt: nowAt } : strike);
+      const promoted = before ? undefined : activeSuspension(lastSuspensionStep(cancelled, settings, nowAt), nowAt);
+      const keptOpen = promoted ? cancelled.map((strike) => (
+        compareStrikes(strike, promoted.strike) >= 0 && strike.cancelledAt === null
+        && (strike.liftedAt === null || Date.parse(strike.liftedAt) > Date.parse(nowAt))
+          ? { ...strike, liftedAt: nowAt } : strike
+      )) : cancelled;
+      strikes.set(key, keptOpen);
     },
     async lift(of, { from, through }) {
       change(of, (strike, time) => (compareStrikes(strike, from) >= 0 && BigInt(strike.id) <= BigInt(through)

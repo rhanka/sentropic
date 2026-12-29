@@ -41,7 +41,7 @@ describe('security PostgreSQL store', () => {
     await store.addStrike(alice, { ref: 'v1', reasons: strike.reasons });
     await store.strikes(alice);
     await store.readSuspension(alice, { stepsMinutes: [5], rememberHours: 24 });
-    await store.cancel(alice, 'v1', 'admin');
+    await store.cancel(alice, 'v1', 'admin', { stepsMinutes: [5], rememberHours: 24 });
     await store.lift(alice, {
       from: { id: '7', at: time, ref: 'v1', reasons: strike.reasons, liftedAt: null, cancelledAt: null }, through: '7',
     }, 'admin');

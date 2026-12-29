@@ -75,3 +75,35 @@ BEGIN
   END IF;
 END;
 $$;
+
+CREATE FUNCTION "__SECURITY_SCHEMA__".security_cancel(
+  app_name text, account_key text, bad_ref text, operated_by text, steps integer[], remember_hours integer
+) RETURNS void LANGUAGE plpgsql VOLATILE AS $$
+DECLARE
+  observed_at timestamptz;
+  previous_end timestamptz;
+  promoted record;
+BEGIN
+  PERFORM "__SECURITY_SCHEMA__".security_lock(app_name, account_key);
+  observed_at := date_trunc('milliseconds', clock_timestamp());
+  SELECT previous.ends_at INTO previous_end FROM "__SECURITY_SCHEMA__".security_last_strike(
+    app_name, account_key, steps, remember_hours, observed_at
+  ) AS previous;
+
+  UPDATE "__SECURITY_SCHEMA__".security_strikes AS s SET cancelled_at = observed_at, cancelled_by = operated_by
+  WHERE s.app = app_name AND s.account = account_key AND s.ref = bad_ref AND s.cancelled_at IS NULL;
+  IF NOT FOUND OR previous_end > observed_at THEN
+    RETURN;
+  END IF;
+
+  SELECT s.at, s.id INTO promoted
+  FROM "__SECURITY_SCHEMA__".security_last_strike(app_name, account_key, steps, remember_hours, observed_at) AS state
+  JOIN "__SECURITY_SCHEMA__".security_strikes AS s ON s.id = state.strike_id
+  WHERE state.ends_at > observed_at;
+  IF FOUND THEN
+    UPDATE "__SECURITY_SCHEMA__".security_strikes AS s SET lifted_at = observed_at, lifted_by = operated_by
+    WHERE s.app = app_name AND s.account = account_key AND (s.at, s.id) >= (promoted.at, promoted.id)
+      AND s.cancelled_at IS NULL AND (s.lifted_at IS NULL OR s.lifted_at > observed_at);
+  END IF;
+END;
+$$;
