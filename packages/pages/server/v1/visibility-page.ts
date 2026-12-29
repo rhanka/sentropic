@@ -1,6 +1,6 @@
 import { pageIdPattern } from '../../shell/svelte/host.ts';
 import type { SiteActor } from '../ports.ts';
-import { RequestError } from '../router.ts';
+import { RequestError } from '../request-error.ts';
 import { failurePage, formPage, plainLine, quotedTitle, readOnlyPage, type Say, sayFor, signedInAs } from './form-page.ts';
 import { defaultProtection, type NextSuspension, type Refusal } from './public-checks.ts';
 import { AccountRefused, CheckRefused, type PublicPages, type Visibility, windowState } from './public-pages.ts';

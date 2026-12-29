@@ -30,7 +30,7 @@ import type { ShareRole } from '../../core/src/ports/pages.ts';
 import { assetMime, maxFileBytes, maxFiles, maxReleaseBytes, reservedFirstSegments } from '../../core/src/ports/profile.ts';
 import { userKeyFor } from '../adapters/s3.ts';
 import { ARTIFACT_READ_SCOPE, ARTIFACT_WRITE_SCOPE, type ArtifactActor, type ReleaseFile, type SiteSession } from '../ports.ts';
-import { RequestError } from '../router.ts';
+import { RequestError } from '../request-error.ts';
 import { splitAccess } from './access-tool.ts';
 import { readBody } from '../stream.ts';
 import type { FilesReport } from '../app.ts';

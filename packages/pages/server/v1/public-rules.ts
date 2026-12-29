@@ -112,6 +112,7 @@ const stylePatterns: Patterns<Finding> = [[masked, 'password_field']];
 const dataPatterns: Patterns<Finding> = [...encoded, [pattern(raw`/[^\s"'\x60<>/\\]{1,200}${program}(?=["'\x60?#\s<>])`), 'program_link']];
 
 const secretWords = /(?:^|\s)(?:one-time-code|current-password|new-password)(?:\s|$)/i;
+const cardFill = /(?:^|\s)cc-[\w-]{1,30}(?:\s|$)/i;
 const cardWords = new RegExp(raw`(?<![a-z])(?:${card})(?![a-z])`, 'i');
 const untyped = new Set(['checkbox', 'radio', 'hidden', 'submit', 'button', 'reset', 'image', 'range', 'color', 'file']);
 /** The browser ignores these characters inside an address. */
@@ -129,7 +130,8 @@ function tagFindings(name: string, attributes: ReadonlyMap<string, string>, note
   const type = of('type').trim().toLowerCase();
   if (type === 'password' || secretWords.test(of('autocomplete'))) note('password_field');
   if ((name === 'input' && !untyped.has(type)) || name === 'textarea' || name === 'select') {
-    if (['name', 'id', 'placeholder', 'aria-label', 'autocomplete'].some((attribute) => cardWords.test(of(attribute)))) note('card_field');
+    if (['name', 'id', 'placeholder', 'aria-label', 'autocomplete'].some((attribute) => cardWords.test(of(attribute))) ||
+      cardFill.test(of('autocomplete'))) note('card_field');
   }
   if (['href', 'xlink:href', 'src', 'data', 'action', 'formaction', 'download'].some((attribute) => programAddress.test(address(of(attribute))))) note('program_link');
   if ((name === 'form' && remoteAddress.test(address(of('action')))) || remoteAddress.test(address(of('formaction')))) note('receiver');

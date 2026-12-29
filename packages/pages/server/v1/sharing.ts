@@ -8,7 +8,7 @@ import { normalizeEmail } from '../../core/src/email.ts';
 import type { PageAccessChange, PageAccessEntry, PeopleLookup, ShareRole } from '../../core/src/ports/pages.ts';
 import { userKeyFor } from '../adapters/s3.ts';
 import type { SiteActor, SiteSession } from '../ports.ts';
-import { RequestError } from '../router.ts';
+import { RequestError } from '../request-error.ts';
 
 export type PagesSharingOptions = {
   pool: Pool;

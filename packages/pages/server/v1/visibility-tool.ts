@@ -1,6 +1,6 @@
 import type { ArtifactApp } from '@sentropic/artifacts/http';
 import type { SiteActor } from '../ports.ts';
-import { RequestError } from '../router.ts';
+import { RequestError } from '../request-error.ts';
 import { argumentsOf, isUuid, uuid, type CommentsToolOutcome } from './comments-tool.ts';
 import type { Say } from './form-page.ts';
 import type { PublicPages, PublicState } from './public-pages.ts';

@@ -31,6 +31,7 @@ import type { McpAuth } from '@sentropic/mcp-auth';
 import { createPagesArtifactRoutes, pagesMcpPath, type PagesArtifactHost, type ReadJson } from './v1/artifact-routes.ts';
 import { readerLinkScript } from './reader-links.ts';
 import { readerHeaderScript } from './reader-header-script.ts';
+import { RequestError } from './request-error.ts';
 import { principalOf } from './v1/sharing.ts';
 import type { createPagesReader, FileAddress, ReaderGrantResult, SignGet } from './v1/reader.ts';
 import type { createPagesSharing } from './v1/sharing.ts';
@@ -125,19 +126,7 @@ const RELEASE_RETRY_CAP_MS = 400;
 // be logged with the releaseId the client asked for and the one the server saw.
 type ReaderNote = { pageId?: string; requestedReleaseId?: string; seenReleaseId?: string };
 
-export class RequestError extends Error {
-  readonly status: number;
-  readonly code: string;
-  /** `retryAfter`: seconds the client should wait. `message`: what the caller can do instead. */
-  readonly advice: { retryAfter?: number; message?: string };
-
-  constructor(status: number, code: string, advice: { retryAfter?: number; message?: string } = {}) {
-    super(code);
-    this.status = status;
-    this.code = code;
-    this.advice = advice;
-  }
-}
+export { RequestError };
 
 const storeErrors = new Map<string, number>([
   ['duplicate_cookie', 400], ['forbidden', 403],

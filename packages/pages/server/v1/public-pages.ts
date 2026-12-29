@@ -2,7 +2,7 @@ import { createPostgresManagementUnit } from '@sentropic/artifacts/adapters/post
 import type { FinalizeTxClient } from '@sentropic/artifacts/server/commit-contract';
 import { pageIdPattern } from '../../shell/svelte/host.ts';
 import type { SiteActor } from '../ports.ts';
-import { RequestError } from '../router.ts';
+import { RequestError } from '../request-error.ts';
 import { createDownloadPlaces } from '../stream.ts';
 import type { PagesArtifactsReaderHost } from './artifacts.ts';
 import { type AccountState, administratorReason, closedByAdministrator, createPublicChecks, decide, lastDecision, type NextSuspension,

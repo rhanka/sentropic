@@ -18,7 +18,7 @@ import type { SiteActor, SiteSession } from '../ports.ts';
 import { noncePattern } from '../reader-grant.ts';
 import { pageIdPattern } from '../../shell/svelte/host.ts';
 import { createIconCache, maxIconBytes, publishedIcon } from '../favicon.ts';
-import { RequestError } from '../router.ts';
+import { RequestError } from '../request-error.ts';
 import { type Body, createByteBudget, createDownloadPlaces, type DownloadLimits, pacedBody, permittedBody, readBody,
   releasingBody, SMALL_FILE_BYTES, wholeBody } from '../stream.ts';
 import { GRANT_COOKIE_NAME, isPageType } from '@sentropic/artifacts/content/headers';

@@ -3,7 +3,7 @@ import { createPostgresManagementUnit } from '@sentropic/artifacts/adapters/post
 import type { ArtifactCommitCoordinator, AuthorizeCommit, FinalizeRequest, FinalizeTxClient } from '@sentropic/artifacts/server/commit-contract';
 import { byLastPublished } from '../../core/src/ports/pages.ts';
 import type { SiteActor } from '../ports.ts';
-import { RequestError } from '../router.ts';
+import { RequestError } from '../request-error.ts';
 import { pageDisplayTitle } from './reader.ts';
 import { auditAccess, finalizeClient, principalOf, transaction, type PagesSharingOptions } from './sharing.ts';
 

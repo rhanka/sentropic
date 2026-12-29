@@ -3,7 +3,7 @@ import type { Pool } from 'pg';
 import { createPostgresManagementUnit } from '@sentropic/artifacts/adapters/postgres-management';
 import { parseManifest } from '@sentropic/artifacts/codecs';
 import type { FinalizeTxClient } from '@sentropic/artifacts/server/commit-contract';
-import { RequestError } from '../router.ts';
+import { RequestError } from '../request-error.ts';
 import { createDownloadPlaces, DownloadError, pacedBody, readBody } from '../stream.ts';
 import { checkVersion, type Reason, rulesRevision, type Verdict } from './public-rules.ts';
 import { isMissing, type PagesReaderOptions } from './reader.ts';
