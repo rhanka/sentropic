@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.2.38
+
+- `artifacts_publish`, `artifacts_publish_bundle` and `artifacts_publish_bundle_v2` no longer carry a
+  top-level `oneOf`/`anyOf` in their wire or profile schemas: some MCP clients flattened those to a
+  union of empty objects, so the fields vanished and a missing field was never named. The `files`,
+  `edits` and `assets` descriptions now state the rule (exactly one of `files`/`edits`; at least one
+  of `files`/`assets`), and the server still refuses every other combination.
+- Input refusals name the field and the rule (`details.field`, `details.reason`) in the HTTP and MCP
+  answers, for every tool. Values are never echoed.
+- No migration. Stays in `0.2.x` (cluster-mesh peer `>=0.2.0 <0.3.0`).
+
 ## 0.2.37
 
 - Relicense the package under Apache-2.0 and include the release notice.
