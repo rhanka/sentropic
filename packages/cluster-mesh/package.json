@@ -121,6 +121,10 @@
       "types": "./dist/feedbacks/index.d.ts",
       "import": "./dist/feedbacks/index.js"
     },
+    "./security": {
+      "types": "./dist/security/index.d.ts",
+      "import": "./dist/security/index.js"
+    },
     "./domains": {
       "types": "./dist/domains/index.d.ts",
       "import": "./dist/domains/index.js"
