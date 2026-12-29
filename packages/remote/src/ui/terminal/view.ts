@@ -1389,9 +1389,10 @@ export function openTerminal(parent: HTMLElement, options: Options) {
             const early = frame.reason === 'channel-not-ready';
             const said = early ? left.missed : 'terminal.inputRefused';
             if (said && !uncertain) setText(delivery, said);
-            if (!early) releaseControl();
+            // A question opened before the text arrived: nothing was typed, and control holds for what the person does next.
+            if (!early && frame.reason !== 'question-open') releaseControl();
             // The terminal opened again since, or what it waited for is here: what this one says is over.
-            else if (left.lines === opened && (afterSeq ?? 0) < left.needs) behind = Math.max(behind, left.needs);
+            else if (early && left.lines === opened && (afterSeq ?? 0) < left.needs) behind = Math.max(behind, left.needs);
           }
           submission.answered(frame.inSeq, frame.result);
           refresh();
