@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { describe, it, expect } from 'vitest';
 import { httpRequest } from '../utils/test-helpers';
 import { generateTestVerificationToken } from '../utils/auth-helper';
@@ -74,12 +75,14 @@ describe('Rate Limiting Tests', () => {
       return;
     }
     // One mailbox: the per-mailbox mail quota admits 3 mails per 10 minutes.
+    // A new one for each run, so the suite can run again on the same database.
+    const email = `limited-${randomUUID()}@example.com`;
     const responses = [];
     for (let i = 0; i < 5; i++) {
       const response = await httpRequest('/api/v1/auth/magic-link/request', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: 'limited@example.com' }),
+        body: JSON.stringify({ email }),
       });
       responses.push(response);
     }

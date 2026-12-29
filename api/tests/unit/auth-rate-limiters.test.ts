@@ -54,7 +54,26 @@ describe('auth rate limiter bindings', () => {
     expect(refused!.headers.get('retry-after')).not.toBeNull();
   });
 
-  it('admits four invited paths in a row and 45 session checks', async () => {
+  it.each([
+    ['federation starts', ['/api/v1/auth/federation/google/start'], 120],
+    ['device codes', ['/api/v1/auth/device/code'], 120],
+    ['sign-ins and device codes together', ['/api/v1/auth/login/options', '/api/v1/auth/device/code'], 120],
+    ['mail requests of both kinds', ['/api/v1/auth/email/verify-request', '/api/v1/auth/magic-link/request'], 60],
+    ['code answers', ['/api/v1/auth/email/verify-code'], 120],
+  ])('refuses the call after the shared cap of %s', async (_name, paths, limit) => {
+    const app = new Hono();
+    applyAuthRateLimiters(app);
+    app.all('*', (c) => c.json({ ok: true }));
+
+    const statuses: number[] = [];
+    for (let call = 0; call <= limit; call += 1) {
+      statuses.push((await app.request(paths[call % paths.length]!, { method: 'POST' })).status);
+    }
+    expect(statuses.slice(0, limit)).toEqual(Array.from({ length: limit }, () => 200));
+    expect(statuses.at(-1)).toBe(429);
+  });
+
+  it('admits forty invited persons and 45 session checks in one minute', async () => {
     const app = new Hono();
     applyAuthRateLimiters(app);
     app.all('*', (c) => c.json({ ok: true }));
@@ -69,11 +88,9 @@ describe('auth rate limiter bindings', () => {
       '/api/v1/auth/session',
       '/api/v1/auth/oauth/authorize',
       '/api/v1/oauth/authorize',
-      '/api/v1/auth/magic-link/request',
       '/api/v1/auth/credentials',
-      '/api/v1/auth/device/code',
     ];
-    for (let person = 0; person < 4; person += 1) {
+    for (let person = 0; person < 40; person += 1) {
       for (const path of invitedPaths) {
         expect((await app.request(path, { method: 'POST' })).status).toBe(200);
       }
