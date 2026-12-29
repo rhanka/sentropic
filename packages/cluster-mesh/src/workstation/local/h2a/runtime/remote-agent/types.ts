@@ -242,6 +242,18 @@ export interface CatalogueSessionRow {
   readonly shareRevision?: string;
   /** Optional verified Sentropic workspace ID (SG-8; never local `ws:` prefix). */
   readonly workspaceId?: string;
+  /** Where the session stands on this workstation. Display only: no right depends on it. */
+  readonly portfolioId?: string;
+  readonly portfolioName?: string;
+  readonly portfolioOrder?: number;
+  readonly repoId?: string;
+  readonly repoOrder?: number;
+  readonly role?: string;
+  readonly parentSid?: string;
+  /** What the page can do. Absent when it is not known. */
+  readonly canSend?: boolean;
+  readonly canAnswer?: boolean;
+  readonly canRead?: boolean;
 }
 
 export type CatalogueWireRow = Readonly<Record<string, unknown>>;
