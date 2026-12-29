@@ -45,22 +45,23 @@ test('back to private closes the page at the next request, and while a file is o
   assert.deepEqual([f.counts.opened, f.counts.open], [1, 0]);
 });
 
-test('a long download is cut once the page has closed or the database fails, not by a new version', async (t) => {
+test('a long download is cut once the page has closed, changed its setting or its version, or the database fails', async (t) => {
   t.mock.timers.enable({ apis: ['Date'], now: 1_800_000_000_000 });
-  for (const change of ['private', 'failure', 'version'] as const) {
+  for (const change of ['none', 'private', 'public', 'failure', 'version'] as const) {
     const { f, state, visit } = neutralFixture([html(8 * MiB)]);
     let sent = 0;
     let complete = true;
     try {
       for await (const chunk of (await visit('/')).body as unknown as AsyncIterable<Uint8Array>) {
         if (!sent && change === 'private') state.visibility = undefined;
+        if (!sent && change === 'public') state.visibility = 'public';
         if (!sent && change === 'failure') state.fail = true;
         if (!sent && change === 'version') f.republish();
         if (sent < MiB && sent + chunk.byteLength >= MiB) t.mock.timers.tick(30_000);
         sent += chunk.byteLength;
       }
     } catch { complete = false; }
-    assert.equal(complete, change === 'version', change);
+    assert.equal(complete, change === 'none', change);
     assert.ok(complete ? sent === 8 * MiB : sent <= MiB + 256 * KiB, `${change}: ${sent} bytes sent`);
     assert.equal(f.counts.open, 0);
   }

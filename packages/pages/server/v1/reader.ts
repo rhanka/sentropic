@@ -282,7 +282,7 @@ export function createPagesReader(options: PagesReaderOptions, site: string, sec
    * Opens one file of the page that `publicPage` returned, under the page's own host name. The grant is made
    * here for the owner and never leaves. Empty when the page has closed or changed its version meanwhile.
    */
-  async function rawPublic({ artifactId, releaseId, ownerId }: PublicPage,
+  async function rawPublic({ artifactId, releaseId, ownerId, visibility }: PublicPage,
     request: Omit<ContentRequest, 'host' | 'cookie' | 'actorId' | 'ticket'>, signal?: AbortSignal) {
     const answer = await takeAnswer(artifactId, signal);
     if (!answer) {
@@ -292,12 +292,14 @@ export function createPagesReader(options: PagesReaderOptions, site: string, sec
     let stream: Body | undefined;
     try {
       const grant = grants.issue({ subjectId: ownerId, artifactId, releaseId });
+      // Visitors only get the present version, under the setting it was opened with: a long download ends with either.
+      const permitted = async () => {
+        const page = await publicPage(artifactId);
+        return page?.releaseId === releaseId && page.visibility === visibility;
+      };
       const result = await deliver({ ...request, host: new URL(originFor(artifactId)).host, cookie: `${GRANT_COOKIE_NAME}=${grant}` }, {
         account: artifactId, takePlace: takeVisitorPlace, holdBytes: holdVisitorBytes,
-        permitted: async () => (await publicPage(artifactId))?.releaseId === releaseId,
-        // As for a signed-in reader, a new version does not cut the download of this one.
-        entitled: async () => !!await publicPage(artifactId) && await content.lifecycle.getReleaseState(releaseId) === 'ready',
-      }, signal);
+        permitted, entitled: permitted }, signal);
       stream = result?.stream && releasingBody(result.stream, answer.release);
       return result && { ...result, stream };
     } finally {
