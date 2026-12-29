@@ -1,11 +1,9 @@
 import { createHash } from 'node:crypto';
 
-import type { Context, Hono, MiddlewareHandler } from 'hono';
-import { rateLimiter } from 'hono-rate-limiter';
+import type { Hono, MiddlewareHandler } from 'hono';
 
 import { env } from '../config/env';
 import { logger } from '../logger';
-import { resolveClientIp } from '../utils/client-ip';
 import { revocationPath } from '../services/auth/remote-revocation-transport';
 
 /**
@@ -18,43 +16,9 @@ import { revocationPath } from '../services/auth/remote-revocation-transport';
  * `/api/v1/auth/{login,register,magic-link}/*` against the same `users` table —
  * with no rate limiting at all.
  *
- * Keys come from `resolveClientIp`, never from a raw `X-Forwarded-For` read: that
- * header is caller-controlled unless a proxy we operate overwrites it, so keying on
- * it lets a caller mint a fresh bucket per request.
+ * Caps are shared by every caller (see `createSharedAuthRateLimiter`): no key
+ * is derived from the visitor address or from forwarding headers.
  */
-
-const ipKey = (c: Parameters<Parameters<typeof rateLimiter>[0]['keyGenerator']>[0]) =>
-  resolveClientIp(c as never);
-
-export const authSessionRateLimiter = rateLimiter({
-  windowMs: 60 * 1000, // 1 minute
-  limit: 30, // very permissive: session checks fire on every page load
-  standardHeaders: 'draft-7',
-  keyGenerator: ipKey,
-});
-
-export const authLoginRateLimiter = rateLimiter({
-  windowMs: 60 * 1000, // 1 minute
-  limit: 10,
-  standardHeaders: 'draft-7',
-  keyGenerator: ipKey,
-});
-
-export const authRateLimiter = rateLimiter({
-  windowMs: 15 * 60 * 1000, // 15 minutes
-  // Catch-all for the OAuth authorization flow (authorize + consent/decision +
-  // userinfo/revoke) — routes NOT covered by a specific limiter above. One login
-  // makes ~2-3 calls here, so 10/15min throttled a normal login to ~3 before
-  // "Too many requests". Raised to 40/15min: a sane per-client budget for the
-  // auth flow with retries. INTERIM caveat: preprod sits behind an L4 LB that
-  // SNATs the source (see utils/client-ip resolveClientIp; BR-#456), so this
-  // bucket is currently SHARED across all clients (one counter for everyone).
-  // Once proxy-protocol delivers the real client IP (#456), keying becomes
-  // per-client and this limit can be reviewed/re-tightened.
-  limit: 40,
-  standardHeaders: 'draft-7',
-  keyGenerator: ipKey,
-});
 
 /** Stable 429 body for registration limits: no address or email is echoed back. */
 export const registerRateLimitedBody = (retryAfterSeconds: number) => ({
@@ -136,35 +100,6 @@ export const createSharedAuthRateLimiter = (options: {
   };
 };
 
-/**
- * Wide per-address backstop for `/auth/register/*` (both calls of one ceremony count).
- * The old 3/hour bucket was exhausted by a single registration (options + verify) plus
- * one retry, and behind the load balancer's SNAT address (utils/client-ip) it blocked
- * everybody. 300/hour stops a no-proof flood from one address while a shared address
- * still admits many distinct people; the tight budget lives per verified address below.
- */
-export const REGISTER_IP_LIMIT_PER_HOUR = 300;
-export const createRegisterIpRateLimiter = (options: {
-  limit?: number; windowMs?: number; disabled?: () => boolean; now?: () => number;
-  keyGenerator?: (c: Context) => string;
-} = {}): MiddlewareHandler => {
-  const limit = options.limit ?? REGISTER_IP_LIMIT_PER_HOUR;
-  const windowMs = options.windowMs ?? 60 * 60 * 1000;
-  const counter = createFixedWindowCounter(windowMs, options.now);
-  const keyGenerator = options.keyGenerator ?? ((c: Context) => resolveClientIp(c));
-  return async (c, next) => {
-    if (options.disabled?.()) return next();
-    const hit = counter(keyGenerator(c), limit);
-    if (!hit.allowed) {
-      return c.json(registerRateLimitedBody(hit.retryAfterSeconds), 429, {
-        'Retry-After': String(registerRateLimitedBody(hit.retryAfterSeconds).error.retryAfterSeconds),
-      });
-    }
-    return next();
-  };
-};
-export const authRegisterRateLimiter: MiddlewareHandler = createRegisterIpRateLimiter();
-
 export type VerifiedRegisterKind = 'options' | 'verify';
 
 /**
@@ -218,27 +153,6 @@ export const createEmailCodeAnswerLimiter = (options: {
 };
 export const emailCodeAnswerLimiter: EmailCodeAnswerLimiter = createEmailCodeAnswerLimiter({
   disabled: () => Boolean(env.DISABLE_RATE_LIMIT),
-});
-
-export const magicLinkRateLimiter = rateLimiter({
-  windowMs: 15 * 60 * 1000, // 15 minutes
-  limit: 3,
-  standardHeaders: 'draft-7',
-  keyGenerator: ipKey,
-});
-
-export const oauthTokenRateLimiter = rateLimiter({
-  windowMs: 60 * 1000, // 1 minute
-  limit: 20,
-  standardHeaders: 'draft-7',
-  keyGenerator: (c) => `${c.req.query('client_id') || 'unknown-client'}:${resolveClientIp(c as never)}`,
-});
-
-export const oauthIntrospectRateLimiter = rateLimiter({
-  windowMs: 60 * 1000, // 1 minute
-  limit: 60,
-  standardHeaders: 'draft-7',
-  keyGenerator: (c) => `${c.req.query('client_id') || 'unknown-client'}:${resolveClientIp(c as never)}`,
 });
 
 /**

@@ -2,11 +2,9 @@ import { Hono } from 'hono';
 import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('../../src/config/env', () => ({ env: { DISABLE_RATE_LIMIT: undefined } }));
-vi.mock('../../src/utils/client-ip', () => ({ resolveClientIp: () => 'test-client' }));
 
 import {
   applyAuthRateLimiters,
-  createRegisterIpRateLimiter,
   createSharedAuthRateLimiter,
   createVerifiedRegisterLimiter,
 } from '../../src/middleware/auth-rate-limiters';
@@ -121,28 +119,6 @@ describe('shared auth rate limiter', () => {
 });
 
 describe('register rate limits', () => {
-  it('refuses a no-proof flood from one address with a usable 429', async () => {
-    const app = new Hono();
-    app.use('/api/v1/auth/register/*', createRegisterIpRateLimiter({ limit: 3, keyGenerator: () => 'shared-lb' }));
-    app.all('*', (c) => c.json({ ok: true }));
-
-    const statuses: number[] = [];
-    let refused: Response | undefined;
-    for (let attempt = 0; attempt < 4; attempt += 1) {
-      const response = await app.request('/api/v1/auth/register/options', { method: 'POST' });
-      statuses.push(response.status);
-      refused = response.status === 429 ? response : refused;
-    }
-
-    expect(statuses).toEqual([200, 200, 200, 429]);
-    const body = await refused!.json();
-    expect(body.error.code).toBe('rate_limited');
-    expect(body.error.retryAfterSeconds).toBeGreaterThan(0);
-    expect(refused!.headers.get('retry-after')).toBe(String(body.error.retryAfterSeconds));
-    expect(JSON.stringify(body)).not.toContain('shared-lb');
-    expect(JSON.stringify(body)).not.toContain('@');
-  });
-
   it('passes two hesitating registrations for two verified addresses behind one address', () => {
     const gate = createVerifiedRegisterLimiter();
     for (const email of ['first@example.com', 'second@example.com']) {
@@ -153,7 +129,7 @@ describe('register rate limits', () => {
     }
   });
 
-  it('bounds one verified address at ten calls per kind per hour, then recovers', () => {
+  it('bounds one verified address at ten calls per kind per 10 minutes, then recovers', () => {
     let at = 1_000_000;
     const gate = createVerifiedRegisterLimiter({ now: () => at });
     for (let attempt = 0; attempt < 10; attempt += 1) {
@@ -162,10 +138,10 @@ describe('register rate limits', () => {
     const refused = gate.consume('options', 'person@example.com');
     expect(refused.allowed).toBe(false);
     expect(refused.retryAfterSeconds).toBeGreaterThan(0);
-    expect(refused.retryAfterSeconds).toBeLessThanOrEqual(3600);
+    expect(refused.retryAfterSeconds).toBeLessThanOrEqual(600);
     // The verify budget is its own bucket.
     expect(gate.consume('verify', 'person@example.com').allowed).toBe(true);
-    at += 60 * 60 * 1000;
+    at += 10 * 60 * 1000;
     expect(gate.consume('options', 'person@example.com').allowed).toBe(true);
   });
 
