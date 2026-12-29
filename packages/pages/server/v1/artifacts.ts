@@ -638,8 +638,9 @@ function buildArtifacts(options: ArtifactOptions, log: (line: string) => void,
       survey.stop();
       surveySignal.abort();
       try {
-        await hooks?.stop();
-        await Promise.all([sweep, minute]);
+        // Nothing in progress: the resources close at once, without a turn of the event loop.
+        if (hooks) await hooks.stop();
+        if (sweep || minute) await Promise.all([sweep, minute]);
       } finally {
         await shutdown.close();
       }

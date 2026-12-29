@@ -31,7 +31,7 @@ test('the Pages service routes the old host and the site to the canonical page h
   await once(server, 'listening');
   const call = client((server.address() as { port: number }).port);
   const host = `${artifactId}.${publicBase}`;
-  const document = { 'Sec-Fetch-Dest': 'document' };
+  const document = { 'Sec-Fetch-Dest': 'document', 'Sec-Fetch-Mode': 'navigate' };
   for (const response of [await call(`/p/${artifactId}`), await call('/', { host: `${artifactId}.${rawBase}`, headers: document })]) {
     assert.deepEqual([response.status, response.headers.location], [302, `https://${host}/`]);
   }
