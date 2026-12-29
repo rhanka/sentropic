@@ -144,7 +144,7 @@ test('excluded and replaced rows have no usable selection handle', async t => {
   assert.doesNotMatch(f.root.innerHTML, new RegExp(work.sid), 'no identifier of the workstation is on the page');
   socket.emit({ t: 'cat.delta', ch: 1, catSeq: 3, nodeId: 'desk', upserts: [{ ...work, excluded: true }], removes: [] });
   prior.click();
-  assert.match(list.textContent!, /Sharing off/);
+  assert.match(list.textContent!, /Not shared/);
   socket.emit({ t: 'cat.delta', ch: 1, catSeq: 4, nodeId: 'desk', upserts: [{ ...work, workStatus: 'paused' }], removes: [] });
   const restored = openConversation(f.root, 'Build review');
   assert.equal(idOf(), id, 'the same share of the same process');

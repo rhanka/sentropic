@@ -250,7 +250,7 @@ test('should open on tap, keep the drawer scope and return to the draft with Ent
     assert.equal(await sessions.evaluate(el => document.activeElement === el), true);
     if (returnBy === 'escape') {
       await sessions.tap();
-      assert.equal(await workspace.getAttribute('aria-current'), 'true');
+      assert.equal(await row.getAttribute('aria-current'), 'true');
       await row.press('Enter');
     }
   }

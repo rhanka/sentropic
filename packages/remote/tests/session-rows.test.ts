@@ -90,7 +90,7 @@ test('only what no sign says is in words on the row', () => {
   assert.equal(note({ workStatus: 'déploiement' }), 'déploiement', 'another word is shown as sent');
   assert.equal(note({ workStatus: 'blocked' }, { away: true }), 'poste absent');
   assert.equal(note({ operable: false }), 'Indisponible');
-  assert.equal(note({ operable: false, excluded: true }), 'Partage désactivé');
+  assert.equal(note({ operable: false, excluded: true }), 'Non partagée');
   assert.equal(note({ operable: false, workStatus: 'done', summary: { activity: 'finished' } }), undefined, 'the cross says it');
 });
 
