@@ -14,6 +14,7 @@ function check(page: string) {
   const first = fold(bytes).indexOf(fold(mark.find));
   const suffix = bytes.subarray(mark.offset - mark.find.length, mark.offset).equals(mark.find);
   assert.equal(first, suffix ? mark.offset - mark.find.length : mark.offset, page);
+  assert.equal(mark.after, !suffix, page);
   return mark;
 }
 
@@ -31,14 +32,15 @@ test('repeated text: a longest text seen earlier moves the mark to what follows 
   const bytes = Buffer.from(`${block}${block}<title>${'z'.repeat(60)}</title>`);
   const direct = findInsertionMark(bytes, 128);
   assert.equal(direct?.offset, 128);
+  assert.equal(direct?.after, true);
   assert.equal(direct?.find.toString('latin1'), bytes.subarray(128, 192).toString('latin1'));
 });
 
 test('accents: only ASCII letters fold, as nginx does', () => {
   // The sixty-four bytes before the place differ from the earlier copy only by É against é.
-  const before = Buffer.from('É', 'utf8'), after = Buffer.from('é', 'utf8');
-  const atPlace = Buffer.concat([after, Buffer.from(`${'a'.repeat(56)}<head>`)]);
-  const accented = Buffer.concat([before, Buffer.from(`${'a'.repeat(56)}<head>MIDDLE`), atPlace, Buffer.from('tail')]);
+  const before = Buffer.from([0xc9]), after = Buffer.from([0xe9]);
+  const atPlace = Buffer.concat([after, Buffer.from(`${'a'.repeat(57)}<head>`)]);
+  const accented = Buffer.concat([before, Buffer.from(`${'a'.repeat(57)}<head>MIDDLE`), atPlace, Buffer.from('tail')]);
   assert.deepEqual(findInsertionMark(accented, 134)?.find, atPlace);
   // ASCII case does fold: the earlier copy matches, so the text after the place is the mark.
   const lower = `${'a'.repeat(58)}<head>`, upper = `${'A'.repeat(58)}<HEAD>`;
@@ -54,10 +56,10 @@ test('byte order marks: UTF-8 skipped, UTF-16 refused by its first bytes', () =>
   assert.ok(marked);
   assert.equal(marked.offset, readerAgentInsertion(Buffer.concat([bom, Buffer.from(page)])).offset);
   assert.notEqual(marked.find[0], 0xef);
-  for (const [bytes, head] of [['utf16le', [0xff, 0xfe]], ['utf16be', [0xfe, 0xff]]] as const) {
-    const body = Buffer.from(page, bytes === 'utf16le' ? 'utf16le' : 'utf16le');
-    if (bytes === 'utf16be') body.swap16();
-    assert.equal(insertionMark(Buffer.concat([Buffer.from(head), body])), undefined, bytes);
+  for (const [name, head] of [['utf16le', [0xff, 0xfe]], ['utf16be', [0xfe, 0xff]]] as const) {
+    const body = Buffer.from(page, 'utf16le');
+    if (name === 'utf16be') body.swap16();
+    assert.equal(insertionMark(Buffer.concat([Buffer.from(head), body])), undefined, name);
   }
 });
 
@@ -72,6 +74,7 @@ test('usable text: controls and edge spaces excluded, sixty-four bytes at most, 
   assert.equal(findInsertionMark(Buffer.from('ab\u0001<head>'), 9)?.find.toString('latin1'), '<head>');
   const afterSpace = findInsertionMark(Buffer.from('<head> x'), 7);
   assert.deepEqual([afterSpace?.offset, afterSpace?.find.toString('latin1')], [7, 'x']);
+  assert.equal(afterSpace?.after, true);
   const capped = findInsertionMark(Buffer.from(`${'a'.repeat(100)}<head>`), 106);
   assert.equal(capped?.find.length, 64);
   assert.equal(findInsertionMark(Buffer.from('hello <b>x</b>'), 0)?.find.toString('latin1'), 'hello <b>x</b>');

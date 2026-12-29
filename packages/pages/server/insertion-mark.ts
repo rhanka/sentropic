@@ -15,7 +15,8 @@
  */
 import { readerAgentInsertion } from './router.ts';
 
-export interface InsertionMark { offset: number; find: Buffer; }
+/** `after` says on which side of the place Find lies: false = Find ends at `offset`, true = Find starts at `offset`. */
+export interface InsertionMark { offset: number; find: Buffer; after: boolean; }
 
 const MAX_FIND = 64;
 
@@ -45,7 +46,7 @@ export function findInsertionMark(bytes: Buffer, offset: number): InsertionMark 
       const to = Math.min(bytes.length, start + size);
       if (to - from < size || !usable(bytes, from, to)) continue;
       if (folded.indexOf(folded.subarray(from, to)) === start) {
-        return { offset, find: Buffer.from(bytes.subarray(from, to)) };
+        return { offset, find: Buffer.from(bytes.subarray(from, to)), after };
       }
       break; // a shorter text appears at least as early
     }
@@ -58,6 +59,9 @@ export function insertionMark(bytes: Buffer): InsertionMark | undefined {
   const prefix = bytes.subarray(0, 3).toString('hex');
   if (prefix.startsWith('fffe') || prefix.startsWith('feff')) return undefined;
   const bom = prefix === 'efbbbf' ? 3 : 0;
-  const mark = findInsertionMark(bytes.subarray(bom), readerAgentInsertion(bytes).offset - bom);
-  return mark === undefined ? undefined : { offset: mark.offset + bom, find: mark.find };
+  // The place sits in the first 64 KiB and Find reaches at most 64 bytes past it:
+  // fold and search only that window, never the whole page.
+  const window = bytes.subarray(bom, bom + 64 * 1024 + 64);
+  const mark = findInsertionMark(window, readerAgentInsertion(bytes).offset - bom);
+  return mark === undefined ? undefined : { offset: mark.offset + bom, find: mark.find, after: mark.after };
 }
