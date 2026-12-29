@@ -1,6 +1,6 @@
 <script lang="ts">
   import { Alert, Modal } from '@sentropic/design-system-svelte';
-  import { Copy, Download, Ellipsis, ExternalLink, History, Link2, MessageSquare, Trash2 } from '@lucide/svelte';
+  import { Copy, Download, Ellipsis, ExternalLink, History, Link2, MessageSquare, Pin, PinOff, Trash2 } from '@lucide/svelte';
   import SharedHeader, { type HeaderService } from '@sentropic/site-header';
   import type { ReaderGate } from '../../../core/src/ports/pages.ts';
   import { artifactId, artifactPublication, downloadComments, loginUrl, logout, pageError, pages, siteLogin, type SiteAccount } from './api.ts';
@@ -10,12 +10,26 @@
   import Upload from './Upload.svelte';
   import ArtifactPublication from './ArtifactPublication.svelte';
   import PublishVersion from './PublishVersion.svelte';
+  import FoldingHeader, { type PeekMode } from './FoldingHeader.svelte';
+  import { headerPreference } from './reader-header.ts';
+  import type { PeekRequest } from '../../../core/src/header-contract.ts';
 
   const reader = document.body.dataset.mode === 'artifact';
-  const standalone = !!artifactId && new URLSearchParams(location.search).get('view') === 'page';
+  const standalone = reader && new URLSearchParams(location.search).get('view') === 'page';
+  const preference = reader && !standalone ? headerPreference(document.body.dataset.headerKey) : undefined;
+  const shortcut = /Mac|iPhone|iPad|iPod/i.test(navigator.platform) ? 'Option+H' : 'Alt+H';
+  let storedPinned = $state(preference?.pinned ?? true);
+  let detachedForVisit = $state(false);
+  let shown = $state<PeekMode | null>(null);
+  let tipSeen = $state(preference?.tipSeen ?? true);
+  let headerRequired = $state(false);
+  let folding = $state<ReturnType<typeof FoldingHeader>>();
+  let gate = $state<ReaderGate>();
+  const pinned = $derived(headerRequired || (!detachedForVisit && storedPinned));
+  const headerHidden = $derived(standalone || (!pinned && !shown));
+  const canFold = $derived(!!gate && !gate.consentRequired && !headerRequired);
   const accountReady = reader && !artifactId ? Promise.resolve(null) : siteLogin.siteAccount();
   let account = $state<SiteAccount | null>(null);
-  let gate = $state<ReaderGate>();
   let sharingOpen = $state(false);
   // Reader comments entry point: opening the panel through the header button
   // is the only way to reach threads whose block is off-screen (no pin) and
@@ -46,6 +60,31 @@
 
   void accountReady.then((current) => { account = current; }, () => {});
   $effect(() => { document.documentElement.lang = $locale; });
+  $effect(() => {
+    if (headerRequired) shown = null;
+  });
+
+  function choosePin(next: boolean, pointer = false) {
+    if (!canFold) return;
+    if (!next) {
+      folding?.detach(pointer);
+      if (tipSeen) preference?.markTipSeen();
+    }
+    storedPinned = next;
+    detachedForVisit = false;
+    shown = null;
+    preference?.save(next);
+  }
+
+  function onHeaderRequest(via: PeekRequest['via']) {
+    if (!canFold) return;
+    if (via === 'leave') return folding?.leavePage(true);
+    if (via === 'tap') return folding?.show('tap');
+    if (pinned) {
+      folding?.detach(false);
+      detachedForVisit = true;
+    } else if (!shown) folding?.show('keyboard');
+  }
 
   async function signOut() {
     error = '';
@@ -133,6 +172,14 @@
   ]);
   const services = $derived.by((): HeaderService[] => {
     const result: HeaderService[] = [];
+    if (reader && canFold) result.push({
+      label: pinned ? $translate("Détacher l'en-tête", 'Unpin the header') : $translate("Épingler l'en-tête", 'Pin the header'),
+      tooltip: pinned
+        ? $translate(`Détacher l'en-tête (${shortcut})`, `Unpin the header (${shortcut})`)
+        : $translate(`Épingler l'en-tête. ${shortcut} pour masquer`, `Pin the header. ${shortcut} to hide`),
+      icon: pinned ? Pin : PinOff, pin: true, pressed: pinned, keyShortcuts: 'Alt+H', mobileBar: true,
+      onclick: (event) => choosePin(!pinned, !!event?.detail),
+    });
     if (gate?.commentsEnabled) {
       result.push({
         label: $translate('Commentaires', 'Comments'), accessibleName: commentsName,
@@ -152,12 +199,26 @@
   });
 </script>
 
-<div class="app-surface" class:reader-surface={reader}>
-  {#if !standalone}
+<div class="app-surface" class:reader-surface={reader} class:reader-with-header={reader && !standalone}
+  class:reader-header-detached={reader && !standalone && !pinned}>
+  {#snippet header()}
     <SharedHeader product="Pages" logoSrc="/SENT-logo-squared.svg" title={page?.title}
       accountName={account?.displayName || account?.email} accountEmail={account?.email}
       locale={$locale} languagePreference={$languagePreference} onLocaleChange={setLocale}
       onSignIn={() => location.assign(loginUrl())} onSignOut={signOut} {services} />
+  {/snippet}
+  {#if reader && !standalone}
+    <FoldingHeader bind:this={folding} {pinned} {shown} {shortcut} canDetach={canFold} {tipSeen}
+      onTip={() => {
+        tipSeen = true;
+        if (!detachedForVisit) preference?.markTipSeen();
+      }}
+      onShow={(mode) => { shown = mode; }} onClose={() => { shown = null; }}
+      onShortcut={() => choosePin(false)} focusFrame={() => readerView?.focusFrame()}>
+      {@render header()}
+    </FoldingHeader>
+  {:else if !standalone}
+    {@render header()}
   {/if}
 
   {#if error || copyStatus}
@@ -166,7 +227,13 @@
     </div>
   {/if}
 
-  {#if reader}<Reader bind:this={readerView} bind:gate bind:panelOpen={commentsOpen} bind:openThreadCount={openCommentCount} {accountReady} onLegacyAccount={(current) => { account = current; }} />{:else}<Upload {accountReady} />{/if}
+  {#if reader}
+    <Reader bind:this={readerView} bind:gate bind:panelOpen={commentsOpen} bind:openThreadCount={openCommentCount}
+      {accountReady} onLegacyAccount={(current) => { account = current; }}
+      headerPinned={pinned} {headerHidden} {standalone} {onHeaderRequest} bind:headerRequired />
+  {:else}
+    <Upload {accountReady} />
+  {/if}
 
   {#if sharingOpen && managedArtifactId && page && gate?.owner}
     <Sharing pageId={managedArtifactId} title={page.title} author={page.author} owner={gate.owner}

@@ -650,28 +650,6 @@
       },
       "inputSchema": {
         "additionalProperties": false,
-        "oneOf": [
-          {
-            "not": {
-              "required": [
-                "edits"
-              ]
-            },
-            "required": [
-              "files"
-            ]
-          },
-          {
-            "not": {
-              "required": [
-                "files"
-              ]
-            },
-            "required": [
-              "edits"
-            ]
-          }
-        ],
         "properties": {
           "artifactId": {
             "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
@@ -683,7 +661,7 @@
             "type": "string"
           },
           "edits": {
-            "description": "Small old/new edits applied to the current release text files; required unless files is supplied.",
+            "description": "Small old/new edits applied to the current release text files; send exactly one of files or edits, never both and never neither.",
             "items": {
               "additionalProperties": false,
               "properties": {
@@ -720,7 +698,7 @@
             ]
           },
           "files": {
-            "description": "Full file set; required unless edits is supplied.",
+            "description": "Full file set; send exactly one of files or edits, never both and never neither.",
             "items": {
               "additionalProperties": false,
               "oneOf": [
@@ -832,25 +810,13 @@
       },
       "inputSchema": {
         "additionalProperties": false,
-        "anyOf": [
-          {
-            "required": [
-              "files"
-            ]
-          },
-          {
-            "required": [
-              "assets"
-            ]
-          }
-        ],
         "properties": {
           "artifactId": {
             "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
             "type": "string"
           },
           "assets": {
-            "description": "Assets whose bytes already left the model: an uploadId staged via artifacts_create_upload/artifacts_commit_upload, or a sha256 digest of an already-pinned blob in the same scope. The release budget applies to the union of files and assets; duplicate paths are refused.",
+            "description": "Assets whose bytes already left the model: an uploadId staged via artifacts_create_upload/artifacts_commit_upload, or a sha256 digest of an already-pinned blob in the same scope. The release budget applies to the union of files and assets; duplicate paths are refused. Send at least one of files or assets (both may be sent together), never neither.",
             "items": {
               "oneOf": [
                 {
@@ -920,7 +886,7 @@
             ]
           },
           "files": {
-            "description": "Inline files (bytes travel through the model, inline budget); at least one of files/assets is required.",
+            "description": "Inline files (bytes travel through the model, inline budget); send at least one of files or assets (both may be sent together), never neither.",
             "items": {
               "additionalProperties": false,
               "oneOf": [
@@ -1033,25 +999,13 @@
       },
       "inputSchema": {
         "additionalProperties": false,
-        "anyOf": [
-          {
-            "required": [
-              "files"
-            ]
-          },
-          {
-            "required": [
-              "assets"
-            ]
-          }
-        ],
         "properties": {
           "artifactId": {
             "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
             "type": "string"
           },
           "assets": {
-            "description": "Assets whose bytes already left the model: a staged uploadId, a CAS digest, a copy from the same scope, or a carry from a release of this artifact. Set keepUnmodifiedPaths to carry every other path of the expected release.",
+            "description": "Assets whose bytes already left the model: a staged uploadId, a CAS digest, a copy from the same scope, or a carry from a release of this artifact. Set keepUnmodifiedPaths to carry every other path of the expected release. Send at least one of files or assets (both may be sent together), never neither.",
             "items": {
               "oneOf": [
                 {
@@ -1173,7 +1127,7 @@
             ]
           },
           "files": {
-            "description": "Inline files (bytes travel through the model, inline budget); at least one of files/assets is required.",
+            "description": "Inline files (bytes travel through the model, inline budget); send at least one of files or assets (both may be sent together), never neither.",
             "items": {
               "additionalProperties": false,
               "oneOf": [
@@ -1585,28 +1539,6 @@
         "description": "Artifacts publish.",
         "inputSchema": {
           "additionalProperties": false,
-          "oneOf": [
-            {
-              "not": {
-                "required": [
-                  "edits"
-                ]
-              },
-              "required": [
-                "files"
-              ]
-            },
-            {
-              "not": {
-                "required": [
-                  "files"
-                ]
-              },
-              "required": [
-                "edits"
-              ]
-            }
-          ],
           "properties": {
             "artifactId": {
               "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
@@ -1618,7 +1550,7 @@
               "type": "string"
             },
             "edits": {
-              "description": "Small old/new edits applied to the current release text files; required unless files is supplied.",
+              "description": "Small old/new edits applied to the current release text files; send exactly one of files or edits, never both and never neither.",
               "items": {
                 "additionalProperties": false,
                 "properties": {
@@ -1655,7 +1587,7 @@
               ]
             },
             "files": {
-              "description": "Full file set; required unless edits is supplied.",
+              "description": "Full file set; send exactly one of files or edits, never both and never neither.",
               "items": {
                 "additionalProperties": false,
                 "oneOf": [
@@ -1856,28 +1788,6 @@
         "description": "Artifacts publish.",
         "inputSchema": {
           "additionalProperties": false,
-          "oneOf": [
-            {
-              "not": {
-                "required": [
-                  "edits"
-                ]
-              },
-              "required": [
-                "files"
-              ]
-            },
-            {
-              "not": {
-                "required": [
-                  "files"
-                ]
-              },
-              "required": [
-                "edits"
-              ]
-            }
-          ],
           "properties": {
             "artifactId": {
               "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
@@ -1889,7 +1799,7 @@
               "type": "string"
             },
             "edits": {
-              "description": "Small old/new edits applied to the current release text files; required unless files is supplied.",
+              "description": "Small old/new edits applied to the current release text files; send exactly one of files or edits, never both and never neither.",
               "items": {
                 "additionalProperties": false,
                 "properties": {
@@ -1926,7 +1836,7 @@
               ]
             },
             "files": {
-              "description": "Full file set; required unless edits is supplied.",
+              "description": "Full file set; send exactly one of files or edits, never both and never neither.",
               "items": {
                 "additionalProperties": false,
                 "oneOf": [
