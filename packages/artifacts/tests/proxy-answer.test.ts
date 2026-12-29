@@ -20,9 +20,12 @@ describe('proxyAnswerHeaders', () => {
       'Cross-Origin-Resource-Policy': 'same-origin', 'Permissions-Policy': 'publickey-credentials-get=()' });
   });
   it('builds a page yes with find and replace', () => {
-    const out = proxyAnswerHeaders(base({ headers: HTML, find: '<head>', replace: '<head><script></script>' }));
+    const out = proxyAnswerHeaders(base({ headers: { ...HTML, 'Content-Security-Policy': 'html-source' },
+      find: '<head>', replace: '<head><script></script>' }));
     expect([out['X-Object-Type'], out['X-Object-Find'], out['X-Object-Replace']]).toEqual(
       ['text/html; charset=utf-8', '<head>', '<head><script></script>']);
+    expect(out['Content-Security-Policy']).toBe('sandbox');
+    expect(out['X-Frame-Options']).toBeUndefined();
   });
   it('refuses every broken build instead of emitting a yes', () => {
     const bad: ProxyYesInput[] = [
@@ -38,6 +41,12 @@ describe('proxyAnswerHeaders', () => {
       base({ headers: HTML, find: ' <head>', replace: 'y' }),
       base({ headers: HTML, find: '<he\u0001ad>', replace: 'y' }),
       base({ headers: HTML, range: 'bytes=0-1', find: '<head>', replace: 'y' }),
+      base({ headers: { ...HEADERS, 'Content-Disposition': 'attachment; filename="f\r\n.txt"' } }),
+      base({ headers: { ...HEADERS, 'Content-Type': 'text/plain\r\nInjected: x' } }),
+      base({ csp: "sandbox | default-src 'none'" }),
+      base({ headers: { ...HEADERS, 'Content-Type': 'image/svg+xml', 'Content-Security-Policy': 'svg-source' }, csp: 'other' }),
+      base({ headers: { ...HEADERS, 'Content-Type': 'application/pdf', 'Content-Security-Policy': 'pdf-source' }, csp: 'other' }),
+      base({ headers: { ...HEADERS, 'Content-Security-Policy': 'plain-source' }, csp: 'other' }),
     ];
     for (const input of bad) expect(() => proxyAnswerHeaders(input)).toThrow(/proxy yes refused/);
   });

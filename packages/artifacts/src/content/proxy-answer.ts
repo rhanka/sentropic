@@ -61,8 +61,9 @@ export function assertProxyYes(answer: ProxyYesAnswer): void {
   need('x-object-account', ACCOUNT_PATTERN);
   const type = need('x-object-type', TYPE_PATTERN);
   need('x-object-cache', CACHE_PATTERN);
-  need('content-security-policy');
+  need('content-security-policy', /^[^|]+$/);
   for (const key of headers.keys()) if (key.startsWith('x-object') && !KNOWN_OBJECT.has(key)) fail(`unknown header ${key}`);
+  for (const [key, value] of headers) if (/[^\t\x20-\x7e\x80-\xff]/.test(value)) fail(`invalid character in ${key}`);
   const range = headers.get('x-object-range');
   if (range !== undefined) parseRange(range);
   const find = headers.get('x-object-find');
@@ -88,9 +89,13 @@ export function proxyAnswerHeaders(input: ProxyYesInput): Record<string, string>
     if (value === undefined || value === '') fail(`missing ${name}`);
     return value;
   };
+  const type = need('content-type');
+  const isHtml = type.toLowerCase().startsWith('text/html');
+  const sourceCsp = source.get('content-security-policy');
+  if (!isHtml && sourceCsp !== undefined && sourceCsp !== input.csp) fail('source content policy differs from the given policy');
   const headers: Record<string, string> = {
     'X-Accel-Redirect': REDIRECT, 'X-Object-Contract': '1', 'X-Object': input.object,
-    'X-Object-Account': input.account, 'X-Object-Type': need('content-type'), 'X-Object-Cache': need('cache-control'),
+    'X-Object-Account': input.account, 'X-Object-Type': type, 'X-Object-Cache': need('cache-control'),
     'Content-Security-Policy': input.csp,
   };
   const disposition = source.get('content-disposition');
@@ -99,6 +104,7 @@ export function proxyAnswerHeaders(input: ProxyYesInput): Record<string, string>
   if (input.find !== undefined) headers['X-Object-Find'] = input.find;
   if (input.replace !== undefined) headers['X-Object-Replace'] = input.replace;
   for (const [lower, shown] of CARRIED) {
+    if (lower === 'x-frame-options' && isHtml) continue;
     const value = source.get(lower);
     if (value !== undefined) headers[shown] = value;
   }
