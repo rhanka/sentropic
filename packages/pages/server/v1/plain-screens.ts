@@ -111,7 +111,7 @@ const headings = {
   email_not_verified: publishingFailed,
   limit_exceeded: publishingFailed,
   pages_read_only: ['Publication impossible', 'Publishing failed', 'lock'],
-  not_confirmed: publishingFailed,
+  not_confirmed: ['État indisponible', 'Status unavailable', 'alert'],
   not_published: publishingFailed,
   own_account: publishingFailed,
   blocked: ['Compte bloqué', 'Account blocked', 'lock'],

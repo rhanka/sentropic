@@ -357,7 +357,7 @@ test('only the signed-in owner, from the site itself, makes the change', async (
       '<p>Champ de mot de passe</p><code class="plain-value" tabindex="0" title="&#60;a&#62;.html:42">&#60;a&#62;.html:42</code>'],
     ['provider_unavailable', 503, 'Vérification indisponible', 'Réessayez plus tard.'],
     ['own_account', 409, 'Publication impossible', 'Un autre administrateur doit agir.'],
-    ['lost', 503, 'Publication impossible', 'Le changement reste à confirmer.']] as const) {
+    ['lost', 503, 'État indisponible', 'Le changement reste à confirmer.']] as const) {
     state.refusal = refusal;
     const { status: found, body } = await post({ ...sameOrigin(site), Cookie: owner });
     assert.equal(found, status, refusal);

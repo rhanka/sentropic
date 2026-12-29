@@ -150,7 +150,7 @@ To open a private page, the owner clicks once in a browser:
 1. The first call answers `confirmation_required`. Nothing has changed yet.
    `managementUrl`, also in `message`, is the link to give to the owner.
 2. The owner opens the link, signs in to Pages if needed, reads what the change
-   means and clicks « Open to everyone ». The link does not expire. The page is in
+   means and clicks « Make public ». The link does not expire. The page is in
    French or in English, by the language of the browser, and then shows the state
    read from the database.
 3. The same call again answers `unchanged` with `publicUrl`, the address to share.
