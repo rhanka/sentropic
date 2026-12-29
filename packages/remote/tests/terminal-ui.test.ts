@@ -570,7 +570,7 @@ test('an open grants its window at once, survives a cut and offers a retry when 
   assert.equal(button(f.root, 'Try again').hidden, true);
 
   t.mock.timers.tick(OPEN_TIMEOUT_MS);
-  assert.equal(text(), 'The workstation did not open this terminal.');
+  assert.equal(text(), 'The workstation did not open this session.');
   assert.equal(button(f.root, 'Try again').hidden, false);
   button(f.root, 'Try again').click();
   assert.deepEqual(channel(1).slice(2), ['term.close']);
@@ -581,13 +581,13 @@ test('an open grants its window at once, survives a cut and offers a retry when 
   f.sockets[1].emit({ t: 'err', ch: 2, code: 'not-available', retryable: true });
   assert.equal(button(f.root, 'Take control').disabled, true);
   t.mock.timers.tick(OPEN_TIMEOUT_MS);
-  assert.equal(text(), 'The workstation did not open this terminal.');
+  assert.equal(text(), 'The workstation did not open this session.');
   button(f.root, 'Try again').click();
   f.sockets[1].emit({ ...opened, ch: 4 });
   assert.equal(button(f.root, 'Take control').disabled, false);
   t.mock.timers.tick(OPEN_TIMEOUT_MS);
   assert.equal(button(f.root, 'Try again').hidden, true);
-  assert.notEqual(text(), 'The workstation did not open this terminal.');
+  assert.notEqual(text(), 'The workstation did not open this session.');
   assert.deepEqual(channel(1, 4), ['term.open', 'credit'], 'one window for each open');
 });
 

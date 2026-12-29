@@ -128,7 +128,7 @@ export const messages = {
   // Nothing tells this page that control became free: it has to ask again.
   'control.refused-held': { en: 'Another connection holds control. Try again in a moment.', fr: 'Une autre connexion a le contrôle. Réessaie dans un moment.' },
   'control.refused-kept': { en: 'The site still keeps the control you had before the cut. Try again in a moment.', fr: 'Le site garde encore le contrôle que tu avais avant la coupure. Réessaie dans un moment.' },
-  'control.refused-recent-human': { en: 'Someone recently used this terminal locally. Try again in a moment.', fr: 'Quelqu’un vient d’utiliser ce terminal sur place. Réessaie dans un moment.' },
+  'control.refused-recent-human': { en: 'Someone recently used this session locally. Try again in a moment.', fr: 'Quelqu’un vient d’utiliser cette session sur place. Réessaie dans un moment.' },
 
   // Session list and panes
   'pane.search': { en: 'Search', fr: 'Rechercher' },
@@ -290,7 +290,7 @@ export const messages = {
     en: 'These lines are old: the screen as it is now is not there yet ({percent}%). Typing is closed until then.',
     fr: 'Ces lignes sont anciennes\u00a0: l’écran de maintenant n’est pas encore là ({percent}\u00a0%). Frappe fermée d’ici là.',
   },
-  'terminal.noAnswer': { en: 'The workstation did not open this terminal.', fr: 'Le poste n’a pas ouvert ce terminal.' },
+  'terminal.noAnswer': { en: 'The workstation did not open this session.', fr: 'Le poste n’a pas ouvert cette session.' },
   'terminal.retry': { en: 'Try again', fr: 'Réessayer' },
   'terminal.output': { en: 'Terminal output', fr: 'Sortie du terminal' },
   'terminal.toEnd': { en: 'Back to the bottom', fr: 'Revenir en bas' },
@@ -362,7 +362,7 @@ export const messages = {
     en: 'This page cannot use the size that the workstation gives for this terminal: its lines can be mixed up here. Resize its window on the workstation, then open the session again.',
     fr: 'Cette page ne peut pas utiliser la taille que le poste donne pour ce terminal : ses lignes peuvent être mélangées ici. Change la taille de sa fenêtre sur le poste, puis rouvre la session.',
   },
-  'terminal.interrupted': { en: 'Terminal recovery interrupted. Reopen this session.', fr: 'Reprise du terminal interrompue. Rouvre cette session.' },
+  'terminal.interrupted': { en: 'Recovery interrupted. Reopen this session.', fr: 'Reprise interrompue. Rouvre cette session.' },
   // How long the link of this page, or its site, has been away.
   'terminal.seconds': { en: 'for {count} s', fr: 'depuis {count} s' },
   'terminal.minutes': { en: 'for {count} min', fr: 'depuis {count} min' },
@@ -379,9 +379,9 @@ export const messages = {
   },
   'terminal.ended': { en: 'Session ended', fr: 'Session terminée' },
   // Once what closed the terminal has passed: the button next to them opens the session again.
-  'terminal.closedByStop': { en: 'The general stop closed this terminal.', fr: 'L’arrêt général a fermé ce terminal.' },
-  'terminal.closedByQuarantine': { en: 'The quarantine closed this terminal.', fr: 'La quarantaine a fermé ce terminal.' },
-  'terminal.closedBySite': { en: 'The site closed this terminal.', fr: 'Le site a fermé ce terminal.' },
+  'terminal.closedByStop': { en: 'The general stop closed this session.', fr: 'L’arrêt général a fermé cette session.' },
+  'terminal.closedByQuarantine': { en: 'The quarantine closed this session.', fr: 'La quarantaine a fermé cette session.' },
+  'terminal.closedBySite': { en: 'The site closed this session.', fr: 'Le site a fermé cette session.' },
   'terminal.reopen': { en: 'Open again', fr: 'Rouvrir' },
   'terminal.keyRevoked': { en: 'The workstation key was revoked.', fr: 'La clé du poste a été révoquée.' },
   'terminal.restrictionPending': { en: 'Remote access is blocked while the site saves a restriction.', fr: 'L’accès distant est bloqué pendant que le site enregistre une restriction.' },
