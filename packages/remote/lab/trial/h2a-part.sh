@@ -3,7 +3,7 @@
 # Wanted: S      the `run` folder of the trial site (default $TRIAL_DIR/run)
 #         WALK   the command of the phone; the part is appended (default: make trial-walk … PART=)
 #         CLUSTER_MESH_TGZ  the package of cluster-mesh 0.55.12, or H2A_PFX  a folder that already holds rc22, rc28 and rc30
-# Optional: FAKE_CLAUDE=1 (a fourth session), OUT (logs), BOX (the throwaway home; it must not exist), ONLY_DESK=1 (stops before the site).
+# Optional: SWITCH=1 (instead of the long series: the switch of the evening in one go, and its way back, timed, with the central of h2a), RC30=<version on npm> (instead of the trial rc.30), FAKE_CLAUDE=1 (a fourth session), OUT (logs), BOX (the throwaway home; it must not exist), ONLY_DESK=1 (stops before the site).
 # The four values are loaded, never printed. The confirmation codes are read on the terminal of the box and typed there.
 set -u; umask 077
 S=${S:-${TRIAL_DIR:?S or TRIAL_DIR is wanted}/run}
@@ -46,6 +46,28 @@ assemble_rc30() {
   ' "$BOX/ts/node_modules/typescript" "$BOX/cli.ts" "$h2a/dist/cli.js" || return 1
   [ "$(jq -r .version "$h2a/node_modules/@sentropic/cluster-mesh/package.json")" = 0.55.12 ] || why 'cluster-mesh is not 0.55.12'
 }
+# As at the workstation: the two folders of h2a change places, the path of the command stays the same.
+exchange() {
+  local m=lib/node_modules/@sentropic/h2a; mv -T "$PFX/rc28/$m" "$PFX/moving" && mv -T "$PFX/rc30/$m" "$PFX/rc28/$m" && mv -T "$PFX/moving" "$PFX/rc30/$m" && desk 20 'h2a --version' && [[ "$(in_box h2a --version 2>&1)" == *"$1"* ]] || why "the version is not $1"
+}
+central_state() { in_box h2a central status --json 2> /dev/null | jq -c '{running, pid, servedVersion, installedVersion, state: .handover.state, blockers}'; }
+central_is() { # central_is <version>: one central serves it
+  local seen; for _ in $(seq 30); do seen=$(central_state); [ "$(jq -r '"\(.running) \(.servedVersion)"' <<< "$seen" 2> /dev/null)" = "true $1" ] && { echo "$seen"; return 0; }; sleep 1; done; why "$seen"
+}
+central_start() { # supervised by a loop, as at the workstation since 28/12
+  window central; sleep 1
+  T send-keys -t w:central "while true; do h2a mcp-central-serve --supervised --root \"\$H2A_ROOT\"; sleep 3; done > $BOX/central.log 2>&1" Enter; central_is 0.98.13-rc.28
+}
+handover() { # handover <version>
+  desk 90 "H2A_CENTRAL_MAX_OLD_SPACE_MB=4096 h2a central handover --json > $BOX/handover.json; code=\$?; jq -c . $BOX/handover.json | cut -c1-600; (exit \$code)" && grep -q CONVERGED "$BOX/handover.json" && central_is "$1" || why "not CONVERGED: $(tr -d '\n ' < "$BOX/handover.json" | cut -c1-250)"
+}
+highest() { # the highest memory of the agent and of the serving central: to compare with the limits of the workstation
+  local one agent='' central; central=$(central_state | jq -r .pid)
+  # The new central does not carry the mark of the box: its pid comes from h2a.
+  for one in /proc/[0-9]*; do { tr '\0' '\n' < "$one/environ"; } 2> /dev/null | grep -qx "H2A_BOX_TRIAL=$BOX" && grep -qz __runner-worker "$one/cmdline" && agent="$agent ${one#/proc/}"; done
+  for one in $agent $central; do echo "$1, $([ "$one" = "$central" ] && echo central || echo 'Remote agent'), pid $one: $(($(sed -n 's/^VmHWM:[^0-9]*\([0-9]*\) kB/\1/p' "/proc/$one/status") / 1024)) MiB"; done | tee -a "$OUT/highest-memory"
+}
+clock() { local now; now=$(date +%s); echo "TIME $1: $((now - since)) s"; }
 use() { [ -x "$PFX/$1/bin/h2a" ] || { why "$1 is absent"; return 1; }; ln -sfn "$PFX/$1" "$BOX/cur"; echo "in use: $1"; }
 
 box_path() { printf %s "$BOX/tools/bin:$BOX/cur/bin:$BOX/bin:$(dirname "$(command -v node)"):/usr/bin:/bin"; }
@@ -92,7 +114,7 @@ tools_check() {
   echo "$seen"; for tool in $TOOLS; do echo "--- $tool"; T capture-pane -p -J -t "w:$tool" | grep -v '^ *$' | tail -n 8; done; why "$(grep -E 'EXPECTED|NOT STARTED' <<< "$seen" | head -n 1)"
 }
 readable() { # the list of rc.30, which shares nothing
-  local seen; seen=$(desk 60 "$PFX/rc30/bin/h2a remote on --all") || { echo "$seen"; return 1; }; echo "$seen"
+  local seen; seen=$(desk 60 "$PFX/${READER:-rc30}/bin/h2a remote on --all") || { echo "$seen"; return 1; }; echo "$seen"
   for tool in $TOOLS; do grep -qE "^$tool: 1 conversations? readable, 0 not readable" <<< "$seen" || { why "$tool is not readable: $(grep -A1 "^$tool" <<< "$seen" | tr '\n' ' ')"; return 1; }; done
 }
 status() { desk 30 'h2a remote status > ~/status.json' > /dev/null; jq -r '.line' "$BOX/home/status.json"; }
@@ -175,9 +197,11 @@ sample() {
 finish() {
   local code=$?; trap - EXIT; trap '' INT TERM
   [ -z "$sampler" ] || kill "$sampler" 2> /dev/null
+  [ "${SWITCH:-0}" = 1 ] && serving=$(central_state 2> /dev/null | jq -r '.pid // empty') && T kill-window -t w:central 2> /dev/null
   T has-session -t w 2> /dev/null && { desk 40 'h2a remote down' > /dev/null 2>&1; T kill-server; }; sleep 1
   # Only programs that carry the mark of this box.
   for one in /proc/[0-9]*; do if { tr '\0' '\n' < "$one/environ"; } 2> /dev/null | grep -qx "H2A_BOX_TRIAL=$BOX"; then kill "${one#/proc/}" 2> /dev/null; fi; done
+  [ -z "${serving:-}" ] || kill "$serving" 2> /dev/null # started by this box, its pid comes from the store of the box
   echo "highest memory of the h2a side: $(cat "$OUT/peak-memory-mib" 2> /dev/null || echo 'not read') MiB"
   echo "$failed failed; logs: $OUT"; rm -rf "$BOX/home/.config" "$BOX/identity.now"
   [ "$code" = 0 ] && [ "$failed" -gt 0 ] && code=1; exit "$code"
@@ -187,14 +211,48 @@ trap finish EXIT; trap 'exit 130' INT TERM
 if [ -z "${H2A_PFX:-}" ]; then
   step 'h2a rc.22, from npm' install_h2a rc22 0.98.13-rc.22 || exit 1
   step 'h2a rc.28, from npm' install_h2a rc28 0.98.13-rc.28 || exit 1
-  step 'the trial rc.30' assemble_rc30 || exit 1
+  if [ -n "${RC30:-}" ]; then step "h2a $RC30, from npm" install_h2a rc30 "$RC30" || exit 1; else step 'the trial rc.30' assemble_rc30 || exit 1; fi
 fi
 if ! getent hosts remote-essai.test > /dev/null && [ "${GITHUB_ACTIONS:-}" = true ]; then grep remote-essai.test "$S/sandbox/hosts" | sudo tee -a /etc/hosts > /dev/null; fi
-step 'B. rc.22 in use' use rc22 || exit 1
+if [ "${ONLY_DESK:-0}${SWITCH:-0}" = 11 ]; then step 'B. rc.28 in use' use rc28 || exit 1; else step 'B. rc.22 in use' use rc22 || exit 1; fi
 sample & sampler=$!
 step 'B. the fake tools start under h2a' tools_start || exit 1
 step 'B. check-tools.sh' tools_check || exit 1
 step 'B2. rc.30 reads each of them and shares nothing' readable || exit 1
+NEW=$(jq -r .version "$PFX/rc30/lib/node_modules/@sentropic/h2a/package.json")
+switch() { # the evening of 29/12: the installed h2a is rc.28, the running agent is still rc.22
+  step 'S0. rc.28 installed, the agent of rc.22 goes on' swap rc28 || exit 1
+  step 'S0. the central of rc.28 in its loop' central_start || exit 1
+  [ "${ONLY_DESK:-0}" = 1 ] || step 'S0. rc.28 reads the agent of rc.22' status
+  since=$(date +%s)
+  [ "${ONLY_DESK:-0}" = 1 ] || step 'S4. rc.28 stops the agent of rc.22' desk 60 'h2a remote down' || exit 1
+  step 'S5. the two folders change places' exchange "$NEW" || exit 1
+  step 'S5. handover to rc.30' handover "$NEW" || exit 1
+  clock 'from the stop to the new central'
+  if [ "${ONLY_DESK:-0}" != 1 ]; then
+    step 'S6. same key, same end' same_identity
+    READER=rc28 step 'S7. the list, nothing is shared' list_only
+    step 'S8. rc.30 serves' desk 60 'h2a remote up --confirm up' || exit 1
+    step 'S9. link and clock' ready
+    step 'S11. everything is shared, one code' share_all
+    clock 'from the stop to everything shared'
+    step 'S12. the phone sees the list and the conversations' walk after
+  fi
+  step 'S12. memory' highest rc.30
+  since=$(date +%s)
+  [ "${ONLY_DESK:-0}" = 1 ] || step 'W1. the agent stops' desk 60 'h2a remote down'
+  step 'W2. the two folders change places again' exchange 0.98.13-rc.28 || exit 1
+  step 'W2. handover to rc.28' handover 0.98.13-rc.28
+  if [ "${ONLY_DESK:-0}" != 1 ]; then
+    step 'W3. rc.28 serves' desk 60 'h2a remote up --confirm up'
+    step 'W3. link and clock' ready
+    step 'W4. rc.28 shares one session, one code' share_one
+    step 'W4. same key, same end' same_identity
+  fi
+  clock 'the whole way back'
+  step 'W5. memory' highest rc.28; cat "$OUT/highest-memory"
+}
+if [ "${ONLY_DESK:-0}" = 1 ] && [ "${SWITCH:-0}" = 1 ]; then switch; exit 0; fi
 if [ "${ONLY_DESK:-0}" = 1 ]; then # without the site, h2a refuses to share: the typing is tried on a prompt of the same shape
   step 'rc.30 in use' swap rc30
   step 'a code is read and typed' desk 20 'printf "\n  To APPROVE, type the displayed code exactly: AB2CD3\n> "; read -r given < /dev/tty; [ "$given" = AB2CD3 ]'
@@ -208,6 +266,7 @@ step '2. rc.22 serves' desk 60 'h2a remote up --confirm up' || exit 1
 step '2. link and clock' ready
 step '2. rc.22 shares one session, one code' share_one
 step '3. the phone opens the former share' walk before
+if [ "${SWITCH:-0}" = 1 ]; then switch; exit 0; fi
 step '4. the agent stops' walk_with down down 60 'h2a remote down'
 step '5. rc.30 in place of rc.22' swap rc30 || exit 1
 step '5. same key, same end' same_identity
