@@ -184,7 +184,10 @@ export function createPublicPages({ pool, storageScopeId, content, protection, p
       await auditAccess(tx, artifactId, principal, wanted);
       return { status: 'changed', visibility: wanted };
     });
-    if (newer) await follow(newer).catch(() => log('Pages check after opening failed'));
+    if (newer) {
+      const failed = () => log('Pages check after opening failed');
+      await checks.waitFor(follow(newer), failed).catch(failed);
+    }
     return change;
   }
 

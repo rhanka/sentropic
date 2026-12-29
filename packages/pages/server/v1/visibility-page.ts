@@ -151,6 +151,7 @@ const refusedVersion = ({ verdict }: Review) => verdict === 'refused' || verdict
 
 /** For an administrator, on the present version. */
 function decisions(say: Say, review: Review, isOpen: boolean) {
+  if (!review.verdict) return '';
   const { releaseId, reasons } = review;
   const link = (to: Decision) => paragraphs(`<a href="${decisionLink(to, releaseId)}">${decisionLabel(say, to)}</a>`);
   const closed = refusedVersion(review);
@@ -160,7 +161,7 @@ function decisions(say: Say, review: Review, isOpen: boolean) {
 
 async function decisionPage(say: Say, pages: PublicPages, artifactId: string, actor: SiteActor, to: Decision, version: string) {
   const { title, visibility, blocked, review, account, causedSuspension } = await pages.look(artifactId, actor, 'private');
-  if (blocked || review?.releaseId !== version || refusedVersion(review) !== (to === 'accept') || (to === 'refuse' && visibility === 'private')) {
+  if (blocked || !review?.verdict || review.releaseId !== version || refusedVersion(review) !== (to === 'accept') || (to === 'refuse' && visibility === 'private')) {
     throw new RequestError(404, 'page_not_found');
   }
   const accepting = to === 'accept';

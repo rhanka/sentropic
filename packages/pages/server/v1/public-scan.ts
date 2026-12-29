@@ -9,6 +9,7 @@ const OVERLAP = 2048;
 const BEFORE = 192;
 const maxAttributes = 1000;
 const maxHeld = 2 * PIECE;
+const maxOpenElements = 1000;
 const rasterData = /^data:image\/(?:png|jpeg|gif|webp|avif|bmp|x-icon);base64,/i;
 
 /** Markup exceeds a limit on a tag, value or text held for a second reading. */
@@ -225,7 +226,7 @@ export async function readMarkup(html: string, reader: MarkupReader, { xml = fal
       if (foreign && token.selfClosing) {
         if (name === 'script' && !xml) reader.unclear(line);
       } else if (foreign || mode !== undefined || (stack.length && !htmlVoid.has(name))) {
-        if (stack.length >= 1000) throw new OversizedTagError(line - first + 1);
+        if (stack.length >= maxOpenElements) throw new OversizedTagError(line - first + 1);
         const integration = namespace === 'svg' ? svgIntegration.has(name) : namespace === 'math' &&
           (mathText.has(name) || (name === 'annotation-xml' && /^(?:text\/html|application\/xhtml\+xml)$/i.test(attributes.get('encoding') ?? '')));
         stack.push({ name, namespace, integration, ...(mode !== undefined && { previousText: inside, text: true }) });

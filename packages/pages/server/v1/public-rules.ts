@@ -197,6 +197,8 @@ async function checkText(path: string, type: TextType, text: string, findings: F
           if (value.length > 4096) later(kind, value, line);
           else { scans[kind].add(value, line); scans[kind].separate(); }
         };
+        const animatedUrl = (name === 'set' || name === 'animate') &&
+          /^(?:href|xlink:href|src|data|action|formaction)$/i.test(attributes.get('attributename')?.trim() ?? '');
         for (const [key, value] of attributes) {
           const source = name === 'script' && (key === 'src' || key === 'href' || key === 'xlink:href');
           const embedded = (key === 'src' && (name === 'iframe' || name === 'frame' || name === 'embed')) ||
@@ -221,6 +223,14 @@ async function checkText(path: string, type: TextType, text: string, findings: F
           else if (key.startsWith('on')) scanValue('script', value);
           else if (key === 'style') scanValue(key, value);
           else if (key === 'srcdoc') later('html', value, line);
+        }
+        if (animatedUrl) {
+          for (const value of [attributes.get('from'), attributes.get('to'), ...(attributes.get('values')?.split(';') ?? [])]) {
+            if (!value) continue;
+            const url = address(value);
+            if (programAddress.test(url)) note('program_link', line);
+            if (/^javascript:/i.test(url)) scanValue('script', decodedUrl(url.slice('javascript:'.length)));
+          }
         }
         tagFindings(name, attributes, (finding) => note(finding, line));
       },
