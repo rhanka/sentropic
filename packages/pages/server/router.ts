@@ -28,6 +28,8 @@ import type { PagesComments } from './comments/comments.ts';
 import type { McpAuth } from '@sentropic/mcp-auth';
 import { createPagesArtifactRoutes, pagesMcpPath, type PagesArtifactHost, type ReadJson } from './v1/artifact-routes.ts';
 import { readerLinkScript } from './reader-links.ts';
+import { readerHeaderScript } from './reader-header-script.ts';
+import { principalOf } from './v1/sharing.ts';
 import type { createPagesReader, ReaderGrantResult } from './v1/reader.ts';
 import type { createPagesSharing } from './v1/sharing.ts';
 import type { openPagesArtifacts } from './v1/artifacts.ts';
@@ -383,7 +385,7 @@ export function createRawRouter(site: string, options: RawOptions & { assets?: s
       'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'",
       'Cross-Origin-Resource-Policy': 'same-origin',
     });
-  const scripts = readerLinkScript(site) + (agent ? readerAgentTag : '');
+  const scripts = readerLinkScript(site) + (agent ? readerAgentTag : '') + readerHeaderScript(site);
   const document = (route: Route) => route.req.headersDistinct['sec-fetch-dest']?.includes('document');
   // A service worker would outlive the reader grant and could replay cached bytes after
   // expiry or revocation. Browsers mark its script fetches with Service-Worker: script
@@ -968,11 +970,16 @@ export function createSiteRouter(options: SiteOptions) {
         const suffix = requested.get('view') === 'page' ? '?view=page' : '';
         return new Response(null, { status: 302, headers: { Location: `/p/${selector}${suffix}` } });
       }
-      return await shell.render(route.path, id) ?? notFound();
+      return renderPage(gate.artifactId ?? id);
     }
     if (readOnly && query(route).has('releaseId')) return notFound();
     await requireReadablePage(id, actor);
-    return await shell.render(route.path, id) ?? notFound();
+    return renderPage(id);
+
+    async function renderPage(artifact: string) {
+      const person = createHash('sha256').update('pages-header/v1:' + principalOf(actor!)).digest('hex').slice(0, 16);
+      return await shell.render(route.path, id, `${person}.${artifact}`) ?? notFound();
+    }
   }
 
   async function artifactReaderRoute(endpoint: string, route: Route, actor: SiteActor | null, note: ReaderNote) {
