@@ -8,7 +8,7 @@
 
 ## Scope / Guardrails
 - [x] Worktree `tmp/phone-questions` on branch `feat/pages-private-files`, clean on top of the comment follow branch (`feat/pages-comment-follow`).
-- [x] No new dependency and no lockfile change in this part; the artifacts version bump lands with C15 and its lockfile update.
+- [x] No new dependency. The artifacts version bump to 0.2.38 lands in this part (server1 review B2) with its own lockfile entries only; C15 keeps the publication itself.
 - [x] The trial workflow `private-files-trial.yml` is not merged; C7 adds its lane to `ci.yml` instead.
 - [x] Proven bench files are copied exactly in C1 to C6b; any change is listed in the build report with its reason.
 - [x] Make-only workflow, no direct Docker commands. Root workspace left untouched; tests run in CI on dedicated environments, never `ENV=dev`.
@@ -45,7 +45,10 @@
 
 ## Feedback Loop
 - [x] `BRPF-EX1`: `.github/workflows/ci.yml`; reason: the `private-files` lane of `artifacts-qualification` must run the bench when artifacts files change; impact: one matrix lane and one gated step, no other job changes; rollback: remove the lane entry and its step.
-- [x] `BRPF-EX2`: `packages/artifacts/package.json`; reason: the packed file list must contain `nginx/` so an installer receives the configuration; impact: one `files` entry, no dependency or version change in this part; rollback: remove the entry.
+- [x] `BRPF-EX2`: `packages/artifacts/package.json`; reason: the packed file list must contain the nginx configuration so an installer receives it; impact: `files` entries for the configuration, README, vectors and example installation only (bench excluded), no dependency change; rollback: remove the entries.
+- [x] `BRPF-EX3`: `scripts/ci/ci-static.test.mjs`; reason: the static test counts the artifact lanes and must count the new `private-files` lane (six, eleven members with the static tools); impact: expectation only; rollback: restore the five-lane counts with the lane removal.
+- [x] `BRPF-EX4`: `packages/artifacts/CHANGELOG.md`, `packages/artifacts/src/mcp-core.ts`, `api/src/services/mcp/cluster-registry.ts`, `api/tests/api/app-mcp-installed.test.ts`, `api/tests/api/app-mcp-registry.test.ts`, `package-lock.json`, `api/package-lock.json`; reason: `enforce-package-bump` requires the 0.2.38 bump with its provider version, digest expectations and lock entries in the part that changes `packages/artifacts/src/**`; impact: version strings and the superseded-digest expectation only, the APP-P1 digest value stays stale until regenerated (see build report); rollback: revert the bump files together.
+- [x] `BRPF-EX5`: `scripts/ci/ci-affected-set-lanes.mjs`, `scripts/ci/ci-affected-set-lanes.test.mjs`; reason: the `private-files` lane must start only when `packages/artifacts/nginx/**` or the contract modules it proves change, plus on global changes; impact: one computed `private_files` output read by the bench step only; rollback: remove the output and the step condition.
 
 ## AI Flaky tests
 - [x] No model call in this branch.
@@ -59,26 +62,26 @@
 - [x] **Mono-branch**: no new screen; the bench and the unit tests are the gates of this part.
 
 ## Plan / Todo (lot-based)
-- [ ] **Lot 0 — Bench files (C1 to C6b)**
-  - [ ] C1: `nginx.conf`, `private-files.conf`, `installation.example.conf` (T1)
-  - [ ] C2: `contract-vectors.json`, `README.md` (T6)
-  - [ ] C3: `bench.mk`, `bench/run.sh`, `bench/installation.conf` (T1, T5)
-  - [ ] C4a to C4d: `bench/sigv4.mjs`, `certs.mjs`, `lib.mjs`, `logs.test.mjs`, `pages.mjs`, `load.test.mjs`, `app.mjs`, `expect.mjs` (T1, T9)
-  - [ ] C5: `bench/store.mjs`, `files.test.mjs`, `contract.test.mjs` (T2, T3, T4, T6)
-  - [ ] C6a, C6b: `store.test.mjs`, `pages.test.mjs`, `browser.test.mjs`, `limits.test.mjs`, `ceilings.test.mjs`, `stop.test.mjs` (T2, T4, T5, T7, T8, T10)
-- [ ] **Lot 1 — CI lane (C7)**
-  - [ ] `private-files` lane of `artifacts-qualification`, run by `bench.mk` when artifacts files change
-  - [ ] Packed list contains `nginx/`
-  - [ ] Weakening corrections: 499 store code asserts no leaked header line; kept public header asserted by value; memory peak above 200 MiB fails the bench
-- [ ] **Lot 2 — Signed GET (C8)**
-  - [ ] `signGet`: store host check, key alphabet, signed range, 60 seconds, path and query only
-  - [ ] Tests: signed output matches the nginx contract pattern, range is signed, wrong host and bad keys refused
-- [ ] **Lot 3 — Proxy answer (C9)**
-  - [ ] `proxy-answer`: renames type, cache and disposition to private names, drops length and ranges, CSP as input, refuses the six copied names and any other rule break
-  - [ ] Tests: every contract vector, cache whitelist, generated weakened forms all refused
-- [ ] **Lot 4 — Insertion mark (C10)**
-  - [ ] `insertion-mark`: longest usable text ending at the place, ASCII-only case folding, UTF-8 BOM skipped, UTF-16 refused by its first bytes
-  - [ ] Tests: corpus places, repeated text, accents, leading space, empty page
+- [x] **Lot 0 — Bench files (C1 to C6b)**
+  - [x] C1: `nginx.conf`, `private-files.conf`, `installation.example.conf` (T1)
+  - [x] C2: `contract-vectors.json`, `README.md` (T6)
+  - [x] C3: `bench.mk`, `bench/run.sh`, `bench/installation.conf` (T1, T5)
+  - [x] C4a to C4d: `bench/sigv4.mjs`, `certs.mjs`, `lib.mjs`, `logs.test.mjs`, `pages.mjs`, `load.test.mjs`, `app.mjs`, `expect.mjs` (T1, T9)
+  - [x] C5: `bench/store.mjs`, `files.test.mjs`, `contract.test.mjs` (T2, T3, T4, T6)
+  - [x] C6a, C6b: `store.test.mjs`, `pages.test.mjs`, `browser.test.mjs`, `limits.test.mjs`, `ceilings.test.mjs`, `stop.test.mjs` (T2, T4, T5, T7, T8, T10)
+- [x] **Lot 1 — CI lane (C7)**
+  - [x] `private-files` lane of `artifacts-qualification`, run by `bench.mk` on the nginx tree, its contract modules, or a global change
+  - [x] Packed list contains `nginx/`
+  - [x] Weakening corrections: 499 store code asserts no leaked header line; kept public header asserted by value; memory peak above 200 MiB fails the bench
+- [x] **Lot 2 — Signed GET (C8)**
+  - [x] `signGet`: store host check, key alphabet, signed range, 60 seconds, path and query only
+  - [x] Tests: signed output matches the nginx contract pattern, range is signed, wrong host and bad keys refused
+- [x] **Lot 3 — Proxy answer (C9)**
+  - [x] `proxy-answer`: renames type, cache and disposition to private names, drops length and ranges, CSP as input, refuses the six copied names and any other rule break
+  - [x] Tests: every contract vector, cache whitelist, generated weakened forms all refused
+- [x] **Lot 4 — Insertion mark (C10)**
+  - [x] `insertion-mark`: longest usable text ending at the place, ASCII-only case folding, UTF-8 BOM skipped, UTF-16 refused by its first bytes
+  - [x] Tests: corpus places, repeated text, accents, leading space, empty page
 - [ ] **Lot N — Final validation**
   - [ ] `make scope-check` green for this branch file
   - [ ] Typecheck and lint of artifacts and pages in CI
